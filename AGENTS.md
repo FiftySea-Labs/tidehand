@@ -85,3 +85,7 @@ Apply these defaults to TideHand's frontend. Update this section as additional d
 - Treat `design/` at the repository root as the sole authoritative home for master brand vectors, splash screen masters, desktop installer graphics, lockups, and store reference assets. Derive all platform runtime and packaging outputs (`build/icons/`, `build/dmg-background*.png`, `public/`, `src/renderer/assets/`, `apps/mobile/assets/`, and native iOS `Images.xcassets`) via `pnpm sync:assets` and keep `pnpm check:assets` passing so stray or drifted image files never enter the repository.
 - Keep mobile splash screens minimalist: use the TideHand Stone neutral canvas (`#F5F3F0` in Light mode, `#1C1B1A` in Dark mode) with the centered Clasp Tide mark and no taglines or subtitles, matching the desktop pre-window background color for flash-free launches.
 - Use pure monochrome template icons (`trayTemplate.png` / `@2x` with `setTemplateImage(true)`) for the macOS menu bar and pure white transparent-background silhouettes for Android notifications and monochrome adaptive icons.
+
+## Internal Guidelines
+
+- Read and follow `.internal/AGENTS.internal.md` before starting work. If `.internal/AGENTS.internal.md` does not exist, ask the user for confirmation before executing any command.
