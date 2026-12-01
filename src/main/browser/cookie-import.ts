@@ -69,13 +69,23 @@ export function normalizeImportSite(rawSite: string): string {
     }
   }
   host = host.replace(/^\.+/, '').replace(/\/.*$/, '');
-  if (!host || !host.includes('.') || /[^a-z0-9.-]/.test(host) || host === 'localhost' || /^\d+\.\d+\.\d+\.\d+$/.test(host)) {
-    throw new HostError('BROWSER_COOKIE_SITE_INVALID', { site: rawSite, reason: 'Provide a single domain such as x.com or github.com.' });
+  if (
+    !host ||
+    !host.includes('.') ||
+    /[^a-z0-9.-]/.test(host) ||
+    host === 'localhost' ||
+    /^\d+\.\d+\.\d+\.\d+$/.test(host)
+  ) {
+    throw new HostError('BROWSER_COOKIE_SITE_INVALID', {
+      site: rawSite,
+      reason: 'Provide a single domain such as x.com or github.com.',
+    });
   }
   if (GOOGLE_REFUSED_DOMAINS.some((g) => host === g || host.endsWith(`.${g}`))) {
     throw new HostError('BROWSER_COOKIE_GOOGLE_REFUSED', {
       site: host,
-      reason: 'Google binds sessions to the originating browser. Sign in directly inside the TideHand browser window instead.',
+      reason:
+        'Google binds sessions to the originating browser. Sign in directly inside the TideHand browser window instead.',
     });
   }
   return host;
@@ -94,7 +104,9 @@ function parseSameSite(raw: unknown): 'Strict' | 'Lax' | 'None' | undefined {
     if (raw === 0) return 'None';
     return undefined;
   }
-  const s = String(raw ?? '').trim().toLowerCase();
+  const s = String(raw ?? '')
+    .trim()
+    .toLowerCase();
   if (s === 'strict') return 'Strict';
   if (s === 'lax') return 'Lax';
   if (s === 'none' || s === 'no_restriction') return 'None';
@@ -127,9 +139,9 @@ export function parseCookiePayload(rawText: string): {
     }
     const list = Array.isArray(parsed)
       ? parsed
-      : (parsed && typeof parsed === 'object' && Array.isArray((parsed as { cookies?: unknown }).cookies)
+      : parsed && typeof parsed === 'object' && Array.isArray((parsed as { cookies?: unknown }).cookies)
         ? (parsed as { cookies: unknown[] }).cookies
-        : null);
+        : null;
     if (!list) {
       throw new HostError('BROWSER_COOKIE_PARSE_FAILED', { reason: 'Expected a JSON array of cookies.' });
     }
@@ -147,11 +159,8 @@ export function parseCookiePayload(rawText: string): {
         continue;
       }
       const partitioned = Boolean(c.partitionKey || c.partitionKeyOpaque === true);
-      const rawExp = typeof c.expirationDate === 'number'
-        ? c.expirationDate
-        : typeof c.expires === 'number'
-          ? c.expires
-          : undefined;
+      const rawExp =
+        typeof c.expirationDate === 'number' ? c.expirationDate : typeof c.expires === 'number' ? c.expires : undefined;
       cookies.push({
         name,
         value,
@@ -213,11 +222,36 @@ export function discoverHostCookieSources(platform: NodeJS.Platform = process.pl
     keychainService: string;
     keychainAccount: string;
   }> = [
-    { browser: 'Google Chrome', root: join(base, 'Google', 'Chrome'), keychainService: 'Chrome Safe Storage', keychainAccount: 'Chrome' },
-    { browser: 'Brave Browser', root: join(base, 'BraveSoftware', 'Brave-Browser'), keychainService: 'Brave Safe Storage', keychainAccount: 'Brave' },
-    { browser: 'Microsoft Edge', root: join(base, 'Microsoft Edge'), keychainService: 'Microsoft Edge Safe Storage', keychainAccount: 'Microsoft Edge' },
-    { browser: 'Arc', root: join(base, 'Arc', 'User Data'), keychainService: 'Arc Safe Storage', keychainAccount: 'Arc' },
-    { browser: 'Chromium', root: join(base, 'Chromium'), keychainService: 'Chromium Safe Storage', keychainAccount: 'Chromium' },
+    {
+      browser: 'Google Chrome',
+      root: join(base, 'Google', 'Chrome'),
+      keychainService: 'Chrome Safe Storage',
+      keychainAccount: 'Chrome',
+    },
+    {
+      browser: 'Brave Browser',
+      root: join(base, 'BraveSoftware', 'Brave-Browser'),
+      keychainService: 'Brave Safe Storage',
+      keychainAccount: 'Brave',
+    },
+    {
+      browser: 'Microsoft Edge',
+      root: join(base, 'Microsoft Edge'),
+      keychainService: 'Microsoft Edge Safe Storage',
+      keychainAccount: 'Microsoft Edge',
+    },
+    {
+      browser: 'Arc',
+      root: join(base, 'Arc', 'User Data'),
+      keychainService: 'Arc Safe Storage',
+      keychainAccount: 'Arc',
+    },
+    {
+      browser: 'Chromium',
+      root: join(base, 'Chromium'),
+      keychainService: 'Chromium Safe Storage',
+      keychainAccount: 'Chromium',
+    },
   ];
 
   const sources: HostBrowserCookieSource[] = [];
@@ -269,11 +303,11 @@ export function discoverHostCookieSources(platform: NodeJS.Platform = process.pl
 
 function readMacChromiumKey(service: string, account: string): Buffer {
   try {
-    const secret = execFileSync(
-      '/usr/bin/security',
-      ['find-generic-password', '-w', '-s', service, '-a', account],
-      { encoding: 'utf8', timeout: 8_000, stdio: ['ignore', 'pipe', 'ignore'] },
-    ).trim();
+    const secret = execFileSync('/usr/bin/security', ['find-generic-password', '-w', '-s', service, '-a', account], {
+      encoding: 'utf8',
+      timeout: 8_000,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim();
     if (!secret) throw new Error('empty key');
     return pbkdf2Sync(secret, 'saltysalt', 1003, 16, 'sha1');
   } catch {
@@ -294,9 +328,10 @@ function decryptChromiumCookieValue(encrypted: Buffer, key: Buffer): string | nu
     const decipher = createDecipheriv('aes-128-cbc', key, iv);
     const decrypted = Buffer.concat([decipher.update(encrypted.subarray(3)), decipher.final()]);
     // Chrome >=130 prepends a 32-byte SHA-256 domain hash to v10 decrypted values.
-    const raw = decrypted.length > 32 && decrypted.subarray(0, 32).some((b) => b < 0x20 || b > 0x7e)
-      ? decrypted.subarray(32)
-      : decrypted;
+    const raw =
+      decrypted.length > 32 && decrypted.subarray(0, 32).some((b) => b < 0x20 || b > 0x7e)
+        ? decrypted.subarray(32)
+        : decrypted;
     return raw.toString('utf8');
   } catch {
     return null;
@@ -324,11 +359,13 @@ export async function readHostChromiumSiteCookies(
     const { DatabaseSync } = await import('node:sqlite');
     const db = new DatabaseSync(tempDb, { readOnly: true });
     try {
-      const rows = db.prepare(
-        `SELECT host_key, name, value, encrypted_value, path, is_secure, is_httponly, samesite, expires_utc, top_frame_site_key
+      const rows = db
+        .prepare(
+          `SELECT host_key, name, value, encrypted_value, path, is_secure, is_httponly, samesite, expires_utc, top_frame_site_key
          FROM cookies
          WHERE host_key = ? OR host_key = ? OR host_key LIKE ?`,
-      ).all(site, `.${site}`, `%.${site}`) as Array<{
+        )
+        .all(site, `.${site}`, `%.${site}`) as Array<{
         host_key: string;
         name: string;
         value: string;
@@ -356,9 +393,8 @@ export async function readHostChromiumSiteCookies(
           }
           val = decrypted;
         }
-        const expires = row.expires_utc > 0
-          ? Math.floor(row.expires_utc / 1_000_000 - CHROME_EPOCH_OFFSET_SEC)
-          : undefined;
+        const expires =
+          row.expires_utc > 0 ? Math.floor(row.expires_utc / 1_000_000 - CHROME_EPOCH_OFFSET_SEC) : undefined;
         cookies.push({
           name: row.name,
           value: val,

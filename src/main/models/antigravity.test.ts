@@ -25,9 +25,15 @@ import type { Connection, Runtime, RuntimeInput, Secrets } from './types';
 function memorySecrets(): Secrets {
   const data = new Map<string, string>();
   return {
-    async get(id) { return data.get(id); },
-    async set(id, value) { data.set(id, value); },
-    async remove(id) { data.delete(id); },
+    async get(id) {
+      return data.get(id);
+    },
+    async set(id, value) {
+      data.set(id, value);
+    },
+    async remove(id) {
+      data.delete(id);
+    },
   };
 }
 
@@ -326,12 +332,23 @@ test('Antigravity runtime metadata, OAuth host allowlist, and billing/pool class
   assert.equal(oauthAllowedHosts.has('accounts.google.com'), true);
 
   const subConn: Connection = {
-    id: 'agy-1', version: 1, name: 'Google · Antigravity', kind: 'antigravity',
-    authMode: 'subscription', poolMode: 'pooled', enabled: true, identityEpoch: 1,
-    configStatus: 'passed', catalogStatus: 'passed', authStatus: 'passed',
+    id: 'agy-1',
+    version: 1,
+    name: 'Google · Antigravity',
+    kind: 'antigravity',
+    authMode: 'subscription',
+    poolMode: 'pooled',
+    enabled: true,
+    identityEpoch: 1,
+    configStatus: 'passed',
+    catalogStatus: 'passed',
+    authStatus: 'passed',
   };
   const apiConn: Connection = {
-    ...subConn, id: 'agy-2', authMode: 'api-key', secretId: 'sec-1',
+    ...subConn,
+    id: 'agy-2',
+    authMode: 'api-key',
+    secretId: 'sec-1',
   };
   assert.deepEqual(providerFamily(subConn), { key: 'antigravity', name: 'Antigravity' });
   assert.equal(isSubscriptionConnection(subConn), true);
@@ -396,7 +413,10 @@ test('Antigravity ACP runtime: disabledTools, API key auth, slash envelope, perm
     };
     const account = await runtime.inspectAccount!(localConn);
     assert.match(account.label ?? '', /dev@example\.com.*Google AI Ultra/);
-    assert.deepEqual(account.models.map(m => m.modelId), ['gemini-3-pro-high', 'gemini-3-flash']);
+    assert.deepEqual(
+      account.models.map((m) => m.modelId),
+      ['gemini-3-pro-high', 'gemini-3-flash'],
+    );
     assert.deepEqual(account.models[0]?.efforts, ['low', 'medium', 'high']);
 
     // 2. API key run + disabledTools + slash envelope protection
@@ -417,9 +437,15 @@ test('Antigravity ACP runtime: disabledTools, API key auth, slash envelope, perm
       signal: new AbortController().signal,
       sent() {},
       accepted() {},
-      delta(chunk) { deltas += chunk; },
-      async callTool() { return {}; },
-      async ask() { return {}; },
+      delta(chunk) {
+        deltas += chunk;
+      },
+      async callTool() {
+        return {};
+      },
+      async ask() {
+        return {};
+      },
     });
     const parsedBasic = JSON.parse(deltas);
     assert.equal(parsedBasic.model, 'gemini-3-flash');
@@ -441,9 +467,15 @@ test('Antigravity ACP runtime: disabledTools, API key auth, slash envelope, perm
       signal: new AbortController().signal,
       sent() {},
       accepted() {},
-      delta(chunk) { permOut += chunk; },
-      async callTool() { return { ok: true }; },
-      async ask() { return {}; },
+      delta(chunk) {
+        permOut += chunk;
+      },
+      async callTool() {
+        return { ok: true };
+      },
+      async ask() {
+        return {};
+      },
     });
     assert.deepEqual(JSON.parse(permOut), { native: 'cancelled', bridge: 'selected' });
 
@@ -468,12 +500,16 @@ test('Antigravity ACP runtime: disabledTools, API key auth, slash envelope, perm
       signal: new AbortController().signal,
       sent() {},
       accepted() {},
-      delta(chunk) { toolOut += chunk; },
+      delta(chunk) {
+        toolOut += chunk;
+      },
       async callTool(_id, name, input) {
         invokedCalls.push({ name, input });
         return { executed: name, target: input.target };
       },
-      async ask() { return {}; },
+      async ask() {
+        return {};
+      },
     });
     const parsedTool = JSON.parse(toolOut);
     assert.ok(parsedTool.listedNames.includes('tidehand_describe_tool'));
@@ -497,15 +533,23 @@ test('Antigravity ACP runtime: disabledTools, API key auth, slash envelope, perm
       signal: new AbortController().signal,
       sent() {},
       accepted() {},
-      delta(chunk) { steerReply += chunk; },
-      reasoningDelta(chunk) { thoughts += chunk; },
+      delta(chunk) {
+        steerReply += chunk;
+      },
+      reasoningDelta(chunk) {
+        thoughts += chunk;
+      },
       onSteerReady(handler) {
         if (handler) {
           steerPromise = handler({ role: 'user', content: 'Pivot to concise summary' });
         }
       },
-      async callTool() { return {}; },
-      async ask() { return {}; },
+      async callTool() {
+        return {};
+      },
+      async ask() {
+        return {};
+      },
     });
     assert.equal(await steerPromise, true);
     assert.equal(thoughts, 'thinking...');
@@ -537,8 +581,12 @@ test('Antigravity ACP runtime: disabledTools, API key auth, slash envelope, perm
         sent() {},
         accepted() {},
         delta() {},
-        async callTool() { return {}; },
-        async ask() { return {}; },
+        async callTool() {
+          return {};
+        },
+        async ask() {
+          return {};
+        },
       }),
       (error: unknown) => error instanceof Error && 'code' in error && error.code === 'MODEL_RATE_LIMITED',
     );
@@ -568,23 +616,29 @@ test('createModels exposes Antigravity onboarding handlers end-to-end', async ()
     },
   });
   try {
-    const localInfo = await models.handlers['models.localAntigravity']({}) as { available: boolean; label?: string };
+    const localInfo = (await models.handlers['models.localAntigravity']({})) as { available: boolean; label?: string };
     assert.equal(localInfo.available, true);
     assert.equal(localInfo.label, 'owner@example.com');
 
-    const connected = await models.handlers['models.connectLocalAntigravity']({ poolMode: 'pooled' }) as { id: string; kind: string };
+    const connected = (await models.handlers['models.connectLocalAntigravity']({ poolMode: 'pooled' })) as {
+      id: string;
+      kind: string;
+    };
     assert.equal(connected.kind, 'antigravity');
 
-    const list = await models.handlers['models.list']({}) as {
+    const list = (await models.handlers['models.list']({})) as {
       connections: Array<{ id: string; kind: string; providerKey?: string; subscription?: boolean }>;
       models: Array<{ connectionId: string; modelId: string }>;
     };
-    const foundConn = list.connections.find(item => item.id === connected.id);
+    const foundConn = list.connections.find((item) => item.id === connected.id);
     assert.ok(foundConn);
     assert.equal(foundConn.providerKey, 'antigravity');
     assert.equal(foundConn.subscription, true);
     assert.deepEqual(
-      list.models.filter(m => m.connectionId === connected.id).map(m => m.modelId).sort(),
+      list.models
+        .filter((m) => m.connectionId === connected.id)
+        .map((m) => m.modelId)
+        .sort(),
       ['gemini-3-flash', 'gemini-3-pro-high'],
     );
   } finally {
@@ -604,8 +658,15 @@ test('createControlledToolBridge respects maxEagerBytes and defers overflow tool
   }));
   const input: RuntimeInput = {
     connection: {
-      id: 'c1', version: 1, name: 'Test', kind: 'antigravity', enabled: true, identityEpoch: 1,
-      configStatus: 'passed', catalogStatus: 'passed', authStatus: 'passed',
+      id: 'c1',
+      version: 1,
+      name: 'Test',
+      kind: 'antigravity',
+      enabled: true,
+      identityEpoch: 1,
+      configStatus: 'passed',
+      catalogStatus: 'passed',
+      authStatus: 'passed',
     },
     modelId: 'gemini-3-pro-high',
     credentials: {},
@@ -616,8 +677,12 @@ test('createControlledToolBridge respects maxEagerBytes and defers overflow tool
     sent() {},
     accepted() {},
     delta() {},
-    async callTool(_id, name, args) { return { name, args }; },
-    async ask() { return {}; },
+    async callTool(_id, name, args) {
+      return { name, args };
+    },
+    async ask() {
+      return {};
+    },
   };
   const bridge = await createControlledToolBridge(dir, input, { maxEagerBytes: 6_000 });
   try {
@@ -693,7 +758,12 @@ process.exit(1);
       { mode: 0o700 },
     );
 
-    const agyRuntime = createAntigravity(processes, join(dir, 'runtimes', 'antigravity'), localHome, async () => fakeUsageCli);
+    const agyRuntime = createAntigravity(
+      processes,
+      join(dir, 'runtimes', 'antigravity'),
+      localHome,
+      async () => fakeUsageCli,
+    );
     assert.equal(typeof agyRuntime.quota, 'function', 'Antigravity runtime exposes official CLI quota reader');
 
     assert.equal(supportsConnectionQuota({ kind: 'antigravity', authMode: 'local' }), true);
@@ -768,14 +838,10 @@ process.exit(1);
 
     // 1. Direct external HTTP probe guard: zero private HTTP requests for Antigravity.
     let externalFetchCalls = 0;
-    const extRes = await readExternalConnectionQuota(
-      agyApiConn,
-      { apiKey: 'AIza-test-secret' },
-      async () => {
-        externalFetchCalls++;
-        return new Response('{}', { status: 200 });
-      },
-    );
+    const extRes = await readExternalConnectionQuota(agyApiConn, { apiKey: 'AIza-test-secret' }, async () => {
+      externalFetchCalls++;
+      return new Response('{}', { status: 200 });
+    });
     assert.equal(extRes, null);
     assert.equal(externalFetchCalls, 0);
 
@@ -784,7 +850,9 @@ process.exit(1);
     let injectedCodexQuotaCalls = 0;
     const spyAgyRuntime: Runtime = {
       tools: true,
-      async run() { throw new Error('unused'); },
+      async run() {
+        throw new Error('unused');
+      },
       async quota() {
         injectedAgyQuotaCalls++;
         return { observedAt: Date.now(), credits: false, windows: [] };
@@ -792,16 +860,22 @@ process.exit(1);
     };
     const spyCodexRuntime: Runtime = {
       tools: true,
-      async run() { throw new Error('unused'); },
+      async run() {
+        throw new Error('unused');
+      },
       async quota() {
         injectedCodexQuotaCalls++;
-        return { observedAt: Date.now(), credits: false, windows: [{ remaining: 80, minutes: 300, resetsAt: Date.now() + 3_600_000 }] };
+        return {
+          observedAt: Date.now(),
+          credits: false,
+          windows: [{ remaining: 80, minutes: 300, resetsAt: Date.now() + 3_600_000 }],
+        };
       },
     };
     await refreshRoutingQuota(
       store,
       [agyConn, agyApiConn, codexConn],
-      conn => (conn.kind === 'codex' ? spyCodexRuntime : spyAgyRuntime),
+      (conn) => (conn.kind === 'codex' ? spyCodexRuntime : spyAgyRuntime),
       new AbortController().signal,
     );
     assert.equal(injectedAgyQuotaCalls, 0, 'Routing hot path must never invoke Antigravity CLI quota probe');
@@ -819,27 +893,34 @@ process.exit(1);
       },
     });
     try {
-      const listBefore = await models.handlers['models.list']({}) as {
-        connections: Array<{ id: string; kind: string; reportsQuota?: boolean; quota?: { windows: Array<{ label?: string; remaining: number }> } }>;
+      const listBefore = (await models.handlers['models.list']({})) as {
+        connections: Array<{
+          id: string;
+          kind: string;
+          reportsQuota?: boolean;
+          quota?: { windows: Array<{ label?: string; remaining: number }> };
+        }>;
       };
-      const agyEntryBefore = listBefore.connections.find(c => c.id === agyConn.id);
-      const agyApiEntryBefore = listBefore.connections.find(c => c.id === agyApiConn.id);
+      const agyEntryBefore = listBefore.connections.find((c) => c.id === agyConn.id);
+      const agyApiEntryBefore = listBefore.connections.find((c) => c.id === agyApiConn.id);
       assert.equal(agyEntryBefore?.reportsQuota, true);
       assert.equal(agyApiEntryBefore?.reportsQuota, false);
       assert.equal(agyApiEntryBefore?.quota, undefined);
 
       // API-key single refresh still hard-rejects.
       await assert.rejects(
-        async () => { await models.handlers['models.refreshQuota']({ connectionId: agyApiConn.id, force: true }); },
+        async () => {
+          await models.handlers['models.refreshQuota']({ connectionId: agyApiConn.id, force: true });
+        },
         (error: unknown) => error instanceof Error && 'code' in error && error.code === 'MODEL_QUOTA_UNAVAILABLE',
       );
 
       // Local Antigravity single refresh invokes official CLI `-p /usage` once and caches 4 grouped windows.
-      const refreshed = await models.handlers['models.refreshQuota']({ connectionId: agyConn.id, force: true }) as {
+      const refreshed = (await models.handlers['models.refreshQuota']({ connectionId: agyConn.id, force: true })) as {
         quota?: { windows: Array<{ label?: string; remaining: number }> };
       };
       assert.deepEqual(
-        refreshed.quota?.windows.map(w => [w.label, w.remaining]),
+        refreshed.quota?.windows.map((w) => [w.label, w.remaining]),
         [
           ['Gemini 5h', 97],
           ['Gemini 7d', 86],
@@ -866,10 +947,10 @@ process.exit(1);
       const dashboard = usage.handlers['usage.dashboard']({ range: '30d' }) as {
         quotas: Array<{ connectionId: string; harness: string; windows: Array<{ label: string; remaining: number }> }>;
       };
-      assert.deepEqual(dashboard.quotas.map(q => q.connectionId).sort(), [agyConn.id, codexConn.id]);
-      const agyQuotaView = dashboard.quotas.find(q => q.connectionId === agyConn.id);
+      assert.deepEqual(dashboard.quotas.map((q) => q.connectionId).sort(), [agyConn.id, codexConn.id]);
+      const agyQuotaView = dashboard.quotas.find((q) => q.connectionId === agyConn.id);
       assert.deepEqual(
-        agyQuotaView?.windows.map(w => [w.label, w.remaining]),
+        agyQuotaView?.windows.map((w) => [w.label, w.remaining]),
         [
           ['Gemini 5h', 97],
           ['Gemini 7d', 86],
@@ -878,11 +959,11 @@ process.exit(1);
         ],
       );
 
-      const refreshedAll = await usage.handlers['usage.quotas']({ forceRefresh: true }) as Array<{
+      const refreshedAll = (await usage.handlers['usage.quotas']({ forceRefresh: true })) as Array<{
         connectionId: string;
         harness: string;
       }>;
-      assert.deepEqual(refreshedAll.map(q => q.connectionId).sort(), [agyConn.id, codexConn.id]);
+      assert.deepEqual(refreshedAll.map((q) => q.connectionId).sort(), [agyConn.id, codexConn.id]);
       assert.deepEqual(refreshedConnectionIds.sort(), [agyConn.id, codexConn.id]);
       assert.equal(injectedCodexQuotaCalls, 1);
 
@@ -915,10 +996,16 @@ process.exit(1);
             quota: { observedAt: now, credits: false, windows: [{ remaining: 80 }] },
           },
         ],
-      }) as { connections: Array<{ id: string; reportsQuota?: boolean; quota?: { windows?: Array<{ label?: string; remaining?: number }> } }> };
-      const projAgy = projected.connections.find(c => c.id === agyConn.id);
-      const projAgyApi = projected.connections.find(c => c.id === agyApiConn.id);
-      const projCodex = projected.connections.find(c => c.id === codexConn.id);
+      }) as {
+        connections: Array<{
+          id: string;
+          reportsQuota?: boolean;
+          quota?: { windows?: Array<{ label?: string; remaining?: number }> };
+        }>;
+      };
+      const projAgy = projected.connections.find((c) => c.id === agyConn.id);
+      const projAgyApi = projected.connections.find((c) => c.id === agyApiConn.id);
+      const projCodex = projected.connections.find((c) => c.id === codexConn.id);
       assert.equal(projAgy?.reportsQuota, true);
       assert.equal(projAgy?.quota?.windows?.[0]?.label, 'Gemini 5h');
       assert.equal(projAgy?.quota?.windows?.[0]?.remaining, 97);

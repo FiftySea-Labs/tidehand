@@ -5,12 +5,7 @@ import { pathToFileURL } from 'node:url';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import { WebSocketServer, type WebSocket } from 'ws';
-import type {
-  BrowserTabSummary,
-  BrowserTakeoverState,
-  BrowserWindowController,
-  ResolvedBrowserProfile,
-} from './types';
+import type { BrowserTabSummary, BrowserTakeoverState, BrowserWindowController, ResolvedBrowserProfile } from './types';
 import type { NormalizedImportCookie } from './cookie-import';
 import {
   BrowserHintRequests,
@@ -121,10 +116,7 @@ function resolveBrowserPagePreloadPath(): string | undefined {
   return undefined;
 }
 
-function buildTabWebPreferences(
-  sessionObj: Electron.Session,
-  preloadPath?: string,
-): Electron.WebPreferences {
+function buildTabWebPreferences(sessionObj: Electron.Session, preloadPath?: string): Electron.WebPreferences {
   return {
     session: sessionObj,
     nodeIntegration: false,
@@ -146,11 +138,7 @@ function buildTabWebPreferences(
 }
 
 function escapeHtml(text: string): string {
-  return text
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
+  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
 
 function buildBrowserChromeHtml(): string {
@@ -508,7 +496,11 @@ export function createElectronBrowserController(options?: {
     if (entry.sessions.size > 0) return;
     const wc = entry.view.webContents;
     if (!wc.isDestroyed() && (entry.debuggerAttached || wc.debugger.isAttached())) {
-      try { wc.debugger.detach(); } catch { /* ignore */ }
+      try {
+        wc.debugger.detach();
+      } catch {
+        /* ignore */
+      }
     }
     entry.debuggerAttached = false;
     entry.mainFrameId = undefined;
@@ -572,8 +564,16 @@ export function createElectronBrowserController(options?: {
     for (const entry of views.values()) {
       const isVisibleHere = entry === activeEntry;
       if (isVisibleHere) {
-        try { parkingWindow?.contentView.removeChildView(entry.view); } catch { /* ignore */ }
-        try { visibleWindow.contentView.addChildView(entry.view); } catch { /* ignore */ }
+        try {
+          parkingWindow?.contentView.removeChildView(entry.view);
+        } catch {
+          /* ignore */
+        }
+        try {
+          visibleWindow.contentView.addChildView(entry.view);
+        } catch {
+          /* ignore */
+        }
         entry.view.setBounds({
           x: 0,
           y: CHROME_TOOLBAR_HEIGHT,
@@ -584,9 +584,17 @@ export function createElectronBrowserController(options?: {
         entry.view.webContents.setAudioMuted(false);
         touch(entry);
       } else {
-        try { visibleWindow.contentView.removeChildView(entry.view); } catch { /* ignore */ }
+        try {
+          visibleWindow.contentView.removeChildView(entry.view);
+        } catch {
+          /* ignore */
+        }
         const park = ensureParkingWindow();
-        try { park.contentView.addChildView(entry.view); } catch { /* ignore */ }
+        try {
+          park.contentView.addChildView(entry.view);
+        } catch {
+          /* ignore */
+        }
         entry.view.setBounds({ x: 0, y: 0, width: 1280, height: 800 });
         entry.view.setVisible(false);
         entry.view.webContents.setAudioMuted(true);
@@ -804,8 +812,16 @@ export function createElectronBrowserController(options?: {
     entry.sessions.clear();
     entry.sessionMaps.clear();
     releaseDebugger(entry);
-    try { visibleWindow?.contentView.removeChildView(entry.view); } catch { /* ignore */ }
-    try { parkingWindow?.contentView.removeChildView(entry.view); } catch { /* ignore */ }
+    try {
+      visibleWindow?.contentView.removeChildView(entry.view);
+    } catch {
+      /* ignore */
+    }
+    try {
+      parkingWindow?.contentView.removeChildView(entry.view);
+    } catch {
+      /* ignore */
+    }
     if (!entry.pageClosing && !entry.view.webContents.isDestroyed()) {
       entry.pageClosing = true;
       entry.view.webContents.close({ waitForBeforeUnload: false });
@@ -825,7 +841,11 @@ export function createElectronBrowserController(options?: {
       profileKey === '*' ? [...new Set([...clientsByProfile.keys(), ...profilesByKey.keys()])] : [profileKey];
     for (const key of targetKeys) {
       for (const client of [...(clientsByProfile.get(key) ?? [])]) {
-        try { client.socket.close(); } catch { /* ignore */ }
+        try {
+          client.socket.close();
+        } catch {
+          /* ignore */
+        }
       }
       for (const entry of profileViews(key)) {
         entry.sessions.clear();
@@ -852,7 +872,12 @@ export function createElectronBrowserController(options?: {
   function evictOverflow(keepTabId: string) {
     while (views.size > MAX_LIVE_VIEWS) {
       const candidate = [...views.values()]
-        .filter((e) => e.tabId !== keepTabId && e.sessions.size === 0 && !(visibleProfileKey === e.profileKey && activeTabByProfile.get(e.profileKey) === e.tabId))
+        .filter(
+          (e) =>
+            e.tabId !== keepTabId &&
+            e.sessions.size === 0 &&
+            !(visibleProfileKey === e.profileKey && activeTabByProfile.get(e.profileKey) === e.tabId),
+        )
         .sort((a, b) => a.lastUsedSeq - b.lastUsedSeq)[0];
       if (!candidate) break;
       evictEntryToDormant(candidate);
@@ -863,11 +888,16 @@ export function createElectronBrowserController(options?: {
     if (disposed) return;
     const now = Date.now();
     for (const entry of [...views.values()]) {
-      const isVisibleActive = visibleProfileKey === entry.profileKey && activeTabByProfile.get(entry.profileKey) === entry.tabId;
+      const isVisibleActive =
+        visibleProfileKey === entry.profileKey && activeTabByProfile.get(entry.profileKey) === entry.tabId;
       if (isVisibleActive) continue;
       if (now - entry.lastUsedAt >= IDLE_EVICT_MS && entry.sessions.size === 0) {
         evictEntryToDormant(entry);
-      } else if (now - entry.lastUsedAt >= IDLE_THROTTLE_MS && !entry.throttled && !entry.view.webContents.isDestroyed()) {
+      } else if (
+        now - entry.lastUsedAt >= IDLE_THROTTLE_MS &&
+        !entry.throttled &&
+        !entry.view.webContents.isDestroyed()
+      ) {
         entry.throttled = true;
         entry.view.webContents.setBackgroundThrottling(true);
       }
@@ -1020,12 +1050,16 @@ export function createElectronBrowserController(options?: {
           if (method === 'Target.getTargetInfo') {
             const entry = params.targetId
               ? views.get(String(params.targetId))
-              : (sessionId ? sessions.get(sessionId)?.entry : undefined) ?? profileViews(profileKey)[0];
+              : ((sessionId ? sessions.get(sessionId)?.entry : undefined) ?? profileViews(profileKey)[0]);
             if (!entry || entry.profileKey !== profileKey) throw new Error('Unknown target');
             reply({ targetInfo: targetInfo(entry) });
             return;
           }
-          if (method === 'Browser.setDownloadBehavior' || method === 'Browser.getBrowserCommandLine' || method === 'Browser.getWindowForTarget') {
+          if (
+            method === 'Browser.setDownloadBehavior' ||
+            method === 'Browser.getBrowserCommandLine' ||
+            method === 'Browser.getWindowForTarget'
+          ) {
             reply({});
             return;
           }
@@ -1136,16 +1170,18 @@ export function createElectronBrowserController(options?: {
     });
     const sleeping = [...dormant.values()]
       .filter((d) => d.profileKey === profileKey)
-      .map((d): BrowserTabSummary => ({
-        tabId: d.tabId,
-        profileKey: d.profileKey,
-        url: d.url,
-        title: d.title,
-        loading: false,
-        canGoBack: false,
-        canGoForward: false,
-        active: false,
-      }));
+      .map(
+        (d): BrowserTabSummary => ({
+          tabId: d.tabId,
+          profileKey: d.profileKey,
+          url: d.url,
+          title: d.title,
+          loading: false,
+          canGoBack: false,
+          canGoForward: false,
+          active: false,
+        }),
+      );
     return [...live, ...sleeping];
   }
 
@@ -1214,8 +1250,16 @@ export function createElectronBrowserController(options?: {
           // Move all child views back to hidden parking window so cookies and tabs stay alive.
           const park = ensureParkingWindow();
           for (const entry of views.values()) {
-            try { visibleWindow?.contentView.removeChildView(entry.view); } catch { /* ignore */ }
-            try { park.contentView.addChildView(entry.view); } catch { /* ignore */ }
+            try {
+              visibleWindow?.contentView.removeChildView(entry.view);
+            } catch {
+              /* ignore */
+            }
+            try {
+              park.contentView.addChildView(entry.view);
+            } catch {
+              /* ignore */
+            }
             entry.view.setBounds({ x: 0, y: 0, width: 1280, height: 800 });
             entry.view.setVisible(false);
             entry.view.webContents.setAudioMuted(true);
@@ -1321,7 +1365,11 @@ export function createElectronBrowserController(options?: {
         if (d.profileKey === profileKey) dormant.delete(id);
       }
       for (const client of [...(clientsByProfile.get(profileKey) ?? [])]) {
-        try { client.socket.close(); } catch { /* ignore */ }
+        try {
+          client.socket.close();
+        } catch {
+          /* ignore */
+        }
       }
       clientsByProfile.delete(profileKey);
       for (const [tok, key] of [...tokens]) {
@@ -1339,7 +1387,11 @@ export function createElectronBrowserController(options?: {
       dormant.clear();
       for (const set of clientsByProfile.values()) {
         for (const c of set) {
-          try { c.socket.close(); } catch { /* ignore */ }
+          try {
+            c.socket.close();
+          } catch {
+            /* ignore */
+          }
         }
       }
       clientsByProfile.clear();

@@ -218,7 +218,8 @@ test('AC-M05-3: revoked device, authEpoch mismatch, disabled device, and clock s
   });
   assert.throws(
     () => hostSkewed.accept(clientHs.initMessage),
-    (err: unknown) => err instanceof RemoteProtocolError && err.code === 'CLOCK_SKEW' && err.details?.serverTime === now + 600_000,
+    (err: unknown) =>
+      err instanceof RemoteProtocolError && err.code === 'CLOCK_SKEW' && err.details?.serverTime === now + 600_000,
   );
 });
 

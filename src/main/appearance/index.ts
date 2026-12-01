@@ -312,9 +312,8 @@ export function createAppearanceService(
     }
   }
 
-  const stopWatching = options.watchFiles === false
-    ? () => undefined
-    : watchCustomThemes(workspaceRoot, () => refreshCustomThemes(true));
+  const stopWatching =
+    options.watchFiles === false ? () => undefined : watchCustomThemes(workspaceRoot, () => refreshCustomThemes(true));
 
   function update(input: Data): AppearanceSnapshot {
     const expectedVersion = input.expectedVersion;
@@ -450,7 +449,9 @@ export function createAppearanceService(
     };
   }
 
-  async function exportTheme(input: Data = {}): Promise<{ exported: boolean; path?: string; document: CustomThemeDocumentV1 }> {
+  async function exportTheme(
+    input: Data = {},
+  ): Promise<{ exported: boolean; path?: string; document: CustomThemeDocumentV1 }> {
     const document = exportThemeAsDocument(current, customThemes);
     let targetPath = typeof input.filePath === 'string' ? input.filePath : undefined;
     if (!targetPath) {

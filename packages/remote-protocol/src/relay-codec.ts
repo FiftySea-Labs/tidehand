@@ -38,11 +38,7 @@ export const RELAY_PROTOCOL_CAPABILITIES = [
 ] as const;
 
 /** Baseline capabilities expected on current self-hosted and official relays. */
-export const RECOMMENDED_RELAY_CAPABILITIES = [
-  'static-ping-v1',
-  'admit-batch-v1',
-  'register-proof-v1',
-] as const;
+export const RECOMMENDED_RELAY_CAPABILITIES = ['static-ping-v1', 'admit-batch-v1', 'register-proof-v1'] as const;
 
 export type RelayEnvironment = 'production' | 'staging';
 
@@ -69,7 +65,10 @@ export function resolveOfficialPushProxyUrl(env: RelayEnvironment): string {
 }
 
 export function isLoopbackHostname(hostname: string): boolean {
-  const normalized = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '');
+  const normalized = hostname
+    .trim()
+    .toLowerCase()
+    .replace(/^\[|\]$/g, '');
   return normalized === '127.0.0.1' || normalized === 'localhost' || normalized === '::1';
 }
 
@@ -78,10 +77,7 @@ export function isLoopbackHostname(hostname: string): boolean {
  * loopback `http://host`) origin. Rejects public cleartext `http:`/`ws:` URLs,
  * embedded credentials, and malformed inputs (M17 §3.1).
  */
-export function validateRelayBaseUrl(
-  rawUrl: string,
-  options: { allowLoopbackHttp?: boolean } = {},
-): string {
+export function validateRelayBaseUrl(rawUrl: string, options: { allowLoopbackHttp?: boolean } = {}): string {
   const allowLoopbackHttp = options.allowLoopbackHttp !== false;
   const trimmed = rawUrl.trim();
   if (!trimmed) {
@@ -185,10 +181,7 @@ function normalizeHttpOrigin(rawUrl: string): string | null {
 /** Returns true when `rawUrl` points to either official TideHand relay host. */
 export function isOfficialRelayUrl(rawUrl: string): boolean {
   const normalized = normalizeHttpOrigin(rawUrl);
-  return (
-    normalized === OFFICIAL_RELAY_URLS.production ||
-    normalized === OFFICIAL_RELAY_URLS.staging
-  );
+  return normalized === OFFICIAL_RELAY_URLS.production || normalized === OFFICIAL_RELAY_URLS.staging;
 }
 
 /**
@@ -425,7 +418,10 @@ export function validatePushDispatchBody(body: Record<string, unknown>): PushDis
 }
 
 /** Parses an HTTP `Retry-After` header (seconds or HTTP-date) into milliseconds. */
-export function parseRetryAfterMs(headerValue: string | null | undefined, nowMs: number = Date.now()): number | undefined {
+export function parseRetryAfterMs(
+  headerValue: string | null | undefined,
+  nowMs: number = Date.now(),
+): number | undefined {
   if (!headerValue) return undefined;
   const trimmed = headerValue.trim();
   if (!trimmed) return undefined;

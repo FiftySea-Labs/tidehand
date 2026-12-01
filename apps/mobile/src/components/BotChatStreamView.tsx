@@ -13,10 +13,7 @@ import { LegendList, type LegendListRef } from '@legendapp/list';
 import type { A2uiSurfaceActionInput, MobileAttentionItem } from '../features/attention/attentionStore';
 import type { MobileChatAttachment, MobileChatMessage } from '../features/bots/botChatStore';
 import type { MobileControlActionRecord } from '../features/bots/controlAndInsightsStore';
-import type {
-  MobileArtifactRecord,
-  MobileTurnChangeSetSummary,
-} from '../features/files/diffAndFilesStore';
+import type { MobileArtifactRecord, MobileTurnChangeSetSummary } from '../features/files/diffAndFilesStore';
 import { formatRemoteErrorMessage } from '../features/security/aclPermissions';
 import { translateMobile, type MobileLanguage } from '../i18n';
 import { useSessionQueued, useSessionStream } from '../stores/remoteStores';
@@ -171,9 +168,7 @@ const BotLiveStreamFooter = React.memo(function BotLiveStreamFooter(props: {
   const [editingQueuedDraft, setEditingQueuedDraft] = useState('');
 
   const isStreaming =
-    sessionStream?.status === 'running' ||
-    sessionStream?.status === 'queued' ||
-    sessionStream?.status === 'preparing';
+    sessionStream?.status === 'running' || sessionStream?.status === 'queued' || sessionStream?.status === 'preparing';
 
   const hasLiveBody = Boolean(
     sessionStream &&
@@ -197,9 +192,7 @@ const BotLiveStreamFooter = React.memo(function BotLiveStreamFooter(props: {
             reasoningText={sessionStream.reasoningText}
             steps={sessionStream.steps}
           />
-          {sessionStream.text ? (
-            <RichMessageContent text={sessionStream.text} language={props.language} />
-          ) : null}
+          {sessionStream.text ? <RichMessageContent text={sessionStream.text} language={props.language} /> : null}
           {(sessionStream.uiBlocks ?? []).map((block, idx) => (
             <InteractiveUiBlockCard
               key={`live-ui-${idx}`}
@@ -398,8 +391,7 @@ export const BotChatMessageList = React.memo(function BotChatMessageList(props: 
     ({ item: msg }: { item: MobileChatMessage }) => {
       const msgArtifacts = msg.runId ? props.artifactsByRun[msg.runId] : undefined;
       const downloadingForRow =
-        props.artifactDownloadProgress &&
-        msgArtifacts?.some((a) => a.id === props.artifactDownloadProgress?.artifactId)
+        props.artifactDownloadProgress && msgArtifacts?.some((a) => a.id === props.artifactDownloadProgress?.artifactId)
           ? props.artifactDownloadProgress
           : null;
       return (
@@ -458,7 +450,15 @@ export const BotChatMessageList = React.memo(function BotChatMessageList(props: 
         </Text>
       </Pressable>
     );
-  }, [props.hasMore, props.language, props.loadingOlder, props.onLoadOlder, theme.colors.border, theme.colors.quiet, theme.colors.textSecondary]);
+  }, [
+    props.hasMore,
+    props.language,
+    props.loadingOlder,
+    props.onLoadOlder,
+    theme.colors.border,
+    theme.colors.quiet,
+    theme.colors.textSecondary,
+  ]);
 
   const listEmpty = useMemo(() => {
     if (!props.starterPrompts?.length) return null;
@@ -468,10 +468,7 @@ export const BotChatMessageList = React.memo(function BotChatMessageList(props: 
           <Pressable
             key={prompt}
             onPress={() => props.onPickStarterPrompt(prompt)}
-            style={[
-              styles.starterChip,
-              { backgroundColor: theme.colors.surface, borderColor: theme.colors.border },
-            ]}
+            style={[styles.starterChip, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
           >
             <Text style={{ color: theme.colors.text, fontSize: 13.5, lineHeight: 20 }}>{prompt}</Text>
           </Pressable>

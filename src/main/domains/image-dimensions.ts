@@ -13,28 +13,29 @@ function readUInt16LE(buf: Uint8Array, offset: number): number {
 
 function readUInt32BE(buf: Uint8Array, offset: number): number {
   return (
-    ((buf[offset]! << 24) >>> 0) +
-    ((buf[offset + 1]! << 16) >>> 0) +
-    ((buf[offset + 2]! << 8) >>> 0) +
-    buf[offset + 3]!
+    ((buf[offset]! << 24) >>> 0) + ((buf[offset + 1]! << 16) >>> 0) + ((buf[offset + 2]! << 8) >>> 0) + buf[offset + 3]!
   );
 }
 
 function readUInt32LE(buf: Uint8Array, offset: number): number {
   return (
-    buf[offset]! +
-    ((buf[offset + 1]! << 8) >>> 0) +
-    ((buf[offset + 2]! << 16) >>> 0) +
-    ((buf[offset + 3]! << 24) >>> 0)
+    buf[offset]! + ((buf[offset + 1]! << 8) >>> 0) + ((buf[offset + 2]! << 16) >>> 0) + ((buf[offset + 3]! << 24) >>> 0)
   );
 }
 
 function parsePng(buf: Uint8Array): ImageDimensions | undefined {
   if (buf.byteLength < 24) return undefined;
   if (
-    buf[0] !== 0x89 || buf[1] !== 0x50 || buf[2] !== 0x4e || buf[3] !== 0x47 ||
-    buf[4] !== 0x0d || buf[5] !== 0x0a || buf[6] !== 0x1a || buf[7] !== 0x0a
-  ) return undefined;
+    buf[0] !== 0x89 ||
+    buf[1] !== 0x50 ||
+    buf[2] !== 0x4e ||
+    buf[3] !== 0x47 ||
+    buf[4] !== 0x0d ||
+    buf[5] !== 0x0a ||
+    buf[6] !== 0x1a ||
+    buf[7] !== 0x0a
+  )
+    return undefined;
   const width = readUInt32BE(buf, 16);
   const height = readUInt32BE(buf, 20);
   return width > 0 && height > 0 ? { width, height } : undefined;
@@ -52,9 +53,16 @@ function parseWebp(buf: Uint8Array): ImageDimensions | undefined {
   if (buf.byteLength < 30) return undefined;
   // RIFF....WEBP
   if (
-    buf[0] !== 0x52 || buf[1] !== 0x49 || buf[2] !== 0x46 || buf[3] !== 0x46 ||
-    buf[8] !== 0x57 || buf[9] !== 0x45 || buf[10] !== 0x42 || buf[11] !== 0x50
-  ) return undefined;
+    buf[0] !== 0x52 ||
+    buf[1] !== 0x49 ||
+    buf[2] !== 0x46 ||
+    buf[3] !== 0x46 ||
+    buf[8] !== 0x57 ||
+    buf[9] !== 0x45 ||
+    buf[10] !== 0x42 ||
+    buf[11] !== 0x50
+  )
+    return undefined;
 
   const chunk = String.fromCharCode(buf[12]!, buf[13]!, buf[14]!, buf[15]!);
   if (chunk === 'VP8X' && buf.byteLength >= 30) {
@@ -80,9 +88,14 @@ function parseExifOrientation(buf: Uint8Array, start: number, end: number): numb
   // Expect "Exif\0\0" followed by TIFF header ("II" or "MM").
   if (end - start < 14) return undefined;
   if (
-    buf[start] !== 0x45 || buf[start + 1] !== 0x78 || buf[start + 2] !== 0x69 ||
-    buf[start + 3] !== 0x66 || buf[start + 4] !== 0x00 || buf[start + 5] !== 0x00
-  ) return undefined;
+    buf[start] !== 0x45 ||
+    buf[start + 1] !== 0x78 ||
+    buf[start + 2] !== 0x69 ||
+    buf[start + 3] !== 0x66 ||
+    buf[start + 4] !== 0x00 ||
+    buf[start + 5] !== 0x00
+  )
+    return undefined;
   const tiff = start + 6;
   const little = buf[tiff] === 0x49 && buf[tiff + 1] === 0x49;
   const big = buf[tiff] === 0x4d && buf[tiff + 1] === 0x4d;

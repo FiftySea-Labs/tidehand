@@ -27,9 +27,7 @@ export function FeedbackBundleModal(props: {
   onClose: () => void;
 }) {
   const { tr } = usePreferences();
-  const [category, setCategory] = createSignal<FeedbackCategory>(
-    props.mode === 'run' ? 'model_or_tool' : 'bug',
-  );
+  const [category, setCategory] = createSignal<FeedbackCategory>(props.mode === 'run' ? 'model_or_tool' : 'bug');
   const [note, setNote] = createSignal('');
   const [includeCrashDumps, setIncludeCrashDumps] = createSignal(false);
   const [preview, setPreview] = createSignal<BundlePreview>();
@@ -67,7 +65,11 @@ export function FeedbackBundleModal(props: {
             path: 'manifest.json',
             bytes: 612,
             summary: 'Diagnostic metadata, privacy scope, and collection counts',
-            previewText: JSON.stringify({ diagnosticCode: 'TH-7K4M-9P2Q', mode: props.mode, privacyNotice: 'Sanitized preview' }, null, 2),
+            previewText: JSON.stringify(
+              { diagnosticCode: 'TH-7K4M-9P2Q', mode: props.mode, privacyNotice: 'Sanitized preview' },
+              null,
+              2,
+            ),
           },
           {
             path: 'system-summary.json',
@@ -90,7 +92,8 @@ export function FeedbackBundleModal(props: {
             path: 'logs/runtime.ndjson',
             bytes: 17_268,
             summary: 'Allowlisted model/MCP/tool/stderr log records',
-            previewText: '{"iso":"2026-11-27T23:10:00.000+08:00","level":"info","stream":"runtime","scope":"models:codex","msg":"Preview sample log"}',
+            previewText:
+              '{"iso":"2026-11-27T23:10:00.000+08:00","level":"info","stream":"runtime","scope":"models:codex","msg":"Preview sample log"}',
           },
         ],
       });
@@ -106,7 +109,7 @@ export function FeedbackBundleModal(props: {
         includeCrashDumps: includeCrashDumps(),
       });
       setPreview(next);
-      if (!next.files.some(f => f.path === selectedFile())) {
+      if (!next.files.some((f) => f.path === selectedFile())) {
         setSelectedFile(next.files[0]?.path ?? 'manifest.json');
       }
     } catch (err) {
@@ -123,7 +126,7 @@ export function FeedbackBundleModal(props: {
     },
   );
 
-  const activeFile = () => preview()?.files.find(f => f.path === selectedFile()) ?? preview()?.files[0];
+  const activeFile = () => preview()?.files.find((f) => f.path === selectedFile()) ?? preview()?.files[0];
 
   async function handleExportZip() {
     if (!props.desktop) {
@@ -195,7 +198,9 @@ export function FeedbackBundleModal(props: {
         ...(props.errorRef ? { errorRef: props.errorRef } : {}),
         ...(preview()?.code ? { bundleCode: preview()!.code } : {}),
       });
-      setStatusMessage(tr('Opened prefilled GitHub Issue in your browser.', '已在浏览器中打开预填的 GitHub 反馈页面。'));
+      setStatusMessage(
+        tr('Opened prefilled GitHub Issue in your browser.', '已在浏览器中打开预填的 GitHub 反馈页面。'),
+      );
     } catch (err) {
       setError(err);
     } finally {
@@ -205,15 +210,22 @@ export function FeedbackBundleModal(props: {
 
   return (
     <Modal
-      title={props.mode === 'run'
-        ? tr('Export run diagnostics', '导出本次运行诊断包')
-        : tr('Report issue & export diagnostics', '反馈问题与导出诊断包')}
+      title={
+        props.mode === 'run'
+          ? tr('Export run diagnostics', '导出本次运行诊断包')
+          : tr('Report issue & export diagnostics', '反馈问题与导出诊断包')
+      }
       class="diag-modal"
       onClose={props.onClose}
     >
       <div class="diag-modal-stack">
         <div class="diag-toolbar">
-          <ChoiceGroup label={tr('Issue category', '问题类别')} items={categories()} value={category()} onChange={setCategory} />
+          <ChoiceGroup
+            label={tr('Issue category', '问题类别')}
+            items={categories()}
+            value={category()}
+            onChange={setCategory}
+          />
           <Show when={preview()}>
             {(item) => (
               <span class="diag-badge info">
@@ -240,20 +252,22 @@ export function FeedbackBundleModal(props: {
             <>
               <div class="diag-preview-grid">
                 <div class="diag-file-list" role="listbox" aria-label={tr('Bundle contents', '诊断包文件清单')}>
-                  <For each={item().files}>{(file) => (
-                    <button
-                      type="button"
-                      class="diag-file-item"
-                      aria-current={activeFile()?.path === file.path ? 'true' : undefined}
-                      onClick={() => setSelectedFile(file.path)}
-                    >
-                      <span class="diag-file-item-head">
-                        <span>{file.path}</span>
-                        <span class="diag-file-size">{formatBytes(file.bytes)}</span>
-                      </span>
-                      <span class="diag-file-desc">{file.summary}</span>
-                    </button>
-                  )}</For>
+                  <For each={item().files}>
+                    {(file) => (
+                      <button
+                        type="button"
+                        class="diag-file-item"
+                        aria-current={activeFile()?.path === file.path ? 'true' : undefined}
+                        onClick={() => setSelectedFile(file.path)}
+                      >
+                        <span class="diag-file-item-head">
+                          <span>{file.path}</span>
+                          <span class="diag-file-size">{formatBytes(file.bytes)}</span>
+                        </span>
+                        <span class="diag-file-desc">{file.summary}</span>
+                      </button>
+                    )}
+                  </For>
                 </div>
 
                 <div class="diag-preview-pane">
@@ -299,9 +313,21 @@ export function FeedbackBundleModal(props: {
                   {tr('Automatically excluded for your privacy:', '以下隐私内容永不包含在诊断包中：')}
                 </p>
                 <ul class="diag-exclusions">
-                  <li>{tr('Conversation messages, assistant replies, and BOT memories', '对话正文、助手回复与 BOT 记忆')}</li>
-                  <li>{tr('Workspace source files, attachments, and raw SQLite databases', '工作区源码文件、附件与原始 SQLite 数据库')}</li>
-                  <li>{tr('API keys, OAuth tokens, channel secrets, and local-only traces', 'API Key、OAuth 令牌、渠道密钥及本地临时抓包')}</li>
+                  <li>
+                    {tr('Conversation messages, assistant replies, and BOT memories', '对话正文、助手回复与 BOT 记忆')}
+                  </li>
+                  <li>
+                    {tr(
+                      'Workspace source files, attachments, and raw SQLite databases',
+                      '工作区源码文件、附件与原始 SQLite 数据库',
+                    )}
+                  </li>
+                  <li>
+                    {tr(
+                      'API keys, OAuth tokens, channel secrets, and local-only traces',
+                      'API Key、OAuth 令牌、渠道密钥及本地临时抓包',
+                    )}
+                  </li>
                 </ul>
               </div>
             </>
@@ -309,7 +335,9 @@ export function FeedbackBundleModal(props: {
         </Show>
 
         <div class="diag-modal-footer">
-          <div class="diag-status-note" role="status">{statusMessage()}</div>
+          <div class="diag-status-note" role="status">
+            {statusMessage()}
+          </div>
           <div class="diag-modal-actions">
             <Action icon="copy" disabled={Boolean(working())} onClick={() => void handleCopySummary()}>
               {working() === 'copy' ? tr('Copying…', '复制中…') : tr('Copy summary', '复制摘要')}

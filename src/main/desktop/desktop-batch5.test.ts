@@ -8,11 +8,7 @@ import { HostError, type Item, type Run, type Store } from '../../shared/host';
 import { formatChartValue, parseInlineChartSpec } from '../../shared/inline-chart';
 import { convertVsCodeThemeJson, stripJsoncComments } from '../../shared/vscode-theme';
 import { createAppearanceService } from '../appearance';
-import {
-  createSessionWorktree,
-  listSessionWorktrees,
-  removeSessionWorktree,
-} from '../domains/git-worktrees';
+import { createSessionWorktree, listSessionWorktrees, removeSessionWorktree } from '../domains/git-worktrees';
 import { createTurnChanges } from '../domains/turn-changes';
 import { buildMacPermissionGuidance, createCuaSafetyGuard } from '../integrations/cua-safety';
 
@@ -48,29 +44,33 @@ function createMemoryStore(): Store {
 
 describe('Desktop Batch 5 — Track 1: Inline Native Charts', () => {
   it('parses single-series and multi-series chart specs and rejects invalid input', () => {
-    const bar = parseInlineChartSpec(JSON.stringify({
-      type: 'bar',
-      title: 'Weekly Latency',
-      unit: 'ms',
-      labels: ['Mon', 'Tue', 'Wed'],
-      series: [
-        { name: 'P50', values: [120, 110, 95] },
-        { name: 'P95', values: [340, 290, 260] },
-      ],
-    }));
+    const bar = parseInlineChartSpec(
+      JSON.stringify({
+        type: 'bar',
+        title: 'Weekly Latency',
+        unit: 'ms',
+        labels: ['Mon', 'Tue', 'Wed'],
+        series: [
+          { name: 'P50', values: [120, 110, 95] },
+          { name: 'P95', values: [340, 290, 260] },
+        ],
+      }),
+    );
     assert.ok(bar);
     assert.equal(bar.type, 'bar');
     assert.equal(bar.series.length, 2);
     assert.deepEqual(bar.series[0]?.values, [120, 110, 95]);
 
-    const donut = parseInlineChartSpec(JSON.stringify({
-      type: 'donut',
-      title: 'Token Share',
-      data: [
-        { label: 'Input', value: 6200 },
-        { label: 'Output', value: 1800 },
-      ],
-    }));
+    const donut = parseInlineChartSpec(
+      JSON.stringify({
+        type: 'donut',
+        title: 'Token Share',
+        data: [
+          { label: 'Input', value: 6200 },
+          { label: 'Output', value: 1800 },
+        ],
+      }),
+    );
     assert.ok(donut);
     assert.equal(donut.type, 'donut');
     assert.deepEqual(donut.labels, ['Input', 'Output']);
@@ -184,9 +184,12 @@ describe('Desktop Batch 5 — Track 3: Hunk-Level Undo & Git Worktree Isolation'
 
       // External edit conflicting with remaining hunk should throw TURN_CHANGE_CONFLICT.
       writeFileSync(targetFile, diskAfter.replace('line-22-changed', 'external-conflict'), 'utf8');
-      assert.throws(() => tc.revertHunk('bot-1', 'sess-1', summary.id, 'notes.txt', 0), (err) => {
-        return err instanceof HostError && err.code === 'TURN_CHANGE_CONFLICT';
-      });
+      assert.throws(
+        () => tc.revertHunk('bot-1', 'sess-1', summary.id, 'notes.txt', 0),
+        (err) => {
+          return err instanceof HostError && err.code === 'TURN_CHANGE_CONFLICT';
+        },
+      );
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -251,7 +254,9 @@ describe('Desktop Batch 5 — Track 4: CUA Safety Guard & macOS Permission Guida
 
     const guard = createCuaSafetyGuard({
       acquireDisplayWakeLock: () => ++acquires,
-      releaseDisplayWakeLock: () => { releases++; },
+      releaseDisplayWakeLock: () => {
+        releases++;
+      },
       getCursorPoint: () => cursor,
       yieldThresholdPx: 20,
     });
@@ -277,7 +282,10 @@ describe('Desktop Batch 5 — Track 4: CUA Safety Guard & macOS Permission Guida
 
     // After yield reset, thrown error still releases display wake lock.
     await assert.rejects(
-      () => guard.runGuarded(true, async () => { throw new Error('boom'); }),
+      () =>
+        guard.runGuarded(true, async () => {
+          throw new Error('boom');
+        }),
       /boom/,
     );
     assert.equal(guard.getActiveCount(), 0);

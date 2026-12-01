@@ -83,7 +83,7 @@ export function AppCatalogConnectModal(props: {
         name: serverName,
         url: props.entry.url,
         authKind: props.entry.authKind,
-        oauthClientId: props.entry.authKind === 'oauth' ? (clientId().trim() || undefined) : undefined,
+        oauthClientId: props.entry.authKind === 'oauth' ? clientId().trim() || undefined : undefined,
         ...(Object.keys(secretHeaders).length ? { secretHeaders } : {}),
       });
 
@@ -102,12 +102,16 @@ export function AppCatalogConnectModal(props: {
         stopPolling();
         pollTimer = setInterval(async () => {
           try {
-            const status = await invoke<{ oauthStatus: string; oauthLastError?: string }>('tools.oauthStatus', { serverId: saved.id });
+            const status = await invoke<{ oauthStatus: string; oauthLastError?: string }>('tools.oauthStatus', {
+              serverId: saved.id,
+            });
             if (status.oauthStatus === 'signed_in') {
               stopPolling();
               const latest = (await invoke<McpServer[]>('tools.list')).find((item) => item.id === saved.id);
               if (latest) {
-                await invoke('tools.testConnection', { serverId: latest.id, expectedVersion: latest.version }).catch(() => {});
+                await invoke('tools.testConnection', { serverId: latest.id, expectedVersion: latest.version }).catch(
+                  () => {},
+                );
               }
               setWaitingOAuth(false);
               props.onConnected();
@@ -142,7 +146,13 @@ export function AppCatalogConnectModal(props: {
   }
 
   return (
-    <Modal title={tr(`Connect ${displayName()}`, `连接 ${displayName()}`)} onClose={() => { void cancelOAuth(); props.onClose(); }}>
+    <Modal
+      title={tr(`Connect ${displayName()}`, `连接 ${displayName()}`)}
+      onClose={() => {
+        void cancelOAuth();
+        props.onClose();
+      }}
+    >
       <div class="app-connect-body">
         <p class="muted">{language() === 'zh-CN' ? props.entry.taglineZh : props.entry.tagline}</p>
 
@@ -177,7 +187,9 @@ export function AppCatalogConnectModal(props: {
               onInput={setClientId}
               placeholder={tr('Leave empty when server supports dynamic registration', '服务端支持自动注册时可留空')}
             />
-            <p class="muted">{tr('Callback URL: http://127.0.0.1:28417/callback', '回调地址：http://127.0.0.1:28417/callback')}</p>
+            <p class="muted">
+              {tr('Callback URL: http://127.0.0.1:28417/callback', '回调地址：http://127.0.0.1:28417/callback')}
+            </p>
           </details>
         </Show>
 
@@ -196,9 +208,16 @@ export function AppCatalogConnectModal(props: {
 
         <Show when={waitingOAuth()}>
           <div class="app-connect-note">
-            <p>{tr('Finish signing in with your browser. TideHand will complete the connection automatically.', '请在浏览器中完成登录授权，搭把手会自动完成连接。')}</p>
+            <p>
+              {tr(
+                'Finish signing in with your browser. TideHand will complete the connection automatically.',
+                '请在浏览器中完成登录授权，搭把手会自动完成连接。',
+              )}
+            </p>
             <div class="live-actions">
-              <Action onClick={() => void openExternalUrl(authorizeUrl())}>{tr('Open sign-in page again', '重新打开登录页')}</Action>
+              <Action onClick={() => void openExternalUrl(authorizeUrl())}>
+                {tr('Open sign-in page again', '重新打开登录页')}
+              </Action>
               <Action onClick={() => void cancelOAuth()}>{tr('Cancel', '取消')}</Action>
             </div>
           </div>
@@ -213,7 +232,11 @@ export function AppCatalogConnectModal(props: {
           <Show when={!waitingOAuth()}>
             <Action
               primary
-              disabled={busy() || (props.entry.authKind === 'headers' && !credential().trim()) || (props.entry.command === 'npx' && !props.runtimes.npx)}
+              disabled={
+                busy() ||
+                (props.entry.authKind === 'headers' && !credential().trim()) ||
+                (props.entry.command === 'npx' && !props.runtimes.npx)
+              }
               onClick={() => void handleConnect()}
             >
               {busy()

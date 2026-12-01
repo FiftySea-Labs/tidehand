@@ -1,19 +1,12 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import {
-  WorkspaceFrameCache,
-  type EffectiveAclView,
-  type KeyValueStorage,
-} from '@tidehand/remote-protocol';
+import { WorkspaceFrameCache, type EffectiveAclView, type KeyValueStorage } from '@tidehand/remote-protocol';
 import type { PairedHostCredential } from '@tidehand/remote-client';
 import type { SecretBackend } from '../desktop/secret-cache';
 
 export const REMOTE_CLIENT_SECRET_PREFIX = 'remote-client-host-';
 
-export type RemoteStartupTarget =
-  | { mode: 'local' }
-  | { mode: 'last_used' }
-  | { mode: 'host'; hostId: string };
+export type RemoteStartupTarget = { mode: 'local' } | { mode: 'last_used' } | { mode: 'host'; hostId: string };
 
 export interface StoredRemoteHostIndexEntry {
   hostId: string;
@@ -76,10 +69,7 @@ export function createMemoryRemoteClientSecretVault(): RemoteClientSecretVault {
  * OS-keychain-backed secret vault stored in `<userData>/remote-client-secrets.json` (0600),
  * completely isolated from the local host's `workspace.sqlite` (AC-M19-5).
  */
-export function createFileEncryptedSecretVault(
-  userDataDir: string,
-  backend: SecretBackend,
-): RemoteClientSecretVault {
+export function createFileEncryptedSecretVault(userDataDir: string, backend: SecretBackend): RemoteClientSecretVault {
   const filePath = join(userDataDir, 'remote-client-secrets.json');
   const cache = new Map<string, { ciphertext: string; plaintext: string }>();
 
@@ -245,7 +235,12 @@ export function createDesktopRemoteClientStorage(
   function normalizeStoredHost(entry: StoredRemoteHostIndexEntry): StoredRemoteHostIndexEntry {
     const acl = entry.lastEffectiveAcl as unknown as Record<string, unknown> | undefined;
     if (!acl || typeof acl !== 'object') return entry;
-    if (acl.flowModes === undefined && acl.taskModes && typeof acl.taskModes === 'object' && !Array.isArray(acl.taskModes)) {
+    if (
+      acl.flowModes === undefined &&
+      acl.taskModes &&
+      typeof acl.taskModes === 'object' &&
+      !Array.isArray(acl.taskModes)
+    ) {
       const nextAcl: Record<string, unknown> = { ...acl, flowModes: acl.taskModes };
       delete nextAcl.taskModes;
       return {
@@ -262,15 +257,14 @@ export function createDesktopRemoteClientStorage(
       const parsed = JSON.parse(readFileSync(stateFilePath, 'utf8')) as Partial<RemoteClientPersistedState>;
       const hosts = Array.isArray(parsed.hosts)
         ? parsed.hosts
-            .filter(
-              (h): h is StoredRemoteHostIndexEntry =>
-                Boolean(
-                  h &&
-                    typeof h === 'object' &&
-                    typeof h.hostId === 'string' &&
-                    typeof h.hostPubKey === 'string' &&
-                    typeof h.deviceId === 'string',
-                ),
+            .filter((h): h is StoredRemoteHostIndexEntry =>
+              Boolean(
+                h &&
+                  typeof h === 'object' &&
+                  typeof h.hostId === 'string' &&
+                  typeof h.hostPubKey === 'string' &&
+                  typeof h.deviceId === 'string',
+              ),
             )
             .map(normalizeStoredHost)
         : [];

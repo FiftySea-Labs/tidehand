@@ -147,8 +147,7 @@ export function createMobileUpdateService(options: MobileUpdateServiceOptions) {
       preferences: { ...preferences },
       checking,
       lastCheckedAt,
-      pendingUpdate:
-        pendingUpdate && pendingUpdate.id === preferences.dismissedUpdateId ? null : pendingUpdate,
+      pendingUpdate: pendingUpdate && pendingUpdate.id === preferences.dismissedUpdateId ? null : pendingUpdate,
       errorMessage,
     };
   }
@@ -169,10 +168,7 @@ export function createMobileUpdateService(options: MobileUpdateServiceOptions) {
   function resolvePolicyBaseUrl(): string | null {
     if (preferences.sourceMode === 'disabled') return null;
     if (preferences.sourceMode === 'custom') {
-      const checked = validateMobileHttpsBaseUrl(
-        preferences.customPolicyBaseUrl ?? '',
-        options.allowLoopbackHttp,
-      );
+      const checked = validateMobileHttpsBaseUrl(preferences.customPolicyBaseUrl ?? '', options.allowLoopbackHttp);
       return checked.ok ? checked.url : null;
     }
     if (!options.officialPolicyBaseUrl) return null;
@@ -232,11 +228,7 @@ export function createMobileUpdateService(options: MobileUpdateServiceOptions) {
         clearForcedUpdate(rev);
       }
 
-      if (
-        !pendingUpdate &&
-        installUrl &&
-        compareRemoteVersion(surface.latestVersion, options.appVersion) > 0
-      ) {
+      if (!pendingUpdate && installUrl && compareRemoteVersion(surface.latestVersion, options.appVersion) > 0) {
         pendingUpdate = {
           kind: 'store_available',
           id: `store:${surface.latestVersion}`,

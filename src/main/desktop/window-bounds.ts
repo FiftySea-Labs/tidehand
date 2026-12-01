@@ -46,7 +46,7 @@ export function resolveWindowBounds(
 ): ResolvedWindowBounds {
   const bestMatch = stored
     ? workAreas
-        .map(workArea => ({ workArea, overlap: intersectionArea(stored, workArea) }))
+        .map((workArea) => ({ workArea, overlap: intersectionArea(stored, workArea) }))
         .sort((left, right) => right.overlap - left.overlap)[0]
     : undefined;
   const restorePosition = Boolean(bestMatch && bestMatch.overlap > 0);
@@ -83,10 +83,16 @@ export function readStoredWindowBounds(filePath: string): StoredWindowBounds | n
     const parsed = JSON.parse(readFileSync(filePath, 'utf8')) as Record<string, unknown>;
     if (
       parsed.version !== 1 ||
-      typeof parsed.x !== 'number' || !Number.isFinite(parsed.x) ||
-      typeof parsed.y !== 'number' || !Number.isFinite(parsed.y) ||
-      typeof parsed.width !== 'number' || !Number.isFinite(parsed.width) || parsed.width <= 0 ||
-      typeof parsed.height !== 'number' || !Number.isFinite(parsed.height) || parsed.height <= 0
+      typeof parsed.x !== 'number' ||
+      !Number.isFinite(parsed.x) ||
+      typeof parsed.y !== 'number' ||
+      !Number.isFinite(parsed.y) ||
+      typeof parsed.width !== 'number' ||
+      !Number.isFinite(parsed.width) ||
+      parsed.width <= 0 ||
+      typeof parsed.height !== 'number' ||
+      !Number.isFinite(parsed.height) ||
+      parsed.height <= 0
     ) {
       return null;
     }

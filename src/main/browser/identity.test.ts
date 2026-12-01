@@ -150,10 +150,7 @@ test('browserHighEntropyClientHints and BrowserHintRequests scope Accept-CH stri
     tracker.requested('https://fonts.gstatic.com/s/roboto.woff2', 'https://accounts.google.com/ServiceLogin'),
     undefined,
   );
-  equal(
-    tracker.requested('https://accounts.google.com/ServiceLogin', 'https://example.com/'),
-    undefined,
-  );
+  equal(tracker.requested('https://accounts.google.com/ServiceLogin', 'https://example.com/'), undefined);
 
   // Empty Accept-CH clears previously stored hints for that origin.
   tracker.note('https://accounts.google.com/ServiceLogin', { 'accept-ch': [''] });

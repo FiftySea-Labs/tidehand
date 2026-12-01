@@ -118,9 +118,7 @@ export function partitionMobileRoster(params: {
     groupedSections.push({ group, items });
   }
 
-  const ungroupedEntries = regularEntries.filter(
-    (entry) => !entry.groupId || !validGroupIds.has(entry.groupId),
-  );
+  const ungroupedEntries = regularEntries.filter((entry) => !entry.groupId || !validGroupIds.has(entry.groupId));
 
   return {
     allEntries,

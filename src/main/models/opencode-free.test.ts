@@ -27,15 +27,22 @@ function memoryStore(): Store {
   return {
     get: <T extends Item>(name: string, id: string) => structuredClone(table(name).get(id)) as T | undefined,
     list: <T extends Item>(name: string) => structuredClone([...table(name).values()]) as T[],
-    put: <T extends Item>(name: string, item: T) => { table(name).set(item.id, structuredClone(item)); return item; },
-    remove: (name, id) => { table(name).delete(id); },
-    transaction: write => write(),
+    put: <T extends Item>(name: string, item: T) => {
+      table(name).set(item.id, structuredClone(item));
+      return item;
+    },
+    remove: (name, id) => {
+      table(name).delete(id);
+    },
+    transaction: (write) => write(),
   };
 }
 
 async function createFakeOpenCodeCli(dir: string): Promise<string> {
   const fakeCli = join(dir, 'fake-opencode');
-  await writeFile(fakeCli, `#!/usr/bin/env node
+  await writeFile(
+    fakeCli,
+    `#!/usr/bin/env node
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 
@@ -137,7 +144,8 @@ lines.on('line', async line => {
     return send({ jsonrpc: '2.0', id: frame.id, result: { stopReason: 'end_turn' } });
   }
 });
-`);
+`,
+  );
   await chmod(fakeCli, 0o755);
   return fakeCli;
 }
@@ -156,7 +164,10 @@ test('opencode model helpers classify free Zen vs paid Zen/Go models and sort re
   assert.equal(isFreeOpenCodeModel('opencode-go/glm-5'), false);
   assert.equal(isFreeOpenCodeModel('openai/gpt-5-free'), false);
   // Fallback models must match live catalog and not invent unsupported effort suffixes.
-  assert.equal(OPENCODE_FREE_FALLBACK_MODELS.every(item => !item.efforts), true);
+  assert.equal(
+    OPENCODE_FREE_FALLBACK_MODELS.every((item) => !item.efforts),
+    true,
+  );
 
   const sorted = sortOpenCodeModels([
     { modelId: 'opencode/claude-opus-4-6', name: 'Claude Opus 4.6' },
@@ -164,12 +175,10 @@ test('opencode model helpers classify free Zen vs paid Zen/Go models and sort re
     { modelId: 'opencode/big-pickle', name: 'Big Pickle' },
     { modelId: 'opencode/beam-free', name: 'Beam Free' },
   ]);
-  assert.deepEqual(sorted.map(item => item.modelId), [
-    'opencode/beam-free',
-    'opencode/big-pickle',
-    'opencode/minimax-m2.5-free',
-    'opencode/claude-opus-4-6',
-  ]);
+  assert.deepEqual(
+    sorted.map((item) => item.modelId),
+    ['opencode/beam-free', 'opencode/big-pickle', 'opencode/minimax-m2.5-free', 'opencode/claude-opus-4-6'],
+  );
 });
 
 test('classifyOpenCodePromptError maps free-limit, region, go-quota, auth, and 429 failures', () => {
@@ -185,18 +194,12 @@ test('classifyOpenCodePromptError maps free-limit, region, go-quota, auth, and 4
     classifyOpenCodePromptError('GoUsageLimitError: monthly budget exhausted')?.code,
     'MODEL_QUOTA_EXHAUSTED',
   );
-  assert.equal(
-    classifyOpenCodePromptError('ACP -32000: invalid API key')?.code,
-    'MODEL_AUTH_FAILED',
-  );
-  assert.equal(
-    classifyOpenCodePromptError('HTTP 429 too many requests')?.code,
-    'MODEL_RATE_LIMITED',
-  );
+  assert.equal(classifyOpenCodePromptError('ACP -32000: invalid API key')?.code, 'MODEL_AUTH_FAILED');
+  assert.equal(classifyOpenCodePromptError('HTTP 429 too many requests')?.code, 'MODEL_RATE_LIMITED');
   assert.equal(classifyOpenCodePromptError('random internal error').code, 'MODEL_PROVIDER_FAILED');
 });
 
-test('OpenCode runtime supports anonymous free catalog/run, blocks paid models without key, strips inherited OPENCODE_API_KEY, and enforces 96-tool cap', async t => {
+test('OpenCode runtime supports anonymous free catalog/run, blocks paid models without key, strips inherited OPENCODE_API_KEY, and enforces 96-tool cap', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'tidehand-opencode-free-'));
   const processes = new ChildProcesses();
   const previousEnvKey = process.env.OPENCODE_API_KEY;
@@ -227,16 +230,21 @@ test('OpenCode runtime supports anonymous free catalog/run, blocks paid models w
 
   // 1. Catalog in free mode filters out paid Zen/Go models and sorts recommended free models first.
   const freeCatalog = await opencode.catalog!(freeConnection, {});
-  assert.deepEqual(freeCatalog.map(item => item.modelId), [
-    'opencode/beam-free',
-    'opencode/big-pickle',
-    'opencode/minimax-m2.5-free',
-  ]);
+  assert.deepEqual(
+    freeCatalog.map((item) => item.modelId),
+    ['opencode/beam-free', 'opencode/big-pickle', 'opencode/minimax-m2.5-free'],
+  );
 
   // 2. Catalog with an API key includes paid Zen and Go models too.
   const paidCatalog = await opencode.catalog!({ ...freeConnection, authMode: 'api-key' }, { apiKey: 'oc-live-key' });
-  assert.equal(paidCatalog.some(item => item.modelId === 'opencode/claude-opus-4-6'), true);
-  assert.equal(paidCatalog.some(item => item.modelId === 'opencode-go/glm-5'), true);
+  assert.equal(
+    paidCatalog.some((item) => item.modelId === 'opencode/claude-opus-4-6'),
+    true,
+  );
+  assert.equal(
+    paidCatalog.some((item) => item.modelId === 'opencode-go/glm-5'),
+    true,
+  );
 
   // 3. Running a free model works with empty credentials, blanks inherited OPENCODE_API_KEY,
   //    isolates XDG_CONFIG_HOME, and never appends `/effort` to the model ID.
@@ -368,7 +376,8 @@ test('OpenCode runtime supports anonymous free catalog/run, blocks paid models w
 test('models.connectFreeOpenCode is idempotent, falls back on transient catalog error, ranks lowest in automatic default, and upgrades cleanly to API key', async () => {
   const store = memoryStore();
   const protectedValues = new Map<string, string>();
-  let catalogBehavior: 'live' | 'transient-error' | 'runtime-missing' | 'runtime-cancelled' | 'runtime-verify-failed' = 'live';
+  let catalogBehavior: 'live' | 'transient-error' | 'runtime-missing' | 'runtime-cancelled' | 'runtime-verify-failed' =
+    'live';
   let catalogCalls = 0;
 
   const fakeOpenCodeRuntime: Runtime = {
@@ -379,7 +388,7 @@ test('models.connectFreeOpenCode is idempotent, falls back on transient catalog 
       if (catalogBehavior === 'runtime-cancelled') throw new HostError('MODEL_RUNTIME_CANCELLED');
       if (catalogBehavior === 'runtime-verify-failed') throw new HostError('MODEL_RUNTIME_VERIFICATION_FAILED');
       if (catalogBehavior === 'transient-error') throw new Error('temporary network hiccup');
-      await new Promise(resolve => setTimeout(resolve, 25));
+      await new Promise((resolve) => setTimeout(resolve, 25));
       return [
         { modelId: 'opencode/beam-free', name: 'Beam Free' },
         { modelId: 'opencode/big-pickle', name: 'Big Pickle' },
@@ -399,15 +408,23 @@ test('models.connectFreeOpenCode is idempotent, falls back on transient catalog 
     },
   };
 
-  const models = createModels(store, {
-    get: async id => protectedValues.get(id),
-    set: async (id, value) => { protectedValues.set(id, value); },
-    remove: async id => { protectedValues.delete(id); },
-  }, {
-    runtimes: { opencode: fakeOpenCodeRuntime, pi: fakePiRuntime },
-  });
+  const models = createModels(
+    store,
+    {
+      get: async (id) => protectedValues.get(id),
+      set: async (id, value) => {
+        protectedValues.set(id, value);
+      },
+      remove: async (id) => {
+        protectedValues.delete(id);
+      },
+    },
+    {
+      runtimes: { opencode: fakeOpenCodeRuntime, pi: fakePiRuntime },
+    },
+  );
   const api = async <T = Data>(command: string, input: Data = {}): Promise<T> =>
-    await models.handlers['models.' + command](input) as T;
+    (await models.handlers['models.' + command](input)) as T;
 
   // 1. Propagates MODEL_RUNTIME_* errors cleanly when runtime is missing, cancelled, or fails verification.
   catalogBehavior = 'runtime-missing';
@@ -430,8 +447,12 @@ test('models.connectFreeOpenCode is idempotent, falls back on transient catalog 
   catalogBehavior = 'live';
   catalogCalls = 0;
   const [first, concurrent] = await Promise.all([
-    api<{ id: string; version: number; authMode?: string; hasCredential?: boolean; catalogStatus?: string }>('connectFreeOpenCode'),
-    api<{ id: string; version: number; authMode?: string; hasCredential?: boolean; catalogStatus?: string }>('connectFreeOpenCode'),
+    api<{ id: string; version: number; authMode?: string; hasCredential?: boolean; catalogStatus?: string }>(
+      'connectFreeOpenCode',
+    ),
+    api<{ id: string; version: number; authMode?: string; hasCredential?: boolean; catalogStatus?: string }>(
+      'connectFreeOpenCode',
+    ),
   ]);
   assert.equal(catalogCalls, 1);
   assert.equal(concurrent.id, first.id);
@@ -440,7 +461,7 @@ test('models.connectFreeOpenCode is idempotent, falls back on transient catalog 
   assert.equal(first.catalogStatus, 'passed');
   assert.equal(protectedValues.size, 0);
   const catalogLive = await api<{ models: Array<{ connectionId: string; id: string }> }>('list');
-  assert.equal(catalogLive.models.filter(item => item.connectionId === first.id).length, 2);
+  assert.equal(catalogLive.models.filter((item) => item.connectionId === first.id).length, 2);
 
   // 3. Re-invoking is idempotent, falls back to curated free list on transient catalog failure,
   //    and keeps catalogStatus explicitly unverified.
@@ -449,24 +470,72 @@ test('models.connectFreeOpenCode is idempotent, falls back on transient catalog 
   assert.equal(second.id, first.id);
   assert.equal(second.catalogStatus, 'unverified');
   const catalogFallback = await api<{ models: Array<{ connectionId: string; id: string }> }>('list');
-  assert.equal(catalogFallback.models.filter(item => item.connectionId === first.id).length, OPENCODE_FREE_FALLBACK_MODELS.length);
+  assert.equal(
+    catalogFallback.models.filter((item) => item.connectionId === first.id).length,
+    OPENCODE_FREE_FALLBACK_MODELS.length,
+  );
 
   // 4. Quota probing is disabled for key-less free connections AND custom baseUrl OpenCode connections.
   assert.equal(supportsConnectionQuota({ kind: 'opencode', presetId: 'opencode', authMode: 'free' }), false);
-  assert.equal(supportsConnectionQuota({ kind: 'opencode', presetId: 'opencode', authMode: 'api-key', secretId: 'model-1', baseUrl: 'https://gateway.example.com/v1' }), false);
-  assert.equal(supportsConnectionQuota({ kind: 'opencode', presetId: 'opencode', authMode: 'api-key', secretId: 'model-1' }), true);
+  assert.equal(
+    supportsConnectionQuota({
+      kind: 'opencode',
+      presetId: 'opencode',
+      authMode: 'api-key',
+      secretId: 'model-1',
+      baseUrl: 'https://gateway.example.com/v1',
+    }),
+    false,
+  );
+  assert.equal(
+    supportsConnectionQuota({ kind: 'opencode', presetId: 'opencode', authMode: 'api-key', secretId: 'model-1' }),
+    true,
+  );
   let quotaFetchCalled = false;
-  const guardedFetch = (async () => { quotaFetchCalled = true; return new Response('{}'); }) as unknown as typeof fetch;
-  assert.equal(await readExternalConnectionQuota(
-    { id: 'c1', version: 1, name: 'Free', kind: 'opencode', presetId: 'opencode', authMode: 'free', enabled: true, identityEpoch: 1, configStatus: 'passed', catalogStatus: 'passed', authStatus: 'passed' },
-    {},
-    guardedFetch,
-  ), null);
-  assert.equal(await readExternalConnectionQuota(
-    { id: 'c2', version: 1, name: 'Custom GW', kind: 'opencode', baseUrl: 'https://gateway.example.com/v1', secretId: 'sec-1', enabled: true, identityEpoch: 1, configStatus: 'passed', catalogStatus: 'passed', authStatus: 'passed' },
-    { apiKey: 'sk-third-party' },
-    guardedFetch,
-  ), null);
+  const guardedFetch = (async () => {
+    quotaFetchCalled = true;
+    return new Response('{}');
+  }) as unknown as typeof fetch;
+  assert.equal(
+    await readExternalConnectionQuota(
+      {
+        id: 'c1',
+        version: 1,
+        name: 'Free',
+        kind: 'opencode',
+        presetId: 'opencode',
+        authMode: 'free',
+        enabled: true,
+        identityEpoch: 1,
+        configStatus: 'passed',
+        catalogStatus: 'passed',
+        authStatus: 'passed',
+      },
+      {},
+      guardedFetch,
+    ),
+    null,
+  );
+  assert.equal(
+    await readExternalConnectionQuota(
+      {
+        id: 'c2',
+        version: 1,
+        name: 'Custom GW',
+        kind: 'opencode',
+        baseUrl: 'https://gateway.example.com/v1',
+        secretId: 'sec-1',
+        enabled: true,
+        identityEpoch: 1,
+        configStatus: 'passed',
+        catalogStatus: 'passed',
+        authStatus: 'passed',
+      },
+      { apiKey: 'sk-third-party' },
+      guardedFetch,
+    ),
+    null,
+  );
   assert.equal(quotaFetchCalled, false);
 
   // 5. Automatic default picks OpenCode Free when it is the only connection,
@@ -486,7 +555,13 @@ test('models.connectFreeOpenCode is idempotent, falls back on transient catalog 
   assert.equal(catalogAfter.selection?.connectionId, piConn.id);
 
   // 6. Adding an API key upgrades authMode from free -> api-key; clearing credentials reverts to free.
-  const upgraded = await api<{ id: string; version: number; authMode?: string; accountLabel?: string; hasCredential?: boolean }>('saveConnection', {
+  const upgraded = await api<{
+    id: string;
+    version: number;
+    authMode?: string;
+    accountLabel?: string;
+    hasCredential?: boolean;
+  }>('saveConnection', {
     id: first.id,
     expectedVersion: second.version,
     kind: 'opencode',
@@ -497,7 +572,13 @@ test('models.connectFreeOpenCode is idempotent, falls back on transient catalog 
   assert.equal(upgraded.accountLabel, 'OpenCode API Key');
   assert.equal(upgraded.hasCredential, true);
 
-  const reverted = await api<{ id: string; version: number; authMode?: string; accountLabel?: string; hasCredential?: boolean }>('saveConnection', {
+  const reverted = await api<{
+    id: string;
+    version: number;
+    authMode?: string;
+    accountLabel?: string;
+    hasCredential?: boolean;
+  }>('saveConnection', {
     id: upgraded.id,
     expectedVersion: upgraded.version,
     kind: 'opencode',
@@ -509,7 +590,13 @@ test('models.connectFreeOpenCode is idempotent, falls back on transient catalog 
   assert.equal(reverted.hasCredential, false);
 
   // 7. Configuring a custom baseUrl on a free OpenCode connection clears authMode & free accountLabel.
-  const customEndpoint = await api<{ id: string; version: number; authMode?: string; accountLabel?: string; baseUrl?: string }>('saveConnection', {
+  const customEndpoint = await api<{
+    id: string;
+    version: number;
+    authMode?: string;
+    accountLabel?: string;
+    baseUrl?: string;
+  }>('saveConnection', {
     id: reverted.id,
     expectedVersion: reverted.version,
     kind: 'opencode',

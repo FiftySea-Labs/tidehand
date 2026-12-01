@@ -30,7 +30,7 @@ function safeImageUrl(raw: unknown): string | undefined {
 function formatSummaryValue(value: unknown): string {
   if (typeof value === 'string') return value;
   if (Array.isArray(value)) {
-    const clean = value.filter(item => item !== undefined && item !== null && item !== '').map(String);
+    const clean = value.filter((item) => item !== undefined && item !== null && item !== '').map(String);
     return clean.length === 1 ? clean[0]! : clean.join(', ');
   }
   return JSON.stringify(value);
@@ -67,7 +67,10 @@ export function A2uiCard(props: {
   const [validationError, setValidationError] = createSignal<string>();
   let initializedBlockId: string | undefined;
 
-  function hydrateModel(initial: Record<string, unknown>, submittedValues?: Record<string, unknown>): Record<string, unknown> {
+  function hydrateModel(
+    initial: Record<string, unknown>,
+    submittedValues?: Record<string, unknown>,
+  ): Record<string, unknown> {
     let next = structuredClone(initial);
     if (submittedValues) {
       for (const [key, value] of Object.entries(submittedValues)) {
@@ -86,7 +89,7 @@ export function A2uiCard(props: {
         setModel(hydrateModel(initial, persisted?.values));
         setValidationError(undefined);
       } else if (persisted?.values) {
-        setModel(current => hydrateModel(current, persisted.values));
+        setModel((current) => hydrateModel(current, persisted.values));
       }
     },
   );
@@ -96,7 +99,7 @@ export function A2uiCard(props: {
   function updateField(path: string | undefined, value: unknown) {
     if (!path || locked()) return;
     setValidationError(undefined);
-    setModel(current => setPointer(current, path, value));
+    setModel((current) => setPointer(current, path, value));
   }
 
   function findMissingRequiredLabels(): string[] {
@@ -107,7 +110,8 @@ export function A2uiCard(props: {
       let spec: unknown;
       if (node.type === 'TextField') spec = node.props.text ?? node.props.value;
       else if (node.type === 'DateTimeInput') spec = node.props.value;
-      else if (node.type === 'MultipleChoice' || node.type === 'ChoicePicker') spec = node.props.selections ?? node.props.value;
+      else if (node.type === 'MultipleChoice' || node.type === 'ChoicePicker')
+        spec = node.props.selections ?? node.props.value;
       else continue;
       const val = resolveBoundValue(spec, currentModel);
       if (isEmptyFieldValue(val)) {
@@ -130,9 +134,10 @@ export function A2uiCard(props: {
       }
     }
     setValidationError(undefined);
-    const rawAction = node.props.action && typeof node.props.action === 'object'
-      ? node.props.action as Data
-      : { name: typeof node.props.action === 'string' ? node.props.action : node.id };
+    const rawAction =
+      node.props.action && typeof node.props.action === 'object'
+        ? (node.props.action as Data)
+        : { name: typeof node.props.action === 'string' ? node.props.action : node.id };
     const payload = resolveActionPayload(rawAction, surface().surfaceId, node.id, model());
     const summary = summarizeAction(payload);
     setSubmitted({ name: payload.name, submittedAt: Date.now(), summary });
@@ -191,11 +196,7 @@ export function A2uiCard(props: {
     if (kind === 'Image') {
       const src = () => safeImageUrl(resolveBoundValue(p.url ?? p.src, model()));
       const alt = () => String(resolveBoundValue(p.alt, model()) ?? '');
-      return (
-        <Show when={src()}>{(url) => (
-          <RemoteImageGate class="a2ui-image" src={url()} alt={alt()} />
-        )}</Show>
-      );
+      return <Show when={src()}>{(url) => <RemoteImageGate class="a2ui-image" src={url()} alt={alt()} />}</Show>;
     }
 
     if (kind === 'TextField') {
@@ -207,17 +208,27 @@ export function A2uiCard(props: {
       return (
         <label class="a2ui-field">
           <Show when={label()}>
-            <span>{label()}<Show when={p.required === true}><em class="a2ui-required" aria-hidden="true">*</em></Show></span>
+            <span>
+              {label()}
+              <Show when={p.required === true}>
+                <em class="a2ui-required" aria-hidden="true">
+                  *
+                </em>
+              </Show>
+            </span>
           </Show>
-          <Show when={multiline} fallback={
-            <input
-              type={p.textFieldType === 'number' ? 'number' : 'text'}
-              value={val()}
-              placeholder={placeholder()}
-              disabled={locked()}
-              onInput={(e) => updateField(path, e.currentTarget.value)}
-            />
-          }>
+          <Show
+            when={multiline}
+            fallback={
+              <input
+                type={p.textFieldType === 'number' ? 'number' : 'text'}
+                value={val()}
+                placeholder={placeholder()}
+                disabled={locked()}
+                onInput={(e) => updateField(path, e.currentTarget.value)}
+              />
+            }
+          >
             <textarea
               rows={3}
               value={val()}
@@ -238,7 +249,14 @@ export function A2uiCard(props: {
       return (
         <label class="a2ui-field">
           <Show when={label()}>
-            <span>{label()}<Show when={p.required === true}><em class="a2ui-required" aria-hidden="true">*</em></Show></span>
+            <span>
+              {label()}
+              <Show when={p.required === true}>
+                <em class="a2ui-required" aria-hidden="true">
+                  *
+                </em>
+              </Show>
+            </span>
           </Show>
           <input
             type={inputType}
@@ -294,12 +312,15 @@ export function A2uiCard(props: {
     if (kind === 'MultipleChoice' || kind === 'ChoicePicker') {
       const label = () => String(resolveBoundValue(p.label ?? p.description, model()) ?? '');
       const path = extractBindingPath(p.selections ?? p.value) ?? `/fields/${node.id}`;
-      const multi = (typeof p.maxAllowedSelections === 'number' && p.maxAllowedSelections > 1) || p.variant === 'multipleSelection';
+      const multi =
+        (typeof p.maxAllowedSelections === 'number' && p.maxAllowedSelections > 1) || p.variant === 'multipleSelection';
       const options = Array.isArray(p.options)
-        ? (p.options as Data[]).map(opt => ({
-          value: String(opt.value ?? ''),
-          label: String(resolveBoundValue(opt.label, model()) ?? opt.value ?? ''),
-        })).filter(opt => opt.value)
+        ? (p.options as Data[])
+            .map((opt) => ({
+              value: String(opt.value ?? ''),
+              label: String(resolveBoundValue(opt.label, model()) ?? opt.value ?? ''),
+            }))
+            .filter((opt) => opt.value)
         : [];
       const current = () => {
         const raw = resolveBoundValue(p.selections ?? p.value, model());
@@ -323,24 +344,35 @@ export function A2uiCard(props: {
       return (
         <div class="a2ui-field">
           <Show when={label()}>
-            <span>{label()}<Show when={p.required === true}><em class="a2ui-required" aria-hidden="true">*</em></Show></span>
+            <span>
+              {label()}
+              <Show when={p.required === true}>
+                <em class="a2ui-required" aria-hidden="true">
+                  *
+                </em>
+              </Show>
+            </span>
           </Show>
           <div class="a2ui-choices" role="group">
-            <For each={options}>{(opt) => {
-              const selected = () => current().includes(opt.value);
-              return (
-                <button
-                  type="button"
-                  class={['a2ui-choice-chip', { 'is-selected': selected() }]}
-                  aria-pressed={selected() ? 'true' : 'false'}
-                  disabled={locked()}
-                  onClick={() => toggleOption(opt.value)}
-                >
-                  <Show when={selected()}><Icon name="check" /></Show>
-                  <span>{opt.label}</span>
-                </button>
-              );
-            }}</For>
+            <For each={options}>
+              {(opt) => {
+                const selected = () => current().includes(opt.value);
+                return (
+                  <button
+                    type="button"
+                    class={['a2ui-choice-chip', { 'is-selected': selected() }]}
+                    aria-pressed={selected() ? 'true' : 'false'}
+                    disabled={locked()}
+                    onClick={() => toggleOption(opt.value)}
+                  >
+                    <Show when={selected()}>
+                      <Icon name="check" />
+                    </Show>
+                    <span>{opt.label}</span>
+                  </button>
+                );
+              }}
+            </For>
           </div>
         </div>
       );
@@ -349,7 +381,9 @@ export function A2uiCard(props: {
     if (kind === 'Button') {
       const isPrimary = p.primary === true || p.variant === 'primary';
       const isDanger = p.variant === 'danger';
-      const childText = node.childrenIds.length ? undefined : String(resolveBoundValue(p.label ?? p.text, model()) ?? node.id);
+      const childText = node.childrenIds.length
+        ? undefined
+        : String(resolveBoundValue(p.label ?? p.text, model()) ?? node.id);
       return (
         <button
           type="button"
@@ -370,17 +404,19 @@ export function A2uiCard(props: {
       return (
         <div class="a2ui-tabs">
           <div class="a2ui-tab-bar" role="tablist">
-            <For each={tabItems}>{(tab, idx) => (
-              <button
-                type="button"
-                role="tab"
-                class={['a2ui-tab-btn', { 'is-active': activeIdx() === idx() }]}
-                aria-selected={activeIdx() === idx() ? 'true' : 'false'}
-                onClick={() => setActiveIdx(idx())}
-              >
-                {String(resolveBoundValue(tab.title, model()) ?? `Tab ${idx() + 1}`)}
-              </button>
-            )}</For>
+            <For each={tabItems}>
+              {(tab, idx) => (
+                <button
+                  type="button"
+                  role="tab"
+                  class={['a2ui-tab-btn', { 'is-active': activeIdx() === idx() }]}
+                  aria-selected={activeIdx() === idx() ? 'true' : 'false'}
+                  onClick={() => setActiveIdx(idx())}
+                >
+                  {String(resolveBoundValue(tab.title, model()) ?? `Tab ${idx() + 1}`)}
+                </button>
+              )}
+            </For>
           </div>
           <Show when={tabItems[activeIdx()]?.child}>{(childId) => renderNode(String(childId()), depth + 1)}</Show>
         </div>
@@ -398,20 +434,31 @@ export function A2uiCard(props: {
           <Icon name="sparkles" />
           <span>{surface().title ?? tr('Interactive card', '交互卡片')}</span>
         </span>
-        <Show when={submitted()}>{(done) => (
-          <span class="a2ui-submitted-pill">
-            <Icon name="check" />
-            <span>{tr('Submitted', '已提交')} · {done().name}</span>
-          </span>
-        )}</Show>
+        <Show when={submitted()}>
+          {(done) => (
+            <span class="a2ui-submitted-pill">
+              <Icon name="check" />
+              <span>
+                {tr('Submitted', '已提交')} · {done().name}
+              </span>
+            </span>
+          )}
+        </Show>
       </div>
       <div class="a2ui-card-body">
-        <Show when={surface().rootId} fallback={<p class="muted">{tr('Waiting for card layout…', '正在加载卡片布局…')}</p>}>
+        <Show
+          when={surface().rootId}
+          fallback={<p class="muted">{tr('Waiting for card layout…', '正在加载卡片布局…')}</p>}
+        >
           {(rootId) => renderNode(rootId())}
         </Show>
-        <Show when={validationError()}>{(msg) => (
-          <p class="a2ui-error" role="alert">{msg()}</p>
-        )}</Show>
+        <Show when={validationError()}>
+          {(msg) => (
+            <p class="a2ui-error" role="alert">
+              {msg()}
+            </p>
+          )}
+        </Show>
       </div>
     </section>
   );

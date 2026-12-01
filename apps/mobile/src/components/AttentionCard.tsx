@@ -11,10 +11,7 @@ import {
 import { translateMobile, type MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { ArtifactPreviewModal, type MobileArtifactPreviewPayload } from './ArtifactPreviewModal';
-import {
-  MobileImageGenerationBlock,
-  type MobileImageGenerationBlockData,
-} from './ImageGenerationBlock';
+import { MobileImageGenerationBlock, type MobileImageGenerationBlockData } from './ImageGenerationBlock';
 import { Reicon } from './Reicon';
 
 function extractCommandHint(details?: Record<string, unknown>, summary?: string): string | null {
@@ -48,7 +45,11 @@ export const AttentionCard = React.memo(function AttentionCard(props: {
   item: MobileAttentionItem;
   language: MobileLanguage;
   compact?: boolean;
-  onRespond: (attentionId: string, decision: 'allow' | 'deny', options?: { answer?: string; confirmedHighRisk?: boolean; rememberForSession?: boolean }) => Promise<void>;
+  onRespond: (
+    attentionId: string,
+    decision: 'allow' | 'deny',
+    options?: { answer?: string; confirmedHighRisk?: boolean; rememberForSession?: boolean },
+  ) => Promise<void>;
   onRespondSwitchOffer?: (params: { runId: string; accept: boolean }) => Promise<void>;
   onOpenSource?: (botId?: string, flowId?: string, sessionId?: string) => void;
 }) {
@@ -64,9 +65,10 @@ export const AttentionCard = React.memo(function AttentionCard(props: {
   const isSwitchOffer = details.kind === 'switch_offer' || Boolean(details.switchOffer);
   const isInput = item.kind === 'input';
   const delegatedToOwner = !isInput && !isSwitchOffer && item.delegatedToOwner === true;
-  const requestedByName = typeof item.requestedByDisplayName === 'string' && item.requestedByDisplayName.trim()
-    ? item.requestedByDisplayName.trim()
-    : undefined;
+  const requestedByName =
+    typeof item.requestedByDisplayName === 'string' && item.requestedByDisplayName.trim()
+      ? item.requestedByDisplayName.trim()
+      : undefined;
   const highRisk = !isInput && !isSwitchOffer && !delegatedToOwner && isHighRiskAttention(item);
   const canRememberForSession =
     !isInput && !isSwitchOffer && !delegatedToOwner && !highRisk && details.sessionApprovalEligible === true;
@@ -80,7 +82,12 @@ export const AttentionCard = React.memo(function AttentionCard(props: {
   const sourceBotId = typeof details.botId === 'string' ? details.botId : undefined;
   const sourceFlowId = typeof details.flowId === 'string' ? details.flowId : undefined;
   const sourceSessionId = typeof details.sessionId === 'string' ? details.sessionId : undefined;
-  const sourceLabel = typeof details.entityName === 'string' ? details.entityName : typeof details.botName === 'string' ? details.botName : undefined;
+  const sourceLabel =
+    typeof details.entityName === 'string'
+      ? details.entityName
+      : typeof details.botName === 'string'
+        ? details.botName
+        : undefined;
 
   function toggleOption(opt: string) {
     if (multiSelect) {
@@ -206,7 +213,13 @@ export const AttentionCard = React.memo(function AttentionCard(props: {
 
         {commandHint ? (
           <View style={[styles.commandBox, { backgroundColor: theme.colors.codeBg, borderColor: theme.colors.border }]}>
-            <Text style={{ color: theme.colors.codeText, fontSize: theme.typography.code - 0.5, fontFamily: theme.typography.fontMono }}>
+            <Text
+              style={{
+                color: theme.colors.codeText,
+                fontSize: theme.typography.code - 0.5,
+                fontFamily: theme.typography.fontMono,
+              }}
+            >
               $ {commandHint}
             </Text>
           </View>
@@ -226,8 +239,13 @@ export const AttentionCard = React.memo(function AttentionCard(props: {
               </Text>
             </Pressable>
             {showFullParams ? (
-              <View style={[styles.commandBox, { backgroundColor: theme.colors.codeBg, borderColor: theme.colors.border }]}>
-                <Text selectable style={{ color: theme.colors.codeText, fontSize: 11.5, fontFamily: theme.typography.fontMono }}>
+              <View
+                style={[styles.commandBox, { backgroundColor: theme.colors.codeBg, borderColor: theme.colors.border }]}
+              >
+                <Text
+                  selectable
+                  style={{ color: theme.colors.codeText, fontSize: 11.5, fontFamily: theme.typography.fontMono }}
+                >
                   {formattedArgs}
                 </Text>
               </View>
@@ -441,7 +459,8 @@ export const InteractiveUiBlockCard = React.memo(function InteractiveUiBlockCard
   const [fullscreenArtifact, setFullscreenArtifact] = useState<MobileArtifactPreviewPayload | null>(null);
 
   const kind = String(block.kind ?? '');
-  const title = typeof block.title === 'string' ? block.title : kind === 'artifact' ? 'HTML Artifact' : 'Interactive card';
+  const title =
+    typeof block.title === 'string' ? block.title : kind === 'artifact' ? 'HTML Artifact' : 'Interactive card';
 
   if (kind === 'image_generation' && props.onDownloadAttachment) {
     return (
@@ -459,9 +478,19 @@ export const InteractiveUiBlockCard = React.memo(function InteractiveUiBlockCard
     const sandboxed = buildSandboxedArtifactHtml(rawHtml);
     return (
       <>
-        <View style={[styles.card, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border, borderRadius: 16 }]}>
-          <View style={[styles.banner, { backgroundColor: theme.colors.quiet, borderBottomColor: theme.colors.border }]}>
-            <Text style={{ color: theme.colors.textSecondary, fontSize: 12.5, fontWeight: '600', flex: 1 }} numberOfLines={1}>
+        <View
+          style={[
+            styles.card,
+            { backgroundColor: theme.colors.surface, borderColor: theme.colors.border, borderRadius: 16 },
+          ]}
+        >
+          <View
+            style={[styles.banner, { backgroundColor: theme.colors.quiet, borderBottomColor: theme.colors.border }]}
+          >
+            <Text
+              style={{ color: theme.colors.textSecondary, fontSize: 12.5, fontWeight: '600', flex: 1 }}
+              numberOfLines={1}
+            >
               {title}
             </Text>
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
@@ -495,8 +524,14 @@ export const InteractiveUiBlockCard = React.memo(function InteractiveUiBlockCard
           </View>
           {showHtmlSource ? (
             <View style={styles.body}>
-              <View style={[styles.commandBox, { backgroundColor: theme.colors.codeBg, borderColor: theme.colors.border }]}>
-                <Text selectable style={{ color: theme.colors.codeText, fontSize: 11.5, fontFamily: theme.typography.fontMono }} numberOfLines={18}>
+              <View
+                style={[styles.commandBox, { backgroundColor: theme.colors.codeBg, borderColor: theme.colors.border }]}
+              >
+                <Text
+                  selectable
+                  style={{ color: theme.colors.codeText, fontSize: 11.5, fontFamily: theme.typography.fontMono }}
+                  numberOfLines={18}
+                >
                   {sandboxed}
                 </Text>
               </View>
@@ -528,16 +563,24 @@ export const InteractiveUiBlockCard = React.memo(function InteractiveUiBlockCard
   if (kind !== 'a2ui') return null;
 
   const blockId = typeof block.id === 'string' ? block.id : `a2ui-${Date.now()}`;
-  const description = typeof block.description === 'string' ? block.description : typeof block.text === 'string' ? block.text : '';
+  const description =
+    typeof block.description === 'string' ? block.description : typeof block.text === 'string' ? block.text : '';
   const options = Array.isArray(block.options)
-    ? block.options.map((o) => (typeof o === 'string' ? o : String((o as { label?: unknown })?.label ?? ''))).filter(Boolean)
+    ? block.options
+        .map((o) => (typeof o === 'string' ? o : String((o as { label?: unknown })?.label ?? '')))
+        .filter(Boolean)
     : [];
   const actions = Array.isArray(block.actions)
-    ? block.actions
-        .map((a) => ({
-          name: typeof a === 'string' ? a : String((a as { name?: unknown; id?: unknown })?.name ?? (a as { id?: unknown })?.id ?? 'submit'),
-          label: typeof a === 'string' ? a : String((a as { label?: unknown })?.label ?? (a as { name?: unknown })?.name ?? 'Submit'),
-        }))
+    ? block.actions.map((a) => ({
+        name:
+          typeof a === 'string'
+            ? a
+            : String((a as { name?: unknown; id?: unknown })?.name ?? (a as { id?: unknown })?.id ?? 'submit'),
+        label:
+          typeof a === 'string'
+            ? a
+            : String((a as { label?: unknown })?.label ?? (a as { name?: unknown })?.name ?? 'Submit'),
+      }))
     : [{ name: 'submit', label: translateMobile(language, 'attentionSubmit') }];
 
   async function fireAction(actionName: string, label: string) {
@@ -557,7 +600,12 @@ export const InteractiveUiBlockCard = React.memo(function InteractiveUiBlockCard
   }
 
   return (
-    <View style={[styles.card, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border, borderRadius: 18 }]}>
+    <View
+      style={[
+        styles.card,
+        { backgroundColor: theme.colors.surface, borderColor: theme.colors.border, borderRadius: 18 },
+      ]}
+    >
       <View style={[styles.banner, { backgroundColor: theme.colors.quiet, borderBottomColor: theme.colors.border }]}>
         <Text style={{ color: theme.colors.text, fontSize: 13, fontWeight: '600' }}>{title}</Text>
       </View>
@@ -567,9 +615,7 @@ export const InteractiveUiBlockCard = React.memo(function InteractiveUiBlockCard
         ) : null}
 
         {submittedLabel ? (
-          <Text style={{ color: theme.colors.successFg, fontSize: 13, fontWeight: '600' }}>
-            ✓ {submittedLabel}
-          </Text>
+          <Text style={{ color: theme.colors.successFg, fontSize: 13, fontWeight: '600' }}>✓ {submittedLabel}</Text>
         ) : (
           <>
             {options.length > 0 ? (

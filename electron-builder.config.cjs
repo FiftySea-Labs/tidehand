@@ -46,12 +46,7 @@ module.exports = {
     enableEmbeddedAsarIntegrityValidation: true,
     onlyLoadAppFromAsar: true,
   },
-  files: [
-    'out/**/*',
-    'package.json',
-    'LICENSE',
-    '!**/*.map',
-  ],
+  files: ['out/**/*', 'package.json', 'LICENSE', '!**/*.map'],
   extraResources: [
     { from: 'LICENSE', to: 'LICENSE' },
     { from: 'node_modules/tar/LICENSE.md', to: 'LICENSE.md' },
@@ -72,15 +67,15 @@ module.exports = {
     extendInfo: {
       ...(macSigning.teamId ? { ElectronTeamID: macSigning.teamId } : {}),
       NSMicrophoneUsageDescription: 'TideHand uses the microphone for local and cloud voice dictation.',
-      NSScreenCaptureUsageDescription: 'TideHand uses screen recording when you explicitly enable macOS computer use tools.',
-      NSAppleEventsUsageDescription: 'TideHand uses macOS automation to interact with local apps you explicitly authorize.',
-      NSLocalNetworkUsageDescription: 'TideHand uses the local network to connect your paired mobile device over encrypted LAN transport.',
+      NSScreenCaptureUsageDescription:
+        'TideHand uses screen recording when you explicitly enable macOS computer use tools.',
+      NSAppleEventsUsageDescription:
+        'TideHand uses macOS automation to interact with local apps you explicitly authorize.',
+      NSLocalNetworkUsageDescription:
+        'TideHand uses the local network to connect your paired mobile device over encrypted LAN transport.',
       NSBonjourServices: ['_tidehand._tcp'],
     },
-    target: [
-      { target: 'zip' },
-      { target: 'dmg' },
-    ],
+    target: [{ target: 'zip' }, { target: 'dmg' }],
   },
   dmg: {
     format: 'ULFO',
@@ -99,9 +94,7 @@ module.exports = {
   },
   win: {
     icon: 'build/icons/icon.ico',
-    target: [
-      { target: 'nsis', arch: ['x64'] },
-    ],
+    target: [{ target: 'nsis', arch: ['x64'] }],
   },
   nsis: {
     oneClick: false,
@@ -110,8 +103,6 @@ module.exports = {
   linux: {
     category: 'Utility',
     icon: join(__dirname, 'build', 'icons', 'icon.png'),
-    target: [
-      { target: 'AppImage', arch: ['x64', 'arm64'] },
-    ],
+    target: [{ target: 'AppImage', arch: ['x64', 'arm64'] }],
   },
 };

@@ -12,7 +12,15 @@ import {
 import { normalizeGenericUsage } from '../usage/normalize';
 import { createControlledToolBridge, discoverLocalCli, isControlledBridgeTool, wrapPromptEnvelope } from './acp-bridge';
 import { assertEndpointStatus, endpoint, readLimited } from './network';
-import { completion, DEFAULT_MAX_RUN_TIMEOUT_MS, executablePath, processEnv, ProtocolClient, workspace, type ChildProcesses } from './process';
+import {
+  completion,
+  DEFAULT_MAX_RUN_TIMEOUT_MS,
+  executablePath,
+  processEnv,
+  ProtocolClient,
+  workspace,
+  type ChildProcesses,
+} from './process';
 import { piProxy } from './pi-proxy';
 import { darwinArm64Assets } from './runtimes/assets';
 import type { ResolveRuntime } from './runtimes/manager';
@@ -74,34 +82,34 @@ export function classifyOpenCodePromptError(error: unknown): RunError {
   const code = (error as { code?: unknown } | null)?.code;
   const combined = `${errorName} ${raw}`;
 
-  if (
-    errorName === 'provider.free-limit'
-    || /\bFreeUsageLimitError\b|\bfree\s+usage\s+limit\b/iu.test(combined)
-  ) {
+  if (errorName === 'provider.free-limit' || /\bFreeUsageLimitError\b|\bfree\s+usage\s+limit\b/iu.test(combined)) {
     return new RunError('MODEL_OPENCODE_FREE_LIMIT', 'unexecuted', false);
   }
-  if (/\bnot available in your country\b|\bregion\b.{0,40}\b(?:restricted|unavailable|not supported)\b/iu.test(combined)) {
+  if (
+    /\bnot available in your country\b|\bregion\b.{0,40}\b(?:restricted|unavailable|not supported)\b/iu.test(combined)
+  ) {
     return new RunError('MODEL_OPENCODE_REGION_UNAVAILABLE', 'unexecuted', false);
   }
   if (
-    errorName === 'provider.go-limit'
-    || errorName === 'provider.quota'
-    || errorName === 'provider.budget-limit'
-    || /\bGoUsageLimitError\b|insufficient (?:account )?(?:funds|balance|credits?)|out of credits?|payment required|\b402\b/iu.test(combined)
+    errorName === 'provider.go-limit' ||
+    errorName === 'provider.quota' ||
+    errorName === 'provider.budget-limit' ||
+    /\bGoUsageLimitError\b|insufficient (?:account )?(?:funds|balance|credits?)|out of credits?|payment required|\b402\b/iu.test(
+      combined,
+    )
   ) {
     return new RunError('MODEL_QUOTA_EXHAUSTED', 'unexecuted', false);
   }
   if (
-    code === -32000
-    || errorName === 'provider.auth'
-    || /invalid api key|api key (?:is )?(?:invalid|missing|revoked|expired)|unauthori[sz]ed|\b401\b|authentication (?:failed|required)/iu.test(combined)
+    code === -32000 ||
+    errorName === 'provider.auth' ||
+    /invalid api key|api key (?:is )?(?:invalid|missing|revoked|expired)|unauthori[sz]ed|\b401\b|authentication (?:failed|required)/iu.test(
+      combined,
+    )
   ) {
     return new RunError('MODEL_AUTH_FAILED', 'unexecuted', false);
   }
-  if (
-    errorName === 'provider.rate-limit'
-    || /\brate[ _-]?limit|\btoo many requests\b|\b429\b/iu.test(combined)
-  ) {
+  if (errorName === 'provider.rate-limit' || /\brate[ _-]?limit|\btoo many requests\b|\b429\b/iu.test(combined)) {
     return new RunError('MODEL_RATE_LIMITED', 'unexecuted', true);
   }
   if (error instanceof HostError) {
@@ -110,11 +118,7 @@ export function classifyOpenCodePromptError(error: unknown): RunError {
   return new RunError('MODEL_PROVIDER_FAILED', 'failed', false);
 }
 
-export function createOpenCode(
-  processes: ChildProcesses,
-  root?: string,
-  resolveManaged?: ResolveRuntime,
-): Runtime {
+export function createOpenCode(processes: ChildProcesses, root?: string, resolveManaged?: ResolveRuntime): Runtime {
   const sessionRoot = root ?? join(process.cwd(), '.tidehand-opencode-sessions');
 
   async function resolveOpenCodeBinary(override?: string, signal?: AbortSignal): Promise<string> {
@@ -147,7 +151,14 @@ export function createOpenCode(
       }
       if (process.platform === 'darwin' && process.arch === 'arm64') {
         try {
-          await probeRuntime('opencode', executable, darwinArm64Assets.opencode, processes, AbortSignal.timeout(10_000), false);
+          await probeRuntime(
+            'opencode',
+            executable,
+            darwinArm64Assets.opencode,
+            processes,
+            AbortSignal.timeout(10_000),
+            false,
+          );
         } catch {
           return {
             available: false,
@@ -157,7 +168,10 @@ export function createOpenCode(
         }
       }
       const configPath = join(process.env.XDG_CONFIG_HOME || join(homedir(), '.config'), 'opencode', 'opencode.json');
-      const hasConfig = await access(configPath).then(() => true, () => false);
+      const hasConfig = await access(configPath).then(
+        () => true,
+        () => false,
+      );
       return {
         available: true,
         executable,
@@ -171,22 +185,28 @@ export function createOpenCode(
         assertEndpointStatus(response);
         const items = record(JSON.parse(await readLimited(response.body, 2 * 1024 * 1024))).data;
         if (!Array.isArray(items)) throw new HostError('MODEL_PROTOCOL_ERROR');
-        return items.flatMap(item => {
+        return items.flatMap((item) => {
           const modelId = str(record(item).id);
-          return modelId ? [{ modelId, name: str(record(item).name) ?? modelId, tools: true } satisfies ListedModel] : [];
+          return modelId
+            ? [{ modelId, name: str(record(item).name) ?? modelId, tools: true } satisfies ListedModel]
+            : [];
         });
       }
-      return workspace(async dir => {
+      return workspace(async (dir) => {
         const executable = await resolveOpenCodeBinary(connection.executable);
         const freeOnly = connection.authMode === 'free' && !credentials.apiKey;
         const config = join(dir, 'opencode.json');
-        await writeFile(config, JSON.stringify({
-          permission: { '*': 'deny' },
-          ...(freeOnly ? { enabled_providers: ['opencode'] } : {}),
-          instructions: [],
-          plugin: [],
-          mcp: {},
-        }), { mode: 0o600 });
+        await writeFile(
+          config,
+          JSON.stringify({
+            permission: { '*': 'deny' },
+            ...(freeOnly ? { enabled_providers: ['opencode'] } : {}),
+            instructions: [],
+            plugin: [],
+            mcp: {},
+          }),
+          { mode: 0o600 },
+        );
         const discoveryEnv: NodeJS.ProcessEnv = {
           OPENCODE_CONFIG: config,
           OPENCODE_DISABLE_PROJECT_CONFIG: 'true',
@@ -203,8 +223,10 @@ export function createOpenCode(
           // Ensure inherited host environment keys never bleed into a free-tier discovery probe.
           discoveryEnv.OPENCODE_API_KEY = '';
         }
-        const client = new ProtocolClient(processes.start(executable, ['acp'], join(dir, 'work'),
-          processEnv(dir, executable, discoveryEnv)), 'jsonrpc');
+        const client = new ProtocolClient(
+          processes.start(executable, ['acp'], join(dir, 'work'), processEnv(dir, executable, discoveryEnv)),
+          'jsonrpc',
+        );
         try {
           const hello = await client.call('initialize', {
             protocolVersion: 1,
@@ -214,7 +236,7 @@ export function createOpenCode(
           if (hello.protocolVersion !== 1) throw new HostError('MODEL_PROTOCOL_ERROR');
           const session = await client.call('session/new', { cwd: join(dir, 'work'), mcpServers: [] });
           const options = Array.isArray(session.configOptions) ? session.configOptions.map(record) : [];
-          const modelOpt = options.find(item => item.id === 'model');
+          const modelOpt = options.find((item) => item.id === 'model');
           const rawValues = flattenModelOptions(modelOpt?.options);
           const listed: ListedModel[] = [];
           const seen = new Set<string>();
@@ -239,7 +261,7 @@ export function createOpenCode(
       });
     },
     async run(input) {
-      return workspace(async dir => {
+      return workspace(async (dir) => {
         const executable = await resolveOpenCodeBinary(input.connection.executable, input.signal);
         const remoteModel = input.modelId.replace(/^tidehand\//u, '');
         let activeComplete: ReturnType<typeof completion<RuntimeOutput>> | undefined;
@@ -255,10 +277,13 @@ export function createOpenCode(
           },
         };
         const custom = input.connection.baseUrl
-          ? await piProxy({ ...input, modelId: remoteModel }, {
-              onActivity: () => activeComplete?.touch(),
-              holdIdle: () => (activeComplete ? activeComplete.hold() : () => {}),
-            })
+          ? await piProxy(
+              { ...input, modelId: remoteModel },
+              {
+                onActivity: () => activeComplete?.touch(),
+                holdIdle: () => (activeComplete ? activeComplete.hold() : () => {}),
+              },
+            )
           : undefined;
         // Guard against OpenCode Zen free models' 128-tool hard limit via deferred tool projection.
         const bridge = input.tools.length
@@ -298,14 +323,16 @@ export function createOpenCode(
             instructions: [],
             plugin: [],
             mcp: {},
-            providers: custom ? {
-              tidehand: {
-                name: 'TideHand',
-                package: '@opencode/ai/providers/openai-compatible',
-                settings: { baseURL: custom.baseUrl, apiKey: 'tidehand-local-gateway' },
-                models: { [remoteModel]: { name: remoteModel } },
-              },
-            } : undefined,
+            providers: custom
+              ? {
+                  tidehand: {
+                    name: 'TideHand',
+                    package: '@opencode/ai/providers/openai-compatible',
+                    settings: { baseURL: custom.baseUrl, apiKey: 'tidehand-local-gateway' },
+                    models: { [remoteModel]: { name: remoteModel } },
+                  },
+                }
+              : undefined,
           };
           if (!custom) {
             if (!model.includes('/') || input.credentials.headers) {
@@ -328,15 +355,22 @@ export function createOpenCode(
             }
           }
           await writeFile(config, JSON.stringify(configData), { mode: 0o600 });
-          const client = new ProtocolClient(processes.start(executable, ['acp'], cwd,
-            processEnv(dir, executable, {
-              ...environment,
-              OPENCODE_CONFIG: config,
-              OPENCODE_DISABLE_PROJECT_CONFIG: 'true',
-              OPENCODE_DISABLE_PLUGINS: 'true',
-              OPENCODE_DISABLE_EXTERNAL_SKILLS: 'true',
-              OPENCODE_DISABLE_AUTOUPDATE: 'true',
-            })), 'jsonrpc');
+          const client = new ProtocolClient(
+            processes.start(
+              executable,
+              ['acp'],
+              cwd,
+              processEnv(dir, executable, {
+                ...environment,
+                OPENCODE_CONFIG: config,
+                OPENCODE_DISABLE_PROJECT_CONFIG: 'true',
+                OPENCODE_DISABLE_PLUGINS: 'true',
+                OPENCODE_DISABLE_EXTERNAL_SKILLS: 'true',
+                OPENCODE_DISABLE_AUTOUPDATE: 'true',
+              }),
+            ),
+            'jsonrpc',
+          );
           rpc = client;
           const hello = await client.call('initialize', {
             protocolVersion: 1,
@@ -345,12 +379,17 @@ export function createOpenCode(
           });
           if (hello.protocolVersion !== 1) throw new HostError('MODEL_PROTOCOL_ERROR');
           const node = bridge ? await executablePath(undefined, 'node') : undefined;
-          const mcpServers = bridge && node ? [{
-            name: 'tidehand',
-            command: node,
-            args: [bridge.scriptPath],
-            env: [],
-          }] : [];
+          const mcpServers =
+            bridge && node
+              ? [
+                  {
+                    name: 'tidehand',
+                    command: node,
+                    args: [bridge.scriptPath],
+                    env: [],
+                  },
+                ]
+              : [];
 
           let sessionId: string | undefined;
           let prompting = false;
@@ -369,29 +408,38 @@ export function createOpenCode(
           if (!sessionId) throw new HostError('MODEL_PROTOCOL_ERROR');
 
           const configured = await client.call('session/set_config_option', {
-            sessionId, configId: 'model', value: model,
+            sessionId,
+            configId: 'model',
+            value: model,
           });
           const options = Array.isArray(configured.configOptions) ? configured.configOptions.map(record) : [];
-          const effective = options.find(item => item.id === 'model');
+          const effective = options.find((item) => item.id === 'model');
           if (effective?.currentValue !== model) {
             throw new HostError('MODEL_NOT_FOUND');
           }
           if (input.effort) {
-            const effortOpt = options.find(item =>
-              item.id === 'thought_level' || item.id === 'reasoning_effort' || item.id === 'effort');
+            const effortOpt = options.find(
+              (item) => item.id === 'thought_level' || item.id === 'reasoning_effort' || item.id === 'effort',
+            );
             if (effortOpt?.id) {
-              await client.call('session/set_config_option', {
-                sessionId, configId: String(effortOpt.id), value: input.effort,
-              }).catch(() => {});
+              await client
+                .call('session/set_config_option', {
+                  sessionId,
+                  configId: String(effortOpt.id),
+                  value: input.effort,
+                })
+                .catch(() => {});
             }
           }
 
           let text = '';
           let usage: Record<string, unknown> | undefined;
-          const complete = completion<RuntimeOutput>(input.signal, () => { client.tell('session/cancel', { sessionId }); });
+          const complete = completion<RuntimeOutput>(input.signal, () => {
+            client.tell('session/cancel', { sessionId });
+          });
           activeComplete = complete;
           client.disconnect = complete.reject;
-          client.notify = frame => {
+          client.notify = (frame) => {
             // Suppress replayed historical chunks emitted during session/load prior to session/prompt.
             if (!prompting) return;
             const params = record(frame.params);
@@ -413,10 +461,13 @@ export function createOpenCode(
                 return { outcome: { outcome: 'cancelled' } };
               }
               const requestedTool = extractToolName(params);
-              const isNativeSearch = allowWebSearch && typeof requestedTool === 'string' && /^web[_-]?search$/iu.test(requestedTool.trim());
+              const isNativeSearch =
+                allowWebSearch && typeof requestedTool === 'string' && /^web[_-]?search$/iu.test(requestedTool.trim());
               if (isNativeSearch || (bridge && isControlledBridgeTool(requestedTool, bridge.exposedNames))) {
                 const allowOption = Array.isArray(params.options)
-                  ? params.options.map(record).find(item => item.kind === 'allow_once' || item.optionId === 'allow_once')
+                  ? params.options
+                      .map(record)
+                      .find((item) => item.kind === 'allow_once' || item.optionId === 'allow_once')
                   : undefined;
                 return {
                   outcome: {
@@ -442,25 +493,34 @@ export function createOpenCode(
             if (input.signal.aborted) throw new RunError('EXECUTION_CANCELLED', 'cancelled');
             if (!custom) input.sent();
             prompting = true;
-            void client.call('session/prompt', {
-              sessionId,
-              prompt: [{ type: 'text', text: wrapPromptEnvelope(input.messages) }],
-            }, DEFAULT_MAX_RUN_TIMEOUT_MS).then(answer => {
-              const normalizedUsage = normalizeGenericUsage(answer.usage);
-              if (normalizedUsage) usage = normalizedUsage;
-              if (answer.stopReason === 'cancelled' && input.signal.aborted) {
-                complete.reject(new RunError('EXECUTION_CANCELLED', 'cancelled'));
-              } else if (answer.stopReason === 'end_turn' && !custom?.error() && (!custom || custom.started())) {
-                if (!custom) input.accepted({ sessionId });
-                complete.resolve({
-                  text,
-                  usage,
-                  handle: input.sessionMode === 'new_ephemeral' ? undefined : sessionId,
-                });
-              } else {
-                complete.reject(new RunError(custom?.error() ?? 'MODEL_PROVIDER_FAILED', 'failed'));
-              }
-            }, error => complete.reject(classifyOpenCodePromptError(error)));
+            void client
+              .call(
+                'session/prompt',
+                {
+                  sessionId,
+                  prompt: [{ type: 'text', text: wrapPromptEnvelope(input.messages) }],
+                },
+                DEFAULT_MAX_RUN_TIMEOUT_MS,
+              )
+              .then(
+                (answer) => {
+                  const normalizedUsage = normalizeGenericUsage(answer.usage);
+                  if (normalizedUsage) usage = normalizedUsage;
+                  if (answer.stopReason === 'cancelled' && input.signal.aborted) {
+                    complete.reject(new RunError('EXECUTION_CANCELLED', 'cancelled'));
+                  } else if (answer.stopReason === 'end_turn' && !custom?.error() && (!custom || custom.started())) {
+                    if (!custom) input.accepted({ sessionId });
+                    complete.resolve({
+                      text,
+                      usage,
+                      handle: input.sessionMode === 'new_ephemeral' ? undefined : sessionId,
+                    });
+                  } else {
+                    complete.reject(new RunError(custom?.error() ?? 'MODEL_PROVIDER_FAILED', 'failed'));
+                  }
+                },
+                (error) => complete.reject(classifyOpenCodePromptError(error)),
+              );
             return await complete.promise;
           } finally {
             complete.clear();

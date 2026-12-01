@@ -197,9 +197,7 @@ export async function verifyUpdateArtifacts(platform, distDir = resolve('dist'),
     );
   }
 
-  const matchingArtifacts = entries.filter(
-    (name) => name.endsWith(spec.extension) && !name.endsWith('.blockmap'),
-  );
+  const matchingArtifacts = entries.filter((name) => name.endsWith(spec.extension) && !name.endsWith('.blockmap'));
   if (matchingArtifacts.length === 0) {
     throw new Error(`No ${spec.extension} update artifact found in ${distDir}.`);
   }
@@ -273,9 +271,7 @@ export async function verifyPublishDirectory(publishDir, options = {}) {
   const expectedChannel =
     options.channel?.trim() || (expectedVersion ? resolveReleaseChannelFromVersion(expectedVersion) : 'latest');
   if (expectedVersion && resolveReleaseChannelFromVersion(expectedVersion) !== expectedChannel) {
-    throw new Error(
-      `Channel "${expectedChannel}" does not match expected version "${expectedVersion}".`,
-    );
+    throw new Error(`Channel "${expectedChannel}" does not match expected version "${expectedVersion}".`);
   }
 
   const expectedManifests = getAllPlatformManifestFilenames(expectedChannel);
@@ -284,9 +280,7 @@ export async function verifyPublishDirectory(publishDir, options = {}) {
   const ymlFiles = entries.filter((name) => name.endsWith('.yml'));
   const unexpectedYmls = ymlFiles.filter((name) => !expectedSet.has(name));
   if (unexpectedYmls.length > 0) {
-    throw new Error(
-      `Unexpected cross-channel or stray YAML manifest(s) in ${dir}: ${unexpectedYmls.join(', ')}.`,
-    );
+    throw new Error(`Unexpected cross-channel or stray YAML manifest(s) in ${dir}: ${unexpectedYmls.join(', ')}.`);
   }
 
   for (const [platform, manifestName] of Object.entries(expectedManifests)) {

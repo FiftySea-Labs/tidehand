@@ -1,5 +1,17 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { constants, fstatSync, readFileSync, closeSync, openSync, readdirSync, renameSync, rmSync, writeFileSync, mkdirSync, fsyncSync } from 'node:fs';
+import {
+  constants,
+  fstatSync,
+  readFileSync,
+  closeSync,
+  openSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+  mkdirSync,
+  fsyncSync,
+} from 'node:fs';
 import { dirname, join } from 'node:path';
 import { HostError, type Item, type Store } from '../../shared/host';
 
@@ -28,7 +40,11 @@ export function createArtifacts(root: string, store: Store) {
       }
       renameSync(temporary, destination);
       const folder = openSync(dirname(destination), constants.O_RDONLY);
-      try { fsyncSync(folder); } finally { closeSync(folder); }
+      try {
+        fsyncSync(folder);
+      } finally {
+        closeSync(folder);
+      }
       return store.put<Artifact>('artifacts', { id, runId, name, bytes: content.length, sha256: digest(content) });
     },
     read(id: string, runId: string) {

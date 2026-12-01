@@ -21,14 +21,23 @@ function mergeRunUsage(acc: RunUsage | undefined, next: RunUsage | undefined): R
   const cacheWriteTokens = addOpt(acc.cacheWriteTokens, next.cacheWriteTokens);
   const reasoningTokens = addOpt(acc.reasoningTokens, next.reasoningTokens);
   const reportedCostUsd = addOpt(acc.reportedCostUsd, next.reportedCostUsd);
-  const totalTokens = (inputTokens ?? 0) + (outputTokens ?? 0) + (cacheReadTokens ?? 0) + (cacheWriteTokens ?? 0) + (reasoningTokens ?? 0);
+  const totalTokens =
+    (inputTokens ?? 0) +
+    (outputTokens ?? 0) +
+    (cacheReadTokens ?? 0) +
+    (cacheWriteTokens ?? 0) +
+    (reasoningTokens ?? 0);
   return {
     ...(inputTokens !== undefined ? { inputTokens } : {}),
     ...(outputTokens !== undefined ? { outputTokens } : {}),
     ...(cacheReadTokens !== undefined ? { cacheReadTokens, cachedTokens: cacheReadTokens } : {}),
     ...(cacheWriteTokens !== undefined ? { cacheWriteTokens } : {}),
     ...(reasoningTokens !== undefined ? { reasoningTokens } : {}),
-    ...(next.contextTokens !== undefined ? { contextTokens: next.contextTokens } : acc.contextTokens !== undefined ? { contextTokens: acc.contextTokens } : {}),
+    ...(next.contextTokens !== undefined
+      ? { contextTokens: next.contextTokens }
+      : acc.contextTokens !== undefined
+        ? { contextTokens: acc.contextTokens }
+        : {}),
     totalTokens: totalTokens > 0 ? totalTokens : (acc.totalTokens ?? 0) + (next.totalTokens ?? 0),
     ...(reportedCostUsd !== undefined ? { reportedCostUsd } : {}),
     ...(acc.incomplete || next.incomplete ? { incomplete: true } : {}),
@@ -99,16 +108,21 @@ function createUsageTap(
         return;
       }
       if (
-        protocol === 'openai-responses'
-        && (parsed.type === 'response.completed' || parsed.type === 'response.incomplete' || parsed.type === 'response.failed')
+        protocol === 'openai-responses' &&
+        (parsed.type === 'response.completed' ||
+          parsed.type === 'response.incomplete' ||
+          parsed.type === 'response.failed')
       ) {
         onTerminal?.();
       }
       // OpenAI Responses API emits usage under response.completed -> response.usage
       const responseObj = record(parsed.response);
-      const usageObj = 'usage' in parsed && parsed.usage ? parsed.usage
-        : 'usage' in responseObj && responseObj.usage ? responseObj.usage
-        : undefined;
+      const usageObj =
+        'usage' in parsed && parsed.usage
+          ? parsed.usage
+          : 'usage' in responseObj && responseObj.usage
+            ? responseObj.usage
+            : undefined;
       if (usageObj) {
         const norm = normalizeOpenAiUsage(usageObj);
         if (norm) captured = norm;
@@ -140,13 +154,13 @@ function createUsageTap(
             continue;
           }
           if (
-            payload.includes('usage')
-            || payload.includes('message_start')
-            || payload.includes('message_delta')
-            || payload.includes('message_stop')
-            || payload.includes('response.completed')
-            || payload.includes('response.incomplete')
-            || payload.includes('response.failed')
+            payload.includes('usage') ||
+            payload.includes('message_start') ||
+            payload.includes('message_delta') ||
+            payload.includes('message_stop') ||
+            payload.includes('response.completed') ||
+            payload.includes('response.incomplete') ||
+            payload.includes('response.failed')
           ) {
             inspectJson(payload);
           }
@@ -174,7 +188,7 @@ function createUsageTap(
 }
 
 function encodeOpenAiMessage(message: PromptMessage): Data {
-  const images = message.parts?.filter(part => part.type === 'image') ?? [];
+  const images = message.parts?.filter((part) => part.type === 'image') ?? [];
   if (!images.length || message.role !== 'user') return { role: message.role, content: message.content };
   const blocks: Data[] = [{ type: 'text', text: message.content }];
   for (const img of images) {
@@ -189,7 +203,7 @@ function encodeOpenAiMessage(message: PromptMessage): Data {
 }
 
 function encodeAnthropicMessage(message: PromptMessage): Data {
-  const images = message.parts?.filter(part => part.type === 'image') ?? [];
+  const images = message.parts?.filter((part) => part.type === 'image') ?? [];
   if (!images.length || message.role !== 'user') return { role: message.role, content: message.content };
   const blocks: Data[] = [{ type: 'text', text: message.content }];
   for (const img of images) {
@@ -225,8 +239,12 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
   const token = randomUUID();
   const protocol = modelProtocol(input.protocol ?? input.connection.protocol);
   const destination = input.endpoint ?? input.connection.baseUrl;
-  const actionPath = protocol === 'anthropic-messages' ? 'v1/messages'
-    : protocol === 'openai-responses' ? 'responses' : 'chat/completions';
+  const actionPath =
+    protocol === 'anthropic-messages'
+      ? 'v1/messages'
+      : protocol === 'openai-responses'
+        ? 'responses'
+        : 'chat/completions';
   const pathname = (request: IncomingMessage) => request.url?.split('?', 1)[0];
   const tools = new Map(input.tools.map((tool, index) => ['tidehand_' + index, tool]));
   let started = false;
@@ -280,11 +298,15 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
       throw new HostError('INVALID_MODEL_DESTINATION');
     }
     const upstreamMessages = Array.isArray(content.messages) ? content.messages.map(record) : [];
-    const declared = Array.isArray(content.tools) ? content.tools.map(tool => str(record(record(tool).function).name)) : [];
-    if (declared.some(name => !name || !tools.has(name))) throw new HostError('MODEL_TOOL_DENIED');
-    const returnedTools = upstreamMessages.filter(message => message.role === 'tool'
-      && typeof message.tool_call_id === 'string' && completedTools.has(message.tool_call_id));
-    const newTools = returnedTools.filter(message => !includedTools.has(String(message.tool_call_id)));
+    const declared = Array.isArray(content.tools)
+      ? content.tools.map((tool) => str(record(record(tool).function).name))
+      : [];
+    if (declared.some((name) => !name || !tools.has(name))) throw new HostError('MODEL_TOOL_DENIED');
+    const returnedTools = upstreamMessages.filter(
+      (message) =>
+        message.role === 'tool' && typeof message.tool_call_id === 'string' && completedTools.has(message.tool_call_id),
+    );
+    const newTools = returnedTools.filter((message) => !includedTools.has(String(message.tool_call_id)));
     if (providerError || inFlight || (started && newTools.length === 0)) {
       throw new HostError('MODEL_DUPLICATE_DISPATCH');
     }
@@ -292,38 +314,72 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
     started = true;
     inFlight = true;
     for (const message of newTools) includedTools.add(String(message.tool_call_id));
-    const continuation = upstreamMessages.filter(message => (message.role === 'assistant' && Array.isArray(message.tool_calls)
-      && message.tool_calls.every(call => completedTools.has(String(record(call).id)))) || returnedTools.includes(message));
-    const exposedTools = declared.flatMap(name => {
+    const continuation = upstreamMessages.filter(
+      (message) =>
+        (message.role === 'assistant' &&
+          Array.isArray(message.tool_calls) &&
+          message.tool_calls.every((call) => completedTools.has(String(record(call).id)))) ||
+        returnedTools.includes(message),
+    );
+    const exposedTools = declared.flatMap((name) => {
       const tool = name ? tools.get(name) : undefined;
       if (!tool) return [];
       const rawDescription = tool.description || tool.name;
-      const description = rawDescription.startsWith(`[${tool.name}]`) ? rawDescription : `[${tool.name}] ${rawDescription}`;
+      const description = rawDescription.startsWith(`[${tool.name}]`)
+        ? rawDescription
+        : `[${tool.name}] ${rawDescription}`;
       return [{ type: 'function', function: { name, description, parameters: tool.inputSchema } }];
     });
-    const injectedStreamOptions = protocol === 'openai-chat' && content.stream === true && content.stream_options === undefined;
+    const injectedStreamOptions =
+      protocol === 'openai-chat' && content.stream === true && content.stream_options === undefined;
     const payload: Data = {
-      model: content.model, messages: [...input.messages.map(encodeOpenAiMessage), ...continuation], stream: content.stream === true,
-      tools: exposedTools.length ? exposedTools : undefined, tool_choice: content.tool_choice, max_tokens: content.max_tokens,
-      max_completion_tokens: content.max_completion_tokens, reasoning_effort: content.reasoning_effort,
+      model: content.model,
+      messages: [...input.messages.map(encodeOpenAiMessage), ...continuation],
+      stream: content.stream === true,
+      tools: exposedTools.length ? exposedTools : undefined,
+      tool_choice: content.tool_choice,
+      max_tokens: content.max_tokens,
+      max_completion_tokens: content.max_completion_tokens,
+      reasoning_effort: content.reasoning_effort,
       stream_options: injectedStreamOptions ? { include_usage: true } : content.stream_options,
     };
-    const systemText = input.messages.filter(item => item.role === 'system').map(item => item.content).join('\n\n');
-    const turns = input.messages.filter(item => item.role === 'user' || item.role === 'assistant');
-    const nativeSearchTool = input.allowWebSearch === true && exposedTools.length === 0
-      ? resolveNativeApiWebSearchTool(input.connection, protocol)
-      : undefined;
-    const nativePayloadBase: Data = protocol === 'anthropic-messages'
-      ? { model: content.model, messages: turns.map(encodeAnthropicMessage), system: systemText || undefined, stream: content.stream === true,
-          max_tokens: content.max_tokens, thinking: content.thinking, output_config: content.output_config }
-      : { model: content.model, input: turns.map(item => ({ role: item.role, content: item.content })), instructions: systemText || undefined, stream: content.stream === true,
-          store: false, reasoning: content.reasoning, max_output_tokens: content.max_output_tokens };
+    const systemText = input.messages
+      .filter((item) => item.role === 'system')
+      .map((item) => item.content)
+      .join('\n\n');
+    const turns = input.messages.filter((item) => item.role === 'user' || item.role === 'assistant');
+    const nativeSearchTool =
+      input.allowWebSearch === true && exposedTools.length === 0
+        ? resolveNativeApiWebSearchTool(input.connection, protocol)
+        : undefined;
+    const nativePayloadBase: Data =
+      protocol === 'anthropic-messages'
+        ? {
+            model: content.model,
+            messages: turns.map(encodeAnthropicMessage),
+            system: systemText || undefined,
+            stream: content.stream === true,
+            max_tokens: content.max_tokens,
+            thinking: content.thinking,
+            output_config: content.output_config,
+          }
+        : {
+            model: content.model,
+            input: turns.map((item) => ({ role: item.role, content: item.content })),
+            instructions: systemText || undefined,
+            stream: content.stream === true,
+            store: false,
+            reasoning: content.reasoning,
+            max_output_tokens: content.max_output_tokens,
+          };
     const nativePayload: Data = nativeSearchTool
       ? { ...nativePayloadBase, tools: [nativeSearchTool] }
       : nativePayloadBase;
     const path = protocol === 'anthropic-messages' && destination.endsWith('/v1') ? 'messages' : actionPath;
     let upstream = await endpoint(destination, path, input.credentials, {
-      body: JSON.stringify(protocol === 'openai-chat' ? payload : nativePayload), signal: input.signal, protocol,
+      body: JSON.stringify(protocol === 'openai-chat' ? payload : nativePayload),
+      signal: input.signal,
+      protocol,
     });
     // Fallback cleanly if an OpenAI-compatible local/legacy server rejects stream_options,
     // or if an upstream Responses/Messages endpoint rejects server-side native web_search.
@@ -331,26 +387,38 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
       void upstream.body?.cancel();
       const { stream_options: _ignored, ...fallbackPayload } = payload;
       upstream = await endpoint(destination, path, input.credentials, {
-        body: JSON.stringify(fallbackPayload), signal: input.signal, protocol,
+        body: JSON.stringify(fallbackPayload),
+        signal: input.signal,
+        protocol,
       });
     } else if (protocol !== 'openai-chat' && nativeSearchTool && upstream.status === 400) {
       void upstream.body?.cancel();
       upstream = await endpoint(destination, path, input.credentials, {
-        body: JSON.stringify(nativePayloadBase), signal: input.signal, protocol,
+        body: JSON.stringify(nativePayloadBase),
+        signal: input.signal,
+        protocol,
       });
     }
     if (!upstream.ok || !upstream.body) {
-      providerError = upstream.status >= 300 && upstream.status < 400 ? 'MODEL_REDIRECT_BLOCKED'
-        : upstream.status === 401 || upstream.status === 403 ? 'MODEL_AUTH_FAILED'
-        : upstream.status === 402 ? 'MODEL_PAYMENT_REQUIRED'
-        : upstream.status === 404 ? 'MODEL_NOT_FOUND'
-        : upstream.status === 429
-          ? (upstream.headers.get('retry-after') === '0' ? 'MODEL_UPSTREAM_TEMPORARY' : 'MODEL_RATE_LIMITED')
-          : 'MODEL_ENDPOINT_FAILED';
+      providerError =
+        upstream.status >= 300 && upstream.status < 400
+          ? 'MODEL_REDIRECT_BLOCKED'
+          : upstream.status === 401 || upstream.status === 403
+            ? 'MODEL_AUTH_FAILED'
+            : upstream.status === 402
+              ? 'MODEL_PAYMENT_REQUIRED'
+              : upstream.status === 404
+                ? 'MODEL_NOT_FOUND'
+                : upstream.status === 429
+                  ? upstream.headers.get('retry-after') === '0'
+                    ? 'MODEL_UPSTREAM_TEMPORARY'
+                    : 'MODEL_RATE_LIMITED'
+                  : 'MODEL_ENDPOINT_FAILED';
       rejectionProven = !accepted && [401, 402, 403, 404, 429].includes(upstream.status);
       void upstream.body?.cancel();
-      response.writeHead(upstream.ok ? 502 : upstream.status >= 300 && upstream.status < 400 ? 502 : upstream.status,
-        { 'Content-Type': 'application/json' });
+      response.writeHead(upstream.ok ? 502 : upstream.status >= 300 && upstream.status < 400 ? 502 : upstream.status, {
+        'Content-Type': 'application/json',
+      });
       response.end('{"error":{"message":"Model endpoint rejected the request"}}');
       return;
     }
@@ -362,16 +430,21 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
     const tap = createUsageTap(
       protocol,
       contentType,
-      usage => { capturedUsage = mergeRunUsage(capturedUsage, usage); },
-      () => { upstreamTerminated = true; },
+      (usage) => {
+        capturedUsage = mergeRunUsage(capturedUsage, usage);
+      },
+      () => {
+        upstreamTerminated = true;
+      },
       options.onActivity,
     );
     try {
       await pipeline(Readable.fromWeb(upstream.body as Parameters<typeof Readable.fromWeb>[0]), tap.stream, response);
     } catch (error) {
       const errCode = error && typeof error === 'object' ? (error as { code?: unknown }).code : undefined;
-      const clientClosedAfterTerminal = upstreamTerminated
-        && (errCode === 'ERR_STREAM_PREMATURE_CLOSE' || response.destroyed || response.writableEnded);
+      const clientClosedAfterTerminal =
+        upstreamTerminated &&
+        (errCode === 'ERR_STREAM_PREMATURE_CLOSE' || response.destroyed || response.writableEnded);
       if (!clientClosedAfterTerminal) throw error;
       // OpenAI SDK inside Pi calls reader.cancel() immediately on receiving `data: [DONE]`
       // (or equivalent terminal SSE event), which can close the loopback HTTP response before
@@ -384,7 +457,10 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
   }
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject);
-    server.listen(0, '127.0.0.1', () => { server.removeListener('error', reject); resolve(); });
+    server.listen(0, '127.0.0.1', () => {
+      server.removeListener('error', reject);
+      resolve();
+    });
   });
   const address = server.address();
   if (!address || typeof address === 'string') {
@@ -397,6 +473,9 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
     started: () => started,
     rejectedBeforeExecution: () => rejectionProven,
     usage: () => capturedUsage,
-    close() { server.close(); server.closeAllConnections(); },
+    close() {
+      server.close();
+      server.closeAllConnections();
+    },
   };
 }

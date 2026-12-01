@@ -277,7 +277,12 @@ test('AC-UPD-1 & AC-UPD-3: electron-updater adapter pins explicit controls, mono
       return {
         isUpdateAvailable: true,
         updateInfo: { version: '0.2.0', releaseDate: '2026-11-28T00:00:00Z', releaseNotes: 'Notes' },
-        cancellationToken: { cancelled: false, cancel() { this.cancelled = true; } },
+        cancellationToken: {
+          cancelled: false,
+          cancel() {
+            this.cancelled = true;
+          },
+        },
       };
     },
     async downloadUpdate() {
@@ -545,11 +550,12 @@ test('AC-UPD-6: bidirectional remote handshake compatibility distinguishes upgra
     isEnabled: () => true,
     invokeHostAction: async () => ({ ok: true, value: {} }),
   });
-  const replies: Array<{ kind: string; ok?: boolean; error?: { code: string; details?: Record<string, unknown> } }> = [];
+  const replies: Array<{ kind: string; ok?: boolean; error?: { code: string; details?: Record<string, unknown> } }> =
+    [];
   await gateway.handleMessage(
     { deviceId: 'dev-1', deviceName: 'iPhone', platform: 'ios' },
     { kind: 'session.hello', protocolVersion: 1, appVersion: '0.1.0', allowlistHash: '', capabilities: [] },
-    (m) => replies.push(m as typeof replies[number]),
+    (m) => replies.push(m as (typeof replies)[number]),
   );
   equal(replies[0]?.ok, false);
   equal(replies[0]?.error?.code, 'CLIENT_UPGRADE_REQUIRED');
@@ -629,21 +635,21 @@ test('AC-UPD-7: verify-update-artifacts & merge-mac-update-manifests enforce SHA
 test('AC-REL-1/2/3: beta & prerelease channel manifests, tag/version parity, cross-channel isolation, and dual-arch merge', async () => {
   const { createRequire } = await import('node:module');
   const require = createRequire(import.meta.url);
-  const {
-    assertTagMatchesPackageVersion,
-    getAllPlatformManifestFilenames,
-    resolveDesktopPublishConfig,
-  } = require('../../../scripts/release-channel.cjs') as {
-    assertTagMatchesPackageVersion: (tag: string, pkgVersion: string) => {
-      version: string;
-      tag: string;
-      channel: string;
-      isPrerelease: boolean;
-      manifests: Record<string, string>;
+  const { assertTagMatchesPackageVersion, getAllPlatformManifestFilenames, resolveDesktopPublishConfig } =
+    require('../../../scripts/release-channel.cjs') as {
+      assertTagMatchesPackageVersion: (
+        tag: string,
+        pkgVersion: string,
+      ) => {
+        version: string;
+        tag: string;
+        channel: string;
+        isPrerelease: boolean;
+        manifests: Record<string, string>;
+      };
+      getAllPlatformManifestFilenames: (channel: string) => Record<string, string>;
+      resolveDesktopPublishConfig: (version: string) => Record<string, unknown>;
     };
-    getAllPlatformManifestFilenames: (channel: string) => Record<string, string>;
-    resolveDesktopPublishConfig: (version: string) => Record<string, unknown>;
-  };
 
   const verifyModPath = '../../../scripts/verify-update-artifacts.mjs';
   const mergeModPath = '../../../scripts/merge-mac-update-manifests.mjs';
@@ -916,9 +922,24 @@ test('AC-REL-4: electron-updater adapter keeps allowDowngrade=false after channe
     fetchImpl: (async () =>
       new Response(
         JSON.stringify([
-          { draft: false, prerelease: true, tag_name: 'mobile-v0.3.0', html_url: 'https://github.com/FiftySea-Labs/tidehand/releases/tag/mobile-v0.3.0' },
-          { draft: false, prerelease: true, tag_name: 'v0.2.1-alpha.1', html_url: 'https://github.com/FiftySea-Labs/tidehand/releases/tag/v0.2.1-alpha.1' },
-          { draft: false, prerelease: true, tag_name: 'v0.2.0-beta.3', html_url: 'https://github.com/FiftySea-Labs/tidehand/releases/tag/v0.2.0-beta.3' },
+          {
+            draft: false,
+            prerelease: true,
+            tag_name: 'mobile-v0.3.0',
+            html_url: 'https://github.com/FiftySea-Labs/tidehand/releases/tag/mobile-v0.3.0',
+          },
+          {
+            draft: false,
+            prerelease: true,
+            tag_name: 'v0.2.1-alpha.1',
+            html_url: 'https://github.com/FiftySea-Labs/tidehand/releases/tag/v0.2.1-alpha.1',
+          },
+          {
+            draft: false,
+            prerelease: true,
+            tag_name: 'v0.2.0-beta.3',
+            html_url: 'https://github.com/FiftySea-Labs/tidehand/releases/tag/v0.2.0-beta.3',
+          },
         ]),
         { status: 200, headers: { 'content-type': 'application/json' } },
       )) as typeof fetch,

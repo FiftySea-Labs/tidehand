@@ -9,10 +9,7 @@ import {
   isSafeFontFamily,
   resolveAppearanceTokens,
 } from '../../shared/appearance';
-import {
-  autoFixCustomThemeDocument,
-  parseAndValidateCustomThemeJson,
-} from '../../shared/custom-theme';
+import { autoFixCustomThemeDocument, parseAndValidateCustomThemeJson } from '../../shared/custom-theme';
 import {
   buildMcpAppHostContextTheme,
   buildMcpAppThemeNotification,
@@ -73,10 +70,11 @@ test('custom theme validator strips protected status tokens, blocks wrong polari
   };
   const parsedProtected = parseAndValidateCustomThemeJson(JSON.stringify(withProtected));
   assert.equal(parsedProtected.ok, true);
-  assert.deepEqual(
-    parsedProtected.strippedProtectedKeys.sort(),
-    ['light.diffAddBg', 'light.overlay', 'light.statusDanger'],
-  );
+  assert.deepEqual(parsedProtected.strippedProtectedKeys.sort(), [
+    'light.diffAddBg',
+    'light.overlay',
+    'light.statusDanger',
+  ]);
   assert.equal(parsedProtected.issues.filter((i) => i.severity === 'error').length, 0);
 
   // 2. Wrong polarity detection (light variant with dark surface)
@@ -193,7 +191,11 @@ test('appearance service supports import/autoFix/export/delete, single-variant l
     assert.equal(styled.preference.sidebarVibrancy, true);
 
     assert.throws(
-      () => service.update({ expectedVersion: service.getPreference().version, patch: { interfaceFont: 'Inter; color: red' } }),
+      () =>
+        service.update({
+          expectedVersion: service.getPreference().version,
+          patch: { interfaceFont: 'Inter; color: red' },
+        }),
       (error: unknown) => (error as { code?: string })?.code === 'INVALID_FIELD',
     );
 

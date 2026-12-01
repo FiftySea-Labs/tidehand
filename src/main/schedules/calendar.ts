@@ -24,10 +24,20 @@ function formatter(zone: string) {
     try {
       if (zone.length > 100 || /^[+-]/.test(zone)) throw new RangeError();
       result = new Intl.DateTimeFormat('en-CA', {
-        timeZone: zone, calendar: 'gregory', numberingSystem: 'latn', hourCycle: 'h23',
-        year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit',
+        timeZone: zone,
+        calendar: 'gregory',
+        numberingSystem: 'latn',
+        hourCycle: 'h23',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
       });
-    } catch { throw new HostError('INVALID_TIME_ZONE'); }
+    } catch {
+      throw new HostError('INVALID_TIME_ZONE');
+    }
     if (formatters.size >= 80) formatters.clear();
     formatters.set(zone, result);
   }
@@ -35,8 +45,17 @@ function formatter(zone: string) {
 }
 
 function localFields(at: number, zone: string) {
-  return Object.fromEntries(formatter(zone).formatToParts(at).map(part => [part.type, Number(part.value)])) as {
-    year: number; month: number; day: number; hour: number; minute: number; second: number;
+  return Object.fromEntries(
+    formatter(zone)
+      .formatToParts(at)
+      .map((part) => [part.type, Number(part.value)]),
+  ) as {
+    year: number;
+    month: number;
+    day: number;
+    hour: number;
+    minute: number;
+    second: number;
   };
 }
 
@@ -123,7 +142,16 @@ export function parseCron(expr: string): ParsedCron {
   };
 }
 
-const VALID_FREQUENCIES = new Set<Frequency>(['once', 'hourly', 'daily', 'weekdays', 'weekly', 'monthly', 'interval', 'cron']);
+const VALID_FREQUENCIES = new Set<Frequency>([
+  'once',
+  'hourly',
+  'daily',
+  'weekdays',
+  'weekly',
+  'monthly',
+  'interval',
+  'cron',
+]);
 
 export function readTiming(input: Record<string, unknown>): Timing {
   const { frequency, date, time, timeZone, weekday, minute, dayOfMonth, intervalMinutes, cronExpr } = input;
@@ -134,7 +162,8 @@ export function readTiming(input: Record<string, unknown>): Timing {
   if (typeof timeZone !== 'string') throw new HostError('INVALID_TIME_ZONE');
   formatter(timeZone);
 
-  const needsClockTime = freq === 'once' || freq === 'daily' || freq === 'weekdays' || freq === 'weekly' || freq === 'monthly';
+  const needsClockTime =
+    freq === 'once' || freq === 'daily' || freq === 'weekdays' || freq === 'weekly' || freq === 'monthly';
   const normalizedTime = typeof time === 'string' && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(time) ? time : undefined;
   if (needsClockTime && !normalizedTime) throw new HostError('INVALID_TIME');
 
@@ -157,7 +186,12 @@ export function readTiming(input: Record<string, unknown>): Timing {
     return { frequency: freq, time: normalizedTime!, dayOfMonth, timeZone };
   }
   if (freq === 'interval') {
-    if (typeof intervalMinutes !== 'number' || !Number.isInteger(intervalMinutes) || intervalMinutes < 5 || intervalMinutes > 43_200) {
+    if (
+      typeof intervalMinutes !== 'number' ||
+      !Number.isInteger(intervalMinutes) ||
+      intervalMinutes < 5 ||
+      intervalMinutes > 43_200
+    ) {
       throw new HostError('INVALID_INTERVAL');
     }
     return { frequency: freq, time: normalizedTime ?? '00:00', intervalMinutes, timeZone };
@@ -173,8 +207,8 @@ export function readTiming(input: Record<string, unknown>): Timing {
     frequency: freq,
     time: normalizedTime!,
     timeZone,
-    date: freq === 'once' ? date as string : undefined,
-    weekday: freq === 'weekly' ? weekday as number : undefined,
+    date: freq === 'once' ? (date as string) : undefined,
+    weekday: freq === 'weekly' ? (weekday as number) : undefined,
   };
 }
 
@@ -185,12 +219,15 @@ export function readTiming(input: Record<string, unknown>): Timing {
  * - Non-existent spring DST gap -> omits `scheduledForUtc` so the scheduler records `skipped (DST_GAP)`.
  */
 function mapWall(wall: number, zone: string): TimePoint {
-  const offsets = new Set([-DAY_MS, -DAY_MS / 2, 0, DAY_MS / 2, DAY_MS].map(delta => localTime(wall + delta, zone) - (wall + delta)));
-  const guesses = [...offsets].map(offset => wall - offset);
-  const accepted = guesses.filter(guess => localTime(guess, zone) === wall).sort((a, b) => a - b);
+  const offsets = new Set(
+    [-DAY_MS, -DAY_MS / 2, 0, DAY_MS / 2, DAY_MS].map((delta) => localTime(wall + delta, zone) - (wall + delta)),
+  );
+  const guesses = [...offsets].map((offset) => wall - offset);
+  const accepted = guesses.filter((guess) => localTime(guess, zone) === wall).sort((a, b) => a - b);
   const nominalLocal = new Date(wall).toISOString().slice(0, 16);
-  return accepted.length ? { at: accepted[0], scheduledForUtc: accepted[0], nominalLocal } :
-    { at: Math.max(...guesses), nominalLocal };
+  return accepted.length
+    ? { at: accepted[0], scheduledForUtc: accepted[0], nominalLocal }
+    : { at: Math.max(...guesses), nominalLocal };
 }
 
 function nextCronPoint(expr: string, zone: string, after: number): TimePoint | undefined {
@@ -207,37 +244,36 @@ function nextCronPoint(expr: string, zone: string, after: number): TimePoint | u
     const dow = d.getUTCDay();
 
     if (!cron.month.includes(mo)) {
-      const nextMo = cron.month.find(m => m > mo);
-      wall = nextMo !== undefined
-        ? Date.UTC(y, nextMo - 1, 1, 0, 0)
-        : Date.UTC(y + 1, cron.month[0] - 1, 1, 0, 0);
+      const nextMo = cron.month.find((m) => m > mo);
+      wall = nextMo !== undefined ? Date.UTC(y, nextMo - 1, 1, 0, 0) : Date.UTC(y + 1, cron.month[0] - 1, 1, 0, 0);
       continue;
     }
 
     const domOk = cron.dayOfMonth.includes(dom);
     const dowOk = cron.dayOfWeek.includes(dow);
-    const dayOk = cron.domRestricted && cron.dowRestricted ? (domOk || dowOk)
-      : cron.domRestricted ? domOk
-      : cron.dowRestricted ? dowOk
-      : true;
+    const dayOk =
+      cron.domRestricted && cron.dowRestricted
+        ? domOk || dowOk
+        : cron.domRestricted
+          ? domOk
+          : cron.dowRestricted
+            ? dowOk
+            : true;
     if (!dayOk) {
       wall = Date.UTC(y, mo - 1, dom + 1, 0, 0);
       continue;
     }
 
     if (!cron.hour.includes(hr)) {
-      const nextHr = cron.hour.find(h => h > hr);
-      wall = nextHr !== undefined
-        ? Date.UTC(y, mo - 1, dom, nextHr, cron.minute[0])
-        : Date.UTC(y, mo - 1, dom + 1, 0, 0);
+      const nextHr = cron.hour.find((h) => h > hr);
+      wall =
+        nextHr !== undefined ? Date.UTC(y, mo - 1, dom, nextHr, cron.minute[0]) : Date.UTC(y, mo - 1, dom + 1, 0, 0);
       continue;
     }
 
     if (!cron.minute.includes(mi)) {
-      const nextMi = cron.minute.find(m => m > mi);
-      wall = nextMi !== undefined
-        ? Date.UTC(y, mo - 1, dom, hr, nextMi)
-        : Date.UTC(y, mo - 1, dom, hr + 1, 0);
+      const nextMi = cron.minute.find((m) => m > mi);
+      wall = nextMi !== undefined ? Date.UTC(y, mo - 1, dom, hr, nextMi) : Date.UTC(y, mo - 1, dom, hr + 1, 0);
       continue;
     }
 
@@ -277,7 +313,7 @@ export function nextPoint(timing: Timing, after: number): TimePoint | undefined 
     const targetDay = timing.dayOfMonth ?? 1;
     const nowFields = localFields(after, timing.timeZone);
     for (let monthOffset = 0; monthOffset < 24; monthOffset++) {
-      const totalMonths = (nowFields.year * 12 + (nowFields.month - 1)) + monthOffset;
+      const totalMonths = nowFields.year * 12 + (nowFields.month - 1) + monthOffset;
       const year = Math.floor(totalMonths / 12);
       const month = (totalMonths % 12) + 1;
       const clampedDay = Math.min(targetDay, daysInMonth(year, month));
@@ -288,9 +324,10 @@ export function nextPoint(timing: Timing, after: number): TimePoint | undefined 
     return undefined;
   }
 
-  const firstDay = timing.frequency === 'once'
-    ? fromLocalDate(timing.date!)
-    : Math.floor(localTime(after, timing.timeZone) / DAY_MS) * DAY_MS;
+  const firstDay =
+    timing.frequency === 'once'
+      ? fromLocalDate(timing.date!)
+      : Math.floor(localTime(after, timing.timeZone) / DAY_MS) * DAY_MS;
   const window = timing.frequency === 'once' ? 1 : 9;
   for (let index = 0; index < window; index++) {
     const date = firstDay + index * DAY_MS;

@@ -127,21 +127,31 @@ test('createFlowController forwards fromStepId/onlyStepId and visual DAG managem
   assert.equal(imported.pausedByDefault, true);
   assert.equal(imported.flow?.paused, true);
 
-  assert.equal(calls.find((c) => c.action === 'flows.start' && c.input.fromStepId === 'gate')?.input.fromStepId, 'gate');
-  assert.equal(calls.find((c) => c.action === 'flows.start' && c.input.onlyStepId === 'notify')?.input.onlyStepId, 'notify');
+  assert.equal(
+    calls.find((c) => c.action === 'flows.start' && c.input.fromStepId === 'gate')?.input.fromStepId,
+    'gate',
+  );
+  assert.equal(
+    calls.find((c) => c.action === 'flows.start' && c.input.onlyStepId === 'notify')?.input.onlyStepId,
+    'notify',
+  );
   assert.equal(calls.find((c) => c.action === 'flows.rerun')?.input.fromStepId, 'signoff');
   assert.ok(formatRemoteErrorMessage({ code: 'FLOW_PAUSED' }, 'zh-CN').includes('暂停'));
   assert.ok(formatRemoteErrorMessage({ code: 'FLOW_EXPORT_SECRET_DETECTED' }, 'en').includes('secret'));
 });
 
 test('createBotChatController ingests run.dagSteps events onto activeRun.stepResults', () => {
-  let listener: ((ev: { topic: string; seq: number; type: string; payload: Record<string, unknown> }) => void) | undefined;
+  let listener:
+    | ((ev: { topic: string; seq: number; type: string; payload: Record<string, unknown> }) => void)
+    | undefined;
   const fakeClient = {
     invoke: async <T>() => [] as unknown as T,
     subscribe: async () => ({ topics: [] }),
     onTopicEvent(cb: (ev: { topic: string; seq: number; type: string; payload: Record<string, unknown> }) => void) {
       listener = cb;
-      return () => { listener = undefined; };
+      return () => {
+        listener = undefined;
+      };
     },
   } as unknown as RemoteRpcClient;
 

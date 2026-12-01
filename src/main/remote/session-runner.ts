@@ -39,7 +39,9 @@ export function attachHostSessionRunner(options: HostSessionRunnerOptions) {
   const scheduler = new DualLaneScheduler();
   scheduler.attachLink(options.link);
 
-  let pendingVerifyConfirm: ((confirm: Extract<WirePacket, { kind: 'handshake' }>['message']) => EncryptedSession) | undefined;
+  let pendingVerifyConfirm:
+    | ((confirm: Extract<WirePacket, { kind: 'handshake' }>['message']) => EncryptedSession)
+    | undefined;
   let session: EncryptedSession | undefined;
   let deviceCtx: RemoteDeviceContext | undefined;
   let peerNoRedundantAck = false;
@@ -139,7 +141,11 @@ export function attachHostSessionRunner(options: HostSessionRunnerOptions) {
                 deviceId: targetDeviceId,
                 deviceName: record?.name ?? targetDeviceId,
                 platform: record?.platform ?? 'unknown',
-                clientKind: record?.clientKind ?? (record?.platform === 'macos' || record?.platform === 'windows' || record?.platform === 'linux' ? 'desktop' : 'mobile'),
+                clientKind:
+                  record?.clientKind ??
+                  (record?.platform === 'macos' || record?.platform === 'windows' || record?.platform === 'linux'
+                    ? 'desktop'
+                    : 'mobile'),
                 principalId: record?.principalId || 'owner',
                 transportMode: options.link.mode,
               };
@@ -197,10 +203,13 @@ export function attachHostSessionRunner(options: HostSessionRunnerOptions) {
       const activeDevice = deviceCtx;
       const activeMessage = decrypted.message;
       const clientRequestedNoAckOnHello =
-        activeMessage.kind === 'session.hello' &&
-        activeMessage.capabilities.includes('no-redundant-ack-v1');
+        activeMessage.kind === 'session.hello' && activeMessage.capabilities.includes('no-redundant-ack-v1');
       if ((!peerNoRedundantAck && !clientRequestedNoAckOnHello) || packet.ackRequired === true) {
-        sendPacket('control', { kind: 'ack', ackSeq: decrypted.seq, lane: decrypted.lane }, `ack:${decrypted.lane}:${decrypted.seq}`);
+        sendPacket(
+          'control',
+          { kind: 'ack', ackSeq: decrypted.seq, lane: decrypted.lane },
+          `ack:${decrypted.lane}:${decrypted.seq}`,
+        );
       }
 
       void options.gateway
@@ -223,7 +232,11 @@ export function attachHostSessionRunner(options: HostSessionRunnerOptions) {
           }
         })
         .catch(() => {
-          if (activeMessage.kind === 'rpc.invoke' || activeMessage.kind === 'topic.subscribe' || activeMessage.kind === 'topic.unsubscribe') {
+          if (
+            activeMessage.kind === 'rpc.invoke' ||
+            activeMessage.kind === 'topic.subscribe' ||
+            activeMessage.kind === 'topic.unsubscribe'
+          ) {
             sendEncrypted({
               kind: 'rpc.result',
               id: activeMessage.id,

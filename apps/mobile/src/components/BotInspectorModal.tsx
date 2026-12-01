@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   FlatList,
   Modal,
@@ -65,7 +65,10 @@ export function BotInspectorModal(props: {
   onContextUpdated?: (snap: MobileSessionContextSnapshot | null) => void;
   onCompactContext: (botId: string, sessionId: string) => Promise<void>;
   onRestoreConversation: (botId: string, sessionId: string, expectedVersion?: number) => Promise<void>;
-  onLoadMemory: (botId: string, query?: string) => Promise<{ items: MobileMemoryItem[]; budget: MobileMemoryBudget | null }>;
+  onLoadMemory: (
+    botId: string,
+    query?: string,
+  ) => Promise<{ items: MobileMemoryItem[]; budget: MobileMemoryBudget | null }>;
   onSaveMemory?: (input: { botId: string; text: string; tier?: 'essential' | 'searchable' }) => Promise<unknown>;
   onDeleteMemory?: (botId: string, id: string, expectedVersion: number) => Promise<void>;
   onLoadCandidates?: (botId: string) => Promise<MobileMemoryCandidate[]>;
@@ -154,7 +157,10 @@ export function BotInspectorModal(props: {
     } else if (tab === 'memory') {
       fetchMemories(botId, memoryQuery);
       if (props.canReviewMemoryCandidates && props.onLoadCandidates) {
-        void props.onLoadCandidates(botId).then(setMemoryCandidates).catch(() => setMemoryCandidates([]));
+        void props
+          .onLoadCandidates(botId)
+          .then(setMemoryCandidates)
+          .catch(() => setMemoryCandidates([]));
       } else {
         setMemoryCandidates([]);
       }
@@ -201,11 +207,7 @@ export function BotInspectorModal(props: {
   }
   const contextPercent = contextSnap ? Math.max(0, Math.min(100, Math.round(contextSnap.percent))) : 0;
   const contextBarColor =
-    contextPercent >= 90
-      ? theme.colors.danger
-      : contextPercent >= 75
-        ? theme.colors.warning
-        : theme.colors.accent;
+    contextPercent >= 90 ? theme.colors.danger : contextPercent >= 75 ? theme.colors.warning : theme.colors.accent;
 
   const actionRows: Array<{
     key: string;
@@ -358,179 +360,189 @@ export function BotInspectorModal(props: {
           style={{ maxHeight: 470 }}
           keyboardShouldPersistTaps="handled"
         >
-            {/* Top unified Model + Context summary block (aligned with Desktop BotInspector) */}
-            <View
-              testID="botInspector.modelContextSummary"
-              style={[styles.panel, { borderColor: theme.colors.border, backgroundColor: theme.colors.background }]}
+          {/* Top unified Model + Context summary block (aligned with Desktop BotInspector) */}
+          <View
+            testID="botInspector.modelContextSummary"
+            style={[styles.panel, { borderColor: theme.colors.border, backgroundColor: theme.colors.background }]}
+          >
+            <Pressable
+              disabled={!props.canSwitchModel}
+              onPress={() => {
+                props.onClose();
+                props.onOpenModelPicker();
+              }}
+              testID="botInspector.modelRow"
+              style={styles.summaryModelRow}
             >
-              <Pressable
-                disabled={!props.canSwitchModel}
-                onPress={() => {
-                  props.onClose();
-                  props.onOpenModelPicker();
-                }}
-                testID="botInspector.modelRow"
-                style={styles.summaryModelRow}
-              >
-                <View style={{ flex: 1, gap: 2 }}>
-                  <Text style={{ color: theme.colors.muted, fontSize: 11.5, fontWeight: '600' }}>
-                    {props.language === 'zh-CN' ? '当前模型' : 'Model'}
-                  </Text>
-                  <Text
-                    style={{
-                      color: props.resolvedModel?.unavailable ? theme.colors.dangerFg : theme.colors.text,
-                      fontSize: 15,
-                      fontWeight: '600',
-                    }}
-                    numberOfLines={1}
-                  >
-                    {props.resolvedModel?.label ?? (props.language === 'zh-CN' ? '加载中…' : 'Loading…')}
-                  </Text>
-                  {props.resolvedModel?.unavailable ? (
-                    <Text style={{ color: theme.colors.dangerFg, fontSize: 12 }} numberOfLines={1}>
-                      {props.language === 'zh-CN' ? '桌面端已移除，点此重新选择' : 'Removed on Mac — tap to change'}
-                    </Text>
-                  ) : modelMetaParts.length > 0 ? (
-                    <Text style={{ color: theme.colors.muted, fontSize: 12 }} numberOfLines={1}>
-                      {modelMetaParts.join(' · ')}
-                    </Text>
-                  ) : null}
-                </View>
-                {props.canSwitchModel ? (
-                  <Reicon name="chevronRight" color={theme.colors.muted} size={15} boxSize={18} />
-                ) : null}
-              </Pressable>
-
-              {contextSnap && props.sessionId ? (
-                <View
-                  style={[
-                    styles.summaryContextRow,
-                    { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border },
-                  ]}
+              <View style={{ flex: 1, gap: 2 }}>
+                <Text style={{ color: theme.colors.muted, fontSize: 11.5, fontWeight: '600' }}>
+                  {props.language === 'zh-CN' ? '当前模型' : 'Model'}
+                </Text>
+                <Text
+                  style={{
+                    color: props.resolvedModel?.unavailable ? theme.colors.dangerFg : theme.colors.text,
+                    fontSize: 15,
+                    fontWeight: '600',
+                  }}
+                  numberOfLines={1}
                 >
-                  <View style={styles.rowBetween}>
-                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flex: 1 }}>
-                      <ContextRing percent={contextPercent} size={16} strokeWidth={2.1} />
-                      <View style={{ flex: 1 }}>
-                        <Text style={{ color: theme.colors.muted, fontSize: 11.5, fontWeight: '600' }}>
-                          {props.language === 'zh-CN' ? '当前会话上下文' : 'Session context'}
-                        </Text>
-                        <Text style={{ color: theme.colors.text, fontSize: 13, fontWeight: '600' }} numberOfLines={1}>
-                          {formatCompactTokens(contextSnap.usedTokens)} / {formatCompactTokens(contextSnap.windowTokens)} ·{' '}
-                          {contextPercent}%
-                        </Text>
-                      </View>
+                  {props.resolvedModel?.label ?? (props.language === 'zh-CN' ? '加载中…' : 'Loading…')}
+                </Text>
+                {props.resolvedModel?.unavailable ? (
+                  <Text style={{ color: theme.colors.dangerFg, fontSize: 12 }} numberOfLines={1}>
+                    {props.language === 'zh-CN' ? '桌面端已移除，点此重新选择' : 'Removed on Mac — tap to change'}
+                  </Text>
+                ) : modelMetaParts.length > 0 ? (
+                  <Text style={{ color: theme.colors.muted, fontSize: 12 }} numberOfLines={1}>
+                    {modelMetaParts.join(' · ')}
+                  </Text>
+                ) : null}
+              </View>
+              {props.canSwitchModel ? (
+                <Reicon name="chevronRight" color={theme.colors.muted} size={15} boxSize={18} />
+              ) : null}
+            </Pressable>
+
+            {contextSnap && props.sessionId ? (
+              <View
+                style={[
+                  styles.summaryContextRow,
+                  { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border },
+                ]}
+              >
+                <View style={styles.rowBetween}>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flex: 1 }}>
+                    <ContextRing percent={contextPercent} size={16} strokeWidth={2.1} />
+                    <View style={{ flex: 1 }}>
+                      <Text style={{ color: theme.colors.muted, fontSize: 11.5, fontWeight: '600' }}>
+                        {props.language === 'zh-CN' ? '当前会话上下文' : 'Session context'}
+                      </Text>
+                      <Text style={{ color: theme.colors.text, fontSize: 13, fontWeight: '600' }} numberOfLines={1}>
+                        {formatCompactTokens(contextSnap.usedTokens)} / {formatCompactTokens(contextSnap.windowTokens)}{' '}
+                        · {contextPercent}%
+                      </Text>
                     </View>
-                    {props.canChat ? (
-                      <Pressable
-                        disabled={busy}
-                        onPress={() =>
-                          void run(async () => {
+                  </View>
+                  {props.canChat ? (
+                    <Pressable
+                      disabled={busy}
+                      onPress={() =>
+                        void run(
+                          async () => {
                             await props.onCompactContext(bot.id, props.sessionId!);
                             const next = await props.onLoadContext(bot.id, props.sessionId);
                             setContextSnap(next);
                             props.onContextUpdated?.(next);
-                          }, props.language === 'zh-CN' ? '已完成上下文压缩' : 'Conversation compacted')
-                        }
-                        style={[styles.compactPill, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]}
-                      >
-                        <Text style={{ color: theme.colors.text, fontSize: 12, fontWeight: '600' }}>
-                          {busy ? '…' : props.language === 'zh-CN' ? '压缩' : 'Compact'}
-                        </Text>
-                      </Pressable>
-                    ) : null}
-                  </View>
-                  <View style={[styles.barTrack, { backgroundColor: theme.colors.quiet }]}>
-                    {contextPercent > 0 ? (
-                      <View
-                        style={[
-                          styles.barFill,
-                          {
-                            width: `${contextPercent}%`,
-                            backgroundColor: contextBarColor,
                           },
-                        ]}
-                      />
-                    ) : null}
-                  </View>
-                </View>
-              ) : null}
-            </View>
-
-            {actionRows.length > 0 ? (
-              <View style={[styles.panel, { borderColor: theme.colors.border, backgroundColor: theme.colors.background }]}>
-                {actionRows.map((row, idx) => (
-                  <Pressable
-                    key={row.key}
-                    onPress={row.onPress}
-                    testID={row.testID}
-                    style={[
-                      styles.actionRow,
-                      idx > 0
-                        ? { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border }
-                        : undefined,
-                    ]}
-                  >
-                    <Text
-                      style={{
-                        color: row.accent ? theme.colors.accent : theme.colors.text,
-                        fontSize: 14.5,
-                        fontWeight: row.accent ? '600' : '500',
-                      }}
-                    >
-                      {row.label}
-                    </Text>
-                    <Reicon
-                      name="chevronRight"
-                      color={row.accent ? theme.colors.accent : theme.colors.muted}
-                      size={15}
-                      boxSize={18}
-                    />
-                  </Pressable>
-                ))}
-              </View>
-            ) : null}
-
-            {/* Archived sessions restore */}
-            {props.archivedConversations.length > 0 && props.canChat ? (
-              <View style={{ gap: 8 }}>
-                <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-                  {props.language === 'zh-CN' ? '已归档会话' : 'Archived conversations'}
-                </Text>
-                <View style={[styles.panel, { borderColor: theme.colors.border, backgroundColor: theme.colors.background }]}>
-                  {props.archivedConversations.map((conv, idx) => (
-                    <View
-                      key={conv.id}
+                          props.language === 'zh-CN' ? '已完成上下文压缩' : 'Conversation compacted',
+                        )
+                      }
                       style={[
-                        styles.actionRow,
-                        {
-                          borderTopWidth: idx === 0 ? 0 : StyleSheet.hairlineWidth,
-                          borderTopColor: theme.colors.border,
-                        },
+                        styles.compactPill,
+                        { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border },
                       ]}
                     >
-                      <Text style={{ color: theme.colors.textSecondary, fontSize: 13.5, flex: 1 }} numberOfLines={1}>
-                        {conv.title || conv.id}
+                      <Text style={{ color: theme.colors.text, fontSize: 12, fontWeight: '600' }}>
+                        {busy ? '…' : props.language === 'zh-CN' ? '压缩' : 'Compact'}
                       </Text>
-                      <Pressable
-                        disabled={busy}
-                        onPress={() =>
-                          void run(
-                            () => props.onRestoreConversation(bot.id, conv.id, conv.version),
-                            props.language === 'zh-CN' ? '已恢复会话' : 'Conversation restored',
-                          )
-                        }
-                        hitSlop={6}
-                      >
-                        <Text style={{ color: theme.colors.accent, fontSize: 12.5, fontWeight: '600' }}>
-                          {props.language === 'zh-CN' ? '恢复' : 'Restore'}
-                        </Text>
-                      </Pressable>
-                    </View>
-                  ))}
+                    </Pressable>
+                  ) : null}
+                </View>
+                <View style={[styles.barTrack, { backgroundColor: theme.colors.quiet }]}>
+                  {contextPercent > 0 ? (
+                    <View
+                      style={[
+                        styles.barFill,
+                        {
+                          width: `${contextPercent}%`,
+                          backgroundColor: contextBarColor,
+                        },
+                      ]}
+                    />
+                  ) : null}
                 </View>
               </View>
             ) : null}
+          </View>
+
+          {actionRows.length > 0 ? (
+            <View
+              style={[styles.panel, { borderColor: theme.colors.border, backgroundColor: theme.colors.background }]}
+            >
+              {actionRows.map((row, idx) => (
+                <Pressable
+                  key={row.key}
+                  onPress={row.onPress}
+                  testID={row.testID}
+                  style={[
+                    styles.actionRow,
+                    idx > 0
+                      ? { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border }
+                      : undefined,
+                  ]}
+                >
+                  <Text
+                    style={{
+                      color: row.accent ? theme.colors.accent : theme.colors.text,
+                      fontSize: 14.5,
+                      fontWeight: row.accent ? '600' : '500',
+                    }}
+                  >
+                    {row.label}
+                  </Text>
+                  <Reicon
+                    name="chevronRight"
+                    color={row.accent ? theme.colors.accent : theme.colors.muted}
+                    size={15}
+                    boxSize={18}
+                  />
+                </Pressable>
+              ))}
+            </View>
+          ) : null}
+
+          {/* Archived sessions restore */}
+          {props.archivedConversations.length > 0 && props.canChat ? (
+            <View style={{ gap: 8 }}>
+              <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
+                {props.language === 'zh-CN' ? '已归档会话' : 'Archived conversations'}
+              </Text>
+              <View
+                style={[styles.panel, { borderColor: theme.colors.border, backgroundColor: theme.colors.background }]}
+              >
+                {props.archivedConversations.map((conv, idx) => (
+                  <View
+                    key={conv.id}
+                    style={[
+                      styles.actionRow,
+                      {
+                        borderTopWidth: idx === 0 ? 0 : StyleSheet.hairlineWidth,
+                        borderTopColor: theme.colors.border,
+                      },
+                    ]}
+                  >
+                    <Text style={{ color: theme.colors.textSecondary, fontSize: 13.5, flex: 1 }} numberOfLines={1}>
+                      {conv.title || conv.id}
+                    </Text>
+                    <Pressable
+                      disabled={busy}
+                      onPress={() =>
+                        void run(
+                          () => props.onRestoreConversation(bot.id, conv.id, conv.version),
+                          props.language === 'zh-CN' ? '已恢复会话' : 'Conversation restored',
+                        )
+                      }
+                      hitSlop={6}
+                    >
+                      <Text style={{ color: theme.colors.accent, fontSize: 12.5, fontWeight: '600' }}>
+                        {props.language === 'zh-CN' ? '恢复' : 'Restore'}
+                      </Text>
+                    </Pressable>
+                  </View>
+                ))}
+              </View>
+            </View>
+          ) : null}
         </ScrollView>
       ) : null}
 
@@ -547,7 +559,12 @@ export function BotInspectorModal(props: {
           ListHeaderComponent={
             <View style={{ gap: 12, marginBottom: 4 }}>
               {memoryBudget ? (
-                <View style={[styles.metricBox, { borderColor: theme.colors.border, backgroundColor: theme.colors.background }]}>
+                <View
+                  style={[
+                    styles.metricBox,
+                    { borderColor: theme.colors.border, backgroundColor: theme.colors.background },
+                  ]}
+                >
                   <View style={styles.rowBetween}>
                     <Text style={{ color: theme.colors.text, fontSize: 13, fontWeight: '600' }}>
                       {props.language === 'zh-CN' ? '核心记忆预算' : 'Essential memory budget'}
@@ -581,7 +598,11 @@ export function BotInspectorModal(props: {
                 placeholderTextColor={theme.colors.muted}
                 style={[
                   styles.input,
-                  { backgroundColor: theme.colors.background, borderColor: theme.colors.border, color: theme.colors.text },
+                  {
+                    backgroundColor: theme.colors.background,
+                    borderColor: theme.colors.border,
+                    color: theme.colors.text,
+                  },
                 ]}
               />
 
@@ -594,19 +615,27 @@ export function BotInspectorModal(props: {
                     placeholderTextColor={theme.colors.muted}
                     style={[
                       styles.input,
-                      { flex: 1, backgroundColor: theme.colors.background, borderColor: theme.colors.border, color: theme.colors.text },
+                      {
+                        flex: 1,
+                        backgroundColor: theme.colors.background,
+                        borderColor: theme.colors.border,
+                        color: theme.colors.text,
+                      },
                     ]}
                   />
                   <Pressable
                     disabled={busy || !newMemoryDraft.trim()}
                     onPress={() =>
-                      void run(async () => {
-                        await props.onSaveMemory!({ botId: bot.id, text: newMemoryDraft.trim(), tier: 'essential' });
-                        setNewMemoryDraft('');
-                        const refreshed = await props.onLoadMemory(bot.id, memoryQuery.trim() || undefined);
-                        setMemoryItems(refreshed.items);
-                        setMemoryBudget(refreshed.budget);
-                      }, props.language === 'zh-CN' ? '已保存记忆' : 'Memory saved')
+                      void run(
+                        async () => {
+                          await props.onSaveMemory!({ botId: bot.id, text: newMemoryDraft.trim(), tier: 'essential' });
+                          setNewMemoryDraft('');
+                          const refreshed = await props.onLoadMemory(bot.id, memoryQuery.trim() || undefined);
+                          setMemoryItems(refreshed.items);
+                          setMemoryBudget(refreshed.budget);
+                        },
+                        props.language === 'zh-CN' ? '已保存记忆' : 'Memory saved',
+                      )
                     }
                     style={[
                       styles.pillBtn,
@@ -634,28 +663,35 @@ export function BotInspectorModal(props: {
                   {memoryCandidates.map((cand) => (
                     <View
                       key={cand.id}
-                      style={[styles.memoryRow, { borderColor: theme.colors.border, backgroundColor: theme.colors.background }]}
+                      style={[
+                        styles.memoryRow,
+                        { borderColor: theme.colors.border, backgroundColor: theme.colors.background },
+                      ]}
                     >
-                      <Text style={{ color: theme.colors.text, fontSize: 13.5, lineHeight: 20 }}>
-                        {cand.text}
-                      </Text>
+                      <Text style={{ color: theme.colors.text, fontSize: 13.5, lineHeight: 20 }}>{cand.text}</Text>
                       <View style={{ flexDirection: 'row', gap: 8, marginTop: 4 }}>
                         {props.onApproveCandidate ? (
                           <Pressable
                             disabled={busy}
                             onPress={() =>
-                              void run(async () => {
-                                await props.onApproveCandidate!(bot.id, cand.id, cand.version);
-                                const [refreshed, cands] = await Promise.all([
-                                  props.onLoadMemory(bot.id, memoryQuery.trim() || undefined),
-                                  props.onLoadCandidates ? props.onLoadCandidates(bot.id) : Promise.resolve([]),
-                                ]);
-                                setMemoryItems(refreshed.items);
-                                setMemoryBudget(refreshed.budget);
-                                setMemoryCandidates(cands);
-                              }, props.language === 'zh-CN' ? '已采纳记忆' : 'Candidate approved')
+                              void run(
+                                async () => {
+                                  await props.onApproveCandidate!(bot.id, cand.id, cand.version);
+                                  const [refreshed, cands] = await Promise.all([
+                                    props.onLoadMemory(bot.id, memoryQuery.trim() || undefined),
+                                    props.onLoadCandidates ? props.onLoadCandidates(bot.id) : Promise.resolve([]),
+                                  ]);
+                                  setMemoryItems(refreshed.items);
+                                  setMemoryBudget(refreshed.budget);
+                                  setMemoryCandidates(cands);
+                                },
+                                props.language === 'zh-CN' ? '已采纳记忆' : 'Candidate approved',
+                              )
                             }
-                            style={[styles.pillBtn, { backgroundColor: theme.colors.selected, borderColor: theme.colors.accent }]}
+                            style={[
+                              styles.pillBtn,
+                              { backgroundColor: theme.colors.selected, borderColor: theme.colors.accent },
+                            ]}
                           >
                             <Text style={{ color: theme.colors.accent, fontSize: 12, fontWeight: '600' }}>
                               {props.language === 'zh-CN' ? '采纳' : 'Approve'}
@@ -666,12 +702,18 @@ export function BotInspectorModal(props: {
                           <Pressable
                             disabled={busy}
                             onPress={() =>
-                              void run(async () => {
-                                await props.onRejectCandidate!(bot.id, cand.id, cand.version);
-                                setMemoryCandidates((prev) => prev.filter((x) => x.id !== cand.id));
-                              }, props.language === 'zh-CN' ? '已忽略候选' : 'Candidate rejected')
+                              void run(
+                                async () => {
+                                  await props.onRejectCandidate!(bot.id, cand.id, cand.version);
+                                  setMemoryCandidates((prev) => prev.filter((x) => x.id !== cand.id));
+                                },
+                                props.language === 'zh-CN' ? '已忽略候选' : 'Candidate rejected',
+                              )
                             }
-                            style={[styles.pillBtn, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]}
+                            style={[
+                              styles.pillBtn,
+                              { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border },
+                            ]}
                           >
                             <Text style={{ color: theme.colors.textSecondary, fontSize: 12 }}>
                               {props.language === 'zh-CN' ? '拒绝' : 'Reject'}
@@ -694,9 +736,7 @@ export function BotInspectorModal(props: {
             <View
               style={[styles.memoryRow, { borderColor: theme.colors.border, backgroundColor: theme.colors.background }]}
             >
-              <Text style={{ color: theme.colors.text, fontSize: 13.5, lineHeight: 20 }}>
-                {item.text}
-              </Text>
+              <Text style={{ color: theme.colors.text, fontSize: 13.5, lineHeight: 20 }}>{item.text}</Text>
               <View style={styles.rowBetween}>
                 <Text style={{ color: theme.colors.muted, fontSize: 11.5 }}>
                   {item.tier === 'essential'
@@ -711,12 +751,15 @@ export function BotInspectorModal(props: {
                   <Pressable
                     disabled={busy}
                     onPress={() =>
-                      void run(async () => {
-                        await props.onDeleteMemory!(bot.id, item.id, item.version);
-                        const refreshed = await props.onLoadMemory(bot.id, memoryQuery.trim() || undefined);
-                        setMemoryItems(refreshed.items);
-                        setMemoryBudget(refreshed.budget);
-                      }, props.language === 'zh-CN' ? '已删除记忆' : 'Memory deleted')
+                      void run(
+                        async () => {
+                          await props.onDeleteMemory!(bot.id, item.id, item.version);
+                          const refreshed = await props.onLoadMemory(bot.id, memoryQuery.trim() || undefined);
+                          setMemoryItems(refreshed.items);
+                          setMemoryBudget(refreshed.budget);
+                        },
+                        props.language === 'zh-CN' ? '已删除记忆' : 'Memory deleted',
+                      )
                     }
                     hitSlop={6}
                   >
@@ -733,7 +776,9 @@ export function BotInspectorModal(props: {
 
       {bot && tab === 'activity' ? (
         <SectionList<
-          { kind: 'followup'; item: MobileFollowUpRecord } | { kind: 'schedule'; item: MobileScheduleSummary } | { kind: 'empty_followups' },
+          | { kind: 'followup'; item: MobileFollowUpRecord }
+          | { kind: 'schedule'; item: MobileScheduleSummary }
+          | { kind: 'empty_followups' },
           { title: string; key: string }
         >
           style={{ maxHeight: 470 }}
@@ -766,7 +811,14 @@ export function BotInspectorModal(props: {
             entry.kind === 'empty_followups' ? 'empty-followups' : `${entry.kind}-${entry.item.id}`
           }
           renderSectionHeader={({ section }) => (
-            <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600', marginTop: section.key === 'schedules' ? 8 : 0 }}>
+            <Text
+              style={{
+                color: theme.colors.muted,
+                fontSize: 12,
+                fontWeight: '600',
+                marginTop: section.key === 'schedules' ? 8 : 0,
+              }}
+            >
               {section.title}
             </Text>
           )}
@@ -782,7 +834,10 @@ export function BotInspectorModal(props: {
               const rule = entry.item;
               return (
                 <View
-                  style={[styles.memoryRow, { borderColor: theme.colors.border, backgroundColor: theme.colors.background }]}
+                  style={[
+                    styles.memoryRow,
+                    { borderColor: theme.colors.border, backgroundColor: theme.colors.background },
+                  ]}
                 >
                   <Text style={{ color: theme.colors.text, fontSize: 13.5, fontWeight: '600' }}>{rule.name}</Text>
                   <Text style={{ color: theme.colors.muted, fontSize: 12 }}>
@@ -801,20 +856,17 @@ export function BotInspectorModal(props: {
             const fu = entry.item;
             return (
               <View
-                style={[styles.memoryRow, { borderColor: theme.colors.border, backgroundColor: theme.colors.background }]}
+                style={[
+                  styles.memoryRow,
+                  { borderColor: theme.colors.border, backgroundColor: theme.colors.background },
+                ]}
               >
                 <View style={styles.rowBetween}>
-                  <Text style={{ color: theme.colors.text, fontSize: 14, fontWeight: '600', flex: 1 }}>
-                    {fu.title}
-                  </Text>
-                  <Text style={{ color: theme.colors.accent, fontSize: 11.5, fontWeight: '600' }}>
-                    {fu.status}
-                  </Text>
+                  <Text style={{ color: theme.colors.text, fontSize: 14, fontWeight: '600', flex: 1 }}>{fu.title}</Text>
+                  <Text style={{ color: theme.colors.accent, fontSize: 11.5, fontWeight: '600' }}>{fu.status}</Text>
                 </View>
                 {fu.reason ? (
-                  <Text style={{ color: theme.colors.textSecondary, fontSize: 12.5, lineHeight: 18 }}>
-                    {fu.reason}
-                  </Text>
+                  <Text style={{ color: theme.colors.textSecondary, fontSize: 12.5, lineHeight: 18 }}>{fu.reason}</Text>
                 ) : null}
 
                 {replyTargetId === fu.id ? (
@@ -827,7 +879,11 @@ export function BotInspectorModal(props: {
                       placeholderTextColor={theme.colors.muted}
                       style={[
                         styles.input,
-                        { backgroundColor: theme.colors.surface, borderColor: theme.colors.accent, color: theme.colors.text },
+                        {
+                          backgroundColor: theme.colors.surface,
+                          borderColor: theme.colors.accent,
+                          color: theme.colors.text,
+                        },
                       ]}
                     />
                     <View style={{ flexDirection: 'row', gap: 8 }}>
@@ -841,7 +897,10 @@ export function BotInspectorModal(props: {
                             setFollowUps(await props.onLoadFollowUps(bot.id));
                           })
                         }
-                        style={[styles.pillBtn, { backgroundColor: theme.colors.action, borderColor: theme.colors.action }]}
+                        style={[
+                          styles.pillBtn,
+                          { backgroundColor: theme.colors.action, borderColor: theme.colors.action },
+                        ]}
                       >
                         <Text style={{ color: theme.colors.onAction, fontSize: 12.5, fontWeight: '600' }}>
                           {props.language === 'zh-CN' ? '发送回复' : 'Send reply'}
@@ -852,7 +911,10 @@ export function BotInspectorModal(props: {
                           setReplyTargetId(null);
                           setReplyDraft('');
                         }}
-                        style={[styles.pillBtn, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]}
+                        style={[
+                          styles.pillBtn,
+                          { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border },
+                        ]}
                       >
                         <Text style={{ color: theme.colors.textSecondary, fontSize: 12.5 }}>
                           {props.language === 'zh-CN' ? '取消' : 'Cancel'}
@@ -868,7 +930,10 @@ export function BotInspectorModal(props: {
                           setReplyTargetId(fu.id);
                           setReplyDraft('');
                         }}
-                        style={[styles.pillBtn, { backgroundColor: theme.colors.action, borderColor: theme.colors.action }]}
+                        style={[
+                          styles.pillBtn,
+                          { backgroundColor: theme.colors.action, borderColor: theme.colors.action },
+                        ]}
                       >
                         <Text style={{ color: theme.colors.onAction, fontSize: 12, fontWeight: '600' }}>
                           {props.language === 'zh-CN' ? '回复' : 'Respond'}
@@ -883,7 +948,10 @@ export function BotInspectorModal(props: {
                           setFollowUps(await props.onLoadFollowUps(bot.id));
                         })
                       }
-                      style={[styles.pillBtn, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]}
+                      style={[
+                        styles.pillBtn,
+                        { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border },
+                      ]}
                     >
                       <Text style={{ color: theme.colors.textSecondary, fontSize: 12 }}>
                         {props.language === 'zh-CN' ? '忽略' : 'Ignore'}
@@ -897,7 +965,10 @@ export function BotInspectorModal(props: {
                           setFollowUps(await props.onLoadFollowUps(bot.id));
                         })
                       }
-                      style={[styles.pillBtn, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]}
+                      style={[
+                        styles.pillBtn,
+                        { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border },
+                      ]}
                     >
                       <Text style={{ color: theme.colors.textSecondary, fontSize: 12 }}>
                         {props.language === 'zh-CN' ? '关闭' : 'Close'}
@@ -987,7 +1058,10 @@ export function RewindPreviewModal(props: {
               <View style={{ flexDirection: 'row', gap: 10 }}>
                 <Pressable
                   onPress={props.onClose}
-                  style={[styles.secondaryBtn, { flex: 1, backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]}
+                  style={[
+                    styles.secondaryBtn,
+                    { flex: 1, backgroundColor: theme.colors.quiet, borderColor: theme.colors.border },
+                  ]}
                 >
                   <Text style={{ color: theme.colors.text, fontSize: 14, fontWeight: '600' }}>
                     {props.language === 'zh-CN' ? '取消' : 'Cancel'}
@@ -996,14 +1070,13 @@ export function RewindPreviewModal(props: {
                 <Pressable
                   disabled={props.committing}
                   onPress={() => void props.onConfirm()}
-                  style={[styles.secondaryBtn, { flex: 1, backgroundColor: theme.colors.danger, borderColor: theme.colors.danger }]}
+                  style={[
+                    styles.secondaryBtn,
+                    { flex: 1, backgroundColor: theme.colors.danger, borderColor: theme.colors.danger },
+                  ]}
                 >
                   <Text style={{ color: theme.colors.onAction, fontSize: 14, fontWeight: '600' }}>
-                    {props.committing
-                      ? '…'
-                      : props.language === 'zh-CN'
-                        ? '确认回溯'
-                        : 'Confirm rewind'}
+                    {props.committing ? '…' : props.language === 'zh-CN' ? '确认回溯' : 'Confirm rewind'}
                   </Text>
                 </Pressable>
               </View>
@@ -1035,58 +1108,52 @@ export function RunDetailInspectModal(props: {
 
   return (
     <KeyboardAwareBottomSheet visible={props.visible} onClose={props.onClose}>
-          <View style={[styles.sheetHead, { borderBottomColor: theme.colors.border }]}>
-            <Text style={{ color: theme.colors.text, fontSize: 16, fontWeight: '700', flex: 1 }}>
-              {props.language === 'zh-CN' ? '推理与工具执行明细' : 'Reasoning & tool steps'}
-            </Text>
-            <Pressable onPress={props.onClose} hitSlop={8}>
-              <Reicon name="x" color={theme.colors.muted} size={17} />
-            </Pressable>
-          </View>
+      <View style={[styles.sheetHead, { borderBottomColor: theme.colors.border }]}>
+        <Text style={{ color: theme.colors.text, fontSize: 16, fontWeight: '700', flex: 1 }}>
+          {props.language === 'zh-CN' ? '推理与工具执行明细' : 'Reasoning & tool steps'}
+        </Text>
+        <Pressable onPress={props.onClose} hitSlop={8}>
+          <Reicon name="x" color={theme.colors.muted} size={17} />
+        </Pressable>
+      </View>
 
-          <ScrollView contentContainerStyle={{ padding: 16, gap: 12 }} style={{ maxHeight: 460 }}>
-            {props.loading ? (
-              <Text style={{ color: theme.colors.muted, fontSize: 13.5 }}>
-                {props.language === 'zh-CN' ? '正在加载执行记录…' : 'Loading run details…'}
+      <ScrollView contentContainerStyle={{ padding: 16, gap: 12 }} style={{ maxHeight: 460 }}>
+        {props.loading ? (
+          <Text style={{ color: theme.colors.muted, fontSize: 13.5 }}>
+            {props.language === 'zh-CN' ? '正在加载执行记录…' : 'Loading run details…'}
+          </Text>
+        ) : !props.detail ? (
+          <Text style={{ color: theme.colors.muted, fontSize: 13.5 }}>
+            {props.language === 'zh-CN' ? '暂无执行明细' : 'No execution details available'}
+          </Text>
+        ) : (
+          <>
+            {props.detail.usage?.totalTokens || props.detail.timing?.durationMs ? (
+              <Text style={{ color: theme.colors.muted, fontSize: 12 }}>
+                {[
+                  props.detail.timing?.durationMs ? `${(props.detail.timing.durationMs / 1000).toFixed(1)}s` : null,
+                  props.detail.usage?.totalTokens ? `${props.detail.usage.totalTokens.toLocaleString()} tokens` : null,
+                  typeof props.detail.usage?.reportedCostUsd === 'number'
+                    ? `$${props.detail.usage.reportedCostUsd.toFixed(4)}`
+                    : null,
+                ]
+                  .filter(Boolean)
+                  .join(' · ')}
               </Text>
-            ) : !props.detail ? (
-              <Text style={{ color: theme.colors.muted, fontSize: 13.5 }}>
-                {props.language === 'zh-CN' ? '暂无执行明细' : 'No execution details available'}
-              </Text>
+            ) : null}
+
+            {props.detail.reasoning || steps.length > 0 ? (
+              <RunActivityPanel language={props.language} reasoningText={props.detail.reasoning ?? ''} steps={steps} />
             ) : (
-              <>
-                {props.detail.usage?.totalTokens || props.detail.timing?.durationMs ? (
-                  <Text style={{ color: theme.colors.muted, fontSize: 12 }}>
-                    {[
-                      props.detail.timing?.durationMs
-                        ? `${(props.detail.timing.durationMs / 1000).toFixed(1)}s`
-                        : null,
-                      props.detail.usage?.totalTokens
-                        ? `${props.detail.usage.totalTokens.toLocaleString()} tokens`
-                        : null,
-                      typeof props.detail.usage?.reportedCostUsd === 'number'
-                        ? `$${props.detail.usage.reportedCostUsd.toFixed(4)}`
-                        : null,
-                    ]
-                      .filter(Boolean)
-                      .join(' · ')}
-                  </Text>
-                ) : null}
-
-                {props.detail.reasoning || steps.length > 0 ? (
-                  <RunActivityPanel
-                    language={props.language}
-                    reasoningText={props.detail.reasoning ?? ''}
-                    steps={steps}
-                  />
-                ) : (
-                  <Text style={{ color: theme.colors.muted, fontSize: 13.5 }}>
-                    {props.language === 'zh-CN' ? '本次回复未调用工具或输出思考过程' : 'No tool calls or reasoning trace recorded'}
-                  </Text>
-                )}
-              </>
+              <Text style={{ color: theme.colors.muted, fontSize: 13.5 }}>
+                {props.language === 'zh-CN'
+                  ? '本次回复未调用工具或输出思考过程'
+                  : 'No tool calls or reasoning trace recorded'}
+              </Text>
             )}
-          </ScrollView>
+          </>
+        )}
+      </ScrollView>
     </KeyboardAwareBottomSheet>
   );
 }

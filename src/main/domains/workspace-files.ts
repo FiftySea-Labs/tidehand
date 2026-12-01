@@ -213,10 +213,7 @@ async function resolveEntriesConcurrently(
   return results.filter((entry): entry is ResolvedDirEntry => entry !== null);
 }
 
-export function createWorkspaceFiles(
-  store: Store,
-  getBot: (botId: string) => { id: string; workspacePath?: string },
-) {
+export function createWorkspaceFiles(store: Store, getBot: (botId: string) => { id: string; workspacePath?: string }) {
   const handlers: Handlers = {
     'workspace.listFiles': async (input) => {
       const botId = text(input.botId, 'botId', 200);
@@ -273,7 +270,7 @@ export function createWorkspaceFiles(
       });
 
       return {
-        roots: roots.map(r => r.label),
+        roots: roots.map((r) => r.label),
         items: items.slice(0, limit),
       };
     },
@@ -316,7 +313,8 @@ export function createWorkspaceFiles(
           }
           scanned++;
           const displayPath = roots.length > 1 ? `${rootLabel}/${entry.rel}` : entry.rel;
-          const matches = !query || displayPath.toLowerCase().includes(query) || entry.name.toLowerCase().includes(query);
+          const matches =
+            !query || displayPath.toLowerCase().includes(query) || entry.name.toLowerCase().includes(query);
           if (entry.isDirectory) {
             if (matches) {
               items.push({
@@ -351,7 +349,7 @@ export function createWorkspaceFiles(
 
       for (const entry of roots) await walk(entry.root, entry.label, entry.writable, entry.root, 0);
       return {
-        roots: roots.map(r => r.label),
+        roots: roots.map((r) => r.label),
         items,
         truncated,
       };

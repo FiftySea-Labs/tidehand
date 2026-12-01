@@ -82,18 +82,18 @@ function mergeDiscriminatedObjects(branches: unknown[]): Data | undefined {
   const objects: Array<Data & { properties: Data }> = [];
   for (const branch of branches) {
     if (!isPlainRecord(branch) || branch.type !== 'object' || !isPlainRecord(branch.properties)) return undefined;
-    if (!Object.keys(branch).every(key => MERGEABLE_OBJECT_KEYS.has(key))) return undefined;
+    if (!Object.keys(branch).every((key) => MERGEABLE_OBJECT_KEYS.has(key))) return undefined;
     objects.push(branch as Data & { properties: Data });
   }
   const first = objects[0]!;
-  const tag = Object.keys(first.properties).find(key => {
-    const vals = objects.map(obj => tagLiteralOf(obj.properties[key]));
-    return vals.every(v => v !== undefined) && new Set(vals).size === vals.length;
+  const tag = Object.keys(first.properties).find((key) => {
+    const vals = objects.map((obj) => tagLiteralOf(obj.properties[key]));
+    return vals.every((v) => v !== undefined) && new Set(vals).size === vals.length;
   });
   if (!tag) return undefined;
 
   const properties: Data = {
-    [tag]: { type: 'string', enum: objects.flatMap(obj => tagLiteralOf(obj.properties[tag]) ?? []) },
+    [tag]: { type: 'string', enum: objects.flatMap((obj) => tagLiteralOf(obj.properties[tag]) ?? []) },
   };
   for (const obj of objects) {
     for (const [key, prop] of Object.entries(obj.properties)) {
@@ -107,21 +107,22 @@ function mergeDiscriminatedObjects(branches: unknown[]): Data | undefined {
       const nextStr = JSON.stringify(prop);
       if (existingStr !== nextStr) {
         const list = isPlainRecord(existing) && Array.isArray(existing.anyOf) ? existing.anyOf : [existing];
-        if (!list.some(entry => JSON.stringify(entry) === nextStr)) {
+        if (!list.some((entry) => JSON.stringify(entry) === nextStr)) {
           properties[key] = { anyOf: [...list, prop] };
         }
       }
     }
   }
-  const requiredOf = (obj: Data) => (Array.isArray(obj.required) ? obj.required.filter((k): k is string => typeof k === 'string') : []);
+  const requiredOf = (obj: Data) =>
+    Array.isArray(obj.required) ? obj.required.filter((k): k is string => typeof k === 'string') : [];
   const sharedRequired = requiredOf(first).filter(
-    key => key !== tag && objects.every(obj => requiredOf(obj).includes(key)),
+    (key) => key !== tag && objects.every((obj) => requiredOf(obj).includes(key)),
   );
   return {
     type: 'object',
     properties,
     required: [tag, ...sharedRequired],
-    ...(objects.every(obj => obj.additionalProperties === false) ? { additionalProperties: false } : {}),
+    ...(objects.every((obj) => obj.additionalProperties === false) ? { additionalProperties: false } : {}),
   };
 }
 
@@ -130,7 +131,7 @@ function compactSchemaNode(node: unknown): unknown {
     return node;
   }
   if (Array.isArray(node)) {
-    return node.map(compactSchemaNode).filter(item => item !== undefined);
+    return node.map(compactSchemaNode).filter((item) => item !== undefined);
   }
   if (!isPlainRecord(node)) return undefined;
 
@@ -327,7 +328,7 @@ function coerceNode(value: unknown, schema: Data | undefined): unknown {
   const coerced = typeof value === 'string' ? coerceStringForTypes(value, acceptedTypes(schema)) : value;
   if (Array.isArray(coerced)) {
     const itemSchema = itemsSchemaOf(schema);
-    return itemSchema ? coerced.map(item => coerceNode(item, itemSchema)) : coerced;
+    return itemSchema ? coerced.map((item) => coerceNode(item, itemSchema)) : coerced;
   }
   if (isPlainRecord(coerced)) {
     const next: Data = {};
@@ -387,7 +388,7 @@ export function parseToolArguments<T>(
   if (parsed.success) return parsed.data;
 
   const receivedKeys = Object.keys(coerced).slice(0, 16);
-  const issues = parsed.error.issues.slice(0, 6).map(issue => {
+  const issues = parsed.error.issues.slice(0, 6).map((issue) => {
     const path = issue.path.length > 0 ? issue.path.map(String).join('.') : 'arguments';
     return { path, message: issue.message };
   });
@@ -406,20 +407,24 @@ export function parseToolArguments<T>(
 // Progressive Tool Discovery (`tool_search`, `tool_describe`, `tool_call`)
 // ---------------------------------------------------------------------------
 
-export const toolSearchSchema = z.strictObject({
-  query: z.string().trim().min(1).max(200).optional().describe('Keyword or tool name.'),
-  queries: z.array(z.string().trim().min(1).max(200)).min(1).max(8).optional().describe('Multiple queries.'),
-  limit: z.number().int().min(1).max(10).optional().describe('Max results (default 5).'),
-}).refine(data => Boolean(data.query || data.queries?.length), {
-  message: 'Provide either "query" or "queries".',
-});
+export const toolSearchSchema = z
+  .strictObject({
+    query: z.string().trim().min(1).max(200).optional().describe('Keyword or tool name.'),
+    queries: z.array(z.string().trim().min(1).max(200)).min(1).max(8).optional().describe('Multiple queries.'),
+    limit: z.number().int().min(1).max(10).optional().describe('Max results (default 5).'),
+  })
+  .refine((data) => Boolean(data.query || data.queries?.length), {
+    message: 'Provide either "query" or "queries".',
+  });
 
-export const toolDescribeSchema = z.strictObject({
-  name: z.string().trim().min(1).max(160).optional().describe('Tool name.'),
-  names: z.array(z.string().trim().min(1).max(160)).min(1).max(8).optional().describe('Tool names.'),
-}).refine(data => Boolean(data.name || data.names?.length), {
-  message: 'Provide either "name" or "names".',
-});
+export const toolDescribeSchema = z
+  .strictObject({
+    name: z.string().trim().min(1).max(160).optional().describe('Tool name.'),
+    names: z.array(z.string().trim().min(1).max(160)).min(1).max(8).optional().describe('Tool names.'),
+  })
+  .refine((data) => Boolean(data.name || data.names?.length), {
+    message: 'Provide either "name" or "names".',
+  });
 
 export const toolCallSchema = z.strictObject({
   name: z.string().trim().min(1).max(160).describe('Deferred tool name.'),
@@ -430,7 +435,7 @@ function splitWords(value: string): string[] {
   return value
     .toLowerCase()
     .split(/[^a-z0-9]+/u)
-    .filter(token => token.length > 0);
+    .filter((token) => token.length > 0);
 }
 
 export function formatDeferredCatalogIndex(deferred: readonly BuiltinToolSpec[]): string {
@@ -440,9 +445,7 @@ export function formatDeferredCatalogIndex(deferred: readonly BuiltinToolSpec[])
     list.push(item.name);
     groups.set(item.domain, list);
   }
-  const summary = [...groups.entries()]
-    .map(([domain, names]) => `${domain}.{${names.join(',')}}`)
-    .join('; ');
+  const summary = [...groups.entries()].map(([domain, names]) => `${domain}.{${names.join(',')}}`).join('; ');
   return summary.length > 220 ? `${summary.slice(0, 217)}...` : summary;
 }
 
@@ -484,7 +487,7 @@ export function buildDiscoveryTools(deferred: readonly BuiltinToolSpec[]): ToolD
 
 export function executeToolSearch(deferred: readonly BuiltinToolSpec[], rawArgs: unknown): Data {
   const input = parseToolArguments(TOOL_SEARCH_NAME, toolSearchSchema, rawArgs, advertisedJsonSchema(toolSearchSchema));
-  const queries = [...(input.queries ?? []), ...(input.query ? [input.query] : [])].map(q => q.toLowerCase());
+  const queries = [...(input.queries ?? []), ...(input.query ? [input.query] : [])].map((q) => q.toLowerCase());
   const terms = new Set(queries.flatMap(splitWords));
   const limit = input.limit ?? 5;
 
@@ -493,13 +496,14 @@ export function executeToolSearch(deferred: readonly BuiltinToolSpec[], rawArgs:
       const nameWords = new Set(splitWords(`${spec.domain} ${spec.name} ${spec.searchAlias ?? ''}`));
       const descWords = new Set(splitWords(`${spec.description} ${spec.guidance ?? ''}`));
       const aliasLower = (spec.searchAlias ?? '').toLowerCase();
-      const exact = queries.some(q =>
-        q === spec.name.toLowerCase()
-        || q === `${spec.domain}.${spec.name}`.toLowerCase()
-        || (aliasLower.length > 0 && aliasLower.split(/\s+/).includes(q)),
+      const exact = queries.some(
+        (q) =>
+          q === spec.name.toLowerCase() ||
+          q === `${spec.domain}.${spec.name}`.toLowerCase() ||
+          (aliasLower.length > 0 && aliasLower.split(/\s+/).includes(q)),
       );
       const nameTokens = splitWords(`${spec.name} ${spec.searchAlias ?? ''}`);
-      const strong = exact || (nameTokens.length > 0 && splitWords(spec.name).every(token => terms.has(token)));
+      const strong = exact || (nameTokens.length > 0 && splitWords(spec.name).every((token) => terms.has(token)));
       let score = 0;
       for (const term of terms) {
         if (nameWords.has(term)) score += 3;
@@ -507,7 +511,7 @@ export function executeToolSearch(deferred: readonly BuiltinToolSpec[], rawArgs:
       }
       return { spec, index, exact, strong, score };
     })
-    .filter(item => item.exact || item.score > 0)
+    .filter((item) => item.exact || item.score > 0)
     .sort((a, b) => Number(b.exact) - Number(a.exact) || b.score - a.score || a.index - b.index);
 
   const selected = ranked.slice(0, limit);
@@ -537,16 +541,22 @@ export function executeToolSearch(deferred: readonly BuiltinToolSpec[], rawArgs:
   return {
     tools,
     totalDeferred: deferred.length,
-    hint: tools.length > 0
-      ? `Run a tool with ${TOOL_CALL_NAME}({ name, arguments }). Call ${TOOL_DESCRIBE_NAME} for tools without inputSchema.`
-      : `No matching deferred tool. Available: ${formatDeferredCatalogIndex(deferred)}`,
+    hint:
+      tools.length > 0
+        ? `Run a tool with ${TOOL_CALL_NAME}({ name, arguments }). Call ${TOOL_DESCRIBE_NAME} for tools without inputSchema.`
+        : `No matching deferred tool. Available: ${formatDeferredCatalogIndex(deferred)}`,
   };
 }
 
 export function executeToolDescribe(available: readonly BuiltinToolSpec[], rawArgs: unknown): Data {
-  const input = parseToolArguments(TOOL_DESCRIBE_NAME, toolDescribeSchema, rawArgs, advertisedJsonSchema(toolDescribeSchema));
+  const input = parseToolArguments(
+    TOOL_DESCRIBE_NAME,
+    toolDescribeSchema,
+    rawArgs,
+    advertisedJsonSchema(toolDescribeSchema),
+  );
   const requested = [...new Set([...(input.names ?? []), ...(input.name ? [input.name] : [])])];
-  const byName = new Map(available.map(spec => [spec.name, spec]));
+  const byName = new Map(available.map((spec) => [spec.name, spec]));
   const tools: Data[] = [];
   const notFound: string[] = [];
 
@@ -572,7 +582,7 @@ export function executeToolDescribe(available: readonly BuiltinToolSpec[], rawAr
     throw new HostError('TOOL_NOT_AVAILABLE', {
       toolName: notFound[0],
       reason: `Unknown or unavailable tool(s): ${notFound.join(', ')}`,
-      hint: `Available built-in tools: ${available.map(s => s.name).join(', ')}`,
+      hint: `Available built-in tools: ${available.map((s) => s.name).join(', ')}`,
     });
   }
 

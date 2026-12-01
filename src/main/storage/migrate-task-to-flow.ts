@@ -47,7 +47,10 @@ function moveScope(
   toScope: string,
   transformBody?: (body: JsonRecord) => JsonRecord,
 ): void {
-  const rows = db.prepare('SELECT id, body FROM records WHERE scope = ?').all(fromScope) as Array<{ id: string; body: string }>;
+  const rows = db.prepare('SELECT id, body FROM records WHERE scope = ?').all(fromScope) as Array<{
+    id: string;
+    body: string;
+  }>;
   if (!rows.length) return;
   const upsert = db.prepare(
     `INSERT INTO records (scope, id, body) VALUES (?, ?, ?)
@@ -72,7 +75,10 @@ function transformScopeInPlace(
   scope: string,
   transform: (id: string, body: JsonRecord) => { id?: string; changed: boolean },
 ): void {
-  const rows = db.prepare('SELECT id, body FROM records WHERE scope = ?').all(scope) as Array<{ id: string; body: string }>;
+  const rows = db.prepare('SELECT id, body FROM records WHERE scope = ?').all(scope) as Array<{
+    id: string;
+    body: string;
+  }>;
   if (!rows.length) return;
   const updateSame = db.prepare('UPDATE records SET body = ? WHERE scope = ? AND id = ?');
   const upsert = db.prepare(

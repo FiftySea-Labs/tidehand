@@ -260,7 +260,13 @@ test('AC-M01-4: protocol version mismatch, allowlist skew, single-flight coalesc
   const replies: RemoteMessage[] = [];
   await gateway.handleMessage(
     sampleDevice,
-    { kind: 'session.hello', protocolVersion: REMOTE_PROTOCOL_VERSION + 99, appVersion: '9.0.0', allowlistHash: '00000000', capabilities: [] },
+    {
+      kind: 'session.hello',
+      protocolVersion: REMOTE_PROTOCOL_VERSION + 99,
+      appVersion: '9.0.0',
+      allowlistHash: '00000000',
+      capabilities: [],
+    },
     (m) => replies.push(m),
   );
   assert.equal(replies.length, 1);
@@ -273,7 +279,13 @@ test('AC-M01-4: protocol version mismatch, allowlist skew, single-flight coalesc
   const readyReplies: RemoteMessage[] = [];
   await gateway.handleMessage(
     sampleDevice,
-    { kind: 'session.hello', protocolVersion: REMOTE_PROTOCOL_VERSION, appVersion: '0.1.0', allowlistHash: 'deadbeef', capabilities: [] },
+    {
+      kind: 'session.hello',
+      protocolVersion: REMOTE_PROTOCOL_VERSION,
+      appVersion: '0.1.0',
+      allowlistHash: 'deadbeef',
+      capabilities: [],
+    },
     (m) => readyReplies.push(m),
   );
   assert.equal(readyReplies[0]!.kind, 'session.ready');

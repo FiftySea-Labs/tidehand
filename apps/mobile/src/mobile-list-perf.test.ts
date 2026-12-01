@@ -42,9 +42,7 @@ test('Perf-1: projectStreamMessages keeps 499/500 row identities intact and stay
 
   for (let chunk = 0; chunk < 100; chunk++) {
     const incoming: MobileChatMessage[] = base.map((m, i) =>
-      i === 499
-        ? { ...m, text: `${m.text} delta-${chunk}` }
-        : { ...m },
+      i === 499 ? { ...m, text: `${m.text} delta-${chunk}` } : { ...m },
     );
     const t0 = performance.now();
     const next = projectStreamMessages(current, incoming);
@@ -115,7 +113,11 @@ test('Perf-3: deriveRunIndexes preserves untouched slice references during activ
 
   assert.notEqual(second.activeRunsBySession, first.activeRunsBySession);
   assert.equal(second.activeRunByFlow, first.activeRunByFlow, 'untouched flow map must keep identity');
-  assert.equal(second.activeRunsByGroupSession, first.activeRunsByGroupSession, 'untouched group map must keep identity');
+  assert.equal(
+    second.activeRunsByGroupSession,
+    first.activeRunsByGroupSession,
+    'untouched group map must keep identity',
+  );
   assert.equal(second.activeBotIds, first.activeBotIds, 'unchanged activeBotIds set must keep identity');
 });
 
@@ -129,11 +131,21 @@ test('Perf-4: Zustand domain stores isolate run streaming updates from unrelated
   let streamCalls = 0;
 
   const unsubs = [
-    useRosterStore.subscribe(() => { rosterCalls += 1; }),
-    useFlowStore.subscribe(() => { flowCalls += 1; }),
-    useAttentionStore.subscribe(() => { attentionCalls += 1; }),
-    useHostSessionStore.subscribe(() => { hostCalls += 1; }),
-    useRunStreamStore.subscribe(() => { streamCalls += 1; }),
+    useRosterStore.subscribe(() => {
+      rosterCalls += 1;
+    }),
+    useFlowStore.subscribe(() => {
+      flowCalls += 1;
+    }),
+    useAttentionStore.subscribe(() => {
+      attentionCalls += 1;
+    }),
+    useHostSessionStore.subscribe(() => {
+      hostCalls += 1;
+    }),
+    useRunStreamStore.subscribe(() => {
+      streamCalls += 1;
+    }),
   ];
 
   try {
@@ -234,10 +246,7 @@ test('Perf-6: Structural optimization contracts stay wired across RN navigation,
   assert.match(gallery, /from 'expo-image'/);
   assert.match(gallery, /cachePolicy="memory-disk"/);
 
-  const swiftGlass = readFileSync(
-    join(mobileRoot, 'modules/tidehand-glass/ios/TideHandGlassModule.swift'),
-    'utf8',
-  );
+  const swiftGlass = readFileSync(join(mobileRoot, 'modules/tidehand-glass/ios/TideHandGlassModule.swift'), 'utf8');
   assert.match(swiftGlass, /updateShadowPathIfNeeded/);
   assert.match(swiftGlass, /shadowPath/);
   assert.match(swiftGlass, /CAGradientLayer/);

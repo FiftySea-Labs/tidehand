@@ -4,7 +4,6 @@ import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { applyPatch, createTwoFilesPatch, parsePatch, reversePatch } from 'diff';
 import {
   HostError,
-  type Data,
   type Handlers,
   type Run,
   type Store,
@@ -302,11 +301,7 @@ export function createTurnChanges(
     });
   }
 
-  function beginFlowRun(params: {
-    flowId: string;
-    runId: string;
-    workspacePath?: string;
-  }): void {
+  function beginFlowRun(params: { flowId: string; runId: string; workspacePath?: string }): void {
     beginTurn({
       botId: `flow:${params.flowId}`,
       sessionId: `flow-run:${params.runId}`,
@@ -473,7 +468,7 @@ export function createTurnChanges(
       !pending.incompleteReasons.has('concurrent-workspace') &&
       !pending.incompleteReasons.has('opaque-tool') &&
       !pending.incompleteReasons.has('diff-too-large') &&
-      fileSnapshots.every(f => f.beforeExists || f.afterExists);
+      fileSnapshots.every((f) => f.beforeExists || f.afterExists);
 
     const summary: TurnChangeSetSummary = {
       id: pending.id,
@@ -487,7 +482,7 @@ export function createTurnChanges(
       workspaceState: 'applied',
       isReversible,
       incompleteReasons,
-      files: fileSnapshots.map<TurnChangeFileSummary>(f => ({
+      files: fileSnapshots.map<TurnChangeFileSummary>((f) => ({
         path: f.path,
         status: f.status,
         additions: f.additions,
@@ -612,7 +607,11 @@ export function createTurnChanges(
       if (!check.ok) {
         conflicts.push({ path: file.path, reason: check.reason });
       } else {
-        plan.push({ fullPath: safeResolveTarget(detail.cwd, file.path), nextExists: check.nextExists, nextText: check.nextText });
+        plan.push({
+          fullPath: safeResolveTarget(detail.cwd, file.path),
+          nextExists: check.nextExists,
+          nextText: check.nextText,
+        });
       }
     }
     if (conflicts.length > 0) {
@@ -706,7 +705,10 @@ export function createTurnChanges(
       unifiedDiff: updatedDiff,
     };
     const nextFiles = detail.files.map((item, i) => (i === fileIdx ? nextFileSnapshot : item));
-    const nextUnified = nextFiles.map((f) => f.unifiedDiff).filter(Boolean).join('\n');
+    const nextUnified = nextFiles
+      .map((f) => f.unifiedDiff)
+      .filter(Boolean)
+      .join('\n');
     const nextDetail: PersistedTurnChangeDetail = {
       ...detail,
       unifiedDiff: nextUnified,
@@ -755,12 +757,21 @@ export function createTurnChanges(
     removedMessageIds: Set<string>,
   ): {
     affectedChangeSets: TurnChangeSetSummary[];
-    filesToRevert: Array<{ path: string; status: 'added' | 'modified' | 'deleted'; conflict?: boolean; conflictReason?: string }>;
+    filesToRevert: Array<{
+      path: string;
+      status: 'added' | 'modified' | 'deleted';
+      conflict?: boolean;
+      conflictReason?: string;
+    }>;
     hasConflicts: boolean;
   } {
-    const affected = listForSession(botId, sessionId)
-      .filter(cs => removedMessageIds.has(cs.anchorMessageId) && cs.workspaceState === 'applied');
-    const filesMap = new Map<string, { path: string; status: 'added' | 'modified' | 'deleted'; conflict?: boolean; conflictReason?: string }>();
+    const affected = listForSession(botId, sessionId).filter(
+      (cs) => removedMessageIds.has(cs.anchorMessageId) && cs.workspaceState === 'applied',
+    );
+    const filesMap = new Map<
+      string,
+      { path: string; status: 'added' | 'modified' | 'deleted'; conflict?: boolean; conflictReason?: string }
+    >();
     let hasConflicts = false;
 
     // Inspect in reverse chronological order (matching actual rollback order).
@@ -769,7 +780,12 @@ export function createTurnChanges(
       if (!cs.isReversible || !detail) {
         hasConflicts = true;
         for (const f of cs.files) {
-          filesMap.set(f.path, { path: f.path, status: f.status, conflict: true, conflictReason: 'Change set is not reversible' });
+          filesMap.set(f.path, {
+            path: f.path,
+            status: f.status,
+            conflict: true,
+            conflictReason: 'Change set is not reversible',
+          });
         }
         continue;
       }
@@ -801,8 +817,9 @@ export function createTurnChanges(
     sessionId: string,
     removedMessageIds: Set<string>,
   ): { revertedChangeSetCount: number; revertedFileCount: number; preRollbackSnapshotId?: string } {
-    const affected = listForSession(botId, sessionId)
-      .filter(cs => removedMessageIds.has(cs.anchorMessageId) && cs.workspaceState === 'applied');
+    const affected = listForSession(botId, sessionId).filter(
+      (cs) => removedMessageIds.has(cs.anchorMessageId) && cs.workspaceState === 'applied',
+    );
     if (affected.length === 0) return { revertedChangeSetCount: 0, revertedFileCount: 0 };
 
     const preRollbackSnapshotId = `pre-rollback-${Date.now()}-${randomUUID().slice(0, 8)}`;
@@ -829,10 +846,14 @@ export function createTurnChanges(
       const safeSession = sessionId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 80);
       const snapFile = join(dir, safeSession, `${preRollbackSnapshotId}.json`);
       mkdirSync(dirname(snapFile), { recursive: true, mode: 0o700 });
-      writeFileSync(snapFile, JSON.stringify({ id: preRollbackSnapshotId, createdAt: Date.now(), cwd, files: preRollbackBackup }), {
-        encoding: 'utf8',
-        mode: 0o600,
-      });
+      writeFileSync(
+        snapFile,
+        JSON.stringify({ id: preRollbackSnapshotId, createdAt: Date.now(), cwd, files: preRollbackBackup }),
+        {
+          encoding: 'utf8',
+          mode: 0o600,
+        },
+      );
     }
     createGitShadowSavepoint(cwd, sessionId, preRollbackSnapshotId);
 
@@ -884,10 +905,11 @@ export function createTurnChanges(
   }
 
   const handlers: Handlers = {
-    'turnChanges.list': input => {
+    'turnChanges.list': (input) => {
       if (typeof input.flowId === 'string' && input.flowId.trim()) {
         const flowId = text(input.flowId, 'flowId', 200);
-        const runId = typeof input.runId === 'string' && input.runId.trim() ? text(input.runId, 'runId', 200) : undefined;
+        const runId =
+          typeof input.runId === 'string' && input.runId.trim() ? text(input.runId, 'runId', 200) : undefined;
         assertFlow?.(flowId);
         return listForFlow(flowId, runId);
       }
@@ -896,7 +918,7 @@ export function createTurnChanges(
       assertSession?.(botId, sessionId);
       return listForSession(botId, sessionId);
     },
-    'turnChanges.get': input => {
+    'turnChanges.get': (input) => {
       const changeSetId = text(input.changeSetId ?? input.id, 'changeSetId', 200);
       let summary: TurnChangeSetSummary | undefined;
       if (typeof input.flowId === 'string' && input.flowId.trim()) {
@@ -917,7 +939,7 @@ export function createTurnChanges(
       }
       const detail = readDetail(summary.sessionId, changeSetId);
       if (!detail) throw new HostError('TURN_CHANGE_DETAIL_UNAVAILABLE');
-      const diffs: TurnChangeFileDiff[] = detail.files.map(f => ({
+      const diffs: TurnChangeFileDiff[] = detail.files.map((f) => ({
         path: f.path,
         status: f.status,
         additions: f.additions,
@@ -933,7 +955,7 @@ export function createTurnChanges(
         diffs,
       } satisfies TurnChangeSetDetail;
     },
-    'turnChanges.applyAction': input => {
+    'turnChanges.applyAction': (input) => {
       const changeSetId = text(input.changeSetId ?? input.id, 'changeSetId', 200);
       const action = input.action === 'undo' || input.action === 'reapply' ? input.action : undefined;
       if (!action) throw new HostError('INVALID_FIELD', { field: 'action' });
@@ -948,7 +970,7 @@ export function createTurnChanges(
       const sessionId = text(input.sessionId, 'sessionId', 200);
       return applyAction(botId, sessionId, changeSetId, action);
     },
-    'turnChanges.revertHunk': input => {
+    'turnChanges.revertHunk': (input) => {
       const changeSetId = text(input.changeSetId ?? input.id, 'changeSetId', 200);
       const filePath = text(input.path, 'path', 4096);
       const hunkIndex = typeof input.hunkIndex === 'number' ? input.hunkIndex : -1;

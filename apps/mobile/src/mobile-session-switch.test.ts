@@ -170,5 +170,8 @@ test('SessionSwitcherModal renders full-row selectable Pressable with sibling Re
   assert.match(modalsSrc, /testID=\{`sessionSwitcher\.row\.\$\{conv\.id\}`\}/);
   assert.match(modalsSrc, /styles\.sessionRowMainPress/);
   assert.match(modalsSrc, /styles\.sessionRowActions/);
-  assert.match(modalsSrc, /extraData=\{`\$\{props\.activeSessionId \?\? ''\}:\$\{editingId \?\? ''\}:\$\{busyId \?\? ''\}:\$\{editTitle\}`\}/);
+  assert.match(
+    modalsSrc,
+    /extraData=\{`\$\{props\.activeSessionId \?\? ''\}:\$\{editingId \?\? ''\}:\$\{busyId \?\? ''\}:\$\{editTitle\}`\}/,
+  );
 });

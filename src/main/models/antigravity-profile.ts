@@ -89,8 +89,7 @@ export function antigravityProfiles(root: string, localHome?: string) {
       '/usr/local/bin/agy',
       '/Applications/Gemini.app/Contents/Helpers/agy',
     ];
-    return await discoverLocalCli('antigravity', extra, override)
-      ?? await discoverLocalCli('agy', extra, override);
+    return (await discoverLocalCli('antigravity', extra, override)) ?? (await discoverLocalCli('agy', extra, override));
   }
 
   async function prepare(connection: Connection): Promise<{ geminiDir: string; appDataDir: string; email?: string }> {

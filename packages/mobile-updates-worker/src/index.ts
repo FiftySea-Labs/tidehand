@@ -195,7 +195,11 @@ async function handleManifest(
   }
 
   const chosenId = inRollout ? target.id : target.baseId;
-  if (!chosenId || chosenId === currentId || failedUpdateIds(headers.get('expo-recent-failed-update-ids')).has(chosenId)) {
+  if (
+    !chosenId ||
+    chosenId === currentId ||
+    failedUpdateIds(headers.get('expo-recent-failed-update-ids')).has(chosenId)
+  ) {
     return noUpdateResponse();
   }
 
@@ -241,11 +245,7 @@ async function handleAsset(
   return response;
 }
 
-async function handlePolicy(
-  url: URL,
-  bucket: UpdateBucket,
-  runtime?: MobileUpdatesRuntime,
-): Promise<Response> {
+async function handlePolicy(url: URL, bucket: UpdateBucket, runtime?: MobileUpdatesRuntime): Promise<Response> {
   const text = await readCachedText(bucket, url, POLICY_OBJECT_KEY, POLICY_CACHE_SECONDS, runtime);
   if (!text) return textResponse(404, 'Policy not configured.');
   return new Response(text, {

@@ -110,15 +110,12 @@ export function FlowNodeInspector(props: {
     kind() === 'condition' ? parseFlowCheck(conditionExpr()) !== null : false,
   );
 
-  const botOptions = () =>
-    (bots.data() ?? [])
-      .filter(b => !b.archived)
-      .map(b => ({ value: b.id, label: b.name }));
+  const botOptions = () => (bots.data() ?? []).filter((b) => !b.archived).map((b) => ({ value: b.id, label: b.name }));
 
   const flowOptions = () =>
     (flows.data() ?? [])
-      .filter(f => !f.archived && f.id !== props.flow.id)
-      .map(f => ({ value: f.id, label: f.name }));
+      .filter((f) => !f.archived && f.id !== props.flow.id)
+      .map((f) => ({ value: f.id, label: f.name }));
 
   const kindOptions = () => [
     { value: 'instruction', label: tr('Instruction / LLM', '指令 / 模型步骤') },
@@ -132,7 +129,14 @@ export function FlowNodeInspector(props: {
   return (
     <div class="flow-node-inspector">
       <div class="flow-node-inspector-head">
-        <button type="button" class="text-link" onClick={() => { flushPendingPatch(); props.onBack(); }}>
+        <button
+          type="button"
+          class="text-link"
+          onClick={() => {
+            flushPendingPatch();
+            props.onBack();
+          }}
+        >
           <Icon name="back" />
           <span>{tr('Flow overview', '返回流程概览')}</span>
         </button>
@@ -155,10 +159,24 @@ export function FlowNodeInspector(props: {
       </div>
 
       <div class="flow-node-inspector-actions">
-        <Action icon="play" disabled={props.flow.archived} onClick={() => { flushPendingPatch(); props.onRunFromHere(); }}>
+        <Action
+          icon="play"
+          disabled={props.flow.archived}
+          onClick={() => {
+            flushPendingPatch();
+            props.onRunFromHere();
+          }}
+        >
           {tr('Run from here', '从此节点重跑')}
         </Action>
-        <Action icon="sparkles" disabled={props.flow.archived} onClick={() => { flushPendingPatch(); props.onRunSolo(); }}>
+        <Action
+          icon="sparkles"
+          disabled={props.flow.archived}
+          onClick={() => {
+            flushPendingPatch();
+            props.onRunSolo();
+          }}
+        >
           {tr('Run solo', '单步试跑')}
         </Action>
       </div>
@@ -178,7 +196,12 @@ export function FlowNodeInspector(props: {
         label={tr('Node type', '节点类型')}
         value={kind()}
         items={kindOptions()}
-        onChange={(nextKind) => { if (!props.readOnly) { flushPendingPatch(); props.onChange({ kind: nextKind as FlowStepKindShared }); } }}
+        onChange={(nextKind) => {
+          if (!props.readOnly) {
+            flushPendingPatch();
+            props.onChange({ kind: nextKind as FlowStepKindShared });
+          }
+        }}
       />
 
       <Field
@@ -197,7 +220,12 @@ export function FlowNodeInspector(props: {
           label={tr('Target BOT', '目标 BOT')}
           value={props.step.targetBotId ?? ''}
           items={[{ value: '', label: tr('Select a BOT…', '选择 BOT…') }, ...botOptions()]}
-          onChange={(val) => { if (!props.readOnly) { flushPendingPatch(); props.onChange({ targetBotId: val || undefined }); } }}
+          onChange={(val) => {
+            if (!props.readOnly) {
+              flushPendingPatch();
+              props.onChange({ targetBotId: val || undefined });
+            }
+          }}
         />
       </Show>
 
@@ -206,7 +234,12 @@ export function FlowNodeInspector(props: {
           label={tr('Target Sub-Flow', '目标子 Flow')}
           value={props.step.targetFlowId ?? ''}
           items={[{ value: '', label: tr('Select a Flow…', '选择子 Flow…') }, ...flowOptions()]}
-          onChange={(val) => { if (!props.readOnly) { flushPendingPatch(); props.onChange({ targetFlowId: val || undefined }); } }}
+          onChange={(val) => {
+            if (!props.readOnly) {
+              flushPendingPatch();
+              props.onChange({ targetFlowId: val || undefined });
+            }
+          }}
         />
       </Show>
 
@@ -225,9 +258,11 @@ export function FlowNodeInspector(props: {
 
       <Show when={kind() === 'condition'}>
         <Field
-          label={deterministicCheck()
-            ? tr('Condition rule · Deterministic (0 tokens)', '条件规则 · 零成本确定性求值')
-            : tr('Condition rule (e.g. score >= 80 and ok = true)', '条件规则（如 score >= 80 and ok = true）')}
+          label={
+            deterministicCheck()
+              ? tr('Condition rule · Deterministic (0 tokens)', '条件规则 · 零成本确定性求值')
+              : tr('Condition rule (e.g. score >= 80 and ok = true)', '条件规则（如 score >= 80 and ok = true）')
+          }
           value={conditionExpr()}
           placeholder="score >= 80 and severity is not low"
           onInput={(val) => {
@@ -282,7 +317,9 @@ export function FlowNodeInspector(props: {
             value: String(idx + 1),
             label: `${idx + 1}`,
           }))}
-          onChange={(val) => { if (!props.readOnly) props.onChange({ maxIterations: Number(val) }); }}
+          onChange={(val) => {
+            if (!props.readOnly) props.onChange({ maxIterations: Number(val) });
+          }}
         />
       </Show>
 

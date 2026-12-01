@@ -20,30 +20,24 @@ const LOCAL_HOSTNAMES = new Set([
   'metadata.goog',
 ]);
 
-const LOCAL_HOSTNAME_SUFFIXES = [
-  '.localhost',
-  '.local',
-  '.internal',
-  '.home.arpa',
-  '.lan',
-];
+const LOCAL_HOSTNAME_SUFFIXES = ['.localhost', '.local', '.internal', '.home.arpa', '.lan'];
 
-const CLOUD_METADATA_IPV4 = new Set([
-  '169.254.169.254',
-  '169.254.0.23',
-  '100.100.100.200',
-]);
+const CLOUD_METADATA_IPV4 = new Set(['169.254.169.254', '169.254.0.23', '100.100.100.200']);
 
 function parseIpv4(ip: string): [number, number, number, number] | null {
   const parts = ip.split('.');
   if (parts.length !== 4) return null;
-  const nums = parts.map(part => (/^\d{1,3}$/u.test(part) ? Number(part) : -1));
-  if (nums.some(n => n < 0 || n > 255)) return null;
+  const nums = parts.map((part) => (/^\d{1,3}$/u.test(part) ? Number(part) : -1));
+  if (nums.some((n) => n < 0 || n > 255)) return null;
   return [nums[0]!, nums[1]!, nums[2]!, nums[3]!];
 }
 
 function expandIpv6(raw: string): number[] | null {
-  const ip = raw.toLowerCase().replace(/^\[|\]$/gu, '').split('%', 1)[0] ?? '';
+  const ip =
+    raw
+      .toLowerCase()
+      .replace(/^\[|\]$/gu, '')
+      .split('%', 1)[0] ?? '';
   if (!ip.includes(':')) return null;
 
   // Handle IPv4-embedded suffix (e.g. ::ffff:127.0.0.1 or 64:ff9b::169.254.169.254).
@@ -66,11 +60,7 @@ function expandIpv6(raw: string): number[] | null {
   if (halves.length === 1 && left.length !== 8) return null;
   if (halves.length === 2 && missing < 0) return null;
 
-  const groups = [
-    ...left,
-    ...(halves.length === 2 ? Array.from({ length: missing }, () => '0') : []),
-    ...right,
-  ];
+  const groups = [...left, ...(halves.length === 2 ? Array.from({ length: missing }, () => '0') : []), ...right];
   if (groups.length !== 8) return null;
 
   const values: number[] = [];
@@ -88,7 +78,14 @@ function embeddedIpv4FromIpv6(groups: number[]): string | null {
     return `${groups[6]! >> 8}.${groups[6]! & 0xff}.${groups[7]! >> 8}.${groups[7]! & 0xff}`;
   }
   // NAT64 well-known prefix (64:ff9b::/96)
-  if (groups[0] === 0x0064 && groups[1] === 0xff9b && groups[2] === 0 && groups[3] === 0 && groups[4] === 0 && groups[5] === 0) {
+  if (
+    groups[0] === 0x0064 &&
+    groups[1] === 0xff9b &&
+    groups[2] === 0 &&
+    groups[3] === 0 &&
+    groups[4] === 0 &&
+    groups[5] === 0
+  ) {
     return `${groups[6]! >> 8}.${groups[6]! & 0xff}.${groups[7]! >> 8}.${groups[7]! & 0xff}`;
   }
   // 6to4 prefix (2002::/16)
@@ -103,12 +100,26 @@ function embeddedIpv4FromIpv6(groups: number[]): string | null {
  * even when loopback access is explicitly permitted (e.g. local SearXNG).
  */
 export function isCloudMetadataIp(rawIp: string): boolean {
-  const ip = rawIp.trim().toLowerCase().replace(/^\[|\]$/gu, '').split('%', 1)[0] ?? '';
+  const ip =
+    rawIp
+      .trim()
+      .toLowerCase()
+      .replace(/^\[|\]$/gu, '')
+      .split('%', 1)[0] ?? '';
   if (CLOUD_METADATA_IPV4.has(ip)) return true;
   if (ip === 'fd00:ec2::254') return true;
   const groups = expandIpv6(ip);
   if (!groups) return false;
-  if (groups[0] === 0xfd00 && groups[1] === 0x0ec2 && groups[2] === 0 && groups[3] === 0 && groups[4] === 0 && groups[5] === 0 && groups[6] === 0 && groups[7] === 0x0254) {
+  if (
+    groups[0] === 0xfd00 &&
+    groups[1] === 0x0ec2 &&
+    groups[2] === 0 &&
+    groups[3] === 0 &&
+    groups[4] === 0 &&
+    groups[5] === 0 &&
+    groups[6] === 0 &&
+    groups[7] === 0x0254
+  ) {
     return true;
   }
   const embedded = embeddedIpv4FromIpv6(groups);
@@ -116,12 +127,17 @@ export function isCloudMetadataIp(rawIp: string): boolean {
 }
 
 export function isLoopbackIp(rawIp: string): boolean {
-  const ip = rawIp.trim().toLowerCase().replace(/^\[|\]$/gu, '').split('%', 1)[0] ?? '';
+  const ip =
+    rawIp
+      .trim()
+      .toLowerCase()
+      .replace(/^\[|\]$/gu, '')
+      .split('%', 1)[0] ?? '';
   const v4 = parseIpv4(ip);
   if (v4) return v4[0] === 127;
   const groups = expandIpv6(ip);
   if (!groups) return false;
-  if (groups.slice(0, 7).every(g => g === 0) && groups[7] === 1) return true;
+  if (groups.slice(0, 7).every((g) => g === 0) && groups[7] === 1) return true;
   const embedded = embeddedIpv4FromIpv6(groups);
   return embedded ? isLoopbackIp(embedded) : false;
 }
@@ -131,7 +147,12 @@ export function isLoopbackIp(rawIp: string): boolean {
  * link-local, cloud metadata, multicast, or reserved ranges.
  */
 export function isPrivateOrReservedIp(rawIp: string): boolean {
-  const ip = rawIp.trim().toLowerCase().replace(/^\[|\]$/gu, '').split('%', 1)[0] ?? '';
+  const ip =
+    rawIp
+      .trim()
+      .toLowerCase()
+      .replace(/^\[|\]$/gu, '')
+      .split('%', 1)[0] ?? '';
   if (!ip) return true;
   if (isCloudMetadataIp(ip)) return true;
 
@@ -152,8 +173,8 @@ export function isPrivateOrReservedIp(rawIp: string): boolean {
 
   const groups = expandIpv6(ip);
   if (!groups) return true;
-  if (groups.every(g => g === 0)) return true; // ::
-  if (groups.slice(0, 7).every(g => g === 0) && groups[7] === 1) return true; // ::1
+  if (groups.every((g) => g === 0)) return true; // ::
+  if (groups.slice(0, 7).every((g) => g === 0) && groups[7] === 1) return true; // ::1
   if ((groups[0]! & 0xfe00) === 0xfc00) return true; // fc00::/7 ULA
   if ((groups[0]! & 0xffc0) === 0xfe80) return true; // fe80::/10 link-local
   if ((groups[0]! & 0xff00) === 0xff00) return true; // ff00::/8 multicast
@@ -167,7 +188,7 @@ export function isLocalHostname(hostname: string): boolean {
   const lower = hostname.trim().toLowerCase().replace(/\.$/u, '');
   if (!lower) return true;
   if (LOCAL_HOSTNAMES.has(lower)) return true;
-  return LOCAL_HOSTNAME_SUFFIXES.some(suffix => lower.endsWith(suffix));
+  return LOCAL_HOSTNAME_SUFFIXES.some((suffix) => lower.endsWith(suffix));
 }
 
 export interface AssertPublicUrlOptions {
@@ -181,7 +202,7 @@ export interface AssertPublicUrlOptions {
 
 const defaultLookup: DnsLookupFn = async (hostname: string) => {
   const results = await lookup(hostname, { all: true, verbatim: true });
-  return results.map(item => ({ address: item.address, family: item.family }));
+  return results.map((item) => ({ address: item.address, family: item.family }));
 };
 
 /**

@@ -36,15 +36,9 @@ test('AC-M07-2: all 5 dual-mode presets and 6 accents pass WCAG contrast and pre
       });
       const textRatio = hexContrastRatio(theme.colors.text, theme.colors.surface);
       const minExpected = presetId === 'high-contrast' ? 7.0 : 4.5;
-      assert.ok(
-        textRatio >= minExpected,
-        `${presetId}/${mode} text contrast ${textRatio.toFixed(2)} < ${minExpected}`,
-      );
+      assert.ok(textRatio >= minExpected, `${presetId}/${mode} text contrast ${textRatio.toFixed(2)} < ${minExpected}`);
       const mutedRatio = hexContrastRatio(theme.colors.muted, theme.colors.surface);
-      assert.ok(
-        mutedRatio >= 4.5,
-        `${presetId}/${mode} muted contrast ${mutedRatio.toFixed(2)} < 4.5`,
-      );
+      assert.ok(mutedRatio >= 4.5, `${presetId}/${mode} muted contrast ${mutedRatio.toFixed(2)} < 4.5`);
     }
   }
 
@@ -58,10 +52,7 @@ test('AC-M07-2: all 5 dual-mode presets and 6 accents pass WCAG contrast and pre
         fontSize: 'large',
       });
       const btnRatio = hexContrastRatio(theme.colors.onAction, theme.colors.action);
-      assert.ok(
-        btnRatio >= 4.5,
-        `accent ${accent}/${mode} button contrast ${btnRatio.toFixed(2)} < 4.5`,
-      );
+      assert.ok(btnRatio >= 4.5, `accent ${accent}/${mode} button contrast ${btnRatio.toFixed(2)} < 4.5`);
       assert.equal(theme.typography.base, 15);
     }
   }

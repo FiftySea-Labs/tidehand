@@ -45,7 +45,10 @@ export type ConnectionState =
   | { kind: 'revoked' };
 
 export interface RecoveryHooks {
-  connect(reason: 'initial' | 'retry' | 'foreground' | 'network_moved', signal?: AbortSignal): Promise<{ route: TransportMode }>;
+  connect(
+    reason: 'initial' | 'retry' | 'foreground' | 'network_moved',
+    signal?: AbortSignal,
+  ): Promise<{ route: TransportMode }>;
   disconnect(reason: string): void;
   probeAlive?(timeoutMs: number): Promise<boolean>;
   onStateChange?(state: ConnectionState): void;
@@ -217,9 +220,7 @@ export class ConnectionRecoveryController {
 
       if (!hadBgDrop && this.state.kind === 'online' && awayMs < APP_BACKGROUND_KEEP_MS) {
         const probeTimeoutMs =
-          awayMs < APP_BACKGROUND_FAST_PROBE_MS
-            ? FOREGROUND_PROBE_TIMEOUT_MS
-            : FOREGROUND_SOFT_PROBE_TIMEOUT_MS;
+          awayMs < APP_BACKGROUND_FAST_PROBE_MS ? FOREGROUND_PROBE_TIMEOUT_MS : FOREGROUND_SOFT_PROBE_TIMEOUT_MS;
         const alive = this.hooks.probeAlive ? await this.hooks.probeAlive(probeTimeoutMs).catch(() => false) : true;
         if (alive) return;
       }
@@ -445,7 +446,10 @@ export class ConnectionRecoveryController {
     // Use a gentler exponential cap (5s..5m) when the host itself is offline/disabled so
     // fallback polling without standby never hammers Cloudflare Durable Objects every 30s.
     const baseMs = keepHostOffline
-      ? Math.min(HOST_OFFLINE_MAX_BACKOFF_MS, HOST_OFFLINE_BASE_BACKOFF_MS * 2 ** Math.min(Math.max(this.attempt - 1, 0), 6))
+      ? Math.min(
+          HOST_OFFLINE_MAX_BACKOFF_MS,
+          HOST_OFFLINE_BASE_BACKOFF_MS * 2 ** Math.min(Math.max(this.attempt - 1, 0), 6),
+        )
       : Math.min(MAX_BACKOFF_MS, 1_000 * 2 ** Math.min(Math.max(this.attempt - 1, 0), 5));
     const jittered = Math.round(baseMs * (0.8 + this.random() * 0.4));
     const retryAfter = this.remainingRetryAfterMs();

@@ -42,11 +42,7 @@ function assertRef(ref: string, field: string): string {
  * Zero-mutation, zero-token conflict preflight using `git merge-tree --write-tree`.
  * Fails closed if the local Git binary does not support `--write-tree` or errors out.
  */
-export function preflightBranchSync(
-  repoPath: string,
-  localRef: string,
-  targetRef: string,
-): BranchSyncPreflightResult {
+export function preflightBranchSync(repoPath: string, localRef: string, targetRef: string): BranchSyncPreflightResult {
   const local = assertRef(localRef, 'localRef');
   const target = assertRef(targetRef, 'targetRef');
 
@@ -66,11 +62,12 @@ export function preflightBranchSync(
     const execErr = err as { status?: number; stdout?: string | Buffer; stderr?: string | Buffer };
     // Exit status 1 from `git merge-tree --write-tree` means merge conflicts exist.
     if (execErr.status === 1) {
-      const stdout = typeof execErr.stdout === 'string'
-        ? execErr.stdout
-        : Buffer.isBuffer(execErr.stdout)
-          ? execErr.stdout.toString('utf8')
-          : '';
+      const stdout =
+        typeof execErr.stdout === 'string'
+          ? execErr.stdout
+          : Buffer.isBuffer(execErr.stdout)
+            ? execErr.stdout.toString('utf8')
+            : '';
       const lines = stdout
         .split(/\r?\n/)
         .map((line) => line.trim())

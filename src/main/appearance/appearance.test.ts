@@ -60,8 +60,14 @@ test('all builtin presets and curated accents pass WCAG 2.1 contrast thresholds'
           `${themeId}/${scheme}/${accentId} onAction on action contrast ${onActionOnAction.toFixed(2)} < 4.5`,
         );
         // Host-owned status badges must always meet AA contrast regardless of preset or accent.
-        const successRatio = contrastRatio(resolved.tokens['--status-success-fg'], resolved.tokens['--status-success-bg']);
-        const warningRatio = contrastRatio(resolved.tokens['--status-warning-fg'], resolved.tokens['--status-warning-bg']);
+        const successRatio = contrastRatio(
+          resolved.tokens['--status-success-fg'],
+          resolved.tokens['--status-success-bg'],
+        );
+        const warningRatio = contrastRatio(
+          resolved.tokens['--status-warning-fg'],
+          resolved.tokens['--status-warning-bg'],
+        );
         const dangerRatio = contrastRatio(resolved.tokens['--status-danger-fg'], resolved.tokens['--status-danger-bg']);
         assert.ok(successRatio >= 4.5, `${themeId}/${scheme} status-success contrast ${successRatio.toFixed(2)} < 4.5`);
         assert.ok(warningRatio >= 4.5, `${themeId}/${scheme} status-warning contrast ${warningRatio.toFixed(2)} < 4.5`);
@@ -74,7 +80,15 @@ test('all builtin presets and curated accents pass WCAG 2.1 contrast thresholds'
 
 test('high contrast boost and reduce motion tokens resolve accurately', () => {
   const boosted = resolveAppearanceTokens(
-    { ...DEFAULT_APPEARANCE_PREFERENCE, mode: 'dark', themeId: 'stone', contrast: 'high', motion: 'reduce', fontSize: 'xlarge', density: 'compact' },
+    {
+      ...DEFAULT_APPEARANCE_PREFERENCE,
+      mode: 'dark',
+      themeId: 'stone',
+      contrast: 'high',
+      motion: 'reduce',
+      fontSize: 'xlarge',
+      density: 'compact',
+    },
     { dark: false, highContrast: false, reducedMotion: false },
   );
   assert.equal(boosted.resolvedScheme, 'dark');
@@ -105,19 +119,30 @@ test('authoritative persistence writes pre-window snapshot, enforces expectedVer
     assert.equal(service.getWindowBackgroundHex(true), '#1c1b1a');
 
     // Legacy migration applies once when version === 0
-    const migrated = service.handlers['appearance.migrateLegacy']({ mode: 'dark' }) as ReturnType<typeof service.getSnapshot>;
+    const migrated = service.handlers['appearance.migrateLegacy']({ mode: 'dark' }) as ReturnType<
+      typeof service.getSnapshot
+    >;
     assert.equal(migrated.preference.version, 1);
     assert.equal(migrated.preference.mode, 'dark');
 
     // Second legacy migration call is a no-op once authoritative version > 0
-    const ignored = service.handlers['appearance.migrateLegacy']({ mode: 'light' }) as ReturnType<typeof service.getSnapshot>;
+    const ignored = service.handlers['appearance.migrateLegacy']({ mode: 'light' }) as ReturnType<
+      typeof service.getSnapshot
+    >;
     assert.equal(ignored.preference.version, 1);
     assert.equal(ignored.preference.mode, 'dark');
 
     // Update theme preset, accent, appIcon, font size, density
     const updated = service.update({
       expectedVersion: 1,
-      patch: { themeId: 'slate', accent: 'cobalt', appIcon: 'abyssal', fontSize: 'large', density: 'compact', contrast: 'high' },
+      patch: {
+        themeId: 'slate',
+        accent: 'cobalt',
+        appIcon: 'abyssal',
+        fontSize: 'large',
+        density: 'compact',
+        contrast: 'high',
+      },
     });
     assert.equal(updated.preference.version, 2);
     assert.equal(updated.preference.themeId, 'slate');

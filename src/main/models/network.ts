@@ -4,8 +4,20 @@ import { HostError } from '../../shared/host';
 import { asText, record, type Credentials } from './types';
 
 const blockedHeaders = new Set([
-  'connection', 'content-length', 'content-type', 'forwarded', 'host', 'keep-alive', 'origin',
-  'proxy-authenticate', 'proxy-authorization', 'referer', 'te', 'trailer', 'transfer-encoding', 'upgrade',
+  'connection',
+  'content-length',
+  'content-type',
+  'forwarded',
+  'host',
+  'keep-alive',
+  'origin',
+  'proxy-authenticate',
+  'proxy-authorization',
+  'referer',
+  'te',
+  'trailer',
+  'transfer-encoding',
+  'upgrade',
 ]);
 const headerName = /^[!#$%&'*+.^_`|~0-9a-z-]+$/u;
 
@@ -31,15 +43,25 @@ export function normalizeBase(raw: unknown): string {
 }
 
 export function readCredentials(input: { apiKey?: unknown; headers?: unknown }): Credentials {
-  if (input.headers !== undefined && input.headers !== null
-    && (typeof input.headers !== 'object' || Array.isArray(input.headers))) throw new HostError('INVALID_MODEL_HEADER');
+  if (
+    input.headers !== undefined &&
+    input.headers !== null &&
+    (typeof input.headers !== 'object' || Array.isArray(input.headers))
+  )
+    throw new HostError('INVALID_MODEL_HEADER');
   const headers: Record<string, string> = Object.create(null) as Record<string, string>;
   const pairs = Object.entries(record(input.headers));
   if (pairs.length > 24) throw new HostError('INVALID_MODEL_HEADER');
   for (const [raw, value] of pairs) {
     const name = raw.toLowerCase();
-    if (!headerName.test(name) || name.length > 100 || blockedHeaders.has(name)
-      || name.startsWith('x-forwarded-') || name.startsWith('proxy-') || Object.hasOwn(headers, name)) {
+    if (
+      !headerName.test(name) ||
+      name.length > 100 ||
+      blockedHeaders.has(name) ||
+      name.startsWith('x-forwarded-') ||
+      name.startsWith('proxy-') ||
+      Object.hasOwn(headers, name)
+    ) {
       throw new HostError('INVALID_MODEL_HEADER');
     }
     headers[name] = asText(value, 4096);
@@ -51,7 +73,14 @@ export function readCredentials(input: { apiKey?: unknown; headers?: unknown }):
 
 export async function endpoint(
   base: string,
-  path: 'models' | 'models?client_version=0.147.0' | 'chat/completions' | 'responses' | 'v1/messages' | 'v1/models' | 'messages',
+  path:
+    | 'models'
+    | 'models?client_version=0.147.0'
+    | 'chat/completions'
+    | 'responses'
+    | 'v1/messages'
+    | 'v1/models'
+    | 'messages',
   credentials: Credentials,
   input: { signal?: AbortSignal; body?: string; protocol?: ModelProtocol } = {},
 ): Promise<Response> {
@@ -64,7 +93,9 @@ export async function endpoint(
   const timeout = AbortSignal.timeout(input.body === undefined ? 15_000 : 300_000);
   const signal = input.signal ? AbortSignal.any([timeout, input.signal]) : timeout;
   return fetch(normalizeBase(base) + '/' + path, {
-    redirect: 'manual', signal, headers,
+    redirect: 'manual',
+    signal,
+    headers,
     method: input.body === undefined ? 'GET' : 'POST',
     body: input.body,
   });

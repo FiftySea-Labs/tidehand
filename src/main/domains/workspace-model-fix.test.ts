@@ -20,20 +20,28 @@ function createHarness(options: { root: string; runtimes?: Partial<Record<'codex
   const runtime = createRuntime(store);
   const secrets = new Map<string, string>();
   const domains = createDomains(store, runtime.runs, undefined, undefined, { root: options.root });
-  const models = createModels(store, {
-    get: async id => secrets.get(id),
-    set: async (id, value) => { secrets.set(id, value); },
-    remove: async id => { secrets.delete(id); },
-  }, {
-    runtimeRoot: join(options.root, 'model-runtimes'),
-    runtimes: options.runtimes,
-  });
+  const models = createModels(
+    store,
+    {
+      get: async (id) => secrets.get(id),
+      set: async (id, value) => {
+        secrets.set(id, value);
+      },
+      remove: async (id) => {
+        secrets.delete(id);
+      },
+    },
+    {
+      runtimeRoot: join(options.root, 'model-runtimes'),
+      runtimes: options.runtimes,
+    },
+  );
   runtime.configure(domains, models);
   runtime.resume();
   const invoke = async <T = Data>(action: string, input: Data = {}): Promise<T> => {
     const handler = domains.handlers[action] ?? models.handlers[action] ?? runtime.handlers[action];
     if (!handler) throw new Error('Missing handler: ' + action);
-    return await handler(input) as T;
+    return (await handler(input)) as T;
   };
   const close = async () => {
     await runtime.shutdown();
@@ -94,13 +102,16 @@ test('new BOT auto-provisions <dataRoot>/bots/<botId>, preserves custom workspac
       role: 'Manage files in your workspace.',
       selection,
     });
-    const cleared = await h.invoke<{ version: number; workspacePath?: string; selection?: ModelSelection }>('bots.save', {
-      id: autoBot.id,
-      expectedVersion: withSelection.version,
-      name: 'AutoBot',
-      role: 'Manage files in your workspace.',
-      workspacePath: '',
-    });
+    const cleared = await h.invoke<{ version: number; workspacePath?: string; selection?: ModelSelection }>(
+      'bots.save',
+      {
+        id: autoBot.id,
+        expectedVersion: withSelection.version,
+        name: 'AutoBot',
+        role: 'Manage files in your workspace.',
+        workspacePath: '',
+      },
+    );
     equal(cleared.workspacePath, undefined);
     deepEqual(cleared.selection, selection);
 
@@ -140,7 +151,7 @@ test('binding workspace and adding read-only authorized folder does not trigger 
       pi: {
         tools: true,
         catalog: async () => [{ modelId: 'text-only-1', name: 'Text Only 1' }],
-        run: async input => {
+        run: async (input) => {
           if (input.messages[0]?.content === 'Reply with OK.') {
             input.sent();
             input.accepted();
@@ -203,53 +214,57 @@ test('Codex dynamicTools bridge executes controlled write_file/edit_file inside 
   const root = mkdtempSync(join(tmpdir(), 'tidehand-codex-tools-'));
   const exe = join(root, 'codex-stub');
   const rejectedLog = join(root, 'rejected.json');
-  await writeFile(exe, [
-    '#!/usr/bin/env node',
-    'const fs = require("node:fs");',
-    'const rl = require("node:readline").createInterface({input:process.stdin});',
-    'const emit = data => process.stdout.write(JSON.stringify(data) + "\\n");',
-    'const pending = new Map();',
-    'let seq = 100;',
-    'const ask = (method, params) => new Promise(resolve => {',
-    '  const id = ++seq;',
-    '  pending.set(id, resolve);',
-    '  emit({ id, method, params });',
-    '});',
-    'let registeredTools = [];',
-    'rl.on("line", async line => {',
-    '  const frame = JSON.parse(line);',
-    '  if (frame.id && !frame.method && pending.has(frame.id)) {',
-    '    const resolve = pending.get(frame.id);',
-    '    pending.delete(frame.id);',
-    '    resolve(frame.result);',
-    '    return;',
-    '  }',
-    '  const { id, method, params } = frame;',
-    '  const ok = result => emit({ id, result });',
-    '  if (method === "initialize") return ok({});',
-    '  if (method === "account/read") return ok({ account: { type: "chatgpt", email: "user@example.test" } });',
-    '  if (method === "model/list") return ok({ data: [{ model: "gpt-6.2-sol", displayName: "GPT-6.2-Sol", supportedReasoningEfforts: [] }] });',
-    '  if (method === "thread/start") {',
-    '    registeredTools = (params.dynamicTools || []).map(t => t.name);',
-    '    return ok({ thread: { id: "thread-1", ephemeral: params.ephemeral }, activePermissionProfile: { id: params.permissions } });',
-    '  }',
-    '  if (method === "turn/start") {',
-    '    ok({ turn: { id: "turn-1" } });',
-    '    const unauthorized = await ask("item/tool/call", { threadId: "thread-1", turnId: "turn-1", callId: "c-bad", namespace: null, tool: "shell_exec", arguments: {} });',
-    '    fs.writeFileSync(' + JSON.stringify(rejectedLog) + ', JSON.stringify({ registeredTools, unauthorized }));',
-    '    await ask("item/tool/call", {',
-    '      threadId: "thread-1", turnId: "turn-1", callId: "c-write", namespace: null, tool: "write_file",',
-    '      arguments: { path: "hello-test.md", content: "Line 1\\nLine 2\\nLine 3\\nLine 4\\nLine 5\\n" },',
-    '    });',
-    '    await ask("item/tool/call", {',
-    '      threadId: "thread-1", turnId: "turn-1", callId: "c-edit", namespace: null, tool: "edit_file",',
-    '      arguments: { path: "hello-test.md", oldText: "Line 2", newText: "已更新测试内容" },',
-    '    });',
-    '    emit({ method: "item/agentMessage/delta", params: { threadId: "thread-1", turnId: "turn-1", delta: "Created and updated hello-test.md" } });',
-    '    emit({ method: "turn/completed", params: { threadId: "thread-1", turn: { id: "turn-1", status: "completed" } } });',
-    '  }',
-    '});',
-  ].join('\n'), { mode: 0o700 });
+  await writeFile(
+    exe,
+    [
+      '#!/usr/bin/env node',
+      'const fs = require("node:fs");',
+      'const rl = require("node:readline").createInterface({input:process.stdin});',
+      'const emit = data => process.stdout.write(JSON.stringify(data) + "\\n");',
+      'const pending = new Map();',
+      'let seq = 100;',
+      'const ask = (method, params) => new Promise(resolve => {',
+      '  const id = ++seq;',
+      '  pending.set(id, resolve);',
+      '  emit({ id, method, params });',
+      '});',
+      'let registeredTools = [];',
+      'rl.on("line", async line => {',
+      '  const frame = JSON.parse(line);',
+      '  if (frame.id && !frame.method && pending.has(frame.id)) {',
+      '    const resolve = pending.get(frame.id);',
+      '    pending.delete(frame.id);',
+      '    resolve(frame.result);',
+      '    return;',
+      '  }',
+      '  const { id, method, params } = frame;',
+      '  const ok = result => emit({ id, result });',
+      '  if (method === "initialize") return ok({});',
+      '  if (method === "account/read") return ok({ account: { type: "chatgpt", email: "user@example.test" } });',
+      '  if (method === "model/list") return ok({ data: [{ model: "gpt-6.2-sol", displayName: "GPT-6.2-Sol", supportedReasoningEfforts: [] }] });',
+      '  if (method === "thread/start") {',
+      '    registeredTools = (params.dynamicTools || []).map(t => t.name);',
+      '    return ok({ thread: { id: "thread-1", ephemeral: params.ephemeral }, activePermissionProfile: { id: params.permissions } });',
+      '  }',
+      '  if (method === "turn/start") {',
+      '    ok({ turn: { id: "turn-1" } });',
+      '    const unauthorized = await ask("item/tool/call", { threadId: "thread-1", turnId: "turn-1", callId: "c-bad", namespace: null, tool: "shell_exec", arguments: {} });',
+      '    fs.writeFileSync(' + JSON.stringify(rejectedLog) + ', JSON.stringify({ registeredTools, unauthorized }));',
+      '    await ask("item/tool/call", {',
+      '      threadId: "thread-1", turnId: "turn-1", callId: "c-write", namespace: null, tool: "write_file",',
+      '      arguments: { path: "hello-test.md", content: "Line 1\\nLine 2\\nLine 3\\nLine 4\\nLine 5\\n" },',
+      '    });',
+      '    await ask("item/tool/call", {',
+      '      threadId: "thread-1", turnId: "turn-1", callId: "c-edit", namespace: null, tool: "edit_file",',
+      '      arguments: { path: "hello-test.md", oldText: "Line 2", newText: "已更新测试内容" },',
+      '    });',
+      '    emit({ method: "item/agentMessage/delta", params: { threadId: "thread-1", turnId: "turn-1", delta: "Created and updated hello-test.md" } });',
+      '    emit({ method: "turn/completed", params: { threadId: "thread-1", turn: { id: "turn-1", status: "completed" } } });',
+      '  }',
+      '});',
+    ].join('\n'),
+    { mode: 0o700 },
+  );
 
   const h = createHarness({ root });
   try {
@@ -258,12 +273,16 @@ test('Codex dynamicTools bridge executes controlled write_file/edit_file inside 
       name: 'OpenAI · Codex',
       executable: exe,
     });
-    const models = await h.invoke<Array<{ id: string; tools: boolean }>>('models.refreshCatalog', { connectionId: conn.id });
+    const models = await h.invoke<Array<{ id: string; tools: boolean }>>('models.refreshCatalog', {
+      connectionId: conn.id,
+    });
     equal(models[0]?.id, 'gpt-6.2-sol');
     equal(models[0]?.tools, true);
 
     // Simulate a pre-upgrade stored model record with `tools: false` to verify backward compatibility.
-    const storedModel = h.store.list<Item & { tools: boolean }>(TABLE.model).find(row => row.connectionId === conn.id)!;
+    const storedModel = h.store
+      .list<Item & { tools: boolean }>(TABLE.model)
+      .find((row) => row.connectionId === conn.id)!;
     h.store.put(TABLE.model, { ...storedModel, tools: false });
 
     const bot = await h.invoke<{ id: string; workspacePath?: string }>('bots.save', {
@@ -308,7 +327,7 @@ test('MODEL_NO_ELIGIBLE_CANDIDATE preserves structured errorDetail reason on fai
     runtimes: {
       pi: {
         tools: true,
-        run: async input => {
+        run: async (input) => {
           input.sent();
           input.accepted();
           return { text: 'OK' };
@@ -356,62 +375,66 @@ test('Codex passes developerInstructions on start/resume, migrates legacy handle
   writeFileSync(outsideFile, 'TOP_SECRET', 'utf8');
   const exe = join(root, 'codex-stub');
   const tracePath = join(root, 'trace.jsonl');
-  await writeFile(exe, [
-    '#!/usr/bin/env node',
-    'const fs = require("node:fs");',
-    'const rl = require("node:readline").createInterface({input:process.stdin});',
-    'const emit = data => process.stdout.write(JSON.stringify(data) + "\\n");',
-    'const log = entry => fs.appendFileSync(' + JSON.stringify(tracePath) + ', JSON.stringify(entry) + "\\n");',
-    'const pending = new Map();',
-    'let seq = 100;',
-    'const ask = (method, params) => new Promise(resolve => {',
-    '  const id = ++seq;',
-    '  pending.set(id, resolve);',
-    '  emit({ id, method, params });',
-    '});',
-    'let activeThreadId = "thread-v2";',
-    'rl.on("line", async line => {',
-    '  const frame = JSON.parse(line);',
-    '  if (frame.id && !frame.method && pending.has(frame.id)) {',
-    '    const resolve = pending.get(frame.id);',
-    '    pending.delete(frame.id);',
-    '    resolve(frame.result);',
-    '    return;',
-    '  }',
-    '  const { id, method, params } = frame;',
-    '  const ok = result => emit({ id, result });',
-    '  if (method === "initialize") return ok({});',
-    '  if (method === "account/read") return ok({ account: { type: "chatgpt", email: "dev@example.test" } });',
-    '  if (method === "model/list") return ok({ data: [{ model: "gpt-6.2-sol", displayName: "GPT-6.2 Sol", supportedReasoningEfforts: [] }] });',
-    '  if (method === "thread/start" || method === "thread/resume") {',
-    '    if (method === "thread/resume") activeThreadId = params.threadId;',
-    '    log({ method, threadId: params.threadId || null, permissions: params.permissions, hasDev: typeof params.developerInstructions === "string", developerInstructions: params.developerInstructions || "", dynamicToolCount: (params.dynamicTools || []).length });',
-    '    return ok({ thread: { id: activeThreadId, ephemeral: params.ephemeral }, activePermissionProfile: { id: params.permissions } });',
-    '  }',
-    '  if (method === "turn/start") {',
-    '    const text = params.input?.[0]?.text || "";',
-    '    log({ method, threadId: params.threadId, text });',
-    '    ok({ turn: { id: "turn-1" } });',
-    '    if (text.includes("CREATE_FILE")) {',
-    '      const escapeRead = await ask("item/tool/call", { threadId: activeThreadId, turnId: "turn-1", callId: "c-esc-read", namespace: null, tool: "read_file", arguments: { path: "../outside.txt" } });',
-    '      const symlinkRead = await ask("item/tool/call", { threadId: activeThreadId, turnId: "turn-1", callId: "c-sym-read", namespace: null, tool: "read_file", arguments: { path: "escape-link.txt" } });',
-    '      const writeRes = await ask("item/tool/call", { threadId: activeThreadId, turnId: "turn-1", callId: "c-write", namespace: null, tool: "write_file", arguments: { path: "hello-test.md", content: "Line 1\\nLine 2\\n" } });',
-    '      const relRead = await ask("item/tool/call", { threadId: activeThreadId, turnId: "turn-1", callId: "c-rel-read", namespace: null, tool: "read_file", arguments: { path: "hello-test.md" } });',
-    '      log({ method: "turn1_results", escapeRead, symlinkRead, writeRes, relRead });',
-    '      emit({ method: "item/agentMessage/delta", params: { threadId: activeThreadId, turnId: "turn-1", delta: "Created hello-test.md" } });',
-    '    } else if (text.includes("EDIT_FILE")) {',
-    '      const editRes = await ask("item/tool/call", { threadId: activeThreadId, turnId: "turn-1", callId: "c-edit", namespace: null, tool: "edit_file", arguments: { path: "hello-test.md", oldText: "Line 2", newText: "Updated line 2" } });',
-    '      log({ method: "turn2_results", editRes });',
-    '      emit({ method: "item/agentMessage/delta", params: { threadId: activeThreadId, turnId: "turn-1", delta: "Edited hello-test.md" } });',
-    '    } else if (text.includes("ASK_WRITE")) {',
-    '      const askRes = await ask("item/tool/call", { threadId: activeThreadId, turnId: "turn-1", callId: "c-ask-write", namespace: null, tool: "write_file", arguments: { path: "ask-file.md", content: "approved" } });',
-    '      log({ method: "ask_results", askRes });',
-    '      emit({ method: "item/agentMessage/delta", params: { threadId: activeThreadId, turnId: "turn-1", delta: "Ask handled" } });',
-    '    }',
-    '    emit({ method: "turn/completed", params: { threadId: activeThreadId, turn: { id: "turn-1", status: "completed" } } });',
-    '  }',
-    '});',
-  ].join('\n'), { mode: 0o700 });
+  await writeFile(
+    exe,
+    [
+      '#!/usr/bin/env node',
+      'const fs = require("node:fs");',
+      'const rl = require("node:readline").createInterface({input:process.stdin});',
+      'const emit = data => process.stdout.write(JSON.stringify(data) + "\\n");',
+      'const log = entry => fs.appendFileSync(' + JSON.stringify(tracePath) + ', JSON.stringify(entry) + "\\n");',
+      'const pending = new Map();',
+      'let seq = 100;',
+      'const ask = (method, params) => new Promise(resolve => {',
+      '  const id = ++seq;',
+      '  pending.set(id, resolve);',
+      '  emit({ id, method, params });',
+      '});',
+      'let activeThreadId = "thread-v2";',
+      'rl.on("line", async line => {',
+      '  const frame = JSON.parse(line);',
+      '  if (frame.id && !frame.method && pending.has(frame.id)) {',
+      '    const resolve = pending.get(frame.id);',
+      '    pending.delete(frame.id);',
+      '    resolve(frame.result);',
+      '    return;',
+      '  }',
+      '  const { id, method, params } = frame;',
+      '  const ok = result => emit({ id, result });',
+      '  if (method === "initialize") return ok({});',
+      '  if (method === "account/read") return ok({ account: { type: "chatgpt", email: "dev@example.test" } });',
+      '  if (method === "model/list") return ok({ data: [{ model: "gpt-6.2-sol", displayName: "GPT-6.2 Sol", supportedReasoningEfforts: [] }] });',
+      '  if (method === "thread/start" || method === "thread/resume") {',
+      '    if (method === "thread/resume") activeThreadId = params.threadId;',
+      '    log({ method, threadId: params.threadId || null, permissions: params.permissions, hasDev: typeof params.developerInstructions === "string", developerInstructions: params.developerInstructions || "", dynamicToolCount: (params.dynamicTools || []).length });',
+      '    return ok({ thread: { id: activeThreadId, ephemeral: params.ephemeral }, activePermissionProfile: { id: params.permissions } });',
+      '  }',
+      '  if (method === "turn/start") {',
+      '    const text = params.input?.[0]?.text || "";',
+      '    log({ method, threadId: params.threadId, text });',
+      '    ok({ turn: { id: "turn-1" } });',
+      '    if (text.includes("CREATE_FILE")) {',
+      '      const escapeRead = await ask("item/tool/call", { threadId: activeThreadId, turnId: "turn-1", callId: "c-esc-read", namespace: null, tool: "read_file", arguments: { path: "../outside.txt" } });',
+      '      const symlinkRead = await ask("item/tool/call", { threadId: activeThreadId, turnId: "turn-1", callId: "c-sym-read", namespace: null, tool: "read_file", arguments: { path: "escape-link.txt" } });',
+      '      const writeRes = await ask("item/tool/call", { threadId: activeThreadId, turnId: "turn-1", callId: "c-write", namespace: null, tool: "write_file", arguments: { path: "hello-test.md", content: "Line 1\\nLine 2\\n" } });',
+      '      const relRead = await ask("item/tool/call", { threadId: activeThreadId, turnId: "turn-1", callId: "c-rel-read", namespace: null, tool: "read_file", arguments: { path: "hello-test.md" } });',
+      '      log({ method: "turn1_results", escapeRead, symlinkRead, writeRes, relRead });',
+      '      emit({ method: "item/agentMessage/delta", params: { threadId: activeThreadId, turnId: "turn-1", delta: "Created hello-test.md" } });',
+      '    } else if (text.includes("EDIT_FILE")) {',
+      '      const editRes = await ask("item/tool/call", { threadId: activeThreadId, turnId: "turn-1", callId: "c-edit", namespace: null, tool: "edit_file", arguments: { path: "hello-test.md", oldText: "Line 2", newText: "Updated line 2" } });',
+      '      log({ method: "turn2_results", editRes });',
+      '      emit({ method: "item/agentMessage/delta", params: { threadId: activeThreadId, turnId: "turn-1", delta: "Edited hello-test.md" } });',
+      '    } else if (text.includes("ASK_WRITE")) {',
+      '      const askRes = await ask("item/tool/call", { threadId: activeThreadId, turnId: "turn-1", callId: "c-ask-write", namespace: null, tool: "write_file", arguments: { path: "ask-file.md", content: "approved" } });',
+      '      log({ method: "ask_results", askRes });',
+      '      emit({ method: "item/agentMessage/delta", params: { threadId: activeThreadId, turnId: "turn-1", delta: "Ask handled" } });',
+      '    }',
+      '    emit({ method: "turn/completed", params: { threadId: activeThreadId, turn: { id: "turn-1", status: "completed" } } });',
+      '  }',
+      '});',
+    ].join('\n'),
+    { mode: 0o700 },
+  );
 
   const h = createHarness({ root });
   try {
@@ -433,10 +456,15 @@ test('Codex passes developerInstructions on start/resume, migrates legacy handle
     ok(trustedBot.workspacePath);
     symlinkSync(outsideFile, join(trustedBot.workspacePath!, 'escape-link.txt'));
 
-    const session = await h.invoke<{ id: string }>('conversations.create', { botId: trustedBot.id, title: 'Workspace test' });
+    const session = await h.invoke<{ id: string }>('conversations.create', {
+      botId: trustedBot.id,
+      title: 'Workspace test',
+    });
     // Seed a legacy unversioned owned handle to verify automatic v2 migration rebuilds cleanly.
     const { createHash } = await import('node:crypto');
-    const ownedSessionId = createHash('sha256').update(JSON.stringify([trustedBot.id, session.id])).digest('hex');
+    const ownedSessionId = createHash('sha256')
+      .update(JSON.stringify([trustedBot.id, session.id]))
+      .digest('hex');
     const accountHash = createHash('sha256').update('dev@example.test').digest('hex');
     h.store.put(TABLE.session, {
       id: ownedSessionId,
@@ -462,7 +490,7 @@ test('Codex passes developerInstructions on start/resume, migrates legacy handle
       botId: trustedBot.id,
       sessionId: session.id,
     });
-    ok(changes1.some(cs => cs.files.some(f => f.path === 'hello-test.md')));
+    ok(changes1.some((cs) => cs.files.some((f) => f.path === 'hello-test.md')));
 
     // Turn 2 on same session must resume the v2 handle and continue passing developerInstructions.
     const sent2 = await h.invoke<{ runId: string }>('conversations.send', {
@@ -491,10 +519,11 @@ test('Codex passes developerInstructions on start/resume, migrates legacy handle
     // Wait until approval request appears.
     let approval: { id: string; version: number; status: string } | undefined;
     for (let i = 0; i < 60; i++) {
-      const list = await h.invoke<Array<{ id: string; version: number; status: string; runId: string }>>('attention.list');
-      approval = list.find(item => item.runId === sentAsk.runId && item.status === 'pending');
+      const list =
+        await h.invoke<Array<{ id: string; version: number; status: string; runId: string }>>('attention.list');
+      approval = list.find((item) => item.runId === sentAsk.runId && item.status === 'pending');
       if (approval) break;
-      await new Promise(resolve => setTimeout(resolve, 25));
+      await new Promise((resolve) => setTimeout(resolve, 25));
     }
     ok(approval, 'ask policy must create a pending approval before write_file');
     equal(existsSync(join(askBot.workspacePath!, 'ask-file.md')), false);
@@ -508,9 +537,12 @@ test('Codex passes developerInstructions on start/resume, migrates legacy handle
     equal(runAsk.status, 'succeeded');
     equal(readFileSync(join(askBot.workspacePath!, 'ask-file.md'), 'utf8'), 'approved');
 
-    const trace = readFileSync(tracePath, 'utf8').trim().split('\n').map(line => JSON.parse(line) as Data);
-    const threadStarts = trace.filter(entry => entry.method === 'thread/start');
-    const threadResumes = trace.filter(entry => entry.method === 'thread/resume');
+    const trace = readFileSync(tracePath, 'utf8')
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line) as Data);
+    const threadStarts = trace.filter((entry) => entry.method === 'thread/start');
+    const threadResumes = trace.filter((entry) => entry.method === 'thread/resume');
     equal(threadStarts.length, 2); // trustedBot turn 1 (rebuilt from legacy handle) + askBot turn 1
     equal(threadResumes.length, 1); // trustedBot turn 2 resumed v2 handle
     for (const opened of [...threadStarts, ...threadResumes]) {
@@ -520,10 +552,10 @@ test('Codex passes developerInstructions on start/resume, migrates legacy handle
       match(String(opened.developerInstructions), /write_file/);
       match(String(opened.developerInstructions), /does NOT make the BOT bound workspace read-only/);
     }
-    const turnStarts = trace.filter(entry => entry.method === 'turn/start');
+    const turnStarts = trace.filter((entry) => entry.method === 'turn/start');
     equal(turnStarts[0]?.text, 'CREATE_FILE');
     equal(turnStarts[1]?.text, 'EDIT_FILE');
-    const turn1Res = trace.find(entry => entry.method === 'turn1_results') as Data;
+    const turn1Res = trace.find((entry) => entry.method === 'turn1_results') as Data;
     equal((turn1Res.escapeRead as Data).success, false);
     equal((turn1Res.symlinkRead as Data).success, false);
     equal((turn1Res.writeRes as Data).success, true);
@@ -542,7 +574,9 @@ test('Claude harness forwards system messages via systemPrompt and controlled MC
   const capturedPath = join(dir, 'captured.json');
   try {
     const fakeSdk = join(dir, 'fake-claude-sdk.mjs');
-    await writeFile(fakeSdk, `
+    await writeFile(
+      fakeSdk,
+      `
 import { writeFileSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
@@ -577,12 +611,21 @@ export async function* query({ prompt, options }) {
   yield { type: 'stream_event', event: { delta: { type: 'text_delta', text: 'OK' } } };
   yield { type: 'result', subtype: 'success', is_error: false, result: 'OK' };
 }
-`);
+`,
+    );
     const claude = createClaude(processes, join(dir, 'profiles'));
     const output = await claude.run({
       connection: {
-        id: 'conn-claude-sys', version: 1, name: 'Claude', kind: 'claude', enabled: true, identityEpoch: 1,
-        executable: fakeSdk, configStatus: 'passed', catalogStatus: 'passed', authStatus: 'passed',
+        id: 'conn-claude-sys',
+        version: 1,
+        name: 'Claude',
+        kind: 'claude',
+        enabled: true,
+        identityEpoch: 1,
+        executable: fakeSdk,
+        configStatus: 'passed',
+        catalogStatus: 'passed',
+        authStatus: 'passed',
       },
       modelId: 'claude-sonnet-5',
       credentials: { apiKey: 'sk-ant-test' },
@@ -590,9 +633,7 @@ export async function* query({ prompt, options }) {
         { role: 'system', content: 'Bound workspace directory: /tmp/ws\nUse write_file directly.' },
         { role: 'user', content: 'Create hello-test.md' },
       ],
-      tools: [
-        { name: 'write_file', description: 'Create a file in workspace.', inputSchema: { type: 'object' } },
-      ],
+      tools: [{ name: 'write_file', description: 'Create a file in workspace.', inputSchema: { type: 'object' } }],
       sessionMode: 'new_owned',
       signal: new AbortController().signal,
       sent: () => {},

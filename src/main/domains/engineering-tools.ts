@@ -13,7 +13,16 @@
  */
 
 import { execFile } from 'node:child_process';
-import { chmodSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { extname, isAbsolute, join, relative, resolve } from 'node:path';
 import { promisify } from 'node:util';
@@ -25,11 +34,7 @@ import { assertNoSecretFields, assertOwnerSettingsWrite } from './settings-tools
 import { within } from './skills';
 import { defineBuiltinTool, parseToolArguments, type BuiltinToolSpec } from './tool-registry';
 import { isSensitiveWorkspacePath } from './turn-changes';
-import {
-  resolveAuthorizedReadRoots,
-  resolveExecutorWorkspace,
-  type ReadGrantRow,
-} from './workspace-tools';
+import { resolveAuthorizedReadRoots, resolveExecutorWorkspace, type ReadGrantRow } from './workspace-tools';
 
 const execFileAsync = promisify(execFile);
 
@@ -37,9 +42,38 @@ const SSH_HOSTS_TABLE = 'ssh_hosts';
 const MAX_SSH_OUTPUT_CHARS = 16_000;
 const MAX_CODE_FILE_BYTES = 512 * 1024;
 const MAX_REF_FILES_SCANNED = 250;
-const IGNORED_DIRS = new Set(['.git', 'node_modules', 'dist', 'out', '.vite', '.next', '.worktree', 'coverage', '.turbo']);
-const CODE_EXTENSIONS = new Set(['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.py', '.go', '.rs', '.swift', '.java', '.kt', '.c', '.cc', '.cpp', '.h', '.hpp']);
-const SECRET_TOKEN_RE = /\b(?:sk-[a-zA-Z0-9_-]{16,}|gh[pousr]_[a-zA-Z0-9]{20,}|xox[baprs]-[a-zA-Z0-9-]{10,}|AIza[0-9A-Za-z_-]{20,}|Bearer\s+[a-zA-Z0-9._-]{16,})\b/g;
+const IGNORED_DIRS = new Set([
+  '.git',
+  'node_modules',
+  'dist',
+  'out',
+  '.vite',
+  '.next',
+  '.worktree',
+  'coverage',
+  '.turbo',
+]);
+const CODE_EXTENSIONS = new Set([
+  '.ts',
+  '.tsx',
+  '.js',
+  '.jsx',
+  '.mjs',
+  '.cjs',
+  '.py',
+  '.go',
+  '.rs',
+  '.swift',
+  '.java',
+  '.kt',
+  '.c',
+  '.cc',
+  '.cpp',
+  '.h',
+  '.hpp',
+]);
+const SECRET_TOKEN_RE =
+  /\b(?:sk-[a-zA-Z0-9_-]{16,}|gh[pousr]_[a-zA-Z0-9]{20,}|xox[baprs]-[a-zA-Z0-9-]{10,}|AIza[0-9A-Za-z_-]{20,}|Bearer\s+[a-zA-Z0-9._-]{16,})\b/g;
 
 const SAFE_SSH_ALIAS_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const SAFE_HOST_RE = /^[A-Za-z0-9[\]][A-Za-z0-9._:\-[\]]{0,252}$/;
@@ -110,7 +144,12 @@ export const codeOutlineSchema = z.strictObject({
 });
 
 export const codeReferencesSchema = z.strictObject({
-  symbol: z.string().trim().min(2).max(120).describe('Identifier / symbol name to locate across workspace source files.'),
+  symbol: z
+    .string()
+    .trim()
+    .min(2)
+    .max(120)
+    .describe('Identifier / symbol name to locate across workspace source files.'),
   path: z.string().trim().min(1).max(4096).optional().describe('Optional sub-directory to narrow search.'),
   limit: z.number().int().min(1).max(80).optional().describe('Max references returned (default 40).'),
 });
@@ -123,8 +162,20 @@ export const sshManageHostSchema = z.strictObject({
   host: z.string().trim().min(1).max(253).optional().describe('Hostname or IP (required for add).'),
   port: z.number().int().min(1).max(65535).optional().describe('SSH port (default 22).'),
   username: z.string().trim().min(1).max(64).optional().describe('SSH login user (required for add).'),
-  identityFile: z.string().trim().min(1).max(512).optional().describe('Optional absolute local private key path (e.g. ~/.ssh/id_ed25519).'),
-  vaultSecretName: z.string().trim().min(2).max(96).optional().describe('Optional Vault entry name (scope="ssh") referencing a key or passphrase.'),
+  identityFile: z
+    .string()
+    .trim()
+    .min(1)
+    .max(512)
+    .optional()
+    .describe('Optional absolute local private key path (e.g. ~/.ssh/id_ed25519).'),
+  vaultSecretName: z
+    .string()
+    .trim()
+    .min(2)
+    .max(96)
+    .optional()
+    .describe('Optional Vault entry name (scope="ssh") referencing a key or passphrase.'),
   description: z.string().trim().max(240).optional(),
 });
 
@@ -149,14 +200,27 @@ export const androidActSchema = z.strictObject({
   y2: z.number().int().min(0).max(10000).optional(),
   durationMs: z.number().int().min(50).max(3000).optional(),
   text: z.string().trim().min(1).max(400).optional(),
-  keyEvent: z.string().trim().min(2).max(40).optional().describe('Android KEYCODE name (e.g. "KEYCODE_HOME", "KEYCODE_BACK", "KEYCODE_ENTER").'),
-  packageName: z.string().trim().min(3).max(160).optional().describe('Android package name (e.g. "com.example.app") for launch_app.'),
+  keyEvent: z
+    .string()
+    .trim()
+    .min(2)
+    .max(40)
+    .optional()
+    .describe('Android KEYCODE name (e.g. "KEYCODE_HOME", "KEYCODE_BACK", "KEYCODE_ENTER").'),
+  packageName: z
+    .string()
+    .trim()
+    .min(3)
+    .max(160)
+    .optional()
+    .describe('Android package name (e.g. "com.example.app") for launch_app.'),
 });
 
 export const CODE_OUTLINE_SPEC: BuiltinToolSpec = defineBuiltinTool({
   name: 'code_outline',
   domain: 'engineering',
-  description: 'Extract structural code symbols (classes, interfaces, types, functions, exports) with line numbers from a workspace source file (read-only).',
+  description:
+    'Extract structural code symbols (classes, interfaces, types, functions, exports) with line numbers from a workspace source file (read-only).',
   searchAlias: 'code_outline lsp outline symbols functions classes 代码大纲 符号结构 函数列表',
   schema: codeOutlineSchema,
   annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
@@ -167,7 +231,8 @@ export const CODE_OUTLINE_SPEC: BuiltinToolSpec = defineBuiltinTool({
 export const CODE_REFERENCES_SPEC: BuiltinToolSpec = defineBuiltinTool({
   name: 'code_references',
   domain: 'engineering',
-  description: 'Find word-boundary symbol references across authorized workspace source files with line numbers and redacted snippets (read-only).',
+  description:
+    'Find word-boundary symbol references across authorized workspace source files with line numbers and redacted snippets (read-only).',
   searchAlias: 'code_references lsp find_references symbol usages 查找引用 代码引用 符号引用',
   schema: codeReferencesSchema,
   annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
@@ -178,7 +243,8 @@ export const CODE_REFERENCES_SPEC: BuiltinToolSpec = defineBuiltinTool({
 export const SSH_LIST_HOSTS_SPEC: BuiltinToolSpec = defineBuiltinTool({
   name: 'ssh_list_hosts',
   domain: 'engineering',
-  description: 'List configured SSH hosts registered in TideHand (opt-in capability; read-only, never returns secrets).',
+  description:
+    'List configured SSH hosts registered in TideHand (opt-in capability; read-only, never returns secrets).',
   searchAlias: 'ssh_list_hosts ssh hosts servers 远程主机列表 SSH列表',
   schema: sshListHostsSchema,
   annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
@@ -189,7 +255,8 @@ export const SSH_LIST_HOSTS_SPEC: BuiltinToolSpec = defineBuiltinTool({
 export const SSH_MANAGE_HOST_SPEC: BuiltinToolSpec = defineBuiltinTool({
   name: 'ssh_manage_host',
   domain: 'engineering',
-  description: 'Add, update, or remove a registered SSH host configuration (opt-in capability; owner 1:1 with F10 confirmation; never pass passwords).',
+  description:
+    'Add, update, or remove a registered SSH host configuration (opt-in capability; owner 1:1 with F10 confirmation; never pass passwords).',
   searchAlias: 'ssh_manage_host add ssh host remove ssh host 配置SSH主机 添加服务器',
   schema: sshManageHostSchema,
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
@@ -200,7 +267,8 @@ export const SSH_MANAGE_HOST_SPEC: BuiltinToolSpec = defineBuiltinTool({
 export const SSH_EXEC_SPEC: BuiltinToolSpec = defineBuiltinTool({
   name: 'ssh_exec',
   domain: 'engineering',
-  description: 'Execute a command on a registered SSH host via BatchMode SSH with mandatory high-risk F10 confirmation (opt-in capability; owner 1:1 only).',
+  description:
+    'Execute a command on a registered SSH host via BatchMode SSH with mandatory high-risk F10 confirmation (opt-in capability; owner 1:1 only).',
   searchAlias: 'ssh_exec remote command ssh server 远程执行 SSH命令',
   schema: sshExecSchema,
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
@@ -222,7 +290,8 @@ export const ANDROID_LIST_DEVICES_SPEC: BuiltinToolSpec = defineBuiltinTool({
 export const ANDROID_DEVICE_STATE_SPEC: BuiltinToolSpec = defineBuiltinTool({
   name: 'android_device_state',
   domain: 'engineering',
-  description: 'Inspect screen size and current foreground Activity of a connected Android ADB device (opt-in capability; read-only).',
+  description:
+    'Inspect screen size and current foreground Activity of a connected Android ADB device (opt-in capability; read-only).',
   searchAlias: 'android_device_state adb state foreground activity 安卓状态',
   schema: androidDeviceStateSchema,
   annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
@@ -233,7 +302,8 @@ export const ANDROID_DEVICE_STATE_SPEC: BuiltinToolSpec = defineBuiltinTool({
 export const ANDROID_ACT_SPEC: BuiltinToolSpec = defineBuiltinTool({
   name: 'android_act',
   domain: 'engineering',
-  description: 'Perform an allowlisted UI action (tap, swipe, input_text, press_key, launch_app) on a connected Android ADB device with mandatory F10 confirmation (opt-in capability).',
+  description:
+    'Perform an allowlisted UI action (tap, swipe, input_text, press_key, launch_app) on a connected Android ADB device with mandatory F10 confirmation (opt-in capability).',
   searchAlias: 'android_act adb tap swipe launch_app 控制安卓 操控手机',
   schema: androidActSchema,
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
@@ -243,13 +313,15 @@ export const ANDROID_ACT_SPEC: BuiltinToolSpec = defineBuiltinTool({
 
 export const CODE_NAV_SPECS: readonly BuiltinToolSpec[] = [CODE_OUTLINE_SPEC, CODE_REFERENCES_SPEC];
 export const SSH_TOOL_SPECS: readonly BuiltinToolSpec[] = [SSH_LIST_HOSTS_SPEC, SSH_MANAGE_HOST_SPEC, SSH_EXEC_SPEC];
-export const ANDROID_TOOL_SPECS: readonly BuiltinToolSpec[] = [ANDROID_LIST_DEVICES_SPEC, ANDROID_DEVICE_STATE_SPEC, ANDROID_ACT_SPEC];
+export const ANDROID_TOOL_SPECS: readonly BuiltinToolSpec[] = [
+  ANDROID_LIST_DEVICES_SPEC,
+  ANDROID_DEVICE_STATE_SPEC,
+  ANDROID_ACT_SPEC,
+];
 
-export const ENGINEERING_TOOL_NAMES = new Set([
-  ...CODE_NAV_SPECS,
-  ...SSH_TOOL_SPECS,
-  ...ANDROID_TOOL_SPECS,
-].map(spec => spec.name));
+export const ENGINEERING_TOOL_NAMES = new Set(
+  [...CODE_NAV_SPECS, ...SSH_TOOL_SPECS, ...ANDROID_TOOL_SPECS].map((spec) => spec.name),
+);
 
 // ---------------------------------------------------------------------------
 // Code Navigation Helpers
@@ -354,7 +426,7 @@ export async function executeEngineeringTool(deps: {
     const parsed = parseToolArguments(name, codeOutlineSchema, input, CODE_OUTLINE_SPEC.inputSchema);
     const ws = resolveExecutorWorkspace(store, execution.run, principalPolicy, dataRoot);
     const runDirs = Array.isArray(execution.prepared.metadata?.runDirectoryPaths)
-      ? execution.prepared.metadata.runDirectoryPaths as string[]
+      ? (execution.prepared.metadata.runDirectoryPaths as string[])
       : [];
     const roots = resolveAuthorizedReadRoots(execution.run, ws, activeGrants, runDirs);
     const baseRoot = ws.workspacePath ?? roots[0]?.root;
@@ -366,7 +438,7 @@ export async function executeEngineeringTool(deps: {
     } catch {
       throw new HostError('RESOURCE_UNREADABLE');
     }
-    const matchedRoot = roots.find(r => within(r.root, realPath));
+    const matchedRoot = roots.find((r) => within(r.root, realPath));
     if (!matchedRoot) throw new HostError('RESOURCE_OUT_OF_SCOPE');
     const relPath = relative(matchedRoot.root, realPath).replace(/\\/g, '/');
     if (!relPath || relPath.startsWith('..') || isSensitiveWorkspacePath(relPath)) {
@@ -386,7 +458,7 @@ export async function executeEngineeringTool(deps: {
     const parsed = parseToolArguments(name, codeReferencesSchema, input, CODE_REFERENCES_SPEC.inputSchema);
     const ws = resolveExecutorWorkspace(store, execution.run, principalPolicy, dataRoot);
     const runDirs = Array.isArray(execution.prepared.metadata?.runDirectoryPaths)
-      ? execution.prepared.metadata.runDirectoryPaths as string[]
+      ? (execution.prepared.metadata.runDirectoryPaths as string[])
       : [];
     const roots = resolveAuthorizedReadRoots(execution.run, ws, activeGrants, runDirs);
     if (roots.length === 0) throw new HostError('RESOURCE_OUT_OF_SCOPE');
@@ -396,7 +468,7 @@ export async function executeEngineeringTool(deps: {
       const baseRoot = ws.workspacePath ?? roots[0]!.root;
       const candidate = isAbsolute(parsed.path) ? resolve(parsed.path) : resolve(realpathSync(baseRoot), parsed.path);
       const realStart = realpathSync(candidate);
-      const matched = roots.find(r => within(r.root, realStart));
+      const matched = roots.find((r) => within(r.root, realStart));
       if (!matched) throw new HostError('RESOURCE_OUT_OF_SCOPE');
       startTargets.push({ root: matched.root, startPath: realStart });
     } else {
@@ -416,25 +488,40 @@ export async function executeEngineeringTool(deps: {
         return;
       }
       let info;
-      try { info = statSync(current); } catch { return; }
+      try {
+        info = statSync(current);
+      } catch {
+        return;
+      }
       if (info.isFile()) {
         if (!CODE_EXTENSIONS.has(extname(current).toLowerCase()) || info.size > MAX_CODE_FILE_BYTES) return;
         const rel = relative(root, current).replace(/\\/g, '/');
         if (!rel || rel.startsWith('..') || isSensitiveWorkspacePath(rel)) return;
         scanned++;
         let content: string;
-        try { content = readFileSync(current, 'utf8'); } catch { return; }
+        try {
+          content = readFileSync(current, 'utf8');
+        } catch {
+          return;
+        }
         const lines = content.split(/\r?\n/);
         for (let i = 0; i < lines.length; i++) {
           if (!matcher.test(lines[i]!)) continue;
-          if (references.length >= limit) { truncated = true; return; }
+          if (references.length >= limit) {
+            truncated = true;
+            return;
+          }
           references.push({ path: rel, line: i + 1, text: redact(lines[i]!.trim()).slice(0, 220) });
         }
         return;
       }
       if (!info.isDirectory()) return;
       let entries;
-      try { entries = readdirSync(current, { withFileTypes: true }); } catch { return; }
+      try {
+        entries = readdirSync(current, { withFileTypes: true });
+      } catch {
+        return;
+      }
       for (const ent of entries) {
         if (IGNORED_DIRS.has(ent.name) || ent.name.startsWith('.')) continue;
         const nextPath = join(current, ent.name);
@@ -442,7 +529,9 @@ export async function executeEngineeringTool(deps: {
         try {
           realNext = realpathSync(nextPath);
           if (!within(root, realNext)) continue;
-        } catch { continue; }
+        } catch {
+          continue;
+        }
         walk(root, realNext, depth + 1);
       }
     };
@@ -472,7 +561,7 @@ export async function executeEngineeringTool(deps: {
       intent();
       const hosts = store.list<SshHostRecord>(SSH_HOSTS_TABLE).sort((a, b) => a.alias.localeCompare(b.alias));
       return {
-        hosts: hosts.map(h => ({
+        hosts: hosts.map((h) => ({
           alias: h.alias,
           host: h.host,
           port: h.port,
@@ -490,15 +579,19 @@ export async function executeEngineeringTool(deps: {
       if (!SAFE_SSH_ALIAS_RE.test(parsed.alias)) {
         throw new HostError('INVALID_FIELD', { field: 'alias' });
       }
-      const existing = store.list<SshHostRecord>(SSH_HOSTS_TABLE).find(h => h.alias === parsed.alias);
+      const existing = store.list<SshHostRecord>(SSH_HOSTS_TABLE).find((h) => h.alias === parsed.alias);
 
       if (parsed.action === 'remove') {
         if (!existing) throw new HostError('SSH_HOST_NOT_FOUND', { alias: parsed.alias });
-        await approve(name, { action: 'remove', alias: existing.alias, host: existing.host }, {
-          destinationOverride: `SSH Host · ${existing.alias}`,
-          riskLevel: 'medium',
-          approvalType: 'engineering_ssh',
-        });
+        await approve(
+          name,
+          { action: 'remove', alias: existing.alias, host: existing.host },
+          {
+            destinationOverride: `SSH Host · ${existing.alias}`,
+            riskLevel: 'medium',
+            approvalType: 'engineering_ssh',
+          },
+        );
         intent();
         store.remove(SSH_HOSTS_TABLE, existing.id);
         return { ok: true, action: 'remove', alias: existing.alias };
@@ -534,18 +627,37 @@ export async function executeEngineeringTool(deps: {
         host: nextHost,
         port: nextPort,
         username: nextUser,
-        ...(parsed.identityFile !== undefined ? { identityFile: parsed.identityFile } : existing?.identityFile ? { identityFile: existing.identityFile } : {}),
-        ...(parsed.vaultSecretName !== undefined ? { vaultSecretName: parsed.vaultSecretName } : existing?.vaultSecretName ? { vaultSecretName: existing.vaultSecretName } : {}),
-        ...(parsed.description !== undefined ? { description: parsed.description } : existing?.description ? { description: existing.description } : {}),
+        ...(parsed.identityFile !== undefined
+          ? { identityFile: parsed.identityFile }
+          : existing?.identityFile
+            ? { identityFile: existing.identityFile }
+            : {}),
+        ...(parsed.vaultSecretName !== undefined
+          ? { vaultSecretName: parsed.vaultSecretName }
+          : existing?.vaultSecretName
+            ? { vaultSecretName: existing.vaultSecretName }
+            : {}),
+        ...(parsed.description !== undefined
+          ? { description: parsed.description }
+          : existing?.description
+            ? { description: existing.description }
+            : {}),
         createdAt: existing?.createdAt ?? now,
         updatedAt: now,
       });
-      return { ok: true, action: parsed.action, alias: saved.alias, host: saved.host, port: saved.port, username: saved.username };
+      return {
+        ok: true,
+        action: parsed.action,
+        alias: saved.alias,
+        host: saved.host,
+        port: saved.port,
+        username: saved.username,
+      };
     }
 
     // ssh_exec
     const parsed = parseToolArguments(name, sshExecSchema, input, SSH_EXEC_SPEC.inputSchema);
-    const host = store.list<SshHostRecord>(SSH_HOSTS_TABLE).find(h => h.alias === parsed.alias);
+    const host = store.list<SshHostRecord>(SSH_HOSTS_TABLE).find((h) => h.alias === parsed.alias);
     if (!host) throw new HostError('SSH_HOST_NOT_FOUND', { alias: parsed.alias });
     const timeoutMs = (parsed.timeoutSec ?? 20) * 1000;
 
@@ -597,10 +709,14 @@ export async function executeEngineeringTool(deps: {
     }
 
     const sshArgs = [
-      '-o', 'BatchMode=yes',
-      '-o', 'StrictHostKeyChecking=accept-new',
-      '-o', 'ConnectTimeout=10',
-      '-p', String(host.port),
+      '-o',
+      'BatchMode=yes',
+      '-o',
+      'StrictHostKeyChecking=accept-new',
+      '-o',
+      'ConnectTimeout=10',
+      '-p',
+      String(host.port),
       ...(resolvedIdentityFile ? ['-i', resolvedIdentityFile] : []),
       '--',
       `${host.username}@${host.host}`,
@@ -652,13 +768,13 @@ export async function executeEngineeringTool(deps: {
     const devices = res.stdout
       .split(/\r?\n/)
       .slice(1)
-      .map(line => line.trim())
+      .map((line) => line.trim())
       .filter(Boolean)
-      .map(line => {
+      .map((line) => {
         const parts = line.split(/\s+/);
         return { serial: parts[0] ?? '', state: parts[1] ?? 'unknown', details: parts.slice(2).join(' ') };
       })
-      .filter(d => d.serial.length > 0);
+      .filter((d) => d.serial.length > 0);
     return { devices, count: devices.length };
   }
 
@@ -689,28 +805,57 @@ export async function executeEngineeringTool(deps: {
     if (parsed.x === undefined || parsed.y === undefined || parsed.x2 === undefined || parsed.y2 === undefined) {
       throw new HostError('INVALID_FIELD', { field: 'x/y/x2/y2' });
     }
-    adbArgs = ['-s', parsed.serial, 'shell', 'input', 'swipe', String(parsed.x), String(parsed.y), String(parsed.x2), String(parsed.y2), String(parsed.durationMs ?? 300)];
+    adbArgs = [
+      '-s',
+      parsed.serial,
+      'shell',
+      'input',
+      'swipe',
+      String(parsed.x),
+      String(parsed.y),
+      String(parsed.x2),
+      String(parsed.y2),
+      String(parsed.durationMs ?? 300),
+    ];
   } else if (parsed.action === 'input_text') {
     if (!parsed.text || !SAFE_ADB_INPUT_TEXT_RE.test(parsed.text)) {
       throw new HostError('INVALID_FIELD', {
         field: 'text',
-        reason: 'Android input_text only permits safe single-line characters (no shell metacharacters, quotes, or newlines).',
+        reason:
+          'Android input_text only permits safe single-line characters (no shell metacharacters, quotes, or newlines).',
       });
     }
     const encoded = parsed.text.replace(/\s+/g, '%s');
     // Single-quote wrap for Android device-side /system/bin/sh safety.
     adbArgs = ['-s', parsed.serial, 'shell', 'input', 'text', `'${encoded}'`];
   } else if (parsed.action === 'press_key') {
-    if (!parsed.keyEvent || !SAFE_KEYEVENT_RE.test(parsed.keyEvent)) throw new HostError('INVALID_FIELD', { field: 'keyEvent' });
+    if (!parsed.keyEvent || !SAFE_KEYEVENT_RE.test(parsed.keyEvent))
+      throw new HostError('INVALID_FIELD', { field: 'keyEvent' });
     adbArgs = ['-s', parsed.serial, 'shell', 'input', 'keyevent', parsed.keyEvent];
   } else {
-    if (!parsed.packageName || !SAFE_PACKAGE_RE.test(parsed.packageName)) throw new HostError('INVALID_FIELD', { field: 'packageName' });
-    adbArgs = ['-s', parsed.serial, 'shell', 'monkey', '-p', parsed.packageName, '-c', 'android.intent.category.LAUNCHER', '1'];
+    if (!parsed.packageName || !SAFE_PACKAGE_RE.test(parsed.packageName))
+      throw new HostError('INVALID_FIELD', { field: 'packageName' });
+    adbArgs = [
+      '-s',
+      parsed.serial,
+      'shell',
+      'monkey',
+      '-p',
+      parsed.packageName,
+      '-c',
+      'android.intent.category.LAUNCHER',
+      '1',
+    ];
   }
 
   await approve(
     name,
-    { serial: parsed.serial, action: parsed.action, ...(parsed.packageName ? { packageName: parsed.packageName } : {}), ...(parsed.keyEvent ? { keyEvent: parsed.keyEvent } : {}) },
+    {
+      serial: parsed.serial,
+      action: parsed.action,
+      ...(parsed.packageName ? { packageName: parsed.packageName } : {}),
+      ...(parsed.keyEvent ? { keyEvent: parsed.keyEvent } : {}),
+    },
     {
       destinationOverride: `Android ADB · ${parsed.serial}`,
       sensitiveReason: 'ANDROID_DEVICE_ACTION_CONFIRMATION',
@@ -720,5 +865,12 @@ export async function executeEngineeringTool(deps: {
   );
   intent();
   const res = await commandRunner('adb', adbArgs, 15_000);
-  return { ok: res.exitCode === 0, serial: parsed.serial, action: parsed.action, exitCode: res.exitCode, stdout: res.stdout.slice(0, 1000), stderr: res.stderr.slice(0, 1000) };
+  return {
+    ok: res.exitCode === 0,
+    serial: parsed.serial,
+    action: parsed.action,
+    exitCode: res.exitCode,
+    stdout: res.stdout.slice(0, 1000),
+    stderr: res.stderr.slice(0, 1000),
+  };
 }

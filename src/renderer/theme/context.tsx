@@ -80,9 +80,12 @@ function createAppearanceStore() {
   let queuedReset = false;
   let queuedPatch: AppearanceUpdatePatch | null = null;
 
-  const darkQuery = typeof window.matchMedia === 'function' ? window.matchMedia('(prefers-color-scheme: dark)') : undefined;
-  const contrastQuery = typeof window.matchMedia === 'function' ? window.matchMedia('(prefers-contrast: more)') : undefined;
-  const motionQuery = typeof window.matchMedia === 'function' ? window.matchMedia('(prefers-reduced-motion: reduce)') : undefined;
+  const darkQuery =
+    typeof window.matchMedia === 'function' ? window.matchMedia('(prefers-color-scheme: dark)') : undefined;
+  const contrastQuery =
+    typeof window.matchMedia === 'function' ? window.matchMedia('(prefers-contrast: more)') : undefined;
+  const motionQuery =
+    typeof window.matchMedia === 'function' ? window.matchMedia('(prefers-reduced-motion: reduce)') : undefined;
 
   const handleMediaChange = () => {
     setSystem(readBrowserSystemAppearance());
@@ -156,17 +159,19 @@ function createAppearanceStore() {
     action: 'appearance.update' | 'appearance.reset',
     patch?: AppearanceUpdatePatch,
   ): Promise<{ ok: boolean; value?: unknown; error?: { code: string } }> {
-    const payload = action === 'appearance.update'
-      ? { expectedVersion: confirmed.version, patch }
-      : { expectedVersion: confirmed.version };
+    const payload =
+      action === 'appearance.update'
+        ? { expectedVersion: confirmed.version, patch }
+        : { expectedVersion: confirmed.version };
     const first = await window.tidehand!.invoke(action, payload);
     if (first.ok || first.error?.code !== 'VERSION_CONFLICT') return first;
     const fresh = await window.tidehand!.invoke('appearance.get', {});
     if (!fresh.ok || !fresh.value) return first;
     confirmed = (fresh.value as AppearanceSnapshot).preference;
-    const retryPayload = action === 'appearance.update'
-      ? { expectedVersion: confirmed.version, patch }
-      : { expectedVersion: confirmed.version };
+    const retryPayload =
+      action === 'appearance.update'
+        ? { expectedVersion: confirmed.version, patch }
+        : { expectedVersion: confirmed.version };
     return window.tidehand!.invoke(action, retryPayload);
   }
 
@@ -229,7 +234,9 @@ function createAppearanceStore() {
     void drainQueue();
   }
 
-  async function importTheme(input: { rawJson?: string; filePath?: string; autoFix?: boolean } = {}): Promise<ImportThemeResponse> {
+  async function importTheme(
+    input: { rawJson?: string; filePath?: string; autoFix?: boolean } = {},
+  ): Promise<ImportThemeResponse> {
     if (!window.tidehand) return { status: 'invalid', error: 'Desktop host unavailable.' };
     const response = await window.tidehand.invoke('appearance.importTheme', input);
     if (!response.ok) {

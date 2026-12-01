@@ -23,11 +23,7 @@ function normalizeUrlBase(url: string | undefined): string {
   return (url ?? '').trim().replace(/\/+$/, '').toLowerCase();
 }
 
-async function fetchJsonWithTimeout(
-  fetchImpl: typeof fetch,
-  url: string,
-  timeoutMs: number,
-): Promise<unknown | null> {
+async function fetchJsonWithTimeout(fetchImpl: typeof fetch, url: string, timeoutMs: number): Promise<unknown | null> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   timer.unref?.();
@@ -78,11 +74,12 @@ export async function discoverLocalModelServers(
   const ollamaModels: Array<{ modelId: string; name: string }> = [];
   if (ollamaRaw && typeof ollamaRaw === 'object' && Array.isArray((ollamaRaw as { models?: unknown[] }).models)) {
     for (const entry of (ollamaRaw as { models: Array<{ name?: unknown; model?: unknown }> }).models) {
-      const id = typeof entry?.name === 'string' && entry.name.trim()
-        ? entry.name.trim()
-        : typeof entry?.model === 'string' && entry.model.trim()
-          ? entry.model.trim()
-          : '';
+      const id =
+        typeof entry?.name === 'string' && entry.name.trim()
+          ? entry.name.trim()
+          : typeof entry?.model === 'string' && entry.model.trim()
+            ? entry.model.trim()
+            : '';
       if (id) ollamaModels.push({ modelId: id, name: id });
     }
   }

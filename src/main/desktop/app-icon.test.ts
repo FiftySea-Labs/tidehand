@@ -86,10 +86,7 @@ test('macOS packaged startup skips default redraw, switches cleanly, deduplicate
 
   // Restoring default after changing away applies default-dock.png.
   assert.equal(controller.apply('default'), true);
-  assert.deepEqual(dockCalls, [
-    '/res/app-icons/porcelain-dock.png',
-    '/res/app-icons/default-dock.png',
-  ]);
+  assert.deepEqual(dockCalls, ['/res/app-icons/porcelain-dock.png', '/res/app-icons/default-dock.png']);
   assert.equal(controller.getAppliedIconId(), 'default');
 });
 

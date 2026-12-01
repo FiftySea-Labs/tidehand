@@ -50,7 +50,11 @@ describe('Desktop Batch 3: FTS5 global search, mid-history edit, workspace tree/
         requestId: 'b3-msg-1',
       }) as { messageId: string; runId: string };
       // Settle run 1 so session is idle.
-      store.put('runs', { ...runtime.runs.get(turn1.runId)!, status: 'succeeded', text: 'PhoenixMilestone looks healthy.' });
+      store.put('runs', {
+        ...runtime.runs.get(turn1.runId)!,
+        status: 'succeeded',
+        text: 'PhoenixMilestone looks healthy.',
+      });
       store.put('messages', {
         id: 'assistant-1',
         botId: botA.id,
@@ -95,8 +99,14 @@ describe('Desktop Batch 3: FTS5 global search, mid-history edit, workspace tree/
         principalId: guest.id,
       }) as { items: Array<{ kind: string; id: string }> };
       assert.ok(guestHits.items.some((h) => h.kind === 'bot' && h.id === botA.id));
-      assert.equal(guestHits.items.some((h) => h.kind === 'bot' && h.id === botB.id), false);
-      assert.equal(guestHits.items.some((h) => h.kind === 'flow' && h.id === task.id), false);
+      assert.equal(
+        guestHits.items.some((h) => h.kind === 'bot' && h.id === botB.id),
+        false,
+      );
+      assert.equal(
+        guestHits.items.some((h) => h.kind === 'flow' && h.id === task.id),
+        false,
+      );
 
       // 3. Edit the FIRST (non-last!) historical user message — succeeds and truncates all subsequent turns.
       const edited = domains.handlers['conversations.editAndResend']!({
@@ -144,7 +154,10 @@ describe('Desktop Batch 3: FTS5 global search, mid-history edit, workspace tree/
       assert.ok(tree.items.some((item) => item.kind === 'directory' && item.displayPath === 'docs'));
       assert.ok(tree.items.some((item) => item.kind === 'file' && item.displayPath === 'docs/notes.md'));
       // Sensitive `.env` is never exposed in tree.
-      assert.equal(tree.items.some((item) => item.displayPath.includes('.env')), false);
+      assert.equal(
+        tree.items.some((item) => item.displayPath.includes('.env')),
+        false,
+      );
 
       const readRes = domains.handlers['workspace.readFile']!({
         botId: bot.id,
@@ -195,13 +208,15 @@ describe('Desktop Batch 3: FTS5 global search, mid-history edit, workspace tree/
 
     try {
       // 1. Dictation hotwords normalization & persistence.
-      const savedDict = await dictation.handlers['dictation.saveConfig']!({
+      const savedDict = (await dictation.handlers['dictation.saveConfig']!({
         hotwords: 'TideHand, 搭把手, tidehand, MCP, Codex',
-      }) as { config: { hotwords?: string[] } };
+      })) as { config: { hotwords?: string[] } };
       assert.deepEqual(savedDict.config.hotwords, ['TideHand', '搭把手', 'MCP', 'Codex']);
 
       // 2. TTS markdown stripping.
-      const spoken = stripMarkdownForSpeech('## Title\nCheck `code` and [link](https://example.com).\n```ts\nconst x = 1;\n```\nDone!');
+      const spoken = stripMarkdownForSpeech(
+        '## Title\nCheck `code` and [link](https://example.com).\n```ts\nconst x = 1;\n```\nDone!',
+      );
       assert.equal(spoken, 'Title Check code and link. Done!');
 
       // 3. Portable .zip export strips local workspacePath and redacts secrets, then imports cleanly.

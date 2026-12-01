@@ -26,7 +26,10 @@ function findBareObjectSchemas(node: unknown, path = '$'): string[] {
   }
   const obj = node as Record<string, unknown>;
   const hits: string[] = [];
-  if (obj.type === 'object' && (!obj.properties || typeof obj.properties !== 'object' || Array.isArray(obj.properties))) {
+  if (
+    obj.type === 'object' &&
+    (!obj.properties || typeof obj.properties !== 'object' || Array.isArray(obj.properties))
+  ) {
     hits.push(path);
   }
   for (const [key, value] of Object.entries(obj)) {
@@ -35,10 +38,7 @@ function findBareObjectSchemas(node: unknown, path = '$'): string[] {
   return hits;
 }
 
-function makeHarness(
-  dir: string,
-  execute: Models['execute'],
-) {
+function makeHarness(dir: string, execute: Models['execute']) {
   const store = openWorkspace(dir);
   const runtime = createRuntime(store);
   const domains = createDomains(store, runtime.runs, undefined, undefined, dir);
@@ -74,7 +74,10 @@ test('Zod tool registry exports compact Draft-7 schemas without bare objects, co
   assert.equal(jsonSchema.type, 'object');
   assert.deepEqual(findBareObjectSchemas(jsonSchema), []);
   // Validation bloat stripped
-  assert.equal((jsonSchema.properties as Data).name && 'maxLength' in ((jsonSchema.properties as Data).name as Data), false);
+  assert.equal(
+    (jsonSchema.properties as Data).name && 'maxLength' in ((jsonSchema.properties as Data).name as Data),
+    false,
+  );
 
   // Coerces stringified primitives, objects, arrays, and null -> {}
   assert.deepEqual(coerceToolArguments(null, jsonSchema), {});
@@ -130,11 +133,19 @@ test('Hybrid progressive exposure keeps eager BOT tool payload under 12 KB and s
     capturedSystem = execution.prepared.messages[0]?.content ?? '';
     const attemptId = 'att-1';
 
-    searchResult = await execution.callTool(attemptId, 'c-search', TOOL_SEARCH_NAME, { query: 'list flows' }) as Data;
-    describeResult = await execution.callTool(attemptId, 'c-desc', TOOL_DESCRIBE_NAME, { names: ['schedule_update', 'create_flow'] }) as Data;
-    listFlowsResult = await execution.callTool(attemptId, 'c-lt', TOOL_CALL_NAME, { name: 'list_flows', arguments: { query: 'Release' } }) as Data;
+    searchResult = (await execution.callTool(attemptId, 'c-search', TOOL_SEARCH_NAME, { query: 'list flows' })) as Data;
+    describeResult = (await execution.callTool(attemptId, 'c-desc', TOOL_DESCRIBE_NAME, {
+      names: ['schedule_update', 'create_flow'],
+    })) as Data;
+    listFlowsResult = (await execution.callTool(attemptId, 'c-lt', TOOL_CALL_NAME, {
+      name: 'list_flows',
+      arguments: { query: 'Release' },
+    })) as Data;
     const flowsList = listFlowsResult.flows as Array<{ id: string }>;
-    getFlowResult = await execution.callTool(attemptId, 'c-gt', TOOL_CALL_NAME, { name: 'get_flow', arguments: { flowId: flowsList[0]!.id } }) as Data;
+    getFlowResult = (await execution.callTool(attemptId, 'c-gt', TOOL_CALL_NAME, {
+      name: 'get_flow',
+      arguments: { flowId: flowsList[0]!.id },
+    })) as Data;
 
     try {
       await execution.callTool(attemptId, 'c-bad', TOOL_CALL_NAME, { name: 'invoke_bot', arguments: {} });
@@ -177,11 +188,34 @@ test('Hybrid progressive exposure keeps eager BOT tool payload under 12 KB and s
     }
 
     // Core direct tools present; deferred tools absent from eager list
-    const eagerNames = new Set(capturedTools.map(t => t.name));
-    for (const expected of ['schedule_create', 'create_flow', 'invoke_flow', 'read_file', 'list_files', 'search_files', 'write_file', 'edit_file', 'memory_search', 'session_history_search', TOOL_SEARCH_NAME, TOOL_DESCRIBE_NAME, TOOL_CALL_NAME]) {
+    const eagerNames = new Set(capturedTools.map((t) => t.name));
+    for (const expected of [
+      'schedule_create',
+      'create_flow',
+      'invoke_flow',
+      'read_file',
+      'list_files',
+      'search_files',
+      'write_file',
+      'edit_file',
+      'memory_search',
+      'session_history_search',
+      TOOL_SEARCH_NAME,
+      TOOL_DESCRIBE_NAME,
+      TOOL_CALL_NAME,
+    ]) {
       assert.ok(eagerNames.has(expected), `Expected direct tool ${expected}`);
     }
-    for (const deferred of ['schedule_list', 'schedule_get', 'schedule_update', 'schedule_set_enabled', 'schedule_delete', 'list_flows', 'get_flow', 'memory_list']) {
+    for (const deferred of [
+      'schedule_list',
+      'schedule_get',
+      'schedule_update',
+      'schedule_set_enabled',
+      'schedule_delete',
+      'list_flows',
+      'get_flow',
+      'memory_list',
+    ]) {
       assert.ok(!eagerNames.has(deferred), `Expected ${deferred} to be deferred`);
     }
 
@@ -191,10 +225,12 @@ test('Hybrid progressive exposure keeps eager BOT tool payload under 12 KB and s
     assert.ok(capturedSystem.includes('tool_search'));
 
     // Discovery and object inspection outputs
-    assert.ok(Array.isArray(searchResult?.tools) && (searchResult!.tools as Data[]).some(t => t.name === 'list_flows'));
+    assert.ok(
+      Array.isArray(searchResult?.tools) && (searchResult!.tools as Data[]).some((t) => t.name === 'list_flows'),
+    );
     assert.equal((describeResult?.tools as Data[])?.length, 2);
     assert.equal((listFlowsResult?.flows as Data[])?.length, 1);
-    assert.equal(((getFlowResult?.flow as Data)?.name), 'Release Checklist');
+    assert.equal((getFlowResult?.flow as Data)?.name, 'Release Checklist');
     assert.equal(unauthorizedError, 'TOOL_NOT_AVAILABLE');
   } finally {
     await harness.cleanup();
@@ -215,34 +251,34 @@ test('Conversational Schedule tools enforce L2/L3 approval with next-3 preview, 
     const attemptId = `att-${execution.run.id}`;
     if (phase === 'manage') {
       // 1. Create a daily BOT schedule bound to current session (L2 confirm)
-      const created = await execution.callTool(attemptId, 'c-create', 'schedule_create', {
+      const created = (await execution.callTool(attemptId, 'c-create', 'schedule_create', {
         name: 'Morning AI Digest',
         frequency: 'daily',
         time: '09:00',
         timeZone: 'Asia/Shanghai',
         instruction: 'Summarize overnight GitHub PRs and issues in 5 concise bullets.',
-      }) as Data;
+      })) as Data;
       createdScheduleId = String(created.scheduleId);
       assert.equal(created.created, true);
       assert.equal(created.boundToCurrentSession, true);
       assert.equal((created.nextRuns as unknown[]).length, 3);
 
       // 2. List & Get via tool_call (L0 auto)
-      const listed = await execution.callTool(attemptId, 'c-list', TOOL_CALL_NAME, {
+      const listed = (await execution.callTool(attemptId, 'c-list', TOOL_CALL_NAME, {
         name: 'schedule_list',
         arguments: { scope: 'self' },
-      }) as Data;
+      })) as Data;
       assert.equal(listed.count, 1);
 
-      const fetched = await execution.callTool(attemptId, 'c-get', TOOL_CALL_NAME, {
+      const fetched = (await execution.callTool(attemptId, 'c-get', TOOL_CALL_NAME, {
         name: 'schedule_get',
         arguments: { scheduleId: createdScheduleId },
-      }) as Data;
+      })) as Data;
       assert.equal((fetched.schedule as Data).name, 'Morning AI Digest');
       assert.equal((fetched.nextRuns as unknown[]).length, 3);
 
       // 3. Partial update switching frequency from daily -> weekly (L2 confirm)
-      const updated = await execution.callTool(attemptId, 'c-update', TOOL_CALL_NAME, {
+      const updated = (await execution.callTool(attemptId, 'c-update', TOOL_CALL_NAME, {
         name: 'schedule_update',
         arguments: {
           scheduleId: createdScheduleId,
@@ -250,35 +286,35 @@ test('Conversational Schedule tools enforce L2/L3 approval with next-3 preview, 
           weekday: '1', // stringified int coerced cleanly
           time: '09:30',
         },
-      }) as Data;
+      })) as Data;
       assert.equal(updated.updated, true);
       assert.equal(updated.version, 2);
 
       // 4. Pause then resume (L2 confirm)
-      const paused = await execution.callTool(attemptId, 'c-pause', TOOL_CALL_NAME, {
+      const paused = (await execution.callTool(attemptId, 'c-pause', TOOL_CALL_NAME, {
         name: 'schedule_set_enabled',
         arguments: { scheduleId: createdScheduleId, enabled: false },
-      }) as Data;
+      })) as Data;
       assert.equal(paused.enabled, false);
 
-      const resumed = await execution.callTool(attemptId, 'c-resume', TOOL_CALL_NAME, {
+      const resumed = (await execution.callTool(attemptId, 'c-resume', TOOL_CALL_NAME, {
         name: 'schedule_set_enabled',
         arguments: { scheduleId: createdScheduleId, enabled: true },
-      }) as Data;
+      })) as Data;
       assert.equal(resumed.enabled, true);
 
       // 5. Create & Delete a second schedule (L3 destructive confirm)
-      const temp = await execution.callTool(attemptId, 'c-create2', 'schedule_create', {
+      const temp = (await execution.callTool(attemptId, 'c-create2', 'schedule_create', {
         name: 'Temp Reminder',
         frequency: 'hourly',
         minute: 15,
         timeZone: 'Asia/Shanghai',
         instruction: 'Remind user to stand up and stretch.',
-      }) as Data;
-      const deleted = await execution.callTool(attemptId, 'c-del', TOOL_CALL_NAME, {
+      })) as Data;
+      const deleted = (await execution.callTool(attemptId, 'c-del', TOOL_CALL_NAME, {
         name: 'schedule_delete',
         arguments: { scheduleId: String(temp.scheduleId) },
-      }) as Data;
+      })) as Data;
       assert.equal(deleted.deleted, true);
 
       // 6. mode='flow' pre-validates required Task inputs before asking approval
@@ -292,17 +328,18 @@ test('Conversational Schedule tools enforce L2/L3 approval with next-3 preview, 
         },
       }) as { id: string };
       await assert.rejects(
-        () => execution.callTool(attemptId, 'c-task-bad', 'schedule_create', {
-          name: 'Bad Task Schedule',
-          mode: 'flow',
-          flowId: taskDef.id,
-          input: {},
-          frequency: 'daily',
-          time: '08:00',
-        }),
+        () =>
+          execution.callTool(attemptId, 'c-task-bad', 'schedule_create', {
+            name: 'Bad Task Schedule',
+            mode: 'flow',
+            flowId: taskDef.id,
+            input: {},
+            frequency: 'daily',
+            time: '08:00',
+          }),
         (err: HostError) => err.code === 'FLOW_INPUT_REQUIRED' || err.code === 'INVALID_FIELD',
       );
-      const taskSched = await execution.callTool(attemptId, 'c-task-ok', 'schedule_create', {
+      const taskSched = (await execution.callTool(attemptId, 'c-task-ok', 'schedule_create', {
         name: 'APAC Daily Metrics',
         mode: 'flow',
         flowId: taskDef.id,
@@ -310,7 +347,7 @@ test('Conversational Schedule tools enforce L2/L3 approval with next-3 preview, 
         frequency: 'daily',
         time: '08:00',
         timeZone: 'Asia/Shanghai',
-      }) as Data;
+      })) as Data;
       assert.equal(taskSched.created, true);
       assert.equal(taskSched.mode, 'flow');
 
@@ -318,7 +355,7 @@ test('Conversational Schedule tools enforce L2/L3 approval with next-3 preview, 
     }
 
     // Phase 2: Scheduled run executing on createdScheduleId
-    scheduledToolsSeen = (execution.prepared.tools ?? []).map(t => t.name);
+    scheduledToolsSeen = (execution.prepared.tools ?? []).map((t) => t.name);
     // Anti-recursion: schedule_create is NOT allowed during a scheduled run
     try {
       await execution.callTool(attemptId, 'c-rec', 'schedule_create', {
@@ -331,10 +368,10 @@ test('Conversational Schedule tools enforce L2/L3 approval with next-3 preview, 
     }
 
     // Self-pause own schedule rule: exemptRunId must allow this finishing run to complete cleanly!
-    selfPauseResult = await execution.callTool(attemptId, 'c-self-pause', TOOL_CALL_NAME, {
+    selfPauseResult = (await execution.callTool(attemptId, 'c-self-pause', TOOL_CALL_NAME, {
       name: 'schedule_set_enabled',
       arguments: { scheduleId: createdScheduleId, enabled: false },
-    }) as Data;
+    })) as Data;
 
     return { text: 'Condition reached; schedule paused cleanly.' };
   });
@@ -344,9 +381,8 @@ test('Conversational Schedule tools enforce L2/L3 approval with next-3 preview, 
     onCreated: (record) => {
       if (record.kind !== 'approval') return;
       const details = record.details as Data;
-      const parsedSummary = typeof details.argumentSummary === 'string'
-        ? JSON.parse(details.argumentSummary) as Data
-        : {};
+      const parsedSummary =
+        typeof details.argumentSummary === 'string' ? (JSON.parse(details.argumentSummary) as Data) : {};
       approvalEvents.push({
         toolName: String(details.toolName),
         reason: typeof details.reason === 'string' ? details.reason : undefined,
@@ -380,14 +416,19 @@ test('Conversational Schedule tools enforce L2/L3 approval with next-3 preview, 
 
     // Under trusted policy (DEC-03 Option A), reversible schedule mutations direct-apply with
     // Undo receipts while destructive schedule_delete still requires L3 confirmation!
-    assert.ok(!approvalEvents.some(e => e.toolName === 'schedule_create'));
-    assert.ok(!approvalEvents.some(e => e.toolName === 'schedule_update'));
-    assert.ok(!approvalEvents.some(e => e.toolName === 'schedule_set_enabled'));
-    assert.ok(approvalEvents.some(e => e.toolName === 'schedule_delete' && e.reason === 'SCHEDULE_DELETE_CONFIRMATION'));
-    const recordedActions = harness.domains.handlers['controlActions.list']({ botId: bot.id, sessionId: msg.sessionId }) as Array<{ kind: string }>;
-    assert.ok(recordedActions.some(a => a.kind === 'schedule_create'));
-    assert.ok(recordedActions.some(a => a.kind === 'schedule_update'));
-    assert.ok(recordedActions.some(a => a.kind === 'schedule_set_enabled'));
+    assert.ok(!approvalEvents.some((e) => e.toolName === 'schedule_create'));
+    assert.ok(!approvalEvents.some((e) => e.toolName === 'schedule_update'));
+    assert.ok(!approvalEvents.some((e) => e.toolName === 'schedule_set_enabled'));
+    assert.ok(
+      approvalEvents.some((e) => e.toolName === 'schedule_delete' && e.reason === 'SCHEDULE_DELETE_CONFIRMATION'),
+    );
+    const recordedActions = harness.domains.handlers['controlActions.list']({
+      botId: bot.id,
+      sessionId: msg.sessionId,
+    }) as Array<{ kind: string }>;
+    assert.ok(recordedActions.some((a) => a.kind === 'schedule_create'));
+    assert.ok(recordedActions.some((a) => a.kind === 'schedule_update'));
+    assert.ok(recordedActions.some((a) => a.kind === 'schedule_set_enabled'));
 
     // Verify rule persisted and bound to current session
     const savedRule = harness.store.get('schedules', createdScheduleId)!;
@@ -425,7 +466,11 @@ test('Workspace tools grant BOT read/list/search under ask policy, slice lines, 
   mkdirSync(join(wsDir, 'src'), { recursive: true });
   mkdirSync(outsideDir, { recursive: true });
 
-  writeFileSync(join(wsDir, 'src', 'notes.md'), 'line1\nline2 secret sk-abcdef1234567890123456\nline3 target\nline4\n', 'utf8');
+  writeFileSync(
+    join(wsDir, 'src', 'notes.md'),
+    'line1\nline2 secret sk-abcdef1234567890123456\nline3 target\nline4\n',
+    'utf8',
+  );
   writeFileSync(join(wsDir, '.env'), 'API_KEY=super-secret-value\n', 'utf8');
   writeFileSync(join(outsideDir, 'leak.txt'), 'outside secret', 'utf8');
   symlinkSync(join(outsideDir, 'leak.txt'), join(wsDir, 'src', 'escape.txt'));
@@ -439,13 +484,13 @@ test('Workspace tools grant BOT read/list/search under ask policy, slice lines, 
   const harness = makeHarness(dir, async (execution) => {
     const attemptId = `att-${execution.run.id}`;
     if (execution.run.request.executor.kind === 'bot') {
-      botListRes = await execution.callTool(attemptId, 'c-list', 'list_files', {}) as Data;
-      botSearchRes = await execution.callTool(attemptId, 'c-search', 'search_files', { query: 'line' }) as Data;
-      botReadSlice = await execution.callTool(attemptId, 'c-read', 'read_file', {
+      botListRes = (await execution.callTool(attemptId, 'c-list', 'list_files', {})) as Data;
+      botSearchRes = (await execution.callTool(attemptId, 'c-search', 'search_files', { query: 'line' })) as Data;
+      botReadSlice = (await execution.callTool(attemptId, 'c-read', 'read_file', {
         path: 'src/notes.md',
         startLine: 2,
         endLine: 3,
-      }) as Data;
+      })) as Data;
       try {
         await execution.callTool(attemptId, 'c-sym', 'read_file', { path: 'src/escape.txt' });
       } catch (err) {
@@ -453,7 +498,7 @@ test('Workspace tools grant BOT read/list/search under ask policy, slice lines, 
       }
       return { text: 'Workspace inspected.' };
     }
-    taskSawReadTool = (execution.prepared.tools ?? []).some(t => t.name === 'read_file' || t.name === 'list_files');
+    taskSawReadTool = (execution.prepared.tools ?? []).some((t) => t.name === 'read_file' || t.name === 'list_files');
     return { text: 'Task ran without ungranted read tools.' };
   });
 
@@ -473,17 +518,17 @@ test('Workspace tools grant BOT read/list/search under ask policy, slice lines, 
     assert.equal(botRun.status, 'succeeded');
 
     // list_files shows notes.md, hides .env and outside symlink
-    const paths = ((botListRes?.entries as Array<{ path: string }>) ?? []).map(e => e.path);
+    const paths = ((botListRes?.entries as Array<{ path: string }>) ?? []).map((e) => e.path);
     assert.ok(paths.includes('src/notes.md'));
-    assert.ok(!paths.some(p => p.includes('.env')));
-    assert.ok(!paths.some(p => p.includes('escape.txt')));
+    assert.ok(!paths.some((p) => p.includes('.env')));
+    assert.ok(!paths.some((p) => p.includes('escape.txt')));
 
     // search_files redacts API token in snippet and skips .env/symlink
     const matches = (botSearchRes?.matches as Array<{ path: string; line: number; text: string }>) ?? [];
     assert.ok(matches.length >= 3);
-    assert.ok(matches.every(m => !m.text.includes('sk-abcdef1234567890123456')));
-    assert.ok(matches.some(m => m.text.includes('[REDACTED]')));
-    assert.ok(matches.every(m => !m.path.includes('.env') && !m.path.includes('escape.txt')));
+    assert.ok(matches.every((m) => !m.text.includes('sk-abcdef1234567890123456')));
+    assert.ok(matches.some((m) => m.text.includes('[REDACTED]')));
+    assert.ok(matches.every((m) => !m.path.includes('.env') && !m.path.includes('escape.txt')));
 
     // read_file line slicing works cleanly
     assert.equal(botReadSlice?.startLine, 2);
@@ -505,7 +550,11 @@ test('Workspace tools grant BOT read/list/search under ask policy, slice lines, 
         permissionPolicy: 'ask',
       },
     }) as { id: string };
-    const taskStart = harness.domains.handlers['flows.start']({ flowId: task.id, requestId: 'req-task-ws-1', input: {} }) as { runId: string };
+    const taskStart = harness.domains.handlers['flows.start']({
+      flowId: task.id,
+      requestId: 'req-task-ws-1',
+      input: {},
+    }) as { runId: string };
     const taskRun = await harness.runtime.runs.wait(taskStart.runId);
     assert.equal(taskRun.status, 'succeeded');
     assert.equal(taskSawReadTool, false);

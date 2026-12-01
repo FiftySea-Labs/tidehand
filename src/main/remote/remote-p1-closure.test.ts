@@ -66,7 +66,9 @@ async function openRpc(params: {
   hostPubKey: Uint8Array;
   deviceId: string;
   deviceSeed: Uint8Array;
-  cert: Awaited<ReturnType<Awaited<ReturnType<ReturnType<typeof createHostIdentityService>['ensure']>>['signCertificate']>>;
+  cert: Awaited<
+    ReturnType<Awaited<ReturnType<ReturnType<typeof createHostIdentityService>['ensure']>>['signCertificate']>
+  >;
 }): Promise<RemoteRpcClient> {
   const ws = new WebSocket(params.wsUrl);
   await new Promise<void>((resolve, reject) => {

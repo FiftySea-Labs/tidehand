@@ -21,28 +21,30 @@ export function querySessionMessagesPage<T extends Item & { botId: string; sessi
   const db = getDb(store);
   if (db) {
     const fetchCount = limit + 1;
-    const rows = (Number.isFinite(beforeSeq)
-      ? db
-          .prepare(
-            `SELECT body FROM records
+    const rows = (
+      Number.isFinite(beforeSeq)
+        ? db
+            .prepare(
+              `SELECT body FROM records
              WHERE scope = 'messages'
                AND json_extract(body, '$.botId') = ?
                AND json_extract(body, '$.sessionId') = ?
                AND json_extract(body, '$.seq') < ?
              ORDER BY json_extract(body, '$.seq') DESC
              LIMIT ?`,
-          )
-          .all(botId, sessionId, beforeSeq, fetchCount)
-      : db
-          .prepare(
-            `SELECT body FROM records
+            )
+            .all(botId, sessionId, beforeSeq, fetchCount)
+        : db
+            .prepare(
+              `SELECT body FROM records
              WHERE scope = 'messages'
                AND json_extract(body, '$.botId') = ?
                AND json_extract(body, '$.sessionId') = ?
              ORDER BY json_extract(body, '$.seq') DESC
              LIMIT ?`,
-          )
-          .all(botId, sessionId, fetchCount)) as Array<{ body: string }>;
+            )
+            .all(botId, sessionId, fetchCount)
+    ) as Array<{ body: string }>;
 
     const hasMore = rows.length > limit;
     const sliced = hasMore ? rows.slice(0, limit) : rows;
@@ -55,7 +57,9 @@ export function querySessionMessagesPage<T extends Item & { botId: string; sessi
 
   const matches = store
     .list<T>('messages')
-    .filter((m) => m.botId === botId && m.sessionId === sessionId && (Number.isFinite(beforeSeq) ? m.seq < beforeSeq : true))
+    .filter(
+      (m) => m.botId === botId && m.sessionId === sessionId && (Number.isFinite(beforeSeq) ? m.seq < beforeSeq : true),
+    )
     .sort((a, b) => a.seq - b.seq);
   const items = matches.slice(-limit);
   return { items, nextBeforeSeq: matches.length > items.length ? items[0]?.seq : undefined };
@@ -135,18 +139,14 @@ export function queryGroupSessionMessages<
 }
 
 /** Queries run history for a single Flow using `idx_records_runs_executor_created`. */
-export function queryFlowHistory(
-  store: Store,
-  flowId: string,
-  beforeRun: Run | undefined,
-  limit: number,
-): Run[] {
+export function queryFlowHistory(store: Store, flowId: string, beforeRun: Run | undefined, limit: number): Run[] {
   const db = getDb(store);
   if (db) {
-    const rows = (beforeRun
-      ? db
-          .prepare(
-            `SELECT body FROM records
+    const rows = (
+      beforeRun
+        ? db
+            .prepare(
+              `SELECT body FROM records
              WHERE scope = 'runs'
                AND json_extract(body, '$.request.executor.kind') = 'flow'
                AND json_extract(body, '$.request.executor.id') = ?
@@ -156,18 +156,19 @@ export function queryFlowHistory(
                )
              ORDER BY json_extract(body, '$.createdAt') DESC, id DESC
              LIMIT ?`,
-          )
-          .all(flowId, beforeRun.createdAt, beforeRun.createdAt, beforeRun.id, limit)
-      : db
-          .prepare(
-            `SELECT body FROM records
+            )
+            .all(flowId, beforeRun.createdAt, beforeRun.createdAt, beforeRun.id, limit)
+        : db
+            .prepare(
+              `SELECT body FROM records
              WHERE scope = 'runs'
                AND json_extract(body, '$.request.executor.kind') = 'flow'
                AND json_extract(body, '$.request.executor.id') = ?
              ORDER BY json_extract(body, '$.createdAt') DESC, id DESC
              LIMIT ?`,
-          )
-          .all(flowId, limit)) as Array<{ body: string }>;
+            )
+            .all(flowId, limit)
+    ) as Array<{ body: string }>;
     return rows.map((row) => JSON.parse(row.body) as Run);
   }
   return store
@@ -220,11 +221,7 @@ export function countRunsByStatuses(store: Store, statuses: readonly string[]): 
 }
 
 /** Queries turn change sets for one BOT session ordered ascending by `createdAt`. */
-export function queryTurnChangesForSession(
-  store: Store,
-  botId: string,
-  sessionId: string,
-): TurnChangeSetSummary[] {
+export function queryTurnChangesForSession(store: Store, botId: string, sessionId: string): TurnChangeSetSummary[] {
   const db = getDb(store);
   if (db) {
     const rows = db
@@ -245,32 +242,30 @@ export function queryTurnChangesForSession(
 }
 
 /** Queries turn change sets for one Flow ordered descending by `createdAt`. */
-export function queryTurnChangesForFlow(
-  store: Store,
-  flowId: string,
-  runId?: string,
-): TurnChangeSetSummary[] {
+export function queryTurnChangesForFlow(store: Store, flowId: string, runId?: string): TurnChangeSetSummary[] {
   const key = `flow:${flowId}`;
   const db = getDb(store);
   if (db) {
-    const rows = (runId
-      ? db
-          .prepare(
-            `SELECT body FROM records
+    const rows = (
+      runId
+        ? db
+            .prepare(
+              `SELECT body FROM records
              WHERE scope = 'turn_change_sets'
                AND json_extract(body, '$.botId') = ?
                AND json_extract(body, '$.runId') = ?
              ORDER BY json_extract(body, '$.createdAt') DESC`,
-          )
-          .all(key, runId)
-      : db
-          .prepare(
-            `SELECT body FROM records
+            )
+            .all(key, runId)
+        : db
+            .prepare(
+              `SELECT body FROM records
              WHERE scope = 'turn_change_sets'
                AND json_extract(body, '$.botId') = ?
              ORDER BY json_extract(body, '$.createdAt') DESC`,
-          )
-          .all(key)) as Array<{ body: string }>;
+            )
+            .all(key)
+    ) as Array<{ body: string }>;
     return rows.map((row) => JSON.parse(row.body) as TurnChangeSetSummary);
   }
   return store
@@ -301,9 +296,7 @@ export function queryControlActions(
       params.push(filter.runId);
     }
     const rows = db
-      .prepare(
-        `SELECT body FROM records WHERE ${conds.join(' AND ')} ORDER BY json_extract(body, '$.createdAt') ASC`,
-      )
+      .prepare(`SELECT body FROM records WHERE ${conds.join(' AND ')} ORDER BY json_extract(body, '$.createdAt') ASC`)
       .all(...params) as Array<{ body: string }>;
     return rows.map((row) => JSON.parse(row.body) as ControlActionRecord);
   }

@@ -33,13 +33,12 @@ export function ModelCatalogPanel(props: {
 
   const filtered = createMemo(() => {
     const term = query().trim().toLocaleLowerCase();
-    return props.models.filter(model =>
-      !term || (model.name + ' ' + model.id).toLocaleLowerCase().includes(term));
+    return props.models.filter((model) => !term || (model.name + ' ' + model.id).toLocaleLowerCase().includes(term));
   });
 
-  const shownModels = createMemo(() => filtered().filter(model => !model.hidden));
-  const hiddenModels = createMemo(() => filtered().filter(model => model.hidden));
-  const activeModel = createMemo(() => props.models.find(model => model.id === editing()));
+  const shownModels = createMemo(() => filtered().filter((model) => !model.hidden));
+  const hiddenModels = createMemo(() => filtered().filter((model) => model.hidden));
+  const activeModel = createMemo(() => props.models.find((model) => model.id === editing()));
 
   function run(command: string, input: Record<string, unknown> = {}) {
     setFeedback('');
@@ -69,11 +68,19 @@ export function ModelCatalogPanel(props: {
             </span>
           </div>
           <div class="catalogue-row-meta muted">
-            <Show when={model.name !== model.id}><span>{model.id}</span></Show>
-            <Show when={tokens}><span>{tokens}</span></Show>
-            <Show when={model.images}><span>{tr('Images', '图片')}</span></Show>
+            <Show when={model.name !== model.id}>
+              <span>{model.id}</span>
+            </Show>
+            <Show when={tokens}>
+              <span>{tokens}</span>
+            </Show>
+            <Show when={model.images}>
+              <span>{tr('Images', '图片')}</span>
+            </Show>
             <Show when={model.price && (model.price.input > 0 || model.price.output > 0)}>
-              <span>${model.price!.input}/${model.price!.output}</span>
+              <span>
+                ${model.price!.input}/${model.price!.output}
+              </span>
             </Show>
           </div>
         </button>
@@ -85,7 +92,7 @@ export function ModelCatalogPanel(props: {
             label={tr('Show in model picker', '在选择器显示') + ' · ' + model.name}
             checked={!model.hidden}
             disabled={action.pending()}
-            onChange={visible => run('models.editModel', { modelId: model.id, hidden: !visible })}
+            onChange={(visible) => run('models.editModel', { modelId: model.id, hidden: !visible })}
           />
         </div>
       </li>
@@ -102,34 +109,43 @@ export function ModelCatalogPanel(props: {
             aria-label={tr('Search models', '搜索模型')}
             placeholder={tr('Search models', '搜索模型')}
             value={query()}
-            onInput={event => setQuery(event.currentTarget.value)}
+            onInput={(event) => setQuery(event.currentTarget.value)}
           />
         </label>
         <div class="actions">
-          <Action icon="refresh" disabled={action.pending() || !props.connection.enabled} onClick={() => run('models.refreshCatalog')}>
+          <Action
+            icon="refresh"
+            disabled={action.pending() || !props.connection.enabled}
+            onClick={() => run('models.refreshCatalog')}
+          >
             {tr('Refresh catalogue', '刷新目录')}
           </Action>
           <Show when={props.connection.kind !== 'codex'}>
-            <Action icon="plus" onClick={props.onAddModel}>{tr('Add model ID', '添加模型 ID')}</Action>
+            <Action icon="plus" onClick={props.onAddModel}>
+              {tr('Add model ID', '添加模型 ID')}
+            </Action>
           </Show>
         </div>
       </div>
 
-      <Show when={feedback()}><p class="muted" role="status">{feedback()}</p></Show>
+      <Show when={feedback()}>
+        <p class="muted" role="status">
+          {feedback()}
+        </p>
+      </Show>
       <ErrorNotice error={action.error()} />
 
       <Show
         when={props.models.length > 0}
         fallback={<Empty icon="cpu" compact label={tr('No models in catalogue yet', '目录中暂无模型')} />}
       >
-        <Show
-          when={filtered().length > 0}
-          fallback={<p class="muted">{tr('No matching models', '没有匹配的模型')}</p>}
-        >
+        <Show when={filtered().length > 0} fallback={<p class="muted">{tr('No matching models', '没有匹配的模型')}</p>}>
           <Show when={shownModels().length > 0}>
             <div class="catalogue-group">
               <div class="catalogue-group-head">
-                <span>{tr('Shown in picker', '选择器中显示')} · {shownModels().length}</span>
+                <span>
+                  {tr('Shown in picker', '选择器中显示')} · {shownModels().length}
+                </span>
               </div>
               <ul class="catalogue-list" aria-label={t('model')}>
                 <For each={shownModels()}>{renderRow}</For>
@@ -140,7 +156,9 @@ export function ModelCatalogPanel(props: {
           <Show when={hiddenModels().length > 0}>
             <div class="catalogue-group">
               <div class="catalogue-group-head">
-                <span>{tr('Hidden', '已隐藏')} · {hiddenModels().length}</span>
+                <span>
+                  {tr('Hidden', '已隐藏')} · {hiddenModels().length}
+                </span>
               </div>
               <ul class="catalogue-list" aria-label={tr('Hidden models', '已隐藏模型')}>
                 <For each={hiddenModels()}>{renderRow}</For>
@@ -151,7 +169,7 @@ export function ModelCatalogPanel(props: {
       </Show>
 
       <Show when={activeModel()}>
-        {model => (
+        {(model) => (
           <ModelDetailModal
             model={model()}
             connectionEnabled={props.connection.enabled}

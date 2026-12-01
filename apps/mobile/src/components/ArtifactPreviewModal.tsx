@@ -1,12 +1,9 @@
-import React, { useState } from 'react';
+import { useState } from 'react';
 import { Image, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import * as Sharing from 'expo-sharing';
 import { SafeAreaProvider, SafeAreaView, initialWindowMetrics } from 'react-native-safe-area-context';
 import { WebView } from 'react-native-webview';
-import {
-  buildSandboxedArtifactHtml,
-  isArtifactNavigationAllowed,
-} from '../features/attention/attentionStore';
+import { buildSandboxedArtifactHtml, isArtifactNavigationAllowed } from '../features/attention/attentionStore';
 import type { ArtifactPreviewKind } from '../features/media/binaryUtils';
 import type { MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
@@ -47,7 +44,9 @@ export function ArtifactPreviewModal(props: {
     try {
       const available = await Sharing.isAvailableAsync().catch(() => false);
       if (!available) {
-        setShareNote(props.language === 'zh-CN' ? '当前设备暂不支持系统分享' : 'System sharing is unavailable on this device');
+        setShareNote(
+          props.language === 'zh-CN' ? '当前设备暂不支持系统分享' : 'System sharing is unavailable on this device',
+        );
         return;
       }
       await Sharing.shareAsync(payload.localUri, {
@@ -116,7 +115,12 @@ export function ArtifactPreviewModal(props: {
             </ScrollView>
           ) : payload.kind === 'html' && payload.text !== undefined ? (
             <View style={{ flex: 1 }}>
-              <View style={[styles.noticeBar, { backgroundColor: theme.colors.quiet, borderBottomColor: theme.colors.border }]}>
+              <View
+                style={[
+                  styles.noticeBar,
+                  { backgroundColor: theme.colors.quiet, borderBottomColor: theme.colors.border },
+                ]}
+              >
                 <Text style={{ color: theme.colors.muted, fontSize: 11.5 }}>
                   {props.language === 'zh-CN'
                     ? '零出网 CSP 沙箱视图（已阻止外部网络与跳转）'

@@ -132,7 +132,14 @@ function seedLegacyV5Workspace(root: string) {
     updatedAt: now,
   };
 
-  putRow('bots', 'bot-1', { version: 1, name: 'Harbor', role: 'Planner', archived: false, createdAt: now, updatedAt: now });
+  putRow('bots', 'bot-1', {
+    version: 1,
+    name: 'Harbor',
+    role: 'Planner',
+    archived: false,
+    createdAt: now,
+    updatedAt: now,
+  });
   putRow('tasks', legacyTask.id, legacyTask);
   putRow('task_definition_versions', `${legacyTask.id}:2`, { taskId: legacyTask.id, definition: legacyTask });
   putRow('task_guard_state', legacyTask.id, { fingerprint: 'abc123', updatedAt: now });
@@ -147,7 +154,12 @@ function seedLegacyV5Workspace(root: string) {
       executor: { kind: 'task', id: legacyTask.id },
       target: { taskId: legacyTask.id },
       input: { topic: 'Release readiness' },
-      origin: { kind: 'task_handoff', handoffFromTaskId: legacyTask.id, caller: { kind: 'task', id: legacyTask.id }, creator: { kind: 'task', id: legacyTask.id } },
+      origin: {
+        kind: 'task_handoff',
+        handoffFromTaskId: legacyTask.id,
+        caller: { kind: 'task', id: legacyTask.id },
+        creator: { kind: 'task', id: legacyTask.id },
+      },
     },
     status: 'succeeded',
     lastSeq: 2,
@@ -409,7 +421,10 @@ function seedLegacyV5Workspace(root: string) {
     version: 1,
     sortMode: 'manual',
     pins: [{ kind: 'task', id: legacyTask.id }],
-    itemOrder: [{ kind: 'bot', id: 'bot-1' }, { kind: 'task', id: legacyTask.id }],
+    itemOrder: [
+      { kind: 'bot', id: 'bot-1' },
+      { kind: 'task', id: legacyTask.id },
+    ],
     updatedAt: now,
   });
 
@@ -467,12 +482,18 @@ test('AC-FLOW-2: automatically and losslessly migrates legacy SQLite v5 Task wor
       equal(flow?.name, 'Daily Digest Flow');
       equal(flow?.version, 2);
 
-      const ver = store.get<Item & { flowId?: string; taskId?: string }>('flow_definition_versions', 'task-daily-digest:2');
+      const ver = store.get<Item & { flowId?: string; taskId?: string }>(
+        'flow_definition_versions',
+        'task-daily-digest:2',
+      );
       equal(ver?.flowId, 'task-daily-digest');
       equal(ver?.taskId, undefined);
 
       equal(store.get<Item & { fingerprint: string }>('flow_guard_state', 'task-daily-digest')?.fingerprint, 'abc123');
-      equal(store.get<Item & { flowId?: string }>('flow_creation_receipts', 'rcpt-create-1')?.flowId, 'task-daily-digest');
+      equal(
+        store.get<Item & { flowId?: string }>('flow_creation_receipts', 'rcpt-create-1')?.flowId,
+        'task-daily-digest',
+      );
       equal(store.get<Item & { reason: string }>('flow_no_update_stage', 'run-legacy-1')?.reason, 'quiet');
       equal(store.get<Item & { stepId: string }>('flow_tool_steps', 'step-key-1')?.stepId, 's1');
 
@@ -500,18 +521,27 @@ test('AC-FLOW-2: automatically and losslessly migrates legacy SQLite v5 Task wor
       equal(grant?.executor.kind, 'flow');
       equal(grant?.toolName, 'invoke_flow_tool');
 
-      const rule1 = store.get<Item & { executor: { kind: string }; toolName: string; scopeKey: string }>('approval_rules', 'rule-1');
+      const rule1 = store.get<Item & { executor: { kind: string }; toolName: string; scopeKey: string }>(
+        'approval_rules',
+        'rule-1',
+      );
       equal(rule1?.executor.kind, 'bot');
       equal(rule1?.toolName, 'invoke_flow');
       equal(rule1?.scopeKey, 'object_call:flow:task-daily-digest');
 
-      const rule2 = store.get<Item & { executor: { kind: string }; toolName: string; scopeKey: string }>('approval_rules', 'rule-2');
+      const rule2 = store.get<Item & { executor: { kind: string }; toolName: string; scopeKey: string }>(
+        'approval_rules',
+        'rule-2',
+      );
       equal(rule2?.executor.kind, 'flow');
       equal(rule2?.toolName, 'invoke_flow');
       equal(rule2?.scopeKey, 'invoke_flow:task-daily-digest');
 
       equal(store.get('capability_refs', 'skill-1:task:task-daily-digest'), undefined);
-      const capRef = store.get<Item & { executor: { kind: string; id: string } }>('capability_refs', 'skill-1:flow:task-daily-digest');
+      const capRef = store.get<Item & { executor: { kind: string; id: string } }>(
+        'capability_refs',
+        'skill-1:flow:task-daily-digest',
+      );
       equal(capRef?.executor.kind, 'flow');
       equal(capRef?.id, 'skill-1:flow:task-daily-digest');
 
@@ -528,7 +558,10 @@ test('AC-FLOW-2: automatically and losslessly migrates legacy SQLite v5 Task wor
       const ca = store.get<Item & { kind: string }>('control_actions', 'ca-1');
       equal(ca?.kind, 'create_flow');
 
-      const caSched = store.get<Item & { beforeSnapshot: { owner: { kind: string }; mode: string } }>('control_actions', 'ca-sched-update');
+      const caSched = store.get<Item & { beforeSnapshot: { owner: { kind: string }; mode: string } }>(
+        'control_actions',
+        'ca-sched-update',
+      );
       equal(caSched?.beforeSnapshot.owner.kind, 'flow');
       equal(caSched?.beforeSnapshot.mode, 'flow');
 
@@ -557,7 +590,10 @@ test('AC-FLOW-2: automatically and losslessly migrates legacy SQLite v5 Task wor
       const cli = store.get<Item & { scopes: string[] }>('local_api_clients', 'cli-1');
       deepEqual(cli?.scopes, ['bots:read', 'flows:read', 'runs:write']);
 
-      const sidebarPrefs = store.get<Item & { pins: Array<{ kind: string }>; itemOrder: Array<{ kind: string }> }>('sidebar_prefs', 'owner');
+      const sidebarPrefs = store.get<Item & { pins: Array<{ kind: string }>; itemOrder: Array<{ kind: string }> }>(
+        'sidebar_prefs',
+        'owner',
+      );
       equal(sidebarPrefs?.pins[0]?.kind, 'flow');
       equal(sidebarPrefs?.itemOrder[1]?.kind, 'flow');
 
@@ -568,7 +604,9 @@ test('AC-FLOW-2: automatically and losslessly migrates legacy SQLite v5 Task wor
       equal(receipt?.toolName, 'flow_report_no_update');
       equal(receipt?.runId, 'mcp_app:flow:task-daily-digest');
 
-      const ledgerRow = store.db!.prepare('SELECT executor_kind, trigger_kind, total_tokens FROM usage_ledger WHERE run_id = ?').get('run-legacy-1') as {
+      const ledgerRow = store
+        .db!.prepare('SELECT executor_kind, trigger_kind, total_tokens FROM usage_ledger WHERE run_id = ?')
+        .get('run-legacy-1') as {
         executor_kind: string;
         trigger_kind: string;
         total_tokens: number;
@@ -593,7 +631,9 @@ test('AC-FLOW-2: automatically and losslessly migrates legacy SQLite v5 Task wor
       const v2 = domainsRef.handlers['flows.version']!({ flowId: 'task-daily-digest', version: 2 }) as { name: string };
       equal(v2.name, 'Daily Digest Flow');
 
-      const searchRes = domainsRef.handlers['search.global']!({ query: 'Daily Digest' }) as { items: Array<{ kind: string; id: string }> };
+      const searchRes = domainsRef.handlers['search.global']!({ query: 'Daily Digest' }) as {
+        items: Array<{ kind: string; id: string }>;
+      };
       ok(searchRes.items.some((hit) => hit.kind === 'flow' && hit.id === 'task-daily-digest'));
 
       const schedList = scheduler.handlers['schedules.list']!({}) as { rules: Array<{ id: string; mode: string }> };
@@ -628,7 +668,10 @@ test('AC-FLOW-2: automatically and losslessly migrates legacy SQLite v5 Task wor
 
       // Verify undoing a migrated schedule_update restores a clean v6 schedule (mode: 'flow', owner.kind: 'flow').
       domainsRef.handlers['controlActions.undo']!({ actionId: 'ca-sched-update' });
-      const undoneSched = store.get<Item & { owner: { kind: string }; mode: string; time: string }>('schedules', 'sched-1');
+      const undoneSched = store.get<Item & { owner: { kind: string }; mode: string; time: string }>(
+        'schedules',
+        'sched-1',
+      );
       equal(undoneSched?.owner.kind, 'flow');
       equal(undoneSched?.mode, 'flow');
       equal(undoneSched?.time, '08:30');
@@ -682,20 +725,48 @@ test('AC-FLOW-2: automatically and losslessly migrates legacy SQLite v5 Task wor
       });
       const loadedRcState = rcStorage.loadState();
       deepEqual(loadedRcState.hosts[0]?.lastEffectiveAcl?.flowModes, { 'task-daily-digest': 'run' });
-      equal((loadedRcState.hosts[0]?.lastEffectiveAcl as unknown as Record<string, unknown> | undefined)?.taskModes, undefined);
+      equal(
+        (loadedRcState.hosts[0]?.lastEffectiveAcl as unknown as Record<string, unknown> | undefined)?.taskModes,
+        undefined,
+      );
 
       // Verify legacy portable .zip (kind: 'task') imports cleanly as a Flow.
       const legacyZip = zipSync({
-        'manifest.json': strToU8(JSON.stringify({ format: 'tidehand-portable-v1', kind: 'task', name: 'Old Export', exportedAt: '2026-11-01T00:00:00Z', strippedFields: [] })),
-        'entity.json': strToU8(JSON.stringify({ name: 'Old Export', goal: 'Test legacy zip', steps: [{ id: '1', instruction: 'Run', required: true, kind: 'instruction' }], inputFields: [], output: 'Text', completion: 'Done' })),
+        'manifest.json': strToU8(
+          JSON.stringify({
+            format: 'tidehand-portable-v1',
+            kind: 'task',
+            name: 'Old Export',
+            exportedAt: '2026-11-01T00:00:00Z',
+            strippedFields: [],
+          }),
+        ),
+        'entity.json': strToU8(
+          JSON.stringify({
+            name: 'Old Export',
+            goal: 'Test legacy zip',
+            steps: [{ id: '1', instruction: 'Run', required: true, kind: 'instruction' }],
+            inputFields: [],
+            output: 'Text',
+            completion: 'Done',
+          }),
+        ),
       });
-      const imported = domainsRef.handlers['portability.importEntity']!({ zipBase64: Buffer.from(legacyZip).toString('base64') }) as { kind: string; entity: { name: string } };
+      const imported = domainsRef.handlers['portability.importEntity']!({
+        zipBase64: Buffer.from(legacyZip).toString('base64'),
+      }) as { kind: string; entity: { name: string } };
       equal(imported.kind, 'flow');
       equal(imported.entity.name, 'Old Export');
 
       // Verify legacy deep links route seamlessly to flows/*.
-      deepEqual(parseTideHandDeepLink('tidehand://tasks/task-daily-digest'), { kind: 'navigate', path: 'flows/task-daily-digest' });
-      deepEqual(parseTideHandDeepLink('tidehand://flows/task-daily-digest'), { kind: 'navigate', path: 'flows/task-daily-digest' });
+      deepEqual(parseTideHandDeepLink('tidehand://tasks/task-daily-digest'), {
+        kind: 'navigate',
+        path: 'flows/task-daily-digest',
+      });
+      deepEqual(parseTideHandDeepLink('tidehand://flows/task-daily-digest'), {
+        kind: 'navigate',
+        path: 'flows/task-daily-digest',
+      });
 
       // Verify Migration 6 is idempotent when called again.
       migrateTaskToFlow(store.db!);

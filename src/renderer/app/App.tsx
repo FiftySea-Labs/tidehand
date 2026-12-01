@@ -5,7 +5,13 @@ import { BotEditor } from '../features/bots/BotEditor';
 import type { Bot } from '../features/bots/live-types';
 import { GroupCreateForm } from '../features/groups/GroupCreateModal';
 import { GroupManageForm } from '../features/groups/GroupManageModal';
-import type { BotGroup, GroupChat, SidebarItemRef, SidebarPreferences, SidebarSortMode } from '../features/groups/live-types';
+import type {
+  BotGroup,
+  GroupChat,
+  SidebarItemRef,
+  SidebarPreferences,
+  SidebarSortMode,
+} from '../features/groups/live-types';
 import { isPending } from '../features/operations/DesktopAttention';
 import type { AttentionItem } from '../features/operations/live-types';
 import { ScheduleEditor } from '../features/operations/ScheduleEditor';
@@ -32,7 +38,15 @@ import { FlowCatalog, FlowForm } from '../features/flows/Flows';
 import { usePreferences } from '../i18n/preferences';
 import { Action, Empty, Modal } from '../ui/components';
 import { Icon } from '../ui/icons';
-import { createRoute, go, href, normalizeDesktopNavigationTarget, settingsItems, workspaceItems, type EntityKind } from './navigation';
+import {
+  createRoute,
+  go,
+  href,
+  normalizeDesktopNavigationTarget,
+  settingsItems,
+  workspaceItems,
+  type EntityKind,
+} from './navigation';
 import { DesktopContent } from './DesktopContent';
 import { createHostQuery, desktopBridge, invoke, refreshHostViews } from './host';
 import { RemoteContextProvider } from './remote-context';
@@ -84,8 +98,11 @@ export function App() {
     event.preventDefault();
     const startX = event.clientX;
     const shell = (event.currentTarget as HTMLElement | null)?.closest('.app-shell') as HTMLElement | null;
-    const currentWidth = sidebarWidth()
-      ?? (shell ? Number.parseFloat(getComputedStyle(shell).getPropertyValue('--sidebar-width')) || SIDEBAR_DEFAULT_WIDTH : SIDEBAR_DEFAULT_WIDTH);
+    const currentWidth =
+      sidebarWidth() ??
+      (shell
+        ? Number.parseFloat(getComputedStyle(shell).getPropertyValue('--sidebar-width')) || SIDEBAR_DEFAULT_WIDTH
+        : SIDEBAR_DEFAULT_WIDTH);
     setResizingSidebar(true);
     let latest = currentWidth;
     const onMove = (moveEvent: PointerEvent) => {
@@ -122,13 +139,21 @@ export function App() {
   const previewLightClient = previewParams.get('previewLightClient') === '1';
   const [showExamples, setExamples] = createSignal(!desktop && !previewLightClient);
   const examples = () => !desktop && showExamples();
-  const liveBots = createHostQuery<Bot[]>('bots.list', () => desktop ? { includeArchived: true } : undefined);
-  const liveBotGroups = createHostQuery<BotGroup[]>('botGroups.list', () => desktop ? {} : undefined, true);
-  const liveGroupChats = createHostQuery<GroupChat[]>('groupChats.list', () => desktop ? { includeArchived: true } : undefined, true);
-  const liveSidebarPrefs = createHostQuery<SidebarPreferences>('sidebarPrefs.get', () => desktop ? {} : undefined, true);
-  const liveFlows = createHostQuery<Flow[]>('flows.list', () => desktop ? { includeArchived: true } : undefined);
-  const liveAttention = createHostQuery<AttentionItem[]>('attention.list', () => desktop ? {} : undefined, true);
-  const liveRuns = createHostQuery<Run[]>('runs.list', () => desktop ? { limit: 60 } : undefined, true);
+  const liveBots = createHostQuery<Bot[]>('bots.list', () => (desktop ? { includeArchived: true } : undefined));
+  const liveBotGroups = createHostQuery<BotGroup[]>('botGroups.list', () => (desktop ? {} : undefined), true);
+  const liveGroupChats = createHostQuery<GroupChat[]>(
+    'groupChats.list',
+    () => (desktop ? { includeArchived: true } : undefined),
+    true,
+  );
+  const liveSidebarPrefs = createHostQuery<SidebarPreferences>(
+    'sidebarPrefs.get',
+    () => (desktop ? {} : undefined),
+    true,
+  );
+  const liveFlows = createHostQuery<Flow[]>('flows.list', () => (desktop ? { includeArchived: true } : undefined));
+  const liveAttention = createHostQuery<AttentionItem[]>('attention.list', () => (desktop ? {} : undefined), true);
+  const liveRuns = createHostQuery<Run[]>('runs.list', () => (desktop ? { limit: 60 } : undefined), true);
   const liveRemoteClients = createHostQuery<RemoteClientsPublicState>(
     'remoteClients.getState',
     () => (desktop ? {} : undefined),
@@ -149,10 +174,18 @@ export function App() {
     if (!remote) return true;
     return Boolean(remote.effectiveAcl?.isOwner);
   };
-  const [connectModal, setConnectModal] = createSignal<{ open: boolean; initialUri?: string; defaultStartup?: boolean }>({
+  const [connectModal, setConnectModal] = createSignal<{
+    open: boolean;
+    initialUri?: string;
+    defaultStartup?: boolean;
+  }>({
     open: false,
   });
-  const diagnosticsState = createHostQuery<DiagnosticsState>('diagnostics.getState', () => desktop ? {} : undefined, false);
+  const diagnosticsState = createHostQuery<DiagnosticsState>(
+    'diagnostics.getState',
+    () => (desktop ? {} : undefined),
+    false,
+  );
   const platformCaps = createHostQuery<{ windowChrome?: 'traffic_lights' | 'window_controls' }>(
     'desktop.platformCapabilities',
     () => (desktop ? {} : undefined),
@@ -162,10 +195,13 @@ export function App() {
   const desktopSettings = createHostQuery<{
     sidebarPins?: Array<{ kind: 'bot' | 'flow'; id: string }>;
     shortcuts?: Record<string, string | null>;
-  }>('settings.get', () => desktop ? {} : undefined, true);
-  createEffect(() => desktopSettings.data()?.shortcuts, (next) => {
-    if (next) syncShortcutOverrides(next);
-  });
+  }>('settings.get', () => (desktop ? {} : undefined), true);
+  createEffect(
+    () => desktopSettings.data()?.shortcuts,
+    (next) => {
+      if (next) syncShortcutOverrides(next);
+    },
+  );
   const [renamingGroup, setRenamingGroup] = createSignal<BotGroup>();
   const pinnedKeys = createMemo(() => {
     const prefs = liveSidebarPrefs.data();
@@ -178,42 +214,54 @@ export function App() {
   function toggleSidebarPin(entityKind: 'bot' | 'group' | 'flow', id: string) {
     if (!desktop) return;
     void invoke('sidebarPrefs.togglePin', { ref: { kind: entityKind, id } })
-      .then(() => { liveSidebarPrefs.refresh(); })
+      .then(() => {
+        liveSidebarPrefs.refresh();
+      })
       .catch(() => {});
   }
 
   function setSidebarSortMode(sortMode: SidebarSortMode) {
     if (!desktop) return;
     void invoke('sidebarPrefs.setSortMode', { sortMode })
-      .then(() => { liveSidebarPrefs.refresh(); })
+      .then(() => {
+        liveSidebarPrefs.refresh();
+      })
       .catch(() => {});
   }
 
   function reorderSidebarItems(itemOrder: SidebarItemRef[]) {
     if (!desktop) return;
     void invoke('sidebarPrefs.reorder', { itemOrder })
-      .then(() => { liveSidebarPrefs.refresh(); })
+      .then(() => {
+        liveSidebarPrefs.refresh();
+      })
       .catch(() => {});
   }
 
   function assignSidebarGroup(ref: { kind: 'bot' | 'group'; id: string }, groupId: string | null) {
     if (!desktop) return;
     void invoke('botGroups.assign', { ref, groupId })
-      .then(() => { refreshHostViews(); })
+      .then(() => {
+        refreshHostViews();
+      })
       .catch(() => {});
   }
 
   function reorderBotGroups(orderedIds: string[]) {
     if (!desktop) return;
     void invoke('botGroups.reorder', { orderedIds })
-      .then(() => { liveBotGroups.refresh(); })
+      .then(() => {
+        liveBotGroups.refresh();
+      })
       .catch(() => {});
   }
 
   function deleteBotGroup(group: BotGroup) {
     if (!desktop) return;
     void invoke('botGroups.delete', { id: group.id, expectedVersion: group.version })
-      .then(() => { refreshHostViews(); })
+      .then(() => {
+        refreshHostViews();
+      })
       .catch(() => {});
   }
   const [crashBannerDismissed, setCrashBannerDismissed] = createSignal(false);
@@ -252,8 +300,12 @@ export function App() {
   const [dialog, setDialog] = createSignal<'search' | NewItem | 'new'>();
   const panels = useWorkspacePanels();
   const panel = {
-    get open() { return panels.inspectorOpen(); },
-    get overlay() { return !panels.wide(); },
+    get open() {
+      return panels.inspectorOpen();
+    },
+    get overlay() {
+      return !panels.wide();
+    },
     toggle: panels.toggleInspector,
   };
   const [kind, setKind] = createSignal<EntityKind>(parts()[0] === 'flows' ? 'flows' : 'bots');
@@ -267,62 +319,85 @@ export function App() {
     setFromPicker(true);
     setDialog('new');
   };
-  const bots = () => examples() ? exampleBots : [];
-  const flows = () => examples() ? exampleFlows : [];
-  const schedules = () => examples() ? exampleSchedules : [];
-  const runs = () => examples() ? exampleRuns : [];
+  const bots = () => (examples() ? exampleBots : []);
+  const flows = () => (examples() ? exampleFlows : []);
+  const schedules = () => (examples() ? exampleSchedules : []);
+  const runs = () => (examples() ? exampleRuns : []);
   const page = () => parts()[0] ?? 'home';
-  const bot = () => page() === 'home' ? bots()[0] : page() === 'bots' ? bots().find((item) => item.id === parts()[1]) : undefined;
-  const flow = () => page() === 'flows' ? flows().find((item) => item.id === parts()[1]) : undefined;
+  const bot = () =>
+    page() === 'home' ? bots()[0] : page() === 'bots' ? bots().find((item) => item.id === parts()[1]) : undefined;
+  const flow = () => (page() === 'flows' ? flows().find((item) => item.id === parts()[1]) : undefined);
   const schedule = () => schedules().find((item) => item.id === parts()[1]);
   const run = () => runs().find((item) => item.id === parts()[1]);
-  const setting = () => parts()[1] === 'routes' || (parts()[1] === 'models' && parts()[2] === 'routes')
-    ? 'routes' : settingsItems.find((item) => item.key === parts()[1])?.key ?? 'general';
-  const navigationBots = createMemo(() => desktop
-    ? (liveBots.data() ?? []).filter((item) => !item.archived).map((item) => ({
-        id: item.id,
-        name: item.name,
-        title: item.summary || item.role,
-        avatarColor: item.avatarColor,
-        groupId: item.groupId,
-        updatedAt: item.updatedAt,
-      }))
-    : bots().map((item) => ({
-        id: item.id,
-        name: t(item.name),
-        title: t(item.reply),
-        groupId: previewParams.get('previewGroups') === '1'
-          ? (item.id === 'harbor' || item.id === 'atlas' ? 'grp-preview-work' : undefined)
-          : undefined,
-      })));
+  const setting = () =>
+    parts()[1] === 'routes' || (parts()[1] === 'models' && parts()[2] === 'routes')
+      ? 'routes'
+      : (settingsItems.find((item) => item.key === parts()[1])?.key ?? 'general');
+  const navigationBots = createMemo(() =>
+    desktop
+      ? (liveBots.data() ?? [])
+          .filter((item) => !item.archived)
+          .map((item) => ({
+            id: item.id,
+            name: item.name,
+            title: item.summary || item.role,
+            avatarColor: item.avatarColor,
+            groupId: item.groupId,
+            updatedAt: item.updatedAt,
+          }))
+      : bots().map((item) => ({
+          id: item.id,
+          name: t(item.name),
+          title: t(item.reply),
+          groupId:
+            previewParams.get('previewGroups') === '1'
+              ? item.id === 'harbor' || item.id === 'atlas'
+                ? 'grp-preview-work'
+                : undefined
+              : undefined,
+        })),
+  );
   const previewBotGroups = createMemo<BotGroup[]>(() =>
     !desktop && previewParams.get('previewGroups') === '1'
-      ? [{ id: 'grp-preview-work', version: 1, name: tr('Workspace', '核心工作组'), order: 0, createdAt: 1, updatedAt: 1 }]
+      ? [
+          {
+            id: 'grp-preview-work',
+            version: 1,
+            name: tr('Workspace', '核心工作组'),
+            order: 0,
+            createdAt: 1,
+            updatedAt: 1,
+          },
+        ]
       : [],
   );
   const previewGroupChats = createMemo<GroupChat[]>(() =>
     !desktop && previewParams.get('previewGroups') === '1'
-      ? [{
-          id: 'gchat-preview-1',
-          version: 1,
-          name: tr('Product Review', '方案评审群'),
-          groupId: 'grp-preview-work',
-          memberBotIds: ['harbor', 'atlas', 'quill'],
-          leadBotId: 'harbor',
-          defaultResponder: 'lead',
-          allowHandoff: false,
-          archived: false,
-          createdAt: 1,
-          updatedAt: 2,
-          lastActivityAt: 2,
-        }]
+      ? [
+          {
+            id: 'gchat-preview-1',
+            version: 1,
+            name: tr('Product Review', '方案评审群'),
+            groupId: 'grp-preview-work',
+            memberBotIds: ['harbor', 'atlas', 'quill'],
+            leadBotId: 'harbor',
+            defaultResponder: 'lead',
+            allowHandoff: false,
+            archived: false,
+            createdAt: 1,
+            updatedAt: 2,
+            lastActivityAt: 2,
+          },
+        ]
       : [],
   );
   const activeBotGroups = () => (desktop ? (liveBotGroups.data() ?? []) : previewBotGroups());
   const activeGroupChats = () => (desktop ? (liveGroupChats.data() ?? []) : previewGroupChats());
-  const navigationFlows = createMemo(() => desktop
-    ? (liveFlows.data() ?? []).filter((item) => !item.archived)
-    : flows().map((item) => ({ id: item.id, name: t(item.name), goal: t(item.goal), lastRun: item.lastRun })));
+  const navigationFlows = createMemo(() =>
+    desktop
+      ? (liveFlows.data() ?? []).filter((item) => !item.archived)
+      : flows().map((item) => ({ id: item.id, name: t(item.name), goal: t(item.goal), lastRun: item.lastRun })),
+  );
   const flowSummaries = createMemo(() => {
     const latestRuns = new Map<string, Run>();
     for (const item of liveRuns.data() ?? []) {
@@ -336,12 +411,18 @@ export function App() {
       return { id: item.id, name: item.name, title };
     });
   });
-  const selectedBot = () => page() === 'home' ? navigationBots()[0]?.id : page() === 'bots' ? parts()[1] : undefined;
-  const selectedGroupChat = () => page() === 'groups' ? parts()[1] : undefined;
-  const selectedFlow = () => page() === 'flows' ? parts()[1] : undefined;
-  const attentionCount = () => desktop ? liveAttention.data()?.filter(isPending).length ?? 0
-    : runs().filter((item) => item.status === 'waiting').length;
-  const recognized = () => page() === 'home' || page() === 'groups' || page() === 'settings' || workspaceItems.some((item) => item.key === page());
+  const selectedBot = () => (page() === 'home' ? navigationBots()[0]?.id : page() === 'bots' ? parts()[1] : undefined);
+  const selectedGroupChat = () => (page() === 'groups' ? parts()[1] : undefined);
+  const selectedFlow = () => (page() === 'flows' ? parts()[1] : undefined);
+  const attentionCount = () =>
+    desktop
+      ? (liveAttention.data()?.filter(isPending).length ?? 0)
+      : runs().filter((item) => item.status === 'waiting').length;
+  const recognized = () =>
+    page() === 'home' ||
+    page() === 'groups' ||
+    page() === 'settings' ||
+    workspaceItems.some((item) => item.key === page());
   const newItem = () => {
     const current = dialog();
     return current && current !== 'search' ? current : undefined;
@@ -438,9 +519,10 @@ export function App() {
     },
   );
 
-  const sidebarToggleLabel = () => panels.compact()
-    ? t(panels.navigationOpen() ? 'closeNav' : 'openNav')
-    : t(panels.sidebarOpen() ? 'collapseSidebar' : 'expandSidebar');
+  const sidebarToggleLabel = () =>
+    panels.compact()
+      ? t(panels.navigationOpen() ? 'closeNav' : 'openNav')
+      : t(panels.sidebarOpen() ? 'collapseSidebar' : 'expandSidebar');
 
   return (
     <RemoteContextProvider
@@ -448,244 +530,368 @@ export function App() {
       canManage={canCreateInActiveHost}
       onSwitchToLocal={() => selectActiveHost('local')}
     >
-    <div
-      class={['app-shell', {
-        'mobile-nav-open': panels.navigationOpen(),
-        'sidebar-collapsed': !panels.compact() && !panels.sidebarOpen(),
-        'is-resizing-sidebar': resizingSidebar(),
-        'is-desktop': Boolean(desktop),
-        'has-window-controls': Boolean(showWindowControls()),
-      }]}
-      style={sidebarWidth() !== null ? { '--sidebar-width': `${sidebarWidth()}px` } : undefined}
-    >
-      {/* Ordered first in DOM so interactive controls after it reliably carve no-drag holes in Electron */}
-      <Show when={desktop}><div class="window-drag-strip" aria-hidden="true" /></Show>
-      <Show when={panels.navigationOpen()}><button type="button" class="nav-scrim" tabindex={-1} aria-label={t('closeNav')} onClick={closeMobileNav} /></Show>
-      <Sidebar page={page()} kind={kind()} selectedBot={selectedBot()} selectedGroupChat={selectedGroupChat()} selectedFlow={selectedFlow()}
-        pinnedKeys={pinnedKeys()}
-        pinOrder={liveSidebarPrefs.data()?.pins}
-        itemOrder={liveSidebarPrefs.data()?.itemOrder}
-        sortMode={liveSidebarPrefs.data()?.sortMode}
-        bots={navigationBots()} groupChats={activeGroupChats()} botGroups={activeBotGroups()} flows={flowSummaries()} desktop={Boolean(desktop)} examples={examples()} attentionCount={attentionCount()}
-        archivedRosterCount={desktop ? ((liveBots.data() ?? []).filter((b) => b.archived).length + (liveGroupChats.data() ?? []).filter((g) => g.archived).length) : 0}
-        activeHostId={activeHostId()} remoteHosts={remoteHosts()} canCreate={canCreateInActiveHost()}
-        onSelectHost={(hostId) => void selectActiveHost(hostId)}
-        onConnectRemoteHost={() => setConnectModal({ open: true, defaultStartup: false })}
-        onTogglePin={desktop ? toggleSidebarPin : undefined}
-        onSetSortMode={desktop ? setSidebarSortMode : undefined}
-        onReorderItems={desktop ? reorderSidebarItems : undefined}
-        onAssignGroup={desktop && canCreateInActiveHost() ? assignSidebarGroup : undefined}
-        onReorderGroups={desktop && canCreateInActiveHost() ? reorderBotGroups : undefined}
-        onCreateGroup={desktop && canCreateInActiveHost() ? () => setDialog('newGroup') : undefined}
-        onRenameGroup={desktop && canCreateInActiveHost() ? (grp) => setRenamingGroup(grp) : undefined}
-        onDeleteGroup={desktop && canCreateInActiveHost() ? deleteBotGroup : undefined}
-        onNewWindow={desktop ? () => void invoke('window.openNew', { route: location.hash.replace(/^#\/?/, '') || undefined }) : undefined}
-        onKindChange={selectKind} onSearch={openSearch} onNew={openNew}
-        onToggleExamples={() => { setExamples(!examples()); closeMobileNav(); }} onNavigate={closeMobileNav} />
       <div
-        class="sidebar-resizer"
-        role="separator"
-        aria-orientation="vertical"
-        aria-label={tr('Resize sidebar (double-click to reset)', '拖动调整侧栏宽度（双击恢复默认）')}
-        aria-valuemin={SIDEBAR_MIN_WIDTH}
-        aria-valuemax={SIDEBAR_MAX_WIDTH}
-        aria-valuenow={sidebarWidth() ?? SIDEBAR_DEFAULT_WIDTH}
-        title={tr('Drag to resize sidebar (double-click to reset)', '拖动调整侧栏宽度（双击恢复默认）')}
-        tabindex={0}
-        onPointerDown={startSidebarResize}
-        onDblClick={() => persistSidebarWidth(null)}
-        onKeyDown={handleSidebarResizerKeyDown}
-      />
-      <div class="workspace-content" inert={panels.navigationOpen()}>
-        <Show when={showCrashBanner()}>
-          <div class="crash-recovery-banner" role="status">
-            <span>
-              {tr(
-                'TideHand exited unexpectedly in the previous session.',
-                '搭把手上一次运行意外中断，可导出脱敏诊断包辅助排查。',
-              )}
-            </span>
-            <div class="crash-recovery-actions">
-              <Action onClick={() => { setCrashBannerDismissed(true); go('settings/diagnostics'); }}>
-                {tr('Diagnostics', '查看诊断')}
-              </Action>
-              <button
-                type="button"
-                class="icon-button"
-                aria-label={t('close')}
-                onClick={() => setCrashBannerDismissed(true)}
-              >
-                <Icon name="close" />
-              </button>
-            </div>
-          </div>
-        </Show>
-        <Show when={!desktop} fallback={
-          <DesktopContent page={page()} parts={parts()} bots={liveBots.data() ?? []} groupChats={liveGroupChats.data() ?? []} botGroups={liveBotGroups.data() ?? []} flows={liveFlows.data() ?? []}
-            loadingBots={liveBots.loading()} loadingFlows={liveFlows.loading()} botsError={liveBots.error()} flowsError={liveFlows.error()}
-            refreshBots={liveBots.refresh} refreshFlows={liveFlows.refresh} panel={panel} onNew={setDialog}
-            onConnectRemoteHost={() => setConnectModal({ open: true, defaultStartup: true })}
-            remoteActive={Boolean(activeRemoteHost())} canManage={canCreateInActiveHost()} setting={setting()} />
-        }>
-          <Switch fallback={
-            <main id="main-content" class="page-scroll" tabindex={-1}>
-              <Switch>
-                <Match when={page() === 'bots'}><BotCatalog bots={bots()} onNew={() => setDialog('newBot')} /></Match>
-                <Match when={page() === 'flows'}><FlowCatalog flows={flows()} onNew={() => setDialog('newFlow')} /></Match>
-                <Match when={page() === 'schedules'}>
-                  <Show when={schedule()} keyed fallback={<ScheduleList schedules={schedules()} onNew={() => setDialog('newSchedule')} />}>
-                    {(item) => <ScheduleDetail schedule={item} />}
-                  </Show>
-                </Match>
-                <Match when={page() === 'runs'}>
-                  <Show when={run()} keyed fallback={<RunList runs={runs()} />}>{(item) => <RunDetail run={item} />}</Show>
-                </Match>
-                <Match when={page() === 'inbox'}><Attention examples={examples()} /></Match>
-                <Match when={page() === 'settings'}><Settings page={setting()} subTab={parts()[2]} /></Match>
-                <Match when={page() === 'home' || !recognized()}>
-                  <section class="empty-home">
-                    <Empty icon="chat" label={t('noBots')}>
-                      <div class="actions">
-                        <Action icon="plus" primary onClick={() => setDialog('newBot')}>{t('newBot')}</Action>
-                        <Action onClick={() => setDialog('newFlow')}>{t('newFlow')}</Action>
-                        <Action icon="monitor" onClick={() => setConnectModal({ open: true, defaultStartup: true })}>
-                          {tr('Connect to an existing TideHand computer', '连接到已有搭把手电脑')}
-                        </Action>
-                      </div>
-                    </Empty>
-                    <Show when={!recognized()}><a class="text-link" href={href('')}>{t('home')}</a></Show>
-                  </section>
-                </Match>
-              </Switch>
-            </main>
-          }>
-            <Match when={bot()} keyed>{(item) => <BotWorkspace bot={item} panel={panel} schedules={schedules()} />}</Match>
-            <Match when={flow()} keyed>{(item) => (
-              <FlowWorkspace flow={item} panel={panel} runs={runs()} schedules={schedules()} runId={parts()[2] === 'runs' ? parts()[3] : undefined} />
-            )}</Match>
-          </Switch>
-        </Show>
-      </div>
-      {/* Placed after workspace-content in DOM pre-order so no drag header can override its no-drag hit region */}
-      <button
-        ref={navigationButton}
-        type="button"
-        class="icon-button outlined workspace-sidebar-toggle"
-        inert={panels.navigationOpen()}
-        aria-label={sidebarToggleLabel()}
-        aria-controls="workspace-navigation"
-        aria-expanded={panels.sidebarOpen() ? 'true' : 'false'}
-        aria-keyshortcuts="Meta+\ Control+\"
-        title={sidebarToggleLabel()}
-        onClick={toggleSidebar}
+        class={[
+          'app-shell',
+          {
+            'mobile-nav-open': panels.navigationOpen(),
+            'sidebar-collapsed': !panels.compact() && !panels.sidebarOpen(),
+            'is-resizing-sidebar': resizingSidebar(),
+            'is-desktop': Boolean(desktop),
+            'has-window-controls': Boolean(showWindowControls()),
+          },
+        ]}
+        style={sidebarWidth() !== null ? { '--sidebar-width': `${sidebarWidth()}px` } : undefined}
       >
-        <Icon name="sidebarLeft" />
-      </button>
-      <Show when={showWindowControls()}>
-        <div class="desktop-window-controls" role="group" aria-label={tr('Window controls', '窗口控制')}>
-          <button
-            type="button"
-            class="desktop-win-btn"
-            aria-label={tr('Minimize', '最小化')}
-            onClick={() => void invoke('window.control', { op: 'minimize' })}
-          >
-            <span aria-hidden="true">&#x2212;</span>
-          </button>
-          <button
-            type="button"
-            class="desktop-win-btn"
-            aria-label={tr('Maximize', '最大化')}
-            onClick={() => void invoke('window.control', { op: 'toggleMaximize' })}
-          >
-            <span aria-hidden="true">&#x25A1;</span>
-          </button>
-          <button
-            type="button"
-            class="desktop-win-btn is-close"
-            aria-label={tr('Close', '关闭')}
-            onClick={() => void invoke('window.control', { op: 'close' })}
-          >
-            <Icon name="close" />
-          </button>
-        </div>
-      </Show>
-      <Show when={connectModal().open}>
-        <ConnectRemoteHostModal
+        {/* Ordered first in DOM so interactive controls after it reliably carve no-drag holes in Electron */}
+        <Show when={desktop}>
+          <div class="window-drag-strip" aria-hidden="true" />
+        </Show>
+        <Show when={panels.navigationOpen()}>
+          <button type="button" class="nav-scrim" tabindex={-1} aria-label={t('closeNav')} onClick={closeMobileNav} />
+        </Show>
+        <Sidebar
+          page={page()}
+          kind={kind()}
+          selectedBot={selectedBot()}
+          selectedGroupChat={selectedGroupChat()}
+          selectedFlow={selectedFlow()}
+          pinnedKeys={pinnedKeys()}
+          pinOrder={liveSidebarPrefs.data()?.pins}
+          itemOrder={liveSidebarPrefs.data()?.itemOrder}
+          sortMode={liveSidebarPrefs.data()?.sortMode}
+          bots={navigationBots()}
+          groupChats={activeGroupChats()}
+          botGroups={activeBotGroups()}
+          flows={flowSummaries()}
           desktop={Boolean(desktop)}
-          initialUri={connectModal().initialUri}
-          defaultStartupTarget={connectModal().defaultStartup}
-          discoveredLanHosts={remoteClientsState()?.discoveredLanHosts ?? []}
-          pendingPairing={remoteClientsState()?.pendingPairing}
-          onPaired={(hostId) => {
-            if (!desktop) {
-              setPreviewRemoteState(createPreviewRemoteClientsState('multi'));
-            } else {
-              void selectActiveHost(hostId);
-            }
+          examples={examples()}
+          attentionCount={attentionCount()}
+          archivedRosterCount={
+            desktop
+              ? (liveBots.data() ?? []).filter((b) => b.archived).length +
+                (liveGroupChats.data() ?? []).filter((g) => g.archived).length
+              : 0
+          }
+          activeHostId={activeHostId()}
+          remoteHosts={remoteHosts()}
+          canCreate={canCreateInActiveHost()}
+          onSelectHost={(hostId) => void selectActiveHost(hostId)}
+          onConnectRemoteHost={() => setConnectModal({ open: true, defaultStartup: false })}
+          onTogglePin={desktop ? toggleSidebarPin : undefined}
+          onSetSortMode={desktop ? setSidebarSortMode : undefined}
+          onReorderItems={desktop ? reorderSidebarItems : undefined}
+          onAssignGroup={desktop && canCreateInActiveHost() ? assignSidebarGroup : undefined}
+          onReorderGroups={desktop && canCreateInActiveHost() ? reorderBotGroups : undefined}
+          onCreateGroup={desktop && canCreateInActiveHost() ? () => setDialog('newGroup') : undefined}
+          onRenameGroup={desktop && canCreateInActiveHost() ? (grp) => setRenamingGroup(grp) : undefined}
+          onDeleteGroup={desktop && canCreateInActiveHost() ? deleteBotGroup : undefined}
+          onNewWindow={
+            desktop
+              ? () => void invoke('window.openNew', { route: location.hash.replace(/^#\/?/, '') || undefined })
+              : undefined
+          }
+          onKindChange={selectKind}
+          onSearch={openSearch}
+          onNew={openNew}
+          onToggleExamples={() => {
+            setExamples(!examples());
+            closeMobileNav();
           }}
-          onClose={() => setConnectModal({ open: false })}
+          onNavigate={closeMobileNav}
         />
-      </Show>
-      <Show when={dialog() === 'search'}><SearchDialog bots={navigationBots()} flows={navigationFlows()} onClose={closeDialog} /></Show>
-      <Show when={renamingGroup()}>{(grp) => (
-        <Modal title={tr('Rename group', '重命名分组')} onClose={() => setRenamingGroup(undefined)}>
-          <GroupManageForm
-            existing={grp()}
-            onCancel={() => setRenamingGroup(undefined)}
-            onDone={() => setRenamingGroup(undefined)}
-          />
-        </Modal>
-      )}</Show>
-      <Show when={newItem()}>
-        {(item) => <Modal title={t(item())} onClose={closeDialog}>
-          <Show when={fromPicker() && dialog() !== 'new'}>
-            <button type="button" class="breadcrumb" onClick={() => setDialog('new')}><Icon name="back" />{t('back')}</button>
-          </Show>
-          <Switch>
-            <Match when={dialog() === 'new'}>
-              <div class="entry-list dialog-list">
-                <For each={[
-                  { key: 'newBot', icon: 'chat' },
-                  { key: 'newGroupChat', icon: 'user' },
-                  { key: 'newGroup', icon: 'folder' },
-                  { key: 'newFlow', icon: 'checklist' },
-                  { key: 'newSchedule', icon: 'calendar' },
-                ] as const}>{(item) => (
-                  <button type="button" class="entry" onClick={() => setDialog(item.key)}>
-                    <Icon name={item.icon} /><strong>{t(item.key)}</strong><Icon name="next" />
-                  </button>
-                )}</For>
+        <div
+          class="sidebar-resizer"
+          role="separator"
+          aria-orientation="vertical"
+          aria-label={tr('Resize sidebar (double-click to reset)', '拖动调整侧栏宽度（双击恢复默认）')}
+          aria-valuemin={SIDEBAR_MIN_WIDTH}
+          aria-valuemax={SIDEBAR_MAX_WIDTH}
+          aria-valuenow={sidebarWidth() ?? SIDEBAR_DEFAULT_WIDTH}
+          title={tr('Drag to resize sidebar (double-click to reset)', '拖动调整侧栏宽度（双击恢复默认）')}
+          tabindex={0}
+          onPointerDown={startSidebarResize}
+          onDblClick={() => persistSidebarWidth(null)}
+          onKeyDown={handleSidebarResizerKeyDown}
+        />
+        <div class="workspace-content" inert={panels.navigationOpen()}>
+          <Show when={showCrashBanner()}>
+            <div class="crash-recovery-banner" role="status">
+              <span>
+                {tr(
+                  'TideHand exited unexpectedly in the previous session.',
+                  '搭把手上一次运行意外中断，可导出脱敏诊断包辅助排查。',
+                )}
+              </span>
+              <div class="crash-recovery-actions">
+                <Action
+                  onClick={() => {
+                    setCrashBannerDismissed(true);
+                    go('settings/diagnostics');
+                  }}
+                >
+                  {tr('Diagnostics', '查看诊断')}
+                </Action>
+                <button
+                  type="button"
+                  class="icon-button"
+                  aria-label={t('close')}
+                  onClick={() => setCrashBannerDismissed(true)}
+                >
+                  <Icon name="close" />
+                </button>
               </div>
-            </Match>
-            <Match when={dialog() === 'newBot'}><Show when={desktop} fallback={<BotForm />}>
-              <BotEditor onSave={(item) => go(`bots/${item.id}`)} />
-            </Show></Match>
-            <Match when={dialog() === 'newGroupChat'}>
-              <GroupCreateForm
-                bots={liveBots.data() ?? []}
-                botGroups={liveBotGroups.data() ?? []}
-                onCancel={closeDialog}
-                onCreated={(gc) => { closeDialog(); go(`groups/${gc.id}`); }}
-              />
-            </Match>
-            <Match when={dialog() === 'newGroup'}>
-              <GroupManageForm
+            </div>
+          </Show>
+          <Show
+            when={!desktop}
+            fallback={
+              <DesktopContent
+                page={page()}
+                parts={parts()}
                 bots={liveBots.data() ?? []}
                 groupChats={liveGroupChats.data() ?? []}
-                onCancel={closeDialog}
-                onDone={() => closeDialog()}
+                botGroups={liveBotGroups.data() ?? []}
+                flows={liveFlows.data() ?? []}
+                loadingBots={liveBots.loading()}
+                loadingFlows={liveFlows.loading()}
+                botsError={liveBots.error()}
+                flowsError={liveFlows.error()}
+                refreshBots={liveBots.refresh}
+                refreshFlows={liveFlows.refresh}
+                panel={panel}
+                onNew={setDialog}
+                onConnectRemoteHost={() => setConnectModal({ open: true, defaultStartup: true })}
+                remoteActive={Boolean(activeRemoteHost())}
+                canManage={canCreateInActiveHost()}
+                setting={setting()}
               />
-            </Match>
-            <Match when={dialog() === 'newFlow'}><Show when={desktop} fallback={<FlowForm />}>
-              <FlowEditor onSave={(item) => go(`flows/${item.id}`)} />
-            </Show></Match>
-            <Match when={dialog() === 'newSchedule'}><Show when={desktop} fallback={<ScheduleForm examples={examples()} />}>
-              <ScheduleEditor bots={liveBots.data() ?? []} flows={liveFlows.data() ?? []} onSave={(item) => go(`schedules/${item.id}`)} />
-            </Show></Match>
-          </Switch>
-        </Modal>}
-      </Show>
-    </div>
+            }
+          >
+            <Switch
+              fallback={
+                <main id="main-content" class="page-scroll" tabindex={-1}>
+                  <Switch>
+                    <Match when={page() === 'bots'}>
+                      <BotCatalog bots={bots()} onNew={() => setDialog('newBot')} />
+                    </Match>
+                    <Match when={page() === 'flows'}>
+                      <FlowCatalog flows={flows()} onNew={() => setDialog('newFlow')} />
+                    </Match>
+                    <Match when={page() === 'schedules'}>
+                      <Show
+                        when={schedule()}
+                        keyed
+                        fallback={<ScheduleList schedules={schedules()} onNew={() => setDialog('newSchedule')} />}
+                      >
+                        {(item) => <ScheduleDetail schedule={item} />}
+                      </Show>
+                    </Match>
+                    <Match when={page() === 'runs'}>
+                      <Show when={run()} keyed fallback={<RunList runs={runs()} />}>
+                        {(item) => <RunDetail run={item} />}
+                      </Show>
+                    </Match>
+                    <Match when={page() === 'inbox'}>
+                      <Attention examples={examples()} />
+                    </Match>
+                    <Match when={page() === 'settings'}>
+                      <Settings page={setting()} subTab={parts()[2]} />
+                    </Match>
+                    <Match when={page() === 'home' || !recognized()}>
+                      <section class="empty-home">
+                        <Empty icon="chat" label={t('noBots')}>
+                          <div class="actions">
+                            <Action icon="plus" primary onClick={() => setDialog('newBot')}>
+                              {t('newBot')}
+                            </Action>
+                            <Action onClick={() => setDialog('newFlow')}>{t('newFlow')}</Action>
+                            <Action
+                              icon="monitor"
+                              onClick={() => setConnectModal({ open: true, defaultStartup: true })}
+                            >
+                              {tr('Connect to an existing TideHand computer', '连接到已有搭把手电脑')}
+                            </Action>
+                          </div>
+                        </Empty>
+                        <Show when={!recognized()}>
+                          <a class="text-link" href={href('')}>
+                            {t('home')}
+                          </a>
+                        </Show>
+                      </section>
+                    </Match>
+                  </Switch>
+                </main>
+              }
+            >
+              <Match when={bot()} keyed>
+                {(item) => <BotWorkspace bot={item} panel={panel} schedules={schedules()} />}
+              </Match>
+              <Match when={flow()} keyed>
+                {(item) => (
+                  <FlowWorkspace
+                    flow={item}
+                    panel={panel}
+                    runs={runs()}
+                    schedules={schedules()}
+                    runId={parts()[2] === 'runs' ? parts()[3] : undefined}
+                  />
+                )}
+              </Match>
+            </Switch>
+          </Show>
+        </div>
+        {/* Placed after workspace-content in DOM pre-order so no drag header can override its no-drag hit region */}
+        <button
+          ref={navigationButton}
+          type="button"
+          class="icon-button outlined workspace-sidebar-toggle"
+          inert={panels.navigationOpen()}
+          aria-label={sidebarToggleLabel()}
+          aria-controls="workspace-navigation"
+          aria-expanded={panels.sidebarOpen() ? 'true' : 'false'}
+          aria-keyshortcuts="Meta+\ Control+\"
+          title={sidebarToggleLabel()}
+          onClick={toggleSidebar}
+        >
+          <Icon name="sidebarLeft" />
+        </button>
+        <Show when={showWindowControls()}>
+          <div class="desktop-window-controls" role="group" aria-label={tr('Window controls', '窗口控制')}>
+            <button
+              type="button"
+              class="desktop-win-btn"
+              aria-label={tr('Minimize', '最小化')}
+              onClick={() => void invoke('window.control', { op: 'minimize' })}
+            >
+              <span aria-hidden="true">&#x2212;</span>
+            </button>
+            <button
+              type="button"
+              class="desktop-win-btn"
+              aria-label={tr('Maximize', '最大化')}
+              onClick={() => void invoke('window.control', { op: 'toggleMaximize' })}
+            >
+              <span aria-hidden="true">&#x25A1;</span>
+            </button>
+            <button
+              type="button"
+              class="desktop-win-btn is-close"
+              aria-label={tr('Close', '关闭')}
+              onClick={() => void invoke('window.control', { op: 'close' })}
+            >
+              <Icon name="close" />
+            </button>
+          </div>
+        </Show>
+        <Show when={connectModal().open}>
+          <ConnectRemoteHostModal
+            desktop={Boolean(desktop)}
+            initialUri={connectModal().initialUri}
+            defaultStartupTarget={connectModal().defaultStartup}
+            discoveredLanHosts={remoteClientsState()?.discoveredLanHosts ?? []}
+            pendingPairing={remoteClientsState()?.pendingPairing}
+            onPaired={(hostId) => {
+              if (!desktop) {
+                setPreviewRemoteState(createPreviewRemoteClientsState('multi'));
+              } else {
+                void selectActiveHost(hostId);
+              }
+            }}
+            onClose={() => setConnectModal({ open: false })}
+          />
+        </Show>
+        <Show when={dialog() === 'search'}>
+          <SearchDialog bots={navigationBots()} flows={navigationFlows()} onClose={closeDialog} />
+        </Show>
+        <Show when={renamingGroup()}>
+          {(grp) => (
+            <Modal title={tr('Rename group', '重命名分组')} onClose={() => setRenamingGroup(undefined)}>
+              <GroupManageForm
+                existing={grp()}
+                onCancel={() => setRenamingGroup(undefined)}
+                onDone={() => setRenamingGroup(undefined)}
+              />
+            </Modal>
+          )}
+        </Show>
+        <Show when={newItem()}>
+          {(item) => (
+            <Modal title={t(item())} onClose={closeDialog}>
+              <Show when={fromPicker() && dialog() !== 'new'}>
+                <button type="button" class="breadcrumb" onClick={() => setDialog('new')}>
+                  <Icon name="back" />
+                  {t('back')}
+                </button>
+              </Show>
+              <Switch>
+                <Match when={dialog() === 'new'}>
+                  <div class="entry-list dialog-list">
+                    <For
+                      each={
+                        [
+                          { key: 'newBot', icon: 'chat' },
+                          { key: 'newGroupChat', icon: 'user' },
+                          { key: 'newGroup', icon: 'folder' },
+                          { key: 'newFlow', icon: 'checklist' },
+                          { key: 'newSchedule', icon: 'calendar' },
+                        ] as const
+                      }
+                    >
+                      {(item) => (
+                        <button type="button" class="entry" onClick={() => setDialog(item.key)}>
+                          <Icon name={item.icon} />
+                          <strong>{t(item.key)}</strong>
+                          <Icon name="next" />
+                        </button>
+                      )}
+                    </For>
+                  </div>
+                </Match>
+                <Match when={dialog() === 'newBot'}>
+                  <Show when={desktop} fallback={<BotForm />}>
+                    <BotEditor onSave={(item) => go(`bots/${item.id}`)} />
+                  </Show>
+                </Match>
+                <Match when={dialog() === 'newGroupChat'}>
+                  <GroupCreateForm
+                    bots={liveBots.data() ?? []}
+                    botGroups={liveBotGroups.data() ?? []}
+                    onCancel={closeDialog}
+                    onCreated={(gc) => {
+                      closeDialog();
+                      go(`groups/${gc.id}`);
+                    }}
+                  />
+                </Match>
+                <Match when={dialog() === 'newGroup'}>
+                  <GroupManageForm
+                    bots={liveBots.data() ?? []}
+                    groupChats={liveGroupChats.data() ?? []}
+                    onCancel={closeDialog}
+                    onDone={() => closeDialog()}
+                  />
+                </Match>
+                <Match when={dialog() === 'newFlow'}>
+                  <Show when={desktop} fallback={<FlowForm />}>
+                    <FlowEditor onSave={(item) => go(`flows/${item.id}`)} />
+                  </Show>
+                </Match>
+                <Match when={dialog() === 'newSchedule'}>
+                  <Show when={desktop} fallback={<ScheduleForm examples={examples()} />}>
+                    <ScheduleEditor
+                      bots={liveBots.data() ?? []}
+                      flows={liveFlows.data() ?? []}
+                      onSave={(item) => go(`schedules/${item.id}`)}
+                    />
+                  </Show>
+                </Match>
+              </Switch>
+            </Modal>
+          )}
+        </Show>
+      </div>
     </RemoteContextProvider>
   );
 }

@@ -8,7 +8,8 @@ export const MAX_CARD_INPUT_BYTES = 32_000;
 
 const IDENTIFIER_PATTERN = /^[a-zA-Z0-9_-]{1,64}$/;
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
-const SECRET_FIELD_PATTERN = /(?:^|[_-])(password|passwd|secret|api[_-]?key|access[_-]?token|private[_-]?key|cvv|pin)(?:$|[_-])/i;
+const SECRET_FIELD_PATTERN =
+  /(?:^|[_-])(password|passwd|secret|api[_-]?key|access[_-]?token|private[_-]?key|cvv|pin)(?:$|[_-])/i;
 
 const FIELD_TYPES = new Set<InteractiveCardFieldType>([
   'single_select',
@@ -166,7 +167,7 @@ function parseDefaultValue(
   if (raw === undefined || raw === null) return undefined;
   const fieldPath = `fields.${fieldId}.defaultValue`;
   if (type === 'single_select') {
-    const allowed = new Set((options ?? []).map(o => o.value));
+    const allowed = new Set((options ?? []).map((o) => o.value));
     if (typeof raw === 'string') {
       const trimmed = raw.trim();
       if (!trimmed) return undefined;
@@ -183,7 +184,7 @@ function parseDefaultValue(
   }
   if (type === 'multi_select') {
     if (!Array.isArray(raw)) throw new HostError('INVALID_FIELD', { field: fieldPath });
-    const allowed = new Set((options ?? []).map(o => o.value));
+    const allowed = new Set((options ?? []).map((o) => o.value));
     const unique: string[] = [];
     for (const item of raw) {
       if (typeof item !== 'string' || !allowed.has(item.trim())) {
@@ -234,9 +235,8 @@ function parseFields(raw: unknown): InteractiveCardField[] {
     const type = kind as InteractiveCardFieldType;
     const label = text(row.label, `fields.${fieldId}.label`, 120);
     const placeholder = optionalText(row.placeholder, `fields.${fieldId}.placeholder`, 160);
-    const options = type === 'single_select' || type === 'multi_select'
-      ? parseOptions(row.options, fieldId)
-      : undefined;
+    const options =
+      type === 'single_select' || type === 'multi_select' ? parseOptions(row.options, fieldId) : undefined;
     const defaultValue = parseDefaultValue(type, row.defaultValue, options, fieldId);
     fields.push({
       id: fieldId,
@@ -278,7 +278,7 @@ function parseActions(raw: unknown, hasFields: boolean): InteractiveCardAction[]
     }
     parsed.push({ id: actionId, label, style });
   }
-  const hasExplicitStyle = parsed.some(item => item.style !== undefined);
+  const hasExplicitStyle = parsed.some((item) => item.style !== undefined);
   return parsed.map((item, index) => ({
     id: item.id,
     label: item.label,
@@ -340,7 +340,7 @@ export function compileInteractiveCard(input: Data): CompiledInteractiveCard {
         maxAllowedSelections: 1,
         ...(field.required ? { required: true } : {}),
         selections: { path: bindingPath },
-        options: (field.options ?? []).map(opt => ({ value: opt.value, label: opt.label })),
+        options: (field.options ?? []).map((opt) => ({ value: opt.value, label: opt.label })),
       });
     } else if (field.type === 'multi_select') {
       initialFieldValues[field.id] = Array.isArray(field.defaultValue) ? field.defaultValue : [];
@@ -352,7 +352,7 @@ export function compileInteractiveCard(input: Data): CompiledInteractiveCard {
         maxAllowedSelections: Math.max(2, field.options?.length ?? 2),
         ...(field.required ? { required: true } : {}),
         selections: { path: bindingPath },
-        options: (field.options ?? []).map(opt => ({ value: opt.value, label: opt.label })),
+        options: (field.options ?? []).map((opt) => ({ value: opt.value, label: opt.label })),
       });
     } else if (field.type === 'toggle') {
       initialFieldValues[field.id] = field.defaultValue === true;
@@ -414,10 +414,7 @@ export function compileInteractiveCard(input: Data): CompiledInteractiveCard {
       updateComponents: {
         surfaceId,
         root: 'root',
-        components: [
-          { id: 'root', component: 'Column', children: rootChildren },
-          ...components,
-        ],
+        components: [{ id: 'root', component: 'Column', children: rootChildren }, ...components],
       },
     },
   ];

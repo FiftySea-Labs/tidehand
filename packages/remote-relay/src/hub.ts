@@ -130,7 +130,12 @@ export class RelayHub {
     ws.on('close', () => {
       if (this.activeByPeer.get(peer.peerId) === entry) {
         this.activeByPeer.delete(peer.peerId);
-        this.broadcastPresence(peer.hostId, peer.peerId, false, peer.role === 'host' ? 'host_offline' : 'device_offline');
+        this.broadcastPresence(
+          peer.hostId,
+          peer.peerId,
+          false,
+          peer.role === 'host' ? 'host_offline' : 'device_offline',
+        );
       }
     });
   }

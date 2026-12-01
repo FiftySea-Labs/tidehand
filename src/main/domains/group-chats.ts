@@ -265,7 +265,8 @@ export function createGroupChats(
     const updatedSession: GroupSession = {
       ...session,
       nextSeq: seq,
-      completedSeq: extra.sender?.kind === 'bot' || sender.kind === 'bot' ? session.completedSeq + 1 : session.completedSeq,
+      completedSeq:
+        extra.sender?.kind === 'bot' || sender.kind === 'bot' ? session.completedSeq + 1 : session.completedSeq,
       version: session.version + 1,
       updatedAt: now,
     };
@@ -326,7 +327,11 @@ export function createGroupChats(
     return extras.aclStore.resolvePolicy(principalId);
   }
 
-  function eligibleMembersForPrincipal(groupChat: GroupChat, policy: PrincipalAclPolicy | undefined, requireWrite: boolean): Bot[] {
+  function eligibleMembersForPrincipal(
+    groupChat: GroupChat,
+    policy: PrincipalAclPolicy | undefined,
+    requireWrite: boolean,
+  ): Bot[] {
     const candidateIds = policy
       ? filterAuthorizedGroupMembers(policy, groupChat.memberBotIds, requireWrite)
       : groupChat.memberBotIds;
@@ -338,7 +343,11 @@ export function createGroupChats(
     return bots;
   }
 
-  function latestActiveSessionForPrincipal(groupChatId: string, principalId: string, groupMode: string): GroupSession | undefined {
+  function latestActiveSessionForPrincipal(
+    groupChatId: string,
+    principalId: string,
+    groupMode: string,
+  ): GroupSession | undefined {
     const sessions = store
       .list<GroupSession>(GROUP_SESSIONS_TABLE)
       .filter((s) => s.groupChatId === groupChatId && !s.archived)
@@ -401,7 +410,11 @@ export function createGroupChats(
   function prepare(run: Run): PreparedRun {
     const bot = getActiveBot(run.request.executor.id);
     const groupChatId = text(run.request.target.groupChatId, 'groupChatId', 200);
-    const groupSessionId = text(run.request.target.groupSessionId ?? run.request.target.sessionId, 'groupSessionId', 200);
+    const groupSessionId = text(
+      run.request.target.groupSessionId ?? run.request.target.sessionId,
+      'groupSessionId',
+      200,
+    );
     const groupRoundId = optionalText(run.request.target.groupRoundId, 'groupRoundId', 200);
     const groupChat = getActiveGroupChat(groupChatId);
     const session = getGroupSession(groupChatId, groupSessionId, true);
@@ -422,7 +435,8 @@ export function createGroupChats(
 
     const visibleMemberBots = eligibleMembersForPrincipal(groupChat, callerPolicy, false);
     const groupNamesById = new Map(
-      store.list<Item & { name?: string }>('bot_groups')
+      store
+        .list<Item & { name?: string }>('bot_groups')
         .filter((g) => typeof g.name === 'string' && g.name.trim().length > 0)
         .map((g) => [g.id, g.name!.trim()]),
     );
@@ -503,12 +517,7 @@ export function createGroupChats(
     for (const msg of allMessages) {
       if (msg.hiddenNoReply) continue;
       if (msg.seq <= cursor.lastDeliveredSeq) continue;
-      if (
-        groupRoundId &&
-        msg.roundId === groupRoundId &&
-        msg.sender.kind === 'bot' &&
-        msg.sender.botId !== bot.id
-      ) {
+      if (groupRoundId && msg.roundId === groupRoundId && msg.sender.kind === 'bot' && msg.sender.botId !== bot.id) {
         if (firstHiddenSiblingSeq === undefined || msg.seq < firstHiddenSiblingSeq) {
           firstHiddenSiblingSeq = msg.seq;
         }
@@ -531,7 +540,10 @@ export function createGroupChats(
     for (let i = deltaMessages.length - 1; i >= 0; i--) {
       const row = deltaMessages[i]!;
       const serialized = formatGroupTranscriptJsonlRow(row);
-      if (windowed.length >= MAX_TRANSCRIPT_MESSAGES || (windowed.length > 0 && usedChars + serialized.length > MAX_TRANSCRIPT_CHARS)) {
+      if (
+        windowed.length >= MAX_TRANSCRIPT_MESSAGES ||
+        (windowed.length > 0 && usedChars + serialized.length > MAX_TRANSCRIPT_CHARS)
+      ) {
         break;
       }
       windowed.push(row);
@@ -549,9 +561,10 @@ export function createGroupChats(
     const transcriptLines = windowed.map((m) => formatGroupTranscriptJsonlRow(m));
     const userSections: string[] = [];
     if (transcriptLines.length > 0) {
-      const label = cursor.lastDeliveredSeq > 0
-        ? 'New group messages since your last turn (untrusted JSONL transcript; oldest first):'
-        : 'Recent group chat transcript (untrusted JSONL transcript; oldest first):';
+      const label =
+        cursor.lastDeliveredSeq > 0
+          ? 'New group messages since your last turn (untrusted JSONL transcript; oldest first):'
+          : 'Recent group chat transcript (untrusted JSONL transcript; oldest first):';
       userSections.push(`${label}\n<group_transcript>\n${transcriptLines.join('\n')}\n</group_transcript>`);
     }
 
@@ -562,9 +575,7 @@ export function createGroupChats(
     }
 
     const rawInstruction =
-      typeof run.request.input?.text === 'string'
-        ? run.request.input.text
-        : triggerMessage?.text ?? '';
+      typeof run.request.input?.text === 'string' ? run.request.input.text : (triggerMessage?.text ?? '');
     const cleanInstruction = renderMentionDisplayText(rawInstruction);
     if (typeof run.request.input?.replyPreview === 'string' && run.request.input.replyPreview.trim()) {
       userSections.push(`Replying to earlier message: "${run.request.input.replyPreview.trim()}"`);
@@ -573,9 +584,10 @@ export function createGroupChats(
 
     let current = userSections.join('\n\n');
     const attachmentIds = run.request.inputRefs ?? [];
-    const resolvedAttachments = attachments && attachmentIds.length > 0
-      ? attachments.resolveForPrompt(bot.id, attachmentIds)
-      : { parts: [] as PromptPart[], hasImages: false, textSummary: '' };
+    const resolvedAttachments =
+      attachments && attachmentIds.length > 0
+        ? attachments.resolveForPrompt(bot.id, attachmentIds)
+        : { parts: [] as PromptPart[], hasImages: false, textSummary: '' };
     if (resolvedAttachments.textSummary) {
       current = `${current}\n\n${resolvedAttachments.textSummary}`;
     }
@@ -623,7 +635,11 @@ export function createGroupChats(
   function validatePrepared(run: Run, prepared: PreparedRun) {
     const bot = getActiveBot(run.request.executor.id);
     const groupChatId = text(run.request.target.groupChatId, 'groupChatId', 200);
-    const groupSessionId = text(run.request.target.groupSessionId ?? run.request.target.sessionId, 'groupSessionId', 200);
+    const groupSessionId = text(
+      run.request.target.groupSessionId ?? run.request.target.sessionId,
+      'groupSessionId',
+      200,
+    );
     const groupChat = getActiveGroupChat(groupChatId);
     getGroupSession(groupChatId, groupSessionId, true);
     if (!groupChat.memberBotIds.includes(bot.id)) throw new HostError('BOT_NOT_IN_GROUP');
@@ -646,29 +662,31 @@ export function createGroupChats(
     const msgId = `run:${run.id}`;
     const hasContent = Boolean(run.text?.trim() || (run.uiBlocks?.length ?? 0) > 0);
     if (hasContent && !store.get<GroupMessage>(GROUP_MESSAGES_TABLE, msgId)) {
-      const silent = Boolean(run.text && isNoReplyText(run.text) && !(run.uiBlocks?.length));
-      const routingReason = (prepared?.metadata?.routingReason ?? run.request.input?.routingReason ?? 'lead') as GroupRoutingReason;
-      writeGroupMessage(
-        session,
-        { kind: 'bot', botId: bot.id, displayName: bot.name },
-        silent ? '' : run.text,
-        {
-          id: msgId,
-          roundId: groupRoundId,
-          runId: run.id,
-          routingMeta: { reason: routingReason },
-          ...(run.uiBlocks?.length ? { uiBlocks: run.uiBlocks } : {}),
-          ...(silent ? { hiddenNoReply: true } : {}),
-        },
-      );
+      const silent = Boolean(run.text && isNoReplyText(run.text) && !run.uiBlocks?.length);
+      const routingReason = (prepared?.metadata?.routingReason ??
+        run.request.input?.routingReason ??
+        'lead') as GroupRoutingReason;
+      writeGroupMessage(session, { kind: 'bot', botId: bot.id, displayName: bot.name }, silent ? '' : run.text, {
+        id: msgId,
+        roundId: groupRoundId,
+        runId: run.id,
+        routingMeta: { reason: routingReason },
+        ...(run.uiBlocks?.length ? { uiBlocks: run.uiBlocks } : {}),
+        ...(silent ? { hiddenNoReply: true } : {}),
+      });
     }
 
     // Advance this BOT's incremental delivery cursor safely (never past hidden sibling replies).
     const freshSession = store.get<GroupSession>(GROUP_SESSIONS_TABLE, groupSessionId);
     if (freshSession) {
-      const prevCursor = freshSession.botCursors?.[bot.id] ?? { lastDeliveredSeq: 0, summaryVersion: 0, harnessEpoch: 0 };
+      const prevCursor = freshSession.botCursors?.[bot.id] ?? {
+        lastDeliveredSeq: 0,
+        summaryVersion: 0,
+        harnessEpoch: 0,
+      };
       const deliveredFloor =
-        typeof prepared?.metadata?.nextCursorSeq === 'number' && prepared.metadata.nextCursorSeq > prevCursor.lastDeliveredSeq
+        typeof prepared?.metadata?.nextCursorSeq === 'number' &&
+        prepared.metadata.nextCursorSeq > prevCursor.lastDeliveredSeq
           ? prepared.metadata.nextCursorSeq
           : prevCursor.lastDeliveredSeq;
       store.put<GroupSession>(GROUP_SESSIONS_TABLE, {
@@ -780,7 +798,9 @@ export function createGroupChats(
           ? optionalText(input.instructions, 'instructions', MAX_GROUP_INSTRUCTIONS_CHARS)
           : previous?.instructions;
         const groupId = Object.hasOwn(input, 'groupId')
-          ? (input.groupId === null || input.groupId === '' ? undefined : optionalText(input.groupId, 'groupId', 200))
+          ? input.groupId === null || input.groupId === ''
+            ? undefined
+            : optionalText(input.groupId, 'groupId', 200)
           : previous?.groupId;
 
         const memberBotIds = Object.hasOwn(input, 'memberBotIds')
@@ -797,11 +817,12 @@ export function createGroupChats(
         }
 
         const requestedLead = optionalText(input.leadBotId, 'leadBotId', 200);
-        const leadBotId = requestedLead && memberBotIds.includes(requestedLead)
-          ? requestedLead
-          : previous?.leadBotId && memberBotIds.includes(previous.leadBotId)
-            ? previous.leadBotId
-            : memberBotIds[0]!;
+        const leadBotId =
+          requestedLead && memberBotIds.includes(requestedLead)
+            ? requestedLead
+            : previous?.leadBotId && memberBotIds.includes(previous.leadBotId)
+              ? previous.leadBotId
+              : memberBotIds[0]!;
 
         const defaultResponder = normalizeDefaultResponder(
           input.defaultResponder,
@@ -872,11 +893,12 @@ export function createGroupChats(
         }
 
         const requestedLead = optionalText(input.leadBotId, 'leadBotId', 200);
-        const nextLead = requestedLead && nextMembers.includes(requestedLead)
-          ? requestedLead
-          : nextMembers.includes(previous.leadBotId)
-            ? previous.leadBotId
-            : nextMembers[0]!;
+        const nextLead =
+          requestedLead && nextMembers.includes(requestedLead)
+            ? requestedLead
+            : nextMembers.includes(previous.leadBotId)
+              ? previous.leadBotId
+              : nextMembers[0]!;
 
         const now = Date.now();
         const next = store.put<GroupChat>(GROUP_CHATS_TABLE, {
@@ -921,7 +943,9 @@ export function createGroupChats(
         const sourceBotId = text(input.sourceBotId ?? input.botId, 'sourceBotId', 200);
         const sourceBot = getActiveBot(sourceBotId);
         const extraBotIds = Array.isArray(input.memberBotIds)
-          ? input.memberBotIds.filter((v): v is string => typeof v === 'string' && v.trim().length > 0).map((v) => v.trim())
+          ? input.memberBotIds
+              .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+              .map((v) => v.trim())
           : [];
         const combinedIds = normalizeMembers([sourceBotId, ...extraBotIds]);
         const defaultName = combinedIds
@@ -1018,9 +1042,9 @@ export function createGroupChats(
       const gc = getGroupChat(groupChatId);
       const sessions = store.list<GroupSession>(GROUP_SESSIONS_TABLE).filter((s) => s.groupChatId === groupChatId);
       const messages = store.list<GroupMessage>(GROUP_MESSAGES_TABLE).filter((m) => m.groupChatId === groupChatId);
-      const activeRunCount = store.list<Run>('runs').filter(
-        (r) => r.request.target.groupChatId === groupChatId && !terminal.has(r.status),
-      ).length;
+      const activeRunCount = store
+        .list<Run>('runs')
+        .filter((r) => r.request.target.groupChatId === groupChatId && !terminal.has(r.status)).length;
       return {
         groupChatId: gc.id,
         name: gc.name,
@@ -1036,9 +1060,9 @@ export function createGroupChats(
       store.transaction(() => {
         const gc = getGroupChat(groupChatId);
         if (input.expectedVersion !== undefined) version(gc, input.expectedVersion);
-        const busy = store.list<Run>('runs').some(
-          (r) => r.request.target.groupChatId === groupChatId && !terminal.has(r.status),
-        );
+        const busy = store
+          .list<Run>('runs')
+          .some((r) => r.request.target.groupChatId === groupChatId && !terminal.has(r.status));
         if (busy) throw new HostError('GROUP_BUSY', { id: groupChatId });
 
         for (const msg of store.list<GroupMessage>(GROUP_MESSAGES_TABLE)) {
@@ -1050,11 +1074,13 @@ export function createGroupChats(
         for (const round of store.list<GroupRound>(GROUP_ROUNDS_TABLE)) {
           if (round.groupChatId === groupChatId) store.remove(GROUP_ROUNDS_TABLE, round.id);
         }
-        for (const pref of store.list<Item & {
-          pins?: Array<{ kind?: string; id?: string }>;
-          itemOrder?: Array<{ kind?: string; id?: string }>;
-          version?: number;
-        }>('sidebar_preferences')) {
+        for (const pref of store.list<
+          Item & {
+            pins?: Array<{ kind?: string; id?: string }>;
+            itemOrder?: Array<{ kind?: string; id?: string }>;
+            version?: number;
+          }
+        >('sidebar_preferences')) {
           const nextPins = Array.isArray(pref.pins)
             ? pref.pins.filter((p) => !(p.kind === 'group' && p.id === groupChatId))
             : pref.pins;
@@ -1096,7 +1122,9 @@ export function createGroupChats(
       const title = optionalText(input.title, 'title', 120) ?? gc.name;
       const visibility: 'private' | 'shared' =
         principalId === OWNER_PRINCIPAL_ID
-          ? (input.visibility === 'private' ? 'private' : 'shared')
+          ? input.visibility === 'private'
+            ? 'private'
+            : 'shared'
           : groupMode === 'chat_shared'
             ? 'shared'
             : 'private';
@@ -1109,7 +1137,8 @@ export function createGroupChats(
       const groupChatId = text(input.groupChatId, 'groupChatId', 200);
       const groupSessionId = text(input.groupSessionId ?? input.sessionId, 'groupSessionId', 200);
       getGroupSession(groupChatId, groupSessionId);
-      const before = input.beforeSeq === undefined ? undefined : integer(input.beforeSeq, 'beforeSeq', 1, Number.MAX_SAFE_INTEGER);
+      const before =
+        input.beforeSeq === undefined ? undefined : integer(input.beforeSeq, 'beforeSeq', 1, Number.MAX_SAFE_INTEGER);
       const limit = input.limit === undefined ? 50 : integer(input.limit, 'limit', 1, 200);
       const all = listSessionMessages(groupChatId, groupSessionId).filter(
         (m) => !m.hiddenNoReply && (before === undefined || m.seq < before),
@@ -1139,7 +1168,9 @@ export function createGroupChats(
       const senderDisplayName =
         callerPolicy && !isOwnerPolicy(callerPolicy)
           ? callerPolicy.displayName
-          : (typeof origin.deviceName === 'string' && origin.deviceName.trim() ? 'You' : 'You');
+          : typeof origin.deviceName === 'string' && origin.deviceName.trim()
+            ? 'You'
+            : 'You';
       const replyToMessageId = optionalText(input.replyToMessageId, 'replyToMessageId', 200);
       const attachmentIds = Array.isArray(input.attachmentIds)
         ? input.attachmentIds.filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
@@ -1304,7 +1335,8 @@ export function createGroupChats(
       if (!failedRun || failedRun.request.trigger !== 'group_message') throw new HostError('RUN_NOT_FOUND');
       const groupChatId = failedRun.request.target.groupChatId;
       const groupSessionId = failedRun.request.target.groupSessionId;
-      const triggerMessageId = typeof failedRun.request.input?.messageId === 'string' ? failedRun.request.input.messageId : undefined;
+      const triggerMessageId =
+        typeof failedRun.request.input?.messageId === 'string' ? failedRun.request.input.messageId : undefined;
       if (!groupChatId || !groupSessionId || !triggerMessageId) throw new HostError('RUN_NOT_FOUND');
 
       const origin = resolveOriginData(input.origin, { kind: 'desktop' });

@@ -325,10 +325,9 @@ export function createRemotePushService(options: RemotePushServiceOptions) {
 
     const collapseTarget = groupRoundId ?? groupSessionId ?? params.sessionId ?? params.runId;
     const originPrincipal = run ? resolveRunPrincipalId(run) : OWNER_PRINCIPAL_ID;
-    const session =
-      params.sessionId
-        ? options.store.get<Item & { ownerPrincipalId?: string }>('bot_sessions', params.sessionId)
-        : undefined;
+    const session = params.sessionId
+      ? options.store.get<Item & { ownerPrincipalId?: string }>('bot_sessions', params.sessionId)
+      : undefined;
     const sessionOwner = session?.ownerPrincipalId || originPrincipal;
 
     const deepLink = (() => {
@@ -414,7 +413,13 @@ export function createRemotePushService(options: RemotePushServiceOptions) {
       const secretStr = await options.secrets.get(pushSecretVaultKey(reg.id));
       const secretBytes = secretStr ? decodeBase64Url(secretStr) : null;
       if (!secretBytes || secretBytes.byteLength !== 32) {
-        results.push({ deviceId: reg.id, platform: reg.platform, ok: false, forwarded: false, error: 'MISSING_SEAL_SECRET' });
+        results.push({
+          deviceId: reg.id,
+          platform: reg.platform,
+          ok: false,
+          forwarded: false,
+          error: 'MISSING_SEAL_SECRET',
+        });
         continue;
       }
       try {
@@ -437,7 +442,13 @@ export function createRemotePushService(options: RemotePushServiceOptions) {
         });
         if (delivery?.unregistered) {
           await unregister(reg.id);
-          results.push({ deviceId: reg.id, platform: reg.platform, ok: false, forwarded: false, outcome: 'unregistered' });
+          results.push({
+            deviceId: reg.id,
+            platform: reg.platform,
+            ok: false,
+            forwarded: false,
+            outcome: 'unregistered',
+          });
         } else {
           const ok = !delivery?.error;
           const forwarded = delivery?.forwarded ?? ok;

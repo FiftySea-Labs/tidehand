@@ -16,7 +16,9 @@ export function roleRoute(store: Store, _configured: ModelSelection, execution: 
   const isChild = run.request.trigger === 'object_call';
   if (!isAuxiliary && !isChild) return;
   const slots: unknown[] = isAuxiliary
-    ? (Array.isArray(settings.auxiliary) ? settings.auxiliary : [])
+    ? Array.isArray(settings.auxiliary)
+      ? settings.auxiliary
+      : []
     : [settings.subagent];
   if (!slots.some(Boolean)) return;
 

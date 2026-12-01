@@ -1,10 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {
-  encodeBase64Url,
-  openPushNotification,
-  type SealedPushEnvelope,
-} from '@tidehand/remote-protocol';
+import { encodeBase64Url, openPushNotification, type SealedPushEnvelope } from '@tidehand/remote-protocol';
 import { nodeCryptoProvider } from '@tidehand/remote-protocol/node';
 import { createHostRouter } from '../desktop/host-router';
 import type { DesktopRemoteClientPool } from '../remote-client';
@@ -42,9 +38,7 @@ test('P0-2: remote push onRunSettled routes BOT runs to /bots/.../sessions/... a
       items.delete(`${collection}:${id}`);
     },
     list: <T>(collection: string) =>
-      [...items.entries()]
-        .filter(([k]) => k.startsWith(`${collection}:`))
-        .map(([, v]) => v as T),
+      [...items.entries()].filter(([k]) => k.startsWith(`${collection}:`)).map(([, v]) => v as T),
   };
 
   const secrets = {
@@ -66,11 +60,7 @@ test('P0-2: remote push onRunSettled routes BOT runs to /bots/.../sessions/... a
       hostName: 'Test Mac',
     }),
     deliverToGateway: async (payload) => {
-      const opened = openPushNotification(
-        nodeCryptoProvider,
-        pushSecret,
-        payload.sealedPayload as SealedPushEnvelope,
-      );
+      const opened = openPushNotification(nodeCryptoProvider, pushSecret, payload.sealedPayload as SealedPushEnvelope);
       delivered.push({ deepLink: opened.deepLink, kind: opened.kind });
       return {};
     },
@@ -104,7 +94,11 @@ test('P0-3: HostRouter keeps local remote.* management actions on local desktop 
   const localCalls: string[] = [];
   const fakePool = {
     getActiveHostId: () => 'remote-host-2',
-    getActiveRemoteRpc: () => ({ invoke: async () => { throw new Error('should_not_route_remotely'); } }),
+    getActiveRemoteRpc: () => ({
+      invoke: async () => {
+        throw new Error('should_not_route_remotely');
+      },
+    }),
     getActiveRemoteCapabilities: () => new Set<string>(['diff-v1']),
   } as unknown as DesktopRemoteClientPool;
 

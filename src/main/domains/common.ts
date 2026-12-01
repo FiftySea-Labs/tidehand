@@ -56,7 +56,7 @@ export function strings(value: unknown, field: string, max = 50) {
       reason: `Expected an array of at most ${max} strings`,
     });
   }
-  return value.map(entry => text(entry, field, 1024));
+  return value.map((entry) => text(entry, field, 1024));
 }
 
 export function integer(value: unknown, field: string, min: number, max: number) {
@@ -100,15 +100,25 @@ export function selection(value: unknown): ModelSelection | undefined {
   const effort = optionalText(source.effort, 'effort', 80);
   const fast = source.fast === true ? true : undefined;
   if (source.kind === 'direct') {
-    return { kind: 'direct', connectionId: text(source.connectionId, 'connectionId', 200),
-      modelId: text(source.modelId, 'modelId', 300), effort, fast };
+    return {
+      kind: 'direct',
+      connectionId: text(source.connectionId, 'connectionId', 200),
+      modelId: text(source.modelId, 'modelId', 300),
+      effort,
+      fast,
+    };
   }
   if (source.kind === 'modelRoute') {
     return { kind: 'modelRoute', routeId: text(source.routeId, 'routeId', 200), effort, fast };
   }
   if (source.kind === 'providerRoute') {
-    return { kind: 'providerRoute', routeId: text(source.routeId, 'routeId', 200),
-      modelKey: text(source.modelKey, 'modelKey', 640), effort, fast };
+    return {
+      kind: 'providerRoute',
+      routeId: text(source.routeId, 'routeId', 200),
+      modelKey: text(source.modelKey, 'modelKey', 640),
+      effort,
+      fast,
+    };
   }
   throw new HostError('INVALID_MODEL_SELECTION', {
     field: 'selection.kind',
@@ -121,19 +131,30 @@ function normalized(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(normalized);
   if (!value || typeof value !== 'object') return value;
   const source = value as Data;
-  return Object.fromEntries(Object.keys(source).sort().map(key => [key, normalized(source[key])]));
+  return Object.fromEntries(
+    Object.keys(source)
+      .sort()
+      .map((key) => [key, normalized(source[key])]),
+  );
 }
 
 export function digest(value: unknown) {
-  return createHash('sha256').update(JSON.stringify(normalized(value)) ?? 'null').digest('hex');
+  return createHash('sha256')
+    .update(JSON.stringify(normalized(value)) ?? 'null')
+    .digest('hex');
 }
 
 export function lookupText<T extends Item>(store: Store, scope: string, ownerId: string, query: string, field: string) {
-  const index = (store as Store & { search?<T extends Item>(scope: string, ownerId: string, query: string): T[] }).search;
+  const index = (store as Store & { search?<T extends Item>(scope: string, ownerId: string, query: string): T[] })
+    .search;
   if (index) return index.call(store, scope, ownerId, query) as T[];
   const needle = query.toLocaleLowerCase();
-  return store.list<T>(scope).filter(row => row.botId === ownerId &&
-    typeof row[field] === 'string' && row[field].toLocaleLowerCase().includes(needle));
+  return store
+    .list<T>(scope)
+    .filter(
+      (row) =>
+        row.botId === ownerId && typeof row[field] === 'string' && row[field].toLocaleLowerCase().includes(needle),
+    );
 }
 
 export function requestId(input: Data) {

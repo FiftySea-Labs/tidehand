@@ -103,7 +103,7 @@ const migrations: Array<string | ((db: DatabaseSync) => void)> = [
   ) WITHOUT ROWID;`,
   (db: DatabaseSync) => {
     const cols = db.prepare('PRAGMA table_info(usage_ledger)').all() as Array<{ name?: string }>;
-    if (!cols.some(c => c.name === 'principal_id')) {
+    if (!cols.some((c) => c.name === 'principal_id')) {
       db.exec("ALTER TABLE usage_ledger ADD COLUMN principal_id TEXT NOT NULL DEFAULT 'owner';");
     }
     db.exec('CREATE INDEX IF NOT EXISTS idx_usage_ledger_principal ON usage_ledger(principal_id, local_day);');
@@ -280,7 +280,8 @@ export function openWorkspace(
     ON records.scope=records_fts.scope AND records.id=records_fts.item_id
     WHERE records_fts MATCH ?
     ORDER BY rank, records_fts.item_id LIMIT ?`);
-  const globalShortSearch = db.prepare(`SELECT records_fts.scope, records_fts.item_id, records_fts.owner_id, records.body
+  const globalShortSearch =
+    db.prepare(`SELECT records_fts.scope, records_fts.item_id, records_fts.owner_id, records.body
     FROM records_fts JOIN records
     ON records.scope=records_fts.scope AND records.id=records_fts.item_id
     WHERE instr(lower(content),lower(?))>0
@@ -301,27 +302,29 @@ export function openWorkspace(
     db,
     get<T extends Item>(scope: string, id: string): T | undefined {
       const row = read.get(scope, id);
-      return row ? JSON.parse(String(row.body)) as T : undefined;
+      return row ? (JSON.parse(String(row.body)) as T) : undefined;
     },
     list<T extends Item>(scope: string): T[] {
-      return list.all(scope).map(row => JSON.parse(String(row.body)) as T);
+      return list.all(scope).map((row) => JSON.parse(String(row.body)) as T);
     },
     search<T extends Item>(scope: string, ownerId: string, query: string): T[] {
       const needle = query.trim();
       if (!needle || !ownerId || needle.length > 200) return [];
-      const rows = Array.from(needle).length >= 3 ?
-        search.all('"' + needle.replaceAll('"', '""') + '"', scope, ownerId) :
-        shortSearch.all(scope, ownerId, needle);
-      return rows.map(row => JSON.parse(String(row.body)) as T);
+      const rows =
+        Array.from(needle).length >= 3
+          ? search.all('"' + needle.replaceAll('"', '""') + '"', scope, ownerId)
+          : shortSearch.all(scope, ownerId, needle);
+      return rows.map((row) => JSON.parse(String(row.body)) as T);
     },
     searchGlobal(query: string, limit = 40) {
       const needle = query.trim();
       if (!needle || needle.length > 200) return [];
       const capped = Math.max(1, Math.min(100, Math.floor(limit)));
-      const rows = Array.from(needle).length >= 3
-        ? globalSearch.all('"' + needle.replaceAll('"', '""') + '"', capped)
-        : globalShortSearch.all(needle, capped);
-      return rows.map(row => ({
+      const rows =
+        Array.from(needle).length >= 3
+          ? globalSearch.all('"' + needle.replaceAll('"', '""') + '"', capped)
+          : globalShortSearch.all(needle, capped);
+      return rows.map((row) => ({
         scope: String(row.scope),
         id: String(row.item_id),
         ownerId: typeof row.owner_id === 'string' ? row.owner_id : undefined,
@@ -377,10 +380,13 @@ export function openWorkspace(
     },
     append(event) {
       append.run(event.runId, event.seq, event.type, JSON.stringify(event.payload));
-      changed(event.type === 'settled', event.type === 'delta' || event.type === 'reasoning_delta' ? 'runs:delta' : 'runs');
+      changed(
+        event.type === 'settled',
+        event.type === 'delta' || event.type === 'reasoning_delta' ? 'runs:delta' : 'runs',
+      );
     },
     events(runId, afterSeq, limit) {
-      return events.all(runId, afterSeq, limit).map(row => ({
+      return events.all(runId, afterSeq, limit).map((row) => ({
         runId,
         seq: Number(row.seq),
         type: String(row.type),

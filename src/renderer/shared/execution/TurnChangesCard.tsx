@@ -24,9 +24,7 @@ export function TurnChangesCard(props: {
   const [expanded, setExpanded] = createSignal(false);
   const action = createHostAction();
 
-  const visibleFiles = () => expanded()
-    ? props.changeSet.files
-    : props.changeSet.files.slice(0, MAX_VISIBLE_FILES);
+  const visibleFiles = () => (expanded() ? props.changeSet.files : props.changeSet.files.slice(0, MAX_VISIBLE_FILES));
   const hiddenCount = () => Math.max(0, props.changeSet.files.length - MAX_VISIBLE_FILES);
   const isUndone = () => props.changeSet.workspaceState === 'undone';
 
@@ -76,51 +74,48 @@ export function TurnChangesCard(props: {
 
         <div class="turn-changes-actions">
           <Show when={props.changeSet.isReversible && !props.disabled}>
-            <Action
-              disabled={action.pending()}
-              onClick={toggleUndoReapply}
-            >
+            <Action disabled={action.pending()} onClick={toggleUndoReapply}>
               {isUndone() ? tr('Reapply', '重新应用') : tr('Undo', '撤销改动')}
             </Action>
           </Show>
-          <Action onClick={() => props.onInspectDiff(props.changeSet)}>
-            {tr('Diff', '查看 Diff')}
-          </Action>
+          <Action onClick={() => props.onInspectDiff(props.changeSet)}>{tr('Diff', '查看 Diff')}</Action>
         </div>
       </div>
 
       <ErrorNotice error={action.error()} />
 
       <ul class="turn-changes-files">
-        <For each={visibleFiles()}>{(file) => (
-          <li>
-            <button
-              type="button"
-              class="turn-change-file-row"
-              onClick={() => props.onInspectDiff(props.changeSet, file.path)}
-            >
-              <span class={`turn-file-status is-${file.status}`}>
-                {file.status === 'added' ? 'A' : file.status === 'deleted' ? 'D' : 'M'}
-              </span>
-              <span class="turn-file-path" title={file.path}>{file.path}</span>
-              <span class="turn-changes-stats">
-                <Show when={file.additions > 0}><span class="diff-stat-add">+{file.additions}</span></Show>
-                <Show when={file.deletions > 0}><span class="diff-stat-del">-{file.deletions}</span></Show>
-              </span>
-            </button>
-          </li>
-        )}</For>
+        <For each={visibleFiles()}>
+          {(file) => (
+            <li>
+              <button
+                type="button"
+                class="turn-change-file-row"
+                onClick={() => props.onInspectDiff(props.changeSet, file.path)}
+              >
+                <span class={`turn-file-status is-${file.status}`}>
+                  {file.status === 'added' ? 'A' : file.status === 'deleted' ? 'D' : 'M'}
+                </span>
+                <span class="turn-file-path" title={file.path}>
+                  {file.path}
+                </span>
+                <span class="turn-changes-stats">
+                  <Show when={file.additions > 0}>
+                    <span class="diff-stat-add">+{file.additions}</span>
+                  </Show>
+                  <Show when={file.deletions > 0}>
+                    <span class="diff-stat-del">-{file.deletions}</span>
+                  </Show>
+                </span>
+              </button>
+            </li>
+          )}
+        </For>
       </ul>
 
       <Show when={hiddenCount() > 0}>
-        <button
-          type="button"
-          class="turn-changes-more"
-          onClick={() => setExpanded(v => !v)}
-        >
-          {expanded()
-            ? tr('Show less', '收起')
-            : tr(`Show ${hiddenCount()} more`, `展开其余 ${hiddenCount()} 个文件`)}
+        <button type="button" class="turn-changes-more" onClick={() => setExpanded((v) => !v)}>
+          {expanded() ? tr('Show less', '收起') : tr(`Show ${hiddenCount()} more`, `展开其余 ${hiddenCount()} 个文件`)}
           <Icon name={expanded() ? 'up' : 'down'} />
         </button>
       </Show>

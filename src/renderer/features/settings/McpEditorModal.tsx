@@ -66,9 +66,7 @@ export function McpEditorModal(props: { server?: McpServer; onClose: () => void 
   const [resolveError, setResolveError] = createSignal<unknown>();
   const [argsText, setArgsText] = createSignal((props.server?.args ?? []).join('\n'));
   const [cwd, setCwd] = createSignal(props.server?.cwd ?? '');
-  const [envRows, setEnvRows] = createSignal<PairRow[]>(
-    initialPairs(props.server?.env, props.server?.secretNames),
-  );
+  const [envRows, setEnvRows] = createSignal<PairRow[]>(initialPairs(props.server?.env, props.server?.secretNames));
   const [clearSecretEnv, setClearSecretEnv] = createSignal(false);
 
   async function resolveRuntime() {
@@ -96,13 +94,21 @@ export function McpEditorModal(props: { server?: McpServer; onClose: () => void 
     Boolean(name().trim()) && (transport() === 'http' ? Boolean(url().trim()) : Boolean(command().trim()));
 
   return (
-    <Modal title={props.server ? tr('Edit MCP server', '编辑 MCP 服务') : tr('Add custom MCP', '添加自定义 MCP')} onClose={props.onClose}>
+    <Modal
+      title={props.server ? tr('Edit MCP server', '编辑 MCP 服务') : tr('Add custom MCP', '添加自定义 MCP')}
+      onClose={props.onClose}
+    >
       <LiveForm
         disabled={!canSubmit()}
         onSubmit={() => {
           if (transport() === 'http') {
             const { plain, secret, hasSecretEdits } = splitPairs(headerRows());
-            if (authKind() === 'headers' && !props.server?.secretHeaderNames?.length && !hasSecretEdits && !Object.keys(plain).length) {
+            if (
+              authKind() === 'headers' &&
+              !props.server?.secretHeaderNames?.length &&
+              !hasSecretEdits &&
+              !Object.keys(plain).length
+            ) {
               throw new HostFailure('INVALID_INPUT');
             }
             return invoke('tools.save', {
@@ -113,7 +119,7 @@ export function McpEditorModal(props: { server?: McpServer; onClose: () => void 
               accountLabel: accountLabel().trim() || undefined,
               url: url().trim(),
               authKind: authKind(),
-              oauthClientId: authKind() === 'oauth' ? (oauthClientId().trim() || undefined) : undefined,
+              oauthClientId: authKind() === 'oauth' ? oauthClientId().trim() || undefined : undefined,
               headers: plain,
               ...(clearSecretHeaders() ? { secretHeaders: {} } : hasSecretEdits ? { secretHeaders: secret } : {}),
             });
@@ -148,7 +154,13 @@ export function McpEditorModal(props: { server?: McpServer; onClose: () => void 
           </div>
         </Show>
 
-        <Field label={t('name')} required value={name()} onInput={setName} placeholder={tr('e.g. Notion Workspace', '例如：Notion 工作区')} />
+        <Field
+          label={t('name')}
+          required
+          value={name()}
+          onInput={setName}
+          placeholder={tr('e.g. Notion Workspace', '例如：Notion 工作区')}
+        />
 
         <Show
           when={transport() === 'http'}
@@ -160,12 +172,18 @@ export function McpEditorModal(props: { server?: McpServer; onClose: () => void 
                   required
                   placeholder={tr('Command name (npx, uvx) or path', '命令名（如 npx、uvx）或可执行路径')}
                   value={command()}
-                  onChange={(value) => { setCommand(value); setResolvedPath(''); setResolveError(undefined); }}
+                  onChange={(value) => {
+                    setCommand(value);
+                    setResolvedPath('');
+                    setResolveError(undefined);
+                  }}
                   choices={['file']}
                 />
                 <Action onClick={() => void resolveRuntime()}>{tr('Locate', '定位路径')}</Action>
               </div>
-              <Show when={resolvedPath()}><p class="muted runtime-resolved">{resolvedPath()}</p></Show>
+              <Show when={resolvedPath()}>
+                <p class="muted runtime-resolved">{resolvedPath()}</p>
+              </Show>
               <ErrorNotice error={resolveError()} />
               <Field
                 label={tr('Arguments (one per line)', '启动参数（每行一项）')}
@@ -174,25 +192,45 @@ export function McpEditorModal(props: { server?: McpServer; onClose: () => void 
                 onInput={setArgsText}
                 placeholder={'-y\nmcp-icloud@2.1.4'}
               />
-              <LocalPathField label={tr('Working directory', '工作目录')} value={cwd()} onChange={setCwd} choices={['directory']} />
+              <LocalPathField
+                label={tr('Working directory', '工作目录')}
+                value={cwd()}
+                onChange={setCwd}
+                choices={['directory']}
+              />
               <details class="live-disclosure">
                 <summary>{tr('Environment variables', '环境变量')}</summary>
                 <div class="kv-editor">
-                  <For each={envRows()}>{(row, index) => (
-                    <div class="kv-row">
-                      <input class="setting-input" value={row.key} placeholder="NAME"
-                        onInput={(e) => updateRow(envRows, setEnvRows, index(), { key: e.currentTarget.value })} />
-                      <input class="setting-input" type={row.secret ? 'password' : 'text'} value={row.value}
-                        placeholder={row.secret ? tr('Secret value', '敏感值（留空保持不变）') : tr('Value', '值')}
-                        onInput={(e) => updateRow(envRows, setEnvRows, index(), { value: e.currentTarget.value })} />
-                      <label class="kv-secret-check">
-                        <input type="checkbox" checked={Boolean(row.secret)}
-                          onChange={(e) => updateRow(envRows, setEnvRows, index(), { secret: e.currentTarget.checked })} />
-                        <span>{tr('Secret', '加密')}</span>
-                      </label>
-                      <Action onClick={() => removeRow(envRows, setEnvRows, index())}>{tr('Remove', '删除')}</Action>
-                    </div>
-                  )}</For>
+                  <For each={envRows()}>
+                    {(row, index) => (
+                      <div class="kv-row">
+                        <input
+                          class="setting-input"
+                          value={row.key}
+                          placeholder="NAME"
+                          onInput={(e) => updateRow(envRows, setEnvRows, index(), { key: e.currentTarget.value })}
+                        />
+                        <input
+                          class="setting-input"
+                          type={row.secret ? 'password' : 'text'}
+                          value={row.value}
+                          placeholder={row.secret ? tr('Secret value', '敏感值（留空保持不变）') : tr('Value', '值')}
+                          onInput={(e) => updateRow(envRows, setEnvRows, index(), { value: e.currentTarget.value })}
+                        />
+                        <label class="kv-secret-check">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(row.secret)}
+                            onChange={(e) =>
+                              updateRow(envRows, setEnvRows, index(), { secret: e.currentTarget.checked })
+                            }
+                          />
+                          <span>{tr('Secret', '加密')}</span>
+                        </label>
+                        <Action onClick={() => removeRow(envRows, setEnvRows, index())}>{tr('Remove', '删除')}</Action>
+                      </div>
+                    )}
+                  </For>
                   <Action icon="plus" onClick={() => setEnvRows([...envRows(), { key: '', value: '', secret: false }])}>
                     {tr('Add variable', '添加变量')}
                   </Action>
@@ -208,9 +246,19 @@ export function McpEditorModal(props: { server?: McpServer; onClose: () => void 
             </>
           }
         >
-          <Field label={t('endpoint')} required value={url()} onInput={setUrl} placeholder="https://mcp.example.com/mcp" />
-          <Field label={tr('Account label (optional)', '账号标签（可选）')} value={accountLabel()} onInput={setAccountLabel}
-            placeholder={tr('e.g. Work or Personal', '例如：工作 / 个人')} />
+          <Field
+            label={t('endpoint')}
+            required
+            value={url()}
+            onInput={setUrl}
+            placeholder="https://mcp.example.com/mcp"
+          />
+          <Field
+            label={tr('Account label (optional)', '账号标签（可选）')}
+            value={accountLabel()}
+            onInput={setAccountLabel}
+            placeholder={tr('e.g. Work or Personal', '例如：工作 / 个人')}
+          />
           <div class="field">
             <span>{tr('Authentication', '认证方式')}</span>
             <ChoiceGroup
@@ -232,30 +280,57 @@ export function McpEditorModal(props: { server?: McpServer; onClose: () => void 
                 label={tr('Client ID', '客户端 ID (Client ID)')}
                 value={oauthClientId()}
                 onInput={setOauthClientId}
-                placeholder={tr('Only needed if server does not support dynamic registration', '仅当服务端不支持动态注册时填写')}
+                placeholder={tr(
+                  'Only needed if server does not support dynamic registration',
+                  '仅当服务端不支持动态注册时填写',
+                )}
               />
-              <p class="muted">{tr('Callback URL: http://127.0.0.1:28417/callback', '回调地址：http://127.0.0.1:28417/callback')}</p>
+              <p class="muted">
+                {tr('Callback URL: http://127.0.0.1:28417/callback', '回调地址：http://127.0.0.1:28417/callback')}
+              </p>
             </details>
           </Show>
 
           <Show when={authKind() === 'headers'}>
             <div class="kv-editor">
-              <For each={headerRows()}>{(row, index) => (
-                <div class="kv-row">
-                  <input class="setting-input" value={row.key} placeholder="Authorization"
-                    onInput={(e) => updateRow(headerRows, setHeaderRows, index(), { key: e.currentTarget.value })} />
-                  <input class="setting-input" type={row.secret ? 'password' : 'text'} value={row.value}
-                    placeholder={row.secret ? tr('Bearer ...', '敏感值（留空保持不变）') : tr('Header value', '请求头值')}
-                    onInput={(e) => updateRow(headerRows, setHeaderRows, index(), { value: e.currentTarget.value })} />
-                  <label class="kv-secret-check">
-                    <input type="checkbox" checked={Boolean(row.secret)}
-                      onChange={(e) => updateRow(headerRows, setHeaderRows, index(), { secret: e.currentTarget.checked })} />
-                    <span>{tr('Secret', '加密')}</span>
-                  </label>
-                  <Action onClick={() => removeRow(headerRows, setHeaderRows, index())}>{tr('Remove', '删除')}</Action>
-                </div>
-              )}</For>
-              <Action icon="plus" onClick={() => setHeaderRows([...headerRows(), { key: '', value: '', secret: true }])}>
+              <For each={headerRows()}>
+                {(row, index) => (
+                  <div class="kv-row">
+                    <input
+                      class="setting-input"
+                      value={row.key}
+                      placeholder="Authorization"
+                      onInput={(e) => updateRow(headerRows, setHeaderRows, index(), { key: e.currentTarget.value })}
+                    />
+                    <input
+                      class="setting-input"
+                      type={row.secret ? 'password' : 'text'}
+                      value={row.value}
+                      placeholder={
+                        row.secret ? tr('Bearer ...', '敏感值（留空保持不变）') : tr('Header value', '请求头值')
+                      }
+                      onInput={(e) => updateRow(headerRows, setHeaderRows, index(), { value: e.currentTarget.value })}
+                    />
+                    <label class="kv-secret-check">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(row.secret)}
+                        onChange={(e) =>
+                          updateRow(headerRows, setHeaderRows, index(), { secret: e.currentTarget.checked })
+                        }
+                      />
+                      <span>{tr('Secret', '加密')}</span>
+                    </label>
+                    <Action onClick={() => removeRow(headerRows, setHeaderRows, index())}>
+                      {tr('Remove', '删除')}
+                    </Action>
+                  </div>
+                )}
+              </For>
+              <Action
+                icon="plus"
+                onClick={() => setHeaderRows([...headerRows(), { key: '', value: '', secret: true }])}
+              >
                 {tr('Add header', '添加请求头')}
               </Action>
             </div>

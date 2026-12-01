@@ -23,11 +23,13 @@ const DEFAULT_REMOTE_CONTEXT: RemoteContextValue = {
 
 const RemoteContext = createContext<RemoteContextValue>(DEFAULT_REMOTE_CONTEXT);
 
-export function RemoteContextProvider(props: ParentProps<{
-  activeHost: () => RemoteHostPublicEntry | undefined;
-  canManage: () => boolean;
-  onSwitchToLocal: () => Promise<void>;
-}>) {
+export function RemoteContextProvider(
+  props: ParentProps<{
+    activeHost: () => RemoteHostPublicEntry | undefined;
+    canManage: () => boolean;
+    onSwitchToLocal: () => Promise<void>;
+  }>,
+) {
   const { tr } = usePreferences();
   const [toastMessage, setToastMessage] = createSignal<string>();
   let toastTimer: ReturnType<typeof setTimeout> | undefined;
@@ -84,11 +86,7 @@ export function useRemoteContext(): RemoteContextValue {
  * remote/relay connections, preventing the underlying handler and surfacing
  * a calm hint toast instead of triggering a raw host error.
  */
-export function guardRemoteClick(
-  event: Event,
-  remote: RemoteContextValue,
-  reason?: string,
-): boolean {
+export function guardRemoteClick(event: Event, remote: RemoteContextValue, reason?: string): boolean {
   if (!remote.isRemote()) return false;
   event.preventDefault();
   event.stopPropagation();
@@ -102,12 +100,14 @@ export function guardRemoteClick(
  * activation in native capture phase so inner controls never trigger host errors,
  * instead displaying a calm remote read-only hint toast.
  */
-export function RemoteLockBox(props: ParentProps<{
-  locked?: boolean;
-  reason?: string;
-  class?: string;
-  inline?: boolean;
-}>) {
+export function RemoteLockBox(
+  props: ParentProps<{
+    locked?: boolean;
+    reason?: string;
+    class?: string;
+    inline?: boolean;
+  }>,
+) {
   const remote = useRemoteContext();
   const isLocked = () => (props.locked !== undefined ? props.locked : remote.isRemote());
   let containerRef: HTMLDivElement | undefined;

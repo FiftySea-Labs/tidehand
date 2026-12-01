@@ -40,7 +40,7 @@ function makeHarness() {
     while (Date.now() - start < timeoutMs) {
       const r = runtime.runs.get(runId);
       if (r && ['succeeded', 'failed', 'cancelled', 'interrupted'].includes(r.status)) return r;
-      await new Promise(resolve => setTimeout(resolve, 10));
+      await new Promise((resolve) => setTimeout(resolve, 10));
     }
     throw new Error(`Timed out waiting for run ${runId}`);
   };
@@ -48,10 +48,16 @@ function makeHarness() {
   const waitAttention = async (runId: string, timeoutMs = 3000) => {
     const start = Date.now();
     while (Date.now() - start < timeoutMs) {
-      const list = runtime.handlers['attention.list']({}) as Array<{ id: string; version: number; runId: string; status: string; details: Data }>;
-      const hit = list.find(item => item.runId === runId && (item.status === 'pending' || item.status === 'waiting'));
+      const list = runtime.handlers['attention.list']({}) as Array<{
+        id: string;
+        version: number;
+        runId: string;
+        status: string;
+        details: Data;
+      }>;
+      const hit = list.find((item) => item.runId === runId && (item.status === 'pending' || item.status === 'waiting'));
       if (hit) return hit;
-      await new Promise(resolve => setTimeout(resolve, 10));
+      await new Promise((resolve) => setTimeout(resolve, 10));
     }
     throw new Error(`Timed out waiting for attention on ${runId}`);
   };
@@ -68,7 +74,9 @@ function makeHarness() {
     store,
     runtime,
     domains,
-    setModel: (fn: (execution: Execution) => Promise<ExecutionResult>) => { modelHandler = fn; },
+    setModel: (fn: (execution: Execution) => Promise<ExecutionResult>) => {
+      modelHandler = fn;
+    },
     waitRun,
     waitAttention,
     cleanup,
@@ -114,7 +122,14 @@ test('shared flow-graph: typed answer specs, fail-closed validation, templates, 
     [{ id: 'draft', instruction: 'Write draft', required: true, kind: 'instruction' }],
     [],
     [
-      { op: 'add', ref: 'chk', kind: 'condition', title: 'Quality gate', instruction: 'Check score', conditionExpr: 'score >= 80' },
+      {
+        op: 'add',
+        ref: 'chk',
+        kind: 'condition',
+        title: 'Quality gate',
+        instruction: 'Check score',
+        conditionExpr: 'score >= 80',
+      },
       { op: 'add', ref: 'pub', kind: 'instruction', title: 'Publish', instruction: 'Publish final' },
       { op: 'connect', from: 'draft', to: 'chk' },
       { op: 'connect', from: 'chk', to: 'pub', branch: 'yes' },
@@ -142,10 +157,38 @@ test('Host DAG engine: parallel fan-out, multi-edge Join, deterministic zero-tok
       output: 'Final decision',
       executionMode: 'dag',
       steps: [
-        { id: 'fetch_a', title: 'Fetch A', kind: 'instruction', instruction: 'Analyze A', required: true, answerSpec: 'score_a: integer' },
-        { id: 'fetch_b', title: 'Fetch B', kind: 'instruction', instruction: 'Analyze B', required: true, answerSpec: 'score_b: integer' },
-        { id: 'join', title: 'Combine', kind: 'instruction', instruction: 'Combine {{score_a}} and {{score_b}}', required: true, answerSpec: 'total: integer' },
-        { id: 'gate', title: 'Threshold', kind: 'condition', instruction: 'Check total', conditionExpr: 'total >= 100', required: true },
+        {
+          id: 'fetch_a',
+          title: 'Fetch A',
+          kind: 'instruction',
+          instruction: 'Analyze A',
+          required: true,
+          answerSpec: 'score_a: integer',
+        },
+        {
+          id: 'fetch_b',
+          title: 'Fetch B',
+          kind: 'instruction',
+          instruction: 'Analyze B',
+          required: true,
+          answerSpec: 'score_b: integer',
+        },
+        {
+          id: 'join',
+          title: 'Combine',
+          kind: 'instruction',
+          instruction: 'Combine {{score_a}} and {{score_b}}',
+          required: true,
+          answerSpec: 'total: integer',
+        },
+        {
+          id: 'gate',
+          title: 'Threshold',
+          kind: 'condition',
+          instruction: 'Check total',
+          conditionExpr: 'total >= 100',
+          required: true,
+        },
         { id: 'yes_step', title: 'Ship', kind: 'instruction', instruction: 'Ship total {{total}}', required: true },
         { id: 'no_step', title: 'Hold', kind: 'instruction', instruction: 'Hold total {{total}}', required: true },
       ],
@@ -169,14 +212,14 @@ test('Host DAG engine: parallel fan-out, multi-edge Join, deterministic zero-tok
       maxInFlight = Math.max(maxInFlight, inFlight);
       try {
         if (stepId === 'fetch_a') {
-          await new Promise(resolve => setTimeout(resolve, 40));
+          await new Promise((resolve) => setTimeout(resolve, 40));
           fetchAAttempts += 1;
           // First try returns invalid float -> DAG runner must self-correct on retry!
           if (fetchAAttempts === 1) return { text: '{"score_a": 60.5}' };
           return { text: '{"score_a": 60}' };
         }
         if (stepId === 'fetch_b') {
-          await new Promise(resolve => setTimeout(resolve, 40));
+          await new Promise((resolve) => setTimeout(resolve, 40));
           return { text: '{"score_b": 55}' };
         }
         if (stepId === 'join') {
@@ -197,7 +240,9 @@ test('Host DAG engine: parallel fan-out, multi-edge Join, deterministic zero-tok
       }
     });
 
-    const started = h.domains.handlers['flows.start']({ flowId: flow.id, requestId: 'req-dag-par' }) as { runId: string };
+    const started = h.domains.handlers['flows.start']({ flowId: flow.id, requestId: 'req-dag-par' }) as {
+      runId: string;
+    };
     const done = await h.waitRun(started.runId);
     assert.equal(done.status, 'succeeded');
     assert.equal(maxInFlight, 2, 'fetch_a and fetch_b should execute concurrently');
@@ -223,9 +268,31 @@ test('Host DAG engine: controlled loop back-edge iterates until condition passes
       output: 'Polished draft',
       executionMode: 'dag',
       steps: [
-        { id: 'research', title: 'Research', kind: 'instruction', instruction: 'Collect facts', required: true, answerSpec: 'topic: text' },
-        { id: 'draft', title: 'Draft', kind: 'instruction', instruction: 'Draft about {{topic}}', required: true, answerSpec: 'score: integer', maxIterations: 4 },
-        { id: 'review', title: 'Review Gate', kind: 'condition', instruction: 'Check score', conditionExpr: 'score >= 90', required: true },
+        {
+          id: 'research',
+          title: 'Research',
+          kind: 'instruction',
+          instruction: 'Collect facts',
+          required: true,
+          answerSpec: 'topic: text',
+        },
+        {
+          id: 'draft',
+          title: 'Draft',
+          kind: 'instruction',
+          instruction: 'Draft about {{topic}}',
+          required: true,
+          answerSpec: 'score: integer',
+          maxIterations: 4,
+        },
+        {
+          id: 'review',
+          title: 'Review Gate',
+          kind: 'condition',
+          instruction: 'Check score',
+          conditionExpr: 'score >= 90',
+          required: true,
+        },
         { id: 'done', title: 'Finalize', kind: 'instruction', instruction: 'Publish score {{score}}', required: true },
       ],
       edges: [
@@ -256,7 +323,9 @@ test('Host DAG engine: controlled loop back-edge iterates until condition passes
       return { text: 'ok' };
     });
 
-    const r1Start = h.domains.handlers['flows.start']({ flowId: flow.id, requestId: 'req-loop-1' }) as { runId: string };
+    const r1Start = h.domains.handlers['flows.start']({ flowId: flow.id, requestId: 'req-loop-1' }) as {
+      runId: string;
+    };
     const r1 = await h.waitRun(r1Start.runId);
     assert.equal(r1.status, 'succeeded');
     assert.equal(researchCalls, 1);
@@ -290,7 +359,14 @@ test('Host DAG approval branching, paused guard, portable export secret refusal,
       output: 'Outcome',
       executionMode: 'dag',
       steps: [
-        { id: 'gate', title: 'Sign-off', kind: 'approval', instruction: 'Approve?', approvalPrompt: 'Approve release?', required: true },
+        {
+          id: 'gate',
+          title: 'Sign-off',
+          kind: 'approval',
+          instruction: 'Approve?',
+          approvalPrompt: 'Approve release?',
+          required: true,
+        },
         { id: 'deploy', title: 'Deploy', kind: 'instruction', instruction: 'Deploy now', required: true },
         { id: 'rollback', title: 'Rollback', kind: 'instruction', instruction: 'Notify cancelled', required: true },
       ],
@@ -307,7 +383,9 @@ test('Host DAG approval branching, paused guard, portable export secret refusal,
     });
 
     // Deny approval -> routes cleanly to 'no' branch ('rollback')!
-    const start = h.domains.handlers['flows.start']({ flowId: flow.id, requestId: 'req-dag-deny' }) as { runId: string };
+    const start = h.domains.handlers['flows.start']({ flowId: flow.id, requestId: 'req-dag-deny' }) as {
+      runId: string;
+    };
     const attn = await h.waitAttention(start.runId);
     h.runtime.handlers['attention.respond']({
       attentionId: attn.id,
@@ -423,7 +501,9 @@ test('CR regression fixes: loop object_call multi-iter, secret-key/binding impor
       return { text: 'Finalized cleanly at 94' };
     });
 
-    const botLoopStart = h.domains.handlers['flows.start']({ flowId: loopBotFlow.id, requestId: 'req-bot-loop' }) as { runId: string };
+    const botLoopStart = h.domains.handlers['flows.start']({ flowId: loopBotFlow.id, requestId: 'req-bot-loop' }) as {
+      runId: string;
+    };
     const botLoopDone = await h.waitRun(botLoopStart.runId);
     assert.equal(botLoopDone.status, 'succeeded');
     assert.equal(botCalls, 2);
@@ -431,7 +511,9 @@ test('CR regression fixes: loop object_call multi-iter, secret-key/binding impor
 
     const runEvents = h.runtime.runs.events(botLoopStart.runId, 0, 100);
     assert.ok(
-      runEvents.some(ev => ev.type === 'dag_steps' && Boolean((ev.payload.stepResults as Data | undefined)?.bot_step)),
+      runEvents.some(
+        (ev) => ev.type === 'dag_steps' && Boolean((ev.payload.stepResults as Data | undefined)?.bot_step),
+      ),
       'DAG execution must emit dag_steps events with live stepResults',
     );
 
@@ -443,7 +525,10 @@ test('CR regression fixes: loop object_call multi-iter, secret-key/binding impor
       executionMode: 'dag',
       steps: [{ id: 'orphan_bot', kind: 'object_call', instruction: 'Missing bot', required: true }],
     }) as { id: string };
-    const brokenStart = h.domains.handlers['flows.start']({ flowId: brokenBotStep.id, requestId: 'req-broken-bot' }) as { runId: string };
+    const brokenStart = h.domains.handlers['flows.start']({
+      flowId: brokenBotStep.id,
+      requestId: 'req-broken-bot',
+    }) as { runId: string };
     const brokenDone = await h.waitRun(brokenStart.runId);
     assert.equal(brokenDone.status, 'failed');
     assert.equal(brokenDone.error, 'FLOW_STEP_TARGET_BOT_REQUIRED');
@@ -455,7 +540,14 @@ test('CR regression fixes: loop object_call multi-iter, secret-key/binding impor
       output: 'done',
       executionMode: 'dag',
       steps: [
-        { id: 'c1', kind: 'condition', instruction: 'First check', conditionExpr: 'a = true', required: true, maxIterations: 3 },
+        {
+          id: 'c1',
+          kind: 'condition',
+          instruction: 'First check',
+          conditionExpr: 'a = true',
+          required: true,
+          maxIterations: 3,
+        },
         { id: 'c2', kind: 'condition', instruction: 'Second check', conditionExpr: 'b = true', required: true },
         { id: 'out', kind: 'instruction', instruction: 'Output', required: true },
       ],
@@ -468,19 +560,21 @@ test('CR regression fixes: loop object_call multi-iter, secret-key/binding impor
     assert.ok(multiCondFlow.id);
 
     assert.throws(
-      () => h.domains.handlers['flows.applyOps']({
-        flowId: multiCondFlow.id,
-        expectedVersion: multiCondFlow.version,
-        ops: [{ op: 'update', stepId: 'c1', patch: { id: 'renamed_c1' } }],
-      }),
+      () =>
+        h.domains.handlers['flows.applyOps']({
+          flowId: multiCondFlow.id,
+          expectedVersion: multiCondFlow.version,
+          ops: [{ op: 'update', stepId: 'c1', patch: { id: 'renamed_c1' } }],
+        }),
       (err: unknown) => err instanceof HostError && err.code === 'INVALID_FLOW_STEP',
     );
     assert.throws(
-      () => applyFlowGraphOps(
-        [{ id: 's1', kind: 'instruction', instruction: 'x', required: true }],
-        [],
-        [{ op: 'update', stepId: 's1', patch: { id: 'evil' } as unknown as Record<string, unknown> }],
-      ),
+      () =>
+        applyFlowGraphOps(
+          [{ id: 's1', kind: 'instruction', instruction: 'x', required: true }],
+          [],
+          [{ op: 'update', stepId: 's1', patch: { id: 'evil' } as unknown as Record<string, unknown> }],
+        ),
       /INVALID_FLOW_PATCH_KEY:id/,
     );
 
@@ -512,12 +606,25 @@ test('CR regression fixes: loop object_call multi-iter, secret-key/binding impor
         permissionPolicy: 'trusted',
         edges: [],
         steps: [
-          { id: 'bot_step', kind: 'object_call', targetBotId: 'nonexistent-bot-id', instruction: 'Review', required: true },
+          {
+            id: 'bot_step',
+            kind: 'object_call',
+            targetBotId: 'nonexistent-bot-id',
+            instruction: 'Review',
+            required: true,
+          },
         ],
       },
     };
     const importedCleaned = h.domains.handlers['flows.importFile']({ payload: tamperedImport }) as {
-      flow: { id: string; paused?: boolean; allowShell?: boolean; allowWorkspaceWrite?: boolean; permissionPolicy?: string; steps: Array<{ targetBotId?: string }> };
+      flow: {
+        id: string;
+        paused?: boolean;
+        allowShell?: boolean;
+        allowWorkspaceWrite?: boolean;
+        permissionPolicy?: string;
+        steps: Array<{ targetBotId?: string }>;
+      };
       pausedByDefault: boolean;
       warnings?: string[];
     };
@@ -530,9 +637,10 @@ test('CR regression fixes: loop object_call multi-iter, secret-key/binding impor
     assert.ok((importedCleaned.warnings?.length ?? 0) >= 3);
 
     assert.throws(
-      () => h.domains.handlers['flows.importFile']({
-        payload: { formatVersion: 1, flow: { ...exportedBotFlow.flow, rogueField: 'nope' } },
-      }),
+      () =>
+        h.domains.handlers['flows.importFile']({
+          payload: { formatVersion: 1, flow: { ...exportedBotFlow.flow, rogueField: 'nope' } },
+        }),
       (err: unknown) => err instanceof HostError && err.code === 'INVALID_FIELD',
     );
 
@@ -597,7 +705,11 @@ test('CR regression fixes: loop object_call multi-iter, secret-key/binding impor
       },
     });
     assert.equal(updateRes.updated, true);
-    const upgraded = h.domains.handlers['flows.get']({ flowId: legacyLinear.id }) as { executionMode?: string; edges?: unknown[]; version: number };
+    const upgraded = h.domains.handlers['flows.get']({ flowId: legacyLinear.id }) as {
+      executionMode?: string;
+      edges?: unknown[];
+      version: number;
+    };
     assert.equal(upgraded.executionMode, 'dag');
     assert.equal(upgraded.edges?.length, 1);
 
@@ -608,7 +720,10 @@ test('CR regression fixes: loop object_call multi-iter, secret-key/binding impor
       beforeSnapshot: recordedActions[0]?.beforeSnapshot,
       afterVersion: recordedActions[0]!.afterVersion,
     });
-    const reverted = h.domains.handlers['flows.get']({ flowId: legacyLinear.id }) as { executionMode?: string; edges?: unknown[] };
+    const reverted = h.domains.handlers['flows.get']({ flowId: legacyLinear.id }) as {
+      executionMode?: string;
+      edges?: unknown[];
+    };
     assert.equal(reverted.executionMode, undefined);
     assert.equal(reverted.edges, undefined);
   } finally {

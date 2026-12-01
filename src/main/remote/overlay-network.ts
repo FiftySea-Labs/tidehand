@@ -149,7 +149,9 @@ export function parseTailscaleStatusJson(raw: string): TailscaleStatusInfo | nul
     }
   }
 
-  const certDomains = Array.isArray(obj.CertDomains) ? obj.CertDomains.filter((d) => typeof d === 'string' && d.trim()) : [];
+  const certDomains = Array.isArray(obj.CertDomains)
+    ? obj.CertDomains.filter((d) => typeof d === 'string' && d.trim())
+    : [];
   const capMap =
     self?.CapMap && typeof self.CapMap === 'object' && !Array.isArray(self.CapMap)
       ? (self.CapMap as Record<string, unknown>)
@@ -286,9 +288,7 @@ export function buildOverlayDirectEndpoints(params: {
 
   return {
     tailscaleDetected,
-    ...(params.tailscale?.running && params.tailscale.dnsName
-      ? { tailscaleDnsName: params.tailscale.dnsName }
-      : {}),
+    ...(params.tailscale?.running && params.tailscale.dnsName ? { tailscaleDnsName: params.tailscale.dnsName } : {}),
     detectedEndpoints,
     customEndpoints,
     endpoints,

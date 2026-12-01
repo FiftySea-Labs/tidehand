@@ -5,12 +5,7 @@
  */
 
 import { contrastRatio, parseHexColor, relativeLuminance } from './appearance';
-import {
-  type CustomThemeDocumentV1,
-  type CustomThemeVariantAnchors,
-  mixRgb,
-  toHex,
-} from './custom-theme';
+import { type CustomThemeDocumentV1, type CustomThemeVariantAnchors, mixRgb, toHex } from './custom-theme';
 
 /**
  * Strips `//` line comments, `/* ... *\/` block comments, and trailing commas from JSONC text
@@ -19,7 +14,7 @@ import {
 export function stripJsoncComments(input: string): string {
   let out = '';
   let inString = false;
-  let escape = false;
+  let escaped = false;
   let i = 0;
 
   while (i < input.length) {
@@ -28,10 +23,10 @@ export function stripJsoncComments(input: string): string {
 
     if (inString) {
       out += ch;
-      if (escape) {
-        escape = false;
+      if (escaped) {
+        escaped = false;
       } else if (ch === '\\') {
-        escape = true;
+        escaped = true;
       } else if (ch === '"') {
         inString = false;
       }
@@ -143,10 +138,7 @@ export type VsCodeThemeConvertResult =
  * Converts a VSCode Color Theme JSON/JSONC file into a TideHand CustomThemeDocumentV1.
  * The resulting document is then validated and WCAG-calibrated by `custom-theme.ts`.
  */
-export function convertVsCodeThemeJson(
-  rawText: string,
-  fallbackName = 'VSCode Theme',
-): VsCodeThemeConvertResult {
+export function convertVsCodeThemeJson(rawText: string, fallbackName = 'VSCode Theme'): VsCodeThemeConvertResult {
   let parsed: unknown;
   try {
     parsed = JSON.parse(stripJsoncComments(rawText));
@@ -158,9 +150,8 @@ export function convertVsCodeThemeJson(
   }
 
   const colors = parsed.colors as Record<string, unknown>;
-  const rawName = typeof parsed.name === 'string' && parsed.name.trim()
-    ? parsed.name.trim().slice(0, 64)
-    : fallbackName;
+  const rawName =
+    typeof parsed.name === 'string' && parsed.name.trim() ? parsed.name.trim().slice(0, 64) : fallbackName;
 
   const declaredType = typeof parsed.type === 'string' ? parsed.type.trim().toLowerCase() : '';
   const probeSurface = parseFlexibleHex(colors['editor.background'], '#1e1e1e');
@@ -176,27 +167,28 @@ export function convertVsCodeThemeJson(
     polarity = 'dark';
   }
 
-  const defaults = polarity === 'light'
-    ? {
-        surface: '#ffffff',
-        sidebar: '#f5f3f0',
-        inspector: '#faf9f7',
-        text: '#181818',
-        muted: '#666666',
-        line: '#e4e2de',
-        accent: '#d9573f',
-        onAction: '#ffffff',
-      }
-    : {
-        surface: '#1c1b1a',
-        sidebar: '#171615',
-        inspector: '#21201e',
-        text: '#f2f0ec',
-        muted: '#9b9690',
-        line: '#33312e',
-        accent: '#e35a42',
-        onAction: '#ffffff',
-      };
+  const defaults =
+    polarity === 'light'
+      ? {
+          surface: '#ffffff',
+          sidebar: '#f5f3f0',
+          inspector: '#faf9f7',
+          text: '#181818',
+          muted: '#666666',
+          line: '#e4e2de',
+          accent: '#d9573f',
+          onAction: '#ffffff',
+        }
+      : {
+          surface: '#1c1b1a',
+          sidebar: '#171615',
+          inspector: '#21201e',
+          text: '#f2f0ec',
+          muted: '#9b9690',
+          line: '#33312e',
+          accent: '#e35a42',
+          onAction: '#ffffff',
+        };
 
   const surface = pickColor(colors, ['editor.background'], defaults.surface, defaults.surface);
   const sidebar = pickColor(
@@ -211,12 +203,7 @@ export function convertVsCodeThemeJson(
     surface,
     defaults.inspector,
   );
-  const text = pickColor(
-    colors,
-    ['editor.foreground', 'foreground'],
-    surface,
-    defaults.text,
-  );
+  const text = pickColor(colors, ['editor.foreground', 'foreground'], surface, defaults.text);
   const muted = pickColor(
     colors,
     ['descriptionForeground', 'editorLineNumber.foreground', 'tab.inactiveForeground'],
@@ -242,12 +229,7 @@ export function convertVsCodeThemeJson(
     accent,
   );
 
-  let onAction = pickColor(
-    colors,
-    ['button.foreground', 'activityBarBadge.foreground'],
-    action,
-    defaults.onAction,
-  );
+  let onAction = pickColor(colors, ['button.foreground', 'activityBarBadge.foreground'], action, defaults.onAction);
   // Ensure button foreground has readable contrast against action background.
   if (contrastRatio(action, onAction) < 4.5) {
     const whiteRatio = contrastRatio(action, '#ffffff');

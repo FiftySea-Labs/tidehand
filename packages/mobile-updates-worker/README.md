@@ -11,20 +11,22 @@ Zero-database, zero-egress-fee, read-only Expo Updates Protocol v1 server backed
 
 ## Routes
 
-| Route | Purpose | Cache TTL |
-| --- | --- | --- |
-| `GET /manifest` | Expo Updates Protocol v1 `multipart/mixed` signed manifest or `rollBackToEmbedded` directive (`204` when up to date) | Pointer 30s, Update 24h |
-| `GET /assets/<sha256>` | Immutable content-addressed JS bundle or static asset | 1 year (`immutable`) |
-| `GET /policy.json` | Optional static minimum-version & cold-update policy | 30s |
+| Route                  | Purpose                                                                                                              | Cache TTL               |
+| ---------------------- | -------------------------------------------------------------------------------------------------------------------- | ----------------------- |
+| `GET /manifest`        | Expo Updates Protocol v1 `multipart/mixed` signed manifest or `rollBackToEmbedded` directive (`204` when up to date) | Pointer 30s, Update 24h |
+| `GET /assets/<sha256>` | Immutable content-addressed JS bundle or static asset                                                                | 1 year (`immutable`)    |
+| `GET /policy.json`     | Optional static minimum-version & cold-update policy                                                                 | 30s                     |
 
 ## Self-Hosting Quickstart
 
 1. Generate an RSA-2048/3072 signing keypair and X.509 certificate:
+
    ```bash
    npx tsx scripts/mobile-ota.ts keygen --out-dir ./ota-keys
    ```
 2. Put `ota-cert.pem` in your mobile build via `TIDEHAND_MOBILE_OTA_CERT_PATH` and set `TIDEHAND_MOBILE_OTA_URL=https://updates.your-domain.com/manifest`.
 3. Create a private R2 bucket (`wrangler r2 bucket create tidehand-mobile-updates`) and deploy:
+
    ```bash
    cd packages/mobile-updates-worker && npx wrangler deploy
    ```

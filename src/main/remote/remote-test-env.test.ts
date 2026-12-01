@@ -141,7 +141,10 @@ test('AC-TEST-ENV-2: desktop test build switches between production and staging 
 
     // Official URL remapping leaves custom self-hosted URLs untouched.
     assert.equal(remapOfficialRelayUrl('https://relay.tidehand.app', 'staging'), 'https://relay-staging.tidehand.app');
-    assert.equal(remapOfficialRelayUrl('https://relay-staging.tidehand.app', 'production'), 'https://relay.tidehand.app');
+    assert.equal(
+      remapOfficialRelayUrl('https://relay-staging.tidehand.app', 'production'),
+      'https://relay.tidehand.app',
+    );
     assert.equal(remapOfficialRelayUrl('https://relay.example.com', 'staging'), 'https://relay.example.com');
   } finally {
     await service.close();

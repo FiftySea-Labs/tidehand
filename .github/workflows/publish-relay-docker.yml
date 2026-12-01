@@ -16,19 +16,19 @@ on:
     branches:
       - main
     tags:
-      - 'relay-v*'
-      - 'v*.*.*'
+      - "relay-v*"
+      - "v*.*.*"
     paths:
-      - 'packages/remote-relay/**'
-      - 'packages/remote-protocol/**'
-      - '.github/workflows/publish-relay-docker.yml'
-      - '.dockerignore'
+      - "packages/remote-relay/**"
+      - "packages/remote-protocol/**"
+      - ".github/workflows/publish-relay-docker.yml"
+      - ".dockerignore"
   pull_request:
     paths:
-      - 'packages/remote-relay/**'
-      - 'packages/remote-protocol/**'
-      - '.github/workflows/publish-relay-docker.yml'
-      - '.dockerignore'
+      - "packages/remote-relay/**"
+      - "packages/remote-protocol/**"
+      - ".github/workflows/publish-relay-docker.yml"
+      - ".dockerignore"
   workflow_dispatch:
     inputs:
       push:
@@ -39,7 +39,7 @@ on:
       tag:
         description: Optional custom version tag (e.g. v0.1.0 or 0.1.0)
         required: false
-        default: ''
+        default: ""
         type: string
       publish_latest:
         description: Also update the Docker Hub :latest tag (applies only when push=true)

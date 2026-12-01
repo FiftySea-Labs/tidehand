@@ -38,9 +38,15 @@ function makePngBuffer(width: number, height: number, extraPayloadBytes = 0): Bu
 function fakeSecrets(): Secrets {
   const map = new Map<string, string>();
   return {
-    async get(id) { return map.get(id); },
-    async set(id, value) { map.set(id, value); },
-    async remove(id) { map.delete(id); },
+    async get(id) {
+      return map.get(id);
+    },
+    async set(id, value) {
+      map.set(id, value);
+    },
+    async remove(id) {
+      map.delete(id);
+    },
   };
 }
 
@@ -68,7 +74,7 @@ test('ProtocolClient accepts >3.5 MiB inbound JSON-RPC frames and fails once on 
   const { child: childOk, stdout: stdoutOk } = createFakeChild();
   const clientOk = new ProtocolClient(childOk, 'jsonrpc');
   const received: Array<Record<string, unknown>> = [];
-  clientOk.notify = frame => received.push(frame);
+  clientOk.notify = (frame) => received.push(frame);
   const bigBase64 = 'A'.repeat(3_600_000);
   const line = JSON.stringify({ jsonrpc: '2.0', method: 'item/completed', params: { data: bigBase64 } }) + '\n';
   for (let offset = 0; offset < line.length; offset += 65_536) {
@@ -82,7 +88,7 @@ test('ProtocolClient accepts >3.5 MiB inbound JSON-RPC frames and fails once on 
   const { child: childOverflow, stdout: stdoutOverflow } = createFakeChild();
   const clientOverflow = new ProtocolClient(childOverflow, 'jsonrpc', { maxInboundFrame: 1024 });
   const failures: HostError[] = [];
-  clientOverflow.disconnect = err => failures.push(err);
+  clientOverflow.disconnect = (err) => failures.push(err);
   stdoutOverflow.write('{"jsonrpc":"2.0","method":"big","params":{"x":"' + 'B'.repeat(2048));
   stdoutOverflow.write('C'.repeat(2048));
   stdoutOverflow.write('"}}\n');
@@ -149,7 +155,7 @@ test('image-generation helpers parse all Codex item variants, dimensions, and en
   }
 });
 
-test('Codex imageGeneration streams generating placeholder, stages >3.5MB PNG, and persists onto assistant message', async t => {
+test('Codex imageGeneration streams generating placeholder, stages >3.5MB PNG, and persists onto assistant message', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'tidehand-codex-img-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
 
@@ -157,7 +163,9 @@ test('Codex imageGeneration streams generating placeholder, stages >3.5MB PNG, a
   const bigPngBase64 = makePngBuffer(1672, 941, 2_700_000).toString('base64');
   assert.ok(bigPngBase64.length > 3_500_000);
 
-  writeFileSync(fakeCli, `#!/usr/bin/env node
+  writeFileSync(
+    fakeCli,
+    `#!/usr/bin/env node
 import { createInterface } from 'node:readline';
 const rl = createInterface({ input: process.stdin });
 const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\\n');
@@ -216,7 +224,8 @@ rl.on('line', (line) => {
     }, 30);
   }
 });
-`);
+`,
+  );
   chmodSync(fakeCli, 0o755);
 
   const store = openWorkspace(dir);
@@ -224,7 +233,10 @@ rl.on('line', (line) => {
   const runtime = createRuntime(store);
   const domains = createDomains(store, runtime.runs, undefined, undefined, { root: dir });
   const processes = new ChildProcesses();
-  t.after(async () => { await processes.close(); await domains.close(); });
+  t.after(async () => {
+    await processes.close();
+    await domains.close();
+  });
 
   const localCodex = join(dir, 'local-codex');
   mkdirSync(localCodex, { recursive: true });
@@ -238,7 +250,7 @@ rl.on('line', (line) => {
   });
   runtime.configure(domains, models);
 
-  const conn = await models.handlers['models.connectLocalCodex']({}) as { id: string };
+  const conn = (await models.handlers['models.connectLocalCodex']({})) as { id: string };
 
   const bot = domains.handlers['bots.save']({
     name: 'Painter Bot',
@@ -281,7 +293,7 @@ rl.on('line', (line) => {
     sessionId: submitted.sessionId,
     limit: 20,
   }) as { items: Array<{ role: string; uiBlocks?: ImageGenerationUiBlock[] }> };
-  const assistant = page.items.find(m => m.role === 'assistant');
+  const assistant = page.items.find((m) => m.role === 'assistant');
   assert.equal(assistant?.uiBlocks?.[0]?.kind, 'image_generation');
   assert.equal(assistant?.uiBlocks?.[0]?.attachment?.id, block.attachment!.id);
 
@@ -292,7 +304,7 @@ rl.on('line', (line) => {
   assert.ok(readBack.dataUrl?.startsWith('data:image/png;base64,'));
 });
 
-test('incomplete image_generation uiBlock transitions to interrupted when run is cancelled', async t => {
+test('incomplete image_generation uiBlock transitions to interrupted when run is cancelled', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'tidehand-codex-img-abort-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
 
@@ -300,11 +312,15 @@ test('incomplete image_generation uiBlock transitions to interrupted when run is
   t.after(() => store.close());
   const runtime = createRuntime(store);
   const domains = createDomains(store, runtime.runs, undefined, undefined, { root: dir });
-  t.after(async () => { await domains.close(); });
+  t.after(async () => {
+    await domains.close();
+  });
 
   const bot = domains.handlers['bots.save']({ name: 'Abort Bot', role: 'Test' }) as { id: string };
   let cancelNow!: () => void;
-  const startedGenerating = new Promise<void>(resolve => { cancelNow = resolve; });
+  const startedGenerating = new Promise<void>((resolve) => {
+    cancelNow = resolve;
+  });
 
   runtime.configure(domains, {
     handlers: {},
@@ -340,7 +356,7 @@ test('incomplete image_generation uiBlock transitions to interrupted when run is
   assert.equal(block?.status, 'interrupted');
 });
 
-test('read_file allows Codex bundled .system skill docs while blocking auth.json and traversal', async t => {
+test('read_file allows Codex bundled .system skill docs while blocking auth.json and traversal', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'tidehand-codex-skill-read-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
 
@@ -356,7 +372,9 @@ test('read_file allows Codex bundled .system skill docs while blocking auth.json
   t.after(() => store.close());
   const runtime = createRuntime(store);
   const domains = createDomains(store, runtime.runs, undefined, undefined, { root: dir });
-  t.after(async () => { await domains.close(); });
+  t.after(async () => {
+    await domains.close();
+  });
 
   const bot = domains.handlers['bots.save']({ name: 'Skill Reader', role: 'Test' }) as { id: string };
   let readSkillResult: unknown;

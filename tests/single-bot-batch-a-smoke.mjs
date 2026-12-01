@@ -4,8 +4,10 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { _electron as electron } from 'playwright';
 
-const executable = resolve(process.env.TIDEHAND_APP_EXECUTABLE ?? 'out/TideHand-darwin-arm64/TideHand.app/Contents/MacOS/TideHand');
-const evidence = process.env.TIDEHAND_EVIDENCE ?? await mkdtemp(join(tmpdir(), 'tidehand-batch-a-evidence-'));
+const executable = resolve(
+  process.env.TIDEHAND_APP_EXECUTABLE ?? 'out/TideHand-darwin-arm64/TideHand.app/Contents/MacOS/TideHand',
+);
+const evidence = process.env.TIDEHAND_EVIDENCE ?? (await mkdtemp(join(tmpdir(), 'tidehand-batch-a-evidence-')));
 const profile = await mkdtemp(join(tmpdir(), 'tidehand-batch-a-profile-'));
 const workspaceDir = await mkdtemp(join(tmpdir(), 'tidehand-batch-a-ws-'));
 await mkdir(evidence, { recursive: true });
@@ -24,7 +26,7 @@ try {
   });
   const page = await desktop.firstWindow();
   page.setDefaultTimeout(15_000);
-  page.on('pageerror', err => errors.push(err.message));
+  page.on('pageerror', (err) => errors.push(err.message));
   await page.waitForFunction(() => !!window.tidehand?.invoke);
 
   const invoke = async (action, input = {}) => {
@@ -32,13 +34,20 @@ try {
     assert.equal(res.ok, true, `${action}: ${JSON.stringify(res)}`);
     return res.value;
   };
-  const go = async (path) => page.evaluate((p) => { location.hash = '/' + p; }, path);
-  const setPrefs = async (language, theme) => page.evaluate(([lang, th]) => {
-    localStorage.setItem('tidehand.preferences', JSON.stringify({ language: lang, theme: th }));
-    document.documentElement.lang = lang;
-    document.documentElement.dataset.theme = th === 'dark' ? 'dark' : 'light';
-    window.tidehand.setPresentation(lang, th);
-  }, [language, theme]);
+  const go = async (path) =>
+    page.evaluate((p) => {
+      location.hash = '/' + p;
+    }, path);
+  const setPrefs = async (language, theme) =>
+    page.evaluate(
+      ([lang, th]) => {
+        localStorage.setItem('tidehand.preferences', JSON.stringify({ language: lang, theme: th }));
+        document.documentElement.lang = lang;
+        document.documentElement.dataset.theme = th === 'dark' ? 'dark' : 'light';
+        window.tidehand.setPresentation(lang, th);
+      },
+      [language, theme],
+    );
 
   const shot = async (name, size) => {
     if (size) {
@@ -58,16 +67,16 @@ try {
     avatarColor: 'coral',
     workspacePath: workspaceDir,
     permissionPolicy: 'workspace_auto',
-    starterPrompts: [
-      '梳理今天的核心优先级',
-      '检查工作区最近的配置变更',
-      '起草本周发布回滚预案',
-    ],
+    starterPrompts: ['梳理今天的核心优先级', '检查工作区最近的配置变更', '起草本周发布回滚预案'],
   });
 
   // Seed essential + searchable memories for MemoryPanel verification
   await invoke('memory.save', { botId: bot.id, text: '回复保持极简中文，先给结论再给细节。', tier: 'essential' });
-  await invoke('memory.save', { botId: bot.id, text: '历史发布 checklist 存放在 docs/release-notes.md。', tier: 'searchable' });
+  await invoke('memory.save', {
+    botId: bot.id,
+    text: '历史发布 checklist 存放在 docs/release-notes.md。',
+    tier: 'searchable',
+  });
 
   // Screenshot 1: Empty conversation with Starter Prompts + MemoryPanel tiered budget (Light, Chinese)
   await setPrefs('zh-CN', 'light');
@@ -86,7 +95,11 @@ try {
   const db = new DatabaseSync(join(profile, 'workspace', 'workspace.sqlite'));
   const now = Date.now();
   const putRecord = (scope, id, body) => {
-    db.prepare('INSERT OR REPLACE INTO records (scope, id, body) VALUES (?, ?, ?)').run(scope, id, JSON.stringify(body));
+    db.prepare('INSERT OR REPLACE INTO records (scope, id, body) VALUES (?, ?, ?)').run(
+      scope,
+      id,
+      JSON.stringify(body),
+    );
   };
 
   const userMsgId = 'ba-msg-u1';
@@ -140,8 +153,24 @@ try {
     endedAt: now - 3000,
     text: 'done',
     steps: [
-      { id: 's1', kind: 'tool', name: 'edit_file', label: 'Edit README.md', status: 'confirmed', startedAt: now - 4500, endedAt: now - 4200 },
-      { id: 's2', kind: 'tool', name: 'write_file', label: 'Write config.json', status: 'confirmed', startedAt: now - 4100, endedAt: now - 3800 },
+      {
+        id: 's1',
+        kind: 'tool',
+        name: 'edit_file',
+        label: 'Edit README.md',
+        status: 'confirmed',
+        startedAt: now - 4500,
+        endedAt: now - 4200,
+      },
+      {
+        id: 's2',
+        kind: 'tool',
+        name: 'write_file',
+        label: 'Write config.json',
+        status: 'confirmed',
+        startedAt: now - 4100,
+        endedAt: now - 3800,
+      },
     ],
   });
   putRecord('bot_sessions', session.id, {
@@ -177,27 +206,45 @@ try {
   });
   const tcDir = join(profile, 'workspace', 'turn-changes', session.id);
   await mkdir(tcDir, { recursive: true });
-  await writeFile(join(tcDir, `${changeSetId}.json`), JSON.stringify({
-    version: 1,
-    reversibleFormat: 'exact-text-v1',
-    id: changeSetId,
-    botId: bot.id,
-    sessionId: session.id,
-    runId,
-    anchorMessageId: userMsgId,
-    cwd: workspaceDir,
-    unifiedDiff: `${unifiedReadme}\n${unifiedConfig}`,
-    files: [
-      {
-        path: 'README.md', status: 'modified', beforeExists: true, beforeText: '# TideHand\nInitial line\n',
-        afterExists: true, afterText: '# TideHand\nInitial line\nUpdated by BOT\n', additions: 1, deletions: 0, unifiedDiff: unifiedReadme,
-      },
-      {
-        path: 'config.json', status: 'added', beforeExists: false, beforeText: '',
-        afterExists: true, afterText: '{\n  "mode": "strict"\n}\n', additions: 3, deletions: 0, unifiedDiff: unifiedConfig,
-      },
-    ],
-  }), 'utf8');
+  await writeFile(
+    join(tcDir, `${changeSetId}.json`),
+    JSON.stringify({
+      version: 1,
+      reversibleFormat: 'exact-text-v1',
+      id: changeSetId,
+      botId: bot.id,
+      sessionId: session.id,
+      runId,
+      anchorMessageId: userMsgId,
+      cwd: workspaceDir,
+      unifiedDiff: `${unifiedReadme}\n${unifiedConfig}`,
+      files: [
+        {
+          path: 'README.md',
+          status: 'modified',
+          beforeExists: true,
+          beforeText: '# TideHand\nInitial line\n',
+          afterExists: true,
+          afterText: '# TideHand\nInitial line\nUpdated by BOT\n',
+          additions: 1,
+          deletions: 0,
+          unifiedDiff: unifiedReadme,
+        },
+        {
+          path: 'config.json',
+          status: 'added',
+          beforeExists: false,
+          beforeText: '',
+          afterExists: true,
+          afterText: '{\n  "mode": "strict"\n}\n',
+          additions: 3,
+          deletions: 0,
+          unifiedDiff: unifiedConfig,
+        },
+      ],
+    }),
+    'utf8',
+  );
   db.close();
 
   // Screenshot 2: TurnChangesCard + Steered user badge (Light)

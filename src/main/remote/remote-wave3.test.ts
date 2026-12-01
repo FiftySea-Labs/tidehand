@@ -56,7 +56,9 @@ async function connectMobileLan(params: {
   hostPubKey: Uint8Array;
   deviceId: string;
   deviceSeed: Uint8Array;
-  cert: Awaited<ReturnType<Awaited<ReturnType<ReturnType<typeof createHostIdentityService>['ensure']>>['signCertificate']>>;
+  cert: Awaited<
+    ReturnType<Awaited<ReturnType<ReturnType<typeof createHostIdentityService>['ensure']>>['signCertificate']>
+  >;
 }) {
   const ws = new WebSocket(params.wsUrl);
   await new Promise<void>((resolve, reject) => {
@@ -172,19 +174,43 @@ test('AC-M06-1, AC-M06-2 & AC-M06-3: master switch kills 2 active phones, single
     // Admit two devices A and B.
     const seedA = nobleCryptoProvider.randomBytes(32);
     const pubA = encodeBase64Url(nobleCryptoProvider.ed25519PublicKey(seedA));
-    const recA = service.devices.admitDevice({ deviceId: 'phone-a', name: 'iPhone A', platform: 'ios', publicKey: pubA });
+    const recA = service.devices.admitDevice({
+      deviceId: 'phone-a',
+      name: 'iPhone A',
+      platform: 'ios',
+      publicKey: pubA,
+    });
     const certA = await identity.signCertificate(recA.id, recA.publicKey, recA.authEpoch);
 
     const seedB = nobleCryptoProvider.randomBytes(32);
     const pubB = encodeBase64Url(nobleCryptoProvider.ed25519PublicKey(seedB));
-    const recB = service.devices.admitDevice({ deviceId: 'phone-b', name: 'Pixel B', platform: 'android', publicKey: pubB });
+    const recB = service.devices.admitDevice({
+      deviceId: 'phone-b',
+      name: 'Pixel B',
+      platform: 'android',
+      publicKey: pubB,
+    });
     const certB = await identity.signCertificate(recB.id, recB.publicKey, recB.authEpoch);
 
     const wsUrl = service.lanServer!.wsUrl;
 
     // Connect both phones concurrently.
-    const connA = await connectMobileLan({ wsUrl, hostId: identity.hostId, hostPubKey: identity.hostPubKey, deviceId: 'phone-a', deviceSeed: seedA, cert: certA });
-    const connB = await connectMobileLan({ wsUrl, hostId: identity.hostId, hostPubKey: identity.hostPubKey, deviceId: 'phone-b', deviceSeed: seedB, cert: certB });
+    const connA = await connectMobileLan({
+      wsUrl,
+      hostId: identity.hostId,
+      hostPubKey: identity.hostPubKey,
+      deviceId: 'phone-a',
+      deviceSeed: seedA,
+      cert: certA,
+    });
+    const connB = await connectMobileLan({
+      wsUrl,
+      hostId: identity.hostId,
+      hostPubKey: identity.hostPubKey,
+      deviceId: 'phone-b',
+      deviceSeed: seedB,
+      cert: certB,
+    });
 
     // AC-M06-3: active connection engages powerSaveBlocker.
     assert.equal(service.isKeepAwakeActive(), true);
@@ -201,13 +227,28 @@ test('AC-M06-1, AC-M06-2 & AC-M06-3: master switch kills 2 active phones, single
     assert.equal(connB.closedInfo.closed, false, 'phone B must stay online undisturbed');
 
     await assert.rejects(
-      () => connectMobileLan({ wsUrl, hostId: identity.hostId, hostPubKey: identity.hostPubKey, deviceId: 'phone-a', deviceSeed: seedA, cert: certA }),
+      () =>
+        connectMobileLan({
+          wsUrl,
+          hostId: identity.hostId,
+          hostPubKey: identity.hostPubKey,
+          deviceId: 'phone-a',
+          deviceSeed: seedA,
+          cert: certA,
+        }),
       /CLOSED_4401/,
     );
 
     // Re-enable A -> A can reconnect seamlessly.
     service.handlers['remote.setDeviceEnabled']({ deviceId: 'phone-a', enabled: true });
-    const connA2 = await connectMobileLan({ wsUrl, hostId: identity.hostId, hostPubKey: identity.hostPubKey, deviceId: 'phone-a', deviceSeed: seedA, cert: certA });
+    const connA2 = await connectMobileLan({
+      wsUrl,
+      hostId: identity.hostId,
+      hostPubKey: identity.hostPubKey,
+      deviceId: 'phone-a',
+      deviceSeed: seedA,
+      cert: certA,
+    });
     assert.equal(connA2.closedInfo.closed, false);
 
     // Revoke A -> A receives 4410 and cannot reconnect even with old cert.
@@ -217,9 +258,21 @@ test('AC-M06-1, AC-M06-2 & AC-M06-3: master switch kills 2 active phones, single
     assert.equal(connB.closedInfo.closed, false, 'phone B still untouched after A revoked');
 
     // Re-admit A as a fresh device so we can test AC-M06-1 with 2 active phones simultaneously.
-    const recA2 = service.devices.admitDevice({ deviceId: 'phone-a2', name: 'iPhone A2', platform: 'ios', publicKey: pubA });
+    const recA2 = service.devices.admitDevice({
+      deviceId: 'phone-a2',
+      name: 'iPhone A2',
+      platform: 'ios',
+      publicKey: pubA,
+    });
     const certA2 = await identity.signCertificate(recA2.id, recA2.publicKey, recA2.authEpoch);
-    const connA3 = await connectMobileLan({ wsUrl, hostId: identity.hostId, hostPubKey: identity.hostPubKey, deviceId: 'phone-a2', deviceSeed: seedA, cert: certA2 });
+    const connA3 = await connectMobileLan({
+      wsUrl,
+      hostId: identity.hostId,
+      hostPubKey: identity.hostPubKey,
+      deviceId: 'phone-a2',
+      deviceSeed: seedA,
+      cert: certA2,
+    });
 
     // AC-M06-1: Turning master switch OFF immediately disconnects BOTH active phones with REMOTE_DISABLED, stops LAN listener, and releases powerSaveBlocker.
     await service.handlers['remote.setEnabled']({ enabled: false });

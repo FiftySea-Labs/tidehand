@@ -1,8 +1,4 @@
-import {
-  isLoopbackHostname,
-  MIN_SUPPORTED_MOBILE_VERSION,
-  signBlindPushDispatch,
-} from '@tidehand/remote-protocol';
+import { isLoopbackHostname, MIN_SUPPORTED_MOBILE_VERSION, signBlindPushDispatch } from '@tidehand/remote-protocol';
 import { nodeCryptoProvider } from '@tidehand/remote-protocol/node';
 import { findAppCatalogEntry } from '../../shared/app-catalog';
 import { providerPreset } from '../../shared/provider-presets';
@@ -73,12 +69,17 @@ export type CoreSecrets = ReturnType<typeof createCoreSecrets>;
 export type ChannelCapableDomains = Domains & {
   setScheduleChangeHook?(fn: (scheduleId: string, exemptRunId?: string) => void): void;
   setScheduleRunNowHook?(fn: (scheduleId: string, requestId: string) => { id?: string; runId?: string }): void;
-  setCodexSearchDelegate?(fn: (query: string, signal: AbortSignal) => Promise<{
-    query: string;
-    provider: string;
-    answer?: string;
-    results: Array<{ title: string; url: string; snippet: string }>;
-  } | null>): void;
+  setCodexSearchDelegate?(
+    fn: (
+      query: string,
+      signal: AbortSignal,
+    ) => Promise<{
+      query: string;
+      provider: string;
+      answer?: string;
+      results: Array<{ title: string; url: string; snippet: string }>;
+    } | null>,
+  ): void;
   setSettingsBridge?(bridge: SettingsBridge): void;
   setChannelBridge?(bridge: ChannelBridge): void;
   setEngineeringCapabilities?(caps: EngineeringCapabilities): void;
@@ -264,15 +265,15 @@ export function createCoreHost(
         platform.showItemInFolder?.(filePath);
         return { saved: true, path: filePath };
       },
-      openPath: async targetPath => (platform.openPath ? platform.openPath(targetPath) : false),
-      openExternalUrl: async url => {
+      openPath: async (targetPath) => (platform.openPath ? platform.openPath(targetPath) : false),
+      openExternalUrl: async (url) => {
         const parsed = new URL(url);
         if (parsed.protocol !== 'https:') throw new HostError('LINK_NOT_ALLOWED');
         if (!platform.openExternalUrl) throw new HostError('ACTION_UNSUPPORTED');
         await platform.openExternalUrl(parsed.href);
         return true;
       },
-      copyToClipboard: text => (platform.copyToClipboard ? platform.copyToClipboard(text) : false),
+      copyToClipboard: (text) => (platform.copyToClipboard ? platform.copyToClipboard(text) : false),
       getEventLoopDelayMs: () => ({
         p50: Math.round(eventLoop.percentile(50) / 1e6),
         p95: Math.round(eventLoop.percentile(95) / 1e6),
@@ -328,11 +329,7 @@ export function createCoreHost(
       if (!platform.showSaveDialog) return { saved: false };
       const filePath = await platform.showSaveDialog({
         defaultPath: defaultFileName,
-        filters: [
-          format === 'json'
-            ? { name: 'JSON', extensions: ['json'] }
-            : { name: 'CSV', extensions: ['csv'] },
-        ],
+        filters: [format === 'json' ? { name: 'JSON', extensions: ['json'] } : { name: 'CSV', extensions: ['csv'] }],
       });
       if (!filePath) return { saved: false };
       await writeFile(filePath, content, { encoding: 'utf8', mode: 0o600 });
@@ -581,13 +578,14 @@ export function createCoreHost(
     adapters.diagnostics?.isPackaged === true && process.env.TIDEHAND_DISABLE_DEFAULT_RELAY !== '1';
   const resolvedDefaultRelayUrl = defaultRelayEnvUrl || (officialRelayAllowed ? DEFAULT_RELAY_HTTP_URL : undefined);
   const defaultRelayEnvToken = process.env.TIDEHAND_DEFAULT_RELAY_TOKEN?.trim();
-  const envRelayConfig = defaultRelayEnvUrl && defaultRelayEnvToken
-    ? {
-        httpUrl: defaultRelayEnvUrl,
-        wsUrl: defaultRelayEnvUrl.replace(/^http/i, 'ws').replace(/\/+$/, '') + '/v1/ws',
-        hostToken: defaultRelayEnvToken,
-      }
-    : undefined;
+  const envRelayConfig =
+    defaultRelayEnvUrl && defaultRelayEnvToken
+      ? {
+          httpUrl: defaultRelayEnvUrl,
+          wsUrl: defaultRelayEnvUrl.replace(/^http/i, 'ws').replace(/\/+$/, '') + '/v1/ws',
+          hostToken: defaultRelayEnvToken,
+        }
+      : undefined;
 
   const remoteGateway = createRemoteGateway({
     store,
@@ -608,7 +606,7 @@ export function createCoreHost(
       : undefined,
     getHostIdentity: getRemoteHostIdentity,
     getLanHints: () => remoteService?.getActiveLanHints() ?? [],
-    getOverlayHints: (policy) => (isOwnerPolicy(policy) ? remoteService?.getActiveOverlayHints() ?? [] : []),
+    getOverlayHints: (policy) => (isOwnerPolicy(policy) ? (remoteService?.getActiveOverlayHints() ?? []) : []),
     isEnabled: () => store.get<{ id: string; enabled?: boolean }>('remote_settings', 'remote-mobile')?.enabled === true,
     invokeHostAction: (action, input) => invoke(action, input),
     stageAttachmentBuffer: domains.stageAttachmentBuffer
@@ -675,7 +673,7 @@ export function createCoreHost(
     autoInstallSuppressed: adapters.updateHooks?.autoInstallSuppressed,
     officialMirrorUrl: adapters.updateHooks?.officialMirrorUrl,
     policyBaseUrl: adapters.updateHooks?.policyBaseUrl,
-    openExternalUrl: async url => {
+    openExternalUrl: async (url) => {
       const parsed = new URL(url);
       if (parsed.protocol !== 'https:') throw new HostError('LINK_NOT_ALLOWED');
       if (!platform.openExternalUrl) throw new HostError('ACTION_UNSUPPORTED');
@@ -690,14 +688,16 @@ export function createCoreHost(
       channels.onAttentionCreated(record);
       remoteEventBus.emitAttention('attention.created', record as unknown as Data);
       if (record.kind === 'approval' || record.kind === 'input') {
-        void remotePush.onAttentionCreated({
-          id: record.id,
-          runId: record.runId,
-          kind: record.kind,
-          details: (record.details ?? {}) as Data,
-        }).catch(error => {
-          remoteLog.warn('Failed to dispatch sealed attention push', { attentionId: record.id, error });
-        });
+        void remotePush
+          .onAttentionCreated({
+            id: record.id,
+            runId: record.runId,
+            kind: record.kind,
+            details: (record.details ?? {}) as Data,
+          })
+          .catch((error) => {
+            remoteLog.warn('Failed to dispatch sealed attention push', { attentionId: record.id, error });
+          });
       }
     },
     onSettled: (record) => {
@@ -714,7 +714,11 @@ export function createCoreHost(
     } else if (run.request.executor.kind === 'bot' && event.type === 'settled') {
       remoteEventBus.emitBotSessionsChanged(run.request.executor.id, run.request.target.sessionId);
     } else if (run.request.executor.kind === 'flow' && (event.type === 'started' || event.type === 'settled')) {
-      remoteEventBus.emitFlowsOverview('flow.run.changed', { flowId: run.request.executor.id, runId: run.id, status: run.status });
+      remoteEventBus.emitFlowsOverview('flow.run.changed', {
+        flowId: run.request.executor.id,
+        runId: run.id,
+        status: run.status,
+      });
     }
     if (event.type === 'started' || event.type === 'settled') {
       remoteService.reconcilePowerBlocker();
@@ -734,34 +738,43 @@ export function createCoreHost(
       });
     }
     channels.onRunSettled(run);
-    const flowRecord = run.request.executor.kind === 'flow'
-      ? store.get<{ id: string; name?: string; notifyPolicy?: FlowNotifyPolicy }>('flows', run.request.executor.id)
-      : undefined;
-    const botRecord = run.request.executor.kind === 'bot'
-      ? store.get<{ id: string; name?: string }>('bots', run.request.executor.id)
-      : undefined;
+    const flowRecord =
+      run.request.executor.kind === 'flow'
+        ? store.get<{ id: string; name?: string; notifyPolicy?: FlowNotifyPolicy }>('flows', run.request.executor.id)
+        : undefined;
+    const botRecord =
+      run.request.executor.kind === 'bot'
+        ? store.get<{ id: string; name?: string }>('bots', run.request.executor.id)
+        : undefined;
     const decision = evaluateRunNotification(run, flowRecord?.notifyPolicy);
     if (decision.deliver && (run.status === 'succeeded' || run.status === 'failed' || run.status === 'partial')) {
       const groupRecord = run.request.target.groupChatId
         ? store.get<{ id: string; name?: string }>('group_chats', run.request.target.groupChatId)
         : undefined;
-      const entityName = groupRecord?.name || flowRecord?.name || botRecord?.name || (run.request.executor.kind === 'flow' ? 'Flow' : 'BOT');
-      const failureText = run.status === 'failed' && typeof run.error === 'string' && run.error.trim()
-        ? run.error.trim().slice(0, 180)
-        : undefined;
-      void remotePush.onRunSettled({
-        runId: run.id,
-        sessionId: run.request.target.sessionId,
-        groupChatId: run.request.target.groupChatId,
-        groupSessionId: run.request.target.groupSessionId,
-        groupRoundId: run.request.target.groupRoundId,
-        entityName,
-        status: run.status,
-        summary: typeof run.text === 'string' && run.text.trim() ? run.text.trim().slice(0, 180) : failureText,
-        noUpdate: run.noUpdate === true,
-      }).catch(error => {
-        remoteLog.warn('Failed to dispatch sealed run push', { runId: run.id, error });
-      });
+      const entityName =
+        groupRecord?.name ||
+        flowRecord?.name ||
+        botRecord?.name ||
+        (run.request.executor.kind === 'flow' ? 'Flow' : 'BOT');
+      const failureText =
+        run.status === 'failed' && typeof run.error === 'string' && run.error.trim()
+          ? run.error.trim().slice(0, 180)
+          : undefined;
+      void remotePush
+        .onRunSettled({
+          runId: run.id,
+          sessionId: run.request.target.sessionId,
+          groupChatId: run.request.target.groupChatId,
+          groupSessionId: run.request.target.groupSessionId,
+          groupRoundId: run.request.target.groupRoundId,
+          entityName,
+          status: run.status,
+          summary: typeof run.text === 'string' && run.text.trim() ? run.text.trim().slice(0, 180) : failureText,
+          noUpdate: run.noUpdate === true,
+        })
+        .catch((error) => {
+          remoteLog.warn('Failed to dispatch sealed run push', { runId: run.id, error });
+        });
     }
   });
 
@@ -776,8 +789,10 @@ export function createCoreHost(
 
   const scheduler = createScheduler(store, runtime, domains);
   domains.setScheduleChangeHook?.((scheduleId, exemptRunId) => scheduler.onExternalChange(scheduleId, exemptRunId));
-  domains.setScheduleRunNowHook?.((scheduleId, requestId) =>
-    scheduler.handlers['schedules.runNow']({ scheduleId, requestId }) as { id?: string; runId?: string });
+  domains.setScheduleRunNowHook?.(
+    (scheduleId, requestId) =>
+      scheduler.handlers['schedules.runNow']({ scheduleId, requestId }) as { id?: string; runId?: string },
+  );
   const artifacts = createArtifacts(root, store);
 
   settings = createCoreSettings(root, store, () => awake, navigate, {
@@ -796,8 +811,12 @@ export function createCoreHost(
     ...(adapters.appearance
       ? {
           getAppearance: () => adapters.appearance!.getSnapshot(),
-          updateAppearance: (patch) => adapters.appearance!.handlers['appearance.update']({ patch }) as ReturnType<AppearanceService['getSnapshot']>,
-          resetAppearance: () => adapters.appearance!.handlers['appearance.reset']({}) as ReturnType<AppearanceService['getSnapshot']>,
+          updateAppearance: (patch) =>
+            adapters.appearance!.handlers['appearance.update']({ patch }) as ReturnType<
+              AppearanceService['getSnapshot']
+            >,
+          resetAppearance: () =>
+            adapters.appearance!.handlers['appearance.reset']({}) as ReturnType<AppearanceService['getSnapshot']>,
         }
       : {}),
     getDesktopSettings: () => settings.snapshot(),
@@ -809,14 +828,14 @@ export function createCoreHost(
     listModelsRedacted: (): RedactedModelSummary => {
       const raw = (models.handlers['models.list']?.({}) ?? {}) as Data;
       const connections = Array.isArray(raw.connections)
-        ? (raw.connections as Data[]).map(conn => ({
+        ? (raw.connections as Data[]).map((conn) => ({
             id: String(conn.id ?? ''),
             name: String(conn.name ?? ''),
             provider: String(conn.provider ?? ''),
             ...(typeof conn.harness === 'string' ? { harness: conn.harness } : {}),
             enabled: conn.enabled !== false,
             models: Array.isArray(conn.models)
-              ? (conn.models as Data[]).slice(0, 50).map(m => ({
+              ? (conn.models as Data[]).slice(0, 50).map((m) => ({
                   id: String(m.id ?? ''),
                   ...(typeof m.name === 'string' ? { name: m.name } : {}),
                 }))
@@ -824,15 +843,16 @@ export function createCoreHost(
           }))
         : [];
       const routes = Array.isArray(raw.routes)
-        ? (raw.routes as Data[]).map(route => ({
+        ? (raw.routes as Data[]).map((route) => ({
             id: String(route.id ?? ''),
             name: String(route.name ?? ''),
             kind: String(route.kind ?? 'modelRoute'),
           }))
         : [];
-      const defaultSelection = raw.defaultSelection && typeof raw.defaultSelection === 'object'
-        ? (raw.defaultSelection as RedactedModelSummary['defaultSelection'])
-        : undefined;
+      const defaultSelection =
+        raw.defaultSelection && typeof raw.defaultSelection === 'object'
+          ? (raw.defaultSelection as RedactedModelSummary['defaultSelection'])
+          : undefined;
       return { connections, routes, ...(defaultSelection ? { defaultSelection } : {}) };
     },
   });
@@ -848,274 +868,284 @@ export function createCoreHost(
     pendingLoginUrls.set(url, { expiresAt: now + (kind === 'mcp' ? 600_000 : 300_000), kind });
   }
   async function login(input: Data) {
-    const result = await models.handlers['models.login']?.(input) as Data | undefined;
+    const result = (await models.handlers['models.login']?.(input)) as Data | undefined;
     rememberExternalAuthUrl(result?.authUrl, 'model');
     return result;
   }
   async function startOAuth(input: Data) {
-    const result = await models.handlers['models.startOAuth']?.(input) as Data | undefined;
+    const result = (await models.handlers['models.startOAuth']?.(input)) as Data | undefined;
     rememberExternalAuthUrl(result?.authUrl, 'model');
     rememberExternalAuthUrl(result?.verificationUrl, 'model');
     return result;
   }
   async function oauthStatus(input: Data) {
-    const result = await models.handlers['models.oauthStatus']?.(input) as Data | undefined;
+    const result = (await models.handlers['models.oauthStatus']?.(input)) as Data | undefined;
     rememberExternalAuthUrl(result?.authUrl, 'model');
     rememberExternalAuthUrl(result?.verificationUrl, 'model');
     return result;
   }
   async function startMcpOAuth(input: Data) {
-    const result = await domains.handlers['tools.oauthStart']?.(input) as Data | undefined;
+    const result = (await domains.handlers['tools.oauthStart']?.(input)) as Data | undefined;
     rememberExternalAuthUrl(result?.authorizeUrl, 'mcp');
     return result;
   }
 
-  invoke = createActions({
-    ...runtime.handlers,
-    ...domains.handlers,
-    ...sideQuestion.handlers,
-    ...dictation.handlers,
-    ...channels.handlers,
-    ...localApi.handlers,
-    ...remoteService.handlers,
-    ...updates.handlers,
-    ...models.handlers,
-    ...usage.handlers,
-    ...diagnostics.handlers,
-    'models.previewProviderImport': providerImport.preview,
-    'models.commitProviderImport': providerImport.save,
-    'models.cancelProviderImport': providerImport.cancel,
-    ...scheduler.handlers,
-    ...settings.handlers,
-    ...(adapters.appearance?.handlers ?? {}),
-    'settings.get': input => ({ ...settings.handlers['settings.get'](input) as Data, recoveryPending }),
-    'models.login': login,
-    'models.startOAuth': startOAuth,
-    'models.oauthStatus': oauthStatus,
-    'tools.oauthStart': startMcpOAuth,
-    'apps.openDocs': async input => {
-      const link = typeof input.id === 'string' ? findAppCatalogEntry(input.id)?.docsUrl : undefined;
-      if (!link || new URL(link).protocol !== 'https:') throw new HostError('LINK_NOT_ALLOWED');
-      if (!platform.openExternalUrl) throw new HostError('ACTION_UNSUPPORTED');
-      await platform.openExternalUrl(link);
-    },
-    'apps.openMacAutomation': async () => {
-      if (process.platform !== 'darwin' || !platform.openExternalUrl) throw new HostError('ACTION_UNSUPPORTED');
-      await platform.openExternalUrl('x-apple.systempreferences:com.apple.preference.security?Privacy_Automation');
-      return { opened: true };
-    },
-    'apps.openMacPrivacy': async input => {
-      if (process.platform !== 'darwin' || !platform.openExternalUrl) throw new HostError('ACTION_UNSUPPORTED');
-      const area = typeof input.area === 'string' ? input.area : 'automation';
-      const paneMap: Record<string, string> = {
-        automation: 'Privacy_Automation',
-        screen: 'Privacy_ScreenCapture',
-        accessibility: 'Privacy_Accessibility',
-        microphone: 'Privacy_Microphone',
-      };
-      const pane = paneMap[area];
-      if (!pane) throw new HostError('INVALID_FIELD', { field: 'area' });
-      await platform.openExternalUrl(`x-apple.systempreferences:com.apple.preference.security?${pane}`);
-      return { opened: true, area };
-    },
-    'models.openProviderDocs': async input => {
-      const link = typeof input.id === 'string' ? providerPreset(input.id)?.docsUrl : undefined;
-      if (!link || new URL(link).protocol !== 'https:') throw new HostError('LINK_NOT_ALLOWED');
-      if (!platform.openExternalUrl) throw new HostError('ACTION_UNSUPPORTED');
-      await platform.openExternalUrl(link);
-    },
-    'links.open': async input => {
-      const entry = typeof input.url === 'string' ? pendingLoginUrls.get(input.url) : undefined;
-      if (!entry || entry.expiresAt <= Date.now()) {
-        throw new HostError('LINK_NOT_ALLOWED');
-      }
-      const url = new URL(input.url as string);
-      if (entry.kind === 'mcp') {
-        const loopback = url.hostname === '127.0.0.1' || url.hostname === 'localhost';
-        if (url.username || url.password || (url.protocol !== 'https:' && !(url.protocol === 'http:' && loopback))) {
+  invoke = createActions(
+    {
+      ...runtime.handlers,
+      ...domains.handlers,
+      ...sideQuestion.handlers,
+      ...dictation.handlers,
+      ...channels.handlers,
+      ...localApi.handlers,
+      ...remoteService.handlers,
+      ...updates.handlers,
+      ...models.handlers,
+      ...usage.handlers,
+      ...diagnostics.handlers,
+      'models.previewProviderImport': providerImport.preview,
+      'models.commitProviderImport': providerImport.save,
+      'models.cancelProviderImport': providerImport.cancel,
+      ...scheduler.handlers,
+      ...settings.handlers,
+      ...(adapters.appearance?.handlers ?? {}),
+      'settings.get': (input) => ({ ...(settings.handlers['settings.get'](input) as Data), recoveryPending }),
+      'models.login': login,
+      'models.startOAuth': startOAuth,
+      'models.oauthStatus': oauthStatus,
+      'tools.oauthStart': startMcpOAuth,
+      'apps.openDocs': async (input) => {
+        const link = typeof input.id === 'string' ? findAppCatalogEntry(input.id)?.docsUrl : undefined;
+        if (!link || new URL(link).protocol !== 'https:') throw new HostError('LINK_NOT_ALLOWED');
+        if (!platform.openExternalUrl) throw new HostError('ACTION_UNSUPPORTED');
+        await platform.openExternalUrl(link);
+      },
+      'apps.openMacAutomation': async () => {
+        if (process.platform !== 'darwin' || !platform.openExternalUrl) throw new HostError('ACTION_UNSUPPORTED');
+        await platform.openExternalUrl('x-apple.systempreferences:com.apple.preference.security?Privacy_Automation');
+        return { opened: true };
+      },
+      'apps.openMacPrivacy': async (input) => {
+        if (process.platform !== 'darwin' || !platform.openExternalUrl) throw new HostError('ACTION_UNSUPPORTED');
+        const area = typeof input.area === 'string' ? input.area : 'automation';
+        const paneMap: Record<string, string> = {
+          automation: 'Privacy_Automation',
+          screen: 'Privacy_ScreenCapture',
+          accessibility: 'Privacy_Accessibility',
+          microphone: 'Privacy_Microphone',
+        };
+        const pane = paneMap[area];
+        if (!pane) throw new HostError('INVALID_FIELD', { field: 'area' });
+        await platform.openExternalUrl(`x-apple.systempreferences:com.apple.preference.security?${pane}`);
+        return { opened: true, area };
+      },
+      'models.openProviderDocs': async (input) => {
+        const link = typeof input.id === 'string' ? providerPreset(input.id)?.docsUrl : undefined;
+        if (!link || new URL(link).protocol !== 'https:') throw new HostError('LINK_NOT_ALLOWED');
+        if (!platform.openExternalUrl) throw new HostError('ACTION_UNSUPPORTED');
+        await platform.openExternalUrl(link);
+      },
+      'links.open': async (input) => {
+        const entry = typeof input.url === 'string' ? pendingLoginUrls.get(input.url) : undefined;
+        if (!entry || entry.expiresAt <= Date.now()) {
           throw new HostError('LINK_NOT_ALLOWED');
         }
-      } else if (url.protocol !== 'https:' || url.port || url.username || url.password ||
-          !oauthAllowedHosts.has(url.hostname)) {
-        throw new HostError('LINK_NOT_ALLOWED');
-      }
-      if (!platform.openExternalUrl) throw new HostError('ACTION_UNSUPPORTED');
-      await platform.openExternalUrl(url.href);
-    },
-    'settings.diagnostics': () => ({
-      version: process.versions.electron ?? 'headless',
-      node: process.versions.node,
-      architecture: process.arch,
-      eventLoopP95Ms: Math.round(eventLoop.percentile(95) / 1e6),
-      eventLoopMaxMs: Math.round(eventLoop.max / 1e6),
-    }),
-    'files.select': async input => {
-      if (!platform.showOpenDialog) throw new HostError('ACTION_UNSUPPORTED');
-      const paths = await platform.showOpenDialog({
-        kind: input.kind === 'directory' ? 'directory' : 'file',
-      });
-      return paths?.[0];
-    },
-    'bots.revealWorkspace': async input => {
-      if (!platform.openPath) throw new HostError('ACTION_UNSUPPORTED');
-      if (typeof input.botId !== 'string' || !input.botId.trim()) throw new HostError('INVALID_INPUT');
-      const bot = store.get<{ id: string; workspacePath?: string }>('bots', input.botId.trim());
-      if (!bot) throw new HostError('BOT_NOT_FOUND');
-      if (!bot.workspacePath) throw new HostError('WORKSPACE_NOT_BOUND');
-      const { existsSync, statSync } = await import('node:fs');
-      if (!existsSync(bot.workspacePath) || !statSync(bot.workspacePath).isDirectory()) {
-        throw new HostError('INVALID_DIRECTORY');
-      }
-      await platform.openPath(bot.workspacePath);
-      return { revealed: true };
-    },
-    'files.selectMultiple': async () => {
-      if (!platform.showOpenDialog) throw new HostError('ACTION_UNSUPPORTED');
-      return (await platform.showOpenDialog({ kind: 'file', multiSelections: true })) ?? [];
-    },
-    'files.saveText': async input => {
-      if (!platform.showSaveDialog) throw new HostError('ACTION_UNSUPPORTED');
-      const rawName = typeof input.defaultName === 'string' ? input.defaultName : 'export.md';
-      const safeName = rawName.replace(/[\/\\\0]/g, '_').slice(0, 120) || 'export.md';
-      const content = typeof input.content === 'string' ? input.content : '';
-      if (Buffer.byteLength(content, 'utf8') > 20_000_000) throw new HostError('FILE_TOO_LARGE');
-      const filePath = await platform.showSaveDialog({ defaultPath: safeName });
-      if (!filePath) return { saved: false };
-      await writeFile(filePath, content, { encoding: 'utf8', mode: 0o600 });
-      return { saved: true, path: filePath };
-    },
-    'mcpApps.registerView': input => {
-      if (typeof input.html !== 'string') throw new HostError('MCP_RESOURCE_UNAVAILABLE');
-      return registerMcpAppView(input.html);
-    },
-    'artifactSandbox.registerView': input => {
-      if (typeof input.html !== 'string') throw new HostError('ARTIFACT_UNAVAILABLE');
-      const themeCss = typeof input.themeCss === 'string' ? input.themeCss : undefined;
-      return registerArtifactView(input.html, themeCss);
-    },
-    'artifactSandbox.openLink': async input => {
-      if (typeof input.url !== 'string') throw new HostError('LINK_NOT_ALLOWED');
-      let parsed: URL;
-      try {
-        parsed = new URL(input.url);
-      } catch {
-        throw new HostError('LINK_NOT_ALLOWED');
-      }
-      if ((parsed.protocol !== 'https:' && parsed.protocol !== 'http:') || parsed.username || parsed.password) {
-        throw new HostError('LINK_NOT_ALLOWED');
-      }
-      if (!platform.openExternalUrl) throw new HostError('ACTION_UNSUPPORTED');
-      await platform.openExternalUrl(parsed.href);
-      return { opened: true };
-    },
-    'mcpApps.openLink': async input => {
-      if (typeof input.url !== 'string') throw new HostError('LINK_NOT_ALLOWED');
-      let parsed: URL;
-      try {
-        parsed = new URL(input.url);
-      } catch {
-        throw new HostError('LINK_NOT_ALLOWED');
-      }
-      if ((parsed.protocol !== 'https:' && parsed.protocol !== 'http:') || parsed.username || parsed.password) {
-        throw new HostError('LINK_NOT_ALLOWED');
-      }
-      if (!platform.openExternalUrl) throw new HostError('ACTION_UNSUPPORTED');
-      await platform.openExternalUrl(parsed.href);
-      return { opened: true };
-    },
-    'attachments.reveal': async input => {
-      if (!platform.showItemInFolder) throw new HostError('ACTION_UNSUPPORTED');
-      if (typeof input.attachmentId !== 'string') throw new HostError('INVALID_INPUT');
-      let owner: ObjectRef | string | undefined;
-      if (input.owner && typeof input.owner === 'object' && !Array.isArray(input.owner)) {
-        const raw = input.owner as Data;
-        if ((raw.kind === 'bot' || raw.kind === 'flow') && typeof raw.id === 'string') {
-          owner = { kind: raw.kind, id: raw.id };
+        const url = new URL(input.url as string);
+        if (entry.kind === 'mcp') {
+          const loopback = url.hostname === '127.0.0.1' || url.hostname === 'localhost';
+          if (url.username || url.password || (url.protocol !== 'https:' && !(url.protocol === 'http:' && loopback))) {
+            throw new HostError('LINK_NOT_ALLOWED');
+          }
+        } else if (
+          url.protocol !== 'https:' ||
+          url.port ||
+          url.username ||
+          url.password ||
+          !oauthAllowedHosts.has(url.hostname)
+        ) {
+          throw new HostError('LINK_NOT_ALLOWED');
         }
-      } else if (typeof input.botId === 'string') {
-        owner = input.botId;
-      }
-      if (!owner) throw new HostError('INVALID_INPUT');
-      const resolved = domains.attachmentPath?.(owner, input.attachmentId);
-      if (!resolved?.path) throw new HostError('ATTACHMENT_UNAVAILABLE');
-      platform.showItemInFolder(resolved.path);
-      return { revealed: true };
-    },
-    'artifacts.list': input => {
-      if (typeof input.runId !== 'string' || !runtime.runs.get(input.runId)) throw new HostError('NOT_FOUND');
-      return store.list('artifacts').filter(artifact => artifact.runId === input.runId);
-    },
-    'artifacts.read': input => {
-      if (typeof input.artifactId !== 'string' || typeof input.runId !== 'string' || !runtime.runs.get(input.runId)) {
-        throw new HostError('INVALID_INPUT');
-      }
-      const { artifact, bytes } = artifacts.read(input.artifactId, input.runId);
-      const { kind, mimeType, dangerous } = classifyAttachment(artifact.name);
-      const meta = {
-        id: artifact.id,
-        botId: '',
-        runId: artifact.runId,
-        name: artifact.name,
-        mimeType,
-        bytes: artifact.bytes,
-        kind,
-        ...(dangerous ? { dangerous: true } : {}),
-        sha256: artifact.sha256,
-        createdAt: Date.now(),
-      };
-      const maxTextPreview = 128_000;
-      const maxBinaryPreview = 15 * 1024 * 1024;
-      if (kind === 'text') {
-        const truncated = bytes.length > maxTextPreview;
-        return {
-          meta,
-          text: bytes.subarray(0, maxTextPreview).toString('utf8'),
-          truncated,
+        if (!platform.openExternalUrl) throw new HostError('ACTION_UNSUPPORTED');
+        await platform.openExternalUrl(url.href);
+      },
+      'settings.diagnostics': () => ({
+        version: process.versions.electron ?? 'headless',
+        node: process.versions.node,
+        architecture: process.arch,
+        eventLoopP95Ms: Math.round(eventLoop.percentile(95) / 1e6),
+        eventLoopMaxMs: Math.round(eventLoop.max / 1e6),
+      }),
+      'files.select': async (input) => {
+        if (!platform.showOpenDialog) throw new HostError('ACTION_UNSUPPORTED');
+        const paths = await platform.showOpenDialog({
+          kind: input.kind === 'directory' ? 'directory' : 'file',
+        });
+        return paths?.[0];
+      },
+      'bots.revealWorkspace': async (input) => {
+        if (!platform.openPath) throw new HostError('ACTION_UNSUPPORTED');
+        if (typeof input.botId !== 'string' || !input.botId.trim()) throw new HostError('INVALID_INPUT');
+        const bot = store.get<{ id: string; workspacePath?: string }>('bots', input.botId.trim());
+        if (!bot) throw new HostError('BOT_NOT_FOUND');
+        if (!bot.workspacePath) throw new HostError('WORKSPACE_NOT_BOUND');
+        const { existsSync, statSync } = await import('node:fs');
+        if (!existsSync(bot.workspacePath) || !statSync(bot.workspacePath).isDirectory()) {
+          throw new HostError('INVALID_DIRECTORY');
+        }
+        await platform.openPath(bot.workspacePath);
+        return { revealed: true };
+      },
+      'files.selectMultiple': async () => {
+        if (!platform.showOpenDialog) throw new HostError('ACTION_UNSUPPORTED');
+        return (await platform.showOpenDialog({ kind: 'file', multiSelections: true })) ?? [];
+      },
+      'files.saveText': async (input) => {
+        if (!platform.showSaveDialog) throw new HostError('ACTION_UNSUPPORTED');
+        const rawName = typeof input.defaultName === 'string' ? input.defaultName : 'export.md';
+        const safeName = rawName.replace(/[\/\\\0]/g, '_').slice(0, 120) || 'export.md';
+        const content = typeof input.content === 'string' ? input.content : '';
+        if (Buffer.byteLength(content, 'utf8') > 20_000_000) throw new HostError('FILE_TOO_LARGE');
+        const filePath = await platform.showSaveDialog({ defaultPath: safeName });
+        if (!filePath) return { saved: false };
+        await writeFile(filePath, content, { encoding: 'utf8', mode: 0o600 });
+        return { saved: true, path: filePath };
+      },
+      'mcpApps.registerView': (input) => {
+        if (typeof input.html !== 'string') throw new HostError('MCP_RESOURCE_UNAVAILABLE');
+        return registerMcpAppView(input.html);
+      },
+      'artifactSandbox.registerView': (input) => {
+        if (typeof input.html !== 'string') throw new HostError('ARTIFACT_UNAVAILABLE');
+        const themeCss = typeof input.themeCss === 'string' ? input.themeCss : undefined;
+        return registerArtifactView(input.html, themeCss);
+      },
+      'artifactSandbox.openLink': async (input) => {
+        if (typeof input.url !== 'string') throw new HostError('LINK_NOT_ALLOWED');
+        let parsed: URL;
+        try {
+          parsed = new URL(input.url);
+        } catch {
+          throw new HostError('LINK_NOT_ALLOWED');
+        }
+        if ((parsed.protocol !== 'https:' && parsed.protocol !== 'http:') || parsed.username || parsed.password) {
+          throw new HostError('LINK_NOT_ALLOWED');
+        }
+        if (!platform.openExternalUrl) throw new HostError('ACTION_UNSUPPORTED');
+        await platform.openExternalUrl(parsed.href);
+        return { opened: true };
+      },
+      'mcpApps.openLink': async (input) => {
+        if (typeof input.url !== 'string') throw new HostError('LINK_NOT_ALLOWED');
+        let parsed: URL;
+        try {
+          parsed = new URL(input.url);
+        } catch {
+          throw new HostError('LINK_NOT_ALLOWED');
+        }
+        if ((parsed.protocol !== 'https:' && parsed.protocol !== 'http:') || parsed.username || parsed.password) {
+          throw new HostError('LINK_NOT_ALLOWED');
+        }
+        if (!platform.openExternalUrl) throw new HostError('ACTION_UNSUPPORTED');
+        await platform.openExternalUrl(parsed.href);
+        return { opened: true };
+      },
+      'attachments.reveal': async (input) => {
+        if (!platform.showItemInFolder) throw new HostError('ACTION_UNSUPPORTED');
+        if (typeof input.attachmentId !== 'string') throw new HostError('INVALID_INPUT');
+        let owner: ObjectRef | string | undefined;
+        if (input.owner && typeof input.owner === 'object' && !Array.isArray(input.owner)) {
+          const raw = input.owner as Data;
+          if ((raw.kind === 'bot' || raw.kind === 'flow') && typeof raw.id === 'string') {
+            owner = { kind: raw.kind, id: raw.id };
+          }
+        } else if (typeof input.botId === 'string') {
+          owner = input.botId;
+        }
+        if (!owner) throw new HostError('INVALID_INPUT');
+        const resolved = domains.attachmentPath?.(owner, input.attachmentId);
+        if (!resolved?.path) throw new HostError('ATTACHMENT_UNAVAILABLE');
+        platform.showItemInFolder(resolved.path);
+        return { revealed: true };
+      },
+      'artifacts.list': (input) => {
+        if (typeof input.runId !== 'string' || !runtime.runs.get(input.runId)) throw new HostError('NOT_FOUND');
+        return store.list('artifacts').filter((artifact) => artifact.runId === input.runId);
+      },
+      'artifacts.read': (input) => {
+        if (typeof input.artifactId !== 'string' || typeof input.runId !== 'string' || !runtime.runs.get(input.runId)) {
+          throw new HostError('INVALID_INPUT');
+        }
+        const { artifact, bytes } = artifacts.read(input.artifactId, input.runId);
+        const { kind, mimeType, dangerous } = classifyAttachment(artifact.name);
+        const meta = {
+          id: artifact.id,
+          botId: '',
+          runId: artifact.runId,
+          name: artifact.name,
+          mimeType,
+          bytes: artifact.bytes,
+          kind,
+          ...(dangerous ? { dangerous: true } : {}),
+          sha256: artifact.sha256,
+          createdAt: Date.now(),
         };
-      }
-      if ((kind === 'image' || kind === 'pdf') && bytes.length <= maxBinaryPreview) {
+        const maxTextPreview = 128_000;
+        const maxBinaryPreview = 15 * 1024 * 1024;
+        if (kind === 'text') {
+          const truncated = bytes.length > maxTextPreview;
+          return {
+            meta,
+            text: bytes.subarray(0, maxTextPreview).toString('utf8'),
+            truncated,
+          };
+        }
+        if ((kind === 'image' || kind === 'pdf') && bytes.length <= maxBinaryPreview) {
+          return {
+            meta,
+            base64: bytes.toString('base64'),
+            dataUrl: `data:${mimeType};base64,${bytes.toString('base64')}`,
+          };
+        }
+        return { meta };
+      },
+      'artifacts.saveResult': (input) => {
+        if (typeof input.runId !== 'string') throw new HostError('INVALID_INPUT');
+        const run = runtime.runs.get(input.runId);
+        if (!run || (run.status !== 'succeeded' && run.status !== 'partial') || !run.text)
+          throw new HostError('RESULT_UNAVAILABLE');
+        const existing = store.list('artifacts').find((item) => item.runId === run.id && item.name === 'result.txt');
+        if (existing) return existing;
+        return artifacts.publish(run.id, 'result.txt', Buffer.from(run.text));
+      },
+      'artifacts.export': async (input) => {
+        if (!platform.showSaveDialog) throw new HostError('ACTION_UNSUPPORTED');
+        if (typeof input.artifactId !== 'string' || typeof input.runId !== 'string' || !runtime.runs.get(input.runId)) {
+          throw new HostError('INVALID_INPUT');
+        }
+        const { artifact, bytes } = artifacts.read(input.artifactId, input.runId);
+        const safeName = artifact.name.replace(/[\/\\\0]/g, '_');
+        const filePath = await platform.showSaveDialog({ defaultPath: safeName });
+        if (!filePath) return false;
+        await writeFile(filePath, bytes, { mode: 0o600 });
+        return true;
+      },
+      'remote.getPushPreferences': () => {
+        const s = remoteService.devices.getSettings();
         return {
-          meta,
-          base64: bytes.toString('base64'),
-          dataUrl: `data:${mimeType};base64,${bytes.toString('base64')}`,
+          pushNotificationLevel: s.pushNotificationLevel ?? 'needs_me',
+          pushDeliveryMode: s.pushDeliveryMode ?? 'auto',
         };
-      }
-      return { meta };
+      },
+      'remote.testPush': async (input) => {
+        const targetDeviceId =
+          typeof input.deviceId === 'string' && input.deviceId.trim() ? input.deviceId.trim() : undefined;
+        return remotePush.sendTestPush(targetDeviceId);
+      },
     },
-    'artifacts.saveResult': input => {
-      if (typeof input.runId !== 'string') throw new HostError('INVALID_INPUT');
-      const run = runtime.runs.get(input.runId);
-      if (!run || (run.status !== 'succeeded' && run.status !== 'partial') || !run.text) throw new HostError('RESULT_UNAVAILABLE');
-      const existing = store.list('artifacts').find(item => item.runId === run.id && item.name === 'result.txt');
-      if (existing) return existing;
-      return artifacts.publish(run.id, 'result.txt', Buffer.from(run.text));
+    {
+      onTrace: (span) => diagnostics.trace.record(span),
     },
-    'artifacts.export': async input => {
-      if (!platform.showSaveDialog) throw new HostError('ACTION_UNSUPPORTED');
-      if (typeof input.artifactId !== 'string' || typeof input.runId !== 'string' || !runtime.runs.get(input.runId)) {
-        throw new HostError('INVALID_INPUT');
-      }
-      const { artifact, bytes } = artifacts.read(input.artifactId, input.runId);
-      const safeName = artifact.name.replace(/[\/\\\0]/g, '_');
-      const filePath = await platform.showSaveDialog({ defaultPath: safeName });
-      if (!filePath) return false;
-      await writeFile(filePath, bytes, { mode: 0o600 });
-      return true;
-    },
-    'remote.getPushPreferences': () => {
-      const s = remoteService.devices.getSettings();
-      return {
-        pushNotificationLevel: s.pushNotificationLevel ?? 'needs_me',
-        pushDeliveryMode: s.pushDeliveryMode ?? 'auto',
-      };
-    },
-    'remote.testPush': async input => {
-      const targetDeviceId = typeof input.deviceId === 'string' && input.deviceId.trim() ? input.deviceId.trim() : undefined;
-      return remotePush.sendTestPush(targetDeviceId);
-    },
-  }, {
-    onTrace: span => diagnostics.trace.record(span),
-  });
+  );
 
   function pause() {
     awake = false;
@@ -1211,7 +1241,7 @@ export function createCoreHost(
     getRelayProxyMode: () => remoteService.devices.getSettings().relayProxyMode ?? 'auto',
     prepareModels: () => models.prepareConfiguredRuntimes?.(),
     shutdown() {
-      return session ??= (async () => {
+      return (session ??= (async () => {
         hostLog.info('Host shutting down');
         diagnostics.markShutdownBegin('host-shutdown');
         pause();
@@ -1241,7 +1271,7 @@ export function createCoreHost(
         secrets.clearCache();
         await diagnostics.close();
         store.close();
-      })();
+      })());
     },
   };
 }

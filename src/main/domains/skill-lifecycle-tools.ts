@@ -59,21 +59,60 @@ const executorTargetSchema = z.strictObject({
 });
 
 const companionFileSchema = z.strictObject({
-  path: z.string().trim().min(1).max(200).describe('Relative path within the skill folder (e.g. "references/rules.md").'),
+  path: z
+    .string()
+    .trim()
+    .min(1)
+    .max(200)
+    .describe('Relative path within the skill folder (e.g. "references/rules.md").'),
   content: z.string().max(MAX_COMPANION_FILE_BYTES).describe('UTF-8 text content of the companion reference file.'),
 });
 
 export const createSkillSchema = z.strictObject({
-  slug: z.string().trim().min(1).max(64).describe('Lowercase ASCII slug (a-z, 0-9, hyphens) for the managed skill folder under <dataRoot>/skills/<slug>.'),
-  name: z.string().trim().min(1).max(120).optional().describe('Optional friendly display name (defaults to SKILL.md heading or slug).'),
-  content: z.string().min(1).max(MAX_SKILL_MD_BYTES).refine(v => v.trim().length > 0, 'Content cannot be empty.').describe('Complete SKILL.md Markdown instructions (<= 24 KB UTF-8).'),
-  files: z.array(companionFileSchema).max(MAX_COMPANION_FILES).optional().describe('Optional non-executable text reference files stored alongside SKILL.md.'),
-  bindTo: z.array(executorTargetSchema).max(10).optional().describe('Optional BOTs or Flows to bind this new skill to immediately.'),
+  slug: z
+    .string()
+    .trim()
+    .min(1)
+    .max(64)
+    .describe('Lowercase ASCII slug (a-z, 0-9, hyphens) for the managed skill folder under <dataRoot>/skills/<slug>.'),
+  name: z
+    .string()
+    .trim()
+    .min(1)
+    .max(120)
+    .optional()
+    .describe('Optional friendly display name (defaults to SKILL.md heading or slug).'),
+  content: z
+    .string()
+    .min(1)
+    .max(MAX_SKILL_MD_BYTES)
+    .refine((v) => v.trim().length > 0, 'Content cannot be empty.')
+    .describe('Complete SKILL.md Markdown instructions (<= 24 KB UTF-8).'),
+  files: z
+    .array(companionFileSchema)
+    .max(MAX_COMPANION_FILES)
+    .optional()
+    .describe('Optional non-executable text reference files stored alongside SKILL.md.'),
+  bindTo: z
+    .array(executorTargetSchema)
+    .max(10)
+    .optional()
+    .describe('Optional BOTs or Flows to bind this new skill to immediately.'),
 });
 
 export const updateSkillSchema = z.strictObject({
-  skillId: z.string().trim().min(1).max(200).describe('Existing managed Skill ID from app_settings_discover(section="skills") or read_skill.'),
-  content: z.string().min(1).max(MAX_SKILL_MD_BYTES).refine(v => v.trim().length > 0, 'Content cannot be empty.').describe('Updated complete SKILL.md Markdown content (<= 24 KB UTF-8).'),
+  skillId: z
+    .string()
+    .trim()
+    .min(1)
+    .max(200)
+    .describe('Existing managed Skill ID from app_settings_discover(section="skills") or read_skill.'),
+  content: z
+    .string()
+    .min(1)
+    .max(MAX_SKILL_MD_BYTES)
+    .refine((v) => v.trim().length > 0, 'Content cannot be empty.')
+    .describe('Updated complete SKILL.md Markdown content (<= 24 KB UTF-8).'),
   name: z.string().trim().min(1).max(120).optional().describe('Optional updated display name.'),
 });
 
@@ -83,10 +122,12 @@ export const readSkillSchema = z.strictObject({
 
 export const bindSkillSchema = z.strictObject({
   skillId: z.string().trim().min(1).max(200).describe('Existing Skill ID.'),
-  target: z.strictObject({
-    kind: z.enum(['bot', 'flow']),
-    id: z.string().trim().min(1).max(200),
-  }).describe('Target BOT or Flow to bind or unbind.'),
+  target: z
+    .strictObject({
+      kind: z.enum(['bot', 'flow']),
+      id: z.string().trim().min(1).max(200),
+    })
+    .describe('Target BOT or Flow to bind or unbind.'),
   bound: z.boolean().describe('true to bind the skill to the target; false to unbind.'),
   required: z.boolean().optional().describe('Optional required flag when binding (default false).'),
 });
@@ -94,8 +135,10 @@ export const bindSkillSchema = z.strictObject({
 export const CREATE_SKILL_SPEC: BuiltinToolSpec = defineBuiltinTool({
   name: 'create_skill',
   domain: 'settings',
-  description: 'Create and register a reusable local Skill (SKILL.md + optional text reference files) in TideHand managed skill storage, optionally binding it to one or more BOTs or Flows immediately (owner 1:1 with confirmation + Undo).',
-  guidance: 'Use create_skill when migrating a skill or codifying a reusable SOP for a BOT or Flow. Never write executable scripts; keep SKILL.md under 24 KB UTF-8.',
+  description:
+    'Create and register a reusable local Skill (SKILL.md + optional text reference files) in TideHand managed skill storage, optionally binding it to one or more BOTs or Flows immediately (owner 1:1 with confirmation + Undo).',
+  guidance:
+    'Use create_skill when migrating a skill or codifying a reusable SOP for a BOT or Flow. Never write executable scripts; keep SKILL.md under 24 KB UTF-8.',
   searchAlias: 'create_skill install_skill save_skill new skill SKILL.md 创建技能 安装技能 迁移技能 学会本事',
   schema: createSkillSchema,
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
@@ -106,7 +149,8 @@ export const CREATE_SKILL_SPEC: BuiltinToolSpec = defineBuiltinTool({
 export const UPDATE_SKILL_SPEC: BuiltinToolSpec = defineBuiltinTool({
   name: 'update_skill',
   domain: 'settings',
-  description: 'Update the SKILL.md content of an existing TideHand-managed local Skill with confirmation and one-click Undo (external directories are read-only).',
+  description:
+    'Update the SKILL.md content of an existing TideHand-managed local Skill with confirmation and one-click Undo (external directories are read-only).',
   guidance: 'Call read_skill first before revising a managed Skill.',
   searchAlias: 'update_skill edit_skill revise_skill 修改技能 更新技能',
   schema: updateSkillSchema,
@@ -129,7 +173,8 @@ export const READ_SKILL_SPEC: BuiltinToolSpec = defineBuiltinTool({
 export const BIND_SKILL_SPEC: BuiltinToolSpec = defineBuiltinTool({
   name: 'bind_skill',
   domain: 'settings',
-  description: 'Bind or unbind an existing local Skill on any active BOT or Flow (expanding requires confirmation; unbinding applies directly with Undo in Standard/Trusted mode).',
+  description:
+    'Bind or unbind an existing local Skill on any active BOT or Flow (expanding requires confirmation; unbinding applies directly with Undo in Standard/Trusted mode).',
   guidance: 'Use bind_skill to attach an existing Skill to a newly created BOT or a Flow.',
   searchAlias: 'bind_skill unbind_skill attach_skill 绑定技能 解绑技能 给bot装技能 给flow装技能',
   schema: bindSkillSchema,
@@ -145,7 +190,7 @@ export const SKILL_LIFECYCLE_TOOL_SPECS: readonly BuiltinToolSpec[] = [
   BIND_SKILL_SPEC,
 ];
 
-export const SKILL_LIFECYCLE_TOOL_NAMES = new Set(SKILL_LIFECYCLE_TOOL_SPECS.map(spec => spec.name));
+export const SKILL_LIFECYCLE_TOOL_NAMES = new Set(SKILL_LIFECYCLE_TOOL_SPECS.map((spec) => spec.name));
 
 type StoredSkill = Item & {
   version: number;
@@ -188,16 +233,25 @@ function isManagedSkillPath(skillPath: string, dataRoot?: string): boolean {
 function validateCompanionRelativePath(rawPath: string): string {
   const normalized = rawPath.replace(/\\/g, '/').trim();
   if (!normalized || isAbsolute(normalized) || normalized.startsWith('/') || normalized.includes('\0')) {
-    throw new HostError('SKILL_FILE_FORBIDDEN', { path: rawPath, reason: 'Path must be a safe relative path inside the skill directory.' });
+    throw new HostError('SKILL_FILE_FORBIDDEN', {
+      path: rawPath,
+      reason: 'Path must be a safe relative path inside the skill directory.',
+    });
   }
   const segments = normalized.split('/');
   for (const seg of segments) {
     if (!seg || seg === '.' || seg === '..' || seg.startsWith('.')) {
-      throw new HostError('SKILL_FILE_FORBIDDEN', { path: rawPath, reason: 'Hidden segments and path traversal are forbidden.' });
+      throw new HostError('SKILL_FILE_FORBIDDEN', {
+        path: rawPath,
+        reason: 'Hidden segments and path traversal are forbidden.',
+      });
     }
   }
   if (normalized.toLowerCase() === 'skill.md') {
-    throw new HostError('SKILL_FILE_FORBIDDEN', { path: rawPath, reason: 'Pass SKILL.md via the top-level content field.' });
+    throw new HostError('SKILL_FILE_FORBIDDEN', {
+      path: rawPath,
+      reason: 'Pass SKILL.md via the top-level content field.',
+    });
   }
   if (isSensitiveWorkspacePath(normalized)) {
     throw new HostError('SKILL_FILE_FORBIDDEN', { path: rawPath, reason: 'Sensitive file names are forbidden.' });
@@ -283,8 +337,8 @@ export async function executeSkillLifecycleTool(deps: ExecuteSkillLifecycleDeps)
     const content = readBoundedFile(skill.path, skill.root, MAX_SKILL_MD_BYTES);
     const bindings = store
       .list<StoredBinding>('capability_refs')
-      .filter(row => row.skillId === skill.id)
-      .map(row => ({ kind: row.executor.kind, id: row.executor.id, required: row.required === true }));
+      .filter((row) => row.skillId === skill.id)
+      .map((row) => ({ kind: row.executor.kind, id: row.executor.id, required: row.required === true }));
     intent();
     return {
       skill: {
@@ -346,7 +400,7 @@ export async function executeSkillLifecycleTool(deps: ExecuteSkillLifecycleDeps)
       const realManifest = realpathSync(manifestPath);
       const existingSkill = store
         .list<StoredSkill>('skills')
-        .find(row => row.path === realManifest && row.status !== 'removed');
+        .find((row) => row.path === realManifest && row.status !== 'removed');
       if (existingSkill) {
         throw new HostError('SKILL_ALREADY_EXISTS', {
           slug,
@@ -363,8 +417,8 @@ export async function executeSkillLifecycleTool(deps: ExecuteSkillLifecycleDeps)
         ...(parsed.name ? { name: parsed.name } : {}),
         bytes: contentBytes,
         contentPreview: parsed.content.slice(0, 400),
-        companionFiles: validatedFiles.map(f => f.relPath),
-        bindTo: targets.map(t => `${t.kind}:${t.id}`),
+        companionFiles: validatedFiles.map((f) => f.relPath),
+        bindTo: targets.map((t) => `${t.kind}:${t.id}`),
       },
       {
         destinationOverride: `Create Skill · ${parsed.name ?? slug}`,
@@ -431,7 +485,7 @@ export async function executeSkillLifecycleTool(deps: ExecuteSkillLifecycleDeps)
       name: registered.name,
       version: registered.version,
       bytes: contentBytes,
-      companionFiles: validatedFiles.map(f => f.relPath),
+      companionFiles: validatedFiles.map((f) => f.relPath),
       boundTo: boundTargets,
       effective: 'next_turn',
       ...(controlAction ? { controlActionId: controlAction.id } : {}),
@@ -572,7 +626,12 @@ export async function executeSkillLifecycleTool(deps: ExecuteSkillLifecycleDeps)
       },
     );
     const latestSkill = store.get<StoredSkill>('skills', parsed.skillId);
-    if (!latestSkill || latestSkill.status !== 'ready' || !latestSkill.enabled || latestSkill.version !== skill.version) {
+    if (
+      !latestSkill ||
+      latestSkill.status !== 'ready' ||
+      !latestSkill.enabled ||
+      latestSkill.version !== skill.version
+    ) {
       throw new HostError('TOOL_TARGET_CHANGED', { skillId: parsed.skillId });
     }
     intent();
@@ -690,7 +749,7 @@ export function restoreSkillLifecycleControlAction(deps: {
   }
 
   if (kind === 'skill_create') {
-    const bindings = store.list<StoredBinding>('capability_refs').filter(row => row.skillId === skill.id);
+    const bindings = store.list<StoredBinding>('capability_refs').filter((row) => row.skillId === skill.id);
     for (const ref of bindings) {
       try {
         skills.handlers['skills.unbind']({ skillId: skill.id, executor: ref.executor });

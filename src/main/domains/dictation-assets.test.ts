@@ -58,11 +58,9 @@ test('Dictation downloader follows redirects, falls back to mirror on 404/503, r
   const rtDir = join(fixture, rtPrefix);
   mkdirSync(join(rtDir, 'bin'), { recursive: true });
   mkdirSync(join(rtDir, 'lib'), { recursive: true });
-  writeFileSync(
-    join(rtDir, 'bin', 'sherpa-onnx-offline'),
-    '#!/bin/sh\necho "usage: --tokens --sense-voice-model"\n',
-    { mode: 0o755 },
-  );
+  writeFileSync(join(rtDir, 'bin', 'sherpa-onnx-offline'), '#!/bin/sh\necho "usage: --tokens --sense-voice-model"\n', {
+    mode: 0o755,
+  });
   writeFileSync(join(rtDir, 'lib', 'libonnxruntime.dylib'), Buffer.from('fake-ort-dylib'));
   const archivePath = join(fixture, 'rt.tar.bz2');
   execFileSync('/usr/bin/tar', ['-cjf', archivePath, '-C', fixture, rtPrefix]);
@@ -187,7 +185,11 @@ test('Dictation downloader follows redirects, falls back to mirror on 404/503, r
     rmSync(join(paths.modelDir, 'installed.json'), { force: true });
     requests.length = 0;
     await assets.installLocalModel('sensevoice-small-int8');
-    assert.equal(requests.includes('/mirror/model.int8.onnx'), false, 'Already-verified model file should be skipped on resume');
+    assert.equal(
+      requests.includes('/mirror/model.int8.onnx'),
+      false,
+      'Already-verified model file should be skipped on resume',
+    );
     assert.equal(requests.includes('/primary/tokens.txt'), true);
   } finally {
     server.close();
@@ -207,28 +209,30 @@ test('Dictation archive extractor rejects symlinks before unpacking and blocks d
     execFileSync('/usr/bin/tar', ['-cjf', badTar, '-C', fixture, 'bad-rt']);
 
     await assert.rejects(
-      () => extractVerifiedTarBz2({
-        archivePath: badTar,
-        destinationDir: dest,
-        asset: {
-          rootPrefix: 'bad-rt',
-          entryFile: 'bin/sherpa-onnx-offline',
-          requiredFiles: ['bin/sherpa-onnx-offline'],
-          expandedLimit: 1024 * 1024,
-        },
-      }),
+      () =>
+        extractVerifiedTarBz2({
+          archivePath: badTar,
+          destinationDir: dest,
+          asset: {
+            rootPrefix: 'bad-rt',
+            entryFile: 'bin/sherpa-onnx-offline',
+            requiredFiles: ['bin/sherpa-onnx-offline'],
+            expandedLimit: 1024 * 1024,
+          },
+        }),
       (err: HostError) => err.code === 'DICTATION_EXTRACT_FAILED',
     );
 
     await assert.rejects(
-      () => streamDownloadFile({
-        urls: ['https://untrusted.example.com/file.onnx'],
-        destination: join(dest, 'file.onnx'),
-        stage: 'model',
-        assetId: 'test',
-        fileName: 'file.onnx',
-        fetchRuntime: async () => new Response('nope', { status: 200 }),
-      }),
+      () =>
+        streamDownloadFile({
+          urls: ['https://untrusted.example.com/file.onnx'],
+          destination: join(dest, 'file.onnx'),
+          stage: 'model',
+          assetId: 'test',
+          fileName: 'file.onnx',
+          fetchRuntime: async () => new Response('nope', { status: 200 }),
+        }),
       (err: HostError) => err.code === 'DICTATION_DOWNLOAD_SOURCE',
     );
   } finally {

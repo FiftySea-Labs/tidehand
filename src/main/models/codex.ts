@@ -1,15 +1,38 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import type { RateWindow, RouteQuota } from '../../shared/model-routing';
-import { HostError, type Data, type ImageGenerationUiBlock, type PromptMessage, type ToolDefinition } from '../../shared/host';
+import {
+  HostError,
+  type Data,
+  type ImageGenerationUiBlock,
+  type PromptMessage,
+  type ToolDefinition,
+} from '../../shared/host';
 import { formatToolErrorText } from '../../shared/tool-errors';
 import { computeCodexTurnDelta, parseCodexCounter, type TokenCounterSnapshot } from '../usage/normalize';
 import { codexProfiles } from './codex-profile';
 import { assertCodexThreadPermissions, codexThreadPermissions } from './codex-permissions';
 import { parseCodexImageGenerationItem, resolveCodexGeneratedImage } from './image-generation';
 import type { ResolveRuntime } from './runtimes/manager';
-import { completion, executablePath, processEnv, ProtocolClient, ProtocolError, workspace, type ChildProcesses } from './process';
-import { failureCode, record, RunError, str, type Connection, type ListedModel, type Runtime, type RuntimeOutput } from './types';
+import {
+  completion,
+  executablePath,
+  processEnv,
+  ProtocolClient,
+  ProtocolError,
+  workspace,
+  type ChildProcesses,
+} from './process';
+import {
+  failureCode,
+  record,
+  RunError,
+  str,
+  type Connection,
+  type ListedModel,
+  type Runtime,
+  type RuntimeOutput,
+} from './types';
 
 // Version prefix invalidates legacy pre-developerInstructions Codex thread handles
 // so existing sessions cleanly rebuild with host developer instructions intact.
@@ -31,24 +54,28 @@ function buildCodexDeveloperInstructions(
   tools: Array<{ exposedName: string; originalName: string }>,
 ): string | undefined {
   const sections = messages
-    .filter(message => message.role === 'system')
-    .map(message => message.content.trim())
+    .filter((message) => message.role === 'system')
+    .map((message) => message.content.trim())
     .filter(Boolean);
   if (tools.length > 0) {
     const names = tools
-      .map(tool => (tool.exposedName === tool.originalName ? tool.exposedName : `${tool.exposedName} (${tool.originalName})`))
+      .map((tool) =>
+        tool.exposedName === tool.originalName ? tool.exposedName : `${tool.exposedName} (${tool.originalName})`,
+      )
       .join(', ');
-    sections.push([
-      `TideHand host dynamic tools available in this turn: ${names}.`,
-      'The Codex local runtime sandbox is intentionally restricted to read-only so direct shell and host filesystem access stay disabled; this does NOT make the BOT bound workspace read-only.',
-      'Whenever the user asks to read, create, or edit files in the bound workspace or invoke other host capabilities, call the corresponding TideHand dynamic tools directly (such as read_file, write_file, edit_file) instead of refusing due to the local sandbox read-only notice.',
-    ].join('\n'));
+    sections.push(
+      [
+        `TideHand host dynamic tools available in this turn: ${names}.`,
+        'The Codex local runtime sandbox is intentionally restricted to read-only so direct shell and host filesystem access stay disabled; this does NOT make the BOT bound workspace read-only.',
+        'Whenever the user asks to read, create, or edit files in the bound workspace or invoke other host capabilities, call the corresponding TideHand dynamic tools directly (such as read_file, write_file, edit_file) instead of refusing due to the local sandbox read-only notice.',
+      ].join('\n'),
+    );
   }
   return sections.length > 0 ? sections.join('\n\n') : undefined;
 }
 
 function formatCodexTurnText(messages: PromptMessage[], resumed: boolean): string {
-  const conversation = messages.filter(message => message.role !== 'system');
+  const conversation = messages.filter((message) => message.role !== 'system');
   if (resumed) {
     return conversation.at(-1)?.content ?? messages.at(-1)?.content ?? '';
   }
@@ -60,7 +87,7 @@ function formatCodexTurnText(messages: PromptMessage[], resumed: boolean): strin
   }
   const prior = conversation
     .slice(0, -1)
-    .map(item => `[${item.role}]\n${item.content}`)
+    .map((item) => `[${item.role}]\n${item.content}`)
     .join('\n\n');
   const latest = conversation.at(-1)!;
   return `Prior conversation:\n${prior}\n\nCurrent ${latest.role} message:\n${latest.content}`;
@@ -68,34 +95,47 @@ function formatCodexTurnText(messages: PromptMessage[], resumed: boolean): strin
 
 export function codexQuota(value: unknown, observedAt = Date.now()): RouteQuota {
   const snapshot = record(value);
-  const windows = [snapshot.primary, snapshot.secondary].flatMap(raw => {
+  const windows = [snapshot.primary, snapshot.secondary].flatMap((raw) => {
     const window = record(raw);
     const { usedPercent, resetsAt, windowDurationMins } = window;
     if (typeof usedPercent !== 'number' || !Number.isFinite(usedPercent) || usedPercent < 0) return [];
-    return [{
-      remaining: Math.max(0, 100 - usedPercent),
-      resetsAt: typeof resetsAt === 'number' && Number.isFinite(resetsAt) && resetsAt > 0 ? resetsAt * 1000 : undefined,
-      minutes: typeof windowDurationMins === 'number' && windowDurationMins > 0 ? windowDurationMins : undefined,
-    } satisfies RateWindow];
+    return [
+      {
+        remaining: Math.max(0, 100 - usedPercent),
+        resetsAt:
+          typeof resetsAt === 'number' && Number.isFinite(resetsAt) && resetsAt > 0 ? resetsAt * 1000 : undefined,
+        minutes: typeof windowDurationMins === 'number' && windowDurationMins > 0 ? windowDurationMins : undefined,
+      } satisfies RateWindow,
+    ];
   });
   const credits = record(snapshot.credits);
   return {
-    windows, observedAt, credits: credits.hasCredits === true || credits.unlimited === true,
-    blocked: snapshot.spendControlReached === true || ['workspace_owner_credits_depleted', 'workspace_member_credits_depleted',
-      'workspace_owner_usage_limit_reached', 'workspace_member_usage_limit_reached'].includes(String(snapshot.rateLimitReachedType)),
+    windows,
+    observedAt,
+    credits: credits.hasCredits === true || credits.unlimited === true,
+    blocked:
+      snapshot.spendControlReached === true ||
+      [
+        'workspace_owner_credits_depleted',
+        'workspace_member_credits_depleted',
+        'workspace_owner_usage_limit_reached',
+        'workspace_member_usage_limit_reached',
+      ].includes(String(snapshot.rateLimitReachedType)),
   };
 }
 
 export function codexFastTier(model: Data): string | undefined {
   const tiers = Array.isArray(model.serviceTiers) ? model.serviceTiers.map(record) : [];
-  const fast = tiers.find(tier => str(tier.name)?.trim().toLowerCase() === 'fast' || tier.id === 'fast')?.id;
+  const fast = tiers.find((tier) => str(tier.name)?.trim().toLowerCase() === 'fast' || tier.id === 'fast')?.id;
   if (typeof fast === 'string' && /^[a-zA-Z0-9_-]{1,64}$/u.test(fast)) return fast;
   const legacy = Array.isArray(model.additionalSpeedTiers) ? model.additionalSpeedTiers : [];
   return legacy.includes('fast') ? 'fast' : undefined;
 }
 
 export function createCodex(
-  processes: ChildProcesses, root: string, localHome?: string,
+  processes: ChildProcesses,
+  root: string,
+  localHome?: string,
   resolveExecutable: ResolveRuntime = executablePath,
 ): Runtime {
   const profiles = codexProfiles(root, localHome);
@@ -114,20 +154,38 @@ export function createCodex(
     // Always use file-backed credentials scoped to the connection's isolated CODEX_HOME
     // so sandboxed HOME directories never fail macOS Keychain lookup (`persist_failed`).
     const webSearchMode = options?.allowWebSearch === true ? 'live' : 'disabled';
-    const client = new ProtocolClient(processes.start(exe, [
-      '-c', 'cli_auth_credentials_store="file"',
-      '-c', `web_search="${webSearchMode}"`,
-      '-c', 'features.shell_tool=false',
-      '-c', 'features.memories=false',
-      '-c', 'memories.generate_memories=false',
-      '-c', 'memories.use_memories=false',
-      'app-server',
-    ], join(dir, 'work'), processEnv(dir, exe, { CODEX_HOME: profile })), 'jsonrpc');
+    const client = new ProtocolClient(
+      processes.start(
+        exe,
+        [
+          '-c',
+          'cli_auth_credentials_store="file"',
+          '-c',
+          `web_search="${webSearchMode}"`,
+          '-c',
+          'features.shell_tool=false',
+          '-c',
+          'features.memories=false',
+          '-c',
+          'memories.generate_memories=false',
+          '-c',
+          'memories.use_memories=false',
+          'app-server',
+        ],
+        join(dir, 'work'),
+        processEnv(dir, exe, { CODEX_HOME: profile }),
+      ),
+      'jsonrpc',
+    );
     try {
-      await client.call('initialize', {
-        clientInfo: { name: 'tidehand', title: 'TideHand', version: '0.1.0' },
-        capabilities: { experimentalApi: true },
-      }, timeout);
+      await client.call(
+        'initialize',
+        {
+          clientInfo: { name: 'tidehand', title: 'TideHand', version: '0.1.0' },
+          capabilities: { experimentalApi: true },
+        },
+        timeout,
+      );
       client.tell('initialized');
       return client;
     } catch (error) {
@@ -135,7 +193,10 @@ export function createCodex(
       throw error;
     }
   }
-  async function accountDetails(client: ProtocolClient, timeout?: number): Promise<{ fingerprint: string; label?: string }> {
+  async function accountDetails(
+    client: ProtocolClient,
+    timeout?: number,
+  ): Promise<{ fingerprint: string; label?: string }> {
     let result: Data;
     try {
       result = record((await client.call('account/read', { refreshToken: false }, timeout)).account);
@@ -156,7 +217,7 @@ export function createCodex(
     return (await accountDetails(client, timeout)).fingerprint;
   }
   async function inspectAccount(connection: Connection) {
-    return workspace(async dir => {
+    return workspace(async (dir) => {
       const client = await connect(connection, dir);
       try {
         const { fingerprint, label } = await accountDetails(client);
@@ -173,9 +234,15 @@ export function createCodex(
             const modelId = str(model.model);
             if (!modelId) continue;
             const levels = Array.isArray(model.supportedReasoningEfforts) ? model.supportedReasoningEfforts : [];
-            const efforts = levels.flatMap(level => str(record(level).reasoningEffort) ?? []);
-            models.push({ modelId, name: str(model.displayName) ?? modelId, efforts,
-              fastTier: codexFastTier(model), modelKey: 'openai/' + modelId, tools: true });
+            const efforts = levels.flatMap((level) => str(record(level).reasoningEffort) ?? []);
+            models.push({
+              modelId,
+              name: str(model.displayName) ?? modelId,
+              efforts,
+              fastTier: codexFastTier(model),
+              modelKey: 'openai/' + modelId,
+              tools: true,
+            });
           }
           cursor = str(response.nextCursor);
           if (!cursor) return { fingerprint, label, models };
@@ -191,7 +258,9 @@ export function createCodex(
     inspectAccount,
     forgetProfile: profiles.forget,
     hasLocalAccount: profiles.hasLocalAccount,
-    loginError(connection) { return loginFailures.get(connection.id); },
+    loginError(connection) {
+      return loginFailures.get(connection.id);
+    },
     cancelLogin(connection) {
       loginFailures.delete(connection.id);
       logins.get(connection.id)?.close();
@@ -202,13 +271,16 @@ export function createCodex(
       logins.get(connection.id)?.close();
       let reply!: (data: Data) => void;
       let reject!: (error: unknown) => void;
-      const result = new Promise<Data>((good, bad) => { reply = good; reject = bad; });
-      void workspace(async dir => {
+      const result = new Promise<Data>((good, bad) => {
+        reply = good;
+        reject = bad;
+      });
+      void workspace(async (dir) => {
         const client = await connect(connection, dir);
         logins.set(connection.id, client);
         const done = completion<Data>(AbortSignal.timeout(300_000), () => {}, 300_000);
         client.disconnect = done.reject;
-        client.notify = frame => {
+        client.notify = (frame) => {
           if (frame.method === 'account/login/completed') {
             const params = record(frame.params);
             const ok = params.success === true;
@@ -222,8 +294,14 @@ export function createCodex(
           const authUrl = str(login.authUrl);
           if (!authUrl) throw new HostError('MODEL_AUTH_REQUIRED');
           const url = new URL(authUrl);
-          if (url.protocol !== 'https:' || !['auth.openai.com', 'chatgpt.com'].includes(url.hostname)
-              || url.username || url.password || url.port) throw new HostError('MODEL_AUTH_URL_INVALID');
+          if (
+            url.protocol !== 'https:' ||
+            !['auth.openai.com', 'chatgpt.com'].includes(url.hostname) ||
+            url.username ||
+            url.password ||
+            url.port
+          )
+            throw new HostError('MODEL_AUTH_URL_INVALID');
           reply({ authUrl, loginId: str(login.loginId) ?? randomUUID() });
           await done.promise;
         } finally {
@@ -235,12 +313,12 @@ export function createCodex(
       return result;
     },
     async quota(connection) {
-      return workspace(async dir => {
+      return workspace(async (dir) => {
         // Generous RPC timeouts match real Codex app-server cold-start and ChatGPT backend latency
         // (background routing pre-fetch imposes its own outer 2s race budget in `refreshRoutingQuota`).
         const client = await connect(connection, dir, 5_000);
         try {
-          if (!connection.accountFingerprint || await account(client, 8_000) !== connection.accountFingerprint) {
+          if (!connection.accountFingerprint || (await account(client, 8_000)) !== connection.accountFingerprint) {
             throw new HostError('MODEL_ACCOUNT_CHANGED');
           }
           const pickRateLimits = (res: Data): unknown => {
@@ -269,7 +347,7 @@ export function createCodex(
       return (await inspectAccount(connection)).models;
     },
     async run(input) {
-      return workspace(async dir => {
+      return workspace(async (dir) => {
         const profileDir = input.connection.profileId ? join(root, input.connection.profileId) : undefined;
         const client = await connect(input.connection, dir, undefined, input.signal, {
           allowWebSearch: input.allowWebSearch === true,
@@ -285,9 +363,10 @@ export function createCodex(
           const toolByExposedName = new Map<string, ToolDefinition>();
           const dynamicToolMeta: Array<{ exposedName: string; originalName: string }> = [];
           const dynamicTools = input.tools.map((tool, index) => {
-            const exposedName = /^[a-zA-Z0-9_-]{1,64}$/u.test(tool.name) && !toolByExposedName.has(tool.name)
-              ? tool.name
-              : `tidehand_${index}`;
+            const exposedName =
+              /^[a-zA-Z0-9_-]{1,64}$/u.test(tool.name) && !toolByExposedName.has(tool.name)
+                ? tool.name
+                : `tidehand_${index}`;
             toolByExposedName.set(exposedName, tool);
             dynamicToolMeta.push({ exposedName, originalName: tool.name });
             return {
@@ -333,7 +412,9 @@ export function createCodex(
             for (const release of imageIdleHolds.values()) release();
             imageIdleHolds.clear();
           };
-          const interrupt = () => { if (turnId) void client.call('turn/interrupt', { threadId, turnId }).catch(() => {}); };
+          const interrupt = () => {
+            if (turnId) void client.call('turn/interrupt', { threadId, turnId }).catch(() => {});
+          };
           const complete = completion<RuntimeOutput>(input.signal, interrupt);
           client.disconnect = complete.reject;
           client.request = async (method, params) => {
@@ -393,7 +474,10 @@ export function createCodex(
               text += params.delta;
               input.delta(params.delta);
             }
-            if ((frame.method === 'item/reasoning/summaryTextDelta' || frame.method === 'item/reasoning/textDelta') && typeof params.delta === 'string') {
+            if (
+              (frame.method === 'item/reasoning/summaryTextDelta' || frame.method === 'item/reasoning/textDelta') &&
+              typeof params.delta === 'string'
+            ) {
               input.accepted({ threadId, turnId });
               input.reasoningDelta?.(params.delta);
             }
@@ -406,14 +490,17 @@ export function createCodex(
                   if (!imageIdleHolds.has(parsed.id)) {
                     imageIdleHolds.set(parsed.id, complete.hold());
                   }
-                  const startedAt = typeof params.startedAtMs === 'number' ? params.startedAtMs : (previous?.startedAt ?? Date.now());
+                  const startedAt =
+                    typeof params.startedAtMs === 'number' ? params.startedAtMs : (previous?.startedAt ?? Date.now());
                   const block: ImageGenerationUiBlock = {
                     ...(previous ?? {}),
                     id: parsed.id,
                     kind: 'image_generation',
                     status: 'generating',
-                    ...(parsed.prompt ?? previous?.prompt ? { prompt: parsed.prompt ?? previous?.prompt } : {}),
-                    ...(parsed.aspectRatio ?? previous?.aspectRatio ? { aspectRatio: parsed.aspectRatio ?? previous?.aspectRatio } : {}),
+                    ...((parsed.prompt ?? previous?.prompt) ? { prompt: parsed.prompt ?? previous?.prompt } : {}),
+                    ...((parsed.aspectRatio ?? previous?.aspectRatio)
+                      ? { aspectRatio: parsed.aspectRatio ?? previous?.aspectRatio }
+                      : {}),
                     startedAt,
                   };
                   imageBlocks.set(parsed.id, block);
@@ -431,7 +518,9 @@ export function createCodex(
                       kind: 'image_generation',
                       status: 'failed',
                       ...(prompt ? { prompt } : {}),
-                      ...(parsed.aspectRatio ?? previous?.aspectRatio ? { aspectRatio: parsed.aspectRatio ?? previous?.aspectRatio } : {}),
+                      ...((parsed.aspectRatio ?? previous?.aspectRatio)
+                        ? { aspectRatio: parsed.aspectRatio ?? previous?.aspectRatio }
+                        : {}),
                       error: parsed.failure ?? 'Image generation failed.',
                       startedAt,
                       completedAt,
@@ -464,7 +553,7 @@ export function createCodex(
                           kind: 'image_generation',
                           status: 'completed',
                           ...(prompt ? { prompt } : {}),
-                          ...(decoded?.aspectRatio ?? parsed.aspectRatio ?? previous?.aspectRatio
+                          ...((decoded?.aspectRatio ?? parsed.aspectRatio ?? previous?.aspectRatio)
                             ? { aspectRatio: decoded?.aspectRatio ?? parsed.aspectRatio ?? previous?.aspectRatio }
                             : {}),
                           ...(decoded?.width ? { width: decoded.width } : {}),
@@ -479,7 +568,9 @@ export function createCodex(
                           kind: 'image_generation',
                           status: 'failed',
                           ...(prompt ? { prompt } : {}),
-                          ...(parsed.aspectRatio ?? previous?.aspectRatio ? { aspectRatio: parsed.aspectRatio ?? previous?.aspectRatio } : {}),
+                          ...((parsed.aspectRatio ?? previous?.aspectRatio)
+                            ? { aspectRatio: parsed.aspectRatio ?? previous?.aspectRatio }
+                            : {}),
                           error: stageError ?? 'Image generation failed.',
                           startedAt,
                           completedAt,
@@ -504,14 +595,15 @@ export function createCodex(
             if (frame.method === 'turn/completed') {
               const status = record(params.turn).status;
               if (status === 'completed') {
-                const usageMeta = codexTotal || codexLast
-                  ? {
-                      codexCounterKey: `codex:${input.connection.id}:${threadId}`,
-                      ...(codexTotal ? { codexTotal } : {}),
-                      ...(codexLast ? { codexLast } : {}),
-                      codexResumed: resumed,
-                    }
-                  : undefined;
+                const usageMeta =
+                  codexTotal || codexLast
+                    ? {
+                        codexCounterKey: `codex:${input.connection.id}:${threadId}`,
+                        ...(codexTotal ? { codexTotal } : {}),
+                        ...(codexLast ? { codexLast } : {}),
+                        codexResumed: resumed,
+                      }
+                    : undefined;
                 complete.resolve({
                   handle: formatCodexHandle(identity, threadId),
                   text,
@@ -519,15 +611,23 @@ export function createCodex(
                   ...(usageMeta ? { usageMeta } : {}),
                   accountFingerprint: identity,
                 });
-              }
-              else if (status === 'interrupted' && input.signal.aborted) {
+              } else if (status === 'interrupted' && input.signal.aborted) {
                 complete.reject(new RunError('EXECUTION_CANCELLED', 'cancelled'));
               } else complete.reject(new RunError('MODEL_PROVIDER_FAILED', 'failed'));
             }
           }
-          client.notify = frame => {
-            if (!turnId && record(frame.params).threadId === threadId &&
-              ['item/agentMessage/delta', 'item/started', 'item/completed', 'turn/completed', 'thread/tokenUsage/updated'].includes(String(frame.method))) {
+          client.notify = (frame) => {
+            if (
+              !turnId &&
+              record(frame.params).threadId === threadId &&
+              [
+                'item/agentMessage/delta',
+                'item/started',
+                'item/completed',
+                'turn/completed',
+                'thread/tokenUsage/updated',
+              ].includes(String(frame.method))
+            ) {
               if (earlyEvents.length < 64) earlyEvents.push(frame);
               else complete.reject(new HostError('MODEL_PROTOCOL_ERROR'));
               return;
@@ -538,13 +638,17 @@ export function createCodex(
             if (input.signal.aborted) throw new RunError('EXECUTION_CANCELLED', 'cancelled');
             input.sent();
             try {
-              const latestImages = input.messages.at(-1)?.parts?.filter(part => part.type === 'image') ?? [];
+              const latestImages = input.messages.at(-1)?.parts?.filter((part) => part.type === 'image') ?? [];
               const turnInput: Data[] = [
                 { type: 'text', text: formatCodexTurnText(input.messages, resumed) },
-                ...latestImages.map(img => ({ type: 'localImage', path: img.path })),
+                ...latestImages.map((img) => ({ type: 'localImage', path: img.path })),
               ];
               const answer = await client.call('turn/start', {
-                threadId, cwd, approvalPolicy: 'never', effort: input.effort, model: input.modelId,
+                threadId,
+                cwd,
+                approvalPolicy: 'never',
+                effort: input.effort,
+                model: input.modelId,
                 serviceTierForTurn: input.fastTier,
                 input: turnInput,
               });
@@ -554,10 +658,10 @@ export function createCodex(
               input.accepted({ threadId, turnId });
               input.onSteerReady?.(async (steered) => {
                 if (!turnId || input.signal.aborted) return false;
-                const steerImages = steered.parts?.filter(part => part.type === 'image') ?? [];
+                const steerImages = steered.parts?.filter((part) => part.type === 'image') ?? [];
                 const steerInput: Data[] = [
                   { type: 'text', text: steered.content },
-                  ...steerImages.map(img => ({ type: 'localImage', path: img.path })),
+                  ...steerImages.map((img) => ({ type: 'localImage', path: img.path })),
                 ];
                 await client.call('turn/steer', {
                   threadId,

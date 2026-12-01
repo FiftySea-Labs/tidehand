@@ -71,7 +71,8 @@ export class TelegramChannelDriver implements ChannelDriver {
   constructor(channelId: string, options: TelegramDriverOptions = {}) {
     this.channelId = channelId;
     const envBase = process.env.TIDEHAND_TELEGRAM_API_BASE?.trim();
-    const safeEnvBase = envBase && /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/|$)/.test(envBase) ? envBase : undefined;
+    const safeEnvBase =
+      envBase && /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/|$)/.test(envBase) ? envBase : undefined;
     this.apiBaseUrl = (options.apiBaseUrl ?? safeEnvBase ?? 'https://api.telegram.org').replace(/\/+$/, '');
     this.fetchImpl = options.fetchImpl ?? fetch;
     this.pollTimeoutSec = options.pollTimeoutSec ?? 25;
@@ -91,7 +92,13 @@ export class TelegramChannelDriver implements ChannelDriver {
         signal: controller.signal,
       });
       const raw = await response.text();
-      let parsed: { ok?: boolean; result?: T; error_code?: number; description?: string; parameters?: { retry_after?: number } };
+      let parsed: {
+        ok?: boolean;
+        result?: T;
+        error_code?: number;
+        description?: string;
+        parameters?: { retry_after?: number };
+      };
       try {
         parsed = JSON.parse(raw);
       } catch {
@@ -102,9 +109,8 @@ export class TelegramChannelDriver implements ChannelDriver {
         if (code === 401 || code === 404) throw new HostError('CHANNEL_INVALID_TOKEN');
         if (code === 409) throw new HostError('CHANNEL_CONFLICT');
         if (code === 429) {
-          const retryAfterMs = typeof parsed.parameters?.retry_after === 'number'
-            ? parsed.parameters.retry_after * 1000
-            : 5_000;
+          const retryAfterMs =
+            typeof parsed.parameters?.retry_after === 'number' ? parsed.parameters.retry_after * 1000 : 5_000;
           throw new HostError('CHANNEL_RATE_LIMITED', { retryAfterMs });
         }
         throw new HostError('CHANNEL_API_ERROR', { status: code });
@@ -179,9 +185,10 @@ export class TelegramChannelDriver implements ChannelDriver {
           this.callbacks?.onStatus('conflict', 'CHANNEL_CONFLICT');
           break;
         }
-        const retryAfterMs = error instanceof HostError && typeof error.details?.retryAfterMs === 'number'
-          ? error.details.retryAfterMs
-          : undefined;
+        const retryAfterMs =
+          error instanceof HostError && typeof error.details?.retryAfterMs === 'number'
+            ? error.details.retryAfterMs
+            : undefined;
         this.callbacks?.onStatus('error', code);
         await new Promise<void>((resolve) => {
           if (this.retry.schedule(() => resolve(), retryAfterMs) === null) resolve();
@@ -195,7 +202,9 @@ export class TelegramChannelDriver implements ChannelDriver {
       const cq = update.callback_query;
       const raw = cq.data ?? '';
       const match = /^(allow_session|allow|deny):([A-Za-z0-9_-]+)$/.exec(raw);
-      void this.apiCall('answerCallbackQuery', { callback_query_id: cq.id, text: match ? 'Received' : '' }).catch(() => {});
+      void this.apiCall('answerCallbackQuery', { callback_query_id: cq.id, text: match ? 'Received' : '' }).catch(
+        () => {},
+      );
       if (match && cq.message) {
         const isSession = match[1] === 'allow_session';
         await this.callbacks?.onAction({
@@ -221,9 +230,7 @@ export class TelegramChannelDriver implements ChannelDriver {
     const mentionTag = username ? `@${username}` : '';
     const mentionedBot = !isGroup || (Boolean(mentionTag) && rawText.toLowerCase().includes(mentionTag));
     const replyToBot = Boolean(msg.reply_to_message?.from && String(msg.reply_to_message.from.id) === this.bot?.id);
-    const cleanedText = mentionTag
-      ? rawText.replace(new RegExp(`@${this.bot!.username}`, 'gi'), '').trim()
-      : rawText;
+    const cleanedText = mentionTag ? rawText.replace(new RegExp(`@${this.bot!.username}`, 'gi'), '').trim() : rawText;
     if (!cleanedText) return;
 
     await this.callbacks?.onMessage({
@@ -286,7 +293,11 @@ export class TelegramChannelDriver implements ChannelDriver {
     return { messageId: String(res.message_id) };
   }
 
-  async updateApprovalResult(chatId: string, messageId: string, resolved: 'approved' | 'denied' | 'expired'): Promise<void> {
+  async updateApprovalResult(
+    chatId: string,
+    messageId: string,
+    resolved: 'approved' | 'denied' | 'expired',
+  ): Promise<void> {
     const label = resolved === 'approved' ? 'Approved' : resolved === 'denied' ? 'Declined' : 'Expired';
     await this.apiCall('editMessageText', {
       chat_id: chatId,

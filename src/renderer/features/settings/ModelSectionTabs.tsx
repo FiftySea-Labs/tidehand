@@ -8,11 +8,7 @@ import { usePreferences } from '../../i18n/preferences';
  * Renders the semantic section heading, a neutral segmented switcher between
  * Providers and Smart routing, and right-aligned section actions.
  */
-export function ModelSettingsHeader(props: {
-  active: 'models' | 'routes';
-  title?: string;
-  actions?: JSX.Element;
-}) {
+export function ModelSettingsHeader(props: { active: 'models' | 'routes'; title?: string; actions?: JSX.Element }) {
   const { t } = usePreferences();
   return (
     <header class="model-settings-header">

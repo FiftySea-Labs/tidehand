@@ -15,16 +15,8 @@ import {
   type Run,
   type Store,
 } from '../../shared/host';
-import {
-  getFlowGrantMode,
-  isOwnerPolicy,
-  type PrincipalAclPolicy,
-} from '../remote/acl';
-import {
-  applyFlowGraphOps,
-  type FlowEdge,
-  type FlowGraphOp,
-} from '../../shared/flow-graph';
+import { getFlowGrantMode, isOwnerPolicy, type PrincipalAclPolicy } from '../remote/acl';
+import { applyFlowGraphOps, type FlowEdge, type FlowGraphOp } from '../../shared/flow-graph';
 import type { Flow, FlowStep, Flows } from './flows';
 import { FLOW_DEFINITION_SCHEMA } from './object-calls';
 import { assertNoSecretFields, assertOwnerSettingsWrite } from './settings-tools';
@@ -61,9 +53,23 @@ const flowGraphOpSchema = z.strictObject({
 
 export const updateFlowSchema = z.strictObject({
   flowId: z.string().trim().min(1).max(200).describe('Active Flow ID from list_flows.'),
-  definition: z.record(z.string(), z.unknown()).optional().describe('Partial or full Flow definition fields to merge into the existing Flow.'),
-  ops: z.array(flowGraphOpSchema).min(1).max(60).optional().describe('Incremental visual graph operations (add, update, move, remove, connect, disconnect, tidy) applied in order.'),
-  skillIds: z.array(z.string().trim().min(1).max(200)).max(20).optional().describe('Optional replacement list of enabled Skill IDs bound to this Flow.'),
+  definition: z
+    .record(z.string(), z.unknown())
+    .optional()
+    .describe('Partial or full Flow definition fields to merge into the existing Flow.'),
+  ops: z
+    .array(flowGraphOpSchema)
+    .min(1)
+    .max(60)
+    .optional()
+    .describe(
+      'Incremental visual graph operations (add, update, move, remove, connect, disconnect, tidy) applied in order.',
+    ),
+  skillIds: z
+    .array(z.string().trim().min(1).max(200))
+    .max(20)
+    .optional()
+    .describe('Optional replacement list of enabled Skill IDs bound to this Flow.'),
 });
 
 export const listFlowRunsSchema = z.strictObject({
@@ -88,7 +94,8 @@ const UPDATE_FLOW_INPUT_SCHEMA: Data = {
     },
     ops: {
       type: 'array',
-      description: 'Incremental visual graph operations (add, update, move, remove, connect, disconnect, tidy) applied in order.',
+      description:
+        'Incremental visual graph operations (add, update, move, remove, connect, disconnect, tidy) applied in order.',
       items: {
         type: 'object',
         properties: {
@@ -119,7 +126,10 @@ const UPDATE_FLOW_INPUT_SCHEMA: Data = {
               title: { type: 'string' },
               instruction: { type: 'string' },
               required: { type: 'boolean' },
-              kind: { type: 'string', enum: ['instruction', 'object_call', 'tool', 'condition', 'approval', 'flow_call'] },
+              kind: {
+                type: 'string',
+                enum: ['instruction', 'object_call', 'tool', 'condition', 'approval', 'flow_call'],
+              },
               targetBotId: { type: 'string' },
               targetFlowId: { type: 'string' },
               toolName: { type: 'string' },
@@ -153,8 +163,10 @@ export const UPDATE_FLOW_SPEC: BuiltinToolSpec = {
   ...defineBuiltinTool({
     name: 'update_flow',
     domain: 'flow_bot',
-    description: 'Update an existing Flow definition in place (preserving flowId, attached schedules, and version history) with user confirmation and one-click Undo (owner 1:1 only).',
-    guidance: 'Call get_flow first to inspect the current definition before patching. Only pass the fields you want to change inside definition; existing unspecified fields are preserved.',
+    description:
+      'Update an existing Flow definition in place (preserving flowId, attached schedules, and version history) with user confirmation and one-click Undo (owner 1:1 only).',
+    guidance:
+      'Call get_flow first to inspect the current definition before patching. Only pass the fields you want to change inside definition; existing unspecified fields are preserved.',
     searchAlias: 'update_flow edit_flow modify_flow patch flow 修改流程 更新流程 编辑flow',
     schema: updateFlowSchema,
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
@@ -167,8 +179,10 @@ export const UPDATE_FLOW_SPEC: BuiltinToolSpec = {
 export const LIST_FLOW_RUNS_SPEC: BuiltinToolSpec = defineBuiltinTool({
   name: 'list_flow_runs',
   domain: 'flow_bot',
-  description: 'List recent execution runs of a Flow (status, trigger, timestamps, duration, error code, and output excerpt) to verify results or diagnose failures (read-only).',
-  guidance: 'Use list_flow_runs followed by get_flow_run when troubleshooting a Flow before updating it with update_flow.',
+  description:
+    'List recent execution runs of a Flow (status, trigger, timestamps, duration, error code, and output excerpt) to verify results or diagnose failures (read-only).',
+  guidance:
+    'Use list_flow_runs followed by get_flow_run when troubleshooting a Flow before updating it with update_flow.',
   searchAlias: 'list_flow_runs flow_history flow_runs 流程历史 运行记录 排查flow',
   schema: listFlowRunsSchema,
   annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
@@ -179,7 +193,8 @@ export const LIST_FLOW_RUNS_SPEC: BuiltinToolSpec = defineBuiltinTool({
 export const GET_FLOW_RUN_SPEC: BuiltinToolSpec = defineBuiltinTool({
   name: 'get_flow_run',
   domain: 'flow_bot',
-  description: 'Read full details of a specific Flow run including input payload, step outcomes, error code, deliverables, and output text (read-only).',
+  description:
+    'Read full details of a specific Flow run including input payload, step outcomes, error code, deliverables, and output text (read-only).',
   searchAlias: 'get_flow_run read_flow_run inspect_flow_run 查看流程运行详情 报错',
   schema: getFlowRunSchema,
   annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
@@ -193,7 +208,7 @@ export const FLOW_LIFECYCLE_TOOL_SPECS: readonly BuiltinToolSpec[] = [
   GET_FLOW_RUN_SPEC,
 ];
 
-export const FLOW_LIFECYCLE_TOOL_NAMES = new Set(FLOW_LIFECYCLE_TOOL_SPECS.map(spec => spec.name));
+export const FLOW_LIFECYCLE_TOOL_NAMES = new Set(FLOW_LIFECYCLE_TOOL_SPECS.map((spec) => spec.name));
 
 type SkillRecord = Item & {
   name: string;
@@ -297,21 +312,25 @@ export async function executeFlowLifecycleTool(deps: ExecuteFlowLifecycleDeps): 
   // -------------------------------------------------------------------------
   if (name === LIST_FLOW_RUNS_SPEC.name) {
     const parsed = parseToolArguments(name, listFlowRunsSchema, input, LIST_FLOW_RUNS_SPEC.inputSchema);
-    if (principalPolicy && !isOwnerPolicy(principalPolicy) && getFlowGrantMode(principalPolicy, parsed.flowId) === 'none') {
+    if (
+      principalPolicy &&
+      !isOwnerPolicy(principalPolicy) &&
+      getFlowGrantMode(principalPolicy, parsed.flowId) === 'none'
+    ) {
       throw new HostError('FLOW_NOT_FOUND');
     }
     const flow = flows().active(parsed.flowId);
     const limit = parsed.limit ?? 10;
     const rows = store
       .list<Run>('runs')
-      .filter(r => r.request.executor.kind === 'flow' && r.request.executor.id === flow.id)
+      .filter((r) => r.request.executor.kind === 'flow' && r.request.executor.id === flow.id)
       .sort((a, b) => b.createdAt - a.createdAt)
       .slice(0, limit);
     intent();
     return {
       flowId: flow.id,
       flowName: flow.name,
-      runs: rows.map(r => ({
+      runs: rows.map((r) => ({
         runId: r.id,
         status: r.status,
         trigger: r.request.trigger,
@@ -331,7 +350,11 @@ export async function executeFlowLifecycleTool(deps: ExecuteFlowLifecycleDeps): 
   // -------------------------------------------------------------------------
   if (name === GET_FLOW_RUN_SPEC.name) {
     const parsed = parseToolArguments(name, getFlowRunSchema, input, GET_FLOW_RUN_SPEC.inputSchema);
-    if (principalPolicy && !isOwnerPolicy(principalPolicy) && getFlowGrantMode(principalPolicy, parsed.flowId) === 'none') {
+    if (
+      principalPolicy &&
+      !isOwnerPolicy(principalPolicy) &&
+      getFlowGrantMode(principalPolicy, parsed.flowId) === 'none'
+    ) {
       throw new HostError('FLOW_NOT_FOUND');
     }
     const flow = flows().active(parsed.flowId);
@@ -435,8 +458,8 @@ export async function executeFlowLifecycleTool(deps: ExecuteFlowLifecycleDeps): 
 
   const priorSkillIds = store
     .list<SkillBindingRecord>('capability_refs')
-    .filter(ref => ref.executor.kind === 'flow' && ref.executor.id === latest.id)
-    .map(ref => ref.skillId);
+    .filter((ref) => ref.executor.kind === 'flow' && ref.executor.id === latest.id)
+    .map((ref) => ref.skillId);
   const beforeSnapshot: Data = {
     definition: flowToEditableDefinition(latest),
     ...(uniqueSkillIds !== undefined ? { skillIdsChanged: true, previousSkillIds: priorSkillIds } : {}),
@@ -516,11 +539,13 @@ export function restoreFlowUpdateControlAction(deps: {
     definition: beforeSnapshot.definition as Data,
   });
   if (skills && beforeSnapshot.skillIdsChanged === true && Array.isArray(beforeSnapshot.previousSkillIds)) {
-    const desired = new Set((beforeSnapshot.previousSkillIds as unknown[]).filter((v): v is string => typeof v === 'string'));
+    const desired = new Set(
+      (beforeSnapshot.previousSkillIds as unknown[]).filter((v): v is string => typeof v === 'string'),
+    );
     const existingRefs = store
       .list<SkillBindingRecord>('capability_refs')
-      .filter(ref => ref.executor.kind === 'flow' && ref.executor.id === current.id)
-      .map(ref => ref.skillId);
+      .filter((ref) => ref.executor.kind === 'flow' && ref.executor.id === current.id)
+      .map((ref) => ref.skillId);
     for (const id of existingRefs) {
       if (!desired.has(id)) {
         try {

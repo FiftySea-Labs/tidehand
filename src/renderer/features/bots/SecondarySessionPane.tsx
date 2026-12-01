@@ -19,7 +19,15 @@ import type { ModelDirectory } from '../settings/model-types';
 import { Avatar } from './Avatar';
 import { BotComposer } from './BotComposer';
 import { MessageItem } from './MessageItem';
-import type { AttachmentMeta, Bot, Conversation, ConversationMessage, ConversationPage, SteerDeliveryResult, TurnChangeSetSummary } from './live-types';
+import type {
+  AttachmentMeta,
+  Bot,
+  Conversation,
+  ConversationMessage,
+  ConversationPage,
+  SteerDeliveryResult,
+  TurnChangeSetSummary,
+} from './live-types';
 
 function requestId(): string {
   return crypto.randomUUID();
@@ -57,7 +65,7 @@ export function SecondarySessionPane(props: {
   let scrollEl: HTMLDivElement | undefined;
   let inputEl: HTMLTextAreaElement | undefined;
 
-  const session = () => props.sessions.find(s => s.id === props.sessionId);
+  const session = () => props.sessions.find((s) => s.id === props.sessionId);
   const messages = createHostQuery<ConversationPage>(
     'conversations.page',
     () => ({ botId: props.bot.id, sessionId: props.sessionId, limit: 50 }),
@@ -74,16 +82,19 @@ export function SecondarySessionPane(props: {
     true,
   );
 
-  const transcript = createMemo(() =>
-    [...(messages.data()?.items ?? [])].sort((a, b) => a.seq - b.seq),
-  );
+  const transcript = createMemo(() => [...(messages.data()?.items ?? [])].sort((a, b) => a.seq - b.seq));
   const sessionRuns = createMemo(() =>
     props.runs
-      .filter(r => r.request.executor.kind === 'bot' && r.request.executor.id === props.bot.id && r.request.target.sessionId === props.sessionId)
+      .filter(
+        (r) =>
+          r.request.executor.kind === 'bot' &&
+          r.request.executor.id === props.bot.id &&
+          r.request.target.sessionId === props.sessionId,
+      )
       .sort((a, b) => b.createdAt - a.createdAt),
   );
-  const runsById = createMemo(() => new Map(sessionRuns().map(r => [r.id, r])));
-  const changeSetsByRunId = createMemo(() => new Map((turnChanges.data() ?? []).map(cs => [cs.runId, cs])));
+  const runsById = createMemo(() => new Map(sessionRuns().map((r) => [r.id, r])));
+  const changeSetsByRunId = createMemo(() => new Map((turnChanges.data() ?? []).map((cs) => [cs.runId, cs])));
   const controlActionsByRunId = createMemo(() => {
     const grouped = new Map<string, ControlActionRecord[]>();
     for (const item of controlActions.data() ?? []) {
@@ -93,47 +104,62 @@ export function SecondarySessionPane(props: {
     }
     return grouped;
   });
-  const activeRun = () => sessionRuns().find(r => activeRunStatuses.has(r.status) && r.status !== 'queued')
-    ?? sessionRuns().find(r => activeRunStatuses.has(r.status));
+  const activeRun = () =>
+    sessionRuns().find((r) => activeRunStatuses.has(r.status) && r.status !== 'queued') ??
+    sessionRuns().find((r) => activeRunStatuses.has(r.status));
   const queuedRuns = () => {
     const current = activeRun();
     return sessionRuns()
-      .filter(r => r.status === 'queued' && r.id !== current?.id)
+      .filter((r) => r.status === 'queued' && r.id !== current?.id)
       .sort((a, b) => (a.queueOrder ?? a.createdAt) - (b.queueOrder ?? b.createdAt) || a.createdAt - b.createdAt);
   };
   const inProgress = () => !!activeRun();
   const interim = () => {
     const current = activeRun();
-    return current && !transcript().some(m => m.runId === current.id && m.role === 'assistant') ? current.text : '';
+    return current && !transcript().some((m) => m.runId === current.id && m.role === 'assistant') ? current.text : '';
   };
-  const lastUserMessageId = () => [...transcript()].reverse().find(m => m.role === 'user')?.id;
+  const lastUserMessageId = () => [...transcript()].reverse().find((m) => m.role === 'user')?.id;
   const userHistory = createMemo(() =>
-    [...transcript()].reverse().filter(m => m.role === 'user' && m.text.trim()).map(m => m.text),
+    [...transcript()]
+      .reverse()
+      .filter((m) => m.role === 'user' && m.text.trim())
+      .map((m) => m.text),
   );
 
-  createEffect(() => props.sessionId, (_, prev) => {
-    if (prev !== undefined && prev !== props.sessionId) {
-      setDraft('');
-      setStagedAttachments([]);
-      setStagedAnnotations({});
-      setReplyTo(undefined);
-    }
-  });
+  createEffect(
+    () => props.sessionId,
+    (_, prev) => {
+      if (prev !== undefined && prev !== props.sessionId) {
+        setDraft('');
+        setStagedAttachments([]);
+        setStagedAnnotations({});
+        setReplyTo(undefined);
+      }
+    },
+  );
 
-  createEffect(() => ({ last: transcript().at(-1)?.seq, len: interim().length, sid: props.sessionId }), () => {
-    if (!scrollEl) return;
-    requestAnimationFrame(() => { if (scrollEl) scrollEl.scrollTop = scrollEl.scrollHeight; });
-  });
+  createEffect(
+    () => ({ last: transcript().at(-1)?.seq, len: interim().length, sid: props.sessionId }),
+    () => {
+      if (!scrollEl) return;
+      requestAnimationFrame(() => {
+        if (scrollEl) scrollEl.scrollTop = scrollEl.scrollHeight;
+      });
+    },
+  );
 
   async function resolveBurnIn(attachmentIds: string[]): Promise<string[]> {
     const annMap = stagedAnnotations();
-    if (!attachmentIds.some(id => (annMap[id]?.length ?? 0) > 0)) return attachmentIds;
+    if (!attachmentIds.some((id) => (annMap[id]?.length ?? 0) > 0)) return attachmentIds;
     setBurningAnnotations(true);
     try {
       const resolved: string[] = [];
       for (const attId of attachmentIds) {
         const marks = annMap[attId];
-        if (!marks?.length) { resolved.push(attId); continue; }
+        if (!marks?.length) {
+          resolved.push(attId);
+          continue;
+        }
         const payload = await invoke<{ meta: AttachmentMeta; dataUrl?: string }>('attachments.read', {
           botId: props.bot.id,
           attachmentId: attId,
@@ -157,47 +183,61 @@ export function SecondarySessionPane(props: {
   }
 
   function send(messageText: string, attachmentIds: string[]) {
-    if ((!messageText.trim() && !attachmentIds.length) || props.bot.archived || session()?.archived || burningAnnotations()) return;
+    if (
+      (!messageText.trim() && !attachmentIds.length) ||
+      props.bot.archived ||
+      session()?.archived ||
+      burningAnnotations()
+    )
+      return;
     const replyId = replyTo()?.id;
-    void action.execute(async () => {
-      const finalIds = await resolveBurnIn(attachmentIds);
-      return invoke('conversations.send', {
-        botId: props.bot.id,
-        sessionId: props.sessionId,
-        requestId: requestId(),
-        text: messageText,
-        ...(finalIds.length ? { attachmentIds: finalIds } : {}),
-        ...(replyId ? { replyToMessageId: replyId } : {}),
-      });
-    }, () => {
-      setDraft('');
-      setStagedAttachments([]);
-      setStagedAnnotations({});
-      setReplyTo(undefined);
-      refreshHostViews();
-    });
+    void action.execute(
+      async () => {
+        const finalIds = await resolveBurnIn(attachmentIds);
+        return invoke('conversations.send', {
+          botId: props.bot.id,
+          sessionId: props.sessionId,
+          requestId: requestId(),
+          text: messageText,
+          ...(finalIds.length ? { attachmentIds: finalIds } : {}),
+          ...(replyId ? { replyToMessageId: replyId } : {}),
+        });
+      },
+      () => {
+        setDraft('');
+        setStagedAttachments([]);
+        setStagedAnnotations({});
+        setReplyTo(undefined);
+        refreshHostViews();
+      },
+    );
   }
 
   function steer(messageText: string, attachmentIds: string[]) {
     if (!messageText.trim() || props.bot.archived || session()?.archived || burningAnnotations()) return;
-    void action.execute(async () => {
-      const finalIds = await resolveBurnIn(attachmentIds);
-      return invoke<SteerDeliveryResult>('runs.steerActive', {
-        botId: props.bot.id,
-        sessionId: props.sessionId,
-        text: messageText,
-        ...(finalIds.length ? { attachmentIds: finalIds } : {}),
-      });
-    }, (res) => {
-      setDraft('');
-      setStagedAttachments([]);
-      setStagedAnnotations({});
-      setReplyTo(undefined);
-      refreshHostViews();
-      props.onNotice(res.delivery === 'steered'
-        ? tr('Steered active turn', '已原地插话至当前运行')
-        : tr('Queued first for next turn', '已置顶为下一轮优先发送'));
-    });
+    void action.execute(
+      async () => {
+        const finalIds = await resolveBurnIn(attachmentIds);
+        return invoke<SteerDeliveryResult>('runs.steerActive', {
+          botId: props.bot.id,
+          sessionId: props.sessionId,
+          text: messageText,
+          ...(finalIds.length ? { attachmentIds: finalIds } : {}),
+        });
+      },
+      (res) => {
+        setDraft('');
+        setStagedAttachments([]);
+        setStagedAnnotations({});
+        setReplyTo(undefined);
+        refreshHostViews();
+        props.onNotice(
+          res.delivery === 'steered'
+            ? tr('Steered active turn', '已原地插话至当前运行')
+            : tr('Queued first for next turn', '已置顶为下一轮优先发送'),
+        );
+      },
+    );
   }
 
   function handleA2uiAction(messageId: string, act: A2uiUserAction, summary: string, blockId: string) {
@@ -210,12 +250,14 @@ export function SecondarySessionPane(props: {
         actionName: act.name,
         summary,
         values: act.context,
-      }).then(() => refreshHostViews()).catch(() => {});
+      })
+        .then(() => refreshHostViews())
+        .catch(() => {});
     }
     send(`[A2UI Action] ${summary}\n\`\`\`json\n${JSON.stringify(act, null, 2)}\n\`\`\``, []);
   }
 
-  const switchableSessions = () => props.sessions.filter(s => !s.archived && s.id !== props.primarySessionId);
+  const switchableSessions = () => props.sessions.filter((s) => !s.archived && s.id !== props.primarySessionId);
 
   return (
     <section
@@ -233,9 +275,7 @@ export function SecondarySessionPane(props: {
             value={props.sessionId}
             onChange={(e) => props.onSelectSession(e.currentTarget.value)}
           >
-            <For each={switchableSessions()}>{(item) => (
-              <option value={item.id}>{item.title}</option>
-            )}</For>
+            <For each={switchableSessions()}>{(item) => <option value={item.id}>{item.title}</option>}</For>
           </select>
         </div>
         <div class="split-pane-actions">
@@ -248,64 +288,99 @@ export function SecondarySessionPane(props: {
         <div class="transcript split-transcript">
           <Loading active={messages.loading()} />
           <ErrorNotice error={messages.error()} onRetry={messages.refresh} />
-          <Show when={transcript().length || interim() || inProgress()} fallback={
-            <Show when={!messages.loading()}><Empty icon="chat" compact label={t('noConversation')} /></Show>
-          }>
-            <For each={transcript()}>{(message) => (
-              <MessageItem
-                bot={props.bot}
-                sessionId={props.sessionId}
-                message={message}
-                run={message.runId ? runsById().get(message.runId) : undefined}
-                turnChangeSet={message.role === 'assistant' && message.runId ? changeSetsByRunId().get(message.runId) : undefined}
-                controlActions={message.role === 'assistant' && message.runId ? controlActionsByRunId().get(message.runId) : undefined}
-                isLastUser={message.id === lastUserMessageId()}
-                busy={inProgress()}
-                archived={props.bot.archived || session()?.archived}
-                onReply={(msg) => { setReplyTo(msg); queueMicrotask(() => inputEl?.focus()); }}
-                onFork={(msg) => {
-                  void action.execute(() => invoke<Conversation>('conversations.fork', {
-                    botId: props.bot.id,
-                    sessionId: props.sessionId,
-                    fromMessageId: msg.id,
-                  }), (forked) => {
-                    refreshHostViews();
-                    props.onSelectSession(forked.id);
-                    props.onNotice(tr(`Forked into "${forked.title}"`, `已分叉至「${forked.title}」`));
-                  });
-                }}
-                onRetry={(runId) => {
-                  void action.execute(() => invoke('conversations.retry', {
-                    botId: props.bot.id,
-                    runId,
-                    requestId: requestId(),
-                  }), refreshHostViews);
-                }}
-                onEditResend={(msg, nextText) => {
-                  void action.execute(() => invoke('conversations.editAndResend', {
-                    botId: props.bot.id,
-                    sessionId: props.sessionId,
-                    messageId: msg.id,
-                    text: nextText,
-                    requestId: requestId(),
-                  }), refreshHostViews);
-                }}
-                onDelete={(msg) => {
-                  void action.execute(() => invoke('conversations.deleteMessage', {
-                    botId: props.bot.id,
-                    sessionId: props.sessionId,
-                    messageId: msg.id,
-                  }), refreshHostViews);
-                }}
-                onPreviewAttachment={(att) => props.onPreviewAttachment(att, false)}
-                onInspectDiff={props.onInspectDiff}
-                onSideQuestion={props.onSideQuestion}
-                onA2uiAction={handleA2uiAction}
-                onMcpAppMessage={(text) => send(text, [])}
-                onInsertDraft={(text) => { setDraft(prev => prev ? `${prev}\n${text}` : text); queueMicrotask(() => inputEl?.focus()); }}
-                onNotice={props.onNotice}
-              />
-            )}</For>
+          <Show
+            when={transcript().length || interim() || inProgress()}
+            fallback={
+              <Show when={!messages.loading()}>
+                <Empty icon="chat" compact label={t('noConversation')} />
+              </Show>
+            }
+          >
+            <For each={transcript()}>
+              {(message) => (
+                <MessageItem
+                  bot={props.bot}
+                  sessionId={props.sessionId}
+                  message={message}
+                  run={message.runId ? runsById().get(message.runId) : undefined}
+                  turnChangeSet={
+                    message.role === 'assistant' && message.runId ? changeSetsByRunId().get(message.runId) : undefined
+                  }
+                  controlActions={
+                    message.role === 'assistant' && message.runId
+                      ? controlActionsByRunId().get(message.runId)
+                      : undefined
+                  }
+                  isLastUser={message.id === lastUserMessageId()}
+                  busy={inProgress()}
+                  archived={props.bot.archived || session()?.archived}
+                  onReply={(msg) => {
+                    setReplyTo(msg);
+                    queueMicrotask(() => inputEl?.focus());
+                  }}
+                  onFork={(msg) => {
+                    void action.execute(
+                      () =>
+                        invoke<Conversation>('conversations.fork', {
+                          botId: props.bot.id,
+                          sessionId: props.sessionId,
+                          fromMessageId: msg.id,
+                        }),
+                      (forked) => {
+                        refreshHostViews();
+                        props.onSelectSession(forked.id);
+                        props.onNotice(tr(`Forked into "${forked.title}"`, `已分叉至「${forked.title}」`));
+                      },
+                    );
+                  }}
+                  onRetry={(runId) => {
+                    void action.execute(
+                      () =>
+                        invoke('conversations.retry', {
+                          botId: props.bot.id,
+                          runId,
+                          requestId: requestId(),
+                        }),
+                      refreshHostViews,
+                    );
+                  }}
+                  onEditResend={(msg, nextText) => {
+                    void action.execute(
+                      () =>
+                        invoke('conversations.editAndResend', {
+                          botId: props.bot.id,
+                          sessionId: props.sessionId,
+                          messageId: msg.id,
+                          text: nextText,
+                          requestId: requestId(),
+                        }),
+                      refreshHostViews,
+                    );
+                  }}
+                  onDelete={(msg) => {
+                    void action.execute(
+                      () =>
+                        invoke('conversations.deleteMessage', {
+                          botId: props.bot.id,
+                          sessionId: props.sessionId,
+                          messageId: msg.id,
+                        }),
+                      refreshHostViews,
+                    );
+                  }}
+                  onPreviewAttachment={(att) => props.onPreviewAttachment(att, false)}
+                  onInspectDiff={props.onInspectDiff}
+                  onSideQuestion={props.onSideQuestion}
+                  onA2uiAction={handleA2uiAction}
+                  onMcpAppMessage={(text) => send(text, [])}
+                  onInsertDraft={(text) => {
+                    setDraft((prev) => (prev ? `${prev}\n${text}` : text));
+                    queueMicrotask(() => inputEl?.focus());
+                  }}
+                  onNotice={props.onNotice}
+                />
+              )}
+            </For>
 
             <Show when={interim() || inProgress()}>
               <article class="message-bot is-streaming">
@@ -319,24 +394,47 @@ export function SecondarySessionPane(props: {
                   <Show
                     when={interim()}
                     fallback={
-                      <Show when={!(activeRun()?.uiBlocks?.some(block => block.kind === 'image_generation'))}>
-                        <div class="message-bubble"><span class="streaming-dots">…</span></div>
+                      <Show when={!activeRun()?.uiBlocks?.some((block) => block.kind === 'image_generation')}>
+                        <div class="message-bubble">
+                          <span class="streaming-dots">…</span>
+                        </div>
                       </Show>
                     }
                   >
-                    <div class="message-bubble"><MarkdownContent text={interim()} streaming /></div>
+                    <div class="message-bubble">
+                      <MarkdownContent text={interim()} streaming />
+                    </div>
                   </Show>
                   <Show when={(activeRun()?.uiBlocks?.length ?? 0) > 0}>
                     <div class="message-ui-blocks">
-                      <For each={activeRun()?.uiBlocks}>{(block) => (
-                        block.kind === 'mcp_app'
-                          ? <McpAppFrame botId={props.bot.id} sessionId={props.sessionId} block={block} onUserMessage={(text) => send(text, [])} />
-                          : block.kind === 'html_artifact'
-                            ? <HtmlArtifactFrame title={block.title} html={block.html} initialHeight={block.height} defaultView="preview" onSendMessage={(text) => send(text, [])} />
-                            : block.kind === 'image_generation'
-                              ? <ImageGenerationBlock block={block} botId={props.bot.id} onPreviewAttachment={(att) => props.onPreviewAttachment(att, false)} />
-                              : <A2uiCard block={block} disabled />
-                      )}</For>
+                      <For each={activeRun()?.uiBlocks}>
+                        {(block) =>
+                          block.kind === 'mcp_app' ? (
+                            <McpAppFrame
+                              botId={props.bot.id}
+                              sessionId={props.sessionId}
+                              block={block}
+                              onUserMessage={(text) => send(text, [])}
+                            />
+                          ) : block.kind === 'html_artifact' ? (
+                            <HtmlArtifactFrame
+                              title={block.title}
+                              html={block.html}
+                              initialHeight={block.height}
+                              defaultView="preview"
+                              onSendMessage={(text) => send(text, [])}
+                            />
+                          ) : block.kind === 'image_generation' ? (
+                            <ImageGenerationBlock
+                              block={block}
+                              botId={props.bot.id}
+                              onPreviewAttachment={(att) => props.onPreviewAttachment(att, false)}
+                            />
+                          ) : (
+                            <A2uiCard block={block} disabled />
+                          )
+                        }
+                      </For>
                     </div>
                   </Show>
                 </div>
@@ -361,8 +459,12 @@ export function SecondarySessionPane(props: {
         stagedAnnotations={stagedAnnotations()}
         onAnnotateAttachment={(att) => props.onPreviewAttachment(att, true)}
         onRemoveAttachment={(id) => {
-          setStagedAttachments(list => list.filter(item => item.id !== id));
-          setStagedAnnotations(prev => { const next = { ...prev }; delete next[id]; return next; });
+          setStagedAttachments((list) => list.filter((item) => item.id !== id));
+          setStagedAnnotations((prev) => {
+            const next = { ...prev };
+            delete next[id];
+            return next;
+          });
         }}
         replyTo={replyTo()}
         onClearReply={() => setReplyTo(undefined)}
@@ -375,13 +477,18 @@ export function SecondarySessionPane(props: {
           if (current) void action.execute(() => invoke('runs.cancel', { runId: current.id }), refreshHostViews);
         }}
         onNewConversation={() => {
-          void action.execute(() => invoke<Conversation>('conversations.create', { botId: props.bot.id }), (created) => {
-            refreshHostViews();
-            props.onSelectSession(created.id);
-          });
+          void action.execute(
+            () => invoke<Conversation>('conversations.create', { botId: props.bot.id }),
+            (created) => {
+              refreshHostViews();
+              props.onSelectSession(created.id);
+            },
+          );
         }}
         onPreviewAttachment={(att) => props.onPreviewAttachment(att, false)}
-        inputRef={(el) => { inputEl = el; }}
+        inputRef={(el) => {
+          inputEl = el;
+        }}
         pending={action.pending() || burningAnnotations()}
         error={action.error()}
       />

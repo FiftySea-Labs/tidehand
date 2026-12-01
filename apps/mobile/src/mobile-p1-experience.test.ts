@@ -48,10 +48,7 @@ test('P1-3: syntax highlighter, math beautifier, table CSV exporter, extended Ma
   assert.ok(tokens.some((t) => t.kind === 'comment' && t.text.includes('items')));
 
   assert.equal(formatMathExpression('\\sum_{i} \\alpha^2 = \\frac{1}{2}'), '∑_{i} α² = (1)/(2)');
-  assert.equal(
-    tableToCsv(['Name', 'Note'], [['Alpha', 'Hello, "world"']]),
-    'Name,Note\nAlpha,"Hello, ""world"""',
-  );
+  assert.equal(tableToCsv(['Name', 'Note'], [['Alpha', 'Hello, "world"']]), 'Name,Note\nAlpha,"Hello, ""world"""');
 
   const spans = parseInlineSpans('Use ~~old~~ and $x^2$ now');
   assert.ok(spans.some((s) => s.kind === 'strike' && s.text === 'old'));

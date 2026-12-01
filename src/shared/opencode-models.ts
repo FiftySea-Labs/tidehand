@@ -5,9 +5,7 @@ import type { ModelPrice } from './model-routing';
  * classification, ranking, and static fallback metadata.
  */
 
-export const OPENCODE_FREE_MODEL_IDS = new Set([
-  'opencode/big-pickle',
-]);
+export const OPENCODE_FREE_MODEL_IDS = new Set(['opencode/big-pickle']);
 
 export const OPENCODE_RECOMMENDED_FREE_MODELS: readonly string[] = [
   'opencode/beam-free',
@@ -82,10 +80,7 @@ export function isOpenCodeGoModel(modelId: string): boolean {
  * are intentionally ignored so catalog discovery and run-time authorization always
  * enforce the exact same invariant.
  */
-export function isFreeOpenCodeModel(
-  modelId: string,
-  price?: { input?: number; output?: number },
-): boolean {
+export function isFreeOpenCodeModel(modelId: string, price?: { input?: number; output?: number }): boolean {
   const normalizedId = modelId.trim().toLowerCase();
   if (!normalizedId) return false;
   if (normalizedId.includes('/') && !isOpenCodeZenModel(normalizedId)) return false;
@@ -98,9 +93,11 @@ export function isFreeOpenCodeModel(
   return false;
 }
 
-export function openCodeModelRank(
-  model: { modelId: string; name?: string; price?: { input?: number; output?: number } },
-): number {
+export function openCodeModelRank(model: {
+  modelId: string;
+  name?: string;
+  price?: { input?: number; output?: number };
+}): number {
   const normalizedId = model.modelId.trim().toLowerCase();
   const recommendedCount = OPENCODE_RECOMMENDED_FREE_MODELS.length;
   if (isFreeOpenCodeModel(model.modelId, model.price)) {
@@ -119,5 +116,5 @@ export function sortOpenCodeModels<
   return models
     .map((model, index) => ({ model, index, rank: openCodeModelRank(model) }))
     .sort((left, right) => left.rank - right.rank || left.index - right.index)
-    .map(entry => entry.model);
+    .map((entry) => entry.model);
 }

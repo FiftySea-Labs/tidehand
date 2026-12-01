@@ -3,7 +3,6 @@ import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-n
 import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
 import * as WebBrowser from 'expo-web-browser';
-import type { RichContentBlock } from '../features/bots/botChatStore';
 import { formatMathExpression, tableToCsv, type CodeTokenKind } from '../features/bots/codeHighlight';
 import {
   getRichContentCacheStats,
@@ -111,7 +110,14 @@ const InlineMarkdownText = React.memo(function InlineMarkdownText(props: {
   const spans = useMemo(() => parseInlineSpansCached(props.text), [props.text]);
 
   return (
-    <Text style={{ color: props.color, fontSize: props.fontSize, lineHeight: props.lineHeight, fontWeight: props.fontWeight }}>
+    <Text
+      style={{
+        color: props.color,
+        fontSize: props.fontSize,
+        lineHeight: props.lineHeight,
+        fontWeight: props.fontWeight,
+      }}
+    >
       {spans.map((span, idx) => {
         if (span.kind === 'bold') {
           return (
@@ -202,12 +208,7 @@ const CollapsibleCodeBlock = React.memo(function CollapsibleCodeBlock(props: {
   }, [props.blockKey, props.code, props.onCopy]);
 
   return (
-    <View
-      style={[
-        styles.codeBlock,
-        { backgroundColor: theme.colors.surface, borderColor: theme.colors.border },
-      ]}
-    >
+    <View style={[styles.codeBlock, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
       <View style={[styles.codeHeader, { borderBottomColor: theme.colors.border }]}>
         <Text style={{ color: theme.colors.muted, fontSize: 11.5, fontWeight: '600' }}>
           {isMermaid ? 'mermaid · diagram' : props.language || 'code'}
@@ -305,7 +306,12 @@ export const RichMessageContent = React.memo(function RichMessageContent(props: 
               horizontal
               showsHorizontalScrollIndicator={false}
               style={[styles.mathBlock, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]}
-              contentContainerStyle={{ paddingHorizontal: 14, paddingVertical: 12, justifyContent: 'center', minWidth: '100%' }}
+              contentContainerStyle={{
+                paddingHorizontal: 14,
+                paddingVertical: 12,
+                justifyContent: 'center',
+                minWidth: '100%',
+              }}
             >
               <Text
                 selectable
@@ -400,12 +406,15 @@ export const RichMessageContent = React.memo(function RichMessageContent(props: 
               </View>
               <ScrollView horizontal showsHorizontalScrollIndicator={false}>
                 <View>
-                  <View style={[styles.tableRow, { backgroundColor: theme.colors.quiet, borderBottomColor: theme.colors.border }]}>
+                  <View
+                    style={[
+                      styles.tableRow,
+                      { backgroundColor: theme.colors.quiet, borderBottomColor: theme.colors.border },
+                    ]}
+                  >
                     {block.headers.map((header, hIdx) => (
                       <View key={hIdx} style={styles.tableCell}>
-                        <Text style={{ color: theme.colors.text, fontSize: 12.5, fontWeight: '600' }}>
-                          {header}
-                        </Text>
+                        <Text style={{ color: theme.colors.text, fontSize: 12.5, fontWeight: '600' }}>{header}</Text>
                       </View>
                     ))}
                   </View>

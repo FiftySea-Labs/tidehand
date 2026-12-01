@@ -29,7 +29,15 @@ import { countUserPriceOverrides, loadCachedPricingCatalog } from './pricing';
 const VALID_RANGES = new Set(['today', '7d', '30d', 'all']);
 const VALID_METRICS = new Set<UsageMetric>(['tokens', 'cost']);
 const VALID_GROUPS = new Set<UsageGroupBy>(['model', 'provider', 'harness', 'trigger']);
-const VALID_DIMS = new Set<UsageBreakdownDimension>(['model', 'provider', 'harness', 'executor', 'trigger', 'routing', 'tools']);
+const VALID_DIMS = new Set<UsageBreakdownDimension>([
+  'model',
+  'provider',
+  'harness',
+  'executor',
+  'trigger',
+  'routing',
+  'tools',
+]);
 
 function parseRange(value: unknown): UsageRange {
   if (typeof value === 'string') {
@@ -41,12 +49,14 @@ function parseRange(value: unknown): UsageRange {
 
 function parseFilter(input: Data): UsageQueryFilter {
   const executorKind = input.executorKind === 'bot' || input.executorKind === 'flow' ? input.executorKind : 'all';
-  const metric: UsageMetric = typeof input.metric === 'string' && VALID_METRICS.has(input.metric as UsageMetric)
-    ? input.metric as UsageMetric
-    : 'tokens';
-  const groupBy: UsageGroupBy = typeof input.groupBy === 'string' && VALID_GROUPS.has(input.groupBy as UsageGroupBy)
-    ? input.groupBy as UsageGroupBy
-    : 'model';
+  const metric: UsageMetric =
+    typeof input.metric === 'string' && VALID_METRICS.has(input.metric as UsageMetric)
+      ? (input.metric as UsageMetric)
+      : 'tokens';
+  const groupBy: UsageGroupBy =
+    typeof input.groupBy === 'string' && VALID_GROUPS.has(input.groupBy as UsageGroupBy)
+      ? (input.groupBy as UsageGroupBy)
+      : 'model';
   const limit = typeof input.limit === 'number' && Number.isFinite(input.limit) ? Math.round(input.limit) : 25;
   const offset = typeof input.offset === 'number' && Number.isFinite(input.offset) ? Math.round(input.offset) : 0;
   return {
@@ -67,7 +77,11 @@ export interface UsageServiceOptions {
   root?: string;
   refreshConnectionQuota?: (connectionId: string, force?: boolean) => Promise<void>;
   reportsQuotaFor?: (connection: Connection) => boolean;
-  saveExportFile?: (defaultFileName: string, content: string, format: 'csv' | 'json') => Promise<{ saved: boolean; path?: string }>;
+  saveExportFile?: (
+    defaultFileName: string,
+    content: string,
+    format: 'csv' | 'json',
+  ) => Promise<{ saved: boolean; path?: string }>;
   fetchPricing?: typeof fetch;
 }
 
@@ -79,9 +93,9 @@ export function createUsageService(store: WorkspaceStore, options: UsageServiceO
 
   function getPricingStatus(): UsagePricingStatus {
     const meta = readPricingCatalogMeta(options.root);
-    const unpricedRow = db.prepare(
-      "SELECT COUNT(*) AS count FROM usage_ledger WHERE cost_kind = 'unpriced' AND total_tokens > 0",
-    ).get() as { count?: number } | undefined;
+    const unpricedRow = db
+      .prepare("SELECT COUNT(*) AS count FROM usage_ledger WHERE cost_kind = 'unpriced' AND total_tokens > 0")
+      .get() as { count?: number } | undefined;
     return {
       source: meta.source,
       updatedAt: meta.updatedAt,
@@ -101,8 +115,9 @@ export function createUsageService(store: WorkspaceStore, options: UsageServiceO
   }
 
   const handlers: Handlers = {
-    'usage.dashboard': input => queryUsageDashboard(db, store, parseFilter(input), { root: options.root, reportsQuotaFor }),
-    'usage.summary': input => {
+    'usage.dashboard': (input) =>
+      queryUsageDashboard(db, store, parseFilter(input), { root: options.root, reportsQuotaFor }),
+    'usage.summary': (input) => {
       const dto = queryUsageDashboard(db, store, parseFilter(input), { root: options.root, reportsQuotaFor });
       return {
         todayKey: dto.todayKey,
@@ -120,34 +135,39 @@ export function createUsageService(store: WorkspaceStore, options: UsageServiceO
         pricingStatus: dto.pricingStatus,
       };
     },
-    'usage.breakdown': input => {
+    'usage.breakdown': (input) => {
       const dto = queryUsageDashboard(db, store, parseFilter(input), { root: options.root, reportsQuotaFor });
-      const dim = typeof input.dimension === 'string' && VALID_DIMS.has(input.dimension as UsageBreakdownDimension)
-        ? input.dimension as UsageBreakdownDimension
-        : undefined;
+      const dim =
+        typeof input.dimension === 'string' && VALID_DIMS.has(input.dimension as UsageBreakdownDimension)
+          ? (input.dimension as UsageBreakdownDimension)
+          : undefined;
       return dim ? dto.breakdowns[dim] : dto.breakdowns;
     },
-    'usage.runs': input => queryUsageDashboard(db, store, parseFilter(input), { root: options.root, reportsQuotaFor }).runs,
-    'usage.quotas': async input => {
+    'usage.runs': (input) =>
+      queryUsageDashboard(db, store, parseFilter(input), { root: options.root, reportsQuotaFor }).runs,
+    'usage.quotas': async (input) => {
       const force = input.forceRefresh === true;
       const current = queryUsageQuotas(store, reportsQuotaFor);
       if (force && options.refreshConnectionQuota) {
-        const targets = current.filter(item => item.reportsQuota);
+        const targets = current.filter((item) => item.reportsQuota);
         const settled = await Promise.allSettled(
-          targets.map(item => options.refreshConnectionQuota!(item.connectionId, true)),
+          targets.map((item) => options.refreshConnectionQuota!(item.connectionId, true)),
         );
         const errorByConnection = new Map<string, string>();
         settled.forEach((result, idx) => {
           if (result.status === 'rejected') {
             const reason = result.reason;
             const code =
-              reason && typeof reason === 'object' && 'code' in reason && typeof (reason as { code?: unknown }).code === 'string'
+              reason &&
+              typeof reason === 'object' &&
+              'code' in reason &&
+              typeof (reason as { code?: unknown }).code === 'string'
                 ? (reason as { code: string }).code
                 : 'MODEL_QUOTA_UNAVAILABLE';
             errorByConnection.set(targets[idx]!.connectionId, code);
           }
         });
-        return queryUsageQuotas(store, reportsQuotaFor).map(item => {
+        return queryUsageQuotas(store, reportsQuotaFor).map((item) => {
           const refreshError = errorByConnection.get(item.connectionId);
           return refreshError ? { ...item, refreshError } : item;
         });
@@ -161,9 +181,7 @@ export function createUsageService(store: WorkspaceStore, options: UsageServiceO
         fetchFn: options.fetchPricing,
       });
       cachedCatalog = loadCachedPricingCatalog(options.root);
-      const repricedRuns = cachedCatalog.size > 0
-        ? repriceUnpricedLedgerRows(db, store, cachedCatalog)
-        : 0;
+      const repricedRuns = cachedCatalog.size > 0 ? repriceUnpricedLedgerRows(db, store, cachedCatalog) : 0;
       return {
         updated: sync.updated,
         notModified: sync.notModified,
@@ -173,15 +191,15 @@ export function createUsageService(store: WorkspaceStore, options: UsageServiceO
       };
     },
     'usage.getPreferences': () => readUsagePreferences(store),
-    'usage.setPreferences': input => {
+    'usage.setPreferences': (input) => {
       const current = readUsagePreferences(store);
-      const currency: UsageDisplayCurrency = input.currency === 'CNY'
-        ? 'CNY'
-        : input.currency === 'USD'
-          ? 'USD'
-          : current.currency;
+      const currency: UsageDisplayCurrency =
+        input.currency === 'CNY' ? 'CNY' : input.currency === 'USD' ? 'USD' : current.currency;
       const retentionDays: UsageRetentionDays =
-        input.retentionDays === 0 || input.retentionDays === 30 || input.retentionDays === 90 || input.retentionDays === 365
+        input.retentionDays === 0 ||
+        input.retentionDays === 30 ||
+        input.retentionDays === 90 ||
+        input.retentionDays === 365
           ? input.retentionDays
           : current.retentionDays;
       const parseBudget = (val: unknown, fallback: number | null): number | null => {
@@ -201,7 +219,7 @@ export function createUsageService(store: WorkspaceStore, options: UsageServiceO
       const prunedRuns = retentionDays > 0 ? pruneUsageLedger(db, retentionDays) : 0;
       return { preferences: next, prunedRuns };
     },
-    'usage.setRetention': input => {
+    'usage.setRetention': (input) => {
       const days = input.retentionDays;
       const retentionDays: UsageRetentionDays = days === 30 || days === 90 || days === 365 ? days : 0;
       const current = readUsagePreferences(store);
@@ -210,13 +228,12 @@ export function createUsageService(store: WorkspaceStore, options: UsageServiceO
       const prunedRuns = retentionDays > 0 ? pruneUsageLedger(db, retentionDays) : 0;
       return { preferences: next, prunedRuns };
     },
-    'usage.export': async input => {
+    'usage.export': async (input) => {
       const format: 'csv' | 'json' = input.format === 'json' ? 'json' : 'csv';
       const filter = { ...parseFilter(input), limit: 50_000, offset: 0 };
       const dto = queryUsageDashboard(db, store, filter, { root: options.root, reportsQuotaFor });
-      const content = format === 'json'
-        ? serializeUsageExportJson(dto.runs.items)
-        : serializeUsageExportCsv(dto.runs.items);
+      const content =
+        format === 'json' ? serializeUsageExportJson(dto.runs.items) : serializeUsageExportCsv(dto.runs.items);
       const stamp = dto.todayKey.replace(/-/g, '');
       const defaultFileName = `TideHand-usage-${filter.range.replace(':', '-')}-${stamp}.${format}`;
       if (!options.saveExportFile) {
@@ -256,7 +273,12 @@ export function createUsageService(store: WorkspaceStore, options: UsageServiceO
     if (cachedTraySummary && now - cachedTraySummary.at < TRAY_SUMMARY_TTL_MS) {
       return cachedTraySummary.value;
     }
-    const dto = queryUsageDashboard(db, store, { range: 'today', limit: 1, offset: 0 }, { root: options.root, reportsQuotaFor });
+    const dto = queryUsageDashboard(
+      db,
+      store,
+      { range: 'today', limit: 1, offset: 0 },
+      { root: options.root, reportsQuotaFor },
+    );
     let lowest: number | undefined;
     for (const conn of dto.quotas) {
       for (const win of conn.windows) {

@@ -1,10 +1,6 @@
 import { createNobleCryptoProvider } from '@tidehand/remote-protocol/noble';
 import type { RemoteCryptoProvider } from '@tidehand/remote-protocol';
-import {
-  ensureMobileCryptoPolyfills,
-  resolveExpoCrypto,
-  type MobileExpoCryptoLike,
-} from './polyfills';
+import { ensureMobileCryptoPolyfills, resolveExpoCrypto, type MobileExpoCryptoLike } from './polyfills';
 
 const MAX_RANDOM_CHUNK_BYTES = 65_536;
 
@@ -24,9 +20,7 @@ export interface CreateMobileRandomBytesOptions {
  * Falls back to `globalThis.crypto.getRandomValues` in non-RN runtimes (e.g. Node tests)
  * and throws explicitly if no cryptographic random source is available.
  */
-export function createMobileRandomBytes(
-  options: CreateMobileRandomBytesOptions = {},
-): (size: number) => Uint8Array {
+export function createMobileRandomBytes(options: CreateMobileRandomBytesOptions = {}): (size: number) => Uint8Array {
   const getGlobalCrypto =
     options.getGlobalCrypto ??
     (() =>

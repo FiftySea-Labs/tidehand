@@ -12,20 +12,19 @@ import type { Flow } from './live-types';
  * Hands off a completed Flow run's summary, redacted inputs, and output to an active BOT
  * for open-ended follow-up discussion while preserving Flow's stateless execution boundary.
  */
-export function FlowHandoffModal(props: {
-  flow: Flow;
-  run: Run;
-  onClose: () => void;
-}) {
+export function FlowHandoffModal(props: { flow: Flow; run: Run; onClose: () => void }) {
   const { tr } = usePreferences();
   const bots = createHostQuery<Bot[]>('bots.list', () => ({}));
-  const activeBots = () => (bots.data() ?? []).filter(bot => !bot.archived);
+  const activeBots = () => (bots.data() ?? []).filter((bot) => !bot.archived);
   const [botId, setBotId] = createSignal('');
   const [note, setNote] = createSignal('');
 
-  createEffect(() => activeBots(), (list) => {
-    if (!botId() && list.length > 0) setBotId(list[0].id);
-  });
+  createEffect(
+    () => activeBots(),
+    (list) => {
+      if (!botId() && list.length > 0) setBotId(list[0].id);
+    },
+  );
 
   return (
     <Modal title={tr('Continue in BOT', '转给 BOT 继续聊')} onClose={props.onClose}>
@@ -33,17 +32,28 @@ export function FlowHandoffModal(props: {
       <ErrorNotice error={bots.error()} onRetry={bots.refresh} />
       <Show
         when={activeBots().length > 0}
-        fallback={<Show when={!bots.loading()}><p class="muted">{tr('Create an active BOT first to continue discussing this result.', '请先创建一个活跃的 BOT 再转交继续讨论。')}</p></Show>}
+        fallback={
+          <Show when={!bots.loading()}>
+            <p class="muted">
+              {tr(
+                'Create an active BOT first to continue discussing this result.',
+                '请先创建一个活跃的 BOT 再转交继续讨论。',
+              )}
+            </p>
+          </Show>
+        }
       >
         <LiveForm
           label={tr('Open in BOT', '转交并打开对话')}
           disabled={!botId()}
-          onSubmit={() => invoke<{ botId: string; sessionId: string }>('flows.handoffToBot', {
-            runId: props.run.id,
-            botId: botId(),
-            requestId: requestId(),
-            ...(note().trim() ? { note: note().trim() } : {}),
-          })}
+          onSubmit={() =>
+            invoke<{ botId: string; sessionId: string }>('flows.handoffToBot', {
+              runId: props.run.id,
+              botId: botId(),
+              requestId: requestId(),
+              ...(note().trim() ? { note: note().trim() } : {}),
+            })
+          }
           onSuccess={(res) => {
             const target = res as { botId: string; sessionId: string };
             props.onClose();
@@ -61,7 +71,7 @@ export function FlowHandoffModal(props: {
             label={tr('Target BOT', '目标 BOT')}
             required
             value={botId()}
-            items={activeBots().map(bot => ({ value: bot.id, label: bot.name }))}
+            items={activeBots().map((bot) => ({ value: bot.id, label: bot.name }))}
             onChange={setBotId}
           />
           <Field

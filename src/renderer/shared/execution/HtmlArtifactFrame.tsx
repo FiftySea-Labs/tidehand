@@ -52,11 +52,14 @@ export function HtmlArtifactFrame(props: {
   function pushThemeToFrame(target?: Window | null) {
     if (!target) return;
     const payload = buildHtmlArtifactThemePayload(appearanceResolved());
-    target.postMessage({
-      type: 'artifact/theme-changed',
-      colorScheme: payload.colorScheme,
-      variables: payload.variables,
-    }, '*');
+    target.postMessage(
+      {
+        type: 'artifact/theme-changed',
+        colorScheme: payload.colorScheme,
+        variables: payload.variables,
+      },
+      '*',
+    );
   }
 
   // Register HTML only when preview mode is active and streaming has finished.
@@ -70,15 +73,19 @@ export function HtmlArtifactFrame(props: {
       void invoke<{ id: string; url: string }>('artifactSandbox.registerView', {
         html,
         themeCss: initialCss,
-      }).then((res) => {
-        if (!cancelled) setSandboxUrl(res.url);
-      }).catch((err) => {
-        if (!cancelled) {
-          setSandboxUrl(undefined);
-          setLoadError(err instanceof Error ? err.message : 'ARTIFACT_UNAVAILABLE');
-        }
+      })
+        .then((res) => {
+          if (!cancelled) setSandboxUrl(res.url);
+        })
+        .catch((err) => {
+          if (!cancelled) {
+            setSandboxUrl(undefined);
+            setLoadError(err instanceof Error ? err.message : 'ARTIFACT_UNAVAILABLE');
+          }
+        });
+      onCleanup(() => {
+        cancelled = true;
       });
-      onCleanup(() => { cancelled = true; });
     },
   );
 
@@ -103,9 +110,10 @@ export function HtmlArtifactFrame(props: {
     }
 
     if (data.type === 'artifact/resize') {
-      const next = typeof data.height === 'number' && Number.isFinite(data.height)
-        ? Math.max(MIN_HEIGHT, Math.min(MAX_HEIGHT, Math.round(data.height)))
-        : undefined;
+      const next =
+        typeof data.height === 'number' && Number.isFinite(data.height)
+          ? Math.max(MIN_HEIGHT, Math.min(MAX_HEIGHT, Math.round(data.height)))
+          : undefined;
       if (next !== undefined) setHeight(next);
       return;
     }
@@ -147,11 +155,12 @@ export function HtmlArtifactFrame(props: {
 
   async function exportHtml() {
     const ext = props.lang === 'svg' ? 'svg' : 'html';
-    const stem = props.title
-      .toLowerCase()
-      .replace(/[^a-z0-9\u4e00-\u9fa5_-]+/gi, '-')
-      .replace(/^-+|-+$/g, '')
-      .slice(0, 48) || 'preview';
+    const stem =
+      props.title
+        .toLowerCase()
+        .replace(/[^a-z0-9\u4e00-\u9fa5_-]+/gi, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 48) || 'preview';
     try {
       const saved = await invoke<{ saved: boolean }>('files.saveText', {
         defaultName: `${stem}.${ext}`,
@@ -195,9 +204,7 @@ export function HtmlArtifactFrame(props: {
         <span class="artifact-title">
           <Icon name="sparkles" />
           <strong>{props.title}</strong>
-          <span class="artifact-badge">
-            {props.lang === 'svg' ? 'SVG' : tr('HTML Sandbox', 'HTML 沙箱')}
-          </span>
+          <span class="artifact-badge">{props.lang === 'svg' ? 'SVG' : tr('HTML Sandbox', 'HTML 沙箱')}</span>
         </span>
         <div class="artifact-actions">
           <div class="artifact-mode-group" role="group" aria-label={tr('View mode', '视图切换')}>
@@ -230,76 +237,99 @@ export function HtmlArtifactFrame(props: {
         </div>
       </div>
 
-      <Show when={pendingLink()}>{(url) => (
-        <div class="artifact-confirm-bar" role="region" aria-label={tr('Confirm external link', '确认打开外部链接')}>
-          <span class="artifact-confirm-text">
-            {tr('Open external link?', '确认在浏览器打开外部链接？')} <code>{url()}</code>
-          </span>
-          <div class="artifact-confirm-actions">
-            <Action onClick={() => setPendingLink(undefined)}>{tr('Cancel', '取消')}</Action>
-            <Action primary onClick={() => void confirmOpenLink()}>{tr('Open', '打开')}</Action>
+      <Show when={pendingLink()}>
+        {(url) => (
+          <div class="artifact-confirm-bar" role="region" aria-label={tr('Confirm external link', '确认打开外部链接')}>
+            <span class="artifact-confirm-text">
+              {tr('Open external link?', '确认在浏览器打开外部链接？')} <code>{url()}</code>
+            </span>
+            <div class="artifact-confirm-actions">
+              <Action onClick={() => setPendingLink(undefined)}>{tr('Cancel', '取消')}</Action>
+              <Action primary onClick={() => void confirmOpenLink()}>
+                {tr('Open', '打开')}
+              </Action>
+            </div>
           </div>
-        </div>
-      )}</Show>
+        )}
+      </Show>
 
-      <Show when={pendingMessage()}>{(msg) => (
-        <div class="artifact-confirm-bar" role="region" aria-label={tr('Message from preview', '来自预览页的消息')}>
-          <span class="artifact-confirm-text">
-            {tr('Preview wants to send:', '预览页请求发送消息：')} “{msg().slice(0, 120)}”
-          </span>
-          <div class="artifact-confirm-actions">
-            <Action onClick={() => setPendingMessage(undefined)}>{tr('Dismiss', '忽略')}</Action>
-            <Show when={props.onInsertDraft}>
-              <Action onClick={() => confirmPendingMessage(false)}>{tr('Insert draft', '填入输入框')}</Action>
-            </Show>
-            <Show when={props.onSendMessage}>
-              <Action primary onClick={() => confirmPendingMessage(true)}>{tr('Send', '发送')}</Action>
-            </Show>
+      <Show when={pendingMessage()}>
+        {(msg) => (
+          <div class="artifact-confirm-bar" role="region" aria-label={tr('Message from preview', '来自预览页的消息')}>
+            <span class="artifact-confirm-text">
+              {tr('Preview wants to send:', '预览页请求发送消息：')} “{msg().slice(0, 120)}”
+            </span>
+            <div class="artifact-confirm-actions">
+              <Action onClick={() => setPendingMessage(undefined)}>{tr('Dismiss', '忽略')}</Action>
+              <Show when={props.onInsertDraft}>
+                <Action onClick={() => confirmPendingMessage(false)}>{tr('Insert draft', '填入输入框')}</Action>
+              </Show>
+              <Show when={props.onSendMessage}>
+                <Action primary onClick={() => confirmPendingMessage(true)}>
+                  {tr('Send', '发送')}
+                </Action>
+              </Show>
+            </div>
           </div>
-        </div>
-      )}</Show>
+        )}
+      </Show>
 
-      <Show when={viewMode() === 'preview' && !props.streaming} fallback={
-        <pre class="md-code-pre"><code>{props.html}</code></pre>
-      }>
-        <Show when={!loadError()} fallback={
-          <div class="artifact-fallback">
-            <p class="muted">{tr('Preview unavailable (content may exceed 512 KB limit).', '沙箱预览不可用（内容可能超过 512 KB 上限）。')}</p>
-            <pre class="md-code-pre"><code>{props.html.slice(0, 4000)}</code></pre>
-          </div>
-        }>
-          <Show when={!expanded() && sandboxUrl()}>{(url) => (
-            <iframe
-              ref={inlineIframeRef}
-              class="artifact-iframe"
-              title={props.title}
-              sandbox="allow-scripts allow-forms"
-              referrerpolicy="no-referrer"
-              style={{ height: `${height()}px` }}
-              src={url()}
-              onLoad={() => pushThemeToFrame(inlineIframeRef?.contentWindow)}
-            />
-          )}</Show>
+      <Show
+        when={viewMode() === 'preview' && !props.streaming}
+        fallback={
+          <pre class="md-code-pre">
+            <code>{props.html}</code>
+          </pre>
+        }
+      >
+        <Show
+          when={!loadError()}
+          fallback={
+            <div class="artifact-fallback">
+              <p class="muted">
+                {tr(
+                  'Preview unavailable (content may exceed 512 KB limit).',
+                  '沙箱预览不可用（内容可能超过 512 KB 上限）。',
+                )}
+              </p>
+              <pre class="md-code-pre">
+                <code>{props.html.slice(0, 4000)}</code>
+              </pre>
+            </div>
+          }
+        >
+          <Show when={!expanded() && sandboxUrl()}>
+            {(url) => (
+              <iframe
+                ref={inlineIframeRef}
+                class="artifact-iframe"
+                title={props.title}
+                sandbox="allow-scripts allow-forms"
+                referrerpolicy="no-referrer"
+                style={{ height: `${height()}px` }}
+                src={url()}
+                onLoad={() => pushThemeToFrame(inlineIframeRef?.contentWindow)}
+              />
+            )}
+          </Show>
         </Show>
       </Show>
 
-      <Show when={expanded() && sandboxUrl()}>{(url) => (
-        <Modal
-          title={props.title}
-          class="modal-wide"
-          onClose={() => setExpanded(false)}
-        >
-          <iframe
-            ref={modalIframeRef}
-            class="artifact-iframe artifact-iframe-modal"
-            title={props.title}
-            sandbox="allow-scripts allow-forms"
-            referrerpolicy="no-referrer"
-            src={url()}
-            onLoad={() => pushThemeToFrame(modalIframeRef?.contentWindow)}
-          />
-        </Modal>
-      )}</Show>
+      <Show when={expanded() && sandboxUrl()}>
+        {(url) => (
+          <Modal title={props.title} class="modal-wide" onClose={() => setExpanded(false)}>
+            <iframe
+              ref={modalIframeRef}
+              class="artifact-iframe artifact-iframe-modal"
+              title={props.title}
+              sandbox="allow-scripts allow-forms"
+              referrerpolicy="no-referrer"
+              src={url()}
+              onLoad={() => pushThemeToFrame(modalIframeRef?.contentWindow)}
+            />
+          </Modal>
+        )}
+      </Show>
     </section>
   );
 }

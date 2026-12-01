@@ -139,7 +139,11 @@ function extractSkillTitle(content: string, fallback: string): string {
 function extractSkillDescription(content: string): string {
   const block = content.match(/^description:\s*[>|]-?\s*\r?\n((?:[ \t]+[^\r\n]+\r?\n?)+)/m)?.[1];
   if (block) {
-    return block.replace(/^[ \t]+/gm, '').replace(/\s+/g, ' ').trim().slice(0, 240);
+    return block
+      .replace(/^[ \t]+/gm, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 240);
   }
   const inline = content.match(/^description:\s*["']?([^"'\r\n]{1,240})["']?/m)?.[1];
   return inline ? inline.trim().slice(0, 240) : '';
@@ -156,7 +160,7 @@ function normalizeSkillsShItems(payload: unknown): RegistrySkillEntry[] {
     const id = typeof rec.id === 'string' ? rec.id.trim() : '';
     const source = typeof rec.source === 'string' ? rec.source.trim() : '';
     const skillId = typeof rec.skillId === 'string' ? rec.skillId.trim() : '';
-    const name = typeof rec.name === 'string' && rec.name.trim() ? rec.name.trim() : (skillId || id);
+    const name = typeof rec.name === 'string' && rec.name.trim() ? rec.name.trim() : skillId || id;
     if (!id || !source || !name) continue;
     const installs = typeof rec.installs === 'number' && Number.isFinite(rec.installs) ? rec.installs : undefined;
     const description =
@@ -192,7 +196,8 @@ function normalizeClawHubItems(payload: unknown): RegistrySkillEntry[] {
           ? rec.slug.trim()
           : '';
     if (!displayName) continue;
-    const install = rec.install && typeof rec.install === 'object' ? (rec.install as Record<string, unknown>) : undefined;
+    const install =
+      rec.install && typeof rec.install === 'object' ? (rec.install as Record<string, unknown>) : undefined;
     const installRef = typeof install?.reference === 'string' ? install.reference.trim() : '';
     const ownerHandle = typeof rec.ownerHandle === 'string' ? rec.ownerHandle.trim() : '';
     const slug = typeof rec.slug === 'string' ? rec.slug.trim() : (installRef.split('/').pop() ?? '');
@@ -205,10 +210,14 @@ function normalizeClawHubItems(payload: unknown): RegistrySkillEntry[] {
           ? rec.description.trim().slice(0, 240)
           : '';
     const downloads = typeof rec.downloads === 'number' && Number.isFinite(rec.downloads) ? rec.downloads : undefined;
-    const categories = Array.isArray(rec.categories) ? rec.categories.filter((c): c is string => typeof c === 'string') : [];
+    const categories = Array.isArray(rec.categories)
+      ? rec.categories.filter((c): c is string => typeof c === 'string')
+      : [];
     const canonicalUrl = typeof rec.canonicalUrl === 'string' ? rec.canonicalUrl.trim() : '';
     const url = canonicalUrl
-      ? (canonicalUrl.startsWith('http') ? canonicalUrl : `https://clawhub.ai${canonicalUrl.startsWith('/') ? '' : '/'}${canonicalUrl}`)
+      ? canonicalUrl.startsWith('http')
+        ? canonicalUrl
+        : `https://clawhub.ai${canonicalUrl.startsWith('/') ? '' : '/'}${canonicalUrl}`
       : undefined;
     out.push({
       id,
@@ -304,11 +313,11 @@ export async function searchSkillRegistry(options: SearchSkillRegistryOptions = 
   const term = query.toLowerCase();
   const fallback = CURATED_FALLBACK_SKILLS.filter(
     (item) =>
-      !term
-      || item.name.toLowerCase().includes(term)
-      || item.description.toLowerCase().includes(term)
-      || item.source.toLowerCase().includes(term)
-      || (item.category?.toLowerCase().includes(term) ?? false),
+      !term ||
+      item.name.toLowerCase().includes(term) ||
+      item.description.toLowerCase().includes(term) ||
+      item.source.toLowerCase().includes(term) ||
+      (item.category?.toLowerCase().includes(term) ?? false),
   ).slice(0, limit);
   return { source: 'fallback', entries: fallback };
 }
@@ -317,10 +326,18 @@ export async function searchSkillRegistry(options: SearchSkillRegistryOptions = 
  * Builds ordered candidate raw GitHub URLs for a repository + optional skillId.
  */
 export function buildGitHubSkillCandidateUrls(source: string, skillId?: string): string[] {
-  const parts = source.replace(/^https?:\/\/github\.com\//i, '').replace(/\.git$/i, '').split('/').filter(Boolean);
+  const parts = source
+    .replace(/^https?:\/\/github\.com\//i, '')
+    .replace(/\.git$/i, '')
+    .split('/')
+    .filter(Boolean);
   if (parts.length < 2) throw new HostError('SKILL_SOURCE_INVALID');
   const [owner, repo, ...extra] = parts;
-  if (!owner || !repo || [owner, repo, ...extra].some((seg) => seg === '.' || seg === '..' || !SAFE_PATH_SEGMENT.test(seg))) {
+  if (
+    !owner ||
+    !repo ||
+    [owner, repo, ...extra].some((seg) => seg === '.' || seg === '..' || !SAFE_PATH_SEGMENT.test(seg))
+  ) {
     throw new HostError('SKILL_SOURCE_INVALID');
   }
   const cleanSkillId = skillId?.trim();
@@ -403,12 +420,16 @@ async function discoverGitHubSkillUrlViaTree(
     if (!res.ok) return null;
     const data = (await res.json()) as { tree?: Array<{ path?: string; type?: string }> };
     const files = (data.tree ?? [])
-      .filter((entry) => entry.type === 'blob' && typeof entry.path === 'string' && /(?:^|\/)SKILL\.md$/i.test(entry.path))
+      .filter(
+        (entry) => entry.type === 'blob' && typeof entry.path === 'string' && /(?:^|\/)SKILL\.md$/i.test(entry.path),
+      )
       .map((entry) => entry.path!);
     if (!files.length) return null;
     const target = skillId?.toLowerCase();
     const matched = target
-      ? (files.find((p) => p.toLowerCase().endsWith(`/${target}/skill.md`) || p.toLowerCase() === `${target}/skill.md`) ?? files[0]!)
+      ? (files.find(
+          (p) => p.toLowerCase().endsWith(`/${target}/skill.md`) || p.toLowerCase() === `${target}/skill.md`,
+        ) ?? files[0]!)
       : files[0]!;
     return `https://raw.githubusercontent.com/${owner}/${repo}/HEAD/${matched}`;
   } catch {
@@ -468,7 +489,8 @@ async function fetchClawHubSkillMarkdown(
   const candidateUrls: string[] = [];
   const rawFileUrl = `https://clawhub.ai/api/v1/skills/${encodeURIComponent(cleanSlug)}/file?path=SKILL.md`;
   candidateUrls.push(rawFileUrl);
-  const links = detail?.links && typeof detail.links === 'object' ? (detail.links as Record<string, unknown>) : undefined;
+  const links =
+    detail?.links && typeof detail.links === 'object' ? (detail.links as Record<string, unknown>) : undefined;
   const sourceUrl = typeof links?.source === 'string' ? links.source : undefined;
   if (sourceUrl && /^https:\/\/github\.com\//i.test(sourceUrl)) {
     try {
@@ -499,10 +521,11 @@ export async function fetchRemoteSkillPreview(params: {
 }): Promise<RemoteSkillPreview> {
   const fetchImpl = await resolveRuntimeFetch(params.fetchImpl);
   const timeoutMs = params.timeoutMs ?? 8_000;
-  const safeSlugBase = (params.skillId || params.slug || params.source.split('/').pop() || 'skill')
-    .toLowerCase()
-    .replace(/[^a-z0-9_-]+/g, '-')
-    .slice(0, 64) || 'skill';
+  const safeSlugBase =
+    (params.skillId || params.slug || params.source.split('/').pop() || 'skill')
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]+/g, '-')
+      .slice(0, 64) || 'skill';
 
   if (params.sourceKind === 'clawhub') {
     const fetched = await fetchClawHubSkillMarkdown(params.source, params.slug, fetchImpl, timeoutMs);
@@ -522,7 +545,11 @@ export async function fetchRemoteSkillPreview(params: {
   for (const url of candidates) {
     const content = await tryFetchSkillText(url, fetchImpl, timeoutMs);
     if (content) {
-      const ownerPrefix = params.source.split('/')[0]?.toLowerCase().replace(/[^a-z0-9_-]+/g, '-') ?? 'gh';
+      const ownerPrefix =
+        params.source
+          .split('/')[0]
+          ?.toLowerCase()
+          .replace(/[^a-z0-9_-]+/g, '-') ?? 'gh';
       return {
         name: extractSkillTitle(content, safeSlugBase),
         description: extractSkillDescription(content),
@@ -539,7 +566,11 @@ export async function fetchRemoteSkillPreview(params: {
   if (discoveredUrl) {
     const content = await tryFetchSkillText(discoveredUrl, fetchImpl, timeoutMs);
     if (content) {
-      const ownerPrefix = params.source.split('/')[0]?.toLowerCase().replace(/[^a-z0-9_-]+/g, '-') ?? 'gh';
+      const ownerPrefix =
+        params.source
+          .split('/')[0]
+          ?.toLowerCase()
+          .replace(/[^a-z0-9_-]+/g, '-') ?? 'gh';
       return {
         name: extractSkillTitle(content, safeSlugBase),
         description: extractSkillDescription(content),
@@ -561,9 +592,7 @@ export function createSkillRegistryHandlers(fetchImpl?: typeof fetch): Handlers 
       const query = optionalText(input.query, 'query', 120);
       const limit = typeof input.limit === 'number' ? input.limit : undefined;
       const source =
-        input.source === 'skills.sh' || input.source === 'clawhub' || input.source === 'all'
-          ? input.source
-          : 'all';
+        input.source === 'skills.sh' || input.source === 'clawhub' || input.source === 'all' ? input.source : 'all';
       return searchSkillRegistry({ query, source, limit, fetchImpl });
     },
     'registry.previewSkill': async (input) => {

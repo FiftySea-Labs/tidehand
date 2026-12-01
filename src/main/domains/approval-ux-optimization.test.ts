@@ -55,9 +55,14 @@ function memoryStore(): Store {
   return {
     get: <T extends Item>(name: string, id: string) => structuredClone(table(name).get(id)) as T | undefined,
     list: <T extends Item>(name: string) => structuredClone([...table(name).values()]) as T[],
-    put: <T extends Item>(name: string, item: T) => { table(name).set(item.id, structuredClone(item)); return item; },
-    remove: (name, id) => { table(name).delete(id); },
-    transaction: write => write(),
+    put: <T extends Item>(name: string, item: T) => {
+      table(name).set(item.id, structuredClone(item));
+      return item;
+    },
+    remove: (name, id) => {
+      table(name).delete(id);
+    },
+    transaction: (write) => write(),
   };
 }
 
@@ -143,44 +148,58 @@ test('DEC-02: explicit model switch skips model_handoff with bounded history; un
   const receivedPrompts: Array<{ connectionId: string; messages: Array<{ role: string; content: string }> }> = [];
   let failConnA = false;
 
-  const models = createModels(store, {
-    get: async id => protectedValues.get(id),
-    set: async (id, value) => { protectedValues.set(id, value); },
-    remove: async id => { protectedValues.delete(id); },
-  }, {
-    runtimes: {
-      pi: {
-        tools: true,
-        catalog: async () => [{ modelId: 'text-1', name: 'Text 1' }],
-        run: async (input) => {
-          if (input.messages[0]?.content === 'Reply with OK.') {
+  const models = createModels(
+    store,
+    {
+      get: async (id) => protectedValues.get(id),
+      set: async (id, value) => {
+        protectedValues.set(id, value);
+      },
+      remove: async (id) => {
+        protectedValues.delete(id);
+      },
+    },
+    {
+      runtimes: {
+        pi: {
+          tools: true,
+          catalog: async () => [{ modelId: 'text-1', name: 'Text 1' }],
+          run: async (input) => {
+            if (input.messages[0]?.content === 'Reply with OK.') {
+              input.sent();
+              input.accepted();
+              return { text: 'OK' };
+            }
+            receivedPrompts.push({
+              connectionId: input.connection.id,
+              messages: input.messages.map((m) => ({ role: m.role, content: m.content })),
+            });
+            if (failConnA && input.connection.name === 'ProviderA') {
+              throw new HostError('MODEL_UNAVAILABLE', { reason: 'Provider A down' });
+            }
             input.sent();
             input.accepted();
-            return { text: 'OK' };
-          }
-          receivedPrompts.push({
-            connectionId: input.connection.id,
-            messages: input.messages.map(m => ({ role: m.role, content: m.content })),
-          });
-          if (failConnA && input.connection.name === 'ProviderA') {
-            throw new HostError('MODEL_UNAVAILABLE', { reason: 'Provider A down' });
-          }
-          input.sent();
-          input.accepted();
-          return { text: `ok-from-${input.connection.name}` };
+            return { text: `ok-from-${input.connection.name}` };
+          },
         },
       },
     },
-  });
+  );
 
   const api = async <T = Data>(command: string, input: Data = {}): Promise<T> =>
-    await models.handlers['models.' + command](input) as T;
+    (await models.handlers['models.' + command](input)) as T;
 
   const connA = await api<{ id: string }>('saveConnection', {
-    kind: 'pi', name: 'ProviderA', baseUrl: 'http://127.0.0.1:6101/v1', apiKey: 'k-a',
+    kind: 'pi',
+    name: 'ProviderA',
+    baseUrl: 'http://127.0.0.1:6101/v1',
+    apiKey: 'k-a',
   });
   const connB = await api<{ id: string }>('saveConnection', {
-    kind: 'pi', name: 'ProviderB', baseUrl: 'http://127.0.0.1:6102/v1', apiKey: 'k-b',
+    kind: 'pi',
+    name: 'ProviderB',
+    baseUrl: 'http://127.0.0.1:6102/v1',
+    apiKey: 'k-b',
   });
   for (const c of [connA, connB]) {
     await api('saveManualModel', { connectionId: c.id, modelId: 'text-1', name: 'Text 1' });
@@ -255,14 +274,11 @@ test('DEC-02: explicit model switch skips model_handoff with bounded history; un
 
   // 2. Explicit user model switch to ProviderB -> NO model_handoff prompt AND preserves bounded recent history
   receivedPrompts.length = 0;
-  const turn2 = makeExec(
-    { kind: 'direct', connectionId: connB.id, modelId: 'text-1' },
-    { explicitSwitch: true },
-  );
+  const turn2 = makeExec({ kind: 'direct', connectionId: connB.id, modelId: 'text-1' }, { explicitSwitch: true });
   await models.execute(turn2.exec);
   assert.equal(turn2.approvals.length, 0);
   assert.equal(receivedPrompts[0]?.connectionId, connB.id);
-  assert.ok(receivedPrompts[0]?.messages.some(m => m.content.includes('EARLIER_HISTORY_FACT')));
+  assert.ok(receivedPrompts[0]?.messages.some((m) => m.content.includes('EARLIER_HISTORY_FACT')));
 
   // 3. Unsolicited automatic fallback on a fresh session -> prompts model_handoff with minimal history,
   //    and rememberForSession skips re-prompting on subsequent fallbacks in the same session!
@@ -279,13 +295,14 @@ test('DEC-02: explicit model switch skips model_handoff with bounded history; un
   assert.equal(fb1.approvals[0].type, 'model_handoff');
   assert.equal(fb1.approvals[0].sessionApprovalEligible, true);
   assert.equal(fb1.approvals[0].riskLevel, 'low');
-  const sentToB = receivedPrompts.find(p => p.connectionId === connB.id);
+  const sentToB = receivedPrompts.find((p) => p.connectionId === connB.id);
   assert.ok(sentToB);
-  assert.ok(!sentToB.messages.some(m => m.content.includes('EARLIER_HISTORY_FACT')));
+  assert.ok(!sentToB.messages.some((m) => m.content.includes('EARLIER_HISTORY_FACT')));
 
   // Force session target back to connA to trigger another fallback to connB in same session -> remembered!
   const sessionRecords = store.list<Item>(TABLE.session);
-  const sessionRecord = sessionRecords.find(s => s.connectionId === connB.id && s.id !== sessionRecords[0]?.id) ?? sessionRecords.at(-1);
+  const sessionRecord =
+    sessionRecords.find((s) => s.connectionId === connB.id && s.id !== sessionRecords[0]?.id) ?? sessionRecords.at(-1);
   assert.ok(sessionRecord);
   store.put(TABLE.session, { ...sessionRecord, connectionId: connA.id });
   const fb2 = makeExec({ kind: 'modelRoute', routeId: route.id }, { sessionId: session2 });
@@ -304,25 +321,36 @@ test('DEC-02: explicit model switch skips model_handoff with bounded history; un
 
   // 5. Unattended scheduled run auto-dismisses interactive runtime ask() instead of blocking
   let askResult: Data | undefined;
-  const schedModels = createModels(store, {
-    get: async id => protectedValues.get(id),
-    set: async (id, value) => { protectedValues.set(id, value); },
-    remove: async id => { protectedValues.delete(id); },
-  }, {
-    runtimes: {
-      pi: {
-        tools: true,
-        catalog: async () => [{ modelId: 'text-1', name: 'Text 1' }],
-        run: async (input) => {
-          input.sent();
-          input.accepted();
-          askResult = await input.ask({ question: 'Which environment should I deploy to?' });
-          return { text: 'Completed with safe default' };
+  const schedModels = createModels(
+    store,
+    {
+      get: async (id) => protectedValues.get(id),
+      set: async (id, value) => {
+        protectedValues.set(id, value);
+      },
+      remove: async (id) => {
+        protectedValues.delete(id);
+      },
+    },
+    {
+      runtimes: {
+        pi: {
+          tools: true,
+          catalog: async () => [{ modelId: 'text-1', name: 'Text 1' }],
+          run: async (input) => {
+            input.sent();
+            input.accepted();
+            askResult = await input.ask({ question: 'Which environment should I deploy to?' });
+            return { text: 'Completed with safe default' };
+          },
         },
       },
     },
-  });
-  const schedExec = makeExec({ kind: 'direct', connectionId: connB.id, modelId: 'text-1' }, { sessionId: 'sess-sched' });
+  );
+  const schedExec = makeExec(
+    { kind: 'direct', connectionId: connB.id, modelId: 'text-1' },
+    { sessionId: 'sess-sched' },
+  );
   schedExec.exec.run.request.trigger = 'schedule';
   await schedModels.execute(schedExec.exec);
   assert.equal(schedExec.approvals.length, 0);
@@ -343,42 +371,42 @@ test('DEC-03: reversible control-plane tools direct-apply with Undo & stale conf
     const attemptId = `att-${execution.run.id}`;
     const text = String(execution.run.request.input?.text ?? '');
     if (text === 'run-direct-apply') {
-      const s1 = await execution.callTool(attemptId, 'c-1', 'schedule_create', {
+      const s1 = (await execution.callTool(attemptId, 'c-1', 'schedule_create', {
         name: 'Pure Create Check',
         frequency: 'daily',
         time: '08:00',
         timeZone: 'Asia/Shanghai',
         instruction: 'Send daily digest 1',
-      }) as Data;
+      })) as Data;
       sched1Id = String(s1.scheduleId);
 
-      const s2 = await execution.callTool(attemptId, 'c-2a', 'schedule_create', {
+      const s2 = (await execution.callTool(attemptId, 'c-2a', 'schedule_create', {
         name: 'Update Check',
         frequency: 'daily',
         time: '09:00',
         timeZone: 'Asia/Shanghai',
         instruction: 'Send daily digest 2',
-      }) as Data;
+      })) as Data;
       sched2Id = String(s2.scheduleId);
       await execution.callTool(attemptId, 'c-2b', TOOL_CALL_NAME, {
         name: 'schedule_update',
         arguments: { scheduleId: sched2Id, time: '10:30' },
       });
 
-      const s3 = await execution.callTool(attemptId, 'c-3a', 'schedule_create', {
+      const s3 = (await execution.callTool(attemptId, 'c-3a', 'schedule_create', {
         name: 'Toggle Check',
         frequency: 'daily',
         time: '11:00',
         timeZone: 'Asia/Shanghai',
         instruction: 'Send daily digest 3',
-      }) as Data;
+      })) as Data;
       sched3Id = String(s3.scheduleId);
       await execution.callTool(attemptId, 'c-3b', TOOL_CALL_NAME, {
         name: 'schedule_set_enabled',
         arguments: { scheduleId: sched3Id, enabled: false },
       });
 
-      const taskRes = await execution.callTool(attemptId, 'c-4', TOOL_CALL_NAME, {
+      const taskRes = (await execution.callTool(attemptId, 'c-4', TOOL_CALL_NAME, {
         name: 'create_flow',
         arguments: {
           definition: {
@@ -388,7 +416,7 @@ test('DEC-03: reversible control-plane tools direct-apply with Undo & stale conf
             output: 'Markdown summary',
           },
         },
-      }) as Data;
+      })) as Data;
       createdTaskId = String(taskRes.flowId);
 
       await execution.callTool(attemptId, 'c-5', TOOL_CALL_NAME, {
@@ -454,12 +482,12 @@ test('DEC-03: reversible control-plane tools direct-apply with Undo & stale conf
     }) as ControlActionRecord[];
     assert.equal(actions.length, 7);
 
-    const forgetAction = actions.find(a => a.kind === 'forget_memory')!;
-    const taskAction = actions.find(a => a.kind === 'create_flow')!;
-    const create1Action = actions.find(a => a.kind === 'schedule_create' && a.targetId === sched1Id)!;
-    const create2Action = actions.find(a => a.kind === 'schedule_create' && a.targetId === sched2Id)!;
-    const update2Action = actions.find(a => a.kind === 'schedule_update' && a.targetId === sched2Id)!;
-    const toggle3Action = actions.find(a => a.kind === 'schedule_set_enabled' && a.targetId === sched3Id)!;
+    const forgetAction = actions.find((a) => a.kind === 'forget_memory')!;
+    const taskAction = actions.find((a) => a.kind === 'create_flow')!;
+    const create1Action = actions.find((a) => a.kind === 'schedule_create' && a.targetId === sched1Id)!;
+    const create2Action = actions.find((a) => a.kind === 'schedule_create' && a.targetId === sched2Id)!;
+    const update2Action = actions.find((a) => a.kind === 'schedule_update' && a.targetId === sched2Id)!;
+    const toggle3Action = actions.find((a) => a.kind === 'schedule_set_enabled' && a.targetId === sched3Id)!;
 
     harness.domains.handlers['controlActions.undo']({ actionId: forgetAction.id });
     assert.equal(harness.store.get('memories', seededMemoryId)?.enabled, true);
@@ -666,8 +694,14 @@ test('Security fixes: group workspace write forces owner_dm_only approval and ri
     assert.notEqual(seenApprovals[0].sessionApprovalEligible, true);
 
     assert.equal(isHighRiskAttentionDetails({ toolName: 'write_file', riskLevel: 'low', destructive: false }), false);
-    assert.equal(isHighRiskAttentionDetails({ toolName: 'write_file', riskLevel: 'medium', destructive: false }), false);
-    assert.equal(isHighRiskAttentionDetails({ toolName: 'schedule_delete', riskLevel: 'high', destructive: true }), true);
+    assert.equal(
+      isHighRiskAttentionDetails({ toolName: 'write_file', riskLevel: 'medium', destructive: false }),
+      false,
+    );
+    assert.equal(
+      isHighRiskAttentionDetails({ toolName: 'schedule_delete', riskLevel: 'high', destructive: true }),
+      true,
+    );
     assert.equal(isHighRiskAttentionDetails({ toolName: 'run_shell', shellRisk: 'dangerous_blocked' }), true);
   } finally {
     await harness.cleanup();

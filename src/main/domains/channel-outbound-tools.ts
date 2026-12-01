@@ -38,21 +38,32 @@ export interface ChannelBridge {
 }
 
 export const channelListTargetsSchema = z.strictObject({
-  platform: z.enum(['feishu', 'telegram', 'slack', 'discord', 'dingtalk', 'wecom']).optional().describe('Optional platform filter.'),
+  platform: z
+    .enum(['feishu', 'telegram', 'slack', 'discord', 'dingtalk', 'wecom'])
+    .optional()
+    .describe('Optional platform filter.'),
 });
 
 export const channelSendMessageSchema = z.strictObject({
   channelId: z.string().trim().min(1).max(200).describe('Connected channel ID from channel_list_targets.'),
   chatId: z.string().trim().min(1).max(200).describe('Authorized destination chatId from channel_list_targets.'),
-  text: z.string().trim().min(1).max(8000).describe('Message text to send (automatically redacted for secrets before transmission).'),
+  text: z
+    .string()
+    .trim()
+    .min(1)
+    .max(8000)
+    .describe('Message text to send (automatically redacted for secrets before transmission).'),
 });
 
 export const CHANNEL_LIST_TARGETS_SPEC: BuiltinToolSpec = defineBuiltinTool({
   name: 'channel_list_targets',
   domain: 'channel',
-  description: 'List connected external IM channels (Feishu, Telegram, Slack, Discord, DingTalk, WeCom) and their authorized destination chatIds (owner DM and bound groups; read-only).',
-  guidance: 'Always call channel_list_targets before channel_send_message to discover valid channelId and authorized chatId pairs.',
-  searchAlias: 'channel_list_targets list im channels feishu telegram slack discord dingtalk wecom 外部通道 飞书 微信群 列表',
+  description:
+    'List connected external IM channels (Feishu, Telegram, Slack, Discord, DingTalk, WeCom) and their authorized destination chatIds (owner DM and bound groups; read-only).',
+  guidance:
+    'Always call channel_list_targets before channel_send_message to discover valid channelId and authorized chatId pairs.',
+  searchAlias:
+    'channel_list_targets list im channels feishu telegram slack discord dingtalk wecom 外部通道 飞书 微信群 列表',
   schema: channelListTargetsSchema,
   annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   approvalTier: 'L0_auto',
@@ -62,9 +73,12 @@ export const CHANNEL_LIST_TARGETS_SPEC: BuiltinToolSpec = defineBuiltinTool({
 export const CHANNEL_SEND_MESSAGE_SPEC: BuiltinToolSpec = defineBuiltinTool({
   name: 'channel_send_message',
   domain: 'channel',
-  description: 'Send a proactive text message to an authorized external IM channel target (Feishu, Telegram, Slack, Discord, DingTalk, WeCom) with automatic secret redaction and F10 confirmation.',
-  guidance: 'Only send to channelId + chatId pairs returned by channel_list_targets. Never include secrets or tokens in outbound messages.',
-  searchAlias: 'channel_send_message post_message send im feishu telegram slack discord 推送消息 发飞书 发群消息 外部IM',
+  description:
+    'Send a proactive text message to an authorized external IM channel target (Feishu, Telegram, Slack, Discord, DingTalk, WeCom) with automatic secret redaction and F10 confirmation.',
+  guidance:
+    'Only send to channelId + chatId pairs returned by channel_list_targets. Never include secrets or tokens in outbound messages.',
+  searchAlias:
+    'channel_send_message post_message send im feishu telegram slack discord 推送消息 发飞书 发群消息 外部IM',
   schema: channelSendMessageSchema,
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   approvalTier: 'L2_confirm',
@@ -76,7 +90,7 @@ export const CHANNEL_OUTBOUND_TOOL_SPECS: readonly BuiltinToolSpec[] = [
   CHANNEL_SEND_MESSAGE_SPEC,
 ];
 
-export const CHANNEL_OUTBOUND_TOOL_NAMES = new Set(CHANNEL_OUTBOUND_TOOL_SPECS.map(spec => spec.name));
+export const CHANNEL_OUTBOUND_TOOL_NAMES = new Set(CHANNEL_OUTBOUND_TOOL_SPECS.map((spec) => spec.name));
 
 export interface ExecuteChannelOutboundDeps {
   store: Store;
@@ -101,17 +115,23 @@ export interface ExecuteChannelOutboundDeps {
 export async function executeChannelOutboundTool(deps: ExecuteChannelOutboundDeps): Promise<Data> {
   const { execution, name, input, intent, principalPolicy, channelBridge, approve } = deps;
   if (!channelBridge) {
-    throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name, reason: 'External IM channels bridge is not configured.' });
+    throw new HostError('TOOL_NOT_AVAILABLE', {
+      toolName: name,
+      reason: 'External IM channels bridge is not configured.',
+    });
   }
   const nonOwner = Boolean(principalPolicy && !isOwnerPolicy(principalPolicy));
   if (nonOwner) {
-    throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name, reason: 'Only the host owner may use external IM channel delivery.' });
+    throw new HostError('TOOL_NOT_AVAILABLE', {
+      toolName: name,
+      reason: 'Only the host owner may use external IM channel delivery.',
+    });
   }
 
   if (name === CHANNEL_LIST_TARGETS_SPEC.name) {
     const parsed = parseToolArguments(name, channelListTargetsSchema, input, CHANNEL_LIST_TARGETS_SPEC.inputSchema);
     const all = channelBridge.listTargets();
-    const filtered = parsed.platform ? all.filter(t => t.platform === parsed.platform) : all;
+    const filtered = parsed.platform ? all.filter((t) => t.platform === parsed.platform) : all;
     intent();
     return {
       targets: filtered,
@@ -122,7 +142,7 @@ export async function executeChannelOutboundTool(deps: ExecuteChannelOutboundDep
   // channel_send_message
   const parsed = parseToolArguments(name, channelSendMessageSchema, input, CHANNEL_SEND_MESSAGE_SPEC.inputSchema);
   const targets = channelBridge.listTargets();
-  const matched = targets.find(t => t.channelId === parsed.channelId && t.chatId === parsed.chatId);
+  const matched = targets.find((t) => t.channelId === parsed.channelId && t.chatId === parsed.chatId);
   if (!matched) {
     throw new HostError('CHANNEL_TARGET_UNAUTHORIZED', {
       channelId: parsed.channelId,

@@ -12,18 +12,8 @@ import { openWorkspace } from '../storage/sqlite';
 import { computeQuotaPaceRemaining, queryUsageDashboard } from './analytics';
 import { createUsageService } from './index';
 import { backfillLegacyRuns, localDayKey, recordRunToLedger } from './ledger';
-import {
-  computeCodexTurnDelta,
-  normalizeAnthropicUsage,
-  normalizeOpenAiUsage,
-  parseCodexCounter,
-} from './normalize';
-import {
-  classifyBillingKind,
-  estimateRunCost,
-  loadCachedPricingCatalog,
-  resolveModelTariff,
-} from './pricing';
+import { computeCodexTurnDelta, normalizeAnthropicUsage, normalizeOpenAiUsage, parseCodexCounter } from './normalize';
+import { classifyBillingKind, estimateRunCost, loadCachedPricingCatalog, resolveModelTariff } from './pricing';
 
 function tempRoot() {
   return mkdtempSync(join(tmpdir(), 'tidehand-usage-test-'));
@@ -44,12 +34,15 @@ test('normalizes OpenAI and Anthropic usage without double-counting cached or re
   assert.equal(openAi.reasoningTokens, 500);
   assert.equal(openAi.totalTokens, 11_500);
 
-  const anthropic = normalizeAnthropicUsage({
-    input_tokens: 2_000,
-    output_tokens: 800,
-    cache_read_input_tokens: 6_000,
-    cache_creation_input_tokens: 1_200,
-  }, 0.042);
+  const anthropic = normalizeAnthropicUsage(
+    {
+      input_tokens: 2_000,
+      output_tokens: 800,
+      cache_read_input_tokens: 6_000,
+      cache_creation_input_tokens: 1_200,
+    },
+    0.042,
+  );
   assert.ok(anthropic);
   assert.equal(anthropic.inputTokens, 2_000);
   assert.equal(anthropic.cacheReadTokens, 6_000);
@@ -64,7 +57,7 @@ test('piProxy captures streaming usage from OpenAI Chat SSE (with 400 fallback) 
   let sawIncludeUsage = false;
   const upstream = createServer((req, res) => {
     const chunks: Buffer[] = [];
-    req.on('data', chunk => chunks.push(Buffer.from(chunk)));
+    req.on('data', (chunk) => chunks.push(Buffer.from(chunk)));
     req.on('end', () => {
       const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>;
       if (req.url === '/v1/chat/completions') {
@@ -77,13 +70,17 @@ test('piProxy captures streaming usage from OpenAI Chat SSE (with 400 fallback) 
         }
         res.writeHead(200, { 'Content-Type': 'text/event-stream' });
         res.write('data: {"choices":[{"delta":{"content":"Hello"}}]}\n\n');
-        res.write('data: {"choices":[],"usage":{"prompt_tokens":1200,"completion_tokens":300,"prompt_tokens_details":{"cached_tokens":400},"completion_tokens_details":{"reasoning_tokens":100}}}\n\n');
+        res.write(
+          'data: {"choices":[],"usage":{"prompt_tokens":1200,"completion_tokens":300,"prompt_tokens_details":{"cached_tokens":400},"completion_tokens_details":{"reasoning_tokens":100}}}\n\n',
+        );
         res.end('data: [DONE]\n\n');
         return;
       }
       if (req.url === '/v1/messages') {
         res.writeHead(200, { 'Content-Type': 'text/event-stream' });
-        res.write('event: message_start\ndata: {"type":"message_start","message":{"usage":{"input_tokens":500,"cache_read_input_tokens":1500,"cache_creation_input_tokens":200}}}\n\n');
+        res.write(
+          'event: message_start\ndata: {"type":"message_start","message":{"usage":{"input_tokens":500,"cache_read_input_tokens":1500,"cache_creation_input_tokens":200}}}\n\n',
+        );
         res.write('event: message_delta\ndata: {"type":"message_delta","usage":{"output_tokens":250}}\n\n');
         res.end();
         return;
@@ -91,15 +88,23 @@ test('piProxy captures streaming usage from OpenAI Chat SSE (with 400 fallback) 
       res.writeHead(404).end();
     });
   });
-  await new Promise<void>(resolve => upstream.listen(0, '127.0.0.1', resolve));
+  await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', resolve));
   const port = (upstream.address() as { port: number }).port;
 
   try {
     // 1. OpenAI Chat SSE with automatic 400 retry fallback
     const oaConnection: Connection = {
-      id: 'conn-oa', version: 1, name: 'Local OpenAI', kind: 'pi', enabled: true, identityEpoch: 1,
-      baseUrl: `http://127.0.0.1:${port}/v1`, protocol: 'openai-chat',
-      configStatus: 'passed', catalogStatus: 'passed', authStatus: 'passed',
+      id: 'conn-oa',
+      version: 1,
+      name: 'Local OpenAI',
+      kind: 'pi',
+      enabled: true,
+      identityEpoch: 1,
+      baseUrl: `http://127.0.0.1:${port}/v1`,
+      protocol: 'openai-chat',
+      configStatus: 'passed',
+      catalogStatus: 'passed',
+      authStatus: 'passed',
     };
     const oaProxy = await piProxy({
       connection: oaConnection,
@@ -112,8 +117,12 @@ test('piProxy captures streaming usage from OpenAI Chat SSE (with 400 fallback) 
       sent() {},
       accepted() {},
       delta() {},
-      async callTool() { return null; },
-      async ask() { return {}; },
+      async callTool() {
+        return null;
+      },
+      async ask() {
+        return {};
+      },
     });
     try {
       const resp = await fetch(`${oaProxy.baseUrl}/chat/completions`, {
@@ -137,9 +146,17 @@ test('piProxy captures streaming usage from OpenAI Chat SSE (with 400 fallback) 
 
     // 2. Anthropic Messages SSE
     const anConnection: Connection = {
-      id: 'conn-an', version: 1, name: 'Anthropic Proxy', kind: 'pi', enabled: true, identityEpoch: 1,
-      baseUrl: `http://127.0.0.1:${port}/v1`, protocol: 'anthropic-messages',
-      configStatus: 'passed', catalogStatus: 'passed', authStatus: 'passed',
+      id: 'conn-an',
+      version: 1,
+      name: 'Anthropic Proxy',
+      kind: 'pi',
+      enabled: true,
+      identityEpoch: 1,
+      baseUrl: `http://127.0.0.1:${port}/v1`,
+      protocol: 'anthropic-messages',
+      configStatus: 'passed',
+      catalogStatus: 'passed',
+      authStatus: 'passed',
     };
     const anProxy = await piProxy({
       connection: anConnection,
@@ -152,8 +169,12 @@ test('piProxy captures streaming usage from OpenAI Chat SSE (with 400 fallback) 
       sent() {},
       accepted() {},
       delta() {},
-      async callTool() { return null; },
-      async ask() { return {}; },
+      async callTool() {
+        return null;
+      },
+      async ask() {
+        return {};
+      },
     });
     try {
       const resp = await fetch(`${anProxy.baseUrl}/v1/messages`, {
@@ -183,18 +204,38 @@ test('Codex monotonic checkpoint prevents double-counting across resumed multi-t
   const store = openWorkspace(root);
   try {
     const conn: Connection = {
-      id: 'conn-codex', version: 1, name: 'Codex Personal', kind: 'codex', enabled: true, identityEpoch: 1,
-      authMode: 'subscription', configStatus: 'passed', catalogStatus: 'passed', authStatus: 'passed',
+      id: 'conn-codex',
+      version: 1,
+      name: 'Codex Personal',
+      kind: 'codex',
+      enabled: true,
+      identityEpoch: 1,
+      authMode: 'subscription',
+      configStatus: 'passed',
+      catalogStatus: 'passed',
+      authStatus: 'passed',
     };
     store.put(TABLE.connection, conn);
 
-    const makeCodexRun = (id: string, totalIn: number, totalOut: number, lastIn: number, lastOut: number, resumed: boolean): Run => {
+    const makeCodexRun = (
+      id: string,
+      totalIn: number,
+      totalOut: number,
+      lastIn: number,
+      lastOut: number,
+      resumed: boolean,
+    ): Run => {
       const total = parseCodexCounter({ inputTokens: totalIn, cachedInputTokens: 0, outputTokens: totalOut });
       const last = parseCodexCounter({ inputTokens: lastIn, cachedInputTokens: 0, outputTokens: lastOut });
       const preview = computeCodexTurnDelta({ total, last, resumedWithoutCheckpoint: resumed });
       return {
         id,
-        request: { requestId: `req-${id}`, trigger: 'bot_message', executor: { kind: 'bot', id: 'bot-1' }, target: { sessionId: 'sess-1' } },
+        request: {
+          requestId: `req-${id}`,
+          trigger: 'bot_message',
+          executor: { kind: 'bot', id: 'bot-1' },
+          target: { sessionId: 'sess-1' },
+        },
         status: 'succeeded',
         lastSeq: 2,
         createdAt: Date.now() - 1000,
@@ -236,37 +277,73 @@ test('Codex monotonic checkpoint prevents double-counting across resumed multi-t
 test('4-layer pricing precedence separates API, subscription, local, and unpriced runs accurately', () => {
   const root = tempRoot();
   mkdirSync(join(root, 'cache'), { recursive: true });
-  writeFileSync(join(root, 'cache', 'pricing-catalog.json'), JSON.stringify({
-    customvendor: {
-      models: {
-        'cached-model-1': { cost: { input: 2, output: 8, cache_read: 0.2 } },
+  writeFileSync(
+    join(root, 'cache', 'pricing-catalog.json'),
+    JSON.stringify({
+      customvendor: {
+        models: {
+          'cached-model-1': { cost: { input: 2, output: 8, cache_read: 0.2 } },
+        },
       },
-    },
-  }));
+    }),
+  );
   const store = openWorkspace(root);
   try {
     const cachedCatalog = loadCachedPricingCatalog(root);
     const apiConn: Connection = {
-      id: 'c-api', version: 1, name: 'OpenRouter', kind: 'pi', presetId: 'openrouter', authMode: 'api-key',
-      baseUrl: 'https://openrouter.ai/api/v1', enabled: true, identityEpoch: 1,
-      configStatus: 'passed', catalogStatus: 'passed', authStatus: 'passed',
+      id: 'c-api',
+      version: 1,
+      name: 'OpenRouter',
+      kind: 'pi',
+      presetId: 'openrouter',
+      authMode: 'api-key',
+      baseUrl: 'https://openrouter.ai/api/v1',
+      enabled: true,
+      identityEpoch: 1,
+      configStatus: 'passed',
+      catalogStatus: 'passed',
+      authStatus: 'passed',
     };
     const localConn: Connection = {
-      id: 'c-local', version: 1, name: 'Ollama', kind: 'pi', presetId: 'ollama',
-      baseUrl: 'http://127.0.0.1:11434/v1', enabled: true, identityEpoch: 1,
-      configStatus: 'passed', catalogStatus: 'passed', authStatus: 'passed',
+      id: 'c-local',
+      version: 1,
+      name: 'Ollama',
+      kind: 'pi',
+      presetId: 'ollama',
+      baseUrl: 'http://127.0.0.1:11434/v1',
+      enabled: true,
+      identityEpoch: 1,
+      configStatus: 'passed',
+      catalogStatus: 'passed',
+      authStatus: 'passed',
     };
     const subConn: Connection = {
-      id: 'c-sub', version: 1, name: 'Codex Sub', kind: 'codex', authMode: 'subscription',
-      enabled: true, identityEpoch: 1, configStatus: 'passed', catalogStatus: 'passed', authStatus: 'passed',
+      id: 'c-sub',
+      version: 1,
+      name: 'Codex Sub',
+      kind: 'codex',
+      authMode: 'subscription',
+      enabled: true,
+      identityEpoch: 1,
+      configStatus: 'passed',
+      catalogStatus: 'passed',
+      authStatus: 'passed',
     };
     store.put(TABLE.connection, apiConn);
     store.put(TABLE.connection, localConn);
     store.put(TABLE.connection, subConn);
     store.put<Model>(TABLE.model, {
-      id: 'c-api:custom-override', connectionId: 'c-api', identityEpoch: 1,
-      modelId: 'custom-override', modelKey: 'openrouter/custom-override', name: 'Custom',
-      source: 'manual', available: true, verified: true, tools: true, efforts: [],
+      id: 'c-api:custom-override',
+      connectionId: 'c-api',
+      identityEpoch: 1,
+      modelId: 'custom-override',
+      modelKey: 'openrouter/custom-override',
+      name: 'Custom',
+      source: 'manual',
+      available: true,
+      verified: true,
+      tools: true,
+      efforts: [],
       price: { input: 10, output: 30, cacheRead: 1, currency: 'USD' },
     });
 
@@ -275,12 +352,23 @@ test('4-layer pricing precedence separates API, subscription, local, and unprice
     assert.equal(classifyBillingKind(subConn), 'subscription');
 
     // Layer 1: user override beats reported cost
-    const overrideTariff = resolveModelTariff({ store, connection: apiConn, modelId: 'custom-override', cachedCatalog });
+    const overrideTariff = resolveModelTariff({
+      store,
+      connection: apiConn,
+      modelId: 'custom-override',
+      cachedCatalog,
+    });
     const overrideCost = estimateRunCost({
       billingKind: 'api',
       modelId: 'custom-override',
       tariff: overrideTariff,
-      usage: { inputTokens: 1_000_000, outputTokens: 1_000_000, cacheReadTokens: 1_000_000, totalTokens: 3_000_000, reportedCostUsd: 1 },
+      usage: {
+        inputTokens: 1_000_000,
+        outputTokens: 1_000_000,
+        cacheReadTokens: 1_000_000,
+        totalTokens: 3_000_000,
+        reportedCostUsd: 1,
+      },
     });
     assert.equal(overrideCost.costKind, 'actual_estimate');
     assert.equal(overrideCost.pricingSource, 'user_override');
@@ -338,9 +426,17 @@ test('backfills legacy runs, computes quota pace marker, and aggregates 10,000 l
   try {
     const now = Date.now();
     const codexConn: Connection = {
-      id: 'codex-1', version: 1, name: 'Codex Pro', kind: 'codex', enabled: true, identityEpoch: 1,
-      authMode: 'subscription', accountLabel: 'dev@example.com',
-      configStatus: 'passed', catalogStatus: 'passed', authStatus: 'passed',
+      id: 'codex-1',
+      version: 1,
+      name: 'Codex Pro',
+      kind: 'codex',
+      enabled: true,
+      identityEpoch: 1,
+      authMode: 'subscription',
+      accountLabel: 'dev@example.com',
+      configStatus: 'passed',
+      catalogStatus: 'passed',
+      authStatus: 'passed',
     };
     store.put(TABLE.connection, codexConn);
     writeQuota(store, codexConn, {
@@ -353,7 +449,12 @@ test('backfills legacy runs, computes quota pace marker, and aggregates 10,000 l
     // Insert a legacy run before backfill
     store.put<Run>('runs', {
       id: 'legacy-run-1',
-      request: { requestId: 'req-legacy', trigger: 'flow_manual', executor: { kind: 'flow', id: 'task-1' }, target: { flowId: 'task-1' } },
+      request: {
+        requestId: 'req-legacy',
+        trigger: 'flow_manual',
+        executor: { kind: 'flow', id: 'task-1' },
+        target: { flowId: 'task-1' },
+      },
       status: 'succeeded',
       lastSeq: 2,
       createdAt: now - 5_000,
@@ -402,7 +503,9 @@ test('backfills legacy runs, computes quota pace marker, and aggregates 10,000 l
 
     const service = createUsageService(store);
     const t0 = performance.now();
-    const dto = service.handlers['usage.dashboard']({ range: '30d', metric: 'tokens', groupBy: 'model' }) as ReturnType<typeof queryUsageDashboard>;
+    const dto = service.handlers['usage.dashboard']({ range: '30d', metric: 'tokens', groupBy: 'model' }) as ReturnType<
+      typeof queryUsageDashboard
+    >;
     const elapsedMs = performance.now() - t0;
 
     assert.ok(dto.totals.runCount > 4_000);

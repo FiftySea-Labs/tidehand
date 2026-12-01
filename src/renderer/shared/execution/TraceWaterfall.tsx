@@ -47,10 +47,11 @@ export function TraceWaterfall(props: { run: Run; defaultOpen?: boolean }) {
 
   const timelineBounds = createMemo(() => {
     const start = props.run.startedAt ?? props.run.createdAt;
-    const end = props.run.endedAt
-      ?? Math.max(
+    const end =
+      props.run.endedAt ??
+      Math.max(
         start + (props.run.timing?.durationMs ?? 0),
-        ...(props.run.steps ?? []).map(s => s.endedAt ?? s.startedAt),
+        ...(props.run.steps ?? []).map((s) => s.endedAt ?? s.startedAt),
         start + 1,
       );
     const spanMs = Math.max(1, end - start, props.run.timing?.durationMs ?? 0);
@@ -77,7 +78,9 @@ export function TraceWaterfall(props: { run: Run; defaultOpen?: boolean }) {
     if (timing?.ttftMs !== undefined && timing.ttftMs > 0) {
       list.push({
         id: 'phase-ttft',
-        label: props.run.reasoning?.trim() ? tr('Thinking / TTFT', '思考与首字响应') : tr('First token (TTFT)', '首字响应'),
+        label: props.run.reasoning?.trim()
+          ? tr('Thinking / TTFT', '思考与首字响应')
+          : tr('First token (TTFT)', '首字响应'),
         kind: 'ttft',
         status: 'ok',
         offsetPct: 0,
@@ -127,7 +130,9 @@ export function TraceWaterfall(props: { run: Run; defaultOpen?: boolean }) {
 
   const summaryLabel = () => {
     const parts: string[] = [tr('Timeline', '耗时瀑布')];
-    const dur = props.run.timing?.durationMs ?? (props.run.startedAt && props.run.endedAt ? props.run.endedAt - props.run.startedAt : undefined);
+    const dur =
+      props.run.timing?.durationMs ??
+      (props.run.startedAt && props.run.endedAt ? props.run.endedAt - props.run.startedAt : undefined);
     if (dur !== undefined) parts.push(formatMs(dur));
     const tok = totalTokens();
     if (tok !== undefined) parts.push(`${formatCount(tok)} tok`);
@@ -141,7 +146,7 @@ export function TraceWaterfall(props: { run: Run; defaultOpen?: boolean }) {
           type="button"
           class="trace-waterfall-toggle"
           aria-expanded={open() ? 'true' : 'false'}
-          onClick={() => setOpen(v => !v)}
+          onClick={() => setOpen((v) => !v)}
         >
           <Icon name="clock" />
           <span>{summaryLabel()}</span>
@@ -152,22 +157,27 @@ export function TraceWaterfall(props: { run: Run; defaultOpen?: boolean }) {
           <div class="trace-waterfall-panel">
             <Show when={spans().length > 0}>
               <div class="trace-lane-list">
-                <For each={spans()}>{(span) => (
-                  <div class="trace-lane">
-                    <div class="trace-lane-label" title={span.summary ? `${span.label} — ${span.summary}` : span.label}>
-                      <span class={`trace-dot is-${span.status}`} />
-                      <span class="trace-lane-name">{span.label}</span>
-                    </div>
-                    <div class="trace-lane-track">
+                <For each={spans()}>
+                  {(span) => (
+                    <div class="trace-lane">
                       <div
-                        class={`trace-bar is-${span.kind} is-${span.status}`}
-                        style={{ left: `${span.offsetPct}%`, width: `${span.widthPct}%` }}
-                        title={`${span.label}: ${formatMs(span.durationMs)}`}
-                      />
+                        class="trace-lane-label"
+                        title={span.summary ? `${span.label} — ${span.summary}` : span.label}
+                      >
+                        <span class={`trace-dot is-${span.status}`} />
+                        <span class="trace-lane-name">{span.label}</span>
+                      </div>
+                      <div class="trace-lane-track">
+                        <div
+                          class={`trace-bar is-${span.kind} is-${span.status}`}
+                          style={{ left: `${span.offsetPct}%`, width: `${span.widthPct}%` }}
+                          title={`${span.label}: ${formatMs(span.durationMs)}`}
+                        />
+                      </div>
+                      <span class="trace-lane-dur">{formatMs(span.durationMs)}</span>
                     </div>
-                    <span class="trace-lane-dur">{formatMs(span.durationMs)}</span>
-                  </div>
-                )}</For>
+                  )}
+                </For>
               </div>
             </Show>
 

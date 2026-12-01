@@ -122,9 +122,9 @@ export function LocalCapabilitiesSettings() {
                   void runBusy('web-search', () => invoke('webSearch.saveSettings', { provider }));
                 }}
               >
-                <For each={WEB_SEARCH_PROVIDERS}>{(item) => (
-                  <option value={item.value}>{tr(item.labelEn, item.labelZh)}</option>
-                )}</For>
+                <For each={WEB_SEARCH_PROVIDERS}>
+                  {(item) => <option value={item.value}>{tr(item.labelEn, item.labelZh)}</option>}
+                </For>
               </select>
             </div>
           </div>
@@ -143,11 +143,13 @@ export function LocalCapabilitiesSettings() {
                 />
                 <Action
                   disabled={busyKey() === 'web-search-url'}
-                  onClick={() => void runBusy('web-search-url', async () => {
-                    const baseUrl = (searchUrlDraft() ?? webSearch.data()?.baseUrl ?? '').trim();
-                    await invoke('webSearch.saveSettings', { provider: 'searxng', baseUrl });
-                    setSearchUrlDraft(undefined);
-                  })}
+                  onClick={() =>
+                    void runBusy('web-search-url', async () => {
+                      const baseUrl = (searchUrlDraft() ?? webSearch.data()?.baseUrl ?? '').trim();
+                      await invoke('webSearch.saveSettings', { provider: 'searxng', baseUrl });
+                      setSearchUrlDraft(undefined);
+                    })
+                  }
                 >
                   {t('save')}
                 </Action>
@@ -165,25 +167,33 @@ export function LocalCapabilitiesSettings() {
                   class="setting-input"
                   type="password"
                   value={searchKeyDraft()}
-                  placeholder={webSearch.data()?.hasApiKey ? tr('Configured · enter new key to replace', '已配置 · 输入新 Key 可替换') : 'sk-...'}
+                  placeholder={
+                    webSearch.data()?.hasApiKey
+                      ? tr('Configured · enter new key to replace', '已配置 · 输入新 Key 可替换')
+                      : 'sk-...'
+                  }
                   onInput={(event) => setSearchKeyDraft(event.currentTarget.value)}
                 />
                 <Action
                   disabled={busyKey() === 'web-search-key' || !searchKeyDraft().trim()}
-                  onClick={() => void runBusy('web-search-key', async () => {
-                    await invoke('webSearch.saveSettings', {
-                      provider: currentSearchProvider(),
-                      apiKey: searchKeyDraft().trim(),
-                    });
-                    setSearchKeyDraft('');
-                  })}
+                  onClick={() =>
+                    void runBusy('web-search-key', async () => {
+                      await invoke('webSearch.saveSettings', {
+                        provider: currentSearchProvider(),
+                        apiKey: searchKeyDraft().trim(),
+                      });
+                      setSearchKeyDraft('');
+                    })
+                  }
                 >
                   {t('save')}
                 </Action>
                 <Show when={webSearch.data()?.hasApiKey}>
                   <Action
                     disabled={busyKey() === 'web-search-clear'}
-                    onClick={() => void runBusy('web-search-clear', () => invoke('webSearch.saveSettings', { clearApiKey: true }))}
+                    onClick={() =>
+                      void runBusy('web-search-clear', () => invoke('webSearch.saveSettings', { clearApiKey: true }))
+                    }
                   >
                     {tr('Clear', '清除')}
                   </Action>
@@ -200,14 +210,21 @@ export function LocalCapabilitiesSettings() {
           <div class="setting-row">
             <SwitchField
               label={tr('Built-in Browser', '内置浏览器')}
-              description={browser.data()?.engine === 'electron'
-                ? tr('Built-in Chromium · Isolated Profiles', '内置 Chromium 引擎 · 支持多配置档案隔离')
-                : (browser.data()?.detectedBinary
-                  ? tr(`Local Chromium · ${browser.data()!.detectedBinary}`, `本地 Chromium · ${browser.data()!.detectedBinary}`)
-                  : tr('Built-in Chromium ready', '内置 Chromium 就绪'))}
+              description={
+                browser.data()?.engine === 'electron'
+                  ? tr('Built-in Chromium · Isolated Profiles', '内置 Chromium 引擎 · 支持多配置档案隔离')
+                  : browser.data()?.detectedBinary
+                    ? tr(
+                        `Local Chromium · ${browser.data()!.detectedBinary}`,
+                        `本地 Chromium · ${browser.data()!.detectedBinary}`,
+                      )
+                    : tr('Built-in Chromium ready', '内置 Chromium 就绪')
+              }
               checked={browser.data()?.enabled !== false}
               disabled={busyKey() === 'browser'}
-              onChange={(checked) => void runBusy('browser', () => invoke('browser.saveSettings', { enabled: checked }))}
+              onChange={(checked) =>
+                void runBusy('browser', () => invoke('browser.saveSettings', { enabled: checked }))
+              }
             />
           </div>
 
@@ -221,78 +238,102 @@ export function LocalCapabilitiesSettings() {
                 </Action>
               </div>
               <ul class="live-rows browser-profile-list">
-                <For each={browserProfiles()}>{(profile) => {
-                  const key = () => profileKeyOf(profile);
-                  return (
-                    <li class="live-row browser-profile-row">
-                      <div class="browser-profile-main">
-                        <span class={`browser-profile-dot profile-color-${profile.color}`} aria-hidden="true" />
-                        <strong>{profile.isDefault ? tr('Default', '默认档案') : profile.name}</strong>
-                        <Show when={profile.boundExecutorCount > 0}>
-                          <span class="status-chip">
-                            {tr(`${profile.boundExecutorCount} bound`, `已绑定 ${profile.boundExecutorCount}`)}
-                          </span>
-                        </Show>
-                        <Show when={profile.running}>
-                          <span class="status-chip passed">{tr('Active', '运行中')}</span>
-                        </Show>
-                        <Show when={profile.humanTakeover}>
-                          <span class="status-chip warn">{tr('Takeover', '接管中')}</span>
-                        </Show>
-                      </div>
-                      <div class="live-actions row-secondary">
-                        <Action
-                          disabled={busyKey() === `open:${key()}`}
-                          onClick={() => void runBusy(`open:${key()}`, () => invoke('browser.openWindow', { profileKey: key() }))}
-                        >
-                          {tr('Open window', '打开窗口')}
-                        </Action>
-                        <Action
-                          onClick={() => setCookieImportTarget({
-                            profileKey: key(),
-                            profileName: profile.isDefault ? tr('Default', '默认档案') : profile.name,
-                          })}
-                        >
-                          {tr('Import cookies', '导入登录态')}
-                        </Action>
-                        <Action
-                          disabled={busyKey() === `clear:${key()}`}
-                          onClick={() => void runBusy(`clear:${key()}`, () => invoke('browser.profiles.clearData', { profileKey: key() }))}
-                        >
-                          {tr('Clear data', '清理数据')}
-                        </Action>
-                        <Show when={!profile.isDefault}>
+                <For each={browserProfiles()}>
+                  {(profile) => {
+                    const key = () => profileKeyOf(profile);
+                    return (
+                      <li class="live-row browser-profile-row">
+                        <div class="browser-profile-main">
+                          <span class={`browser-profile-dot profile-color-${profile.color}`} aria-hidden="true" />
+                          <strong>{profile.isDefault ? tr('Default', '默认档案') : profile.name}</strong>
+                          <Show when={profile.boundExecutorCount > 0}>
+                            <span class="status-chip">
+                              {tr(`${profile.boundExecutorCount} bound`, `已绑定 ${profile.boundExecutorCount}`)}
+                            </span>
+                          </Show>
+                          <Show when={profile.running}>
+                            <span class="status-chip passed">{tr('Active', '运行中')}</span>
+                          </Show>
+                          <Show when={profile.humanTakeover}>
+                            <span class="status-chip warn">{tr('Takeover', '接管中')}</span>
+                          </Show>
+                        </div>
+                        <div class="live-actions row-secondary">
                           <Action
-                            disabled={busyKey() === `delete:${profile.id}`}
-                            onClick={() => void runBusy(`delete:${profile.id}`, () => invoke('browser.profiles.delete', { id: profile.id }))}
+                            disabled={busyKey() === `open:${key()}`}
+                            onClick={() =>
+                              void runBusy(`open:${key()}`, () => invoke('browser.openWindow', { profileKey: key() }))
+                            }
                           >
-                            {tr('Delete', '删除')}
+                            {tr('Open window', '打开窗口')}
                           </Action>
-                        </Show>
-                      </div>
-                    </li>
-                  );
-                }}</For>
+                          <Action
+                            onClick={() =>
+                              setCookieImportTarget({
+                                profileKey: key(),
+                                profileName: profile.isDefault ? tr('Default', '默认档案') : profile.name,
+                              })
+                            }
+                          >
+                            {tr('Import cookies', '导入登录态')}
+                          </Action>
+                          <Action
+                            disabled={busyKey() === `clear:${key()}`}
+                            onClick={() =>
+                              void runBusy(`clear:${key()}`, () =>
+                                invoke('browser.profiles.clearData', { profileKey: key() }),
+                              )
+                            }
+                          >
+                            {tr('Clear data', '清理数据')}
+                          </Action>
+                          <Show when={!profile.isDefault}>
+                            <Action
+                              disabled={busyKey() === `delete:${profile.id}`}
+                              onClick={() =>
+                                void runBusy(`delete:${profile.id}`, () =>
+                                  invoke('browser.profiles.delete', { id: profile.id }),
+                                )
+                              }
+                            >
+                              {tr('Delete', '删除')}
+                            </Action>
+                          </Show>
+                        </div>
+                      </li>
+                    );
+                  }}
+                </For>
               </ul>
             </div>
 
             <div class="setting-row">
               <SwitchField
                 label={tr('Allow localhost & 127.0.0.1', '允许访问本机地址（localhost）')}
-                description={tr('When off, local development URLs require single-call approval.', '关闭时访问 localhost / 127.0.0.1 将触发单次审批确认。')}
+                description={tr(
+                  'When off, local development URLs require single-call approval.',
+                  '关闭时访问 localhost / 127.0.0.1 将触发单次审批确认。',
+                )}
                 checked={Boolean(browser.data()?.allowLocalhost)}
                 disabled={busyKey() === 'browser-localhost'}
-                onChange={(checked) => void runBusy('browser-localhost', () => invoke('browser.saveSettings', { allowLocalhost: checked }))}
+                onChange={(checked) =>
+                  void runBusy('browser-localhost', () => invoke('browser.saveSettings', { allowLocalhost: checked }))
+                }
               />
             </div>
 
             <div class="setting-row">
               <SwitchField
                 label={tr('Human takeover (pause automation)', '人工接管（暂停浏览器自动化）')}
-                description={tr('Pause automated interactions while signing in or solving challenges.', '手动登录或处理验证码时开启，恢复前拦截自动化点击与输入。')}
+                description={tr(
+                  'Pause automated interactions while signing in or solving challenges.',
+                  '手动登录或处理验证码时开启，恢复前拦截自动化点击与输入。',
+                )}
                 checked={Boolean(browser.data()?.humanTakeover)}
                 disabled={busyKey() === 'browser-takeover'}
-                onChange={(checked) => void runBusy('browser-takeover', () => invoke('browser.setHumanTakeover', { active: checked }))}
+                onChange={(checked) =>
+                  void runBusy('browser-takeover', () => invoke('browser.setHumanTakeover', { active: checked }))
+                }
               />
             </div>
 
@@ -309,12 +350,17 @@ export function LocalCapabilitiesSettings() {
                 />
                 <Action
                   disabled={busyKey() === 'browser-domains'}
-                  onClick={() => void runBusy('browser-domains', async () => {
-                    const raw = domainsDraft() ?? (browser.data()?.allowedDomains ?? []).join(', ');
-                    const allowedDomains = raw.split(',').map((s) => s.trim()).filter(Boolean);
-                    await invoke('browser.saveSettings', { allowedDomains });
-                    setDomainsDraft(undefined);
-                  })}
+                  onClick={() =>
+                    void runBusy('browser-domains', async () => {
+                      const raw = domainsDraft() ?? (browser.data()?.allowedDomains ?? []).join(', ');
+                      const allowedDomains = raw
+                        .split(',')
+                        .map((s) => s.trim())
+                        .filter(Boolean);
+                      await invoke('browser.saveSettings', { allowedDomains });
+                      setDomainsDraft(undefined);
+                    })
+                  }
                 >
                   {t('save')}
                 </Action>
@@ -330,12 +376,22 @@ export function LocalCapabilitiesSettings() {
           <div class="setting-row">
             <SwitchField
               label={tr('Local Agent API (127.0.0.1)', '本机外部应用 API（127.0.0.1）')}
-              description={localApi.data()?.running && localApi.data()?.baseUrl
-                ? tr(`Listening on ${localApi.data()!.baseUrl} · Loopback only`, `已监听 ${localApi.data()!.baseUrl} · 仅限本机回环访问`)
-                : tr('Allow local CLI scripts, Raycast, or editors to call BOTs and Flows after approval.', '允许本机 CLI、Raycast 或编辑器经授权调用 BOT 与流程，不对外网暴露。')}
+              description={
+                localApi.data()?.running && localApi.data()?.baseUrl
+                  ? tr(
+                      `Listening on ${localApi.data()!.baseUrl} · Loopback only`,
+                      `已监听 ${localApi.data()!.baseUrl} · 仅限本机回环访问`,
+                    )
+                  : tr(
+                      'Allow local CLI scripts, Raycast, or editors to call BOTs and Flows after approval.',
+                      '允许本机 CLI、Raycast 或编辑器经授权调用 BOT 与流程，不对外网暴露。',
+                    )
+              }
               checked={Boolean(localApi.data()?.enabled)}
               disabled={busyKey() === 'local-api'}
-              onChange={(checked) => void runBusy('local-api', () => invoke('localApi.setEnabled', { enabled: checked }))}
+              onChange={(checked) =>
+                void runBusy('local-api', () => invoke('localApi.setEnabled', { enabled: checked }))
+              }
             />
           </div>
 
@@ -362,34 +418,42 @@ export function LocalCapabilitiesSettings() {
               <div class="local-api-subsection">
                 <h4>{tr('Pending authorization requests', '待确认的应用授权申请')}</h4>
                 <ul class="live-rows">
-                  <For each={localApi.data()?.pendingRequests ?? []}>{(req) => (
-                    <li class="live-row app-server-row">
-                      <div class="live-step-head">
-                        <div class="apps-catalog-title">
-                          <span class="status-dot warn" />
-                          <strong>{req.appName}</strong>
-                          <For each={req.scopes}>{(scope) => <span class="status-chip">{scope}</span>}</For>
+                  <For each={localApi.data()?.pendingRequests ?? []}>
+                    {(req) => (
+                      <li class="live-row app-server-row">
+                        <div class="live-step-head">
+                          <div class="apps-catalog-title">
+                            <span class="status-dot warn" />
+                            <strong>{req.appName}</strong>
+                            <For each={req.scopes}>{(scope) => <span class="status-chip">{scope}</span>}</For>
+                          </div>
+                          <div class="live-actions">
+                            <Action
+                              disabled={busyKey() === `req:${req.requestId}`}
+                              onClick={() =>
+                                void runBusy(`req:${req.requestId}`, () =>
+                                  invoke('localApi.decideRequest', { requestId: req.requestId, decision: 'deny' }),
+                                )
+                              }
+                            >
+                              {tr('Decline', '拒绝')}
+                            </Action>
+                            <Action
+                              primary
+                              disabled={busyKey() === `req:${req.requestId}`}
+                              onClick={() =>
+                                void runBusy(`req:${req.requestId}`, () =>
+                                  invoke('localApi.decideRequest', { requestId: req.requestId, decision: 'allow' }),
+                                )
+                              }
+                            >
+                              {tr('Approve', '批准')}
+                            </Action>
+                          </div>
                         </div>
-                        <div class="live-actions">
-                          <Action
-                            disabled={busyKey() === `req:${req.requestId}`}
-                            onClick={() => void runBusy(`req:${req.requestId}`, () =>
-                              invoke('localApi.decideRequest', { requestId: req.requestId, decision: 'deny' }))}
-                          >
-                            {tr('Decline', '拒绝')}
-                          </Action>
-                          <Action
-                            primary
-                            disabled={busyKey() === `req:${req.requestId}`}
-                            onClick={() => void runBusy(`req:${req.requestId}`, () =>
-                              invoke('localApi.decideRequest', { requestId: req.requestId, decision: 'allow' }))}
-                          >
-                            {tr('Approve', '批准')}
-                          </Action>
-                        </div>
-                      </div>
-                    </li>
-                  )}</For>
+                      </li>
+                    )}
+                  </For>
                 </ul>
               </div>
             </Show>
@@ -406,25 +470,33 @@ export function LocalCapabilitiesSettings() {
                   </Action>
                 </div>
                 <ul class="live-rows">
-                  <For each={localApi.data()?.clients ?? []}>{(client) => (
-                    <li class="live-row app-server-row">
-                      <div class="live-step-head">
-                        <div class="apps-catalog-title">
-                          <span class="status-dot active" />
-                          <strong>{client.appName}</strong>
-                          <span class="status-chip">{client.tokenPrefix}…</span>
-                          <For each={client.scopes}>{(scope) => <span class="status-chip">{scope}</span>}</For>
+                  <For each={localApi.data()?.clients ?? []}>
+                    {(client) => (
+                      <li class="live-row app-server-row">
+                        <div class="live-step-head">
+                          <div class="apps-catalog-title">
+                            <span class="status-dot active" />
+                            <strong>{client.appName}</strong>
+                            <span class="status-chip">{client.tokenPrefix}…</span>
+                            <For each={client.scopes}>{(scope) => <span class="status-chip">{scope}</span>}</For>
+                          </div>
+                          <Action
+                            disabled={busyKey() === `revoke:${client.id}`}
+                            onClick={() =>
+                              void runBusy(`revoke:${client.id}`, () =>
+                                invoke('localApi.revokeClient', {
+                                  clientId: client.id,
+                                  expectedVersion: client.version,
+                                }),
+                              )
+                            }
+                          >
+                            {tr('Revoke', '撤销')}
+                          </Action>
                         </div>
-                        <Action
-                          disabled={busyKey() === `revoke:${client.id}`}
-                          onClick={() => void runBusy(`revoke:${client.id}`, () =>
-                            invoke('localApi.revokeClient', { clientId: client.id, expectedVersion: client.version }))}
-                        >
-                          {tr('Revoke', '撤销')}
-                        </Action>
-                      </div>
-                    </li>
-                  )}</For>
+                      </li>
+                    )}
+                  </For>
                 </ul>
               </div>
             </Show>
@@ -438,10 +510,15 @@ export function LocalCapabilitiesSettings() {
           <div class="setting-row">
             <SwitchField
               label={tr('macOS Computer Use', 'macOS 桌面控制（Computer Use）')}
-              description={tr('Powered by open-source trycua/cua (MIT): Accessibility tree & background GUI tools, gated by F10 approval.', '基于开源 trycua/cua（MIT）：支持控件树与后台操作，全部交互写动作均强制走 F10 逐次审批。')}
+              description={tr(
+                'Powered by open-source trycua/cua (MIT): Accessibility tree & background GUI tools, gated by F10 approval.',
+                '基于开源 trycua/cua（MIT）：支持控件树与后台操作，全部交互写动作均强制走 F10 逐次审批。',
+              )}
               checked={Boolean(computer.data()?.enabled)}
               disabled={busyKey() === 'computer' || driver()?.status === 'downloading'}
-              onChange={(checked) => void runBusy('computer', () => invoke('computer.saveSettings', { enabled: checked }))}
+              onChange={(checked) =>
+                void runBusy('computer', () => invoke('computer.saveSettings', { enabled: checked }))
+              }
             />
           </div>
 
@@ -456,13 +533,17 @@ export function LocalCapabilitiesSettings() {
                   </span>
                 </Show>
                 <Show when={computer.data()?.displayWakeLocked}>
-                  <span class="status-chip">{tr('Display awake · User yield active', '防息屏已锁定 · 键鼠避让中')}</span>
+                  <span class="status-chip">
+                    {tr('Display awake · User yield active', '防息屏已锁定 · 键鼠避让中')}
+                  </span>
                 </Show>
                 <Show when={driver()?.status === 'installed'}>
                   <span class="status-chip passed">{tr('Installed', '已安装')}</span>
                 </Show>
                 <Show when={driver()?.status === 'downloading'}>
-                  <span class="status-chip">{tr(`Downloading ${downloadPercent()}%`, `下载中 ${downloadPercent()}%`)}</span>
+                  <span class="status-chip">
+                    {tr(`Downloading ${downloadPercent()}%`, `下载中 ${downloadPercent()}%`)}
+                  </span>
                 </Show>
                 <Show when={driver()?.status === 'not_installed'}>
                   <span class="status-chip">{tr('Not installed', '未安装')}</span>
@@ -471,7 +552,10 @@ export function LocalCapabilitiesSettings() {
               <small class="muted">
                 {driver()?.binaryPath
                   ? driver()!.binaryPath
-                  : tr('Downloaded on demand (~43 MB) and verified with SHA-256.', '按需从 GitHub 官方发布下载（约 43 MB）并执行 SHA-256 双重校验。')}
+                  : tr(
+                      'Downloaded on demand (~43 MB) and verified with SHA-256.',
+                      '按需从 GitHub 官方发布下载（约 43 MB）并执行 SHA-256 双重校验。',
+                    )}
               </small>
             </div>
             <div class="setting-inline-control">
@@ -506,7 +590,9 @@ export function LocalCapabilitiesSettings() {
             <div class="setting-row">
               <div class="setting-label">
                 <span>{tr('Screen Recording permission', '屏幕录制权限')}</span>
-                <small class="muted">{tr('Required for desktop capture tools.', '供桌面截图与视觉读取工具使用。')}</small>
+                <small class="muted">
+                  {tr('Required for desktop capture tools.', '供桌面截图与视觉读取工具使用。')}
+                </small>
               </div>
               <div class="setting-inline-control">
                 <span class={`status-chip ${screenGranted() ? 'passed' : ''}`}>
@@ -520,7 +606,12 @@ export function LocalCapabilitiesSettings() {
             <div class="setting-row">
               <div class="setting-label">
                 <span>{tr('Accessibility permission', '辅助功能权限')}</span>
-                <small class="muted">{tr('Required for Accessibility tree reads and approved GUI actions.', '供控件树读取与经审批的点击/输入动作使用。')}</small>
+                <small class="muted">
+                  {tr(
+                    'Required for Accessibility tree reads and approved GUI actions.',
+                    '供控件树读取与经审批的点击/输入动作使用。',
+                  )}
+                </small>
               </div>
               <div class="setting-inline-control">
                 <span class={`status-chip ${accessGranted() ? 'passed' : ''}`}>
@@ -536,7 +627,12 @@ export function LocalCapabilitiesSettings() {
           <div class="setting-row">
             <div class="setting-label">
               <span>{tr('macOS Automation', 'macOS 系统自动化权限')}</span>
-              <small class="muted">{tr('Grant Mail, Calendar, Notes, and Reminders access for Apple Apps.', '为 Apple 原生应用授予邮件、日历、备忘录和提醒事项访问权限。')}</small>
+              <small class="muted">
+                {tr(
+                  'Grant Mail, Calendar, Notes, and Reminders access for Apple Apps.',
+                  '为 Apple 原生应用授予邮件、日历、备忘录和提醒事项访问权限。',
+                )}
+              </small>
             </div>
             <Action onClick={() => void invoke('apps.openMacPrivacy', { area: 'automation' })}>
               {tr('Open System Settings', '打开系统设置')}
@@ -555,17 +651,19 @@ export function LocalCapabilitiesSettings() {
         />
       </Show>
 
-      <Show when={cookieImportTarget()} keyed>{(target) => (
-        <ImportBrowserCookiesModal
-          profileKey={target.profileKey}
-          profileName={target.profileName}
-          onImported={() => {
-            refreshHostViews();
-            browser.refresh();
-          }}
-          onClose={() => setCookieImportTarget(undefined)}
-        />
-      )}</Show>
+      <Show when={cookieImportTarget()} keyed>
+        {(target) => (
+          <ImportBrowserCookiesModal
+            profileKey={target.profileKey}
+            profileName={target.profileName}
+            onImported={() => {
+              refreshHostViews();
+              browser.refresh();
+            }}
+            onClose={() => setCookieImportTarget(undefined)}
+          />
+        )}
+      </Show>
 
       <Show when={tokenModalOpen()}>
         <CreateLocalTokenModal
@@ -581,10 +679,7 @@ export function LocalCapabilitiesSettings() {
   );
 }
 
-function CreateBrowserProfileModal(props: {
-  onCreated: () => void;
-  onClose: () => void;
-}) {
+function CreateBrowserProfileModal(props: { onCreated: () => void; onClose: () => void }) {
   const { tr } = usePreferences();
   const [name, setName] = createSignal('');
   const [color, setColor] = createSignal<BrowserProfileColor>('coral');
@@ -624,17 +719,19 @@ function CreateBrowserProfileModal(props: {
         <div class="field">
           <span>{tr('Color', '标识色')}</span>
           <div class="browser-color-picker" role="radiogroup" aria-label={tr('Color', '标识色')}>
-            <For each={PROFILE_COLORS}>{(item) => (
-              <button
-                type="button"
-                role="radio"
-                class={`browser-color-swatch profile-color-${item.value}`}
-                aria-checked={color() === item.value ? 'true' : 'false'}
-                aria-label={tr(item.labelEn, item.labelZh)}
-                title={tr(item.labelEn, item.labelZh)}
-                onClick={() => setColor(item.value)}
-              />
-            )}</For>
+            <For each={PROFILE_COLORS}>
+              {(item) => (
+                <button
+                  type="button"
+                  role="radio"
+                  class={`browser-color-swatch profile-color-${item.value}`}
+                  aria-checked={color() === item.value ? 'true' : 'false'}
+                  aria-label={tr(item.labelEn, item.labelZh)}
+                  title={tr(item.labelEn, item.labelZh)}
+                  onClick={() => setColor(item.value)}
+                />
+              )}
+            </For>
           </div>
         </div>
         <Field
@@ -676,7 +773,11 @@ function ImportBrowserCookiesModal(props: {
   onClose: () => void;
 }) {
   const { tr } = usePreferences();
-  const sourcesQuery = createHostQuery<{ sources: HostCookieSourceOption[] }>('browser.cookies.sources', () => ({}), true);
+  const sourcesQuery = createHostQuery<{ sources: HostCookieSourceOption[] }>(
+    'browser.cookies.sources',
+    () => ({}),
+    true,
+  );
   const [mode, setMode] = createSignal<'browser' | 'paste'>('browser');
   const [site, setSite] = createSignal('');
   const [sourceId, setSourceId] = createSignal('');
@@ -725,7 +826,10 @@ function ImportBrowserCookiesModal(props: {
   }
 
   return (
-    <Modal title={tr(`Import cookies · ${props.profileName}`, `导入登录态 · ${props.profileName}`)} onClose={props.onClose}>
+    <Modal
+      title={tr(`Import cookies · ${props.profileName}`, `导入登录态 · ${props.profileName}`)}
+      onClose={props.onClose}
+    >
       <div class="app-connect-body">
         <ErrorNotice error={error()} />
         <Show
@@ -767,7 +871,10 @@ function ImportBrowserCookiesModal(props: {
                     when={sources().length > 0}
                     fallback={
                       <p class="muted">
-                        {tr('No local Chromium profile detected. Switch to paste mode instead.', '未检测到本机 Chromium 配置，可切换到粘贴模式导入。')}
+                        {tr(
+                          'No local Chromium profile detected. Switch to paste mode instead.',
+                          '未检测到本机 Chromium 配置，可切换到粘贴模式导入。',
+                        )}
                       </p>
                     }
                   >
@@ -777,11 +884,13 @@ function ImportBrowserCookiesModal(props: {
                       value={sourceId()}
                       onChange={(event) => setSourceId(event.currentTarget.value)}
                     >
-                      <For each={sources()}>{(src) => (
-                        <option value={src.id} selected={sourceId() === src.id}>
-                          {src.browser} · {src.profileName}
-                        </option>
-                      )}</For>
+                      <For each={sources()}>
+                        {(src) => (
+                          <option value={src.id} selected={sourceId() === src.id}>
+                            {src.browser} · {src.profileName}
+                          </option>
+                        )}
+                      </For>
                     </select>
                   </Show>
                 </div>
@@ -794,42 +903,47 @@ function ImportBrowserCookiesModal(props: {
               </div>
             </>
           }
-        >{(summary) => (
-          <>
-            <div class="app-connect-note">
-              <strong>
-                {tr(
-                  `Imported ${summary().imported} cookies for ${summary().site}`,
-                  `已为 ${summary().site} 导入 ${summary().imported} 条 Cookie`,
-                )}
-              </strong>
-              <Show when={summary().skipped > 0 || summary().refused > 0}>
-                <p class="muted">
+        >
+          {(summary) => (
+            <>
+              <div class="app-connect-note">
+                <strong>
                   {tr(
-                    `Skipped ${summary().skipped} · Refused ${summary().refused}`,
-                    `已跳过 ${summary().skipped} 条 · 拒绝 ${summary().refused} 条`,
+                    `Imported ${summary().imported} cookies for ${summary().site}`,
+                    `已为 ${summary().site} 导入 ${summary().imported} 条 Cookie`,
                   )}
-                </p>
-              </Show>
-            </div>
-            <div class="dialog-footer-actions">
-              <Action onClick={() => { setResult(undefined); setSite(''); }}>
-                {tr('Import another', '继续导入')}
-              </Action>
-              <Action primary onClick={props.onClose}>{tr('Done', '完成')}</Action>
-            </div>
-          </>
-        )}</Show>
+                </strong>
+                <Show when={summary().skipped > 0 || summary().refused > 0}>
+                  <p class="muted">
+                    {tr(
+                      `Skipped ${summary().skipped} · Refused ${summary().refused}`,
+                      `已跳过 ${summary().skipped} 条 · 拒绝 ${summary().refused} 条`,
+                    )}
+                  </p>
+                </Show>
+              </div>
+              <div class="dialog-footer-actions">
+                <Action
+                  onClick={() => {
+                    setResult(undefined);
+                    setSite('');
+                  }}
+                >
+                  {tr('Import another', '继续导入')}
+                </Action>
+                <Action primary onClick={props.onClose}>
+                  {tr('Done', '完成')}
+                </Action>
+              </div>
+            </>
+          )}
+        </Show>
       </div>
     </Modal>
   );
 }
 
-function CreateLocalTokenModal(props: {
-  baseUrl?: string;
-  onCreated: () => void;
-  onClose: () => void;
-}) {
+function CreateLocalTokenModal(props: { baseUrl?: string; onCreated: () => void; onClose: () => void }) {
   const { tr } = usePreferences();
   const [appName, setAppName] = createSignal('Local CLI');
   const [scopes, setScopes] = createSignal<LocalApiScope[]>(['bots:read', 'flows:read', 'runs:write']);
@@ -881,21 +995,27 @@ function CreateLocalTokenModal(props: {
               <div class="field">
                 <span>{tr('Allowed scopes', '授权范围')}</span>
                 <div class="route-day-pills">
-                  <For each={ALL_SCOPES}>{(item) => (
-                    <button
-                      type="button"
-                      class="day-pill"
-                      aria-pressed={scopes().includes(item.value) ? 'true' : 'false'}
-                      onClick={() => toggleScope(item.value)}
-                    >
-                      {tr(item.labelEn, item.labelZh)}
-                    </button>
-                  )}</For>
+                  <For each={ALL_SCOPES}>
+                    {(item) => (
+                      <button
+                        type="button"
+                        class="day-pill"
+                        aria-pressed={scopes().includes(item.value) ? 'true' : 'false'}
+                        onClick={() => toggleScope(item.value)}
+                      >
+                        {tr(item.labelEn, item.labelZh)}
+                      </button>
+                    )}
+                  </For>
                 </div>
               </div>
               <div class="dialog-footer-actions">
                 <Action onClick={props.onClose}>{tr('Cancel', '取消')}</Action>
-                <Action primary disabled={busy() || !appName().trim() || scopes().length === 0} onClick={() => void submit()}>
+                <Action
+                  primary
+                  disabled={busy() || !appName().trim() || scopes().length === 0}
+                  onClick={() => void submit()}
+                >
                   {tr('Create token', '生成令牌')}
                 </Action>
               </div>
@@ -903,7 +1023,10 @@ function CreateLocalTokenModal(props: {
           }
         >
           <p class="muted">
-            {tr('Copy this token now. TideHand stores only its SHA-256 hash and will not show it again.', '请立即复制此令牌。搭把手仅保存其 SHA-256 哈希，关闭后不再展示明文。')}
+            {tr(
+              'Copy this token now. TideHand stores only its SHA-256 hash and will not show it again.',
+              '请立即复制此令牌。搭把手仅保存其 SHA-256 哈希，关闭后不再展示明文。',
+            )}
           </p>
           <div class="app-connect-note">
             <p class="runtime-resolved">{createdToken()}</p>

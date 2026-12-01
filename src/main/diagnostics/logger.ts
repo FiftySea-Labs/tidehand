@@ -30,16 +30,7 @@ const DEFAULT_RING_CAPACITY = 2_000;
 const MAX_MSG_CHARS = 2_000;
 const MAX_DATA_SERIALIZED_CHARS = 4_096;
 
-const RUNTIME_SCOPE_PREFIXES = [
-  'models',
-  'mcp',
-  'tools',
-  'browser',
-  'cua',
-  'dictation',
-  'child',
-  'runtime',
-];
+const RUNTIME_SCOPE_PREFIXES = ['models', 'mcp', 'tools', 'browser', 'cua', 'dictation', 'child', 'runtime'];
 
 function routeStream(scope: string, explicit?: LogStream): LogStream {
   if (explicit) return explicit;
@@ -56,13 +47,16 @@ export function parseLogLevel(raw: string | undefined, fallback: LogLevel): LogL
 
 function parseDebugScopes(raw: string | undefined): string[] {
   if (!raw) return [];
-  return raw.split(',').map(part => part.trim().toLowerCase()).filter(Boolean);
+  return raw
+    .split(',')
+    .map((part) => part.trim().toLowerCase())
+    .filter(Boolean);
 }
 
 function matchesScopePattern(scope: string, patterns: readonly string[]): boolean {
   if (!patterns.length) return false;
   const lower = scope.toLowerCase();
-  return patterns.some(pattern => {
+  return patterns.some((pattern) => {
     if (pattern === '*') return true;
     if (pattern.endsWith('*')) return lower.startsWith(pattern.slice(0, -1));
     return lower === pattern || lower.startsWith(`${pattern}:`) || lower.startsWith(`${pattern}/`);
@@ -96,7 +90,9 @@ function guardStreamPipe(stream: NodeJS.WriteStream, onClosed: () => void): () =
     throw err;
   };
   stream.on('error', onError);
-  return () => { stream.off('error', onError); };
+  return () => {
+    stream.off('error', onError);
+  };
 }
 
 function sanitizeDataPayload(raw: unknown): Record<string, unknown> | undefined {
@@ -154,8 +150,12 @@ export class DiagnosticsLogger {
     this.now = options.now ?? Date.now;
     if (this.devMirror) {
       this.unguardStreams.push(
-        guardStreamPipe(process.stdout, () => { this.terminalClosed = true; }),
-        guardStreamPipe(process.stderr, () => { this.terminalClosed = true; }),
+        guardStreamPipe(process.stdout, () => {
+          this.terminalClosed = true;
+        }),
+        guardStreamPipe(process.stderr, () => {
+          this.terminalClosed = true;
+        }),
       );
     }
   }
@@ -200,7 +200,11 @@ export class DiagnosticsLogger {
 
   shouldLog(level: LogLevel, scope: string): boolean {
     if (LOG_LEVEL_RANK[level] >= LOG_LEVEL_RANK[this.level]) return true;
-    if (this.debugScopes.length > 0 && LOG_LEVEL_RANK[level] >= LOG_LEVEL_RANK.debug && matchesScopePattern(scope, this.debugScopes)) {
+    if (
+      this.debugScopes.length > 0 &&
+      LOG_LEVEL_RANK[level] >= LOG_LEVEL_RANK.debug &&
+      matchesScopePattern(scope, this.debugScopes)
+    ) {
       return true;
     }
     return false;
@@ -286,7 +290,9 @@ export class DiagnosticsLogger {
       if (!entry || typeof entry.msg !== 'string' || typeof entry.scope !== 'string') continue;
       const level = parseLogLevel(entry.level, 'info');
       const scope = entry.scope.startsWith('r:') ? entry.scope : `r:${entry.scope}`;
-      if (this.emit({ level, scope, msg: entry.msg, proc: 'renderer', stream: 'app', ctx: entry.ctx, data: entry.data })) {
+      if (
+        this.emit({ level, scope, msg: entry.msg, proc: 'renderer', stream: 'app', ctx: entry.ctx, data: entry.data })
+      ) {
         accepted += 1;
       }
     }
@@ -310,7 +316,8 @@ export class DiagnosticsLogger {
       if (scopeFilter && !record.scope.toLowerCase().includes(scopeFilter)) continue;
       if (runIdFilter && record.ctx?.runId !== runIdFilter) continue;
       if (textFilter) {
-        const hay = `${record.scope} ${record.msg} ${record.ctx?.errRef ?? ''} ${record.ctx?.runId ?? ''}`.toLowerCase();
+        const hay =
+          `${record.scope} ${record.msg} ${record.ctx?.errRef ?? ''} ${record.ctx?.runId ?? ''}`.toLowerCase();
         if (!hay.includes(textFilter)) continue;
       }
       matched.push(record);
@@ -336,7 +343,7 @@ export class DiagnosticsLogger {
     if (this.writer) {
       const files = this.writer
         .listFiles()
-        .filter(f => f.stream === 'runtime' || f.stream === 'app')
+        .filter((f) => f.stream === 'runtime' || f.stream === 'app')
         .sort((a, b) => b.dateKey.localeCompare(a.dateKey) || b.part - a.part)
         .slice(0, 32);
       for (const file of files) {

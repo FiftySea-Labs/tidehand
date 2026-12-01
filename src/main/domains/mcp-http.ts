@@ -330,7 +330,9 @@ export class HttpMcpConnection implements McpTransport {
         await response.body?.cancel().catch(() => {});
         throw new HostError(
           method === 'tools/call' ? 'MCP_RESULT_UNKNOWN' : 'MCP_CONNECTION_FAILED',
-          method === 'tools/call' ? { needsVerification: true, status: response.status, method } : { status: response.status, method },
+          method === 'tools/call'
+            ? { needsVerification: true, status: response.status, method }
+            : { status: response.status, method },
         );
       }
       const contentType = (response.headers.get('content-type') ?? '').toLowerCase();
@@ -353,13 +355,17 @@ export class HttpMcpConnection implements McpTransport {
           } else {
             throw new HostError(
               method === 'tools/call' ? 'MCP_RESULT_UNKNOWN' : 'MCP_INVALID_FRAME',
-              method === 'tools/call' ? { needsVerification: true, method } : { method, contentType: contentType.slice(0, 80) },
+              method === 'tools/call'
+                ? { needsVerification: true, method }
+                : { method, contentType: contentType.slice(0, 80) },
             );
           }
         }
         if (parsed !== undefined) {
           if (Array.isArray(parsed)) {
-            matched = parsed.find((item) => item && typeof item === 'object' && frameMatchesId(item as Data, id)) as Data | undefined;
+            matched = parsed.find((item) => item && typeof item === 'object' && frameMatchesId(item as Data, id)) as
+              | Data
+              | undefined;
           } else if (parsed && typeof parsed === 'object') {
             matched = parsed as Data;
           }
@@ -372,7 +378,7 @@ export class HttpMcpConnection implements McpTransport {
         );
       }
       if (matched.error) {
-        const errObj = typeof matched.error === 'object' && matched.error ? matched.error as Data : undefined;
+        const errObj = typeof matched.error === 'object' && matched.error ? (matched.error as Data) : undefined;
         const rpcCode = typeof errObj?.code === 'number' ? errObj.code : undefined;
         const rpcMessage = sanitizeRpcMessage(errObj?.message);
         if (rpcCode === -32001) {

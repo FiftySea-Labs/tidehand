@@ -35,14 +35,18 @@ async function main() {
 
   if (command === 'keygen') {
     const outDir = resolve(readArg(rest, '--out-dir') ?? 'ota-keys');
-    const certOutPath = readArg(rest, '--cert-out') ? resolve(readArg(rest, '--cert-out')!) : join(outDir, 'ota-cert.pem');
+    const certOutPath = readArg(rest, '--cert-out')
+      ? resolve(readArg(rest, '--cert-out')!)
+      : join(outDir, 'ota-cert.pem');
     mkdirSync(outDir, { recursive: true, mode: 0o700 });
     mkdirSync(resolve(certOutPath, '..'), { recursive: true });
     const { privateKeyPem, certificatePem, publicKeyPem } = generateOtaCodeSigningCertificate();
     writeFileSync(join(outDir, 'ota-private.pem'), privateKeyPem, { mode: 0o600 });
     writeFileSync(join(outDir, 'ota-public.pem'), publicKeyPem, { mode: 0o644 });
     writeFileSync(certOutPath, certificatePem, { mode: 0o644 });
-    console.info(`[mobile-ota] generated RSA-2048 private key in ${outDir} and X.509 code-signing cert at ${certOutPath}`);
+    console.info(
+      `[mobile-ota] generated RSA-2048 private key in ${outDir} and X.509 code-signing cert at ${certOutPath}`,
+    );
     return;
   }
 
@@ -89,7 +93,7 @@ async function main() {
   const privateKeyPath = readArg(rest, '--private-key');
   const privateKeyPem = privateKeyPath
     ? readFileSync(resolve(privateKeyPath), 'utf8')
-    : process.env.MOBILE_OTA_SIGNING_PRIVATE_KEY ?? '';
+    : (process.env.MOBILE_OTA_SIGNING_PRIVATE_KEY ?? '');
   if (!privateKeyPem.trim()) {
     throw new Error('Provide --private-key <path> or set MOBILE_OTA_SIGNING_PRIVATE_KEY.');
   }

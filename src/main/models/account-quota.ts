@@ -1,8 +1,5 @@
 import { HostError, type Store } from '../../shared/host';
-import {
-  ANTIGRAVITY_AUTO_REFRESH_TTL_MS,
-  ANTIGRAVITY_MIN_MANUAL_REFRESH_MS,
-} from './antigravity-quota';
+import { ANTIGRAVITY_AUTO_REFRESH_TTL_MS, ANTIGRAVITY_MIN_MANUAL_REFRESH_MS } from './antigravity-quota';
 import { destination, readQuota, writeQuota } from './routes';
 import { failureCode, type Connection, type Runtime } from './types';
 
@@ -32,32 +29,44 @@ export function refreshAccountQuota(
   if (job.request) return job.request;
   const now = Date.now();
   const cached = readQuota(store, connection, now);
-  const windowReset = cached?.windows.some(window =>
-    window.resetsAt && cached.observedAt < window.resetsAt && window.resetsAt <= now);
+  const windowReset = cached?.windows.some(
+    (window) => window.resetsAt && cached.observedAt < window.resetsAt && window.resetsAt <= now,
+  );
   const autoTtlMs = connection.kind === 'antigravity' ? ANTIGRAVITY_AUTO_REFRESH_TTL_MS : 4 * 60_000;
   if (!force && cached && !windowReset && now - cached.observedAt < autoTtlMs) return Promise.resolve();
   // Throttle manual clicks for Antigravity CLI subprocess probes so repeated clicks reuse
   // a recent snapshot instead of spawning redundant `agy -p /usage` processes.
-  if (force && connection.kind === 'antigravity' && cached && !windowReset
-    && now - cached.observedAt < ANTIGRAVITY_MIN_MANUAL_REFRESH_MS) {
+  if (
+    force &&
+    connection.kind === 'antigravity' &&
+    cached &&
+    !windowReset &&
+    now - cached.observedAt < ANTIGRAVITY_MIN_MANUAL_REFRESH_MS
+  ) {
     return Promise.resolve();
   }
   if (!force && job.nextAttempt && job.nextAttempt > now) {
-    return cached ? Promise.resolve() : Promise.reject(new HostError('MODEL_QUOTA_UNAVAILABLE', { retryAt: job.nextAttempt }));
+    return cached
+      ? Promise.resolve()
+      : Promise.reject(new HostError('MODEL_QUOTA_UNAVAILABLE', { retryAt: job.nextAttempt }));
   }
-  const request = read(connection).then(quota => {
-    writeQuota(store, connection, quota);
-    job.failures = 0;
-    job.nextAttempt = undefined;
-  }).catch((error: unknown) => {
-    const delay = Math.min(60 * 60_000, baseBackoff * 2 ** Math.min(job.failures, 4));
-    job.failures++;
-    job.nextAttempt = Date.now() + delay;
-    if (!cached || force) throw new HostError(failureCode(error, 'MODEL_QUOTA_UNAVAILABLE'), { retryAt: job.nextAttempt });
-  }).finally(() => {
-    job.request = undefined;
-    if (!job.nextAttempt) jobs.delete(id);
-  });
+  const request = read(connection)
+    .then((quota) => {
+      writeQuota(store, connection, quota);
+      job.failures = 0;
+      job.nextAttempt = undefined;
+    })
+    .catch((error: unknown) => {
+      const delay = Math.min(60 * 60_000, baseBackoff * 2 ** Math.min(job.failures, 4));
+      job.failures++;
+      job.nextAttempt = Date.now() + delay;
+      if (!cached || force)
+        throw new HostError(failureCode(error, 'MODEL_QUOTA_UNAVAILABLE'), { retryAt: job.nextAttempt });
+    })
+    .finally(() => {
+      job.request = undefined;
+      if (!job.nextAttempt) jobs.delete(id);
+    });
   job.request = request;
   return request;
 }
@@ -71,7 +80,7 @@ export async function refreshRoutingQuota(
 ): Promise<void> {
   // Never spawn `agy -p /usage` on the message-dispatch routing preflight hot path;
   // routing consumes cached Antigravity snapshots updated via explicit or usage-page refreshes.
-  const eligible = connections.filter(connection => connection.kind !== 'antigravity');
+  const eligible = connections.filter((connection) => connection.kind !== 'antigravity');
   if (!eligible.length || signal.aborted) return;
   const now = Date.now();
   const coldWait: Promise<void>[] = [];
@@ -86,7 +95,12 @@ export async function refreshRoutingQuota(
   const waitMs = options?.waitMs ?? QUOTA_COLD_WAIT_MS;
   let timeout: ReturnType<typeof setTimeout> | undefined;
   try {
-    await Promise.race([Promise.all(coldWait), new Promise<void>(resolve => { timeout = setTimeout(resolve, waitMs); })]);
+    await Promise.race([
+      Promise.all(coldWait),
+      new Promise<void>((resolve) => {
+        timeout = setTimeout(resolve, waitMs);
+      }),
+    ]);
   } finally {
     clearTimeout(timeout);
   }

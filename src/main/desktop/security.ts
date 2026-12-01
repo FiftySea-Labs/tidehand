@@ -80,7 +80,7 @@ export function canRequestRendererPermission(
   if (!request.isMainFrame || !isTrustedRendererUrl(request.requestingUrl, ctx)) return false;
   if (permission === 'clipboard-sanitized-write') return true;
   const mediaTypes = request.mediaTypes ?? [];
-  return permission === 'media' && mediaTypes.length > 0 && mediaTypes.every(type => type === 'audio');
+  return permission === 'media' && mediaTypes.length > 0 && mediaTypes.every((type) => type === 'audio');
 }
 
 /**

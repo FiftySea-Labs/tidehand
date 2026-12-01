@@ -28,7 +28,11 @@ test('design asset sync verification and directory allowlist gate pass', () => {
     cwd: repoRoot,
     stdio: 'pipe',
   });
-  assert.equal(fs.existsSync(path.join(repoRoot, 'assets/tidehand.icns')), false, 'Legacy assets/tidehand.icns must be removed');
+  assert.equal(
+    fs.existsSync(path.join(repoRoot, 'assets/tidehand.icns')),
+    false,
+    'Legacy assets/tidehand.icns must be removed',
+  );
   assert.equal(
     fs.existsSync(path.join(repoRoot, 'apps/mobile/assets/tidehand-icon.png')),
     false,
@@ -75,13 +79,22 @@ test('iOS AppIcon PNGs are 1024x1024 opaque RGB (no alpha channel for App Store 
 
 test('Android adaptive icons, notification icon, and Expo CNG iOS brand assets plugin are wired cleanly', () => {
   const fg = readPngHeader('apps/mobile/assets/icons/android-adaptive-foreground.png');
-  assert.deepEqual({ width: fg.width, height: fg.height, colorType: fg.colorType }, { width: 1024, height: 1024, colorType: 6 });
+  assert.deepEqual(
+    { width: fg.width, height: fg.height, colorType: fg.colorType },
+    { width: 1024, height: 1024, colorType: 6 },
+  );
 
   const mono = readPngHeader('apps/mobile/assets/icons/android-adaptive-monochrome.png');
-  assert.deepEqual({ width: mono.width, height: mono.height, colorType: mono.colorType }, { width: 1024, height: 1024, colorType: 6 });
+  assert.deepEqual(
+    { width: mono.width, height: mono.height, colorType: mono.colorType },
+    { width: 1024, height: 1024, colorType: 6 },
+  );
 
   const notif = readPngHeader('apps/mobile/assets/icons/notification-icon.png');
-  assert.deepEqual({ width: notif.width, height: notif.height, colorType: notif.colorType }, { width: 96, height: 96, colorType: 6 });
+  assert.deepEqual(
+    { width: notif.width, height: notif.height, colorType: notif.colorType },
+    { width: 96, height: 96, colorType: 6 },
+  );
 
   const splashLight = readPngHeader('apps/mobile/assets/splash/splash-light.png');
   const splashDark = readPngHeader('apps/mobile/assets/splash/splash-dark.png');
@@ -117,7 +130,10 @@ test('selectable App Icon variants have valid Desktop/Renderer/Mobile assets and
     assert.deepEqual({ width: rendererPreview.width, height: rendererPreview.height }, { width: 128, height: 128 });
 
     const mobilePreview = readPngHeader(`apps/mobile/assets/icons/alternates/${id}-preview.png`);
-    assert.deepEqual({ width: mobilePreview.width, height: mobilePreview.height, colorType: mobilePreview.colorType }, { width: 180, height: 180, colorType: 2 });
+    assert.deepEqual(
+      { width: mobilePreview.width, height: mobilePreview.height, colorType: mobilePreview.colorType },
+      { width: 180, height: 180, colorType: 2 },
+    );
 
     if (id !== 'default') {
       const iosAlt = readPngHeader(`apps/mobile/assets/icons/alternates/${id}.png`);
@@ -126,7 +142,10 @@ test('selectable App Icon variants have valid Desktop/Renderer/Mobile assets and
       assert.equal(iosAlt.colorType, 2, `${id} iOS alternate icon must be opaque RGB (colorType 2)`);
 
       const androidFg = readPngHeader(`apps/mobile/assets/icons/alternates/${id}-adaptive-fg.png`);
-      assert.deepEqual({ width: androidFg.width, height: androidFg.height, colorType: androidFg.colorType }, { width: 1024, height: 1024, colorType: 6 });
+      assert.deepEqual(
+        { width: androidFg.width, height: androidFg.height, colorType: androidFg.colorType },
+        { width: 1024, height: 1024, colorType: 6 },
+      );
     }
   }
 

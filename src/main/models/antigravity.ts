@@ -8,12 +8,24 @@ import { antigravityProfiles, ANTIGRAVITY_APP_DATA } from './antigravity-profile
 import { ANTIGRAVITY_WSL_ENV_VALUE, createAntigravityQuotaReader } from './antigravity-quota';
 import type { ResolveRuntime } from './runtimes/manager';
 import {
-  completion, DEFAULT_MAX_RUN_TIMEOUT_MS, executablePath, processEnv, ProtocolClient, ProtocolError, workspace,
+  completion,
+  DEFAULT_MAX_RUN_TIMEOUT_MS,
+  executablePath,
+  processEnv,
+  ProtocolClient,
+  ProtocolError,
+  workspace,
   type ChildProcesses,
 } from './process';
 import {
-  record, RunError, str,
-  type Connection, type Credentials, type ListedModel, type Runtime, type RuntimeOutput,
+  record,
+  RunError,
+  str,
+  type Connection,
+  type Credentials,
+  type ListedModel,
+  type Runtime,
+  type RuntimeOutput,
 } from './types';
 
 // Enforce a 12 KB Antigravity eager MCP declaration cap so upstream
@@ -23,10 +35,38 @@ const ANTIGRAVITY_DISABLED_TOOLS = ['schedule', 'run_workflow'] as const;
 const GOOGLE_OAUTH_PATHS = new Set(['/o/oauth2/auth', '/o/oauth2/v2/auth']);
 
 const DEFAULT_ANTIGRAVITY_MODELS: ListedModel[] = [
-  { modelId: 'gemini-3-pro-high', name: 'Gemini 3 Pro (High)', modelKey: 'antigravity/gemini-3-pro-high', contextWindow: 1_000_000, efforts: ['low', 'medium', 'high'], tools: true },
-  { modelId: 'gemini-3-flash', name: 'Gemini 3 Flash', modelKey: 'antigravity/gemini-3-flash', contextWindow: 1_000_000, efforts: ['low', 'medium', 'high'], tools: true },
-  { modelId: 'gemini-2.5-pro', name: 'Gemini 2.5 Pro', modelKey: 'antigravity/gemini-2.5-pro', contextWindow: 1_000_000, efforts: ['low', 'medium', 'high'], tools: true },
-  { modelId: 'claude-sonnet-4-6', name: 'Claude Sonnet 4.6 (Antigravity)', modelKey: 'antigravity/claude-sonnet-4-6', contextWindow: 1_000_000, efforts: ['low', 'medium', 'high'], tools: true },
+  {
+    modelId: 'gemini-3-pro-high',
+    name: 'Gemini 3 Pro (High)',
+    modelKey: 'antigravity/gemini-3-pro-high',
+    contextWindow: 1_000_000,
+    efforts: ['low', 'medium', 'high'],
+    tools: true,
+  },
+  {
+    modelId: 'gemini-3-flash',
+    name: 'Gemini 3 Flash',
+    modelKey: 'antigravity/gemini-3-flash',
+    contextWindow: 1_000_000,
+    efforts: ['low', 'medium', 'high'],
+    tools: true,
+  },
+  {
+    modelId: 'gemini-2.5-pro',
+    name: 'Gemini 2.5 Pro',
+    modelKey: 'antigravity/gemini-2.5-pro',
+    contextWindow: 1_000_000,
+    efforts: ['low', 'medium', 'high'],
+    tools: true,
+  },
+  {
+    modelId: 'claude-sonnet-4-6',
+    name: 'Claude Sonnet 4.6 (Antigravity)',
+    modelKey: 'antigravity/claude-sonnet-4-6',
+    contextWindow: 1_000_000,
+    efforts: ['low', 'medium', 'high'],
+    tools: true,
+  },
 ];
 
 function extractToolName(params: Record<string, unknown>): string | undefined {
@@ -53,16 +93,29 @@ function withGoogleAccountChooser(rawUrl: string): string | undefined {
 }
 
 function classifyAntigravityError(message: string, code?: number): string {
-  if (code === -32000 || /\bauth(?:entication)? required\b|\bnot signed in\b|\binvalid credentials\b|\bUNAUTHENTICATED\b|\bVALIDATION_REQUIRED\b/iu.test(message)) {
+  if (
+    code === -32000 ||
+    /\bauth(?:entication)? required\b|\bnot signed in\b|\binvalid credentials\b|\bUNAUTHENTICATED\b|\bVALIDATION_REQUIRED\b/iu.test(
+      message,
+    )
+  ) {
     return 'MODEL_AUTH_REQUIRED';
   }
   if (/\bquota\b.{0,40}\b(?:reached|exhausted|exceeded)\b|\bUsage Limit Reached\b/iu.test(message)) {
     return 'MODEL_QUOTA_EXHAUSTED';
   }
-  if (/\bRESOURCE_EXHAUSTED\b|\bMODEL_CAPACITY_EX(?:HAUSTED|CEEDED)\b|\b429\b|\brate[ _-]?limit\b|\btoo many requests\b/iu.test(message)) {
+  if (
+    /\bRESOURCE_EXHAUSTED\b|\bMODEL_CAPACITY_EX(?:HAUSTED|CEEDED)\b|\b429\b|\brate[ _-]?limit\b|\btoo many requests\b/iu.test(
+      message,
+    )
+  ) {
     return 'MODEL_RATE_LIMITED';
   }
-  if (/\bmodel\b.{0,60}\b(?:not found|not supported|does not exist|unavailable|retired)\b|\bunknown model\b/iu.test(message)) {
+  if (
+    /\bmodel\b.{0,60}\b(?:not found|not supported|does not exist|unavailable|retired)\b|\bunknown model\b/iu.test(
+      message,
+    )
+  ) {
     return 'MODEL_NOT_FOUND';
   }
   return 'MODEL_PROVIDER_FAILED';
@@ -80,15 +133,22 @@ function isSessionMissingError(error: unknown, sessionId: string): boolean {
 
 function parseSessionModels(session: Data): { models: ListedModel[]; effortConfigId?: string } {
   const options = Array.isArray(session.configOptions) ? session.configOptions.map(record) : [];
-  const effortOpt = options.find(item =>
-    item.id === 'reasoning_effort' || item.id === 'thinking_level' || item.id === 'effort' || item.category === 'thought_level');
+  const effortOpt = options.find(
+    (item) =>
+      item.id === 'reasoning_effort' ||
+      item.id === 'thinking_level' ||
+      item.id === 'effort' ||
+      item.category === 'thought_level',
+  );
   const sharedEfforts = Array.isArray(effortOpt?.options)
-    ? effortOpt.options.map(entry => str(record(entry).value) ?? str(record(entry).id)).filter((v): v is string => !!v)
+    ? effortOpt.options
+        .map((entry) => str(record(entry).value) ?? str(record(entry).id))
+        .filter((v): v is string => !!v)
     : [];
   const effortConfigId = str(effortOpt?.id);
 
   const byId = new Map<string, ListedModel>();
-  const modelOpt = options.find(item => item.id === 'model' || item.category === 'model');
+  const modelOpt = options.find((item) => item.id === 'model' || item.category === 'model');
   const rawConfigModels = Array.isArray(modelOpt?.options) ? modelOpt.options.map(record) : [];
   for (const item of rawConfigModels) {
     const id = str(item.value) ?? str(item.id);
@@ -179,18 +239,22 @@ export function createAntigravity(
       'jsonrpc',
     );
     try {
-      const hello = await client.call('initialize', {
-        protocolVersion: 1,
-        clientInfo: { name: 'tidehand', title: 'TideHand', version: '0.1.0' },
-        clientCapabilities: {
-          fs: { readTextFile: false, writeTextFile: false },
-          terminal: false,
-          elicitation: { form: true },
+      const hello = await client.call(
+        'initialize',
+        {
+          protocolVersion: 1,
+          clientInfo: { name: 'tidehand', title: 'TideHand', version: '0.1.0' },
+          clientCapabilities: {
+            fs: { readTextFile: false, writeTextFile: false },
+            terminal: false,
+            elicitation: { form: true },
+          },
         },
-      }, 20_000);
+        20_000,
+      );
       if (hello.protocolVersion !== 1) throw new HostError('MODEL_PROTOCOL_ERROR');
       const authMethods = Array.isArray(hello.authMethods) ? hello.authMethods.map(record) : [];
-      if (isApiKey && credentials.apiKey && authMethods.some(item => item.id === 'gemini-api-key')) {
+      if (isApiKey && credentials.apiKey && authMethods.some((item) => item.id === 'gemini-api-key')) {
         await client.call('authenticate', { methodId: 'gemini-api-key' }, 15_000);
       }
       return { client, hello, state, cwd, authMethods };
@@ -211,14 +275,18 @@ export function createAntigravity(
         models: DEFAULT_ANTIGRAVITY_MODELS,
       };
     }
-    return workspace(async dir => {
+    return workspace(async (dir) => {
       const { client, state, cwd } = await startClient(connection, dir, {});
       try {
-        const session = await client.call('session/new', {
-          cwd,
-          mcpServers: [],
-          _meta: { antigravity: { disabledTools: [...ANTIGRAVITY_DISABLED_TOOLS] } },
-        }, 25_000);
+        const session = await client.call(
+          'session/new',
+          {
+            cwd,
+            mcpServers: [],
+            _meta: { antigravity: { disabledTools: [...ANTIGRAVITY_DISABLED_TOOLS] } },
+          },
+          25_000,
+        );
         const { models } = parseSessionModels(session);
         const token = await profiles.readTokenFromDir(state.geminiDir, state.appDataDir);
         const meta = record(session._meta);
@@ -275,7 +343,7 @@ export function createAntigravity(
         rejectUrl = reject;
       });
 
-      void workspace(async dir => {
+      void workspace(async (dir) => {
         const openerDir = await mkdtemp(join(tmpdir(), 'tidehand-agy-signin-'));
         const pageFile = join(openerDir, 'page');
         const escapedPage = pageFile.replaceAll("'", `'\\''`);
@@ -305,17 +373,22 @@ export function createAntigravity(
             '/usr/bin',
             '/bin',
             process.env.PATH,
-          ].filter(Boolean).join(delimiter);
+          ]
+            .filter(Boolean)
+            .join(delimiter);
           const started = await startClient(connection, dir, {}, controller.signal, { PATH: basePath });
           client = started.client;
-          const hasOAuth = started.authMethods.length === 0
-            || started.authMethods.some(item => item.id === 'oauth-personal');
+          const hasOAuth =
+            started.authMethods.length === 0 || started.authMethods.some((item) => item.id === 'oauth-personal');
           if (!hasOAuth) throw new HostError('MODEL_AUTH_FLOW_UNAVAILABLE');
 
           const tryReadUrl = async () => {
             if (settledUrl) return;
             try {
-              const lines = (await readFile(pageFile, 'utf8')).split('\n').map(l => l.trim()).filter(Boolean);
+              const lines = (await readFile(pageFile, 'utf8'))
+                .split('\n')
+                .map((l) => l.trim())
+                .filter(Boolean);
               for (const line of lines) {
                 const validated = withGoogleAccountChooser(line);
                 if (validated) {
@@ -329,7 +402,9 @@ export function createAntigravity(
               // File not yet written by opener script.
             }
           };
-          pollTimer = setInterval(() => { void tryReadUrl(); }, 200);
+          pollTimer = setInterval(() => {
+            void tryReadUrl();
+          }, 200);
 
           const authResult = await client.call('authenticate', { methodId: 'oauth-personal' }, 5 * 60_000);
           await tryReadUrl();
@@ -344,7 +419,9 @@ export function createAntigravity(
           if (!settledUrl) {
             settledUrl = true;
             if (error instanceof ProtocolError) {
-              rejectUrl(new HostError(classifyAntigravityError(error.protocolMessage ?? error.message, error.protocolCode)));
+              rejectUrl(
+                new HostError(classifyAntigravityError(error.protocolMessage ?? error.message, error.protocolCode)),
+              );
             } else {
               rejectUrl(error);
             }
@@ -352,7 +429,7 @@ export function createAntigravity(
         } finally {
           cleanup();
         }
-      }).catch(error => {
+      }).catch((error) => {
         rejectUrl(error);
       });
 
@@ -363,14 +440,18 @@ export function createAntigravity(
         return (await inspectAccount(connection)).models;
       }
       if (!credentials.apiKey) throw new HostError('MODEL_AUTH_REQUIRED');
-      return workspace(async dir => {
+      return workspace(async (dir) => {
         const { client, cwd } = await startClient(connection, dir, credentials);
         try {
-          const session = await client.call('session/new', {
-            cwd,
-            mcpServers: [],
-            _meta: { antigravity: { disabledTools: [...ANTIGRAVITY_DISABLED_TOOLS] } },
-          }, 25_000);
+          const session = await client.call(
+            'session/new',
+            {
+              cwd,
+              mcpServers: [],
+              _meta: { antigravity: { disabledTools: [...ANTIGRAVITY_DISABLED_TOOLS] } },
+            },
+            25_000,
+          );
           const { models } = parseSessionModels(session);
           return models.length > 0 ? models : DEFAULT_ANTIGRAVITY_MODELS;
         } catch (error) {
@@ -384,10 +465,11 @@ export function createAntigravity(
       });
     },
     async run(input) {
-      const isApiKey = input.connection.authMode === 'api-key' || (!input.connection.authMode && !!input.credentials.apiKey);
+      const isApiKey =
+        input.connection.authMode === 'api-key' || (!input.connection.authMode && !!input.credentials.apiKey);
       if (isApiKey && !input.credentials.apiKey) throw new HostError('MODEL_AUTH_REQUIRED');
 
-      return workspace(async dir => {
+      return workspace(async (dir) => {
         let activeComplete: ReturnType<typeof completion<RuntimeOutput>> | undefined;
         const bridgedInput: typeof input = {
           ...input,
@@ -405,16 +487,26 @@ export function createAntigravity(
           : undefined;
         let rpc: ProtocolClient | undefined;
         try {
-          const { client, hello, state, cwd } = await startClient(input.connection, dir, input.credentials, input.signal);
+          const { client, hello, state, cwd } = await startClient(
+            input.connection,
+            dir,
+            input.credentials,
+            input.signal,
+          );
           rpc = client;
 
           const node = bridge ? await executablePath(undefined, 'node') : undefined;
-          const mcpServers = bridge && node ? [{
-            name: 'tidehand',
-            command: node,
-            args: [bridge.scriptPath],
-            env: [],
-          }] : [];
+          const mcpServers =
+            bridge && node
+              ? [
+                  {
+                    name: 'tidehand',
+                    command: node,
+                    args: [bridge.scriptPath],
+                    env: [],
+                  },
+                ]
+              : [];
 
           let sessionId: string | undefined;
           let sessionResult: Data | undefined;
@@ -427,7 +519,11 @@ export function createAntigravity(
             } catch (resumeError) {
               if (!isSessionMissingError(resumeError, input.handle)) {
                 try {
-                  sessionResult = await client.call('session/load', { sessionId: input.handle, cwd, mcpServers }, 20_000);
+                  sessionResult = await client.call(
+                    'session/load',
+                    { sessionId: input.handle, cwd, mcpServers },
+                    20_000,
+                  );
                   sessionId = input.handle;
                 } catch {
                   sessionId = undefined;
@@ -437,14 +533,19 @@ export function createAntigravity(
           }
 
           if (!sessionId) {
-            const disabledTools = input.allowWebSearch === false
-              ? [...ANTIGRAVITY_DISABLED_TOOLS, 'search_web']
-              : [...ANTIGRAVITY_DISABLED_TOOLS];
-            sessionResult = await client.call('session/new', {
-              cwd,
-              mcpServers,
-              _meta: { antigravity: { disabledTools } },
-            }, 25_000);
+            const disabledTools =
+              input.allowWebSearch === false
+                ? [...ANTIGRAVITY_DISABLED_TOOLS, 'search_web']
+                : [...ANTIGRAVITY_DISABLED_TOOLS];
+            sessionResult = await client.call(
+              'session/new',
+              {
+                cwd,
+                mcpServers,
+                _meta: { antigravity: { disabledTools } },
+              },
+              25_000,
+            );
             sessionId = str(sessionResult.sessionId);
           }
           if (!sessionId) throw new HostError('MODEL_PROTOCOL_ERROR');
@@ -453,13 +554,17 @@ export function createAntigravity(
 
           // Apply requested model via ACP config option (with session/set_model fallback).
           try {
-            const configured = await client.call('session/set_config_option', {
-              sessionId,
-              configId: 'model',
-              value: input.modelId,
-            }, 15_000);
+            const configured = await client.call(
+              'session/set_config_option',
+              {
+                sessionId,
+                configId: 'model',
+                value: input.modelId,
+              },
+              15_000,
+            );
             const options = Array.isArray(configured.configOptions) ? configured.configOptions.map(record) : [];
-            const effective = options.find(item => item.id === 'model');
+            const effective = options.find((item) => item.id === 'model');
             if (effective && effective.currentValue && effective.currentValue !== input.modelId) {
               throw new HostError('MODEL_NOT_FOUND');
             }
@@ -474,11 +579,17 @@ export function createAntigravity(
           }
 
           if (input.effort && effortConfigId) {
-            await client.call('session/set_config_option', {
-              sessionId,
-              configId: effortConfigId,
-              value: input.effort,
-            }, 10_000).catch(() => {});
+            await client
+              .call(
+                'session/set_config_option',
+                {
+                  sessionId,
+                  configId: effortConfigId,
+                  value: input.effort,
+                },
+                10_000,
+              )
+              .catch(() => {});
           }
 
           const agentMeta = record(record(hello.agentCapabilities)._meta);
@@ -492,7 +603,7 @@ export function createAntigravity(
           });
           activeComplete = complete;
           client.disconnect = complete.reject;
-          client.notify = frame => {
+          client.notify = (frame) => {
             if (!prompting) return;
             const params = record(frame.params);
             if (frame.method !== 'session/update' || params.sessionId !== sessionId) return;
@@ -521,7 +632,9 @@ export function createAntigravity(
               const requestedTool = extractToolName(params);
               if (isControlledBridgeTool(requestedTool, bridge.exposedNames)) {
                 const allowOption = Array.isArray(params.options)
-                  ? params.options.map(record).find(item => item.kind === 'allow_once' || item.optionId === 'allow_once')
+                  ? params.options
+                      .map(record)
+                      .find((item) => item.kind === 'allow_once' || item.optionId === 'allow_once')
                   : undefined;
                 return {
                   outcome: {
@@ -544,46 +657,60 @@ export function createAntigravity(
             throw new HostError('MODEL_TOOL_DENIED');
           };
 
-          const messages = input.sessionMode === 'resume_owned' && input.handle === sessionId
-            ? input.messages.slice(-1)
-            : input.messages;
+          const messages =
+            input.sessionMode === 'resume_owned' && input.handle === sessionId
+              ? input.messages.slice(-1)
+              : input.messages;
 
           try {
             if (input.signal.aborted) throw new RunError('EXECUTION_CANCELLED', 'cancelled');
             input.sent();
             prompting = true;
 
-            void client.call('session/prompt', {
-              sessionId,
-              prompt: [{ type: 'text', text: wrapPromptEnvelope(messages) }],
-              ...(input.effort ? { _meta: { effort: input.effort } } : {}),
-            }, DEFAULT_MAX_RUN_TIMEOUT_MS).then(answer => {
-              const normalizedUsage = normalizeGenericUsage(answer.usage);
-              if (normalizedUsage) usage = normalizedUsage;
-              if (answer.stopReason === 'cancelled' && input.signal.aborted) {
-                complete.reject(new RunError('EXECUTION_CANCELLED', 'cancelled'));
-              } else if (answer.stopReason === 'end_turn') {
-                input.accepted({ sessionId });
-                const seed = state.email ?? (isApiKey ? `apikey:${input.connection.id}` : `${input.connection.authMode ?? 'subscription'}:${state.geminiDir}`);
-                complete.resolve({
-                  text,
-                  usage,
-                  handle: input.sessionMode === 'new_ephemeral' ? undefined : sessionId,
-                  accountFingerprint: input.connection.accountFingerprint ?? profiles.fingerprintFromState(seed),
-                });
-              } else {
-                const errCode = answer.stopReason === 'refusal' ? 'MODEL_QUOTA_EXHAUSTED' : 'MODEL_PROVIDER_FAILED';
-                complete.reject(new RunError(errCode, 'failed'));
-              }
-            }, error => {
-              if (error instanceof ProtocolError) {
-                const code = classifyAntigravityError(error.protocolMessage ?? error.message, error.protocolCode);
-                const retryable = code === 'MODEL_RATE_LIMITED';
-                complete.reject(new RunError(code, 'failed', retryable));
-              } else {
-                complete.reject(error);
-              }
-            });
+            void client
+              .call(
+                'session/prompt',
+                {
+                  sessionId,
+                  prompt: [{ type: 'text', text: wrapPromptEnvelope(messages) }],
+                  ...(input.effort ? { _meta: { effort: input.effort } } : {}),
+                },
+                DEFAULT_MAX_RUN_TIMEOUT_MS,
+              )
+              .then(
+                (answer) => {
+                  const normalizedUsage = normalizeGenericUsage(answer.usage);
+                  if (normalizedUsage) usage = normalizedUsage;
+                  if (answer.stopReason === 'cancelled' && input.signal.aborted) {
+                    complete.reject(new RunError('EXECUTION_CANCELLED', 'cancelled'));
+                  } else if (answer.stopReason === 'end_turn') {
+                    input.accepted({ sessionId });
+                    const seed =
+                      state.email ??
+                      (isApiKey
+                        ? `apikey:${input.connection.id}`
+                        : `${input.connection.authMode ?? 'subscription'}:${state.geminiDir}`);
+                    complete.resolve({
+                      text,
+                      usage,
+                      handle: input.sessionMode === 'new_ephemeral' ? undefined : sessionId,
+                      accountFingerprint: input.connection.accountFingerprint ?? profiles.fingerprintFromState(seed),
+                    });
+                  } else {
+                    const errCode = answer.stopReason === 'refusal' ? 'MODEL_QUOTA_EXHAUSTED' : 'MODEL_PROVIDER_FAILED';
+                    complete.reject(new RunError(errCode, 'failed'));
+                  }
+                },
+                (error) => {
+                  if (error instanceof ProtocolError) {
+                    const code = classifyAntigravityError(error.protocolMessage ?? error.message, error.protocolCode);
+                    const retryable = code === 'MODEL_RATE_LIMITED';
+                    complete.reject(new RunError(code, 'failed', retryable));
+                  } else {
+                    complete.reject(error);
+                  }
+                },
+              );
 
             if (supportsExplicitSteering || supportsPromptSteer) {
               input.onSteerReady?.(async (steered) => {
@@ -620,4 +747,9 @@ export function createAntigravity(
   };
 }
 
-export { ANTIGRAVITY_APP_DATA, ANTIGRAVITY_DISABLED_TOOLS, ANTIGRAVITY_EAGER_TOOL_BUDGET_BYTES, DEFAULT_ANTIGRAVITY_MODELS };
+export {
+  ANTIGRAVITY_APP_DATA,
+  ANTIGRAVITY_DISABLED_TOOLS,
+  ANTIGRAVITY_EAGER_TOOL_BUDGET_BYTES,
+  DEFAULT_ANTIGRAVITY_MODELS,
+};

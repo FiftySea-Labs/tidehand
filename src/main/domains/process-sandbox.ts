@@ -32,29 +32,11 @@ export interface SandboxedSpawnPlan {
   profile?: string;
 }
 
-const SENSITIVE_HOME_DIRS = [
-  '.ssh',
-  '.aws',
-  '.gnupg',
-  '.kube',
-  '.claude',
-  '.codex',
-  'Library/Keychains',
-] as const;
+const SENSITIVE_HOME_DIRS = ['.ssh', '.aws', '.gnupg', '.kube', '.claude', '.codex', 'Library/Keychains'] as const;
 
-const SENSITIVE_HOME_FILES = [
-  '.npmrc',
-  '.pypirc',
-  '.netrc',
-  '.git-credentials',
-  '.docker/config.json',
-] as const;
+const SENSITIVE_HOME_FILES = ['.npmrc', '.pypirc', '.netrc', '.git-credentials', '.docker/config.json'] as const;
 
-const PROTECTED_WORKSPACE_REL_PATHS = [
-  '.git/hooks',
-  '.git/config',
-  '.env',
-] as const;
+const PROTECTED_WORKSPACE_REL_PATHS = ['.git/hooks', '.git/config', '.env'] as const;
 
 function unique(values: readonly string[]): string[] {
   return [...new Set(values)];
@@ -107,11 +89,7 @@ function sbplString(value: string): string {
 export function buildMacosSeatbeltProfile(options: ProcessSandboxOptions): string {
   const home = options.homeDir ?? homedir();
   const sandboxTmp = resolveSandboxTempDir();
-  const writableCandidates = [
-    options.workspacePath,
-    ...(options.extraWritableRoots ?? []),
-    sandboxTmp,
-  ];
+  const writableCandidates = [options.workspacePath, ...(options.extraWritableRoots ?? []), sandboxTmp];
   const writableReal = unique(writableCandidates.flatMap(expandPathVariants));
   const allowedWriteSubpaths = writableReal.map((p) => `(subpath ${sbplString(p)})`).join(' ');
 
@@ -133,9 +111,7 @@ export function buildMacosSeatbeltProfile(options: ProcessSandboxOptions): strin
     ...SENSITIVE_HOME_DIRS.flatMap((rel) => expandPathVariants(join(home, rel))),
     ...(options.dataRoot ? expandPathVariants(options.dataRoot) : []),
   ]);
-  const deniedReadFiles = unique(
-    SENSITIVE_HOME_FILES.flatMap((rel) => expandPathVariants(join(home, rel))),
-  );
+  const deniedReadFiles = unique(SENSITIVE_HOME_FILES.flatMap((rel) => expandPathVariants(join(home, rel))));
   const deniedReadExprs = [
     ...deniedReadDirs.map((p) => `(subpath ${sbplString(p)}) (literal ${sbplString(p)})`),
     ...deniedReadFiles.map((p) => `(literal ${sbplString(p)})`),

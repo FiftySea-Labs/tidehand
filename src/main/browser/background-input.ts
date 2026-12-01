@@ -61,15 +61,17 @@ export async function ensureBackgroundFocusEmulation(
 ): Promise<boolean> {
   if (emulatedPages.has(page)) return true;
   try {
-    const factory = createCdp ?? (async (target: Page) => {
-      const ctx = target.context() as unknown as {
-        newCDPSession?: (p: Page) => Promise<CdpFocusSessionLike>;
-      };
-      if (typeof ctx?.newCDPSession !== 'function') {
-        throw new Error('CDP_SESSION_UNAVAILABLE');
-      }
-      return ctx.newCDPSession(target);
-    });
+    const factory =
+      createCdp ??
+      (async (target: Page) => {
+        const ctx = target.context() as unknown as {
+          newCDPSession?: (p: Page) => Promise<CdpFocusSessionLike>;
+        };
+        if (typeof ctx?.newCDPSession !== 'function') {
+          throw new Error('CDP_SESSION_UNAVAILABLE');
+        }
+        return ctx.newCDPSession(target);
+      });
     const cdp = await factory(page);
     await cdp.send('Emulation.setFocusEmulationEnabled', { enabled: true });
     emulatedPages.add(page);
@@ -89,26 +91,27 @@ export async function waitTwoAnimationFrames(
   limitMs = SCROLL_FRAME_WAIT_LIMIT_MS,
 ): Promise<{ scrollX: number; scrollY: number }> {
   return page.evaluate(
-    (maxWait: number) => new Promise<{ scrollX: number; scrollY: number }>((resolve) => {
-      let settled = false;
-      const done = () => {
-        if (settled) return;
-        settled = true;
-        resolve({ scrollX: window.scrollX || 0, scrollY: window.scrollY || 0 });
-      };
-      const timer = setTimeout(done, Math.max(50, maxWait));
-      if (typeof requestAnimationFrame !== 'function') {
-        clearTimeout(timer);
-        done();
-        return;
-      }
-      requestAnimationFrame(() => {
-        requestAnimationFrame(() => {
+    (maxWait: number) =>
+      new Promise<{ scrollX: number; scrollY: number }>((resolve) => {
+        let settled = false;
+        const done = () => {
+          if (settled) return;
+          settled = true;
+          resolve({ scrollX: window.scrollX || 0, scrollY: window.scrollY || 0 });
+        };
+        const timer = setTimeout(done, Math.max(50, maxWait));
+        if (typeof requestAnimationFrame !== 'function') {
           clearTimeout(timer);
           done();
+          return;
+        }
+        requestAnimationFrame(() => {
+          requestAnimationFrame(() => {
+            clearTimeout(timer);
+            done();
+          });
         });
-      });
-    }),
+      }),
     limitMs,
   );
 }

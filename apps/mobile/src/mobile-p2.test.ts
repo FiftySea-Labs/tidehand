@@ -33,16 +33,23 @@ test('M07 P2: eas.json and app.config.ts configure dual-platform iOS/Android bui
   const { expo } = appConfig;
   assert.equal(expo.ios.bundleIdentifier, 'com.fiftysea.tidehand.mobile');
   assert.equal(expo.ios.infoPlist.ITSAppUsesNonExemptEncryption, false);
-  assert.ok(expo.ios.entitlements['com.apple.security.application-groups'].includes('group.com.fiftysea.tidehand.mobile'));
   assert.ok(
-    expo.ios.entitlements['keychain-access-groups'].includes('$(AppIdentifierPrefix)group.com.fiftysea.tidehand.mobile'),
+    expo.ios.entitlements['com.apple.security.application-groups'].includes('group.com.fiftysea.tidehand.mobile'),
+  );
+  assert.ok(
+    expo.ios.entitlements['keychain-access-groups'].includes(
+      '$(AppIdentifierPrefix)group.com.fiftysea.tidehand.mobile',
+    ),
   );
   assert.ok(
     expo.ios.entitlements['aps-environment'] === 'development' ||
       expo.ios.entitlements['aps-environment'] === 'production',
   );
   assert.ok(expo.ios.infoPlist.UIBackgroundModes.includes('remote-notification'));
-  assert.equal(expo.ios.infoPlist.TideHandKeychainAccessGroup, '$(AppIdentifierPrefix)group.com.fiftysea.tidehand.mobile');
+  assert.equal(
+    expo.ios.infoPlist.TideHandKeychainAccessGroup,
+    '$(AppIdentifierPrefix)group.com.fiftysea.tidehand.mobile',
+  );
   assert.ok(
     expo.plugins.some(
       (plugin) => plugin === 'expo-notifications' || (Array.isArray(plugin) && plugin[0] === 'expo-notifications'),
@@ -104,10 +111,9 @@ test('M07/M14 P2: Expo config plugins apply Android R8/LAN security and idempote
     twice.extra.eas.build.experimental.ios.appExtensions[0].bundleIdentifier,
     'com.fiftysea.tidehand.mobile.notification-service',
   );
-  assert.deepEqual(
-    twice.extra.eas.build.experimental.ios.appExtensions[0].entitlements['keychain-access-groups'],
-    ['$(AppIdentifierPrefix)group.com.fiftysea.tidehand.mobile'],
-  );
+  assert.deepEqual(twice.extra.eas.build.experimental.ios.appExtensions[0].entitlements['keychain-access-groups'], [
+    '$(AppIdentifierPrefix)group.com.fiftysea.tidehand.mobile',
+  ]);
 });
 
 test('M14 P2: pushRegistration mirrors pushSealSecret, sends apnsEnvironment, and cleans up atomically', async () => {

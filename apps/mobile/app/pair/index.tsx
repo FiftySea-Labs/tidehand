@@ -1,5 +1,15 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { ActivityIndicator, Image, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { useCallback, useEffect, useState } from 'react';
+import {
+  ActivityIndicator,
+  Image,
+  Platform,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
 import * as Haptics from 'expo-haptics';
 import { useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -203,7 +213,7 @@ export default function PairScreen() {
                     ? language === 'zh-CN'
                       ? '正在建立加密通道…'
                       : 'Establishing encrypted session…'
-                    : pairingState.hostHint ?? ''}
+                    : (pairingState.hostHint ?? '')}
               </Text>
             </View>
             {countdown ? (

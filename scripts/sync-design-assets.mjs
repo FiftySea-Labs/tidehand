@@ -29,9 +29,7 @@ function sha256File(relPath) {
   const fullPath = path.join(repoRoot, relPath);
   const raw = fs.readFileSync(fullPath);
   const ext = path.extname(relPath).toLowerCase();
-  const payload = TEXT_EXTENSIONS.has(ext)
-    ? Buffer.from(raw.toString('utf8').replace(/\r\n/g, '\n'), 'utf8')
-    : raw;
+  const payload = TEXT_EXTENSIONS.has(ext) ? Buffer.from(raw.toString('utf8').replace(/\r\n/g, '\n'), 'utf8') : raw;
   return crypto.createHash('sha256').update(payload).digest('hex');
 }
 
@@ -58,7 +56,7 @@ const CRC_TABLE = (() => {
   for (let n = 0; n < 256; n += 1) {
     let c = n;
     for (let k = 0; k < 8; k += 1) {
-      c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+      c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
     }
     table[n] = c >>> 0;
   }
@@ -108,12 +106,7 @@ function encodeOpaqueRgbPng(rgbaPixels, width, height) {
 
   const idat = zlib.deflateSync(raw, { level: 9 });
   const signature = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
-  return Buffer.concat([
-    signature,
-    pngChunk('IHDR', ihdr),
-    pngChunk('IDAT', idat),
-    pngChunk('IEND', Buffer.alloc(0)),
-  ]);
+  return Buffer.concat([signature, pngChunk('IHDR', ihdr), pngChunk('IDAT', idat), pngChunk('IEND', Buffer.alloc(0))]);
 }
 
 // ---------------------------------------------------------------------------
@@ -147,10 +140,7 @@ function packIco(frames) {
 // Resolve Playwright & Geist font cleanly across main repo and git worktrees
 // ---------------------------------------------------------------------------
 function loadPlaywright() {
-  const candidates = [
-    path.join(repoRoot, 'package.json'),
-    path.resolve(repoRoot, '..', '..', 'package.json'),
-  ];
+  const candidates = [path.join(repoRoot, 'package.json'), path.resolve(repoRoot, '..', '..', 'package.json')];
   for (const pkgPath of candidates) {
     if (!fs.existsSync(pkgPath)) continue;
     try {
@@ -182,9 +172,7 @@ function readSvg(relPath) {
 
 function buildMacOsGridSvg(masterSvg, { lightEdge = false } = {}) {
   // Apple Big Sur+ macOS icon grid: 824x824 rounded squircle (rx=185.4) centered on 1024x1024
-  const inner = masterSvg
-    .replace(/^[\s\S]*?<svg[^>]*>/i, '')
-    .replace(/<\/svg>\s*$/i, '');
+  const inner = masterSvg.replace(/^[\s\S]*?<svg[^>]*>/i, '').replace(/<\/svg>\s*$/i, '');
   const rimStroke = lightEdge ? 'rgba(24,24,24,0.12)' : 'rgba(255,255,255,0.12)';
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
     <defs>
@@ -207,9 +195,7 @@ function buildMacOsGridSvg(masterSvg, { lightEdge = false } = {}) {
 function buildSquircleIconSvg(masterSvg, { inset = 52, radius = 208, lightEdge = false } = {}) {
   const size = 1024 - inset * 2;
   const scale = size / 1024;
-  const inner = masterSvg
-    .replace(/^[\s\S]*?<svg[^>]*>/i, '')
-    .replace(/<\/svg>\s*$/i, '');
+  const inner = masterSvg.replace(/^[\s\S]*?<svg[^>]*>/i, '').replace(/<\/svg>\s*$/i, '');
   const rimStroke = lightEdge ? 'rgba(24,24,24,0.12)' : 'rgba(255,255,255,0.10)';
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
     <defs>
@@ -227,9 +213,7 @@ function buildSquircleIconSvg(masterSvg, { inset = 52, radius = 208, lightEdge =
 function buildAdaptiveForegroundFromMasterSvg(masterSvg) {
   // Strip full-bleed background elements marked with data-bg="true" and scale foreground
   // to 0.90 so the Clasp Tide arms stay strictly inside Android's 66/108 circular safe zone.
-  const inner = masterSvg
-    .replace(/^[\s\S]*?<svg[^>]*>/i, '')
-    .replace(/<\/svg>\s*$/i, '');
+  const inner = masterSvg.replace(/^[\s\S]*?<svg[^>]*>/i, '').replace(/<\/svg>\s*$/i, '');
   const defsMatch = inner.match(/<defs>[\s\S]*?<\/defs>/i);
   const defsBlock = defsMatch ? defsMatch[0] : '';
   const body = inner

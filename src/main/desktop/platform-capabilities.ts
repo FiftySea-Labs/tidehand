@@ -7,12 +7,9 @@ export interface PlatformCapabilities {
   keyringFallbackHint?: string;
 }
 
-export function detectPlatformCapabilities(options: {
-  platform?: NodeJS.Platform;
-  arch?: string;
-  safeStorageAvailable?: boolean;
-  env?: NodeJS.ProcessEnv;
-} = {}): PlatformCapabilities {
+export function detectPlatformCapabilities(
+  options: { platform?: NodeJS.Platform; arch?: string; safeStorageAvailable?: boolean; env?: NodeJS.ProcessEnv } = {},
+): PlatformCapabilities {
   const platform = options.platform ?? process.platform;
   const arch = options.arch ?? process.arch;
   const env = options.env ?? process.env;
@@ -22,7 +19,7 @@ export function detectPlatformCapabilities(options: {
   const hasLinuxSecretService = Boolean(
     env.DBUS_SESSION_BUS_ADDRESS || env.GNOME_KEYRING_CONTROL || env.KDE_FULL_SESSION,
   );
-  const keyringAvailable = isLinux ? (safeStorageAvailable && hasLinuxSecretService) : safeStorageAvailable;
+  const keyringAvailable = isLinux ? safeStorageAvailable && hasLinuxSecretService : safeStorageAvailable;
 
   return {
     platform,

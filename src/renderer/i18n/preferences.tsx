@@ -51,23 +51,26 @@ function createPreferences() {
       }
     });
     onCleanup(unlisten);
-    void bridge.invoke('settings.get', {}).then((response) => {
-      if (!response.ok || !response.value || typeof response.value !== 'object') return;
-      const val = response.value as { language?: unknown; behavior?: { remoteChatContentEnabled?: unknown } };
-      if (typeof val.behavior?.remoteChatContentEnabled === 'boolean') {
-        setRemoteChatContentSignal(val.behavior.remoteChatContentEnabled);
-      }
-      const stored = val.language;
-      if (stored === 'en' || stored === 'zh-CN') {
-        setLanguageSignal(stored);
-      } else {
-        // One-time migration: persist existing localStorage language to authoritative host storage.
-        const current = language();
-        if (current === 'zh-CN') {
-          void bridge.invoke('settings.setLanguage', { language: current }).catch(() => {});
+    void bridge
+      .invoke('settings.get', {})
+      .then((response) => {
+        if (!response.ok || !response.value || typeof response.value !== 'object') return;
+        const val = response.value as { language?: unknown; behavior?: { remoteChatContentEnabled?: unknown } };
+        if (typeof val.behavior?.remoteChatContentEnabled === 'boolean') {
+          setRemoteChatContentSignal(val.behavior.remoteChatContentEnabled);
         }
-      }
-    }).catch(() => {});
+        const stored = val.language;
+        if (stored === 'en' || stored === 'zh-CN') {
+          setLanguageSignal(stored);
+        } else {
+          // One-time migration: persist existing localStorage language to authoritative host storage.
+          const current = language();
+          if (current === 'zh-CN') {
+            void bridge.invoke('settings.setLanguage', { language: current }).catch(() => {});
+          }
+        }
+      })
+      .catch(() => {});
   }
 
   const t = (key: Message) => (language() === 'zh-CN' ? zh : en)[key];

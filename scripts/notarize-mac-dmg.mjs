@@ -23,17 +23,23 @@ export function buildNotarytoolSubmitArgs(dmgPath, notarizeConfig) {
   }
   if (notarizeConfig.appleApiKey && notarizeConfig.appleApiKeyId && notarizeConfig.appleApiIssuer) {
     args.push(
-      '--key', notarizeConfig.appleApiKey,
-      '--key-id', notarizeConfig.appleApiKeyId,
-      '--issuer', notarizeConfig.appleApiIssuer,
+      '--key',
+      notarizeConfig.appleApiKey,
+      '--key-id',
+      notarizeConfig.appleApiKeyId,
+      '--issuer',
+      notarizeConfig.appleApiIssuer,
     );
     return args;
   }
   if (notarizeConfig.appleId && notarizeConfig.appleIdPassword && notarizeConfig.teamId) {
     args.push(
-      '--apple-id', notarizeConfig.appleId,
-      '--password', notarizeConfig.appleIdPassword,
-      '--team-id', notarizeConfig.teamId,
+      '--apple-id',
+      notarizeConfig.appleId,
+      '--password',
+      notarizeConfig.appleIdPassword,
+      '--team-id',
+      notarizeConfig.teamId,
     );
     return args;
   }
@@ -69,11 +75,14 @@ async function main() {
   const targetIdx = args.indexOf('--dmg');
   const distIdx = args.indexOf('--dist-dir');
   const distDir = distIdx !== -1 ? resolve(args[distIdx + 1]) : resolve('dist');
-  const dmgs = targetIdx !== -1
-    ? [resolve(args[targetIdx + 1])]
-    : existsSync(distDir)
-      ? readdirSync(distDir).filter((f) => f.endsWith('.dmg')).map((f) => join(distDir, f))
-      : [];
+  const dmgs =
+    targetIdx !== -1
+      ? [resolve(args[targetIdx + 1])]
+      : existsSync(distDir)
+        ? readdirSync(distDir)
+            .filter((f) => f.endsWith('.dmg'))
+            .map((f) => join(distDir, f))
+        : [];
 
   if (dmgs.length === 0) {
     throw new Error(`No .dmg files found to notarize in ${distDir}.`);

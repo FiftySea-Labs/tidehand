@@ -99,9 +99,7 @@ function readSocketText(data: unknown): string {
 /**
  * Client TransportLink over the zero-knowledge WebSocket Relay (M02 / M19).
  */
-export async function createRelayTransportLink(
-  options: CreateRelayTransportLinkOptions,
-): Promise<RelayTransportLink> {
+export async function createRelayTransportLink(options: CreateRelayTransportLinkOptions): Promise<RelayTransportLink> {
   if (!options.relayToken) {
     throw new RemoteProtocolError('DEVICE_REVOKED', { reason: 'missing_relay_token' });
   }
@@ -114,8 +112,7 @@ export async function createRelayTransportLink(
   const hostOfflineGraceMs = options.hostOfflineGraceMs ?? DEFAULT_HOST_OFFLINE_GRACE_MS;
 
   const wsUrl = buildRelayWsUrl(options.relayUrl, options.relayToken, options.hostId);
-  const factory: WebSocketFactory =
-    options.createSocket ?? ((url) => new WebSocket(url) as unknown as WebSocketLike);
+  const factory: WebSocketFactory = options.createSocket ?? ((url) => new WebSocket(url) as unknown as WebSocketLike);
   const ws = factory(wsUrl);
 
   const openListeners = new Set<() => void>();
@@ -347,9 +344,7 @@ export async function createRelayTransportLink(
         }
         hostOnline = false;
         const reason =
-          typeof env.payload.reason === 'string' && env.payload.reason
-            ? env.payload.reason
-            : 'host_offline';
+          typeof env.payload.reason === 'string' && env.payload.reason ? env.payload.reason : 'host_offline';
         if (hostOfflineGraceMs <= 0 || isImmediateHostOfflineReason(reason)) {
           ws.close(1001, reason);
           emitClose(1001, reason);

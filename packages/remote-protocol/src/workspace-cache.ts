@@ -102,7 +102,9 @@ export class WorkspaceFrameCache {
    * Fast cold-start read that decrypts only the lightweight metadata file (BOT/Flow lists)
    * without waiting to decode larger cached message pages.
    */
-  async readSkeletonFast(hostId: string): Promise<Pick<WorkspaceFrameDocument, 'hostId' | 'savedAt' | 'bots' | 'flows' | 'writeId'> | null> {
+  async readSkeletonFast(
+    hostId: string,
+  ): Promise<Pick<WorkspaceFrameDocument, 'hostId' | 'savedAt' | 'bots' | 'flows' | 'writeId'> | null> {
     const rawMeta = await this.storage.getItem(this.metaKey(hostId));
     if (rawMeta) {
       try {

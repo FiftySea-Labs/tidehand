@@ -23,7 +23,10 @@ function formatDuration(startedAt?: number, endedAt?: number): string {
 function summarizeInput(input: Data | undefined): string {
   if (!input) return '';
   const entries = Object.entries(input)
-    .filter(([key, value]) => value !== undefined && value !== null && value !== '' && !/token|password|secret|key|credential/i.test(key))
+    .filter(
+      ([key, value]) =>
+        value !== undefined && value !== null && value !== '' && !/token|password|secret|key|credential/i.test(key),
+    )
     .slice(0, 2)
     .map(([key, value]) => `${key}: ${typeof value === 'string' ? value : JSON.stringify(value)}`);
   return entries.join(' · ').slice(0, 88);
@@ -45,29 +48,35 @@ export function FlowRunList(props: {
   const [showAll, setShowAll] = createSignal(false);
 
   const hasMultipleTriggers = createMemo(() => {
-    const triggers = new Set(props.runs.map(run => (
-      run.request.trigger === 'schedule_trial' ? 'schedule' : run.request.trigger
-    )));
+    const triggers = new Set(
+      props.runs.map((run) => (run.request.trigger === 'schedule_trial' ? 'schedule' : run.request.trigger)),
+    );
     return triggers.size > 1;
   });
 
-  const queuedRuns = createMemo(() => props.runs.filter(run => run.status === 'queued'));
+  const queuedRuns = createMemo(() => props.runs.filter((run) => run.status === 'queued'));
 
-  const filtered = createMemo(() => props.runs.filter(run => {
-    const sf = statusFilter();
-    if (sf === 'live' && !activeRunStatuses.has(run.status)) return false;
-    if (sf === 'succeeded' && run.status !== 'succeeded') return false;
-    if (sf === 'attention' && !['failed', 'partial', 'interrupted', 'cancelled', 'waiting_approval', 'waiting_input'].includes(run.status)) {
-      return false;
-    }
-    const tf = triggerFilter();
-    if (tf === 'flow_manual' && run.request.trigger !== 'flow_manual') return false;
-    if (tf === 'schedule' && run.request.trigger !== 'schedule' && run.request.trigger !== 'schedule_trial') return false;
-    if (tf === 'object_call' && run.request.trigger !== 'object_call') return false;
-    return true;
-  }));
+  const filtered = createMemo(() =>
+    props.runs.filter((run) => {
+      const sf = statusFilter();
+      if (sf === 'live' && !activeRunStatuses.has(run.status)) return false;
+      if (sf === 'succeeded' && run.status !== 'succeeded') return false;
+      if (
+        sf === 'attention' &&
+        !['failed', 'partial', 'interrupted', 'cancelled', 'waiting_approval', 'waiting_input'].includes(run.status)
+      ) {
+        return false;
+      }
+      const tf = triggerFilter();
+      if (tf === 'flow_manual' && run.request.trigger !== 'flow_manual') return false;
+      if (tf === 'schedule' && run.request.trigger !== 'schedule' && run.request.trigger !== 'schedule_trial')
+        return false;
+      if (tf === 'object_call' && run.request.trigger !== 'object_call') return false;
+      return true;
+    }),
+  );
 
-  const visible = createMemo(() => showAll() ? filtered() : filtered().slice(0, COLLAPSED_LIMIT));
+  const visible = createMemo(() => (showAll() ? filtered() : filtered().slice(0, COLLAPSED_LIMIT)));
 
   function triggerLabel(trigger: Run['request']['trigger']): string {
     if (trigger === 'flow_manual') return t('manual');
@@ -85,15 +94,13 @@ export function FlowRunList(props: {
             <Icon name="clock" /> {tr(`${queuedRuns().length} queued`, `${queuedRuns().length} 个排队中`)}
           </span>
           <div class="flow-queue-actions">
-            <For each={queuedRuns().slice(0, 2)}>{(queued) => (
-              <button
-                type="button"
-                class="text-link"
-                onClick={() => props.onCancelQueued?.(queued.id)}
-              >
-                {tr('Cancel queued', '取消排队')}
-              </button>
-            )}</For>
+            <For each={queuedRuns().slice(0, 2)}>
+              {(queued) => (
+                <button type="button" class="text-link" onClick={() => props.onCancelQueued?.(queued.id)}>
+                  {tr('Cancel queued', '取消排队')}
+                </button>
+              )}
+            </For>
           </div>
         </div>
       </Show>
@@ -109,7 +116,10 @@ export function FlowRunList(props: {
               { value: 'succeeded', label: tr('Succeeded', '成功') },
               { value: 'attention', label: tr('Attention', '需关注') },
             ]}
-            onChange={(value) => { setStatusFilter(value); setShowAll(false); }}
+            onChange={(value) => {
+              setStatusFilter(value);
+              setShowAll(false);
+            }}
           />
           <Show when={hasMultipleTriggers()}>
             <ChoiceGroup<TriggerFilter>
@@ -121,7 +131,10 @@ export function FlowRunList(props: {
                 { value: 'schedule', label: t('scheduled') },
                 { value: 'object_call', label: tr('BOT call', '调用') },
               ]}
-              onChange={(value) => { setTriggerFilter(value); setShowAll(false); }}
+              onChange={(value) => {
+                setTriggerFilter(value);
+                setShowAll(false);
+              }}
             />
           </Show>
         </div>
@@ -129,46 +142,61 @@ export function FlowRunList(props: {
 
       <Show
         when={visible().length > 0}
-        fallback={<Empty icon="clock" label={props.runs.length ? tr('No matching runs', '没有符合筛选条件的运行') : t('noRuns')} />}
+        fallback={
+          <Empty
+            icon="clock"
+            label={props.runs.length ? tr('No matching runs', '没有符合筛选条件的运行') : t('noRuns')}
+          />
+        }
       >
         <div class="entry-list flow-run-entries">
-          <For each={visible()}>{(item) => {
-            const defVer = () => typeof item.result?.definitionVersion === 'number' ? `v${item.result.definitionVersion}` : undefined;
-            const duration = () => formatDuration(item.startedAt ?? item.createdAt, item.endedAt);
-            const inputPreview = () => summarizeInput(item.request.input);
-            return (
-              <a
-                class="entry flow-run-row"
-                href={href(`flows/${props.flowId}/runs/${item.id}`)}
-                aria-current={props.selectedId === item.id ? 'true' : undefined}
-              >
-                <Icon name={activeRunStatuses.has(item.status) ? 'sparkles' : 'clock'} />
-                <span class="entry-copy">
-                  <span class="flow-run-row-head">
-                    <strong><Status value={item.status} /></strong>
-                    <Show when={item.result?.preRunSkipped === true} fallback={
-                      <Show when={item.result?.noUpdate === true}>
-                        <span class="flow-meta-pill">{tr('No update', '无更新')}</span>
+          <For each={visible()}>
+            {(item) => {
+              const defVer = () =>
+                typeof item.result?.definitionVersion === 'number' ? `v${item.result.definitionVersion}` : undefined;
+              const duration = () => formatDuration(item.startedAt ?? item.createdAt, item.endedAt);
+              const inputPreview = () => summarizeInput(item.request.input);
+              return (
+                <a
+                  class="entry flow-run-row"
+                  href={href(`flows/${props.flowId}/runs/${item.id}`)}
+                  aria-current={props.selectedId === item.id ? 'true' : undefined}
+                >
+                  <Icon name={activeRunStatuses.has(item.status) ? 'sparkles' : 'clock'} />
+                  <span class="entry-copy">
+                    <span class="flow-run-row-head">
+                      <strong>
+                        <Status value={item.status} />
+                      </strong>
+                      <Show
+                        when={item.result?.preRunSkipped === true}
+                        fallback={
+                          <Show when={item.result?.noUpdate === true}>
+                            <span class="flow-meta-pill">{tr('No update', '无更新')}</span>
+                          </Show>
+                        }
+                      >
+                        <span class="flow-meta-pill">{tr('0-token skip', '零消耗跳过')}</span>
                       </Show>
-                    }>
-                      <span class="flow-meta-pill">{tr('0-token skip', '零消耗跳过')}</span>
-                    </Show>
-                    <span class="flow-meta-pill">{triggerLabel(item.request.trigger)}</span>
-                    <Show when={defVer()}>{(v) => <span class="flow-meta-pill">{v()}</span>}</Show>
-                    <Show when={duration()}>{(d) => <span class="muted flow-run-duration">{d()}</span>}</Show>
+                      <span class="flow-meta-pill">{triggerLabel(item.request.trigger)}</span>
+                      <Show when={defVer()}>{(v) => <span class="flow-meta-pill">{v()}</span>}</Show>
+                      <Show when={duration()}>{(d) => <span class="muted flow-run-duration">{d()}</span>}</Show>
+                    </span>
+                    <span class="flow-run-row-sub">
+                      <span>{timestamp(item.createdAt, language())}</span>
+                      <Show when={inputPreview()}>
+                        {(summary) => <span class="flow-run-input-preview">· {summary()}</span>}
+                      </Show>
+                    </span>
                   </span>
-                  <span class="flow-run-row-sub">
-                    <span>{timestamp(item.createdAt, language())}</span>
-                    <Show when={inputPreview()}>{(summary) => <span class="flow-run-input-preview">· {summary()}</span>}</Show>
-                  </span>
-                </span>
-                <Icon name="next" />
-              </a>
-            );
-          }}</For>
+                  <Icon name="next" />
+                </a>
+              );
+            }}
+          </For>
         </div>
         <Show when={filtered().length > COLLAPSED_LIMIT}>
-          <button type="button" class="text-link flow-show-more" onClick={() => setShowAll(v => !v)}>
+          <button type="button" class="text-link flow-show-more" onClick={() => setShowAll((v) => !v)}>
             {showAll()
               ? tr('Show fewer runs', '收起运行列表')
               : tr(`Show all ${filtered().length} runs`, `展开全部 ${filtered().length} 条运行`)}

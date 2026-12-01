@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -31,19 +31,30 @@ function makeDomainHarness() {
   const runs: Runs = {
     start(request) {
       const existing = store.list<Run>('runs').find((row) => row.request.requestId === request.requestId);
-      return existing ?? store.put<Run>('runs', {
-        id: randomUUID(),
-        request,
-        status: 'queued',
-        lastSeq: 0,
-        createdAt: ++createdAt,
-        text: '',
-      });
+      return (
+        existing ??
+        store.put<Run>('runs', {
+          id: randomUUID(),
+          request,
+          status: 'queued',
+          lastSeq: 0,
+          createdAt: ++createdAt,
+          text: '',
+        })
+      );
     },
-    get(id) { return store.get<Run>('runs', id); },
-    events() { return []; },
-    async wait(id) { return store.get<Run>('runs', id)!; },
-    cancel(id) { return store.put<Run>('runs', { ...store.get<Run>('runs', id)!, status: 'cancelled' }); },
+    get(id) {
+      return store.get<Run>('runs', id);
+    },
+    events() {
+      return [];
+    },
+    async wait(id) {
+      return store.get<Run>('runs', id)!;
+    },
+    cancel(id) {
+      return store.put<Run>('runs', { ...store.get<Run>('runs', id)!, status: 'cancelled' });
+    },
   };
   const scheduleChanges: string[] = [];
   const domains = createDomains(store, runs, undefined, undefined, { root: dir, aclStore });
@@ -143,15 +154,21 @@ test('M5: bots.deletePreview & bots.delete enforce active-run guard, cascade cle
     assert.deepEqual(h.scheduleChanges, ['sched-m5-1']);
 
     // Group chat must have detached deleted BOT and reassigned leadBotId to remaining member.
-    const updatedGc = h.store.get<Item & { memberBotIds: string[]; leadBotId: string; archived: boolean }>('group_chats', gc.id)!;
+    const updatedGc = h.store.get<Item & { memberBotIds: string[]; leadBotId: string; archived: boolean }>(
+      'group_chats',
+      gc.id,
+    )!;
     assert.deepEqual(updatedGc.memberBotIds, [externalBot.id]);
     assert.equal(updatedGc.leadBotId, externalBot.id);
     assert.equal(updatedGc.archived, false);
 
     // 2. Deleting a BOT bound to an external folder with deleteDefaultWorkspace: true MUST NEVER touch disk.
-    const previewExt = await h.invoke<{ hasDefaultWorkspace: boolean; isExternalWorkspace: boolean }>('bots.deletePreview', {
-      id: externalBot.id,
-    });
+    const previewExt = await h.invoke<{ hasDefaultWorkspace: boolean; isExternalWorkspace: boolean }>(
+      'bots.deletePreview',
+      {
+        id: externalBot.id,
+      },
+    );
     assert.equal(previewExt.hasDefaultWorkspace, false);
     assert.equal(previewExt.isExternalWorkspace, true);
 
@@ -168,9 +185,12 @@ test('M5: bots.deletePreview & bots.delete enforce active-run guard, cascade cle
     assert.equal(emptyGc.memberBotIds.length, 0);
     assert.equal(emptyGc.archived, true);
 
-    const gcPreview = await h.invoke<{ groupChatId: string; archived: boolean; activeRunCount: number }>('groupChats.deletePreview', {
-      groupChatId: gc.id,
-    });
+    const gcPreview = await h.invoke<{ groupChatId: string; archived: boolean; activeRunCount: number }>(
+      'groupChats.deletePreview',
+      {
+        groupChatId: gc.id,
+      },
+    );
     assert.equal(gcPreview.groupChatId, gc.id);
     assert.equal(gcPreview.archived, true);
     assert.equal(gcPreview.activeRunCount, 0);
@@ -221,7 +241,9 @@ test('M8: MCP registry derives human-readable display names and deduplicates mul
               version: '0.1.0',
               remotes: [{ type: 'streamable-http', url: 'https://mcp.longbridge.com/v1' }],
             },
-            _meta: { 'io.modelcontextprotocol.registry/official': { isLatest: false, publishedAt: '2026-01-01T00:00:00Z' } },
+            _meta: {
+              'io.modelcontextprotocol.registry/official': { isLatest: false, publishedAt: '2026-01-01T00:00:00Z' },
+            },
           },
           {
             server: {
@@ -231,7 +253,9 @@ test('M8: MCP registry derives human-readable display names and deduplicates mul
               version: '0.2.2',
               remotes: [{ type: 'streamable-http', url: 'https://mcp.longbridge.com/v2' }],
             },
-            _meta: { 'io.modelcontextprotocol.registry/official': { isLatest: true, publishedAt: '2026-10-01T00:00:00Z' } },
+            _meta: {
+              'io.modelcontextprotocol.registry/official': { isLatest: true, publishedAt: '2026-10-01T00:00:00Z' },
+            },
           },
           {
             server: {
@@ -241,7 +265,9 @@ test('M8: MCP registry derives human-readable display names and deduplicates mul
               version: '0.2.0',
               remotes: [{ type: 'streamable-http', url: 'https://mcp.longbridge.com/v15' }],
             },
-            _meta: { 'io.modelcontextprotocol.registry/official': { isLatest: false, publishedAt: '2026-06-01T00:00:00Z' } },
+            _meta: {
+              'io.modelcontextprotocol.registry/official': { isLatest: false, publishedAt: '2026-06-01T00:00:00Z' },
+            },
           },
         ],
       }),
@@ -251,7 +277,10 @@ test('M8: MCP registry derives human-readable display names and deduplicates mul
 
   const result = await searchMcpRegistry({ query: 'longbridge', limit: 20, fetchImpl: mockFetch });
   assert.equal(result.source, 'online');
-  assert.equal(requestedUrls.some((u) => u.includes('version=latest')), true);
+  assert.equal(
+    requestedUrls.some((u) => u.includes('version=latest')),
+    true,
+  );
   assert.equal(result.entries.length, 1);
   assert.equal(result.entries[0]?.id, 'com.longbridge/mcp');
   assert.equal(result.entries[0]?.name, 'Longbridge MCP');
@@ -261,9 +290,18 @@ test('M8: MCP registry derives human-readable display names and deduplicates mul
 
 test('M7: online skill registry searches skills.sh + clawhub, previews SKILL.md via multi-path discovery, and installs to local disk', async () => {
   const candidates = buildGitHubSkillCandidateUrls('anthropics/skills', 'pdf');
-  assert.equal(candidates.some((u) => u.endsWith('/main/skills/pdf/SKILL.md')), true);
-  assert.equal(candidates.some((u) => u.endsWith('/main/pdf/SKILL.md')), true);
-  assert.equal(candidates.some((u) => u.endsWith('/main/SKILL.md')), true);
+  assert.equal(
+    candidates.some((u) => u.endsWith('/main/skills/pdf/SKILL.md')),
+    true,
+  );
+  assert.equal(
+    candidates.some((u) => u.endsWith('/main/pdf/SKILL.md')),
+    true,
+  );
+  assert.equal(
+    candidates.some((u) => u.endsWith('/main/SKILL.md')),
+    true,
+  );
 
   const mockSkillMd = `---\nname: pdf-pro\ndescription: Extract text and merge PDF documents cleanly.\n---\n# PDF Pro\nFollow steps carefully.`;
   const mockFetch: typeof fetch = async (input) => {
@@ -281,9 +319,7 @@ test('M7: online skill registry searches skills.sh + clawhub, previews SKILL.md 
     if (url.startsWith('https://clawhub.ai/api/v1/search')) {
       return new Response(
         JSON.stringify({
-          results: [
-            { slug: 'pdf-tools', displayName: 'PDF Tools', summary: 'ClawHub PDF utility', score: 0.9 },
-          ],
+          results: [{ slug: 'pdf-tools', displayName: 'PDF Tools', summary: 'ClawHub PDF utility', score: 0.9 }],
         }),
         { status: 200, headers: { 'Content-Type': 'application/json' } },
       );
@@ -325,14 +361,18 @@ test('M7: online skill registry searches skills.sh + clawhub, previews SKILL.md 
   const store = openWorkspace(dir);
   try {
     const { createSkills } = await import('./skills');
-    const skills = createSkills(store, {
-      list: () => [],
-    } as never, { dataRoot: dir, fetchImpl: mockFetch, watchEnabled: false });
-    const installed = await skills.handlers['skills.installFromRegistry']!({
+    const skills = createSkills(
+      store,
+      {
+        list: () => [],
+      } as never,
+      { dataRoot: dir, fetchImpl: mockFetch, watchEnabled: false },
+    );
+    const installed = (await skills.handlers['skills.installFromRegistry']!({
       sourceKind: 'skills.sh',
       source: 'anthropics/skills',
       skillId: 'pdf',
-    }) as { name: string; path: string; status: string };
+    })) as { name: string; path: string; status: string };
     assert.equal(installed.name, 'pdf-pro');
     assert.equal(installed.status, 'ready');
     assert.equal(existsSync(installed.path), true);
@@ -421,7 +461,10 @@ test('P1-A: desktop notification defaults enable failure, carry entity/tool deta
     assert.equal(shown[1]?.body.includes('Top secret prompt?'), false);
 
     // Test manual testNotification handler.
-    const testRes = await settings.handlers['settings.testNotification']!({}) as { supported: boolean; shown: boolean };
+    const testRes = (await settings.handlers['settings.testNotification']!({})) as {
+      supported: boolean;
+      shown: boolean;
+    };
     assert.equal(testRes.supported, true);
     assert.equal(testRes.shown, true);
     assert.equal(shown.length, 3);
@@ -436,9 +479,15 @@ test('P1-B: mobile push respects pushNotificationLevel (needs_me / all / off), d
   const store = openWorkspace(dir);
   const vault = new Map<string, string>();
   const secrets = {
-    async get(k: string) { return vault.get(k); },
-    async set(k: string, v: string) { vault.set(k, v); },
-    async remove(k: string) { vault.delete(k); },
+    async get(k: string) {
+      return vault.get(k);
+    },
+    async set(k: string, v: string) {
+      vault.set(k, v);
+    },
+    async remove(k: string) {
+      vault.delete(k);
+    },
   };
   const dispatched: OutboundPushDispatch[] = [];
   let level: 'needs_me' | 'all' | 'off' = 'needs_me';

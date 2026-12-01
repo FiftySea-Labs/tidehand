@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, AppState, Linking, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { CameraView, useCameraPermissions, type BarcodeScanningResult } from 'expo-camera';
 import * as Haptics from 'expo-haptics';
@@ -21,12 +21,7 @@ export interface PairQrScannerProps {
  * - Re-checks permission when returning from OS Settings (`AppState: active`);
  * - Debounces duplicate frames and validates `tidehand://pair?v=1...` URIs.
  */
-export function PairQrScanner({
-  language,
-  onScanned,
-  onClose,
-  onSwitchToPaste,
-}: PairQrScannerProps) {
+export function PairQrScanner({ language, onScanned, onClose, onSwitchToPaste }: PairQrScannerProps) {
   const insets = useSafeAreaInsets();
   const { theme } = useMobileTheme();
   const [permission, requestPermission] = useCameraPermissions();
@@ -114,7 +109,9 @@ export function PairQrScanner({
 
         <View style={styles.permissionContent}>
           <Reicon name="lock" color={theme.colors.muted} size={28} boxSize={40} />
-          <Text style={{ color: theme.colors.text, fontSize: 20, fontWeight: '700', textAlign: 'center', marginTop: 16 }}>
+          <Text
+            style={{ color: theme.colors.text, fontSize: 20, fontWeight: '700', textAlign: 'center', marginTop: 16 }}
+          >
             {translateMobile(language, 'pairCameraDeniedTitle')}
           </Text>
           <Text style={{ color: theme.colors.muted, fontSize: 14, lineHeight: 22, textAlign: 'center', marginTop: 10 }}>
@@ -130,10 +127,7 @@ export function PairQrScanner({
                   void Linking.openSettings();
                 }
               }}
-              style={[
-                styles.actionPill,
-                { backgroundColor: theme.colors.action, borderRadius: theme.radius.pill },
-              ]}
+              style={[styles.actionPill, { backgroundColor: theme.colors.action, borderRadius: theme.radius.pill }]}
             >
               <Text style={{ color: theme.colors.onAction, fontSize: 15, fontWeight: '600' }}>
                 {translateMobile(language, 'pairOpenSettings')}
@@ -192,13 +186,9 @@ export function PairQrScanner({
         </View>
 
         <View style={styles.bottomGuide}>
-          <Text style={styles.guideText}>
-            {invalidHint ?? translateMobile(language, 'pairScanGuide')}
-          </Text>
+          <Text style={styles.guideText}>{invalidHint ?? translateMobile(language, 'pairScanGuide')}</Text>
           <Pressable onPress={onSwitchToPaste} style={styles.pasteFallbackBtn}>
-            <Text style={styles.pasteFallbackText}>
-              {translateMobile(language, 'pairPasteAction')}
-            </Text>
+            <Text style={styles.pasteFallbackText}>{translateMobile(language, 'pairPasteAction')}</Text>
           </Pressable>
         </View>
       </View>

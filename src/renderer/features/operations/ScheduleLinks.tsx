@@ -9,16 +9,21 @@ export function ScheduleLinks(props: { schedules: readonly ExampleSchedule[] }) 
 
   return (
     <Show when={props.schedules.length} fallback={<p class="muted">{t('noSchedules')}</p>}>
-      <For each={props.schedules}>{(schedule) => (
-        <a class="detail-row" href={href(`schedules/${schedule.id}`)}>
-          <Icon name="calendar" />
-          <span class="entry-copy"><strong>{t(schedule.name)}</strong><span>{t(schedule.when)}</span></span>
-          <span class="schedule-status" title={t(schedule.enabled ? 'enabled' : 'paused')}>
-            <span class={['indicator', { 'indicator-on': schedule.enabled }]} />
-            <span class="sr-only">{t(schedule.enabled ? 'enabled' : 'paused')}</span>
-          </span>
-        </a>
-      )}</For>
+      <For each={props.schedules}>
+        {(schedule) => (
+          <a class="detail-row" href={href(`schedules/${schedule.id}`)}>
+            <Icon name="calendar" />
+            <span class="entry-copy">
+              <strong>{t(schedule.name)}</strong>
+              <span>{t(schedule.when)}</span>
+            </span>
+            <span class="schedule-status" title={t(schedule.enabled ? 'enabled' : 'paused')}>
+              <span class={['indicator', { 'indicator-on': schedule.enabled }]} />
+              <span class="sr-only">{t(schedule.enabled ? 'enabled' : 'paused')}</span>
+            </span>
+          </a>
+        )}
+      </For>
     </Show>
   );
 }

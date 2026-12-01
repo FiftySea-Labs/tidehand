@@ -111,9 +111,7 @@ export class RelayHostHub extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     // Register static keepalive auto-response on every isolate construction/wakeup.
-    this.ctx.setWebSocketAutoResponse(
-      new WebSocketRequestResponsePair(RELAY_PING_FRAME, RELAY_PONG_FRAME),
-    );
+    this.ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair(RELAY_PING_FRAME, RELAY_PONG_FRAME));
     this.storage = new RelayHostStorage(this.ctx.storage.sql);
     this.ctx.blockConcurrencyWhile(async () => {
       this.storage.initSchema();
@@ -167,12 +165,7 @@ export class RelayHostHub extends DurableObject<Env> {
     }
   }
 
-  private broadcastPresence(
-    changedPeerId: string,
-    online: boolean,
-    reason?: string,
-    excludeConnId?: string,
-  ): void {
+  private broadcastPresence(changedPeerId: string, online: boolean, reason?: string, excludeConnId?: string): void {
     const payload: Record<string, unknown> = {
       peerId: changedPeerId,
       online,
@@ -658,9 +651,7 @@ export class RelayHostHub extends DurableObject<Env> {
     };
     server.serializeAttachment(attachment);
 
-    const hostOnline = this.ctx
-      .getWebSockets(roleTag('host'))
-      .some((s) => !this.getAttachment(s)?.replaced);
+    const hostOnline = this.ctx.getWebSockets(roleTag('host')).some((s) => !this.getAttachment(s)?.replaced);
 
     this.sendEnvelope(server, {
       v: 1,
@@ -750,12 +741,10 @@ export class RelayHostHub extends DurableObject<Env> {
 
     const targetId = typeof env.to === 'string' ? env.to : '';
     const targetSocket = targetId
-      ? this.ctx
-          .getWebSockets(peerTag(targetId))
-          .find((s) => {
-            const att = this.getAttachment(s);
-            return Boolean(att && !att.replaced && att.hostId === sender.hostId);
-          })
+      ? this.ctx.getWebSockets(peerTag(targetId)).find((s) => {
+          const att = this.getAttachment(s);
+          return Boolean(att && !att.replaced && att.hostId === sender.hostId);
+        })
       : undefined;
 
     if (!targetSocket) {
@@ -808,12 +797,7 @@ export class RelayHostHub extends DurableObject<Env> {
     });
     if (stillActive) return;
 
-    this.broadcastPresence(
-      att.peerId,
-      false,
-      att.role === 'host' ? 'host_offline' : 'device_offline',
-      att.connId,
-    );
+    this.broadcastPresence(att.peerId, false, att.role === 'host' ? 'host_offline' : 'device_offline', att.connId);
   }
 
   async webSocketClose(ws: WebSocket, _code: number, _reason: string, _wasClean: boolean): Promise<void> {

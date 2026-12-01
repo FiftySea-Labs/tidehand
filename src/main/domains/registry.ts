@@ -164,7 +164,21 @@ const GENERIC_MCP_SLUGS = new Set([
 ]);
 
 const COMMON_REVERSE_DNS_TLDS = new Set([
-  'com', 'io', 'org', 'net', 'ai', 'dev', 'app', 'co', 'cloud', 'tech', 'me', 'xyz', 'gg', 'sh', 'cn',
+  'com',
+  'io',
+  'org',
+  'net',
+  'ai',
+  'dev',
+  'app',
+  'co',
+  'cloud',
+  'tech',
+  'me',
+  'xyz',
+  'gg',
+  'sh',
+  'cn',
 ]);
 
 function humanizeSlug(raw: string): string {
@@ -199,10 +213,16 @@ export function deriveRegistryDisplayName(serverName: string, rawTitle?: unknown
 
   const namespace = serverName.slice(0, slashIdx).trim();
   const slug = serverName.slice(slashIdx + 1).trim();
-  const nsSegments = namespace.split('.').map((s) => s.trim()).filter(Boolean);
+  const nsSegments = namespace
+    .split('.')
+    .map((s) => s.trim())
+    .filter(Boolean);
   // Strip leading reverse-DNS TLD (`com`, `io`, `org`, ...) and hosting prefix (`github`, `gitlab`).
   let meaningful = nsSegments.filter((seg, idx) => !(idx === 0 && COMMON_REVERSE_DNS_TLDS.has(seg.toLowerCase())));
-  if (meaningful.length > 1 && (meaningful[0]!.toLowerCase() === 'github' || meaningful[0]!.toLowerCase() === 'gitlab')) {
+  if (
+    meaningful.length > 1 &&
+    (meaningful[0]!.toLowerCase() === 'github' || meaningful[0]!.toLowerCase() === 'gitlab')
+  ) {
     meaningful = meaningful.slice(1);
   }
   const brand = meaningful.length > 0 ? meaningful.join(' ') : namespace;
@@ -222,7 +242,10 @@ export function compareSemverDesc(a?: string, b?: string): number {
   const parse = (v?: string): number[] => {
     if (!v) return [];
     const core = v.replace(/^v/i, '').split('-')[0] ?? '';
-    return core.split('.').map((n) => Number.parseInt(n, 10)).map((n) => (Number.isFinite(n) ? n : 0));
+    return core
+      .split('.')
+      .map((n) => Number.parseInt(n, 10))
+      .map((n) => (Number.isFinite(n) ? n : 0));
   };
   const pa = parse(a);
   const pb = parse(b);
@@ -244,17 +267,22 @@ function normalizeRemoteServer(item: unknown): NormalizedCandidate | null {
   if (!item || typeof item !== 'object' || Array.isArray(item)) return null;
   const raw = item as Record<string, unknown>;
   const server = (raw.server && typeof raw.server === 'object' ? raw.server : raw) as Record<string, unknown>;
-  const rawMeta = (raw._meta && typeof raw._meta === 'object' ? raw._meta : server._meta) as Record<string, unknown> | undefined;
-  const officialMeta = (rawMeta?.['io.modelcontextprotocol.registry/official'] && typeof rawMeta['io.modelcontextprotocol.registry/official'] === 'object')
-    ? (rawMeta['io.modelcontextprotocol.registry/official'] as Record<string, unknown>)
-    : undefined;
+  const rawMeta = (raw._meta && typeof raw._meta === 'object' ? raw._meta : server._meta) as
+    | Record<string, unknown>
+    | undefined;
+  const officialMeta =
+    rawMeta?.['io.modelcontextprotocol.registry/official'] &&
+    typeof rawMeta['io.modelcontextprotocol.registry/official'] === 'object'
+      ? (rawMeta['io.modelcontextprotocol.registry/official'] as Record<string, unknown>)
+      : undefined;
   const isLatest = officialMeta?.isLatest === true;
-  const updatedAtRaw = typeof officialMeta?.updatedAt === 'string'
-    ? officialMeta.updatedAt
-    : typeof officialMeta?.publishedAt === 'string'
-      ? officialMeta.publishedAt
-      : '';
-  const updatedAtMs = updatedAtRaw ? (Date.parse(updatedAtRaw) || 0) : 0;
+  const updatedAtRaw =
+    typeof officialMeta?.updatedAt === 'string'
+      ? officialMeta.updatedAt
+      : typeof officialMeta?.publishedAt === 'string'
+        ? officialMeta.publishedAt
+        : '';
+  const updatedAtMs = updatedAtRaw ? Date.parse(updatedAtRaw) || 0 : 0;
 
   const name = typeof server.name === 'string' ? server.name.trim() : '';
   if (!name) return null;
@@ -266,9 +294,13 @@ function normalizeRemoteServer(item: unknown): NormalizedCandidate | null {
 
   // Prefer remote streamable HTTP endpoint if declared, otherwise derive npx/uvx stdio command from packages.
   if (Array.isArray(server.remotes)) {
-    const httpRemote = server.remotes.find(
-      (r): r is { url: string } =>
-        Boolean(r && typeof r === 'object' && typeof (r as { url?: unknown }).url === 'string' && ((r as { url: string }).url.startsWith('https://'))),
+    const httpRemote = server.remotes.find((r): r is { url: string } =>
+      Boolean(
+        r &&
+          typeof r === 'object' &&
+          typeof (r as { url?: unknown }).url === 'string' &&
+          (r as { url: string }).url.startsWith('https://'),
+      ),
     );
     if (httpRemote) {
       return {
@@ -291,10 +323,18 @@ function normalizeRemoteServer(item: unknown): NormalizedCandidate | null {
     for (const pkg of server.packages) {
       if (!pkg || typeof pkg !== 'object') continue;
       const rec = pkg as Record<string, unknown>;
-      const regType = typeof rec.registryType === 'string' ? rec.registryType.toLowerCase()
-        : typeof rec.registry_name === 'string' ? rec.registry_name.toLowerCase() : '';
-      const identifier = typeof rec.identifier === 'string' ? rec.identifier.trim()
-        : typeof rec.name === 'string' ? rec.name.trim() : '';
+      const regType =
+        typeof rec.registryType === 'string'
+          ? rec.registryType.toLowerCase()
+          : typeof rec.registry_name === 'string'
+            ? rec.registry_name.toLowerCase()
+            : '';
+      const identifier =
+        typeof rec.identifier === 'string'
+          ? rec.identifier.trim()
+          : typeof rec.name === 'string'
+            ? rec.name.trim()
+            : '';
       if (!identifier) continue;
       if (regType === 'npm') {
         return {
@@ -344,11 +384,11 @@ function deduplicateRegistryCandidates(candidates: readonly NormalizedCandidate[
     }
     // Prefer official isLatest flag, then higher SemVer, then newer timestamp.
     const replace =
-      (cand.isLatest && !existing.isLatest)
-      || (cand.isLatest === existing.isLatest && compareSemverDesc(cand.entry.version, existing.entry.version) < 0)
-      || (cand.isLatest === existing.isLatest
-        && compareSemverDesc(cand.entry.version, existing.entry.version) === 0
-        && cand.updatedAtMs > existing.updatedAtMs);
+      (cand.isLatest && !existing.isLatest) ||
+      (cand.isLatest === existing.isLatest && compareSemverDesc(cand.entry.version, existing.entry.version) < 0) ||
+      (cand.isLatest === existing.isLatest &&
+        compareSemverDesc(cand.entry.version, existing.entry.version) === 0 &&
+        cand.updatedAtMs > existing.updatedAtMs);
     if (replace) bestById.set(cand.entry.id, cand);
   }
   return [...bestById.values()].map((c) => c.entry);

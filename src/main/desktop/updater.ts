@@ -483,7 +483,7 @@ export function createUpdateService(options: UpdateServiceOptions) {
       return { triggered: false, blockReason };
     }
     const res = await installAndRestart({ unattended: true });
-    return { triggered: res.started, blockReason: res.started ? null : res.reason ?? 'blocked' };
+    return { triggered: res.started, blockReason: res.started ? null : (res.reason ?? 'blocked') };
   }
 
   function startBackgroundPolling(): void {
@@ -567,9 +567,7 @@ export function createUpdateService(options: UpdateServiceOptions) {
     'updates.installAndRestart': (input) => installAndRestart(input),
     'updates.openReleasePage': async () => {
       const target =
-        requiredUpdate?.installUrl ??
-        availableRelease?.releaseUrl ??
-        `https://github.com/${githubRepo}/releases`;
+        requiredUpdate?.installUrl ?? availableRelease?.releaseUrl ?? `https://github.com/${githubRepo}/releases`;
       const parsed = new URL(target);
       if (parsed.protocol !== 'https:') throw new HostError('LINK_NOT_ALLOWED');
       await options.openExternalUrl(parsed.href);

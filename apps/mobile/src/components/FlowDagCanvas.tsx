@@ -1,13 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import {
-  PanResponder,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  Text,
-  View,
-  type LayoutChangeEvent,
-} from 'react-native';
+import { PanResponder, Pressable, ScrollView, StyleSheet, Text, View, type LayoutChangeEvent } from 'react-native';
 import Svg, { Path } from 'react-native-svg';
 import {
   FLOW_NODE_HEIGHT,
@@ -318,11 +310,7 @@ export const FlowDagCanvas = React.memo(function FlowDagCanvas(props: {
             top: 0,
             width: bounds.width,
             height: bounds.height,
-            transform: [
-              { translateX: camera.x },
-              { translateY: camera.y },
-              { scale: camera.scale },
-            ],
+            transform: [{ translateX: camera.x }, { translateY: camera.y }, { scale: camera.scale }],
             transformOrigin: 'left top',
           }}
         >
@@ -364,13 +352,23 @@ export const FlowDagCanvas = React.memo(function FlowDagCanvas(props: {
             .map(({ edge, isLoop, geom }) => {
               const label = isLoop
                 ? edge.branch === 'yes'
-                  ? zh ? '是 · 循环' : 'Yes · Loop'
+                  ? zh
+                    ? '是 · 循环'
+                    : 'Yes · Loop'
                   : edge.branch === 'no'
-                    ? zh ? '否 · 循环' : 'No · Loop'
-                    : zh ? '循环' : 'Loop'
+                    ? zh
+                      ? '否 · 循环'
+                      : 'No · Loop'
+                    : zh
+                      ? '循环'
+                      : 'Loop'
                 : edge.branch === 'yes'
-                  ? zh ? '是' : 'Yes'
-                  : zh ? '否' : 'No';
+                  ? zh
+                    ? '是'
+                    : 'Yes'
+                  : zh
+                    ? '否'
+                    : 'No';
               const fg =
                 edge.branch === 'yes'
                   ? theme.colors.successFg
@@ -487,10 +485,7 @@ export const FlowDagCanvas = React.memo(function FlowDagCanvas(props: {
                   ) : null}
                 </View>
 
-                <Text
-                  style={{ color: theme.colors.muted, fontSize: 12, lineHeight: 17 }}
-                  numberOfLines={2}
-                >
+                <Text style={{ color: theme.colors.muted, fontSize: 12, lineHeight: 17 }} numberOfLines={2}>
                   {previewText || (zh ? '点击配置步骤说明' : 'Tap to configure step')}
                 </Text>
 
@@ -546,9 +541,7 @@ export const FlowDagCanvas = React.memo(function FlowDagCanvas(props: {
 
           {props.canEdit && props.onTidy ? (
             <Pressable disabled={props.busy} onPress={props.onTidy} style={styles.toolBtn}>
-              <Text style={{ color: theme.colors.text, fontSize: 12, fontWeight: '500' }}>
-                {zh ? '整理' : 'Tidy'}
-              </Text>
+              <Text style={{ color: theme.colors.text, fontSize: 12, fontWeight: '500' }}>{zh ? '整理' : 'Tidy'}</Text>
             </Pressable>
           ) : null}
 
@@ -562,9 +555,7 @@ export const FlowDagCanvas = React.memo(function FlowDagCanvas(props: {
             <Text style={{ color: theme.colors.text, fontSize: 13, fontWeight: '600' }}>+</Text>
           </Pressable>
           <Pressable onPress={() => fitToView()} style={styles.toolBtn}>
-            <Text style={{ color: theme.colors.text, fontSize: 12, fontWeight: '500' }}>
-              {zh ? '适配' : 'Fit'}
-            </Text>
+            <Text style={{ color: theme.colors.text, fontSize: 12, fontWeight: '500' }}>{zh ? '适配' : 'Fit'}</Text>
           </Pressable>
 
           {props.canEdit && props.onTogglePaused ? (

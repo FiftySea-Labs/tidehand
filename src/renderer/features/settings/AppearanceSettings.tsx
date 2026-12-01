@@ -108,9 +108,7 @@ export function AppearanceSettings() {
   };
 
   const themeLabel = (item: ThemePresetSummary) =>
-    item.builtin && isBuiltinThemePresetId(item.id)
-      ? presetLabels[item.id]()
-      : (item.name ?? item.id);
+    item.builtin && isBuiltinThemePresetId(item.id) ? presetLabels[item.id]() : (item.name ?? item.id);
 
   const activeThemeSummary = () =>
     appearance.themes().find((item) => item.id === pref().themeId) ?? appearance.themes()[0];
@@ -120,9 +118,10 @@ export function AppearanceSettings() {
   const makeThumb = (targetScheme: 'light' | 'dark'): ModeThumbnailPalette => {
     const summary = activeThemeSummary();
     const preview = summary?.preview[targetScheme];
-    const overrideAction = pref().accent === 'theme'
-      ? (preview?.action ?? ACCENT_PALETTES[activeAccentId()][targetScheme].action)
-      : ACCENT_PALETTES[pref().accent as Exclude<AccentPresetId, 'theme'>][targetScheme].action;
+    const overrideAction =
+      pref().accent === 'theme'
+        ? (preview?.action ?? ACCENT_PALETTES[activeAccentId()][targetScheme].action)
+        : ACCENT_PALETTES[pref().accent as Exclude<AccentPresetId, 'theme'>][targetScheme].action;
     if (preview) {
       return {
         surface: preview.surface,
@@ -157,53 +156,59 @@ export function AppearanceSettings() {
     appearance.update({ mode: next });
   }
 
-  const fontSizeItems = () => FONT_SIZE_PRESETS.map((value: FontSizePreset) => ({
-    value,
-    label: value === 'small'
-      ? tr('Small', '小')
-      : value === 'default'
-        ? tr('Default', '标准')
-        : value === 'large'
-          ? tr('Large', '大')
-          : tr('Extra large', '超大'),
-  }));
+  const fontSizeItems = () =>
+    FONT_SIZE_PRESETS.map((value: FontSizePreset) => ({
+      value,
+      label:
+        value === 'small'
+          ? tr('Small', '小')
+          : value === 'default'
+            ? tr('Default', '标准')
+            : value === 'large'
+              ? tr('Large', '大')
+              : tr('Extra large', '超大'),
+    }));
 
-  const densityItems = () => DENSITY_PRESETS.map((value: DensityPreset) => ({
-    value,
-    label: value === 'compact'
-      ? tr('Compact', '紧凑')
-      : value === 'comfortable'
-        ? tr('Standard', '标准')
-        : tr('Spacious', '舒展'),
-  }));
+  const densityItems = () =>
+    DENSITY_PRESETS.map((value: DensityPreset) => ({
+      value,
+      label:
+        value === 'compact'
+          ? tr('Compact', '紧凑')
+          : value === 'comfortable'
+            ? tr('Standard', '标准')
+            : tr('Spacious', '舒展'),
+    }));
 
-  const chatWidthItems = () => CHAT_WIDTH_PRESETS.map((value: ChatWidthPreset) => ({
-    value,
-    label: value === 'standard' ? tr('Standard', '标准') : tr('Wide', '宽屏'),
-  }));
+  const chatWidthItems = () =>
+    CHAT_WIDTH_PRESETS.map((value: ChatWidthPreset) => ({
+      value,
+      label: value === 'standard' ? tr('Standard', '标准') : tr('Wide', '宽屏'),
+    }));
 
-  const chatStyleItems = () => CHAT_STYLE_PRESETS.map((value: ChatStylePreset) => ({
-    value,
-    label: value === 'bubble' ? tr('Bubble', '气泡') : tr('Document', '文档流'),
-  }));
+  const chatStyleItems = () =>
+    CHAT_STYLE_PRESETS.map((value: ChatStylePreset) => ({
+      value,
+      label: value === 'bubble' ? tr('Bubble', '气泡') : tr('Document', '文档流'),
+    }));
 
-  const contrastItems = () => CONTRAST_MODES.map((value: ContrastMode) => ({
-    value,
-    label: value === 'auto'
-      ? tr('System', '跟随系统')
-      : value === 'standard'
-        ? tr('Standard', '标准')
-        : tr('Enhanced', '增强'),
-  }));
+  const contrastItems = () =>
+    CONTRAST_MODES.map((value: ContrastMode) => ({
+      value,
+      label:
+        value === 'auto'
+          ? tr('System', '跟随系统')
+          : value === 'standard'
+            ? tr('Standard', '标准')
+            : tr('Enhanced', '增强'),
+    }));
 
-  const motionItems = () => MOTION_MODES.map((value: MotionMode) => ({
-    value,
-    label: value === 'auto'
-      ? tr('System', '跟随系统')
-      : value === 'reduce'
-        ? tr('Reduce', '开启')
-        : tr('Normal', '关闭'),
-  }));
+  const motionItems = () =>
+    MOTION_MODES.map((value: MotionMode) => ({
+      value,
+      label:
+        value === 'auto' ? tr('System', '跟随系统') : value === 'reduce' ? tr('Reduce', '开启') : tr('Normal', '关闭'),
+    }));
 
   const defaultAccentSwatch = () => {
     const summary = activeThemeSummary();
@@ -223,12 +228,13 @@ export function AppearanceSettings() {
         const strippedCount = result.strippedProtectedKeys?.length ?? 0;
         setNotice({
           tone: 'info',
-          text: strippedCount > 0
-            ? tr(
-                `Imported "${result.name}" (${strippedCount} protected status tokens kept by host).`,
-                `已导入「${result.name}」（已按语义豁免保留 ${strippedCount} 项状态色）。`,
-              )
-            : tr(`Imported "${result.name}".`, `已导入并应用「${result.name}」。`),
+          text:
+            strippedCount > 0
+              ? tr(
+                  `Imported "${result.name}" (${strippedCount} protected status tokens kept by host).`,
+                  `已导入「${result.name}」（已按语义豁免保留 ${strippedCount} 项状态色）。`,
+                )
+              : tr(`Imported "${result.name}".`, `已导入并应用「${result.name}」。`),
         });
         return;
       }
@@ -320,19 +326,15 @@ export function AppearanceSettings() {
           <div class="preview-nav-item">{t('atlas')}</div>
         </div>
         <div class="preview-stage">
-          <div class="preview-msg-user">
-            {tr('Summarize the theme tokens', '整理一下主题语义变量')}
-          </div>
+          <div class="preview-msg-user">{tr('Summarize the theme tokens', '整理一下主题语义变量')}</div>
           <div class={['preview-msg-bot', { 'is-document': pref().chatStyle === 'document' }]}>
             <p class="preview-msg-copy">
               {tr('Status colors stay independent from ', '状态语义色与强调色保持独立，代码使用 ')}
               <code>--syntax-*</code>
             </p>
             <div class="preview-code-line">
-              <span class="preview-syn-kwd">const</span>{' '}
-              <span class="preview-syn-fn">contrast</span> ={' '}
-              <span class="preview-syn-num">4.5</span>;{' '}
-              <span class="preview-syn-str">&apos;wcag-aa&apos;</span>
+              <span class="preview-syn-kwd">const</span> <span class="preview-syn-fn">contrast</span> ={' '}
+              <span class="preview-syn-num">4.5</span>; <span class="preview-syn-str">&apos;wcag-aa&apos;</span>
             </div>
           </div>
           <div class="preview-footer-row">
@@ -380,34 +382,36 @@ export function AppearanceSettings() {
             aria-label={tr('Appearance mode', '外观模式')}
             aria-disabled={lockedScheme() ? 'true' : undefined}
           >
-            <For each={orderedModes}>{(mode, index) => {
-              const selected = () => lockedScheme() ? lockedScheme() === mode : pref().mode === mode;
-              return (
-                <button
-                  type="button"
-                  role="radio"
-                  class="mode-thumb-btn"
-                  data-mode={mode}
-                  disabled={lockedScheme() !== null}
-                  aria-checked={selected() ? 'true' : 'false'}
-                  tabindex={selected() ? 0 : -1}
-                  onClick={() => appearance.update({ mode })}
-                  onKeyDown={(e) => handleModeKeyDown(e, index())}
-                >
-                  <span class="mode-thumb-frame">
-                    <span class="mode-thumb-inner">
-                      <ModeThumbnail palette={mode === 'dark' ? darkThumb() : lightThumb()} />
-                      <Show when={mode === 'auto'}>
-                        <span class="mode-thumb-split">
-                          <ModeThumbnail palette={darkThumb()} />
-                        </span>
-                      </Show>
+            <For each={orderedModes}>
+              {(mode, index) => {
+                const selected = () => (lockedScheme() ? lockedScheme() === mode : pref().mode === mode);
+                return (
+                  <button
+                    type="button"
+                    role="radio"
+                    class="mode-thumb-btn"
+                    data-mode={mode}
+                    disabled={lockedScheme() !== null}
+                    aria-checked={selected() ? 'true' : 'false'}
+                    tabindex={selected() ? 0 : -1}
+                    onClick={() => appearance.update({ mode })}
+                    onKeyDown={(e) => handleModeKeyDown(e, index())}
+                  >
+                    <span class="mode-thumb-frame">
+                      <span class="mode-thumb-inner">
+                        <ModeThumbnail palette={mode === 'dark' ? darkThumb() : lightThumb()} />
+                        <Show when={mode === 'auto'}>
+                          <span class="mode-thumb-split">
+                            <ModeThumbnail palette={darkThumb()} />
+                          </span>
+                        </Show>
+                      </span>
                     </span>
-                  </span>
-                  <span class="mode-thumb-label">{modeLabels[mode]()}</span>
-                </button>
-              );
-            }}</For>
+                    <span class="mode-thumb-label">{modeLabels[mode]()}</span>
+                  </button>
+                );
+              }}
+            </For>
           </div>
         </div>
 
@@ -415,49 +419,50 @@ export function AppearanceSettings() {
         <div class="setting-row appearance-preset-row">
           <span>{tr('Color theme', '配色主题')}</span>
           <div class="theme-preset-grid" role="radiogroup" aria-label={tr('Color theme', '配色主题')}>
-            <For each={appearance.themes()}>{(item) => {
-              const selected = () => pref().themeId === item.id;
-              const palette = () => item.preview[scheme()];
-              const singleOnly = () =>
-                item.supportedSchemes.length === 1 ? item.supportedSchemes[0] : null;
-              return (
-                <div class="theme-preset-wrap">
-                  <button
-                    type="button"
-                    role="radio"
-                    class="theme-preset-pill"
-                    data-preset-id={item.id}
-                    aria-checked={selected() ? 'true' : 'false'}
-                    onClick={() => appearance.update({ themeId: item.id })}
-                  >
-                    <span class="theme-preset-swatch" aria-hidden="true">
-                      <span style={{ background: palette().sidebar }} />
-                      <span style={{ background: palette().surface }} />
-                      <span style={{ background: palette().action }} />
-                    </span>
-                    <span>{themeLabel(item)}</span>
-                    <Show when={singleOnly()}>
-                      {(only) => (
-                        <span class="theme-variant-tag">
-                          {only() === 'dark' ? tr('Dark', '仅深') : tr('Light', '仅浅')}
-                        </span>
-                      )}
-                    </Show>
-                  </button>
-                  <Show when={!item.builtin}>
+            <For each={appearance.themes()}>
+              {(item) => {
+                const selected = () => pref().themeId === item.id;
+                const palette = () => item.preview[scheme()];
+                const singleOnly = () => (item.supportedSchemes.length === 1 ? item.supportedSchemes[0] : null);
+                return (
+                  <div class="theme-preset-wrap">
                     <button
                       type="button"
-                      class="theme-delete-btn row-secondary"
-                      aria-label={tr(`Remove ${themeLabel(item)}`, `移除 ${themeLabel(item)}`)}
-                      title={tr('Remove theme', '移除主题')}
-                      onClick={() => void handleDeleteCustom(item)}
+                      role="radio"
+                      class="theme-preset-pill"
+                      data-preset-id={item.id}
+                      aria-checked={selected() ? 'true' : 'false'}
+                      onClick={() => appearance.update({ themeId: item.id })}
                     >
-                      <Icon name="close" />
+                      <span class="theme-preset-swatch" aria-hidden="true">
+                        <span style={{ background: palette().sidebar }} />
+                        <span style={{ background: palette().surface }} />
+                        <span style={{ background: palette().action }} />
+                      </span>
+                      <span>{themeLabel(item)}</span>
+                      <Show when={singleOnly()}>
+                        {(only) => (
+                          <span class="theme-variant-tag">
+                            {only() === 'dark' ? tr('Dark', '仅深') : tr('Light', '仅浅')}
+                          </span>
+                        )}
+                      </Show>
                     </button>
-                  </Show>
-                </div>
-              );
-            }}</For>
+                    <Show when={!item.builtin}>
+                      <button
+                        type="button"
+                        class="theme-delete-btn row-secondary"
+                        aria-label={tr(`Remove ${themeLabel(item)}`, `移除 ${themeLabel(item)}`)}
+                        title={tr('Remove theme', '移除主题')}
+                        onClick={() => void handleDeleteCustom(item)}
+                      >
+                        <Icon name="close" />
+                      </button>
+                    </Show>
+                  </div>
+                );
+              }}
+            </For>
           </div>
         </div>
 
@@ -465,43 +470,41 @@ export function AppearanceSettings() {
         <div class="setting-row appearance-accent-row">
           <span>{tr('Accent color', '强调色')}</span>
           <div class="accent-picker" role="radiogroup" aria-label={tr('Accent color', '强调色')}>
-            <For each={ACCENT_PRESET_IDS}>{(accentId) => {
-              const selected = () => pref().accent === accentId;
-              const color = () => accentId === 'theme'
-                ? defaultAccentSwatch()
-                : ACCENT_PALETTES[accentId][scheme()].swatch;
-              return (
-                <button
-                  type="button"
-                  role="radio"
-                  class="accent-pill"
-                  data-accent-id={accentId}
-                  aria-checked={selected() ? 'true' : 'false'}
-                  aria-label={accentLabels[accentId]()}
-                  title={accentLabels[accentId]()}
-                  onClick={() => appearance.update({ accent: accentId })}
-                >
-                  <span class="accent-dot" style={{ background: color() }}>
-                    <Show when={selected()}>
-                      <Icon name="check" />
+            <For each={ACCENT_PRESET_IDS}>
+              {(accentId) => {
+                const selected = () => pref().accent === accentId;
+                const color = () =>
+                  accentId === 'theme' ? defaultAccentSwatch() : ACCENT_PALETTES[accentId][scheme()].swatch;
+                return (
+                  <button
+                    type="button"
+                    role="radio"
+                    class="accent-pill"
+                    data-accent-id={accentId}
+                    aria-checked={selected() ? 'true' : 'false'}
+                    aria-label={accentLabels[accentId]()}
+                    title={accentLabels[accentId]()}
+                    onClick={() => appearance.update({ accent: accentId })}
+                  >
+                    <span class="accent-dot" style={{ background: color() }}>
+                      <Show when={selected()}>
+                        <Icon name="check" />
+                      </Show>
+                    </span>
+                    <Show when={accentId === 'theme'}>
+                      <span class="accent-pill-label">{accentLabels[accentId]()}</span>
                     </Show>
-                  </span>
-                  <Show when={accentId === 'theme'}>
-                    <span class="accent-pill-label">{accentLabels[accentId]()}</span>
-                  </Show>
-                </button>
-              );
-            }}</For>
+                  </button>
+                );
+              }}
+            </For>
           </div>
         </div>
 
         {/* App icon selector */}
         <div class="setting-row appearance-icon-row">
           <span>{tr('App icon', '应用图标')}</span>
-          <AppIconPicker
-            value={pref().appIcon}
-            onChange={(appIcon) => appearance.update({ appIcon })}
-          />
+          <AppIconPicker value={pref().appIcon} onChange={(appIcon) => appearance.update({ appIcon })} />
         </div>
 
         <h3>{tr('Typography & layout', '排版与布局')}</h3>
@@ -535,9 +538,7 @@ export function AppearanceSettings() {
             onChange={(e) => appearance.update({ interfaceFont: e.currentTarget.value || null })}
           >
             <option value="">{tr('Geist (Default)', 'Geist（默认）')}</option>
-            <For each={appearance.fonts().interfaceFonts}>{(font) => (
-              <option value={font}>{font}</option>
-            )}</For>
+            <For each={appearance.fonts().interfaceFonts}>{(font) => <option value={font}>{font}</option>}</For>
           </select>
         </div>
 
@@ -553,9 +554,7 @@ export function AppearanceSettings() {
             onChange={(e) => appearance.update({ codeFont: e.currentTarget.value || null })}
           >
             <option value="">{tr('System monospace (Default)', '系统等宽（默认）')}</option>
-            <For each={appearance.fonts().codeFonts}>{(font) => (
-              <option value={font}>{font}</option>
-            )}</For>
+            <For each={appearance.fonts().codeFonts}>{(font) => <option value={font}>{font}</option>}</For>
           </select>
         </div>
 
@@ -636,10 +635,7 @@ export function AppearanceSettings() {
       {/* Contrast guardrail review modal when imported JSON fails WCAG AA */}
       <Show when={pendingReview()}>
         {(review) => (
-          <Modal
-            title={tr('Contrast check needed', '主题对比度未达标')}
-            onClose={() => setPendingReview(undefined)}
-          >
+          <Modal title={tr('Contrast check needed', '主题对比度未达标')} onClose={() => setPendingReview(undefined)}>
             <div class="contrast-review-modal">
               <p>
                 {tr(
@@ -648,14 +644,16 @@ export function AppearanceSettings() {
                 )}
               </p>
               <ul class="contrast-issue-list">
-                <For each={review().issues}>{(issue) => (
-                  <li class="contrast-issue-row">
-                    <span>{`${issue.variant} · ${issue.pair}`}</span>
-                    <span class={issue.severity === 'error' ? 'status-chip warn' : 'status-chip'}>
-                      {`${issue.actualRatio}:1 / ≥${issue.requiredRatio}:1`}
-                    </span>
-                  </li>
-                )}</For>
+                <For each={review().issues}>
+                  {(issue) => (
+                    <li class="contrast-issue-row">
+                      <span>{`${issue.variant} · ${issue.pair}`}</span>
+                      <span class={issue.severity === 'error' ? 'status-chip warn' : 'status-chip'}>
+                        {`${issue.actualRatio}:1 / ≥${issue.requiredRatio}:1`}
+                      </span>
+                    </li>
+                  )}
+                </For>
               </ul>
               <Show when={review().strippedProtectedKeys.length > 0}>
                 <p class="muted">

@@ -38,144 +38,181 @@ export function EntitySchedules(props: { owner: ObjectRef; archived: boolean }) 
 
   const occurrences = createHostQuery<Occurrence[]>(
     'schedules.occurrences',
-    () => expandedId() ? { scheduleId: expandedId(), limit: 5 } : undefined,
+    () => (expandedId() ? { scheduleId: expandedId(), limit: 5 } : undefined),
     true,
   );
 
   function toggleEnabled(rule: Schedule, checked: boolean) {
-    void action.execute(() => invoke('schedules.setEnabled', {
-      id: rule.id,
-      expectedVersion: rule.version,
-      enabled: checked,
-    }), refreshHostViews);
+    void action.execute(
+      () =>
+        invoke('schedules.setEnabled', {
+          id: rule.id,
+          expectedVersion: rule.version,
+          enabled: checked,
+        }),
+      refreshHostViews,
+    );
   }
 
   function runNow(rule: Schedule) {
-    void action.execute(() => invoke('schedules.runNow', {
-      id: rule.id,
-      expectedVersion: rule.version,
-      requestId: requestId(),
-    }), refreshHostViews);
+    void action.execute(
+      () =>
+        invoke('schedules.runNow', {
+          id: rule.id,
+          expectedVersion: rule.version,
+          requestId: requestId(),
+        }),
+      refreshHostViews,
+    );
   }
 
-  return <>
-    <section class="detail-section">
-      <div class="detail-section-head">
-        <h3>{t('schedules')}</h3>
-        <Show when={!props.archived}>
-          <IconButton icon="plus" label={t('newSchedule')} onClick={() => setCreating(true)} />
-        </Show>
-      </div>
-      <Loading active={schedules.loading()} />
-      <ErrorNotice error={schedules.error() ?? action.error()} onRetry={schedules.refresh} />
-      <div class="inspector-group">
-        <Show when={related().length} fallback={<Show when={schedules.data()}><p class="inspector-group-empty">{t('noSchedules')}</p></Show>}>
-          <For each={related()}>{(rule) => {
-            const isOpen = () => expandedId() === rule.id;
-            return (
-              <div class="entity-schedule-card">
-                <div class="inspector-group-row">
-                  <button
-                    type="button"
-                    class="entity-schedule-main"
-                    onClick={() => setExpandedId(isOpen() ? undefined : rule.id)}
-                  >
-                    <Icon name="calendar" />
-                    <span class="entry-copy">
-                      <strong class="live-wrap">{rule.name}</strong>
-                      <span class="muted">{formatScheduleHuman(rule, language())}</span>
-                      <Show when={rule.enabled && rule.nextAt}>
-                        <span class="muted entity-schedule-next">
-                          {tr('Next', '下次')} {timestamp(rule.nextAt, language(), rule.timeZone)}
+  return (
+    <>
+      <section class="detail-section">
+        <div class="detail-section-head">
+          <h3>{t('schedules')}</h3>
+          <Show when={!props.archived}>
+            <IconButton icon="plus" label={t('newSchedule')} onClick={() => setCreating(true)} />
+          </Show>
+        </div>
+        <Loading active={schedules.loading()} />
+        <ErrorNotice error={schedules.error() ?? action.error()} onRetry={schedules.refresh} />
+        <div class="inspector-group">
+          <Show
+            when={related().length}
+            fallback={
+              <Show when={schedules.data()}>
+                <p class="inspector-group-empty">{t('noSchedules')}</p>
+              </Show>
+            }
+          >
+            <For each={related()}>
+              {(rule) => {
+                const isOpen = () => expandedId() === rule.id;
+                return (
+                  <div class="entity-schedule-card">
+                    <div class="inspector-group-row">
+                      <button
+                        type="button"
+                        class="entity-schedule-main"
+                        onClick={() => setExpandedId(isOpen() ? undefined : rule.id)}
+                      >
+                        <Icon name="calendar" />
+                        <span class="entry-copy">
+                          <strong class="live-wrap">{rule.name}</strong>
+                          <span class="muted">{formatScheduleHuman(rule, language())}</span>
+                          <Show when={rule.enabled && rule.nextAt}>
+                            <span class="muted entity-schedule-next">
+                              {tr('Next', '下次')} {timestamp(rule.nextAt, language(), rule.timeZone)}
+                            </span>
+                          </Show>
                         </span>
-                      </Show>
-                    </span>
-                  </button>
-                  <div class="inspector-inline-actions">
-                    <Show when={!props.archived}>
-                      <button
-                        type="button"
-                        class="mini-icon-btn"
-                        title={tr('Run trial now', '立即试跑')}
-                        disabled={action.pending()}
-                        onClick={() => runNow(rule)}
-                      >
-                        <Icon name="play" />
                       </button>
-                      <button
-                        type="button"
-                        class="mini-icon-btn"
-                        title={t('edit')}
-                        onClick={() => setEditing(rule)}
-                      >
-                        <Icon name="edit" />
-                      </button>
-                    </Show>
-                    <SwitchControl
-                      label={rule.name}
-                      checked={rule.enabled}
-                      disabled={props.archived || action.pending()}
-                      onChange={(checked) => toggleEnabled(rule, checked)}
-                    />
-                  </div>
-                </div>
-                <Show when={isOpen()}>
-                  <div class="entity-schedule-history">
-                    <div class="entity-schedule-history-head">
-                      <span class="muted">{tr('Recent triggers', '最近触发记录')}</span>
-                      <a class="text-link" href={href(`schedules/${rule.id}`)}>{tr('Full log', '完整记录')}</a>
+                      <div class="inspector-inline-actions">
+                        <Show when={!props.archived}>
+                          <button
+                            type="button"
+                            class="mini-icon-btn"
+                            title={tr('Run trial now', '立即试跑')}
+                            disabled={action.pending()}
+                            onClick={() => runNow(rule)}
+                          >
+                            <Icon name="play" />
+                          </button>
+                          <button
+                            type="button"
+                            class="mini-icon-btn"
+                            title={t('edit')}
+                            onClick={() => setEditing(rule)}
+                          >
+                            <Icon name="edit" />
+                          </button>
+                        </Show>
+                        <SwitchControl
+                          label={rule.name}
+                          checked={rule.enabled}
+                          disabled={props.archived || action.pending()}
+                          onChange={(checked) => toggleEnabled(rule, checked)}
+                        />
+                      </div>
                     </div>
-                    <Loading active={occurrences.loading()} />
-                    <Show
-                      when={(occurrences.data()?.length ?? 0) > 0}
-                      fallback={<Show when={!occurrences.loading()}><span class="muted">{tr('No triggers yet', '暂无触发记录')}</span></Show>}
-                    >
-                      <ul class="entity-occ-list">
-                        <For each={occurrences.data()}>{(occ) => (
-                          <li class="entity-occ-row">
-                            <Status value={occ.status} />
-                            <span class="muted">{occ.nominalLocal.replace('T', ' ')}</span>
-                            <Show when={occ.runId}>
-                              <a class="text-link" href={href(`runs/${occ.runId}`)}>{tr('Run', '运行')}</a>
+                    <Show when={isOpen()}>
+                      <div class="entity-schedule-history">
+                        <div class="entity-schedule-history-head">
+                          <span class="muted">{tr('Recent triggers', '最近触发记录')}</span>
+                          <a class="text-link" href={href(`schedules/${rule.id}`)}>
+                            {tr('Full log', '完整记录')}
+                          </a>
+                        </div>
+                        <Loading active={occurrences.loading()} />
+                        <Show
+                          when={(occurrences.data()?.length ?? 0) > 0}
+                          fallback={
+                            <Show when={!occurrences.loading()}>
+                              <span class="muted">{tr('No triggers yet', '暂无触发记录')}</span>
                             </Show>
-                            <Show when={!occ.runId && occ.reason}>
-                              <span class="muted">{occ.reason}</span>
-                            </Show>
-                          </li>
-                        )}</For>
-                      </ul>
+                          }
+                        >
+                          <ul class="entity-occ-list">
+                            <For each={occurrences.data()}>
+                              {(occ) => (
+                                <li class="entity-occ-row">
+                                  <Status value={occ.status} />
+                                  <span class="muted">{occ.nominalLocal.replace('T', ' ')}</span>
+                                  <Show when={occ.runId}>
+                                    <a class="text-link" href={href(`runs/${occ.runId}`)}>
+                                      {tr('Run', '运行')}
+                                    </a>
+                                  </Show>
+                                  <Show when={!occ.runId && occ.reason}>
+                                    <span class="muted">{occ.reason}</span>
+                                  </Show>
+                                </li>
+                              )}
+                            </For>
+                          </ul>
+                        </Show>
+                      </div>
                     </Show>
                   </div>
-                </Show>
-              </div>
-            );
-          }}</For>
-        </Show>
-      </div>
-    </section>
+                );
+              }}
+            </For>
+          </Show>
+        </div>
+      </section>
 
-    <Show when={creating()}>
-      <Modal title={t('newSchedule')} class="modal-wide" onClose={() => setCreating(false)}>
-        <ScheduleEditor
-          bots={bots.data() ?? []}
-          flows={flows.data() ?? []}
-          owner={props.owner}
-          lockOwner
-          onSave={() => { setCreating(false); refreshHostViews(); }}
-        />
-      </Modal>
-    </Show>
+      <Show when={creating()}>
+        <Modal title={t('newSchedule')} class="modal-wide" onClose={() => setCreating(false)}>
+          <ScheduleEditor
+            bots={bots.data() ?? []}
+            flows={flows.data() ?? []}
+            owner={props.owner}
+            lockOwner
+            onSave={() => {
+              setCreating(false);
+              refreshHostViews();
+            }}
+          />
+        </Modal>
+      </Show>
 
-    <Show when={editing()} keyed>{(rule) => (
-      <Modal title={t('edit')} class="modal-wide" onClose={() => setEditing(undefined)}>
-        <ScheduleEditor
-          bots={bots.data() ?? []}
-          flows={flows.data() ?? []}
-          existing={rule}
-          lockOwner
-          onSave={() => { setEditing(undefined); refreshHostViews(); }}
-        />
-      </Modal>
-    )}</Show>
-  </>;
+      <Show when={editing()} keyed>
+        {(rule) => (
+          <Modal title={t('edit')} class="modal-wide" onClose={() => setEditing(undefined)}>
+            <ScheduleEditor
+              bots={bots.data() ?? []}
+              flows={flows.data() ?? []}
+              existing={rule}
+              lockOwner
+              onSave={() => {
+                setEditing(undefined);
+                refreshHostViews();
+              }}
+            />
+          </Modal>
+        )}
+      </Show>
+    </>
+  );
 }

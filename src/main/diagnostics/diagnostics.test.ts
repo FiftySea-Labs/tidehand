@@ -28,7 +28,7 @@ import { BoundedLogWriter } from './writer';
 function createMemoryStore(initial: Record<string, Item[]> = {}): Store {
   const tables = new Map<string, Map<string, Item>>();
   for (const [table, items] of Object.entries(initial)) {
-    tables.set(table, new Map(items.map(item => [item.id, item])));
+    tables.set(table, new Map(items.map((item) => [item.id, item])));
   }
   return {
     get<T extends Item>(table: string, id: string): T | undefined {
@@ -119,7 +119,10 @@ test('redact engine scrubs credentials, headers, truncated PEMs, emails, paths, 
 });
 
 test('error-ref produces stable categorized references and structured redacted diagnostics', () => {
-  const protoErr = new HostError('MODEL_PROTOCOL_ERROR', { protocolCode: -32600, protocolMessage: 'bad request sk-1234567890abcdefghij' });
+  const protoErr = new HostError('MODEL_PROTOCOL_ERROR', {
+    protocolCode: -32600,
+    protocolMessage: 'bad request sk-1234567890abcdefghij',
+  });
   equal(buildErrorRef(protoErr, 'codex'), 'codex/PROTO_-32600');
 
   const mcpErr = new HostError('MCP_PROTOCOL_ERROR', { jsonrpcCode: -32602 });
@@ -139,7 +142,7 @@ test('error-ref produces stable categorized references and structured redacted d
 test('stderr diagnostic stream strips ANSI, reassembles multi-line JSON, redacts secrets, and keeps rolling ring', () => {
   const emitted: string[] = [];
   const stream = createDiagnosticStream({
-    emit: line => emitted.push(line),
+    emit: (line) => emitted.push(line),
     ringSize: 5,
   });
   stream.push('\u001b[31mError:\u001b[0m bad token sk-1234567890abcdefghij\n');
@@ -166,7 +169,11 @@ test('BoundedLogWriter rolls over by size, tracks backpressure, cleans up expire
     const modelLog = logger.createLogger('models:codex');
     const appLog = logger.createLogger('ipc');
     for (let i = 0; i < 12; i++) {
-      modelLog.info(`step ${i} payload ${'x'.repeat(30)}`, { i }, { runId: 'run-alpha', errRef: i === 11 ? 'codex/PROTO_-32600' : undefined });
+      modelLog.info(
+        `step ${i} payload ${'x'.repeat(30)}`,
+        { i },
+        { runId: 'run-alpha', errRef: i === 11 ? 'codex/PROTO_-32600' : undefined },
+      );
     }
     appLog.warn('slow ipc', { durationMs: 410 }, { reqId: 'req-1' });
     logger.ingestRendererLogs([{ level: 'error', scope: 'error-boundary', msg: 'UI crash' }]);
@@ -174,8 +181,14 @@ test('BoundedLogWriter rolls over by size, tracks backpressure, cleans up expire
     await logger.close();
 
     const files = writer.listFiles();
-    ok(files.some(f => f.stream === 'runtime' && f.part >= 1), 'expected size rollover part >= 1');
-    ok(files.some(f => f.stream === 'app'), 'expected app stream file');
+    ok(
+      files.some((f) => f.stream === 'runtime' && f.part >= 1),
+      'expected size rollover part >= 1',
+    );
+    ok(
+      files.some((f) => f.stream === 'app'),
+      'expected app stream file',
+    );
 
     // Tail filtering works across stream, level, and runId.
     const runtimeTail = logger.tail({ stream: 'runtime', runId: 'run-alpha' });
@@ -205,28 +218,74 @@ test('RunMarkerStore classifies clean, abnormal crash, sleep reboot, and incompl
   const dir = mkdtempSync(join(tmpdir(), 'tidehand-diag-markers-'));
   try {
     const t0 = Date.parse('2026-11-27T10:00:00.000Z');
-    writeFileSync(join(dir, 'run-1001.json'), JSON.stringify({
-      v: 1, pid: 1001, version: '0.1.0', startedAt: new Date(t0).toISOString(), startedAtMs: t0,
-      heartbeatAt: new Date(t0 + 60_000).toISOString(), heartbeatAtMs: t0 + 60_000, state: 'exited', exitCode: 0,
-    }));
-    writeFileSync(join(dir, 'run-1002.json'), JSON.stringify({
-      v: 1, pid: 1002, version: '0.1.0', startedAt: new Date(t0).toISOString(), startedAtMs: t0,
-      heartbeatAt: new Date(t0 + 120_000).toISOString(), heartbeatAtMs: t0 + 120_000, state: 'running',
-    }));
-    writeFileSync(join(dir, 'run-1003.json'), JSON.stringify({
-      v: 1, pid: 1003, version: '0.1.0', startedAt: new Date(t0).toISOString(), startedAtMs: t0,
-      heartbeatAt: new Date(t0 + 180_000).toISOString(), heartbeatAtMs: t0 + 180_000, state: 'running',
-      suspendedAtMs: t0 + 170_000,
-    }));
-    writeFileSync(join(dir, 'run-1004.json'), JSON.stringify({
-      v: 1, pid: 1004, version: '0.1.0', startedAt: new Date(t0).toISOString(), startedAtMs: t0,
-      heartbeatAt: new Date(t0 + 240_000).toISOString(), heartbeatAtMs: t0 + 240_000, state: 'shutdown-begin',
-      shutdownReason: 'before-quit',
-    }));
-    writeFileSync(join(dir, 'run-1005.json'), JSON.stringify({
-      v: 1, pid: 1005, version: '0.1.0', startedAt: new Date(t0).toISOString(), startedAtMs: t0,
-      heartbeatAt: new Date(t0 + 300_000).toISOString(), heartbeatAtMs: t0 + 300_000, state: 'running',
-    }));
+    writeFileSync(
+      join(dir, 'run-1001.json'),
+      JSON.stringify({
+        v: 1,
+        pid: 1001,
+        version: '0.1.0',
+        startedAt: new Date(t0).toISOString(),
+        startedAtMs: t0,
+        heartbeatAt: new Date(t0 + 60_000).toISOString(),
+        heartbeatAtMs: t0 + 60_000,
+        state: 'exited',
+        exitCode: 0,
+      }),
+    );
+    writeFileSync(
+      join(dir, 'run-1002.json'),
+      JSON.stringify({
+        v: 1,
+        pid: 1002,
+        version: '0.1.0',
+        startedAt: new Date(t0).toISOString(),
+        startedAtMs: t0,
+        heartbeatAt: new Date(t0 + 120_000).toISOString(),
+        heartbeatAtMs: t0 + 120_000,
+        state: 'running',
+      }),
+    );
+    writeFileSync(
+      join(dir, 'run-1003.json'),
+      JSON.stringify({
+        v: 1,
+        pid: 1003,
+        version: '0.1.0',
+        startedAt: new Date(t0).toISOString(),
+        startedAtMs: t0,
+        heartbeatAt: new Date(t0 + 180_000).toISOString(),
+        heartbeatAtMs: t0 + 180_000,
+        state: 'running',
+        suspendedAtMs: t0 + 170_000,
+      }),
+    );
+    writeFileSync(
+      join(dir, 'run-1004.json'),
+      JSON.stringify({
+        v: 1,
+        pid: 1004,
+        version: '0.1.0',
+        startedAt: new Date(t0).toISOString(),
+        startedAtMs: t0,
+        heartbeatAt: new Date(t0 + 240_000).toISOString(),
+        heartbeatAtMs: t0 + 240_000,
+        state: 'shutdown-begin',
+        shutdownReason: 'before-quit',
+      }),
+    );
+    writeFileSync(
+      join(dir, 'run-1005.json'),
+      JSON.stringify({
+        v: 1,
+        pid: 1005,
+        version: '0.1.0',
+        startedAt: new Date(t0).toISOString(),
+        startedAtMs: t0,
+        heartbeatAt: new Date(t0 + 300_000).toISOString(),
+        heartbeatAtMs: t0 + 300_000,
+        state: 'running',
+      }),
+    );
 
     const store = new RunMarkerStore({
       dir,
@@ -234,10 +293,10 @@ test('RunMarkerStore classifies clean, abnormal crash, sleep reboot, and incompl
       version: '0.1.0',
       now: () => t0 + 600_000,
       bootedAtMs: () => t0 + 200_000, // Reboot happened after 1003 slept at t0+180s
-      checkAlive: pid => pid === 1005,
+      checkAlive: (pid) => pid === 1005,
     });
     const reports = store.analyzePreviousRuns();
-    const byPid = new Map(reports.map(r => [r.pid, r.kind]));
+    const byPid = new Map(reports.map((r) => [r.pid, r.kind]));
     equal(byPid.get(1001), 'clean');
     equal(byPid.get(1002), 'abnormal-crash-or-hang');
     equal(byPid.get(1003), 'sleep-os-reboot');
@@ -292,7 +351,9 @@ test('CANARY PRIVACY LOCK: diagnostic ZIP bundle excludes conversation text, mem
       messages: [{ id: 'm-1', botId: 'bot-1', text: canaryMessage }],
       memories: [{ id: 'mem-1', botId: 'bot-1', text: canaryMemory }],
       runs: [run],
-      tool_receipts: [{ id: 'rcpt-1', runId: run.id, toolName: 'create_flow', status: 'failed', error: 'INVALID_FIELD' }],
+      tool_receipts: [
+        { id: 'rcpt-1', runId: run.id, toolName: 'create_flow', status: 'failed', error: 'INVALID_FIELD' },
+      ],
     });
 
     const dumpsDir = join(dir, 'crashDumps');
@@ -301,7 +362,10 @@ test('CANARY PRIVACY LOCK: diagnostic ZIP bundle excludes conversation text, mem
 
     const writer = new BoundedLogWriter({ logDir: join(dir, 'logs') });
     const logger = new DiagnosticsLogger({ writer, level: 'trace' });
-    logger.createLogger('models:codex').warn(`Codex error in ${canaryWorkspace} with ${canarySecret}`, undefined, { runId: run.id, errRef: 'codex/PROTO_-32600' });
+    logger.createLogger('models:codex').warn(`Codex error in ${canaryWorkspace} with ${canarySecret}`, undefined, {
+      runId: run.id,
+      errRef: 'codex/PROTO_-32600',
+    });
     logger.createLogger('dictation:transcript').info(canaryTranscript);
     logger.createLogger('unknown-feature').info('SHOULD_BE_DROPPED_BY_ALLOWLIST');
     logger.emit({ level: 'debug', scope: 'models:codex', msg: canaryWire, localOnly: true });
@@ -335,7 +399,7 @@ test('CANARY PRIVACY LOCK: diagnostic ZIP bundle excludes conversation text, mem
     ok(paths.includes('recent-runs.json'));
     ok(paths.includes('logs/app.ndjson'));
     ok(paths.includes('logs/runtime.ndjson'));
-    ok(!paths.some(p => p.endsWith('.dmp')), 'binary .dmp MUST NOT be included by default');
+    ok(!paths.some((p) => p.endsWith('.dmp')), 'binary .dmp MUST NOT be included by default');
 
     for (const [entryPath, content] of Object.entries(unzipped)) {
       const text = strFromU8(content);
@@ -380,8 +444,11 @@ test('CANARY PRIVACY LOCK: diagnostic ZIP bundle excludes conversation text, mem
     }));
     const trimmed = trimRecordsByAnchors(records, [anchor], 5, 1024 * 1024);
     equal(trimmed.kept.length, 5);
-    ok(trimmed.kept.some(r => r.ts === anchor), 'anchor record must survive trimming');
-    ok(!trimmed.kept.some(r => r.ts === 99_000), 'far newer noise should be trimmed before crash anchor');
+    ok(
+      trimmed.kept.some((r) => r.ts === anchor),
+      'anchor record must survive trimming',
+    );
+    ok(!trimmed.kept.some((r) => r.ts === 99_000), 'far newer noise should be trimmed before crash anchor');
 
     // 4. Prefilled GitHub Issue URL is valid HTTPS and contains diagnostic code without leaking secrets.
     const issueUrl = buildFeedbackIssueUrl(
@@ -430,11 +497,11 @@ test('createDiagnosticsService handles config persistence, live tail, preview, e
           return { saved: true, path: join(dir, name) };
         },
         openPath: async () => true,
-        openExternalUrl: async url => {
+        openExternalUrl: async (url) => {
           openedUrl = url;
           return true;
         },
-        copyToClipboard: text => {
+        copyToClipboard: (text) => {
           copiedText = text;
           return true;
         },
@@ -446,18 +513,28 @@ test('createDiagnosticsService handles config persistence, live tail, preview, e
     equal(initial.gitCommit, '1697e1a');
     equal(initial.config.retentionDays, 14);
 
-    const updated = svc.handlers['diagnostics.updateConfig']({ level: 'trace', retentionDays: 30, developerMode: true }) as { config: { level: string; retentionDays: number; developerMode: boolean } };
+    const updated = svc.handlers['diagnostics.updateConfig']({
+      level: 'trace',
+      retentionDays: 30,
+      developerMode: true,
+    }) as { config: { level: string; retentionDays: number; developerMode: boolean } };
     equal(updated.config.level, 'trace');
     equal(updated.config.retentionDays, 30);
     equal(updated.config.developerMode, true);
 
-    const preview = svc.handlers['diagnostics.previewBundle']({ mode: 'standard' }) as { code: string; files: Array<{ path: string; previewText?: string }> };
+    const preview = svc.handlers['diagnostics.previewBundle']({ mode: 'standard' }) as {
+      code: string;
+      files: Array<{ path: string; previewText?: string }>;
+    };
     match(preview.code, /^TH-/);
     ok(preview.files.length >= 6);
-    const sysSummaryPreview = preview.files.find(f => f.path === 'system-summary.json');
+    const sysSummaryPreview = preview.files.find((f) => f.path === 'system-summary.json');
     ok(sysSummaryPreview?.previewText?.includes('"commit": "1697e1a"'));
 
-    const exported = await svc.handlers['diagnostics.exportBundle']({ mode: 'standard', code: preview.code }) as { saved: boolean; code: string };
+    const exported = (await svc.handlers['diagnostics.exportBundle']({ mode: 'standard', code: preview.code })) as {
+      saved: boolean;
+      code: string;
+    };
     equal(exported.saved, true);
     equal(exported.code, preview.code);
     ok(savedName.endsWith(`${preview.code}.zip`));

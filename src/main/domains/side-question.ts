@@ -101,8 +101,16 @@ export function createSideQuestion(store: Store, models: Models) {
       const session = store.get<SessionRecord>('bot_sessions', sessionId);
       if (!session || session.botId !== botId) throw new HostError('SESSION_NOT_FOUND');
       sessionTitle = session.title;
-      const messages = store.list<MessageRecord>('messages')
-        .filter(m => m.botId === botId && m.sessionId === sessionId && !m.deleted && m.kind !== 'compaction' && (m.role === 'user' || m.role === 'assistant'))
+      const messages = store
+        .list<MessageRecord>('messages')
+        .filter(
+          (m) =>
+            m.botId === botId &&
+            m.sessionId === sessionId &&
+            !m.deleted &&
+            m.kind !== 'compaction' &&
+            (m.role === 'user' || m.role === 'assistant'),
+        )
         .sort((a, b) => a.seq - b.seq)
         .slice(-MAX_CONTEXT_MESSAGES);
 
@@ -134,9 +142,7 @@ export function createSideQuestion(store: Store, models: Models) {
       );
     }
 
-    const promptMessages: PromptMessage[] = [
-      { role: 'system', content: systemParts.join('\n\n') },
-    ];
+    const promptMessages: PromptMessage[] = [{ role: 'system', content: systemParts.join('\n\n') }];
     for (const turn of earlier) {
       promptMessages.push({ role: 'user', content: turn.question });
       promptMessages.push({ role: 'assistant', content: turn.answer });
@@ -176,7 +182,9 @@ export function createSideQuestion(store: Store, models: Models) {
       },
       signal: controller.signal,
       attempt: () => `attempt:${ephemeralRunId}`,
-      delta: (chunk) => { streamed += chunk; },
+      delta: (chunk) => {
+        streamed += chunk;
+      },
       phase: () => {},
       callTool: async () => {
         throw new HostError('SIDE_QUESTION_TOOLS_DISABLED');
@@ -197,7 +205,7 @@ export function createSideQuestion(store: Store, models: Models) {
   }
 
   const handlers: Handlers = {
-    'conversations.askSideQuestion': input => ask(input),
+    'conversations.askSideQuestion': (input) => ask(input),
   };
 
   return { handlers, ask };

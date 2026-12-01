@@ -1,4 +1,3 @@
-import React from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import type { ConnectionState } from '@tidehand/remote-protocol';
 import { translateMobile, type MobileLanguage } from '../i18n';
@@ -69,13 +68,38 @@ export function StatusPill(props: {
   }
 
   return (
-    <View style={[styles.pill, { backgroundColor: bg, borderRadius: theme.radius.pill, paddingHorizontal: theme.space.md, paddingVertical: theme.space.sm }]}>
-      <Text style={[styles.label, { color: fg, fontSize: theme.typography.caption, fontFamily: theme.typography.fontMedium }]} numberOfLines={1}>
+    <View
+      style={[
+        styles.pill,
+        {
+          backgroundColor: bg,
+          borderRadius: theme.radius.pill,
+          paddingHorizontal: theme.space.md,
+          paddingVertical: theme.space.sm,
+        },
+      ]}
+    >
+      <Text
+        style={[
+          styles.label,
+          { color: fg, fontSize: theme.typography.caption, fontFamily: theme.typography.fontMedium },
+        ]}
+        numberOfLines={1}
+      >
         {label}
       </Text>
       {actionLabel && onAction ? (
         <Pressable onPress={onAction} hitSlop={8}>
-          <Text style={[styles.action, { color: theme.colors.accent, fontSize: theme.typography.caption, fontFamily: theme.typography.fontSemiBold }]}>
+          <Text
+            style={[
+              styles.action,
+              {
+                color: theme.colors.accent,
+                fontSize: theme.typography.caption,
+                fontFamily: theme.typography.fontSemiBold,
+              },
+            ]}
+          >
             {actionLabel}
           </Text>
         </Pressable>

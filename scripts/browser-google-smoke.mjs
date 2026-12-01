@@ -166,11 +166,14 @@ async function run() {
 
     console.log('[Probe 1] Page JS identity:', JSON.stringify(probe));
     console.log('[Probe 1] Initial HTTP Sec-CH-UA:', initialHeaders['sec-ch-ua']);
-    console.log('[Probe 1] Subresource high-entropy headers:', JSON.stringify({
-      arch: subHeaders['sec-ch-ua-arch'],
-      fullVersionList: subHeaders['sec-ch-ua-full-version-list'],
-      platformVersion: subHeaders['sec-ch-ua-platform-version'],
-    }));
+    console.log(
+      '[Probe 1] Subresource high-entropy headers:',
+      JSON.stringify({
+        arch: subHeaders['sec-ch-ua-arch'],
+        fullVersionList: subHeaders['sec-ch-ua-full-version-list'],
+        platformVersion: subHeaders['sec-ch-ua-platform-version'],
+      }),
+    );
 
     ok(!probe.ua.includes('Electron/'), `Page navigator.userAgent leaked Electron: ${probe.ua}`);
     ok(!probe.ua.includes('TideHand/'), `Page navigator.userAgent leaked TideHand: ${probe.ua}`);
@@ -178,7 +181,10 @@ async function run() {
     ok(probe.hasChrome, 'Expected window.chrome.loadTimes and window.chrome.csi from preload');
     equal(probe.loadTimesNative, 'function loadTimes() { [native code] }');
     ok(probe.outerGtInner, 'Expected outerHeight > innerHeight from preload');
-    ok(!String(initialHeaders['sec-ch-ua'] || '').includes('Google Chrome'), 'Must not spoof Google Chrome in Sec-CH-UA');
+    ok(
+      !String(initialHeaders['sec-ch-ua'] || '').includes('Google Chrome'),
+      'Must not spoof Google Chrome in Sec-CH-UA',
+    );
 
     // Verify HTTP Sec-CH-UA brands strictly match Electron's native navigator.userAgentData.brands
     const expectedSecChUa = probe.brands.map((b) => `"${b.brand}";v="${b.version}"`).join(', ');
@@ -194,27 +200,46 @@ async function run() {
     console.log('[Probe 1] Loading /popup-parent ...');
     await identityWc.loadURL(`${baseUrl}/popup-parent`);
     console.log('[Probe 1] /popup-parent loaded, clicking #open-oauth ...');
-    await waitFor(async () => {
-      const ready = await identityWc.executeJavaScript('Boolean(document.getElementById("open-oauth"))').catch(() => false);
-      return ready ? true : null;
-    }, 'popup parent loaded', 10_000);
+    await waitFor(
+      async () => {
+        const ready = await identityWc
+          .executeJavaScript('Boolean(document.getElementById("open-oauth"))')
+          .catch(() => false);
+        return ready ? true : null;
+      },
+      'popup parent loaded',
+      10_000,
+    );
 
     // Trigger click with userGesture=true so window.open is permitted even without OS window focus
     await identityWc.executeJavaScript(`document.getElementById('open-oauth').click()`, true);
     console.log('[Probe 1] Clicked #open-oauth, tabs now:', JSON.stringify(controller.listTabs(profile.key)));
 
     // Wait first for popup to finish and auto-close (returning focus to opener)
-    await waitFor(async () => {
-      const tabs = controller.listTabs(profile.key);
-      return tabs.length === 1 && tabs[0].active && tabs[0].url.includes('/popup-parent') && Boolean(capturedHeaders['/popup-child'])
-        ? true
-        : null;
-    }, 'popup load + auto-close + focus return to opener', 10_000);
+    await waitFor(
+      async () => {
+        const tabs = controller.listTabs(profile.key);
+        return tabs.length === 1 &&
+          tabs[0].active &&
+          tabs[0].url.includes('/popup-parent') &&
+          Boolean(capturedHeaders['/popup-child'])
+          ? true
+          : null;
+      },
+      'popup load + auto-close + focus return to opener',
+      10_000,
+    );
 
-    const callbackText = await waitFor(async () => {
-      const text = await evalWithTimeout(identityWc, 'document.getElementById("result")?.textContent').catch(() => '');
-      return text === 'oauth-callback-ok' ? text : null;
-    }, 'OAuth popup postMessage callback to opener', 10_000);
+    const callbackText = await waitFor(
+      async () => {
+        const text = await evalWithTimeout(identityWc, 'document.getElementById("result")?.textContent').catch(
+          () => '',
+        );
+        return text === 'oauth-callback-ok' ? text : null;
+      },
+      'OAuth popup postMessage callback to opener',
+      10_000,
+    );
     equal(callbackText, 'oauth-callback-ok');
     console.log('[Probe 1] Native popup adoption (window.opener + postMessage + auto-close focus return): PASS');
 
@@ -232,24 +257,33 @@ async function run() {
     await identityWc.loadURL(googleUrl);
 
     await waitFor(async () => {
-      const hasInput = await evalWithTimeout(identityWc, `(() => {
+      const hasInput = await evalWithTimeout(
+        identityWc,
+        `(() => {
         const el = document.querySelector('input[type="email"], input#identifierId');
         return Boolean(el && !el.disabled && el.offsetParent !== null);
-      })()`).catch(() => false);
+      })()`,
+      ).catch(() => false);
       return hasInput ? true : null;
     }, 'Google identifier input field');
 
     console.log('[Probe 2] Outbound accounts.google.com User-Agent:', observedGoogleUa);
-    ok(observedGoogleUa.includes(`Electron/${process.versions.electron}`), 'Expected Electron/ token on accounts.google.com request header');
+    ok(
+      observedGoogleUa.includes(`Electron/${process.versions.electron}`),
+      'Expected Electron/ token on accounts.google.com request header',
+    );
 
     // Focus identifier input, type test email via native input, and click Next
     identityWc.focus();
-    const inputRect = await evalWithTimeout(identityWc, `(() => {
+    const inputRect = await evalWithTimeout(
+      identityWc,
+      `(() => {
       const el = document.querySelector('input[type="email"], input#identifierId');
       el.focus();
       const r = el.getBoundingClientRect();
       return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
-    })()`);
+    })()`,
+    );
     identityWc.sendInputEvent({ type: 'mouseDown', x: inputRect.x, y: inputRect.y, button: 'left', clickCount: 1 });
     identityWc.sendInputEvent({ type: 'mouseUp', x: inputRect.x, y: inputRect.y, button: 'left', clickCount: 1 });
     await delay(150);
@@ -275,7 +309,13 @@ async function run() {
     console.log('[Probe 2] Next button:', JSON.stringify(nextBtnInfo));
     if (nextBtnInfo) {
       identityWc.sendInputEvent({ type: 'mouseMove', x: nextBtnInfo.x, y: nextBtnInfo.y });
-      identityWc.sendInputEvent({ type: 'mouseDown', x: nextBtnInfo.x, y: nextBtnInfo.y, button: 'left', clickCount: 1 });
+      identityWc.sendInputEvent({
+        type: 'mouseDown',
+        x: nextBtnInfo.x,
+        y: nextBtnInfo.y,
+        button: 'left',
+        clickCount: 1,
+      });
       identityWc.sendInputEvent({ type: 'mouseUp', x: nextBtnInfo.x, y: nextBtnInfo.y, button: 'left', clickCount: 1 });
       await delay(150);
       await evalWithTimeout(
@@ -292,29 +332,36 @@ async function run() {
     }
 
     let lastGoogleState = null;
-    const outcome = await waitFor(async () => {
-      const state = await evalWithTimeout(identityWc, `({
+    const outcome = await waitFor(
+      async () => {
+        const state = await evalWithTimeout(
+          identityWc,
+          `({
         url: location.href,
         text: (document.body?.innerText || '').replace(/\\s+/g, ' ').trim()
-      })`).catch(() => null);
-      if (!state) return null;
-      lastGoogleState = state;
-      const lower = state.text.toLowerCase();
-      if (
-        state.url.includes('/signin/rejected') ||
-        lower.includes('browser or app may not be secure') ||
-        lower.includes('此浏览器或应用可能不安全') ||
-        lower.includes('couldn’t find your google account') ||
-        lower.includes("couldn't find your google account") ||
-        lower.includes('couldn’t find this account') ||
-        lower.includes("couldn't find this account") ||
-        lower.includes('找不到您的 google 账号') ||
-        lower.includes('找不到此账号')
-      ) {
-        return state;
-      }
-      return null;
-    }, 'Google account identifier outcome', 25_000).catch((err) => {
+      })`,
+        ).catch(() => null);
+        if (!state) return null;
+        lastGoogleState = state;
+        const lower = state.text.toLowerCase();
+        if (
+          state.url.includes('/signin/rejected') ||
+          lower.includes('browser or app may not be secure') ||
+          lower.includes('此浏览器或应用可能不安全') ||
+          lower.includes('couldn’t find your google account') ||
+          lower.includes("couldn't find your google account") ||
+          lower.includes('couldn’t find this account') ||
+          lower.includes("couldn't find this account") ||
+          lower.includes('找不到您的 google 账号') ||
+          lower.includes('找不到此账号')
+        ) {
+          return state;
+        }
+        return null;
+      },
+      'Google account identifier outcome',
+      25_000,
+    ).catch((err) => {
       console.error('[Probe 2] Last observed Google page state:', JSON.stringify(lastGoogleState));
       throw err;
     });

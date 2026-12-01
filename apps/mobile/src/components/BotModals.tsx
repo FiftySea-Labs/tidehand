@@ -1,13 +1,5 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import {
-  FlatList,
-  Pressable,
-  StyleSheet,
-  Text,
-  TextInput,
-  View,
-  type ListRenderItemInfo,
-} from 'react-native';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { FlatList, Pressable, StyleSheet, Text, TextInput, View, type ListRenderItemInfo } from 'react-native';
 import type { MobileConversationItem, MobileModelCatalog } from '../features/bots/botChatStore';
 import {
   filterActiveModelCatalog,
@@ -162,7 +154,8 @@ export function SessionSwitcherModal(props: {
                 </Text>
                 {active ? <Reicon name="check" color={theme.colors.accent} size={15} boxSize={18} /> : null}
               </Pressable>
-              {(props.allowCreate !== false && (props.onRename || (props.onArchive && props.conversations.length > 1))) ? (
+              {props.allowCreate !== false &&
+              (props.onRename || (props.onArchive && props.conversations.length > 1)) ? (
                 <View style={styles.sessionRowActions}>
                   {props.onRename ? (
                     <Pressable
@@ -228,7 +221,12 @@ export function SessionSwitcherModal(props: {
       </View>
 
       {errorText ? (
-        <View style={[styles.errorBanner, { backgroundColor: theme.colors.dangerBg, borderBottomColor: theme.colors.border }]}>
+        <View
+          style={[
+            styles.errorBanner,
+            { backgroundColor: theme.colors.dangerBg, borderBottomColor: theme.colors.border },
+          ]}
+        >
           <Text style={{ color: theme.colors.dangerFg, fontSize: 12.5, lineHeight: 18 }}>{errorText}</Text>
         </View>
       ) : null}

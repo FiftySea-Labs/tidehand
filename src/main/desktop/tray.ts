@@ -66,28 +66,31 @@ export function createDesktopTray(options: DesktopTrayOptions) {
       summaryParts.push(zh ? `${status.activeRunCount} 项运行中` : `${status.activeRunCount} running`);
     }
     summaryParts.push(
-      status.scheduleRunning
-        ? zh ? '定时运行中' : 'Schedules active'
-        : zh ? '定时已暂停' : 'Schedules paused',
+      status.scheduleRunning ? (zh ? '定时运行中' : 'Schedules active') : zh ? '定时已暂停' : 'Schedules paused',
     );
     if (status.remoteConnectedCount > 0) {
-      summaryParts.push(zh ? `${status.remoteConnectedCount} 台手机在线` : `${status.remoteConnectedCount} phone connected`);
+      summaryParts.push(
+        zh ? `${status.remoteConnectedCount} 台手机在线` : `${status.remoteConnectedCount} phone connected`,
+      );
     }
     const summaryLine = summaryParts.join(' · ');
     const usageParts: string[] = [];
     if (typeof status.todayTokens === 'number' && status.todayTokens > 0) {
-      const tok = status.todayTokens >= 1_000_000
-        ? `${(status.todayTokens / 1_000_000).toFixed(2)}M`
-        : status.todayTokens >= 1_000
-          ? `${(status.todayTokens / 1_000).toFixed(1)}K`
-          : String(status.todayTokens);
+      const tok =
+        status.todayTokens >= 1_000_000
+          ? `${(status.todayTokens / 1_000_000).toFixed(2)}M`
+          : status.todayTokens >= 1_000
+            ? `${(status.todayTokens / 1_000).toFixed(1)}K`
+            : String(status.todayTokens);
       usageParts.push(zh ? `今日 ${tok} tok` : `Today ${tok} tok`);
     }
     if (typeof status.todayApiCostUsd === 'number' && status.todayApiCostUsd > 0) {
       usageParts.push(`$${status.todayApiCostUsd.toFixed(2)}`);
     }
     if (typeof status.lowestQuotaRemainingPercent === 'number') {
-      usageParts.push(zh ? `额度剩余 ${status.lowestQuotaRemainingPercent}%` : `Quota ${status.lowestQuotaRemainingPercent}% left`);
+      usageParts.push(
+        zh ? `额度剩余 ${status.lowestQuotaRemainingPercent}%` : `Quota ${status.lowestQuotaRemainingPercent}% left`,
+      );
     }
 
     tray.setToolTip(`${appTitle} — ${summaryLine}`);
@@ -99,8 +102,12 @@ export function createDesktopTray(options: DesktopTrayOptions) {
         { label: zh ? '打开搭把手' : 'Open TideHand', click: options.onOpen },
         {
           label: status.scheduleRunning
-            ? zh ? '暂停后台调度' : 'Pause background schedules'
-            : zh ? '恢复后台调度' : 'Resume background schedules',
+            ? zh
+              ? '暂停后台调度'
+              : 'Pause background schedules'
+            : zh
+              ? '恢复后台调度'
+              : 'Resume background schedules',
           click: options.onToggleSchedules,
         },
         { label: zh ? '检查更新…' : 'Check for Updates…', click: options.onCheckUpdates },

@@ -1,12 +1,12 @@
 export const strategies = ['expiring', 'order', 'cheapest', 'rotate', 'weighted', 'headroom', 'drain'] as const;
-export type RouteStrategy = typeof strategies[number];
+export type RouteStrategy = (typeof strategies)[number];
 
 export function routeStrategy(value: unknown): RouteStrategy | undefined {
   if (value === 'ordered' || value === 'order') return 'order';
   if (value === 'auto' || value === 'expiring' || value === 'least' || value === 'usage') return 'expiring';
   if (value === 'round') return 'rotate';
   if (value === 'weight') return 'weighted';
-  return strategies.find(strategy => strategy === value);
+  return strategies.find((strategy) => strategy === value);
 }
 
 export type RateWindow = { remaining: number; resetsAt?: number; minutes?: number; label?: string };

@@ -80,9 +80,7 @@ export interface SubmenuSafetyController {
   dispose(): void;
 }
 
-export function createSubmenuSafetyController(
-  options: SubmenuSafetyControllerOptions,
-): SubmenuSafetyController {
+export function createSubmenuSafetyController(options: SubmenuSafetyControllerOptions): SubmenuSafetyController {
   const openDelayMs = options.openDelayMs ?? 120;
   const closeDelayMs = options.closeDelayMs ?? 260;
   const setTimer = options.setTimer ?? ((fn, ms) => setTimeout(fn, ms));

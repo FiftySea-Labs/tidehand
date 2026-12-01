@@ -28,19 +28,30 @@ function makeHarness() {
   const runs: Runs = {
     start(request) {
       const existing = store.list<Run>('runs').find((row) => row.request.requestId === request.requestId);
-      return existing ?? store.put<Run>('runs', {
-        id: randomUUID(),
-        request,
-        status: 'queued',
-        lastSeq: 0,
-        createdAt: ++createdAt,
-        text: '',
-      });
+      return (
+        existing ??
+        store.put<Run>('runs', {
+          id: randomUUID(),
+          request,
+          status: 'queued',
+          lastSeq: 0,
+          createdAt: ++createdAt,
+          text: '',
+        })
+      );
     },
-    get(id) { return store.get<Run>('runs', id); },
-    events() { return []; },
-    async wait(id) { return store.get<Run>('runs', id)!; },
-    cancel(id) { return store.put<Run>('runs', { ...store.get<Run>('runs', id)!, status: 'cancelled' }); },
+    get(id) {
+      return store.get<Run>('runs', id);
+    },
+    events() {
+      return [];
+    },
+    async wait(id) {
+      return store.get<Run>('runs', id)!;
+    },
+    cancel(id) {
+      return store.put<Run>('runs', { ...store.get<Run>('runs', id)!, status: 'cancelled' });
+    },
   };
   const domains = createDomains(store, runs, undefined, undefined, { root: dir, aclStore });
   const scheduler = createScheduler(
@@ -129,7 +140,9 @@ test('M1: queryUsageQuotas excludes pendingLogin and deduplicates same-fingerpri
       },
     };
     const noopSecrets = {
-      async get() { return undefined; },
+      async get() {
+        return undefined;
+      },
       async set() {},
       async remove() {},
     };
@@ -161,9 +174,14 @@ test('M1: queryUsageQuotas excludes pendingLogin and deduplicates same-fingerpri
         refreshedIds.push(connectionId);
       },
     });
-    const refreshed = (await usage.handlers['usage.quotas']!({ forceRefresh: true })) as Array<{ connectionId: string }>;
+    const refreshed = (await usage.handlers['usage.quotas']!({ forceRefresh: true })) as Array<{
+      connectionId: string;
+    }>;
     assert.deepEqual(refreshedIds, ['codex-active']);
-    assert.deepEqual(refreshed.map((r) => r.connectionId), ['codex-active']);
+    assert.deepEqual(
+      refreshed.map((r) => r.connectionId),
+      ['codex-active'],
+    );
   } finally {
     store.close();
     rmSync(dir, { recursive: true, force: true });
@@ -178,31 +196,41 @@ test('M2: Ready MCP apps are enabled by default for BOTs and Flows unless manual
       const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { id?: number; method?: string };
       res.writeHead(200, { 'content-type': 'application/json' });
       if (body.method === 'initialize') {
-        res.end(JSON.stringify({
-          jsonrpc: '2.0',
-          id: body.id,
-          result: { protocolVersion: '2025-03-26', capabilities: { tools: {} }, serverInfo: { name: 'demo', version: '1.0' } },
-        }));
+        res.end(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id: body.id,
+            result: {
+              protocolVersion: '2025-03-26',
+              capabilities: { tools: {} },
+              serverInfo: { name: 'demo', version: '1.0' },
+            },
+          }),
+        );
         return;
       }
       if (body.method === 'tools/list') {
-        res.end(JSON.stringify({
-          jsonrpc: '2.0',
-          id: body.id,
-          result: {
-            tools: [
-              { name: 'ping_app', description: 'Ping demo app', inputSchema: { type: 'object', properties: {} } },
-            ],
-          },
-        }));
+        res.end(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id: body.id,
+            result: {
+              tools: [
+                { name: 'ping_app', description: 'Ping demo app', inputSchema: { type: 'object', properties: {} } },
+              ],
+            },
+          }),
+        );
         return;
       }
       if (body.method === 'tools/call') {
-        res.end(JSON.stringify({
-          jsonrpc: '2.0',
-          id: body.id,
-          result: { content: [{ type: 'text', text: 'pong' }] },
-        }));
+        res.end(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id: body.id,
+            result: { content: [{ type: 'text', text: 'pong' }] },
+          }),
+        );
         return;
       }
       res.end(JSON.stringify({ jsonrpc: '2.0', id: body.id, result: {} }));
@@ -223,10 +251,13 @@ test('M2: Ready MCP apps are enabled by default for BOTs and Flows unless manual
       url,
       authKind: 'none',
     });
-    const ready = await h.invoke<Item & { id: string; status: string; tools: Array<{ qualifiedName: string }> }>('tools.testConnection', {
-      serverId: saved.id,
-      expectedVersion: saved.version,
-    });
+    const ready = await h.invoke<Item & { id: string; status: string; tools: Array<{ qualifiedName: string }> }>(
+      'tools.testConnection',
+      {
+        serverId: saved.id,
+        expectedVersion: saved.version,
+      },
+    );
     assert.equal(ready.status, 'ready');
     const qualified = ready.tools[0]!.qualifiedName;
 
@@ -248,7 +279,9 @@ test('M2: Ready MCP apps are enabled by default for BOTs and Flows unless manual
       phase() {},
       delta() {},
       callTool: async () => undefined,
-      async ask() { return { decision: 'allow' }; },
+      async ask() {
+        return { decision: 'allow' };
+      },
     };
     const res = await h.domains.callTool(execution, 'attempt-m2', 'call-1', qualified, {});
     assert.deepEqual(res, { content: [{ type: 'text', text: 'pong' }] });
@@ -262,7 +295,10 @@ test('M2: Ready MCP apps are enabled by default for BOTs and Flows unless manual
     const optOuts = await h.invoke<Array<{ serverId: string }>>('tools.listOptOuts', {
       executor: { kind: 'bot', id: bot.id },
     });
-    assert.deepEqual(optOuts.map((o) => o.serverId), [ready.id]);
+    assert.deepEqual(
+      optOuts.map((o) => o.serverId),
+      [ready.id],
+    );
     const afterOptOut = await h.domains.prepare(run);
     assert.ok(!afterOptOut.tools?.some((t) => t.name === qualified));
 
@@ -339,14 +375,20 @@ test('M3: BOT can discover and call delete_flow with destructive confirmation, p
     assert.equal(askedApprovals[0]?.destructive, true);
 
     const activeFlows = await h.invoke<Array<{ id: string }>>('flows.list', { includeArchived: false });
-    assert.equal(activeFlows.some((f) => f.id === flow.id), false);
+    assert.equal(
+      activeFlows.some((f) => f.id === flow.id),
+      false,
+    );
     const schedAfter = h.store.get<Item & { enabled: boolean }>('schedules', rule.id);
     assert.equal(schedAfter?.enabled, false);
 
     assert.ok(deleted.controlActionId);
     await h.invoke('controlActions.undo', { actionId: deleted.controlActionId });
     const activeFlowsAfterUndo = await h.invoke<Array<{ id: string }>>('flows.list', { includeArchived: false });
-    assert.equal(activeFlowsAfterUndo.some((f) => f.id === flow.id), true);
+    assert.equal(
+      activeFlowsAfterUndo.some((f) => f.id === flow.id),
+      true,
+    );
     const schedRestored = h.store.get<Item & { enabled: boolean }>('schedules', rule.id);
     assert.equal(schedRestored?.enabled, true);
   } finally {
@@ -406,7 +448,9 @@ test('M4: BOT system prompt and list_bots expose groups and peer responsibilitie
       phase() {},
       delta() {},
       callTool: async () => undefined,
-      async ask() { return { decision: 'allow' }; },
+      async ask() {
+        return { decision: 'allow' };
+      },
     };
     const listed = (await h.domains.callTool(execution, 'attempt-m4', 'call-list-bots', 'tool_call', {
       name: 'list_bots',
@@ -486,7 +530,10 @@ test('P1 & P2: schedules.list object normalization + ACL filtering + safe format
       timeZone: 'Asia/Shanghai',
       enabled: true,
     });
-    const rawSchedulesPayload = await h.invoke<{ rules: Array<{ id: string }>; occurrences: unknown[] }>('schedules.list', {});
+    const rawSchedulesPayload = await h.invoke<{ rules: Array<{ id: string }>; occurrences: unknown[] }>(
+      'schedules.list',
+      {},
+    );
     assert.equal(Array.isArray(rawSchedulesPayload), false);
     assert.equal(rawSchedulesPayload.rules.length, 1);
 
@@ -494,7 +541,10 @@ test('P1 & P2: schedules.list object normalization + ACL filtering + safe format
     assert.equal(normalizedFromObj.length, 1);
     assert.equal(normalizedFromObj[0]?.id, rule.id);
     assert.equal(normalizeScheduleList(null).length, 0);
-    assert.equal(normalizeScheduleList([{ id: 's1', version: 1, name: 'A', enabled: true, frequency: 'daily' }]).length, 1);
+    assert.equal(
+      normalizeScheduleList([{ id: 's1', version: 1, name: 'A', enabled: true, frequency: 'daily' }]).length,
+      1,
+    );
 
     assert.equal(formatRemoteScheduleHuman({ frequency: 'daily', time: '09:30' }, 'zh-CN'), '每天 09:30');
     assert.equal(formatRemoteScheduleHuman({ frequency: 'future_mode' as never }, 'zh-CN'), '定时任务');
@@ -528,8 +578,12 @@ test('M7: models.disconnect removes configured provider via either id or connect
     const removedSecrets: string[] = [];
     const secretBox = new Map<string, string>();
     const secrets = {
-      async get(key: string) { return secretBox.get(key); },
-      async set(key: string, value: string) { secretBox.set(key, value); },
+      async get(key: string) {
+        return secretBox.get(key);
+      },
+      async set(key: string, value: string) {
+        secretBox.set(key, value);
+      },
       async remove(key: string) {
         removedSecrets.push(key);
         secretBox.delete(key);
@@ -537,7 +591,9 @@ test('M7: models.disconnect removes configured provider via either id or connect
     };
     const stubRuntime: Runtime = {
       tools: true,
-      async run() { throw new Error('not used'); },
+      async run() {
+        throw new Error('not used');
+      },
     };
     const handlers = modelSettings(
       store,
@@ -585,7 +641,10 @@ test('M7: models.disconnect removes configured provider via either id or connect
     assert.equal(after?.enabled, false);
     assert.equal(after?.disconnected, true);
     assert.equal(store.get(TABLE.quota, `${rawBefore.id}:${rawBefore.identityEpoch}`), undefined);
-    assert.equal(queryUsageQuotas(store).some((q) => q.connectionId === saved.id), false);
+    assert.equal(
+      queryUsageQuotas(store).some((q) => q.connectionId === saved.id),
+      false,
+    );
   } finally {
     store.close();
     rmSync(dir, { recursive: true, force: true });

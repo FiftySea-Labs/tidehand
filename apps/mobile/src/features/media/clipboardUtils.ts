@@ -2,9 +2,7 @@
  * Pure base64 normalizer for clipboard image payloads (P2-1).
  * Separated from Expo native module imports so Node unit tests run cleanly.
  */
-export function normalizeClipboardImageBase64(
-  raw: string,
-): { base64: string; mimeType: string; ext: string } | null {
+export function normalizeClipboardImageBase64(raw: string): { base64: string; mimeType: string; ext: string } | null {
   const trimmed = raw.trim();
   if (!trimmed) return null;
   const dataUriMatch = /^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/s.exec(trimmed);

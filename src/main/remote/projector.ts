@@ -30,7 +30,8 @@ const STRIPPED_KEYS: ReadonlySet<string> = new Set([
 ]);
 
 // Matches POSIX/macOS/Windows absolute paths embedded inside free-form strings.
-const HOST_ABS_PATH_PATTERN = /(?:\/(?:Users|private|var|Volumes|Applications|opt|etc|home|tmp)\/[^\s"'`<>|)\]]+|[A-Za-z]:\\[^\s"'`<>|)\]]+)/g;
+const HOST_ABS_PATH_PATTERN =
+  /(?:\/(?:Users|private|var|Volumes|Applications|opt|etc|home|tmp)\/[^\s"'`<>|)\]]+|[A-Za-z]:\\[^\s"'`<>|)\]]+)/g;
 
 function sanitizeFreeText(value: string): string {
   const redacted = redactOutboundText(value);
@@ -187,12 +188,7 @@ function projectWorkspaceTree(raw: unknown): unknown {
   };
 }
 
-const ACTIVE_RUN_STATUSES: ReadonlySet<string> = new Set([
-  'queued',
-  'running',
-  'waiting_approval',
-  'waiting_input',
-]);
+const ACTIVE_RUN_STATUSES: ReadonlySet<string> = new Set(['queued', 'running', 'waiting_approval', 'waiting_input']);
 const ACTIVE_RUN_TEXT_MAX_CHARS = 64 * 1024;
 const ACTIVE_RUN_REASONING_MAX_CHARS = 8 * 1024;
 const SETTLED_RUN_TEXT_MAX_CHARS = 400;
@@ -212,7 +208,10 @@ function projectRunStepCompact(step: unknown): unknown {
   const out: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(raw)) {
     if (STRIPPED_KEYS.has(key)) continue;
-    if ((key === 'input' || key === 'output' || key === 'result' || key === 'args' || key === 'detail') && value !== undefined) {
+    if (
+      (key === 'input' || key === 'output' || key === 'result' || key === 'args' || key === 'detail') &&
+      value !== undefined
+    ) {
       if (typeof value === 'string') {
         out[key] = truncateSanitizedText(value, RUN_STEP_FIELD_MAX_CHARS);
       } else {
@@ -355,10 +354,10 @@ export function projectRemoteResult(action: string, value: unknown): unknown {
   if (action === 'conversations.openBot' && value && typeof value === 'object' && !Array.isArray(value)) {
     const obj = value as Record<string, unknown>;
     return {
-      ...sanitizeGenericValue({
+      ...(sanitizeGenericValue({
         activeSessionId: obj.activeSessionId,
         etag: obj.etag,
-      }) as Record<string, unknown>,
+      }) as Record<string, unknown>),
       sessions: projectRemoteResult('conversations.list', obj.sessions ?? []),
       page: obj.page ? projectRemoteResult('conversations.page', obj.page) : null,
       activeRuns: Array.isArray(obj.activeRuns) ? obj.activeRuns.map(projectRunSummary) : [],
@@ -368,9 +367,7 @@ export function projectRemoteResult(action: string, value: unknown): unknown {
   }
 
   if (action === 'bots.list' && Array.isArray(value)) {
-    return value.map((item) =>
-      item && typeof item === 'object' ? projectBot(item as Record<string, unknown>) : item,
-    );
+    return value.map((item) => (item && typeof item === 'object' ? projectBot(item as Record<string, unknown>) : item));
   }
 
   if (
@@ -391,41 +388,41 @@ export function projectRemoteResult(action: string, value: unknown): unknown {
     const rawConnections = Array.isArray(raw.connections) ? raw.connections : [];
     const activeConnectionIds = new Set<string>();
     const connections = rawConnections.flatMap((conn) => {
-          if (!conn || typeof conn !== 'object') return [];
-          const item = conn as Record<string, unknown>;
-          if (item.removed === true || item.disconnected === true || item.enabled === false) {
-            return [];
-          }
-          if (typeof item.id === 'string' && item.id) {
-            activeConnectionIds.add(item.id);
-          }
-          return [
-            {
-              id: item.id,
-              name: item.name,
-              kind: item.kind,
-              presetId: item.presetId,
-              protocol: item.protocol,
-              providerKey: item.providerKey,
-              enabled: item.enabled !== false,
-              disconnected: item.disconnected === true,
-              removed: item.removed === true,
-              hasCredential: item.hasCredential === true,
-              status: item.status,
-              configStatus: item.configStatus,
-              authMode: item.authMode,
-              authStatus: item.authStatus,
-              catalogStatus: item.catalogStatus,
-              poolMode: item.poolMode,
-              acceptNewTasks: item.acceptNewTasks,
-              maxConcurrency: item.maxConcurrency,
-              allowPaidOverflow: item.allowPaidOverflow,
-              subscription: item.subscription,
-              reportsQuota: item.reportsQuota,
-              quota: sanitizeGenericValue(item.quota),
-            },
-          ];
-        });
+      if (!conn || typeof conn !== 'object') return [];
+      const item = conn as Record<string, unknown>;
+      if (item.removed === true || item.disconnected === true || item.enabled === false) {
+        return [];
+      }
+      if (typeof item.id === 'string' && item.id) {
+        activeConnectionIds.add(item.id);
+      }
+      return [
+        {
+          id: item.id,
+          name: item.name,
+          kind: item.kind,
+          presetId: item.presetId,
+          protocol: item.protocol,
+          providerKey: item.providerKey,
+          enabled: item.enabled !== false,
+          disconnected: item.disconnected === true,
+          removed: item.removed === true,
+          hasCredential: item.hasCredential === true,
+          status: item.status,
+          configStatus: item.configStatus,
+          authMode: item.authMode,
+          authStatus: item.authStatus,
+          catalogStatus: item.catalogStatus,
+          poolMode: item.poolMode,
+          acceptNewTasks: item.acceptNewTasks,
+          maxConcurrency: item.maxConcurrency,
+          allowPaidOverflow: item.allowPaidOverflow,
+          subscription: item.subscription,
+          reportsQuota: item.reportsQuota,
+          quota: sanitizeGenericValue(item.quota),
+        },
+      ];
+    });
     // Non-owner M18 ACL responses intentionally scrub `connections` to `[]` after filtering models
     // against active host connections, so only require `activeConnectionIds` membership when
     // connections were supplied in the payload.
@@ -434,7 +431,10 @@ export function projectRemoteResult(action: string, value: unknown): unknown {
       ? raw.models.filter((entry) => {
           if (!entry || typeof entry !== 'object') return false;
           const m = entry as Record<string, unknown>;
-          if (filterByActiveConnection && (typeof m.connectionId !== 'string' || !activeConnectionIds.has(m.connectionId))) {
+          if (
+            filterByActiveConnection &&
+            (typeof m.connectionId !== 'string' || !activeConnectionIds.has(m.connectionId))
+          ) {
             return false;
           }
           if (m.disabled === true || m.hidden === true || m.available === false) return false;

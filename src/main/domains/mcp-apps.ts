@@ -1,6 +1,15 @@
 import {
-  HostError, type A2uiSurfaceBlock, type Data, type ExecutorPermissionPolicy, type Handlers,
-  type Item, type McpAppUiBlock, type ObjectRef, type Run, type Store, type UiBlock,
+  HostError,
+  type A2uiSurfaceBlock,
+  type Data,
+  type ExecutorPermissionPolicy,
+  type Handlers,
+  type Item,
+  type McpAppUiBlock,
+  type ObjectRef,
+  type Run,
+  type Store,
+  type UiBlock,
 } from '../../shared/host';
 import { digest, id, object, optionalText, text } from './common';
 import type { McpServerRecord, McpToolEntry } from './mcp';
@@ -11,7 +20,12 @@ const DESTRUCTIVE_TOOL_PATTERN = /(?:delete|remove|unlink|rmdir|trash|erase|drop
 type McpApi = {
   listTools(): Array<{ server: McpServerRecord; tool: McpToolEntry }>;
   find(name: string): { server: McpServerRecord; tool: McpToolEntry } | undefined;
-  readResource(serverId: string, uri: string, signal: AbortSignal | undefined, executorKey: string): Promise<{
+  readResource(
+    serverId: string,
+    uri: string,
+    signal: AbortSignal | undefined,
+    executorKey: string,
+  ): Promise<{
     uri: string;
     mimeType: string;
     html: string;
@@ -66,11 +80,9 @@ export async function extractToolUiBlocks(
   const blocks: UiBlock[] = [];
 
   // 1. Official MCP Apps (`@modelcontextprotocol/ext-apps`): tool metadata or result declares a `ui://` resource.
-  const resultMeta = result._meta && typeof result._meta === 'object' ? result._meta as Data : undefined;
-  const resultUiMeta = resultMeta?.ui && typeof resultMeta.ui === 'object' ? resultMeta.ui as Data : undefined;
-  let resourceUri = typeof resultUiMeta?.resourceUri === 'string'
-    ? resultUiMeta.resourceUri
-    : found.tool.uiResourceUri;
+  const resultMeta = result._meta && typeof result._meta === 'object' ? (result._meta as Data) : undefined;
+  const resultUiMeta = resultMeta?.ui && typeof resultMeta.ui === 'object' ? (resultMeta.ui as Data) : undefined;
+  let resourceUri = typeof resultUiMeta?.resourceUri === 'string' ? resultUiMeta.resourceUri : found.tool.uiResourceUri;
 
   let inlineHtml: string | undefined;
   let inlineMime = 'text/html;profile=mcp-app';
@@ -83,7 +95,11 @@ export async function extractToolUiBlocks(
         const res = row.resource as Data;
         if (typeof res.uri === 'string' && res.uri.startsWith('ui://')) {
           resourceUri = resourceUri ?? res.uri;
-          if (typeof res.text === 'string' && res.text.trim() && isAllowedUiMime(typeof res.mimeType === 'string' ? res.mimeType : undefined)) {
+          if (
+            typeof res.text === 'string' &&
+            res.text.trim() &&
+            isAllowedUiMime(typeof res.mimeType === 'string' ? res.mimeType : undefined)
+          ) {
             if (Buffer.byteLength(res.text, 'utf8') <= MAX_MCP_APP_HTML_BYTES) {
               inlineHtml = res.text;
               inlineMime = typeof res.mimeType === 'string' ? res.mimeType : inlineMime;
@@ -123,9 +139,10 @@ export async function extractToolUiBlocks(
   }
 
   // 2. Google A2UI structured payloads attached via `_meta.a2ui` or `structuredContent.a2ui`.
-  const structured = result.structuredContent && typeof result.structuredContent === 'object'
-    ? result.structuredContent as Data
-    : undefined;
+  const structured =
+    result.structuredContent && typeof result.structuredContent === 'object'
+      ? (result.structuredContent as Data)
+      : undefined;
   const rawA2ui = Array.isArray(resultMeta?.a2ui)
     ? resultMeta.a2ui
     : Array.isArray(structured?.a2ui)
@@ -151,7 +168,14 @@ export async function extractToolUiBlocks(
 
 function extractSurfaceId(messages: Data[]): string | undefined {
   for (const msg of messages) {
-    for (const key of ['createSurface', 'surfaceUpdate', 'updateComponents', 'dataModelUpdate', 'updateDataModel', 'beginRendering']) {
+    for (const key of [
+      'createSurface',
+      'surfaceUpdate',
+      'updateComponents',
+      'dataModelUpdate',
+      'updateDataModel',
+      'beginRendering',
+    ]) {
       const inner = msg[key];
       if (inner && typeof inner === 'object' && typeof (inner as Data).surfaceId === 'string') {
         return (inner as Data).surfaceId as string;
@@ -186,14 +210,17 @@ export function createMcpApps(store: Store, mcp: McpApi) {
   }
 
   function matchingGrants(executor: ObjectRef, found: { server: McpServerRecord; tool: McpToolEntry }) {
-    return store.list<GrantRow>('grants').filter(grant =>
-      !grant.revoked
-      && grant.executor?.kind === executor.kind
-      && grant.executor?.id === executor.id
-      && grant.toolName === found.tool.qualifiedName
-      && grant.schemaDigest === found.tool.schemaDigest
-      && grant.serverIdentity === found.server.environmentIdentity,
-    );
+    return store
+      .list<GrantRow>('grants')
+      .filter(
+        (grant) =>
+          !grant.revoked &&
+          grant.executor?.kind === executor.kind &&
+          grant.executor?.id === executor.id &&
+          grant.toolName === found.tool.qualifiedName &&
+          grant.schemaDigest === found.tool.schemaDigest &&
+          grant.serverIdentity === found.server.environmentIdentity,
+      );
   }
 
   const handlers: Handlers = {
@@ -204,15 +231,19 @@ export function createMcpApps(store: Store, mcp: McpApi) {
       const args = input.arguments === undefined ? {} : object(input.arguments, 'arguments');
       const record = activeExecutor(executor);
 
-      const found = mcp.listTools().find(item =>
-        item.server.id === serverId && (item.tool.name === requestedTool || item.tool.qualifiedName === requestedTool),
-      );
+      const found = mcp
+        .listTools()
+        .find(
+          (item) =>
+            item.server.id === serverId &&
+            (item.tool.name === requestedTool || item.tool.qualifiedName === requestedTool),
+        );
       if (!found) throw new HostError('TOOL_PERMISSION_REQUIRED');
 
       const optedOut = Boolean(store.get('mcp_server_optouts', `${executor.kind}:${executor.id}:${found.server.id}`));
       if (optedOut) throw new HostError('TOOL_PERMISSION_REQUIRED');
 
-      const approvedGrants = matchingGrants(executor, found).map(g => [g.id, g.version]);
+      const approvedGrants = matchingGrants(executor, found).map((g) => [g.id, g.version]);
 
       const policy = record.permissionPolicy ?? 'ask';
       const destructive = DESTRUCTIVE_TOOL_PATTERN.test(found.tool.name);
@@ -245,11 +276,17 @@ export function createMcpApps(store: Store, mcp: McpApi) {
 
       const controller = new AbortController();
       try {
-        const result = await mcp.invoke(found, args, controller.signal, () => {
-          const current = matchingGrants(executor, found).map(g => [g.id, g.version]);
-          if (digest(approvedGrants) !== digest(current)) throw new HostError('TOOL_GRANT_CHANGED');
-          store.put('tool_receipts', { ...receiptBase, status: 'intent', updatedAt: Date.now() });
-        }, executorKey);
+        const result = await mcp.invoke(
+          found,
+          args,
+          controller.signal,
+          () => {
+            const current = matchingGrants(executor, found).map((g) => [g.id, g.version]);
+            if (digest(approvedGrants) !== digest(current)) throw new HostError('TOOL_GRANT_CHANGED');
+            store.put('tool_receipts', { ...receiptBase, status: 'intent', updatedAt: Date.now() });
+          },
+          executorKey,
+        );
         store.put('tool_receipts', { ...receiptBase, status: 'confirmed', updatedAt: Date.now() });
         return result;
       } catch (cause) {
@@ -259,24 +296,56 @@ export function createMcpApps(store: Store, mcp: McpApi) {
       }
     },
 
-    'mcpApps.recordA2uiAction': (input) => store.transaction(() => {
-      const blockId = text(input.blockId, 'blockId', 200);
-      const actionName = text(input.actionName, 'actionName', 160);
-      const summary = optionalText(input.summary, 'summary', 400);
-      const rawValues = input.values && typeof input.values === 'object' && !Array.isArray(input.values)
-        ? input.values as Record<string, unknown>
-        : undefined;
-      const values = rawValues && Buffer.byteLength(JSON.stringify(rawValues), 'utf8') <= 16_000
-        ? rawValues
-        : undefined;
+    'mcpApps.recordA2uiAction': (input) =>
+      store.transaction(() => {
+        const blockId = text(input.blockId, 'blockId', 200);
+        const actionName = text(input.actionName, 'actionName', 160);
+        const summary = optionalText(input.summary, 'summary', 400);
+        const rawValues =
+          input.values && typeof input.values === 'object' && !Array.isArray(input.values)
+            ? (input.values as Record<string, unknown>)
+            : undefined;
+        const values =
+          rawValues && Buffer.byteLength(JSON.stringify(rawValues), 'utf8') <= 16_000 ? rawValues : undefined;
 
-      if (input.runId !== undefined && input.messageId === undefined) {
-        const runId = text(input.runId, 'runId', 200);
-        const run = store.get<Run>('runs', runId);
-        if (!run) throw new HostError('RUN_NOT_FOUND');
-        const blocks = run.uiBlocks ?? [];
+        if (input.runId !== undefined && input.messageId === undefined) {
+          const runId = text(input.runId, 'runId', 200);
+          const run = store.get<Run>('runs', runId);
+          if (!run) throw new HostError('RUN_NOT_FOUND');
+          const blocks = run.uiBlocks ?? [];
+          let updated = false;
+          const nextBlocks = blocks.map((block) => {
+            if (block.kind === 'a2ui' && block.id === blockId) {
+              updated = true;
+              return {
+                ...block,
+                submittedAction: {
+                  name: actionName,
+                  submittedAt: Date.now(),
+                  ...(summary ? { summary } : {}),
+                  ...(values ? { values } : {}),
+                },
+              };
+            }
+            return block;
+          });
+          if (!updated) throw new HostError('UI_BLOCK_NOT_FOUND');
+          store.put<Run>('runs', { ...run, uiBlocks: nextBlocks });
+          return { runId, blockId, actionName };
+        }
+
+        const botId = text(input.botId, 'botId', 200);
+        const sessionId = text(input.sessionId, 'sessionId', 200);
+        const messageId = text(input.messageId, 'messageId', 200);
+        activeExecutor({ kind: 'bot', id: botId });
+
+        const message = store.get<MessageRecord>('messages', messageId);
+        if (!message || message.botId !== botId || message.sessionId !== sessionId) {
+          throw new HostError('MESSAGE_NOT_FOUND');
+        }
+        const blocks = message.uiBlocks ?? [];
         let updated = false;
-        const nextBlocks = blocks.map(block => {
+        const nextBlocks = blocks.map((block) => {
           if (block.kind === 'a2ui' && block.id === blockId) {
             updated = true;
             return {
@@ -292,40 +361,9 @@ export function createMcpApps(store: Store, mcp: McpApi) {
           return block;
         });
         if (!updated) throw new HostError('UI_BLOCK_NOT_FOUND');
-        store.put<Run>('runs', { ...run, uiBlocks: nextBlocks });
-        return { runId, blockId, actionName };
-      }
-
-      const botId = text(input.botId, 'botId', 200);
-      const sessionId = text(input.sessionId, 'sessionId', 200);
-      const messageId = text(input.messageId, 'messageId', 200);
-      activeExecutor({ kind: 'bot', id: botId });
-
-      const message = store.get<MessageRecord>('messages', messageId);
-      if (!message || message.botId !== botId || message.sessionId !== sessionId) {
-        throw new HostError('MESSAGE_NOT_FOUND');
-      }
-      const blocks = message.uiBlocks ?? [];
-      let updated = false;
-      const nextBlocks = blocks.map(block => {
-        if (block.kind === 'a2ui' && block.id === blockId) {
-          updated = true;
-          return {
-            ...block,
-            submittedAction: {
-              name: actionName,
-              submittedAt: Date.now(),
-              ...(summary ? { summary } : {}),
-              ...(values ? { values } : {}),
-            },
-          };
-        }
-        return block;
-      });
-      if (!updated) throw new HostError('UI_BLOCK_NOT_FOUND');
-      store.put<MessageRecord>('messages', { ...message, uiBlocks: nextBlocks });
-      return { messageId, blockId, actionName };
-    }),
+        store.put<MessageRecord>('messages', { ...message, uiBlocks: nextBlocks });
+        return { messageId, blockId, actionName };
+      }),
   };
 
   return { handlers };

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 import {
   FLOW_DEFAULT_LOOP_ITERATIONS,
@@ -140,10 +140,7 @@ export function FlowNodeSheetModal(props: {
   );
 
   const isBranching = kind === 'condition' || kind === 'approval';
-  const otherSteps = useMemo(
-    () => (flow?.steps ?? []).filter((s) => s.id !== step?.id),
-    [flow?.steps, step?.id],
-  );
+  const otherSteps = useMemo(() => (flow?.steps ?? []).filter((s) => s.id !== step?.id), [flow?.steps, step?.id]);
 
   async function handleSaveNode() {
     if (!step || !props.canEdit || busy) return;
@@ -326,7 +323,11 @@ export function FlowNodeSheetModal(props: {
               placeholderTextColor={theme.colors.muted}
               style={[
                 styles.input,
-                { backgroundColor: theme.colors.surface, borderColor: theme.colors.fieldBorder, color: theme.colors.text },
+                {
+                  backgroundColor: theme.colors.surface,
+                  borderColor: theme.colors.fieldBorder,
+                  color: theme.colors.text,
+                },
               ]}
             />
           </View>
@@ -379,7 +380,11 @@ export function FlowNodeSheetModal(props: {
               style={[
                 styles.input,
                 styles.multiline,
-                { backgroundColor: theme.colors.surface, borderColor: theme.colors.fieldBorder, color: theme.colors.text },
+                {
+                  backgroundColor: theme.colors.surface,
+                  borderColor: theme.colors.fieldBorder,
+                  color: theme.colors.text,
+                },
               ]}
             />
           </View>
@@ -461,7 +466,11 @@ export function FlowNodeSheetModal(props: {
                 placeholderTextColor={theme.colors.muted}
                 style={[
                   styles.input,
-                  { backgroundColor: theme.colors.surface, borderColor: theme.colors.fieldBorder, color: theme.colors.text },
+                  {
+                    backgroundColor: theme.colors.surface,
+                    borderColor: theme.colors.fieldBorder,
+                    color: theme.colors.text,
+                  },
                 ]}
               />
             </View>
@@ -471,8 +480,12 @@ export function FlowNodeSheetModal(props: {
             <View style={{ gap: 6 }}>
               <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
                 {deterministicCheck
-                  ? zh ? '条件规则 · 零 Token 确定性求值' : 'Condition · Deterministic (0 tokens)'
-                  : zh ? '条件规则（如 score >= 80 and ok = true）' : 'Condition rule (e.g. score >= 80)'}
+                  ? zh
+                    ? '条件规则 · 零 Token 确定性求值'
+                    : 'Condition · Deterministic (0 tokens)'
+                  : zh
+                    ? '条件规则（如 score >= 80 and ok = true）'
+                    : 'Condition rule (e.g. score >= 80)'}
               </Text>
               <TextInput
                 editable={props.canEdit}
@@ -508,7 +521,11 @@ export function FlowNodeSheetModal(props: {
                 style={[
                   styles.input,
                   styles.multiline,
-                  { backgroundColor: theme.colors.surface, borderColor: theme.colors.fieldBorder, color: theme.colors.text },
+                  {
+                    backgroundColor: theme.colors.surface,
+                    borderColor: theme.colors.fieldBorder,
+                    color: theme.colors.text,
+                  },
                 ]}
               />
             </View>
@@ -538,9 +555,7 @@ export function FlowNodeSheetModal(props: {
                 ]}
               />
               {parsedSpec.problems.length > 0 ? (
-                <Text style={{ color: theme.colors.dangerFg, fontSize: 11.5 }}>
-                  {parsedSpec.problems[0]!.message}
-                </Text>
+                <Text style={{ color: theme.colors.dangerFg, fontSize: 11.5 }}>{parsedSpec.problems[0]!.message}</Text>
               ) : null}
             </View>
           ) : null}
@@ -582,8 +597,12 @@ export function FlowNodeSheetModal(props: {
           <View style={{ gap: 10 }}>
             <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
               {isBranching
-                ? zh ? '分支连线（点选连接或取消）' : 'Branch connections (tap to toggle)'
-                : zh ? '下游连线（点选连接或取消）' : 'Next step connections (tap to toggle)'}
+                ? zh
+                  ? '分支连线（点选连接或取消）'
+                  : 'Branch connections (tap to toggle)'
+                : zh
+                  ? '下游连线（点选连接或取消）'
+                  : 'Next step connections (tap to toggle)'}
             </Text>
             {isBranching ? (
               (['yes', 'no'] as const).map((branch) => (

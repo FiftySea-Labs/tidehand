@@ -39,19 +39,14 @@ interface RunRowSummary {
  * Preserves at least `minRunsPerExecutor` recent terminal runs per executor
  * and deletes `run_events` only for older terminal runs past `retentionMs`.
  */
-export function pruneWorkspaceRetention(
-  db: DatabaseSync,
-  options: RetentionPruneOptions = {},
-): RetentionPruneResult {
+export function pruneWorkspaceRetention(db: DatabaseSync, options: RetentionPruneOptions = {}): RetentionPruneResult {
   const now = options.now ?? Date.now();
   const retentionMs = Math.max(0, options.retentionMs ?? DEFAULT_RETENTION_MS);
   const minRunsPerExecutor = Math.max(1, options.minRunsPerExecutor ?? DEFAULT_MIN_RUNS_PER_EXECUTOR);
   const maxRunsPerPass = Math.max(1, options.maxRunsPerPass ?? DEFAULT_MAX_RUNS_PER_PASS);
   const cutoff = now - retentionMs;
 
-  const runsWithEvents = db.prepare(
-    'SELECT DISTINCT run_id FROM run_events',
-  ).all() as Array<{ run_id?: string }>;
+  const runsWithEvents = db.prepare('SELECT DISTINCT run_id FROM run_events').all() as Array<{ run_id?: string }>;
   if (runsWithEvents.length === 0) {
     return { prunedRuns: 0, deletedEvents: 0 };
   }
@@ -76,22 +71,19 @@ export function pruneWorkspaceRetention(
     }
     const status = typeof parsed.status === 'string' ? parsed.status : '';
     const active = ACTIVE_RUN_STATUSES.has(status);
-    const req = (parsed.request && typeof parsed.request === 'object')
-      ? parsed.request as Record<string, unknown>
-      : {};
-    const exec = (req.executor && typeof req.executor === 'object')
-      ? req.executor as Record<string, unknown>
-      : {};
+    const req = parsed.request && typeof parsed.request === 'object' ? (parsed.request as Record<string, unknown>) : {};
+    const exec = req.executor && typeof req.executor === 'object' ? (req.executor as Record<string, unknown>) : {};
     const executorKey = `${String(exec.kind ?? 'unknown')}:${String(exec.id ?? 'unknown')}`;
-    const settledAt = typeof parsed.endedAt === 'number'
-      ? parsed.endedAt
-      : typeof parsed.updatedAt === 'number'
-        ? parsed.updatedAt
-        : typeof parsed.startedAt === 'number'
-          ? parsed.startedAt
-          : typeof parsed.createdAt === 'number'
-            ? parsed.createdAt
-            : now;
+    const settledAt =
+      typeof parsed.endedAt === 'number'
+        ? parsed.endedAt
+        : typeof parsed.updatedAt === 'number'
+          ? parsed.updatedAt
+          : typeof parsed.startedAt === 'number'
+            ? parsed.startedAt
+            : typeof parsed.createdAt === 'number'
+              ? parsed.createdAt
+              : now;
 
     const list = byExecutor.get(executorKey) ?? [];
     list.push({ runId, executorKey, settledAt, active });

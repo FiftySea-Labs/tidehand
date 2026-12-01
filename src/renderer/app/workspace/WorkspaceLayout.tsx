@@ -14,20 +14,22 @@ export type WorkspacePanel = {
  * Shared center + collapsible right inspector layout for BOT and Flow workspaces.
  * Features a centered floating entity pill and clean inspector header actions.
  */
-export function WorkspaceLayout(props: ParentProps<{
-  panel: WorkspacePanel;
-  forceInspectorOverlay?: boolean;
-  splitBody?: boolean;
-  mainRef?: (element: HTMLElement) => void;
-  name: string;
-  inspectorLabel: string;
-  mark: JSX.Element;
-  actions?: JSX.Element;
-  inspectorActions?: JSX.Element;
-  scrollRef?: (element: HTMLDivElement) => void;
-  inspector: JSX.Element;
-  footer?: JSX.Element;
-}>) {
+export function WorkspaceLayout(
+  props: ParentProps<{
+    panel: WorkspacePanel;
+    forceInspectorOverlay?: boolean;
+    splitBody?: boolean;
+    mainRef?: (element: HTMLElement) => void;
+    name: string;
+    inspectorLabel: string;
+    mark: JSX.Element;
+    actions?: JSX.Element;
+    inspectorActions?: JSX.Element;
+    scrollRef?: (element: HTMLDivElement) => void;
+    inspector: JSX.Element;
+    footer?: JSX.Element;
+  }>,
+) {
   const { t } = usePreferences();
   const inspectorId = createUniqueId();
   const effectiveOverlay = () => Boolean(props.forceInspectorOverlay || props.panel.overlay);
@@ -50,9 +52,17 @@ export function WorkspaceLayout(props: ParentProps<{
         <header class="entity-header">
           <div class="entity-header-spacer" aria-hidden="true" />
           <h1>
-            <button ref={titleButton} class="entity-title" type="button" aria-expanded={props.panel.open ? 'true' : 'false'}
-              aria-controls={inspectorId} title={t(props.panel.open ? 'hideDetails' : 'showDetails')} onClick={props.panel.toggle}>
-              {props.mark}<span>{props.name}</span>
+            <button
+              ref={titleButton}
+              class="entity-title"
+              type="button"
+              aria-expanded={props.panel.open ? 'true' : 'false'}
+              aria-controls={inspectorId}
+              title={t(props.panel.open ? 'hideDetails' : 'showDetails')}
+              onClick={props.panel.toggle}
+            >
+              {props.mark}
+              <span>{props.name}</span>
             </button>
           </h1>
           <div class="entity-actions">
@@ -62,33 +72,54 @@ export function WorkspaceLayout(props: ParentProps<{
             </Show>
           </div>
         </header>
-        <Show when={props.splitBody} fallback={
-          <div class="entity-scroll" ref={props.scrollRef}>{props.children}</div>
-        }>
+        <Show
+          when={props.splitBody}
+          fallback={
+            <div class="entity-scroll" ref={props.scrollRef}>
+              {props.children}
+            </div>
+          }
+        >
           <div class="entity-split-body">{props.children}</div>
         </Show>
         {props.footer}
       </main>
       <Show when={overlayOpen()}>
-        <button type="button" class="inspector-scrim" tabindex={-1} aria-label={t('hideDetails')} onClick={closeInspector} />
+        <button
+          type="button"
+          class="inspector-scrim"
+          tabindex={-1}
+          aria-label={t('hideDetails')}
+          onClick={closeInspector}
+        />
       </Show>
-      <aside id={inspectorId} class={['workspace-inspector', { 'inspector-overlay': effectiveOverlay() }]}
-        hidden={!props.panel.open} aria-label={props.inspectorLabel} onKeyDown={(event) => {
+      <aside
+        id={inspectorId}
+        class={['workspace-inspector', { 'inspector-overlay': effectiveOverlay() }]}
+        hidden={!props.panel.open}
+        aria-label={props.inspectorLabel}
+        onKeyDown={(event) => {
           if (event.key === 'Escape' && overlayOpen() && !document.querySelector('dialog[open], :popover-open')) {
             event.preventDefault();
             closeInspector();
           }
-        }}>
+        }}
+      >
         <div class="inspector-header">
           <div class="inspector-header-actions">
             {props.inspectorActions}
-            <IconButton class="outlined" elementRef={(button) => { closeButton = button; }} icon="close"
-              label={t('close')} onClick={closeInspector} />
+            <IconButton
+              class="outlined"
+              elementRef={(button) => {
+                closeButton = button;
+              }}
+              icon="close"
+              label={t('close')}
+              onClick={closeInspector}
+            />
           </div>
         </div>
-        <div class="inspector-scroll">
-          {props.inspector}
-        </div>
+        <div class="inspector-scroll">{props.inspector}</div>
       </aside>
     </div>
   );

@@ -43,7 +43,10 @@ export async function runSandboxedBrowserScript(
     1_000,
     Math.min(MAX_BROWSER_SCRIPT_TIMEOUT_MS, Math.trunc(options?.timeoutMs ?? DEFAULT_BROWSER_SCRIPT_TIMEOUT_MS)),
   );
-  const maxSteps = Math.max(1, Math.min(MAX_BROWSER_SCRIPT_STEPS, Math.trunc(options?.maxSteps ?? MAX_BROWSER_SCRIPT_STEPS)));
+  const maxSteps = Math.max(
+    1,
+    Math.min(MAX_BROWSER_SCRIPT_STEPS, Math.trunc(options?.maxSteps ?? MAX_BROWSER_SCRIPT_STEPS)),
+  );
   const signal = options?.signal;
 
   if (signal?.aborted) throw new HostError('RUN_CANCELLED');

@@ -33,11 +33,7 @@ function createMemoryStore(): Store {
     },
   };
 }
-import {
-  generateOtaCodeSigningCertificate,
-  signExpoPart,
-  verifyExpoPartSignature,
-} from '../scripts/mobile-ota-lib';
+import { generateOtaCodeSigningCertificate, signExpoPart, verifyExpoPartSignature } from '../scripts/mobile-ota-lib';
 import { buildNotarytoolSubmitArgs } from '../scripts/notarize-mac-dmg.mjs';
 import { evaluateIosReleaseMetadata } from '../scripts/verify-ios-release.mjs';
 import { evaluateMacSignatureReport, parseCodesignDetails } from '../scripts/verify-mac-release.mjs';
@@ -73,7 +69,9 @@ test('AC-APPLE-2: verify-mac-release parses codesign metadata and enforces Devel
   );
   equal(okVerdict.ok, true);
 
-  const adHocParsed = parseCodesignDetails('Identifier=com.fiftysea.tidehand.desktop\nSignature=adhoc\nTeamIdentifier=not set');
+  const adHocParsed = parseCodesignDetails(
+    'Identifier=com.fiftysea.tidehand.desktop\nSignature=adhoc\nTeamIdentifier=not set',
+  );
   const failVerdict = evaluateMacSignatureReport(
     {
       isApp: true,
@@ -92,17 +90,32 @@ test('AC-APPLE-2: verify-mac-release parses codesign metadata and enforces Devel
 });
 
 test('AC-APPLE-2: notarize-mac-dmg builds notarytool args across all 3 Apple credential modes', () => {
-  deepEqual(
-    buildNotarytoolSubmitArgs('/tmp/TideHand.dmg', { keychainProfile: 'tidehand-notary' }),
-    ['notarytool', 'submit', '/tmp/TideHand.dmg', '--wait', '--keychain-profile', 'tidehand-notary'],
-  );
+  deepEqual(buildNotarytoolSubmitArgs('/tmp/TideHand.dmg', { keychainProfile: 'tidehand-notary' }), [
+    'notarytool',
+    'submit',
+    '/tmp/TideHand.dmg',
+    '--wait',
+    '--keychain-profile',
+    'tidehand-notary',
+  ]);
   deepEqual(
     buildNotarytoolSubmitArgs('/tmp/TideHand.dmg', {
       appleApiKey: '/tmp/AuthKey.p8',
       appleApiKeyId: 'KEY123',
       appleApiIssuer: 'ISSUER456',
     }),
-    ['notarytool', 'submit', '/tmp/TideHand.dmg', '--wait', '--key', '/tmp/AuthKey.p8', '--key-id', 'KEY123', '--issuer', 'ISSUER456'],
+    [
+      'notarytool',
+      'submit',
+      '/tmp/TideHand.dmg',
+      '--wait',
+      '--key',
+      '/tmp/AuthKey.p8',
+      '--key-id',
+      'KEY123',
+      '--issuer',
+      'ISSUER456',
+    ],
   );
 });
 

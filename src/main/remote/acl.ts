@@ -414,13 +414,13 @@ export function canAccessBotMemory(policy: PrincipalAclPolicy, botId: string): b
   return true;
 }
 
-export function canApproveAttention(
-  policy: PrincipalAclPolicy,
-  record: { kind?: string; details?: Data },
-): boolean {
+export function canApproveAttention(policy: PrincipalAclPolicy, record: { kind?: string; details?: Data }): boolean {
   if (record.kind !== 'approval') return true;
   if (isOwnerPolicy(policy) || policy.capabilities.approvalAuthority === 'owner_full') return true;
-  if (policy.capabilities.approvalAuthority === 'none' || policy.capabilities.approvalAuthority === 'delegate_to_owner') {
+  if (
+    policy.capabilities.approvalAuthority === 'none' ||
+    policy.capabilities.approvalAuthority === 'delegate_to_owner'
+  ) {
     return false;
   }
   if (policy.capabilities.approvalAuthority === 'low_risk_self_only') {
@@ -461,10 +461,9 @@ export function resolveRunAccess(
       }
       const gSessId = run.request.target.groupSessionId ?? run.request.target.sessionId;
       if (typeof gSessId === 'string' && gSessId) {
-        const gSess = store.get<Item & { groupChatId?: string; ownerPrincipalId?: string; visibility?: 'private' | 'shared' }>(
-          'group_sessions',
-          gSessId,
-        );
+        const gSess = store.get<
+          Item & { groupChatId?: string; ownerPrincipalId?: string; visibility?: 'private' | 'shared' }
+        >('group_sessions', gSessId);
         if (gSess && gSess.groupChatId === groupChatId) {
           const readable = canAccessGroupSession(policy, groupMode, gSess);
           const writable = canWriteGroupSession(policy, groupMode, gSess) && isBotWritable(botMode);
@@ -484,10 +483,9 @@ export function resolveRunAccess(
     }
     const sessionId = run.request.target.sessionId;
     if (typeof sessionId === 'string' && sessionId) {
-      const session = store.get<Item & { botId?: string; ownerPrincipalId?: string; visibility?: 'private' | 'shared' }>(
-        'bot_sessions',
-        sessionId,
-      );
+      const session = store.get<
+        Item & { botId?: string; ownerPrincipalId?: string; visibility?: 'private' | 'shared' }
+      >('bot_sessions', sessionId);
       if (session && session.botId === botId) {
         const readable = canAccessSession(policy, botMode, session);
         const writable = canWriteSession(policy, botMode, session);
@@ -604,7 +602,9 @@ function defaultReadUsageFromStore(
   if (!db) return { dailyTokens: 0, monthlyUsd: 0 };
   try {
     const dayRow = db
-      .prepare('SELECT COALESCE(SUM(total_tokens), 0) AS total FROM usage_ledger WHERE principal_id = ? AND local_day = ?')
+      .prepare(
+        'SELECT COALESCE(SUM(total_tokens), 0) AS total FROM usage_ledger WHERE principal_id = ? AND local_day = ?',
+      )
       .get(principalId, localDay) as { total?: number } | undefined;
     const monthRow = db
       .prepare(
@@ -731,7 +731,9 @@ export function createRemoteAclStore(store: Store, now: () => number = Date.now)
 
       const rawCaps = input.capabilities ?? {};
       const approvalAuthority: ApprovalAuthority =
-        rawCaps.approvalAuthority && VALID_APPROVAL_AUTHORITIES.has(rawCaps.approvalAuthority) && rawCaps.approvalAuthority !== 'owner_full'
+        rawCaps.approvalAuthority &&
+        VALID_APPROVAL_AUTHORITIES.has(rawCaps.approvalAuthority) &&
+        rawCaps.approvalAuthority !== 'owner_full'
           ? rawCaps.approvalAuthority
           : existing && input.preset === existing.preset && !input.capabilities
             ? existing.capabilities.approvalAuthority
@@ -746,21 +748,53 @@ export function createRemoteAclStore(store: Store, now: () => number = Date.now)
 
       const capabilities: PrincipalAclPolicy['capabilities'] = {
         approvalAuthority,
-        workspaceBrowseAndDiff: rawCaps.workspaceBrowseAndDiff ?? (input.capabilities ? base.capabilities.workspaceBrowseAndDiff : existing?.capabilities.workspaceBrowseAndDiff ?? base.capabilities.workspaceBrowseAndDiff),
-        workspaceApplyUndo: rawCaps.workspaceApplyUndo ?? (input.capabilities ? base.capabilities.workspaceApplyUndo : existing?.capabilities.workspaceApplyUndo ?? base.capabilities.workspaceApplyUndo),
-        artifactDownload: rawCaps.artifactDownload ?? (input.capabilities ? base.capabilities.artifactDownload : existing?.capabilities.artifactDownload ?? base.capabilities.artifactDownload),
-        attachmentUpload: rawCaps.attachmentUpload ?? (input.capabilities ? base.capabilities.attachmentUpload : existing?.capabilities.attachmentUpload ?? base.capabilities.attachmentUpload),
-        canSelectBotModel: rawCaps.canSelectBotModel ?? (input.capabilities ? base.capabilities.canSelectBotModel : existing?.capabilities.canSelectBotModel ?? base.capabilities.canSelectBotModel),
+        workspaceBrowseAndDiff:
+          rawCaps.workspaceBrowseAndDiff ??
+          (input.capabilities
+            ? base.capabilities.workspaceBrowseAndDiff
+            : (existing?.capabilities.workspaceBrowseAndDiff ?? base.capabilities.workspaceBrowseAndDiff)),
+        workspaceApplyUndo:
+          rawCaps.workspaceApplyUndo ??
+          (input.capabilities
+            ? base.capabilities.workspaceApplyUndo
+            : (existing?.capabilities.workspaceApplyUndo ?? base.capabilities.workspaceApplyUndo)),
+        artifactDownload:
+          rawCaps.artifactDownload ??
+          (input.capabilities
+            ? base.capabilities.artifactDownload
+            : (existing?.capabilities.artifactDownload ?? base.capabilities.artifactDownload)),
+        attachmentUpload:
+          rawCaps.attachmentUpload ??
+          (input.capabilities
+            ? base.capabilities.attachmentUpload
+            : (existing?.capabilities.attachmentUpload ?? base.capabilities.attachmentUpload)),
+        canSelectBotModel:
+          rawCaps.canSelectBotModel ??
+          (input.capabilities
+            ? base.capabilities.canSelectBotModel
+            : (existing?.capabilities.canSelectBotModel ?? base.capabilities.canSelectBotModel)),
         memoryAccess,
-        allowHostMcpAndCua: rawCaps.allowHostMcpAndCua ?? (input.capabilities ? base.capabilities.allowHostMcpAndCua : existing?.capabilities.allowHostMcpAndCua ?? base.capabilities.allowHostMcpAndCua),
+        allowHostMcpAndCua:
+          rawCaps.allowHostMcpAndCua ??
+          (input.capabilities
+            ? base.capabilities.allowHostMcpAndCua
+            : (existing?.capabilities.allowHostMcpAndCua ?? base.capabilities.allowHostMcpAndCua)),
       };
 
       const rawNotifs = input.notifications ?? {};
       const notifications: PrincipalAclPolicy['notifications'] = {
-        receiveOwnRunResults: rawNotifs.receiveOwnRunResults ?? existing?.notifications.receiveOwnRunResults ?? base.notifications.receiveOwnRunResults,
-        receiveAuthorizedFlowResults: rawNotifs.receiveAuthorizedFlowResults ?? existing?.notifications.receiveAuthorizedFlowResults ?? base.notifications.receiveAuthorizedFlowResults,
+        receiveOwnRunResults:
+          rawNotifs.receiveOwnRunResults ??
+          existing?.notifications.receiveOwnRunResults ??
+          base.notifications.receiveOwnRunResults,
+        receiveAuthorizedFlowResults:
+          rawNotifs.receiveAuthorizedFlowResults ??
+          existing?.notifications.receiveAuthorizedFlowResults ??
+          base.notifications.receiveAuthorizedFlowResults,
         receiveApprovals:
-          (rawNotifs.receiveApprovals ?? existing?.notifications.receiveApprovals ?? base.notifications.receiveApprovals) &&
+          (rawNotifs.receiveApprovals ??
+            existing?.notifications.receiveApprovals ??
+            base.notifications.receiveApprovals) &&
           approvalAuthority === 'low_risk_self_only',
       };
 
@@ -769,13 +803,25 @@ export function createRemoteAclStore(store: Store, now: () => number = Date.now)
         quota = undefined;
       } else if (input.quota !== undefined) {
         const cleaned: NonNullable<PrincipalAclPolicy['quota']> = {};
-        if (typeof input.quota.dailyTokenLimit === 'number' && Number.isFinite(input.quota.dailyTokenLimit) && input.quota.dailyTokenLimit > 0) {
+        if (
+          typeof input.quota.dailyTokenLimit === 'number' &&
+          Number.isFinite(input.quota.dailyTokenLimit) &&
+          input.quota.dailyTokenLimit > 0
+        ) {
           cleaned.dailyTokenLimit = Math.trunc(input.quota.dailyTokenLimit);
         }
-        if (typeof input.quota.monthlyUsdSoftCap === 'number' && Number.isFinite(input.quota.monthlyUsdSoftCap) && input.quota.monthlyUsdSoftCap > 0) {
+        if (
+          typeof input.quota.monthlyUsdSoftCap === 'number' &&
+          Number.isFinite(input.quota.monthlyUsdSoftCap) &&
+          input.quota.monthlyUsdSoftCap > 0
+        ) {
           cleaned.monthlyUsdSoftCap = Math.round(input.quota.monthlyUsdSoftCap * 100) / 100;
         }
-        if (typeof input.quota.monthlyUsdHardCap === 'number' && Number.isFinite(input.quota.monthlyUsdHardCap) && input.quota.monthlyUsdHardCap > 0) {
+        if (
+          typeof input.quota.monthlyUsdHardCap === 'number' &&
+          Number.isFinite(input.quota.monthlyUsdHardCap) &&
+          input.quota.monthlyUsdHardCap > 0
+        ) {
           cleaned.monthlyUsdHardCap = Math.round(input.quota.monthlyUsdHardCap * 100) / 100;
         }
         quota = Object.keys(cleaned).length > 0 ? cleaned : undefined;
@@ -845,9 +891,7 @@ export function createRemoteAclStore(store: Store, now: () => number = Date.now)
 
 export type RemoteAclStore = ReturnType<typeof createRemoteAclStore>;
 
-export type AclDecision =
-  | { allowed: true }
-  | { allowed: false; code: string; details?: Data };
+export type AclDecision = { allowed: true } | { allowed: false; code: string; details?: Data };
 
 /**
  * Authoritative Host-side ACL enforcer for Layer 2 (RPC Gateway) and Layer 3
@@ -862,7 +906,8 @@ export function createRemoteAclEnforcer(params: {
   const now = params.now ?? Date.now;
   const readUsage: PrincipalUsageReader =
     params.readUsage ??
-    ((principalId, localDay, monthPrefix) => defaultReadUsageFromStore(params.store, principalId, localDay, monthPrefix));
+    ((principalId, localDay, monthPrefix) =>
+      defaultReadUsageFromStore(params.store, principalId, localDay, monthPrefix));
 
   function checkQuota(policy: PrincipalAclPolicy): AclDecision {
     if (isOwnerPolicy(policy) || !policy.quota) return { allowed: true };
@@ -922,19 +967,11 @@ export function createRemoteAclEnforcer(params: {
   }
 
   function readBotId(input: Data): string {
-    return typeof input.botId === 'string'
-      ? input.botId.trim()
-      : typeof input.id === 'string'
-        ? input.id.trim()
-        : '';
+    return typeof input.botId === 'string' ? input.botId.trim() : typeof input.id === 'string' ? input.id.trim() : '';
   }
 
   function readFlowId(input: Data): string {
-    return typeof input.flowId === 'string'
-      ? input.flowId.trim()
-      : typeof input.id === 'string'
-        ? input.id.trim()
-        : '';
+    return typeof input.flowId === 'string' ? input.flowId.trim() : typeof input.id === 'string' ? input.id.trim() : '';
   }
 
   function checkSessionAccess(
@@ -946,14 +983,11 @@ export function createRemoteAclEnforcer(params: {
     const botMode = getBotGrantMode(policy, botId);
     if (!isBotReadable(botMode)) return { allowed: false, code: 'BOT_NOT_FOUND' };
     if (requireWrite && !isBotWritable(botMode)) return { allowed: false, code: 'ACL_FORBIDDEN' };
-    const session = params.store.get<Item & { botId?: string; ownerPrincipalId?: string; visibility?: 'private' | 'shared' }>(
-      'bot_sessions',
-      sessionId,
-    );
+    const session = params.store.get<
+      Item & { botId?: string; ownerPrincipalId?: string; visibility?: 'private' | 'shared' }
+    >('bot_sessions', sessionId);
     if (!session || session.botId !== botId) return { allowed: false, code: 'CONVERSATION_NOT_FOUND' };
-    const ok = requireWrite
-      ? canWriteSession(policy, botMode, session)
-      : canAccessSession(policy, botMode, session);
+    const ok = requireWrite ? canWriteSession(policy, botMode, session) : canAccessSession(policy, botMode, session);
     if (!ok) return { allowed: false, code: 'CONVERSATION_NOT_FOUND' };
     return { allowed: true };
   }
@@ -963,15 +997,16 @@ export function createRemoteAclEnforcer(params: {
     const botMode = getBotGrantMode(policy, botId);
     for (const rawId of rawIds) {
       if (typeof rawId !== 'string' || !rawId.trim()) continue;
-      const meta = params.store.get<Item & {
-        botId?: string;
-        sessionId?: string;
-        owner?: { kind?: string; id?: string };
-        uploadedByPrincipalId?: string;
-      }>('attachments', rawId.trim());
+      const meta = params.store.get<
+        Item & {
+          botId?: string;
+          sessionId?: string;
+          owner?: { kind?: string; id?: string };
+          uploadedByPrincipalId?: string;
+        }
+      >('attachments', rawId.trim());
       if (!meta) return { allowed: false, code: 'ATTACHMENT_NOT_FOUND' };
-      const ownerMatches =
-        meta.botId === botId || (meta.owner?.kind === 'bot' && meta.owner?.id === botId);
+      const ownerMatches = meta.botId === botId || (meta.owner?.kind === 'bot' && meta.owner?.id === botId);
       if (!ownerMatches) return { allowed: false, code: 'ATTACHMENT_NOT_FOUND' };
       if (meta.sessionId) {
         const session = params.store.get<Item & { ownerPrincipalId?: string; visibility?: 'private' | 'shared' }>(
@@ -1000,7 +1035,10 @@ export function createRemoteAclEnforcer(params: {
     if (!groupChatId) return { allowed: false, code: 'GROUP_NOT_FOUND' };
     const mode = getGroupGrantMode(policy, groupChatId);
     if (!isGroupReadable(mode)) return { allowed: false, code: 'GROUP_NOT_FOUND' };
-    const groupChat = params.store.get<Item & { archived?: boolean; memberBotIds?: string[] }>('group_chats', groupChatId);
+    const groupChat = params.store.get<Item & { archived?: boolean; memberBotIds?: string[] }>(
+      'group_chats',
+      groupChatId,
+    );
     if (!groupChat || groupChat.archived) return { allowed: false, code: 'GROUP_NOT_FOUND' };
     const visibleMembers = filterAuthorizedGroupMembers(policy, groupChat.memberBotIds ?? [], false);
     if (visibleMembers.length === 0) return { allowed: false, code: 'GROUP_NOT_FOUND' };
@@ -1017,10 +1055,9 @@ export function createRemoteAclEnforcer(params: {
     if (!base.allowed) return base;
     const groupMode = getGroupGrantMode(policy, groupChatId);
     if (requireWrite && !isGroupWritable(groupMode)) return { allowed: false, code: 'ACL_FORBIDDEN' };
-    const session = params.store.get<Item & { groupChatId?: string; ownerPrincipalId?: string; visibility?: 'private' | 'shared' }>(
-      'group_sessions',
-      groupSessionId,
-    );
+    const session = params.store.get<
+      Item & { groupChatId?: string; ownerPrincipalId?: string; visibility?: 'private' | 'shared' }
+    >('group_sessions', groupSessionId);
     if (!session || session.groupChatId !== groupChatId) return { allowed: false, code: 'CONVERSATION_NOT_FOUND' };
     const ok = requireWrite
       ? canWriteGroupSession(policy, groupMode, session)
@@ -1141,7 +1178,11 @@ export function createRemoteAclEnforcer(params: {
           if (Object.hasOwn(input, 'groupId')) {
             return { allowed: false, code: 'ACL_FORBIDDEN', details: { field: 'groupId' } };
           }
-          if (Object.hasOwn(input, 'selection') && input.selection !== undefined && !policy.capabilities.canSelectBotModel) {
+          if (
+            Object.hasOwn(input, 'selection') &&
+            input.selection !== undefined &&
+            !policy.capabilities.canSelectBotModel
+          ) {
             return { allowed: false, code: 'ACL_FORBIDDEN', details: { capability: 'canSelectBotModel' } };
           }
         }
@@ -1195,22 +1236,26 @@ export function createRemoteAclEnforcer(params: {
 
       case 'groupChats.messages.page': {
         const groupChatId = readGroupChatId(input);
-        const groupSessionId = typeof input.groupSessionId === 'string'
-          ? input.groupSessionId.trim()
-          : typeof input.sessionId === 'string'
-            ? input.sessionId.trim()
-            : '';
+        const groupSessionId =
+          typeof input.groupSessionId === 'string'
+            ? input.groupSessionId.trim()
+            : typeof input.sessionId === 'string'
+              ? input.sessionId.trim()
+              : '';
         if (!groupChatId || !groupSessionId) return { allowed: false, code: 'CONVERSATION_NOT_FOUND' };
         return checkGroupSessionAccess(policy, groupChatId, groupSessionId, false);
       }
 
       case 'groupChats.rounds.get': {
-        const roundId = typeof input.roundId === 'string'
-          ? input.roundId.trim()
-          : typeof input.id === 'string'
-            ? input.id.trim()
-            : '';
-        const round = roundId ? params.store.get<Item & { groupChatId?: string; groupSessionId?: string }>('group_rounds', roundId) : undefined;
+        const roundId =
+          typeof input.roundId === 'string'
+            ? input.roundId.trim()
+            : typeof input.id === 'string'
+              ? input.id.trim()
+              : '';
+        const round = roundId
+          ? params.store.get<Item & { groupChatId?: string; groupSessionId?: string }>('group_rounds', roundId)
+          : undefined;
         if (!round?.groupChatId || !round.groupSessionId) return { allowed: false, code: 'ROUND_NOT_FOUND' };
         return checkGroupSessionAccess(policy, round.groupChatId, round.groupSessionId, false);
       }
@@ -1232,11 +1277,12 @@ export function createRemoteAclEnforcer(params: {
         if (!groupChat || filterAuthorizedGroupMembers(policy, groupChat.memberBotIds ?? [], true).length === 0) {
           return { allowed: false, code: 'ACL_FORBIDDEN' };
         }
-        const groupSessionId = typeof input.groupSessionId === 'string'
-          ? input.groupSessionId.trim()
-          : typeof input.sessionId === 'string'
-            ? input.sessionId.trim()
-            : '';
+        const groupSessionId =
+          typeof input.groupSessionId === 'string'
+            ? input.groupSessionId.trim()
+            : typeof input.sessionId === 'string'
+              ? input.sessionId.trim()
+              : '';
         if (groupSessionId) {
           const sessCheck = checkGroupSessionAccess(policy, groupChatId, groupSessionId, true);
           if (!sessCheck.allowed) return sessCheck;
@@ -1246,7 +1292,9 @@ export function createRemoteAclEnforcer(params: {
 
       case 'groupChats.cancelRound': {
         const roundId = typeof input.roundId === 'string' ? input.roundId.trim() : '';
-        const round = roundId ? params.store.get<Item & { groupChatId?: string; groupSessionId?: string }>('group_rounds', roundId) : undefined;
+        const round = roundId
+          ? params.store.get<Item & { groupChatId?: string; groupSessionId?: string }>('group_rounds', roundId)
+          : undefined;
         if (!round?.groupChatId || !round.groupSessionId) return { allowed: false, code: 'ROUND_NOT_FOUND' };
         return checkGroupSessionAccess(policy, round.groupChatId, round.groupSessionId, true);
       }
@@ -1316,7 +1364,11 @@ export function createRemoteAclEnforcer(params: {
         const mode = getBotGrantMode(policy, botId);
         if (!botId || !isBotReadable(mode)) return { allowed: false, code: 'BOT_NOT_FOUND' };
         if (!isBotWritable(mode)) return { allowed: false, code: 'ACL_FORBIDDEN' };
-        if (Object.hasOwn(input, 'modelOverride') && input.modelOverride !== undefined && !policy.capabilities.canSelectBotModel) {
+        if (
+          Object.hasOwn(input, 'modelOverride') &&
+          input.modelOverride !== undefined &&
+          !policy.capabilities.canSelectBotModel
+        ) {
           return { allowed: false, code: 'ACL_FORBIDDEN', details: { capability: 'canSelectBotModel' } };
         }
         if (typeof input.sessionId === 'string' && input.sessionId.trim()) {
@@ -1333,7 +1385,11 @@ export function createRemoteAclEnforcer(params: {
         const mode = getBotGrantMode(policy, botId);
         if (!botId || !isBotReadable(mode)) return { allowed: false, code: 'BOT_NOT_FOUND' };
         if (!isBotWritable(mode)) return { allowed: false, code: 'ACL_FORBIDDEN' };
-        if (Object.hasOwn(input, 'modelOverride') && input.modelOverride !== undefined && !policy.capabilities.canSelectBotModel) {
+        if (
+          Object.hasOwn(input, 'modelOverride') &&
+          input.modelOverride !== undefined &&
+          !policy.capabilities.canSelectBotModel
+        ) {
           return { allowed: false, code: 'ACL_FORBIDDEN', details: { capability: 'canSelectBotModel' } };
         }
         const runId = typeof input.runId === 'string' ? input.runId.trim() : '';
@@ -1360,11 +1416,12 @@ export function createRemoteAclEnforcer(params: {
       case 'conversations.restore':
       case 'conversations.compact': {
         const botId = readBotId(input);
-        const sessionId = typeof input.sessionId === 'string'
-          ? input.sessionId.trim()
-          : typeof input.id === 'string'
-            ? input.id.trim()
-            : '';
+        const sessionId =
+          typeof input.sessionId === 'string'
+            ? input.sessionId.trim()
+            : typeof input.id === 'string'
+              ? input.id.trim()
+              : '';
         return checkSessionAccess(policy, botId, sessionId, true);
       }
 
@@ -1452,11 +1509,12 @@ export function createRemoteAclEnforcer(params: {
 
       case 'schedules.setEnabled':
       case 'schedules.runNow': {
-        const scheduleId = typeof input.scheduleId === 'string'
-          ? input.scheduleId.trim()
-          : typeof input.id === 'string'
-            ? input.id.trim()
-            : '';
+        const scheduleId =
+          typeof input.scheduleId === 'string'
+            ? input.scheduleId.trim()
+            : typeof input.id === 'string'
+              ? input.id.trim()
+              : '';
         const rule = scheduleId ? params.store.get<Item & Data>('schedules', scheduleId) : undefined;
         if (!rule || rule.deleted || !isScheduleReadable(policy, rule)) {
           return { allowed: false, code: 'SCHEDULE_NOT_FOUND' };
@@ -1480,11 +1538,8 @@ export function createRemoteAclEnforcer(params: {
       case 'runs.children':
       case 'artifacts.list':
       case 'flows.exportMarkdown': {
-        const runId = typeof input.runId === 'string'
-          ? input.runId.trim()
-          : typeof input.id === 'string'
-            ? input.id.trim()
-            : '';
+        const runId =
+          typeof input.runId === 'string' ? input.runId.trim() : typeof input.id === 'string' ? input.id.trim() : '';
         const run = runId ? params.store.get<Run>('runs', runId) : undefined;
         if (!run || !resolveRunAccess(params.store, policy, run).readable) {
           return { allowed: false, code: 'RUN_NOT_FOUND' };
@@ -1496,10 +1551,9 @@ export function createRemoteAclEnforcer(params: {
         const botId = readBotId(input);
         const sessionId = typeof input.sessionId === 'string' ? input.sessionId.trim() : '';
         if (!botId || !sessionId) return { allowed: false, code: 'CONVERSATION_NOT_FOUND' };
-        const session = params.store.get<Item & { botId?: string; ownerPrincipalId?: string; visibility?: 'private' | 'shared' }>(
-          'bot_sessions',
-          sessionId,
-        );
+        const session = params.store.get<
+          Item & { botId?: string; ownerPrincipalId?: string; visibility?: 'private' | 'shared' }
+        >('bot_sessions', sessionId);
         if (!session || session.botId !== botId) return { allowed: false, code: 'CONVERSATION_NOT_FOUND' };
         const sessionAccess = checkSessionAccess(policy, botId, sessionId, true);
         if (!sessionAccess.allowed) return sessionAccess;
@@ -1527,10 +1581,9 @@ export function createRemoteAclEnforcer(params: {
         const botId = readBotId(input);
         const sessionId = typeof input.sessionId === 'string' ? input.sessionId.trim() : '';
         if (!botId || !sessionId) return { allowed: false, code: 'CONVERSATION_NOT_FOUND' };
-        const session = params.store.get<Item & { botId?: string; ownerPrincipalId?: string; visibility?: 'private' | 'shared' }>(
-          'bot_sessions',
-          sessionId,
-        );
+        const session = params.store.get<
+          Item & { botId?: string; ownerPrincipalId?: string; visibility?: 'private' | 'shared' }
+        >('bot_sessions', sessionId);
         if (!session || session.botId !== botId) return { allowed: false, code: 'CONVERSATION_NOT_FOUND' };
         const sessionAccess = checkSessionAccess(policy, botId, sessionId, true);
         if (!sessionAccess.allowed) return sessionAccess;
@@ -1542,11 +1595,8 @@ export function createRemoteAclEnforcer(params: {
       case 'runs.lockQueuedEdit':
       case 'runs.promoteQueuedToSteer':
       case 'remote.switchOfferRespond': {
-        const runId = typeof input.runId === 'string'
-          ? input.runId.trim()
-          : typeof input.id === 'string'
-            ? input.id.trim()
-            : '';
+        const runId =
+          typeof input.runId === 'string' ? input.runId.trim() : typeof input.id === 'string' ? input.id.trim() : '';
         const run = runId ? params.store.get<Run>('runs', runId) : undefined;
         if (!run) return { allowed: false, code: 'RUN_NOT_FOUND' };
         const access = resolveRunAccess(params.store, policy, run);
@@ -1556,13 +1606,17 @@ export function createRemoteAclEnforcer(params: {
       }
 
       case 'attention.respond': {
-        const attentionId = typeof input.attentionId === 'string'
-          ? input.attentionId.trim()
-          : typeof input.id === 'string'
-            ? input.id.trim()
-            : '';
+        const attentionId =
+          typeof input.attentionId === 'string'
+            ? input.attentionId.trim()
+            : typeof input.id === 'string'
+              ? input.id.trim()
+              : '';
         const record = attentionId
-          ? params.store.get<Item & { runId?: string; kind?: string; details?: Data }>('attention_requests', attentionId)
+          ? params.store.get<Item & { runId?: string; kind?: string; details?: Data }>(
+              'attention_requests',
+              attentionId,
+            )
           : undefined;
         if (!record?.runId) return { allowed: false, code: 'ATTENTION_NOT_FOUND' };
         const run = params.store.get<Run>('runs', record.runId);
@@ -1612,12 +1666,15 @@ export function createRemoteAclEnforcer(params: {
       case 'followUps.respond':
       case 'followUps.ignore':
       case 'followUps.close': {
-        const followUpId = typeof input.id === 'string'
-          ? input.id.trim()
-          : typeof input.followUpId === 'string'
-            ? input.followUpId.trim()
-            : '';
-        const row = followUpId ? params.store.get<Item & { botId?: string; sessionId?: string }>('follow_ups', followUpId) : undefined;
+        const followUpId =
+          typeof input.id === 'string'
+            ? input.id.trim()
+            : typeof input.followUpId === 'string'
+              ? input.followUpId.trim()
+              : '';
+        const row = followUpId
+          ? params.store.get<Item & { botId?: string; sessionId?: string }>('follow_ups', followUpId)
+          : undefined;
         if (!row?.botId) return { allowed: false, code: 'FOLLOW_UP_NOT_FOUND' };
         if (row.sessionId) {
           return checkSessionAccess(policy, row.botId, row.sessionId, true);
@@ -1660,12 +1717,18 @@ export function createRemoteAclEnforcer(params: {
           }
           return { allowed: true };
         }
-        const changeSetId = typeof input.changeSetId === 'string'
-          ? input.changeSetId.trim()
-          : typeof input.id === 'string'
-            ? input.id.trim()
-            : '';
-        const cs = changeSetId ? params.store.get<Item & { botId?: string; sessionId?: string; runId?: string }>('turn_change_sets', changeSetId) : undefined;
+        const changeSetId =
+          typeof input.changeSetId === 'string'
+            ? input.changeSetId.trim()
+            : typeof input.id === 'string'
+              ? input.id.trim()
+              : '';
+        const cs = changeSetId
+          ? params.store.get<Item & { botId?: string; sessionId?: string; runId?: string }>(
+              'turn_change_sets',
+              changeSetId,
+            )
+          : undefined;
         if (!cs) return { allowed: false, code: 'CHANGE_SET_NOT_FOUND' };
         if (cs.botId && cs.sessionId) return checkSessionAccess(policy, cs.botId, cs.sessionId, false);
         if (cs.runId) {
@@ -1687,7 +1750,8 @@ export function createRemoteAclEnforcer(params: {
         const runId = typeof input.runId === 'string' ? input.runId.trim() : '';
         if (runId) {
           const run = params.store.get<Run>('runs', runId);
-          if (!run || !resolveRunAccess(params.store, policy, run).readable) return { allowed: false, code: 'RUN_NOT_FOUND' };
+          if (!run || !resolveRunAccess(params.store, policy, run).readable)
+            return { allowed: false, code: 'RUN_NOT_FOUND' };
           return { allowed: true };
         }
         return isOwnerPolicy(policy) ? { allowed: true } : { allowed: false, code: 'ACL_FORBIDDEN' };
@@ -1705,12 +1769,18 @@ export function createRemoteAclEnforcer(params: {
         if (!policy.capabilities.workspaceApplyUndo) {
           return { allowed: false, code: 'ACL_FORBIDDEN', details: { capability: 'workspaceApplyUndo' } };
         }
-        const changeSetId = typeof input.changeSetId === 'string'
-          ? input.changeSetId.trim()
-          : typeof input.id === 'string'
-            ? input.id.trim()
-            : '';
-        const cs = changeSetId ? params.store.get<Item & { botId?: string; sessionId?: string; runId?: string }>('turn_change_sets', changeSetId) : undefined;
+        const changeSetId =
+          typeof input.changeSetId === 'string'
+            ? input.changeSetId.trim()
+            : typeof input.id === 'string'
+              ? input.id.trim()
+              : '';
+        const cs = changeSetId
+          ? params.store.get<Item & { botId?: string; sessionId?: string; runId?: string }>(
+              'turn_change_sets',
+              changeSetId,
+            )
+          : undefined;
         if (!cs) return { allowed: false, code: 'CHANGE_SET_NOT_FOUND' };
         if (cs.botId && cs.sessionId) return checkSessionAccess(policy, cs.botId, cs.sessionId, true);
         if (cs.runId) {
@@ -1744,13 +1814,15 @@ export function createRemoteAclEnforcer(params: {
           if (input.kind === 'attachment') {
             const attachmentId = typeof input.attachmentId === 'string' ? input.attachmentId.trim() : '';
             const meta = attachmentId
-              ? params.store.get<Item & {
-                  botId?: string;
-                  sessionId?: string;
-                  runId?: string;
-                  owner?: { kind?: string; id?: string };
-                  uploadedByPrincipalId?: string;
-                }>('attachments', attachmentId)
+              ? params.store.get<
+                  Item & {
+                    botId?: string;
+                    sessionId?: string;
+                    runId?: string;
+                    owner?: { kind?: string; id?: string };
+                    uploadedByPrincipalId?: string;
+                  }
+                >('attachments', attachmentId)
               : undefined;
             if (!meta) return { allowed: false, code: 'ATTACHMENT_NOT_FOUND' };
             if (meta.runId) {
@@ -1925,7 +1997,8 @@ export function createRemoteAclEnforcer(params: {
 
     const approvalBlocked =
       record.kind === 'approval' &&
-      (!access.writable || !canApproveAttention(policy, { kind: 'approval', details: record.details as Data | undefined }));
+      (!access.writable ||
+        !canApproveAttention(policy, { kind: 'approval', details: record.details as Data | undefined }));
     return approvalBlocked ? { ...record, delegatedToOwner: true } : record;
   }
 
@@ -1971,7 +2044,9 @@ export function createRemoteAclEnforcer(params: {
           visibleGroupIds.add(bot.groupId);
         }
       }
-      for (const gc of params.store.list<Item & { archived?: boolean; groupId?: string; memberBotIds?: string[] }>('group_chats')) {
+      for (const gc of params.store.list<Item & { archived?: boolean; groupId?: string; memberBotIds?: string[] }>(
+        'group_chats',
+      )) {
         if (
           !gc.archived &&
           gc.groupId &&
@@ -1996,11 +2071,14 @@ export function createRemoteAclEnforcer(params: {
         if (typeof gc.id !== 'string') continue;
         const mode = getGroupGrantMode(policy, gc.id);
         if (!isGroupReadable(mode)) continue;
-        const visibleMembers = filterAuthorizedGroupMembers(policy, Array.isArray(gc.memberBotIds) ? gc.memberBotIds : [], false);
+        const visibleMembers = filterAuthorizedGroupMembers(
+          policy,
+          Array.isArray(gc.memberBotIds) ? gc.memberBotIds : [],
+          false,
+        );
         if (visibleMembers.length === 0) continue;
-        const leadBotId = typeof gc.leadBotId === 'string' && visibleMembers.includes(gc.leadBotId)
-          ? gc.leadBotId
-          : visibleMembers[0];
+        const leadBotId =
+          typeof gc.leadBotId === 'string' && visibleMembers.includes(gc.leadBotId) ? gc.leadBotId : visibleMembers[0];
         out.push({
           ...gc,
           memberBotIds: visibleMembers,
@@ -2014,10 +2092,13 @@ export function createRemoteAclEnforcer(params: {
     if (action === 'groupChats.get' && value && typeof value === 'object' && !Array.isArray(value)) {
       const gc = value as Record<string, unknown> & { id?: string; memberBotIds?: string[]; leadBotId?: string };
       const mode = typeof gc.id === 'string' ? getGroupGrantMode(policy, gc.id) : 'none';
-      const visibleMembers = filterAuthorizedGroupMembers(policy, Array.isArray(gc.memberBotIds) ? gc.memberBotIds : [], false);
-      const leadBotId = typeof gc.leadBotId === 'string' && visibleMembers.includes(gc.leadBotId)
-        ? gc.leadBotId
-        : visibleMembers[0];
+      const visibleMembers = filterAuthorizedGroupMembers(
+        policy,
+        Array.isArray(gc.memberBotIds) ? gc.memberBotIds : [],
+        false,
+      );
+      const leadBotId =
+        typeof gc.leadBotId === 'string' && visibleMembers.includes(gc.leadBotId) ? gc.leadBotId : visibleMembers[0];
       return {
         ...gc,
         memberBotIds: visibleMembers,
@@ -2176,7 +2257,10 @@ export function createRemoteAclEnforcer(params: {
         if (!m || typeof m !== 'object') return false;
         const item = m as Record<string, unknown>;
         if (item.disabled === true || item.hidden === true || item.available === false) return false;
-        if (rawConnections.length > 0 && (typeof item.connectionId !== 'string' || !activeConnectionIds.has(item.connectionId))) {
+        if (
+          rawConnections.length > 0 &&
+          (typeof item.connectionId !== 'string' || !activeConnectionIds.has(item.connectionId))
+        ) {
           return false;
         }
         return true;
@@ -2187,7 +2271,11 @@ export function createRemoteAclEnforcer(params: {
             return { id: item.id, name: item.name, modelId: item.modelId, connectionId: item.connectionId };
           })
         : rawModels
-            .filter((m) => usedModelIds.has(String((m as Record<string, unknown>).modelId ?? (m as Record<string, unknown>).id ?? '')))
+            .filter((m) =>
+              usedModelIds.has(
+                String((m as Record<string, unknown>).modelId ?? (m as Record<string, unknown>).id ?? ''),
+              ),
+            )
             .map((m) => {
               const item = m as Record<string, unknown>;
               return { id: item.id, name: item.name, modelId: item.modelId };
@@ -2202,7 +2290,8 @@ export function createRemoteAclEnforcer(params: {
     if (action === 'usage.summary' && value && typeof value === 'object' && !Array.isArray(value)) {
       // Strip owner host-wide budget thresholds and internal pricing catalog details for non-owners.
       const raw = value as Record<string, unknown>;
-      const prefs = raw.preferences && typeof raw.preferences === 'object' ? (raw.preferences as Record<string, unknown>) : {};
+      const prefs =
+        raw.preferences && typeof raw.preferences === 'object' ? (raw.preferences as Record<string, unknown>) : {};
       return {
         todayKey: raw.todayKey,
         generatedAt: raw.generatedAt,
@@ -2267,7 +2356,11 @@ export function createRemoteAclEnforcer(params: {
       .filter((r) => ACTIVE_RUN_STATUSES.has(r.status) && resolveRunAccess(params.store, policy, r).readable);
     const pendingAttentions = params.store
       .list<Item & { status?: string; runId?: string; kind?: string; details?: Data }>('attention_requests')
-      .filter((a) => a.status === 'pending' && Boolean(decorateAttentionForPolicy(policy, a as unknown as Record<string, unknown>)));
+      .filter(
+        (a) =>
+          a.status === 'pending' &&
+          Boolean(decorateAttentionForPolicy(policy, a as unknown as Record<string, unknown>)),
+      );
 
     return {
       botCount: bots.length,

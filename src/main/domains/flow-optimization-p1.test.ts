@@ -3,7 +3,7 @@ import { mkdtempSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import type { Data, Models, PromptPart, Run } from '../../shared/host';
+import type { Data, Models, PromptPart } from '../../shared/host';
 import { formatScheduleHuman } from '../../shared/schedule-human';
 import { evaluateRunNotification } from '../desktop/notification-policy';
 import { createRuntime } from '../runtime/runs';
@@ -17,9 +17,7 @@ function createTempDir(prefix: string) {
   return mkdtempSync(join(tmpdir(), prefix));
 }
 
-function setupHarness(
-  replyFn: (execution: Parameters<Models['execute']>[0]) => Promise<Data>,
-) {
+function setupHarness(replyFn: (execution: Parameters<Models['execute']>[0]) => Promise<Data>) {
   const root = createTempDir('tidehand-task-p1-host-');
   const store = openWorkspace(root);
   const runtime = createRuntime(store);
@@ -30,7 +28,7 @@ function setupHarness(
   const invoke = async <T = unknown>(action: string, input: Data = {}): Promise<T> => {
     const handler = runtime.handlers[action] ?? domains.handlers[action];
     assert.ok(handler, `missing handler for ${action}`);
-    return await handler(input) as T;
+    return (await handler(input)) as T;
   };
 
   const cleanup = async () => {
@@ -59,9 +57,9 @@ test('P1 input field types: select, boolean, file/image multimodal resolution, a
     const attemptId = execution.attempt({ kind: 'fake' });
     execution.phase(attemptId, 'accepted');
     observedHasImages = execution.prepared.metadata?.hasImages === true;
-    observedUserParts = execution.prepared.messages.find(m => m.role === 'user')?.parts;
+    observedUserParts = execution.prepared.messages.find((m) => m.role === 'user')?.parts;
 
-    if (execution.prepared.tools?.some(t => t.name === 'read_file')) {
+    if (execution.prepared.tools?.some((t) => t.name === 'read_file')) {
       try {
         observedToolResult = await execution.callTool(attemptId, 'call-read', 'read_file', { path: readTarget });
         observedToolError = undefined;
@@ -77,7 +75,11 @@ test('P1 input field types: select, boolean, file/image multimodal resolution, a
   });
 
   try {
-    const task = await invoke<{ id: string; version: number; inputPresets?: Array<{ id: string; name: string; values: Data }> }>('flows.save', {
+    const task = await invoke<{
+      id: string;
+      version: number;
+      inputPresets?: Array<{ id: string; name: string; values: Data }>;
+    }>('flows.save', {
       name: 'Multimodal Inspector',
       goal: 'Inspect files, screenshots, and target directories.',
       steps: [{ id: 's1', instruction: 'Inspect all provided inputs', required: true, kind: 'instruction' }],
@@ -101,7 +103,12 @@ test('P1 input field types: select, boolean, file/image multimodal resolution, a
 
     assert.equal(task.inputPresets?.length, 1);
     assert.equal(task.inputPresets?.[0].name, 'Prod SLO');
-    assert.deepEqual(task.inputPresets?.[0].values, { env: 'prod', tags: ['slo', 'security'], dryRun: false, threshold: 99 });
+    assert.deepEqual(task.inputPresets?.[0].values, {
+      env: 'prod',
+      tags: ['slo', 'security'],
+      dryRun: false,
+      threshold: 99,
+    });
 
     // Reject invalid select option & invalid multi-select option
     await assert.rejects(
@@ -109,7 +116,12 @@ test('P1 input field types: select, boolean, file/image multimodal resolution, a
       /INVALID_FLOW_INPUT/,
     );
     await assert.rejects(
-      () => invoke('flows.start', { flowId: task.id, requestId: 'bad-msel', input: { env: 'prod', tags: ['slo', 'unknown'] } }),
+      () =>
+        invoke('flows.start', {
+          flowId: task.id,
+          requestId: 'bad-msel',
+          input: { env: 'prod', tags: ['slo', 'unknown'] },
+        }),
       /INVALID_FLOW_INPUT/,
     );
 
@@ -150,7 +162,10 @@ test('P1 input field types: select, boolean, file/image multimodal resolution, a
     const run1 = await runtime.runs.wait(r1.runId);
     assert.equal(run1.status, 'succeeded');
     assert.equal(observedHasImages, true);
-    assert.ok(observedUserParts?.some(p => p.type === 'image'), 'Image attachment must be injected into multimodal parts');
+    assert.ok(
+      observedUserParts?.some((p) => p.type === 'image'),
+      'Image attachment must be injected into multimodal parts',
+    );
     assert.deepEqual(observedToolResult, { text: 'CPU=32% MEM=48%' });
 
     // Run 2: symlink escape inside run-scoped directory must be blocked
@@ -181,14 +196,13 @@ test('P1 input field types: select, boolean, file/image multimodal resolution, a
 
 test('P1 built-in templates, tolerant structured JSON extraction, quiet skip, and notification policy', async () => {
   // Unit checks for extractStructuredJson
-  assert.deepEqual(
-    extractStructuredJson('Here is the table:\n```json\n[{"service":"api","p95":42}]\n```'),
-    [{ service: 'api', p95: 42 }],
-  );
-  assert.deepEqual(
-    extractStructuredJson('Summary follows: {"status":"ok","items":[1,2,3]} — end.'),
-    { status: 'ok', items: [1, 2, 3] },
-  );
+  assert.deepEqual(extractStructuredJson('Here is the table:\n```json\n[{"service":"api","p95":42}]\n```'), [
+    { service: 'api', p95: 42 },
+  ]);
+  assert.deepEqual(extractStructuredJson('Summary follows: {"status":"ok","items":[1,2,3]} — end.'), {
+    status: 'ok',
+    items: [1, 2, 3],
+  });
   assert.equal(extractStructuredJson('Plain markdown prose with no JSON payload.'), undefined);
 
   let mode: 'table' | 'tool_quiet' | 'marker_quiet' = 'table';
@@ -201,8 +215,10 @@ test('P1 built-in templates, tolerant structured JSON extraction, quiet skip, an
       };
     }
     if (mode === 'tool_quiet') {
-      assert.ok(execution.prepared.tools?.some(t => t.name === 'flow_report_no_update'));
-      await execution.callTool(attemptId, 'call-quiet', 'flow_report_no_update', { reason: 'Zero new alerts since last hour' });
+      assert.ok(execution.prepared.tools?.some((t) => t.name === 'flow_report_no_update'));
+      await execution.callTool(attemptId, 'call-quiet', 'flow_report_no_update', {
+        reason: 'Zero new alerts since last hour',
+      });
       return { text: 'No new alerts observed.' };
     }
     return { text: '[[no-update]]' };
@@ -210,20 +226,24 @@ test('P1 built-in templates, tolerant structured JSON extraction, quiet skip, an
 
   try {
     // Verify built-in templates endpoint
-    const templates = await invoke<Array<{ id: string; name: string; nameZh: string; outputMode: string }>>('flows.templates');
+    const templates =
+      await invoke<Array<{ id: string; name: string; nameZh: string; outputMode: string }>>('flows.templates');
     assert.ok(templates.length >= 4);
-    assert.ok(templates.every(t => t.id && t.name && t.nameZh));
+    assert.ok(templates.every((t) => t.id && t.name && t.nameZh));
 
-    const task = await invoke<{ id: string; outputMode: string; notifyPolicy: string; silentWhenNoUpdate: boolean }>('flows.save', {
-      name: 'SLO Table Watch',
-      goal: 'Produce structured SLO table or stay quiet when clean.',
-      steps: [{ id: 's1', instruction: 'Collect SLO rows', required: true, kind: 'instruction' }],
-      inputFields: [],
-      output: 'JSON array of SLO metrics',
-      outputMode: 'table',
-      notifyPolicy: 'on_error_only',
-      silentWhenNoUpdate: true,
-    });
+    const task = await invoke<{ id: string; outputMode: string; notifyPolicy: string; silentWhenNoUpdate: boolean }>(
+      'flows.save',
+      {
+        name: 'SLO Table Watch',
+        goal: 'Produce structured SLO table or stay quiet when clean.',
+        steps: [{ id: 's1', instruction: 'Collect SLO rows', required: true, kind: 'instruction' }],
+        inputFields: [],
+        output: 'JSON array of SLO metrics',
+        outputMode: 'table',
+        notifyPolicy: 'on_error_only',
+        silentWhenNoUpdate: true,
+      },
+    );
     assert.equal(task.outputMode, 'table');
     assert.equal(task.notifyPolicy, 'on_error_only');
     assert.equal(task.silentWhenNoUpdate, true);
@@ -241,9 +261,15 @@ test('P1 built-in templates, tolerant structured JSON extraction, quiet skip, an
 
     // Notification policy checks against run1
     assert.deepEqual(evaluateRunNotification(run1, 'always'), { deliver: true, kind: 'completion' });
-    assert.deepEqual(evaluateRunNotification(run1, 'on_error_only'), { deliver: false, reason: 'policy_on_error_only' });
+    assert.deepEqual(evaluateRunNotification(run1, 'on_error_only'), {
+      deliver: false,
+      reason: 'policy_on_error_only',
+    });
     assert.deepEqual(evaluateRunNotification(run1, 'never'), { deliver: false, reason: 'policy_never' });
-    assert.deepEqual(evaluateRunNotification({ ...run1, status: 'failed' }, 'on_error_only'), { deliver: true, kind: 'failure' });
+    assert.deepEqual(evaluateRunNotification({ ...run1, status: 'failed' }, 'on_error_only'), {
+      deliver: true,
+      kind: 'failure',
+    });
 
     // 2. Quiet skip via controlled tool `flow_report_no_update`
     mode = 'tool_quiet';
@@ -256,7 +282,11 @@ test('P1 built-in templates, tolerant structured JSON extraction, quiet skip, an
 
     // 3. Quiet skip via fallback marker `[[no-update]]`
     mode = 'marker_quiet';
-    const r3 = await invoke<{ runId: string }>('flows.start', { flowId: task.id, requestId: 'quiet-marker', input: {} });
+    const r3 = await invoke<{ runId: string }>('flows.start', {
+      flowId: task.id,
+      requestId: 'quiet-marker',
+      input: {},
+    });
     const run3 = await runtime.runs.wait(r3.runId);
     assert.equal(run3.status, 'succeeded');
     assert.equal(run3.result?.noUpdate, true);
@@ -325,9 +355,13 @@ test('P1 schedule engine: 8 frequencies, monthly clamping, 5-field cron, F15 DST
   runtime.configure(domains, { handlers: {}, execute: async () => ({ text: 'ok' }) });
   const scheduler = createScheduler(store, runtime, domains, () => fakeNow);
   try {
-    const task = await domains.handlers['flows.save']({
-      name: 'DST Watch', goal: 'Check DST', steps: ['Check'], inputFields: [], output: 'Done',
-    }) as { id: string };
+    const task = (await domains.handlers['flows.save']({
+      name: 'DST Watch',
+      goal: 'Check DST',
+      steps: ['Check'],
+      inputFields: [],
+      output: 'Done',
+    })) as { id: string };
     const saved = scheduler.handlers['schedules.save']({
       name: 'DST Gap Cron',
       owner: { kind: 'flow', id: task.id },
@@ -343,7 +377,10 @@ test('P1 schedule engine: 8 frequencies, monthly clamping, 5-field cron, F15 DST
     scheduler.reconcile();
 
     const occurrences = scheduler.handlers['schedules.occurrences']({ scheduleId: saved.id, limit: 5 }) as Array<{
-      scheduleId: string; status: string; reason?: string; nominalLocal: string;
+      scheduleId: string;
+      status: string;
+      reason?: string;
+      nominalLocal: string;
     }>;
     assert.equal(occurrences.length, 1);
     assert.equal(occurrences[0].status, 'skipped');

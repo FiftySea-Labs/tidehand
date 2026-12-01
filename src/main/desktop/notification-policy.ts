@@ -13,10 +13,7 @@ export interface NotificationDecision {
  * Determines whether a terminal run should emit a desktop notification under
  * TideHand's Flow notification and quiet-skip rules (F08 / F15).
  */
-export function evaluateRunNotification(
-  run: Run,
-  flowNotifyPolicy?: FlowNotifyPolicy,
-): NotificationDecision {
+export function evaluateRunNotification(run: Run, flowNotifyPolicy?: FlowNotifyPolicy): NotificationDecision {
   if (!terminal(run.status)) return { deliver: false, reason: 'not_terminal' };
   if (run.status === 'cancelled') return { deliver: false, reason: 'cancelled' };
   if (run.request.trigger === 'memory_review' || run.request.trigger === 'follow_up') {

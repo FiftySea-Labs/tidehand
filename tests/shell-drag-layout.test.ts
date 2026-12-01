@@ -28,8 +28,14 @@ test('sidebar toggle animates layout coordinates without transform and aligns to
 
   assert.match(mainSource, /trafficLightPosition:\s*\{\s*x:\s*14,\s*y:\s*19\s*\}/);
   assert.match(appCss, /\.window-drag-strip\s*\{[\s\S]*pointer-events:\s*none;[\s\S]*-webkit-app-region:\s*drag;/);
-  assert.match(appCss, /\.workspace-sidebar-toggle\s*\{[\s\S]*-webkit-app-region:\s*no-drag;[\s\S]*transition:[^;]*left\s+\d+ms[^;]*top\s+\d+ms/);
+  assert.match(
+    appCss,
+    /\.workspace-sidebar-toggle\s*\{[\s\S]*-webkit-app-region:\s*no-drag;[\s\S]*transition:[^;]*left\s+\d+ms[^;]*top\s+\d+ms/,
+  );
   assert.doesNotMatch(appCss, /\.workspace-sidebar-toggle\s*\{[^}]*transform:/);
-  assert.match(appCss, /\.app-shell\.is-desktop\.sidebar-collapsed\s+\.workspace-sidebar-toggle\s*\{[^}]*top:\s*50px;[^}]*left:\s*14px;/);
+  assert.match(
+    appCss,
+    /\.app-shell\.is-desktop\.sidebar-collapsed\s+\.workspace-sidebar-toggle\s*\{[^}]*top:\s*50px;[^}]*left:\s*14px;/,
+  );
   assert.match(workspaceCss, /\.inspector-header\s*\{[^}]*-webkit-app-region:\s*drag;/);
 });

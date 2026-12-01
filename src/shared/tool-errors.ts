@@ -50,7 +50,7 @@ function sanitizeText(raw: unknown, maxLength: number): string | undefined {
 function sanitizeAllowedValues(raw: unknown): string[] | undefined {
   if (!Array.isArray(raw)) return undefined;
   const values = raw
-    .map(item => sanitizeText(item, 48))
+    .map((item) => sanitizeText(item, 48))
     .filter((item): item is string => Boolean(item))
     .slice(0, 16);
   return values.length > 0 ? values : undefined;
@@ -59,7 +59,7 @@ function sanitizeAllowedValues(raw: unknown): string[] | undefined {
 function sanitizeReceivedKeys(raw: unknown): string[] | undefined {
   if (!Array.isArray(raw)) return undefined;
   const keys = raw
-    .map(item => sanitizeText(item, 48))
+    .map((item) => sanitizeText(item, 48))
     .filter((item): item is string => Boolean(item))
     .slice(0, 16);
   return keys.length > 0 ? keys : undefined;
@@ -79,7 +79,21 @@ function sanitizeIssues(raw: unknown): ToolErrorIssue[] | undefined {
 }
 
 function buildErrorMessage(payload: Omit<ToolErrorPayload, 'message'>): string {
-  const { error: code, field, stepId, toolName, fieldId, reason, hint, expected, received, allowedValues, maxBytes, selector, hostname } = payload;
+  const {
+    error: code,
+    field,
+    stepId,
+    toolName,
+    fieldId,
+    reason,
+    hint,
+    expected,
+    received,
+    allowedValues,
+    maxBytes,
+    selector,
+    hostname,
+  } = payload;
   const suffix = hint ? ` ${hint}` : '';
   const allowedNote = allowedValues?.length ? ` Allowed values: ${allowedValues.join(', ')}.` : '';
   const typeNote = expected && received ? ` (expected ${expected}, received ${received})` : '';
@@ -230,9 +244,10 @@ export function formatToolErrorPayload(error: unknown, fallbackCode = 'MODEL_TOO
   const allowedValues = sanitizeAllowedValues(details?.allowedValues);
   const receivedKeys = sanitizeReceivedKeys(details?.receivedKeys);
   const issues = sanitizeIssues(details?.issues);
-  const maxBytes = typeof details?.maxBytes === 'number' && Number.isFinite(details.maxBytes) && details.maxBytes > 0
-    ? Math.round(details.maxBytes)
-    : undefined;
+  const maxBytes =
+    typeof details?.maxBytes === 'number' && Number.isFinite(details.maxBytes) && details.maxBytes > 0
+      ? Math.round(details.maxBytes)
+      : undefined;
   const selector = code === 'BROWSER_ELEMENT_NOT_FOUND' ? sanitizeText(details?.selector, 120) : undefined;
   const hostname = code === 'BROWSER_DOMAIN_BLOCKED' ? sanitizeText(details?.hostname, 200) : undefined;
 

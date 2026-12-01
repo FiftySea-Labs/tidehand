@@ -92,39 +92,41 @@ export function GroupManageForm(props: {
             {tr('Include BOTs or group chats (optional)', '加入 BOT 或群聊（可选）')}
           </div>
           <div class="group-picker-list">
-            <For each={activeBots()}>{(bot) => (
-              <label class={['group-picker-row', { 'is-selected': isSelected('bot', bot.id) }]}>
-                <input
-                  type="checkbox"
-                  checked={isSelected('bot', bot.id)}
-                  onChange={() => toggleRef('bot', bot.id)}
-                />
-                <Avatar bot={bot} size="small" />
-                <span class="group-picker-copy">
-                  <strong>{bot.name}</strong>
-                  <span>{bot.summary || bot.role}</span>
-                </span>
-              </label>
-            )}</For>
-            <For each={activeGroupChats()}>{(gc) => {
-              const members = gc.memberBotIds
-                .map((id) => botsById().get(id))
-                .filter((b): b is Bot => Boolean(b));
-              return (
-                <label class={['group-picker-row', { 'is-selected': isSelected('group', gc.id) }]}>
+            <For each={activeBots()}>
+              {(bot) => (
+                <label class={['group-picker-row', { 'is-selected': isSelected('bot', bot.id) }]}>
                   <input
                     type="checkbox"
-                    checked={isSelected('group', gc.id)}
-                    onChange={() => toggleRef('group', gc.id)}
+                    checked={isSelected('bot', bot.id)}
+                    onChange={() => toggleRef('bot', bot.id)}
                   />
-                  <GroupAvatar members={members} size="small" />
+                  <Avatar bot={bot} size="small" />
                   <span class="group-picker-copy">
-                    <strong>{gc.name}</strong>
-                    <span>{tr(`${gc.memberBotIds.length} BOTs`, `${gc.memberBotIds.length} 位 BOT`)}</span>
+                    <strong>{bot.name}</strong>
+                    <span>{bot.summary || bot.role}</span>
                   </span>
                 </label>
-              );
-            }}</For>
+              )}
+            </For>
+            <For each={activeGroupChats()}>
+              {(gc) => {
+                const members = gc.memberBotIds.map((id) => botsById().get(id)).filter((b): b is Bot => Boolean(b));
+                return (
+                  <label class={['group-picker-row', { 'is-selected': isSelected('group', gc.id) }]}>
+                    <input
+                      type="checkbox"
+                      checked={isSelected('group', gc.id)}
+                      onChange={() => toggleRef('group', gc.id)}
+                    />
+                    <GroupAvatar members={members} size="small" />
+                    <span class="group-picker-copy">
+                      <strong>{gc.name}</strong>
+                      <span>{tr(`${gc.memberBotIds.length} BOTs`, `${gc.memberBotIds.length} 位 BOT`)}</span>
+                    </span>
+                  </label>
+                );
+              }}
+            </For>
           </div>
         </div>
       </Show>

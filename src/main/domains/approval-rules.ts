@@ -30,7 +30,9 @@ export function createApprovalRules(store: Store) {
     if (!scopeKey) return false;
     return store
       .list<ApprovalRuleRecord>(APPROVAL_RULES_TABLE)
-      .some((row) => row.executor.kind === executor.kind && row.executor.id === executor.id && row.scopeKey === scopeKey);
+      .some(
+        (row) => row.executor.kind === executor.kind && row.executor.id === executor.id && row.scopeKey === scopeKey,
+      );
   }
 
   function save(params: {

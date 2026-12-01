@@ -37,7 +37,10 @@ interface ReiconProps {
   boxSize?: number;
 }
 
-const BOX_STYLE_CACHE = new Map<number, { width: number; height: number; alignItems: 'center'; justifyContent: 'center' }>();
+const BOX_STYLE_CACHE = new Map<
+  number,
+  { width: number; height: number; alignItems: 'center'; justifyContent: 'center' }
+>();
 
 function getBoxStyle(boxSize: number) {
   let cached = BOX_STYLE_CACHE.get(boxSize);
@@ -118,12 +121,7 @@ export const Reicon = React.memo(function Reicon({
           />
         )}
         {name === 'plus' && (
-          <Path
-            d="M12 5.5v13M5.5 12h13"
-            stroke={color}
-            strokeWidth={strokeWidth + 0.15}
-            strokeLinecap="round"
-          />
+          <Path d="M12 5.5v13M5.5 12h13" stroke={color} strokeWidth={strokeWidth + 0.15} strokeLinecap="round" />
         )}
         {name === 'arrowUp' && (
           <Path
@@ -134,16 +132,9 @@ export const Reicon = React.memo(function Reicon({
             strokeLinejoin="round"
           />
         )}
-        {name === 'stop' && (
-          <Rect x={7} y={7} width={10} height={10} rx={2} fill={color} />
-        )}
+        {name === 'stop' && <Rect x={7} y={7} width={10} height={10} rx={2} fill={color} />}
         {name === 'play' && (
-          <Path
-            d="M8.5 6.4 17.6 12l-9.1 5.6V6.4Z"
-            stroke={color}
-            strokeWidth={strokeWidth}
-            strokeLinejoin="round"
-          />
+          <Path d="M8.5 6.4 17.6 12l-9.1 5.6V6.4Z" stroke={color} strokeWidth={strokeWidth} strokeLinejoin="round" />
         )}
         {name === 'copy' && (
           <>
@@ -213,13 +204,24 @@ export const Reicon = React.memo(function Reicon({
         {name === 'lock' && (
           <>
             <Rect x={5.5} y={10.5} width={13} height={9.5} rx={2.5} stroke={color} strokeWidth={strokeWidth} />
-            <Path d="M8.5 10.5V8a3.5 3.5 0 1 1 7 0v2.5" stroke={color} strokeWidth={strokeWidth} strokeLinecap="round" />
+            <Path
+              d="M8.5 10.5V8a3.5 3.5 0 1 1 7 0v2.5"
+              stroke={color}
+              strokeWidth={strokeWidth}
+              strokeLinecap="round"
+            />
           </>
         )}
         {name === 'clock' && (
           <>
             <Circle cx={12} cy={12} r={8} stroke={color} strokeWidth={strokeWidth} />
-            <Path d="M12 7.8V12l2.8 1.8" stroke={color} strokeWidth={strokeWidth} strokeLinecap="round" strokeLinejoin="round" />
+            <Path
+              d="M12 7.8V12l2.8 1.8"
+              stroke={color}
+              strokeWidth={strokeWidth}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
           </>
         )}
         {name === 'fileText' && (
@@ -239,21 +241,53 @@ export const Reicon = React.memo(function Reicon({
             <Rect x={9} y={3.8} width={6} height={10} rx={3} stroke={color} strokeWidth={strokeWidth} />
             <Path d="M6.5 11.5a5.5 5.5 0 0 0 11 0" stroke={color} strokeWidth={strokeWidth} strokeLinecap="round" />
             <Line x1={12} y1={17} x2={12} y2={20.2} stroke={color} strokeWidth={strokeWidth} strokeLinecap="round" />
-            <Line x1={9.2} y1={20.2} x2={14.8} y2={20.2} stroke={color} strokeWidth={strokeWidth} strokeLinecap="round" />
+            <Line
+              x1={9.2}
+              y1={20.2}
+              x2={14.8}
+              y2={20.2}
+              stroke={color}
+              strokeWidth={strokeWidth}
+              strokeLinecap="round"
+            />
           </>
         )}
         {name === 'sliders' && (
           <>
             <Line x1={4.5} y1={7.5} x2={19.5} y2={7.5} stroke={color} strokeWidth={strokeWidth} strokeLinecap="round" />
             <Circle cx={9} cy={7.5} r={2} fill={color} />
-            <Line x1={4.5} y1={16.5} x2={19.5} y2={16.5} stroke={color} strokeWidth={strokeWidth} strokeLinecap="round" />
+            <Line
+              x1={4.5}
+              y1={16.5}
+              x2={19.5}
+              y2={16.5}
+              stroke={color}
+              strokeWidth={strokeWidth}
+              strokeLinecap="round"
+            />
             <Circle cx={15} cy={16.5} r={2} fill={color} />
           </>
         )}
         {name === 'x' && (
           <>
-            <Line x1={6.5} y1={6.5} x2={17.5} y2={17.5} stroke={color} strokeWidth={strokeWidth} strokeLinecap="round" />
-            <Line x1={17.5} y1={6.5} x2={6.5} y2={17.5} stroke={color} strokeWidth={strokeWidth} strokeLinecap="round" />
+            <Line
+              x1={6.5}
+              y1={6.5}
+              x2={17.5}
+              y2={17.5}
+              stroke={color}
+              strokeWidth={strokeWidth}
+              strokeLinecap="round"
+            />
+            <Line
+              x1={17.5}
+              y1={6.5}
+              x2={6.5}
+              y2={17.5}
+              stroke={color}
+              strokeWidth={strokeWidth}
+              strokeLinecap="round"
+            />
           </>
         )}
         {name === 'chevronDown' && (

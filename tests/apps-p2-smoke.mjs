@@ -5,8 +5,10 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { _electron as electron } from 'playwright';
 
-const executable = resolve(process.env.TIDEHAND_APP_EXECUTABLE ?? 'out/TideHand-darwin-arm64/TideHand.app/Contents/MacOS/TideHand');
-const evidence = process.env.TIDEHAND_EVIDENCE ?? await mkdtemp(join(tmpdir(), 'tidehand-p2-evidence-'));
+const executable = resolve(
+  process.env.TIDEHAND_APP_EXECUTABLE ?? 'out/TideHand-darwin-arm64/TideHand.app/Contents/MacOS/TideHand',
+);
+const evidence = process.env.TIDEHAND_EVIDENCE ?? (await mkdtemp(join(tmpdir(), 'tidehand-p2-evidence-')));
 const profile = await mkdtemp(join(tmpdir(), 'tidehand-p2-profile-'));
 const driverDir = await mkdtemp(join(tmpdir(), 'tidehand-cua-smoke-'));
 await mkdir(evidence, { recursive: true });
@@ -14,7 +16,9 @@ await mkdir(evidence, { recursive: true });
 // Provide a lightweight local `cua-driver` stub so packaged Electron smoke tests
 // exercise the real serve + mcp handshake without downloading 43 MB from GitHub.
 const fakeDriverPath = join(driverDir, 'cua-driver');
-writeFileSync(fakeDriverPath, `#!${process.execPath}
+writeFileSync(
+  fakeDriverPath,
+  `#!${process.execPath}
 const fs = require('node:fs');
 const net = require('node:net');
 const readline = require('node:readline');
@@ -51,7 +55,9 @@ if (mode === 'serve') {
     process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result }) + '\\n');
   });
 }
-`, { mode: 0o755 });
+`,
+  { mode: 0o755 },
+);
 chmodSync(fakeDriverPath, 0o755);
 
 let desktop;
@@ -74,7 +80,10 @@ try {
     assert.equal(res.ok, true, `${action}: ${JSON.stringify(res)}`);
     return res.value;
   };
-  const go = async (path) => page.evaluate((p) => { location.hash = '/' + p; }, path);
+  const go = async (path) =>
+    page.evaluate((p) => {
+      location.hash = '/' + p;
+    }, path);
   const shot = async (name, size) => {
     if (size) {
       const win = await desktop.browserWindow(page);
@@ -84,7 +93,10 @@ try {
     await page.screenshot({ path: join(evidence, name), animations: 'disabled' });
   };
 
-  const bot = await invoke('bots.save', { name: 'Automation BOT', role: 'Respond to local scripts and desktop checks' });
+  const bot = await invoke('bots.save', {
+    name: 'Automation BOT',
+    role: 'Respond to local scripts and desktop checks',
+  });
 
   // 1. Settings -> Apps -> Local initial view showing open-source trycua/cua driver badge
   await go('settings/mcp');
@@ -137,7 +149,10 @@ try {
     return el?.getAttribute('aria-checked') === 'true';
   });
   const grants = await invoke('grants.list');
-  assert.equal(grants.some((g) => g.executor.id === bot.id && g.toolName === 'computer_use:*'), true);
+  assert.equal(
+    grants.some((g) => g.executor.id === bot.id && g.toolName === 'computer_use:*'),
+    true,
+  );
   await shot('03-bot-inspector-cua.png');
 
   // 5. Simplified Chinese + Dark Mode + 420px narrow window on Local capabilities

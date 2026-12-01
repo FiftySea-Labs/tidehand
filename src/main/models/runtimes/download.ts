@@ -31,7 +31,10 @@ async function responseFor(url: string, fetchAsset: RuntimeFetch, signal: AbortS
 }
 
 export async function downloadRuntime(
-  asset: RuntimeAsset, file: string, fetchAsset: RuntimeFetch, signal: AbortSignal,
+  asset: RuntimeAsset,
+  file: string,
+  fetchAsset: RuntimeFetch,
+  signal: AbortSignal,
   progress: (received: number) => void,
 ) {
   for (let attempt = 0; attempt < 3; attempt++) {
@@ -40,8 +43,11 @@ export async function downloadRuntime(
       const response = await responseFor(asset.url, fetchAsset, transfer);
       if (!response.ok || !response.body) {
         await response.body?.cancel();
-        throw new HostError(response.status >= 500 || response.status === 429
-          ? 'MODEL_RUNTIME_DOWNLOAD_FAILED' : 'MODEL_RUNTIME_ASSET_UNAVAILABLE');
+        throw new HostError(
+          response.status >= 500 || response.status === 429
+            ? 'MODEL_RUNTIME_DOWNLOAD_FAILED'
+            : 'MODEL_RUNTIME_ASSET_UNAVAILABLE',
+        );
       }
       const declared = response.headers.get('content-length');
       if (declared !== null && Number(declared) !== asset.downloadBytes) {

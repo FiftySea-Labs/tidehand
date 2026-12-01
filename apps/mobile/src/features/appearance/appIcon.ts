@@ -102,27 +102,30 @@ export function useMobileAppIcon() {
     };
   }, []);
 
-  const selectIcon = useCallback(async (nextId: MobileAppIconId): Promise<boolean> => {
-    const native = getNativeModule();
-    if (!native) return false;
-    const previous = state.current;
-    if (nextId === previous) return true;
-    setState((prev) => ({ ...prev, current: nextId, error: null }));
-    try {
-      await native.setIcon(toNativeAppIconName(nextId, Platform.OS));
-      setState((prev) => ({
-        ...prev,
-        current: nextId,
-        pendingRestartHint: Platform.OS === 'android',
-        error: null,
-      }));
-      return true;
-    } catch (err) {
-      const message = err instanceof Error ? err.message : 'Failed to change app icon';
-      setState((prev) => ({ ...prev, current: previous, error: message }));
-      return false;
-    }
-  }, [state.current]);
+  const selectIcon = useCallback(
+    async (nextId: MobileAppIconId): Promise<boolean> => {
+      const native = getNativeModule();
+      if (!native) return false;
+      const previous = state.current;
+      if (nextId === previous) return true;
+      setState((prev) => ({ ...prev, current: nextId, error: null }));
+      try {
+        await native.setIcon(toNativeAppIconName(nextId, Platform.OS));
+        setState((prev) => ({
+          ...prev,
+          current: nextId,
+          pendingRestartHint: Platform.OS === 'android',
+          error: null,
+        }));
+        return true;
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Failed to change app icon';
+        setState((prev) => ({ ...prev, current: previous, error: message }));
+        return false;
+      }
+    },
+    [state.current],
+  );
 
   return { state, selectIcon };
 }

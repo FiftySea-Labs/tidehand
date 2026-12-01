@@ -9,11 +9,7 @@ import type { ModelChoice } from './model-types';
  * Unified model settings dialog combining display metadata, visibility/availability switches,
  * default reasoning effort, context/output limits, pricing, and verification tests.
  */
-export function ModelDetailModal(props: {
-  model: ModelChoice;
-  connectionEnabled: boolean;
-  onClose: () => void;
-}) {
+export function ModelDetailModal(props: { model: ModelChoice; connectionEnabled: boolean; onClose: () => void }) {
   const { t, tr } = usePreferences();
   const [name, setName] = createSignal(props.model.name);
   const [shownInPicker, setShownInPicker] = createSignal(!props.model.hidden);
@@ -30,11 +26,15 @@ export function ModelDetailModal(props: {
   const [testStatus, setTestStatus] = createSignal('');
   const testAction = createHostAction();
 
-  const validInt = (value: string) => !value || (/^\d+$/u.test(value) && Number(value) > 0 && Number(value) <= 100_000_000);
+  const validInt = (value: string) =>
+    !value || (/^\d+$/u.test(value) && Number(value) > 0 && Number(value) <= 100_000_000);
   const validPrice = (value: string) => !value || (Number.isFinite(Number(value)) && Number(value) >= 0);
-  const pricePairValid = () => (!!inputPrice().trim() === !!outputPrice().trim())
-    && validPrice(inputPrice().trim()) && validPrice(outputPrice().trim())
-    && validPrice(cacheReadPrice().trim()) && validPrice(cacheWritePrice().trim());
+  const pricePairValid = () =>
+    !!inputPrice().trim() === !!outputPrice().trim() &&
+    validPrice(inputPrice().trim()) &&
+    validPrice(outputPrice().trim()) &&
+    validPrice(cacheReadPrice().trim()) &&
+    validPrice(cacheWritePrice().trim());
 
   const priceChanged = () => {
     const prevIn = props.model.price?.input.toString() ?? '';
@@ -42,20 +42,27 @@ export function ModelDetailModal(props: {
     const prevCr = props.model.price?.cacheRead?.toString() ?? '';
     const prevCw = props.model.price?.cacheWrite?.toString() ?? '';
     const prevCur = props.model.price?.currency ?? 'USD';
-    return inputPrice().trim() !== prevIn || outputPrice().trim() !== prevOut
-      || cacheReadPrice().trim() !== prevCr || cacheWritePrice().trim() !== prevCw
-      || currency() !== prevCur;
+    return (
+      inputPrice().trim() !== prevIn ||
+      outputPrice().trim() !== prevOut ||
+      cacheReadPrice().trim() !== prevCr ||
+      cacheWritePrice().trim() !== prevCw ||
+      currency() !== prevCur
+    );
   };
 
   const identity = () => ({ connectionId: props.model.connectionId, modelId: props.model.id });
 
-  const checkLabel = (passed?: boolean) => passed ? tr('Verified', '已验证') : tr('Not yet verified', '尚未验证');
+  const checkLabel = (passed?: boolean) => (passed ? tr('Verified', '已验证') : tr('Not yet verified', '尚未验证'));
 
   function runTest(verifyTools: boolean) {
     setTestStatus('');
     void testAction.execute(
       () => invoke('models.test', { ...identity(), ...(verifyTools ? { verifyTools: true } : {}) }),
-      () => setTestStatus(verifyTools ? tr('Tool test passed', '工具测试已通过') : tr('Inference test passed', '推理测试已通过')),
+      () =>
+        setTestStatus(
+          verifyTools ? tr('Tool test passed', '工具测试已通过') : tr('Inference test passed', '推理测试已通过'),
+        ),
     );
   }
 
@@ -66,9 +73,18 @@ export function ModelDetailModal(props: {
         onSubmit={async () => {
           const payload: Record<string, unknown> = { ...identity() };
           let hasEdit = false;
-          if (name().trim() !== props.model.name) { payload.name = name().trim(); hasEdit = true; }
-          if (shownInPicker() !== !props.model.hidden) { payload.hidden = !shownInPicker(); hasEdit = true; }
-          if (enabledToRun() !== !props.model.disabled) { payload.disabled = !enabledToRun(); hasEdit = true; }
+          if (name().trim() !== props.model.name) {
+            payload.name = name().trim();
+            hasEdit = true;
+          }
+          if (shownInPicker() !== !props.model.hidden) {
+            payload.hidden = !shownInPicker();
+            hasEdit = true;
+          }
+          if (enabledToRun() !== !props.model.disabled) {
+            payload.disabled = !enabledToRun();
+            hasEdit = true;
+          }
           if (contextWindow() !== String(props.model.contextWindow ?? '')) {
             payload.contextWindow = contextWindow() ? Number(contextWindow()) : null;
             hasEdit = true;
@@ -89,15 +105,16 @@ export function ModelDetailModal(props: {
           if (priceChanged()) {
             await invoke('models.setPrice', {
               ...identity(),
-              price: inputPrice().trim() && outputPrice().trim()
-                ? {
-                    input: Number(inputPrice().trim()),
-                    output: Number(outputPrice().trim()),
-                    ...(cacheReadPrice().trim() ? { cacheRead: Number(cacheReadPrice().trim()) } : {}),
-                    ...(cacheWritePrice().trim() ? { cacheWrite: Number(cacheWritePrice().trim()) } : {}),
-                    currency: currency(),
-                  }
-                : null,
+              price:
+                inputPrice().trim() && outputPrice().trim()
+                  ? {
+                      input: Number(inputPrice().trim()),
+                      output: Number(outputPrice().trim()),
+                      ...(cacheReadPrice().trim() ? { cacheRead: Number(cacheReadPrice().trim()) } : {}),
+                      ...(cacheWritePrice().trim() ? { cacheWrite: Number(cacheWritePrice().trim()) } : {}),
+                      currency: currency(),
+                    }
+                  : null,
             });
           }
         }}
@@ -112,8 +129,18 @@ export function ModelDetailModal(props: {
           <section class="model-detail-col">
             <Field label={t('name')} required value={name()} onInput={setName} />
             <div class="field-grid">
-              <Field label={tr('Context window', '上下文上限')} value={contextWindow()} placeholder="128000" onInput={setContextWindow} />
-              <Field label={tr('Maximum output', '最大输出')} value={maxOutput()} placeholder="16384" onInput={setMaxOutput} />
+              <Field
+                label={tr('Context window', '上下文上限')}
+                value={contextWindow()}
+                placeholder="128000"
+                onInput={setContextWindow}
+              />
+              <Field
+                label={tr('Maximum output', '最大输出')}
+                value={maxOutput()}
+                placeholder="16384"
+                onInput={setMaxOutput}
+              />
             </div>
             <Show when={props.model.efforts?.length}>
               <div class="field">
@@ -123,7 +150,7 @@ export function ModelDetailModal(props: {
                   value={effort()}
                   items={[
                     { value: '', label: tr('Default', '默认') },
-                    ...(props.model.efforts ?? []).map(value => ({ value, label: value })),
+                    ...(props.model.efforts ?? []).map((value) => ({ value, label: value })),
                   ]}
                   onChange={setEffort}
                 />
@@ -140,30 +167,44 @@ export function ModelDetailModal(props: {
                 checked={enabledToRun()}
                 onChange={setEnabledToRun}
               />
-              <SwitchField
-                label={tr('Accepts images', '支持图片输入')}
-                checked={images()}
-                onChange={setImages}
-              />
+              <SwitchField label={tr('Accepts images', '支持图片输入')} checked={images()} onChange={setImages} />
             </div>
           </section>
 
           <section class="model-detail-col">
             <div class="model-detail-group">
               <h3>{tr('Model prices', '参考单价')}</h3>
-              <p class="muted model-detail-hint">{tr('Per million tokens (used for lowest-cost routing & usage estimates)', '每百万 Token 单价（用于最省钱路由与用量费用估算）')}</p>
+              <p class="muted model-detail-hint">
+                {tr(
+                  'Per million tokens (used for lowest-cost routing & usage estimates)',
+                  '每百万 Token 单价（用于最省钱路由与用量费用估算）',
+                )}
+              </p>
               <div class="field-grid">
                 <Field label={tr('Input', '输入')} value={inputPrice()} placeholder="0.00" onInput={setInputPrice} />
                 <Field label={tr('Output', '输出')} value={outputPrice()} placeholder="0.00" onInput={setOutputPrice} />
-                <Field label={tr('Cache read', '缓存读取')} value={cacheReadPrice()} placeholder={tr('Auto', '自动')} onInput={setCacheReadPrice} />
-                <Field label={tr('Cache write', '缓存写入')} value={cacheWritePrice()} placeholder={tr('Auto', '自动')} onInput={setCacheWritePrice} />
+                <Field
+                  label={tr('Cache read', '缓存读取')}
+                  value={cacheReadPrice()}
+                  placeholder={tr('Auto', '自动')}
+                  onInput={setCacheReadPrice}
+                />
+                <Field
+                  label={tr('Cache write', '缓存写入')}
+                  value={cacheWritePrice()}
+                  placeholder={tr('Auto', '自动')}
+                  onInput={setCacheWritePrice}
+                />
               </div>
               <div class="field">
                 <span>{tr('Currency', '币种')}</span>
                 <ChoiceGroup
                   label={tr('Currency', '币种')}
                   value={currency()}
-                  items={[{ value: 'USD', label: 'USD ($)' }, { value: 'CNY', label: 'CNY (¥)' }]}
+                  items={[
+                    { value: 'USD', label: 'USD ($)' },
+                    { value: 'CNY', label: 'CNY (¥)' },
+                  ]}
                   onChange={setCurrency}
                 />
               </div>
@@ -175,7 +216,9 @@ export function ModelDetailModal(props: {
                 <div class="model-verify-row">
                   <div>
                     <strong>{tr('Inference', '推理')}</strong>
-                    <span class={props.model.verified ? 'status-chip passed' : 'status-chip'}>{checkLabel(props.model.verified)}</span>
+                    <span class={props.model.verified ? 'status-chip passed' : 'status-chip'}>
+                      {checkLabel(props.model.verified)}
+                    </span>
                   </div>
                   <Action disabled={testAction.pending() || !props.connectionEnabled} onClick={() => runTest(false)}>
                     {tr('Test inference', '测试推理')}
@@ -184,14 +227,20 @@ export function ModelDetailModal(props: {
                 <div class="model-verify-row">
                   <div>
                     <strong>{tr('Tools', '工具')}</strong>
-                    <span class={props.model.tools ? 'status-chip passed' : 'status-chip'}>{checkLabel(props.model.tools)}</span>
+                    <span class={props.model.tools ? 'status-chip passed' : 'status-chip'}>
+                      {checkLabel(props.model.tools)}
+                    </span>
                   </div>
                   <Action disabled={testAction.pending() || !props.connectionEnabled} onClick={() => runTest(true)}>
                     {tr('Test tools', '测试工具')}
                   </Action>
                 </div>
               </div>
-              <Show when={testStatus()}><p class="muted" role="status">{testStatus()}</p></Show>
+              <Show when={testStatus()}>
+                <p class="muted" role="status">
+                  {testStatus()}
+                </p>
+              </Show>
               <ErrorNotice error={testAction.error()} showCode={false} />
             </div>
 

@@ -23,7 +23,7 @@ export function buildFreehandOutlinePath(
   size: number,
 ): string {
   if (points.length < 2) return '';
-  const scaled = points.map(p => [p.x * width, p.y * height] as [number, number]);
+  const scaled = points.map((p) => [p.x * width, p.y * height] as [number, number]);
   const outline = getStroke(scaled, {
     size,
     thinning: 0.35,
@@ -40,7 +40,9 @@ export function buildFreehandOutlinePath(
     const mx = (curr[0] + next[0]) / 2;
     const my = (curr[1] + next[1]) / 2;
     if (i === 0) {
-      parts.push(`M ${curr[0].toFixed(2)} ${curr[1].toFixed(2)} Q ${curr[0].toFixed(2)} ${curr[1].toFixed(2)} ${mx.toFixed(2)} ${my.toFixed(2)}`);
+      parts.push(
+        `M ${curr[0].toFixed(2)} ${curr[1].toFixed(2)} Q ${curr[0].toFixed(2)} ${curr[1].toFixed(2)} ${mx.toFixed(2)} ${my.toFixed(2)}`,
+      );
     } else {
       parts.push(`Q ${curr[0].toFixed(2)} ${curr[1].toFixed(2)} ${mx.toFixed(2)} ${my.toFixed(2)}`);
     }
@@ -105,14 +107,7 @@ function drawPolygonPath(ctx: CanvasRenderingContext2D, points: number[][]) {
   ctx.closePath();
 }
 
-function drawRoundedRect(
-  ctx: CanvasRenderingContext2D,
-  x: number,
-  y: number,
-  w: number,
-  h: number,
-  r: number,
-) {
+function drawRoundedRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number) {
   const radius = Math.min(r, w / 2, h / 2);
   ctx.beginPath();
   ctx.moveTo(x + radius, y);
@@ -151,7 +146,7 @@ export async function burnAnnotationsToPng(
   // Pass 1: White outer halo for crisp legibility on any background (dark IDE, bright UI, red buttons).
   for (const item of items) {
     if (item.kind === 'freehand') {
-      const scaled = item.points.map(p => [p.x * w, p.y * h] as [number, number]);
+      const scaled = item.points.map((p) => [p.x * w, p.y * h] as [number, number]);
       const haloOutline = getStroke(scaled, {
         size: metrics.outlineWidth,
         thinning: 0.35,
@@ -193,7 +188,7 @@ export async function burnAnnotationsToPng(
   for (const item of items) {
     const hex = ANNOTATION_COLOR_HEX[item.color];
     if (item.kind === 'freehand') {
-      const scaled = item.points.map(p => [p.x * w, p.y * h] as [number, number]);
+      const scaled = item.points.map((p) => [p.x * w, p.y * h] as [number, number]);
       const outline = getStroke(scaled, {
         size: metrics.primaryWidth,
         thinning: 0.35,

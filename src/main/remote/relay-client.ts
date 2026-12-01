@@ -492,7 +492,9 @@ export function createHostRelayClient(options: HostRelayClientOptions) {
       }
 
       if (env.kind === 'presence' && env.payload?.event === 'pair.submitted' && env.payload.request) {
-        void options.onPairSubmitted?.(env.payload.request as Parameters<NonNullable<HostRelayClientOptions['onPairSubmitted']>>[0]);
+        void options.onPairSubmitted?.(
+          env.payload.request as Parameters<NonNullable<HostRelayClientOptions['onPairSubmitted']>>[0],
+        );
         return;
       }
 

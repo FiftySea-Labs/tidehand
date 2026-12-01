@@ -12,11 +12,7 @@
 import { execFileSync } from 'node:child_process';
 import { getInjectedGitCommit, normalizeGitCommit, UNKNOWN_GIT_COMMIT } from '../../shared/build-info';
 
-const ENV_COMMIT_KEYS = [
-  'TIDEHAND_GIT_COMMIT',
-  'GITHUB_SHA',
-  'VERCEL_GIT_COMMIT_SHA',
-] as const;
+const ENV_COMMIT_KEYS = ['TIDEHAND_GIT_COMMIT', 'GITHUB_SHA', 'VERCEL_GIT_COMMIT_SHA'] as const;
 
 let cachedDevGitCommit: string | null | undefined;
 

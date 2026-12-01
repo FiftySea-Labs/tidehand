@@ -21,7 +21,14 @@ function polarToCartesian(cx: number, cy: number, r: number, angleDeg: number) {
   return { x: cx + r * Math.cos(rad), y: cy + r * Math.sin(rad) };
 }
 
-function donutSlicePath(cx: number, cy: number, outerR: number, innerR: number, startAngle: number, endAngle: number): string {
+function donutSlicePath(
+  cx: number,
+  cy: number,
+  outerR: number,
+  innerR: number,
+  startAngle: number,
+  endAngle: number,
+): string {
   const sweep = Math.min(endAngle - startAngle, 359.95);
   const largeArc = sweep > 180 ? 1 : 0;
   const p1 = polarToCartesian(cx, cy, outerR, startAngle);
@@ -59,7 +66,7 @@ export function InlineChartBlock(props: { spec: InlineChartSpec; raw: string }) 
     const span = maxVal - minVal || 1;
     const paddedMax = maxVal === 0 ? 1 : maxVal * 1.1;
     const paddedMin = minVal < 0 ? minVal * 1.1 : 0;
-    return { min: paddedMin, max: paddedMax, span: (paddedMax - paddedMin) || span };
+    return { min: paddedMin, max: paddedMax, span: paddedMax - paddedMin || span };
   });
 
   const yOf = (val: number) => {
@@ -113,10 +120,20 @@ export function InlineChartBlock(props: { spec: InlineChartSpec; raw: string }) 
           {props.spec.title ? `${props.spec.type} · ${props.spec.title}` : `chart · ${props.spec.type}`}
         </span>
         <div class="md-mermaid-actions">
-          <button type="button" class="md-code-copy" aria-pressed={mode() === 'preview' ? 'true' : 'false'} onClick={() => setMode('preview')}>
+          <button
+            type="button"
+            class="md-code-copy"
+            aria-pressed={mode() === 'preview' ? 'true' : 'false'}
+            onClick={() => setMode('preview')}
+          >
             <span>{tr('Chart', '图表')}</span>
           </button>
-          <button type="button" class="md-code-copy" aria-pressed={mode() === 'code' ? 'true' : 'false'} onClick={() => setMode('code')}>
+          <button
+            type="button"
+            class="md-code-copy"
+            aria-pressed={mode() === 'code' ? 'true' : 'false'}
+            onClick={() => setMode('code')}
+          >
             <span>{tr('Data', '数据')}</span>
           </button>
           <button type="button" class="md-code-copy" onClick={() => void copySource()}>
@@ -126,21 +143,35 @@ export function InlineChartBlock(props: { spec: InlineChartSpec; raw: string }) 
         </div>
       </div>
 
-      <Show when={mode() === 'preview'} fallback={<pre class="md-code-pre"><code>{props.raw}</code></pre>}>
+      <Show
+        when={mode() === 'preview'}
+        fallback={
+          <pre class="md-code-pre">
+            <code>{props.raw}</code>
+          </pre>
+        }
+      >
         <div class="md-chart-body">
           <Show
             when={props.spec.type === 'pie' || props.spec.type === 'donut'}
             fallback={
-              <svg class="md-chart-svg" viewBox={`0 0 ${CHART_W} ${CHART_H}`} role="img" aria-label={props.spec.title ?? 'Chart'}>
+              <svg
+                class="md-chart-svg"
+                viewBox={`0 0 ${CHART_W} ${CHART_H}`}
+                role="img"
+                aria-label={props.spec.title ?? 'Chart'}
+              >
                 {/* Horizontal gridlines + Y labels */}
-                <For each={yTicks()}>{(tick) => (
-                  <g>
-                    <line x1={PAD.left} y1={tick.y} x2={CHART_W - PAD.right} y2={tick.y} class="md-chart-grid" />
-                    <text x={PAD.left - 8} y={tick.y + 4} text-anchor="end" class="md-chart-axis-text">
-                      {formatChartValue(tick.value, props.spec.unit)}
-                    </text>
-                  </g>
-                )}</For>
+                <For each={yTicks()}>
+                  {(tick) => (
+                    <g>
+                      <line x1={PAD.left} y1={tick.y} x2={CHART_W - PAD.right} y2={tick.y} class="md-chart-grid" />
+                      <text x={PAD.left - 8} y={tick.y + 4} text-anchor="end" class="md-chart-axis-text">
+                        {formatChartValue(tick.value, props.spec.unit)}
+                      </text>
+                    </g>
+                  )}
+                </For>
 
                 {/* Bar chart */}
                 <Show when={props.spec.type === 'bar'}>
@@ -152,111 +183,146 @@ export function InlineChartBlock(props: { spec: InlineChartSpec; raw: string }) 
                     const barW = Math.max(4, innerW / seriesCount - 2);
                     const zeroY = yOf(0);
                     return (
-                      <For each={props.spec.labels}>{(_label, i) => {
-                        const groupLeft = PAD.left + i() * groupW + (groupW - innerW) / 2;
-                        return (
-                          <For each={props.spec.series}>{(series, sIdx) => {
-                            const val = series.values[i()] ?? 0;
-                            const topY = Math.min(zeroY, yOf(val));
-                            const h = Math.max(2, Math.abs(zeroY - yOf(val)));
-                            const x = groupLeft + sIdx() * (barW + 2);
-                            const color = SERIES_TOKEN_COLORS[sIdx() % SERIES_TOKEN_COLORS.length];
-                            return (
-                              <rect x={x} y={topY} width={barW} height={h} rx="3" fill={color} class="md-chart-bar">
-                                <title>{`${props.spec.labels[i()]} · ${series.name}: ${formatChartValue(val, props.spec.unit)}`}</title>
-                              </rect>
-                            );
-                          }}</For>
-                        );
-                      }}</For>
+                      <For each={props.spec.labels}>
+                        {(_label, i) => {
+                          const groupLeft = PAD.left + i() * groupW + (groupW - innerW) / 2;
+                          return (
+                            <For each={props.spec.series}>
+                              {(series, sIdx) => {
+                                const val = series.values[i()] ?? 0;
+                                const topY = Math.min(zeroY, yOf(val));
+                                const h = Math.max(2, Math.abs(zeroY - yOf(val)));
+                                const x = groupLeft + sIdx() * (barW + 2);
+                                const color = SERIES_TOKEN_COLORS[sIdx() % SERIES_TOKEN_COLORS.length];
+                                return (
+                                  <rect x={x} y={topY} width={barW} height={h} rx="3" fill={color} class="md-chart-bar">
+                                    <title>{`${props.spec.labels[i()]} · ${series.name}: ${formatChartValue(val, props.spec.unit)}`}</title>
+                                  </rect>
+                                );
+                              }}
+                            </For>
+                          );
+                        }}
+                      </For>
                     );
                   })()}
                 </Show>
 
                 {/* Line & Area chart */}
                 <Show when={props.spec.type === 'line' || props.spec.type === 'area'}>
-                  <For each={props.spec.series}>{(series, sIdx) => {
-                    const count = Math.max(1, props.spec.labels.length);
-                    const step = count > 1 ? plotW / (count - 1) : 0;
-                    const pts = series.values.map((v, i) => ({
-                      x: count > 1 ? PAD.left + i * step : PAD.left + plotW / 2,
-                      y: yOf(v),
-                      v,
-                      label: props.spec.labels[i] ?? '',
-                    }));
-                    const linePath = pts.map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x} ${p.y}`).join(' ');
-                    const baseY = yOf(0);
-                    const areaPath = pts.length > 0
-                      ? `${linePath} L ${pts[pts.length - 1]!.x} ${baseY} L ${pts[0]!.x} ${baseY} Z`
-                      : '';
-                    const color = SERIES_TOKEN_COLORS[sIdx() % SERIES_TOKEN_COLORS.length];
-                    return (
-                      <g>
-                        <Show when={props.spec.type === 'area' && areaPath}>
-                          <path d={areaPath} fill={color} class="md-chart-area" />
-                        </Show>
-                        <path d={linePath} fill="none" stroke={color} stroke-width="2" stroke-linejoin="round" stroke-linecap="round" />
-                        <For each={pts}>{(pt) => (
-                          <circle cx={pt.x} cy={pt.y} r="3.5" fill={color} class="md-chart-dot">
-                            <title>{`${pt.label} · ${series.name}: ${formatChartValue(pt.v, props.spec.unit)}`}</title>
-                          </circle>
-                        )}</For>
-                      </g>
-                    );
-                  }}</For>
+                  <For each={props.spec.series}>
+                    {(series, sIdx) => {
+                      const count = Math.max(1, props.spec.labels.length);
+                      const step = count > 1 ? plotW / (count - 1) : 0;
+                      const pts = series.values.map((v, i) => ({
+                        x: count > 1 ? PAD.left + i * step : PAD.left + plotW / 2,
+                        y: yOf(v),
+                        v,
+                        label: props.spec.labels[i] ?? '',
+                      }));
+                      const linePath = pts.map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x} ${p.y}`).join(' ');
+                      const baseY = yOf(0);
+                      const areaPath =
+                        pts.length > 0
+                          ? `${linePath} L ${pts[pts.length - 1]!.x} ${baseY} L ${pts[0]!.x} ${baseY} Z`
+                          : '';
+                      const color = SERIES_TOKEN_COLORS[sIdx() % SERIES_TOKEN_COLORS.length];
+                      return (
+                        <g>
+                          <Show when={props.spec.type === 'area' && areaPath}>
+                            <path d={areaPath} fill={color} class="md-chart-area" />
+                          </Show>
+                          <path
+                            d={linePath}
+                            fill="none"
+                            stroke={color}
+                            stroke-width="2"
+                            stroke-linejoin="round"
+                            stroke-linecap="round"
+                          />
+                          <For each={pts}>
+                            {(pt) => (
+                              <circle cx={pt.x} cy={pt.y} r="3.5" fill={color} class="md-chart-dot">
+                                <title>{`${pt.label} · ${series.name}: ${formatChartValue(pt.v, props.spec.unit)}`}</title>
+                              </circle>
+                            )}
+                          </For>
+                        </g>
+                      );
+                    }}
+                  </For>
                 </Show>
 
                 {/* X-axis labels (thin out automatically if > 10 points) */}
-                <For each={props.spec.labels}>{(label, i) => {
-                  const count = props.spec.labels.length;
-                  const stride = count > 10 ? Math.ceil(count / 8) : 1;
-                  if (i() % stride !== 0 && i() !== count - 1) return null;
-                  const x = props.spec.type === 'bar'
-                    ? PAD.left + (i() + 0.5) * (plotW / count)
-                    : (count > 1 ? PAD.left + i() * (plotW / (count - 1)) : PAD.left + plotW / 2);
-                  return (
-                    <text x={x} y={CHART_H - 10} text-anchor="middle" class="md-chart-axis-text">
-                      {label.length > 10 ? `${label.slice(0, 9)}…` : label}
-                    </text>
-                  );
-                }}</For>
+                <For each={props.spec.labels}>
+                  {(label, i) => {
+                    const count = props.spec.labels.length;
+                    const stride = count > 10 ? Math.ceil(count / 8) : 1;
+                    if (i() % stride !== 0 && i() !== count - 1) return null;
+                    const x =
+                      props.spec.type === 'bar'
+                        ? PAD.left + (i() + 0.5) * (plotW / count)
+                        : count > 1
+                          ? PAD.left + i() * (plotW / (count - 1))
+                          : PAD.left + plotW / 2;
+                    return (
+                      <text x={x} y={CHART_H - 10} text-anchor="middle" class="md-chart-axis-text">
+                        {label.length > 10 ? `${label.slice(0, 9)}…` : label}
+                      </text>
+                    );
+                  }}
+                </For>
               </svg>
             }
           >
             <div class="md-chart-pie-wrap">
-              <svg class="md-chart-pie-svg" viewBox="0 0 200 200" role="img" aria-label={props.spec.title ?? 'Pie chart'}>
-                <For each={pieSlices()}>{(slice) => (
-                  <path
-                    d={donutSlicePath(100, 100, 82, props.spec.type === 'donut' ? 46 : 0, slice.start, slice.end)}
-                    fill={slice.color}
-                    class="md-chart-slice"
-                  >
-                    <title>{`${slice.label}: ${formatChartValue(slice.value, props.spec.unit)} (${slice.pct.toFixed(1)}%)`}</title>
-                  </path>
-                )}</For>
+              <svg
+                class="md-chart-pie-svg"
+                viewBox="0 0 200 200"
+                role="img"
+                aria-label={props.spec.title ?? 'Pie chart'}
+              >
+                <For each={pieSlices()}>
+                  {(slice) => (
+                    <path
+                      d={donutSlicePath(100, 100, 82, props.spec.type === 'donut' ? 46 : 0, slice.start, slice.end)}
+                      fill={slice.color}
+                      class="md-chart-slice"
+                    >
+                      <title>{`${slice.label}: ${formatChartValue(slice.value, props.spec.unit)} (${slice.pct.toFixed(1)}%)`}</title>
+                    </path>
+                  )}
+                </For>
               </svg>
               <div class="md-chart-legend">
-                <For each={pieSlices()}>{(slice) => (
-                  <div class="md-chart-legend-item">
-                    <span class="md-chart-swatch" style={{ background: slice.color }} />
-                    <span class="md-chart-legend-label">{slice.label}</span>
-                    <span class="md-chart-legend-val">
-                      {formatChartValue(slice.value, props.spec.unit)} ({slice.pct.toFixed(0)}%)
-                    </span>
-                  </div>
-                )}</For>
+                <For each={pieSlices()}>
+                  {(slice) => (
+                    <div class="md-chart-legend-item">
+                      <span class="md-chart-swatch" style={{ background: slice.color }} />
+                      <span class="md-chart-legend-label">{slice.label}</span>
+                      <span class="md-chart-legend-val">
+                        {formatChartValue(slice.value, props.spec.unit)} ({slice.pct.toFixed(0)}%)
+                      </span>
+                    </div>
+                  )}
+                </For>
               </div>
             </div>
           </Show>
 
           <Show when={props.spec.series.length > 1 && props.spec.type !== 'pie' && props.spec.type !== 'donut'}>
             <div class="md-chart-series-legend">
-              <For each={props.spec.series}>{(series, idx) => (
-                <span class="md-chart-legend-item">
-                  <span class="md-chart-swatch" style={{ background: SERIES_TOKEN_COLORS[idx() % SERIES_TOKEN_COLORS.length] }} />
-                  <span>{series.name}</span>
-                </span>
-              )}</For>
+              <For each={props.spec.series}>
+                {(series, idx) => (
+                  <span class="md-chart-legend-item">
+                    <span
+                      class="md-chart-swatch"
+                      style={{ background: SERIES_TOKEN_COLORS[idx() % SERIES_TOKEN_COLORS.length] }}
+                    />
+                    <span>{series.name}</span>
+                  </span>
+                )}
+              </For>
             </div>
           </Show>
         </div>

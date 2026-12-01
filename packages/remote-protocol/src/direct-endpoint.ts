@@ -22,7 +22,10 @@ export function isTailscaleIpv4(address: string): boolean {
 
 /** Returns true when `address` is inside Tailscale's ULA prefix `fd7a:115c:a1e0::/48`. */
 export function isTailscaleIpv6(address: string): boolean {
-  const cleaned = address.trim().replace(/^\[|\]$/g, '').toLowerCase();
+  const cleaned = address
+    .trim()
+    .replace(/^\[|\]$/g, '')
+    .toLowerCase();
   return cleaned.startsWith('fd7a:115c:a1e0:');
 }
 
@@ -46,7 +49,10 @@ export function isTailnetDomain(host: string): boolean {
 
 /** Returns true when `host` is a loopback address (`localhost`, `127.x.x.x`, `::1`). */
 export function isLoopbackHost(host: string): boolean {
-  const cleaned = host.trim().replace(/^\[|\]$/g, '').toLowerCase();
+  const cleaned = host
+    .trim()
+    .replace(/^\[|\]$/g, '')
+    .toLowerCase();
   if (cleaned === 'localhost' || cleaned === '::1') return true;
   return /^127(?:\.\d{1,3}){3}$/.test(cleaned);
 }
@@ -185,7 +191,10 @@ export function isIosAtsSafeDirectEndpoint(hint: string): boolean {
   let hostname: string;
   try {
     const url = /^ws:\/\//i.test(normalized) ? new URL(normalized) : new URL(`ws://${normalized}`);
-    hostname = url.hostname.replace(/^\[|\]$/g, '').replace(/\.$/, '').toLowerCase();
+    hostname = url.hostname
+      .replace(/^\[|\]$/g, '')
+      .replace(/\.$/, '')
+      .toLowerCase();
   } catch {
     return false;
   }

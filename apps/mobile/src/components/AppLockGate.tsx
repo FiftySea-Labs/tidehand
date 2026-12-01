@@ -124,7 +124,9 @@ export function AppLockProvider(props: { children: React.ReactNode; language?: '
       {props.children}
       {showVeil ? (
         <View style={[styles.veil, { backgroundColor: theme.colors.background }]}>
-          <View style={[styles.lockCircle, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
+          <View
+            style={[styles.lockCircle, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
+          >
             <Reicon name="lock" color={theme.colors.text} size={24} boxSize={28} />
           </View>
           <Text style={{ color: theme.colors.text, fontSize: 20, fontWeight: '700', marginTop: 14 }}>

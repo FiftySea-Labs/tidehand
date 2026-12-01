@@ -90,7 +90,7 @@ export async function transcribeCloudOpenAi(input: CloudTranscribeInput): Promis
 
   const contentType = response.headers.get('content-type') ?? '';
   if (contentType.includes('application/json')) {
-    const payload = await response.json() as { text?: unknown };
+    const payload = (await response.json()) as { text?: unknown };
     const text = typeof payload.text === 'string' ? payload.text.trim() : '';
     return { text };
   }

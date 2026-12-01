@@ -9,7 +9,11 @@ import { ErrorNotice, Status, timestamp } from '../../ui/live';
 import { SwitchOfferBanner } from '../operations/SwitchOfferBanner';
 import type { A2uiUserAction } from '../../shared/execution/a2ui';
 import { A2uiCard } from '../../shared/execution/A2uiCard';
-import { AttachmentPreviewModal, formatBytes, type ArtifactPreviewTarget } from '../../shared/execution/AttachmentPreviewModal';
+import {
+  AttachmentPreviewModal,
+  formatBytes,
+  type ArtifactPreviewTarget,
+} from '../../shared/execution/AttachmentPreviewModal';
 import { HtmlArtifactFrame } from '../../shared/execution/HtmlArtifactFrame';
 import { ImageGenerationBlock } from '../../shared/execution/ImageGenerationBlock';
 import { InlineAttentionCard } from '../../shared/execution/InlineAttentionCard';
@@ -33,8 +37,12 @@ function formatDuration(startedAt?: number, endedAt?: number): string {
 
 function redactInputJson(input: Data | undefined): string {
   if (!input || !Object.keys(input).length) return '';
-  return JSON.stringify(input, (key, value) =>
-    /token|password|secret|api.?key|authorization|credential|cookie/i.test(key) ? '[REDACTED]' : value, 2);
+  return JSON.stringify(
+    input,
+    (key, value) =>
+      /token|password|secret|api.?key|authorization|credential|cookie/i.test(key) ? '[REDACTED]' : value,
+    2,
+  );
 }
 
 /**
@@ -64,24 +72,19 @@ export function FlowRunViewport(props: {
   };
 
   const isActive = () => activeRunStatuses.has(props.run.status);
-  const defVersion = () => typeof props.run.result?.definitionVersion === 'number'
-    ? props.run.result.definitionVersion
-    : props.flow.version;
+  const defVersion = () =>
+    typeof props.run.result?.definitionVersion === 'number' ? props.run.result.definitionVersion : props.flow.version;
 
-  const historicalDef = createHostQuery<Flow>(
-    'flows.version',
-    () => defVersion() !== props.flow.version ? { flowId: props.flow.id, version: defVersion() } : undefined,
+  const historicalDef = createHostQuery<Flow>('flows.version', () =>
+    defVersion() !== props.flow.version ? { flowId: props.flow.id, version: defVersion() } : undefined,
   );
-  const artifacts = createHostQuery<Artifact[]>(
-    'artifacts.list',
-    () => ({ runId: props.run.id }),
-    true,
-  );
+  const artifacts = createHostQuery<Artifact[]>('artifacts.list', () => ({ runId: props.run.id }), true);
   const runChanges = createHostQuery<TurnChangeSetSummary[]>(
     'turnChanges.list',
-    () => (!isActive() && (props.flow.allowWorkspaceWrite || typeof props.run.result?.changeSetId === 'string'))
-      ? { flowId: props.flow.id, runId: props.run.id }
-      : undefined,
+    () =>
+      !isActive() && (props.flow.allowWorkspaceWrite || typeof props.run.result?.changeSetId === 'string')
+        ? { flowId: props.flow.id, runId: props.run.id }
+        : undefined,
     true,
   );
 
@@ -94,7 +97,7 @@ export function FlowRunViewport(props: {
     const model = props.run.actualModel;
     if (!model) return '';
     return ['modelId', 'connectionName', 'harness']
-      .map(key => model[key])
+      .map((key) => model[key])
       .filter((v): v is string => typeof v === 'string')
       .join(' · ');
   };
@@ -152,255 +155,303 @@ export function FlowRunViewport(props: {
         actionName: act.name,
         summary,
         values: act.context,
-      }).then(() => refreshHostViews()).catch(() => {});
+      })
+        .then(() => refreshHostViews())
+        .catch(() => {});
     }
     props.onNotice(tr(`Recorded action: ${summary}`, `已记录交互：${summary}`));
   }
 
-  return <>
-    <section class="flow-result" aria-label={t('result')}>
-      <div class="flow-result-header">
-        <div class="flow-result-meta">
-          <Status value={props.run.status} />
-          <span class="flow-meta-pill">v{defVersion()}</span>
-          <Show when={formatDuration(props.run.startedAt ?? props.run.createdAt, props.run.endedAt)}>
-            {(dur) => <span class="muted">{dur()}</span>}
-          </Show>
-          <span class="muted">{timestamp(props.run.startedAt ?? props.run.createdAt, language())}</span>
-          <Show when={modelSummary()}>{(m) => <span class="muted flow-model-meta">· {m()}</span>}</Show>
+  return (
+    <>
+      <section class="flow-result" aria-label={t('result')}>
+        <div class="flow-result-header">
+          <div class="flow-result-meta">
+            <Status value={props.run.status} />
+            <span class="flow-meta-pill">v{defVersion()}</span>
+            <Show when={formatDuration(props.run.startedAt ?? props.run.createdAt, props.run.endedAt)}>
+              {(dur) => <span class="muted">{dur()}</span>}
+            </Show>
+            <span class="muted">{timestamp(props.run.startedAt ?? props.run.createdAt, language())}</span>
+            <Show when={modelSummary()}>{(m) => <span class="muted flow-model-meta">· {m()}</span>}</Show>
+          </div>
+          <div class="flow-result-header-actions">
+            <Show when={inputJson()}>
+              <button type="button" class="text-link" onClick={() => setShowInputs((v) => !v)}>
+                {showInputs() ? tr('Hide inputs', '收起输入') : tr('Inputs', '查看输入')}
+              </button>
+            </Show>
+            <a class="message-meta-link" href={href(`runs/${props.run.id}`)}>
+              {t('runDetails')}
+            </a>
+          </div>
         </div>
-        <div class="flow-result-header-actions">
-          <Show when={inputJson()}>
-            <button type="button" class="text-link" onClick={() => setShowInputs(v => !v)}>
-              {showInputs() ? tr('Hide inputs', '收起输入') : tr('Inputs', '查看输入')}
-            </button>
-          </Show>
-          <a class="message-meta-link" href={href(`runs/${props.run.id}`)}>{t('runDetails')}</a>
-        </div>
-      </div>
 
-      <Show when={showInputs() && inputJson()}>
-        <pre class="flow-input-snapshot">{inputJson()}</pre>
-      </Show>
+        <Show when={showInputs() && inputJson()}>
+          <pre class="flow-input-snapshot">{inputJson()}</pre>
+        </Show>
 
-      <InlineAttentionCard runs={[props.run]} executorKind="flow" />
+        <InlineAttentionCard runs={[props.run]} executorKind="flow" />
 
-      <Show when={props.run.needsVerification}>
-        <p class="inline-feedback" role="status">
-          {tr('External side effects could not be confirmed. Verify recorded receipts before running again.', '无法确认外部动作是否完成，再次运行前请先核实已记录的回执。')}
-        </p>
-      </Show>
+        <Show when={props.run.needsVerification}>
+          <p class="inline-feedback" role="status">
+            {tr(
+              'External side effects could not be confirmed. Verify recorded receipts before running again.',
+              '无法确认外部动作是否完成，再次运行前请先核实已记录的回执。',
+            )}
+          </p>
+        </Show>
 
-      <ErrorNotice error={props.run.error ?? action.error()} detail={props.run.error ? props.run.errorDetail : undefined} />
+        <ErrorNotice
+          error={props.run.error ?? action.error()}
+          detail={props.run.error ? props.run.errorDetail : undefined}
+        />
 
-      <Show when={props.run.error && !isActive()}>
-        <SwitchOfferBanner run={props.run} onSwitched={props.onSelectRun} />
-      </Show>
+        <Show when={props.run.error && !isActive()}>
+          <SwitchOfferBanner run={props.run} onSwitched={props.onSelectRun} />
+        </Show>
 
-      <MessageSteps
-        run={props.run}
-        active={isActive()}
-        declaredSteps={declaredSteps()}
-        stepResults={stepResults()}
-      />
+        <MessageSteps run={props.run} active={isActive()} declaredSteps={declaredSteps()} stepResults={stepResults()} />
 
-      <Show when={!isActive() && props.run.result?.preRunSkipped !== true}>
-        <TraceWaterfall run={props.run} />
-      </Show>
+        <Show when={!isActive() && props.run.result?.preRunSkipped !== true}>
+          <TraceWaterfall run={props.run} />
+        </Show>
 
-      <Show when={props.run.result?.preRunSkipped === true} fallback={
-        <Show when={props.run.result?.noUpdate === true}>
+        <Show
+          when={props.run.result?.preRunSkipped === true}
+          fallback={
+            <Show when={props.run.result?.noUpdate === true}>
+              <p class="flow-quiet-banner" role="status">
+                <Icon name="check" />
+                <span>
+                  {tr(
+                    'No substantive update recorded — completion alerts stayed quiet.',
+                    '本轮无实质更新，已静默跳过通知并保留审计记录。',
+                  )}
+                  <Show when={typeof props.run.result?.noUpdateReason === 'string'}>
+                    {' · '}
+                    {props.run.result!.noUpdateReason as string}
+                  </Show>
+                </span>
+              </p>
+            </Show>
+          }
+        >
           <p class="flow-quiet-banner" role="status">
             <Icon name="check" />
             <span>
-              {tr('No substantive update recorded — completion alerts stayed quiet.', '本轮无实质更新，已静默跳过通知并保留审计记录。')}
+              {tr(
+                'Pre-run guard skipped model execution (0 tokens used).',
+                '前置守卫命中：本次已零 Token 跳过模型调用并保留审计记录。',
+              )}
               <Show when={typeof props.run.result?.noUpdateReason === 'string'}>
-                {' · '}{props.run.result!.noUpdateReason as string}
+                {' · '}
+                {props.run.result!.noUpdateReason as string}
               </Show>
             </span>
           </p>
         </Show>
-      }>
-        <p class="flow-quiet-banner" role="status">
-          <Icon name="check" />
-          <span>
-            {tr('Pre-run guard skipped model execution (0 tokens used).', '前置守卫命中：本次已零 Token 跳过模型调用并保留审计记录。')}
-            <Show when={typeof props.run.result?.noUpdateReason === 'string'}>
-              {' · '}{props.run.result!.noUpdateReason as string}
-            </Show>
-          </span>
-        </p>
-      </Show>
 
-      <Show when={props.run.result?.preRunSkipped !== true || !!props.run.text?.trim()}>
-        <div class="flow-result-surface">
-        <Show
-          when={props.run.text?.trim() || props.run.result?.structured !== undefined || props.run.result || uiBlocks().length > 0}
-          fallback={
-            <div class="flow-result-placeholder">
-              <Status value={props.run.status} />
-              <Show when={isActive()}><span class="muted">{tr('Running with isolated context…', '正在独立上下文中执行…')}</span></Show>
-            </div>
-          }
-        >
-          <Show
-            when={props.run.result?.structured !== undefined && !isActive()}
-            fallback={
-              <>
-                <Show when={props.run.text?.trim()}>
-                  <MarkdownContent
-                    text={props.run.text}
-                    streaming={isActive()}
-                    disabled={props.flow.archived || isActive()}
-                    onA2uiAction={handleA2uiAction}
-                  />
-                </Show>
-                <Show when={!props.run.text?.trim() && props.run.result}>
-                  <pre class="live-code">{JSON.stringify(props.run.result, null, 2)}</pre>
-                </Show>
-              </>
-            }
-          >
-            <StructuredResultView
-              data={props.run.result!.structured}
-              rawText={props.run.text}
-              preferredView={props.flow.outputMode === 'json' ? 'json' : 'table'}
-              filePrefix={props.flow.name}
-              onNotice={props.onNotice}
-            />
-          </Show>
-          <Show when={uiBlocks().length > 0}>
-            <div class="message-ui-blocks flow-ui-blocks">
-              <For each={uiBlocks()}>{(block) => (
-                block.kind === 'mcp_app'
-                  ? (
-                    <McpAppFrame
-                      executor={{ kind: 'flow', id: props.flow.id }}
-                      runId={props.run.id}
-                      block={block}
-                    />
-                  )
-                  : block.kind === 'html_artifact'
-                    ? (
-                      <HtmlArtifactFrame
-                        title={block.title}
-                        html={block.html}
-                        initialHeight={block.height}
-                        defaultView="preview"
+        <Show when={props.run.result?.preRunSkipped !== true || !!props.run.text?.trim()}>
+          <div class="flow-result-surface">
+            <Show
+              when={
+                props.run.text?.trim() ||
+                props.run.result?.structured !== undefined ||
+                props.run.result ||
+                uiBlocks().length > 0
+              }
+              fallback={
+                <div class="flow-result-placeholder">
+                  <Status value={props.run.status} />
+                  <Show when={isActive()}>
+                    <span class="muted">{tr('Running with isolated context…', '正在独立上下文中执行…')}</span>
+                  </Show>
+                </div>
+              }
+            >
+              <Show
+                when={props.run.result?.structured !== undefined && !isActive()}
+                fallback={
+                  <>
+                    <Show when={props.run.text?.trim()}>
+                      <MarkdownContent
+                        text={props.run.text}
+                        streaming={isActive()}
+                        disabled={props.flow.archived || isActive()}
+                        onA2uiAction={handleA2uiAction}
                       />
-                    )
-                    : block.kind === 'image_generation'
-                      ? (
-                        <ImageGenerationBlock
+                    </Show>
+                    <Show when={!props.run.text?.trim() && props.run.result}>
+                      <pre class="live-code">{JSON.stringify(props.run.result, null, 2)}</pre>
+                    </Show>
+                  </>
+                }
+              >
+                <StructuredResultView
+                  data={props.run.result!.structured}
+                  rawText={props.run.text}
+                  preferredView={props.flow.outputMode === 'json' ? 'json' : 'table'}
+                  filePrefix={props.flow.name}
+                  onNotice={props.onNotice}
+                />
+              </Show>
+              <Show when={uiBlocks().length > 0}>
+                <div class="message-ui-blocks flow-ui-blocks">
+                  <For each={uiBlocks()}>
+                    {(block) =>
+                      block.kind === 'mcp_app' ? (
+                        <McpAppFrame
+                          executor={{ kind: 'flow', id: props.flow.id }}
+                          runId={props.run.id}
                           block={block}
-                          owner={{ kind: 'flow', id: props.flow.id }}
                         />
-                      )
-                      : (
+                      ) : block.kind === 'html_artifact' ? (
+                        <HtmlArtifactFrame
+                          title={block.title}
+                          html={block.html}
+                          initialHeight={block.height}
+                          defaultView="preview"
+                        />
+                      ) : block.kind === 'image_generation' ? (
+                        <ImageGenerationBlock block={block} owner={{ kind: 'flow', id: props.flow.id }} />
+                      ) : (
                         <A2uiCard
                           block={block}
                           disabled={props.flow.archived || isActive()}
                           onAction={handleA2uiAction}
                         />
                       )
-              )}</For>
-            </div>
-          </Show>
+                    }
+                  </For>
+                </div>
+              </Show>
+            </Show>
+          </div>
         </Show>
-      </div>
-      </Show>
 
-      <Show when={(runChanges.data()?.length ?? 0) > 0}>
-        <For each={runChanges.data()}>{(changeSet) => (
-          <TurnChangesCard
-            flowId={props.flow.id}
-            changeSet={changeSet}
-            disabled={props.flow.archived || isActive()}
-            onInspectDiff={(cs, initialFile) => setInspectDiff({ changeSet: cs, initialFile })}
-          />
-        )}</For>
-      </Show>
+        <Show when={(runChanges.data()?.length ?? 0) > 0}>
+          <For each={runChanges.data()}>
+            {(changeSet) => (
+              <TurnChangesCard
+                flowId={props.flow.id}
+                changeSet={changeSet}
+                disabled={props.flow.archived || isActive()}
+                onInspectDiff={(cs, initialFile) => setInspectDiff({ changeSet: cs, initialFile })}
+              />
+            )}
+          </For>
+        </Show>
 
-      <Show when={(artifacts.data()?.length ?? 0) > 0 || resultAttachments().length > 0 || (!isActive() && ['succeeded', 'partial'].includes(props.run.status) && props.run.text)}>
-        <div class="flow-artifacts-bar">
-          <For each={resultAttachments()}>{(att) => (
-            <button
-              type="button"
-              class="attachment-chip"
-              onClick={() => setPreviewAttachment(att)}
+        <Show
+          when={
+            (artifacts.data()?.length ?? 0) > 0 ||
+            resultAttachments().length > 0 ||
+            (!isActive() && ['succeeded', 'partial'].includes(props.run.status) && props.run.text)
+          }
+        >
+          <div class="flow-artifacts-bar">
+            <For each={resultAttachments()}>
+              {(att) => (
+                <button type="button" class="attachment-chip" onClick={() => setPreviewAttachment(att)}>
+                  <Icon name={att.kind === 'image' ? 'eye' : 'file'} />
+                  <span class="attachment-chip-name">{att.name}</span>
+                  <small class="muted">{formatBytes(att.bytes)}</small>
+                </button>
+              )}
+            </For>
+            <For each={artifacts.data()}>
+              {(artifact) => {
+                const label = () => artifact.name ?? artifact.fileName ?? artifact.label ?? artifact.id;
+                return (
+                  <button
+                    type="button"
+                    class="attachment-chip"
+                    onClick={() =>
+                      setPreviewArtifact({ id: artifact.id, runId: props.run.id, name: label(), bytes: artifact.bytes })
+                    }
+                  >
+                    <Icon name="file" />
+                    <span class="attachment-chip-name">{label()}</span>
+                    <Show when={typeof artifact.bytes === 'number'}>
+                      <small class="muted">{formatBytes(artifact.bytes!)}</small>
+                    </Show>
+                  </button>
+                );
+              }}
+            </For>
+            <Show
+              when={
+                !isActive() &&
+                ['succeeded', 'partial'].includes(props.run.status) &&
+                props.run.text &&
+                !(artifacts.data() ?? []).some((a) => a.name === 'result.txt')
+              }
             >
-              <Icon name={att.kind === 'image' ? 'eye' : 'file'} />
-              <span class="attachment-chip-name">{att.name}</span>
-              <small class="muted">{formatBytes(att.bytes)}</small>
-            </button>
-          )}</For>
-          <For each={artifacts.data()}>{(artifact) => {
-            const label = () => artifact.name ?? artifact.fileName ?? artifact.label ?? artifact.id;
-            return (
-              <button
-                type="button"
-                class="attachment-chip"
-                onClick={() => setPreviewArtifact({ id: artifact.id, runId: props.run.id, name: label(), bytes: artifact.bytes })}
-              >
-                <Icon name="file" />
-                <span class="attachment-chip-name">{label()}</span>
-                <Show when={typeof artifact.bytes === 'number'}>
-                  <small class="muted">{formatBytes(artifact.bytes!)}</small>
-                </Show>
+              <button type="button" class="text-link" disabled={action.pending()} onClick={saveResultArtifact}>
+                {tr('+ Save result file', '+ 保存结果文件')}
               </button>
-            );
-          }}</For>
-          <Show when={!isActive() && ['succeeded', 'partial'].includes(props.run.status) && props.run.text && !(artifacts.data() ?? []).some(a => a.name === 'result.txt')}>
-            <button type="button" class="text-link" disabled={action.pending()} onClick={saveResultArtifact}>
-              {tr('+ Save result file', '+ 保存结果文件')}
-            </button>
+            </Show>
+          </div>
+        </Show>
+
+        <div class="flow-result-actions">
+          <Show
+            when={isActive()}
+            fallback={
+              <>
+                <Action
+                  icon={copied() ? 'check' : 'copy'}
+                  disabled={!props.run.text && !props.run.result}
+                  onClick={() => void copyResult()}
+                >
+                  {copied() ? tr('Copied', '已复制') : tr('Copy', '复制')}
+                </Action>
+                <Action icon="upload" disabled={action.pending()} onClick={exportMarkdown}>
+                  {tr('Export', '导出')}
+                </Action>
+                <Show when={!props.flow.archived}>
+                  <Action icon="refresh" onClick={() => props.onRerun(props.run)}>
+                    {tr('Run again', '微调重跑')}
+                  </Action>
+                  <Action icon="chat" onClick={() => props.onHandoff(props.run)}>
+                    {tr('Continue in BOT', '转给 BOT 继续聊')}
+                  </Action>
+                </Show>
+              </>
+            }
+          >
+            <Action icon="close" disabled={props.run.status === 'cancelling' || action.pending()} onClick={cancelRun}>
+              {props.run.status === 'cancelling' ? tr('Stopping…', '正在停止…') : tr('Stop run', '停止运行')}
+            </Action>
           </Show>
         </div>
+      </section>
+
+      <Show when={previewArtifact()} keyed>
+        {(item) => <AttachmentPreviewModal artifact={item} onClose={() => setPreviewArtifact(undefined)} />}
       </Show>
 
-      <div class="flow-result-actions">
-        <Show when={isActive()} fallback={<>
-          <Action icon={copied() ? 'check' : 'copy'} disabled={!props.run.text && !props.run.result} onClick={() => void copyResult()}>
-            {copied() ? tr('Copied', '已复制') : tr('Copy', '复制')}
-          </Action>
-          <Action icon="upload" disabled={action.pending()} onClick={exportMarkdown}>
-            {tr('Export', '导出')}
-          </Action>
-          <Show when={!props.flow.archived}>
-            <Action icon="refresh" onClick={() => props.onRerun(props.run)}>
-              {tr('Run again', '微调重跑')}
-            </Action>
-            <Action icon="chat" onClick={() => props.onHandoff(props.run)}>
-              {tr('Continue in BOT', '转给 BOT 继续聊')}
-            </Action>
-          </Show>
-        </>}>
-          <Action icon="close" disabled={props.run.status === 'cancelling' || action.pending()} onClick={cancelRun}>
-            {props.run.status === 'cancelling' ? tr('Stopping…', '正在停止…') : tr('Stop run', '停止运行')}
-          </Action>
-        </Show>
-      </div>
-    </section>
+      <Show when={previewAttachment()} keyed>
+        {(att) => (
+          <AttachmentPreviewModal
+            owner={{ kind: 'flow', id: props.flow.id }}
+            attachment={att}
+            onClose={() => setPreviewAttachment(undefined)}
+          />
+        )}
+      </Show>
 
-    <Show when={previewArtifact()} keyed>{(item) => (
-      <AttachmentPreviewModal artifact={item} onClose={() => setPreviewArtifact(undefined)} />
-    )}</Show>
-
-    <Show when={previewAttachment()} keyed>{(att) => (
-      <AttachmentPreviewModal
-        owner={{ kind: 'flow', id: props.flow.id }}
-        attachment={att}
-        onClose={() => setPreviewAttachment(undefined)}
-      />
-    )}</Show>
-
-    <Show when={inspectDiff()} keyed>{(target) => (
-      <TurnDiffModal
-        flowId={props.flow.id}
-        changeSet={target.changeSet}
-        initialFile={target.initialFile}
-        onClose={() => setInspectDiff(undefined)}
-      />
-    )}</Show>
-  </>;
+      <Show when={inspectDiff()} keyed>
+        {(target) => (
+          <TurnDiffModal
+            flowId={props.flow.id}
+            changeSet={target.changeSet}
+            initialFile={target.initialFile}
+            onClose={() => setInspectDiff(undefined)}
+          />
+        )}
+      </Show>
+    </>
+  );
 }

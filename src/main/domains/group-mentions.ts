@@ -52,10 +52,7 @@ export function renderMentionDisplayText(raw: string): string {
  * - Falls back to plain-text `@Name` matching (longest member name first, case-insensitive).
  * - Reports colliding hand-typed names in `ambiguousNames` instead of guessing.
  */
-export function parseGroupMentions(
-  rawText: string,
-  members: readonly MentionableMember[],
-): ParsedGroupMentions {
+export function parseGroupMentions(rawText: string, members: readonly MentionableMember[]): ParsedGroupMentions {
   const memberIds = new Set(members.map((m) => m.id));
   const mentioned: string[] = [];
   const seen = new Set<string>();

@@ -1,10 +1,6 @@
 const fs = require('node:fs');
 const path = require('node:path');
-const {
-  withAndroidManifest,
-  withDangerousMod,
-  withXcodeProject,
-} = require('expo/config-plugins');
+const { withAndroidManifest, withDangerousMod, withXcodeProject } = require('expo/config-plugins');
 
 const IOS_ALTERNATE_PREFIX = 'AppIcon-';
 const ANDROID_ALIAS_PREFIX = '.AppIcon';
@@ -134,9 +130,7 @@ function buildAndroidAlternateDrawables(icon) {
  */
 function applyAndroidAppIconAliases(manifestDoc, alternateIcons) {
   const application = manifestDoc?.manifest?.application?.[0];
-  const mainActivity = application?.activity?.find(
-    (activity) => activity?.$?.['android:name'] === '.MainActivity',
-  );
+  const mainActivity = application?.activity?.find((activity) => activity?.$?.['android:name'] === '.MainActivity');
   if (!application || !mainActivity) {
     throw new Error('with-brand-assets: MainActivity not found in AndroidManifest.xml');
   }
@@ -145,9 +139,7 @@ function applyAndroidAppIconAliases(manifestDoc, alternateIcons) {
     filter.action?.some((action) => action?.$?.['android:name'] === 'android.intent.action.MAIN') &&
     filter.category?.some((category) => category?.$?.['android:name'] === 'android.intent.category.LAUNCHER');
 
-  mainActivity['intent-filter'] = (mainActivity['intent-filter'] ?? []).filter(
-    (filter) => !isLauncherFilter(filter),
-  );
+  mainActivity['intent-filter'] = (mainActivity['intent-filter'] ?? []).filter((filter) => !isLauncherFilter(filter));
 
   const preservedAliases = (application['activity-alias'] ?? []).filter(
     (alias) => !String(alias?.$?.['android:name'] ?? '').startsWith(ANDROID_ALIAS_PREFIX),
@@ -320,7 +312,10 @@ function withBrandAssets(config) {
     'ios',
     async (modConfig) => {
       const projectRoot = modConfig.modRequest.projectRoot;
-      const appDir = path.join(modConfig.modRequest.platformProjectRoot, modConfig.modRequest.projectName || 'TideHand');
+      const appDir = path.join(
+        modConfig.modRequest.platformProjectRoot,
+        modConfig.modRequest.projectName || 'TideHand',
+      );
       const xcassets = path.join(appDir, 'Images.xcassets');
 
       const appIconDir = path.join(xcassets, 'AppIcon.appiconset');

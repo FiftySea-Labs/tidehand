@@ -22,9 +22,7 @@ let lastAppliedSignature = '';
 
 export function readBrowserSystemAppearance(): SystemAppearanceState {
   const match = (query: string): boolean =>
-    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
-      ? window.matchMedia(query).matches
-      : false;
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function' ? window.matchMedia(query).matches : false;
   return {
     dark: match('(prefers-color-scheme: dark)'),
     highContrast: match('(prefers-contrast: more)'),

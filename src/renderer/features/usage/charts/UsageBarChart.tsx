@@ -10,12 +10,7 @@ import {
   YAxis,
   type TooltipContentProps,
 } from 'solid-recharts';
-import type {
-  UsageGroupBy,
-  UsageMetric,
-  UsageSeriesLegendItem,
-  UsageSeriesPoint,
-} from '../../../../shared/usage';
+import type { UsageGroupBy, UsageMetric, UsageSeriesLegendItem, UsageSeriesPoint } from '../../../../shared/usage';
 import { usePreferences } from '../../../i18n/preferences';
 import { ChoiceGroup } from '../../../ui/components';
 import { chartColorVar, formatCompactTokens, formatExactTokens, formatUsd, triggerLabel } from '../usage-format';
@@ -40,10 +35,10 @@ export function UsageBarChart(props: {
     return map;
   });
 
-  const seriesKeys = createMemo(() => props.legend.map(item => item.key));
+  const seriesKeys = createMemo(() => props.legend.map((item) => item.key));
 
   const chartData = createMemo(() =>
-    props.points.map(point => {
+    props.points.map((point) => {
       const row: Record<string, string | number> = {
         bucket: point.bucket,
         label: point.label,
@@ -60,7 +55,7 @@ export function UsageBarChart(props: {
   );
 
   const hasData = createMemo(() =>
-    props.points.some(point => (props.metric === 'cost' ? point.totalCostUsd > 0 : point.totalTokens > 0)),
+    props.points.some((point) => (props.metric === 'cost' ? point.totalCostUsd > 0 : point.totalTokens > 0)),
   );
 
   const displayName = (item: UsageSeriesLegendItem) => {
@@ -75,17 +70,22 @@ export function UsageBarChart(props: {
     return props.metric === 'cost' ? formatUsd(num, true) : formatCompactTokens(num);
   };
 
-  const formatVal = (value: number) =>
-    props.metric === 'cost' ? formatUsd(value) : `${formatExactTokens(value)} tok`;
+  const formatVal = (value: number) => (props.metric === 'cost' ? formatUsd(value) : `${formatExactTokens(value)} tok`);
 
   const bucketTitle = () => {
     if (props.bucketKind === 'month') {
-      return props.metric === 'cost' ? tr('Monthly API estimate', '按月 API 估算费用') : tr('Monthly tokens', '按月 Token 消耗');
+      return props.metric === 'cost'
+        ? tr('Monthly API estimate', '按月 API 估算费用')
+        : tr('Monthly tokens', '按月 Token 消耗');
     }
     if (props.bucketKind === 'week') {
-      return props.metric === 'cost' ? tr('Weekly API estimate', '按周 API 估算费用') : tr('Weekly tokens', '按周 Token 消耗');
+      return props.metric === 'cost'
+        ? tr('Weekly API estimate', '按周 API 估算费用')
+        : tr('Weekly tokens', '按周 Token 消耗');
     }
-    return props.metric === 'cost' ? tr('Daily API estimate (30d)', '近 30 天每日 API 估算费用') : tr('Daily tokens (30d)', '近 30 天每日 Token');
+    return props.metric === 'cost'
+      ? tr('Daily API estimate (30d)', '近 30 天每日 API 估算费用')
+      : tr('Daily tokens (30d)', '近 30 天每日 Token');
   };
 
   return (
@@ -116,7 +116,10 @@ export function UsageBarChart(props: {
           <div class="usage-chart-empty" role="status">
             <span class="muted">
               {props.metric === 'cost'
-                ? tr('No pay-as-you-go API spend in this window (subscription and local runs are $0).', '当前窗口内暂无按量 API 估算支出（订阅套餐与本机模型计为 $0）。')
+                ? tr(
+                    'No pay-as-you-go API spend in this window (subscription and local runs are $0).',
+                    '当前窗口内暂无按量 API 估算支出（订阅套餐与本机模型计为 $0）。',
+                  )
                 : tr('No token usage recorded in this window yet.', '当前窗口内暂无 Token 消耗记录。')}
             </span>
           </div>
@@ -162,8 +165,8 @@ export function UsageBarChart(props: {
                 content={(tipProps: TooltipContentProps) => {
                   const entries = () =>
                     (tipProps.payload ?? [])
-                      .filter(entry => typeof entry.value === 'number' && entry.value > 0)
-                      .map(entry => ({
+                      .filter((entry) => typeof entry.value === 'number' && entry.value > 0)
+                      .map((entry) => ({
                         key: String(entry.dataKey ?? ''),
                         value: Number(entry.value),
                       }))

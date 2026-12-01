@@ -31,8 +31,9 @@ if (result.status !== 0) {
   process.exit(1);
 }
 
-const candidates = Array.from(new Set(result.stdout.split('\0').filter(Boolean)))
-  .filter((filePath) => fs.existsSync(path.join(repoRoot, filePath)));
+const candidates = Array.from(new Set(result.stdout.split('\0').filter(Boolean))).filter((filePath) =>
+  fs.existsSync(path.join(repoRoot, filePath)),
+);
 const misplaced = candidates
   .filter((filePath) => IMAGE_FILE.test(filePath))
   .filter((filePath) => !ALLOWED_DIRECTORIES.some((prefix) => filePath.startsWith(prefix)));

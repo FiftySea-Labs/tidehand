@@ -55,7 +55,12 @@ test('A2UI parser handles v0.8 JSONL envelopes, JSON Pointer mutations, and user
 
   const updatedModel = setPointer(surface.dataModel, '/target/env', 'production');
   const btn = surface.components.get('confirmBtn')!;
-  const action = resolveActionPayload(btn.props.action as Record<string, unknown>, surface.surfaceId, btn.id, updatedModel);
+  const action = resolveActionPayload(
+    btn.props.action as Record<string, unknown>,
+    surface.surfaceId,
+    btn.id,
+    updatedModel,
+  );
   assert.equal(action.name, 'ship_release');
   assert.deepEqual(action.context, { env: 'production', dryRun: false });
 
@@ -66,19 +71,27 @@ test('A2UI parser handles v0.8 JSONL envelopes, JSON Pointer mutations, and user
 });
 
 test('A2UI parser handles v0.9 createSurface + updateComponents + updateDataModel', () => {
-  const envelopes = parseA2uiText(JSON.stringify([
-    { createSurface: { surfaceId: 'triage', title: 'Issue Triage', root: 'root' } },
-    {
-      updateComponents: {
-        surfaceId: 'triage',
-        components: [
-          { id: 'root', component: 'Column', children: ['prio'] },
-          { id: 'prio', component: 'MultipleChoice', label: 'Priority', selections: { path: '/priority' }, options: [{ value: 'p0', label: 'P0' }] },
-        ],
+  const envelopes = parseA2uiText(
+    JSON.stringify([
+      { createSurface: { surfaceId: 'triage', title: 'Issue Triage', root: 'root' } },
+      {
+        updateComponents: {
+          surfaceId: 'triage',
+          components: [
+            { id: 'root', component: 'Column', children: ['prio'] },
+            {
+              id: 'prio',
+              component: 'MultipleChoice',
+              label: 'Priority',
+              selections: { path: '/priority' },
+              options: [{ value: 'p0', label: 'P0' }],
+            },
+          ],
+        },
       },
-    },
-    { updateDataModel: { surfaceId: 'triage', path: '/priority', value: ['p0'] } },
-  ]));
+      { updateDataModel: { surfaceId: 'triage', path: '/priority', value: ['p0'] } },
+    ]),
+  );
 
   const surface = buildA2uiSurface(envelopes);
   assert.equal(surface.title, 'Issue Triage');

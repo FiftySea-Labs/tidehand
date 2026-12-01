@@ -122,18 +122,9 @@ async function dispatchSealedNotification(
  * user self-hosted relay so official iOS/Android apps retain lock-screen alerts
  * without embedding any static gateway token in open-source clients (M17 §2.2).
  */
-async function handleBlindDispatch(
-  request: Request,
-  env: Env,
-  fetchImpl: FetchLike,
-  nowMs: number,
-): Promise<Response> {
+async function handleBlindDispatch(request: Request, env: Env, fetchImpl: FetchLike, nowMs: number): Promise<Response> {
   if (env.BLIND_PUSH_ENABLED === 'false') {
-    return jsonResponse(
-      503,
-      { error: { code: 'BLIND_PUSH_DISABLED' } },
-      { 'retry-after': '60' },
-    );
+    return jsonResponse(503, { error: { code: 'BLIND_PUSH_DISABLED' } }, { 'retry-after': '60' });
   }
 
   const ipLimited = await checkRateLimit(env.RL_BLIND_IP, `bip:${clientIp(request)}`, 60);
@@ -259,10 +250,7 @@ export async function handlePushRequest(
 
   const validated = validatePushDispatchBody(body);
   if (!validated.ok) {
-    return jsonResponse(
-      validated.code === 'PAYLOAD_TOO_LARGE' ? 413 : 400,
-      { error: { code: validated.code } },
-    );
+    return jsonResponse(validated.code === 'PAYLOAD_TOO_LARGE' ? 413 : 400, { error: { code: validated.code } });
   }
 
   const hostIdRaw = typeof body.hostId === 'string' ? body.hostId.trim() : '';

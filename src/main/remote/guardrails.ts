@@ -18,7 +18,8 @@ const FORBIDDEN_PRIVILEGE_KEYS = [
 const POLICY_TIGHTENING_ACTIONS = new Set(['remote.botCreate', 'remote.botUpdate', 'remote.flowSave']);
 
 /** Fallback tool/keyword matcher for legacy attention payloads without explicit host `riskLevel`. */
-const HIGH_RISK_TOOL_RE = /(?:delete|remove|rm|exec|shell|bash|terminal|write|overwrite|patch|deploy|publish|transfer|pay|sudo|outside_workspace)/i;
+const HIGH_RISK_TOOL_RE =
+  /(?:delete|remove|rm|exec|shell|bash|terminal|write|overwrite|patch|deploy|publish|transfer|pay|sudo|outside_workspace)/i;
 
 export function isHighRiskAttentionDetails(details: Data | undefined): boolean {
   if (!details) return false;
@@ -37,16 +38,10 @@ export function isHighRiskAttentionDetails(details: Data | undefined): boolean {
   if (details.riskLevel === 'low' || details.riskLevel === 'medium') {
     return false;
   }
-  const toolName = typeof details.toolName === 'string'
-    ? details.toolName
-    : typeof details.tool === 'string'
-      ? details.tool
-      : '';
-  const summary = typeof details.summary === 'string'
-    ? details.summary
-    : typeof details.scope === 'string'
-      ? details.scope
-      : '';
+  const toolName =
+    typeof details.toolName === 'string' ? details.toolName : typeof details.tool === 'string' ? details.tool : '';
+  const summary =
+    typeof details.summary === 'string' ? details.summary : typeof details.scope === 'string' ? details.scope : '';
   return HIGH_RISK_TOOL_RE.test(toolName) || HIGH_RISK_TOOL_RE.test(summary);
 }
 
@@ -79,10 +74,7 @@ export function evaluateRemoteGuardrail(
   // and may never be set to `'trusted'` from mobile.
   if (Object.hasOwn(input, 'permissionPolicy')) {
     const val = input.permissionPolicy;
-    if (
-      !POLICY_TIGHTENING_ACTIONS.has(action) ||
-      (val !== undefined && val !== 'ask' && val !== 'workspace_auto')
-    ) {
+    if (!POLICY_TIGHTENING_ACTIONS.has(action) || (val !== undefined && val !== 'ask' && val !== 'workspace_auto')) {
       return {
         allowed: false,
         code: 'REMOTE_PRIVILEGE_REQUIRED',
@@ -92,11 +84,7 @@ export function evaluateRemoteGuardrail(
   }
 
   // Mobile may never enable Shell execution or Flow workspace writes remotely.
-  if (
-    POLICY_TIGHTENING_ACTIONS.has(action) &&
-    Object.hasOwn(input, 'allowShell') &&
-    input.allowShell === true
-  ) {
+  if (POLICY_TIGHTENING_ACTIONS.has(action) && Object.hasOwn(input, 'allowShell') && input.allowShell === true) {
     return {
       allowed: false,
       code: 'REMOTE_PRIVILEGE_REQUIRED',

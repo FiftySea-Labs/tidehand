@@ -37,17 +37,13 @@ export const RunActivityPanel = React.memo(function RunActivityPanel(props: {
               : translateMobile(props.language, 'chatThinking')}
           </Text>
         </View>
-        <Text style={{ color: theme.colors.muted, fontSize: 12 }}>
-          {expanded ? '−' : '+'}
-        </Text>
+        <Text style={{ color: theme.colors.muted, fontSize: 12 }}>{expanded ? '−' : '+'}</Text>
       </Pressable>
 
       {expanded ? (
         <View style={[styles.body, { borderTopColor: theme.colors.border }]}>
           {hasReasoning ? (
-            <Text style={{ color: theme.colors.muted, fontSize: 12.5, lineHeight: 19 }}>
-              {props.reasoningText}
-            </Text>
+            <Text style={{ color: theme.colors.muted, fontSize: 12.5, lineHeight: 19 }}>{props.reasoningText}</Text>
           ) : null}
 
           {props.steps.map((step) => {
@@ -59,18 +55,12 @@ export const RunActivityPanel = React.memo(function RunActivityPanel(props: {
                   style={[
                     styles.dot,
                     {
-                      backgroundColor: failed
-                        ? theme.colors.danger
-                        : done
-                          ? theme.colors.success
-                          : theme.colors.accent,
+                      backgroundColor: failed ? theme.colors.danger : done ? theme.colors.success : theme.colors.accent,
                     },
                   ]}
                 />
                 <View style={{ flex: 1 }}>
-                  <Text style={{ color: theme.colors.text, fontSize: 12.5, fontWeight: '500' }}>
-                    {step.title}
-                  </Text>
+                  <Text style={{ color: theme.colors.text, fontSize: 12.5, fontWeight: '500' }}>{step.title}</Text>
                   {step.summary ? (
                     <Text style={{ color: theme.colors.muted, fontSize: 12, marginTop: 2 }} numberOfLines={3}>
                       {step.summary}

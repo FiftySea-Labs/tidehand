@@ -29,7 +29,11 @@ export function parseCodesignDetails(output) {
       authorities.push(line.slice('Authority='.length).trim());
     } else if (line.startsWith('CodeDirectory ')) {
       const flagsMatch = /flags=0x[0-9a-f]+\(([^)]*)\)/i.exec(line);
-      if (flagsMatch) flags = flagsMatch[1].split(',').map((s) => s.trim()).filter(Boolean);
+      if (flagsMatch)
+        flags = flagsMatch[1]
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean);
     } else if (line.startsWith('Signature=')) {
       signatureType = line.slice('Signature='.length).trim();
     }
@@ -59,7 +63,9 @@ export function evaluateMacSignatureReport(report, options = {}) {
   const expectedTeamId = options.expectedTeamId?.trim().toUpperCase() || null;
 
   if (report.isApp && expectedAppId && report.codesign.identifier !== expectedAppId) {
-    errors.push(`Bundle identifier mismatch: expected "${expectedAppId}", got "${report.codesign.identifier ?? 'none'}".`);
+    errors.push(
+      `Bundle identifier mismatch: expected "${expectedAppId}", got "${report.codesign.identifier ?? 'none'}".`,
+    );
   }
   if (!report.codesignVerified) {
     errors.push(`codesign --verify failed: ${report.codesignVerifyError ?? 'unknown error'}`);
@@ -72,7 +78,9 @@ export function evaluateMacSignatureReport(report, options = {}) {
       errors.push('App bundle is missing Hardened Runtime flag.');
     }
     if (expectedTeamId && report.codesign.teamIdentifier !== expectedTeamId) {
-      errors.push(`TeamIdentifier mismatch: expected "${expectedTeamId}", got "${report.codesign.teamIdentifier ?? 'none'}".`);
+      errors.push(
+        `TeamIdentifier mismatch: expected "${expectedTeamId}", got "${report.codesign.teamIdentifier ?? 'none'}".`,
+      );
     }
   }
   if (options.requireNotarized) {
@@ -91,7 +99,8 @@ async function runTool(cmd, args) {
     const { stdout, stderr } = await execFileAsync(cmd, args, { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
     return { ok: true, output: `${stdout}\n${stderr}`.trim() };
   } catch (err) {
-    const out = `${err?.stdout ?? ''}\n${err?.stderr ?? ''}`.trim() || (err instanceof Error ? err.message : String(err));
+    const out =
+      `${err?.stdout ?? ''}\n${err?.stderr ?? ''}`.trim() || (err instanceof Error ? err.message : String(err));
     return { ok: false, output: out };
   }
 }
@@ -108,7 +117,9 @@ export async function inspectMacArtifact(artifactPath) {
   const detailsRes = await runTool('/usr/bin/codesign', ['-dv', '--verbose=4', fullPath]);
   const codesign = parseCodesignDetails(detailsRes.output);
 
-  const verifyArgs = isApp ? ['--verify', '--deep', '--strict', '--verbose=2', fullPath] : ['--verify', '--verbose=2', fullPath];
+  const verifyArgs = isApp
+    ? ['--verify', '--deep', '--strict', '--verbose=2', fullPath]
+    : ['--verify', '--verbose=2', fullPath];
   const verifyRes = await runTool('/usr/bin/codesign', verifyArgs);
 
   const spctlArgs = isDmg
@@ -152,7 +163,8 @@ async function main() {
   const requireSigned = args.includes('--require-signed');
   const requireNotarized = args.includes('--require-notarized');
   const teamIdx = args.indexOf('--expected-team-id');
-  const expectedTeamId = teamIdx !== -1 ? args[teamIdx + 1] : process.env.TIDEHAND_APPLE_TEAM_ID || process.env.APPLE_TEAM_ID;
+  const expectedTeamId =
+    teamIdx !== -1 ? args[teamIdx + 1] : process.env.TIDEHAND_APPLE_TEAM_ID || process.env.APPLE_TEAM_ID;
   const targetIdx = args.indexOf('--target');
   const explicitTarget = targetIdx !== -1 ? args[targetIdx + 1] : null;
   const distIdx = args.indexOf('--dist-dir');
@@ -174,9 +186,9 @@ async function main() {
     const statusLabel = verdict.ok ? 'OK' : 'FAIL';
     console.info(
       `[tidehand:verify-mac] ${statusLabel} ${report.path} ` +
-      `(id=${report.codesign.identifier ?? 'n/a'}, team=${report.codesign.teamIdentifier ?? 'none'}, ` +
-      `devId=${report.codesign.isDeveloperId}, hardened=${report.codesign.hasHardenedRuntime}, ` +
-      `spctl=${report.spctlAccepted}, stapled=${report.staplerValid})`,
+        `(id=${report.codesign.identifier ?? 'n/a'}, team=${report.codesign.teamIdentifier ?? 'none'}, ` +
+        `devId=${report.codesign.isDeveloperId}, hardened=${report.codesign.hasHardenedRuntime}, ` +
+        `spctl=${report.spctlAccepted}, stapled=${report.staplerValid})`,
     );
     if (!verdict.ok) {
       for (const err of verdict.errors) failures.push(`${report.path}: ${err}`);

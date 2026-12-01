@@ -71,7 +71,7 @@ function normalizeComponent(raw: Data): A2uiComponentNode | undefined {
     if (entries.length === 0) return undefined;
     const [kind, inner] = entries[0]!;
     type = kind;
-    props = inner && typeof inner === 'object' && !Array.isArray(inner) ? inner as Data : {};
+    props = inner && typeof inner === 'object' && !Array.isArray(inner) ? (inner as Data) : {};
   } else if (typeof raw.type === 'string') {
     type = raw.type;
     const { id: _id, type: _t, ...rest } = raw;
@@ -117,7 +117,7 @@ function decodeV08Contents(contents: unknown): Record<string, unknown> {
 export function getPointer(model: Record<string, unknown>, pointer: string): unknown {
   const clean = pointer.startsWith('/') ? pointer.slice(1) : pointer;
   if (!clean) return model;
-  const parts = clean.split('/').map(p => p.replaceAll('~1', '/').replaceAll('~0', '~'));
+  const parts = clean.split('/').map((p) => p.replaceAll('~1', '/').replaceAll('~0', '~'));
   let cur: unknown = model;
   for (const part of parts) {
     if (!cur || typeof cur !== 'object') return undefined;
@@ -136,7 +136,7 @@ export function setPointer(model: Record<string, unknown>, pointer: string, valu
       ? { ...(value as Record<string, unknown>) }
       : model;
   }
-  const parts = clean.split('/').map(p => p.replaceAll('~1', '/').replaceAll('~0', '~'));
+  const parts = clean.split('/').map((p) => p.replaceAll('~1', '/').replaceAll('~0', '~'));
   const root: Record<string, unknown> = structuredClone(model);
   let cur: Record<string, unknown> = root;
   for (let i = 0; i < parts.length - 1; i++) {
@@ -247,7 +247,8 @@ export function resolveActionPayload(
   sourceComponentId: string,
   model: Record<string, unknown>,
 ): A2uiUserAction {
-  const name = typeof actionSpec.name === 'string' && actionSpec.name.trim() ? actionSpec.name.trim() : sourceComponentId;
+  const name =
+    typeof actionSpec.name === 'string' && actionSpec.name.trim() ? actionSpec.name.trim() : sourceComponentId;
   const context: Record<string, unknown> = {};
   if (Array.isArray(actionSpec.context)) {
     for (const entry of actionSpec.context) {

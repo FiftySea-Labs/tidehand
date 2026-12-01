@@ -89,13 +89,7 @@ export async function verifyEd25519HostRegistration(
   const parsed = parseHostRegistrationProof(raw, nowMs);
   if (!parsed) return null;
   try {
-    const key = await crypto.subtle.importKey(
-      'raw',
-      parsed.pubKeyBytes,
-      { name: 'Ed25519' },
-      false,
-      ['verify'],
-    );
+    const key = await crypto.subtle.importKey('raw', parsed.pubKeyBytes, { name: 'Ed25519' }, false, ['verify']);
     const valid = await crypto.subtle.verify(
       'Ed25519',
       key,

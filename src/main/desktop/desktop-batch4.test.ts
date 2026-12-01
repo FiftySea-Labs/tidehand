@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
@@ -54,34 +54,27 @@ const stubFlows = {
 describe('Desktop Batch 4 — Track 1: Skill Ecosystem (GitHub install & fs.watch hot reload)', () => {
   it('parses valid GitHub shorthands and URLs while rejecting unsafe inputs', () => {
     const shorthand = parseGitHubSkillSource('acme/skills/code-review@v2');
-    assert.equal(
-      shorthand.rawUrl,
-      'https://raw.githubusercontent.com/acme/skills/v2/code-review/SKILL.md',
-    );
+    assert.equal(shorthand.rawUrl, 'https://raw.githubusercontent.com/acme/skills/v2/code-review/SKILL.md');
     assert.equal(shorthand.slug, 'acme-code-review');
 
-    const blobUrl = parseGitHubSkillSource(
-      'https://github.com/acme/skills/blob/main/review/SKILL.md',
-    );
-    assert.equal(
-      blobUrl.rawUrl,
-      'https://raw.githubusercontent.com/acme/skills/main/review/SKILL.md',
-    );
+    const blobUrl = parseGitHubSkillSource('https://github.com/acme/skills/blob/main/review/SKILL.md');
+    assert.equal(blobUrl.rawUrl, 'https://raw.githubusercontent.com/acme/skills/main/review/SKILL.md');
 
-    const rawUrl = parseGitHubSkillSource(
-      'https://raw.githubusercontent.com/acme/skills/main/docs/SKILL.md',
-    );
-    assert.equal(
-      rawUrl.rawUrl,
-      'https://raw.githubusercontent.com/acme/skills/main/docs/SKILL.md',
-    );
+    const rawUrl = parseGitHubSkillSource('https://raw.githubusercontent.com/acme/skills/main/docs/SKILL.md');
+    assert.equal(rawUrl.rawUrl, 'https://raw.githubusercontent.com/acme/skills/main/docs/SKILL.md');
 
-    assert.throws(() => parseGitHubSkillSource('https://evil.example.com/SKILL.md'), (err) => {
-      return err instanceof HostError && err.code === 'SKILL_SOURCE_INVALID';
-    });
-    assert.throws(() => parseGitHubSkillSource('acme/skills/../../etc/passwd'), (err) => {
-      return err instanceof HostError && err.code === 'SKILL_SOURCE_INVALID';
-    });
+    assert.throws(
+      () => parseGitHubSkillSource('https://evil.example.com/SKILL.md'),
+      (err) => {
+        return err instanceof HostError && err.code === 'SKILL_SOURCE_INVALID';
+      },
+    );
+    assert.throws(
+      () => parseGitHubSkillSource('acme/skills/../../etc/passwd'),
+      (err) => {
+        return err instanceof HostError && err.code === 'SKILL_SOURCE_INVALID';
+      },
+    );
   });
 
   it('installs a skill from GitHub into dataRoot/skills and hot-reloads on disk edits', async () => {
@@ -232,16 +225,16 @@ describe('Desktop Batch 4 — Track 2: Cross-connection role routing & local mod
     const mockFetch: typeof fetch = async (url) => {
       const href = String(url);
       if (href.endsWith('/api/tags')) {
-        return new Response(
-          JSON.stringify({ models: [{ name: 'qwen2.5:14b' }, { name: 'llama3.3:latest' }] }),
-          { status: 200, headers: { 'content-type': 'application/json' } },
-        );
+        return new Response(JSON.stringify({ models: [{ name: 'qwen2.5:14b' }, { name: 'llama3.3:latest' }] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
       }
       if (href.endsWith('/v1/models')) {
-        return new Response(
-          JSON.stringify({ data: [{ id: 'deepseek-r1-distill' }] }),
-          { status: 200, headers: { 'content-type': 'application/json' } },
-        );
+        return new Response(JSON.stringify({ data: [{ id: 'deepseek-r1-distill' }] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
       }
       return new Response('Not Found', { status: 404 });
     };
@@ -271,12 +264,18 @@ describe('Desktop Batch 4 — Track 2: Cross-connection role routing & local mod
     assert.equal(ollama.reachable, true);
     assert.equal(ollama.alreadyConnected, true);
     assert.equal(ollama.connectionId, 'conn-ollama');
-    assert.deepEqual(ollama.models.map((m) => m.modelId), ['qwen2.5:14b', 'llama3.3:latest']);
+    assert.deepEqual(
+      ollama.models.map((m) => m.modelId),
+      ['qwen2.5:14b', 'llama3.3:latest'],
+    );
 
     const lm = servers.find((s) => s.id === 'lmstudio')!;
     assert.equal(lm.reachable, true);
     assert.equal(lm.alreadyConnected, false);
-    assert.deepEqual(lm.models.map((m) => m.modelId), ['deepseek-r1-distill']);
+    assert.deepEqual(
+      lm.models.map((m) => m.modelId),
+      ['deepseek-r1-distill'],
+    );
   });
 });
 
@@ -360,10 +359,16 @@ describe('Desktop Batch 4 — Track 3: Schedules Calendar Grid & RFC 5545 .ics e
     assert.equal(nov1.rules.length, 0); // Sunday -> no weekdays rule
 
     const nov15 = grid.find((c) => c.isoDate === '2026-11-15')!;
-    assert.deepEqual(nov15.rules.map((r) => r.id), ['s-monthly']);
+    assert.deepEqual(
+      nov15.rules.map((r) => r.id),
+      ['s-monthly'],
+    );
 
     const nov18 = grid.find((c) => c.isoDate === '2026-11-18')!; // Wednesday
-    assert.deepEqual(nov18.rules.map((r) => r.id), ['s-once', 's-weekdays']);
+    assert.deepEqual(
+      nov18.rules.map((r) => r.id),
+      ['s-once', 's-weekdays'],
+    );
 
     const nov28 = grid.find((c) => c.isoDate === '2026-11-28')!;
     assert.equal(nov28.isToday, true);
@@ -400,9 +405,7 @@ describe('Desktop Batch 4 — Track 4: Multi-level Menu Safety Triangle (AGENTS.
     const advance = (ms: number) => {
       clock += ms;
       while (true) {
-        const due = queue
-          .filter((t) => !t.cancelled && t.at <= clock)
-          .sort((a, b) => a.at - b.at)[0];
+        const due = queue.filter((t) => !t.cancelled && t.at <= clock).sort((a, b) => a.at - b.at)[0];
         if (!due) break;
         due.cancelled = true;
         due.fn();

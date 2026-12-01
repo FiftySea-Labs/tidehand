@@ -5,8 +5,10 @@ import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { _electron as electron } from 'playwright';
 
-const executable = resolve(process.env.TIDEHAND_APP_EXECUTABLE ?? 'out/TideHand-darwin-arm64/TideHand.app/Contents/MacOS/TideHand');
-const evidence = process.env.TIDEHAND_EVIDENCE ?? await mkdtemp(join(tmpdir(), 'tidehand-task-p1-'));
+const executable = resolve(
+  process.env.TIDEHAND_APP_EXECUTABLE ?? 'out/TideHand-darwin-arm64/TideHand.app/Contents/MacOS/TideHand',
+);
+const evidence = process.env.TIDEHAND_EVIDENCE ?? (await mkdtemp(join(tmpdir(), 'tidehand-task-p1-')));
 const profile = await mkdtemp(join(tmpdir(), 'tidehand-task-p1-profile-'));
 const workspaceDir = await mkdtemp(join(tmpdir(), 'tidehand-task-p1-ws-'));
 await mkdir(evidence, { recursive: true });
@@ -25,7 +27,7 @@ try {
   });
   const page = await desktop.firstWindow();
   page.setDefaultTimeout(15_000);
-  page.on('pageerror', err => errors.push(err.message));
+  page.on('pageerror', (err) => errors.push(err.message));
   await page.waitForFunction(() => !!window.tidehand?.invoke);
 
   const invoke = async (action, input = {}) => {
@@ -33,18 +35,24 @@ try {
     assert.equal(res.ok, true, `${action}: ${JSON.stringify(res)}`);
     return res.value;
   };
-  const go = async (path) => page.evaluate((p) => { location.hash = '/' + p; }, path);
+  const go = async (path) =>
+    page.evaluate((p) => {
+      location.hash = '/' + p;
+    }, path);
   const setPrefs = async (language, theme) => {
     const current = await invoke('appearance.get');
     await invoke('appearance.update', {
       expectedVersion: current.version,
       patch: { mode: theme },
     });
-    await page.evaluate(([lang, th]) => {
-      localStorage.setItem('tidehand.preferences', JSON.stringify({ language: lang, theme: th }));
-      document.documentElement.lang = lang;
-      window.tidehand.setPresentation(lang, th);
-    }, [language, theme]);
+    await page.evaluate(
+      ([lang, th]) => {
+        localStorage.setItem('tidehand.preferences', JSON.stringify({ language: lang, theme: th }));
+        document.documentElement.lang = lang;
+        window.tidehand.setPresentation(lang, th);
+      },
+      [language, theme],
+    );
   };
   const shot = async (name, size) => {
     if (size) {
@@ -61,11 +69,27 @@ try {
     name: 'Service SLO Patrol',
     goal: 'Collect structured SLO metrics across core services and stay quiet when healthy.',
     steps: [
-      { id: 's1', instruction: 'Inspect target directory snapshots and telemetry', required: true, kind: 'instruction' },
-      { id: 's2', instruction: 'Return structured service table or report no update', required: true, kind: 'instruction' },
+      {
+        id: 's1',
+        instruction: 'Inspect target directory snapshots and telemetry',
+        required: true,
+        kind: 'instruction',
+      },
+      {
+        id: 's2',
+        instruction: 'Return structured service table or report no update',
+        required: true,
+        kind: 'instruction',
+      },
     ],
     inputFields: [
-      { name: 'env', type: 'select', required: true, options: ['production', 'staging', 'canary'], defaultValue: 'production' },
+      {
+        name: 'env',
+        type: 'select',
+        required: true,
+        options: ['production', 'staging', 'canary'],
+        defaultValue: 'production',
+      },
       { name: 'scopes', type: 'select', required: false, options: ['latency', 'errors', 'saturation'], multiple: true },
       { name: 'windowHours', type: 'number', required: false, defaultValue: 24 },
       { name: 'strictMode', type: 'boolean', required: false, defaultValue: true },
@@ -73,7 +97,10 @@ try {
       { name: 'screenshot', type: 'image', required: false },
     ],
     inputPresets: [
-      { name: 'Prod 24h Full', values: { env: 'production', scopes: ['latency', 'errors', 'saturation'], windowHours: 24, strictMode: true } },
+      {
+        name: 'Prod 24h Full',
+        values: { env: 'production', scopes: ['latency', 'errors', 'saturation'], windowHours: 24, strictMode: true },
+      },
       { name: 'Staging Quick', values: { env: 'staging', scopes: ['latency'], windowHours: 4, strictMode: false } },
     ],
     output: 'JSON array of per-service SLO rows',
@@ -100,7 +127,11 @@ try {
   // Seed runs & schedule occurrence in SQLite
   const db = new DatabaseSync(join(profile, 'workspace', 'workspace.sqlite'));
   const putRecord = (scope, id, body) => {
-    db.prepare('INSERT OR REPLACE INTO records (scope, id, body) VALUES (?, ?, ?)').run(scope, id, JSON.stringify(body));
+    db.prepare('INSERT OR REPLACE INTO records (scope, id, body) VALUES (?, ?, ?)').run(
+      scope,
+      id,
+      JSON.stringify(body),
+    );
   };
 
   const now = Date.now();

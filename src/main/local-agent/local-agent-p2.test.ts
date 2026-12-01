@@ -15,17 +15,27 @@ import type { LocalApiClientRecord, LocalApiDiscoveryDocument } from './types';
 function createMemorySecrets(): DomainSecrets {
   const box = new Map<string, string>();
   return {
-    async get(key) { return box.get(key); },
-    async set(key, value) { box.set(key, value); },
-    async remove(key) { box.delete(key); },
+    async get(key) {
+      return box.get(key);
+    },
+    async set(key, value) {
+      box.set(key, value);
+    },
+    async remove(key) {
+      box.delete(key);
+    },
   };
 }
 
-function rawHttpRequest(port: number, path: string, options: {
-  method?: string;
-  headers?: Record<string, string>;
-  body?: string;
-} = {}): Promise<{ status: number; body: string }> {
+function rawHttpRequest(
+  port: number,
+  path: string,
+  options: {
+    method?: string;
+    headers?: Record<string, string>;
+    body?: string;
+  } = {},
+): Promise<{ status: number; body: string }> {
   return new Promise((resolve, reject) => {
     const req = httpRequest(
       {
@@ -71,7 +81,9 @@ test('Local Agent API v1: loopback discovery, Host/Origin guards, authorize hand
   const api = createLocalAgentApi(store, runtime.runs, dir, {
     submitBotMessage: (params) => domains.submitChannelMessage(params),
     startFlow: (input, origin) => domains.startFlowWithOrigin(input, origin),
-    onChange: () => { changeCount++; },
+    onChange: () => {
+      changeCount++;
+    },
   });
 
   try {
@@ -85,8 +97,12 @@ test('Local Agent API v1: loopback discovery, Host/Origin guards, authorize hand
 
     // 1. Disabled by default; enabling starts loopback server & writes 0o600 discovery.json.
     equal(api.statusView().enabled, false);
-    const enabled = await api.handlers['localApi.setEnabled']!({ enabled: true }) as {
-      running: boolean; port: number; baseUrl: string; discoveryPath: string; instance: string;
+    const enabled = (await api.handlers['localApi.setEnabled']!({ enabled: true })) as {
+      running: boolean;
+      port: number;
+      baseUrl: string;
+      discoveryPath: string;
+      instance: string;
     };
     equal(enabled.running, true);
     ok(enabled.port > 0);
@@ -110,7 +126,7 @@ test('Local Agent API v1: loopback discovery, Host/Origin guards, authorize hand
 
     const healthRes = await fetch(`${enabled.baseUrl}/v1/health`);
     equal(healthRes.status, 200);
-    const health = await healthRes.json() as Data;
+    const health = (await healthRes.json()) as Data;
     equal(health.product, 'TideHand');
 
     // 3. External app POST /v1/authorize -> desktop approval -> one-time token delivery (SHA-256 only in SQLite).
@@ -120,7 +136,7 @@ test('Local Agent API v1: loopback discovery, Host/Origin guards, authorize hand
       body: JSON.stringify({ appName: 'Raycast Extension', scopes: ['bots:read', 'runs:write'] }),
     });
     equal(authInit.status, 202);
-    const authInitBody = await authInit.json() as { requestId: string; pollToken: string; status: string };
+    const authInitBody = (await authInit.json()) as { requestId: string; pollToken: string; status: string };
     equal(authInitBody.status, 'pending');
     ok(changeCount >= 1);
 
@@ -128,7 +144,7 @@ test('Local Agent API v1: loopback discovery, Host/Origin guards, authorize hand
     const beforePoll = await fetch(`${enabled.baseUrl}/v1/authorize/${authInitBody.requestId}`, {
       headers: { 'x-poll-token': authInitBody.pollToken },
     });
-    equal((await beforePoll.json() as Data).status, 'pending');
+    equal(((await beforePoll.json()) as Data).status, 'pending');
 
     // Desktop user approves.
     api.handlers['localApi.decideRequest']!({ requestId: authInitBody.requestId, decision: 'allow' });
@@ -136,7 +152,7 @@ test('Local Agent API v1: loopback discovery, Host/Origin guards, authorize hand
     const firstPoll = await fetch(`${enabled.baseUrl}/v1/authorize/${authInitBody.requestId}`, {
       headers: { 'x-poll-token': authInitBody.pollToken },
     });
-    const firstPollBody = await firstPoll.json() as { status: string; clientId: string; token?: string };
+    const firstPollBody = (await firstPoll.json()) as { status: string; clientId: string; token?: string };
     equal(firstPollBody.status, 'approved');
     ok(firstPollBody.token?.startsWith('th_app_'));
 
@@ -144,7 +160,7 @@ test('Local Agent API v1: loopback discovery, Host/Origin guards, authorize hand
     const secondPoll = await fetch(`${enabled.baseUrl}/v1/authorize/${authInitBody.requestId}`, {
       headers: { 'x-poll-token': authInitBody.pollToken },
     });
-    const secondPollBody = await secondPoll.json() as { status: string; token?: string };
+    const secondPollBody = (await secondPoll.json()) as { status: string; token?: string };
     equal(secondPollBody.status, 'approved');
     equal(secondPollBody.token, undefined);
 
@@ -159,10 +175,12 @@ test('Local Agent API v1: loopback discovery, Host/Origin guards, authorize hand
     // 4. Scope check: Client A lacks flows:read, has bots:read & runs:write.
     const botsRes = await fetch(`${enabled.baseUrl}/v1/bots`, { headers: { authorization: `Bearer ${tokenA}` } });
     equal(botsRes.status, 200);
-    const botsJson = await botsRes.json() as { items: Array<{ id: string; name: string }> };
+    const botsJson = (await botsRes.json()) as { items: Array<{ id: string; name: string }> };
     ok(botsJson.items.some((item) => item.id === bot.id));
 
-    const forbiddenTasks = await fetch(`${enabled.baseUrl}/v1/flows`, { headers: { authorization: `Bearer ${tokenA}` } });
+    const forbiddenTasks = await fetch(`${enabled.baseUrl}/v1/flows`, {
+      headers: { authorization: `Bearer ${tokenA}` },
+    });
     equal(forbiddenTasks.status, 403);
 
     // 5. Client A starts BOT run & consumes SSE stream until done.
@@ -172,7 +190,7 @@ test('Local Agent API v1: loopback discovery, Host/Origin guards, authorize hand
       body: JSON.stringify({ kind: 'bot', botId: bot.id, text: 'Ping from Raycast', sessionKey: 'quick' }),
     });
     equal(startA.status, 202);
-    const runA = await startA.json() as { runId: string; sessionId: string };
+    const runA = (await startA.json()) as { runId: string; sessionId: string };
     ok(runA.runId);
 
     const sseRes = await fetch(`${enabled.baseUrl}/v1/runs/${runA.runId}/events`, {
@@ -200,7 +218,7 @@ test('Local Agent API v1: loopback discovery, Host/Origin guards, authorize hand
       body: JSON.stringify({ kind: 'flow', flowId: task.id, input: {} }),
     });
     equal(startB.status, 202);
-    const runB = await startB.json() as { runId: string };
+    const runB = (await startB.json()) as { runId: string };
     await runtime.runs.wait(runB.runId);
 
     // Client A cannot read or cancel Client B's run.

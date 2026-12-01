@@ -45,16 +45,15 @@ export function evaluateHandshakeCompatibility(input: {
   minHostVersion?: string;
 }): HandshakeCompatibilityResult {
   if (input.clientProtocolVersion !== input.hostProtocolVersion) {
-    const direction =
-      input.clientProtocolVersion < input.hostProtocolVersion ? 'upgrade_mobile' : 'upgrade_desktop';
+    const direction = input.clientProtocolVersion < input.hostProtocolVersion ? 'upgrade_mobile' : 'upgrade_desktop';
     return {
       compatible: false,
       code: 'PROTOCOL_VERSION_MISMATCH',
       direction,
       requiredVersion:
         direction === 'upgrade_mobile'
-          ? input.minClientVersion ?? MIN_SUPPORTED_MOBILE_VERSION
-          : input.minHostVersion ?? MIN_SUPPORTED_HOST_VERSION,
+          ? (input.minClientVersion ?? MIN_SUPPORTED_MOBILE_VERSION)
+          : (input.minHostVersion ?? MIN_SUPPORTED_HOST_VERSION),
     };
   }
 

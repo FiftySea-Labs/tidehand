@@ -55,7 +55,9 @@ function parseItemRef(raw: unknown, allowFlow: boolean): SidebarItemRef {
   }
   const obj = raw as Data;
   const kind = obj.kind;
-  const validKind = allowFlow ? (kind === 'bot' || kind === 'group' || kind === 'flow') : (kind === 'bot' || kind === 'group');
+  const validKind = allowFlow
+    ? kind === 'bot' || kind === 'group' || kind === 'flow'
+    : kind === 'bot' || kind === 'group';
   if (!validKind) throw new HostError('INVALID_INPUT', { field: 'kind' });
   const id = text(obj.id, 'id', 200);
   return { kind: kind as SidebarItemKind, id };
@@ -164,7 +166,11 @@ export function createBotGroups(
       const seen = new Set<string>();
       for (const entry of legacy?.sidebarPins ?? []) {
         const normalizedKind = entry.kind === 'task' ? 'flow' : entry.kind;
-        if ((normalizedKind === 'bot' || normalizedKind === 'flow') && typeof entry.id === 'string' && entry.id.trim()) {
+        if (
+          (normalizedKind === 'bot' || normalizedKind === 'flow') &&
+          typeof entry.id === 'string' &&
+          entry.id.trim()
+        ) {
           const id = entry.id.trim();
           const key = `${normalizedKind}:${id}`;
           if (seen.has(key)) continue;
@@ -195,7 +201,9 @@ export function createBotGroups(
     'botGroups.create': (input) => {
       const name = normalizeGroupName(input.name);
       const initialMembers = Array.isArray(input.initialMembers)
-        ? input.initialMembers.map((entry) => parseItemRef(entry, false) as { kind: SidebarGroupMemberKind; id: string })
+        ? input.initialMembers.map(
+            (entry) => parseItemRef(entry, false) as { kind: SidebarGroupMemberKind; id: string },
+          )
         : [];
       const created = store.transaction(() => {
         const current = listGroups();
@@ -282,9 +290,8 @@ export function createBotGroups(
         input.ref ?? { kind: input.kind ?? 'bot', id: input.entityId ?? input.botId ?? input.groupChatId },
         false,
       ) as { kind: SidebarGroupMemberKind; id: string };
-      const targetGroupId = input.groupId === null || input.groupId === ''
-        ? undefined
-        : optionalText(input.groupId, 'groupId', 200);
+      const targetGroupId =
+        input.groupId === null || input.groupId === '' ? undefined : optionalText(input.groupId, 'groupId', 200);
       store.transaction(() => {
         if (targetGroupId) getGroup(targetGroupId);
         assignMemberToGroup(ref, targetGroupId);

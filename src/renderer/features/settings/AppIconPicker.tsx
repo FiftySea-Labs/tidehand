@@ -45,34 +45,31 @@ export function AppIconPicker(props: AppIconPickerProps) {
 
   return (
     <div class="app-icon-picker" role="radiogroup" aria-label={tr('App icon', '应用图标')}>
-      <For each={APP_ICON_CATALOG}>{(item, index) => {
-        const selected = () => props.value === item.id;
-        const label = () => tr(item.labelEn, item.labelZh);
-        return (
-          <button
-            type="button"
-            role="radio"
-            class="app-icon-tile"
-            data-app-icon-id={item.id}
-            aria-checked={selected() ? 'true' : 'false'}
-            aria-label={label()}
-            title={label()}
-            tabindex={selected() ? 0 : -1}
-            onClick={() => props.onChange(item.id)}
-            onKeyDown={(e) => handleKeyDown(e, index())}
-          >
-            <span class="app-icon-frame">
-              <img
-                class="app-icon-img"
-                src={previewUrl(item.id)}
-                alt=""
-                draggable={false}
-              />
-            </span>
-            <span class="app-icon-label">{label()}</span>
-          </button>
-        );
-      }}</For>
+      <For each={APP_ICON_CATALOG}>
+        {(item, index) => {
+          const selected = () => props.value === item.id;
+          const label = () => tr(item.labelEn, item.labelZh);
+          return (
+            <button
+              type="button"
+              role="radio"
+              class="app-icon-tile"
+              data-app-icon-id={item.id}
+              aria-checked={selected() ? 'true' : 'false'}
+              aria-label={label()}
+              title={label()}
+              tabindex={selected() ? 0 : -1}
+              onClick={() => props.onChange(item.id)}
+              onKeyDown={(e) => handleKeyDown(e, index())}
+            >
+              <span class="app-icon-frame">
+                <img class="app-icon-img" src={previewUrl(item.id)} alt="" draggable={false} />
+              </span>
+              <span class="app-icon-label">{label()}</span>
+            </button>
+          );
+        }}
+      </For>
     </div>
   );
 }

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { formatRemoteScheduleHuman, parseStructuredFlowOutput } from '@tidehand/remote-protocol';
 import type {
@@ -57,10 +57,7 @@ export function FlowStructuredResultView(props: {
               <Pressable
                 key={mode}
                 onPress={() => setViewMode(mode)}
-                style={[
-                  styles.togglePill,
-                  { backgroundColor: active ? theme.colors.surface : 'transparent' },
-                ]}
+                style={[styles.togglePill, { backgroundColor: active ? theme.colors.surface : 'transparent' }]}
               >
                 <Text
                   style={{
@@ -86,7 +83,9 @@ export function FlowStructuredResultView(props: {
           style={[styles.tableFrame, { borderColor: theme.colors.border, backgroundColor: theme.colors.background }]}
         >
           <View>
-            <View style={[styles.tableRow, { backgroundColor: theme.colors.quiet, borderBottomColor: theme.colors.border }]}>
+            <View
+              style={[styles.tableRow, { backgroundColor: theme.colors.quiet, borderBottomColor: theme.colors.border }]}
+            >
               {parsed.columns.map((col) => (
                 <Text
                   key={col}
@@ -109,11 +108,7 @@ export function FlowStructuredResultView(props: {
                 ]}
               >
                 {parsed.columns.map((col) => (
-                  <Text
-                    key={col}
-                    style={[styles.tableCell, { color: theme.colors.textSecondary }]}
-                    selectable
-                  >
+                  <Text key={col} style={[styles.tableCell, { color: theme.colors.textSecondary }]} selectable>
                     {formatCellValue(row[col])}
                   </Text>
                 ))}
@@ -247,9 +242,7 @@ export function FlowDefinitionModal(props: {
                     <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
                       {props.language === 'zh-CN' ? '目标' : 'Goal'}
                     </Text>
-                    <Text style={{ color: theme.colors.text, fontSize: 14, lineHeight: 20 }}>
-                      {activeView.goal}
-                    </Text>
+                    <Text style={{ color: theme.colors.text, fontSize: 14, lineHeight: 20 }}>{activeView.goal}</Text>
                   </View>
                 ) : null}
 
@@ -266,7 +259,9 @@ export function FlowDefinitionModal(props: {
                 {activeView.steps && activeView.steps.length > 0 ? (
                   <View style={{ gap: 8 }}>
                     <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-                      {props.language === 'zh-CN' ? `执行步骤（${activeView.steps.length}）` : `Steps (${activeView.steps.length})`}
+                      {props.language === 'zh-CN'
+                        ? `执行步骤（${activeView.steps.length}）`
+                        : `Steps (${activeView.steps.length})`}
                     </Text>
                     {activeView.steps.map((step, idx) => (
                       <View
@@ -407,9 +402,7 @@ export function ScheduleOccurrencesModal(props: {
                       </Text>
                     ) : null}
                   </View>
-                  <Text style={{ color: statusTone(occ.status), fontSize: 12, fontWeight: '600' }}>
-                    {occ.status}
-                  </Text>
+                  <Text style={{ color: statusTone(occ.status), fontSize: 12, fontWeight: '600' }}>{occ.status}</Text>
                 </View>
               ))
             )}

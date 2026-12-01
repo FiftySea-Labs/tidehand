@@ -57,7 +57,12 @@ export function createEncryptedKeyValueStorage(options: {
       if (!raw) return null;
       try {
         const parsed = JSON.parse(raw) as Partial<EncryptedCacheEnvelope>;
-        if (parsed?.v === 1 && parsed.enc === 'aes-256-gcm' && typeof parsed.iv === 'string' && typeof parsed.ct === 'string') {
+        if (
+          parsed?.v === 1 &&
+          parsed.enc === 'aes-256-gcm' &&
+          typeof parsed.iv === 'string' &&
+          typeof parsed.ct === 'string'
+        ) {
           const masterKey = await resolveMasterKey();
           const iv = decodeBase64Url(parsed.iv);
           const ct = decodeBase64Url(parsed.ct);

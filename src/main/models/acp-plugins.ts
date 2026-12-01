@@ -4,10 +4,26 @@ import { isAbsolute, join } from 'node:path';
 import { HostError, type Data } from '../../shared/host';
 import { normalizeGenericUsage } from '../usage/normalize';
 import { createControlledToolBridge, isControlledBridgeTool, wrapPromptEnvelope } from './acp-bridge';
-import { completion, DEFAULT_MAX_RUN_TIMEOUT_MS, executablePath, processEnv, ProtocolClient, workspace, type ChildProcesses } from './process';
 import {
-  asText, record, RunError, str, validModelId,
-  type Connection, type ListedModel, type PluginCapabilities, type Runtime, type RuntimeOutput,
+  completion,
+  DEFAULT_MAX_RUN_TIMEOUT_MS,
+  executablePath,
+  processEnv,
+  ProtocolClient,
+  workspace,
+  type ChildProcesses,
+} from './process';
+import {
+  asText,
+  record,
+  RunError,
+  str,
+  validModelId,
+  type Connection,
+  type ListedModel,
+  type PluginCapabilities,
+  type Runtime,
+  type RuntimeOutput,
 } from './types';
 
 export type AcpPluginManifest = {
@@ -44,7 +60,11 @@ export function parseAcpPluginManifest(raw: Data): AcpPluginManifest {
   const command = asText(raw.command, 1_024);
   if (!isAbsolute(command)) throw new HostError('MODEL_RUNTIME_PATH_REQUIRED');
   const rawArgs = raw.args === undefined ? [] : raw.args;
-  if (!Array.isArray(rawArgs) || rawArgs.length > 32 || rawArgs.some(item => typeof item !== 'string' || item.length > 512)) {
+  if (
+    !Array.isArray(rawArgs) ||
+    rawArgs.length > 32 ||
+    rawArgs.some((item) => typeof item !== 'string' || item.length > 512)
+  ) {
     throw new HostError('INVALID_MODEL_INPUT');
   }
   const caps = record(raw.capabilities);
@@ -57,11 +77,13 @@ export function parseAcpPluginManifest(raw: Data): AcpPluginManifest {
   };
   const rawModels = Array.isArray(raw.models) ? raw.models : [];
   if (rawModels.length > 500) throw new HostError('MODEL_CATALOG_TOO_LARGE');
-  const models: ListedModel[] = rawModels.map(item => {
+  const models: ListedModel[] = rawModels.map((item) => {
     const entry = record(item);
-    const id = validModelId(typeof item === 'string' ? item : entry.modelId ?? entry.id);
+    const id = validModelId(typeof item === 'string' ? item : (entry.modelId ?? entry.id));
     const efforts = Array.isArray(entry.efforts)
-      ? entry.efforts.filter((value): value is string => typeof value === 'string' && value.length > 0 && value.length <= 32)
+      ? entry.efforts.filter(
+          (value): value is string => typeof value === 'string' && value.length > 0 && value.length <= 32,
+        )
       : [];
     return {
       modelId: id,
@@ -100,7 +122,7 @@ export function createAcpPluginRuntime(processes: ChildProcesses): Runtime {
     async catalog(connection: Connection) {
       const command = await assertExecutable(connection.executable);
       const args = Array.isArray(connection.executableArgs) ? connection.executableArgs : [];
-      return workspace(async dir => {
+      return workspace(async (dir) => {
         const cwd = join(dir, 'work');
         const client = new ProtocolClient(processes.start(command, args, cwd, processEnv(dir, command)), 'jsonrpc');
         try {
@@ -112,22 +134,24 @@ export function createAcpPluginRuntime(processes: ChildProcesses): Runtime {
           if (hello.protocolVersion !== 1) throw new HostError('MODEL_PROTOCOL_ERROR');
           const session = await client.call('session/new', { cwd, mcpServers: [] });
           const options = Array.isArray(session.configOptions) ? session.configOptions.map(record) : [];
-          const modelOpt = options.find(item => item.id === 'model');
+          const modelOpt = options.find((item) => item.id === 'model');
           const rawValues = Array.isArray(modelOpt?.options) ? modelOpt.options.map(record) : [];
           const prefix = connection.pluginEngineId ?? connection.id;
-          return rawValues.flatMap(item => {
+          return rawValues.flatMap((item) => {
             const id = str(item.value) ?? str(item.id);
             if (!id) return [];
             const efforts = Array.isArray(item.efforts)
               ? item.efforts.filter((value): value is string => typeof value === 'string')
               : [];
-            return [{
-              modelId: id,
-              name: str(item.name) ?? id,
-              modelKey: `${prefix}/${id}`,
-              efforts,
-              tools: connection.pluginCapabilities?.tools === true,
-            } satisfies ListedModel];
+            return [
+              {
+                modelId: id,
+                name: str(item.name) ?? id,
+                modelKey: `${prefix}/${id}`,
+                efforts,
+                tools: connection.pluginCapabilities?.tools === true,
+              } satisfies ListedModel,
+            ];
           });
         } finally {
           client.close();
@@ -146,7 +170,7 @@ export function createAcpPluginRuntime(processes: ChildProcesses): Runtime {
       const command = await assertExecutable(input.connection.executable);
       const args = Array.isArray(input.connection.executableArgs) ? input.connection.executableArgs : [];
 
-      return workspace(async dir => {
+      return workspace(async (dir) => {
         const cwd = join(dir, 'work');
         let activeComplete: ReturnType<typeof completion<RuntimeOutput>> | undefined;
         const bridgedInput: typeof input = {
@@ -178,12 +202,17 @@ export function createAcpPluginRuntime(processes: ChildProcesses): Runtime {
           }
 
           const node = bridge ? await executablePath(undefined, 'node') : undefined;
-          const mcpServers = bridge && node ? [{
-            name: 'tidehand',
-            command: node,
-            args: [bridge.scriptPath],
-            env: [],
-          }] : [];
+          const mcpServers =
+            bridge && node
+              ? [
+                  {
+                    name: 'tidehand',
+                    command: node,
+                    args: [bridge.scriptPath],
+                    env: [],
+                  },
+                ]
+              : [];
 
           const session = await client.call('session/new', { cwd, mcpServers });
           const sessionId = str(session.sessionId);
@@ -195,17 +224,19 @@ export function createAcpPluginRuntime(processes: ChildProcesses): Runtime {
             value: input.modelId,
           });
           const options = Array.isArray(configured.configOptions) ? configured.configOptions.map(record) : [];
-          const effective = options.find(item => item.id === 'model');
+          const effective = options.find((item) => item.id === 'model');
           if (effective && effective.currentValue !== input.modelId) {
             throw new HostError('MODEL_NOT_FOUND');
           }
 
           let text = '';
           let usage: Data | undefined;
-          const complete = completion<RuntimeOutput>(input.signal, () => { client.tell('session/cancel', { sessionId }); });
+          const complete = completion<RuntimeOutput>(input.signal, () => {
+            client.tell('session/cancel', { sessionId });
+          });
           activeComplete = complete;
           client.disconnect = complete.reject;
-          client.notify = frame => {
+          client.notify = (frame) => {
             const params = record(frame.params);
             if (frame.method !== 'session/update' || params.sessionId !== sessionId) return;
             complete.touch();
@@ -245,22 +276,28 @@ export function createAcpPluginRuntime(processes: ChildProcesses): Runtime {
           try {
             if (input.signal.aborted) throw new RunError('EXECUTION_CANCELLED', 'cancelled');
             input.sent();
-            void client.call('session/prompt', {
-              sessionId,
-              prompt: [{ type: 'text', text: wrapPromptEnvelope(input.messages) }],
-              ...(input.effort && capabilities.efforts ? { _meta: { effort: input.effort } } : {}),
-            }, DEFAULT_MAX_RUN_TIMEOUT_MS).then(answer => {
-              const normalizedUsage = normalizeGenericUsage(answer.usage);
-              if (normalizedUsage) usage = normalizedUsage;
-              if (answer.stopReason === 'cancelled' && input.signal.aborted) {
-                complete.reject(new RunError('EXECUTION_CANCELLED', 'cancelled'));
-              } else if (answer.stopReason === 'end_turn') {
-                input.accepted({ sessionId });
-                complete.resolve({ text, usage });
-              } else {
-                complete.reject(new RunError('MODEL_PROVIDER_FAILED', 'failed'));
-              }
-            }, complete.reject);
+            void client
+              .call(
+                'session/prompt',
+                {
+                  sessionId,
+                  prompt: [{ type: 'text', text: wrapPromptEnvelope(input.messages) }],
+                  ...(input.effort && capabilities.efforts ? { _meta: { effort: input.effort } } : {}),
+                },
+                DEFAULT_MAX_RUN_TIMEOUT_MS,
+              )
+              .then((answer) => {
+                const normalizedUsage = normalizeGenericUsage(answer.usage);
+                if (normalizedUsage) usage = normalizedUsage;
+                if (answer.stopReason === 'cancelled' && input.signal.aborted) {
+                  complete.reject(new RunError('EXECUTION_CANCELLED', 'cancelled'));
+                } else if (answer.stopReason === 'end_turn') {
+                  input.accepted({ sessionId });
+                  complete.resolve({ text, usage });
+                } else {
+                  complete.reject(new RunError('MODEL_PROVIDER_FAILED', 'failed'));
+                }
+              }, complete.reject);
             return await complete.promise;
           } finally {
             complete.clear();

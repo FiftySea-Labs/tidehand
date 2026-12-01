@@ -37,7 +37,12 @@ export interface PruneBackupsResult {
   removedPreRestores: number;
 }
 
-function writeSnapshot(db: DatabaseSync, root: string, version: number, prefix: 'schema' | 'manual'): MigrationBackupInfo {
+function writeSnapshot(
+  db: DatabaseSync,
+  root: string,
+  version: number,
+  prefix: 'schema' | 'manual',
+): MigrationBackupInfo {
   const history = join(root, 'backups');
   mkdirSync(history, { recursive: true, mode: 0o700 });
   const now = Date.now();
@@ -163,7 +168,8 @@ export function listMigrationBackups(root: string): MigrationBackupInfo[] {
           kind?: unknown;
         };
         if (typeof manifest.version === 'number') version = manifest.version;
-        if (typeof manifest.createdAt === 'number' && Number.isFinite(manifest.createdAt)) createdAt = manifest.createdAt;
+        if (typeof manifest.createdAt === 'number' && Number.isFinite(manifest.createdAt))
+          createdAt = manifest.createdAt;
         if (Array.isArray(manifest.artifactIds)) artifactCount = manifest.artifactIds.length;
         if (manifest.kind === 'manual' || manifest.kind === 'migration') kind = manifest.kind;
       }
@@ -193,7 +199,12 @@ export function restoreFromBackup(root: string, backupId: string): RestoreBackup
   const history = join(root, 'backups');
   const sourceDir = join(history, backupId);
   const sourceSqlite = join(sourceDir, 'workspace.sqlite');
-  if (!existsSync(sourceDir) || !lstatSync(sourceDir).isDirectory() || !existsSync(sourceSqlite) || !lstatSync(sourceSqlite).isFile()) {
+  if (
+    !existsSync(sourceDir) ||
+    !lstatSync(sourceDir).isDirectory() ||
+    !existsSync(sourceSqlite) ||
+    !lstatSync(sourceSqlite).isFile()
+  ) {
     throw new Error('BACKUP_NOT_FOUND');
   }
 

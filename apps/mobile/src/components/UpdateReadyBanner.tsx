@@ -1,4 +1,3 @@
-import React from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { useMobileUpdates } from '../context/MobileUpdateContext';
 import { translateMobile, type MobileLanguage } from '../i18n';

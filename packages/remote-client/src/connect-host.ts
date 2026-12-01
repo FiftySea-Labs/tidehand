@@ -20,11 +20,7 @@ import {
   type WirePacket,
 } from '@tidehand/remote-protocol';
 import { createLanTransportLink, type DirectTransportLink } from './lan-link';
-import {
-  createRelayTransportLink,
-  type RelayStandbyHandle,
-  type RelayTransportLink,
-} from './relay-link';
+import { createRelayTransportLink, type RelayStandbyHandle, type RelayTransportLink } from './relay-link';
 import type { PairedHostCredential, WebSocketFactory } from './types';
 
 export interface ConnectedHostSession {
@@ -111,9 +107,7 @@ function isDirectLink(link: TransportLink): link is DirectTransportLink {
 /**
  * Establishes a complete authenticated E2EE session to a paired TideHand host (M02 + M05 + M19).
  */
-export async function connectPairedHost(
-  options: ConnectPairedHostOptions,
-): Promise<ConnectedHostSession> {
+export async function connectPairedHost(options: ConnectPairedHostOptions): Promise<ConnectedHostSession> {
   const { crypto, cred } = options;
   if (options.signal?.aborted) {
     throw new RemoteProtocolError('TRANSPORT_ABORTED');
@@ -262,12 +256,8 @@ export async function connectPairedHost(
       const overlayTimeoutMs = options.overlayTimeoutMs ?? DEFAULT_OVERLAY_PROBE_TIMEOUT_MS;
       const lanCandidatesKey = lanCandidates.join('|');
       const skipLanHeadStart =
-        preferLan &&
-        options.lanHeadStartMs === undefined &&
-        hasRecentLanFailure(cred.hostId, lanCandidatesKey);
-      const effectiveLanHeadStartMs = skipLanHeadStart
-        ? 0
-        : (options.lanHeadStartMs ?? DEFAULT_LAN_HEAD_START_MS);
+        preferLan && options.lanHeadStartMs === undefined && hasRecentLanFailure(cred.hostId, lanCandidatesKey);
+      const effectiveLanHeadStartMs = skipLanHeadStart ? 0 : (options.lanHeadStartMs ?? DEFAULT_LAN_HEAD_START_MS);
       const selected = await selectBestTransport({
         preferLan,
         lanTimeoutMs,
@@ -329,7 +319,12 @@ export async function connectPairedHost(
         selectedLink = selected.link;
         selectedRoute = isDirectLink(selectedLink) ? selectedLink.mode : selected.mode;
       } else if (preferLan || (!hasOverlay && lanCandidates.length > 0)) {
-        selectedLink = await connectAnyDirectCandidate(lanCandidates, 'lan', attemptAbort.signal, options.lanTimeoutMs ?? 4_000);
+        selectedLink = await connectAnyDirectCandidate(
+          lanCandidates,
+          'lan',
+          attemptAbort.signal,
+          options.lanTimeoutMs ?? 4_000,
+        );
         selectedRoute = 'lan';
       } else if (hasOverlay) {
         selectedLink = await connectAnyDirectCandidate(

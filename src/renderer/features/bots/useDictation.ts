@@ -101,12 +101,36 @@ export function createDictationController(options: {
       clearInterval(timer);
       timer = undefined;
     }
-    try { workletNode?.port.close(); } catch { /* ignore */ }
-    try { workletNode?.disconnect(); } catch { /* ignore */ }
-    try { scriptNode?.disconnect(); } catch { /* ignore */ }
-    try { silentGain?.disconnect(); } catch { /* ignore */ }
-    try { sourceNode?.disconnect(); } catch { /* ignore */ }
-    try { void audioCtx?.close(); } catch { /* ignore */ }
+    try {
+      workletNode?.port.close();
+    } catch {
+      /* ignore */
+    }
+    try {
+      workletNode?.disconnect();
+    } catch {
+      /* ignore */
+    }
+    try {
+      scriptNode?.disconnect();
+    } catch {
+      /* ignore */
+    }
+    try {
+      silentGain?.disconnect();
+    } catch {
+      /* ignore */
+    }
+    try {
+      sourceNode?.disconnect();
+    } catch {
+      /* ignore */
+    }
+    try {
+      void audioCtx?.close();
+    } catch {
+      /* ignore */
+    }
     if (workletBlobUrl) {
       URL.revokeObjectURL(workletBlobUrl);
       workletBlobUrl = undefined;
@@ -152,7 +176,9 @@ export function createDictationController(options: {
     if (options.disabled() || recording() || transcribing()) return;
     setErrorCode(undefined);
     try {
-      const perm = await invoke<{ micPermission: string }>('dictation.requestMicPermission').catch(() => ({ micPermission: 'unsupported' }));
+      const perm = await invoke<{ micPermission: string }>('dictation.requestMicPermission').catch(() => ({
+        micPermission: 'unsupported',
+      }));
       if (perm.micPermission === 'denied') {
         setErrorCode('DICTATION_MIC_DENIED');
         return;

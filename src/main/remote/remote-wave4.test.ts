@@ -51,7 +51,9 @@ async function openAuthenticatedRpcClient(params: {
   hostPubKey: Uint8Array;
   deviceId: string;
   deviceSeed: Uint8Array;
-  cert: Awaited<ReturnType<Awaited<ReturnType<ReturnType<typeof createHostIdentityService>['ensure']>>['signCertificate']>>;
+  cert: Awaited<
+    ReturnType<Awaited<ReturnType<ReturnType<typeof createHostIdentityService>['ensure']>>['signCertificate']>
+  >;
 }): Promise<RemoteRpcClient> {
   const ws = new WebSocket(params.wsUrl);
   await new Promise<void>((resolve, reject) => {
@@ -244,7 +246,12 @@ test('Wave 4 E2E (M09 + M10 + M11 + M13 + M16): full mobile closure over real E2
 
   const phoneSeed = nobleCryptoProvider.randomBytes(32);
   const phonePub = encodeBase64Url(nobleCryptoProvider.ed25519PublicKey(phoneSeed));
-  const rec = devices.admitDevice({ deviceId: 'iphone-w4', name: 'iPhone 16 Pro', platform: 'ios', publicKey: phonePub });
+  const rec = devices.admitDevice({
+    deviceId: 'iphone-w4',
+    name: 'iPhone 16 Pro',
+    platform: 'ios',
+    publicKey: phonePub,
+  });
   const cert = await identity.signCertificate(rec.id, rec.publicKey, rec.authEpoch);
 
   const rpc = await openAuthenticatedRpcClient({
@@ -325,7 +332,8 @@ test('Wave 4 E2E (M09 + M10 + M11 + M13 + M16): full mobile closure over real E2
       {
         toolName: 'shell_exec',
         risk: 'high',
-        summary: 'Delete /Users/alice/tmp with key sk-test1234567890abcdef and Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjMifQ.sig',
+        summary:
+          'Delete /Users/alice/tmp with key sk-test1234567890abcdef and Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjMifQ.sig',
       },
       ac.signal,
     );
@@ -382,7 +390,9 @@ test('Wave 4 E2E (M09 + M10 + M11 + M13 + M16): full mobile closure over real E2
     assert.equal(recordedA2ui?.surfaceId, 'surf-1');
 
     // AC-M10-4: HTML Artifact sandbox enforces zero-egress CSP and blocks navigation.
-    const sandboxed = buildSandboxedArtifactHtml('<script>fetch("https://evil.test"); window.open("https://evil.test");</script>');
+    const sandboxed = buildSandboxedArtifactHtml(
+      '<script>fetch("https://evil.test"); window.open("https://evil.test");</script>',
+    );
     assert.ok(sandboxed.includes("connect-src 'none'"));
     assert.ok(sandboxed.includes('SANDBOX_EGRESS_BLOCKED'));
     assert.equal(isArtifactNavigationAllowed('https://evil.test'), false);
@@ -408,7 +418,10 @@ test('Wave 4 E2E (M09 + M10 + M11 + M13 + M16): full mobile closure over real E2
     const overview = await tasksCtrl.listOverview();
     assert.equal(overview.flows.length, 1);
     assert.equal(overview.schedules.length, 1);
-    assert.equal(formatRemoteScheduleHuman({ frequency: 'weekdays', time: '09:00' }, 'zh-CN'), '工作日（周一至周五）09:00');
+    assert.equal(
+      formatRemoteScheduleHuman({ frequency: 'weekdays', time: '09:00' }, 'zh-CN'),
+      '工作日（周一至周五）09:00',
+    );
     assert.equal(formatRemoteScheduleHuman({ frequency: 'weekdays', time: '09:00' }, 'en'), 'Weekdays at 09:00');
 
     // Missing required field rejected client-side before sending RPC.
@@ -454,15 +467,18 @@ test('Wave 4 E2E (M09 + M10 + M11 + M13 + M16): full mobile closure over real E2
     // Resume-from-index test: upload 1st chunk manually, inquire resume -> resumes at index 1!
     const resumeBytes = Buffer.alloc(600 * 1024, 0x42);
     const resumeSha = createHash('sha256').update(resumeBytes).digest('hex');
-    const initResume = await rpc.invoke<{ transferId: string; chunkSize: number; totalChunks: number }>('remote.transferInit', {
-      direction: 'upload',
-      owner: { kind: 'bot', id: 'bot-1' },
-      name: 'report.pdf',
-      mimeType: 'application/pdf',
-      bytes: resumeBytes.byteLength,
-      sha256: resumeSha,
-      chunkSize: 256 * 1024,
-    });
+    const initResume = await rpc.invoke<{ transferId: string; chunkSize: number; totalChunks: number }>(
+      'remote.transferInit',
+      {
+        direction: 'upload',
+        owner: { kind: 'bot', id: 'bot-1' },
+        name: 'report.pdf',
+        mimeType: 'application/pdf',
+        bytes: resumeBytes.byteLength,
+        sha256: resumeSha,
+        chunkSize: 256 * 1024,
+      },
+    );
     await new Promise<void>((resolve) => {
       rpc.sendBulkChunk(
         {

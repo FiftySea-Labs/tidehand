@@ -60,10 +60,7 @@ export function fromNativeAppIconName(raw: string | null | undefined, os: string
   return normalizeMobileAppIconId(raw);
 }
 
-export function filterCompiledIcons(
-  availableNativeNames: readonly string[],
-  os: string,
-): MobileAppIconDescriptor[] {
+export function filterCompiledIcons(availableNativeNames: readonly string[], os: string): MobileAppIconDescriptor[] {
   const compiledIds = new Set<MobileAppIconId>(['default']);
   for (const name of availableNativeNames) {
     compiledIds.add(fromNativeAppIconName(name, os));

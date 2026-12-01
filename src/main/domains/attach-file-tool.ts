@@ -15,17 +15,18 @@ import { MAX_ATTACHMENT_BYTES } from './attachments';
 import { within } from './skills';
 import { defineBuiltinTool, parseToolArguments, type BuiltinToolSpec } from './tool-registry';
 import { isSensitiveWorkspacePath } from './turn-changes';
-import {
-  resolveAuthorizedReadRoots,
-  resolveExecutorWorkspace,
-  type ReadGrantRow,
-} from './workspace-tools';
+import { resolveAuthorizedReadRoots, resolveExecutorWorkspace, type ReadGrantRow } from './workspace-tools';
 
 export const RUN_ATTACHMENTS_STAGE_TABLE = 'run_attachments_stage';
 const MAX_STAGED_DELIVERABLES_PER_RUN = 10;
 
 export const attachFileSchema = z.strictObject({
-  path: z.string().trim().min(1).max(4096).describe('Workspace-relative or authorized absolute path of the file to deliver to the user.'),
+  path: z
+    .string()
+    .trim()
+    .min(1)
+    .max(4096)
+    .describe('Workspace-relative or authorized absolute path of the file to deliver to the user.'),
   name: z.string().trim().min(1).max(180).optional().describe('Optional friendly display filename.'),
   caption: z.string().trim().max(240).optional().describe('Optional brief note describing the deliverable.'),
 });
@@ -33,8 +34,10 @@ export const attachFileSchema = z.strictObject({
 export const ATTACH_FILE_SPEC: BuiltinToolSpec = defineBuiltinTool({
   name: 'attach_file',
   domain: 'presentation',
-  description: 'Attach a generated report, CSV, PDF, image, or workspace file to this Bot reply or Flow result so the user can preview and download it.',
-  guidance: 'Use attach_file after generating a file in the workspace (reports, CSV, PDF, charts, exports) so it appears as a downloadable attachment card on desktop and mobile. Never attach credentials or sensitive files.',
+  description:
+    'Attach a generated report, CSV, PDF, image, or workspace file to this Bot reply or Flow result so the user can preview and download it.',
+  guidance:
+    'Use attach_file after generating a file in the workspace (reports, CSV, PDF, charts, exports) so it appears as a downloadable attachment card on desktop and mobile. Never attach credentials or sensitive files.',
   searchAlias: 'attach file deliver report csv pdf image download export artifact',
   schema: attachFileSchema,
   annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
@@ -52,14 +55,10 @@ export interface RunAttachmentsStageRecord extends Item {
  * `bots.settle` and `flows.settle` automatically attach it to the assistant
  * message or Flow result record.
  */
-export function recordRunDeliverableAttachment(
-  store: Store,
-  runId: string,
-  meta: AttachmentMeta,
-): void {
+export function recordRunDeliverableAttachment(store: Store, runId: string, meta: AttachmentMeta): void {
   const existing = store.get<RunAttachmentsStageRecord>(RUN_ATTACHMENTS_STAGE_TABLE, runId);
   const current = existing?.attachments ?? [];
-  if (current.some(item => item.id === meta.id)) return;
+  if (current.some((item) => item.id === meta.id)) return;
   if (current.length >= MAX_STAGED_DELIVERABLES_PER_RUN) return;
   store.put<RunAttachmentsStageRecord>(RUN_ATTACHMENTS_STAGE_TABLE, {
     id: runId,
@@ -71,10 +70,7 @@ export function recordRunDeliverableAttachment(
 /**
  * Consumes and returns staged deliverable attachments for a settling run.
  */
-export function consumeRunDeliverableAttachments(
-  store: Store,
-  runId: string,
-): AttachmentMeta[] {
+export function consumeRunDeliverableAttachments(store: Store, runId: string): AttachmentMeta[] {
   const existing = store.get<RunAttachmentsStageRecord>(RUN_ATTACHMENTS_STAGE_TABLE, runId);
   if (!existing) return [];
   store.remove(RUN_ATTACHMENTS_STAGE_TABLE, runId);
@@ -94,12 +90,13 @@ export function resolveAuthorizedFileForExport(
   principalPolicy?: PrincipalAclPolicy,
   dataRoot?: string,
 ): { realPath: string; relPath: string; bytes: number } {
-  const runOutputDir = typeof execution.prepared.metadata?.runOutputDir === 'string'
-    ? execution.prepared.metadata.runOutputDir
-    : undefined;
+  const runOutputDir =
+    typeof execution.prepared.metadata?.runOutputDir === 'string'
+      ? execution.prepared.metadata.runOutputDir
+      : undefined;
   const ws = resolveExecutorWorkspace(store, execution.run, principalPolicy, dataRoot, runOutputDir);
   const runDirs = Array.isArray(execution.prepared.metadata?.runDirectoryPaths)
-    ? execution.prepared.metadata.runDirectoryPaths as string[]
+    ? (execution.prepared.metadata.runDirectoryPaths as string[])
     : [];
   const roots = resolveAuthorizedReadRoots(execution.run, ws, activeGrants, runDirs);
 
@@ -125,7 +122,7 @@ export function resolveAuthorizedFileForExport(
     throw new HostError('RESOURCE_UNREADABLE');
   }
 
-  const matchedRoot = roots.find(entry => within(entry.root, realPath));
+  const matchedRoot = roots.find((entry) => within(entry.root, realPath));
   if (!matchedRoot) {
     if (!isAbsolute(requestedPath)) throw new HostError('RESOURCE_OUT_OF_SCOPE');
     throw new HostError('TOOL_PERMISSION_REQUIRED');
@@ -165,7 +162,8 @@ export function executeAttachFile(deps: {
     throw new HostError('TOOL_NOT_AVAILABLE', { toolName: ATTACH_FILE_SPEC.name });
   }
   const input = parseToolArguments(ATTACH_FILE_SPEC.name, attachFileSchema, rawInput, ATTACH_FILE_SPEC.inputSchema);
-  const existingCount = store.get<RunAttachmentsStageRecord>(RUN_ATTACHMENTS_STAGE_TABLE, execution.run.id)?.attachments.length ?? 0;
+  const existingCount =
+    store.get<RunAttachmentsStageRecord>(RUN_ATTACHMENTS_STAGE_TABLE, execution.run.id)?.attachments.length ?? 0;
   if (existingCount >= MAX_STAGED_DELIVERABLES_PER_RUN) {
     throw new HostError('TOO_MANY_ATTACHMENTS', { max: MAX_STAGED_DELIVERABLES_PER_RUN });
   }

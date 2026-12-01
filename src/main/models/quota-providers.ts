@@ -59,7 +59,8 @@ export function supportsConnectionQuota(
  * into a unified `RouteQuota` snapshot.
  */
 export function parseOpenRouterCredits(payload: unknown, observedAt = Date.now()): RouteQuota | null {
-  const data = payload && typeof payload === 'object' ? (payload as { data?: Record<string, unknown> }).data : undefined;
+  const data =
+    payload && typeof payload === 'object' ? (payload as { data?: Record<string, unknown> }).data : undefined;
   if (!data || typeof data !== 'object') return null;
   const total = typeof data.total_credits === 'number' ? data.total_credits : NaN;
   const used = typeof data.total_usage === 'number' ? data.total_usage : NaN;
@@ -129,7 +130,7 @@ export function parseKimiCodeUsage(payload: unknown, observedAt = Date.now()): R
     windows,
     observedAt,
     credits: false,
-    blocked: windows.some(w => w.remaining <= 0),
+    blocked: windows.some((w) => w.remaining <= 0),
   };
 }
 
@@ -149,14 +150,17 @@ export function parseOpenCodeGoUsage(payload: unknown, observedAt = Date.now()):
     const bucket = root[key];
     if (!bucket || typeof bucket !== 'object') continue;
     const rec = bucket as Record<string, unknown>;
-    const pct = typeof rec.usagePercent === 'number' ? rec.usagePercent
-      : typeof rec.usedPercent === 'number' ? rec.usedPercent
-        : NaN;
+    const pct =
+      typeof rec.usagePercent === 'number'
+        ? rec.usagePercent
+        : typeof rec.usedPercent === 'number'
+          ? rec.usedPercent
+          : NaN;
     if (!Number.isFinite(pct)) continue;
-    const resetInSec = typeof rec.resetInSec === 'number' && Number.isFinite(rec.resetInSec) ? rec.resetInSec : undefined;
-    const resetsAt = resetInSec !== undefined
-      ? observedAt + Math.max(0, resetInSec) * 1_000
-      : parseEpochMs(rec.resetsAt);
+    const resetInSec =
+      typeof rec.resetInSec === 'number' && Number.isFinite(rec.resetInSec) ? rec.resetInSec : undefined;
+    const resetsAt =
+      resetInSec !== undefined ? observedAt + Math.max(0, resetInSec) * 1_000 : parseEpochMs(rec.resetsAt);
     windows.push({
       remaining: clampPct(100 - pct),
       minutes: defaultMins,
@@ -168,7 +172,7 @@ export function parseOpenCodeGoUsage(payload: unknown, observedAt = Date.now()):
     windows,
     observedAt,
     credits: false,
-    blocked: windows.some(w => w.remaining <= 0),
+    blocked: windows.some((w) => w.remaining <= 0),
   };
 }
 
@@ -206,7 +210,10 @@ export async function readExternalConnectionQuota(
   }
 
   if (connection.kind === 'opencode' || preset === 'opencode') {
-    if (connection.kind === 'opencode' && (connection.baseUrl || (connection.authMode === 'free' && !connection.secretId))) {
+    if (
+      connection.kind === 'opencode' &&
+      (connection.baseUrl || (connection.authMode === 'free' && !connection.secretId))
+    ) {
       return null;
     }
     if (!token) return null;

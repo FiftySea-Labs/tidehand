@@ -103,7 +103,10 @@ export function parseIncomingShareUri(uri: string, now = Date.now): IncomingShar
   const params = new URLSearchParams(query);
   const text = params.get('text')?.trim() || undefined;
   const url = params.get('url')?.trim() || undefined;
-  const fileUris = params.getAll('file').map((v) => v.trim()).filter(Boolean);
+  const fileUris = params
+    .getAll('file')
+    .map((v) => v.trim())
+    .filter(Boolean);
   const names = params.getAll('name');
   const mimes = params.getAll('mime');
 

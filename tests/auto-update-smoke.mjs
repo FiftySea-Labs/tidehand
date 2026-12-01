@@ -23,7 +23,9 @@ try {
   await page.waitForFunction(() => typeof window.tidehand?.invoke === 'function');
   await page.setViewportSize({ width: 1280, height: 860 });
 
-  await page.evaluate(() => { location.hash = '#/settings/general'; });
+  await page.evaluate(() => {
+    location.hash = '#/settings/general';
+  });
   await page.getByRole('button', { name: '简体中文', exact: true }).click();
   await page.getByText('软件更新').waitFor({ timeout: 5_000 });
   assert.equal(await page.getByText('更新源').count(), 0, 'Update source selector must be removed (M3)');

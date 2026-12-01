@@ -3,8 +3,20 @@ import { EventEmitter } from 'node:events';
 import { realpathSync } from 'node:fs';
 import { resolve, sep } from 'node:path';
 import {
-  HostError, type Data, type Domains, type Execution, type Handlers, type Item, type Models,
-  type PreparedRun, type ModelSelection, type Run, type RunRequest, type Runs, type RunStatus, type AttemptPhase,
+  HostError,
+  type Data,
+  type Domains,
+  type Execution,
+  type Handlers,
+  type Item,
+  type Models,
+  type PreparedRun,
+  type ModelSelection,
+  type Run,
+  type RunRequest,
+  type Runs,
+  type RunStatus,
+  type AttemptPhase,
   type SteerDeliveryResult,
 } from '../../shared/host';
 import type { WorkspaceStore } from '../storage/sqlite';
@@ -17,26 +29,46 @@ import { PlanContinuationTracker } from './plan-continuation';
 const runLog = createLogger('runtime:runs');
 
 export const terminal = (status: RunStatus) =>
-  status === 'succeeded' || status === 'partial' || status === 'failed' || status === 'cancelled' || status === 'interrupted';
+  status === 'succeeded' ||
+  status === 'partial' ||
+  status === 'failed' ||
+  status === 'cancelled' ||
+  status === 'interrupted';
 
-type Attempt = Item & { runId: string; phase: AttemptPhase; sent: boolean; accepted: boolean; unknown: boolean; stopped: boolean; rejected: boolean };
+type Attempt = Item & {
+  runId: string;
+  phase: AttemptPhase;
+  sent: boolean;
+  accepted: boolean;
+  unknown: boolean;
+  stopped: boolean;
+  rejected: boolean;
+};
 type Lease = NonNullable<PreparedRun['resourceKeys']>[number];
 type Active = { controller: AbortController; parked: boolean; key: string; leases: Lease[]; done?: Promise<void> };
 
 const stable = (value: unknown): string => {
   if (value === null || typeof value !== 'object') return JSON.stringify(value) ?? 'null';
   if (Array.isArray(value)) return `[${value.map(stable).join(',')}]`;
-  return `{${Object.entries(value).filter(([, entry]) => entry !== undefined).sort(([a], [b]) => a.localeCompare(b))
-    .map(([key, entry]) => `${JSON.stringify(key)}:${stable(entry)}`).join(',')}}`;
+  return `{${Object.entries(value)
+    .filter(([, entry]) => entry !== undefined)
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([key, entry]) => `${JSON.stringify(key)}:${stable(entry)}`)
+    .join(',')}}`;
 };
 
 function targetKey(request: RunRequest) {
-  return request.executor.kind === 'flow' ? `flow:${request.executor.id}` :
-    `bot:${request.executor.id}:${request.target.sessionId ?? request.target.reviewId ?? 'default'}`;
+  return request.executor.kind === 'flow'
+    ? `flow:${request.executor.id}`
+    : `bot:${request.executor.id}:${request.target.sessionId ?? request.target.reviewId ?? 'default'}`;
 }
 
 function canonical(path: string): string {
-  try { return realpathSync.native(path); } catch { return resolve(path); }
+  try {
+    return realpathSync.native(path);
+  } catch {
+    return resolve(path);
+  }
 }
 function overlaps(left: Lease, right: Lease) {
   if (!left.write && !right.write) return false;
@@ -67,10 +99,13 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
   const get = (id: string) => liveRuns.get(id)?.run ?? store.get<Run>('runs', id);
   const attention = createAttention(store, get, now);
   const settledListeners = new Set<(run: Run) => void>();
-  const eventListeners = new Set<(event: { runId: string; seq: number; type: string; payload: Data }, run: Run) => void>();
+  const eventListeners = new Set<
+    (event: { runId: string; seq: number; type: string; payload: Data }, run: Run) => void
+  >();
   const exemptScheduleRuns = new Map<string, string>();
-  const attempts = (id: string) => store.list<Attempt>('run_attempts').filter(attempt => attempt.runId === id);
-  const thisRunInDoubt = (id: string) => attempts(id).some(a => a.unknown || (a.sent && !a.rejected && !a.stopped && a.phase !== 'terminal'));
+  const attempts = (id: string) => store.list<Attempt>('run_attempts').filter((attempt) => attempt.runId === id);
+  const thisRunInDoubt = (id: string) =>
+    attempts(id).some((a) => a.unknown || (a.sent && !a.rejected && !a.stopped && a.phase !== 'terminal'));
 
   /** Flushes any buffered in-memory streaming deltas for `id` into SQLite before durable writes or reads. */
   function flushLiveRunToStore(id: string): void {
@@ -96,7 +131,12 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
    * Applies high-frequency streaming deltas in memory and notifies live listeners immediately,
    * checkpointing to SQLite at most once per `STREAM_DB_CHECKPOINT_MS` to avoid 28Hz 2MB writes.
    */
-  function updateStreamingDelta(id: string, type: 'delta' | 'reasoning_delta', patch: Partial<Run>, payload: Data = {}): Run {
+  function updateStreamingDelta(
+    id: string,
+    type: 'delta' | 'reasoning_delta',
+    patch: Partial<Run>,
+    payload: Data = {},
+  ): Run {
     const previous = get(id);
     if (!previous) throw new HostError('NOT_FOUND');
     if (terminal(previous.status)) return previous;
@@ -125,7 +165,11 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
       store.emitScopeChange?.('runs:delta', false);
     }
     for (const listener of eventListeners) {
-      try { listener(event, next); } catch { /* ignore listener errors */ }
+      try {
+        listener(event, next);
+      } catch {
+        /* ignore listener errors */
+      }
     }
     return next;
   }
@@ -147,7 +191,11 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
       liveRuns.get(id)!.run = next;
     }
     for (const listener of eventListeners) {
-      try { listener(event, next); } catch { /* ignore listener errors */ }
+      try {
+        listener(event, next);
+      } catch {
+        /* ignore listener errors */
+      }
     }
     return next;
   }
@@ -159,22 +207,22 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
 
   function finalizePendingUiBlocks(current: Run, status: RunStatus, patch: Partial<Run>): Partial<Run> {
     const blocks = patch.uiBlocks ?? current.uiBlocks;
-    if (!blocks?.some(block => block.kind === 'image_generation' && block.status === 'generating')) {
+    if (!blocks?.some((block) => block.kind === 'image_generation' && block.status === 'generating')) {
       return patch;
     }
     const interrupted = status === 'cancelled' || status === 'interrupted';
-    const nextStatus = interrupted ? 'interrupted' as const : 'failed' as const;
+    const nextStatus = interrupted ? ('interrupted' as const) : ('failed' as const);
     const fallbackError = interrupted
       ? 'Image generation was interrupted.'
       : 'Image generation did not return an image.';
     const endedAt = patch.endedAt ?? now();
     return {
       ...patch,
-      uiBlocks: blocks.map(block => (
+      uiBlocks: blocks.map((block) =>
         block.kind === 'image_generation' && block.status === 'generating'
           ? { ...block, status: nextStatus, error: block.error ?? fallbackError, completedAt: endedAt }
-          : block
-      )),
+          : block,
+      ),
     };
   }
 
@@ -183,12 +231,27 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
       store.transaction(() => {
         const previous = get(id);
         const finalizedPatch = previous ? finalizePendingUiBlocks(previous, status, patch) : patch;
-        const next = update(id, 'settled', { status, endedAt: now(), ...finalizedPatch }, { status, error: finalizedPatch.error });
+        const next = update(
+          id,
+          'settled',
+          { status, endedAt: now(), ...finalizedPatch },
+          { status, error: finalizedPatch.error },
+        );
         if (next.status === status) domains.settle(next, prepared);
       });
     } catch {
-      update(id, 'settled', { status: 'interrupted', endedAt: now(), error: 'RESULT_PERSIST_FAILED',
-        needsVerification: thisRunInDoubt(id), ...('text' in patch ? { text: patch.text } : {}) }, { status: 'interrupted' });
+      update(
+        id,
+        'settled',
+        {
+          status: 'interrupted',
+          endedAt: now(),
+          error: 'RESULT_PERSIST_FAILED',
+          needsVerification: thisRunInDoubt(id),
+          ...('text' in patch ? { text: patch.text } : {}),
+        },
+        { status: 'interrupted' },
+      );
     }
     attention.invalidateRun(id);
     exemptScheduleRuns.delete(id);
@@ -212,19 +275,27 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
         fallbackReason: settled.actualModel?.fallbackReason,
       };
       if (settled.status === 'failed' || settled.status === 'interrupted') {
-        runLog.warn(`Run ${settled.status}: ${settled.error ?? 'unknown'}`, { ...meta, errorDetail: settled.errorDetail }, ctx);
+        runLog.warn(
+          `Run ${settled.status}: ${settled.error ?? 'unknown'}`,
+          { ...meta, errorDetail: settled.errorDetail },
+          ctx,
+        );
       } else {
         runLog.info(`Run ${settled.status}`, meta, ctx);
       }
       for (const listener of settledListeners) {
-        try { listener(settled); } catch { /* ignore listener errors */ }
+        try {
+          listener(settled);
+        } catch {
+          /* ignore listener errors */
+        }
       }
     }
     publish();
   }
 
   function slots() {
-    return Array.from(active.values()).filter(value => !value.parked).length;
+    return Array.from(active.values()).filter((value) => !value.parked).length;
   }
 
   function sleepUntilChanged(signal?: AbortSignal): Promise<void> {
@@ -234,15 +305,22 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
         change.off('changed', proceed);
         signal?.removeEventListener('abort', abort);
       };
-      const proceed = () => { clear(); accept(); };
-      const abort = () => { clear(); reject(new HostError('EXECUTION_CANCELLED')); };
+      const proceed = () => {
+        clear();
+        accept();
+      };
+      const abort = () => {
+        clear();
+        reject(new HostError('EXECUTION_CANCELLED'));
+      };
       change.once('changed', proceed);
       signal?.addEventListener('abort', abort, { once: true });
     });
   }
 
   async function unpark(item: Active) {
-    while (!ending && !item.controller.signal.aborted && (paused || slots() >= parallelism)) await sleepUntilChanged(item.controller.signal);
+    while (!ending && !item.controller.signal.aborted && (paused || slots() >= parallelism))
+      await sleepUntilChanged(item.controller.signal);
     if (ending || item.controller.signal.aborted) throw new HostError('EXECUTION_CANCELLED');
     item.parked = false;
   }
@@ -279,8 +357,9 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
     queueMicrotask(() => {
       scheduled = false;
       if (paused || ending) return;
-      const queued = queryQueuedRuns(store)
-        .sort((a, b) => queueOrderOf(a) - queueOrderOf(b) || a.createdAt - b.createdAt);
+      const queued = queryQueuedRuns(store).sort(
+        (a, b) => queueOrderOf(a) - queueOrderOf(b) || a.createdAt - b.createdAt,
+      );
       const lockedTargets = new Set<string>();
       for (const run of queued) {
         if (slots() >= parallelism) break;
@@ -326,16 +405,16 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
       const started = runNow.startedAt ?? sendIntentAt ?? runNow.createdAt;
       const queuedMs = runNow.startedAt !== undefined ? Math.max(0, runNow.startedAt - runNow.createdAt) : undefined;
       const durationMs = Math.max(0, endedAt - started);
-      const ttftMs = firstTokenAt !== undefined && sendIntentAt !== undefined && firstTokenAt >= sendIntentAt
-        ? firstTokenAt - sendIntentAt
-        : undefined;
-      const generationMs = firstTokenAt !== undefined && endedAt >= firstTokenAt
-        ? endedAt - firstTokenAt
-        : undefined;
+      const ttftMs =
+        firstTokenAt !== undefined && sendIntentAt !== undefined && firstTokenAt >= sendIntentAt
+          ? firstTokenAt - sendIntentAt
+          : undefined;
+      const generationMs = firstTokenAt !== undefined && endedAt >= firstTokenAt ? endedAt - firstTokenAt : undefined;
       const outTokens = (usage?.outputTokens ?? 0) + (usage?.reasoningTokens ?? 0);
-      const tokensPerSec = generationMs !== undefined && generationMs >= 100 && outTokens > 0
-        ? Math.round((outTokens / (generationMs / 1000)) * 10) / 10
-        : undefined;
+      const tokensPerSec =
+        generationMs !== undefined && generationMs >= 100 && outTokens > 0
+          ? Math.round((outTokens / (generationMs / 1000)) * 10) / 10
+          : undefined;
       return {
         ...(queuedMs !== undefined ? { queuedMs } : {}),
         ...(ttftMs !== undefined ? { ttftMs } : {}),
@@ -349,19 +428,32 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
       timer = undefined;
       if (!buffer && !reasoningBuffer) return;
       const current = get(run.id);
-      if (!current || terminal(current.status)) { buffer = ''; reasoningBuffer = ''; return; }
+      if (!current || terminal(current.status)) {
+        buffer = '';
+        reasoningBuffer = '';
+        return;
+      }
       const text = buffer.slice(0, Math.max(0, 2_000_000 - current.text.length));
       const reasoningChunk = reasoningBuffer.slice(0, Math.max(0, 512_000 - (current.reasoning?.length ?? 0)));
       buffer = '';
       reasoningBuffer = '';
       if (reasoningChunk) {
-        updateStreamingDelta(run.id, 'reasoning_delta', { reasoning: (current.reasoning ?? '') + reasoningChunk },
-          run.request.trigger === 'follow_up' ? {} : { text: reasoningChunk });
+        updateStreamingDelta(
+          run.id,
+          'reasoning_delta',
+          { reasoning: (current.reasoning ?? '') + reasoningChunk },
+          run.request.trigger === 'follow_up' ? {} : { text: reasoningChunk },
+        );
       }
       if (text) {
         const refreshed = get(run.id);
         if (refreshed && !terminal(refreshed.status)) {
-          updateStreamingDelta(run.id, 'delta', { text: refreshed.text + text }, run.request.trigger === 'follow_up' ? {} : { text });
+          updateStreamingDelta(
+            run.id,
+            'delta',
+            { text: refreshed.text + text },
+            run.request.trigger === 'follow_up' ? {} : { text },
+          );
         }
       }
       // Deltas never change concurrency slots or queued state, so skip `pump()`.
@@ -394,14 +486,19 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
       const catchUp = run.request.origin?.readOnlyCatchUp === true;
       if (catchUp) {
         if (!permitsReadOnlyCatchUp(run.request)) throw new HostError('READ_ONLY_UNVERIFIED');
-        prepared.tools = prepared.tools?.filter(tool => tool.name === 'read_file');
+        prepared.tools = prepared.tools?.filter((tool) => tool.name === 'read_file');
         prepared.requiresTools = (prepared.tools?.length ?? 0) > 0;
-        if (prepared.resourceKeys?.some(resource => resource.write)) throw new HostError('READ_ONLY_TOOL_REQUIRED');
+        if (prepared.resourceKeys?.some((resource) => resource.write)) throw new HostError('READ_ONLY_TOOL_REQUIRED');
       }
       if (signal.aborted) throw new HostError('EXECUTION_CANCELLED');
-      const requested = (prepared.resourceKeys ?? []).map(lease => ({ path: canonical(lease.path), write: lease.write }));
-      const findBlocker = () => Array.from(active).find(([id, other]) => id !== run.id &&
-        other.leases.some(a => requested.some(b => overlaps(a, b))));
+      const requested = (prepared.resourceKeys ?? []).map((lease) => ({
+        path: canonical(lease.path),
+        write: lease.write,
+      }));
+      const findBlocker = () =>
+        Array.from(active).find(
+          ([id, other]) => id !== run.id && other.leases.some((a) => requested.some((b) => overlaps(a, b))),
+        );
       while (true) {
         if (signal.aborted) throw new HostError('EXECUTION_CANCELLED');
         const blocker = findBlocker();
@@ -435,8 +532,18 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
         attempt(source) {
           const id = randomUUID();
           store.transaction(() => {
-            store.put<Attempt>('run_attempts', { id, runId: run.id, phase: 'prepared', source,
-              sent: false, accepted: false, unknown: false, stopped: false, rejected: false, createdAt: now() });
+            store.put<Attempt>('run_attempts', {
+              id,
+              runId: run.id,
+              phase: 'prepared',
+              source,
+              sent: false,
+              accepted: false,
+              unknown: false,
+              stopped: false,
+              rejected: false,
+              createdAt: now(),
+            });
             update(run.id, 'attempt', { actualModel: source }, { attemptId: id });
           });
           return id;
@@ -451,7 +558,11 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
             if (catchUp && !permitsReadOnlyCatchUp(run.request)) throw new HostError('READ_ONLY_UNVERIFIED');
             sendIntentAt ??= now();
           }
-          const next: Attempt = { ...previous, phase, evidence, updatedAt: now(),
+          const next: Attempt = {
+            ...previous,
+            phase,
+            evidence,
+            updatedAt: now(),
             sent: previous.sent || phase === 'send_intent',
             accepted: previous.accepted || phase === 'accepted',
             unknown: previous.unknown || phase === 'unknown',
@@ -461,8 +572,14 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
           store.transaction(() => {
             store.put('run_attempts', next);
             const status = get(run.id)!.status;
-            const transition = status === 'cancelling' ? {} : phase === 'send_intent' ? { status: 'dispatching' as const } :
-              phase === 'accepted' ? { status: 'running' as const, startedAt: get(run.id)?.startedAt ?? now() } : {};
+            const transition =
+              status === 'cancelling'
+                ? {}
+                : phase === 'send_intent'
+                  ? { status: 'dispatching' as const }
+                  : phase === 'accepted'
+                    ? { status: 'running' as const, startedAt: get(run.id)?.startedAt ?? now() }
+                    : {};
             update(run.id, 'attempt_phase', transition, { attemptId: id, phase });
           });
           publish();
@@ -483,20 +600,36 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
           const current = get(run.id);
           if (!current || terminal(current.status)) return;
           const existing = current.steps ?? [];
-          const index = existing.findIndex(item => item.id === step.id);
-          const steps = index >= 0
-            ? existing.map((item, i) => (i === index ? step : item))
-            : [...existing.slice(-79), step];
-          update(run.id, step.status === 'running' ? 'tool_start' : 'tool_end', { steps }, {
-            stepId: step.id, label: step.label, status: step.status,
-            ...(step.error ? { error: step.error } : {}),
-          });
+          const index = existing.findIndex((item) => item.id === step.id);
+          const steps =
+            index >= 0 ? existing.map((item, i) => (i === index ? step : item)) : [...existing.slice(-79), step];
+          update(
+            run.id,
+            step.status === 'running' ? 'tool_start' : 'tool_end',
+            { steps },
+            {
+              stepId: step.id,
+              label: step.label,
+              status: step.status,
+              ...(step.error ? { error: step.error } : {}),
+            },
+          );
           if (step.status === 'failed' || step.status === 'unknown') {
-            runLog.warn(`Tool step ${step.status}: ${step.name}`, { stepId: step.id, label: step.label, error: step.error }, {
-              runId: run.id, toolCallId: step.id, errRef: step.error ? buildErrorRef(step.error, 'tool') : undefined,
-            });
+            runLog.warn(
+              `Tool step ${step.status}: ${step.name}`,
+              { stepId: step.id, label: step.label, error: step.error },
+              {
+                runId: run.id,
+                toolCallId: step.id,
+                errRef: step.error ? buildErrorRef(step.error, 'tool') : undefined,
+              },
+            );
           } else if (step.status === 'running') {
-            runLog.debug(`Tool step started: ${step.name}`, { stepId: step.id, label: step.label }, { runId: run.id, toolCallId: step.id });
+            runLog.debug(
+              `Tool step started: ${step.name}`,
+              { stepId: step.id, label: step.label },
+              { runId: run.id, toolCallId: step.id },
+            );
           }
           publish();
         },
@@ -510,15 +643,19 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
           const current = get(run.id);
           if (!current || terminal(current.status)) return;
           const existing = current.uiBlocks ?? [];
-          const index = existing.findIndex(item => item.id === block.id);
-          const uiBlocks = index >= 0
-            ? existing.map((item, i) => (i === index ? block : item))
-            : [...existing.slice(-11), block];
-          update(run.id, 'ui_block', { uiBlocks }, {
-            blockId: block.id,
-            kind: block.kind,
-            ...(block.kind === 'image_generation' ? { block } : {}),
-          });
+          const index = existing.findIndex((item) => item.id === block.id);
+          const uiBlocks =
+            index >= 0 ? existing.map((item, i) => (i === index ? block : item)) : [...existing.slice(-11), block];
+          update(
+            run.id,
+            'ui_block',
+            { uiBlocks },
+            {
+              blockId: block.id,
+              kind: block.kind,
+              ...(block.kind === 'image_generation' ? { block } : {}),
+            },
+          );
           publish();
         },
         stageGeneratedImage: domains.stageRunAttachment
@@ -536,7 +673,9 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
       const allowAutoContinue =
         !catchUp &&
         (run.request.origin?.continueUntilDone === true ||
-          (run.request.executor.kind === 'flow' && run.request.origin?.disableAutoContinue !== true && prepared.metadata?.allowAutoContinue === true));
+          (run.request.executor.kind === 'flow' &&
+            run.request.origin?.disableAutoContinue !== true &&
+            prepared.metadata?.allowAutoContinue === true));
       const continuationTracker = allowAutoContinue ? new PlanContinuationTracker() : undefined;
       let turnToolCalls = 0;
       const origCallTool = execution.callTool;
@@ -553,7 +692,13 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
         ? await domains.executeDagFlow!(execution, (subExecution) => models.execute(subExecution))
         : await models.execute(execution);
       let continuationLimitReached = false;
-      while (!useDagRunner && continuationTracker && !signal.aborted && !thisRunInDoubt(run.id) && (result.status ?? 'succeeded') === 'succeeded') {
+      while (
+        !useDagRunner &&
+        continuationTracker &&
+        !signal.aborted &&
+        !thisRunInDoubt(run.id) &&
+        (result.status ?? 'succeeded') === 'succeeded'
+      ) {
         const answerText = (result.text ?? get(run.id)?.text ?? '').trim();
         const decision = continuationTracker.evaluate({
           answerText,
@@ -577,7 +722,11 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
       if (continuationLimitReached) {
         result = {
           ...result,
-          data: { ...(result.data ?? {}), continuationLimitReached: true, continuationCount: continuationTracker?.count },
+          data: {
+            ...(result.data ?? {}),
+            continuationLimitReached: true,
+            continuationCount: continuationTracker?.count,
+          },
         };
       }
       flush();
@@ -586,12 +735,14 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
       } else {
         const outcome = prepared.metadata?.stepOutcome as Data | undefined;
         const outcomeStatus = outcome?.status;
-        const finalStatus = signal.aborted ? 'cancelled' :
-          outcomeStatus === 'failed' || outcomeStatus === 'partial' ? outcomeStatus : (result.status ?? 'succeeded');
+        const finalStatus = signal.aborted
+          ? 'cancelled'
+          : outcomeStatus === 'failed' || outcomeStatus === 'partial'
+            ? outcomeStatus
+            : (result.status ?? 'succeeded');
         const usageRaw = result.data?.usage;
-        const usage = usageRaw && typeof usageRaw === 'object' && !Array.isArray(usageRaw)
-          ? usageRaw as Run['usage']
-          : undefined;
+        const usage =
+          usageRaw && typeof usageRaw === 'object' && !Array.isArray(usageRaw) ? (usageRaw as Run['usage']) : undefined;
         const currentRun = get(run.id)!;
         const endedAt = now();
         finish(run.id, prepared, finalStatus, {
@@ -606,52 +757,64 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
     } catch (error) {
       flush();
       const code = error instanceof HostError ? error.code : 'EXECUTION_FAILED';
-      const explicitlyStopped = code === 'EXECUTION_CANCELLED' && attempts(run.id).every(a => !a.sent || a.stopped || a.rejected || a.phase === 'terminal');
+      const explicitlyStopped =
+        code === 'EXECUTION_CANCELLED' &&
+        attempts(run.id).every((a) => !a.sent || a.stopped || a.rejected || a.phase === 'terminal');
       const unknown = code === 'EXECUTION_UNKNOWN' || (!explicitlyStopped && thisRunInDoubt(run.id));
       const status = unknown ? 'interrupted' : signal.aborted ? 'cancelled' : 'failed';
-      const retryAt = error instanceof HostError && code === 'MODEL_QUOTA_EXHAUSTED' && typeof error.details?.retryAt === 'number'
-        ? error.details.retryAt : undefined;
+      const retryAt =
+        error instanceof HostError && code === 'MODEL_QUOTA_EXHAUSTED' && typeof error.details?.retryAt === 'number'
+          ? error.details.retryAt
+          : undefined;
       // Preserve anti-duplicate boundary: never attach switchOffer when outcome is unknown / needsVerification.
-      const switchOffer = !unknown && error instanceof HostError && error.details?.switchOffer && typeof error.details.switchOffer === 'object'
-        ? error.details.switchOffer as Run['switchOffer']
-        : undefined;
+      const switchOffer =
+        !unknown &&
+        error instanceof HostError &&
+        error.details?.switchOffer &&
+        typeof error.details.switchOffer === 'object'
+          ? (error.details.switchOffer as Run['switchOffer'])
+          : undefined;
       let errorDetail: Run['errorDetail'];
       const diag = extractErrorDiagnostic(error, 'runtime');
       if (error instanceof HostError && error.details) {
         const rawReason = typeof error.details.reason === 'string' ? error.details.reason : undefined;
-        const underlyingCode = typeof error.details.code === 'string' && error.details.code !== code
-          ? error.details.code
-          : undefined;
+        const underlyingCode =
+          typeof error.details.code === 'string' && error.details.code !== code ? error.details.code : undefined;
         const timeoutKind = typeof error.details.timeoutKind === 'string' ? error.details.timeoutKind : undefined;
         const timeoutMs = typeof error.details.timeoutMs === 'number' ? error.details.timeoutMs : undefined;
         const actualBytes = typeof error.details.actualBytes === 'number' ? error.details.actualBytes : undefined;
         const maxBytes = typeof error.details.maxBytes === 'number' ? error.details.maxBytes : undefined;
-        const reason = rawReason ?? (
-          underlyingCode
-            ? (
-                timeoutKind && timeoutMs
-                  ? `${underlyingCode} (${timeoutKind} ${Math.round(timeoutMs / 1000)}s)`
-                  : actualBytes !== undefined && maxBytes !== undefined
-                    ? `${underlyingCode} (${(actualBytes / (1024 * 1024)).toFixed(1)} MB > ${(maxBytes / (1024 * 1024)).toFixed(1)} MB)`
-                    : underlyingCode
-              )
-            : undefined
-        );
+        const reason =
+          rawReason ??
+          (underlyingCode
+            ? timeoutKind && timeoutMs
+              ? `${underlyingCode} (${timeoutKind} ${Math.round(timeoutMs / 1000)}s)`
+              : actualBytes !== undefined && maxBytes !== undefined
+                ? `${underlyingCode} (${(actualBytes / (1024 * 1024)).toFixed(1)} MB > ${(maxBytes / (1024 * 1024)).toFixed(1)} MB)`
+                : underlyingCode
+            : undefined);
         const protocolCode = typeof error.details.protocolCode === 'number' ? error.details.protocolCode : undefined;
-        const protocolMessage = typeof error.details.protocolMessage === 'string' ? error.details.protocolMessage : undefined;
+        const protocolMessage =
+          typeof error.details.protocolMessage === 'string' ? error.details.protocolMessage : undefined;
         const field = typeof error.details.field === 'string' ? error.details.field : undefined;
         const stderrTail = Array.isArray(error.details.stderrTail)
           ? error.details.stderrTail.filter((line): line is string => typeof line === 'string').slice(-5)
           : undefined;
         const rawCandidates = Array.isArray(error.details.candidates) ? error.details.candidates : undefined;
-        const candidates = rawCandidates?.slice(0, 6).flatMap(item => {
+        const candidates = rawCandidates?.slice(0, 6).flatMap((item) => {
           if (!item || typeof item !== 'object' || Array.isArray(item)) return [];
           const row = item as Record<string, unknown>;
           const candidateReason = typeof row.reason === 'string' ? row.reason : undefined;
           const connectionName = typeof row.connectionName === 'string' ? row.connectionName : undefined;
           const modelId = typeof row.modelId === 'string' ? row.modelId : undefined;
           return candidateReason || connectionName || modelId
-            ? [{ ...(connectionName ? { connectionName } : {}), ...(modelId ? { modelId } : {}), ...(candidateReason ? { reason: candidateReason } : {}) }]
+            ? [
+                {
+                  ...(connectionName ? { connectionName } : {}),
+                  ...(modelId ? { modelId } : {}),
+                  ...(candidateReason ? { reason: candidateReason } : {}),
+                },
+              ]
             : [];
         });
         errorDetail = {
@@ -666,12 +829,16 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
       } else {
         errorDetail = { errRef: diag.errRef, reason: diag.message };
       }
-      runLog.error(`Run execution error: ${code}`, { errRef: diag.errRef, error }, {
-        runId: run.id,
-        executorId: run.request.executor.id,
-        sessionId: run.request.target.sessionId,
-        errRef: diag.errRef,
-      });
+      runLog.error(
+        `Run execution error: ${code}`,
+        { errRef: diag.errRef, error },
+        {
+          runId: run.id,
+          executorId: run.request.executor.id,
+          sessionId: run.request.target.sessionId,
+          errRef: diag.errRef,
+        },
+      );
       const currentRun = get(run.id);
       const endedAt = now();
       finish(run.id, prepared, status, {
@@ -689,9 +856,19 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
   function permitsReadOnlyCatchUp(request: RunRequest) {
     const target = store.get(request.executor.kind === 'bot' ? 'bots' : 'flows', request.executor.id);
     if (!target || target.archived === true) return false;
-    if (Array.isArray(target.steps) && target.steps.some(step => step &&
-      (step.kind === 'tool' || step.kind === 'object_call') && step.required !== false)) return false;
-    return models.supportsReadOnly?.(request.modelOverride ?? target.selection as ModelSelection | undefined, request.executor.kind) === true;
+    if (
+      Array.isArray(target.steps) &&
+      target.steps.some(
+        (step) => step && (step.kind === 'tool' || step.kind === 'object_call') && step.required !== false,
+      )
+    )
+      return false;
+    return (
+      models.supportsReadOnly?.(
+        request.modelOverride ?? (target.selection as ModelSelection | undefined),
+        request.executor.kind,
+      ) === true
+    );
   }
 
   function validateRule(request: RunRequest, currentRunId?: string) {
@@ -699,8 +876,13 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
     if (typeof id !== 'string') return;
     if (currentRunId && exemptScheduleRuns.get(currentRunId) === id) return;
     const rule = store.get('schedules', id);
-    if (!rule || rule.deleted === true || rule.version !== request.origin?.scheduleVersion ||
-      (request.trigger === 'schedule' && rule.enabled !== true)) throw new HostError('SCHEDULE_CHANGED');
+    if (
+      !rule ||
+      rule.deleted === true ||
+      rule.version !== request.origin?.scheduleVersion ||
+      (request.trigger === 'schedule' && rule.enabled !== true)
+    )
+      throw new HostError('SCHEDULE_CHANGED');
   }
 
   const runs: Runs = {
@@ -733,7 +915,10 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
       if (!first) throw new HostError('NOT_FOUND');
       const parent = first.request.parentRunId ? active.get(first.request.parentRunId) : undefined;
       const park = parent && !parent.parked && !terminal(first.status);
-      if (park) { parent.parked = true; publish(); }
+      if (park) {
+        parent.parked = true;
+        publish();
+      }
       try {
         for (;;) {
           const current = get(id)!;
@@ -749,9 +934,9 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
       if (!run) throw new HostError('NOT_FOUND');
       if (terminal(run.status)) return run;
       const current = active.get(runId);
-      const children = store.list<Run>('runs').filter(
-        row => row.request.parentRunId === runId && !isDetachedFromParent(row) && !terminal(row.status),
-      );
+      const children = store
+        .list<Run>('runs')
+        .filter((row) => row.request.parentRunId === runId && !isDetachedFromParent(row) && !terminal(row.status));
       if (current) {
         update(runId, 'cancelling', { status: 'cancelling' });
         current.controller.abort();
@@ -779,14 +964,16 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
 
   const handlers: Handlers = {
     ...attention.handlers,
-    'runs.list': input => {
+    'runs.list': (input) => {
       const botId = typeof input?.botId === 'string' && input.botId.trim() ? input.botId.trim() : undefined;
       const flowId = typeof input?.flowId === 'string' && input.flowId.trim() ? input.flowId.trim() : undefined;
-      const sessionId = typeof input?.sessionId === 'string' && input.sessionId.trim() ? input.sessionId.trim() : undefined;
+      const sessionId =
+        typeof input?.sessionId === 'string' && input.sessionId.trim() ? input.sessionId.trim() : undefined;
       const status = typeof input?.status === 'string' && input.status.trim() ? input.status.trim() : undefined;
-      const requestedLimit = typeof input?.limit === 'number' && Number.isFinite(input.limit)
-        ? Math.max(1, Math.min(300, Math.floor(input.limit)))
-        : 300;
+      const requestedLimit =
+        typeof input?.limit === 'number' && Number.isFinite(input.limit)
+          ? Math.max(1, Math.min(300, Math.floor(input.limit)))
+          : 300;
       const db = (store as WorkspaceStore & { db?: import('node:sqlite').DatabaseSync }).db;
       if (db) {
         const conds = ["scope = 'runs'"];
@@ -815,14 +1002,15 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
             `SELECT body FROM records WHERE ${conds.join(' AND ')} ORDER BY json_extract(body, '$.createdAt') DESC LIMIT ?`,
           )
           .all(...params) as Array<{ body: string }>;
-        return rows.map(row => {
+        return rows.map((row) => {
           const parsed = JSON.parse(row.body) as Run;
           return publicRun(liveRuns.get(parsed.id)?.run ?? parsed);
         });
       }
-      return store.list<Run>('runs')
-        .map(run => liveRuns.get(run.id)?.run ?? run)
-        .filter(run => {
+      return store
+        .list<Run>('runs')
+        .map((run) => liveRuns.get(run.id)?.run ?? run)
+        .filter((run) => {
           if (botId && (run.request.executor.kind !== 'bot' || run.request.executor.id !== botId)) return false;
           if (flowId && (run.request.executor.kind !== 'flow' || run.request.executor.id !== flowId)) return false;
           if (sessionId && run.request.target.sessionId !== sessionId) return false;
@@ -833,14 +1021,14 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
         .slice(0, requestedLimit)
         .map(publicRun);
     },
-    'runs.get': input => publicRun(get(runId(input))!),
-    'runs.events': input => {
+    'runs.get': (input) => publicRun(get(runId(input))!),
+    'runs.events': (input) => {
       const after = input.afterSeq ?? 0;
       if (typeof after !== 'number' || !Number.isSafeInteger(after) || after < 0) throw new HostError('INVALID_INPUT');
       return runs.events(runId(input), after);
     },
-    'runs.cancel': input => runs.cancel(runId(input)),
-    'runs.updateQueued': input => {
+    'runs.cancel': (input) => runs.cancel(runId(input)),
+    'runs.updateQueued': (input) => {
       const id = runId(input);
       const nextText = typeof input.text === 'string' ? input.text.trim() : '';
       if (!nextText || nextText.length > 100_000) throw new HostError('INVALID_INPUT');
@@ -865,7 +1053,7 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
         return updated;
       });
     },
-    'runs.lockQueuedEdit': input => {
+    'runs.lockQueuedEdit': (input) => {
       const id = runId(input);
       const locked = input.locked === true;
       return store.transaction(() => {
@@ -877,7 +1065,7 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
         return { runId: id, locked };
       });
     },
-    'runs.reorderQueued': input => {
+    'runs.reorderQueued': (input) => {
       const botId = typeof input.botId === 'string' ? input.botId.trim() : '';
       const sessionId = typeof input.sessionId === 'string' ? input.sessionId.trim() : '';
       const orderedIds = Array.isArray(input.runIds)
@@ -886,10 +1074,11 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
       if (!botId || !sessionId || orderedIds.length === 0) throw new HostError('INVALID_INPUT');
       const scopeKey = `bot:${botId}:${sessionId}`;
       return store.transaction(() => {
-        const queuedForSession = store.list<Run>('runs')
-          .filter(r => r.status === 'queued' && !active.has(r.id) && targetKey(r.request) === scopeKey)
+        const queuedForSession = store
+          .list<Run>('runs')
+          .filter((r) => r.status === 'queued' && !active.has(r.id) && targetKey(r.request) === scopeKey)
           .sort((a, b) => queueOrderOf(a) - queueOrderOf(b) || a.createdAt - b.createdAt);
-        const byId = new Map(queuedForSession.map(r => [r.id, r]));
+        const byId = new Map(queuedForSession.map((r) => [r.id, r]));
         const seen = new Set<string>();
         const merged: Run[] = [];
         for (const id of orderedIds) {
@@ -903,7 +1092,7 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
         for (const row of queuedForSession) {
           if (!seen.has(row.id)) merged.push(row);
         }
-        const base = Math.min(...merged.map(r => queueOrderOf(r)), now());
+        const base = Math.min(...merged.map((r) => queueOrderOf(r)), now());
         const resultIds: string[] = [];
         merged.forEach((row, index) => {
           store.put<Run>('runs', { ...row, queueOrder: base + index });
@@ -913,13 +1102,13 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
         return { runIds: resultIds };
       });
     },
-    'runs.steerCapability': input => {
+    'runs.steerCapability': (input) => {
       const botId = typeof input.botId === 'string' ? input.botId.trim() : '';
       const bot = botId ? store.get<Item & { selection?: ModelSelection }>('bots', botId) : undefined;
       const mode = models?.steerCapability?.(bot?.selection, 'bot') ?? 'queue-only';
       return { mode };
     },
-    'runs.steerActive': async input => {
+    'runs.steerActive': async (input) => {
       const botId = typeof input.botId === 'string' ? input.botId.trim() : '';
       const sessionId = typeof input.sessionId === 'string' ? input.sessionId.trim() : '';
       const steerText = typeof input.text === 'string' ? input.text.trim() : '';
@@ -946,10 +1135,15 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
                 ...(refreshed.steeredInputs ?? []),
                 { id: msg?.id ?? randomUUID(), text: steerText, createdAt: now() },
               ];
-              update(activeRunId, 'steer_injected', { steeredInputs: nextSteered }, {
-                messageId: msg?.id,
-                text: steerText.slice(0, 400),
-              });
+              update(
+                activeRunId,
+                'steer_injected',
+                { steeredInputs: nextSteered },
+                {
+                  messageId: msg?.id,
+                  text: steerText.slice(0, 400),
+                },
+              );
               publish();
             }
             return {
@@ -967,16 +1161,17 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
       // Graceful priority queue fallback: never drop user input.
       const sendHandler = domains?.handlers['conversations.send'];
       if (!sendHandler) throw new HostError('ACTION_UNAVAILABLE');
-      const submitted = await sendHandler({
+      const submitted = (await sendHandler({
         botId,
         sessionId,
         requestId: `steer-fallback:${randomUUID()}`,
         text: steerText,
         ...(attachmentIds.length ? { attachmentIds } : {}),
-      }) as { sessionId: string; messageId: string; runId: string };
+      })) as { sessionId: string; messageId: string; runId: string };
       // Move newly queued run to priority head of the session queue.
-      const queuedOthers = store.list<Run>('runs')
-        .filter(r => r.status === 'queued' && r.id !== submitted.runId && targetKey(r.request) === scopeKey);
+      const queuedOthers = store
+        .list<Run>('runs')
+        .filter((r) => r.status === 'queued' && r.id !== submitted.runId && targetKey(r.request) === scopeKey);
       const minOrder = queuedOthers.length ? Math.min(...queuedOthers.map(queueOrderOf)) : now();
       const created = get(submitted.runId);
       if (created && created.status === 'queued') {
@@ -990,7 +1185,7 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
         reason: fallbackReason,
       } satisfies SteerDeliveryResult;
     },
-    'runs.promoteQueuedToSteer': async input => {
+    'runs.promoteQueuedToSteer': async (input) => {
       const id = runId(input);
       const queuedRun = get(id);
       if (!queuedRun || queuedRun.status !== 'queued' || active.has(id)) throw new HostError('RUN_NOT_QUEUED');
@@ -1013,7 +1208,12 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
             store.transaction(() => {
               const latestQueued = get(id);
               if (latestQueued && latestQueued.status === 'queued') {
-                update(id, 'settled', { status: 'cancelled', endedAt: now(), error: 'STEERED_INTO_ACTIVE' }, { status: 'cancelled' });
+                update(
+                  id,
+                  'settled',
+                  { status: 'cancelled', endedAt: now(), error: 'STEERED_INTO_ACTIVE' },
+                  { status: 'cancelled' },
+                );
                 const msgId = latestQueued.request.input?.messageId;
                 if (typeof msgId === 'string') {
                   const existingMsg = store.get('messages', msgId);
@@ -1024,7 +1224,11 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
               if (refreshed && !terminal(refreshed.status)) {
                 const nextSteered = [
                   ...(refreshed.steeredInputs ?? []),
-                  { id: typeof queuedRun.request.input?.messageId === 'string' ? queuedRun.request.input.messageId : id, text: queuedText, createdAt: now() },
+                  {
+                    id: typeof queuedRun.request.input?.messageId === 'string' ? queuedRun.request.input.messageId : id,
+                    text: queuedText,
+                    createdAt: now(),
+                  },
                 ];
                 update(activeRunId, 'steer_injected', { steeredInputs: nextSteered }, { promotedRunId: id });
               }
@@ -1039,8 +1243,7 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
       }
 
       // Promote to priority head of the waiting queue on fallback.
-      const queuedOthers = queryQueuedRuns(store)
-        .filter(r => r.id !== id && targetKey(r.request) === scopeKey);
+      const queuedOthers = queryQueuedRuns(store).filter((r) => r.id !== id && targetKey(r.request) === scopeKey);
       const minOrder = queuedOthers.length ? Math.min(...queuedOthers.map(queueOrderOf)) : now();
       const stillQueued = get(id);
       if (stillQueued && stillQueued.status === 'queued') {
@@ -1052,21 +1255,32 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
   };
 
   return {
-    runs, handlers, permitsReadOnlyCatchUp,
+    runs,
+    handlers,
+    permitsReadOnlyCatchUp,
     getAttention: attention.get,
     onAttention: attention.subscribe,
     onSettled(listener: (run: Run) => void) {
       settledListeners.add(listener);
-      return () => { settledListeners.delete(listener); };
+      return () => {
+        settledListeners.delete(listener);
+      };
     },
     onEvent(listener: (event: { runId: string; seq: number; type: string; payload: Data }, run: Run) => void) {
       eventListeners.add(listener);
-      return () => { eventListeners.delete(listener); };
+      return () => {
+        eventListeners.delete(listener);
+      };
     },
-    configure(nextDomains: Domains, nextModels: Models) { domains = nextDomains; models = nextModels; },
+    configure(nextDomains: Domains, nextModels: Models) {
+      domains = nextDomains;
+      models = nextModels;
+    },
     isBusy(request: RunRequest) {
-      return Array.from(active.values()).some(item => item.key === targetKey(request)) ||
-        queryQueuedRuns(store).some(r => targetKey(r.request) === targetKey(request));
+      return (
+        Array.from(active.values()).some((item) => item.key === targetKey(request)) ||
+        queryQueuedRuns(store).some((r) => targetKey(r.request) === targetKey(request))
+      );
     },
     invalidateSchedule(id: string, exemptRunId?: string) {
       if (exemptRunId) exemptScheduleRuns.set(exemptRunId, id);
@@ -1076,25 +1290,48 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
       attention.recover();
       for (const run of store.list<Run>('runs')) {
         if (terminal(run.status) || run.status === 'queued') continue;
-        if (run.status === 'preparing' && !attempts(run.id).some(a => a.sent)) update(run.id, 'requeued', { status: 'queued' });
-        else finish(run.id, undefined, 'interrupted', { error: 'APP_INTERRUPTED', needsVerification: thisRunInDoubt(run.id) || undefined });
+        if (run.status === 'preparing' && !attempts(run.id).some((a) => a.sent))
+          update(run.id, 'requeued', { status: 'queued' });
+        else
+          finish(run.id, undefined, 'interrupted', {
+            error: 'APP_INTERRUPTED',
+            needsVerification: thisRunInDoubt(run.id) || undefined,
+          });
       }
     },
-    expire() { attention.expire(); },
-    pause() { paused = true; },
-    resume() { if (!ending) { paused = false; publish(); } },
+    expire() {
+      attention.expire();
+    },
+    pause() {
+      paused = true;
+    },
+    resume() {
+      if (!ending) {
+        paused = false;
+        publish();
+      }
+    },
     async shutdown() {
       ending = true;
       paused = true;
       for (const id of active.keys()) runs.cancel(id);
-      const draining = Promise.allSettled(Array.from(active.values(), item => item.done));
+      const draining = Promise.allSettled(Array.from(active.values(), (item) => item.done));
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
-        await Promise.race([draining, new Promise<void>(resolve => { timer = setTimeout(resolve, 3500); })]);
+        await Promise.race([
+          draining,
+          new Promise<void>((resolve) => {
+            timer = setTimeout(resolve, 3500);
+          }),
+        ]);
       } finally {
         if (timer) clearTimeout(timer);
         for (const id of [...liveRuns.keys()]) {
-          try { flushLiveRunToStore(id); } catch { /* ignore shutdown flush errors */ }
+          try {
+            flushLiveRunToStore(id);
+          } catch {
+            /* ignore shutdown flush errors */
+          }
         }
         liveRuns.clear();
       }

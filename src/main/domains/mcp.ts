@@ -2,7 +2,15 @@ import type { TrackProcess } from '../runtime/process-registry';
 import { realpathSync, statSync } from 'node:fs';
 import { dirname, isAbsolute } from 'node:path';
 import { APP_CATALOG, type McpAuthKind, type McpTransportKind } from '../../shared/app-catalog';
-import { HostError, type Data, type Handlers, type Item, type Store, type ToolAnnotations, type ToolDefinition } from '../../shared/host';
+import {
+  HostError,
+  type Data,
+  type Handlers,
+  type Item,
+  type Store,
+  type ToolAnnotations,
+  type ToolDefinition,
+} from '../../shared/host';
 import { bool, digest, id, object, optionalText, text, version } from './common';
 import { HttpMcpConnection, normalizeRemoteMcpUrl, sanitizeUrlForLog, type McpTransport } from './mcp-http';
 import { McpOAuthManager, McpOAuthProxy } from './mcp-oauth';
@@ -72,7 +80,9 @@ function inspectDirectory(value: string) {
   try {
     const resolved = realpathSync(value);
     if (statSync(resolved).isDirectory()) return resolved;
-  } catch { /* Return the same error for inaccessible paths. */ }
+  } catch {
+    /* Return the same error for inaccessible paths. */
+  }
   throw new HostError('MCP_CWD_INVALID');
 }
 
@@ -81,9 +91,14 @@ function environment(value: unknown, secret: boolean) {
   const entries = Object.entries(object(value, secret ? 'secretEnv' : 'env'));
   if (entries.length > 24) throw new HostError('MCP_ENV_LIMIT');
   for (const [name, item] of entries) {
-    if (!/^[A-Z_][A-Z_0-9]{0,63}$/.test(name) ||
-        /^(?:PATH|HOME|PWD|ENV|BASH_ENV|NODE_OPTIONS|ELECTRON_.*|DYLD_.*|LD_.*|XDG_.*)$/.test(name) ||
-        typeof item !== 'string' || item.length > 16_000 || item.includes('\0')) throw new HostError('MCP_ENV_INVALID');
+    if (
+      !/^[A-Z_][A-Z_0-9]{0,63}$/.test(name) ||
+      /^(?:PATH|HOME|PWD|ENV|BASH_ENV|NODE_OPTIONS|ELECTRON_.*|DYLD_.*|LD_.*|XDG_.*)$/.test(name) ||
+      typeof item !== 'string' ||
+      item.length > 16_000 ||
+      item.includes('\0')
+    )
+      throw new HostError('MCP_ENV_INVALID');
     if (!secret && /TOKEN|KEY|PASS|AUTH|SECRET/i.test(name)) throw new HostError('MCP_SECRET_FIELD_REQUIRED');
   }
   return Object.fromEntries(entries) as Record<string, string>;
@@ -94,8 +109,13 @@ function parseHeaders(value: unknown, secret: boolean) {
   const entries = Object.entries(object(value, secret ? 'secretHeaders' : 'headers'));
   if (entries.length > 24) throw new HostError('MCP_HEADER_LIMIT');
   for (const [name, item] of entries) {
-    if (!HEADER_NAME_RE.test(name) || name.length > 80 || typeof item !== 'string' || item.length > 16_000 ||
-        /[\r\n\0]/.test(item)) {
+    if (
+      !HEADER_NAME_RE.test(name) ||
+      name.length > 80 ||
+      typeof item !== 'string' ||
+      item.length > 16_000 ||
+      /[\r\n\0]/.test(item)
+    ) {
       throw new HostError('MCP_HEADER_INVALID');
     }
     const lower = name.toLowerCase();
@@ -111,8 +131,12 @@ function parseHeaders(value: unknown, secret: boolean) {
 
 function parseArguments(value: unknown) {
   if (value === undefined) return [];
-  if (!Array.isArray(value) || value.length > 60 || value.some(part => typeof part !== 'string' ||
-    part.length > 8192 || part.includes('\0'))) throw new HostError('INVALID_FIELD', { field: 'args' });
+  if (
+    !Array.isArray(value) ||
+    value.length > 60 ||
+    value.some((part) => typeof part !== 'string' || part.length > 8192 || part.includes('\0'))
+  )
+    throw new HostError('INVALID_FIELD', { field: 'args' });
   return value as string[];
 }
 
@@ -159,17 +183,18 @@ async function initializeConnection(connection: McpTransport): Promise<{ protoco
         });
       }
       connection.setProtocolVersion?.(protocol);
-      const capabilities = hello.capabilities && typeof hello.capabilities === 'object' && !Array.isArray(hello.capabilities)
-        ? hello.capabilities as Data
-        : {};
+      const capabilities =
+        hello.capabilities && typeof hello.capabilities === 'object' && !Array.isArray(hello.capabilities)
+          ? (hello.capabilities as Data)
+          : {};
       await connection.notify('notifications/initialized');
       return { protocol, capabilities };
     } catch (error) {
       lastError = error;
-      const shouldFallback = error instanceof HostError && (
-        (error.code === 'MCP_CONNECTION_FAILED' && error.details?.status === 400) ||
-        (error.code === 'MCP_PROTOCOL_ERROR' && error.details?.rpcCode === -32602)
-      );
+      const shouldFallback =
+        error instanceof HostError &&
+        ((error.code === 'MCP_CONNECTION_FAILED' && error.details?.status === 400) ||
+          (error.code === 'MCP_PROTOCOL_ERROR' && error.details?.rpcCode === -32602));
       if (!shouldFallback) throw error;
     }
   }
@@ -209,11 +234,10 @@ async function discover(connection: McpTransport, serverId: string) {
       const inputSchema = normalizeToolInputSchema(row.inputSchema, name);
       const description = normalizeToolDescription(row.description);
       const annotations = normalizeToolAnnotations(row.annotations);
-      const rawDescription = typeof row.description === 'string' && row.description.trim()
-        ? row.description.trim()
-        : undefined;
-      const rawMeta = row._meta && typeof row._meta === 'object' ? row._meta as Data : undefined;
-      const rawUi = rawMeta?.ui && typeof rawMeta.ui === 'object' ? rawMeta.ui as Data : undefined;
+      const rawDescription =
+        typeof row.description === 'string' && row.description.trim() ? row.description.trim() : undefined;
+      const rawMeta = row._meta && typeof row._meta === 'object' ? (row._meta as Data) : undefined;
+      const rawUi = rawMeta?.ui && typeof rawMeta.ui === 'object' ? (rawMeta.ui as Data) : undefined;
       const rawUri = typeof rawUi?.resourceUri === 'string' ? rawUi.resourceUri.trim() : undefined;
       const uiResourceUri = rawUri && rawUri.startsWith('ui://') && rawUri.length <= 2000 ? rawUri : undefined;
       tools.set(name, {
@@ -276,9 +300,12 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
         oauthExpiresAt: patch.oauthExpiresAt,
         oauthLastError: patch.oauthLastError,
         ...(patch.oauthRef ? { oauthRef: patch.oauthRef } : {}),
-        status: patch.oauthStatus === 'expired' ? 'MCP_AUTH_EXPIRED'
-          : patch.oauthStatus === 'signed_in' && current.status === 'MCP_AUTH_REQUIRED' ? 'configured'
-          : current.status,
+        status:
+          patch.oauthStatus === 'expired'
+            ? 'MCP_AUTH_EXPIRED'
+            : patch.oauthStatus === 'signed_in' && current.status === 'MCP_AUTH_REQUIRED'
+              ? 'configured'
+              : current.status,
         version: isSilentRefresh ? current.version : current.version + 1,
         updatedAt: Date.now(),
       });
@@ -289,10 +316,17 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
 
   const proxy: McpOAuthProxy = new McpOAuthProxy(
     async (routeKey) => {
-      const candidate = store.list<McpServerRecord>(table)
+      const candidate = store
+        .list<McpServerRecord>(table)
         .map(normalizeServerRow)
-        .find((row) => row.status !== 'removed' && row.enabled && row.transport === 'http' && row.accountKey &&
-          proxy.routeKeyFor(row.id, row.accountKey) === routeKey);
+        .find(
+          (row) =>
+            row.status !== 'removed' &&
+            row.enabled &&
+            row.transport === 'http' &&
+            row.accountKey &&
+            proxy.routeKeyFor(row.id, row.accountKey) === routeKey,
+        );
       if (!candidate || !candidate.url) return undefined;
       let secretHeaders: Record<string, string> = {};
       if (candidate.secretRef) {
@@ -316,8 +350,10 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
     const latest = get(server.id);
     if (latest.version !== server.version || !latest.enabled) throw new HostError('MCP_SERVER_CHANGED');
     if (server.transport === 'stdio') {
-      if (resolveExecutableBinary(server.command).commandFingerprint !== server.commandFingerprint ||
-          inspectDirectory(server.cwd) !== server.cwd) {
+      if (
+        resolveExecutableBinary(server.command).commandFingerprint !== server.commandFingerprint ||
+        inspectDirectory(server.cwd) !== server.cwd
+      ) {
         throw new HostError('MCP_COMMAND_CHANGED');
       }
     } else if (!server.url || latest.url !== server.url || latest.environmentIdentity !== server.environmentIdentity) {
@@ -349,7 +385,7 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
         connection = new HttpMcpConnection(server.url, server.headers ?? {}, signal, fetchImpl);
       }
     } else {
-      const credentialJson = server.secretRef && await secrets?.get(server.secretRef);
+      const credentialJson = server.secretRef && (await secrets?.get(server.secretRef));
       if (server.secretRef && !credentialJson) throw new HostError('MCP_SECRET_UNAVAILABLE');
       const sensitive = credentialJson ? environment(JSON.parse(credentialJson), true) : {};
       requireCurrent(server);
@@ -386,22 +422,30 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
     commandFingerprint: _commandFingerprint,
     environmentIdentity: _environmentIdentity,
     ...server
-  }: McpServerRecord) => normalizeServerRow({
-    ...server,
-    secretRef: undefined,
-    oauthRef: undefined,
-    commandFingerprint: '',
-    environmentIdentity: '',
-  });
+  }: McpServerRecord) =>
+    normalizeServerRow({
+      ...server,
+      secretRef: undefined,
+      oauthRef: undefined,
+      commandFingerprint: '',
+      environmentIdentity: '',
+    });
 
   function publicView(server: McpServerRecord) {
-    const { secretRef: _s, oauthRef: _o, commandFingerprint: _f, environmentIdentity: _e, ...rest } = normalizeServerRow(server);
+    const {
+      secretRef: _s,
+      oauthRef: _o,
+      commandFingerprint: _f,
+      environmentIdentity: _e,
+      ...rest
+    } = normalizeServerRow(server);
     return rest;
   }
 
   const handlers: Handlers = {
     'apps.catalog': () => {
-      const installed = store.list<McpServerRecord>(table)
+      const installed = store
+        .list<McpServerRecord>(table)
         .filter((row) => row.status !== 'removed')
         .map(publicView);
       const runtimes = probeLocalRuntimes();
@@ -410,9 +454,10 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
         platform: process.platform,
         entries: APP_CATALOG.map((entry) => ({
           ...entry,
-          installedServers: installed.filter((server) =>
-            server.catalogId === entry.id ||
-            (entry.url && server.transport === 'http' && server.url === entry.url)),
+          installedServers: installed.filter(
+            (server) =>
+              server.catalogId === entry.id || (entry.url && server.transport === 'http' && server.url === entry.url),
+          ),
         })),
       };
     },
@@ -422,55 +467,68 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
       return { command: resolved.command };
     },
 
-    'tools.list': () => store.list<McpServerRecord>(table)
-      .filter((row) => row.status !== 'removed')
-      .map(publicView),
+    'tools.list': () =>
+      store
+        .list<McpServerRecord>(table)
+        .filter((row) => row.status !== 'removed')
+        .map(publicView),
 
     'tools.save': async (input) => {
       const serverId = optionalText(input.id ?? input.serverId, 'serverId', 200);
       const previous = serverId ? requested(input) : undefined;
-      const transport: McpTransportKind = input.transport === 'http' || (!input.transport && typeof input.url === 'string' && !input.command)
-        ? 'http'
-        : 'stdio';
+      const transport: McpTransportKind =
+        input.transport === 'http' || (!input.transport && typeof input.url === 'string' && !input.command)
+          ? 'http'
+          : 'stdio';
       const name = text(input.name, 'name', 120);
-      const enabled = input.enabled === undefined ? previous?.enabled ?? true : bool(input.enabled, 'enabled');
+      const enabled = input.enabled === undefined ? (previous?.enabled ?? true) : bool(input.enabled, 'enabled');
       const catalogId = optionalText(input.catalogId, 'catalogId', 80) ?? previous?.catalogId;
       const accountLabel = optionalText(input.accountLabel, 'accountLabel', 80) ?? previous?.accountLabel;
 
       if (transport === 'http') {
         const rawUrl = text(input.url, 'url', 4096);
         const normalized = normalizeRemoteMcpUrl(rawUrl);
-        const authKind: McpAuthKind = input.authKind === 'oauth' || input.authKind === 'headers' || input.authKind === 'none'
-          ? input.authKind
-          : previous?.authKind ?? 'none';
-        const headers = input.headers === undefined ? previous?.headers ?? {} : parseHeaders(input.headers, false);
+        const authKind: McpAuthKind =
+          input.authKind === 'oauth' || input.authKind === 'headers' || input.authKind === 'none'
+            ? input.authKind
+            : (previous?.authKind ?? 'none');
+        const headers = input.headers === undefined ? (previous?.headers ?? {}) : parseHeaders(input.headers, false);
         const replacingSecrets = Object.hasOwn(input, 'secretHeaders');
         const supplied = replacingSecrets ? parseHeaders(input.secretHeaders, true) : {};
-        const secretHeaderNames = replacingSecrets ? Object.keys(supplied) : previous?.secretHeaderNames ?? [];
+        const secretHeaderNames = replacingSecrets ? Object.keys(supplied) : (previous?.secretHeaderNames ?? []);
         if (secretHeaderNames.some((key) => Object.keys(headers).some((h) => h.toLowerCase() === key.toLowerCase()))) {
           throw new HostError('MCP_HEADER_INVALID');
         }
         const secretRef = replacingSecrets
-          ? (secretHeaderNames.length ? 'mcp-headers:' + id() : undefined)
+          ? secretHeaderNames.length
+            ? 'mcp-headers:' + id()
+            : undefined
           : previous?.secretRef;
         const oauthClientId = optionalText(input.oauthClientId, 'oauthClientId', 300) ?? previous?.oauthClientId;
 
         // Multi-account isolation: append a local-only fragment when saving a second server for the same URL.
         const nextId = previous?.id ?? id();
-        let accountKey = previous?.accountKey && previous.url === normalized.upstreamUrl
-          ? previous.accountKey
-          : normalized.accountKey;
+        let accountKey =
+          previous?.accountKey && previous.url === normalized.upstreamUrl ? previous.accountKey : normalized.accountKey;
         if (!previous) {
-          const sameUrlExists = store.list<McpServerRecord>(table).some(
-            (row) => row.status !== 'removed' && row.transport === 'http' && row.url === normalized.upstreamUrl,
-          );
+          const sameUrlExists = store
+            .list<McpServerRecord>(table)
+            .some((row) => row.status !== 'removed' && row.transport === 'http' && row.url === normalized.upstreamUrl);
           if (sameUrlExists && !accountKey.includes('#')) {
             accountKey = `${normalized.upstreamUrl}#account-${nextId.slice(0, 8)}`;
           }
         }
 
         const oauthRef = authKind === 'oauth' ? (previous?.oauthRef ?? `mcp-oauth:${nextId}`) : undefined;
-        const identity = digest(['http', normalized.upstreamUrl, accountKey, authKind, headers, secretRef, oauthClientId]);
+        const identity = digest([
+          'http',
+          normalized.upstreamUrl,
+          accountKey,
+          authKind,
+          headers,
+          secretRef,
+          oauthClientId,
+        ]);
         const unchanged = previous && previous.transport === 'http' && previous.environmentIdentity === identity;
         if (previous?.secretRef && !unchanged && !replacingSecrets) {
           throw new HostError('MCP_SECRET_CONFIRM_REQUIRED');
@@ -505,7 +563,7 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
               secretHeaderNames,
               oauthClientId,
               oauthRef,
-              oauthStatus: authKind === 'oauth' ? (urlChanged ? 'none' : previous?.oauthStatus ?? 'none') : 'none',
+              oauthStatus: authKind === 'oauth' ? (urlChanged ? 'none' : (previous?.oauthStatus ?? 'none')) : 'none',
               oauthExpiresAt: authKind === 'oauth' && !urlChanged ? previous?.oauthExpiresAt : undefined,
               oauthLastError: undefined,
               enabled,
@@ -540,10 +598,10 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
       const binary = resolveExecutableBinary(input.command);
       const cwd = inspectDirectory(optionalText(input.cwd, 'cwd', 4096) ?? dirname(binary.command));
       const args = parseArguments(input.args);
-      const env = input.env === undefined ? previous?.env ?? {} : environment(input.env, false);
+      const env = input.env === undefined ? (previous?.env ?? {}) : environment(input.env, false);
       const replacingSecrets = Object.hasOwn(input, 'secretEnv');
       const supplied = replacingSecrets ? environment(input.secretEnv, true) : {};
-      const secretNames = replacingSecrets ? Object.keys(supplied) : previous?.secretNames ?? [];
+      const secretNames = replacingSecrets ? Object.keys(supplied) : (previous?.secretNames ?? []);
       if (secretNames.some((key) => Object.hasOwn(env, key))) throw new HostError('MCP_ENV_INVALID');
       const secretRef = replacingSecrets ? (secretNames.length ? 'mcp-env:' + id() : undefined) : previous?.secretRef;
       const identity = digest([binary.commandFingerprint, cwd, args, env, secretRef]);
@@ -586,7 +644,8 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
         throw error;
       }
       if (previous) stop(previous.id);
-      if (previous?.secretRef && previous.secretRef !== secretRef) await secrets?.remove(previous.secretRef).catch(() => {});
+      if (previous?.secretRef && previous.secretRef !== secretRef)
+        await secrets?.remove(previous.secretRef).catch(() => {});
       return publicView(saved);
     },
 
@@ -594,9 +653,14 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
       const server = requested(input);
       const enabled = bool(input.enabled, 'enabled');
       if (!enabled) stop(server.id);
-      return publicView(store.put<McpServerRecord>(table, {
-        ...server, enabled, version: server.version + 1, updatedAt: Date.now(),
-      }));
+      return publicView(
+        store.put<McpServerRecord>(table, {
+          ...server,
+          enabled,
+          version: server.version + 1,
+          updatedAt: Date.now(),
+        }),
+      );
     },
 
     'tools.setToolDisabled': (input) => {
@@ -623,12 +687,14 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
       if (mode !== 'auto' && mode !== 'always' && mode !== 'never') {
         throw new HostError('INVALID_FIELD', { field: 'mode' });
       }
-      return publicView(store.put<McpServerRecord>(table, {
-        ...server,
-        progressiveDiscovery: mode,
-        version: server.version + 1,
-        updatedAt: Date.now(),
-      }));
+      return publicView(
+        store.put<McpServerRecord>(table, {
+          ...server,
+          progressiveDiscovery: mode,
+          version: server.version + 1,
+          updatedAt: Date.now(),
+        }),
+      );
     },
 
     'tools.setTrustReadOnlyHint': (input) => {
@@ -649,8 +715,17 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
       stop(server.id);
       oauth.cancelFlow(server.id);
       store.put<McpServerRecord>(table, {
-        ...server, enabled: false, status: 'removed', tools: [], secretNames: [], secretHeaderNames: [],
-        secretRef: undefined, oauthRef: undefined, oauthStatus: 'none', version: server.version + 1, updatedAt: Date.now(),
+        ...server,
+        enabled: false,
+        status: 'removed',
+        tools: [],
+        secretNames: [],
+        secretHeaderNames: [],
+        secretRef: undefined,
+        oauthRef: undefined,
+        oauthStatus: 'none',
+        version: server.version + 1,
+        updatedAt: Date.now(),
       });
       if (server.secretRef) await secrets?.remove(server.secretRef).catch(() => {});
       if (server.oauthRef) await secrets?.remove(server.oauthRef).catch(() => {});
@@ -665,16 +740,25 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
         if (latest.environmentIdentity !== server.environmentIdentity || !latest.enabled) {
           throw new HostError('MCP_SERVER_CHANGED');
         }
-        return publicView(store.put<McpServerRecord>(table, {
-          ...latest, ...found, status: 'ready', version: latest.version + 1, updatedAt: Date.now(),
-        }));
+        return publicView(
+          store.put<McpServerRecord>(table, {
+            ...latest,
+            ...found,
+            status: 'ready',
+            version: latest.version + 1,
+            updatedAt: Date.now(),
+          }),
+        );
       } catch (error) {
         logMcpDiagnostic('testConnection', server, error);
         const failure = error instanceof HostError ? error : new HostError('MCP_CONNECTION_FAILED');
         const latest = store.get<McpServerRecord>(table, server.id);
         if (latest && latest.status !== 'removed' && latest.environmentIdentity === server.environmentIdentity) {
           store.put<McpServerRecord>(table, {
-            ...latest, status: failure.code, version: latest.version + 1, updatedAt: Date.now(),
+            ...latest,
+            status: failure.code,
+            version: latest.version + 1,
+            updatedAt: Date.now(),
           });
         }
         throw failure;
@@ -709,7 +793,10 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
       oauth.cancelFlow(server.id);
       if (server.oauthStatus === 'pending') {
         store.put<McpServerRecord>(table, {
-          ...server, oauthStatus: 'none', version: server.version + 1, updatedAt: Date.now(),
+          ...server,
+          oauthStatus: 'none',
+          version: server.version + 1,
+          updatedAt: Date.now(),
         });
       }
       return { serverId: server.id, oauthStatus: 'none' };
@@ -720,22 +807,29 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
       stop(server.id);
       await oauth.signOut(server.id, server.oauthRef);
       const latest = get(server.id);
-      return publicView(store.put<McpServerRecord>(table, {
-        ...latest, status: 'configured', tools: [], oauthStatus: 'none', oauthExpiresAt: undefined,
-        oauthLastError: undefined, version: latest.version + 1, updatedAt: Date.now(),
-      }));
+      return publicView(
+        store.put<McpServerRecord>(table, {
+          ...latest,
+          status: 'configured',
+          tools: [],
+          oauthStatus: 'none',
+          oauthExpiresAt: undefined,
+          oauthLastError: undefined,
+          version: latest.version + 1,
+          updatedAt: Date.now(),
+        }),
+      );
     },
   };
 
   function listTools() {
-    return store.list<McpServerRecord>(table)
+    return store
+      .list<McpServerRecord>(table)
       .map(normalizeServerRow)
       .filter((row) => row.enabled && row.status === 'ready')
       .flatMap((server) => {
         const disabled = new Set(server.disabledTools ?? []);
-        return server.tools
-          .filter((tool) => !disabled.has(tool.name))
-          .map((tool) => ({ server, tool }));
+        return server.tools.filter((tool) => !disabled.has(tool.name)).map((tool) => ({ server, tool }));
       });
   }
 
@@ -769,8 +863,12 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
         if (!match || tool.schemaDigest !== match.schemaDigest) {
           const latest = get(server.id);
           store.put<McpServerRecord>(table, {
-            ...latest, ...current, status: 'MCP_DIRECTORY_CHANGED', tools: current.tools,
-            version: latest.version + 1, updatedAt: Date.now(),
+            ...latest,
+            ...current,
+            status: 'MCP_DIRECTORY_CHANGED',
+            tools: current.tools,
+            version: latest.version + 1,
+            updatedAt: Date.now(),
           });
           throw new HostError('MCP_DIRECTORY_CHANGED', { toolName: tool.name });
         }
@@ -797,11 +895,14 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
       await initializeConnection(connection);
       const res = await connection.request('resources/read', { uri }, 15_000);
       const contents = Array.isArray(res.contents) ? res.contents : [];
-      const first = contents.find(item => item && typeof item === 'object' && typeof (item as Data).text === 'string') as Data | undefined;
+      const first = contents.find(
+        (item) => item && typeof item === 'object' && typeof (item as Data).text === 'string',
+      ) as Data | undefined;
       if (!first || typeof first.text !== 'string') throw new HostError('MCP_RESOURCE_UNAVAILABLE');
-      const mimeType = typeof first.mimeType === 'string' && first.mimeType.trim()
-        ? first.mimeType.trim()
-        : 'text/html;profile=mcp-app';
+      const mimeType =
+        typeof first.mimeType === 'string' && first.mimeType.trim()
+          ? first.mimeType.trim()
+          : 'text/html;profile=mcp-app';
       const baseMime = mimeType.toLowerCase().split(';')[0]?.trim();
       if (baseMime !== 'text/html') throw new HostError('MCP_RESOURCE_UNSUPPORTED_MIME');
       if (Buffer.byteLength(first.text, 'utf8') > 512_000) throw new HostError('MCP_RESOURCE_TOO_LARGE');

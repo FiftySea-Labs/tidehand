@@ -53,8 +53,14 @@ export function createRuntimeManager(options: Options) {
   function publish(kind: ManagedRuntime, update: Omit<RuntimeStatus, 'kind'>) {
     const state = { kind, ...update };
     const previous = states.get(kind);
-    if (state.phase === previous?.phase && state.phase === 'downloading' && state.received !== 0
-      && state.received !== state.total && (state.received ?? 0) - (previous.received ?? 0) < 512 * 1024) return;
+    if (
+      state.phase === previous?.phase &&
+      state.phase === 'downloading' &&
+      state.received !== 0 &&
+      state.received !== state.total &&
+      (state.received ?? 0) - (previous.received ?? 0) < 512 * 1024
+    )
+      return;
     states.set(kind, state);
     options.onChange?.(state);
   }
@@ -83,7 +89,7 @@ export function createRuntimeManager(options: Options) {
       }
     }
     const managed = { path: installed, source: 'managed', version: asset.version } as const;
-    if (await activeVersion(root) === asset.version && await usable(installed, true)) return managed;
+    if ((await activeVersion(root)) === asset.version && (await usable(installed, true))) return managed;
 
     search ??= loginPaths();
     for (const candidate of await localCandidates(kind, await search)) {
@@ -91,9 +97,15 @@ export function createRuntimeManager(options: Options) {
     }
     try {
       return await withInstallLock(root, signal, async () => {
-        if (!await usable(installed, true)) {
-          await installRuntime(root, asset, options.fetchAsset ?? fetch, signal, update =>
-            publish(kind, { phase: 'locating', ...update, version: asset.version }), path => probe(path, true));
+        if (!(await usable(installed, true))) {
+          await installRuntime(
+            root,
+            asset,
+            options.fetchAsset ?? fetch,
+            signal,
+            (update) => publish(kind, { phase: 'locating', ...update, version: asset.version }),
+            (path) => probe(path, true),
+          );
         }
         await setActive(root, asset);
         return managed;
@@ -101,7 +113,7 @@ export function createRuntimeManager(options: Options) {
     } catch (error) {
       signal.throwIfAborted();
       const saved = await activeVersion(root);
-      const fallback = darwinArm64Fallbacks[kind].find(item => item.version === saved);
+      const fallback = darwinArm64Fallbacks[kind].find((item) => item.version === saved);
       if (fallback) {
         const executable = join(runtimeDirectory(root, fallback), fallback.entry);
         if (await usable(executable, true, fallback)) {
@@ -116,24 +128,33 @@ export function createRuntimeManager(options: Options) {
     const controller = new AbortController();
     const signal = AbortSignal.any([controller.signal, shutdown.signal, AbortSignal.timeout(19 * 60_000)]);
     const task: Preparation = {
-      controller, waiters: 0,
-      promise: Promise.resolve().then(() => {
-        publish(kind, { phase: 'locating' });
-        return prepare(kind, signal);
-      }).then(result => {
-        ready.set(kind, result);
-        publish(kind, { phase: 'ready', source: result.source, version: result.version });
-        return result;
-      }).catch((error: unknown) => {
-        const code = controller.signal.aborted || shutdown.signal.aborted ? 'MODEL_RUNTIME_CANCELLED'
-          : error instanceof HostError ? error.code
-          : error instanceof Error && 'code' in error && ['ENOSPC', 'EDQUOT'].includes(String(error.code))
-            ? 'MODEL_RUNTIME_DISK_FULL' : 'MODEL_RUNTIME_SETUP_FAILED';
-        publish(kind, code === 'MODEL_RUNTIME_CANCELLED' ? { phase: 'idle' } : { phase: 'failed', error: code });
-        throw new HostError(code);
-      }).finally(() => {
-        if (tasks.get(kind) === task) tasks.delete(kind);
-      }),
+      controller,
+      waiters: 0,
+      promise: Promise.resolve()
+        .then(() => {
+          publish(kind, { phase: 'locating' });
+          return prepare(kind, signal);
+        })
+        .then((result) => {
+          ready.set(kind, result);
+          publish(kind, { phase: 'ready', source: result.source, version: result.version });
+          return result;
+        })
+        .catch((error: unknown) => {
+          const code =
+            controller.signal.aborted || shutdown.signal.aborted
+              ? 'MODEL_RUNTIME_CANCELLED'
+              : error instanceof HostError
+                ? error.code
+                : error instanceof Error && 'code' in error && ['ENOSPC', 'EDQUOT'].includes(String(error.code))
+                  ? 'MODEL_RUNTIME_DISK_FULL'
+                  : 'MODEL_RUNTIME_SETUP_FAILED';
+          publish(kind, code === 'MODEL_RUNTIME_CANCELLED' ? { phase: 'idle' } : { phase: 'failed', error: code });
+          throw new HostError(code);
+        })
+        .finally(() => {
+          if (tasks.get(kind) === task) tasks.delete(kind);
+        }),
     };
     tasks.set(kind, task);
     return task;
@@ -143,7 +164,12 @@ export function createRuntimeManager(options: Options) {
     if (signal?.aborted || shutdown.signal.aborted) throw new HostError('MODEL_RUNTIME_CANCELLED');
     const cached = ready.get(kind);
     if (cached) {
-      if (await access(cached.path).then(() => true, () => false)) {
+      if (
+        await access(cached.path).then(
+          () => true,
+          () => false,
+        )
+      ) {
         if (signal?.aborted || shutdown.signal.aborted) throw new HostError('MODEL_RUNTIME_CANCELLED');
         return cached;
       }
@@ -157,8 +183,11 @@ export function createRuntimeManager(options: Options) {
     task ??= start(kind);
     task.waiters++;
     if (!signal) {
-      try { return await task.promise; }
-      finally { task.waiters--; }
+      try {
+        return await task.promise;
+      } finally {
+        task.waiters--;
+      }
     }
     const active = task;
     let abort: () => void;
@@ -176,16 +205,21 @@ export function createRuntimeManager(options: Options) {
 
   const executable: ResolveRuntime = async (override, kind, signal) => {
     if (override) {
-      try { return await executablePath(override, kind); }
-      catch { throw new HostError('MODEL_RUNTIME_OVERRIDE_MISSING'); }
+      try {
+        return await executablePath(override, kind);
+      } catch {
+        throw new HostError('MODEL_RUNTIME_OVERRIDE_MISSING');
+      }
     }
     return (await ensure(kind, signal)).path;
   };
   return {
-    status, ensure, executable,
+    status,
+    ensure,
+    executable,
     async close() {
       shutdown.abort();
-      await Promise.allSettled([...tasks.values()].map(task => task.promise));
+      await Promise.allSettled([...tasks.values()].map((task) => task.promise));
     },
   };
 }

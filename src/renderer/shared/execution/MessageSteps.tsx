@@ -118,19 +118,23 @@ export function MessageSteps(props: {
   const summaryLabel = () => {
     const parts: string[] = [];
     if (reasoning()) {
-      parts.push(props.active
-        ? tr('Thinking…', '正在思考…')
-        : tr(duration() ? `Thought for ${duration()}` : 'Thought', duration() ? `已思考 ${duration()}` : '思考过程'));
+      parts.push(
+        props.active
+          ? tr('Thinking…', '正在思考…')
+          : tr(duration() ? `Thought for ${duration()}` : 'Thought', duration() ? `已思考 ${duration()}` : '思考过程'),
+      );
     }
     if (steps().length > 0) {
-      const running = steps().find(step => step.status === 'running');
+      const running = steps().find((step) => step.status === 'running');
       if (props.active && running) {
         parts.push(running.label);
       } else {
         parts.push(tr(`${steps().length} step${steps().length > 1 ? 's' : ''}`, `${steps().length} 个执行步骤`));
       }
     } else if (declared().length > 0) {
-      parts.push(tr(`${declared().length} planned step${declared().length > 1 ? 's' : ''}`, `${declared().length} 个计划步骤`));
+      parts.push(
+        tr(`${declared().length} planned step${declared().length > 1 ? 's' : ''}`, `${declared().length} 个计划步骤`),
+      );
     }
     if (!reasoning() && !props.active && duration()) {
       parts.push(duration());
@@ -145,7 +149,7 @@ export function MessageSteps(props: {
           type="button"
           class="message-steps-toggle"
           aria-expanded={open() ? 'true' : 'false'}
-          onClick={() => setOpen(v => !v)}
+          onClick={() => setOpen((v) => !v)}
         >
           <span class={['steps-dot', { 'is-pulsing': props.active }]} aria-hidden="true" />
           <span class="message-steps-summary">{summaryLabel()}</span>
@@ -155,28 +159,35 @@ export function MessageSteps(props: {
           <div class="message-steps-body">
             <Show when={declared().length > 0}>
               <ul class="step-list step-list-declared">
-                <For each={declared()}>{(item, index) => {
-                  const outcome = () => props.stepResults?.[item.id];
-                  const state = () => {
-                    if (outcome()?.status) return outcome()!.status;
-                    if (props.run?.status === 'succeeded') return 'succeeded';
-                    if (props.active) return 'running';
-                    return 'pending';
-                  };
-                  const cls = () => state() === 'succeeded' ? 'confirmed' : state() === 'failed' ? 'failed' : 'pending';
-                  return (
-                    <li class={`step-row step-${cls()}`}>
-                      <Icon name={declaredStepIcon(state())} />
-                      <span class="step-copy">
-                        <strong>
-                          {index() + 1}. {item.instruction}
-                          <Show when={!item.required}><span class="muted"> · {tr('Optional', '可选')}</span></Show>
-                        </strong>
-                        <Show when={outcome()?.error}><small class="step-error">{outcome()!.error}</small></Show>
-                      </span>
-                    </li>
-                  );
-                }}</For>
+                <For each={declared()}>
+                  {(item, index) => {
+                    const outcome = () => props.stepResults?.[item.id];
+                    const state = () => {
+                      if (outcome()?.status) return outcome()!.status;
+                      if (props.run?.status === 'succeeded') return 'succeeded';
+                      if (props.active) return 'running';
+                      return 'pending';
+                    };
+                    const cls = () =>
+                      state() === 'succeeded' ? 'confirmed' : state() === 'failed' ? 'failed' : 'pending';
+                    return (
+                      <li class={`step-row step-${cls()}`}>
+                        <Icon name={declaredStepIcon(state())} />
+                        <span class="step-copy">
+                          <strong>
+                            {index() + 1}. {item.instruction}
+                            <Show when={!item.required}>
+                              <span class="muted"> · {tr('Optional', '可选')}</span>
+                            </Show>
+                          </strong>
+                          <Show when={outcome()?.error}>
+                            <small class="step-error">{outcome()!.error}</small>
+                          </Show>
+                        </span>
+                      </li>
+                    );
+                  }}
+                </For>
               </ul>
             </Show>
             <Show when={reasoning()}>
@@ -186,27 +197,33 @@ export function MessageSteps(props: {
             </Show>
             <Show when={steps().length > 0}>
               <ul class="step-list">
-                <For each={steps()}>{(step) => (
-                  <li class={`step-row step-${step.status}`}>
-                    <Icon name={stepIcon(step)} />
-                    <span class="step-copy">
-                      <strong>
-                        {step.label}
-                        <Show when={step.startedAt && step.endedAt}>
-                          <span class="muted"> · {formatDuration(step.startedAt, step.endedAt)}</span>
+                <For each={steps()}>
+                  {(step) => (
+                    <li class={`step-row step-${step.status}`}>
+                      <Icon name={stepIcon(step)} />
+                      <span class="step-copy">
+                        <strong>
+                          {step.label}
+                          <Show when={step.startedAt && step.endedAt}>
+                            <span class="muted"> · {formatDuration(step.startedAt, step.endedAt)}</span>
+                          </Show>
+                        </strong>
+                        <Show when={step.summary}>
+                          <small class="muted">{step.summary}</small>
                         </Show>
-                      </strong>
-                      <Show when={step.summary}><small class="muted">{step.summary}</small></Show>
-                      <Show when={step.error}>
-                        <small class="step-error">{formatStepError(step.error, step.errorDetail, tr)}</small>
-                      </Show>
-                    </span>
-                  </li>
-                )}</For>
+                        <Show when={step.error}>
+                          <small class="step-error">{formatStepError(step.error, step.errorDetail, tr)}</small>
+                        </Show>
+                      </span>
+                    </li>
+                  )}
+                </For>
               </ul>
             </Show>
             <Show when={props.run?.id}>
-              <a class="message-meta-link" href={href(`runs/${props.run!.id}`)}>{t('runDetails')}</a>
+              <a class="message-meta-link" href={href(`runs/${props.run!.id}`)}>
+                {t('runDetails')}
+              </a>
             </Show>
           </div>
         </Show>

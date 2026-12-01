@@ -20,5 +20,11 @@
     },
     "types": ["node", "vite/client"]
   },
-  "include": ["src", "packages/remote-protocol/src", "packages/remote-client/src", "packages/remote-relay/src", "vite.*.mts"]
+  "include": [
+    "src",
+    "packages/remote-protocol/src",
+    "packages/remote-client/src",
+    "packages/remote-relay/src",
+    "vite.*.mts"
+  ]
 }

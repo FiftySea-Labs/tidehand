@@ -4,12 +4,7 @@ import { usePreferences } from '../../i18n/preferences';
 import { Icon } from '../../ui/icons';
 import { Avatar } from '../bots/Avatar';
 import type { Bot } from '../bots/live-types';
-import {
-  formatBotMentionToken,
-  renderMentionDisplayText,
-  type GroupChat,
-  type GroupMessage,
-} from './live-types';
+import { formatBotMentionToken, renderMentionDisplayText, type GroupChat, type GroupMessage } from './live-types';
 
 type MentionChoice =
   | { kind: 'all'; id: '__all__'; label: string; subtitle: string }
@@ -62,7 +57,10 @@ export function GroupComposer(props: {
         kind: 'all',
         id: '__all__',
         label: '@all',
-        subtitle: tr(`Ask all ${props.members.length} members in parallel`, `并行提问全部 ${props.members.length} 位成员`),
+        subtitle: tr(
+          `Ask all ${props.members.length} members in parallel`,
+          `并行提问全部 ${props.members.length} 位成员`,
+        ),
       });
     }
     for (const bot of props.members) {
@@ -82,7 +80,9 @@ export function GroupComposer(props: {
 
   createEffect(
     () => mentionChoices().length,
-    () => { setPaletteIndex(0); },
+    () => {
+      setPaletteIndex(0);
+    },
   );
 
   function insertMention(choice: MentionChoice) {
@@ -172,7 +172,10 @@ export function GroupComposer(props: {
     }
     const lead = leadBot();
     return lead
-      ? tr(`Type @ to mention · Lead @${lead.name} responds by default`, `输入 @ 点名成员 · 未 @ 时默认由主持 @${lead.name} 响应`)
+      ? tr(
+          `Type @ to mention · Lead @${lead.name} responds by default`,
+          `输入 @ 点名成员 · 未 @ 时默认由主持 @${lead.name} 响应`,
+        )
       : tr('Type @ to mention a BOT', '输入 @ 点名成员');
   });
 
@@ -180,28 +183,22 @@ export function GroupComposer(props: {
     <div class="composer-wrap">
       <Show when={props.activeRuns.length > 0}>
         <div class="group-activity-strip" role="status" data-testid="group-activity-strip">
-          <For each={props.activeRuns}>{(run) => {
-            const member = botsById().get(run.request.executor.id);
-            return (
-              <span class="group-activity-member">
-                <span class="group-activity-dot" aria-hidden="true" />
-                <strong>{member?.name ?? run.request.executor.id}</strong>
-                <span>{tr('thinking…', '思考中…')}</span>
-                <button
-                  type="button"
-                  class="group-activity-skip"
-                  onClick={() => props.onCancelMemberRun(run.id)}
-                >
-                  {tr('Skip', '跳过')}
-                </button>
-              </span>
-            );
-          }}</For>
-          <button
-            type="button"
-            class="group-activity-stop-all"
-            onClick={props.onCancelRound}
-          >
+          <For each={props.activeRuns}>
+            {(run) => {
+              const member = botsById().get(run.request.executor.id);
+              return (
+                <span class="group-activity-member">
+                  <span class="group-activity-dot" aria-hidden="true" />
+                  <strong>{member?.name ?? run.request.executor.id}</strong>
+                  <span>{tr('thinking…', '思考中…')}</span>
+                  <button type="button" class="group-activity-skip" onClick={() => props.onCancelMemberRun(run.id)}>
+                    {tr('Skip', '跳过')}
+                  </button>
+                </span>
+              );
+            }}
+          </For>
+          <button type="button" class="group-activity-stop-all" onClick={props.onCancelRound}>
             <Icon name="close" />
             <span>{tr('Stop all', '全部停止')}</span>
           </button>
@@ -211,41 +208,57 @@ export function GroupComposer(props: {
       <div class="group-composer-wrap">
         <Show when={mentionChoices().length > 0}>
           <div class="group-mention-palette" role="listbox" aria-label={tr('Mention a BOT', '点名 BOT')}>
-            <For each={mentionChoices()}>{(choice, idx) => (
-              <button
-                type="button"
-                role="option"
-                aria-selected={idx() === paletteIndex() ? 'true' : 'false'}
-                class={['group-mention-option', { 'is-active': idx() === paletteIndex() }]}
-                onMouseDown={(e) => { e.preventDefault(); insertMention(choice); }}
-              >
-                <Show
-                  when={choice.kind === 'bot'}
-                  fallback={<span class="avatar avatar-small"><Icon name="sparkles" /></span>}
+            <For each={mentionChoices()}>
+              {(choice, idx) => (
+                <button
+                  type="button"
+                  role="option"
+                  aria-selected={idx() === paletteIndex() ? 'true' : 'false'}
+                  class={['group-mention-option', { 'is-active': idx() === paletteIndex() }]}
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    insertMention(choice);
+                  }}
                 >
-                  <Avatar bot={(choice as Extract<MentionChoice, { kind: 'bot' }>).bot} size="small" />
-                </Show>
-                <span class="group-mention-option-copy">
-                  <strong>{choice.kind === 'bot' ? `@${choice.label}` : choice.label}</strong>
-                  <span>{choice.subtitle}</span>
-                </span>
-              </button>
-            )}</For>
+                  <Show
+                    when={choice.kind === 'bot'}
+                    fallback={
+                      <span class="avatar avatar-small">
+                        <Icon name="sparkles" />
+                      </span>
+                    }
+                  >
+                    <Avatar bot={(choice as Extract<MentionChoice, { kind: 'bot' }>).bot} size="small" />
+                  </Show>
+                  <span class="group-mention-option-copy">
+                    <strong>{choice.kind === 'bot' ? `@${choice.label}` : choice.label}</strong>
+                    <span>{choice.subtitle}</span>
+                  </span>
+                </button>
+              )}
+            </For>
           </div>
         </Show>
 
-        <Show when={props.replyTo}>{(reply) => (
-          <div class="group-reply-bar">
-            <Icon name="chat" />
-            <span>
-              {tr('Replying to', '回复')} <strong>{reply().sender.displayName}</strong>:{' '}
-              {renderMentionDisplayText(reply().text).slice(0, 100)}
-            </span>
-            <button type="button" class="icon-button" aria-label={tr('Clear reply', '取消回复')} onClick={props.onClearReply}>
-              <Icon name="close" />
-            </button>
-          </div>
-        )}</Show>
+        <Show when={props.replyTo}>
+          {(reply) => (
+            <div class="group-reply-bar">
+              <Icon name="chat" />
+              <span>
+                {tr('Replying to', '回复')} <strong>{reply().sender.displayName}</strong>:{' '}
+                {renderMentionDisplayText(reply().text).slice(0, 100)}
+              </span>
+              <button
+                type="button"
+                class="icon-button"
+                aria-label={tr('Clear reply', '取消回复')}
+                onClick={props.onClearReply}
+              >
+                <Icon name="close" />
+              </button>
+            </div>
+          )}
+        </Show>
 
         <div class="group-composer-meta">
           <span>{routingHint()}</span>

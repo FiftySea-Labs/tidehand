@@ -55,18 +55,25 @@ export function formatQuickApprovalFeedback(
     case 'HIGH_RISK_LOCKSCREEN_FORBIDDEN':
       return {
         title,
-        body: language === 'zh-CN' ? '高危操作需解锁并打开搭把手确认' : 'Unlock TideHand to confirm this high-risk action',
+        body:
+          language === 'zh-CN' ? '高危操作需解锁并打开搭把手确认' : 'Unlock TideHand to confirm this high-risk action',
       };
     case 'HOST_UNREACHABLE':
     case 'BACKGROUND_DEADLINE_EXCEEDED':
       return {
         title,
-        body: language === 'zh-CN' ? '后台未能连上 Mac，请打开搭把手完成审批' : 'Could not reach Mac in background — open TideHand to respond',
+        body:
+          language === 'zh-CN'
+            ? '后台未能连上 Mac，请打开搭把手完成审批'
+            : 'Could not reach Mac in background — open TideHand to respond',
       };
     default:
       return {
         title,
-        body: language === 'zh-CN' ? '锁屏审批未完成，请打开搭把手确认' : 'Could not submit approval — open TideHand to confirm',
+        body:
+          language === 'zh-CN'
+            ? '锁屏审批未完成，请打开搭把手确认'
+            : 'Could not submit approval — open TideHand to confirm',
       };
   }
 }

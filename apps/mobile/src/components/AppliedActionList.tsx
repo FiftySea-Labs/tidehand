@@ -1,10 +1,7 @@
-import React, { useState } from 'react';
+import { useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { useRouter } from 'expo-router';
-import {
-  resolveMobileSettingsTarget,
-  type MobileControlActionRecord,
-} from '../features/bots/controlAndInsightsStore';
+import { resolveMobileSettingsTarget, type MobileControlActionRecord } from '../features/bots/controlAndInsightsStore';
 import { formatRemoteErrorMessage } from '../features/security/aclPermissions';
 import type { MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
@@ -37,9 +34,7 @@ export function AppliedActionList(props: {
       const code = (err as { code?: string } | null)?.code;
       if (code === 'CONTROL_ACTION_STALE') {
         props.onNotice?.(
-          props.language === 'zh-CN'
-            ? '该配置已被后续修改，无法在此撤销'
-            : 'Modified afterward — cannot undo here',
+          props.language === 'zh-CN' ? '该配置已被后续修改，无法在此撤销' : 'Modified afterward — cannot undo here',
         );
       } else {
         props.onNotice?.(formatRemoteErrorMessage(err, props.language));

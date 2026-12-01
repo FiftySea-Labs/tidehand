@@ -67,7 +67,13 @@ export function QuotaStrip(props: {
                 <Show
                   when={item.windows.length > 0}
                   fallback={
-                    <span class={props.errors?.[item.connectionId] || props.errors?.__all__ ? 'danger-link usage-quota-empty' : 'muted usage-quota-empty'}>
+                    <span
+                      class={
+                        props.errors?.[item.connectionId] || props.errors?.__all__
+                          ? 'danger-link usage-quota-empty'
+                          : 'muted usage-quota-empty'
+                      }
+                    >
                       {errorLabel(props.errors?.[item.connectionId] ?? props.errors?.__all__ ?? item.refreshError) ??
                         (item.reportsQuota
                           ? tr('Click refresh to read live quota', '点击刷新读取实时额度')
@@ -78,12 +84,16 @@ export function QuotaStrip(props: {
                   <div class="usage-quota-windows">
                     <For each={item.windows}>
                       {(win) => {
-                        const tone = () => (win.remaining <= 10 ? 'danger' : win.remaining <= 25 ? 'warning' : 'normal');
+                        const tone = () =>
+                          win.remaining <= 10 ? 'danger' : win.remaining <= 25 ? 'warning' : 'normal';
                         return (
                           <div class="usage-quota-window" data-tone={tone()}>
                             <span class="usage-quota-win-label">{win.label}</span>
                             <span class="usage-quota-track" aria-hidden="true">
-                              <span class="usage-quota-fill" style={{ width: `${Math.max(0, Math.min(100, win.remaining))}%` }} />
+                              <span
+                                class="usage-quota-fill"
+                                style={{ width: `${Math.max(0, Math.min(100, win.remaining))}%` }}
+                              />
                               <Show when={win.paceRemainingPercent !== null}>
                                 <span
                                   class="usage-quota-pace"

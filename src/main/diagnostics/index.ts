@@ -70,12 +70,15 @@ function readPersistedConfig(configPath: string, isPackaged: boolean, nowMs: num
       raw.retentionDays === 7 || raw.retentionDays === 14 || raw.retentionDays === 30
         ? raw.retentionDays
         : DEFAULT_DIAGNOSTICS_CONFIG.retentionDays;
-    const maxTotalMb = typeof raw.maxTotalMb === 'number' && Number.isFinite(raw.maxTotalMb)
-      ? Math.min(500, Math.max(20, Math.round(raw.maxTotalMb)))
-      : DEFAULT_DIAGNOSTICS_CONFIG.maxTotalMb;
+    const maxTotalMb =
+      typeof raw.maxTotalMb === 'number' && Number.isFinite(raw.maxTotalMb)
+        ? Math.min(500, Math.max(20, Math.round(raw.maxTotalMb)))
+        : DEFAULT_DIAGNOSTICS_CONFIG.maxTotalMb;
     const developerMode = typeof raw.developerMode === 'boolean' ? raw.developerMode : !isPackaged;
     const protocolTraceUntil =
-      typeof raw.protocolTraceUntil === 'number' && Number.isFinite(raw.protocolTraceUntil) && raw.protocolTraceUntil > nowMs
+      typeof raw.protocolTraceUntil === 'number' &&
+      Number.isFinite(raw.protocolTraceUntil) &&
+      raw.protocolTraceUntil > nowMs
         ? Math.min(raw.protocolTraceUntil, nowMs + MAX_PROTOCOL_TRACE_MS)
         : undefined;
     return {
@@ -135,7 +138,7 @@ export function createDiagnosticsService(options: CreateDiagnosticsServiceOption
   });
   const previousReports = markerStore.analyzePreviousRuns();
   const lastExitReport: PreviousExitReport | undefined =
-    previousReports.find(r => r.kind !== 'still-running') ?? previousReports[0];
+    previousReports.find((r) => r.kind !== 'still-running') ?? previousReports[0];
   const recentCrashDumps = scanAndPruneCrashDumps(options.crashDumpsDir, now(), true);
 
   if (lastExitReport && lastExitReport.kind !== 'clean' && lastExitReport.kind !== 'still-running') {
@@ -222,15 +225,22 @@ export function createDiagnosticsService(options: CreateDiagnosticsServiceOption
     };
   }
 
-  function parseBundleOptions(input: Data): { mode: BundleMode; runId?: string; includeCrashDumps: boolean; note?: string; code?: string } {
+  function parseBundleOptions(input: Data): {
+    mode: BundleMode;
+    runId?: string;
+    includeCrashDumps: boolean;
+    note?: string;
+    code?: string;
+  } {
     const mode: BundleMode = input.mode === 'run' ? 'run' : 'standard';
     const runId = typeof input.runId === 'string' && input.runId.trim() ? input.runId.trim() : undefined;
     if (mode === 'run' && !runId) throw new HostError('INVALID_INPUT', { field: 'runId' });
     const includeCrashDumps = input.includeCrashDumps === true;
     const note = typeof input.note === 'string' ? input.note.slice(0, 2_000) : undefined;
-    const code = typeof input.code === 'string' && /^TH-[2-9A-HJ-NP-Z]{4}-[2-9A-HJ-NP-Z]{4}$/.test(input.code)
-      ? input.code
-      : undefined;
+    const code =
+      typeof input.code === 'string' && /^TH-[2-9A-HJ-NP-Z]{4}-[2-9A-HJ-NP-Z]{4}$/.test(input.code)
+        ? input.code
+        : undefined;
     return { mode, runId, includeCrashDumps, note, code };
   }
 
@@ -260,7 +270,7 @@ export function createDiagnosticsService(options: CreateDiagnosticsServiceOption
   const handlers: Handlers = {
     'diagnostics.getState': () => getState(),
 
-    'diagnostics.updateConfig': input => {
+    'diagnostics.updateConfig': (input) => {
       const next: DiagnosticsConfig = { ...config };
       if (typeof input.level === 'string') {
         if (!LOG_LEVELS.includes(input.level as LogLevel)) throw new HostError('INVALID_INPUT', { field: 'level' });
@@ -273,7 +283,12 @@ export function createDiagnosticsService(options: CreateDiagnosticsServiceOption
         next.retentionDays = input.retentionDays as RetentionDays;
       }
       if (input.maxTotalMb !== undefined) {
-        if (typeof input.maxTotalMb !== 'number' || !Number.isFinite(input.maxTotalMb) || input.maxTotalMb < 20 || input.maxTotalMb > 500) {
+        if (
+          typeof input.maxTotalMb !== 'number' ||
+          !Number.isFinite(input.maxTotalMb) ||
+          input.maxTotalMb < 20 ||
+          input.maxTotalMb > 500
+        ) {
           throw new HostError('INVALID_INPUT', { field: 'maxTotalMb' });
         }
         next.maxTotalMb = Math.round(input.maxTotalMb);
@@ -284,9 +299,10 @@ export function createDiagnosticsService(options: CreateDiagnosticsServiceOption
       if (input.protocolTraceUntil === null || input.protocolTraceUntil === 0 || input.protocolTraceEnabled === false) {
         delete next.protocolTraceUntil;
       } else if (input.protocolTraceEnabled === true) {
-        const mins = typeof input.protocolTraceMinutes === 'number' && Number.isFinite(input.protocolTraceMinutes)
-          ? Math.min(30, Math.max(1, Math.round(input.protocolTraceMinutes)))
-          : 30;
+        const mins =
+          typeof input.protocolTraceMinutes === 'number' && Number.isFinite(input.protocolTraceMinutes)
+            ? Math.min(30, Math.max(1, Math.round(input.protocolTraceMinutes)))
+            : 30;
         next.protocolTraceUntil = now() + mins * 60_000;
       } else if (typeof input.protocolTraceUntil === 'number' && Number.isFinite(input.protocolTraceUntil)) {
         const clamped = Math.min(input.protocolTraceUntil, now() + MAX_PROTOCOL_TRACE_MS);
@@ -315,7 +331,7 @@ export function createDiagnosticsService(options: CreateDiagnosticsServiceOption
       return { backup: created, backups: listMigrationBackups(options.root) };
     },
 
-    'diagnostics.restoreBackup': input => {
+    'diagnostics.restoreBackup': (input) => {
       const backupId = typeof input.backupId === 'string' ? input.backupId.trim() : '';
       if (!backupId) throw new HostError('INVALID_INPUT', { field: 'backupId' });
       try {
@@ -328,10 +344,13 @@ export function createDiagnosticsService(options: CreateDiagnosticsServiceOption
       }
     },
 
-    'diagnostics.tail': input => {
+    'diagnostics.tail': (input) => {
       const query: TailLogsQuery = {
         afterSeq: typeof input.afterSeq === 'number' ? input.afterSeq : undefined,
-        level: typeof input.level === 'string' && LOG_LEVELS.includes(input.level as LogLevel) ? input.level as LogLevel : undefined,
+        level:
+          typeof input.level === 'string' && LOG_LEVELS.includes(input.level as LogLevel)
+            ? (input.level as LogLevel)
+            : undefined,
         stream: input.stream === 'app' || input.stream === 'runtime' || input.stream === 'all' ? input.stream : 'all',
         scope: typeof input.scope === 'string' ? input.scope : undefined,
         runId: typeof input.runId === 'string' ? input.runId : undefined,
@@ -341,7 +360,7 @@ export function createDiagnosticsService(options: CreateDiagnosticsServiceOption
       return logger.tail(query);
     },
 
-    'diagnostics.queryRunLogs': input => {
+    'diagnostics.queryRunLogs': (input) => {
       if (typeof input.runId !== 'string' || !input.runId.trim()) {
         throw new HostError('INVALID_INPUT', { field: 'runId' });
       }
@@ -349,14 +368,14 @@ export function createDiagnosticsService(options: CreateDiagnosticsServiceOption
       return logger.queryRunLogs(input.runId, limit);
     },
 
-    'diagnostics.previewBundle': input => {
+    'diagnostics.previewBundle': (input) => {
       const parsed = parseBundleOptions(input);
       return buildDiagnosticBundle(collectorContext(), parsed).preview;
     },
 
-    'diagnostics.exportBundle': input => exportBundle(input),
+    'diagnostics.exportBundle': (input) => exportBundle(input),
 
-    'diagnostics.copySummary': input => {
+    'diagnostics.copySummary': (input) => {
       const category = ['bug', 'model_or_tool', 'crash_or_freeze', 'suggestion'].includes(String(input.category))
         ? (input.category as FeedbackCategory)
         : undefined;
@@ -371,8 +390,10 @@ export function createDiagnosticsService(options: CreateDiagnosticsServiceOption
       return { copied, text, textLength: text.length };
     },
 
-    'diagnostics.openFeedbackIssue': async input => {
-      const category: FeedbackCategory = ['bug', 'model_or_tool', 'crash_or_freeze', 'suggestion'].includes(String(input.category))
+    'diagnostics.openFeedbackIssue': async (input) => {
+      const category: FeedbackCategory = ['bug', 'model_or_tool', 'crash_or_freeze', 'suggestion'].includes(
+        String(input.category),
+      )
         ? (input.category as FeedbackCategory)
         : 'bug';
       const url = buildFeedbackIssueUrl(collectorContext(), {

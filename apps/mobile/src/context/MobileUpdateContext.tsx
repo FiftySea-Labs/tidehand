@@ -22,7 +22,11 @@ function createRuntimeExpoUpdatesAdapter(): ExpoUpdatesAdapter {
       runtimeVersion?: string | null;
       channel?: string | null;
       manifest?: { metadata?: { commit?: string } } | null;
-      checkForUpdateAsync?: () => Promise<{ isAvailable: boolean; isRollBackToEmbedded?: boolean; manifest?: { id?: string } }>;
+      checkForUpdateAsync?: () => Promise<{
+        isAvailable: boolean;
+        isRollBackToEmbedded?: boolean;
+        manifest?: { id?: string };
+      }>;
       fetchUpdateAsync?: () => Promise<{ isNew: boolean; manifest?: { id?: string } }>;
       reloadAsync?: () => Promise<void>;
     };
@@ -145,12 +149,9 @@ export function MobileUpdateProvider(props: { children: React.ReactNode }) {
     await serviceRef.current!.dismissPendingUpdate();
   }, []);
 
-  const setPreferences = useCallback(
-    async (patch: { autoOtaEnabled?: boolean }) => {
-      await serviceRef.current!.updatePreferences(patch);
-    },
-    [],
-  );
+  const setPreferences = useCallback(async (patch: { autoOtaEnabled?: boolean }) => {
+    await serviceRef.current!.updatePreferences(patch);
+  }, []);
 
   const value = useMemo(
     () => ({ snapshot, checkNow, applyUpdate, dismissUpdate, setPreferences }),

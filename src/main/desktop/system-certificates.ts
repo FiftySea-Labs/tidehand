@@ -21,7 +21,9 @@ type TlsWithSystemCa = typeof tls & {
  * Merges OS system root certificates into Node's default TLS CA store.
  * Safe no-op on runtimes where the Node 24 CA API is unavailable or returns empty.
  */
-export function trustSystemCertificates(tlsModule: TlsWithSystemCa = tls as TlsWithSystemCa): TrustSystemCertificatesResult {
+export function trustSystemCertificates(
+  tlsModule: TlsWithSystemCa = tls as TlsWithSystemCa,
+): TrustSystemCertificatesResult {
   if (typeof tlsModule.getCACertificates !== 'function' || typeof tlsModule.setDefaultCACertificates !== 'function') {
     return { applied: false, addedCount: 0, reason: 'api_unavailable' };
   }

@@ -59,7 +59,8 @@ export const WEB_SEARCH_SPEC = defineBuiltinTool({
   name: 'web_search',
   domain: 'web',
   description: 'Search live web for facts, news, or docs; returns titles, URLs, snippets.',
-  guidance: 'Use web_search for fresh information beyond training data. Follow up with web_fetch via tool_call to read full page text.',
+  guidance:
+    'Use web_search for fresh information beyond training data. Follow up with web_fetch via tool_call to read full page text.',
   schema: webSearchSchema,
   annotations: { readOnlyHint: true, openWorldHint: true },
   approvalTier: 'L0_auto',
@@ -67,7 +68,7 @@ export const WEB_SEARCH_SPEC = defineBuiltinTool({
 });
 
 function asRecord(value: unknown): Data {
-  return value && typeof value === 'object' && !Array.isArray(value) ? value as Data : {};
+  return value && typeof value === 'object' && !Array.isArray(value) ? (value as Data) : {};
 }
 
 function asString(value: unknown): string {
@@ -113,14 +114,23 @@ function parseExaTextOutput(rawText: string, limit: number): WebSearchResultItem
       const list = Array.isArray(parsed)
         ? parsed
         : Array.isArray(asRecord(parsed).results)
-          ? asRecord(parsed).results as unknown[]
+          ? (asRecord(parsed).results as unknown[])
           : [];
       const items = list.flatMap((entry): WebSearchResultItem[] => {
         const rec = asRecord(entry);
         const url = asString(rec.url);
         const title = asString(rec.title) || url;
         const snippet = clipSnippet(asString(rec.text) || asString(rec.snippet) || asString(rec.summary) || '');
-        return url ? [{ title, url, snippet, ...(asString(rec.publishedDate) ? { publishedAt: asString(rec.publishedDate) } : {}) }] : [];
+        return url
+          ? [
+              {
+                title,
+                url,
+                snippet,
+                ...(asString(rec.publishedDate) ? { publishedAt: asString(rec.publishedDate) } : {}),
+              },
+            ]
+          : [];
       });
       if (items.length > 0) return items.slice(0, limit);
     } catch {
@@ -158,10 +168,10 @@ function parseMcpSseOrJson(raw: string): Data {
   }
   const dataLines = trimmed
     .split(/\r?\n/u)
-    .map(line => line.trim())
-    .filter(line => line.startsWith('data:'))
-    .map(line => line.slice(5).trim())
-    .filter(line => line.length > 0 && line !== '[DONE]');
+    .map((line) => line.trim())
+    .filter((line) => line.startsWith('data:'))
+    .map((line) => line.slice(5).trim())
+    .filter((line) => line.length > 0 && line !== '[DONE]');
   for (let i = dataLines.length - 1; i >= 0; i--) {
     try {
       return asRecord(JSON.parse(dataLines[i]!));
@@ -183,21 +193,19 @@ export interface CreateWebSearchOptions {
  * - Automatic zero-config routing (DeepSeek /v1/tools/search key reuse -> Exa keyless MCP -> Codex side delegate)
  * - Optional BYO search engines (Tavily, Brave, Exa, Firecrawl, self-hosted SearXNG) with strict no-silent-fallback.
  */
-export function createWebSearch(
-  store: Store,
-  secrets?: DomainSecrets,
-  options: CreateWebSearchOptions = {},
-) {
+export function createWebSearch(store: Store, secrets?: DomainSecrets, options: CreateWebSearchOptions = {}) {
   let activeCodexDelegates = 0;
 
   function readRecord(): WebSearchSettingsRecord {
     const saved = store.get<WebSearchSettingsRecord>(SETTINGS_TABLE, SETTINGS_ID);
-    return saved ?? {
-      id: SETTINGS_ID,
-      version: 0,
-      provider: 'auto',
-      updatedAt: 0,
-    };
+    return (
+      saved ?? {
+        id: SETTINGS_ID,
+        version: 0,
+        provider: 'auto',
+        updatedAt: 0,
+      }
+    );
   }
 
   async function readProviderApiKey(record: WebSearchSettingsRecord): Promise<string | undefined> {
@@ -212,43 +220,49 @@ export function createWebSearch(
   }
 
   function listDeepSeekConnections(): Array<{ id: string; secretId: string }> {
-    const rows = store.list<Item & {
-      kind?: string;
-      enabled?: boolean;
-      removed?: boolean;
-      disconnected?: boolean;
-      presetId?: string;
-      baseUrl?: string;
-      secretId?: string;
-    }>('model_connections');
+    const rows = store.list<
+      Item & {
+        kind?: string;
+        enabled?: boolean;
+        removed?: boolean;
+        disconnected?: boolean;
+        presetId?: string;
+        baseUrl?: string;
+        secretId?: string;
+      }
+    >('model_connections');
     return rows
-      .filter(conn =>
-        conn.kind === 'pi'
-        && conn.enabled !== false
-        && !conn.removed
-        && !conn.disconnected
-        && typeof conn.secretId === 'string'
-        && conn.secretId.length > 0
-        && (conn.presetId === 'deepseek' || isDeepSeekOfficialHost(conn.baseUrl)),
+      .filter(
+        (conn) =>
+          conn.kind === 'pi' &&
+          conn.enabled !== false &&
+          !conn.removed &&
+          !conn.disconnected &&
+          typeof conn.secretId === 'string' &&
+          conn.secretId.length > 0 &&
+          (conn.presetId === 'deepseek' || isDeepSeekOfficialHost(conn.baseUrl)),
       )
-      .map(conn => ({ id: conn.id, secretId: conn.secretId! }));
+      .map((conn) => ({ id: conn.id, secretId: conn.secretId! }));
   }
 
   function hasAuthenticatedCodex(): boolean {
-    const rows = store.list<Item & {
-      kind?: string;
-      enabled?: boolean;
-      removed?: boolean;
-      disconnected?: boolean;
-      accountFingerprint?: string;
-    }>('model_connections');
-    return rows.some(conn =>
-      conn.kind === 'codex'
-      && conn.enabled !== false
-      && !conn.removed
-      && !conn.disconnected
-      && typeof conn.accountFingerprint === 'string'
-      && conn.accountFingerprint.length > 0,
+    const rows = store.list<
+      Item & {
+        kind?: string;
+        enabled?: boolean;
+        removed?: boolean;
+        disconnected?: boolean;
+        accountFingerprint?: string;
+      }
+    >('model_connections');
+    return rows.some(
+      (conn) =>
+        conn.kind === 'codex' &&
+        conn.enabled !== false &&
+        !conn.removed &&
+        !conn.disconnected &&
+        typeof conn.accountFingerprint === 'string' &&
+        conn.accountFingerprint.length > 0,
     );
   }
 
@@ -288,7 +302,13 @@ export function createWebSearch(
     };
   }
 
-  async function searchTavily(query: string, limit: number, topic: string | undefined, apiKey: string, signal: AbortSignal): Promise<WebSearchResponse> {
+  async function searchTavily(
+    query: string,
+    limit: number,
+    topic: string | undefined,
+    apiKey: string,
+    signal: AbortSignal,
+  ): Promise<WebSearchResponse> {
     const { response } = await guardedFetch('https://api.tavily.com/search', {
       method: 'POST',
       headers: {
@@ -322,22 +342,29 @@ export function createWebSearch(
     }
     const data = asRecord(await readJsonResponse(response));
     const rawResults = Array.isArray(data.results) ? data.results : [];
-    const results: WebSearchResultItem[] = rawResults.slice(0, limit).flatMap(item => {
+    const results: WebSearchResultItem[] = rawResults.slice(0, limit).flatMap((item) => {
       const rec = asRecord(item);
       const url = asString(rec.url);
       if (!url) return [];
-      return [{
-        title: asString(rec.title) || url,
-        url,
-        snippet: clipSnippet(asString(rec.content) || asString(rec.snippet)),
-        ...(asString(rec.published_date) ? { publishedAt: asString(rec.published_date) } : {}),
-      }];
+      return [
+        {
+          title: asString(rec.title) || url,
+          url,
+          snippet: clipSnippet(asString(rec.content) || asString(rec.snippet)),
+          ...(asString(rec.published_date) ? { publishedAt: asString(rec.published_date) } : {}),
+        },
+      ];
     });
     const answer = asString(data.answer) || undefined;
     return { query, provider: 'tavily', ...(answer ? { answer } : {}), results };
   }
 
-  async function searchBrave(query: string, limit: number, apiKey: string, signal: AbortSignal): Promise<WebSearchResponse> {
+  async function searchBrave(
+    query: string,
+    limit: number,
+    apiKey: string,
+    signal: AbortSignal,
+  ): Promise<WebSearchResponse> {
     const url = new URL('https://api.search.brave.com/res/v1/web/search');
     url.searchParams.set('q', query);
     url.searchParams.set('count', String(limit));
@@ -368,21 +395,28 @@ export function createWebSearch(
     const data = asRecord(await readJsonResponse(response));
     const web = asRecord(data.web);
     const rawResults = Array.isArray(web.results) ? web.results : [];
-    const results: WebSearchResultItem[] = rawResults.slice(0, limit).flatMap(item => {
+    const results: WebSearchResultItem[] = rawResults.slice(0, limit).flatMap((item) => {
       const rec = asRecord(item);
       const itemUrl = asString(rec.url);
       if (!itemUrl) return [];
-      return [{
-        title: asString(rec.title) || itemUrl,
-        url: itemUrl,
-        snippet: clipSnippet(asString(rec.description)),
-        ...(asString(rec.age) ? { publishedAt: asString(rec.age) } : {}),
-      }];
+      return [
+        {
+          title: asString(rec.title) || itemUrl,
+          url: itemUrl,
+          snippet: clipSnippet(asString(rec.description)),
+          ...(asString(rec.age) ? { publishedAt: asString(rec.age) } : {}),
+        },
+      ];
     });
     return { query, provider: 'brave', results };
   }
 
-  async function searchExaApi(query: string, limit: number, apiKey: string, signal: AbortSignal): Promise<WebSearchResponse> {
+  async function searchExaApi(
+    query: string,
+    limit: number,
+    apiKey: string,
+    signal: AbortSignal,
+  ): Promise<WebSearchResponse> {
     const { response } = await guardedFetch('https://api.exa.ai/search', {
       method: 'POST',
       headers: {
@@ -414,22 +448,31 @@ export function createWebSearch(
     }
     const data = asRecord(await readJsonResponse(response));
     const rawResults = Array.isArray(data.results) ? data.results : [];
-    const results: WebSearchResultItem[] = rawResults.slice(0, limit).flatMap(item => {
+    const results: WebSearchResultItem[] = rawResults.slice(0, limit).flatMap((item) => {
       const rec = asRecord(item);
       const itemUrl = asString(rec.url);
       if (!itemUrl) return [];
-      const highlights = Array.isArray(rec.highlights) ? rec.highlights.filter((h): h is string => typeof h === 'string').join(' ') : '';
-      return [{
-        title: asString(rec.title) || itemUrl,
-        url: itemUrl,
-        snippet: clipSnippet(highlights || asString(rec.text) || asString(rec.summary)),
-        ...(asString(rec.publishedDate) ? { publishedAt: asString(rec.publishedDate) } : {}),
-      }];
+      const highlights = Array.isArray(rec.highlights)
+        ? rec.highlights.filter((h): h is string => typeof h === 'string').join(' ')
+        : '';
+      return [
+        {
+          title: asString(rec.title) || itemUrl,
+          url: itemUrl,
+          snippet: clipSnippet(highlights || asString(rec.text) || asString(rec.summary)),
+          ...(asString(rec.publishedDate) ? { publishedAt: asString(rec.publishedDate) } : {}),
+        },
+      ];
     });
     return { query, provider: 'exa', results };
   }
 
-  async function searchFirecrawl(query: string, limit: number, apiKey: string, signal: AbortSignal): Promise<WebSearchResponse> {
+  async function searchFirecrawl(
+    query: string,
+    limit: number,
+    apiKey: string,
+    signal: AbortSignal,
+  ): Promise<WebSearchResponse> {
     const { response } = await guardedFetch('https://api.firecrawl.dev/v1/search', {
       method: 'POST',
       headers: {
@@ -457,20 +500,27 @@ export function createWebSearch(
     }
     const data = asRecord(await readJsonResponse(response));
     const rawResults = Array.isArray(data.data) ? data.data : Array.isArray(data.results) ? data.results : [];
-    const results: WebSearchResultItem[] = rawResults.slice(0, limit).flatMap(item => {
+    const results: WebSearchResultItem[] = rawResults.slice(0, limit).flatMap((item) => {
       const rec = asRecord(item);
       const itemUrl = asString(rec.url);
       if (!itemUrl) return [];
-      return [{
-        title: asString(rec.title) || itemUrl,
-        url: itemUrl,
-        snippet: clipSnippet(asString(rec.description) || asString(rec.markdown)),
-      }];
+      return [
+        {
+          title: asString(rec.title) || itemUrl,
+          url: itemUrl,
+          snippet: clipSnippet(asString(rec.description) || asString(rec.markdown)),
+        },
+      ];
     });
     return { query, provider: 'firecrawl', results };
   }
 
-  async function searchSearxng(query: string, limit: number, baseUrl: string, signal: AbortSignal): Promise<WebSearchResponse> {
+  async function searchSearxng(
+    query: string,
+    limit: number,
+    baseUrl: string,
+    signal: AbortSignal,
+  ): Promise<WebSearchResponse> {
     const target = new URL('/search', baseUrl.endsWith('/') ? baseUrl : `${baseUrl}/`);
     target.searchParams.set('format', 'json');
     target.searchParams.set('q', query);
@@ -489,21 +539,28 @@ export function createWebSearch(
     }
     const data = asRecord(await readJsonResponse(response));
     const rawResults = Array.isArray(data.results) ? data.results : [];
-    const results: WebSearchResultItem[] = rawResults.slice(0, limit).flatMap(item => {
+    const results: WebSearchResultItem[] = rawResults.slice(0, limit).flatMap((item) => {
       const rec = asRecord(item);
       const itemUrl = asString(rec.url);
       if (!itemUrl) return [];
-      return [{
-        title: asString(rec.title) || itemUrl,
-        url: itemUrl,
-        snippet: clipSnippet(asString(rec.content) || asString(rec.snippet)),
-        ...(asString(rec.publishedDate) ? { publishedAt: asString(rec.publishedDate) } : {}),
-      }];
+      return [
+        {
+          title: asString(rec.title) || itemUrl,
+          url: itemUrl,
+          snippet: clipSnippet(asString(rec.content) || asString(rec.snippet)),
+          ...(asString(rec.publishedDate) ? { publishedAt: asString(rec.publishedDate) } : {}),
+        },
+      ];
     });
     return { query, provider: 'searxng', results };
   }
 
-  async function searchDeepSeekEndpoint(query: string, limit: number, apiKey: string, signal: AbortSignal): Promise<WebSearchResponse | null> {
+  async function searchDeepSeekEndpoint(
+    query: string,
+    limit: number,
+    apiKey: string,
+    signal: AbortSignal,
+  ): Promise<WebSearchResponse | null> {
     try {
       const { response } = await guardedFetch(DEEPSEEK_SEARCH_ENDPOINT, {
         method: 'POST',
@@ -534,18 +591,20 @@ export function createWebSearch(
           : Array.isArray(data.items)
             ? data.items
             : [];
-      const results: WebSearchResultItem[] = rawList.slice(0, limit).flatMap(item => {
+      const results: WebSearchResultItem[] = rawList.slice(0, limit).flatMap((item) => {
         const rec = asRecord(item);
         const itemUrl = asString(rec.url) || asString(rec.link);
         if (!itemUrl) return [];
-        return [{
-          title: asString(rec.title) || itemUrl,
-          url: itemUrl,
-          snippet: clipSnippet(asString(rec.snippet) || asString(rec.summary) || asString(rec.content)),
-          ...(asString(rec.published_at) || asString(rec.date)
-            ? { publishedAt: asString(rec.published_at) || asString(rec.date) }
-            : {}),
-        }];
+        return [
+          {
+            title: asString(rec.title) || itemUrl,
+            url: itemUrl,
+            snippet: clipSnippet(asString(rec.snippet) || asString(rec.summary) || asString(rec.content)),
+            ...(asString(rec.published_at) || asString(rec.date)
+              ? { publishedAt: asString(rec.published_at) || asString(rec.date) }
+              : {}),
+          },
+        ];
       });
       if (results.length === 0) return null;
       return { query, provider: 'deepseek', results };
@@ -554,7 +613,11 @@ export function createWebSearch(
     }
   }
 
-  async function searchExaKeylessMcp(query: string, limit: number, signal: AbortSignal): Promise<WebSearchResponse | null> {
+  async function searchExaKeylessMcp(
+    query: string,
+    limit: number,
+    signal: AbortSignal,
+  ): Promise<WebSearchResponse | null> {
     try {
       const { response } = await guardedFetch(EXA_MCP_ENDPOINT, {
         method: 'POST',
@@ -590,7 +653,7 @@ export function createWebSearch(
       if (result.isError === true) return null;
       const contentParts = Array.isArray(result.content) ? result.content : [];
       const combinedText = contentParts
-        .map(part => asString(asRecord(part).text))
+        .map((part) => asString(asRecord(part).text))
         .filter(Boolean)
         .join('\n');
       const results = parseExaTextOutput(combinedText, limit);
@@ -621,7 +684,8 @@ export function createWebSearch(
       if (!apiKey) {
         throw new HostError('WEB_SEARCH_NOT_CONFIGURED', { provider: rec.provider });
       }
-      if (rec.provider === 'tavily') return (await searchTavily(args.query, limit, args.topic, apiKey, signal)) as unknown as Data;
+      if (rec.provider === 'tavily')
+        return (await searchTavily(args.query, limit, args.topic, apiKey, signal)) as unknown as Data;
       if (rec.provider === 'brave') return (await searchBrave(args.query, limit, apiKey, signal)) as unknown as Data;
       if (rec.provider === 'exa') return (await searchExaApi(args.query, limit, apiKey, signal)) as unknown as Data;
       return (await searchFirecrawl(args.query, limit, apiKey, signal)) as unknown as Data;
@@ -653,7 +717,8 @@ export function createWebSearch(
     }
 
     throw new HostError('WEB_SEARCH_UNAVAILABLE', {
-      reason: 'No automatic web search backend responded. Check network connectivity or configure an optional search engine (Tavily, Brave, Exa, Firecrawl, or SearXNG) in Settings.',
+      reason:
+        'No automatic web search backend responded. Check network connectivity or configure an optional search engine (Tavily, Brave, Exa, Firecrawl, or SearXNG) in Settings.',
     });
   }
 

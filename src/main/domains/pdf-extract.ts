@@ -23,12 +23,36 @@ function decodePdfLiteralString(raw: string): string {
     }
     const next = raw[i + 1];
     if (next === undefined) break;
-    if (next === 'n') { out += '\n'; i += 1; continue; }
-    if (next === 'r') { out += '\r'; i += 1; continue; }
-    if (next === 't') { out += '\t'; i += 1; continue; }
-    if (next === 'b') { out += '\b'; i += 1; continue; }
-    if (next === 'f') { out += '\f'; i += 1; continue; }
-    if (next === '(' || next === ')' || next === '\\') { out += next; i += 1; continue; }
+    if (next === 'n') {
+      out += '\n';
+      i += 1;
+      continue;
+    }
+    if (next === 'r') {
+      out += '\r';
+      i += 1;
+      continue;
+    }
+    if (next === 't') {
+      out += '\t';
+      i += 1;
+      continue;
+    }
+    if (next === 'b') {
+      out += '\b';
+      i += 1;
+      continue;
+    }
+    if (next === 'f') {
+      out += '\f';
+      i += 1;
+      continue;
+    }
+    if (next === '(' || next === ')' || next === '\\') {
+      out += next;
+      i += 1;
+      continue;
+    }
     if (next === '\r' || next === '\n') {
       i += next === '\r' && raw[i + 2] === '\n' ? 2 : 1;
       continue;
@@ -196,7 +220,11 @@ function extractTextFromContentStream(streamText: string): string {
     i += 1;
   }
 
-  return parts.join('').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+  return parts
+    .join('')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
 }
 
 function tryPdftotext(filePath: string): string | null {
@@ -295,7 +323,10 @@ export function extractPdfText(filePath: string, maxChars: number = MAX_EXTRACTE
 
     let rawStream = buf.subarray(dataStart, endIdx);
     // Trim trailing CRLF/LF before `endstream`.
-    while (rawStream.length > 0 && (rawStream[rawStream.length - 1] === 0x0a || rawStream[rawStream.length - 1] === 0x0d)) {
+    while (
+      rawStream.length > 0 &&
+      (rawStream[rawStream.length - 1] === 0x0a || rawStream[rawStream.length - 1] === 0x0d)
+    ) {
       rawStream = rawStream.subarray(0, rawStream.length - 1);
     }
 

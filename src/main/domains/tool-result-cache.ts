@@ -13,14 +13,22 @@ const MAX_READ_CHARS = 24_000;
 export const readToolResultSchema = z.strictObject({
   resultId: z.string().trim().min(1).max(120).describe('Overflow result ID returned by a previous tool call.'),
   offset: z.number().int().min(0).max(MAX_CACHED_RESULT_CHARS).optional().describe('Character offset (default 0).'),
-  maxChars: z.number().int().min(500).max(MAX_READ_CHARS).optional().describe('Max characters to return (default 12000, max 24000).'),
+  maxChars: z
+    .number()
+    .int()
+    .min(500)
+    .max(MAX_READ_CHARS)
+    .optional()
+    .describe('Max characters to return (default 12000, max 24000).'),
 });
 
 export const READ_TOOL_RESULT_SPEC: BuiltinToolSpec = defineBuiltinTool({
   name: 'read_tool_result',
   domain: 'meta',
-  description: 'Read paginated slices from a large tool output that exceeded the inline context budget and was cached for this run.',
-  guidance: 'Use read_tool_result when a previous tool returned overflowTruncated=true with a resultId. Advance offset using nextOffset until hasMore is false.',
+  description:
+    'Read paginated slices from a large tool output that exceeded the inline context budget and was cached for this run.',
+  guidance:
+    'Use read_tool_result when a previous tool returned overflowTruncated=true with a resultId. Advance offset using nextOffset until hasMore is false.',
   searchAlias: 'read tool result overflow pagination cache large output',
   schema: readToolResultSchema,
   annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
@@ -69,7 +77,10 @@ function serializeForSpill(result: unknown): string {
     if (typeof record.tree === 'string' && Buffer.byteLength(record.tree, 'utf8') > TOOL_RESULT_OVERFLOW_BYTES * 0.7) {
       return record.tree;
     }
-    if (typeof record.content === 'string' && Buffer.byteLength(record.content, 'utf8') > TOOL_RESULT_OVERFLOW_BYTES * 0.7) {
+    if (
+      typeof record.content === 'string' &&
+      Buffer.byteLength(record.content, 'utf8') > TOOL_RESULT_OVERFLOW_BYTES * 0.7
+    ) {
       return record.content;
     }
   }

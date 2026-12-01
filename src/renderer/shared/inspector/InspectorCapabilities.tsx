@@ -50,7 +50,11 @@ export function InspectorCapabilities(props: {
   const remote = useRemoteContext();
   const localOnly = () => (remote.isRemote() ? undefined : {});
   const servers = createHostQuery<McpServer[]>('tools.list', () => ({}), true);
-  const optOuts = createHostQuery<Array<{ executor: ObjectRef; serverId: string }>>('tools.listOptOuts', () => ({}), true);
+  const optOuts = createHostQuery<Array<{ executor: ObjectRef; serverId: string }>>(
+    'tools.listOptOuts',
+    () => ({}),
+    true,
+  );
   const grants = createHostQuery<Grant[]>('grants.list', localOnly, true);
   const skills = createHostQuery<Skill[]>('skills.list', () => ({}), true);
   const browser = createHostQuery<BrowserSettingsState>('browser.settings', localOnly, true);
@@ -59,11 +63,13 @@ export function InspectorCapabilities(props: {
   const [busyKey, setBusyKey] = createSignal('');
   const [error, setError] = createSignal<unknown>();
 
-  const readyServers = () => (servers.data() ?? []).filter((server) => server.enabled && server.status === 'ready' && server.tools.length > 0);
+  const readyServers = () =>
+    (servers.data() ?? []).filter((server) => server.enabled && server.status === 'ready' && server.tools.length > 0);
   const enabledSkills = () => (skills.data() ?? []).filter((skill) => skill.enabled && skill.status === 'ready');
-  const boundChannels = () => props.executor.kind === 'bot'
-    ? (channels.data() ?? []).filter((item) => item.enabled && item.defaultBotId === props.executor.id)
-    : [];
+  const boundChannels = () =>
+    props.executor.kind === 'bot'
+      ? (channels.data() ?? []).filter((item) => item.enabled && item.defaultBotId === props.executor.id)
+      : [];
 
   const browserEnabledGlobally = () => browser.data()?.enabled !== false;
   const namedProfiles = () => (browser.data()?.profiles ?? []).filter((profile) => !profile.isDefault);
@@ -72,8 +78,10 @@ export function InspectorCapabilities(props: {
 
   function isComputerBound() {
     return (grants.data() ?? []).some(
-      (grant) => grant.executor.kind === props.executor.kind && grant.executor.id === props.executor.id
-        && (grant.toolName === 'computer_use:*' || grant.toolName.startsWith('cua_')),
+      (grant) =>
+        grant.executor.kind === props.executor.kind &&
+        grant.executor.id === props.executor.id &&
+        (grant.toolName === 'computer_use:*' || grant.toolName.startsWith('cua_')),
     );
   }
 
@@ -170,72 +178,84 @@ export function InspectorCapabilities(props: {
     <section class="detail-section">
       <div class="inspector-section-head">
         <h3>{tr('Apps & skills', '应用与技能')}</h3>
-        <a class="text-link" href={href('settings/mcp')}>{tr('Manage', '管理')}</a>
+        <a class="text-link" href={href('settings/mcp')}>
+          {tr('Manage', '管理')}
+        </a>
       </div>
       <ErrorNotice error={error()} />
       <div class="inspector-group">
         <Show when={props.onToggleShell}>
           <RemoteLockBox locked={remote.isRemote() && props.allowShell !== true}>
-          <div class="inspector-group-row">
-            <span class="inspector-group-label">
-              <Icon name="terminal" />
-              <span>{tr('Controlled Shell', '受控 Shell 命令')}</span>
-            </span>
-            <SwitchControl
-              label={tr('Controlled Shell', '受控 Shell 命令')}
-              checked={props.allowShell === true}
-              disabled={props.archived || props.hasWorkspace === false}
-              onChange={(checked) => props.onToggleShell?.(checked)}
-            />
-          </div>
+            <div class="inspector-group-row">
+              <span class="inspector-group-label">
+                <Icon name="terminal" />
+                <span>{tr('Controlled Shell', '受控 Shell 命令')}</span>
+              </span>
+              <SwitchControl
+                label={tr('Controlled Shell', '受控 Shell 命令')}
+                checked={props.allowShell === true}
+                disabled={props.archived || props.hasWorkspace === false}
+                onChange={(checked) => props.onToggleShell?.(checked)}
+              />
+            </div>
           </RemoteLockBox>
         </Show>
 
         {/* Built-in Browser: always visible in BOT and Flow inspectors */}
         <RemoteLockBox>
-        <div class="inspector-group-row inspector-browser-row">
-          <span class="inspector-group-label">
-            <Icon name="globe" />
-            <span>{tr('Browser', '浏览器')}</span>
-          </span>
-          <Show
-            when={browserEnabledGlobally()}
-            fallback={
-              <a class="text-link inspector-browser-off-link" href={href('settings/mcp/local')}>
-                {tr('Enable', '前往开启')}
-              </a>
-            }
-          >
-            <div class="inspector-browser-controls">
-              <select
-                class="inspector-browser-select"
-                aria-label={tr('Browser Profile', '浏览器档案')}
-                value={namedProfiles().length >= 0 ? currentBindingValue() : 'default'}
-                disabled={props.archived || busyKey() === 'browser'}
-                onChange={(event) => void changeBrowserProfile(event.currentTarget.value)}
-              >
-                <option value="default" selected={currentBindingValue() === 'default'}>{tr('Default Profile', '默认档案')}</option>
-                <option value="own" selected={currentBindingValue() === 'own'}>{tr('Own Profile', '独立档案')}</option>
-                <For each={namedProfiles()}>{(profile) => (
-                  <option value={`named:${profile.id}`} selected={currentBindingValue() === `named:${profile.id}`}>{profile.name}</option>
-                )}</For>
-                <option value="disabled" selected={currentBindingValue() === 'disabled'}>{tr('Off', '关闭')}</option>
-              </select>
-              <Show when={browserActiveForExecutor()}>
-                <button
-                  type="button"
-                  class="icon-button inspector-browser-open"
-                  title={tr('Open browser window', '打开浏览器窗口')}
-                  aria-label={tr('Open browser window', '打开浏览器窗口')}
-                  disabled={busyKey() === 'browser-open'}
-                  onClick={() => void openBrowserWindow()}
+          <div class="inspector-group-row inspector-browser-row">
+            <span class="inspector-group-label">
+              <Icon name="globe" />
+              <span>{tr('Browser', '浏览器')}</span>
+            </span>
+            <Show
+              when={browserEnabledGlobally()}
+              fallback={
+                <a class="text-link inspector-browser-off-link" href={href('settings/mcp/local')}>
+                  {tr('Enable', '前往开启')}
+                </a>
+              }
+            >
+              <div class="inspector-browser-controls">
+                <select
+                  class="inspector-browser-select"
+                  aria-label={tr('Browser Profile', '浏览器档案')}
+                  value={namedProfiles().length >= 0 ? currentBindingValue() : 'default'}
+                  disabled={props.archived || busyKey() === 'browser'}
+                  onChange={(event) => void changeBrowserProfile(event.currentTarget.value)}
                 >
-                  <Icon name="eye" />
-                </button>
-              </Show>
-            </div>
-          </Show>
-        </div>
+                  <option value="default" selected={currentBindingValue() === 'default'}>
+                    {tr('Default Profile', '默认档案')}
+                  </option>
+                  <option value="own" selected={currentBindingValue() === 'own'}>
+                    {tr('Own Profile', '独立档案')}
+                  </option>
+                  <For each={namedProfiles()}>
+                    {(profile) => (
+                      <option value={`named:${profile.id}`} selected={currentBindingValue() === `named:${profile.id}`}>
+                        {profile.name}
+                      </option>
+                    )}
+                  </For>
+                  <option value="disabled" selected={currentBindingValue() === 'disabled'}>
+                    {tr('Off', '关闭')}
+                  </option>
+                </select>
+                <Show when={browserActiveForExecutor()}>
+                  <button
+                    type="button"
+                    class="icon-button inspector-browser-open"
+                    title={tr('Open browser window', '打开浏览器窗口')}
+                    aria-label={tr('Open browser window', '打开浏览器窗口')}
+                    disabled={busyKey() === 'browser-open'}
+                    onClick={() => void openBrowserWindow()}
+                  >
+                    <Icon name="eye" />
+                  </button>
+                </Show>
+              </div>
+            </Show>
+          </div>
         </RemoteLockBox>
 
         <Show when={computer.data()?.enabled}>
@@ -253,49 +273,60 @@ export function InspectorCapabilities(props: {
           </div>
         </Show>
 
-        <For each={readyServers()}>{(server) => (
-          <div class="inspector-group-row">
-            <span class="inspector-group-label">
-              <Icon name="plug" />
-              <span class="live-wrap">{server.name}</span>
-            </span>
-            <SwitchControl
-              label={server.name}
-              checked={isServerBound(server)}
-              disabled={props.archived || busyKey() === `app:${server.id}`}
-              onChange={(checked) => void toggleServer(server, checked)}
-            />
-          </div>
-        )}</For>
+        <For each={readyServers()}>
+          {(server) => (
+            <div class="inspector-group-row">
+              <span class="inspector-group-label">
+                <Icon name="plug" />
+                <span class="live-wrap">{server.name}</span>
+              </span>
+              <SwitchControl
+                label={server.name}
+                checked={isServerBound(server)}
+                disabled={props.archived || busyKey() === `app:${server.id}`}
+                onChange={(checked) => void toggleServer(server, checked)}
+              />
+            </div>
+          )}
+        </For>
 
-        <For each={enabledSkills()}>{(skill) => (
-          <div class="inspector-group-row">
-            <span class="inspector-group-label">
-              <Icon name="sparkles" />
-              <span class="live-wrap">{skill.name}</span>
-            </span>
-            <SwitchControl
-              label={skill.name}
-              checked={isSkillBound(skill)}
-              disabled={props.archived || busyKey() === `skill:${skill.id}`}
-              onChange={(checked) => void toggleSkill(skill, checked)}
-            />
-          </div>
-        )}</For>
+        <For each={enabledSkills()}>
+          {(skill) => (
+            <div class="inspector-group-row">
+              <span class="inspector-group-label">
+                <Icon name="sparkles" />
+                <span class="live-wrap">{skill.name}</span>
+              </span>
+              <SwitchControl
+                label={skill.name}
+                checked={isSkillBound(skill)}
+                disabled={props.archived || busyKey() === `skill:${skill.id}`}
+                onChange={(checked) => void toggleSkill(skill, checked)}
+              />
+            </div>
+          )}
+        </For>
 
-        <For each={boundChannels()}>{(channel) => (
-          <a class="inspector-group-row" href={href('settings/channels')}>
-            <span class="inspector-group-label">
-              <Icon name="chat" />
-              <span class="live-wrap">{channel.name}</span>
-            </span>
-            <span class="muted">{channel.status === 'connected' ? tr('Connected', '已连接') : tr('Channel', '渠道')}</span>
-          </a>
-        )}</For>
+        <For each={boundChannels()}>
+          {(channel) => (
+            <a class="inspector-group-row" href={href('settings/channels')}>
+              <span class="inspector-group-label">
+                <Icon name="chat" />
+                <span class="live-wrap">{channel.name}</span>
+              </span>
+              <span class="muted">
+                {channel.status === 'connected' ? tr('Connected', '已连接') : tr('Channel', '渠道')}
+              </span>
+            </a>
+          )}
+        </For>
 
         <Show when={!readyServers().length && !enabledSkills().length && !boundChannels().length}>
           <a class="inspector-group-row" href={href('settings/mcp')}>
-            <span class="inspector-group-label"><Icon name="plug" />{tr('Connect an app', '接入应用')}</span>
+            <span class="inspector-group-label">
+              <Icon name="plug" />
+              {tr('Connect an app', '接入应用')}
+            </span>
             <Icon name="next" />
           </a>
         </Show>

@@ -141,7 +141,7 @@ export const oauthAllowedHosts = new Set<string>([
   'claude.ai',
   'console.anthropic.com',
   'accounts.google.com',
-  ...Object.values(providerOAuthDescriptors).flatMap(item => item.allowedAuthHosts),
+  ...Object.values(providerOAuthDescriptors).flatMap((item) => item.allowedAuthHosts),
 ]);
 
 export type OAuthSessionStatus = {

@@ -83,17 +83,12 @@ export async function downloadAndInstallVerifiedApk(
   const updatesDir = `${cacheDir.endsWith('/') ? cacheDir : `${cacheDir}/`}tidehand-updates/`;
   await FileSystem.makeDirectoryAsync(updatesDir, { intermediates: true }).catch(() => {});
 
-  const downloadResumable = FileSystem.createDownloadResumable(
-    manifest.apkUrl,
-    targetUri,
-    {},
-    (progress) => {
-      if (progress.totalBytesExpectedToWrite > 0) {
-        const pct = Math.min(100, Math.round((progress.totalBytesWritten / progress.totalBytesExpectedToWrite) * 100));
-        onProgress?.(pct);
-      }
-    },
-  );
+  const downloadResumable = FileSystem.createDownloadResumable(manifest.apkUrl, targetUri, {}, (progress) => {
+    if (progress.totalBytesExpectedToWrite > 0) {
+      const pct = Math.min(100, Math.round((progress.totalBytesWritten / progress.totalBytesExpectedToWrite) * 100));
+      onProgress?.(pct);
+    }
+  });
 
   const result = await downloadResumable.downloadAsync();
   if (!result || result.status < 200 || result.status >= 300) {

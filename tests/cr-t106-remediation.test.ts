@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { zipSync, strToU8 } from 'fflate';
-import { HostError, type Data, type Execution, type Item, type Run } from '../src/shared/host';
+import { HostError, type Execution, type Run } from '../src/shared/host';
 import { openWorkspace } from '../src/main/storage/sqlite';
 import { createRuntime } from '../src/main/runtime/runs';
 import { createRemoteAclEnforcer, createRemoteAclStore } from '../src/main/remote/acl';
@@ -29,10 +29,14 @@ test('P0-1: detached async child runs survive parent exit and cancellation while
   try {
     const runtime = createRuntime(store);
     let releaseParent!: () => void;
-    const parentGate = new Promise<void>(resolve => { releaseParent = resolve; });
+    const parentGate = new Promise<void>((resolve) => {
+      releaseParent = resolve;
+    });
     let childStarted = false;
     let releaseChild!: () => void;
-    const childGate = new Promise<void>(resolve => { releaseChild = resolve; });
+    const childGate = new Promise<void>((resolve) => {
+      releaseChild = resolve;
+    });
 
     runtime.configure(
       {
@@ -72,7 +76,7 @@ test('P0-1: detached async child runs survive parent exit and cancellation while
     });
 
     // Pause runtime so newly queued child stays queued until parent finishes.
-    await new Promise(r => setTimeout(r, 20));
+    await new Promise((r) => setTimeout(r, 20));
     runtime.pause();
 
     const detachedChild = runtime.runs.start({
@@ -101,7 +105,7 @@ test('P0-1: detached async child runs survive parent exit and cancellation while
 
     // Resume pump: attached child must be cancelled because parent exited; detached child must run!
     runtime.resume();
-    await new Promise(r => setTimeout(r, 40));
+    await new Promise((r) => setTimeout(r, 40));
     const settledAttached = await runtime.runs.wait(attachedChild.id);
     assert.equal(settledAttached.status, 'cancelled');
     assert.equal(childStarted, true);
@@ -379,7 +383,9 @@ test('P1-3: Non-schedule runs re-enter wait cleanly under lease contention while
     const runtime = createRuntime(store);
     const leasePath = join(dir, 'shared.txt');
     let releaseFirst!: () => void;
-    const firstGate = new Promise<void>(resolve => { releaseFirst = resolve; });
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
 
     runtime.configure(
       {
@@ -396,7 +402,7 @@ test('P1-3: Non-schedule runs re-enter wait cleanly under lease contention while
           if (exec.run.request.requestId === 'lease-1') {
             await firstGate;
           } else {
-            await new Promise(r => setTimeout(r, 15));
+            await new Promise((r) => setTimeout(r, 15));
           }
           return { text: exec.run.request.requestId };
         },
@@ -410,7 +416,7 @@ test('P1-3: Non-schedule runs re-enter wait cleanly under lease contention while
       executor: { kind: 'bot', id: 'b1' },
       target: { sessionId: 's1' },
     });
-    await new Promise(r => setTimeout(r, 25));
+    await new Promise((r) => setTimeout(r, 25));
 
     const r2 = runtime.runs.start({
       requestId: 'lease-2',
@@ -474,7 +480,9 @@ test('P1-5: Non-owner remote.botCreate rolls back newly created BOT when ACL gra
       store,
       aclStore: failingAclStore,
       isEnabled: () => true,
-      listDevices: () => [{ id: 'dev-c', name: 'Phone', platform: 'ios', pairedAt: Date.now(), principalId: member.id }],
+      listDevices: () => [
+        { id: 'dev-c', name: 'Phone', platform: 'ios', pairedAt: Date.now(), principalId: member.id },
+      ],
       getHostIdentity: async () => ({ hostId: 'h1', hostName: 'Mac' }),
       getActiveRunCount: () => 0,
       invokeHostAction: async (action, input) => {
@@ -579,8 +587,12 @@ test('P2-2: ssh_exec expands leading tilde in identityFile and injects & cleans 
     const secretMap = new Map<string, string>();
     const vault = createVault(store, {
       get: async (ref) => secretMap.get(ref),
-      set: async (ref, val) => { secretMap.set(ref, val); },
-      remove: async (ref) => { secretMap.delete(ref); },
+      set: async (ref, val) => {
+        secretMap.set(ref, val);
+      },
+      remove: async (ref) => {
+        secretMap.delete(ref);
+      },
     });
 
     await vault.handlers['vault.set']({
@@ -607,7 +619,13 @@ test('P2-2: ssh_exec expands leading tilde in identityFile and injects & cleans 
       execution: fakeExec,
       activeGrants: [],
       name: 'ssh_manage_host',
-      input: { action: 'add', alias: 'prod-box', host: '203.0.113.10', username: 'deploy', vaultSecretName: 'prod_ssh_key' },
+      input: {
+        action: 'add',
+        alias: 'prod-box',
+        host: '203.0.113.10',
+        username: 'deploy',
+        vaultSecretName: 'prod_ssh_key',
+      },
       intent: () => {},
       nonOwnerRun: false,
       capabilities: { ssh: true },
@@ -651,7 +669,13 @@ test('P2-2: ssh_exec expands leading tilde in identityFile and injects & cleans 
       execution: fakeExec,
       activeGrants: [],
       name: 'ssh_manage_host',
-      input: { action: 'add', alias: 'bad-box', host: '203.0.113.11', username: 'deploy', vaultSecretName: 'bad_ssh_pass' },
+      input: {
+        action: 'add',
+        alias: 'bad-box',
+        host: '203.0.113.11',
+        username: 'deploy',
+        vaultSecretName: 'bad_ssh_pass',
+      },
       intent: () => {},
       nonOwnerRun: false,
       capabilities: { ssh: true },
@@ -694,7 +718,12 @@ test('P2-1: runs.list supports botId/sessionId filtering directly on SQLite stor
       lastSeq: 1,
       createdAt: 1000,
       text: 'a',
-      request: { requestId: 'q1', trigger: 'bot_message', executor: { kind: 'bot', id: 'bot-1' }, target: { sessionId: 's1' } },
+      request: {
+        requestId: 'q1',
+        trigger: 'bot_message',
+        executor: { kind: 'bot', id: 'bot-1' },
+        target: { sessionId: 's1' },
+      },
     });
     store.put('runs', {
       id: 'r2',
@@ -702,7 +731,12 @@ test('P2-1: runs.list supports botId/sessionId filtering directly on SQLite stor
       lastSeq: 1,
       createdAt: 2000,
       text: 'b',
-      request: { requestId: 'q2', trigger: 'bot_message', executor: { kind: 'bot', id: 'bot-2' }, target: { sessionId: 's2' } },
+      request: {
+        requestId: 'q2',
+        trigger: 'bot_message',
+        executor: { kind: 'bot', id: 'bot-2' },
+        target: { sessionId: 's2' },
+      },
     });
     const list1 = runtime.handlers['runs.list']({ botId: 'bot-1' }) as Run[];
     assert.equal(list1.length, 1);

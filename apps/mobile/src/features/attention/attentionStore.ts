@@ -27,7 +27,8 @@ export interface A2uiSurfaceActionInput {
   requestId?: string;
 }
 
-const HIGH_RISK_RE = /(?:delete|remove|rm|exec|shell|bash|terminal|write|overwrite|patch|deploy|publish|transfer|pay|sudo|outside_workspace)/i;
+const HIGH_RISK_RE =
+  /(?:delete|remove|rm|exec|shell|bash|terminal|write|overwrite|patch|deploy|publish|transfer|pay|sudo|outside_workspace)/i;
 
 /** Strict zero-egress CSP matching Mac desktop `artifact-sandbox.ts` (M10 §3). */
 export const MOBILE_ARTIFACT_CSP =

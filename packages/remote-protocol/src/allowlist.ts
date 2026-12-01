@@ -239,10 +239,7 @@ export const REMOTE_DENIED_DESKTOP_ACTIONS = [
 
 export const REMOTE_READ_ACTION_SET: ReadonlySet<string> = new Set(REMOTE_READ_ACTIONS);
 export const REMOTE_WRITE_ACTION_SET: ReadonlySet<string> = new Set(REMOTE_WRITE_ACTIONS);
-export const REMOTE_ACTION_ALLOWLIST: ReadonlySet<string> = new Set([
-  ...REMOTE_READ_ACTIONS,
-  ...REMOTE_WRITE_ACTIONS,
-]);
+export const REMOTE_ACTION_ALLOWLIST: ReadonlySet<string> = new Set([...REMOTE_READ_ACTIONS, ...REMOTE_WRITE_ACTIONS]);
 
 /** Read-only list actions eligible for per-device single-flight coalescing. */
 export const COALESCABLE_READ_ACTIONS: ReadonlySet<string> = new Set([
@@ -307,10 +304,7 @@ export function getRemoteActionKind(
   return 'denied';
 }
 
-export function isRemoteActionAllowed(
-  action: string,
-  enabledCapabilities?: ReadonlySet<string>,
-): boolean {
+export function isRemoteActionAllowed(action: string, enabledCapabilities?: ReadonlySet<string>): boolean {
   return getRemoteActionKind(action, enabledCapabilities) !== 'denied';
 }
 

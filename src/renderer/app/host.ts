@@ -16,7 +16,10 @@ export function desktopBridge() {
 }
 
 export class HostFailure extends Error {
-  constructor(readonly code: string, readonly details?: Data) {
+  constructor(
+    readonly code: string,
+    readonly details?: Data,
+  ) {
     super(code);
   }
 }
@@ -148,5 +151,11 @@ export function requestId() {
 }
 
 export const activeRunStatuses = new Set([
-  'queued', 'preparing', 'dispatching', 'running', 'waiting_input', 'waiting_approval', 'cancelling',
+  'queued',
+  'preparing',
+  'dispatching',
+  'running',
+  'waiting_input',
+  'waiting_approval',
+  'cancelling',
 ]);

@@ -47,9 +47,7 @@ export interface SelectBestTransportParams {
  *   before racing Relay concurrently; otherwise dials Relay immediately.
  * - First transport to establish wins; losing attempts are aborted/closed cleanly.
  */
-export async function selectBestTransport(
-  params: SelectBestTransportParams,
-): Promise<RouteSelectionResult> {
+export async function selectBestTransport(params: SelectBestTransportParams): Promise<RouteSelectionResult> {
   const now = params.now ?? Date.now;
   const startedAt = now();
   const lanTimeoutMs = Math.max(50, params.lanTimeoutMs ?? DEFAULT_LAN_PROBE_TIMEOUT_MS);

@@ -14,8 +14,15 @@ import type { RuntimeAsset } from './assets';
 const execute = promisify(execFile);
 const shellPaths = ['/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin'];
 export const piRpcArguments = [
-  '--mode', 'rpc', '--no-extensions', '--no-builtin-tools', '--no-skills',
-  '--no-prompt-templates', '--no-context-files', '--no-mcp', '--offline',
+  '--mode',
+  'rpc',
+  '--no-extensions',
+  '--no-builtin-tools',
+  '--no-skills',
+  '--no-prompt-templates',
+  '--no-context-files',
+  '--no-mcp',
+  '--offline',
 ];
 
 export async function fileDigest(file: string) {
@@ -43,7 +50,7 @@ async function hasArm64(executable: string) {
     const swapped = magic === 0xbebafeca || magic === 0xbfbafeca;
     if (!swapped && magic !== 0xcafebabe && magic !== 0xcafebabf) return false;
     const stride = magic === 0xcafebabf || magic === 0xbfbafeca ? 32 : 20;
-    const uint = (offset: number) => swapped ? header.readUInt32LE(offset) : header.readUInt32BE(offset);
+    const uint = (offset: number) => (swapped ? header.readUInt32LE(offset) : header.readUInt32BE(offset));
     const count = uint(4);
     if (8 + count * stride > bytesRead) return false;
     for (let index = 0; index < count; index++) {
@@ -58,11 +65,12 @@ async function hasArm64(executable: string) {
 async function verifyNative(executable: string, signal: AbortSignal, team?: string) {
   await regularExecutable(executable);
   const options = { timeout: 10_000, signal, env: { PATH: '/usr/bin:/bin' } };
-  if (!await hasArm64(executable)) throw new HostError('MODEL_RUNTIME_INCOMPATIBLE');
+  if (!(await hasArm64(executable))) throw new HostError('MODEL_RUNTIME_INCOMPATIBLE');
   await execute('/usr/bin/codesign', ['--verify', '--strict', executable], options);
   if (team) {
     const { stderr } = await execute('/usr/bin/codesign', ['-dv', '--verbose=2', executable], options);
-    if (!stderr.split('\n').includes('TeamIdentifier=' + team)) throw new HostError('MODEL_RUNTIME_VERIFICATION_FAILED');
+    if (!stderr.split('\n').includes('TeamIdentifier=' + team))
+      throw new HostError('MODEL_RUNTIME_VERIFICATION_FAILED');
   }
 }
 
@@ -73,83 +81,111 @@ async function verifyCodexLayout(executable: string, asset: RuntimeAsset, strict
   if (metadata.version !== asset.version || metadata.entrypoint !== 'bin/codex') {
     throw new HostError('MODEL_RUNTIME_INCOMPATIBLE');
   }
-  await Promise.all(required.map(async ([path, hash]) => {
-    const file = join(root, path);
-    await regularExecutable(file);
-    if (await fileDigest(file) !== hash) throw new HostError('MODEL_RUNTIME_VERIFICATION_FAILED');
-  }));
+  await Promise.all(
+    required.map(async ([path, hash]) => {
+      const file = join(root, path);
+      await regularExecutable(file);
+      if ((await fileDigest(file)) !== hash) throw new HostError('MODEL_RUNTIME_VERIFICATION_FAILED');
+    }),
+  );
 }
 
 export async function probeRuntime(
-  kind: ManagedRuntime, executable: string, asset: RuntimeAsset, processes: ChildProcesses,
-  signal: AbortSignal, managed: boolean,
+  kind: ManagedRuntime,
+  executable: string,
+  asset: RuntimeAsset,
+  processes: ChildProcesses,
+  signal: AbortSignal,
+  managed: boolean,
 ) {
   signal.throwIfAborted();
   await verifyNative(executable, signal, asset.team);
   if (kind === 'codex') {
     await verifyCodexLayout(executable, asset, managed);
   } else if (kind === 'antigravity' || kind === 'opencode') {
-    if (await fileDigest(executable) !== asset.executables[asset.entry]) throw new HostError('MODEL_RUNTIME_INCOMPATIBLE');
+    if ((await fileDigest(executable)) !== asset.executables[asset.entry])
+      throw new HostError('MODEL_RUNTIME_INCOMPATIBLE');
   } else {
-    if (await fileDigest(executable) !== asset.executables[asset.entry]) throw new HostError('MODEL_RUNTIME_INCOMPATIBLE');
+    if ((await fileDigest(executable)) !== asset.executables[asset.entry])
+      throw new HostError('MODEL_RUNTIME_INCOMPATIBLE');
     const assets = await lstat(join(dirname(executable), 'assets'));
     if (!assets.isDirectory()) throw new HostError('MODEL_RUNTIME_INCOMPATIBLE');
   }
 
-  await workspace(async dir => {
+  await workspace(async (dir) => {
     const profile = join(dir, kind);
     await mkdir(profile, { mode: 0o700 });
-    const env = processEnv(dir, executable, kind === 'codex'
-      ? { CODEX_HOME: profile }
-      : kind === 'antigravity'
-        ? { AGY_CLI_DISABLE_AUTO_UPDATE: 'true', GEMINI_HOME: profile }
-        : kind === 'opencode'
-          ? {
-              OPENCODE_DISABLE_AUTOUPDATE: 'true',
-              OPENCODE_DISABLE_PROJECT_CONFIG: 'true',
-              OPENCODE_DISABLE_PLUGINS: 'true',
-              OPENCODE_DISABLE_EXTERNAL_SKILLS: 'true',
-              OPENCODE_DISABLE_MODELS_FETCH: '1',
-              XDG_CONFIG_HOME: join(profile, 'config'),
-              XDG_DATA_HOME: join(profile, 'data'),
-              XDG_CACHE_HOME: join(profile, 'cache'),
-            }
-          : { PI_CODING_AGENT_DIR: profile });
+    const env = processEnv(
+      dir,
+      executable,
+      kind === 'codex'
+        ? { CODEX_HOME: profile }
+        : kind === 'antigravity'
+          ? { AGY_CLI_DISABLE_AUTO_UPDATE: 'true', GEMINI_HOME: profile }
+          : kind === 'opencode'
+            ? {
+                OPENCODE_DISABLE_AUTOUPDATE: 'true',
+                OPENCODE_DISABLE_PROJECT_CONFIG: 'true',
+                OPENCODE_DISABLE_PLUGINS: 'true',
+                OPENCODE_DISABLE_EXTERNAL_SKILLS: 'true',
+                OPENCODE_DISABLE_MODELS_FETCH: '1',
+                XDG_CONFIG_HOME: join(profile, 'config'),
+                XDG_DATA_HOME: join(profile, 'data'),
+                XDG_CACHE_HOME: join(profile, 'cache'),
+              }
+            : { PI_CODING_AGENT_DIR: profile },
+    );
     const cwd = join(dir, 'work');
     const { stdout } = await execute(executable, ['--version'], {
-      cwd, env, signal, timeout: kind === 'antigravity' || kind === 'opencode' ? 30_000 : 8_000,
+      cwd,
+      env,
+      signal,
+      timeout: kind === 'antigravity' || kind === 'opencode' ? 30_000 : 8_000,
     });
     const trimmedVersion = stdout.trim();
-    const versionMatches = kind === 'codex'
-      ? trimmedVersion === 'codex-cli ' + asset.version
-      : kind === 'opencode'
-        ? trimmedVersion === asset.version || trimmedVersion.endsWith(' ' + asset.version)
-        : trimmedVersion === asset.version;
+    const versionMatches =
+      kind === 'codex'
+        ? trimmedVersion === 'codex-cli ' + asset.version
+        : kind === 'opencode'
+          ? trimmedVersion === asset.version || trimmedVersion.endsWith(' ' + asset.version)
+          : trimmedVersion === asset.version;
     if (!versionMatches) throw new HostError('MODEL_RUNTIME_INCOMPATIBLE');
     signal.throwIfAborted();
-    const args = kind === 'codex'
-      ? ['app-server']
-      : kind === 'antigravity'
-        ? ['acp', `--gemini-dir=${profile}`, '--app-data-dir=antigravity-acp']
-        : kind === 'opencode'
-          ? ['acp']
-          : [...piRpcArguments, '--no-session'];
+    const args =
+      kind === 'codex'
+        ? ['app-server']
+        : kind === 'antigravity'
+          ? ['acp', `--gemini-dir=${profile}`, '--app-data-dir=antigravity-acp']
+          : kind === 'opencode'
+            ? ['acp']
+            : [...piRpcArguments, '--no-session'];
     const client = new ProtocolClient(processes.start(executable, args, cwd, env), kind === 'pi' ? 'pi' : 'jsonrpc');
     const abort = () => client.close();
     signal.addEventListener('abort', abort, { once: true });
     try {
       if (kind === 'codex') {
-        await client.call('initialize', { clientInfo: { name: 'tidehand-probe', version: '0.1.0' },
-          capabilities: { experimentalApi: true } }, 8_000);
+        await client.call(
+          'initialize',
+          { clientInfo: { name: 'tidehand-probe', version: '0.1.0' }, capabilities: { experimentalApi: true } },
+          8_000,
+        );
         client.tell('initialized');
-        const thread = await client.call('thread/start', { cwd, ephemeral: true, ...codexThreadPermissions(cwd) }, 8_000);
+        const thread = await client.call(
+          'thread/start',
+          { cwd, ephemeral: true, ...codexThreadPermissions(cwd) },
+          8_000,
+        );
         assertCodexThreadPermissions(thread);
       } else if (kind === 'antigravity' || kind === 'opencode') {
-        const hello = await client.call('initialize', {
-          protocolVersion: 1,
-          clientInfo: { name: 'tidehand-probe', version: '0.1.0' },
-          clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
-        }, 15_000);
+        const hello = await client.call(
+          'initialize',
+          {
+            protocolVersion: 1,
+            clientInfo: { name: 'tidehand-probe', version: '0.1.0' },
+            clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
+          },
+          15_000,
+        );
         if (hello.protocolVersion !== 1) throw new HostError('MODEL_RUNTIME_INCOMPATIBLE');
       } else {
         await client.call('get_state', {}, 8_000);
@@ -167,16 +203,28 @@ export async function loginPaths() {
   if (process.platform === 'darwin') {
     try {
       const { stdout } = await execute('/bin/zsh', ['-lc', 'printf "\\nTIDEHAND_PATH=%s\\n" "$PATH"'], {
-        timeout: 1_500, maxBuffer: 64 * 1024, cwd: homedir(),
+        timeout: 1_500,
+        maxBuffer: 64 * 1024,
+        cwd: homedir(),
         env: { HOME: homedir(), USER: process.env.USER, PATH: [...shellPaths, inherited].join(':') },
       });
-      inherited += ':' + (stdout.split('\n').findLast(line => line.startsWith('TIDEHAND_PATH='))?.slice(14) ?? '');
+      inherited +=
+        ':' +
+        (stdout
+          .split('\n')
+          .findLast((line) => line.startsWith('TIDEHAND_PATH='))
+          ?.slice(14) ?? '');
     } catch {
       // GUI launches can still use the standard locations when shell setup fails.
     }
   }
-  return [...new Set([...shellPaths, join(homedir(), '.local', 'bin'), ...inherited.split(':')]
-    .filter(path => isAbsolute(path) && !path.includes('\0')))];
+  return [
+    ...new Set(
+      [...shellPaths, join(homedir(), '.local', 'bin'), ...inherited.split(':')].filter(
+        (path) => isAbsolute(path) && !path.includes('\0'),
+      ),
+    ),
+  ];
 }
 
 function inside(parent: string, child: string) {
@@ -188,24 +236,42 @@ export async function localCandidates(kind: ManagedRuntime, paths: string[]) {
   const candidates = new Set<string>();
   const home = homedir();
   const names = kind === 'antigravity' ? ['antigravity', 'agy'] : [kind];
-  const searchDirs = kind === 'antigravity'
-    ? [join(home, '.gemini', 'antigravity-cli', 'bin'), ...paths]
-    : kind === 'opencode'
-      ? [join(home, '.opencode', 'bin'), ...paths]
-      : paths;
+  const searchDirs =
+    kind === 'antigravity'
+      ? [join(home, '.gemini', 'antigravity-cli', 'bin'), ...paths]
+      : kind === 'opencode'
+        ? [join(home, '.opencode', 'bin'), ...paths]
+        : paths;
   for (const directory of searchDirs) {
     for (const binaryName of names) {
       try {
         const resolved = await realpath(join(directory, binaryName));
         const underHome = inside(home, resolved);
-        if (underHome && (inside(join(home, 'Documents'), resolved) || inside(join(home, 'Downloads'), resolved)
-          || inside(join(home, 'Desktop'), resolved))) continue;
-        if (!underHome && !['/usr/local', '/opt/homebrew', '/usr/bin', '/bin'].some(root => inside(root, resolved))) continue;
+        if (
+          underHome &&
+          (inside(join(home, 'Documents'), resolved) ||
+            inside(join(home, 'Downloads'), resolved) ||
+            inside(join(home, 'Desktop'), resolved))
+        )
+          continue;
+        if (!underHome && !['/usr/local', '/opt/homebrew', '/usr/bin', '/bin'].some((root) => inside(root, resolved)))
+          continue;
         const parent = await stat(dirname(resolved));
         if ((parent.mode & 0o022) !== 0) continue;
         if (kind === 'codex' && basename(resolved) === 'codex.js') {
-          candidates.add(resolve(dirname(resolved), '..', 'node_modules', '@openai', 'codex-darwin-arm64',
-            'vendor', 'aarch64-apple-darwin', 'bin', 'codex'));
+          candidates.add(
+            resolve(
+              dirname(resolved),
+              '..',
+              'node_modules',
+              '@openai',
+              'codex-darwin-arm64',
+              'vendor',
+              'aarch64-apple-darwin',
+              'bin',
+              'codex',
+            ),
+          );
         } else {
           candidates.add(resolved);
         }

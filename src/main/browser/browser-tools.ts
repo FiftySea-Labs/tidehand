@@ -54,7 +54,10 @@ export const browserTabsSchema = z.strictObject({
 });
 
 export const browserDialogSchema = z.strictObject({
-  action: z.enum(['status', 'configure']).optional().describe('Inspect recent auto-dismissed dialogs or set next dialog policy.'),
+  action: z
+    .enum(['status', 'configure'])
+    .optional()
+    .describe('Inspect recent auto-dismissed dialogs or set next dialog policy.'),
   accept: z.boolean().optional().describe('Whether to accept the next browser dialog (default false).'),
   promptText: z.string().max(1000).optional().describe('Optional text for prompt() dialogs.'),
 });
@@ -74,27 +77,48 @@ export const browserEvaluateSchema = z.strictObject({
 export const browserHandoffSchema = z.strictObject({
   tabId: z.string().trim().min(1).max(120).optional(),
   reason: z.enum(['login', 'captcha', 'payment', 'other']).describe('Why human intervention is needed.'),
-  note: z.string().trim().min(1).max(400).describe('Clear short instruction telling the user what to complete in the browser window.'),
+  note: z
+    .string()
+    .trim()
+    .min(1)
+    .max(400)
+    .describe('Clear short instruction telling the user what to complete in the browser window.'),
 });
 
 export const browserUploadSchema = z.strictObject({
   tabId: z.string().trim().min(1).max(120).optional(),
   ref: z.string().trim().min(1).max(64).optional().describe('Revision-scoped ref for the file input element.'),
   selector: z.string().trim().min(1).max(500).optional().describe('Fallback CSS selector for the file input element.'),
-  paths: z.array(z.string().trim().min(1).max(4096)).min(1).max(10).describe('Authorized workspace or folder file paths to upload.'),
+  paths: z
+    .array(z.string().trim().min(1).max(4096))
+    .min(1)
+    .max(10)
+    .describe('Authorized workspace or folder file paths to upload.'),
 });
 
 export const browserFillSecretSchema = z.strictObject({
   tabId: z.string().trim().min(1).max(120).optional(),
   ref: z.string().trim().min(1).max(64).optional().describe('Revision-scoped ref of the password/secret input field.'),
   selector: z.string().trim().min(1).max(500).optional().describe('Fallback CSS selector of the input field.'),
-  vaultName: z.string().trim().min(1).max(96).describe('Exact secret entry name stored in TideHand Vault (plaintext is never exposed to the model).'),
+  vaultName: z
+    .string()
+    .trim()
+    .min(1)
+    .max(96)
+    .describe('Exact secret entry name stored in TideHand Vault (plaintext is never exposed to the model).'),
   submit: z.boolean().optional().describe('Press Enter after filling (default false).'),
 });
 
 export const browserRunScriptSchema = z.strictObject({
   tabId: z.string().trim().min(1).max(120).optional(),
-  script: z.string().trim().min(1).max(12_000).describe('Async JS body using sandbox helpers: goto, snapshot, read, click, fill, press, scroll, wait, url, title, log. Return a JSON-serializable summary.'),
+  script: z
+    .string()
+    .trim()
+    .min(1)
+    .max(12_000)
+    .describe(
+      'Async JS body using sandbox helpers: goto, snapshot, read, click, fill, press, scroll, wait, url, title, log. Return a JSON-serializable summary.',
+    ),
   timeoutMs: z.number().int().min(1_000).max(20_000).optional().describe('Timeout in ms (default 15000, max 20000).'),
 });
 
@@ -114,7 +138,8 @@ export const BROWSER_OPEN_SPEC: BuiltinToolSpec = defineBuiltinTool({
   name: 'browser_open',
   domain: 'browser',
   description: 'Open URL in built-in browser.',
-  guidance: 'Use browser_open for JS-rendered SPAs, interactive sites, or pages requiring login state saved in this profile. Use web_fetch for simple static public pages.',
+  guidance:
+    'Use browser_open for JS-rendered SPAs, interactive sites, or pages requiring login state saved in this profile. Use web_fetch for simple static public pages.',
   searchAlias: 'open url navigate webpage browser',
   schema: browserOpenSchema,
   annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: true },
@@ -126,7 +151,8 @@ export const BROWSER_SNAPSHOT_SPEC: BuiltinToolSpec = defineBuiltinTool({
   name: 'browser_snapshot',
   domain: 'browser',
   description: 'Read page ARIA tree with refs (r<rev>:e<N>).',
-  guidance: 'Always pass the latest r<rev>:e<N> ref from browser_snapshot to browser_act. Re-snapshot after navigation or DOM changes.',
+  guidance:
+    'Always pass the latest r<rev>:e<N> ref from browser_snapshot to browser_act. Re-snapshot after navigation or DOM changes.',
   searchAlias: 'snapshot inspect page dom accessibility elements refs',
   schema: browserSnapshotSchema,
   annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
@@ -138,7 +164,8 @@ export const BROWSER_ACT_SPEC: BuiltinToolSpec = defineBuiltinTool({
   name: 'browser_act',
   domain: 'browser',
   description: 'Interact with browser page via ref or selector.',
-  guidance: 'Prefer snapshot ref (r<rev>:e<N>) over CSS selector. For password/payment/captcha walls, call browser_handoff instead of entering credentials.',
+  guidance:
+    'Prefer snapshot ref (r<rev>:e<N>) over CSS selector. For password/payment/captcha walls, call browser_handoff instead of entering credentials.',
   searchAlias: 'click type fill press select scroll hover wait interact browser',
   schema: browserActSchema,
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
@@ -149,7 +176,8 @@ export const BROWSER_ACT_SPEC: BuiltinToolSpec = defineBuiltinTool({
 export const BROWSER_READ_SPEC: BuiltinToolSpec = defineBuiltinTool({
   name: 'browser_read',
   domain: 'browser',
-  description: 'Extract clean readable text from the current browser page with offset pagination (ideal for articles, feeds, and long lists).',
+  description:
+    'Extract clean readable text from the current browser page with offset pagination (ideal for articles, feeds, and long lists).',
   searchAlias: 'read page article text feed extract content browser',
   schema: browserReadSchema,
   annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
@@ -171,7 +199,8 @@ export const BROWSER_SCREENSHOT_SPEC: BuiltinToolSpec = defineBuiltinTool({
 export const BROWSER_TABS_SPEC: BuiltinToolSpec = defineBuiltinTool({
   name: 'browser_tabs',
   domain: 'browser',
-  description: 'List, switch, create, close, reload, or navigate back/forward across tabs in the current browser profile.',
+  description:
+    'List, switch, create, close, reload, or navigate back/forward across tabs in the current browser profile.',
   searchAlias: 'tabs back forward reload switch close browser',
   schema: browserTabsSchema,
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
@@ -182,7 +211,8 @@ export const BROWSER_TABS_SPEC: BuiltinToolSpec = defineBuiltinTool({
 export const BROWSER_DIALOG_SPEC: BuiltinToolSpec = defineBuiltinTool({
   name: 'browser_dialog',
   domain: 'browser',
-  description: 'Inspect recently auto-dismissed alert/confirm/prompt dialogs or configure how the next dialog is handled.',
+  description:
+    'Inspect recently auto-dismissed alert/confirm/prompt dialogs or configure how the next dialog is handled.',
   searchAlias: 'dialog alert confirm prompt browser',
   schema: browserDialogSchema,
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
@@ -193,7 +223,8 @@ export const BROWSER_DIALOG_SPEC: BuiltinToolSpec = defineBuiltinTool({
 export const BROWSER_CONSOLE_NETWORK_SPEC: BuiltinToolSpec = defineBuiltinTool({
   name: 'browser_console_network',
   domain: 'browser',
-  description: 'Read recent console messages and network request summaries (status/errors) from the current browser tab.',
+  description:
+    'Read recent console messages and network request summaries (status/errors) from the current browser tab.',
   searchAlias: 'console network errors debug logs devtools browser',
   schema: browserConsoleNetworkSchema,
   annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
@@ -204,7 +235,8 @@ export const BROWSER_CONSOLE_NETWORK_SPEC: BuiltinToolSpec = defineBuiltinTool({
 export const BROWSER_EVALUATE_SPEC: BuiltinToolSpec = defineBuiltinTool({
   name: 'browser_evaluate',
   domain: 'browser',
-  description: 'Evaluate a bounded JavaScript expression in the current browser tab (blocked on password-tainted pages).',
+  description:
+    'Evaluate a bounded JavaScript expression in the current browser tab (blocked on password-tainted pages).',
   searchAlias: 'evaluate javascript js dom query browser',
   schema: browserEvaluateSchema,
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
@@ -215,7 +247,8 @@ export const BROWSER_EVALUATE_SPEC: BuiltinToolSpec = defineBuiltinTool({
 export const BROWSER_HANDOFF_SPEC: BuiltinToolSpec = defineBuiltinTool({
   name: 'browser_handoff',
   domain: 'browser',
-  description: 'Open and focus the built-in browser window so the user can manually sign in, solve a captcha, or confirm a payment, pausing automation until they hand control back.',
+  description:
+    'Open and focus the built-in browser window so the user can manually sign in, solve a captcha, or confirm a payment, pausing automation until they hand control back.',
   guidance: 'Only available in interactive 1:1 BOT chats. Never use in unattended Flows or scheduled runs.',
   searchAlias: 'handoff takeover manual login captcha payment sign in browser',
   schema: browserHandoffSchema,
@@ -227,7 +260,8 @@ export const BROWSER_HANDOFF_SPEC: BuiltinToolSpec = defineBuiltinTool({
 export const BROWSER_UPLOAD_SPEC: BuiltinToolSpec = defineBuiltinTool({
   name: 'browser_upload',
   domain: 'browser',
-  description: 'Upload one or more authorized workspace files into a browser file input (strict path boundary & F10 confirmation).',
+  description:
+    'Upload one or more authorized workspace files into a browser file input (strict path boundary & F10 confirmation).',
   searchAlias: 'upload file input attach browser',
   schema: browserUploadSchema,
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
@@ -238,8 +272,10 @@ export const BROWSER_UPLOAD_SPEC: BuiltinToolSpec = defineBuiltinTool({
 export const BROWSER_FILL_SECRET_SPEC: BuiltinToolSpec = defineBuiltinTool({
   name: 'browser_fill_secret',
   domain: 'browser',
-  description: 'Inject a stored TideHand Vault secret directly into a browser field without exposing plaintext to the model; activates SecretTaint protection on the tab.',
-  guidance: 'Requires explicit F10 approval showing the target domain and Vault entry name. Never ask the user to paste passwords into chat.',
+  description:
+    'Inject a stored TideHand Vault secret directly into a browser field without exposing plaintext to the model; activates SecretTaint protection on the tab.',
+  guidance:
+    'Requires explicit F10 approval showing the target domain and Vault entry name. Never ask the user to paste passwords into chat.',
   searchAlias: 'fill secret password vault credential login browser',
   schema: browserFillSecretSchema,
   annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
@@ -250,8 +286,10 @@ export const BROWSER_FILL_SECRET_SPEC: BuiltinToolSpec = defineBuiltinTool({
 export const BROWSER_RUN_SCRIPT_SPEC: BuiltinToolSpec = defineBuiltinTool({
   name: 'browser_run_script',
   domain: 'browser',
-  description: 'Run a multi-step batch browser script (<=30 helper steps, <=20s) in an isolated sandbox for fast pagination, list extraction, or multi-click workflows.',
-  guidance: 'Available async helpers inside script: goto(url), snapshot(), read(opts), click(refOrSel), fill(refOrSel, text), press(key), scroll(dir, amount), wait(ms), url(), title(), log(...). Host globals (process/require/fetch) are unavailable.',
+  description:
+    'Run a multi-step batch browser script (<=30 helper steps, <=20s) in an isolated sandbox for fast pagination, list extraction, or multi-click workflows.',
+  guidance:
+    'Available async helpers inside script: goto(url), snapshot(), read(opts), click(refOrSel), fill(refOrSel, text), press(key), scroll(dir, amount), wait(ms), url(), title(), log(...). Host globals (process/require/fetch) are unavailable.',
   searchAlias: 'run script batch loop paginate scrape extract multi-step browser',
   schema: browserRunScriptSchema,
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
@@ -290,11 +328,7 @@ export const BUILTIN_BROWSER_SPECS: readonly BuiltinToolSpec[] = [
 export const BUILTIN_BROWSER_TOOL_NAMES = new Set(BUILTIN_BROWSER_SPECS.map((s) => s.name));
 
 /** Legacy F25 tool names kept compatible for existing Flow definitions and historical tests. */
-export const LEGACY_BROWSER_TOOL_NAMES = new Set([
-  'browser_navigate',
-  'browser_click',
-  'browser_type',
-]);
+export const LEGACY_BROWSER_TOOL_NAMES = new Set(['browser_navigate', 'browser_click', 'browser_type']);
 
 export function isAnyBrowserToolName(name: string): boolean {
   return BUILTIN_BROWSER_TOOL_NAMES.has(name) || LEGACY_BROWSER_TOOL_NAMES.has(name);

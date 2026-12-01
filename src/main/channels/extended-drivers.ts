@@ -64,10 +64,7 @@ export class SlackChannelDriver implements ChannelDriver {
   private apiBase: string;
   private fetchImpl: FetchFn;
 
-  constructor(
-    _channelId: string,
-    options: { apiBase?: string; fetchImpl?: FetchFn } = {},
-  ) {
+  constructor(_channelId: string, options: { apiBase?: string; fetchImpl?: FetchFn } = {}) {
     this.apiBase = (options.apiBase ?? 'https://slack.com/api').replace(/\/+$/, '');
     this.fetchImpl = options.fetchImpl ?? fetch;
   }
@@ -89,7 +86,13 @@ export class SlackChannelDriver implements ChannelDriver {
         'Content-Type': 'application/json; charset=utf-8',
       },
     });
-    const data = (await res.json()) as { ok?: boolean; user_id?: string; user?: string; bot_id?: string; error?: string };
+    const data = (await res.json()) as {
+      ok?: boolean;
+      user_id?: string;
+      user?: string;
+      bot_id?: string;
+      error?: string;
+    };
     if (!res.ok || !data.ok) {
       callbacks.onStatus('error', 'CHANNEL_AUTH_FAILED');
       throw new Error(data.error ?? `Slack auth.test failed (${res.status})`);
@@ -143,8 +146,20 @@ export class SlackChannelDriver implements ChannelDriver {
           {
             type: 'actions',
             elements: [
-              { type: 'button', text: { type: 'plain_text', text: 'Allow' }, style: 'primary', value: `allow:${spec.attentionId}`, action_id: 'tidehand_allow' },
-              { type: 'button', text: { type: 'plain_text', text: 'Deny' }, style: 'danger', value: `deny:${spec.attentionId}`, action_id: 'tidehand_deny' },
+              {
+                type: 'button',
+                text: { type: 'plain_text', text: 'Allow' },
+                style: 'primary',
+                value: `allow:${spec.attentionId}`,
+                action_id: 'tidehand_allow',
+              },
+              {
+                type: 'button',
+                text: { type: 'plain_text', text: 'Deny' },
+                style: 'danger',
+                value: `deny:${spec.attentionId}`,
+                action_id: 'tidehand_deny',
+              },
             ],
           },
         ],
@@ -155,7 +170,11 @@ export class SlackChannelDriver implements ChannelDriver {
     return { messageId: data.ts };
   }
 
-  async updateApprovalResult(chatId: string, messageId: string, resolved: 'approved' | 'denied' | 'expired'): Promise<void> {
+  async updateApprovalResult(
+    chatId: string,
+    messageId: string,
+    resolved: 'approved' | 'denied' | 'expired',
+  ): Promise<void> {
     if (!this.botToken) return;
     const label = resolved === 'approved' ? 'Approved' : resolved === 'denied' ? 'Declined' : 'Expired';
     await this.fetchImpl(`${this.apiBase}/chat.update`, {
@@ -187,10 +206,7 @@ export class DiscordChannelDriver implements ChannelDriver {
   private apiBase: string;
   private fetchImpl: FetchFn;
 
-  constructor(
-    _channelId: string,
-    options: { apiBase?: string; fetchImpl?: FetchFn } = {},
-  ) {
+  constructor(_channelId: string, options: { apiBase?: string; fetchImpl?: FetchFn } = {}) {
     this.apiBase = (options.apiBase ?? 'https://discord.com/api/v10').replace(/\/+$/, '');
     this.fetchImpl = options.fetchImpl ?? fetch;
   }
@@ -270,20 +286,27 @@ export class DiscordChannelDriver implements ChannelDriver {
     return { messageId: data.id };
   }
 
-  async updateApprovalResult(chatId: string, messageId: string, resolved: 'approved' | 'denied' | 'expired'): Promise<void> {
+  async updateApprovalResult(
+    chatId: string,
+    messageId: string,
+    resolved: 'approved' | 'denied' | 'expired',
+  ): Promise<void> {
     if (!this.botToken) return;
     const label = resolved === 'approved' ? 'Approved' : resolved === 'denied' ? 'Declined' : 'Expired';
-    await this.fetchImpl(`${this.apiBase}/channels/${encodeURIComponent(chatId)}/messages/${encodeURIComponent(messageId)}`, {
-      method: 'PATCH',
-      headers: {
-        Authorization: `Bot ${this.botToken}`,
-        'Content-Type': 'application/json',
+    await this.fetchImpl(
+      `${this.apiBase}/channels/${encodeURIComponent(chatId)}/messages/${encodeURIComponent(messageId)}`,
+      {
+        method: 'PATCH',
+        headers: {
+          Authorization: `Bot ${this.botToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          content: `[Approval ${label}]`,
+          components: [],
+        }),
       },
-      body: JSON.stringify({
-        content: `[Approval ${label}]`,
-        components: [],
-      }),
-    }).catch(() => {});
+    ).catch(() => {});
   }
 }
 

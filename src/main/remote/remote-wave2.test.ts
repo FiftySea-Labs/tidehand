@@ -9,7 +9,6 @@ import {
   DualLaneScheduler,
   encodeBase64Url,
   parsePairUri,
-  REMOTE_PROTOCOL_VERSION,
   selectBestTransport,
   verifyDeviceCert,
   type DeviceCert,
@@ -214,7 +213,10 @@ test('AC-M04-1 & AC-M04-2 & AC-M04-3 & AC-M02-4: end-to-end QR pairing over rela
     isEnabled: () => devices.getSettings().enabled,
     invokeHostAction: async (action): Promise<HostResponse> => {
       if (action === 'bots.list') {
-        return { ok: true, value: [{ id: 'bot-secret-1', name: 'TopSecretBot', workspacePath: '/Users/alice/ConfidentialRepo' }] };
+        return {
+          ok: true,
+          value: [{ id: 'bot-secret-1', name: 'TopSecretBot', workspacePath: '/Users/alice/ConfidentialRepo' }],
+        };
       }
       return { ok: false, error: { code: 'ACTION_UNAVAILABLE' } };
     },

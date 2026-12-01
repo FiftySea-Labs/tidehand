@@ -23,9 +23,10 @@ export function parseAndroidApkReleaseManifest(raw: unknown): AndroidApkReleaseM
   const versionCode = typeof obj.versionCode === 'number' && Number.isInteger(obj.versionCode) ? obj.versionCode : 0;
   const apkUrlRaw = typeof obj.apkUrl === 'string' ? obj.apkUrl.trim() : '';
   const sha256 = typeof obj.sha256 === 'string' ? obj.sha256.trim().toLowerCase() : '';
-  const certSha256 = typeof obj.certSha256 === 'string' && SHA256_HEX_RE.test(obj.certSha256.trim())
-    ? obj.certSha256.trim().toLowerCase()
-    : undefined;
+  const certSha256 =
+    typeof obj.certSha256 === 'string' && SHA256_HEX_RE.test(obj.certSha256.trim())
+      ? obj.certSha256.trim().toLowerCase()
+      : undefined;
   const notes = typeof obj.notes === 'string' && obj.notes.trim() ? obj.notes.trim() : undefined;
   const minSupportedVersion =
     typeof obj.minSupportedVersion === 'string' && obj.minSupportedVersion.trim()
@@ -72,7 +73,14 @@ export function evaluateAndroidApkUpdate(
  */
 export function computeSafeApkCachePath(cacheDir: string, version: string, sha256: string): string {
   const normalizedRoot = cacheDir.endsWith('/') ? cacheDir : `${cacheDir}/`;
-  const safeVersion = version.replace(/[^a-zA-Z0-9._-]/g, '_').replace(/^\.+/, '').slice(0, 32) || 'latest';
-  const safeHash = sha256.toLowerCase().replace(/[^0-9a-f]/g, '').slice(0, 12);
+  const safeVersion =
+    version
+      .replace(/[^a-zA-Z0-9._-]/g, '_')
+      .replace(/^\.+/, '')
+      .slice(0, 32) || 'latest';
+  const safeHash = sha256
+    .toLowerCase()
+    .replace(/[^0-9a-f]/g, '')
+    .slice(0, 12);
   return `${normalizedRoot}tidehand-updates/tidehand-${safeVersion}-${safeHash}.apk`;
 }

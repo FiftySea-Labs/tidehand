@@ -35,35 +35,45 @@ export function ComposerPalette(props: {
       aria-label={props.mode === 'slash' ? tr('Slash commands', '斜杠命令') : tr('Workspace files', '工作区文件')}
     >
       <div class="composer-palette-head">
-        <span>{props.mode === 'slash' ? tr('Commands & skills', '命令与技能') : tr('Workspace files', '引用工作区文件')}</span>
+        <span>
+          {props.mode === 'slash' ? tr('Commands & skills', '命令与技能') : tr('Workspace files', '引用工作区文件')}
+        </span>
         <kbd>↑↓ · ↵</kbd>
       </div>
       <Show when={!props.loading} fallback={<p class="composer-palette-empty muted">{tr('Searching…', '搜索中…')}</p>}>
-        <Show when={props.items.length > 0} fallback={
-          <p class="composer-palette-empty muted">{props.emptyText ?? tr('No matches', '无匹配项')}</p>
-        }>
+        <Show
+          when={props.items.length > 0}
+          fallback={<p class="composer-palette-empty muted">{props.emptyText ?? tr('No matches', '无匹配项')}</p>}
+        >
           <div class="composer-palette-list">
-            <For each={props.items}>{(item, idx) => (
-              <button
-                type="button"
-                role="option"
-                class={['composer-palette-row', { 'is-active': idx() === props.activeIndex }]}
-                aria-selected={idx() === props.activeIndex ? 'true' : 'false'}
-                onMouseEnter={() => props.onHover(idx())}
-                onMouseDown={(e) => { e.preventDefault(); props.onSelect(item); }}
-              >
-                <Icon name={item.icon} />
-                <span class="composer-palette-copy">
-                  <strong>{item.title}</strong>
-                  <Show when={item.subtitle}>{(sub) => <small class="muted">{sub()}</small>}</Show>
-                </span>
-                <Show when={item.meta}>{(meta) => (
-                  <small class="composer-palette-meta muted">
-                    {item.kind === 'file' ? formatBytes(Number(meta())) : meta()}
-                  </small>
-                )}</Show>
-              </button>
-            )}</For>
+            <For each={props.items}>
+              {(item, idx) => (
+                <button
+                  type="button"
+                  role="option"
+                  class={['composer-palette-row', { 'is-active': idx() === props.activeIndex }]}
+                  aria-selected={idx() === props.activeIndex ? 'true' : 'false'}
+                  onMouseEnter={() => props.onHover(idx())}
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    props.onSelect(item);
+                  }}
+                >
+                  <Icon name={item.icon} />
+                  <span class="composer-palette-copy">
+                    <strong>{item.title}</strong>
+                    <Show when={item.subtitle}>{(sub) => <small class="muted">{sub()}</small>}</Show>
+                  </span>
+                  <Show when={item.meta}>
+                    {(meta) => (
+                      <small class="composer-palette-meta muted">
+                        {item.kind === 'file' ? formatBytes(Number(meta())) : meta()}
+                      </small>
+                    )}
+                  </Show>
+                </button>
+              )}
+            </For>
           </div>
         </Show>
       </Show>

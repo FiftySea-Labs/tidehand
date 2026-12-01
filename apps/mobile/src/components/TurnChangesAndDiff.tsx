@@ -20,10 +20,7 @@ import {
   type MobileTurnChangeSetSummary,
   type MobileWorkspaceFileEntry,
 } from '../features/files/diffAndFilesStore';
-import {
-  buildWorkspaceFileTree,
-  flattenVisibleWorkspaceTree,
-} from '../features/files/workspaceTree';
+import { buildWorkspaceFileTree, flattenVisibleWorkspaceTree } from '../features/files/workspaceTree';
 import { translateMobile, type MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { Reicon } from './Reicon';
@@ -40,10 +37,8 @@ export const TurnChangesCard = React.memo(function TurnChangesCard(props: {
   const { theme } = useMobileTheme();
   const [expanded, setExpanded] = useState(false);
 
-  const additions =
-    props.summary.totalAdditions ?? props.summary.files.reduce((acc, f) => acc + (f.additions ?? 0), 0);
-  const deletions =
-    props.summary.totalDeletions ?? props.summary.files.reduce((acc, f) => acc + (f.deletions ?? 0), 0);
+  const additions = props.summary.totalAdditions ?? props.summary.files.reduce((acc, f) => acc + (f.additions ?? 0), 0);
+  const deletions = props.summary.totalDeletions ?? props.summary.files.reduce((acc, f) => acc + (f.deletions ?? 0), 0);
 
   if (props.summary.files.length === 0) return null;
 
@@ -75,13 +70,14 @@ export const TurnChangesCard = React.memo(function TurnChangesCard(props: {
       {expanded ? (
         <View style={[styles.filePreviewList, { borderTopColor: theme.colors.border }]}>
           {props.summary.files.slice(0, 3).map((file) => (
-            <Pressable
-              key={file.path}
-              onPress={() => props.onOpenDiff(props.summary.id)}
-              style={styles.filePreviewRow}
-            >
+            <Pressable key={file.path} onPress={() => props.onOpenDiff(props.summary.id)} style={styles.filePreviewRow}>
               <Text
-                style={{ color: theme.colors.textSecondary, fontSize: 12, fontFamily: theme.typography.fontMono, flex: 1 }}
+                style={{
+                  color: theme.colors.textSecondary,
+                  fontSize: 12,
+                  fontFamily: theme.typography.fontMono,
+                  flex: 1,
+                }}
                 numberOfLines={1}
               >
                 {file.path}
@@ -204,15 +200,15 @@ export function UnifiedDiffModal(props: {
         style={[styles.fullModal, { backgroundColor: theme.colors.background }]}
         edges={isIosSheet ? ['bottom'] : ['top', 'bottom']}
       >
-          {isIosSheet ? (
-            <View style={styles.sheetGrabberWrap}>
-              <View style={[styles.sheetGrabber, { backgroundColor: theme.colors.border }]} />
-            </View>
-          ) : null}
-          <View style={[styles.modalHeader, { borderBottomColor: theme.colors.border }]}>
-            <Pressable onPress={props.onClose} hitSlop={12} style={styles.modalCloseBtn}>
-              <Reicon name="x" color={theme.colors.text} size={18} />
-            </Pressable>
+        {isIosSheet ? (
+          <View style={styles.sheetGrabberWrap}>
+            <View style={[styles.sheetGrabber, { backgroundColor: theme.colors.border }]} />
+          </View>
+        ) : null}
+        <View style={[styles.modalHeader, { borderBottomColor: theme.colors.border }]}>
+          <Pressable onPress={props.onClose} hitSlop={12} style={styles.modalCloseBtn}>
+            <Reicon name="x" color={theme.colors.text} size={18} />
+          </Pressable>
           <Text style={{ color: theme.colors.text, fontSize: 16, fontWeight: '600', flex: 1 }} numberOfLines={1}>
             {translateMobile(props.language, 'diffTitle')}
           </Text>
@@ -324,12 +320,28 @@ export function UnifiedDiffModal(props: {
           </View>
         ) : (
           <View style={{ flex: 1 }}>
-            <View style={[styles.pathSubbar, { backgroundColor: theme.colors.quiet, borderBottomColor: theme.colors.border }]}>
-              <Text style={{ color: theme.colors.textSecondary, fontSize: 12, fontFamily: theme.typography.fontMono, flex: 1 }}>
+            <View
+              style={[
+                styles.pathSubbar,
+                { backgroundColor: theme.colors.quiet, borderBottomColor: theme.colors.border },
+              ]}
+            >
+              <Text
+                style={{
+                  color: theme.colors.textSecondary,
+                  fontSize: 12,
+                  fontFamily: theme.typography.fontMono,
+                  flex: 1,
+                }}
+              >
                 {currentFile.path}
               </Text>
-              <Text style={{ color: theme.colors.successFg, fontSize: 12, fontWeight: '600' }}>+{currentFile.additions}</Text>
-              <Text style={{ color: theme.colors.dangerFg, fontSize: 12, fontWeight: '600' }}>-{currentFile.deletions}</Text>
+              <Text style={{ color: theme.colors.successFg, fontSize: 12, fontWeight: '600' }}>
+                +{currentFile.additions}
+              </Text>
+              <Text style={{ color: theme.colors.dangerFg, fontSize: 12, fontWeight: '600' }}>
+                -{currentFile.deletions}
+              </Text>
             </View>
 
             <FlatList
@@ -394,7 +406,9 @@ export function WorkspaceFilesModal(props: {
   visible: boolean;
   language: MobileLanguage;
   onListFiles: (query?: string) => Promise<MobileWorkspaceFileEntry[]>;
-  onReadFile: (relativePath: string) => Promise<{ relativePath: string; bytes: number; text: string; truncated: boolean }>;
+  onReadFile: (
+    relativePath: string,
+  ) => Promise<{ relativePath: string; bytes: number; text: string; truncated: boolean }>;
   onClose: () => void;
 }) {
   const { theme } = useMobileTheme();
@@ -560,32 +574,36 @@ export function WorkspaceFilesModal(props: {
         style={[styles.fullModal, { backgroundColor: theme.colors.background }]}
         edges={isIosSheet ? ['bottom'] : ['top', 'bottom']}
       >
-          {isIosSheet ? (
-            <View style={styles.sheetGrabberWrap}>
-              <View style={[styles.sheetGrabber, { backgroundColor: theme.colors.border }]} />
-            </View>
-          ) : null}
-          <View style={[styles.modalHeader, { borderBottomColor: theme.colors.border }]}>
-            <Pressable
-              onPress={() => {
-                if (selectedFile) {
-                  setSelectedFile(null);
-                  setReadError(null);
-                } else {
-                  props.onClose();
-                }
-              }}
-              hitSlop={12}
-              style={styles.modalCloseBtn}
-            >
-              <Reicon name={selectedFile ? 'back' : 'x'} color={theme.colors.text} size={18} />
-            </Pressable>
+        {isIosSheet ? (
+          <View style={styles.sheetGrabberWrap}>
+            <View style={[styles.sheetGrabber, { backgroundColor: theme.colors.border }]} />
+          </View>
+        ) : null}
+        <View style={[styles.modalHeader, { borderBottomColor: theme.colors.border }]}>
+          <Pressable
+            onPress={() => {
+              if (selectedFile) {
+                setSelectedFile(null);
+                setReadError(null);
+              } else {
+                props.onClose();
+              }
+            }}
+            hitSlop={12}
+            style={styles.modalCloseBtn}
+          >
+            <Reicon name={selectedFile ? 'back' : 'x'} color={theme.colors.text} size={18} />
+          </Pressable>
           <Text style={{ color: theme.colors.text, fontSize: 15.5, fontWeight: '600', flex: 1 }} numberOfLines={1}>
             {selectedFile ? selectedFile.relativePath : translateMobile(props.language, 'workspaceFilesTitle')}
           </Text>
           {selectedFile ? (
             <Pressable onPress={() => void copyContent()} hitSlop={8}>
-              <Reicon name={copied ? 'check' : 'copy'} color={copied ? theme.colors.successFg : theme.colors.muted} size={16} />
+              <Reicon
+                name={copied ? 'check' : 'copy'}
+                color={copied ? theme.colors.successFg : theme.colors.muted}
+                size={16}
+              />
             </Pressable>
           ) : (
             <View style={{ width: 24 }} />

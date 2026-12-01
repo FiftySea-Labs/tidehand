@@ -24,15 +24,11 @@ export function formatHostHealthSummary(
   const buildLabel = formatRemoteHostBuild(summary);
   if (buildLabel) parts.push(buildLabel);
   if (summary.activeRunCount > 0) {
-    parts.push(
-      language === 'zh-CN' ? `${summary.activeRunCount} 个运行中` : `${summary.activeRunCount} running`,
-    );
+    parts.push(language === 'zh-CN' ? `${summary.activeRunCount} 个运行中` : `${summary.activeRunCount} running`);
   }
   if (typeof summary.onlineDeviceCount === 'number' && summary.onlineDeviceCount > 0) {
     parts.push(
-      language === 'zh-CN'
-        ? `${summary.onlineDeviceCount} 台在线设备`
-        : `${summary.onlineDeviceCount} connected`,
+      language === 'zh-CN' ? `${summary.onlineDeviceCount} 台在线设备` : `${summary.onlineDeviceCount} connected`,
     );
   }
   if (typeof summary.uptimeSec === 'number' && summary.uptimeSec >= 60) {

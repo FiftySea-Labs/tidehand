@@ -17,9 +17,15 @@ import { resolveCuaSocketPath } from './cua-driver-runtime';
 function createMemorySecrets(): DomainSecrets {
   const box = new Map<string, string>();
   return {
-    async get(key) { return box.get(key); },
-    async set(key, value) { box.set(key, value); },
-    async remove(key) { box.delete(key); },
+    async get(key) {
+      return box.get(key);
+    },
+    async set(key, value) {
+      box.set(key, value);
+    },
+    async remove(key) {
+      box.delete(key);
+    },
   };
 }
 
@@ -149,10 +155,11 @@ test('cua-driver on-demand installer verifies asset & binary SHA-256 and rejects
       browserProfileRoot: join(dir, 'bad-profile'),
       computerOptions: {
         assetOverride: pinned,
-        fetchAsset: async () => new Response(Buffer.concat([archiveBytes.subarray(0, -1), Buffer.from([0xff])]), {
-          status: 200,
-          headers: { 'content-length': String(archiveBytes.byteLength) },
-        }),
+        fetchAsset: async () =>
+          new Response(Buffer.concat([archiveBytes.subarray(0, -1), Buffer.from([0xff])]), {
+            status: 200,
+            headers: { 'content-length': String(archiveBytes.byteLength) },
+          }),
       },
     });
     await rejects(
@@ -167,13 +174,14 @@ test('cua-driver on-demand installer verifies asset & binary SHA-256 and rejects
       browserProfileRoot: goodProfile,
       computerOptions: {
         assetOverride: pinned,
-        fetchAsset: async () => new Response(archiveBytes, {
-          status: 200,
-          headers: { 'content-length': String(archiveBytes.byteLength) },
-        }),
+        fetchAsset: async () =>
+          new Response(archiveBytes, {
+            status: 200,
+            headers: { 'content-length': String(archiveBytes.byteLength) },
+          }),
       },
     });
-    const installed = await goodDomains.handlers['computer.installDriver']!({}) as {
+    const installed = (await goodDomains.handlers['computer.installDriver']!({})) as {
       driver: { status: string; source: string; binaryPath: string };
     };
     equal(installed.driver.status, 'installed');
@@ -220,7 +228,9 @@ test('cua-driver serve + mcp bridge end-to-end: dynamic tools, permissions, F10 
     },
   });
 
-  let runAction: ((callTool: (id: string, name: string, input: Data) => Promise<unknown>, tools: string[]) => Promise<string>) | undefined;
+  let runAction:
+    | ((callTool: (id: string, name: string, input: Data) => Promise<unknown>, tools: string[]) => Promise<string>)
+    | undefined;
   const models: Models = {
     handlers: {},
     async execute(execution) {
@@ -241,15 +251,21 @@ test('cua-driver serve + mcp bridge end-to-end: dynamic tools, permissions, F10 
 
     // 1. Disabled globally -> no cua_* tools exposed.
     let exposed: string[] = [];
-    runAction = async (_callTool, tools) => { exposed = tools; return 'off'; };
+    runAction = async (_callTool, tools) => {
+      exposed = tools;
+      return 'off';
+    };
     const r0 = domains.handlers['conversations.send']!({
-      botId: bot.id, sessionId: conv.id, requestId: 'cua-0', text: 'check',
+      botId: bot.id,
+      sessionId: conv.id,
+      requestId: 'cua-0',
+      text: 'check',
     }) as { runId: string };
     await runtime.runs.wait(r0.runId);
     ok(!exposed.some((name) => name.startsWith('cua_')));
 
     // 2. Enable globally -> daemon boots, discovers MCP tools & checks permissions; bind BOT.
-    const view = await domains.handlers['computer.saveSettings']!({ enabled: true }) as {
+    const view = (await domains.handlers['computer.saveSettings']!({ enabled: true })) as {
       driver: { status: string; toolsCount: number };
       permissions: { screenRecording: string; accessibility: string };
     };
@@ -265,15 +281,18 @@ test('cua-driver serve + mcp bridge end-to-end: dynamic tools, permissions, F10 
     nextDecision = 'allow';
     runAction = async (callTool, tools) => {
       exposed = tools;
-      const tree = await callTool('t1', 'cua_accessibility_tree', { app: 'Notes' }) as Data;
+      const tree = (await callTool('t1', 'cua_accessibility_tree', { app: 'Notes' })) as Data;
       ok(Array.isArray(tree.content));
       await callTool('t2', 'cua_screenshot', {});
-      const clicked = await callTool('t3', 'cua_click', { app: 'Notes', x: 120, y: 240 }) as Data;
+      const clicked = (await callTool('t3', 'cua_click', { app: 'Notes', x: 120, y: 240 })) as Data;
       ok(Array.isArray(clicked.content));
       return 'cua ok';
     };
     const r1 = domains.handlers['conversations.send']!({
-      botId: bot.id, sessionId: conv.id, requestId: 'cua-1', text: 'inspect and click',
+      botId: bot.id,
+      sessionId: conv.id,
+      requestId: 'cua-1',
+      text: 'inspect and click',
     }) as { runId: string };
     const s1 = await runtime.runs.wait(r1.runId);
     equal(s1.status, 'succeeded');
@@ -294,7 +313,10 @@ test('cua-driver serve + mcp bridge end-to-end: dynamic tools, permissions, F10 
       return 'blocked';
     };
     const r2 = domains.handlers['conversations.send']!({
-      botId: bot.id, sessionId: conv.id, requestId: 'cua-2', text: 'type secret',
+      botId: bot.id,
+      sessionId: conv.id,
+      requestId: 'cua-2',
+      text: 'type secret',
     }) as { runId: string };
     await runtime.runs.wait(r2.runId);
     equal(approvals.length, 1);

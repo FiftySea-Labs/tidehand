@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -43,7 +43,7 @@ function setupHarness(options: {
   const invoke = async <T = unknown>(action: string, input: Data = {}): Promise<T> => {
     const handler = runtime.handlers[action] ?? domains.handlers[action];
     assert.ok(handler, `missing handler for ${action}`);
-    return await handler(input) as T;
+    return (await handler(input)) as T;
   };
 
   const cleanup = async () => {
@@ -116,9 +116,12 @@ test('starterPrompts normalize/cap at 4 and F17 tiered memories + read-only retr
     });
     assert.equal(searchableMem.tier, 'searchable');
 
-    const budget = await invoke<{ essentialCount: number; searchableCount: number; essentialLimit: number }>('memory.budget', {
-      botId: botA.id,
-    });
+    const budget = await invoke<{ essentialCount: number; searchableCount: number; essentialLimit: number }>(
+      'memory.budget',
+      {
+        botId: botA.id,
+      },
+    );
     assert.equal(budget.essentialCount, 1);
     assert.equal(budget.searchableCount, 1);
     assert.equal(budget.essentialLimit, 8192);
@@ -135,15 +138,22 @@ test('starterPrompts normalize/cap at 4 and F17 tiered memories + read-only retr
     assert.ok(systemContent.includes('Always reply concisely in Chinese.'));
     assert.ok(!systemContent.includes('PostgreSQL 17'), 'searchable memory must not be permanently injected');
 
-    const memSearchRes = toolOutcomes.find(t => t.name === 'memory_search')?.result as { memories: Array<{ text: string }> };
+    const memSearchRes = toolOutcomes.find((t) => t.name === 'memory_search')?.result as {
+      memories: Array<{ text: string }>;
+    };
     assert.equal(memSearchRes.memories.length, 1);
     assert.ok(memSearchRes.memories[0]!.text.includes('PostgreSQL 17'));
-    assert.ok(!memSearchRes.memories.some(m => m.text.includes('Bot B')), 'cross-BOT isolation must hold');
+    assert.ok(!memSearchRes.memories.some((m) => m.text.includes('Bot B')), 'cross-BOT isolation must hold');
 
-    const histSearchRes = toolOutcomes.find(t => t.name === 'session_history_search')?.result as { matches: Array<{ excerpt: string }> };
+    const histSearchRes = toolOutcomes.find((t) => t.name === 'session_history_search')?.result as {
+      matches: Array<{ excerpt: string }>;
+    };
     assert.equal(histSearchRes.matches.length, 1);
     assert.ok(histSearchRes.matches[0]!.excerpt.includes('量子架构'));
-    assert.ok(!histSearchRes.matches[0]!.excerpt.includes('sk-1234567890abcdef123456'), 'secret tokens must be redacted');
+    assert.ok(
+      !histSearchRes.matches[0]!.excerpt.includes('sk-1234567890abcdef123456'),
+      'secret tokens must be redacted',
+    );
 
     // 5. F17 delete-source invalidation: deleting source message removes derived memory & FTS5 hit immediately
     await invoke('conversations.deleteMessage', {
@@ -161,8 +171,10 @@ test('starterPrompts normalize/cap at 4 and F17 tiered memories + read-only retr
     });
     await runtime.runs.wait(s3.runId);
 
-    const afterMemSearch = toolOutcomes.find(t => t.name === 'memory_search')?.result as { memories: unknown[] };
-    const afterHistSearch = toolOutcomes.find(t => t.name === 'session_history_search')?.result as { matches: unknown[] };
+    const afterMemSearch = toolOutcomes.find((t) => t.name === 'memory_search')?.result as { memories: unknown[] };
+    const afterHistSearch = toolOutcomes.find((t) => t.name === 'session_history_search')?.result as {
+      matches: unknown[];
+    };
     assert.equal(afterMemSearch.memories.length, 0, 'deleted-source memory must vanish from FTS5 retrieval');
     assert.equal(afterHistSearch.matches.length, 0, 'deleted message must vanish from history retrieval');
   } finally {
@@ -176,8 +188,12 @@ test('in-flight Steer (native + graceful fallback), queue drag reorder, and edit
   let allowSteer = true;
   let releaseFirstRun!: () => void;
   let firstStarted!: () => void;
-  const firstStartedPromise = new Promise<void>(resolve => { firstStarted = resolve; });
-  const firstReleasePromise = new Promise<void>(resolve => { releaseFirstRun = resolve; });
+  const firstStartedPromise = new Promise<void>((resolve) => {
+    firstStarted = resolve;
+  });
+  const firstReleasePromise = new Promise<void>((resolve) => {
+    releaseFirstRun = resolve;
+  });
 
   const { runtime, cleanup, invoke } = setupHarness({
     async execute(execution) {
@@ -223,13 +239,22 @@ test('in-flight Steer (native + graceful fallback), queue drag reorder, and edit
 
     // 2. Queue 3 follow-up messages and reorder them (q4 -> q2 -> q3)
     const r2 = await invoke<{ runId: string }>('conversations.send', {
-      botId: bot.id, sessionId: r1.sessionId, requestId: 'q-2', text: 'TURN_2',
+      botId: bot.id,
+      sessionId: r1.sessionId,
+      requestId: 'q-2',
+      text: 'TURN_2',
     });
     const r3 = await invoke<{ runId: string }>('conversations.send', {
-      botId: bot.id, sessionId: r1.sessionId, requestId: 'q-3', text: 'TURN_3',
+      botId: bot.id,
+      sessionId: r1.sessionId,
+      requestId: 'q-3',
+      text: 'TURN_3',
     });
     const r4 = await invoke<{ runId: string }>('conversations.send', {
-      botId: bot.id, sessionId: r1.sessionId, requestId: 'q-4', text: 'TURN_4',
+      botId: bot.id,
+      sessionId: r1.sessionId,
+      requestId: 'q-4',
+      text: 'TURN_4',
     });
 
     await invoke('runs.reorderQueued', {
@@ -252,7 +277,7 @@ test('in-flight Steer (native + graceful fallback), queue drag reorder, and edit
     await invoke('runs.lockQueuedEdit', { runId: steerFallback.runId, locked: true });
     releaseFirstRun();
     await runtime.runs.wait(r1.runId);
-    await new Promise(resolve => setTimeout(resolve, 40));
+    await new Promise((resolve) => setTimeout(resolve, 40));
     assert.deepEqual(executedOrder, ['TURN_1'], 'edit-locked head must hold FIFO queue');
 
     // Update & unlock head, then all queued runs drain in exact priority + reordered sequence
@@ -334,13 +359,18 @@ test('controlled write_file/edit_file enforce boundaries, capture L1+L2 diffs, d
 
     // 1. Security checks
     const secTurn = await invoke<{ sessionId: string; runId: string }>('conversations.send', {
-      botId: bot.id, requestId: 'sec-1', text: 'TEST_SECURITY',
+      botId: bot.id,
+      requestId: 'sec-1',
+      text: 'TEST_SECURITY',
     });
     await runtime.runs.wait(secTurn.runId);
 
     // 2. Controlled edit + create turn
     const editTurn = await invoke<{ sessionId: string; messageId: string; runId: string }>('conversations.send', {
-      botId: bot.id, sessionId: secTurn.sessionId, requestId: 'edit-1', text: 'EDIT_TURN_1',
+      botId: bot.id,
+      sessionId: secTurn.sessionId,
+      requestId: 'edit-1',
+      text: 'EDIT_TURN_1',
     });
     await runtime.runs.wait(editTurn.runId);
 
@@ -362,8 +392,8 @@ test('controlled write_file/edit_file enforce boundaries, capture L1+L2 diffs, d
       changeSetId: changes[0]!.id,
     });
     assert.equal(detail.diffs.length, 2);
-    assert.ok(detail.diffs.some(d => d.path === 'notes.txt' && d.hunks.length > 0));
-    assert.ok(detail.diffs.some(d => d.path === 'src/created.ts' && d.status === 'added'));
+    assert.ok(detail.diffs.some((d) => d.path === 'notes.txt' && d.hunks.length > 0));
+    assert.ok(detail.diffs.some((d) => d.path === 'src/created.ts' && d.status === 'added'));
 
     // 3. Undo & Reapply round-trip
     const undone = await invoke<TurnChangeActionResult>('turnChanges.applyAction', {
@@ -390,12 +420,13 @@ test('controlled write_file/edit_file enforce boundaries, capture L1+L2 diffs, d
     // 4. External conflict blocks Undo without clobbering manual edit
     writeFileSync(join(workspace, 'notes.txt'), 'manual override line\n', 'utf8');
     await assert.rejects(
-      () => invoke('turnChanges.applyAction', {
-        botId: bot.id,
-        sessionId: secTurn.sessionId,
-        changeSetId: changes[0]!.id,
-        action: 'undo',
-      }),
+      () =>
+        invoke('turnChanges.applyAction', {
+          botId: bot.id,
+          sessionId: secTurn.sessionId,
+          changeSetId: changes[0]!.id,
+          action: 'undo',
+        }),
       /TURN_CHANGE_CONFLICT/,
     );
     assert.equal(readFileSync(join(workspace, 'notes.txt'), 'utf8'), 'manual override line\n');

@@ -6,7 +6,8 @@ import type { Flow, Flows } from './flows';
 
 const PORTABLE_FORMAT = 'tidehand-portable-v1';
 const MAX_IMPORT_ZIP_BYTES = 2 * 1024 * 1024;
-const SECRET_PATTERN = /\b(?:sk-[a-zA-Z0-9_-]{16,}|gh[pousr]_[a-zA-Z0-9]{20,}|xox[baprs]-[a-zA-Z0-9-]{10,}|AIza[0-9A-Za-z_-]{20,}|Bearer\s+[a-zA-Z0-9._-]{16,})\b/g;
+const SECRET_PATTERN =
+  /\b(?:sk-[a-zA-Z0-9_-]{16,}|gh[pousr]_[a-zA-Z0-9]{20,}|xox[baprs]-[a-zA-Z0-9-]{10,}|AIza[0-9A-Za-z_-]{20,}|Bearer\s+[a-zA-Z0-9._-]{16,})\b/g;
 
 function sanitizeText(value: string): string {
   return value.replace(SECRET_PATTERN, '[REDACTED]');

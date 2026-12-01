@@ -24,9 +24,7 @@ function initGitRepo(dir: string) {
   execFileSync('git', ['commit', '-m', 'init'], { cwd: dir, stdio: 'ignore' });
 }
 
-function setupHarness(
-  replyFn: (execution: Parameters<Models['execute']>[0]) => Promise<Data>,
-) {
+function setupHarness(replyFn: (execution: Parameters<Models['execute']>[0]) => Promise<Data>) {
   const root = createTempDir('tidehand-task-p2-host-');
   const store = openWorkspace(root);
   const runtime = createRuntime(store);
@@ -37,7 +35,7 @@ function setupHarness(
   const invoke = async <T = unknown>(action: string, input: Data = {}): Promise<T> => {
     const handler = runtime.handlers[action] ?? domains.handlers[action];
     assert.ok(handler, `missing handler for ${action}`);
-    return await handler(input) as T;
+    return (await handler(input)) as T;
   };
 
   const cleanup = async () => {
@@ -63,7 +61,7 @@ test('P2-1 Task controlled workspace write, F10 bounds, L1+L2 Diff capture, conf
   const { cleanup, invoke, runtime } = setupHarness(async (execution) => {
     const attemptId = execution.attempt({ kind: 'fake' });
     execution.phase(attemptId, 'accepted');
-    sawWriteTool = execution.prepared.tools?.some(t => t.name === 'write_file') ?? false;
+    sawWriteTool = execution.prepared.tools?.some((t) => t.name === 'write_file') ?? false;
 
     if (mode === 'write_files') {
       await execution.callTool(attemptId, 'c-edit', 'edit_file', {
@@ -137,12 +135,16 @@ test('P2-1 Task controlled workspace write, F10 bounds, L1+L2 Diff capture, conf
 
     const detail = await invoke<TurnChangeSetDetail>('turnChanges.get', { flowId: taskA.id, changeSetId: cs.id });
     assert.equal(detail.diffs.length, 2);
-    assert.ok(detail.diffs.some(d => d.path === 'README.md' && d.hunks.length > 0));
-    assert.ok(detail.diffs.some(d => d.path === 'reports/summary.md' && d.status === 'added'));
+    assert.ok(detail.diffs.some((d) => d.path === 'README.md' && d.hunks.length > 0));
+    assert.ok(detail.diffs.some((d) => d.path === 'reports/summary.md' && d.status === 'added'));
 
     // Cross-Task isolation: Task B cannot access or undo Task A's change set
     const taskB = await invoke<{ id: string }>('flows.save', {
-      name: 'Other Task', goal: 'Other', steps: ['Do'], inputFields: [], output: 'Out',
+      name: 'Other Task',
+      goal: 'Other',
+      steps: ['Do'],
+      inputFields: [],
+      output: 'Out',
     });
     await assert.rejects(
       () => invoke('turnChanges.get', { flowId: taskB.id, changeSetId: cs.id }),
@@ -281,7 +283,11 @@ test('P2-4 Zero-token Pre-run Guard skips model execution cleanly for workspace_
       workspacePath: workspace,
       preRunGuard: { mode: 'file_exists', path: 'symlink-flag.txt', applyOnManual: true },
     });
-    const rfSym = await invoke<{ runId: string }>('flows.start', { flowId: taskFile.id, requestId: 'gf-sym', input: {} });
+    const rfSym = await invoke<{ runId: string }>('flows.start', {
+      flowId: taskFile.id,
+      requestId: 'gf-sym',
+      input: {},
+    });
     const runSym = await runtime.runs.wait(rfSym.runId);
     assert.equal(modelCalls, 3, 'Symlink escaping workspace must skip safely');
     assert.equal(runSym.result?.preRunSkipped, true);
@@ -296,13 +302,21 @@ test('P2-4 Zero-token Pre-run Guard skips model execution cleanly for workspace_
       output: 'Summary',
       preRunGuard: { mode: 'file_exists', path: 'trigger.csv', applyOnManual: true },
     });
-    const rfMiss = await invoke<{ runId: string }>('flows.start', { flowId: taskFile.id, requestId: 'gf-miss', input: {} });
+    const rfMiss = await invoke<{ runId: string }>('flows.start', {
+      flowId: taskFile.id,
+      requestId: 'gf-miss',
+      input: {},
+    });
     const runMiss = await runtime.runs.wait(rfMiss.runId);
     assert.equal(modelCalls, 3);
     assert.equal(runMiss.result?.preRunSkipped, true);
 
     writeFileSync(join(workspace, 'trigger.csv'), 'a,b\n1,2\n', 'utf8');
-    const rfHit = await invoke<{ runId: string }>('flows.start', { flowId: taskFile.id, requestId: 'gf-hit', input: {} });
+    const rfHit = await invoke<{ runId: string }>('flows.start', {
+      flowId: taskFile.id,
+      requestId: 'gf-hit',
+      input: {},
+    });
     const runHit = await runtime.runs.wait(rfHit.runId);
     assert.equal(modelCalls, 4);
     assert.equal(runHit.result?.preRunSkipped, undefined);

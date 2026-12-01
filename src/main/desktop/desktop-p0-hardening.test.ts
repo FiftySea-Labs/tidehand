@@ -96,9 +96,15 @@ function createMemoryStore(): Store {
 function createMemorySecrets() {
   const map = new Map<string, string>();
   return {
-    async get(key: string) { return map.get(key); },
-    async set(key: string, value: string) { map.set(key, value); },
-    async remove(key: string) { map.delete(key); },
+    async get(key: string) {
+      return map.get(key);
+    },
+    async set(key: string, value: string) {
+      map.set(key, value);
+    },
+    async remove(key: string) {
+      map.delete(key);
+    },
     map,
   };
 }
@@ -137,10 +143,10 @@ test('B1: default relay auto-registers hostToken, persists it across restarts, a
     // Wait briefly for relay WebSocket handshake to connect.
     const deadline = Date.now() + 3_000;
     while (service1.relayClient?.status !== 'online' && Date.now() < deadline) {
-      await new Promise(r => setTimeout(r, 30));
+      await new Promise((r) => setTimeout(r, 30));
     }
     equal(service1.relayClient?.status, 'online');
-    const persistedKeys = [...secrets.map.keys()].filter(k => k.startsWith('remote-relay-host-token-'));
+    const persistedKeys = [...secrets.map.keys()].filter((k) => k.startsWith('remote-relay-host-token-'));
     equal(persistedKeys.length, 1);
 
     await service1.close();
@@ -160,15 +166,15 @@ test('B1: default relay auto-registers hostToken, persists it across restarts, a
       await service2.startIfEnabled();
       const deadline2 = Date.now() + 3_000;
       while (service2.relayClient?.status !== 'online' && Date.now() < deadline2) {
-        await new Promise(r => setTimeout(r, 30));
+        await new Promise((r) => setTimeout(r, 30));
       }
       equal(service2.relayClient?.status, 'online');
 
       // Start embedded local relay and verify state exposes it.
-      const started = await service2.handlers['remote.startLocalRelay']({}) as { running: boolean; httpUrl: string };
+      const started = (await service2.handlers['remote.startLocalRelay']({})) as { running: boolean; httpUrl: string };
       equal(started.running, true);
       ok(started.httpUrl.startsWith('http://127.0.0.1:'));
-      const stopped = await service2.handlers['remote.stopLocalRelay']({}) as { running: boolean };
+      const stopped = (await service2.handlers['remote.stopLocalRelay']({})) as { running: boolean };
       equal(stopped.running, false);
     } finally {
       await service2.close();
@@ -196,8 +202,14 @@ test('B2: gateway advertises push-seal-v1 only when pushService is wired and rev
   const repliesNoPush: Array<{ kind: string; capabilities?: string[] }> = [];
   await gatewayWithoutPush.handleMessage(
     { deviceId: 'dev-1', deviceName: 'iPhone', platform: 'ios' },
-    { kind: 'session.hello', protocolVersion: 1, allowlistHash: '', capabilities: ['diff-v1', 'push-seal-v1'], appVersion: '0.1.0' },
-    msg => repliesNoPush.push(msg as { kind: string; capabilities?: string[] }),
+    {
+      kind: 'session.hello',
+      protocolVersion: 1,
+      allowlistHash: '',
+      capabilities: ['diff-v1', 'push-seal-v1'],
+      appVersion: '0.1.0',
+    },
+    (msg) => repliesNoPush.push(msg as { kind: string; capabilities?: string[] }),
   );
   deepEqual(repliesNoPush[0]?.capabilities, ['diff-v1']);
   gatewayWithoutPush.close();
@@ -207,7 +219,9 @@ test('B2: gateway advertises push-seal-v1 only when pushService is wired and rev
     store,
     secrets,
     getHostIdentity: async () => ({ hostId: 'h1', hostName: 'Mac' }),
-    deliverToGateway: async payload => { dispatched.push(payload); },
+    deliverToGateway: async (payload) => {
+      dispatched.push(payload);
+    },
   });
   const gatewayWithPush = createRemoteGateway({
     store,
@@ -220,8 +234,14 @@ test('B2: gateway advertises push-seal-v1 only when pushService is wired and rev
   const repliesWithPush: Array<{ kind: string; capabilities?: string[] }> = [];
   await gatewayWithPush.handleMessage(
     { deviceId: 'dev-1', deviceName: 'iPhone', platform: 'ios' },
-    { kind: 'session.hello', protocolVersion: 1, allowlistHash: '', capabilities: ['diff-v1', 'push-seal-v1'], appVersion: '0.1.0' },
-    msg => repliesWithPush.push(msg as { kind: string; capabilities?: string[] }),
+    {
+      kind: 'session.hello',
+      protocolVersion: 1,
+      allowlistHash: '',
+      capabilities: ['diff-v1', 'push-seal-v1'],
+      appVersion: '0.1.0',
+    },
+    (msg) => repliesWithPush.push(msg as { kind: string; capabilities?: string[] }),
   );
   deepEqual(repliesWithPush[0]?.capabilities, ['diff-v1', 'push-seal-v1']);
 
@@ -262,7 +282,9 @@ test('B3: electron-builder config and signing helpers wire immutable appId, enti
   const devIdConfig = signing.resolveMacSigningConfig({
     platform: 'darwin',
     env: {},
-    identities: [{ sha1: '2222222222222222222222222222222222222222', name: 'Developer ID Application: TideHand (TEAM123456)' }],
+    identities: [
+      { sha1: '2222222222222222222222222222222222222222', name: 'Developer ID Application: TideHand (TEAM123456)' },
+    ],
     silent: true,
   });
   equal(devIdConfig.optionsForFile().hardenedRuntime, true);
@@ -301,10 +323,10 @@ test('B3: electron-builder config and signing helpers wire immutable appId, enti
   ok(typeof builderConfig.mac.extendInfo.NSScreenCaptureUsageDescription === 'string');
   ok(typeof builderConfig.mac.extendInfo.NSLocalNetworkUsageDescription === 'string');
   deepEqual(builderConfig.mac.extendInfo.NSBonjourServices, ['_tidehand._tcp']);
-  ok(builderConfig.mac.target.some(t => t.target === 'zip'));
-  ok(builderConfig.mac.target.some(t => t.target === 'dmg'));
-  ok(builderConfig.win.target.some(t => t.target === 'nsis'));
-  ok(builderConfig.linux.target.some(t => t.target === 'AppImage'));
+  ok(builderConfig.mac.target.some((t) => t.target === 'zip'));
+  ok(builderConfig.mac.target.some((t) => t.target === 'dmg'));
+  ok(builderConfig.win.target.some((t) => t.target === 'nsis'));
+  ok(builderConfig.linux.target.some((t) => t.target === 'AppImage'));
 });
 
 // ── B4: Main-process permission default-deny and HTTP CSP ──
@@ -322,19 +344,35 @@ test('B4: renderer permission gate enforces default-deny and CSP locks down main
   equal(canCheckRendererPermission('notifications', 'http://localhost:5173', {}, devCtx), false);
 
   equal(
-    canRequestRendererPermission('media', { requestingUrl: 'http://localhost:5173/index.html', isMainFrame: true, mediaTypes: ['audio'] }, devCtx),
+    canRequestRendererPermission(
+      'media',
+      { requestingUrl: 'http://localhost:5173/index.html', isMainFrame: true, mediaTypes: ['audio'] },
+      devCtx,
+    ),
     true,
   );
   equal(
-    canRequestRendererPermission('media', { requestingUrl: 'http://localhost:5173/index.html', isMainFrame: true, mediaTypes: ['audio', 'video'] }, devCtx),
+    canRequestRendererPermission(
+      'media',
+      { requestingUrl: 'http://localhost:5173/index.html', isMainFrame: true, mediaTypes: ['audio', 'video'] },
+      devCtx,
+    ),
     false,
   );
   equal(
-    canRequestRendererPermission('media', { requestingUrl: 'http://localhost:5173/index.html', isMainFrame: false, mediaTypes: ['audio'] }, devCtx),
+    canRequestRendererPermission(
+      'media',
+      { requestingUrl: 'http://localhost:5173/index.html', isMainFrame: false, mediaTypes: ['audio'] },
+      devCtx,
+    ),
     false,
   );
   equal(
-    canRequestRendererPermission('clipboard-sanitized-write', { requestingUrl: 'https://evil.example', isMainFrame: true }, devCtx),
+    canRequestRendererPermission(
+      'clipboard-sanitized-write',
+      { requestingUrl: 'https://evil.example', isMainFrame: true },
+      devCtx,
+    ),
     false,
   );
 
@@ -352,7 +390,13 @@ test('B5: bounded shutdown enforces timeout, start attempts detects crash loops,
   equal(fast.timedOut, false);
 
   let timedOutCallback = false;
-  const hung = await runBoundedShutdown(() => new Promise<void>(() => {}), 40, () => { timedOutCallback = true; });
+  const hung = await runBoundedShutdown(
+    () => new Promise<void>(() => {}),
+    40,
+    () => {
+      timedOutCallback = true;
+    },
+  );
   equal(hung.timedOut, true);
   equal(timedOutCallback, true);
 
@@ -416,9 +460,15 @@ test('B6: update service checks releases, persists channel preferences, and bloc
   const backend: UpdateBackend = {
     nativeInstallSupported: true,
     async check() {
-      return { available: true, downloaded: true, release: { version: '0.2.0', releaseUrl: 'https://github.com/FiftySea-Labs/tidehand/releases/tag/v0.2.0' } };
+      return {
+        available: true,
+        downloaded: true,
+        release: { version: '0.2.0', releaseUrl: 'https://github.com/FiftySea-Labs/tidehand/releases/tag/v0.2.0' },
+      };
     },
-    quitAndInstall() { installed = true; },
+    quitAndInstall() {
+      installed = true;
+    },
   };
 
   const updater = createUpdateService({
@@ -493,8 +543,12 @@ test('B7: window bounds clamp disconnected displays, wake coordinator waits for 
     let pauses = 0;
     let resumes = 0;
     const wake = createWakeCoordinator({
-      onPause: () => { pauses++; },
-      onResume: () => { resumes++; },
+      onPause: () => {
+        pauses++;
+      },
+      onResume: () => {
+        resumes++;
+      },
       isOnline: () => readings[Math.min(idx++, readings.length - 1)]!,
       pollMs: 10,
       requiredOnlineReads: 2,
@@ -503,7 +557,7 @@ test('B7: window bounds clamp disconnected displays, wake coordinator waits for 
     wake.suspend();
     equal(pauses, 1);
     wake.resume();
-    await new Promise(r => setTimeout(r, 120));
+    await new Promise((r) => setTimeout(r, 120));
     equal(resumes, 1);
     wake.dispose();
 

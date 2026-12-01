@@ -1,6 +1,5 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
 import { Avatar } from '../features/bots/Avatar';
-import type { Bot } from '../features/bots/live-types';
 import { GroupAvatar } from '../features/groups/GroupAvatar';
 import type { BotGroup, GroupChat, SidebarItemRef, SidebarSortMode } from '../features/groups/live-types';
 import type { RemoteHostPublicEntry } from '../features/remote/remote-clients-types';
@@ -111,8 +110,7 @@ export function Sidebar(props: {
   const activeHostId = () => props.activeHostId ?? 'local';
   const activeRemoteHost = () =>
     activeHostId() === 'local' ? undefined : remoteHosts().find((h) => h.hostId === activeHostId());
-  const totalRemotePending = () =>
-    remoteHosts().reduce((sum, h) => sum + (h.pendingAttentionCount || 0), 0);
+  const totalRemotePending = () => remoteHosts().reduce((sum, h) => sum + (h.pendingAttentionCount || 0), 0);
   const canManageGroups = () => props.canCreate !== false && Boolean(props.onAssignGroup);
   const sortMode = () => props.sortMode ?? 'recent';
   const botGroups = () => props.botGroups ?? [];
@@ -122,7 +120,9 @@ export function Sidebar(props: {
   const [collapsedIds, setCollapsedIds] = createSignal<Set<string>>(readCollapsedSet(activeHostId()));
   createEffect(
     () => activeHostId(),
-    (hostId) => { setCollapsedIds(readCollapsedSet(hostId)); },
+    (hostId) => {
+      setCollapsedIds(readCollapsedSet(hostId));
+    },
   );
 
   function toggleCollapsed(groupId: string) {
@@ -147,7 +147,9 @@ export function Sidebar(props: {
     (open) => {
       if (!open) return;
       const close = () => setContextMenu(undefined);
-      const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') close(); };
+      const onKey = (e: KeyboardEvent) => {
+        if (e.key === 'Escape') close();
+      };
       window.addEventListener('click', close);
       window.addEventListener('keydown', onKey);
       onCleanup(() => {
@@ -194,12 +196,14 @@ export function Sidebar(props: {
       bot,
     }));
     const chatItems: UnifiedRosterItem[] = groupChats().map((gc) => {
-      const members = gc.memberBotIds
-        .map((id) => botsById().get(id))
-        .filter((b): b is EntityRow => Boolean(b));
-      const subtitle = members.length > 0
-        ? members.slice(0, 3).map((m) => m.name).join(' · ')
-        : tr('Group chat', '群聊');
+      const members = gc.memberBotIds.map((id) => botsById().get(id)).filter((b): b is EntityRow => Boolean(b));
+      const subtitle =
+        members.length > 0
+          ? members
+              .slice(0, 3)
+              .map((m) => m.name)
+              .join(' · ')
+          : tr('Group chat', '群聊');
       return {
         kind: 'group',
         id: gc.id,
@@ -241,9 +245,7 @@ export function Sidebar(props: {
       });
   });
 
-  const regularRoster = createMemo(() =>
-    sortItems(allRosterItems().filter((item) => !isPinned(item.kind, item.id))),
-  );
+  const regularRoster = createMemo(() => sortItems(allRosterItems().filter((item) => !isPinned(item.kind, item.id))));
 
   const validGroupIds = createMemo(() => new Set(botGroups().map((g) => g.id)));
   const hasGroups = () => botGroups().length > 0;
@@ -305,7 +307,11 @@ export function Sidebar(props: {
     event.stopPropagation();
     const x = Math.min(event.clientX, window.innerWidth - 210);
     const y = Math.min(event.clientY, window.innerHeight - 220);
-    setContextMenu({ item: { kind: item.kind, id: item.id, groupId: item.groupId }, x: Math.max(8, x), y: Math.max(8, y) });
+    setContextMenu({
+      item: { kind: item.kind, id: item.id, groupId: item.groupId },
+      x: Math.max(8, x),
+      y: Math.max(8, y),
+    });
   }
 
   function clearDrag() {
@@ -328,7 +334,9 @@ export function Sidebar(props: {
       return;
     }
     if (draggedGrp && targetGroupId && draggedGrp !== targetGroupId && props.onReorderGroups) {
-      const ids = botGroups().map((g) => g.id).filter((id) => id !== draggedGrp);
+      const ids = botGroups()
+        .map((g) => g.id)
+        .filter((id) => id !== draggedGrp);
       const targetIdx = ids.indexOf(targetGroupId);
       if (targetIdx >= 0) {
         ids.splice(targetIdx, 0, draggedGrp);
@@ -411,10 +419,7 @@ export function Sidebar(props: {
           <Show
             when={item.kind === 'bot'}
             fallback={
-              <GroupAvatar
-                members={(item as Extract<UnifiedRosterItem, { kind: 'group' }>).memberBots}
-                size="small"
-              />
+              <GroupAvatar members={(item as Extract<UnifiedRosterItem, { kind: 'group' }>).memberBots} size="small" />
             }
           >
             <Avatar bot={(item as Extract<UnifiedRosterItem, { kind: 'bot' }>).bot} size="small" />
@@ -450,7 +455,10 @@ export function Sidebar(props: {
               class={['sidebar-pin-btn', pinnedSection ? 'is-pinned' : 'row-secondary']}
               aria-label={pinnedSection ? tr('Unpin', '取消置顶') : tr('Pin to top', '置顶')}
               title={pinnedSection ? tr('Unpin', '取消置顶') : tr('Pin to top', '置顶')}
-              onClick={(e) => { e.stopPropagation(); props.onTogglePin?.(item.kind, item.id); }}
+              onClick={(e) => {
+                e.stopPropagation();
+                props.onTogglePin?.(item.kind, item.id);
+              }}
             >
               <Icon name="star" />
             </button>
@@ -466,21 +474,56 @@ export function Sidebar(props: {
       <div class="sidebar-tools">
         <a class="brand-emblem" href={href('')} aria-label={t('app')} title={t('app')} onClick={props.onNavigate}>
           <svg class="brand-emblem-mark" viewBox="220 220 584 584" fill="none" aria-hidden="true">
-            <path class="brand-emblem-arm-accent" d="M 272 592 L 272 432 A 160 160 0 0 1 592 432 L 592 592" stroke-width="84" stroke-linecap="round" stroke-linejoin="round" />
-            <path class="brand-emblem-arm-ink" d="M 752 432 L 752 592 A 160 160 0 0 1 432 592 L 432 432" stroke-width="84" stroke-linecap="round" stroke-linejoin="round" />
+            <path
+              class="brand-emblem-arm-accent"
+              d="M 272 592 L 272 432 A 160 160 0 0 1 592 432 L 592 592"
+              stroke-width="84"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            />
+            <path
+              class="brand-emblem-arm-ink"
+              d="M 752 432 L 752 592 A 160 160 0 0 1 432 592 L 432 432"
+              stroke-width="84"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            />
           </svg>
         </a>
         <div class="sidebar-tool-buttons">
-          <button id="workspace-search" class="icon-button outlined" type="button" aria-label={t('search')}
-            aria-keyshortcuts="Meta+K Control+K" title={t('search')} onClick={props.onSearch}><Icon name="search" /></button>
+          <button
+            id="workspace-search"
+            class="icon-button outlined"
+            type="button"
+            aria-label={t('search')}
+            aria-keyshortcuts="Meta+K Control+K"
+            title={t('search')}
+            onClick={props.onSearch}
+          >
+            <Icon name="search" />
+          </button>
           <Show when={props.canCreate !== false}>
-            <button class="icon-button outlined sidebar-new" type="button" aria-label={t('new')} title={t('new')} onClick={props.onNew}><Icon name="plus" /></button>
+            <button
+              class="icon-button outlined sidebar-new"
+              type="button"
+              aria-label={t('new')}
+              title={t('new')}
+              onClick={props.onNew}
+            >
+              <Icon name="plus" />
+            </button>
           </Show>
         </div>
       </div>
-      <ChoiceGroup label={t('navigation')} items={[
-        { value: 'bots', label: t('bots') }, { value: 'flows', label: t('flows') },
-      ]} value={props.kind} onChange={props.onKindChange} />
+      <ChoiceGroup
+        label={t('navigation')}
+        items={[
+          { value: 'bots', label: t('bots') },
+          { value: 'flows', label: t('flows') },
+        ]}
+        value={props.kind}
+        onChange={props.onKindChange}
+      />
 
       <Show when={props.kind === 'bots' && allRosterItems().length > 1 && props.onSetSortMode}>
         <div class="sidebar-list-toolbar">
@@ -497,56 +540,87 @@ export function Sidebar(props: {
       </Show>
 
       <nav class="sidebar-scroll" aria-label={t(props.kind)}>
-        <Show when={props.kind === 'bots'} fallback={
-          <Show when={props.flows.length} fallback={<p class="sidebar-empty">{t('noFlows')}</p>}>
-            <Show when={pinnedFlows().length > 0}>
-              <div class="sidebar-group-label">{tr('Pinned', '置顶')}</div>
-              <For each={pinnedFlows()}>{(flow) => (
-                <div class="sidebar-row-wrap">
-                  <a class="sidebar-row" href={href(`flows/${flow.id}`)} aria-current={props.selectedFlow === flow.id ? 'page' : undefined}
-                    onClick={props.onNavigate}>
-                    <span class="item-mark"><Icon name="checklist" /></span>
-                    <span class="entry-copy"><strong>{flow.name}</strong><span>{flow.title}</span></span>
-                  </a>
-                  <Show when={props.onTogglePin}>
-                    <button
-                      type="button"
-                      class="sidebar-pin-btn is-pinned"
-                      aria-label={tr('Unpin', '取消置顶')}
-                      title={tr('Unpin', '取消置顶')}
-                      onClick={(e) => { e.stopPropagation(); props.onTogglePin?.('flow', flow.id); }}
-                    >
-                      <Icon name="star" />
-                    </button>
-                  </Show>
-                </div>
-              )}</For>
-              <Show when={regularFlows().length > 0}>
-                <div class="sidebar-group-label">{tr('All flows', '全部流程')}</div>
-              </Show>
-            </Show>
-            <For each={regularFlows()}>{(flow) => (
-              <div class="sidebar-row-wrap">
-                <a class="sidebar-row" href={href(`flows/${flow.id}`)} aria-current={props.selectedFlow === flow.id ? 'page' : undefined}
-                  onClick={props.onNavigate}>
-                  <span class="item-mark"><Icon name="checklist" /></span>
-                  <span class="entry-copy"><strong>{flow.name}</strong><span>{flow.title}</span></span>
-                </a>
-                <Show when={props.onTogglePin}>
-                  <button
-                    type="button"
-                    class="sidebar-pin-btn row-secondary"
-                    aria-label={tr('Pin to top', '置顶')}
-                    title={tr('Pin to top', '置顶')}
-                    onClick={(e) => { e.stopPropagation(); props.onTogglePin?.('flow', flow.id); }}
-                  >
-                    <Icon name="star" />
-                  </button>
+        <Show
+          when={props.kind === 'bots'}
+          fallback={
+            <Show when={props.flows.length} fallback={<p class="sidebar-empty">{t('noFlows')}</p>}>
+              <Show when={pinnedFlows().length > 0}>
+                <div class="sidebar-group-label">{tr('Pinned', '置顶')}</div>
+                <For each={pinnedFlows()}>
+                  {(flow) => (
+                    <div class="sidebar-row-wrap">
+                      <a
+                        class="sidebar-row"
+                        href={href(`flows/${flow.id}`)}
+                        aria-current={props.selectedFlow === flow.id ? 'page' : undefined}
+                        onClick={props.onNavigate}
+                      >
+                        <span class="item-mark">
+                          <Icon name="checklist" />
+                        </span>
+                        <span class="entry-copy">
+                          <strong>{flow.name}</strong>
+                          <span>{flow.title}</span>
+                        </span>
+                      </a>
+                      <Show when={props.onTogglePin}>
+                        <button
+                          type="button"
+                          class="sidebar-pin-btn is-pinned"
+                          aria-label={tr('Unpin', '取消置顶')}
+                          title={tr('Unpin', '取消置顶')}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            props.onTogglePin?.('flow', flow.id);
+                          }}
+                        >
+                          <Icon name="star" />
+                        </button>
+                      </Show>
+                    </div>
+                  )}
+                </For>
+                <Show when={regularFlows().length > 0}>
+                  <div class="sidebar-group-label">{tr('All flows', '全部流程')}</div>
                 </Show>
-              </div>
-            )}</For>
-          </Show>
-        }>
+              </Show>
+              <For each={regularFlows()}>
+                {(flow) => (
+                  <div class="sidebar-row-wrap">
+                    <a
+                      class="sidebar-row"
+                      href={href(`flows/${flow.id}`)}
+                      aria-current={props.selectedFlow === flow.id ? 'page' : undefined}
+                      onClick={props.onNavigate}
+                    >
+                      <span class="item-mark">
+                        <Icon name="checklist" />
+                      </span>
+                      <span class="entry-copy">
+                        <strong>{flow.name}</strong>
+                        <span>{flow.title}</span>
+                      </span>
+                    </a>
+                    <Show when={props.onTogglePin}>
+                      <button
+                        type="button"
+                        class="sidebar-pin-btn row-secondary"
+                        aria-label={tr('Pin to top', '置顶')}
+                        title={tr('Pin to top', '置顶')}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          props.onTogglePin?.('flow', flow.id);
+                        }}
+                      >
+                        <Icon name="star" />
+                      </button>
+                    </Show>
+                  </div>
+                )}
+              </For>
+            </Show>
+          }
+        >
           <Show when={allRosterItems().length > 0 || hasGroups()} fallback={<p class="sidebar-empty">{t('noBots')}</p>}>
             {/* Pinned Section */}
             <Show when={pinnedRoster().length > 0}>
@@ -562,78 +636,83 @@ export function Sidebar(props: {
               when={hasGroups()}
               fallback={<For each={regularRoster()}>{(item) => renderRosterRow(item, false)}</For>}
             >
-              <For each={groupedSections()}>{(section) => {
-                const isCollapsed = () => collapsedIds().has(section.group.id);
-                return (
-                  <div class="sidebar-folder-section" data-group-id={section.group.id}>
-                    <div
-                      class={['sidebar-folder-header', { 'is-drop-target': dropTargetGroupId() === section.group.id }]}
-                      draggable={canManageGroups() && Boolean(props.onReorderGroups) ? 'true' : 'false'}
-                      onDragStart={(e) => {
-                        setDraggingGroupId(section.group.id);
-                        e.dataTransfer?.setData('text/plain', `folder:${section.group.id}`);
-                      }}
-                      onDragOver={(e) => {
-                        if (!draggingItem() && !draggingGroupId()) return;
-                        e.preventDefault();
-                        setDropTargetGroupId(section.group.id);
-                        if (isCollapsed() && draggingItem() && !hoverExpandTimer) {
-                          hoverExpandTimer = setTimeout(() => {
+              <For each={groupedSections()}>
+                {(section) => {
+                  const isCollapsed = () => collapsedIds().has(section.group.id);
+                  return (
+                    <div class="sidebar-folder-section" data-group-id={section.group.id}>
+                      <div
+                        class={[
+                          'sidebar-folder-header',
+                          { 'is-drop-target': dropTargetGroupId() === section.group.id },
+                        ]}
+                        draggable={canManageGroups() && Boolean(props.onReorderGroups) ? 'true' : 'false'}
+                        onDragStart={(e) => {
+                          setDraggingGroupId(section.group.id);
+                          e.dataTransfer?.setData('text/plain', `folder:${section.group.id}`);
+                        }}
+                        onDragOver={(e) => {
+                          if (!draggingItem() && !draggingGroupId()) return;
+                          e.preventDefault();
+                          setDropTargetGroupId(section.group.id);
+                          if (isCollapsed() && draggingItem() && !hoverExpandTimer) {
+                            hoverExpandTimer = setTimeout(() => {
+                              hoverExpandTimer = undefined;
+                              toggleCollapsed(section.group.id);
+                            }, 400);
+                          }
+                        }}
+                        onDragLeave={() => {
+                          if (dropTargetGroupId() === section.group.id) setDropTargetGroupId(undefined);
+                          if (hoverExpandTimer) {
+                            clearTimeout(hoverExpandTimer);
                             hoverExpandTimer = undefined;
-                            toggleCollapsed(section.group.id);
-                          }, 400);
-                        }
-                      }}
-                      onDragLeave={() => {
-                        if (dropTargetGroupId() === section.group.id) setDropTargetGroupId(undefined);
-                        if (hoverExpandTimer) {
-                          clearTimeout(hoverExpandTimer);
-                          hoverExpandTimer = undefined;
-                        }
-                      }}
-                      onDrop={(e) => {
-                        e.preventDefault();
-                        handleDropOntoGroup(section.group.id);
-                      }}
-                      onDragEnd={clearDrag}
-                    >
-                      <button
-                        type="button"
-                        class="sidebar-folder-toggle"
-                        aria-expanded={!isCollapsed() ? 'true' : 'false'}
-                        onClick={() => toggleCollapsed(section.group.id)}
+                          }
+                        }}
+                        onDrop={(e) => {
+                          e.preventDefault();
+                          handleDropOntoGroup(section.group.id);
+                        }}
+                        onDragEnd={clearDrag}
                       >
-                        <Icon name={isCollapsed() ? 'next' : 'down'} />
-                        <span class="sidebar-folder-name">{section.group.name}</span>
-                        <span class="sidebar-folder-count">{section.items.length}</span>
-                      </button>
-                      <Show when={canManageGroups()}>
-                        <div class="sidebar-folder-actions">
-                          <button
-                            type="button"
-                            class="sidebar-folder-action-btn"
-                            title={tr('Rename group', '重命名分组')}
-                            onClick={() => props.onRenameGroup?.(section.group)}
-                          >
-                            <Icon name="edit" />
-                          </button>
-                          <button
-                            type="button"
-                            class="sidebar-folder-action-btn danger"
-                            title={tr('Delete group', '删除分组')}
-                            onClick={() => props.onDeleteGroup?.(section.group)}
-                          >
-                            <Icon name="trash" />
-                          </button>
-                        </div>
+                        <button
+                          type="button"
+                          class="sidebar-folder-toggle"
+                          aria-expanded={!isCollapsed() ? 'true' : 'false'}
+                          onClick={() => toggleCollapsed(section.group.id)}
+                        >
+                          <Icon name={isCollapsed() ? 'next' : 'down'} />
+                          <span class="sidebar-folder-name">{section.group.name}</span>
+                          <span class="sidebar-folder-count">{section.items.length}</span>
+                        </button>
+                        <Show when={canManageGroups()}>
+                          <div class="sidebar-folder-actions">
+                            <button
+                              type="button"
+                              class="sidebar-folder-action-btn"
+                              title={tr('Rename group', '重命名分组')}
+                              onClick={() => props.onRenameGroup?.(section.group)}
+                            >
+                              <Icon name="edit" />
+                            </button>
+                            <button
+                              type="button"
+                              class="sidebar-folder-action-btn danger"
+                              title={tr('Delete group', '删除分组')}
+                              onClick={() => props.onDeleteGroup?.(section.group)}
+                            >
+                              <Icon name="trash" />
+                            </button>
+                          </div>
+                        </Show>
+                      </div>
+                      <Show when={!isCollapsed()}>
+                        <For each={section.items}>{(item) => renderRosterRow(item, false)}</For>
                       </Show>
                     </div>
-                    <Show when={!isCollapsed()}>
-                      <For each={section.items}>{(item) => renderRosterRow(item, false)}</For>
-                    </Show>
-                  </div>
-                );
-              }}</For>
+                  );
+                }}
+              </For>
 
               {/* Ungrouped section: automatically hidden when empty */}
               <Show when={ungroupedItems().length > 0}>
@@ -689,76 +768,80 @@ export function Sidebar(props: {
       </nav>
 
       {/* Row organize popover (Pin + Move to group) */}
-      <Show when={contextMenu()}>{(ctx) => (
-        <div
-          class="sidebar-context-popover"
-          style={{ left: `${ctx().x}px`, top: `${ctx().y}px` }}
-          onClick={(e) => e.stopPropagation()}
-        >
-          <Show when={props.onTogglePin}>
-            <button
-              type="button"
-              class="nav-link"
-              onClick={() => {
-                props.onTogglePin?.(ctx().item.kind, ctx().item.id);
-                setContextMenu(undefined);
-              }}
-            >
-              <Icon name="star" />
-              <span>
-                {isPinned(ctx().item.kind, ctx().item.id)
-                  ? tr('Unpin', '取消置顶')
-                  : tr('Pin to top', '置顶')}
-              </span>
-            </button>
-          </Show>
-          <Show when={canManageGroups()}>
-            <div class="sidebar-context-divider" role="separator" />
-            <div class="sidebar-context-section">{tr('Move to group', '移至分组')}</div>
-            <For each={botGroups()}>{(grp) => (
-              <button
-                type="button"
-                class="nav-link"
-                aria-current={ctx().item.groupId === grp.id ? 'true' : undefined}
-                onClick={() => {
-                  props.onAssignGroup?.({ kind: ctx().item.kind, id: ctx().item.id }, grp.id);
-                  setContextMenu(undefined);
-                }}
-              >
-                <Icon name="folder" />
-                <span>{grp.name}</span>
-                <Show when={ctx().item.groupId === grp.id}><Icon name="check" /></Show>
-              </button>
-            )}</For>
-            <Show when={ctx().item.groupId}>
+      <Show when={contextMenu()}>
+        {(ctx) => (
+          <div
+            class="sidebar-context-popover"
+            style={{ left: `${ctx().x}px`, top: `${ctx().y}px` }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <Show when={props.onTogglePin}>
               <button
                 type="button"
                 class="nav-link"
                 onClick={() => {
-                  props.onAssignGroup?.({ kind: ctx().item.kind, id: ctx().item.id }, null);
+                  props.onTogglePin?.(ctx().item.kind, ctx().item.id);
                   setContextMenu(undefined);
                 }}
               >
-                <Icon name="close" />
-                <span>{tr('Move to Ungrouped', '移出至未分组')}</span>
+                <Icon name="star" />
+                <span>
+                  {isPinned(ctx().item.kind, ctx().item.id) ? tr('Unpin', '取消置顶') : tr('Pin to top', '置顶')}
+                </span>
               </button>
             </Show>
-            <Show when={props.onCreateGroup}>
-              <button
-                type="button"
-                class="nav-link"
-                onClick={() => {
-                  setContextMenu(undefined);
-                  props.onCreateGroup?.();
-                }}
-              >
-                <Icon name="plus" />
-                <span>{tr('New group…', '新建分组…')}</span>
-              </button>
+            <Show when={canManageGroups()}>
+              <div class="sidebar-context-divider" role="separator" />
+              <div class="sidebar-context-section">{tr('Move to group', '移至分组')}</div>
+              <For each={botGroups()}>
+                {(grp) => (
+                  <button
+                    type="button"
+                    class="nav-link"
+                    aria-current={ctx().item.groupId === grp.id ? 'true' : undefined}
+                    onClick={() => {
+                      props.onAssignGroup?.({ kind: ctx().item.kind, id: ctx().item.id }, grp.id);
+                      setContextMenu(undefined);
+                    }}
+                  >
+                    <Icon name="folder" />
+                    <span>{grp.name}</span>
+                    <Show when={ctx().item.groupId === grp.id}>
+                      <Icon name="check" />
+                    </Show>
+                  </button>
+                )}
+              </For>
+              <Show when={ctx().item.groupId}>
+                <button
+                  type="button"
+                  class="nav-link"
+                  onClick={() => {
+                    props.onAssignGroup?.({ kind: ctx().item.kind, id: ctx().item.id }, null);
+                    setContextMenu(undefined);
+                  }}
+                >
+                  <Icon name="close" />
+                  <span>{tr('Move to Ungrouped', '移出至未分组')}</span>
+                </button>
+              </Show>
+              <Show when={props.onCreateGroup}>
+                <button
+                  type="button"
+                  class="nav-link"
+                  onClick={() => {
+                    setContextMenu(undefined);
+                    props.onCreateGroup?.();
+                  }}
+                >
+                  <Icon name="plus" />
+                  <span>{tr('New group…', '新建分组…')}</span>
+                </button>
+              </Show>
             </Show>
-          </Show>
-        </div>
-      )}</Show>
+          </div>
+        )}
+      </Show>
 
       {/* Host switcher capsule — shown ONLY when >= 1 remote host is paired (AC-M19-6) */}
       <Show when={remoteHosts().length > 0}>
@@ -773,13 +856,9 @@ export function Sidebar(props: {
             title={tr('Switch computer (⌘⇧H)', '切换电脑（⌘⇧H）')}
           >
             <span class={hostDotClass(activeRemoteHost())} aria-hidden="true" />
-            <span class="host-switcher-label">
-              {activeRemoteHost()?.alias ?? tr('This Mac', '本机')}
-            </span>
+            <span class="host-switcher-label">{activeRemoteHost()?.alias ?? tr('This Mac', '本机')}</span>
             <Show when={activeRemoteHost() && activeRemoteHost()!.connectionState.kind !== 'online'}>
-              <span class="host-switcher-state">
-                {routeTag(activeRemoteHost()!)}
-              </span>
+              <span class="host-switcher-state">{routeTag(activeRemoteHost()!)}</span>
             </Show>
             <Show when={totalRemotePending() > 0 && activeHostId() === 'local'}>
               <span class="nav-count">{totalRemotePending()}</span>
@@ -799,26 +878,34 @@ export function Sidebar(props: {
                 <strong>{tr('This Mac', '本机')}</strong>
                 <span>{tr('Local workspace', '本地工作区')}</span>
               </span>
-              <Show when={activeHostId() === 'local'}><Icon name="check" /></Show>
+              <Show when={activeHostId() === 'local'}>
+                <Icon name="check" />
+              </Show>
             </button>
-            <For each={remoteHosts()}>{(host) => (
-              <button
-                type="button"
-                class="nav-link host-option"
-                aria-current={activeHostId() === host.hostId ? 'true' : undefined}
-                onClick={() => pickHost(host.hostId)}
-              >
-                <span class={hostDotClass(host)} aria-hidden="true" />
-                <span class="host-option-copy">
-                  <strong>{host.alias}</strong>
-                  <span>{routeTag(host)} · {roleTag(host)}</span>
-                </span>
-                <Show when={host.pendingAttentionCount > 0}>
-                  <span class="nav-count">{host.pendingAttentionCount}</span>
-                </Show>
-                <Show when={activeHostId() === host.hostId}><Icon name="check" /></Show>
-              </button>
-            )}</For>
+            <For each={remoteHosts()}>
+              {(host) => (
+                <button
+                  type="button"
+                  class="nav-link host-option"
+                  aria-current={activeHostId() === host.hostId ? 'true' : undefined}
+                  onClick={() => pickHost(host.hostId)}
+                >
+                  <span class={hostDotClass(host)} aria-hidden="true" />
+                  <span class="host-option-copy">
+                    <strong>{host.alias}</strong>
+                    <span>
+                      {routeTag(host)} · {roleTag(host)}
+                    </span>
+                  </span>
+                  <Show when={host.pendingAttentionCount > 0}>
+                    <span class="nav-count">{host.pendingAttentionCount}</span>
+                  </Show>
+                  <Show when={activeHostId() === host.hostId}>
+                    <Icon name="check" />
+                  </Show>
+                </button>
+              )}
+            </For>
             <div class="host-switcher-divider" role="separator" />
             <button
               type="button"
@@ -836,32 +923,75 @@ export function Sidebar(props: {
       </Show>
 
       <div class="sidebar-footer">
-        <a class="icon-button outlined" href={href('settings/general')} aria-label={t('settings')} title={t('settings')}
-          aria-current={props.page === 'settings' ? 'page' : undefined} onClick={props.onNavigate}><Icon name="settings" /></a>
+        <a
+          class="icon-button outlined"
+          href={href('settings/general')}
+          aria-label={t('settings')}
+          title={t('settings')}
+          aria-current={props.page === 'settings' ? 'page' : undefined}
+          onClick={props.onNavigate}
+        >
+          <Icon name="settings" />
+        </a>
         <button class="sidebar-menu-trigger" type="button" popovertarget="workspace-actions">
-          <Icon name="layers" /><span>{t('workspaceMenu')}</span>
-          <Show when={attention()}><span class="nav-count" aria-label={`${t('inbox')} ${attention()}`}>{attention()}</span></Show>
+          <Icon name="layers" />
+          <span>{t('workspaceMenu')}</span>
+          <Show when={attention()}>
+            <span class="nav-count" aria-label={`${t('inbox')} ${attention()}`}>
+              {attention()}
+            </span>
+          </Show>
           <Icon name="down" />
         </button>
         <div ref={menu} class="action-popover workspace-menu" id="workspace-actions" popover="auto">
-          <For each={operationsItems}>{(item) => (
-            <a class="nav-link" href={href(item.key)} aria-current={props.page === item.key ? 'page' : undefined} onClick={navigate}>
-              <Icon name={item.icon} /><span>{t(item.key)}</span>
-              <Show when={item.key === 'inbox' && attention()}><span class="nav-count">{attention()}</span></Show>
-            </a>
-          )}</For>
+          <For each={operationsItems}>
+            {(item) => (
+              <a
+                class="nav-link"
+                href={href(item.key)}
+                aria-current={props.page === item.key ? 'page' : undefined}
+                onClick={navigate}
+              >
+                <Icon name={item.icon} />
+                <span>{t(item.key)}</span>
+                <Show when={item.key === 'inbox' && attention()}>
+                  <span class="nav-count">{attention()}</span>
+                </Show>
+              </a>
+            )}
+          </For>
           <a class="nav-link" href={href(props.kind)} onClick={navigate}>
-            <Icon name={props.kind === 'bots' ? 'chat' : 'checklist'} /><span>{t(props.kind === 'bots' ? 'allBots' : 'allFlows')}</span>
+            <Icon name={props.kind === 'bots' ? 'chat' : 'checklist'} />
+            <span>{t(props.kind === 'bots' ? 'allBots' : 'allFlows')}</span>
           </a>
           <Show when={props.desktop && props.onNewWindow}>
-            <button class="nav-link" type="button" onClick={() => { menu.hidePopover(); props.onNewWindow?.(); }}>
-              <Icon name="split" /><span>{tr('New window', '新建窗口')}</span>
+            <button
+              class="nav-link"
+              type="button"
+              onClick={() => {
+                menu.hidePopover();
+                props.onNewWindow?.();
+              }}
+            >
+              <Icon name="split" />
+              <span>{tr('New window', '新建窗口')}</span>
             </button>
           </Show>
-          <Show when={!props.desktop}><button class="nav-link" type="button" onClick={() => { menu.hidePopover(); props.onToggleExamples(); }}>
-            <span class="icon"><span class={['indicator', { 'indicator-on': props.examples }]} /></span>
-            <span>{t(props.examples ? 'hideExamples' : 'showExamples')}</span>
-          </button></Show>
+          <Show when={!props.desktop}>
+            <button
+              class="nav-link"
+              type="button"
+              onClick={() => {
+                menu.hidePopover();
+                props.onToggleExamples();
+              }}
+            >
+              <span class="icon">
+                <span class={['indicator', { 'indicator-on': props.examples }]} />
+              </span>
+              <span>{t(props.examples ? 'hideExamples' : 'showExamples')}</span>
+            </button>
+          </Show>
         </div>
       </div>
     </aside>

@@ -29,7 +29,14 @@ test('M16 P2 Desktop Audit Log: records redacted remote operations, enforces 30d
 
   let nowMs = 1_760_000_000_000;
   const audit = createRemoteAuditStore(store, () => nowMs);
-  store.put('remote_settings', { id: 'remote-mobile', version: 1, enabled: true, keepAwakeWhileConnected: false, relayMode: 'default', updatedAt: nowMs });
+  store.put('remote_settings', {
+    id: 'remote-mobile',
+    version: 1,
+    enabled: true,
+    keepAwakeWhileConnected: false,
+    relayMode: 'default',
+    updatedAt: nowMs,
+  });
 
   const gateway = createRemoteGateway({
     store,

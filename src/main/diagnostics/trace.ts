@@ -81,9 +81,8 @@ export function createTraceRecorder(options: CreateTraceRecorderOptions) {
     errorCode?: string;
   }): void {
     if (closed) return;
-    const durationMs = Number.isFinite(span.durationMs) && span.durationMs >= 0
-      ? Math.round(span.durationMs * 10) / 10
-      : 0;
+    const durationMs =
+      Number.isFinite(span.durationMs) && span.durationMs >= 0 ? Math.round(span.durationMs * 10) / 10 : 0;
     const entry: TraceSpanRecord = {
       ts: now(),
       category: span.category,
@@ -105,7 +104,10 @@ export function createTraceRecorder(options: CreateTraceRecorderOptions) {
   }
 
   function summarize(): TraceSummarySnapshot {
-    const groups = new Map<string, { category: TraceCategory; name: string; durations: number[]; errorCount: number }>();
+    const groups = new Map<
+      string,
+      { category: TraceCategory; name: string; durations: number[]; errorCount: number }
+    >();
     for (const span of ring) {
       const key = `${span.category}:${span.name}`;
       const acc = groups.get(key) ?? {
@@ -119,7 +121,7 @@ export function createTraceRecorder(options: CreateTraceRecorderOptions) {
       groups.set(key, acc);
     }
     const entries: TraceSummaryEntry[] = [...groups.values()]
-      .map(group => {
+      .map((group) => {
         const sorted = [...group.durations].sort((a, b) => a - b);
         const count = sorted.length;
         return {
@@ -133,7 +135,7 @@ export function createTraceRecorder(options: CreateTraceRecorderOptions) {
           maxMs: Math.round(sorted[sorted.length - 1] ?? 0),
         };
       })
-      .sort((a, b) => (b.p95Ms - a.p95Ms) || (b.count - a.count));
+      .sort((a, b) => b.p95Ms - a.p95Ms || b.count - a.count);
 
     return {
       generatedAt: now(),

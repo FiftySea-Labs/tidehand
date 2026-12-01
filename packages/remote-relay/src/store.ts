@@ -26,10 +26,7 @@ export function safeEqualHex(a: string, b: string): boolean {
   return timingSafeEqual(bufA, bufB);
 }
 
-export function generateRelayToken(
-  prefix: 'th_h_' | 'th_d_',
-  hostId?: string,
-): { token: string; tokenHash: string } {
+export function generateRelayToken(prefix: 'th_h_' | 'th_d_', hostId?: string): { token: string; tokenHash: string } {
   const suffix = randomBytes(24).toString('base64url');
   const token = hostId
     ? formatSelfRoutingToken(prefix === 'th_h_' ? 'host' : 'device', hostId, suffix)
@@ -60,7 +57,12 @@ export class RelayPeerStore {
       const parsed = JSON.parse(readFileSync(this.filePath, 'utf8')) as { peers?: RelayPeerRecord[] };
       if (Array.isArray(parsed.peers)) {
         for (const peer of parsed.peers) {
-          if (peer && typeof peer.peerId === 'string' && typeof peer.hostId === 'string' && typeof peer.tokenHash === 'string') {
+          if (
+            peer &&
+            typeof peer.peerId === 'string' &&
+            typeof peer.hostId === 'string' &&
+            typeof peer.tokenHash === 'string'
+          ) {
             this.peers.set(peer.peerId, peer);
           }
         }

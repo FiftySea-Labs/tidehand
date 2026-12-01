@@ -214,12 +214,11 @@ function readOptionalVersion(input: Data): number | undefined {
 export function createRemoteService(options: RemoteServiceOptions) {
   const now = options.now ?? Date.now;
   const devices: RemoteDeviceStore = createRemoteDeviceStore(options.store, now);
-  const aclStore: RemoteAclStore = options.aclStore ?? options.gateway.aclStore ?? createRemoteAclStore(options.store, now);
+  const aclStore: RemoteAclStore =
+    options.aclStore ?? options.gateway.aclStore ?? createRemoteAclStore(options.store, now);
   const audit: RemoteAuditStore = options.audit ?? createRemoteAuditStore(options.store, now);
-  const overlayDiscovery: OverlayDirectDiscovery =
-    options.overlayDiscovery ?? createOverlayDirectDiscovery({ now });
-  const relayDiagnostics: RelayProxyDiagnostics =
-    options.relayDiagnostics ?? createRelayProxyDiagnostics({ now });
+  const overlayDiscovery: OverlayDirectDiscovery = options.overlayDiscovery ?? createOverlayDirectDiscovery({ now });
+  const relayDiagnostics: RelayProxyDiagnostics = options.relayDiagnostics ?? createRelayProxyDiagnostics({ now });
 
   let lanServer: HostLanServer | undefined;
   let relayClient: HostRelayClient | undefined;
@@ -247,7 +246,9 @@ export function createRemoteService(options: RemoteServiceOptions) {
     registerRetryTimer = setTimeout(() => {
       registerRetryTimer = undefined;
       if (!closed && !paused && devices.getSettings().enabled && !relayClient) {
-        void startListeners().then(() => notifyChange()).catch(() => {});
+        void startListeners()
+          .then(() => notifyChange())
+          .catch(() => {});
       }
     }, jitter);
     registerRetryTimer.unref?.();
@@ -816,10 +817,7 @@ export function createRemoteService(options: RemoteServiceOptions) {
       if (!isRelayEnvironment(input.relayEnv)) {
         throw new HostError('INVALID_INPUT', { field: 'relayEnv' });
       }
-      devices.updateSettings(
-        { relayEnv: input.relayEnv, relayMode: 'default' },
-        readOptionalVersion(input),
-      );
+      devices.updateSettings({ relayEnv: input.relayEnv, relayMode: 'default' }, readOptionalVersion(input));
       clearRegisterRetry();
       registerAttempt = 0;
       if (relayClient) {
@@ -882,7 +880,13 @@ export function createRemoteService(options: RemoteServiceOptions) {
           dataDir: options.localRelayDataDir,
           now,
         });
-        if (!closed && !paused && devices.getSettings().enabled && devices.getSettings().relayMode === 'default' && !options.relayConfig) {
+        if (
+          !closed &&
+          !paused &&
+          devices.getSettings().enabled &&
+          devices.getSettings().relayMode === 'default' &&
+          !options.relayConfig
+        ) {
           if (relayClient) {
             relayClient.close();
             relayClient = undefined;

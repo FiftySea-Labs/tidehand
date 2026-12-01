@@ -126,11 +126,7 @@ function isSafeInstallUrl(value: unknown): value is string {
   if (typeof value !== 'string' || !value.trim()) return false;
   try {
     const parsed = new URL(value.trim());
-    return (
-      parsed.protocol === 'https:' ||
-      parsed.protocol === 'itms-apps:' ||
-      parsed.protocol === 'market:'
-    );
+    return parsed.protocol === 'https:' || parsed.protocol === 'itms-apps:' || parsed.protocol === 'market:';
   } catch {
     return false;
   }

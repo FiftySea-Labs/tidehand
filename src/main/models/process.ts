@@ -13,7 +13,8 @@ import type { TrackProcess } from '../runtime/process-registry';
 
 const modelProcLog = createLogger('models:process');
 const modelStderrLog = createLogger('child:model', { stream: 'runtime', proc: 'child' });
-const STDERR_WARN_RE = /\b(error|err|fail|failed|fatal|panic|exception|denied|unauthorized|forbidden|timeout|timed out)\b/i;
+const STDERR_WARN_RE =
+  /\b(error|err|fail|failed|fatal|panic|exception|denied|unauthorized|forbidden|timeout|timed out)\b/i;
 
 export const MAX_INBOUND_FRAME = 64 * 1024 * 1024;
 export const MAX_OUTBOUND_FRAME = 16 * 1024 * 1024;
@@ -41,7 +42,11 @@ function isNodeLauncher(path: string) {
   }
 }
 export class ProtocolError extends HostError {
-  constructor(readonly method: string, readonly protocolCode?: number, readonly protocolMessage?: string) {
+  constructor(
+    readonly method: string,
+    readonly protocolCode?: number,
+    readonly protocolMessage?: string,
+  ) {
     super('MODEL_PROTOCOL_ERROR', {
       method,
       ...(protocolCode !== undefined ? { protocolCode } : {}),
@@ -60,7 +65,13 @@ export class ChildProcesses {
     const program = bundledNode ? process.execPath : executable;
     const parameters = bundledNode ? [executable, ...args] : args;
     const environment = bundledNode ? { ...env, ELECTRON_RUN_AS_NODE: '1' } : env;
-    const child = spawn(program, parameters, { cwd, env: environment, stdio: ['pipe', 'pipe', 'pipe'], shell: false, detached: true });
+    const child = spawn(program, parameters, {
+      cwd,
+      env: environment,
+      stdio: ['pipe', 'pipe', 'pipe'],
+      shell: false,
+      detached: true,
+    });
     this.track?.('model', child);
     this.children.add(child);
     child.once('close', () => this.children.delete(child));
@@ -69,16 +80,25 @@ export class ChildProcesses {
 
   async close(): Promise<void> {
     this.closed = true;
-    await Promise.all([...this.children].map(child => new Promise<void>(resolve => {
-      child.once('close', () => resolve());
-      terminate(child);
-    })));
+    await Promise.all(
+      [...this.children].map(
+        (child) =>
+          new Promise<void>((resolve) => {
+            child.once('close', () => resolve());
+            terminate(child);
+          }),
+      ),
+    );
   }
 }
 
 function stopGroup(child: ChildProcessWithoutNullStreams, signal: NodeJS.Signals) {
   if (!child.pid) return;
-  try { process.kill(-child.pid, signal); } catch { child.kill(signal); }
+  try {
+    process.kill(-child.pid, signal);
+  } catch {
+    child.kill(signal);
+  }
 }
 
 export function terminate(child: ChildProcessWithoutNullStreams): void {
@@ -121,10 +141,9 @@ function developmentExecutable(command: string): string | undefined {
 export async function executablePath(explicit: string | undefined, command: string): Promise<string> {
   const development = developmentExecutable(command);
   const locations = ['/opt/homebrew/bin', '/usr/local/bin', dirname(process.execPath)];
-  const candidates = explicit ? [explicit] : [
-    ...(development ? [development] : []),
-    ...locations.map(dir => join(dir, command)),
-  ];
+  const candidates = explicit
+    ? [explicit]
+    : [...(development ? [development] : []), ...locations.map((dir) => join(dir, command))];
   for (const path of candidates) {
     try {
       if (!isAbsolute(path) || !(await stat(path)).isFile()) continue;
@@ -150,7 +169,10 @@ export async function workspace<T>(run: (dir: string) => Promise<T>): Promise<T>
 export class ProtocolClient {
   private counter = 0;
   private queue = Buffer.alloc(0);
-  private pending = new Map<string, { method: string; resolve(data: Data): void; reject(error: unknown): void; timer: NodeJS.Timeout }>();
+  private pending = new Map<
+    string,
+    { method: string; resolve(data: Data): void; reject(error: unknown): void; timer: NodeJS.Timeout }
+  >();
   private failure?: HostError;
   private readonly stderrStream: DiagnosticStream;
   private readonly maxInboundFrame: number;
@@ -159,11 +181,15 @@ export class ProtocolClient {
   request?: Request;
   disconnect?: (error: HostError) => void;
 
-  constructor(private child: ChildProcessWithoutNullStreams, private protocol: Protocol, options?: ProtocolClientOptions) {
+  constructor(
+    private child: ChildProcessWithoutNullStreams,
+    private protocol: Protocol,
+    options?: ProtocolClientOptions,
+  ) {
     this.maxInboundFrame = options?.maxInboundFrame ?? MAX_INBOUND_FRAME;
     this.maxOutboundFrame = options?.maxOutboundFrame ?? MAX_OUTBOUND_FRAME;
     this.stderrStream = createDiagnosticStream({
-      emit: line => {
+      emit: (line) => {
         if (STDERR_WARN_RE.test(line)) modelStderrLog.warn(line, { protocol: this.protocol, pid: child.pid });
         else modelStderrLog.debug(line, { protocol: this.protocol, pid: child.pid });
       },
@@ -179,30 +205,48 @@ export class ProtocolClient {
         const failure = isFrameTooLarge
           ? new HostError('MODEL_FRAME_TOO_LARGE', { ...(err.details ?? {}), stderrTail })
           : new HostError('MODEL_PROTOCOL_ERROR', { stderrTail });
-        modelProcLog.error('Model protocol frame parse failure', { protocol: this.protocol, error: err, stderrTail }, {
-          errRef: isFrameTooLarge ? 'model/FRAME_TOO_LARGE' : 'model/PROTOCOL_ERROR',
-        });
+        modelProcLog.error(
+          'Model protocol frame parse failure',
+          { protocol: this.protocol, error: err, stderrTail },
+          {
+            errRef: isFrameTooLarge ? 'model/FRAME_TOO_LARGE' : 'model/PROTOCOL_ERROR',
+          },
+        );
         this.fail(failure);
         this.close();
       }
     });
     child.stderr.on('data', (chunk: Buffer) => this.stderrStream.push(chunk));
     child.stderr.once('end', () => this.stderrStream.flush());
-    child.stdin.on('error', err => {
-      modelProcLog.warn('Model stdin write error', { protocol: this.protocol, error: err }, { errRef: 'model/RUNTIME_DISCONNECTED' });
+    child.stdin.on('error', (err) => {
+      modelProcLog.warn(
+        'Model stdin write error',
+        { protocol: this.protocol, error: err },
+        { errRef: 'model/RUNTIME_DISCONNECTED' },
+      );
       this.fail(new HostError('MODEL_RUNTIME_DISCONNECTED', { stderrTail: this.stderrStream.recentLines(5) }));
     });
-    child.once('error', err => {
-      modelProcLog.error('Model child process error', { protocol: this.protocol, error: err }, { errRef: 'model/RUNTIME_MISSING' });
+    child.once('error', (err) => {
+      modelProcLog.error(
+        'Model child process error',
+        { protocol: this.protocol, error: err },
+        { errRef: 'model/RUNTIME_MISSING' },
+      );
       this.fail(new HostError('MODEL_RUNTIME_MISSING'));
     });
     child.once('close', (code, signal) => {
       this.stderrStream.flush();
       const stderrTail = this.stderrStream.recentLines(5);
       if (code !== 0 && code !== null) {
-        modelProcLog.warn('Model child process exited abnormally', { protocol: this.protocol, exitCode: code, signal, stderrTail }, { errRef: `model/EXIT_${code}` });
+        modelProcLog.warn(
+          'Model child process exited abnormally',
+          { protocol: this.protocol, exitCode: code, signal, stderrTail },
+          { errRef: `model/EXIT_${code}` },
+        );
       }
-      this.fail(new HostError('MODEL_RUNTIME_DISCONNECTED', stderrTail.length ? { exitCode: code, stderrTail } : undefined));
+      this.fail(
+        new HostError('MODEL_RUNTIME_DISCONNECTED', stderrTail.length ? { exitCode: code, stderrTail } : undefined),
+      );
     });
   }
 
@@ -241,14 +285,21 @@ export class ProtocolClient {
     if (this.protocol === 'jsonrpc' && typeof frame.method === 'string' && frame.id != null) {
       const method = frame.method;
       const id = frame.id;
-      void Promise.resolve().then(() => this.request?.(method, record(frame.params)) ?? {}).then(
-        result => this.write({ jsonrpc: '2.0', id, result }),
-        () => this.write({ jsonrpc: '2.0', id, error: { code: -32000, message: 'Request refused' } }),
-      ).catch(() => {});
+      void Promise.resolve()
+        .then(() => this.request?.(method, record(frame.params)) ?? {})
+        .then(
+          (result) => this.write({ jsonrpc: '2.0', id, result }),
+          () => this.write({ jsonrpc: '2.0', id, error: { code: -32000, message: 'Request refused' } }),
+        )
+        .catch(() => {});
       return;
     }
-    const isResponse = this.protocol === 'pi' ? frame.type === 'response' : frame.result !== undefined || frame.error != null;
-    if (!isResponse) return this.notify?.(frame);
+    const isResponse =
+      this.protocol === 'pi' ? frame.type === 'response' : frame.result !== undefined || frame.error != null;
+    if (!isResponse) {
+      this.notify?.(frame);
+      return;
+    }
     const id = String(frame.id);
     const entry = this.pending.get(id);
     if (!entry) return;
@@ -259,13 +310,17 @@ export class ProtocolClient {
       const code = errObj.code;
       const msg = typeof errObj.message === 'string' ? errObj.message.slice(0, 512) : undefined;
       const protocolError = new ProtocolError(entry.method, typeof code === 'number' ? code : undefined, msg);
-      modelProcLog.warn('Model protocol error response', {
-        protocol: this.protocol,
-        method: entry.method,
-        protocolCode: typeof code === 'number' ? code : undefined,
-        protocolMessage: msg,
-        stderrTail: this.stderrStream.recentLines(5),
-      }, { errRef: buildErrorRef(protocolError, this.protocol) });
+      modelProcLog.warn(
+        'Model protocol error response',
+        {
+          protocol: this.protocol,
+          method: entry.method,
+          protocolCode: typeof code === 'number' ? code : undefined,
+          protocolMessage: msg,
+          stderrTail: this.stderrStream.recentLines(5),
+        },
+        { errRef: buildErrorRef(protocolError, this.protocol) },
+      );
       entry.reject(protocolError);
     } else {
       entry.resolve(record(frame.result ?? frame.data));
@@ -292,12 +347,23 @@ export class ProtocolClient {
     logProtocolTrace('models:protocol', `RPC -> ${method}`, { protocol: this.protocol, method, id });
     return new Promise((resolve, reject) => {
       const finishResolve = (value: Data) => {
-        logProtocolTrace('models:protocol', `RPC <- ${method} ok`, { protocol: this.protocol, method, id, durationMs: Date.now() - startedAt });
+        logProtocolTrace('models:protocol', `RPC <- ${method} ok`, {
+          protocol: this.protocol,
+          method,
+          id,
+          durationMs: Date.now() - startedAt,
+        });
         resolve(value);
       };
       const finishReject = (error: unknown) => {
         const code = error instanceof HostError ? error.code : 'RPC_ERROR';
-        logProtocolTrace('models:protocol', `RPC <- ${method} err`, { protocol: this.protocol, method, id, durationMs: Date.now() - startedAt, code });
+        logProtocolTrace('models:protocol', `RPC <- ${method} err`, {
+          protocol: this.protocol,
+          method,
+          id,
+          durationMs: Date.now() - startedAt,
+          code,
+        });
         reject(error);
       };
       const timer = setTimeout(() => {
@@ -306,9 +372,9 @@ export class ProtocolClient {
       }, timeout);
       this.pending.set(String(id), { method, resolve: finishResolve, reject: finishReject, timer });
       try {
-        this.write(this.protocol === 'pi'
-          ? { type: method, id: String(id), ...params }
-          : { jsonrpc: '2.0', method, id, params });
+        this.write(
+          this.protocol === 'pi' ? { type: method, id: String(id), ...params } : { jsonrpc: '2.0', method, id, params },
+        );
       } catch (error) {
         this.pending.delete(String(id));
         clearTimeout(timer);
@@ -341,9 +407,18 @@ export function completion<T>(
   let totalTimer: NodeJS.Timeout | undefined;
 
   const cleanupTimers = () => {
-    if (idleTimer) { clearTimeout(idleTimer); idleTimer = undefined; }
-    if (totalTimer) { clearTimeout(totalTimer); totalTimer = undefined; }
-    if (stopTimer) { clearTimeout(stopTimer); stopTimer = undefined; }
+    if (idleTimer) {
+      clearTimeout(idleTimer);
+      idleTimer = undefined;
+    }
+    if (totalTimer) {
+      clearTimeout(totalTimer);
+      totalTimer = undefined;
+    }
+    if (stopTimer) {
+      clearTimeout(stopTimer);
+      stopTimer = undefined;
+    }
   };
 
   const finishResolve = (value: T) => {
@@ -362,27 +437,47 @@ export function completion<T>(
 
   const triggerTimeout = (timeoutKind: 'idle' | 'total', timeoutMs: number) => {
     if (settled) return;
-    try { stop(); } catch { /* Best-effort stop before settling timeout error. */ }
+    try {
+      stop();
+    } catch {
+      /* Best-effort stop before settling timeout error. */
+    }
     finishReject(new HostError('MODEL_PROTOCOL_TIMEOUT', { timeoutKind, timeoutMs }));
   };
 
   const armIdleTimer = () => {
-    if (idleTimer) { clearTimeout(idleTimer); idleTimer = undefined; }
+    if (idleTimer) {
+      clearTimeout(idleTimer);
+      idleTimer = undefined;
+    }
     if (settled || holdCount > 0) return;
     idleTimer = setTimeout(() => triggerTimeout('idle', timeout), timeout);
   };
 
   const abort = () => {
     if (settled) return;
-    if (idleTimer) { clearTimeout(idleTimer); idleTimer = undefined; }
-    if (totalTimer) { clearTimeout(totalTimer); totalTimer = undefined; }
+    if (idleTimer) {
+      clearTimeout(idleTimer);
+      idleTimer = undefined;
+    }
+    if (totalTimer) {
+      clearTimeout(totalTimer);
+      totalTimer = undefined;
+    }
     stopTimer = setTimeout(() => finishReject(new HostError('MODEL_STOP_UNCONFIRMED')), 5_000);
-    try { stop(); } catch { finishReject(new HostError('MODEL_STOP_UNCONFIRMED')); }
+    try {
+      stop();
+    } catch {
+      finishReject(new HostError('MODEL_STOP_UNCONFIRMED'));
+    }
   };
 
   armIdleTimer();
   totalTimer = setTimeout(() => triggerTimeout('total', maxTimeout), maxTimeout);
-  const promise = new Promise<T>((good, bad) => { resolve = good; reject = bad; });
+  const promise = new Promise<T>((good, bad) => {
+    resolve = good;
+    reject = bad;
+  });
   void promise.catch(() => {});
   signal.addEventListener('abort', abort, { once: true });
   if (signal.aborted) abort();
@@ -403,7 +498,10 @@ export function completion<T>(
      */
     hold() {
       holdCount++;
-      if (idleTimer) { clearTimeout(idleTimer); idleTimer = undefined; }
+      if (idleTimer) {
+        clearTimeout(idleTimer);
+        idleTimer = undefined;
+      }
       let released = false;
       return () => {
         if (released) return;

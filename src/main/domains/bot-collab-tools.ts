@@ -17,16 +17,10 @@ import {
   type Execution,
   type Item,
   type ObjectRef,
-  type Run,
   type Runs,
   type Store,
 } from '../../shared/host';
-import {
-  getBotGrantMode,
-  isBotWritable,
-  isOwnerPolicy,
-  type PrincipalAclPolicy,
-} from '../remote/acl';
+import { getBotGrantMode, isBotWritable, isOwnerPolicy, type PrincipalAclPolicy } from '../remote/acl';
 import type { Bots } from './bots';
 import { digest, id, terminal } from './common';
 import type { createGroupChats } from './group-chats';
@@ -55,7 +49,13 @@ export const startBotTaskSchema = z.strictObject({
 });
 
 export const getBotTaskSchema = z.strictObject({
-  taskId: z.string().trim().min(1).max(200).optional().describe('Specific task ID returned by start_bot_task; omit to list recent async tasks started by this BOT.'),
+  taskId: z
+    .string()
+    .trim()
+    .min(1)
+    .max(200)
+    .optional()
+    .describe('Specific task ID returned by start_bot_task; omit to list recent async tasks started by this BOT.'),
   limit: z.number().int().min(1).max(20).optional().describe('Max tasks returned when taskId is omitted (default 10).'),
 });
 
@@ -65,17 +65,36 @@ export const cancelBotTaskSchema = z.strictObject({
 
 export const manageGroupChatSchema = z.strictObject({
   action: z.enum(['list', 'create', 'update_members', 'send']).describe('Group chat action to perform.'),
-  groupChatId: z.string().trim().min(1).max(200).optional().describe('Target group chat ID (required for update_members and send).'),
+  groupChatId: z
+    .string()
+    .trim()
+    .min(1)
+    .max(200)
+    .optional()
+    .describe('Target group chat ID (required for update_members and send).'),
   name: z.string().trim().min(1).max(120).optional().describe('Group chat display name (required for create).'),
-  memberBotIds: z.array(z.string().trim().min(1).max(200)).min(2).max(12).optional().describe('Ordered list of 2..12 active BOT IDs (for create or update_members).'),
-  text: z.string().trim().min(1).max(16_000).optional().describe('Message text to post into the group chat (for send).'),
+  memberBotIds: z
+    .array(z.string().trim().min(1).max(200))
+    .min(2)
+    .max(12)
+    .optional()
+    .describe('Ordered list of 2..12 active BOT IDs (for create or update_members).'),
+  text: z
+    .string()
+    .trim()
+    .min(1)
+    .max(16_000)
+    .optional()
+    .describe('Message text to post into the group chat (for send).'),
 });
 
 export const START_BOT_TASK_SPEC: BuiltinToolSpec = defineBuiltinTool({
   name: 'start_bot_task',
   domain: 'flow_bot',
-  description: 'Start a non-blocking background task on another active specialist BOT and immediately return its taskId/childRunId (check progress later with get_bot_task or cancel with cancel_bot_task).',
-  guidance: 'Use start_bot_task instead of delegate_to_bot when launching long-running or parallel work across multiple specialist BOTs.',
+  description:
+    'Start a non-blocking background task on another active specialist BOT and immediately return its taskId/childRunId (check progress later with get_bot_task or cancel with cancel_bot_task).',
+  guidance:
+    'Use start_bot_task instead of delegate_to_bot when launching long-running or parallel work across multiple specialist BOTs.',
   searchAlias: 'start_bot_task async delegate background bot task 异步委托 后台派活 多bot并行',
   schema: startBotTaskSchema,
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
@@ -86,7 +105,8 @@ export const START_BOT_TASK_SPEC: BuiltinToolSpec = defineBuiltinTool({
 export const GET_BOT_TASK_SPEC: BuiltinToolSpec = defineBuiltinTool({
   name: 'get_bot_task',
   domain: 'flow_bot',
-  description: 'Check live status and result of an asynchronous BOT task (or list recent background tasks started by this BOT; read-only).',
+  description:
+    'Check live status and result of an asynchronous BOT task (or list recent background tasks started by this BOT; read-only).',
   searchAlias: 'get_bot_task poll bot task status result 查看后台任务进度 异步任务结果',
   schema: getBotTaskSchema,
   annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
@@ -108,7 +128,8 @@ export const CANCEL_BOT_TASK_SPEC: BuiltinToolSpec = defineBuiltinTool({
 export const MANAGE_GROUP_CHAT_SPEC: BuiltinToolSpec = defineBuiltinTool({
   name: 'manage_group_chat',
   domain: 'flow_bot',
-  description: 'List, create, update members of, or send a message to a multi-BOT collaborative group chat (owner 1:1 with confirmation for mutations).',
+  description:
+    'List, create, update members of, or send a message to a multi-BOT collaborative group chat (owner 1:1 with confirmation for mutations).',
   guidance: 'Call list_bots first to get exact memberBotIds before creating or updating a collaborative group chat.',
   searchAlias: 'manage_group_chat create_channel group_chat 群聊 创建群聊 多bot群聊 管理群成员',
   schema: manageGroupChatSchema,
@@ -124,7 +145,7 @@ export const BOT_COLLAB_TOOL_SPECS: readonly BuiltinToolSpec[] = [
   MANAGE_GROUP_CHAT_SPEC,
 ];
 
-export const BOT_COLLAB_TOOL_NAMES = new Set(BOT_COLLAB_TOOL_SPECS.map(spec => spec.name));
+export const BOT_COLLAB_TOOL_NAMES = new Set(BOT_COLLAB_TOOL_SPECS.map((spec) => spec.name));
 
 export interface ExecuteBotCollabDeps {
   store: Store;
@@ -197,7 +218,9 @@ export async function executeBotCollabTool(deps: ExecuteBotCollabDeps): Promise<
           botName: task.targetBotName,
           status,
           createdAt: task.createdAt,
-          ...(liveRun?.endedAt !== undefined ? { endedAt: liveRun.endedAt, durationMs: Math.max(0, liveRun.endedAt - task.createdAt) } : {}),
+          ...(liveRun?.endedAt !== undefined
+            ? { endedAt: liveRun.endedAt, durationMs: Math.max(0, liveRun.endedAt - task.createdAt) }
+            : {}),
           ...(liveRun?.error ? { error: liveRun.error } : {}),
           ...(liveRun && terminal.has(liveRun.status) ? { result: liveRun.text.slice(0, 24_000) } : {}),
         },
@@ -207,10 +230,10 @@ export async function executeBotCollabTool(deps: ExecuteBotCollabDeps): Promise<
     const limit = parsed.limit ?? 10;
     const rows = store
       .list<AsyncBotTaskRecord>(ASYNC_TASKS_TABLE)
-      .filter(row => row.parentBotId === callerBotId)
+      .filter((row) => row.parentBotId === callerBotId)
       .sort((a, b) => b.createdAt - a.createdAt)
       .slice(0, limit)
-      .map(task => {
+      .map((task) => {
         const liveRun = runs.get(task.childRunId);
         const status = liveRun?.status ?? task.status;
         return {
@@ -222,7 +245,9 @@ export async function executeBotCollabTool(deps: ExecuteBotCollabDeps): Promise<
           requestSummary: task.requestSummary,
           createdAt: task.createdAt,
           ...(liveRun?.error ? { error: liveRun.error } : {}),
-          ...(liveRun && terminal.has(liveRun.status) && liveRun.text ? { resultExcerpt: liveRun.text.slice(0, 320) } : {}),
+          ...(liveRun && terminal.has(liveRun.status) && liveRun.text
+            ? { resultExcerpt: liveRun.text.slice(0, 320) }
+            : {}),
         };
       });
     return { tasks: rows, count: rows.length };
@@ -283,20 +308,22 @@ export async function executeBotCollabTool(deps: ExecuteBotCollabDeps): Promise<
     });
     const existingTask = store
       .list<AsyncBotTaskRecord>(ASYNC_TASKS_TABLE)
-      .find(row => row.childRunId === childRun.id && row.parentBotId === callerBotId);
+      .find((row) => row.childRunId === childRun.id && row.parentBotId === callerBotId);
     const now = Date.now();
-    const taskRecord: AsyncBotTaskRecord = existingTask ?? store.put<AsyncBotTaskRecord>(ASYNC_TASKS_TABLE, {
-      id: `task_${id()}`,
-      parentBotId: callerBotId,
-      parentRunId: run.id,
-      targetBotId: targetBot.id,
-      targetBotName: targetBot.name,
-      childRunId: childRun.id,
-      requestSummary: parsed.request.slice(0, 200),
-      status: childRun.status,
-      createdAt: now,
-      updatedAt: now,
-    });
+    const taskRecord: AsyncBotTaskRecord =
+      existingTask ??
+      store.put<AsyncBotTaskRecord>(ASYNC_TASKS_TABLE, {
+        id: `task_${id()}`,
+        parentBotId: callerBotId,
+        parentRunId: run.id,
+        targetBotId: targetBot.id,
+        targetBotName: targetBot.name,
+        childRunId: childRun.id,
+        requestSummary: parsed.request.slice(0, 200),
+        status: childRun.status,
+        createdAt: now,
+        updatedAt: now,
+      });
 
     return {
       started: true,
@@ -363,7 +390,7 @@ export async function executeBotCollabTool(deps: ExecuteBotCollabDeps): Promise<
       ...(run.request.origin ? { origin: run.request.origin } : {}),
     }) as Array<Data>;
     return {
-      groupChats: list.map(gc => ({
+      groupChats: list.map((gc) => ({
         id: gc.id,
         name: gc.name,
         memberBotIds: gc.memberBotIds,
@@ -415,12 +442,21 @@ export async function executeBotCollabTool(deps: ExecuteBotCollabDeps): Promise<
     const currentMembers = Array.isArray(existing.memberBotIds) ? existing.memberBotIds : [];
     const desiredSet = new Set(parsed.memberBotIds);
     const currentSet = new Set(currentMembers);
-    const addBotIds = parsed.memberBotIds.filter(idVal => !currentSet.has(idVal));
-    const removeBotIds = currentMembers.filter(idVal => !desiredSet.has(idVal));
+    const addBotIds = parsed.memberBotIds.filter((idVal) => !currentSet.has(idVal));
+    const removeBotIds = currentMembers.filter((idVal) => !desiredSet.has(idVal));
     await approve(
       name,
-      { action: 'update_members', groupChatId: parsed.groupChatId, name: existing.name, memberCount: parsed.memberBotIds.length },
-      { destinationOverride: `Update Group Chat · ${existing.name ?? parsed.groupChatId}`, riskLevel: 'medium', approvalType: 'bot_collab' },
+      {
+        action: 'update_members',
+        groupChatId: parsed.groupChatId,
+        name: existing.name,
+        memberCount: parsed.memberBotIds.length,
+      },
+      {
+        destinationOverride: `Update Group Chat · ${existing.name ?? parsed.groupChatId}`,
+        riskLevel: 'medium',
+        approvalType: 'bot_collab',
+      },
     );
     intent();
     const updated = groupChats.handlers['groupChats.updateMembers']({
@@ -441,11 +477,17 @@ export async function executeBotCollabTool(deps: ExecuteBotCollabDeps): Promise<
   // action === 'send'
   if (!parsed.groupChatId) throw new HostError('INVALID_FIELD', { field: 'groupChatId', reason: 'Required for send.' });
   if (!parsed.text) throw new HostError('INVALID_FIELD', { field: 'text', reason: 'Required for send.' });
-  const existing = groupChats.handlers['groupChats.get']({ groupChatId: parsed.groupChatId }) as Data & { name?: string };
+  const existing = groupChats.handlers['groupChats.get']({ groupChatId: parsed.groupChatId }) as Data & {
+    name?: string;
+  };
   await approve(
     name,
     { action: 'send', groupChatId: parsed.groupChatId, name: existing.name, textPreview: parsed.text.slice(0, 300) },
-    { destinationOverride: `Group Chat · ${existing.name ?? parsed.groupChatId}`, riskLevel: 'medium', approvalType: 'bot_collab' },
+    {
+      destinationOverride: `Group Chat · ${existing.name ?? parsed.groupChatId}`,
+      riskLevel: 'medium',
+      approvalType: 'bot_collab',
+    },
   );
   intent();
   const sent = groupChats.handlers['groupChats.send']({

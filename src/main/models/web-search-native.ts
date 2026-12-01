@@ -69,10 +69,7 @@ export function isToolCapablePiConnection(connection: Connection): boolean {
  * non-chat-completions protocols (`openai-responses` and `anthropic-messages`)
  * when `allowWebSearch` is active.
  */
-export function resolveNativeApiWebSearchTool(
-  connection: Connection,
-  protocol: ModelProtocol,
-): Data | undefined {
+export function resolveNativeApiWebSearchTool(connection: Connection, protocol: ModelProtocol): Data | undefined {
   let host = '';
   if (connection.baseUrl) {
     try {
@@ -82,7 +79,12 @@ export function resolveNativeApiWebSearchTool(
     }
   }
   if (protocol === 'openai-responses') {
-    if (connection.presetId === 'openai-api' || connection.presetId === 'xai-api' || host === 'api.openai.com' || host === 'api.x.ai') {
+    if (
+      connection.presetId === 'openai-api' ||
+      connection.presetId === 'xai-api' ||
+      host === 'api.openai.com' ||
+      host === 'api.x.ai'
+    ) {
       return { type: 'web_search' };
     }
   }

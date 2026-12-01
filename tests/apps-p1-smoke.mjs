@@ -5,8 +5,10 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { _electron as electron } from 'playwright';
 
-const executable = resolve(process.env.TIDEHAND_APP_EXECUTABLE ?? 'out/TideHand-darwin-arm64/TideHand.app/Contents/MacOS/TideHand');
-const evidence = process.env.TIDEHAND_EVIDENCE ?? await mkdtemp(join(tmpdir(), 'tidehand-p1-evidence-'));
+const executable = resolve(
+  process.env.TIDEHAND_APP_EXECUTABLE ?? 'out/TideHand-darwin-arm64/TideHand.app/Contents/MacOS/TideHand',
+);
+const evidence = process.env.TIDEHAND_EVIDENCE ?? (await mkdtemp(join(tmpdir(), 'tidehand-p1-evidence-')));
 const profile = await mkdtemp(join(tmpdir(), 'tidehand-p1-profile-'));
 await mkdir(evidence, { recursive: true });
 
@@ -21,10 +23,12 @@ const mockTelegramApi = createServer(async (req, res) => {
     const method = (req.url ?? '').split('/').pop();
 
     if (method === 'getMe') {
-      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
-        ok: true,
-        result: { id: 88001, username: 'tidehand_p1_bot', first_name: 'TideHand P1' },
-      }));
+      res.writeHead(200, { 'content-type': 'application/json' }).end(
+        JSON.stringify({
+          ok: true,
+          result: { id: 88001, username: 'tidehand_p1_bot', first_name: 'TideHand P1' },
+        }),
+      );
       return;
     }
     if (method === 'getUpdates') {
@@ -42,10 +46,12 @@ const mockTelegramApi = createServer(async (req, res) => {
     }
     if (method === 'sendMessage') {
       sentMessages.push({ chat_id: String(body.chat_id), text: String(body.text) });
-      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
-        ok: true,
-        result: { message_id: 900 + sentMessages.length },
-      }));
+      res.writeHead(200, { 'content-type': 'application/json' }).end(
+        JSON.stringify({
+          ok: true,
+          result: { message_id: 900 + sentMessages.length },
+        }),
+      );
       return;
     }
     res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ ok: true, result: true }));
@@ -80,7 +86,10 @@ try {
     assert.equal(res.ok, true, `${action}: ${JSON.stringify(res)}`);
     return res.value;
   };
-  const go = async (path) => page.evaluate((p) => { location.hash = '/' + p; }, path);
+  const go = async (path) =>
+    page.evaluate((p) => {
+      location.hash = '/' + p;
+    }, path);
   const shot = async (name, size) => {
     if (size) {
       const win = await desktop.browserWindow(page);

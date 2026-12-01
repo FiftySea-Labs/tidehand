@@ -24,5 +24,6 @@ npx wrangler secret put APNS_TEAM_ID --env=''
 ```
 
 Optional secrets:
+
 - `FCM_SERVICE_ACCOUNT_JSON`: Google Firebase service account JSON for Android FCM HTTP v1.
 - `PUSH_GATEWAY_AUTH_TOKEN`: Bearer token required if invoking the custom domain directly (not needed for Cloudflare Service Binding).

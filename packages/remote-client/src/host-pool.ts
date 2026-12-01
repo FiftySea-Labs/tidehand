@@ -253,7 +253,12 @@ export function createMultiHostPool<TAttention extends RemoteAttentionSummary = 
         return { reusedConnection: true };
       }
       const ctrl = controllers.get(nextHostId);
-      if (ctrl && (ctrl.currentState.kind === 'unpaired' || ctrl.currentState.kind === 'reconnecting' || ctrl.currentState.kind === 'host_offline')) {
+      if (
+        ctrl &&
+        (ctrl.currentState.kind === 'unpaired' ||
+          ctrl.currentState.kind === 'reconnecting' ||
+          ctrl.currentState.kind === 'host_offline')
+      ) {
         ctrl.start();
       }
       emit();

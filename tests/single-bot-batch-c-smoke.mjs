@@ -5,8 +5,10 @@ import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { _electron as electron } from 'playwright';
 
-const executable = resolve(process.env.TIDEHAND_APP_EXECUTABLE ?? 'out/TideHand-darwin-arm64/TideHand.app/Contents/MacOS/TideHand');
-const evidence = process.env.TIDEHAND_EVIDENCE ?? await mkdtemp(join(tmpdir(), 'tidehand-batch-c-evidence-'));
+const executable = resolve(
+  process.env.TIDEHAND_APP_EXECUTABLE ?? 'out/TideHand-darwin-arm64/TideHand.app/Contents/MacOS/TideHand',
+);
+const evidence = process.env.TIDEHAND_EVIDENCE ?? (await mkdtemp(join(tmpdir(), 'tidehand-batch-c-evidence-')));
 const profile = await mkdtemp(join(tmpdir(), 'tidehand-batch-c-profile-'));
 await mkdir(evidence, { recursive: true });
 
@@ -22,7 +24,7 @@ try {
   });
   const page = await desktop.firstWindow();
   page.setDefaultTimeout(15_000);
-  page.on('pageerror', err => errors.push(err.message));
+  page.on('pageerror', (err) => errors.push(err.message));
   await page.waitForFunction(() => !!window.tidehand?.invoke);
 
   const invoke = async (action, input = {}) => {
@@ -30,13 +32,17 @@ try {
     assert.equal(res.ok, true, `${action}: ${JSON.stringify(res)}`);
     return res.value;
   };
-  const go = async (path) => page.evaluate((p) => { location.hash = '/' + p; }, path);
-  const setLanguage = async (language) => page.evaluate((lang) => {
-    const existing = JSON.parse(localStorage.getItem('tidehand.preferences') || '{}');
-    localStorage.setItem('tidehand.preferences', JSON.stringify({ ...existing, language: lang }));
-    document.documentElement.lang = lang;
-    window.tidehand.setPresentation(lang, existing.theme || 'light');
-  }, language);
+  const go = async (path) =>
+    page.evaluate((p) => {
+      location.hash = '/' + p;
+    }, path);
+  const setLanguage = async (language) =>
+    page.evaluate((lang) => {
+      const existing = JSON.parse(localStorage.getItem('tidehand.preferences') || '{}');
+      localStorage.setItem('tidehand.preferences', JSON.stringify({ ...existing, language: lang }));
+      document.documentElement.lang = lang;
+      window.tidehand.setPresentation(lang, existing.theme || 'light');
+    }, language);
   const setThemeMode = async (mode) => {
     await invoke('appearance.update', { mode });
     const target = mode === 'dark' ? 'dark' : 'light';
@@ -66,23 +72,45 @@ try {
   const db = new DatabaseSync(join(profile, 'workspace', 'workspace.sqlite'));
   const now = Date.now();
   const putRecord = (scope, id, body) => {
-    db.prepare('INSERT OR REPLACE INTO records (scope, id, body) VALUES (?, ?, ?)').run(scope, id, JSON.stringify(body));
+    db.prepare('INSERT OR REPLACE INTO records (scope, id, body) VALUES (?, ?, ?)').run(
+      scope,
+      id,
+      JSON.stringify(body),
+    );
   };
   putRecord('messages', 'bc-m1', {
-    id: 'bc-m1', botId: bot.id, sessionId: s1.id, seq: 1, role: 'user',
-    text: '为什么语音听写不直接把 sherpa-onnx 塞进主安装包？', createdAt: now - 6000,
+    id: 'bc-m1',
+    botId: bot.id,
+    sessionId: s1.id,
+    seq: 1,
+    role: 'user',
+    text: '为什么语音听写不直接把 sherpa-onnx 塞进主安装包？',
+    createdAt: now - 6000,
   });
   putRecord('messages', 'bc-m2', {
-    id: 'bc-m2', botId: bot.id, sessionId: s1.id, seq: 2, role: 'assistant',
+    id: 'bc-m2',
+    botId: bot.id,
+    sessionId: s1.id,
+    seq: 2,
+    role: 'assistant',
     text: '将 `libonnxruntime.dylib` 等运行库打进 DMG 会凭空膨胀约 35 MB；改为按需下载至本地数据目录并配 60 秒空闲自动卸载，既实现 0 MB 包体增量，又保证离线中英混说 <150ms 延迟。',
     createdAt: now - 5000,
   });
   putRecord('messages', 'bc-m3', {
-    id: 'bc-m3', botId: bot.id, sessionId: s2.id, seq: 1, role: 'user',
-    text: '宽窗并排分屏怎么避免把界面挤成四栏？', createdAt: now - 4000,
+    id: 'bc-m3',
+    botId: bot.id,
+    sessionId: s2.id,
+    seq: 1,
+    role: 'user',
+    text: '宽窗并排分屏怎么避免把界面挤成四栏？',
+    createdAt: now - 4000,
   });
   putRecord('messages', 'bc-m4', {
-    id: 'bc-m4', botId: bot.id, sessionId: s2.id, seq: 2, role: 'assistant',
+    id: 'bc-m4',
+    botId: bot.id,
+    sessionId: s2.id,
+    seq: 2,
+    role: 'assistant',
     text: '主内容区严格设置 `>= 1040px` 门禁，每栏保底 460px 并以 1px 细线拖拽调宽；开启分屏时右侧 Inspector 自动切为按需浮层，屏幕内永远不超过 3 列。',
     createdAt: now - 3000,
   });

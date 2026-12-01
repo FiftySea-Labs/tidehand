@@ -33,11 +33,7 @@ export function formatCompactTokens(tokens: number | undefined | null): string {
   return String(Math.round(n));
 }
 
-export function formatEffortLabel(
-  effort: MobileEffortLevel,
-  language: MobileLanguage,
-  short = false,
-): string | null {
+export function formatEffortLabel(effort: MobileEffortLevel, language: MobileLanguage, short = false): string | null {
   if (!effort) return null;
   if (language === 'zh-CN') {
     if (effort === 'low') return short ? '轻' : '轻度';
@@ -64,11 +60,7 @@ export function filterActiveModelCatalog(catalog: MobileModelCatalog | null): Mo
   );
   const activeConnIds = new Set(activeConnections.map((c) => c.id));
   const activeModels = (catalog.models ?? []).filter(
-    (m) =>
-      activeConnIds.has(m.connectionId) &&
-      m.disabled !== true &&
-      m.hidden !== true &&
-      m.available !== false,
+    (m) => activeConnIds.has(m.connectionId) && m.disabled !== true && m.hidden !== true && m.available !== false,
   );
   const activeRoutes = (catalog.routes ?? []).filter((r) => {
     if (r.enabled === false || r.available === false) return false;
@@ -102,11 +94,7 @@ export function resolveEffectiveModelSelection(params: {
     : workspaceSelection && typeof workspaceSelection.kind === 'string'
       ? workspaceSelection
       : undefined;
-  const source: 'bot' | 'workspace' | 'unset' = hasBotSelection
-    ? 'bot'
-    : raw
-      ? 'workspace'
-      : 'unset';
+  const source: 'bot' | 'workspace' | 'unset' = hasBotSelection ? 'bot' : raw ? 'workspace' : 'unset';
 
   if (!raw) {
     return {
@@ -127,9 +115,7 @@ export function resolveEffectiveModelSelection(params: {
     const connectionId = typeof raw.connectionId === 'string' ? raw.connectionId : '';
     const modelId = typeof raw.modelId === 'string' ? raw.modelId : '';
     const selectionKey = connectionId && modelId ? `direct:${connectionId}:${modelId}` : undefined;
-    const matched = (filtered?.models ?? []).find(
-      (m) => m.connectionId === connectionId && m.id === modelId,
-    );
+    const matched = (filtered?.models ?? []).find((m) => m.connectionId === connectionId && m.id === modelId);
     if (matched) {
       return {
         selectionKey,

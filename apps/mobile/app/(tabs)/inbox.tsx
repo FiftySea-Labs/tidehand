@@ -419,7 +419,17 @@ export default function InboxTab() {
     }
 
     return rows;
-  }, [effectiveAcl, effectiveKindFilter, focusedAttentionId, followUps, language, multiHost, pending, resolvedFormatted, scope]);
+  }, [
+    effectiveAcl,
+    effectiveKindFilter,
+    focusedAttentionId,
+    followUps,
+    language,
+    multiHost,
+    pending,
+    resolvedFormatted,
+    scope,
+  ]);
 
   const handleRefresh = useCallback(async () => {
     setRefreshing(true);
@@ -591,7 +601,10 @@ export default function InboxTab() {
                     setReplyTargetId(fu.id);
                     setReplyDraft('');
                   }}
-                  style={[styles.followUpChip, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]}
+                  style={[
+                    styles.followUpChip,
+                    { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border },
+                  ]}
                 >
                   <Text style={{ color: theme.colors.text, fontSize: 12, fontWeight: '600' }}>
                     {language === 'zh-CN' ? '回复' : 'Respond'}
@@ -608,7 +621,10 @@ export default function InboxTab() {
                       setFollowUpBusyId(null);
                     }
                   }}
-                  style={[styles.followUpChip, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]}
+                  style={[
+                    styles.followUpChip,
+                    { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border },
+                  ]}
                 >
                   <Text style={{ color: theme.colors.textSecondary, fontSize: 12 }}>
                     {language === 'zh-CN' ? '忽略' : 'Ignore'}
@@ -625,7 +641,10 @@ export default function InboxTab() {
                       setFollowUpBusyId(null);
                     }
                   }}
-                  style={[styles.followUpChip, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]}
+                  style={[
+                    styles.followUpChip,
+                    { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border },
+                  ]}
                 >
                   <Text style={{ color: theme.colors.textSecondary, fontSize: 12 }}>
                     {language === 'zh-CN' ? '关闭' : 'Close'}
@@ -718,7 +737,10 @@ export default function InboxTab() {
               [
                 ['all', language === 'zh-CN' ? '全部' : 'All'],
                 ['approvals', language === 'zh-CN' ? `待审批 (${pending.length})` : `Approvals (${pending.length})`],
-                ['followups', language === 'zh-CN' ? `待跟进 (${followUps.length})` : `Follow-Ups (${followUps.length})`],
+                [
+                  'followups',
+                  language === 'zh-CN' ? `待跟进 (${followUps.length})` : `Follow-Ups (${followUps.length})`,
+                ],
               ] as const
             ).map(([key, label]) => {
               const selected = kindFilter === key;
@@ -754,7 +776,11 @@ export default function InboxTab() {
   );
 
   return (
-    <SafeAreaView style={[styles.screen, { backgroundColor: theme.colors.background }]} edges={['top']} testID="inbox.screen">
+    <SafeAreaView
+      style={[styles.screen, { backgroundColor: theme.colors.background }]}
+      edges={['top']}
+      testID="inbox.screen"
+    >
       <FlatList
         data={flatRows}
         keyExtractor={keyExtractor}

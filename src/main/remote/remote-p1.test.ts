@@ -20,7 +20,7 @@ import { loadOrInitRelayConfig, parseRelayCliArgs, runRelayFromConfig } from '@t
 import { openWorkspace } from '../storage/sqlite';
 import { createArtifacts } from '../storage/artifacts';
 import { createAttention } from '../runtime/attention';
-import type { Data, HostResponse, Run } from '../../shared/host';
+import type { HostResponse, Run } from '../../shared/host';
 import { createHostIdentityService } from './identity';
 import { createRemoteDeviceStore } from './devices';
 import { createRemoteGateway } from './gateway';
@@ -54,7 +54,9 @@ async function openRpcOverLan(params: {
   hostPubKey: Uint8Array;
   deviceId: string;
   deviceSeed: Uint8Array;
-  cert: Awaited<ReturnType<Awaited<ReturnType<ReturnType<typeof createHostIdentityService>['ensure']>>['signCertificate']>>;
+  cert: Awaited<
+    ReturnType<Awaited<ReturnType<ReturnType<typeof createHostIdentityService>['ensure']>>['signCertificate']>
+  >;
   capabilities?: readonly string[];
 }): Promise<RemoteRpcClient> {
   const ws = new WebSocket(params.wsUrl);
@@ -278,7 +280,10 @@ test('AC-M12-1, AC-M12-2, AC-M12-3 & AC-M14-1..4: chunked artifact download, dif
   mkdirSync(join(workspaceDir, '.git'), { recursive: true });
   mkdirSync(outsideDir, { recursive: true });
 
-  writeFileSync(join(workspaceDir, 'app.ts'), 'export const token = "sk-test1234567890abcdef";\nexport const ok = true;\n');
+  writeFileSync(
+    join(workspaceDir, 'app.ts'),
+    'export const token = "sk-test1234567890abcdef";\nexport const ok = true;\n',
+  );
   writeFileSync(join(workspaceDir, '.env'), 'SECRET_KEY=topsecret\n');
   writeFileSync(join(workspaceDir, 'id_rsa'), '-----BEGIN OPENSSH PRIVATE KEY-----\n');
   writeFileSync(join(workspaceDir, '.git', 'config'), '[core]\n');
@@ -457,7 +462,12 @@ test('AC-M12-1, AC-M12-2, AC-M12-3 & AC-M14-1..4: chunked artifact download, dif
     } as unknown as Run;
     runsMap.set(fakeRun.id, fakeRun);
     const ac = new AbortController();
-    const lowRiskAsk = attention.ask(fakeRun, 'approval', { toolName: 'read_calendar', risk: 'low', summary: 'Read today schedule' }, ac.signal);
+    const lowRiskAsk = attention.ask(
+      fakeRun,
+      'approval',
+      { toolName: 'read_calendar', risk: 'low', summary: 'Read today schedule' },
+      ac.signal,
+    );
     const pendingLow = (attention.handlers['attention.list']({}) as Array<{ id: string }>)[0]!;
 
     await pushService.onAttentionCreated({
@@ -469,7 +479,11 @@ test('AC-M12-1, AC-M12-2, AC-M12-3 & AC-M14-1..4: chunked artifact download, dif
     assert.equal(dispatchedPushes.length, 1);
     const wireJson = JSON.stringify(dispatchedPushes[0]);
     assert.equal(wireJson.includes('read_calendar'), false, 'AC-M14-2: wire payload must contain zero tool names');
-    assert.equal(wireJson.includes('Read today schedule'), false, 'AC-M14-2: wire payload must contain zero message plaintext');
+    assert.equal(
+      wireJson.includes('Read today schedule'),
+      false,
+      'AC-M14-2: wire payload must contain zero message plaintext',
+    );
     assert.equal(wireJson.includes('sk-test1234567890abcdef'), false);
 
     // Decrypt locally on phone & execute lock-screen quick approval!

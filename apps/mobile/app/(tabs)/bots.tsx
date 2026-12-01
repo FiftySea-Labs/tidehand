@@ -171,9 +171,7 @@ const BotRosterRow = React.memo(function BotRosterRow(props: {
       ]}
     >
       <View style={[styles.avatar, { backgroundColor: palette.bg }]}>
-        <Text style={{ color: palette.fg, fontSize: 16, fontWeight: '700' }}>
-          {bot.name.slice(0, 1).toUpperCase()}
-        </Text>
+        <Text style={{ color: palette.fg, fontSize: 16, fontWeight: '700' }}>{bot.name.slice(0, 1).toUpperCase()}</Text>
         {isRunning || hasPendingAttention ? (
           <View
             style={[
@@ -260,19 +258,12 @@ const GroupRosterRow = React.memo(function GroupRosterRow(props: {
         },
       ]}
     >
-      <View
-        style={[
-          styles.groupAvatarGrid,
-          { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border },
-        ]}
-      >
+      <View style={[styles.groupAvatarGrid, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]}>
         {avatarItems.map((m, mIdx) => {
           const mp = resolveBotAvatarPalette(mIdx, theme.scheme);
           return (
             <View key={m.id} style={[styles.groupAvatarCell, { backgroundColor: mp.bg }]}>
-              <Text style={{ color: mp.fg, fontSize: 10, fontWeight: '700' }}>
-                {m.name.slice(0, 1).toUpperCase()}
-              </Text>
+              <Text style={{ color: mp.fg, fontSize: 10, fontWeight: '700' }}>{m.name.slice(0, 1).toUpperCase()}</Text>
             </View>
           );
         })}
@@ -455,17 +446,12 @@ export default function BotsTab() {
   const showPlusHeaderAction = ownerAccess || allowCreateBot;
   const otherHostPending = useMemo(
     () =>
-      hostPoolEntries.some(
-        (entry) => entry.profile.hostId !== activeHost?.hostId && entry.pendingAttentionCount > 0,
-      ),
+      hostPoolEntries.some((entry) => entry.profile.hostId !== activeHost?.hostId && entry.pendingAttentionCount > 0),
     [activeHost?.hostId, hostPoolEntries],
   );
 
   const botsById = useMemo(() => new Map(bots.map((b) => [b.id, b])), [bots]);
-  const pinSet = useMemo(
-    () => new Set((sidebarPrefs?.pins ?? []).map((p) => `${p.kind}:${p.id}`)),
-    [sidebarPrefs],
-  );
+  const pinSet = useMemo(() => new Set((sidebarPrefs?.pins ?? []).map((p) => `${p.kind}:${p.id}`)), [sidebarPrefs]);
   const pendingBotIds = useMemo(() => {
     const set = new Set<string>();
     for (const item of attentions) {
@@ -684,10 +670,7 @@ export default function BotsTab() {
         case 'groupHeader':
           return (
             <View style={[styles.sectionHeaderRow, styles.sectionTitleSpacing]}>
-              <Pressable
-                onPress={() => toggleGroupCollapsed(item.groupId)}
-                style={[styles.sectionHeader, { flex: 1 }]}
-              >
+              <Pressable onPress={() => toggleGroupCollapsed(item.groupId)} style={[styles.sectionHeader, { flex: 1 }]}>
                 <Reicon
                   name={item.collapsed ? 'chevronRight' : 'chevronDown'}
                   color={theme.colors.muted}
@@ -766,10 +749,7 @@ export default function BotsTab() {
         case 'archivedBot':
           return (
             <View
-              style={[
-                styles.archivedRow,
-                { backgroundColor: theme.colors.surface, borderColor: theme.colors.border },
-              ]}
+              style={[styles.archivedRow, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
             >
               <View style={{ flex: 1 }}>
                 <Text style={{ color: theme.colors.text, fontSize: 14.5, fontWeight: '600' }} numberOfLines={1}>
@@ -806,10 +786,7 @@ export default function BotsTab() {
         case 'archivedGroup':
           return (
             <View
-              style={[
-                styles.archivedRow,
-                { backgroundColor: theme.colors.surface, borderColor: theme.colors.border },
-              ]}
+              style={[styles.archivedRow, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
             >
               <View style={{ flex: 1 }}>
                 <Text style={{ color: theme.colors.text, fontSize: 14.5, fontWeight: '600' }} numberOfLines={1}>
@@ -949,10 +926,7 @@ export default function BotsTab() {
                 }
                 setShowHostSwitcher(true);
               }}
-              style={[
-                styles.hostPill,
-                { backgroundColor: theme.colors.surface, borderColor: theme.colors.border },
-              ]}
+              style={[styles.hostPill, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
             >
               <View
                 style={[

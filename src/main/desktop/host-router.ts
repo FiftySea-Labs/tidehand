@@ -1,8 +1,5 @@
 import { writeFile } from 'node:fs/promises';
-import {
-  getRemoteActionKind,
-  RemoteProtocolError,
-} from '@tidehand/remote-protocol';
+import { getRemoteActionKind, RemoteProtocolError } from '@tidehand/remote-protocol';
 import { HostError, type Data, type HostResponse, type ObjectRef } from '../../shared/host';
 import { classifyAttachment } from '../domains/attachments';
 import {
@@ -30,9 +27,7 @@ const LOCAL_ALWAYS_PREFIXES = [
 
 // Actions under LOCAL_ALWAYS_PREFIXES that belong to the active Host's runs/workspace
 // and must never silently query the local client Mac when connected to a remote Host.
-const LOCAL_PREFIX_REMOTE_EXCLUSIONS = new Set<string>([
-  'diagnostics.queryRunLogs',
-]);
+const LOCAL_PREFIX_REMOTE_EXCLUSIONS = new Set<string>(['diagnostics.queryRunLogs']);
 
 const LOCAL_ALWAYS_ACTIONS = new Set<string>([
   'mcpApps.registerView',
@@ -203,7 +198,11 @@ export function createHostRouter(options: HostRouterOptions) {
     }
   }
 
-  async function tryOfflineReadFallback(hostId: string, action: string, input: Data): Promise<HostResponse | undefined> {
+  async function tryOfflineReadFallback(
+    hostId: string,
+    action: string,
+    input: Data,
+  ): Promise<HostResponse | undefined> {
     const cache = await remoteClients.readOfflineCache(hostId);
     switch (action) {
       case 'bots.list':
@@ -223,7 +222,10 @@ export function createHostRouter(options: HostRouterOptions) {
       case 'groupChats.list':
         return { ok: true, value: [] };
       case 'sidebarPrefs.get':
-        return { ok: true, value: { id: 'offline', version: 0, sortMode: 'recent', pins: [], itemOrder: [], updatedAt: 0 } };
+        return {
+          ok: true,
+          value: { id: 'offline', version: 0, sortMode: 'recent', pins: [], itemOrder: [], updatedAt: 0 },
+        };
       case 'flows.list':
         return {
           ok: true,

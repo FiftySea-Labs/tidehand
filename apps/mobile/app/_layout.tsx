@@ -1,5 +1,5 @@
 import '../src/transport/polyfills';
-import React, { useMemo } from 'react';
+import { useMemo } from 'react';
 import { useFonts } from 'expo-font';
 import { Stack } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';

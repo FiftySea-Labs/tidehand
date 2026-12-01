@@ -35,7 +35,7 @@ function cellText(value: unknown): string {
 function toCsv(columns: string[], rows: Record<string, unknown>[]): string {
   const escapeCell = (raw: string) => (/[",\n\r]/.test(raw) ? `"${raw.replaceAll('"', '""')}"` : raw);
   const header = columns.map(escapeCell).join(',');
-  const body = rows.map(row => columns.map(col => escapeCell(cellText(row[col]))).join(','));
+  const body = rows.map((row) => columns.map((col) => escapeCell(cellText(row[col]))).join(','));
   return [header, ...body].join('\n');
 }
 
@@ -45,38 +45,50 @@ function JsonTreeNode(props: { label?: string; value: unknown; depth: number }) 
 
   if (!isComplex()) {
     const val = props.value;
-    const tone = typeof val === 'string'
-      ? 'json-str'
-      : typeof val === 'number' || typeof val === 'boolean'
-        ? 'json-num'
-        : 'json-null';
+    const tone =
+      typeof val === 'string'
+        ? 'json-str'
+        : typeof val === 'number' || typeof val === 'boolean'
+          ? 'json-num'
+          : 'json-null';
     return (
       <div class="json-leaf">
-        <Show when={props.label !== undefined}><span class="json-key">{props.label}: </span></Show>
+        <Show when={props.label !== undefined}>
+          <span class="json-key">{props.label}: </span>
+        </Show>
         <span class={tone}>{typeof val === 'string' ? JSON.stringify(val) : String(val)}</span>
       </div>
     );
   }
 
-  const entries = (): Array<[string, unknown]> => Array.isArray(props.value)
-    ? props.value.map((item, idx) => [String(idx), item])
-    : Object.entries(props.value as Record<string, unknown>);
-  const summary = () => Array.isArray(props.value)
-    ? `[${props.value.length}]`
-    : `{${Object.keys(props.value as Record<string, unknown>).length}}`;
+  const entries = (): Array<[string, unknown]> =>
+    Array.isArray(props.value)
+      ? props.value.map((item, idx) => [String(idx), item])
+      : Object.entries(props.value as Record<string, unknown>);
+  const summary = () =>
+    Array.isArray(props.value)
+      ? `[${props.value.length}]`
+      : `{${Object.keys(props.value as Record<string, unknown>).length}}`;
 
   return (
     <div class="json-branch">
-      <button type="button" class="json-toggle" aria-expanded={open() ? 'true' : 'false'} onClick={() => setOpen(v => !v)}>
+      <button
+        type="button"
+        class="json-toggle"
+        aria-expanded={open() ? 'true' : 'false'}
+        onClick={() => setOpen((v) => !v)}
+      >
         <Icon name={open() ? 'down' : 'next'} />
-        <Show when={props.label !== undefined}><span class="json-key">{props.label}: </span></Show>
+        <Show when={props.label !== undefined}>
+          <span class="json-key">{props.label}: </span>
+        </Show>
         <span class="muted">{summary()}</span>
       </button>
       <Show when={open()}>
         <div class="json-children">
-          <For each={entries()}>{(entry) => (
-            <JsonTreeNode label={entry[0]} value={entry[1]} depth={props.depth + 1} />
-          )}</For>
+          <For each={entries()}>
+            {(entry) => <JsonTreeNode label={entry[0]} value={entry[1]} depth={props.depth + 1} />}
+          </For>
         </div>
       </Show>
     </div>
@@ -133,7 +145,7 @@ export function StructuredResultView(props: {
     const cols = columns();
     let list = rows();
     if (q) {
-      list = list.filter(row => cols.some(col => cellText(row[col]).toLowerCase().includes(q)));
+      list = list.filter((row) => cols.some((col) => cellText(row[col]).toLowerCase().includes(q)));
     }
     const col = sortCol();
     if (col) {
@@ -175,7 +187,7 @@ export function StructuredResultView(props: {
   }
 
   function toggleSort(col: string) {
-    if (sortCol() === col) setSortAsc(v => !v);
+    if (sortCol() === col) setSortAsc((v) => !v);
     else {
       setSortCol(col);
       setSortAsc(true);
@@ -184,9 +196,12 @@ export function StructuredResultView(props: {
   }
 
   async function saveOrCopy(ext: 'json' | 'csv', content: string) {
-    const slug = (props.filePrefix ?? 'flow-result').replace(/[^a-zA-Z0-9\u4e00-\u9fff-_]+/g, '-').slice(0, 40) || 'flow-result';
+    const slug =
+      (props.filePrefix ?? 'flow-result').replace(/[^a-zA-Z0-9\u4e00-\u9fff-_]+/g, '-').slice(0, 40) || 'flow-result';
     const fileName = `${slug}.${ext}`;
-    const saved = await invoke<{ saved: boolean }>('files.saveText', { defaultName: fileName, content }).catch(() => ({ saved: false }));
+    const saved = await invoke<{ saved: boolean }>('files.saveText', { defaultName: fileName, content }).catch(() => ({
+      saved: false,
+    }));
     if (saved.saved) {
       props.onNotice?.(tr(`Exported ${fileName}`, `已导出 ${fileName}`));
     } else {
@@ -196,7 +211,9 @@ export function StructuredResultView(props: {
   }
 
   const tabs = () => [
-    ...(hasTable() ? [{ value: 'table' as const, label: tr(`Table (${rows().length})`, `表格 (${rows().length})`) }] : []),
+    ...(hasTable()
+      ? [{ value: 'table' as const, label: tr(`Table (${rows().length})`, `表格 (${rows().length})`) }]
+      : []),
     { value: 'json' as const, label: 'JSON' },
     ...(props.rawText?.trim() ? [{ value: 'raw' as const, label: tr('Raw', '原文') }] : []),
   ];
@@ -217,16 +234,24 @@ export function StructuredResultView(props: {
               class="structured-search"
               placeholder={tr('Filter rows…', '筛选行…')}
               value={query()}
-              onInput={(e) => { setQuery(e.currentTarget.value); resetScroll(); }}
+              onInput={(e) => {
+                setQuery(e.currentTarget.value);
+                resetScroll();
+              }}
             />
             <Show when={isVirtualized()}>
               <span class="muted structured-row-range">
-                {virtualWindow().start + 1}–{Math.min(displayedRows().length, virtualWindow().end)} / {displayedRows().length.toLocaleString()}
+                {virtualWindow().start + 1}–{Math.min(displayedRows().length, virtualWindow().end)} /{' '}
+                {displayedRows().length.toLocaleString()}
               </span>
             </Show>
-            <Action icon="upload" onClick={() => void saveOrCopy('csv', toCsv(columns(), displayedRows()))}>CSV</Action>
+            <Action icon="upload" onClick={() => void saveOrCopy('csv', toCsv(columns(), displayedRows()))}>
+              CSV
+            </Action>
           </Show>
-          <Action icon="copy" onClick={() => void saveOrCopy('json', JSON.stringify(props.data, null, 2))}>JSON</Action>
+          <Action icon="copy" onClick={() => void saveOrCopy('json', JSON.stringify(props.data, null, 2))}>
+            JSON
+          </Action>
         </div>
       </div>
 
@@ -236,37 +261,49 @@ export function StructuredResultView(props: {
           class={['md-table-wrap', 'structured-table-scroll', { 'is-virtual': isVirtualized() }]}
           data-virtualized={isVirtualized() ? 'true' : 'false'}
           data-total-rows={displayedRows().length}
-          onScroll={(e) => { if (isVirtualized()) setScrollTop(e.currentTarget.scrollTop); }}
+          onScroll={(e) => {
+            if (isVirtualized()) setScrollTop(e.currentTarget.scrollTop);
+          }}
         >
           <table class="md-table structured-table">
             <thead>
               <tr>
-                <For each={columns()}>{(col) => (
-                  <th>
-                    <button type="button" class="structured-sort-btn" onClick={() => toggleSort(col)}>
-                      <span>{col}</span>
-                      <Show when={sortCol() === col}>
-                        <Icon name={sortAsc() ? 'up' : 'down'} />
-                      </Show>
-                    </button>
-                  </th>
-                )}</For>
+                <For each={columns()}>
+                  {(col) => (
+                    <th>
+                      <button type="button" class="structured-sort-btn" onClick={() => toggleSort(col)}>
+                        <span>{col}</span>
+                        <Show when={sortCol() === col}>
+                          <Icon name={sortAsc() ? 'up' : 'down'} />
+                        </Show>
+                      </button>
+                    </th>
+                  )}
+                </For>
               </tr>
             </thead>
             <tbody>
               <Show when={virtualWindow().topPad > 0}>
                 <tr class="structured-spacer" aria-hidden="true">
-                  <td colspan={Math.max(1, columns().length)} style={{ height: `${virtualWindow().topPad}px`, padding: '0', border: '0' }} />
+                  <td
+                    colspan={Math.max(1, columns().length)}
+                    style={{ height: `${virtualWindow().topPad}px`, padding: '0', border: '0' }}
+                  />
                 </tr>
               </Show>
-              <For each={visibleRows()}>{(row) => (
-                <tr class={isVirtualized() ? 'structured-virtual-row' : undefined}>
-                  <For each={columns()}>{(col) => <td>{cellText(row[col])}</td>}</For>
-                </tr>
-              )}</For>
+              <For each={visibleRows()}>
+                {(row) => (
+                  <tr class={isVirtualized() ? 'structured-virtual-row' : undefined}>
+                    <For each={columns()}>{(col) => <td>{cellText(row[col])}</td>}</For>
+                  </tr>
+                )}
+              </For>
               <Show when={virtualWindow().bottomPad > 0}>
                 <tr class="structured-spacer" aria-hidden="true">
-                  <td colspan={Math.max(1, columns().length)} style={{ height: `${virtualWindow().bottomPad}px`, padding: '0', border: '0' }} />
+                  <td
+                    colspan={Math.max(1, columns().length)}
+                    style={{ height: `${virtualWindow().bottomPad}px`, padding: '0', border: '0' }}
+                  />
                 </tr>
               </Show>
             </tbody>

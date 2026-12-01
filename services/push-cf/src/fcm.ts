@@ -24,9 +24,8 @@ export function readFcmConfig(env: Env): FcmConfig | null {
     const projectId = typeof parsed.project_id === 'string' ? parsed.project_id.trim() : '';
     const clientEmail = typeof parsed.client_email === 'string' ? parsed.client_email.trim() : '';
     const privateKeyPem = typeof parsed.private_key === 'string' ? parsed.private_key : '';
-    const privateKeyId = typeof parsed.private_key_id === 'string' && parsed.private_key_id.trim()
-      ? parsed.private_key_id.trim()
-      : null;
+    const privateKeyId =
+      typeof parsed.private_key_id === 'string' && parsed.private_key_id.trim() ? parsed.private_key_id.trim() : null;
     if (!projectId || !clientEmail || !privateKeyPem.includes('PRIVATE KEY')) return null;
     return { projectId, clientEmail, privateKeyPem, privateKeyId };
   } catch {

@@ -21,7 +21,10 @@ export type HostChangeDetail = {
 };
 
 export class HostError extends Error {
-  constructor(public readonly code: string, public readonly details?: Data) {
+  constructor(
+    public readonly code: string,
+    public readonly details?: Data,
+  ) {
     super(code);
   }
 }
@@ -31,10 +34,7 @@ export type Handlers = Record<string, Handler>;
 
 export type ExecutorPermissionPolicy = 'ask' | 'workspace_auto' | 'trusted';
 export type BotPermissionPolicy = ExecutorPermissionPolicy;
-export type CrossProviderHandoffPolicy =
-  | 'ask_on_cross_provider'
-  | 'trust_configured_routes'
-  | 'strict_always_ask';
+export type CrossProviderHandoffPolicy = 'ask_on_cross_provider' | 'trust_configured_routes' | 'strict_always_ask';
 
 export type ControlActionKind =
   | 'schedule_create'
@@ -99,11 +99,11 @@ export type SteerMode = 'native' | 'reported' | 'queue-only';
 export type SteerDeliveryResult =
   | { delivery: 'steered'; runId: string; messageId?: string }
   | {
-    delivery: 'queued';
-    runId: string;
-    messageId?: string;
-    reason: 'NO_ACTIVE_TURN' | 'STEER_UNSUPPORTED' | 'INPUT_BOUNDARY_BUSY';
-  };
+      delivery: 'queued';
+      runId: string;
+      messageId?: string;
+      reason: 'NO_ACTIVE_TURN' | 'STEER_UNSUPPORTED' | 'INPUT_BOUNDARY_BUSY';
+    };
 
 export type TurnChangeIncompleteReason =
   | 'opaque-tool'
@@ -186,7 +186,12 @@ export type RewindPreview = {
   removedMessageCount: number;
   removedUserTurns: number;
   affectedChangeSets: TurnChangeSetSummary[];
-  filesToRevert: Array<{ path: string; status: 'added' | 'modified' | 'deleted'; conflict?: boolean; conflictReason?: string }>;
+  filesToRevert: Array<{
+    path: string;
+    status: 'added' | 'modified' | 'deleted';
+    conflict?: boolean;
+    conflictReason?: string;
+  }>;
   hasConflicts: boolean;
   affectedMemoryIds: string[];
   affectedCandidateIds: string[];
@@ -227,16 +232,34 @@ export type AttachmentMeta = Item & {
 export type ModelSelection = { effort?: string; fast?: boolean } & (
   | { kind: 'direct'; connectionId: string; modelId: string }
   | { kind: 'modelRoute'; routeId: string }
-  | { kind: 'providerRoute'; routeId: string; modelKey: string });
+  | { kind: 'providerRoute'; routeId: string; modelKey: string }
+);
 
 export type RunStatus =
-  | 'queued' | 'preparing' | 'dispatching' | 'running'
-  | 'waiting_input' | 'waiting_approval' | 'cancelling'
-  | 'succeeded' | 'partial' | 'failed' | 'cancelled' | 'interrupted';
+  | 'queued'
+  | 'preparing'
+  | 'dispatching'
+  | 'running'
+  | 'waiting_input'
+  | 'waiting_approval'
+  | 'cancelling'
+  | 'succeeded'
+  | 'partial'
+  | 'failed'
+  | 'cancelled'
+  | 'interrupted';
 
 export interface RunRequest {
   requestId: string;
-  trigger: 'bot_message' | 'group_message' | 'flow_manual' | 'object_call' | 'schedule' | 'schedule_trial' | 'follow_up' | 'memory_review';
+  trigger:
+    | 'bot_message'
+    | 'group_message'
+    | 'flow_manual'
+    | 'object_call'
+    | 'schedule'
+    | 'schedule_trial'
+    | 'follow_up'
+    | 'memory_review';
   executor: ObjectRef;
   target: {
     sessionId?: string;
@@ -463,7 +486,12 @@ export interface Execution {
   callTool(attemptId: string, callId: string, name: string, input: Data): Promise<unknown>;
   ask(kind: 'input' | 'approval', details: Data): Promise<Data>;
 }
-export type ExecutionResult = { text?: string; status?: 'succeeded' | 'partial' | 'failed'; error?: string; data?: Data };
+export type ExecutionResult = {
+  text?: string;
+  status?: 'succeeded' | 'partial' | 'failed';
+  error?: string;
+  data?: Data;
+};
 
 export interface Domains {
   handlers: Handlers;
@@ -489,7 +517,10 @@ export interface Models {
   steerCapability?(selection?: ModelSelection, scope?: ObjectRef['kind']): SteerMode;
   prepareConfiguredRuntimes?(): void;
   supportsReadOnly?(selection?: ModelSelection, scope?: ObjectRef['kind']): boolean;
-  searchWebWithCodex?(query: string, signal: AbortSignal): Promise<{
+  searchWebWithCodex?(
+    query: string,
+    signal: AbortSignal,
+  ): Promise<{
     query: string;
     provider: string;
     answer?: string;
@@ -505,15 +536,17 @@ export interface TideHandBridge {
   getAppearanceBootstrap(): import('./appearance').AppearanceBootstrapSnapshot | undefined;
   invoke(action: string, input?: Data): Promise<HostResponse>;
   logBatch?(entries: import('./diagnostics').RendererLogEntry[]): void;
-  subscribe(listener: (event: {
-    runId?: string;
-    seq?: number;
-    scopes?: string[];
-    navigate?: string;
-    pairUri?: string;
-    hostContextChanged?: boolean;
-    language?: 'en' | 'zh-CN';
-    runtime?: import('./model-runtimes').RuntimeStatus;
-    appearance?: import('./appearance').AppearanceSnapshot;
-  }) => void): () => void;
+  subscribe(
+    listener: (event: {
+      runId?: string;
+      seq?: number;
+      scopes?: string[];
+      navigate?: string;
+      pairUri?: string;
+      hostContextChanged?: boolean;
+      language?: 'en' | 'zh-CN';
+      runtime?: import('./model-runtimes').RuntimeStatus;
+      appearance?: import('./appearance').AppearanceSnapshot;
+    }) => void,
+  ): () => void;
 }

@@ -102,11 +102,7 @@ export function inferWatchedScopes(action: string): readonly string[] | null {
   if (action === 'conversations.list' || action === 'conversations.context' || action.startsWith('conversations.')) {
     return ['bot_sessions', 'bots', 'messages', 'session_compactions'];
   }
-  if (
-    action.startsWith('bots.') ||
-    action.startsWith('botGroups.') ||
-    action.startsWith('sidebarPrefs.')
-  ) {
+  if (action.startsWith('bots.') || action.startsWith('botGroups.') || action.startsWith('sidebarPrefs.')) {
     return ['bots', 'bot_groups', 'sidebar_prefs', 'sidebar_preferences', 'bot_sessions'];
   }
   if (action.startsWith('groupChats.messages')) {

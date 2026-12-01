@@ -9,14 +9,7 @@
  * - Enforces both retention-day cap and total directory size cap (default 14 days / 100 MiB).
  */
 
-import {
-  createWriteStream,
-  mkdirSync,
-  readdirSync,
-  statSync,
-  unlinkSync,
-  type WriteStream,
-} from 'node:fs';
+import { createWriteStream, mkdirSync, readdirSync, statSync, unlinkSync, type WriteStream } from 'node:fs';
 import { join } from 'node:path';
 import type { LogStream } from '../../shared/diagnostics';
 
@@ -100,7 +93,10 @@ export class BoundedLogWriter {
     }
   }
 
-  private resolvePartForDate(streamName: LogStream, dateKey: string): { part: number; bytes: number; filePath: string } {
+  private resolvePartForDate(
+    streamName: LogStream,
+    dateKey: string,
+  ): { part: number; bytes: number; filePath: string } {
     let highestPart = 0;
     try {
       for (const name of readdirSync(this.logDir)) {
@@ -127,20 +123,28 @@ export class BoundedLogWriter {
   }
 
   private filePathFor(streamName: LogStream, dateKey: string, part: number): string {
-    return join(this.logDir, part === 0 ? `${streamName}-${dateKey}.ndjson` : `${streamName}-${dateKey}.${part}.ndjson`);
+    return join(
+      this.logDir,
+      part === 0 ? `${streamName}-${dateKey}.ndjson` : `${streamName}-${dateKey}.${part}.ndjson`,
+    );
   }
 
   private openSlot(streamName: LogStream, dateKey: string, explicitPart?: number): StreamSlot | undefined {
     if (!this.ensureDir()) return undefined;
-    const resolved = explicitPart === undefined
-      ? this.resolvePartForDate(streamName, dateKey)
-      : { part: explicitPart, bytes: 0, filePath: this.filePathFor(streamName, dateKey, explicitPart) };
+    const resolved =
+      explicitPart === undefined
+        ? this.resolvePartForDate(streamName, dateKey)
+        : { part: explicitPart, bytes: 0, filePath: this.filePathFor(streamName, dateKey, explicitPart) };
     const ws = createWriteStream(resolved.filePath, { flags: 'a', encoding: 'utf8', mode: 0o600 });
     ws.on('error', () => {
       this.backoffUntil = this.now() + ERROR_BACKOFF_MS;
       const current = this.slots.get(streamName);
       if (current?.stream === ws) this.slots.delete(streamName);
-      try { ws.destroy(); } catch { /* ignore */ }
+      try {
+        ws.destroy();
+      } catch {
+        /* ignore */
+      }
     });
     const slot: StreamSlot = {
       dateKey,
@@ -163,11 +167,17 @@ export class BoundedLogWriter {
       const nextPart = existing.dateKey === dateKey ? existing.part + 1 : 0;
       const oldStream = existing.stream;
       this.closingStreams.add(oldStream);
-      const untrack = () => { this.closingStreams.delete(oldStream); };
+      const untrack = () => {
+        this.closingStreams.delete(oldStream);
+      };
       oldStream.once('finish', untrack);
       oldStream.once('close', untrack);
       oldStream.once('error', untrack);
-      try { oldStream.end(); } catch { untrack(); }
+      try {
+        oldStream.end();
+      } catch {
+        untrack();
+      }
       this.slots.delete(streamName);
       return this.openSlot(streamName, dateKey, existing.dateKey === dateKey ? nextPart : undefined);
     }
@@ -222,8 +232,24 @@ export class BoundedLogWriter {
   /**
    * Lists existing NDJSON log files with size and modified time metadata.
    */
-  listFiles(): Array<{ name: string; path: string; stream: string; dateKey: string; part: number; bytes: number; mtimeMs: number }> {
-    const files: Array<{ name: string; path: string; stream: string; dateKey: string; part: number; bytes: number; mtimeMs: number }> = [];
+  listFiles(): Array<{
+    name: string;
+    path: string;
+    stream: string;
+    dateKey: string;
+    part: number;
+    bytes: number;
+    mtimeMs: number;
+  }> {
+    const files: Array<{
+      name: string;
+      path: string;
+      stream: string;
+      dateKey: string;
+      part: number;
+      bytes: number;
+      mtimeMs: number;
+    }> = [];
     let entries: string[];
     try {
       entries = readdirSync(this.logDir);
@@ -257,7 +283,7 @@ export class BoundedLogWriter {
    * Enforces both age retention (days) and total directory size cap (MiB), preserving active streams.
    */
   cleanup(retentionDays: number, maxTotalMb: number): { removedFiles: number; freedBytes: number } {
-    const activePaths = new Set([...this.slots.values()].map(s => s.filePath));
+    const activePaths = new Set([...this.slots.values()].map((s) => s.filePath));
     const files = this.listFiles().sort((a, b) => a.dateKey.localeCompare(b.dateKey) || a.part - b.part);
     const cutoffDateKey = localDateKey(this.now() - Math.max(1, retentionDays) * DAY_MS);
     const maxBytes = Math.max(1, maxTotalMb) * 1024 * 1024;
@@ -286,7 +312,7 @@ export class BoundedLogWriter {
    * Removes all non-active historical log files on explicit user request.
    */
   clearHistory(): { removedFiles: number; freedBytes: number } {
-    const activePaths = new Set([...this.slots.values()].map(s => s.filePath));
+    const activePaths = new Set([...this.slots.values()].map((s) => s.filePath));
     let removedFiles = 0;
     let freedBytes = 0;
     for (const file of this.listFiles()) {
@@ -315,26 +341,27 @@ export class BoundedLogWriter {
    */
   async flushAndClose(timeoutMs = 1_500): Promise<void> {
     this.closed = true;
-    const streams = [
-      ...[...this.slots.values()].map(slot => slot.stream),
-      ...this.closingStreams,
-    ];
+    const streams = [...[...this.slots.values()].map((slot) => slot.stream), ...this.closingStreams];
     this.slots.clear();
     if (!streams.length) return;
     await Promise.race([
       Promise.all(
         streams.map(
-          ws =>
-            new Promise<void>(resolve => {
+          (ws) =>
+            new Promise<void>((resolve) => {
               if (ws.destroyed || ws.writableFinished) return resolve();
               ws.once('finish', () => resolve());
               ws.once('close', () => resolve());
               ws.once('error', () => resolve());
-              try { ws.end(); } catch { resolve(); }
+              try {
+                ws.end();
+              } catch {
+                resolve();
+              }
             }),
         ),
       ),
-      new Promise<void>(resolve => {
+      new Promise<void>((resolve) => {
         const timer = setTimeout(resolve, timeoutMs);
         timer.unref();
       }),

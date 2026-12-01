@@ -42,12 +42,14 @@ export function readUsagePreferences(store: Store): UsagePreferences {
   const currency = row.currency === 'CNY' ? 'CNY' : 'USD';
   const retentionDays =
     row.retentionDays === 30 || row.retentionDays === 90 || row.retentionDays === 365 ? row.retentionDays : 0;
-  const dailyBudgetUsd = typeof row.dailyBudgetUsd === 'number' && Number.isFinite(row.dailyBudgetUsd) && row.dailyBudgetUsd > 0
-    ? Math.round(row.dailyBudgetUsd * 10_000) / 10_000
-    : null;
-  const monthlyBudgetUsd = typeof row.monthlyBudgetUsd === 'number' && Number.isFinite(row.monthlyBudgetUsd) && row.monthlyBudgetUsd > 0
-    ? Math.round(row.monthlyBudgetUsd * 10_000) / 10_000
-    : null;
+  const dailyBudgetUsd =
+    typeof row.dailyBudgetUsd === 'number' && Number.isFinite(row.dailyBudgetUsd) && row.dailyBudgetUsd > 0
+      ? Math.round(row.dailyBudgetUsd * 10_000) / 10_000
+      : null;
+  const monthlyBudgetUsd =
+    typeof row.monthlyBudgetUsd === 'number' && Number.isFinite(row.monthlyBudgetUsd) && row.monthlyBudgetUsd > 0
+      ? Math.round(row.monthlyBudgetUsd * 10_000) / 10_000
+      : null;
   return { currency, retentionDays, dailyBudgetUsd, monthlyBudgetUsd };
 }
 
@@ -246,8 +248,9 @@ export function queryUsageQuotas(
   reportsQuotaFor?: (connection: Connection) => boolean,
   now = Date.now(),
 ): UsageQuotaConnectionView[] {
-  const connections = store.list<Connection>(TABLE.connection)
-    .filter(c => !c.removed && !c.pendingLogin && c.enabled && !c.disconnected);
+  const connections = store
+    .list<Connection>(TABLE.connection)
+    .filter((c) => !c.removed && !c.pendingLogin && c.enabled && !c.disconnected);
   const checkQuota = reportsQuotaFor ?? supportsConnectionQuota;
 
   type Candidate = {
@@ -262,20 +265,23 @@ export function queryUsageQuotas(
     const quota = readQuota(store, conn, now);
     if (!reportsQuota && !quota) continue;
     // Skip incomplete subscription accounts that have never completed sign-in and have no cached quota.
-    if ((conn.kind === 'codex' || conn.kind === 'antigravity') && !conn.accountFingerprint && conn.authStatus !== 'passed' && !quota) {
+    if (
+      (conn.kind === 'codex' || conn.kind === 'antigravity') &&
+      !conn.accountFingerprint &&
+      conn.authStatus !== 'passed' &&
+      !quota
+    ) {
       continue;
     }
     const windows: UsageQuotaWindowView[] = (quota?.windows ?? [])
-      .filter(w => !w.resetsAt || w.resetsAt > now)
-      .map(w => ({
+      .filter((w) => !w.resetsAt || w.resetsAt > now)
+      .map((w) => ({
         ...w,
         label: w.label || windowLabel(w.minutes),
         paceRemainingPercent: computeQuotaPaceRemaining(w.minutes, w.resetsAt, now),
       }));
     const score =
-      (conn.authStatus === 'passed' ? 1000 : 0) +
-      (windows.length > 0 ? 100 : 0) +
-      (quota?.observedAt ? 10 : 0);
+      (conn.authStatus === 'passed' ? 1000 : 0) + (windows.length > 0 ? 100 : 0) + (quota?.observedAt ? 10 : 0);
     candidates.push({
       conn,
       score,
@@ -390,12 +396,12 @@ export function queryUsageDashboard(
        ORDER BY local_day ASC`,
     )
     .all(...scopeParams) as Array<{
-      local_day: string;
-      tokens: number;
-      api_cost_usd: number;
-      runs: number;
-      is_active: number;
-    }>;
+    local_day: string;
+    tokens: number;
+    api_cost_usd: number;
+    runs: number;
+    is_active: number;
+  }>;
 
   const heatmapByDay = new Map<string, UsageHeatmapDay>();
   const activeDays = new Set<string>();
@@ -460,13 +466,13 @@ export function queryUsageDashboard(
        GROUP BY g_key, harness, trigger_kind`,
     )
     .all(...scopeParams) as Array<{
-      g_key: string;
-      g_label: string;
-      harness: string | null;
-      trigger_kind: string;
-      tokens: number;
-      cost_usd: number;
-    }>;
+    g_key: string;
+    g_label: string;
+    harness: string | null;
+    trigger_kind: string;
+    tokens: number;
+    cost_usd: number;
+  }>;
 
   const harnessSet = new Set<string>();
   const triggerSet = new Set<string>();
@@ -483,12 +489,10 @@ export function queryUsageDashboard(
   const availableTriggers = [...triggerSet].sort();
 
   const sortedGroups = [...globalGroupMap.values()].sort((a, b) =>
-    metric === 'cost'
-      ? (b.costUsd - a.costUsd) || (b.tokens - a.tokens)
-      : (b.tokens - a.tokens) || (b.costUsd - a.costUsd),
+    metric === 'cost' ? b.costUsd - a.costUsd || b.tokens - a.tokens : b.tokens - a.tokens || b.costUsd - a.costUsd,
   );
   const topGroups = sortedGroups.slice(0, MAX_SERIES_KEYS);
-  const topKeySet = new Set(topGroups.map(g => g.key));
+  const topKeySet = new Set(topGroups.map((g) => g.key));
   const hasOther = sortedGroups.length > MAX_SERIES_KEYS;
 
   // Build active range WHERE clause pushed down to SQL.
@@ -678,7 +682,12 @@ export function queryUsageDashboard(
   };
 
   const DIMS: ReadonlyArray<Exclude<UsageBreakdownDimension, 'tools'>> = [
-    'model', 'provider', 'harness', 'executor', 'trigger', 'routing',
+    'model',
+    'provider',
+    'harness',
+    'executor',
+    'trigger',
+    'routing',
   ];
   const totalTtftHist = new Map<number, number>();
   const totalTpsHist = new Map<number, number>();
@@ -771,21 +780,25 @@ export function queryUsageDashboard(
   };
 
   // Query 6: Build trend chart series via SQL GROUP BY local_day, g_key.
-  const chartStart = range === 'all' && earliestDay && dayDiff(earliestDay, todayKey) > 29
-    ? earliestDay
-    : shiftDay(todayKey, -29);
+  const chartStart =
+    range === 'all' && earliestDay && dayDiff(earliestDay, todayKey) > 29 ? earliestDay : shiftDay(todayKey, -29);
   const chartSpan = dayDiff(chartStart, todayKey);
-  const bucketKind: 'day' | 'week' | 'month' = range === 'all' && chartSpan > 150
-    ? 'month'
-    : range === 'all' && chartSpan > 45
-      ? 'week'
-      : 'day';
+  const bucketKind: 'day' | 'week' | 'month' =
+    range === 'all' && chartSpan > 150 ? 'month' : range === 'all' && chartSpan > 45 ? 'week' : 'day';
 
   const bucketMap = new Map<string, UsageSeriesPoint>();
   if (bucketKind === 'day') {
     for (let i = 0; i <= chartSpan; i++) {
       const day = shiftDay(chartStart, i);
-      bucketMap.set(day, { bucket: day, label: day.slice(5), startDay: day, endDay: day, totalTokens: 0, totalCostUsd: 0, values: {} });
+      bucketMap.set(day, {
+        bucket: day,
+        label: day.slice(5),
+        startDay: day,
+        endDay: day,
+        totalTokens: 0,
+        totalCostUsd: 0,
+        values: {},
+      });
     }
   } else if (bucketKind === 'week') {
     let cursor = weekStart(chartStart);
@@ -820,7 +833,10 @@ export function queryUsageDashboard(
         values: {},
       });
       m++;
-      if (m > 12) { m = 1; y++; }
+      if (m > 12) {
+        m = 1;
+        y++;
+      }
     }
   }
 
@@ -834,18 +850,19 @@ export function queryUsageDashboard(
        GROUP BY local_day, g_key`,
     )
     .all(...scopeParams, chartStart, todayKey) as Array<{
-      local_day: string;
-      g_key: string;
-      tokens: number;
-      api_cost_usd: number;
-    }>;
+    local_day: string;
+    g_key: string;
+    tokens: number;
+    api_cost_usd: number;
+  }>;
 
   for (const row of seriesRows) {
-    const bKey = bucketKind === 'day'
-      ? row.local_day
-      : bucketKind === 'week'
-        ? weekStart(row.local_day)
-        : row.local_day.slice(0, 7);
+    const bKey =
+      bucketKind === 'day'
+        ? row.local_day
+        : bucketKind === 'week'
+          ? weekStart(row.local_day)
+          : row.local_day.slice(0, 7);
     const point = bucketMap.get(bKey);
     if (!point) continue;
     const tokens = Number(row.tokens ?? 0);
@@ -885,11 +902,7 @@ export function queryUsageDashboard(
       durations: number[];
     };
     const byTool = new Map<string, ToolAcc>();
-    const joinConds = [
-      "r.scope = 'runs'",
-      'u.tool_calls > 0',
-      ...rangeConds.map(c => `u.${c}`),
-    ];
+    const joinConds = ["r.scope = 'runs'", 'u.tool_calls > 0', ...rangeConds.map((c) => `u.${c}`)];
     const runRows = db
       .prepare(
         `SELECT r.body
@@ -899,7 +912,9 @@ export function queryUsageDashboard(
       )
       .all(...rangeParams) as Array<{ body: string }>;
     for (const row of runRows) {
-      let parsed: { steps?: Array<{ kind?: string; name?: string; status?: string; startedAt?: number; endedAt?: number }> };
+      let parsed: {
+        steps?: Array<{ kind?: string; name?: string; status?: string; startedAt?: number; endedAt?: number }>;
+      };
       try {
         parsed = JSON.parse(row.body) as typeof parsed;
       } catch {
@@ -919,7 +934,7 @@ export function queryUsageDashboard(
         byTool.set(step.name, acc);
       }
     }
-    const sorted = [...byTool.values()].sort((a, b) => (b.calls - a.calls) || (b.errors - a.errors));
+    const sorted = [...byTool.values()].sort((a, b) => b.calls - a.calls || b.errors - a.errors);
     const totalToolCalls = sorted.reduce((sum, item) => sum + item.calls, 0);
     return sorted.map((item, idx) => ({
       key: `tool:${item.name}`,
@@ -942,9 +957,10 @@ export function queryUsageDashboard(
       avgTtftMs: null,
       p50TtftMs: percentile(item.durations, 0.5, 0),
       p95TtftMs: percentile(item.durations, 0.95, 0),
-      avgDurationMs: item.durations.length > 0
-        ? Math.round(item.durations.reduce((s, v) => s + v, 0) / item.durations.length)
-        : null,
+      avgDurationMs:
+        item.durations.length > 0
+          ? Math.round(item.durations.reduce((s, v) => s + v, 0) / item.durations.length)
+          : null,
       p50TokensPerSec: null,
       p95TokensPerSec: null,
       successRate: item.calls > 0 ? (item.calls - item.errors) / item.calls : null,
@@ -1018,11 +1034,30 @@ export function queryUsageDashboard(
       }
 
       const acc = map.get(key) ?? {
-        key, label, secondary, harness, executorKind, executorId,
-        runs: 0, todayTokens: 0, totalTokens: 0, inputTokens: 0, outputTokens: 0,
-        cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0,
-        apiCostUsd: 0, subscriptionValueUsd: 0, unpricedRuns: 0,
-        ttftSum: 0, ttftCount: 0, durSum: 0, durCount: 0, ok: 0, fail: 0, fallbacks: 0,
+        key,
+        label,
+        secondary,
+        harness,
+        executorKind,
+        executorId,
+        runs: 0,
+        todayTokens: 0,
+        totalTokens: 0,
+        inputTokens: 0,
+        outputTokens: 0,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        reasoningTokens: 0,
+        apiCostUsd: 0,
+        subscriptionValueUsd: 0,
+        unpricedRuns: 0,
+        ttftSum: 0,
+        ttftCount: 0,
+        durSum: 0,
+        durCount: 0,
+        ok: 0,
+        fail: 0,
+        fallbacks: 0,
       };
       acc.runs += Number(row.runs ?? 0);
       acc.todayTokens += Number(row.today_tokens ?? 0);
@@ -1047,16 +1082,17 @@ export function queryUsageDashboard(
 
     const sorted = [...map.values()].sort((a, b) =>
       dim === 'routing'
-        ? (b.runs - a.runs) || (b.fail - a.fail)
+        ? b.runs - a.runs || b.fail - a.fail
         : metric === 'cost'
-          ? (b.apiCostUsd - a.apiCostUsd) || (b.totalTokens - a.totalTokens)
-          : (b.totalTokens - a.totalTokens) || (b.runs - a.runs),
+          ? b.apiCostUsd - a.apiCostUsd || b.totalTokens - a.totalTokens
+          : b.totalTokens - a.totalTokens || b.runs - a.runs,
     );
-    const denom = dim === 'routing'
-      ? sorted.reduce((s, r) => s + r.runs, 0)
-      : metric === 'cost'
-        ? sorted.reduce((s, r) => s + r.apiCostUsd, 0)
-        : sorted.reduce((s, r) => s + r.totalTokens, 0);
+    const denom =
+      dim === 'routing'
+        ? sorted.reduce((s, r) => s + r.runs, 0)
+        : metric === 'cost'
+          ? sorted.reduce((s, r) => s + r.apiCostUsd, 0)
+          : sorted.reduce((s, r) => s + r.totalTokens, 0);
 
     const ttftByKey = dimTtftHist.get(dim)!;
     const tpsByKey = dimTpsHist.get(dim)!;
@@ -1077,9 +1113,10 @@ export function queryUsageDashboard(
       cacheReadTokens: item.cacheReadTokens,
       cacheWriteTokens: item.cacheWriteTokens,
       reasoningTokens: item.reasoningTokens,
-      share: denom > 0
-        ? (dim === 'routing' ? item.runs : metric === 'cost' ? item.apiCostUsd : item.totalTokens) / denom
-        : 0,
+      share:
+        denom > 0
+          ? (dim === 'routing' ? item.runs : metric === 'cost' ? item.apiCostUsd : item.totalTokens) / denom
+          : 0,
       cacheHitRate: computeCacheHitRate(item.inputTokens, item.cacheReadTokens, item.cacheWriteTokens),
       apiCostUsd: item.apiCostUsd,
       subscriptionValueUsd: item.subscriptionValueUsd,
@@ -1111,11 +1148,12 @@ export function queryUsageDashboard(
     )
     .all(...rangeParams, limit, offset) as unknown as LedgerRow[];
 
-  const pagedRuns: UsageRunRow[] = pagedLedgerRows.map(row => {
+  const pagedRuns: UsageRunRow[] = pagedLedgerRows.map((row) => {
     const outTok = (row.output_tokens ?? 0) + (row.reasoning_tokens ?? 0);
-    const tps = row.generation_ms !== null && row.generation_ms >= 100 && outTok > 0
-      ? Math.round((outTok / (row.generation_ms / 1000)) * 10) / 10
-      : null;
+    const tps =
+      row.generation_ms !== null && row.generation_ms >= 100 && outTok > 0
+        ? Math.round((outTok / (row.generation_ms / 1000)) * 10) / 10
+        : null;
     return {
       runId: row.run_id,
       occurredAt: row.occurred_at,
@@ -1155,9 +1193,10 @@ export function queryUsageDashboard(
   });
 
   const backfillMeta = store.get<Item & { collectionStartedAt?: string }>('settings', 'usage_backfill_v1');
-  const collectionStartedAt = typeof backfillMeta?.collectionStartedAt === 'string'
-    ? backfillMeta.collectionStartedAt
-    : new Date(now).toISOString();
+  const collectionStartedAt =
+    typeof backfillMeta?.collectionStartedAt === 'string'
+      ? backfillMeta.collectionStartedAt
+      : new Date(now).toISOString();
 
   const preferences = readUsagePreferences(store);
   const budgetStatus: UsageBudgetStatus = {

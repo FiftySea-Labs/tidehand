@@ -137,12 +137,7 @@ const FlowListRow = React.memo(function FlowListRow(props: {
             },
           ]}
         >
-          <Reicon
-            name="play"
-            color={isRunning ? theme.colors.onAction : theme.colors.text}
-            size={13}
-            boxSize={16}
-          />
+          <Reicon name="play" color={isRunning ? theme.colors.onAction : theme.colors.text} size={13} boxSize={16} />
           <Text
             style={{
               color: isRunning ? theme.colors.onAction : theme.colors.text,
@@ -225,9 +220,7 @@ const ScheduleListRow = React.memo(function ScheduleListRow(props: {
           <Reicon name="clock" color={theme.colors.muted} size={13} boxSize={16} />
           <Text style={{ color: theme.colors.muted, fontSize: 13 }}>{humanLabel}</Text>
         </View>
-        {metaLabel ? (
-          <Text style={{ color: theme.colors.muted, fontSize: 11.5 }}>{metaLabel}</Text>
-        ) : null}
+        {metaLabel ? <Text style={{ color: theme.colors.muted, fontSize: 11.5 }}>{metaLabel}</Text> : null}
       </Pressable>
 
       <View style={styles.scheduleRight}>
@@ -235,10 +228,7 @@ const ScheduleListRow = React.memo(function ScheduleListRow(props: {
           <Pressable
             onPress={() => onEdit(rule)}
             hitSlop={6}
-            style={[
-              styles.trialBtn,
-              { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border },
-            ]}
+            style={[styles.trialBtn, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]}
           >
             <Text style={{ color: theme.colors.textSecondary, fontSize: 11.5, fontWeight: '600' }}>
               {language === 'zh-CN' ? '编辑' : 'Edit'}
@@ -249,10 +239,7 @@ const ScheduleListRow = React.memo(function ScheduleListRow(props: {
           <Pressable
             disabled={isTrialing}
             onPress={() => onTrial(rule)}
-            style={[
-              styles.trialBtn,
-              { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border },
-            ]}
+            style={[styles.trialBtn, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]}
           >
             <Text style={{ color: theme.colors.text, fontSize: 11.5, fontWeight: '600' }}>
               {translateMobile(language, 'scheduleTrialNow')}
@@ -377,10 +364,7 @@ export default function FlowsTab() {
     const nextRunPrefix = translateMobile(language, 'scheduleNextRun');
     return safeSchedules.map((rule, idx) => {
       const nextLabel = formatNextAt(rule.nextAt, language);
-      const parts = [
-        nextLabel ? `${nextRunPrefix}: ${nextLabel}` : null,
-        rule.lastOutcome ?? null,
-      ].filter(Boolean);
+      const parts = [nextLabel ? `${nextRunPrefix}: ${nextLabel}` : null, rule.lastOutcome ?? null].filter(Boolean);
       return {
         kind: 'schedule',
         key: `sched:${rule.id}`,
@@ -606,7 +590,11 @@ export default function FlowsTab() {
   );
 
   return (
-    <SafeAreaView style={[styles.screen, { backgroundColor: theme.colors.background }]} edges={['top']} testID="flows.screen">
+    <SafeAreaView
+      style={[styles.screen, { backgroundColor: theme.colors.background }]}
+      edges={['top']}
+      testID="flows.screen"
+    >
       {/* Keep header controls outside scroll so scrolling never drags live blur/glass surfaces. */}
       <View
         style={[
@@ -621,7 +609,9 @@ export default function FlowsTab() {
           },
         ]}
       >
-        <Text style={{ color: theme.colors.text, fontSize: 32, fontWeight: '700', letterSpacing: -0.7, paddingVertical: 4 }}>
+        <Text
+          style={{ color: theme.colors.text, fontSize: 32, fontWeight: '700', letterSpacing: -0.7, paddingVertical: 4 }}
+        >
           {translateMobile(language, 'tabFlows')}
         </Text>
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>

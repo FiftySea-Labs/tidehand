@@ -65,7 +65,10 @@ const REDLINE_RULES: readonly RedactRule[] = [
   // 4. Unquoted sensitive key=value / key: value assignments.
   {
     name: 'sensitive-field-kv',
-    pattern: new RegExp(`\\b(${SENSITIVE_FIELD_NAMES})\\s*[:=]\\s*(?:["'][^"'\\r\\n]*["']|[^\\s&;,"'\\}\\]\\r\\n]+)`, 'gi'),
+    pattern: new RegExp(
+      `\\b(${SENSITIVE_FIELD_NAMES})\\s*[:=]\\s*(?:["'][^"'\\r\\n]*["']|[^\\s&;,"'\\}\\]\\r\\n]+)`,
+      'gi',
+    ),
     replace: (_m, name: string) => `${name}=${tag('sensitive-field')}`,
   },
   // 5. PEM private key blocks — complete block first, then truncated half-block to end of text.
@@ -110,7 +113,8 @@ const REDLINE_RULES: readonly RedactRule[] = [
   // 11. Sensitive URL query parameters (preserve key name, mask value).
   {
     name: 'url-query',
-    pattern: /([?&](?:api[_-]?key|access[_-]?token|token|secret|key|code|ticket|sig|signature|auth|password|session)=)([^\s&#"'<>)\]]+)/gi,
+    pattern:
+      /([?&](?:api[_-]?key|access[_-]?token|token|secret|key|code|ticket|sig|signature|auth|password|session)=)([^\s&#"'<>)\]]+)/gi,
     replace: (_m, head: string) => `${head}${tag('url-query')}`,
   },
   // 12. Email addresses (preserve first char + domain for correlation without identity).
@@ -148,7 +152,7 @@ const DEFAULT_PUBLIC_VALUES: readonly string[] = [
   '127.0.0.1',
 ];
 
-const publicValues = new Set<string>(DEFAULT_PUBLIC_VALUES.map(v => v.toLowerCase()));
+const publicValues = new Set<string>(DEFAULT_PUBLIC_VALUES.map((v) => v.toLowerCase()));
 const globalSecrets = new Set<string>();
 const secretGroups = new Map<string, Set<string>>();
 let cachedSecrets: string[] | null = null;
@@ -259,7 +263,7 @@ const SAFE_SERVICE_HOSTS = [
 
 function isSafeHost(host: string): boolean {
   const lower = host.toLowerCase();
-  return SAFE_SERVICE_HOSTS.some(allowed => lower === allowed || lower.endsWith(`.${allowed}`));
+  return SAFE_SERVICE_HOSTS.some((allowed) => lower === allowed || lower.endsWith(`.${allowed}`));
 }
 
 /**
@@ -272,7 +276,9 @@ export function redactText(text: string, options: RedactOptions = {}): string {
 
   // 1. Replace explicit path aliases (e.g. bound workspaces) before generic path redaction.
   if (options.maskPaths?.length) {
-    const sorted = [...options.maskPaths].filter(p => p.path.length > 1).sort((a, b) => b.path.length - a.path.length);
+    const sorted = [...options.maskPaths]
+      .filter((p) => p.path.length > 1)
+      .sort((a, b) => b.path.length - a.path.length);
     for (const entry of sorted) {
       if (output.includes(entry.path)) output = output.split(entry.path).join(entry.alias);
     }
@@ -322,7 +328,7 @@ function redactHeadersObject(value: unknown, depth = 0): unknown {
     if (publicValues.has(value.toLowerCase())) return value;
     return '<redacted:header>';
   }
-  if (Array.isArray(value)) return value.map(item => redactHeadersObject(item, depth + 1));
+  if (Array.isArray(value)) return value.map((item) => redactHeadersObject(item, depth + 1));
   if (value && typeof value === 'object') {
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value)) {
@@ -378,7 +384,7 @@ export function redactValue(
   seen.add(value);
 
   if (Array.isArray(value)) {
-    return value.slice(0, 100).map(item => redactValue(item, options, seen, depth + 1));
+    return value.slice(0, 100).map((item) => redactValue(item, options, seen, depth + 1));
   }
 
   let entries: [string, unknown][];

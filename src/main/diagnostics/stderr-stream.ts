@@ -58,9 +58,8 @@ export function createDiagnosticStream(options: DiagnosticStreamOptions): Diagno
     const cleaned = raw.replace(ANSI_RE, '').replace(/\r\n?/g, '\n').trim();
     if (!cleaned) return;
     const redacted = redact(cleaned);
-    const bounded = redacted.length > lineLimit
-      ? `${redacted.slice(0, lineLimit)}…[truncated:${redacted.length}]`
-      : redacted;
+    const bounded =
+      redacted.length > lineLimit ? `${redacted.slice(0, lineLimit)}…[truncated:${redacted.length}]` : redacted;
     if (!bounded) return;
     ring.push(bounded);
     if (ring.length > ringSize) ring.shift();

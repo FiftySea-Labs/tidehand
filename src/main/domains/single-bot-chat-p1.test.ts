@@ -19,9 +19,7 @@ function createFakeModels(replyFn: (execution: Parameters<Models['execute']>[0])
   };
 }
 
-function setupHarness(
-  replyFn: (execution: Parameters<Models['execute']>[0]) => Promise<Data>,
-) {
+function setupHarness(replyFn: (execution: Parameters<Models['execute']>[0]) => Promise<Data>) {
   const root = createTempDir('tidehand-p1-host-');
   const store = openWorkspace(root);
   const runtime = createRuntime(store);
@@ -32,7 +30,7 @@ function setupHarness(
   const invoke = async <T = unknown>(action: string, input: Data = {}): Promise<T> => {
     const handler = runtime.handlers[action] ?? domains.handlers[action];
     assert.ok(handler, `missing handler for ${action}`);
-    return await handler(input) as T;
+    return (await handler(input)) as T;
   };
 
   const cleanup = async () => {
@@ -74,10 +72,13 @@ test('workspace.listFiles enumerates workspace + granted folders, filters ignore
       access: 'read',
     });
 
-    const all = await invoke<{ roots: string[]; items: Array<{ name: string; displayPath: string }> }>('workspace.listFiles', {
-      botId: bot.id,
-    });
-    const names = all.items.map(item => item.name);
+    const all = await invoke<{ roots: string[]; items: Array<{ name: string; displayPath: string }> }>(
+      'workspace.listFiles',
+      {
+        botId: bot.id,
+      },
+    );
+    const names = all.items.map((item) => item.name);
     assert.ok(names.includes('README.md'));
     assert.ok(names.includes('router.ts'));
     assert.ok(names.includes('notes.md'));
@@ -90,7 +91,10 @@ test('workspace.listFiles enumerates workspace + granted folders, filters ignore
       botId: bot.id,
       query: 'router',
     });
-    assert.deepEqual(filtered.items.map(i => i.name), ['router.ts']);
+    assert.deepEqual(
+      filtered.items.map((i) => i.name),
+      ['router.ts'],
+    );
   } finally {
     await cleanup();
   }
@@ -142,7 +146,12 @@ test('conversations.fork clones messages up to branch point and conversations.ex
     const firstAssistant = origPage.items[1]!;
 
     // Fork right after first assistant reply
-    const forked = await invoke<{ id: string; title: string; forkedFromSessionId?: string; forkedFromMessageId?: string }>('conversations.fork', {
+    const forked = await invoke<{
+      id: string;
+      title: string;
+      forkedFromSessionId?: string;
+      forkedFromMessageId?: string;
+    }>('conversations.fork', {
       botId: bot.id,
       sessionId: r1.sessionId,
       fromMessageId: firstAssistant.id,
@@ -152,7 +161,9 @@ test('conversations.fork clones messages up to branch point and conversations.ex
     assert.equal(forked.forkedFromSessionId, r1.sessionId);
     assert.equal(forked.forkedFromMessageId, firstAssistant.id);
 
-    const forkedPage = await invoke<{ items: Array<{ role: string; text: string; attachments?: Array<{ name: string }> }> }>('conversations.page', {
+    const forkedPage = await invoke<{
+      items: Array<{ role: string; text: string; attachments?: Array<{ name: string }> }>;
+    }>('conversations.page', {
       botId: bot.id,
       sessionId: forked.id,
     });
@@ -230,11 +241,14 @@ test('auto-compaction triggers post-turn when usage crosses threshold and insert
       await runtime.runs.wait(sent.runId);
     }
 
-    const page = await invoke<{ items: Array<{ kind?: string; compaction?: { auto?: boolean } }> }>('conversations.page', {
-      botId: bot.id,
-      sessionId: sessionId!,
-    });
-    const autoDivider = page.items.find(m => m.kind === 'compaction' && m.compaction?.auto === true);
+    const page = await invoke<{ items: Array<{ kind?: string; compaction?: { auto?: boolean } }> }>(
+      'conversations.page',
+      {
+        botId: bot.id,
+        sessionId: sessionId!,
+      },
+    );
+    const autoDivider = page.items.find((m) => m.kind === 'compaction' && m.compaction?.auto === true);
     assert.ok(autoDivider, 'expected an automatic compaction divider after crossing threshold with 6 messages');
   } finally {
     await cleanup();
@@ -244,7 +258,9 @@ test('auto-compaction triggers post-turn when usage crosses threshold and insert
 test('MCP Apps discovers ui:// resources, attaches UiBlocks to messages, and enforces F10 policy on mcpApps.callTool', async () => {
   const serverDir = createTempDir('tidehand-p1-mcp-app-');
   const scriptPath = join(serverDir, 'mcp-app-server.mjs');
-  writeFileSync(scriptPath, `
+  writeFileSync(
+    scriptPath,
+    `
 import readline from 'node:readline';
 const rl = readline.createInterface({ input: process.stdin });
 function send(msg) { process.stdout.write(JSON.stringify(msg) + '\\n'); }
@@ -309,14 +325,15 @@ rl.on('line', (line) => {
     });
   }
 });
-`);
+`,
+  );
 
   let qualifiedDashboard = '';
   const { store, runtime, cleanup, invoke } = setupHarness(async (execution) => {
     const attemptId = execution.attempt({ provider: 'fake', model: 'm1' });
     execution.phase(attemptId, 'send_intent');
     execution.phase(attemptId, 'accepted');
-    if (qualifiedDashboard && execution.prepared.tools?.some(t => t.name === qualifiedDashboard)) {
+    if (qualifiedDashboard && execution.prepared.tools?.some((t) => t.name === qualifiedDashboard)) {
       await execution.callTool(attemptId, 'call-ui-1', qualifiedDashboard, { region: 'us-west' });
     }
     execution.delta('Rendered interactive dashboard.');
@@ -341,8 +358,8 @@ rl.on('line', (line) => {
       tools: Array<{ name: string; qualifiedName: string; uiResourceUri?: string }>;
     }>('tools.testConnection', { serverId: saved.id, expectedVersion: saved.version });
 
-    const dashTool = ready.tools.find(t => t.name === 'open_dashboard')!;
-    const delTool = ready.tools.find(t => t.name === 'delete_widget')!;
+    const dashTool = ready.tools.find((t) => t.name === 'open_dashboard')!;
+    const delTool = ready.tools.find((t) => t.name === 'delete_widget')!;
     assert.equal(dashTool.uiResourceUri, 'ui://demo/dashboard');
     qualifiedDashboard = dashTool.qualifiedName;
 
@@ -358,14 +375,26 @@ rl.on('line', (line) => {
     });
     await runtime.runs.wait(sent.runId);
 
-    const page = await invoke<{ items: Array<{ id: string; role: string; uiBlocks?: Array<{ id: string; kind: string; resourceUri?: string; html?: string; submittedAction?: { name: string } }> }> }>('conversations.page', {
+    const page = await invoke<{
+      items: Array<{
+        id: string;
+        role: string;
+        uiBlocks?: Array<{
+          id: string;
+          kind: string;
+          resourceUri?: string;
+          html?: string;
+          submittedAction?: { name: string };
+        }>;
+      }>;
+    }>('conversations.page', {
       botId: bot.id,
       sessionId: sent.sessionId,
     });
-    const assistantMsg = page.items.find(m => m.role === 'assistant')!;
+    const assistantMsg = page.items.find((m) => m.role === 'assistant')!;
     assert.ok(assistantMsg.uiBlocks && assistantMsg.uiBlocks.length === 2, 'expected both MCP App and A2UI blocks');
-    const mcpBlock = assistantMsg.uiBlocks.find(b => b.kind === 'mcp_app')!;
-    const a2uiBlock = assistantMsg.uiBlocks.find(b => b.kind === 'a2ui')!;
+    const mcpBlock = assistantMsg.uiBlocks.find((b) => b.kind === 'mcp_app')!;
+    const a2uiBlock = assistantMsg.uiBlocks.find((b) => b.kind === 'a2ui')!;
     assert.equal(mcpBlock.resourceUri, 'ui://demo/dashboard');
     assert.ok(mcpBlock.html?.includes('Metrics UI'));
 
@@ -378,11 +407,15 @@ rl.on('line', (line) => {
       actionName: 'approve_region',
       summary: 'Approved us-west',
     });
-    const pageAfterAction = await invoke<{ items: Array<{ id: string; uiBlocks?: Array<{ id: string; submittedAction?: { name: string } }> }> }>('conversations.page', {
+    const pageAfterAction = await invoke<{
+      items: Array<{ id: string; uiBlocks?: Array<{ id: string; submittedAction?: { name: string } }> }>;
+    }>('conversations.page', {
       botId: bot.id,
       sessionId: sent.sessionId,
     });
-    const updatedBlock = pageAfterAction.items.find(m => m.id === assistantMsg.id)?.uiBlocks?.find(b => b.id === a2uiBlock.id);
+    const updatedBlock = pageAfterAction.items
+      .find((m) => m.id === assistantMsg.id)
+      ?.uiBlocks?.find((b) => b.id === a2uiBlock.id);
     assert.equal(updatedBlock?.submittedAction?.name, 'approve_region');
 
     // Direct MCP App bridge call: non-destructive tool under trusted succeeds & writes receipt
@@ -394,16 +427,21 @@ rl.on('line', (line) => {
     });
     assert.equal((directRes.structuredContent as Data)?.region, 'eu-central');
     const receipts = store.list<Item & { runId: string; status: string }>('tool_receipts');
-    assert.ok(receipts.some((r: Item & { runId: string; status: string }) => r.runId === `mcp_app:${bot.id}` && r.status === 'confirmed'));
+    assert.ok(
+      receipts.some(
+        (r: Item & { runId: string; status: string }) => r.runId === `mcp_app:${bot.id}` && r.status === 'confirmed',
+      ),
+    );
 
     // Destructive tool under trusted MUST still reject with APPROVAL_REQUIRED (never bypass F10)
     await assert.rejects(
-      () => invoke('mcpApps.callTool', {
-        botId: bot.id,
-        serverId: saved.id,
-        toolName: 'delete_widget',
-        arguments: { id: 'w1' },
-      }),
+      () =>
+        invoke('mcpApps.callTool', {
+          botId: bot.id,
+          serverId: saved.id,
+          toolName: 'delete_widget',
+          arguments: { id: 'w1' },
+        }),
       (err: unknown) => (err as { code?: string })?.code === 'APPROVAL_REQUIRED',
     );
 
@@ -416,12 +454,13 @@ rl.on('line', (line) => {
       permissionPolicy: 'ask',
     });
     await assert.rejects(
-      () => invoke('mcpApps.callTool', {
-        botId: bot.id,
-        serverId: saved.id,
-        toolName: 'open_dashboard',
-        arguments: { region: 'ap-east' },
-      }),
+      () =>
+        invoke('mcpApps.callTool', {
+          botId: bot.id,
+          serverId: saved.id,
+          toolName: 'open_dashboard',
+          arguments: { region: 'ap-east' },
+        }),
       (err: unknown) => (err as { code?: string })?.code === 'APPROVAL_REQUIRED',
     );
   } finally {

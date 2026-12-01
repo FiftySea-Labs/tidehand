@@ -4,8 +4,8 @@ on:
   push:
     branches: [main]
     paths:
-      - 'packages/mobile-updates-worker/**'
-      - '.github/workflows/mobile-updates-deploy.yml'
+      - "packages/mobile-updates-worker/**"
+      - ".github/workflows/mobile-updates-deploy.yml"
   workflow_dispatch:
 
 jobs:

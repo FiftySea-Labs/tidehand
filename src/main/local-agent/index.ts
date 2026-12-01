@@ -156,12 +156,7 @@ function publicClient(row: LocalApiClientRecord): LocalApiClientPublic {
  * Binds strictly to 127.0.0.1 with an atomic 0o600 discovery file, desktop-approved
  * app authorization, SHA-256 hashed per-app bearer tokens, and strict run isolation.
  */
-export function createLocalAgentApi(
-  store: Store,
-  runs: Runs,
-  profileRoot: string,
-  hooks: LocalAgentApiHooks,
-) {
+export function createLocalAgentApi(store: Store, runs: Runs, profileRoot: string, hooks: LocalAgentApiHooks) {
   const discoveryDir = join(profileRoot, 'local-agent');
   const discoveryPath = join(discoveryDir, 'discovery.json');
   const pendingRequests = new Map<string, PendingAuthRequest>();
@@ -174,12 +169,14 @@ export function createLocalAgentApi(
   let startedAt = 0;
 
   function settings(): LocalApiSettings {
-    return store.get<LocalApiSettings>(SETTINGS_TABLE, SETTINGS_ID) ?? {
-      id: SETTINGS_ID,
-      version: 0,
-      enabled: false,
-      updatedAt: 0,
-    };
+    return (
+      store.get<LocalApiSettings>(SETTINGS_TABLE, SETTINGS_ID) ?? {
+        id: SETTINGS_ID,
+        version: 0,
+        enabled: false,
+        updatedAt: 0,
+      }
+    );
   }
 
   function pruneExpiredPending(now = Date.now()): void {
@@ -194,7 +191,8 @@ export function createLocalAgentApi(
   }
 
   function listActiveClients(): LocalApiClientRecord[] {
-    return store.list<LocalApiClientRecord>(CLIENTS_TABLE)
+    return store
+      .list<LocalApiClientRecord>(CLIENTS_TABLE)
       .filter((row) => !row.revoked)
       .sort((a, b) => b.createdAt - a.createdAt);
   }
@@ -229,14 +227,22 @@ export function createLocalAgentApi(
       const streams = activeStreams.get(clientId);
       if (!streams) return;
       for (const stream of streams) {
-        try { stream.end(); } catch { /* ignore */ }
+        try {
+          stream.end();
+        } catch {
+          /* ignore */
+        }
       }
       activeStreams.delete(clientId);
       return;
     }
     for (const streams of activeStreams.values()) {
       for (const stream of streams) {
-        try { stream.end(); } catch { /* ignore */ }
+        try {
+          stream.end();
+        } catch {
+          /* ignore */
+        }
       }
     }
     activeStreams.clear();
@@ -248,9 +254,9 @@ export function createLocalAgentApi(
     const rawToken = auth.slice('Bearer '.length).trim();
     if (!rawToken || !rawToken.startsWith('th_app_')) throw new HostError('UNAUTHORIZED');
     const hash = sha256Hex(rawToken);
-    const match = store.list<LocalApiClientRecord>(CLIENTS_TABLE).find(
-      (row) => !row.revoked && safeEqualHex(row.tokenHash, hash),
-    );
+    const match = store
+      .list<LocalApiClientRecord>(CLIENTS_TABLE)
+      .find((row) => !row.revoked && safeEqualHex(row.tokenHash, hash));
     if (!match) throw new HostError('UNAUTHORIZED');
     const hasScope = requiredScopes.some((scope) => match.scopes.includes(scope));
     if (!hasScope) throw new HostError('FORBIDDEN_SCOPE');
@@ -363,7 +369,8 @@ export function createLocalAgentApi(
 
       if (method === 'GET' && pathname === '/v1/bots') {
         authenticate(req, ['bots:read']);
-        const items = store.list<Item & { name: string; role: string; archived?: boolean; updatedAt?: number }>('bots')
+        const items = store
+          .list<Item & { name: string; role: string; archived?: boolean; updatedAt?: number }>('bots')
           .filter((bot) => !bot.archived)
           .map((bot) => ({ id: bot.id, name: bot.name, role: bot.role, updatedAt: bot.updatedAt }));
         writeJson(res, 200, { items });
@@ -372,7 +379,10 @@ export function createLocalAgentApi(
 
       if (method === 'GET' && pathname === '/v1/flows') {
         authenticate(req, ['flows:read']);
-        const items = store.list<Item & { name: string; goal: string; inputFields?: unknown[]; archived?: boolean; updatedAt?: number }>('flows')
+        const items = store
+          .list<Item & { name: string; goal: string; inputFields?: unknown[]; archived?: boolean; updatedAt?: number }>(
+            'flows',
+          )
           .filter((flow) => !flow.archived)
           .map((flow) => ({
             id: flow.id,
@@ -507,12 +517,18 @@ export function createLocalAgentApi(
       writeJson(res, 404, { error: 'NOT_FOUND' });
     } catch (error) {
       if (error instanceof HostError) {
-        const status = error.code === 'UNAUTHORIZED' ? 401
-          : error.code === 'FORBIDDEN_SCOPE' ? 403
-            : error.code === 'RUN_NOT_FOUND' || error.code === 'BOT_NOT_FOUND' || error.code === 'FLOW_NOT_FOUND' ? 404
-              : error.code === 'REQUEST_TIMEOUT' ? 408
-                : error.code === 'PAYLOAD_TOO_LARGE' ? 413
-                  : 400;
+        const status =
+          error.code === 'UNAUTHORIZED'
+            ? 401
+            : error.code === 'FORBIDDEN_SCOPE'
+              ? 403
+              : error.code === 'RUN_NOT_FOUND' || error.code === 'BOT_NOT_FOUND' || error.code === 'FLOW_NOT_FOUND'
+                ? 404
+                : error.code === 'REQUEST_TIMEOUT'
+                  ? 408
+                  : error.code === 'PAYLOAD_TOO_LARGE'
+                    ? 413
+                    : 400;
         writeJson(res, status, { error: error.code, ...(error.details ? { details: error.details } : {}) });
         return;
       }

@@ -1,10 +1,6 @@
 const fs = require('node:fs');
 const path = require('node:path');
-const {
-  withAndroidManifest,
-  withAppBuildGradle,
-  withDangerousMod,
-} = require('expo/config-plugins');
+const { withAndroidManifest, withAppBuildGradle, withDangerousMod } = require('expo/config-plugins');
 
 /**
  * Enables R8 optimizing ProGuard defaults across all Android release builds.
@@ -42,9 +38,7 @@ function buildNetworkSecurityConfigXml() {
 function withAndroidReleaseOptimization(config) {
   config = withAppBuildGradle(config, (androidConfig) => {
     if (androidConfig.modResults.language === 'groovy') {
-      androidConfig.modResults.contents = enableDefaultProguardOptimizations(
-        androidConfig.modResults.contents,
-      );
+      androidConfig.modResults.contents = enableDefaultProguardOptimizations(androidConfig.modResults.contents);
     }
     return androidConfig;
   });
@@ -52,19 +46,9 @@ function withAndroidReleaseOptimization(config) {
   config = withDangerousMod(config, [
     'android',
     (mod) => {
-      const xmlDir = path.join(
-        mod.modRequest.platformProjectRoot,
-        'app',
-        'src',
-        'main',
-        'res',
-        'xml',
-      );
+      const xmlDir = path.join(mod.modRequest.platformProjectRoot, 'app', 'src', 'main', 'res', 'xml');
       fs.mkdirSync(xmlDir, { recursive: true });
-      fs.writeFileSync(
-        path.join(xmlDir, 'network_security_config.xml'),
-        buildNetworkSecurityConfigXml(),
-      );
+      fs.writeFileSync(path.join(xmlDir, 'network_security_config.xml'), buildNetworkSecurityConfigXml());
       return mod;
     },
   ]);

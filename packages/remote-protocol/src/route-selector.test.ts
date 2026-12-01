@@ -53,8 +53,14 @@ describe('direct-endpoint utilities (M02 §11.1)', () => {
     assert.equal(normalizeDirectEndpointHint('192.168.1.24:49218'), '192.168.1.24:49218');
     assert.equal(normalizeDirectEndpointHint('macbook.tail1234.ts.net.:49218'), 'macbook.tail1234.ts.net:49218');
     assert.equal(normalizeDirectEndpointHint('[fd7a:115c:a1e0::1]:49218'), '[fd7a:115c:a1e0::1]:49218');
-    assert.equal(normalizeDirectEndpointHint('https://macbook.tail1234.ts.net'), 'wss://macbook.tail1234.ts.net/v1/lan');
-    assert.equal(normalizeDirectEndpointHint('wss://macbook.tail1234.ts.net/custom'), 'wss://macbook.tail1234.ts.net/custom');
+    assert.equal(
+      normalizeDirectEndpointHint('https://macbook.tail1234.ts.net'),
+      'wss://macbook.tail1234.ts.net/v1/lan',
+    );
+    assert.equal(
+      normalizeDirectEndpointHint('wss://macbook.tail1234.ts.net/custom'),
+      'wss://macbook.tail1234.ts.net/custom',
+    );
 
     assert.equal(buildDirectWsUrl('192.168.1.24:49218'), 'ws://192.168.1.24:49218/v1/lan');
     assert.equal(buildDirectWsUrl('wss://macbook.tail1234.ts.net'), 'wss://macbook.tail1234.ts.net/v1/lan');

@@ -124,7 +124,10 @@ export function DataSettings() {
     const [kind, id] = val.split(':') as ['bot' | 'flow', string];
     setPortabilityNotice('');
     void action.execute(async () => {
-      const res = await invoke<{ fileName: string; zipBase64: string; name: string }>('portability.exportEntity', { kind, id });
+      const res = await invoke<{ fileName: string; zipBase64: string; name: string }>('portability.exportEntity', {
+        kind,
+        id,
+      });
       const raw = atob(res.zipBase64);
       const bytes = new Uint8Array(raw.length);
       for (let i = 0; i < raw.length; i += 1) bytes[i] = raw.charCodeAt(i);
@@ -165,22 +168,29 @@ export function DataSettings() {
     });
   }
 
-  function updateBehavior(patch: Partial<{ keepRunningInBackground: boolean; preventSleepDuringRuns: boolean; remoteChatContentEnabled: boolean }>) {
+  function updateBehavior(
+    patch: Partial<{
+      keepRunningInBackground: boolean;
+      preventSleepDuringRuns: boolean;
+      remoteChatContentEnabled: boolean;
+    }>,
+  ) {
     const current = data.data();
     if (!current) return;
     if (typeof patch.remoteChatContentEnabled === 'boolean') {
       setRemoteChatContentEnabled(patch.remoteChatContentEnabled);
     }
     void action.execute(
-      () => invoke('settings.updateBehavior', {
-        expectedVersion: current.version,
-        behavior: {
-          keepRunningInBackground: current.behavior?.keepRunningInBackground ?? true,
-          preventSleepDuringRuns: current.behavior?.preventSleepDuringRuns ?? true,
-          remoteChatContentEnabled: current.behavior?.remoteChatContentEnabled ?? false,
-          ...patch,
-        },
-      }),
+      () =>
+        invoke('settings.updateBehavior', {
+          expectedVersion: current.version,
+          behavior: {
+            keepRunningInBackground: current.behavior?.keepRunningInBackground ?? true,
+            preventSleepDuringRuns: current.behavior?.preventSleepDuringRuns ?? true,
+            remoteChatContentEnabled: current.behavior?.remoteChatContentEnabled ?? false,
+            ...patch,
+          },
+        }),
       () => data.refresh(),
     );
   }
@@ -276,7 +286,10 @@ export function DataSettings() {
       case 'UPDATE_NOT_PUBLISHED':
         return tr('No public update has been published yet.', '暂未发布可自动更新的公开版本。');
       case 'UPDATE_NETWORK_UNREACHABLE':
-        return tr('Unable to reach the update server. Check your network connection.', '无法连接更新服务器，请检查网络后重试。');
+        return tr(
+          'Unable to reach the update server. Check your network connection.',
+          '无法连接更新服务器，请检查网络后重试。',
+        );
       case 'UPDATE_CHECK_TIMEOUT':
       case 'UPDATE_DOWNLOAD_TIMEOUT':
         return tr('Update request timed out. Try again shortly.', '更新请求超时，请稍后重试。');
@@ -295,9 +308,15 @@ export function DataSettings() {
 
   function updateStatusLabel(state: UpdateStateData): string {
     switch (state.status) {
-      case 'checking': return tr('Checking for updates…', '正在检查更新…');
-      case 'up_to_date': return tr('Up to date', '已是最新版本');
-      case 'available': return tr(`Version ${state.availableRelease?.version ?? ''} available`, `发现新版本 ${state.availableRelease?.version ?? ''}`);
+      case 'checking':
+        return tr('Checking for updates…', '正在检查更新…');
+      case 'up_to_date':
+        return tr('Up to date', '已是最新版本');
+      case 'available':
+        return tr(
+          `Version ${state.availableRelease?.version ?? ''} available`,
+          `发现新版本 ${state.availableRelease?.version ?? ''}`,
+        );
       case 'downloading': {
         const pct = state.downloadProgress ? ` ${Math.round(state.downloadProgress.percent)}%` : '';
         return tr(`Downloading update${pct}…`, `正在下载更新${pct}…`);
@@ -309,271 +328,319 @@ export function DataSettings() {
           `正在静默下载更新的版本 ${state.availableRelease?.version ?? ''}${pct}…`,
         );
       }
-      case 'downloaded': return tr(`Version ${state.downloadedRelease?.version ?? state.availableRelease?.version ?? ''} ready to install`, `新版本 ${state.downloadedRelease?.version ?? state.availableRelease?.version ?? ''} 已就绪，可重启安装`);
-      case 'installing': return tr('Restarting to install…', '正在重启并安装…');
-      case 'error': return tr('Update check failed', '更新检查失败');
-      case 'unsupported': return tr('Development build (read-only release check)', '开发构建（仅只读版本检查）');
-      default: return tr('Ready', '就绪');
+      case 'downloaded':
+        return tr(
+          `Version ${state.downloadedRelease?.version ?? state.availableRelease?.version ?? ''} ready to install`,
+          `新版本 ${state.downloadedRelease?.version ?? state.availableRelease?.version ?? ''} 已就绪，可重启安装`,
+        );
+      case 'installing':
+        return tr('Restarting to install…', '正在重启并安装…');
+      case 'error':
+        return tr('Update check failed', '更新检查失败');
+      case 'unsupported':
+        return tr('Development build (read-only release check)', '开发构建（仅只读版本检查）');
+      default:
+        return tr('Ready', '就绪');
     }
   }
 
-  return <>
-    <Loading active={data.loading()} /><ErrorNotice error={data.error() ?? updates.error() ?? action.error()} onRetry={data.refresh} />
-    <Show when={data.data()}>{(settings) => <div class="settings-rows">
-      <h3>{tr('Desktop lifecycle', '后台运行与启动')}</h3>
-      <div class="setting-row">
-        <SwitchField
-          label={tr('Keep running in background', '关闭窗口后在菜单栏/托盘保持运行')}
-          description={tr(
-            'Keeps schedules, IM channels, and mobile remote access online after closing the window.',
-            '关闭窗口后继续保持定时、IM 渠道与手机远程连接在线。',
-          )}
-          checked={settings().behavior?.keepRunningInBackground ?? true}
-          disabled={action.pending()}
-          onChange={checked => updateBehavior({ keepRunningInBackground: checked })}
-        />
-      </div>
-      <div class="setting-row">
-        <SwitchField
-          label={tr('Load remote content in chats automatically', '自动加载对话中的远程外链内容')}
-          description={tr(
-            'Off by default to prevent tracking pixels and external IP leaks; external chat images load only after you click them.',
-            '默认关闭以防止外链追踪像素与 IP 泄漏；关闭时对话中的外部图片需点击后才会加载。',
-          )}
-          checked={settings().behavior?.remoteChatContentEnabled ?? false}
-          disabled={action.pending()}
-          onChange={checked => updateBehavior({ remoteChatContentEnabled: checked })}
-        />
-      </div>
-      <div class="setting-row">
-        <SwitchField
-          label={tr('Prevent system sleep during active runs', '运行期间阻止系统自动休眠')}
-          description={tr(
-            'Allows the display to dim and lock normally while keeping active BOT or Flow runs uninterrupted.',
-            '仅在 BOT 或流程执行期间阻止系统休眠，屏幕仍可正常熄屏锁屏。',
-          )}
-          checked={settings().behavior?.preventSleepDuringRuns ?? true}
-          disabled={action.pending()}
-          onChange={checked => updateBehavior({ preventSleepDuringRuns: checked })}
-        />
-      </div>
-      <div class="setting-row">
-        <SwitchField
-          label={tr('Launch at login', '开机自动启动')}
-          description={
-            settings().loginItem?.supported
-              ? tr('Automatically start TideHand when you sign in.', '登录系统时自动启动搭把手。')
-              : tr('Available in packaged desktop builds.', '仅在正式打包后的桌面应用中生效。')
-          }
-          checked={settings().loginItem?.enabled ?? false}
-          disabled={!settings().loginItem?.supported || action.pending()}
-          onChange={checked => toggleLoginItem(checked)}
-        />
-      </div>
-
-      <Show when={updates.data()}>{(upd) => <>
-        <h3>{tr('Software updates', '软件更新')}</h3>
-        <div class="setting-row">
-          <div class="setting-label">
-            <span>{tr(`Version ${upd().currentVersion}`, `当前版本 ${upd().currentVersion}`)}</span>
-            <small class="muted">{updateStatusLabel(upd())}</small>
-          </div>
-          <div class="live-actions">
-            <Action
-              disabled={action.pending() || upd().status === 'checking'}
-              onClick={checkUpdates}
-            >
-              {tr('Check now', '检查更新')}
-            </Action>
-            <Show when={upd().status === 'available' && upd().nativeSupported}>
-              <Action primary disabled={action.pending()} onClick={downloadUpdate}>
-                {tr('Download', '下载更新')}
-              </Action>
-            </Show>
-            <Show when={upd().status === 'downloaded' && upd().nativeSupported}>
-              <Action primary disabled={action.pending()} onClick={() => installUpdate(false)}>
-                {tr('Restart & install', '重启并安装')}
-              </Action>
-            </Show>
-            <Show when={(upd().status === 'available' && !upd().nativeSupported) || upd().requiredUpdate?.required}>
-              <Action primary disabled={action.pending()} onClick={() => void action.execute(() => invoke('updates.openReleasePage', {}))}>
-                {tr('View release', '查看发布页')}
-              </Action>
-            </Show>
-          </div>
-        </div>
-        <Show when={upd().status === 'error'}>
-          <div class="setting-row">
-            <small class="danger-link">{updateErrorSummary(upd().errorCode ?? upd().errorMessage)}</small>
-          </div>
-        </Show>
-        <Show when={upd().previousFailedVersion}>
-          <div class="setting-row">
-            <small class="danger-link">
-              {tr(
-                `Previous restart to ${upd().previousFailedVersion} did not apply. Try again or download manually from Releases.`,
-                `上次重启更新至 ${upd().previousFailedVersion} 未生效，可重试或前往发布页手动安装。`,
-              )}
-            </small>
-          </div>
-        </Show>
-        <Show when={upd().requiredUpdate?.required}>
-          <div class="setting-row">
-            <small class="danger-link">
-              {tr(
-                `Version ${upd().requiredUpdate?.minimumVersion} or newer is recommended for compatibility and security.`,
-                `为保证兼容与安全，建议尽快升级至 ${upd().requiredUpdate?.minimumVersion} 或更高版本。`,
-              )}
-            </small>
-          </div>
-        </Show>
-        <Show when={installGuardNotice()}>
-          <div class="setting-row">
-            <small class="danger-link">{installGuardNotice()}</small>
-            <Show when={canForceInstall()}>
-              <Action disabled={action.pending()} onClick={() => installUpdate(true)}>
-                {tr('Restart anyway', '强制重启安装')}
-              </Action>
-            </Show>
-          </div>
-        </Show>
-        <div class="setting-row">
-          <SwitchField
-            label={tr('Check for updates automatically', '定期自动检查更新')}
-            checked={upd().preferences.autoCheck}
-            disabled={action.pending()}
-            onChange={autoCheck => updatePrefs({ autoCheck })}
-          />
-        </div>
-        <div class="setting-row">
-          <SwitchField
-            label={tr('Download updates in background', '发现更新后静默后台下载')}
-            checked={upd().preferences.autoDownload}
-            disabled={action.pending()}
-            onChange={autoDownload => updatePrefs({ autoDownload })}
-          />
-        </div>
-        <div class="setting-row">
-          <SwitchField
-            label={tr('Install automatically when idle', '电脑闲置时自动重启安装')}
-            description={tr(
-              'Only restarts after 10 minutes of inactivity when no BOT runs or transfers are active.',
-              '仅在闲置满 10 分钟且无活跃运行、审批或文件传输时执行重启。',
-            )}
-            checked={upd().preferences.autoInstallOnIdle}
-            disabled={action.pending()}
-            onChange={autoInstallOnIdle => updatePrefs({ autoInstallOnIdle })}
-          />
-        </div>
-        <div class="setting-row">
-          <span>{tr('Update channel', '更新通道')}</span>
-          <ChoiceGroup
-            label={tr('Update channel', '更新通道')}
-            value={upd().preferences.channel}
-            items={[
-              { value: 'stable', label: tr('Stable', '稳定版') },
-              { value: 'beta', label: tr('Beta', '预览版') },
-            ]}
-            onChange={channel => updatePrefs({ channel })}
-          />
-        </div>
-      </>}</Show>
-
-      <h3>{tr('Keyboard shortcuts', '快捷键')}</h3>
-      <For each={APP_SHORTCUT_DEFINITIONS}>{(def) => {
-        const currentChord = () => resolveShortcutChord(def.id, settings().shortcuts ?? {});
-        const isCustomized = () => Object.hasOwn(settings().shortcuts ?? {}, def.id);
-        return (
-          <div class="setting-row">
-            <span>{tr(def.labelEn, def.labelZh)}</span>
-            <div class="live-actions setting-inline-control">
-              <span class="shortcut-key-pill">
-                {recordingId() === def.id
-                  ? tr('Press shortcut…', '请按下组合键…')
-                  : formatShortcutDisplay(currentChord(), tr)}
-              </span>
-              <Action disabled={action.pending()} onClick={() => startRecording(def.id)}>
-                {recordingId() === def.id ? tr('Cancel', '取消') : tr('Record', '自定义')}
-              </Action>
-              <Show when={isCustomized()}>
-                <Action
-                  disabled={action.pending()}
-                  onClick={() => {
-                    const next = { ...(settings().shortcuts ?? {}) };
-                    delete next[def.id];
-                    saveShortcuts(next);
-                  }}
-                >
-                  {tr('Reset', '恢复默认')}
-                </Action>
-              </Show>
-            </div>
-          </div>
-        );
-      }}</For>
-      <Show when={Object.keys(settings().shortcuts ?? {}).length > 0}>
-        <div class="setting-row">
-          <span class="muted">{tr('Restore all default shortcuts', '全部快捷键恢复默认')}</span>
-          <Action disabled={action.pending()} onClick={() => saveShortcuts({})}>
-            {tr('Reset all', '恢复全部默认')}
-          </Action>
-        </div>
-      </Show>
-
-      <h3>{tr('Portable packages (.zip)', 'BOT / 流程便携导入导出（.zip）')}</h3>
-      <RemoteLockBox>
-        <div class="setting-row">
-          <div class="setting-label">
-            <span>{tr('Export BOT or Flow', '导出 BOT 或流程')}</span>
-            <small class="muted">{tr('Strips local paths, model IDs, and credentials automatically.', '自动剥离本机路径、模型连接与敏感凭据。')}</small>
-          </div>
-          <div class="live-actions setting-inline-control">
-            <select
-              class="setting-select portable-export-select"
-              aria-label={tr('Select BOT or Flow to export', '选择要导出的 BOT 或流程')}
-              value={exportTarget()}
-              onChange={(e) => setExportTarget(e.currentTarget.value)}
-            >
-              <option value="">{tr('Choose item…', '选择导出项…')}</option>
-              <For each={botsList.data() ?? []}>{(b) => <option value={`bot:${b.id}`}>BOT · {b.name}</option>}</For>
-              <For each={flowsList.data() ?? []}>{(item) => <option value={`flow:${item.id}`}>Flow · {item.name}</option>}</For>
-            </select>
-            <Action disabled={!exportTarget() || action.pending()} onClick={() => void handleExportZip()}>
-              {tr('Export .zip', '导出 .zip')}
-            </Action>
-          </div>
-        </div>
-        <div class="setting-row">
-          <span>{tr('Import .zip package', '导入 .zip 便携包')}</span>
-          <div class="live-actions setting-inline-control">
-            <label class="action">
-              {tr('Choose .zip…', '选择 .zip 文件…')}
-              <input
-                type="file"
-                accept=".zip,application/zip"
-                class="sr-only"
-                onChange={(e) => {
-                  handleImportZip(e.currentTarget.files?.[0]);
-                  e.currentTarget.value = '';
-                }}
+  return (
+    <>
+      <Loading active={data.loading()} />
+      <ErrorNotice error={data.error() ?? updates.error() ?? action.error()} onRetry={data.refresh} />
+      <Show when={data.data()}>
+        {(settings) => (
+          <div class="settings-rows">
+            <h3>{tr('Desktop lifecycle', '后台运行与启动')}</h3>
+            <div class="setting-row">
+              <SwitchField
+                label={tr('Keep running in background', '关闭窗口后在菜单栏/托盘保持运行')}
+                description={tr(
+                  'Keeps schedules, IM channels, and mobile remote access online after closing the window.',
+                  '关闭窗口后继续保持定时、IM 渠道与手机远程连接在线。',
+                )}
+                checked={settings().behavior?.keepRunningInBackground ?? true}
+                disabled={action.pending()}
+                onChange={(checked) => updateBehavior({ keepRunningInBackground: checked })}
               />
-            </label>
-          </div>
-        </div>
-      </RemoteLockBox>
-      <Show when={portabilityNotice()}>{(msg) => <p class="muted">{msg()}</p>}</Show>
+            </div>
+            <div class="setting-row">
+              <SwitchField
+                label={tr('Load remote content in chats automatically', '自动加载对话中的远程外链内容')}
+                description={tr(
+                  'Off by default to prevent tracking pixels and external IP leaks; external chat images load only after you click them.',
+                  '默认关闭以防止外链追踪像素与 IP 泄漏；关闭时对话中的外部图片需点击后才会加载。',
+                )}
+                checked={settings().behavior?.remoteChatContentEnabled ?? false}
+                disabled={action.pending()}
+                onChange={(checked) => updateBehavior({ remoteChatContentEnabled: checked })}
+              />
+            </div>
+            <div class="setting-row">
+              <SwitchField
+                label={tr('Prevent system sleep during active runs', '运行期间阻止系统自动休眠')}
+                description={tr(
+                  'Allows the display to dim and lock normally while keeping active BOT or Flow runs uninterrupted.',
+                  '仅在 BOT 或流程执行期间阻止系统休眠，屏幕仍可正常熄屏锁屏。',
+                )}
+                checked={settings().behavior?.preventSleepDuringRuns ?? true}
+                disabled={action.pending()}
+                onChange={(checked) => updateBehavior({ preventSleepDuringRuns: checked })}
+              />
+            </div>
+            <div class="setting-row">
+              <SwitchField
+                label={tr('Launch at login', '开机自动启动')}
+                description={
+                  settings().loginItem?.supported
+                    ? tr('Automatically start TideHand when you sign in.', '登录系统时自动启动搭把手。')
+                    : tr('Available in packaged desktop builds.', '仅在正式打包后的桌面应用中生效。')
+                }
+                checked={settings().loginItem?.enabled ?? false}
+                disabled={!settings().loginItem?.supported || action.pending()}
+                onChange={(checked) => toggleLoginItem(checked)}
+              />
+            </div>
 
-      <h3>{t('localData')}</h3>
-      <KeyValues items={[
-        [t('dataLocation'), settings().dataPath],
-        ...(settings().botWorkspacesRoot
-          ? [[tr('Default BOT workspaces', '默认 BOT 工作区目录'), settings().botWorkspacesRoot!] as [string, string]]
-          : []),
-        [t('schedules'), settings().recoveryPending ? tr('Waiting for a previous local process to exit', '正在等待上次运行的本机进程退出') :
-          settings().scheduleRunning ? tr('Running', '运行中') : t('paused')],
-      ]} />
-    </div>}</Show>
-  </>;
+            <Show when={updates.data()}>
+              {(upd) => (
+                <>
+                  <h3>{tr('Software updates', '软件更新')}</h3>
+                  <div class="setting-row">
+                    <div class="setting-label">
+                      <span>{tr(`Version ${upd().currentVersion}`, `当前版本 ${upd().currentVersion}`)}</span>
+                      <small class="muted">{updateStatusLabel(upd())}</small>
+                    </div>
+                    <div class="live-actions">
+                      <Action disabled={action.pending() || upd().status === 'checking'} onClick={checkUpdates}>
+                        {tr('Check now', '检查更新')}
+                      </Action>
+                      <Show when={upd().status === 'available' && upd().nativeSupported}>
+                        <Action primary disabled={action.pending()} onClick={downloadUpdate}>
+                          {tr('Download', '下载更新')}
+                        </Action>
+                      </Show>
+                      <Show when={upd().status === 'downloaded' && upd().nativeSupported}>
+                        <Action primary disabled={action.pending()} onClick={() => installUpdate(false)}>
+                          {tr('Restart & install', '重启并安装')}
+                        </Action>
+                      </Show>
+                      <Show
+                        when={
+                          (upd().status === 'available' && !upd().nativeSupported) || upd().requiredUpdate?.required
+                        }
+                      >
+                        <Action
+                          primary
+                          disabled={action.pending()}
+                          onClick={() => void action.execute(() => invoke('updates.openReleasePage', {}))}
+                        >
+                          {tr('View release', '查看发布页')}
+                        </Action>
+                      </Show>
+                    </div>
+                  </div>
+                  <Show when={upd().status === 'error'}>
+                    <div class="setting-row">
+                      <small class="danger-link">{updateErrorSummary(upd().errorCode ?? upd().errorMessage)}</small>
+                    </div>
+                  </Show>
+                  <Show when={upd().previousFailedVersion}>
+                    <div class="setting-row">
+                      <small class="danger-link">
+                        {tr(
+                          `Previous restart to ${upd().previousFailedVersion} did not apply. Try again or download manually from Releases.`,
+                          `上次重启更新至 ${upd().previousFailedVersion} 未生效，可重试或前往发布页手动安装。`,
+                        )}
+                      </small>
+                    </div>
+                  </Show>
+                  <Show when={upd().requiredUpdate?.required}>
+                    <div class="setting-row">
+                      <small class="danger-link">
+                        {tr(
+                          `Version ${upd().requiredUpdate?.minimumVersion} or newer is recommended for compatibility and security.`,
+                          `为保证兼容与安全，建议尽快升级至 ${upd().requiredUpdate?.minimumVersion} 或更高版本。`,
+                        )}
+                      </small>
+                    </div>
+                  </Show>
+                  <Show when={installGuardNotice()}>
+                    <div class="setting-row">
+                      <small class="danger-link">{installGuardNotice()}</small>
+                      <Show when={canForceInstall()}>
+                        <Action disabled={action.pending()} onClick={() => installUpdate(true)}>
+                          {tr('Restart anyway', '强制重启安装')}
+                        </Action>
+                      </Show>
+                    </div>
+                  </Show>
+                  <div class="setting-row">
+                    <SwitchField
+                      label={tr('Check for updates automatically', '定期自动检查更新')}
+                      checked={upd().preferences.autoCheck}
+                      disabled={action.pending()}
+                      onChange={(autoCheck) => updatePrefs({ autoCheck })}
+                    />
+                  </div>
+                  <div class="setting-row">
+                    <SwitchField
+                      label={tr('Download updates in background', '发现更新后静默后台下载')}
+                      checked={upd().preferences.autoDownload}
+                      disabled={action.pending()}
+                      onChange={(autoDownload) => updatePrefs({ autoDownload })}
+                    />
+                  </div>
+                  <div class="setting-row">
+                    <SwitchField
+                      label={tr('Install automatically when idle', '电脑闲置时自动重启安装')}
+                      description={tr(
+                        'Only restarts after 10 minutes of inactivity when no BOT runs or transfers are active.',
+                        '仅在闲置满 10 分钟且无活跃运行、审批或文件传输时执行重启。',
+                      )}
+                      checked={upd().preferences.autoInstallOnIdle}
+                      disabled={action.pending()}
+                      onChange={(autoInstallOnIdle) => updatePrefs({ autoInstallOnIdle })}
+                    />
+                  </div>
+                  <div class="setting-row">
+                    <span>{tr('Update channel', '更新通道')}</span>
+                    <ChoiceGroup
+                      label={tr('Update channel', '更新通道')}
+                      value={upd().preferences.channel}
+                      items={[
+                        { value: 'stable', label: tr('Stable', '稳定版') },
+                        { value: 'beta', label: tr('Beta', '预览版') },
+                      ]}
+                      onChange={(channel) => updatePrefs({ channel })}
+                    />
+                  </div>
+                </>
+              )}
+            </Show>
+
+            <h3>{tr('Keyboard shortcuts', '快捷键')}</h3>
+            <For each={APP_SHORTCUT_DEFINITIONS}>
+              {(def) => {
+                const currentChord = () => resolveShortcutChord(def.id, settings().shortcuts ?? {});
+                const isCustomized = () => Object.hasOwn(settings().shortcuts ?? {}, def.id);
+                return (
+                  <div class="setting-row">
+                    <span>{tr(def.labelEn, def.labelZh)}</span>
+                    <div class="live-actions setting-inline-control">
+                      <span class="shortcut-key-pill">
+                        {recordingId() === def.id
+                          ? tr('Press shortcut…', '请按下组合键…')
+                          : formatShortcutDisplay(currentChord(), tr)}
+                      </span>
+                      <Action disabled={action.pending()} onClick={() => startRecording(def.id)}>
+                        {recordingId() === def.id ? tr('Cancel', '取消') : tr('Record', '自定义')}
+                      </Action>
+                      <Show when={isCustomized()}>
+                        <Action
+                          disabled={action.pending()}
+                          onClick={() => {
+                            const next = { ...(settings().shortcuts ?? {}) };
+                            delete next[def.id];
+                            saveShortcuts(next);
+                          }}
+                        >
+                          {tr('Reset', '恢复默认')}
+                        </Action>
+                      </Show>
+                    </div>
+                  </div>
+                );
+              }}
+            </For>
+            <Show when={Object.keys(settings().shortcuts ?? {}).length > 0}>
+              <div class="setting-row">
+                <span class="muted">{tr('Restore all default shortcuts', '全部快捷键恢复默认')}</span>
+                <Action disabled={action.pending()} onClick={() => saveShortcuts({})}>
+                  {tr('Reset all', '恢复全部默认')}
+                </Action>
+              </div>
+            </Show>
+
+            <h3>{tr('Portable packages (.zip)', 'BOT / 流程便携导入导出（.zip）')}</h3>
+            <RemoteLockBox>
+              <div class="setting-row">
+                <div class="setting-label">
+                  <span>{tr('Export BOT or Flow', '导出 BOT 或流程')}</span>
+                  <small class="muted">
+                    {tr(
+                      'Strips local paths, model IDs, and credentials automatically.',
+                      '自动剥离本机路径、模型连接与敏感凭据。',
+                    )}
+                  </small>
+                </div>
+                <div class="live-actions setting-inline-control">
+                  <select
+                    class="setting-select portable-export-select"
+                    aria-label={tr('Select BOT or Flow to export', '选择要导出的 BOT 或流程')}
+                    value={exportTarget()}
+                    onChange={(e) => setExportTarget(e.currentTarget.value)}
+                  >
+                    <option value="">{tr('Choose item…', '选择导出项…')}</option>
+                    <For each={botsList.data() ?? []}>
+                      {(b) => <option value={`bot:${b.id}`}>BOT · {b.name}</option>}
+                    </For>
+                    <For each={flowsList.data() ?? []}>
+                      {(item) => <option value={`flow:${item.id}`}>Flow · {item.name}</option>}
+                    </For>
+                  </select>
+                  <Action disabled={!exportTarget() || action.pending()} onClick={() => void handleExportZip()}>
+                    {tr('Export .zip', '导出 .zip')}
+                  </Action>
+                </div>
+              </div>
+              <div class="setting-row">
+                <span>{tr('Import .zip package', '导入 .zip 便携包')}</span>
+                <div class="live-actions setting-inline-control">
+                  <label class="action">
+                    {tr('Choose .zip…', '选择 .zip 文件…')}
+                    <input
+                      type="file"
+                      accept=".zip,application/zip"
+                      class="sr-only"
+                      onChange={(e) => {
+                        handleImportZip(e.currentTarget.files?.[0]);
+                        e.currentTarget.value = '';
+                      }}
+                    />
+                  </label>
+                </div>
+              </div>
+            </RemoteLockBox>
+            <Show when={portabilityNotice()}>{(msg) => <p class="muted">{msg()}</p>}</Show>
+
+            <h3>{t('localData')}</h3>
+            <KeyValues
+              items={[
+                [t('dataLocation'), settings().dataPath],
+                ...(settings().botWorkspacesRoot
+                  ? [
+                      [tr('Default BOT workspaces', '默认 BOT 工作区目录'), settings().botWorkspacesRoot!] as [
+                        string,
+                        string,
+                      ],
+                    ]
+                  : []),
+                [
+                  t('schedules'),
+                  settings().recoveryPending
+                    ? tr('Waiting for a previous local process to exit', '正在等待上次运行的本机进程退出')
+                    : settings().scheduleRunning
+                      ? tr('Running', '运行中')
+                      : t('paused'),
+                ],
+              ]}
+            />
+          </div>
+        )}
+      </Show>
+    </>
+  );
 }
 
 export function DesktopNotifications() {
@@ -586,7 +653,11 @@ export function DesktopNotifications() {
     {
       key: 'approval',
       label: () => tr('Approval and input requests', '授权和输入请求'),
-      description: () => tr('Notify when a BOT or Flow waits for tool approval or your answer.', '当 BOT 或流程等待工具授权或提问输入时提醒。'),
+      description: () =>
+        tr(
+          'Notify when a BOT or Flow waits for tool approval or your answer.',
+          '当 BOT 或流程等待工具授权或提问输入时提醒。',
+        ),
     },
     {
       key: 'completion',
@@ -601,12 +672,17 @@ export function DesktopNotifications() {
     {
       key: 'summarize',
       label: () => tr('Include summarized result preview', '摘要化通知内容'),
-      description: () => tr('Show the entity name and a redacted summary in notification banners.', '在通知横幅中显示 BOT/流程名称与脱敏后的详情摘要。'),
+      description: () =>
+        tr(
+          'Show the entity name and a redacted summary in notification banners.',
+          '在通知横幅中显示 BOT/流程名称与脱敏后的详情摘要。',
+        ),
     },
     {
       key: 'sound',
       label: () => tr('Play subtle notification sound', '通知轻提示音'),
-      description: () => tr('Play a subtle system sound when a desktop notification appears.', '弹出桌面通知时播放轻提示音。'),
+      description: () =>
+        tr('Play a subtle system sound when a desktop notification appears.', '弹出桌面通知时播放轻提示音。'),
     },
   ] as const;
 
@@ -617,42 +693,68 @@ export function DesktopNotifications() {
       (res) => {
         setTestNotice(
           res.shown
-            ? tr('Test notification sent. Check macOS Notification Center if you did not see a banner.', '已发送测试通知；若未看到横幅，请检查系统通知中心权限。')
+            ? tr(
+                'Test notification sent. Check macOS Notification Center if you did not see a banner.',
+                '已发送测试通知；若未看到横幅，请检查系统通知中心权限。',
+              )
             : tr('System notifications are unavailable in this environment.', '当前运行环境不支持系统通知。'),
         );
       },
     );
   }
 
-  return <>
-    <header class="settings-section-head">
-      <h2>{t('notifications')}</h2>
-      <Action disabled={testAction.pending()} onClick={sendTestNotification}>
-        {testAction.pending() ? tr('Sending…', '发送中…') : tr('Send test notification', '发送测试通知')}
-      </Action>
-    </header>
-    <Loading active={settings.loading()} /><ErrorNotice error={settings.error()} onRetry={settings.refresh} />
-    <ErrorNotice error={update.error() ?? testAction.error()} />
-    <Show when={testNotice()}>{(msg) => <p class="muted" role="status">{msg()}</p>}</Show>
-    <Show when={settings.data()}>{(current) => <div class="settings-rows">
-      <For each={options}>{(item) => {
-        const checked = () => {
-          const val = current().notifications[item.key];
-          return val === undefined ? true : Boolean(val);
-        };
-        return <div class="setting-row">
-          <SwitchField
-            label={item.label()}
-            description={item.description()}
-            checked={checked()}
-            disabled={update.pending()}
-            onChange={(nextChecked) => void update.execute(() => invoke('settings.updateNotifications', {
-              expectedVersion: current().version,
-              notifications: { ...current().notifications, [item.key]: nextChecked },
-            }), () => settings.refresh())}
-          />
-        </div>;
-      }}</For>
-    </div>}</Show>
-  </>;
+  return (
+    <>
+      <header class="settings-section-head">
+        <h2>{t('notifications')}</h2>
+        <Action disabled={testAction.pending()} onClick={sendTestNotification}>
+          {testAction.pending() ? tr('Sending…', '发送中…') : tr('Send test notification', '发送测试通知')}
+        </Action>
+      </header>
+      <Loading active={settings.loading()} />
+      <ErrorNotice error={settings.error()} onRetry={settings.refresh} />
+      <ErrorNotice error={update.error() ?? testAction.error()} />
+      <Show when={testNotice()}>
+        {(msg) => (
+          <p class="muted" role="status">
+            {msg()}
+          </p>
+        )}
+      </Show>
+      <Show when={settings.data()}>
+        {(current) => (
+          <div class="settings-rows">
+            <For each={options}>
+              {(item) => {
+                const checked = () => {
+                  const val = current().notifications[item.key];
+                  return val === undefined ? true : Boolean(val);
+                };
+                return (
+                  <div class="setting-row">
+                    <SwitchField
+                      label={item.label()}
+                      description={item.description()}
+                      checked={checked()}
+                      disabled={update.pending()}
+                      onChange={(nextChecked) =>
+                        void update.execute(
+                          () =>
+                            invoke('settings.updateNotifications', {
+                              expectedVersion: current().version,
+                              notifications: { ...current().notifications, [item.key]: nextChecked },
+                            }),
+                          () => settings.refresh(),
+                        )
+                      }
+                    />
+                  </div>
+                );
+              }}
+            </For>
+          </div>
+        )}
+      </Show>
+    </>
+  );
 }

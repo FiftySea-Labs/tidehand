@@ -47,7 +47,8 @@ export function AttachmentPreviewModal(props: {
   onClose: () => void;
 }) {
   const { tr } = usePreferences();
-  const resolvedOwner = (): ObjectRef | undefined => props.owner ?? (props.botId ? { kind: 'bot', id: props.botId } : undefined);
+  const resolvedOwner = (): ObjectRef | undefined =>
+    props.owner ?? (props.botId ? { kind: 'bot', id: props.botId } : undefined);
   const isArtifact = () => !!props.artifact;
   const remote = useRemoteContext();
   const title = () => props.artifact?.name ?? props.attachment?.name ?? '';
@@ -55,28 +56,28 @@ export function AttachmentPreviewModal(props: {
   const [burning, setBurning] = createSignal(false);
   const [annotateError, setAnnotateError] = createSignal<string>();
 
-  createEffect(() => props.attachment?.id, () => {
-    setAnnotating(Boolean(props.initialAnnotate));
-    setAnnotateError(undefined);
-  });
-
-  const attachmentPayload = createHostQuery<AttachmentPayload>(
-    'attachments.read',
-    () => props.attachment && resolvedOwner()
-      ? { owner: resolvedOwner(), attachmentId: props.attachment.id }
-      : undefined,
-  );
-  const artifactPayload = createHostQuery<AttachmentPayload>(
-    'artifacts.read',
-    () => props.artifact ? { runId: props.artifact.runId, artifactId: props.artifact.id } : undefined,
+  createEffect(
+    () => props.attachment?.id,
+    () => {
+      setAnnotating(Boolean(props.initialAnnotate));
+      setAnnotateError(undefined);
+    },
   );
 
-  const payload = () => isArtifact() ? artifactPayload : attachmentPayload;
+  const attachmentPayload = createHostQuery<AttachmentPayload>('attachments.read', () =>
+    props.attachment && resolvedOwner() ? { owner: resolvedOwner(), attachmentId: props.attachment.id } : undefined,
+  );
+  const artifactPayload = createHostQuery<AttachmentPayload>('artifacts.read', () =>
+    props.artifact ? { runId: props.artifact.runId, artifactId: props.artifact.id } : undefined,
+  );
+
+  const payload = () => (isArtifact() ? artifactPayload : attachmentPayload);
   const displayMeta = () => payload().data()?.meta ?? props.attachment;
-  const canAnnotate = () => !isArtifact()
-    && displayMeta()?.kind === 'image'
-    && Boolean(payload().data()?.dataUrl)
-    && Boolean(props.isDraftAttachment ? props.onSaveDraftAnnotations : props.onQuoteAnnotatedAttachment);
+  const canAnnotate = () =>
+    !isArtifact() &&
+    displayMeta()?.kind === 'image' &&
+    Boolean(payload().data()?.dataUrl) &&
+    Boolean(props.isDraftAttachment ? props.onSaveDraftAnnotations : props.onQuoteAnnotatedAttachment);
 
   function revealOrExport() {
     if (props.artifact) {
@@ -141,7 +142,10 @@ export function AttachmentPreviewModal(props: {
               <Action
                 icon="edit"
                 primary={annotating()}
-                onClick={() => { setAnnotateError(undefined); setAnnotating(v => !v); }}
+                onClick={() => {
+                  setAnnotateError(undefined);
+                  setAnnotating((v) => !v);
+                }}
               >
                 {annotating() ? tr('Exit annotate', '退出标注') : tr('Annotate', '标注')}
               </Action>
@@ -157,53 +161,71 @@ export function AttachmentPreviewModal(props: {
         </div>
         <Show when={displayMeta()?.dangerous}>
           <p class="attachment-danger-note">
-            {tr('Executable file: direct launch is disabled for safety.', '可执行文件：出于安全考虑，禁止在应用内直接运行。')}
+            {tr(
+              'Executable file: direct launch is disabled for safety.',
+              '可执行文件：出于安全考虑，禁止在应用内直接运行。',
+            )}
           </p>
         </Show>
-        <Show when={annotateError()}>{(err) => (
-          <p class="attachment-danger-note" role="alert">{err()}</p>
-        )}</Show>
+        <Show when={annotateError()}>
+          {(err) => (
+            <p class="attachment-danger-note" role="alert">
+              {err()}
+            </p>
+          )}
+        </Show>
         <Loading active={payload().loading()} />
         <ErrorNotice error={payload().error()} onRetry={payload().refresh} />
-        <Show when={payload().data()}>{(data) => (
-          <>
-            <Show when={data().meta.kind === 'image' && data().dataUrl}>
-              <Show when={annotating() && canAnnotate()} fallback={
-                <div class="attachment-lightbox-stage">
-                  <img src={data().dataUrl} alt={data().meta.name} class="attachment-lightbox-img" />
-                </div>
-              }>
-                <ImageAnnotator
-                  dataUrl={data().dataUrl!}
-                  alt={data().meta.name}
-                  initialItems={props.initialAnnotations}
-                  committing={burning()}
-                  commitLabel={props.isDraftAttachment
-                    ? tr('Done', '完成')
-                    : tr('Quote to composer', '引用至输入框')}
-                  onCommit={(items) => void handleAnnotationCommit(items)}
-                  onCancel={() => setAnnotating(false)}
-                />
+        <Show when={payload().data()}>
+          {(data) => (
+            <>
+              <Show when={data().meta.kind === 'image' && data().dataUrl}>
+                <Show
+                  when={annotating() && canAnnotate()}
+                  fallback={
+                    <div class="attachment-lightbox-stage">
+                      <img src={data().dataUrl} alt={data().meta.name} class="attachment-lightbox-img" />
+                    </div>
+                  }
+                >
+                  <ImageAnnotator
+                    dataUrl={data().dataUrl!}
+                    alt={data().meta.name}
+                    initialItems={props.initialAnnotations}
+                    committing={burning()}
+                    commitLabel={props.isDraftAttachment ? tr('Done', '完成') : tr('Quote to composer', '引用至输入框')}
+                    onCommit={(items) => void handleAnnotationCommit(items)}
+                    onCancel={() => setAnnotating(false)}
+                  />
+                </Show>
               </Show>
-            </Show>
-            <Show when={data().meta.kind === 'text' && data().text !== undefined}>
-              <pre class="attachment-text-preview"><code>{data().text}</code></pre>
-              <Show when={data().truncated}>
-                <p class="muted">{tr('Preview truncated for display.', '文件内容较长，已截断预览。')}</p>
+              <Show when={data().meta.kind === 'text' && data().text !== undefined}>
+                <pre class="attachment-text-preview">
+                  <code>{data().text}</code>
+                </pre>
+                <Show when={data().truncated}>
+                  <p class="muted">{tr('Preview truncated for display.', '文件内容较长，已截断预览。')}</p>
+                </Show>
               </Show>
-            </Show>
-            <Show when={data().meta.kind === 'pdf' && data().dataUrl}>
-              <iframe class="attachment-pdf-frame" src={data().dataUrl} title={data().meta.name} />
-            </Show>
-            <Show when={data().meta.kind === 'file' || (!data().dataUrl && data().text === undefined)}>
-              <p class="muted">
-                {isArtifact()
-                  ? tr('Inline preview is not available for this file type. Use Export file to inspect it locally.', '此文件类型暂不支持内联预览，可点击「导出文件」保存到本地查看。')
-                  : tr('Inline preview is not available for this file type. Use Show in Finder to inspect it.', '此文件类型暂不支持内联预览，可点击「在访达中显示」查看原件。')}
-              </p>
-            </Show>
-          </>
-        )}</Show>
+              <Show when={data().meta.kind === 'pdf' && data().dataUrl}>
+                <iframe class="attachment-pdf-frame" src={data().dataUrl} title={data().meta.name} />
+              </Show>
+              <Show when={data().meta.kind === 'file' || (!data().dataUrl && data().text === undefined)}>
+                <p class="muted">
+                  {isArtifact()
+                    ? tr(
+                        'Inline preview is not available for this file type. Use Export file to inspect it locally.',
+                        '此文件类型暂不支持内联预览，可点击「导出文件」保存到本地查看。',
+                      )
+                    : tr(
+                        'Inline preview is not available for this file type. Use Show in Finder to inspect it.',
+                        '此文件类型暂不支持内联预览，可点击「在访达中显示」查看原件。',
+                      )}
+                </p>
+              </Show>
+            </>
+          )}
+        </Show>
       </div>
     </Modal>
   );

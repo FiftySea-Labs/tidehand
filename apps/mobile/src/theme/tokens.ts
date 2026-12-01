@@ -96,7 +96,10 @@ export const MOBILE_DENSITY_SPACE: Record<MobileDensityPreset, MobileTheme['spac
   spacious: { xs: 4, sm: 8, md: 16, lg: 20, xl: 28, xxl: 40 },
 };
 
-export const MOBILE_FONT_SIZES: Record<MobileFontSizePreset, { base: number; heading: number; code: number; caption: number }> = {
+export const MOBILE_FONT_SIZES: Record<
+  MobileFontSizePreset,
+  { base: number; heading: number; code: number; caption: number }
+> = {
   small: { base: 13, heading: 17, code: 12, caption: 12 },
   default: { base: 14, heading: 18, code: 13, caption: 12 },
   large: { base: 15, heading: 19, code: 14, caption: 13 },

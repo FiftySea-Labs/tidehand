@@ -12,9 +12,14 @@ export function BotForm(props: { bot?: ExampleBot }) {
       <Field label={t('role')} value={props.bot && t(props.bot.role)} multiline />
       <label class="field">
         <span>{t('model')}</span>
-        <select><option>{t('inheritDefault')}</option></select>
+        <select>
+          <option>{t('inheritDefault')}</option>
+        </select>
       </label>
-      <a class="text-link" href={href('settings/models')}>{t('models')}<Icon name="next" /></a>
+      <a class="text-link" href={href('settings/models')}>
+        {t('models')}
+        <Icon name="next" />
+      </a>
     </PreviewForm>
   );
 }

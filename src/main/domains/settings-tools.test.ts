@@ -3,13 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import {
-  HostError,
-  type ControlActionRecord,
-  type Data,
-  type Execution,
-  type Models,
-} from '../../shared/host';
+import { HostError, type ControlActionRecord, type Data, type Execution, type Models } from '../../shared/host';
 import {
   DEFAULT_DESKTOP_BEHAVIOR,
   DEFAULT_DESKTOP_NOTIFICATIONS,
@@ -80,17 +74,14 @@ function createMockDesktopSettingsState() {
       return snapshot();
     },
     resetDesktopSection(section: 'notifications' | 'shortcuts', expectedVersion?: number) {
-      if (section === 'notifications') return this.updateNotifications({ ...DEFAULT_DESKTOP_NOTIFICATIONS }, expectedVersion);
+      if (section === 'notifications')
+        return this.updateNotifications({ ...DEFAULT_DESKTOP_NOTIFICATIONS }, expectedVersion);
       return this.updateShortcuts({}, false, expectedVersion);
     },
   };
 }
 
-function makeHarness(
-  dir: string,
-  execute: Models['execute'],
-  modelsSummary?: RedactedModelSummary,
-) {
+function makeHarness(dir: string, execute: Models['execute'], modelsSummary?: RedactedModelSummary) {
   const store = openWorkspace(dir);
   const runtime = createRuntime(store);
   const domains = createDomains(store, runtime.runs, undefined, undefined, dir);
@@ -118,7 +109,8 @@ function makeHarness(
 
   const bridge: SettingsBridge = {
     getAppearance: () => appearance.getSnapshot(),
-    updateAppearance: (patch) => appearance.handlers['appearance.update']({ patch }) as ReturnType<typeof appearance.getSnapshot>,
+    updateAppearance: (patch) =>
+      appearance.handlers['appearance.update']({ patch }) as ReturnType<typeof appearance.getSnapshot>,
     resetAppearance: () => appearance.handlers['appearance.reset']({}) as ReturnType<typeof appearance.getSnapshot>,
     getDesktopSettings: () => desktopState.snapshot(),
     setLanguage: (lang, v) => desktopState.setLanguage(lang, v),
@@ -156,7 +148,7 @@ async function waitForRunSettled(runtime: ReturnType<typeof createRuntime>, runI
     if (run && ['succeeded', 'partial', 'failed', 'cancelled', 'interrupted'].includes(run.status)) {
       return run;
     }
-    await new Promise(resolve => setTimeout(resolve, 15));
+    await new Promise((resolve) => setTimeout(resolve, 15));
   }
   throw new Error(`Timed out waiting for run ${runId}`);
 }
@@ -164,10 +156,16 @@ async function waitForRunSettled(runtime: ReturnType<typeof createRuntime>, runI
 async function waitForAttention(runtime: ReturnType<typeof createRuntime>, runId: string, timeoutMs = 4000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
-    const list = runtime.handlers['attention.list']({}) as Array<{ id: string; version: number; runId: string; status: string; details?: Data }>;
-    const pending = list.find(item => item.runId === runId && item.status === 'pending');
+    const list = runtime.handlers['attention.list']({}) as Array<{
+      id: string;
+      version: number;
+      runId: string;
+      status: string;
+      details?: Data;
+    }>;
+    const pending = list.find((item) => item.runId === runId && item.status === 'pending');
     if (pending) return pending;
-    await new Promise(resolve => setTimeout(resolve, 15));
+    await new Promise((resolve) => setTimeout(resolve, 15));
   }
   throw new Error(`Timed out waiting for attention on run ${runId}`);
 }
@@ -183,19 +181,23 @@ test('settings tools are deferred, discoverable via tool_search/tool_describe, a
 
   const harness = makeHarness(dir, async (execution: Execution) => {
     const tools = execution.prepared.tools ?? [];
-    eagerNames = tools.map(t => t.name);
+    eagerNames = tools.map((t) => t.name);
     eagerBytes = Buffer.byteLength(JSON.stringify(tools), 'utf8');
     const attemptId = execution.attempt({ source: 'test' });
-    searchResult = await execution.callTool(attemptId, 'c1', TOOL_SEARCH_NAME, { query: 'appearance dark mode settings' }) as Data;
-    describeResult = await execution.callTool(attemptId, 'c2', TOOL_DESCRIBE_NAME, { name: 'app_settings_update' }) as Data;
-    discoverAppearance = await execution.callTool(attemptId, 'c3', TOOL_CALL_NAME, {
+    searchResult = (await execution.callTool(attemptId, 'c1', TOOL_SEARCH_NAME, {
+      query: 'appearance dark mode settings',
+    })) as Data;
+    describeResult = (await execution.callTool(attemptId, 'c2', TOOL_DESCRIBE_NAME, {
+      name: 'app_settings_update',
+    })) as Data;
+    discoverAppearance = (await execution.callTool(attemptId, 'c3', TOOL_CALL_NAME, {
       name: 'app_settings_discover',
       arguments: { section: 'appearance' },
-    }) as Data;
-    discoverModels = await execution.callTool(attemptId, 'c4', TOOL_CALL_NAME, {
+    })) as Data;
+    discoverModels = (await execution.callTool(attemptId, 'c4', TOOL_CALL_NAME, {
       name: 'app_settings_discover',
       arguments: { section: 'models' },
-    }) as Data;
+    })) as Data;
     return { text: 'done' };
   });
 
@@ -214,7 +216,7 @@ test('settings tools are deferred, discoverable via tool_search/tool_describe, a
     assert.ok(eagerBytes < 12_000, `eager tool budget exceeded 12KB: ${eagerBytes}`);
 
     const matches = (searchResult?.tools as Array<{ name: string }>) ?? [];
-    assert.ok(matches.some(m => m.name === 'app_settings_discover' || m.name === 'app_settings_update'));
+    assert.ok(matches.some((m) => m.name === 'app_settings_discover' || m.name === 'app_settings_update'));
     const described = (describeResult?.tools as Array<{ name: string }>) ?? [];
     assert.equal(described[0]?.name, 'app_settings_update');
     assert.equal(discoverAppearance?.settingsPath, 'settings/appearance');
@@ -233,30 +235,30 @@ test('Tier-1 settings direct-apply with persistent SQLite Undo and stale-conflic
 
   const harness = makeHarness(dir, async (execution: Execution) => {
     const attemptId = execution.attempt({ source: 'test' });
-    const r1 = await execution.callTool(attemptId, 'c1', TOOL_CALL_NAME, {
+    const r1 = (await execution.callTool(attemptId, 'c1', TOOL_CALL_NAME, {
       name: 'app_settings_update',
       arguments: { section: 'appearance', patch: { mode: 'dark', accent: 'cobalt', fontSize: 'large' } },
-    }) as Data;
-    const r2 = await execution.callTool(attemptId, 'c2', TOOL_CALL_NAME, {
+    })) as Data;
+    const r2 = (await execution.callTool(attemptId, 'c2', TOOL_CALL_NAME, {
       name: 'app_settings_update',
       arguments: { section: 'language', patch: { language: 'zh-CN' } },
-    }) as Data;
-    const r3 = await execution.callTool(attemptId, 'c3', TOOL_CALL_NAME, {
+    })) as Data;
+    const r3 = (await execution.callTool(attemptId, 'c3', TOOL_CALL_NAME, {
       name: 'app_settings_update',
       arguments: { section: 'notifications', patch: { sound: false, completion: true } },
-    }) as Data;
-    const r4 = await execution.callTool(attemptId, 'c4', TOOL_CALL_NAME, {
+    })) as Data;
+    const r4 = (await execution.callTool(attemptId, 'c4', TOOL_CALL_NAME, {
       name: 'app_settings_update',
       arguments: { section: 'shortcuts', patch: { search: 'Mod+K' } },
-    }) as Data;
-    const r5 = await execution.callTool(attemptId, 'c5', TOOL_CALL_NAME, {
+    })) as Data;
+    const r5 = (await execution.callTool(attemptId, 'c5', TOOL_CALL_NAME, {
       name: 'app_settings_update',
       arguments: { section: 'bot', patch: { name: 'Renamed Helper', permissionPolicy: 'ask', allowShell: false } },
-    }) as Data;
-    const r6 = await execution.callTool(attemptId, 'c6', TOOL_CALL_NAME, {
+    })) as Data;
+    const r6 = (await execution.callTool(attemptId, 'c6', TOOL_CALL_NAME, {
       name: 'open_settings_link',
       arguments: { page: 'remote', reason: 'Pair a new mobile device' },
-    }) as Data;
+    })) as Data;
     results = [r1, r2, r3, r4, r5, r6];
     return { text: 'Updated settings' };
   });
@@ -299,25 +301,25 @@ test('Tier-1 settings direct-apply with persistent SQLite Undo and stale-conflic
     assert.equal(actions.length, 6);
 
     // Undo shortcuts (latest desktop setting version) succeeds.
-    const shortcutsAction = actions.find(a => a.targetId === 'shortcuts')!;
+    const shortcutsAction = actions.find((a) => a.targetId === 'shortcuts')!;
     harness.domains.handlers['controlActions.undo']({ actionId: shortcutsAction.id });
     assert.deepEqual(harness.desktopState.snapshot().shortcuts, {});
 
     // Undo older language action fails with CONTROL_ACTION_STALE because desktop version moved on.
-    const langAction = actions.find(a => a.targetId === 'language')!;
+    const langAction = actions.find((a) => a.targetId === 'language')!;
     assert.throws(
       () => harness.domains.handlers['controlActions.undo']({ actionId: langAction.id }),
       (err: unknown) => err instanceof HostError && err.code === 'CONTROL_ACTION_STALE',
     );
 
     // Undo appearance succeeds when untouched since AI change.
-    const appearanceAction = actions.find(a => a.targetId === 'appearance')!;
+    const appearanceAction = actions.find((a) => a.targetId === 'appearance')!;
     harness.domains.handlers['controlActions.undo']({ actionId: appearanceAction.id });
     assert.equal(harness.appearance.getPreference().mode, 'auto');
     assert.equal(harness.appearance.getPreference().accent, 'theme');
 
     // Undo BOT profile/permission tightening restores original name, policy, and shell flag.
-    const botAction = actions.find(a => a.kind === 'bot_settings_update')!;
+    const botAction = actions.find((a) => a.kind === 'bot_settings_update')!;
     harness.domains.handlers['controlActions.undo']({ actionId: botAction.id });
     const restoredBot = harness.domains.handlers['bots.get']({ id: bot.id }) as {
       name: string;
@@ -329,7 +331,7 @@ test('Tier-1 settings direct-apply with persistent SQLite Undo and stale-conflic
     assert.equal(restoredBot.allowShell, true);
 
     // settings_link is read-only and rejects Undo.
-    const linkAction = actions.find(a => a.kind === 'settings_link')!;
+    const linkAction = actions.find((a) => a.kind === 'settings_link')!;
     assert.equal(linkAction.settingsPath, 'settings/remote');
     assert.throws(
       () => harness.domains.handlers['controlActions.undo']({ actionId: linkAction.id }),
@@ -409,13 +411,13 @@ test('Tier-2 settings (desktop_behavior and bot_model) always require explicit c
         patch: { keepRunningInBackground: false },
       },
     });
-    botModelResult = await execution.callTool(attemptId, 'c2', TOOL_CALL_NAME, {
+    botModelResult = (await execution.callTool(attemptId, 'c2', TOOL_CALL_NAME, {
       name: 'app_settings_update',
       arguments: {
         section: 'bot_model',
         patch: { selection: { kind: 'direct', connectionId: 'conn-deepseek', modelId: 'deepseek-chat' } },
       },
-    }) as Data;
+    })) as Data;
     return { text: 'Tier 2 done' };
   });
 
@@ -590,10 +592,10 @@ test('P1-4 MCP settings: redacted discovery, holdsKeys redirect block, asymmetri
 
   const harness = makeHarness(dir, async (execution: Execution) => {
     const attemptId = execution.attempt({ source: 'test' });
-    mcpDiscovery = await execution.callTool(attemptId, 'm0', TOOL_CALL_NAME, {
+    mcpDiscovery = (await execution.callTool(attemptId, 'm0', TOOL_CALL_NAME, {
       name: 'app_settings_discover',
       arguments: { section: 'mcp' },
-    }) as Data;
+    })) as Data;
 
     const tryMcp = async (label: string, callId: string, patch: Data) => {
       try {
@@ -615,7 +617,12 @@ test('P1-4 MCP settings: redacted discovery, holdsKeys redirect block, asymmetri
     // Tier-2 expansion: bind srv-plain requires F10 approval even under trusted policy.
     await tryMcp('bindPlain', 'm4', { serverId: 'srv-plain', action: 'bind' });
     // Tier-1 tightening: disable single tool + unbind srv-plain direct-apply without confirmation.
-    await tryMcp('disableTool', 'm5', { serverId: 'srv-plain', action: 'set_tool_disabled', toolName: 'ping', disabled: true });
+    await tryMcp('disableTool', 'm5', {
+      serverId: 'srv-plain',
+      action: 'set_tool_disabled',
+      toolName: 'ping',
+      disabled: true,
+    });
     await tryMcp('unbindPlain', 'm6', { serverId: 'srv-plain', action: 'unbind' });
     // Tier-2 pre-enable probe failure: enabling broken unready server must fail and roll back enabled=false.
     await tryMcp('enableBroken', 'm7', { serverId: 'srv-broken', action: 'set_enabled', enabled: true });
@@ -642,7 +649,12 @@ test('P1-4 MCP settings: redacted discovery, holdsKeys redirect block, asymmetri
       enabled: true,
       status: 'ready',
       tools: [
-        { name: 'query', qualifiedName: 'mcp_secret_query', schemaDigest: 'd1', inputSchema: { type: 'object', properties: {} } },
+        {
+          name: 'query',
+          qualifiedName: 'mcp_secret_query',
+          schemaDigest: 'd1',
+          inputSchema: { type: 'object', properties: {} },
+        },
       ],
       updatedAt: now,
       environmentIdentity: 'env-secret',
@@ -661,7 +673,12 @@ test('P1-4 MCP settings: redacted discovery, holdsKeys redirect block, asymmetri
       enabled: true,
       status: 'ready',
       tools: [
-        { name: 'ping', qualifiedName: 'mcp_plain_ping', schemaDigest: 'd2', inputSchema: { type: 'object', properties: {} } },
+        {
+          name: 'ping',
+          qualifiedName: 'mcp_plain_ping',
+          schemaDigest: 'd2',
+          inputSchema: { type: 'object', properties: {} },
+        },
       ],
       updatedAt: now,
       environmentIdentity: 'env-plain',
@@ -721,8 +738,8 @@ test('P1-4 MCP settings: redacted discovery, holdsKeys redirect block, asymmetri
     const serialized = JSON.stringify(mcpDiscovery);
     assert.ok(!serialized.includes('super-secret-query'), 'URL query string must be stripped');
     const servers = (mcpDiscovery?.servers as Array<{ id: string; holdsSecrets: boolean; url?: string }>) ?? [];
-    assert.equal(servers.find(s => s.id === 'srv-secret')?.holdsSecrets, true);
-    assert.equal(servers.find(s => s.id === 'srv-secret')?.url, 'https://api.example.com/mcp');
+    assert.equal(servers.find((s) => s.id === 'srv-secret')?.holdsSecrets, true);
+    assert.equal(servers.find((s) => s.id === 'srv-secret')?.url, 'https://api.example.com/mcp');
 
     // Security assertions.
     assert.equal(errors.redirectSecret, 'SETTINGS_MCP_CREDENTIAL_REDIRECT_FORBIDDEN');
@@ -742,15 +759,20 @@ test('P1-4 MCP settings: redacted discovery, holdsKeys redirect block, asymmetri
       botId: bot.id,
       sessionId: sent.sessionId,
     }) as ControlActionRecord[];
-    const disableAction = actions.find(a => a.kind === 'mcp_settings_update' && a.beforeSnapshot?.operation === 'set_tool_disabled')!;
-    const unbindAction = actions.find(a => a.kind === 'mcp_settings_update' && a.beforeSnapshot?.operation === 'unbind')!;
+    const disableAction = actions.find(
+      (a) => a.kind === 'mcp_settings_update' && a.beforeSnapshot?.operation === 'set_tool_disabled',
+    )!;
+    const unbindAction = actions.find(
+      (a) => a.kind === 'mcp_settings_update' && a.beforeSnapshot?.operation === 'unbind',
+    )!;
     harness.domains.handlers['controlActions.undo']({ actionId: disableAction.id });
     const plainAfterToolUndo = harness.store.get<{ id: string; disabledTools?: string[] }>('mcp_servers', 'srv-plain');
     assert.equal(plainAfterToolUndo?.disabledTools, undefined);
 
     harness.domains.handlers['controlActions.undo']({ actionId: unbindAction.id });
-    const grantsAfterRebind = (harness.domains.handlers['grants.list']({}) as Array<{ toolName: string; executor: { id: string } }>)
-      .filter(g => g.executor.id === bot.id && g.toolName === 'mcp_plain_ping');
+    const grantsAfterRebind = (
+      harness.domains.handlers['grants.list']({}) as Array<{ toolName: string; executor: { id: string } }>
+    ).filter((g) => g.executor.id === bot.id && g.toolName === 'mcp_plain_ping');
     assert.equal(grantsAfterRebind.length, 1);
   } finally {
     await harness.cleanup();
@@ -771,10 +793,10 @@ test('P1-4 Skills settings: discovery, owner-UI-only install block, asymmetric c
 
   const harness = makeHarness(dir, async (execution: Execution) => {
     const attemptId = execution.attempt({ source: 'test' });
-    skillDiscovery = await execution.callTool(attemptId, 'k0', TOOL_CALL_NAME, {
+    skillDiscovery = (await execution.callTool(attemptId, 'k0', TOOL_CALL_NAME, {
       name: 'app_settings_discover',
       arguments: { section: 'skills' },
-    }) as Data;
+    })) as Data;
 
     const trySkill = async (label: string, callId: string, patch: Data) => {
       try {
@@ -829,7 +851,7 @@ test('P1-4 Skills settings: discovery, owner-UI-only install block, asymmetric c
     assert.equal(settled.status, 'succeeded', `Run failed: ${settled.error}`);
 
     const listedSkills = (skillDiscovery?.skills as Array<{ id: string; name: string }>) ?? [];
-    assert.ok(listedSkills.some(s => s.id === addedSkillId));
+    assert.ok(listedSkills.some((s) => s.id === addedSkillId));
     assert.equal(results.installBlocked, 'SETTINGS_OWNER_UI_ONLY');
     assert.equal(results.bindSkill, 'OK');
     assert.equal(results.unbindSkill, 'OK');
@@ -840,8 +862,12 @@ test('P1-4 Skills settings: discovery, owner-UI-only install block, asymmetric c
       botId: bot.id,
       sessionId: sent.sessionId,
     }) as ControlActionRecord[];
-    const disableAction = actions.find(a => a.kind === 'skill_settings_update' && a.beforeSnapshot?.operation === 'set_enabled')!;
-    const unbindAction = actions.find(a => a.kind === 'skill_settings_update' && a.beforeSnapshot?.operation === 'unbind')!;
+    const disableAction = actions.find(
+      (a) => a.kind === 'skill_settings_update' && a.beforeSnapshot?.operation === 'set_enabled',
+    )!;
+    const unbindAction = actions.find(
+      (a) => a.kind === 'skill_settings_update' && a.beforeSnapshot?.operation === 'unbind',
+    )!;
 
     // Undo disable re-enables skill, then undo unbind restores binding on current BOT.
     harness.domains.handlers['controlActions.undo']({ actionId: disableAction.id });

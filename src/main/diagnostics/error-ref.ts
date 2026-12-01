@@ -16,7 +16,11 @@ const SAFE_PART = /^[A-Za-z0-9_.-]{1,48}$/;
 
 function sanitizePart(part: string | number | undefined | null): string | null {
   if (part === undefined || part === null) return null;
-  const raw = String(part).trim().replace(/[^A-Za-z0-9_.-]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 48);
+  const raw = String(part)
+    .trim()
+    .replace(/[^A-Za-z0-9_.-]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 48);
   return raw && SAFE_PART.test(raw) ? raw : null;
 }
 
@@ -69,7 +73,9 @@ export function buildErrorRef(error: unknown, domainHint?: string): string {
   const rawMsg = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
   const sqliteMatch = rawMsg.match(/\b(SQLITE_[A-Z_]+)\b/);
   if (sqliteMatch) return formatErrorRef('sqlite', sqliteMatch[1]);
-  const errnoMatch = rawMsg.match(/\b(E(?:CONNREFUSED|CONNRESET|NOTFOUND|TIMEDOUT|ACCES|PERM|NOENT|NOSPC|PIPE|IO)|ERR_[A-Z_]+)\b/);
+  const errnoMatch = rawMsg.match(
+    /\b(E(?:CONNREFUSED|CONNRESET|NOTFOUND|TIMEDOUT|ACCES|PERM|NOENT|NOSPC|PIPE|IO)|ERR_[A-Z_]+)\b/,
+  );
   if (errnoMatch) return formatErrorRef('errno', errnoMatch[1]);
   const httpMatch = rawMsg.match(/\bHTTP\s+([45]\d\d)\b/i);
   if (httpMatch) return formatErrorRef(domainHint ?? 'http', httpMatch[1]);
@@ -90,27 +96,22 @@ export interface StructuredErrorDiagnostic {
 /**
  * Produces a redacted structured diagnostic summary for logging or tool/protocol inspection.
  */
-export function extractErrorDiagnostic(
-  error: unknown,
-  domainHint?: string,
-  extra?: Data,
-): StructuredErrorDiagnostic {
+export function extractErrorDiagnostic(error: unknown, domainHint?: string, extra?: Data): StructuredErrorDiagnostic {
   const errRef = buildErrorRef(error, domainHint);
   if (error instanceof HostError) {
     const merged: Data = {
       ...(error.details ?? {}),
       ...(extra ?? {}),
     };
-    const sanitizedDetails = Object.keys(merged).length > 0
-      ? redactValue(merged) as Data
-      : undefined;
-    const detailReason = typeof sanitizedDetails?.protocolMessage === 'string'
-      ? sanitizedDetails.protocolMessage
-      : typeof sanitizedDetails?.reason === 'string'
-        ? sanitizedDetails.reason
-        : typeof sanitizedDetails?.field === 'string'
-          ? `invalid field: ${sanitizedDetails.field}`
-          : undefined;
+    const sanitizedDetails = Object.keys(merged).length > 0 ? (redactValue(merged) as Data) : undefined;
+    const detailReason =
+      typeof sanitizedDetails?.protocolMessage === 'string'
+        ? sanitizedDetails.protocolMessage
+        : typeof sanitizedDetails?.reason === 'string'
+          ? sanitizedDetails.reason
+          : typeof sanitizedDetails?.field === 'string'
+            ? `invalid field: ${sanitizedDetails.field}`
+            : undefined;
     return {
       errRef,
       code: error.code,
@@ -120,7 +121,7 @@ export function extractErrorDiagnostic(
   }
 
   const rawMessage = error instanceof Error ? error.message : String(error ?? 'Unknown error');
-  const sanitizedDetails = extra && Object.keys(extra).length > 0 ? redactValue(extra) as Data : undefined;
+  const sanitizedDetails = extra && Object.keys(extra).length > 0 ? (redactValue(extra) as Data) : undefined;
   return {
     errRef,
     code: error instanceof Error ? error.name : 'ERROR',

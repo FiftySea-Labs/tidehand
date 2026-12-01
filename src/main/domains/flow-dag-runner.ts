@@ -56,7 +56,10 @@ const MAX_STEP_OUTPUT_CHARS = 32_000;
 function redactErrorText(raw: string | undefined): string {
   if (!raw) return 'Step failed';
   return raw
-    .replace(/\b(?:sk-[a-zA-Z0-9_-]{16,}|gh[pousr]_[a-zA-Z0-9]{20,}|xox[baprs]-[a-zA-Z0-9-]{10,}|Bearer\s+[a-zA-Z0-9._-]{16,})\b/g, '[REDACTED]')
+    .replace(
+      /\b(?:sk-[a-zA-Z0-9_-]{16,}|gh[pousr]_[a-zA-Z0-9]{20,}|xox[baprs]-[a-zA-Z0-9-]{10,}|Bearer\s+[a-zA-Z0-9._-]{16,})\b/g,
+      '[REDACTED]',
+    )
     .slice(0, 300);
 }
 
@@ -86,7 +89,7 @@ function computeStepFingerprint(
     step.targetBotId ?? null,
     step.targetFlowId ?? null,
     step.toolName ?? null,
-    incomingEdges.map(e => [e.from, e.branch ?? null, entries.get(e.from)?.state.fingerprint ?? null]).sort(),
+    incomingEdges.map((e) => [e.from, e.branch ?? null, entries.get(e.from)?.state.fingerprint ?? null]).sort(),
     flowInput,
   ]);
 }
@@ -99,7 +102,7 @@ function loadLatestPriorStepResults(
   const candidates = store
     .list<Run>('runs')
     .filter(
-      r =>
+      (r) =>
         r.id !== currentRunId &&
         r.request.executor.kind === 'flow' &&
         r.request.executor.id === flowId &&
@@ -198,7 +201,7 @@ function buildStepContext(
   // and newer loop iterations override earlier passes.
   const ancestorIds = ancestorsOf(step.id, incomingAll);
   const completedAncestors = [...ancestorIds]
-    .map(id => ({ id, entry: entries.get(id) }))
+    .map((id) => ({ id, entry: entries.get(id) }))
     .filter((item): item is { id: string; entry: StepRuntimeEntry } =>
       Boolean(item.entry && isStepDone(item.entry.state.status) && item.entry.state.typedAnswer),
     )
@@ -212,7 +215,7 @@ function buildStepContext(
 
   // Direct active incoming edges take final precedence in completion-sequence order.
   const activeSources = incomingEdges
-    .map(edge => ({ edge, entry: entries.get(edge.from) }))
+    .map((edge) => ({ edge, entry: entries.get(edge.from) }))
     .filter((item): item is { edge: FlowEdge; entry: StepRuntimeEntry } =>
       Boolean(item.entry && isEdgeActive(item.edge, item.entry.state)),
     )
@@ -225,7 +228,7 @@ function buildStepContext(
   }
 
   const parts: string[] = [];
-  const forwardIncoming = incomingEdges.filter(e => !loopEdgeIds.has(e.id));
+  const forwardIncoming = incomingEdges.filter((e) => !loopEdgeIds.has(e.id));
   const isJoin = forwardIncoming.length > 1;
 
   for (const { edge, entry } of activeSources) {
@@ -249,10 +252,7 @@ function buildStepContext(
   return { values, upstreamText };
 }
 
-function makeSubExecution(
-  parent: Execution,
-  subPrepared: PreparedRun,
-): Execution {
+function makeSubExecution(parent: Execution, subPrepared: PreparedRun): Execution {
   let stepText = '';
   return {
     ...parent,
@@ -342,7 +342,11 @@ async function executeStepNode(params: {
     const subPrepared: PreparedRun = {
       ...execution.prepared,
       messages: [
-        { role: 'system', content: 'You are evaluating a boolean branch condition inside a Flow. Respond ONLY with JSON: {"branch":"yes"|"no","reason":"..."}.' },
+        {
+          role: 'system',
+          content:
+            'You are evaluating a boolean branch condition inside a Flow. Respond ONLY with JSON: {"branch":"yes"|"no","reason":"..."}.',
+        },
         { role: 'user', content: rulePrompt },
       ],
       tools: [],
@@ -368,7 +372,8 @@ async function executeStepNode(params: {
     return {
       status: 'succeeded',
       branch,
-      output: typeof parsed?.reason === 'string' && parsed.reason.trim() ? `${branch}: ${parsed.reason.trim()}` : branch,
+      output:
+        typeof parsed?.reason === 'string' && parsed.reason.trim() ? `${branch}: ${parsed.reason.trim()}` : branch,
     };
   }
 
@@ -395,7 +400,7 @@ async function executeStepNode(params: {
       ...(upstreamText ? { message: upstreamText.slice(0, 600) } : {}),
     });
     const approved = response.decision === 'allow';
-    const hasNoBranch = outgoingEdges.some(e => e.branch === 'no');
+    const hasNoBranch = outgoingEdges.some((e) => e.branch === 'no');
     if (!approved && !hasNoBranch) {
       return { status: 'failed', branch: 'no', error: 'TOOL_APPROVAL_DENIED' };
     }
@@ -423,14 +428,16 @@ async function executeStepNode(params: {
       renderedInstruction.text,
       ...(upstreamText ? [`Upstream input:\n${upstreamText}`] : []),
       ...(answerSpec.fields.length > 0
-        ? [`Return a JSON object containing these exact typed fields:\n${formatFlowAnswerInstructions(answerSpec.fields)}`]
+        ? [
+            `Return a JSON object containing these exact typed fields:\n${formatFlowAnswerInstructions(answerSpec.fields)}`,
+          ]
         : []),
     ].join('\n\n');
-    const invoked = await execution.callTool(attemptId, `dag-bot-${step.id}-${iteration}`, 'invoke_bot', {
+    const invoked = (await execution.callTool(attemptId, `dag-bot-${step.id}-${iteration}`, 'invoke_bot', {
       botId: step.targetBotId,
       stepId: step.id,
       request: callPrompt,
-    }) as { status?: string; result?: string; error?: string };
+    })) as { status?: string; result?: string; error?: string };
     if (invoked.status && invoked.status !== 'succeeded') {
       return { status: 'failed', error: invoked.error ?? 'CHILD_BOT_FAILED' };
     }
@@ -450,11 +457,11 @@ async function executeStepNode(params: {
     if (!step.targetFlowId) {
       return { status: 'failed', error: 'FLOW_STEP_TARGET_FLOW_REQUIRED' };
     }
-    const invoked = await execution.callTool(attemptId, `dag-flow-${step.id}-${iteration}`, 'invoke_flow', {
+    const invoked = (await execution.callTool(attemptId, `dag-flow-${step.id}-${iteration}`, 'invoke_flow', {
       flowId: step.targetFlowId,
       stepId: step.id,
       input: values,
-    }) as { status?: string; result?: string; error?: string };
+    })) as { status?: string; result?: string; error?: string };
     if (invoked.status && invoked.status !== 'succeeded') {
       return { status: 'failed', error: invoked.error ?? 'CHILD_FLOW_FAILED' };
     }
@@ -473,11 +480,13 @@ async function executeStepNode(params: {
   // -------------------------------------------------------------------------
   // 4. Instruction / Tool Model Step (with optional Typed Answer validation + 1 retry)
   // -------------------------------------------------------------------------
-  const baseSystem = execution.prepared.messages.find(m => m.role === 'system')?.content ?? '';
+  const baseSystem = execution.prepared.messages.find((m) => m.role === 'system')?.content ?? '';
   const stepPromptLines = [
     `Execute Flow step "${step.title || step.id}" (id=${step.id}${iteration > 1 ? `, iteration ${iteration}` : ''}).`,
     `Step instruction:\n${renderedInstruction.text}`,
-    ...(step.kind === 'tool' && step.toolName ? [`Use tool "${step.toolName}" (or invoke_flow_tool with stepId="${step.id}") as needed.`] : []),
+    ...(step.kind === 'tool' && step.toolName
+      ? [`Use tool "${step.toolName}" (or invoke_flow_tool with stepId="${step.id}") as needed.`]
+      : []),
     ...(upstreamText ? [`Upstream input:\n${upstreamText}`] : []),
     ...(Object.keys(values).length > 0 ? [`Available input & typed fields:\n${JSON.stringify(values, null, 2)}`] : []),
     ...(answerSpec.fields.length > 0
@@ -551,8 +560,10 @@ export async function executeDagFlow(params: {
 }): Promise<ExecutionResult> {
   const { store, runs, execution, executeModelStep } = params;
   const meta = execution.prepared.metadata ?? {};
-  const rawSteps = (Array.isArray(meta.allSteps) ? meta.allSteps : Array.isArray(meta.steps) ? meta.steps : []) as FlowGraphStep[];
-  const explicitEdges = Array.isArray(meta.edges) ? meta.edges as FlowEdge[] : undefined;
+  const rawSteps = (
+    Array.isArray(meta.allSteps) ? meta.allSteps : Array.isArray(meta.steps) ? meta.steps : []
+  ) as FlowGraphStep[];
+  const explicitEdges = Array.isArray(meta.edges) ? (meta.edges as FlowEdge[]) : undefined;
   const resolved = resolveFlowGraph(rawSteps, explicitEdges);
   const steps = resolved.steps;
   const edges = resolved.edges;
@@ -563,7 +574,7 @@ export async function executeDagFlow(params: {
   const fromStepId = typeof meta.fromStepId === 'string' ? meta.fromStepId : undefined;
   const onlyStepId = typeof meta.onlyStepId === 'string' ? meta.onlyStepId : undefined;
 
-  const stepMap = new Map(steps.map(s => [s.id, s]));
+  const stepMap = new Map(steps.map((s) => [s.id, s]));
   const incomingAll = new Map<string, FlowEdge[]>();
   const outgoingAll = new Map<string, FlowEdge[]>();
   const forwardIn = new Map<string, FlowEdge[]>();
@@ -613,9 +624,7 @@ export async function executeDagFlow(params: {
     for (const s of steps) scope.add(s.id);
   }
 
-  const priorResults = reusableUpstream.size > 0
-    ? loadLatestPriorStepResults(store, flowId, execution.run.id)
-    : {};
+  const priorResults = reusableUpstream.size > 0 ? loadLatestPriorStepResults(store, flowId, execution.run.id) : {};
 
   let seq = 0;
   const entries = new Map<string, StepRuntimeEntry>();
@@ -630,10 +639,10 @@ export async function executeDagFlow(params: {
   // Topological sort of forward edges inside scope to evaluate cache reuse cleanly.
   const inDeg = new Map<string, number>();
   for (const id of scope) {
-    inDeg.set(id, (forwardIn.get(id) ?? []).filter(e => scope.has(e.from)).length);
+    inDeg.set(id, (forwardIn.get(id) ?? []).filter((e) => scope.has(e.from)).length);
   }
   const topoOrder: string[] = [];
-  const readyQueue = [...scope].filter(id => (inDeg.get(id) ?? 0) === 0);
+  const readyQueue = [...scope].filter((id) => (inDeg.get(id) ?? 0) === 0);
   while (readyQueue.length > 0) {
     const id = readyQueue.shift()!;
     topoOrder.push(id);
@@ -688,11 +697,14 @@ export async function executeDagFlow(params: {
       const step = stepMap.get(id)!;
       const targetEntry = entries.get(id)!;
       if (targetEntry.state.status === 'pending' || targetEntry.state.status === 'running') continue;
-      const maxIter = Math.min(Math.max(1, step.maxIterations ?? FLOW_DEFAULT_LOOP_ITERATIONS), FLOW_MAX_LOOP_ITERATIONS);
+      const maxIter = Math.min(
+        Math.max(1, step.maxIterations ?? FLOW_DEFAULT_LOOP_ITERATIONS),
+        FLOW_MAX_LOOP_ITERATIONS,
+      );
       if (targetEntry.iterations >= maxIter) continue;
 
-      const backEdges = (loopIn.get(id) ?? []).filter(e => scope.has(e.from));
-      const triggeredBy = backEdges.find(edge => {
+      const backEdges = (loopIn.get(id) ?? []).filter((e) => scope.has(e.from));
+      const triggeredBy = backEdges.find((edge) => {
         const src = entries.get(edge.from);
         return src && isEdgeActive(edge, src.state) && src.seq > targetEntry.seq;
       });
@@ -728,14 +740,14 @@ export async function executeDagFlow(params: {
         continue;
       }
 
-      const fwdEdges = (forwardIn.get(id) ?? []).filter(e => scope.has(e.from));
-      const waitingOnUpstream = fwdEdges.some(e => {
+      const fwdEdges = (forwardIn.get(id) ?? []).filter((e) => scope.has(e.from));
+      const waitingOnUpstream = fwdEdges.some((e) => {
         const srcStatus = entries.get(e.from)?.state.status;
         return srcStatus === 'pending' || srcStatus === 'running' || srcStatus === 'waiting_approval';
       });
       if (waitingOnUpstream) continue;
 
-      const hasAnyActiveIncoming = fwdEdges.some(e => isEdgeActive(e, entries.get(e.from)?.state));
+      const hasAnyActiveIncoming = fwdEdges.some((e) => isEdgeActive(e, entries.get(e.from)?.state));
       if (fwdEdges.length > 0 && !hasAnyActiveIncoming) {
         seq += 1;
         entries.set(id, {
@@ -784,7 +796,7 @@ export async function executeDagFlow(params: {
 
     // 4. Execute all ready steps concurrently (true parallel fan-out!).
     const outcomes = await Promise.all(
-      toRun.map(async step => {
+      toRun.map(async (step) => {
         const prev = entries.get(step.id)!;
         const iteration = prev.iterations + 1;
         const startedAt = Date.now();
@@ -792,7 +804,7 @@ export async function executeDagFlow(params: {
           const outcome = await executeStepNode({
             step,
             iteration,
-            incomingEdges: (incomingAll.get(step.id) ?? []).filter(e => scope.has(e.from)),
+            incomingEdges: (incomingAll.get(step.id) ?? []).filter((e) => scope.has(e.from)),
             incomingAll,
             outgoingEdges: outgoingAll.get(step.id) ?? [],
             loopEdgeIds,
@@ -864,27 +876,34 @@ export async function executeDagFlow(params: {
 
   // Synthesize final run output from leaf/final executed steps.
   const executedEntries = [...entries.entries()]
-    .filter(([id, e]) => (!onlyStepId || id === onlyStepId) && e.state.status === 'succeeded' && (e.state.output ?? '').trim().length > 0)
+    .filter(
+      ([id, e]) =>
+        (!onlyStepId || id === onlyStepId) &&
+        e.state.status === 'succeeded' &&
+        (e.state.output ?? '').trim().length > 0,
+    )
     .sort((a, b) => a[1].seq - b[1].seq);
 
   const leafExecuted = executedEntries.filter(([id]) => {
-    const fwd = (forwardOut.get(id) ?? []).filter(e => scope.has(e.to));
-    return fwd.length === 0 || fwd.every(e => {
-      const targetStatus = entries.get(e.to)?.state.status;
-      return !targetStatus || targetStatus === 'skipped' || targetStatus === 'pending';
-    });
+    const fwd = (forwardOut.get(id) ?? []).filter((e) => scope.has(e.to));
+    return (
+      fwd.length === 0 ||
+      fwd.every((e) => {
+        const targetStatus = entries.get(e.to)?.state.status;
+        return !targetStatus || targetStatus === 'skipped' || targetStatus === 'pending';
+      })
+    );
   });
 
   const finalNodes = leafExecuted.length > 0 ? leafExecuted : executedEntries.slice(-1);
-  const finalText = finalNodes.length === 1
-    ? (finalNodes[0]![1].state.output ?? '')
-    : finalNodes
-        .map(([id, e]) => `### ${stepMap.get(id)?.title || id}\n\n${e.state.output ?? ''}`)
-        .join('\n\n');
+  const finalText =
+    finalNodes.length === 1
+      ? (finalNodes[0]![1].state.output ?? '')
+      : finalNodes.map(([id, e]) => `### ${stepMap.get(id)?.title || id}\n\n${e.state.output ?? ''}`).join('\n\n');
 
   if (finalText) execution.delta(finalText);
 
-  const anyOptionalFailed = [...entries.values()].find(e => !e.state.required && e.state.status === 'failed');
+  const anyOptionalFailed = [...entries.values()].find((e) => !e.state.required && e.state.status === 'failed');
   const stepOutcome = fatalRequiredFailure
     ? { status: 'failed', error: fatalRequiredFailure.error }
     : anyOptionalFailed

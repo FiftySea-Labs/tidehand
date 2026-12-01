@@ -212,9 +212,7 @@ export function formatRemoteErrorMessage(error: unknown, lang: MobileLanguage): 
         ? '高危提权或宿主机目录配置仅支持在 Mac 桌面端设置。'
         : 'Privilege escalation and host folder paths can only be configured on Mac.';
     case 'VERSION_CONFLICT':
-      return lang === 'zh-CN'
-        ? '内容已在另一端更新，请刷新后重试。'
-        : 'Updated elsewhere — refresh and try again.';
+      return lang === 'zh-CN' ? '内容已在另一端更新，请刷新后重试。' : 'Updated elsewhere — refresh and try again.';
     case 'MCP_PROBE_FAILED':
       return lang === 'zh-CN'
         ? 'MCP 服务连通性探活失败，已自动回滚为关闭状态，请在 Mac 端检查配置。'
@@ -224,9 +222,7 @@ export function formatRemoteErrorMessage(error: unknown, lang: MobileLanguage): 
         ? '此手机已被 Mac 撤销访问权限，请重新扫码配对。'
         : 'This phone has been removed from the Mac. Pair again to reconnect.';
     case 'FLOW_PAUSED':
-      return lang === 'zh-CN'
-        ? '该流程已暂停，请先恢复后再运行。'
-        : 'This Flow is paused. Resume it before running.';
+      return lang === 'zh-CN' ? '该流程已暂停，请先恢复后再运行。' : 'This Flow is paused. Resume it before running.';
     case 'FLOW_EXPORT_SECRET_DETECTED':
       return lang === 'zh-CN'
         ? '检测到流程定义中包含疑似明文密钥或 Token，已阻止导出。请先移除敏感信息。'

@@ -18,27 +18,43 @@ interface GlobalSearchHit {
 
 function kindIcon(kind: GlobalSearchHit['kind']): IconName {
   switch (kind) {
-    case 'bot': return 'chat';
-    case 'flow': return 'checklist';
-    case 'session': return 'history';
-    case 'message': return 'chat';
-    case 'schedule': return 'calendar';
-    case 'memory': return 'sparkles';
+    case 'bot':
+      return 'chat';
+    case 'flow':
+      return 'checklist';
+    case 'session':
+      return 'history';
+    case 'message':
+      return 'chat';
+    case 'schedule':
+      return 'calendar';
+    case 'memory':
+      return 'sparkles';
   }
 }
 
 function kindLabel(kind: GlobalSearchHit['kind'], tr: (en: string, zh: string) => string): string {
   switch (kind) {
-    case 'bot': return 'BOT';
-    case 'flow': return tr('Flow', '流程');
-    case 'session': return tr('Session', '会话');
-    case 'message': return tr('Message', '消息');
-    case 'schedule': return tr('Schedule', '定时');
-    case 'memory': return tr('Memory', '记忆');
+    case 'bot':
+      return 'BOT';
+    case 'flow':
+      return tr('Flow', '流程');
+    case 'session':
+      return tr('Session', '会话');
+    case 'message':
+      return tr('Message', '消息');
+    case 'schedule':
+      return tr('Schedule', '定时');
+    case 'memory':
+      return tr('Memory', '记忆');
   }
 }
 
-export function SearchDialog(props: { bots: readonly { id: string; name: string; title: string }[]; flows: readonly { id: string; name: string; goal: string }[]; onClose: () => void }) {
+export function SearchDialog(props: {
+  bots: readonly { id: string; name: string; title: string }[];
+  flows: readonly { id: string; name: string; goal: string }[];
+  onClose: () => void;
+}) {
   const { t, tr } = usePreferences();
   const [query, setQuery] = createSignal('');
   const [ftsHits, setFtsHits] = createSignal<GlobalSearchHit[]>([]);
@@ -79,11 +95,25 @@ export function SearchDialog(props: { bots: readonly { id: string; name: string;
     const pages: { path: string; title: string; icon: IconName; terms?: string }[] = [
       ...workspaceItems.map((item) => ({ path: item.key, title: t(item.key), icon: item.icon })),
       { path: 'settings/general', title: t('settings'), icon: 'settings' },
-      ...settingsItems.filter((item) => item.key !== 'general').map((item) => ({ path: `settings/${item.key}`, title: t(item.key), icon: item.icon })),
-      ...props.bots.map((bot) => ({ path: `bots/${bot.id}`, title: bot.name, icon: 'chat' as const, terms: bot.title })),
-      ...props.flows.map((flow) => ({ path: `flows/${flow.id}`, title: flow.name, icon: 'checklist' as const, terms: flow.goal })),
+      ...settingsItems
+        .filter((item) => item.key !== 'general')
+        .map((item) => ({ path: `settings/${item.key}`, title: t(item.key), icon: item.icon })),
+      ...props.bots.map((bot) => ({
+        path: `bots/${bot.id}`,
+        title: bot.name,
+        icon: 'chat' as const,
+        terms: bot.title,
+      })),
+      ...props.flows.map((flow) => ({
+        path: `flows/${flow.id}`,
+        title: flow.name,
+        icon: 'checklist' as const,
+        terms: flow.goal,
+      })),
     ];
-    return pages.filter((item) => `${item.title} ${item.terms ?? ''}`.toLowerCase().includes(term)).slice(0, term ? 5 : 8);
+    return pages
+      .filter((item) => `${item.title} ${item.terms ?? ''}`.toLowerCase().includes(term))
+      .slice(0, term ? 5 : 8);
   };
 
   function choose(path: string, sessionId?: string) {
@@ -105,7 +135,10 @@ export function SearchDialog(props: { bots: readonly { id: string; name: string;
         <input
           autofocus
           type="search"
-          placeholder={tr('Search BOTs, Flows, messages, sessions, schedules…', '搜索 BOT、流程、聊天正文、历史会话、定时…')}
+          placeholder={tr(
+            'Search BOTs, Flows, messages, sessions, schedules…',
+            '搜索 BOT、流程、聊天正文、历史会话、定时…',
+          )}
           aria-label={t('searchHint')}
           onInput={(event) => setQuery(event.currentTarget.value)}
           onKeyDown={(event) => {
@@ -119,33 +152,37 @@ export function SearchDialog(props: { bots: readonly { id: string; name: string;
       </div>
       <div class="entry-list dialog-list">
         <Show when={localResults().length > 0}>
-          <For each={localResults()}>{(item) => (
-            <button type="button" class="entry" onClick={() => choose(item.path)}>
-              <Icon name={item.icon} />
-              <strong>{item.title}</strong>
-              <Icon name="next" />
-            </button>
-          )}</For>
+          <For each={localResults()}>
+            {(item) => (
+              <button type="button" class="entry" onClick={() => choose(item.path)}>
+                <Icon name={item.icon} />
+                <strong>{item.title}</strong>
+                <Icon name="next" />
+              </button>
+            )}
+          </For>
         </Show>
         <Show when={query().trim() && (ftsHits().length > 0 || searching())}>
           <div class="search-section-label muted">
             {searching() ? tr('Searching full-text index…', '正在检索全文索引…') : tr('Full-text matches', '全文匹配')}
           </div>
-          <For each={ftsHits()}>{(hit) => (
-            <button type="button" class="entry search-fts-entry" onClick={() => choose(hit.path, hit.sessionId)}>
-              <Icon name={kindIcon(hit.kind)} />
-              <span class="search-fts-copy">
-                <span class="search-fts-head">
-                  <strong>{hit.title}</strong>
-                  <span class="status-chip">{kindLabel(hit.kind, tr)}</span>
+          <For each={ftsHits()}>
+            {(hit) => (
+              <button type="button" class="entry search-fts-entry" onClick={() => choose(hit.path, hit.sessionId)}>
+                <Icon name={kindIcon(hit.kind)} />
+                <span class="search-fts-copy">
+                  <span class="search-fts-head">
+                    <strong>{hit.title}</strong>
+                    <span class="status-chip">{kindLabel(hit.kind, tr)}</span>
+                  </span>
+                  <Show when={hit.snippet}>
+                    <span class="muted search-fts-snippet">{hit.snippet}</span>
+                  </Show>
                 </span>
-                <Show when={hit.snippet}>
-                  <span class="muted search-fts-snippet">{hit.snippet}</span>
-                </Show>
-              </span>
-              <Icon name="next" />
-            </button>
-          )}</For>
+                <Icon name="next" />
+              </button>
+            )}
+          </For>
         </Show>
         <Show when={localResults().length === 0 && ftsHits().length === 0 && !searching()}>
           <p class="muted">{t('noMatches')}</p>

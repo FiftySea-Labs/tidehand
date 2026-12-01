@@ -45,7 +45,10 @@ export function normalizeProxyUrl(raw: unknown): string | undefined {
   try {
     parsed = new URL(val);
   } catch {
-    throw new HostError('INVALID_FIELD', { field: 'proxyUrl', reason: 'Must be a valid http, https, or socks5 proxy URL.' });
+    throw new HostError('INVALID_FIELD', {
+      field: 'proxyUrl',
+      reason: 'Must be a valid http, https, or socks5 proxy URL.',
+    });
   }
   if (!['http:', 'https:', 'socks5:', 'socks4:'].includes(parsed.protocol)) {
     throw new HostError('INVALID_FIELD', { field: 'proxyUrl', reason: 'Unsupported proxy protocol.' });
@@ -57,7 +60,10 @@ export function normalizeProxyUrl(raw: unknown): string | undefined {
  * Produces a reduced desktop Chrome User-Agent string (`Chrome/<major>.0.0.0`)
  * matching the embedded Chromium major version while stripping Electron/TideHand tokens.
  */
-export function buildChromeSpoofUserAgent(chromeVersion?: string, platform: NodeJS.Platform = process.platform): string {
+export function buildChromeSpoofUserAgent(
+  chromeVersion?: string,
+  platform: NodeJS.Platform = process.platform,
+): string {
   return buildSessionUserAgent(chromeVersion, platform);
 }
 
@@ -89,7 +95,9 @@ export function listBrowserProfileRecords(store: Store): BrowserProfileRecord[] 
 export function countProfileBindings(store: Store, profileId: string): number {
   let count = 0;
   const check = (table: 'bots' | 'flows') => {
-    for (const row of store.list<Item & { archived?: boolean; deleted?: boolean; browserProfile?: BrowserProfileBinding }>(table)) {
+    for (const row of store.list<
+      Item & { archived?: boolean; deleted?: boolean; browserProfile?: BrowserProfileBinding }
+    >(table)) {
       if (row.archived || row.deleted) continue;
       const binding = normalizeBrowserProfileBinding(row.browserProfile) ?? { mode: 'default' };
       if (profileId === DEFAULT_BROWSER_PROFILE_ID && binding.mode === 'default') count++;
@@ -101,10 +109,7 @@ export function countProfileBindings(store: Store, profileId: string): number {
   return count;
 }
 
-export function resolveProfileByKey(
-  store: Store,
-  profileKey: string,
-): ResolvedBrowserProfile | null {
+export function resolveProfileByKey(store: Store, profileKey: string): ResolvedBrowserProfile | null {
   if (profileKey === DEFAULT_BROWSER_PROFILE_ID) {
     const rec = ensureDefaultBrowserProfile(store);
     return {
@@ -138,7 +143,9 @@ export function resolveProfileByKey(
     const kind = ownMatch[1] as 'bot' | 'flow';
     const entityId = ownMatch[2]!;
     const entity = store.get<Item & { name?: string }>(kind === 'bot' ? 'bots' : 'flows', entityId);
-    const label = entity?.name ? `${entity.name} (${kind === 'bot' ? 'BOT' : 'Flow'})` : `${kind}:${entityId.slice(0, 8)}`;
+    const label = entity?.name
+      ? `${entity.name} (${kind === 'bot' ? 'BOT' : 'Flow'})`
+      : `${kind}:${entityId.slice(0, 8)}`;
     return {
       key: `own:${kind}:${entityId}`,
       name: label,
@@ -238,11 +245,7 @@ export function resolveExecutorBrowserProfile(
   };
 }
 
-export function resolveRunBrowserProfile(
-  store: Store,
-  run: Run,
-  nonOwner: boolean,
-): ResolvedBrowserProfile | null {
+export function resolveRunBrowserProfile(store: Store, run: Run, nonOwner: boolean): ResolvedBrowserProfile | null {
   return resolveExecutorBrowserProfile(store, run.request.executor, { nonOwner, runId: run.id });
 }
 
@@ -273,9 +276,10 @@ export function createProfileRecord(store: Store, input: Data): BrowserProfileRe
 
 export function updateProfileRecord(store: Store, input: Data): BrowserProfileRecord {
   const profileId = text(input.id ?? input.profileId, 'profileId', 120);
-  const existing = profileId === DEFAULT_BROWSER_PROFILE_ID
-    ? ensureDefaultBrowserProfile(store)
-    : store.get<BrowserProfileRecord & Item>(BROWSER_PROFILES_TABLE, profileId);
+  const existing =
+    profileId === DEFAULT_BROWSER_PROFILE_ID
+      ? ensureDefaultBrowserProfile(store)
+      : store.get<BrowserProfileRecord & Item>(BROWSER_PROFILES_TABLE, profileId);
   if (!existing) throw new HostError('BROWSER_PROFILE_NOT_FOUND', { profileId });
   if (input.expectedVersion !== undefined) version(existing as unknown as Item, input.expectedVersion);
 
@@ -297,7 +301,10 @@ export function updateProfileRecord(store: Store, input: Data): BrowserProfileRe
   });
 }
 
-export function deleteProfileRecord(store: Store, input: Data): { deleted: BrowserProfileRecord; unboundCount: number } {
+export function deleteProfileRecord(
+  store: Store,
+  input: Data,
+): { deleted: BrowserProfileRecord; unboundCount: number } {
   const profileId = text(input.id ?? input.profileId, 'profileId', 120);
   if (profileId === DEFAULT_BROWSER_PROFILE_ID) {
     throw new HostError('BROWSER_DEFAULT_PROFILE_IMMUTABLE');

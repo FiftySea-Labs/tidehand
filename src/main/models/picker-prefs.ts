@@ -48,9 +48,9 @@ export function toggleFavoriteSelection(store: Store, input: Data): PickerPrefs 
   const selection = parseSelection(input.selection ?? input);
   const current = readPickerPrefs(store);
   const target = selectionIdentity(selection);
-  const exists = current.favorites.some(item => selectionIdentity(item) === target);
+  const exists = current.favorites.some((item) => selectionIdentity(item) === target);
   const favorites = exists
-    ? current.favorites.filter(item => selectionIdentity(item) !== target)
+    ? current.favorites.filter((item) => selectionIdentity(item) !== target)
     : [selection, ...current.favorites].slice(0, MAX_FAVORITES);
   const next: PickerPrefs = { ...current, favorites };
   store.put(TABLE.settings, { id: 'picker-prefs', ...next });
@@ -61,10 +61,10 @@ export function recordRecentSelection(store: Store, input: Data): PickerPrefs {
   const selection = parseSelection(input.selection ?? input);
   const current = readPickerPrefs(store);
   const target = selectionIdentity(selection);
-  const recent = [
-    selection,
-    ...current.recent.filter(item => selectionIdentity(item) !== target),
-  ].slice(0, MAX_RECENT);
+  const recent = [selection, ...current.recent.filter((item) => selectionIdentity(item) !== target)].slice(
+    0,
+    MAX_RECENT,
+  );
   const next: PickerPrefs = { ...current, recent };
   store.put(TABLE.settings, { id: 'picker-prefs', ...next });
   return next;

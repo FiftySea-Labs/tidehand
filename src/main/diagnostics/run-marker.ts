@@ -10,15 +10,7 @@
  */
 
 import { execFileSync } from 'node:child_process';
-import {
-  mkdirSync,
-  readdirSync,
-  readFileSync,
-  renameSync,
-  statSync,
-  unlinkSync,
-  writeFileSync,
-} from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { uptime } from 'node:os';
 import { join } from 'node:path';
 import type { CrashDumpInfo, ExitReportKind, PreviousExitReport } from '../../shared/diagnostics';
@@ -138,7 +130,11 @@ export class RunMarkerStore {
       try {
         parsed = JSON.parse(readFileSync(fullPath, 'utf8')) as RunMarkerRecord;
       } catch {
-        try { unlinkSync(fullPath); } catch { /* ignore */ }
+        try {
+          unlinkSync(fullPath);
+        } catch {
+          /* ignore */
+        }
         continue;
       }
       if (this.checkAlive(pid)) {
@@ -175,7 +171,11 @@ export class RunMarkerStore {
         rosettaTranslated: parsed.rosettaTranslated,
       });
 
-      try { unlinkSync(fullPath); } catch { /* ignore */ }
+      try {
+        unlinkSync(fullPath);
+      } catch {
+        /* ignore */
+      }
     }
 
     return reports.sort((a, b) => b.heartbeatAt.localeCompare(a.heartbeatAt));
@@ -313,7 +313,11 @@ export function scanAndPruneCrashDumps(
     const expired = nowMs - item.mtimeMs > DUMP_RETENTION_MS;
     const overCap = i >= DUMP_MAX_KEEP;
     if (prune && (expired || overCap)) {
-      try { unlinkSync(item.fullPath); } catch { /* ignore */ }
+      try {
+        unlinkSync(item.fullPath);
+      } catch {
+        /* ignore */
+      }
       continue;
     }
     if (!expired && i < DUMP_MAX_KEEP) kept.push(item);

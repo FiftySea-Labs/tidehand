@@ -1,5 +1,14 @@
 import type { TrackProcess } from '../runtime/process-registry';
-import { HostError, type Data, type Domains, type ObjectRef, type PreparedRun, type Run, type Runs, type Store } from '../../shared/host';
+import {
+  HostError,
+  type Data,
+  type Domains,
+  type ObjectRef,
+  type PreparedRun,
+  type Run,
+  type Runs,
+  type Store,
+} from '../../shared/host';
 import { createControlledBrowser, defaultBrowserProfileRoot } from '../integrations/browser';
 import {
   createComputerUse,
@@ -79,14 +88,20 @@ export function createDomains(
   }): { runId: string; sessionId: string; messageId: string };
   startFlowWithOrigin(input: Data, origin: Data): { runId: string };
   attachmentPath(ownerOrBotId: ObjectRef | string, attachmentId: string): { path?: string; dangerous?: boolean };
-  stageAttachmentBuffer(params: { owner: ObjectRef; name: string; mimeType?: string; bytes: Buffer }): import('../../shared/host').AttachmentMeta;
+  stageAttachmentBuffer(params: {
+    owner: ObjectRef;
+    name: string;
+    mimeType?: string;
+    bytes: Buffer;
+  }): import('../../shared/host').AttachmentMeta;
   readAttachmentBytes(
     attachmentId: string,
     owner?: ObjectRef,
   ): { name: string; mimeType: string; bytes: Buffer; owner: ObjectRef };
   startComputerUseIfEnabled(): Promise<void>;
 } {
-  const options: CreateDomainsOptions = typeof optionsOrRoot === 'string' ? { root: optionsOrRoot } : (optionsOrRoot ?? {});
+  const options: CreateDomainsOptions =
+    typeof optionsOrRoot === 'string' ? { root: optionsOrRoot } : (optionsOrRoot ?? {});
   const root = options.root ?? options.browserProfileRoot;
   const aclStore = options.aclStore ?? createRemoteAclStore(store);
   let bots: Bots;
@@ -101,7 +116,7 @@ export function createDomains(
     android: options.engineeringCapabilities?.android === true,
   };
   const memory = createMemory(store, () => bots);
-  const attachments = createAttachments(store, root, owner => {
+  const attachments = createAttachments(store, root, (owner) => {
     if (owner.kind === 'bot') bots.active(owner.id);
     else flows.active(owner.id);
   });
@@ -112,18 +127,27 @@ export function createDomains(
       if (store.get('group_sessions', sessionId)) return;
       bots.getSession(botId, sessionId);
     },
-    flowId => { flows.get(flowId); },
+    (flowId) => {
+      flows.get(flowId);
+    },
   );
-  bots = createBots(store, runs, memory.snapshot, (botId, sourceIds) => {
-    memory.invalidate(botId, sourceIds);
-    followUps.invalidate(botId, sourceIds);
-  }, attachments, {
-    previewMemoryRemoval: memory.previewSourceRemoval,
-    turnChanges,
-    dataRoot: root,
-    aclStore,
-    onScheduleChanged: scheduleId => scheduleChangeHook?.(scheduleId),
-  });
+  bots = createBots(
+    store,
+    runs,
+    memory.snapshot,
+    (botId, sourceIds) => {
+      memory.invalidate(botId, sourceIds);
+      followUps.invalidate(botId, sourceIds);
+    },
+    attachments,
+    {
+      previewMemoryRemoval: memory.previewSourceRemoval,
+      turnChanges,
+      dataRoot: root,
+      aclStore,
+      onScheduleChanged: (scheduleId) => scheduleChangeHook?.(scheduleId),
+    },
+  );
   const botGroups = createBotGroups(store, {
     onChanged: options.onBotGroupsChanged,
   });
@@ -131,7 +155,7 @@ export function createDomains(
     aclStore,
     onGroupChanged: options.onGroupChatChanged,
   });
-  flows = createFlows(store, runs, input => bots.submit(input), attachments, turnChanges, root);
+  flows = createFlows(store, runs, (input) => bots.submit(input), attachments, turnChanges, root);
   const followUps = createFollowUps(store, runs, bots);
   const reviews = createReviews(store, runs, bots, memory);
   const skills = createSkills(store, flows, { dataRoot: root });
@@ -145,7 +169,8 @@ export function createDomains(
   });
   const calls = createCalls(store, runs, bots, flows, aclStore);
   const webSearch = createWebSearch(store, secrets, {
-    codexSearchDelegate: (query, signal) => (codexSearchDelegate ? codexSearchDelegate(query, signal) : Promise.resolve(null)),
+    codexSearchDelegate: (query, signal) =>
+      codexSearchDelegate ? codexSearchDelegate(query, signal) : Promise.resolve(null),
   });
   const approvalRules = createApprovalRules(store);
   const controlActions = createControlActions(store, {
@@ -289,16 +314,11 @@ export function createDomains(
     getChannelBridge: () => channelBridge,
     getEngineeringCapabilities: () => engineeringCapabilities,
     engineeringCommandRunner: options.engineeringCommandRunner,
-    stageRunAttachment: (run, params) => attachments.stageBytes(
-      run.request.executor,
-      params.name,
-      params.bytes,
-      params.mimeType,
-      {
+    stageRunAttachment: (run, params) =>
+      attachments.stageBytes(run.request.executor, params.name, params.bytes, params.mimeType, {
         sessionId: run.request.target.sessionId,
         runId: run.id,
-      },
-    ),
+      }),
     getSettingsBridge: () => ({
       ...(settingsBridge ?? {}),
       getBrowserSettings: () => browser.settingsView(),
@@ -311,7 +331,7 @@ export function createDomains(
       },
     },
   });
-  const workspaceFiles = createWorkspaceFiles(store, botId => bots.active(botId));
+  const workspaceFiles = createWorkspaceFiles(store, (botId) => bots.active(botId));
   const globalSearch = createGlobalSearch(store, aclStore);
   const portability = createPortability(store, bots, flows);
   const mcpApps = createMcpApps(store, mcp);
@@ -320,9 +340,10 @@ export function createDomains(
   const skillRegistryHandlers = createSkillRegistryHandlers();
   const webhooks = createInboundWebhooks(store, secrets, {
     onWebhookTriggered: ({ webhook, rawBody, parsedJson, requestId }) => {
-      const summaryText = typeof parsedJson?.text === 'string' && parsedJson.text.trim()
-        ? parsedJson.text.trim()
-        : `[Webhook · ${webhook.name}]\n${rawBody.slice(0, 4000)}`;
+      const summaryText =
+        typeof parsedJson?.text === 'string' && parsedJson.text.trim()
+          ? parsedJson.text.trim()
+          : `[Webhook · ${webhook.name}]\n${rawBody.slice(0, 4000)}`;
       if (webhook.target.kind === 'bot') {
         const res = bots.submitChannelMessage({
           botId: webhook.target.id,
@@ -345,13 +366,33 @@ export function createDomains(
   });
   return {
     handlers: {
-      ...bots.handlers, ...botGroups.handlers, ...groupChats.handlers, ...attachments.handlers, ...workspaceFiles.handlers, ...globalSearch.handlers, ...portability.handlers, ...mcpApps.handlers,
-      ...worktreeHandlers, ...registryHandlers, ...skillRegistryHandlers, ...vault.handlers, ...webhooks.handlers,
+      ...bots.handlers,
+      ...botGroups.handlers,
+      ...groupChats.handlers,
+      ...attachments.handlers,
+      ...workspaceFiles.handlers,
+      ...globalSearch.handlers,
+      ...portability.handlers,
+      ...mcpApps.handlers,
+      ...worktreeHandlers,
+      ...registryHandlers,
+      ...skillRegistryHandlers,
+      ...vault.handlers,
+      ...webhooks.handlers,
       ...turnChanges.handlers,
       ...approvalRules.handlers,
       ...controlActions.handlers,
-      ...flows.handlers, ...memory.handlers, ...followUps.handlers, ...reviews.handlers,
-      ...skills.handlers, ...mcp.handlers, ...browser.handlers, ...computer.handlers, ...webSearch.handlers, ...calls.handlers, ...tools.handlers,
+      ...flows.handlers,
+      ...memory.handlers,
+      ...followUps.handlers,
+      ...reviews.handlers,
+      ...skills.handlers,
+      ...mcp.handlers,
+      ...browser.handlers,
+      ...computer.handlers,
+      ...webSearch.handlers,
+      ...calls.handlers,
+      ...tools.handlers,
     },
     setScheduleChangeHook(fn) {
       scheduleChangeHook = fn;
@@ -407,16 +448,10 @@ export function createDomains(
       };
     },
     stageRunAttachment(run, params) {
-      return attachments.stageBytes(
-        run.request.executor,
-        params.name,
-        params.bytes,
-        params.mimeType,
-        {
-          sessionId: run.request.target.sessionId,
-          runId: run.id,
-        },
-      );
+      return attachments.stageBytes(run.request.executor, params.name, params.bytes, params.mimeType, {
+        sessionId: run.request.target.sessionId,
+        runId: run.id,
+      });
     },
     tick(now) {
       followUps.tick(now);
@@ -493,7 +528,6 @@ export function createDomains(
       tools.settle(run);
     },
     callTool: tools.callTool,
-    executeDagFlow: (execution, executeModelStep) =>
-      executeDagFlow({ store, runs, execution, executeModelStep }),
+    executeDagFlow: (execution, executeModelStep) => executeDagFlow({ store, runs, execution, executeModelStep }),
   };
 }

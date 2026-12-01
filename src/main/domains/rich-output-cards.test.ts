@@ -70,7 +70,7 @@ async function waitRunTerminal(runtime: ReturnType<typeof createRuntime>, runId:
     if (run && ['succeeded', 'failed', 'cancelled', 'interrupted', 'partial'].includes(run.status)) {
       return run;
     }
-    await new Promise(resolve => setTimeout(resolve, 15));
+    await new Promise((resolve) => setTimeout(resolve, 15));
   }
   throw new Error(`Run ${runId} did not finish in time`);
 }
@@ -172,48 +172,54 @@ test('compileInteractiveCard validates fields, blocks secret fields, and compile
     (err: unknown) => err instanceof HostError && err.code === 'INVALID_FIELD',
   );
   assert.throws(
-    () => compileInteractiveCard({
-      title: 'Secret Trap',
-      fields: [{ id: 'user_password', type: 'text', label: 'Password' }],
-    }),
+    () =>
+      compileInteractiveCard({
+        title: 'Secret Trap',
+        fields: [{ id: 'user_password', type: 'text', label: 'Password' }],
+      }),
     (err: unknown) => err instanceof HostError && err.code === 'CARD_SECRET_FIELD_FORBIDDEN',
   );
   assert.throws(
-    () => compileInteractiveCard({
-      title: 'API Key Trap',
-      fields: [{ id: 'openai_api_key', type: 'text', label: 'Key' }],
-    }),
+    () =>
+      compileInteractiveCard({
+        title: 'API Key Trap',
+        fields: [{ id: 'openai_api_key', type: 'text', label: 'Key' }],
+      }),
     (err: unknown) => err instanceof HostError && err.code === 'CARD_SECRET_FIELD_FORBIDDEN',
   );
   assert.throws(
-    () => compileInteractiveCard({
-      title: 'Duplicate IDs',
-      fields: [
-        { id: 'dup', type: 'text', label: 'One' },
-        { id: 'dup', type: 'text', label: 'Two' },
-      ],
-    }),
+    () =>
+      compileInteractiveCard({
+        title: 'Duplicate IDs',
+        fields: [
+          { id: 'dup', type: 'text', label: 'One' },
+          { id: 'dup', type: 'text', label: 'Two' },
+        ],
+      }),
     (err: unknown) => err instanceof HostError && err.code === 'INVALID_FIELD',
   );
   assert.throws(
-    () => compileInteractiveCard({
-      title: 'Proto Key',
-      fields: [{ id: '__proto__', type: 'text', label: 'Bad' }],
-    }),
+    () =>
+      compileInteractiveCard({
+        title: 'Proto Key',
+        fields: [{ id: '__proto__', type: 'text', label: 'Bad' }],
+      }),
     (err: unknown) => err instanceof HostError && err.code === 'INVALID_FIELD',
   );
   assert.throws(
-    () => compileInteractiveCard({
-      title: 'Too Many Fields',
-      fields: Array.from({ length: MAX_CARD_FIELDS + 1 }, (_, i) => ({ id: `f${i}`, type: 'text', label: `F${i}` })),
-    }),
+    () =>
+      compileInteractiveCard({
+        title: 'Too Many Fields',
+        fields: Array.from({ length: MAX_CARD_FIELDS + 1 }, (_, i) => ({ id: `f${i}`, type: 'text', label: `F${i}` })),
+      }),
     (err: unknown) => err instanceof HostError && err.code === 'INVALID_FIELD',
   );
   assert.throws(
-    () => compileInteractiveCard({
-      title: 'Too Many Actions',
-      actions: Array.from({ length: MAX_CARD_ACTIONS + 1 }, (_, i) => ({ id: `a${i}`, label: `A${i}` })),
-    }),
+    () =>
+      compileInteractiveCard({
+        title: 'Too Many Actions',
+        actions: Array.from({ length: MAX_CARD_ACTIONS + 1 }, (_, i) => ({ id: `a${i}`, label: `A${i}` })),
+      }),
     (err: unknown) => err instanceof HostError && err.code === 'INVALID_FIELD',
   );
 });
@@ -225,9 +231,9 @@ test('render_interactive_card persists A2UI block on run & assistant message and
   let toolReply: Data | undefined;
 
   const harness = makeHarness(dir, async (execution) => {
-    capturedTools = (execution.prepared.tools ?? []).map(t => t.name);
-    capturedSystem = execution.prepared.messages.find(m => m.role === 'system')?.content ?? '';
-    toolReply = await execution.callTool('attempt-1', 'call-card-1', 'render_interactive_card', {
+    capturedTools = (execution.prepared.tools ?? []).map((t) => t.name);
+    capturedSystem = execution.prepared.messages.find((m) => m.role === 'system')?.content ?? '';
+    toolReply = (await execution.callTool('attempt-1', 'call-card-1', 'render_interactive_card', {
       title: 'Choose Architecture',
       description: 'Pick your preferred deployment target.',
       fields: [
@@ -244,7 +250,7 @@ test('render_interactive_card persists A2UI block on run & assistant message and
         },
       ],
       actions: [{ id: 'confirm', label: 'Confirm', style: 'primary' }],
-    }) as Data;
+    })) as Data;
     // Even with empty assistant text, settle() must persist the message because uiBlocks is present.
     return { text: '' };
   });
@@ -280,8 +286,14 @@ test('render_interactive_card persists A2UI block on run & assistant message and
       botId: bot.id,
       sessionId: sent.sessionId,
       limit: 10,
-    }) as { items: Array<{ id: string; role: string; uiBlocks?: Array<{ id: string; kind: string; submittedAction?: { name: string; summary?: string } }> }> };
-    const assistant = page.items.find(m => m.role === 'assistant');
+    }) as {
+      items: Array<{
+        id: string;
+        role: string;
+        uiBlocks?: Array<{ id: string; kind: string; submittedAction?: { name: string; summary?: string } }>;
+      }>;
+    };
+    const assistant = page.items.find((m) => m.role === 'assistant');
     assert.ok(assistant, 'expected persisted assistant message for card-only turn');
     assert.equal(assistant?.uiBlocks?.length, 1);
     const blockId = assistant!.uiBlocks![0]!.id;
@@ -301,8 +313,16 @@ test('render_interactive_card persists A2UI block on run & assistant message and
       botId: bot.id,
       sessionId: sent.sessionId,
       limit: 10,
-    }) as { items: Array<{ id: string; uiBlocks?: Array<{ id: string; submittedAction?: { name: string; summary?: string; values?: Record<string, unknown> } }> }> };
-    const persisted = afterSubmit.items.find(m => m.id === assistant!.id)?.uiBlocks?.[0];
+    }) as {
+      items: Array<{
+        id: string;
+        uiBlocks?: Array<{
+          id: string;
+          submittedAction?: { name: string; summary?: string; values?: Record<string, unknown> };
+        }>;
+      }>;
+    };
+    const persisted = afterSubmit.items.find((m) => m.id === assistant!.id)?.uiBlocks?.[0];
     assert.equal(persisted?.submittedAction?.name, 'confirm');
     assert.equal(persisted?.submittedAction?.summary, 'confirm (target=cloud)');
     assert.deepEqual(persisted?.submittedAction?.values, { target: ['cloud'] });
@@ -342,8 +362,8 @@ test('Prompt guidance token budget and scenario boundaries (schedule, follow_up,
       origin: { scheduleId: 'sched-1' },
     });
     const schedPrepared = await harness.domains.prepare(schedRun);
-    assert.ok(!(schedPrepared.tools ?? []).some(t => t.name === 'render_interactive_card'));
-    assert.ok((schedPrepared.tools ?? []).some(t => t.name === 'render_html_preview'));
+    assert.ok(!(schedPrepared.tools ?? []).some((t) => t.name === 'render_interactive_card'));
+    assert.ok((schedPrepared.tools ?? []).some((t) => t.name === 'render_html_preview'));
     assert.ok(!schedPrepared.messages[0]!.content.includes('render_interactive_card'));
 
     // 2. Follow-up BOT run must NOT get UI tools or rich output prompt.
@@ -369,8 +389,8 @@ test('Prompt guidance token budget and scenario boundaries (schedule, follow_up,
       updatedAt: Date.now(),
     });
     const followPrepared = await harness.domains.prepare(followRun);
-    assert.ok(!(followPrepared.tools ?? []).some(t => t.name === 'render_interactive_card'));
-    assert.ok(!(followPrepared.tools ?? []).some(t => t.name === 'render_html_preview'));
+    assert.ok(!(followPrepared.tools ?? []).some((t) => t.name === 'render_interactive_card'));
+    assert.ok(!(followPrepared.tools ?? []).some((t) => t.name === 'render_html_preview'));
     assert.ok(!followPrepared.messages[0]!.content.includes('Output capabilities:'));
 
     // 3. Task run allows render_html_preview (P1 visual artifact) but must NOT get render_interactive_card or BOT rich output prompt.
@@ -389,8 +409,8 @@ test('Prompt guidance token budget and scenario boundaries (schedule, follow_up,
       input: {},
     });
     const taskPrepared = await harness.domains.prepare(taskRun);
-    assert.ok(!(taskPrepared.tools ?? []).some(t => t.name === 'render_interactive_card'));
-    assert.ok((taskPrepared.tools ?? []).some(t => t.name === 'render_html_preview'));
+    assert.ok(!(taskPrepared.tools ?? []).some((t) => t.name === 'render_interactive_card'));
+    assert.ok((taskPrepared.tools ?? []).some((t) => t.name === 'render_html_preview'));
     assert.ok(!taskPrepared.messages[0]!.content.includes('render_interactive_card'));
 
     // 4. Stateless Side Question (/side) keeps tools: [] and no interactive card prompt.
@@ -472,7 +492,9 @@ test('External tool-less harness (Codex) strips built-in UI tools and receives r
     };
     const stubRuntime = (): Runtime => ({
       tools: true,
-      async run() { throw new Error('unused'); },
+      async run() {
+        throw new Error('unused');
+      },
     });
     const runtimes: Record<Kind, Runtime> = {
       codex: fakeCodexRuntime,
@@ -497,7 +519,7 @@ test('External tool-less harness (Codex) strips built-in UI tools and receives r
     const prepared = await harness.domains.prepare(run);
     // Built-in UI tools do NOT mark requiresTools, so routing to a tool-less harness succeeds.
     assert.equal(prepared.requiresTools, false);
-    assert.ok((prepared.tools ?? []).some(t => t.name === 'render_interactive_card'));
+    assert.ok((prepared.tools ?? []).some((t) => t.name === 'render_interactive_card'));
 
     const originalSystem = prepared.messages[0]!.content;
     const result = await dispatch(store, secrets, runtimes, {
@@ -507,7 +529,9 @@ test('External tool-less harness (Codex) strips built-in UI tools and receives r
       attempt: () => 'attempt-codex-1',
       phase: () => {},
       delta: () => {},
-      callTool: async () => { throw new Error('unexpected tool call'); },
+      callTool: async () => {
+        throw new Error('unexpected tool call');
+      },
       ask: async () => ({ decision: 'allow' }),
     });
 

@@ -71,7 +71,13 @@ export type Model = Item & {
   endpoint?: string;
   protocol?: ModelProtocol;
 };
-export type CandidateConfig = { connectionId: string; modelId?: string; enabled: boolean; weight?: number; effort?: string };
+export type CandidateConfig = {
+  connectionId: string;
+  modelId?: string;
+  enabled: boolean;
+  weight?: number;
+  effort?: string;
+};
 export type Route = Item & {
   version: number;
   name: string;
@@ -93,8 +99,19 @@ export type Secrets = {
   set(id: string, value: string): Promise<void>;
   remove(id: string): Promise<void>;
 };
-export type ListedModel = { modelId: string; name: string; efforts?: string[]; modelKey?: string; fastTier?: string;
-  price?: ModelPrice; contextWindow?: number; maxOutput?: number; endpoint?: string; protocol?: ModelProtocol; tools?: boolean };
+export type ListedModel = {
+  modelId: string;
+  name: string;
+  efforts?: string[];
+  modelKey?: string;
+  fastTier?: string;
+  price?: ModelPrice;
+  contextWindow?: number;
+  maxOutput?: number;
+  endpoint?: string;
+  protocol?: ModelProtocol;
+  tools?: boolean;
+};
 export type OwnedSession = Item & {
   connectionId: string;
   identityEpoch: number;
@@ -106,7 +123,13 @@ export type OwnedSession = Item & {
   historyFloor?: number;
   routing?: { id: string; version: number; effectiveId: string; effectiveVersion: number };
 };
-export type RuntimeOutput = { text?: string; handle?: string; usage?: Data; usageMeta?: Data; accountFingerprint?: string };
+export type RuntimeOutput = {
+  text?: string;
+  handle?: string;
+  usage?: Data;
+  usageMeta?: Data;
+  accountFingerprint?: string;
+};
 export type RuntimeInput = {
   connection: Connection;
   modelId: string;
@@ -152,20 +175,25 @@ export interface Runtime {
   close?(): void;
 }
 export class RunError extends HostError {
-  constructor(code: string, readonly outcome: 'unexecuted' | 'cancelled' | 'failed', readonly retryable = false) {
+  constructor(
+    code: string,
+    readonly outcome: 'unexecuted' | 'cancelled' | 'failed',
+    readonly retryable = false,
+  ) {
     super(code);
   }
 }
 
 export function record(value: unknown): Data {
-  return typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Data : {};
+  return typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as Data) : {};
 }
 export function str(value: unknown): string | undefined {
   return typeof value === 'string' && value.length ? value : undefined;
 }
 export function asText(value: unknown, max: number): string {
   const result = str(value)?.trim();
-  if (!result || result.length > max || /[\u0000-\u001f\u007f]/u.test(result)) throw new HostError('INVALID_MODEL_INPUT');
+  if (!result || result.length > max || /[\u0000-\u001f\u007f]/u.test(result))
+    throw new HostError('INVALID_MODEL_INPUT');
   return result;
 }
 export function failureCode(error: unknown, fallback = 'MODEL_RUNTIME_FAILED'): string {

@@ -14,20 +14,38 @@ import { resolveExecutorWorkspace } from './workspace-tools';
 const DEFAULT_SHELL_TIMEOUT_MS = 30_000;
 const MAX_SHELL_TIMEOUT_MS = 120_000;
 const MAX_STREAM_BYTES = 32 * 1024;
-const SECRET_OUTPUT_PATTERN = /\b(?:sk-[a-zA-Z0-9_-]{16,}|gh[pousr]_[a-zA-Z0-9]{20,}|xox[baprs]-[a-zA-Z0-9-]{10,}|AIza[0-9A-Za-z_-]{20,}|Bearer\s+[a-zA-Z0-9._-]{16,})\b/g;
+const SECRET_OUTPUT_PATTERN =
+  /\b(?:sk-[a-zA-Z0-9_-]{16,}|gh[pousr]_[a-zA-Z0-9]{20,}|xox[baprs]-[a-zA-Z0-9-]{10,}|AIza[0-9A-Za-z_-]{20,}|Bearer\s+[a-zA-Z0-9._-]{16,})\b/g;
 
 export const runShellSchema = z.strictObject({
   command: z.string().trim().min(1).max(4000).describe('POSIX shell command to execute inside the bound workspace.'),
-  cwd: z.string().trim().min(1).max(4096).optional().describe('Optional relative subdirectory inside the bound workspace.'),
-  timeoutMs: z.number().int().min(1000).max(MAX_SHELL_TIMEOUT_MS).optional().describe('Execution timeout in milliseconds (default 30000, max 120000).'),
-  allowNetwork: z.boolean().optional().describe('Request network access inside the sandbox (defaults to false; requires explicit approval).'),
+  cwd: z
+    .string()
+    .trim()
+    .min(1)
+    .max(4096)
+    .optional()
+    .describe('Optional relative subdirectory inside the bound workspace.'),
+  timeoutMs: z
+    .number()
+    .int()
+    .min(1000)
+    .max(MAX_SHELL_TIMEOUT_MS)
+    .optional()
+    .describe('Execution timeout in milliseconds (default 30000, max 120000).'),
+  allowNetwork: z
+    .boolean()
+    .optional()
+    .describe('Request network access inside the sandbox (defaults to false; requires explicit approval).'),
 });
 
 export const RUN_SHELL_SPEC: BuiltinToolSpec = defineBuiltinTool({
   name: 'run_shell',
   domain: 'workspace',
-  description: 'Run a controlled shell command inside the bound workspace with OS sandbox confinement and command safety review.',
-  guidance: 'Use for running builds, tests, git inspection, or workspace scripts. Prefer dedicated workspace read/write tools for simple file I/O.',
+  description:
+    'Run a controlled shell command inside the bound workspace with OS sandbox confinement and command safety review.',
+  guidance:
+    'Use for running builds, tests, git inspection, or workspace scripts. Prefer dedicated workspace read/write tools for simple file I/O.',
   schema: runShellSchema,
   annotations: {
     readOnlyHint: false,
@@ -53,9 +71,10 @@ function redactShellOutput(text: string): string {
 }
 
 function buildSanitizedEnv(workspacePath: string): NodeJS.ProcessEnv {
-  const basePath = process.env.PATH && process.env.PATH.trim()
-    ? process.env.PATH
-    : '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin';
+  const basePath =
+    process.env.PATH && process.env.PATH.trim()
+      ? process.env.PATH
+      : '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin';
   return {
     PATH: basePath,
     HOME: homedir(),
@@ -68,7 +87,10 @@ function buildSanitizedEnv(workspacePath: string): NodeJS.ProcessEnv {
   };
 }
 
-function resolveShellCwd(workspacePath: string, requestedCwd?: string): { realWorkspace: string; realCwd: string; displayCwd: string } {
+function resolveShellCwd(
+  workspacePath: string,
+  requestedCwd?: string,
+): { realWorkspace: string; realCwd: string; displayCwd: string } {
   let realWorkspace: string;
   try {
     realWorkspace = realpathSync(workspacePath);
@@ -136,7 +158,8 @@ export async function executeRunShell(
     dataRoot,
   });
 
-  const isGroupChannel = execution.run.request.origin?.kind === 'channel' && execution.run.request.origin?.chatType === 'group';
+  const isGroupChannel =
+    execution.run.request.origin?.kind === 'channel' && execution.run.request.origin?.chatType === 'group';
   const mustApprove =
     isGroupChannel ||
     assessment.risk === 'dangerous_blocked' ||
@@ -182,7 +205,11 @@ export async function executeRunShell(
           child.kill(sig);
         }
       } catch {
-        try { child.kill(sig); } catch { /* already exited */ }
+        try {
+          child.kill(sig);
+        } catch {
+          /* already exited */
+        }
       }
     };
 

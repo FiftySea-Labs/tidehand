@@ -15,9 +15,7 @@ test('P1-1: remote gateway advertises voice-host-stt-v1 and transcribes >800KB a
       items.delete(`${collection}:${id}`);
     },
     list: <T>(collection: string) =>
-      [...items.entries()]
-        .filter(([k]) => k.startsWith(`${collection}:`))
-        .map(([, v]) => v as T),
+      [...items.entries()].filter(([k]) => k.startsWith(`${collection}:`)).map(([, v]) => v as T),
   };
 
   store.put('bots', { id: 'bot-1', name: 'Test Bot' });

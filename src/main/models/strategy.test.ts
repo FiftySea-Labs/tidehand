@@ -9,7 +9,10 @@ test('automatic avoids a tight five-hour share and defers credits behind include
   const now = 2_000_000_000_000;
   const hour = 3_600_000;
   const member = (key: string, remaining: number, resetsAt: number, running = 0, credits = false): Member => ({
-    key, weight: 1, running, quota: { observedAt: now, credits, windows: [{ remaining, resetsAt, minutes: 300 }] },
+    key,
+    weight: 1,
+    running,
+    quota: { observedAt: now, credits, windows: [{ remaining, resetsAt, minutes: 300 }] },
   });
   const first = member('urgent but tight', 25, now + hour, 1);
   const second = member('open plan', 60, now + 4 * hour);
@@ -21,15 +24,21 @@ test('automatic avoids a tight five-hour share and defers credits behind include
 });
 
 test('weights interleave, cheapest uses known prices, and drain keeps its chosen source until unavailable', () => {
-  const members = [{ key: 'A', weight: 3, running: 0, cost: 5 }, { key: 'B', weight: 1, running: 0, cost: 1 }];
+  const members = [
+    { key: 'A', weight: 3, running: 0, cost: 5 },
+    { key: 'B', weight: 1, running: 0, cost: 1 },
+  ];
   const picks = [];
   let scores: Record<string, number> = {};
   for (let i = 0; i < 4; i++) {
     const result = pickRoute(members, 'weighted', { scores }, 0);
     picks.push(result.picked);
-    scores = Object.fromEntries(members.map(member => [member.key,
-      (scores[member.key] ?? 0) + member.weight - (member.key === result.picked ? 4 : 0),
-    ]));
+    scores = Object.fromEntries(
+      members.map((member) => [
+        member.key,
+        (scores[member.key] ?? 0) + member.weight - (member.key === result.picked ? 4 : 0),
+      ]),
+    );
   }
   assert.deepEqual(picks, ['A', 'A', 'B', 'A']);
   assert.equal(pickRoute(members, 'cheapest', {}, 0).picked, 'B');
@@ -38,10 +47,20 @@ test('weights interleave, cheapest uses known prices, and drain keeps its chosen
 });
 
 test('Codex account snapshots parse percentage, duration, reset and credits', () => {
-  const quota = codexQuota({ primary: { usedPercent: 66, resetsAt: 1000, windowDurationMins: 300 },
-    secondary: { usedPercent: -10 }, credits: { hasCredits: true } }, 123);
-  assert.deepEqual(quota, { windows: [{ remaining: 34, resetsAt: 1_000_000, minutes: 300 }],
-    credits: true, blocked: false, observedAt: 123 });
+  const quota = codexQuota(
+    {
+      primary: { usedPercent: 66, resetsAt: 1000, windowDurationMins: 300 },
+      secondary: { usedPercent: -10 },
+      credits: { hasCredits: true },
+    },
+    123,
+  );
+  assert.deepEqual(quota, {
+    windows: [{ remaining: 34, resetsAt: 1_000_000, minutes: 300 }],
+    credits: true,
+    blocked: false,
+    observedAt: 123,
+  });
 });
 
 test('Fast uses the specific tier declared by the runtime and supports legacy catalogs', () => {
@@ -57,10 +76,21 @@ test('overnight windows belong to their start day and rule graphs reject cycles'
   assert.equal(matchesWindow(window, new Date(2026, 10, 28, 7, 59)), true);
   assert.equal(matchesWindow(window, new Date(2026, 10, 28, 8, 0)), false);
   assert.equal(matchesWindow(window, new Date(2026, 10, 27, 2, 0)), false);
-  const root: Route = { id: 'day', name: 'Day', version: 1, kind: 'modelRoute', enabled: true,
-    autoFallback: true, candidates: [], strategy: 'order', windows: [window] };
+  const root: Route = {
+    id: 'day',
+    name: 'Day',
+    version: 1,
+    kind: 'modelRoute',
+    enabled: true,
+    autoFallback: true,
+    candidates: [],
+    strategy: 'order',
+    windows: [window],
+  };
   const night = { ...root, id: 'night', windows: [] };
   assert.equal(effectiveRoute(root, [root, night], new Date(2026, 10, 28, 7, 59)).id, 'night');
   assert.equal(effectiveRoute(root, [root, { ...night, enabled: false }], new Date(2026, 10, 28, 7, 59)).id, 'day');
-  assert.throws(() => parseWindows([{ ...window, routeId: 'day' }], 'night', [root, night]), { code: 'MODEL_ROUTE_WINDOW_CYCLE' });
+  assert.throws(() => parseWindows([{ ...window, routeId: 'day' }], 'night', [root, night]), {
+    code: 'MODEL_ROUTE_WINDOW_CYCLE',
+  });
 });

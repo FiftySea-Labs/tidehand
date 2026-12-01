@@ -2,17 +2,8 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { Data, Item, Run, RunUsage, Store } from '../../shared/host';
 import type { Connection } from '../models/types';
 import { TABLE } from '../models/routes';
-import {
-  computeCodexTurnDelta,
-  normalizeGenericUsage,
-  type TokenCounterSnapshot,
-} from './normalize';
-import {
-  classifyBillingKind,
-  estimateRunCost,
-  resolveModelTariff,
-  type ResolvedPrice,
-} from './pricing';
+import { computeCodexTurnDelta, normalizeGenericUsage, type TokenCounterSnapshot } from './normalize';
+import { classifyBillingKind, estimateRunCost, resolveModelTariff, type ResolvedPrice } from './pricing';
 
 export function localDayKey(ts: number = Date.now()): string {
   const date = new Date(ts);
@@ -23,7 +14,7 @@ export function localDayKey(ts: number = Date.now()): string {
 }
 
 function asObj(value: unknown): Data {
-  return typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Data : {};
+  return typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as Data) : {};
 }
 
 function strOrNull(value: unknown): string | null {
@@ -140,8 +131,8 @@ export function recordRunToLedger(
     .get(run.id) as { cnt?: number } | undefined;
   const attemptCount = Number(attemptCountRow?.cnt ?? 0);
   const steps = run.steps ?? [];
-  const toolSteps = steps.filter(s => s.kind === 'tool');
-  const childSteps = steps.filter(s => s.kind === 'child_run');
+  const toolSteps = steps.filter((s) => s.kind === 'tool');
+  const childSteps = steps.filter((s) => s.kind === 'child_run');
   const receiptStats = db
     .prepare(
       `SELECT COUNT(*) AS total,
@@ -150,20 +141,20 @@ export function recordRunToLedger(
     )
     .get(run.id) as { total?: number; failed?: number } | undefined;
   const childRunCountRow = db
-    .prepare("SELECT COUNT(*) AS cnt FROM records WHERE scope = 'child_runs' AND json_extract(body, '$.parentRunId') = ?")
+    .prepare(
+      "SELECT COUNT(*) AS cnt FROM records WHERE scope = 'child_runs' AND json_extract(body, '$.parentRunId') = ?",
+    )
     .get(run.id) as { cnt?: number } | undefined;
 
   const toolCalls = Math.max(toolSteps.length, Number(receiptStats?.total ?? 0));
-  const toolErrors = Math.max(
-    toolSteps.filter(s => s.status === 'failed').length,
-    Number(receiptStats?.failed ?? 0),
-  );
+  const toolErrors = Math.max(toolSteps.filter((s) => s.status === 'failed').length, Number(receiptStats?.failed ?? 0));
   const childRunCount = Math.max(childSteps.length, Number(childRunCountRow?.cnt ?? 0));
 
-  const durationMs = run.timing?.durationMs
-    ?? (run.endedAt !== undefined ? Math.max(0, run.endedAt - (run.startedAt ?? run.createdAt)) : null);
-  const queuedMs = run.timing?.queuedMs
-    ?? (run.startedAt !== undefined ? Math.max(0, run.startedAt - run.createdAt) : null);
+  const durationMs =
+    run.timing?.durationMs ??
+    (run.endedAt !== undefined ? Math.max(0, run.endedAt - (run.startedAt ?? run.createdAt)) : null);
+  const queuedMs =
+    run.timing?.queuedMs ?? (run.startedAt !== undefined ? Math.max(0, run.startedAt - run.createdAt) : null);
   const deviceId = strOrNull(run.request.origin?.deviceId) ?? 'local';
   const principalId = strOrNull(run.request.origin?.principalId) ?? 'owner';
 
@@ -287,7 +278,9 @@ export function queryPrincipalUsage(
   monthPrefix: string = localDay.slice(0, 7),
 ): { dailyTokens: number; monthlyUsd: number } {
   const dayRow = db
-    .prepare('SELECT COALESCE(SUM(total_tokens), 0) AS total FROM usage_ledger WHERE principal_id = ? AND local_day = ?')
+    .prepare(
+      'SELECT COALESCE(SUM(total_tokens), 0) AS total FROM usage_ledger WHERE principal_id = ? AND local_day = ?',
+    )
     .get(principalId, localDay) as { total?: number } | undefined;
   const monthRow = db
     .prepare(
@@ -305,15 +298,11 @@ const TERMINAL_STATUSES = new Set(['succeeded', 'partial', 'failed', 'cancelled'
 /**
  * Idempotently backfills historical terminal `runs` records into `usage_ledger` once on upgrade.
  */
-export function backfillLegacyRuns(
-  db: DatabaseSync,
-  store: Store,
-  cachedCatalog?: Map<string, ResolvedPrice>,
-): number {
+export function backfillLegacyRuns(db: DatabaseSync, store: Store, cachedCatalog?: Map<string, ResolvedPrice>): number {
   const alreadyDone = store.get('settings', 'usage_backfill_v1');
   if (alreadyDone) return 0;
 
-  const runs = store.list<Run>('runs').filter(r => TERMINAL_STATUSES.has(r.status));
+  const runs = store.list<Run>('runs').filter((r) => TERMINAL_STATUSES.has(r.status));
   let inserted = 0;
   store.transaction(() => {
     for (const run of runs) {
@@ -338,12 +327,14 @@ export function repriceUnpricedLedgerRows(
   store: Store,
   cachedCatalog?: Map<string, ResolvedPrice>,
 ): number {
-  const rows = db.prepare(
-    `SELECT run_id, connection_id, billing_kind, model_id, input_tokens, output_tokens,
+  const rows = db
+    .prepare(
+      `SELECT run_id, connection_id, billing_kind, model_id, input_tokens, output_tokens,
             cache_read_tokens, cache_write_tokens, reasoning_tokens, total_tokens
      FROM usage_ledger
      WHERE cost_kind = 'unpriced' AND total_tokens > 0 AND model_id IS NOT NULL`,
-  ).all() as Array<{
+    )
+    .all() as Array<{
     run_id: string;
     connection_id: string | null;
     billing_kind: string;

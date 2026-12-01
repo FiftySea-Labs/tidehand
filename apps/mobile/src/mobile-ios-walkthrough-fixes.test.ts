@@ -12,9 +12,12 @@ import {
   resolveEffectiveModelSelection,
 } from './features/bots/modelSelection';
 
-function createStubRpc(invocations: Array<{ action: string; payload: unknown }>, responses: Record<string, unknown> = {}) {
+function createStubRpc(
+  invocations: Array<{ action: string; payload: unknown }>,
+  responses: Record<string, unknown> = {},
+) {
   return {
-    invoke: async <T,>(action: string, payload?: unknown) => {
+    invoke: async <T>(action: string, payload?: unknown) => {
       invocations.push({ action, payload });
       return (responses[action] ?? {}) as T;
     },
@@ -118,9 +121,18 @@ test('filterActiveModelCatalog strips removed/disconnected connections and resol
   };
 
   const filtered = filterActiveModelCatalog(rawCatalog)!;
-  assert.deepEqual(filtered.connections.map((c) => c.id), ['c-active']);
-  assert.deepEqual(filtered.models.map((m) => m.id), ['deepseek-flash']);
-  assert.deepEqual(filtered.routes.map((r) => r.id), ['r-ok']);
+  assert.deepEqual(
+    filtered.connections.map((c) => c.id),
+    ['c-active'],
+  );
+  assert.deepEqual(
+    filtered.models.map((m) => m.id),
+    ['deepseek-flash'],
+  );
+  assert.deepEqual(
+    filtered.routes.map((r) => r.id),
+    ['r-ok'],
+  );
 
   // Inherits workspace botSelection when BOT has no override
   const inherited = resolveEffectiveModelSelection({

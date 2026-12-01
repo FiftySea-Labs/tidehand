@@ -10,18 +10,10 @@
     "esModuleInterop": true,
     "resolveJsonModule": true,
     "paths": {
-      "@/*": [
-        "./src/*"
-      ],
-      "@tidehand/remote-protocol": [
-        "../../packages/remote-protocol/src/index.ts"
-      ],
-      "@tidehand/remote-protocol/noble": [
-        "../../packages/remote-protocol/src/crypto/noble.ts"
-      ],
-      "@tidehand/remote-client": [
-        "../../packages/remote-client/src/index.ts"
-      ]
+      "@/*": ["./src/*"],
+      "@tidehand/remote-protocol": ["../../packages/remote-protocol/src/index.ts"],
+      "@tidehand/remote-protocol/noble": ["../../packages/remote-protocol/src/crypto/noble.ts"],
+      "@tidehand/remote-client": ["../../packages/remote-client/src/index.ts"]
     }
   },
   "include": [

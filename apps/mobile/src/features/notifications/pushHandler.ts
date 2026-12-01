@@ -84,7 +84,11 @@ export async function executeLockScreenQuickApproval(params: {
   }
 
   try {
-    const list = await params.client.invoke<MobileAttentionItem[]>('attention.list', {}, Math.max(1000, params.deadlineMs - now()));
+    const list = await params.client.invoke<MobileAttentionItem[]>(
+      'attention.list',
+      {},
+      Math.max(1000, params.deadlineMs - now()),
+    );
     if (now() >= params.deadlineMs) {
       return { ok: false, code: 'BACKGROUND_DEADLINE_EXCEEDED' };
     }

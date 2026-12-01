@@ -8,11 +8,17 @@ const table = 'managed_processes';
 
 function birth(pid: number) {
   try {
-    return execFileSync('/bin/ps', ['-o', 'lstart=', '-p', String(pid)], {
-      encoding: 'utf8', timeout: 500, stdio: ['ignore', 'pipe', 'ignore'],
-      env: { PATH: '/bin:/usr/bin', LC_ALL: 'C' },
-    }).trim() || undefined;
-  } catch { return undefined; }
+    return (
+      execFileSync('/bin/ps', ['-o', 'lstart=', '-p', String(pid)], {
+        encoding: 'utf8',
+        timeout: 500,
+        stdio: ['ignore', 'pipe', 'ignore'],
+        env: { PATH: '/bin:/usr/bin', LC_ALL: 'C' },
+      }).trim() || undefined
+    );
+  } catch {
+    return undefined;
+  }
 }
 
 function groupExists(pid: number) {
@@ -44,14 +50,26 @@ export function createProcessRegistry(store: Store) {
     let pending = false;
     for (const record of store.list<Registered>(table)) {
       if (record.generation === generation) continue;
-      if (!groupExists(record.pid)) { store.remove(table, record.id); continue; }
+      if (!groupExists(record.pid)) {
+        store.remove(table, record.id);
+        continue;
+      }
       const currentBirth = record.birth && birth(record.pid);
-      if (currentBirth && currentBirth !== record.birth) { store.remove(table, record.id); continue; }
+      if (currentBirth && currentBirth !== record.birth) {
+        store.remove(table, record.id);
+        continue;
+      }
       // The old process group must exit before new automation is dispatched.
       pending = true;
     }
     return pending;
   }
 
-  return { track, blocksRecovery, close() { closed = true; } };
+  return {
+    track,
+    blocksRecovery,
+    close() {
+      closed = true;
+    },
+  };
 }

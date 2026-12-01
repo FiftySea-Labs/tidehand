@@ -82,28 +82,25 @@ export interface BrowserRunContext {
 export interface BrowserWindowController {
   readonly kind: 'electron';
   getCdpEndpoint(profile: ResolvedBrowserProfile): Promise<string>;
-  openWindow(profile: ResolvedBrowserProfile, options?: { url?: string; focus?: boolean; takeover?: BrowserTakeoverState }): Promise<void>;
+  openWindow(
+    profile: ResolvedBrowserProfile,
+    options?: { url?: string; focus?: boolean; takeover?: BrowserTakeoverState },
+  ): Promise<void>;
   notifyTakeoverState(profileKey: string, state: BrowserTakeoverState): void;
   detachDebuggers?(profileKey: string): void;
   listTabs(profileKey: string): BrowserTabSummary[];
   countLiveTabs(profileKey: string): number;
   activeWindowProfileKey(): string | null;
-  writeProfileCookies?(profile: ResolvedBrowserProfile, cookies: NormalizedImportCookie[]): Promise<{ written: number; refused: number }>;
+  writeProfileCookies?(
+    profile: ResolvedBrowserProfile,
+    cookies: NormalizedImportCookie[],
+  ): Promise<{ written: number; refused: number }>;
   clearProfileStorage(profile: ResolvedBrowserProfile): Promise<void>;
   destroyProfile(profileKey: string): Promise<void>;
   close(): Promise<void>;
 }
 
-export type BrowserActAction =
-  | 'click'
-  | 'type'
-  | 'fill'
-  | 'press'
-  | 'select'
-  | 'check'
-  | 'hover'
-  | 'scroll'
-  | 'wait';
+export type BrowserActAction = 'click' | 'type' | 'fill' | 'press' | 'select' | 'check' | 'hover' | 'scroll' | 'wait';
 
 export interface BrowserActionAuditMeta {
   url?: string;

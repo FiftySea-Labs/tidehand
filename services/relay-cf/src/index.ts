@@ -1,8 +1,4 @@
-import {
-  isValidRelayHostId,
-  RELAY_PROTOCOL_CAPABILITIES,
-  REMOTE_PROTOCOL_VERSION,
-} from '@tidehand/remote-protocol';
+import { isValidRelayHostId, RELAY_PROTOCOL_CAPABILITIES, REMOTE_PROTOCOL_VERSION } from '@tidehand/remote-protocol';
 import { resolveHostIdFromAuth, resolveHostIdFromRequestId } from './auth';
 import { RelayHostHub } from './hub-do';
 import { INTERNAL_HOST_ID_HEADER, MAX_HTTP_BODY_BYTES, type Env } from './types';
@@ -43,7 +39,11 @@ function locationHintFromRequest(request: Request): DurableObjectLocationHint | 
   }
 }
 
-async function checkRateLimit(limiter: RateLimit | undefined, key: string, retryAfterSec: number): Promise<Response | null> {
+async function checkRateLimit(
+  limiter: RateLimit | undefined,
+  key: string,
+  retryAfterSec: number,
+): Promise<Response | null> {
   if (!limiter) return null;
   const result = await limiter.limit({ key });
   if (result.success) return null;
@@ -82,7 +82,9 @@ function forwardToHostDo(
   return stub.fetch(new Request(request, { headers })) as unknown as Promise<Response>;
 }
 
-async function readBoundedJson(request: Request): Promise<{ text: string; parsed: Record<string, unknown> } | Response> {
+async function readBoundedJson(
+  request: Request,
+): Promise<{ text: string; parsed: Record<string, unknown> } | Response> {
   const contentLength = Number(request.headers.get('content-length') ?? '0');
   if (Number.isFinite(contentLength) && contentLength > MAX_HTTP_BODY_BYTES) {
     return jsonResponse(413, { error: { code: 'PAYLOAD_TOO_LARGE' } });

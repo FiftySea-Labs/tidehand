@@ -61,7 +61,15 @@ function bytesToBase64(bytes: Uint8Array): string {
 export async function uploadAttachmentChunked(
   client: RemoteRpcClient,
   params: MobileUploadParams,
-): Promise<{ id: string; name: string; mimeType: string; bytes: number; kind: string; sha256: string; dangerous?: boolean }> {
+): Promise<{
+  id: string;
+  name: string;
+  mimeType: string;
+  bytes: number;
+  kind: string;
+  sha256: string;
+  dangerous?: boolean;
+}> {
   if (params.bytes.byteLength === 0) {
     throw new RemoteProtocolError('ATTACHMENT_EMPTY');
   }

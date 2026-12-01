@@ -48,9 +48,7 @@ function normalizeBuildNumber(raw: unknown): string | null {
 
 export function resolveMobileBuildInfo(input: ResolveMobileBuildInfoInput): MobileBuildInfo {
   const appVersion =
-    typeof input.appVersion === 'string' && input.appVersion.trim().length > 0
-      ? input.appVersion.trim()
-      : '0.1.0';
+    typeof input.appVersion === 'string' && input.appVersion.trim().length > 0 ? input.appVersion.trim() : '0.1.0';
   const buildNumber =
     input.platform === 'android'
       ? normalizeBuildNumber(input.androidVersionCode)
@@ -91,10 +89,12 @@ export function formatMobileClientBuild(info: {
 /**
  * Formats a connected remote host build string, e.g. `v0.1.0 (5a08aab)` or `v0.1.0`.
  */
-export function formatRemoteHostBuild(host?: {
-  hostVersion?: string | null;
-  hostCommit?: string | null;
-} | null): string | null {
+export function formatRemoteHostBuild(
+  host?: {
+    hostVersion?: string | null;
+    hostCommit?: string | null;
+  } | null,
+): string | null {
   if (!host?.hostVersion || !host.hostVersion.trim()) return null;
   const version = formatVersionPrefix(host.hostVersion);
   const commit = normalizeMobileCommit(host.hostCommit);

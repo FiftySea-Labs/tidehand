@@ -7,7 +7,12 @@ import { createRemoteAclStore, OWNER_PRINCIPAL_ID } from '../remote/acl';
 import { createRemoteDeviceStore, REMOTE_DEVICES_TABLE } from '../remote/devices';
 import { createRemoteGateway, type RemoteDeviceContext } from '../remote/gateway';
 import { createDomains } from './index';
-import { formatBotMentionToken, neutralizeGroupFence, parseGroupMentions, renderMentionDisplayText } from './group-mentions';
+import {
+  formatBotMentionToken,
+  neutralizeGroupFence,
+  parseGroupMentions,
+  renderMentionDisplayText,
+} from './group-mentions';
 import type { BotGroup, SidebarPreferences } from './bot-groups';
 import type { GroupChat, GroupMessage, GroupRound, GroupSession } from './group-chats';
 
@@ -147,10 +152,7 @@ test('P0-A: BOT groups CRUD, unified BOT + GroupChat assignment, safe delete & l
   const grp2 = await invoke<BotGroup>('botGroups.create', { name: 'Personal' });
 
   // Case-insensitive duplicate name rejected.
-  await rejects(
-    () => invoke('botGroups.create', { name: 'engineering' }),
-    isHostError('BOT_GROUP_NAME_EXISTS'),
-  );
+  await rejects(() => invoke('botGroups.create', { name: 'engineering' }), isHostError('BOT_GROUP_NAME_EXISTS'));
 
   // Verify assignments on both BOT and GroupChat.
   const fetchedBotA = await invoke<{ groupId?: string }>('bots.get', { id: botA.id });
@@ -166,7 +168,10 @@ test('P0-A: BOT groups CRUD, unified BOT + GroupChat assignment, safe delete & l
     name: 'Core Engineering',
   });
   const listed = await invoke<BotGroup[]>('botGroups.list');
-  deepEqual(listed.map((g) => g.name), ['Personal', 'Core Engineering']);
+  deepEqual(
+    listed.map((g) => g.name),
+    ['Personal', 'Core Engineering'],
+  );
 
   // Deleting a group preserves all members and moves them cleanly to Ungrouped.
   await invoke('botGroups.delete', { id: renamed.id, expectedVersion: renamed.version });
@@ -293,7 +298,10 @@ test('P0-B: Group routing, parallel sibling hiding, incremental delta, NO_REPLY,
 
   const preparedB = await complete(runB, 'SECURITY_CRITIQUE_ROUND2');
   const userPromptB = preparedB.messages[1]!.content;
-  ok(!userPromptB.includes('SECRET_ARCHITECT_CRITIQUE_ROUND2'), 'Sibling answer must be hidden within same parallel round');
+  ok(
+    !userPromptB.includes('SECRET_ARCHITECT_CRITIQUE_ROUND2'),
+    'Sibling answer must be hidden within same parallel round',
+  );
   ok(userPromptB.includes('independently in parallel'));
 
   // 3) Next round replying directly to B: B now receives A's round-2 reply via incremental Delta!
@@ -452,7 +460,10 @@ test('M18 ACL & Remote Gateway: hides empty groups, blocks Confused Deputy & enf
   equal(momGroupsRes.ok, true);
   if (momGroupsRes.ok) {
     const groups = momGroupsRes.value as BotGroup[];
-    deepEqual(groups.map((g) => g.id), [grpFamily.id]);
+    deepEqual(
+      groups.map((g) => g.id),
+      [grpFamily.id],
+    );
     ok(!groups.some((g) => g.id === grpSecret.id));
   }
 
@@ -511,8 +522,14 @@ test('M18 ACL & Remote Gateway: hides empty groups, blocks Confused Deputy & enf
       groupChats: GroupChat[];
       sidebarPrefs: SidebarPreferences;
     };
-    deepEqual(snap.botGroups.map((g) => g.id), [grpFamily.id]);
-    deepEqual(snap.groupChats.map((g) => g.id), [mixedGroupChat.id]);
+    deepEqual(
+      snap.botGroups.map((g) => g.id),
+      [grpFamily.id],
+    );
+    deepEqual(
+      snap.groupChats.map((g) => g.id),
+      [mixedGroupChat.id],
+    );
     equal(snap.sidebarPrefs.id, mom.id);
   }
 });

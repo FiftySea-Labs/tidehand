@@ -39,7 +39,7 @@ function isAutostartDesktopEnabled(contents: string): boolean {
 
 function formatDesktopExec(executablePath: string): string {
   if (/[\r\n]/.test(executablePath)) throw new Error('INVALID_EXECUTABLE_PATH');
-  const escaped = executablePath.replace(/["`$\\]/g, ch => `\\${ch}`);
+  const escaped = executablePath.replace(/["`$\\]/g, (ch) => `\\${ch}`);
   return `"${escaped}"`.replace(/\\/g, '\\\\').replace(/%/g, '%%');
 }
 
@@ -54,9 +54,8 @@ export function createLoginItemService(options: LoginItemServiceOptions) {
   const appName = options.appName ?? 'TideHand';
 
   function linuxDesktopFilePath(): string {
-    const base = options.xdgConfigHome && isAbsolute(options.xdgConfigHome)
-      ? options.xdgConfigHome
-      : join(homedir(), '.config');
+    const base =
+      options.xdgConfigHome && isAbsolute(options.xdgConfigHome) ? options.xdgConfigHome : join(homedir(), '.config');
     return join(base, 'autostart', 'tidehand.desktop');
   }
 

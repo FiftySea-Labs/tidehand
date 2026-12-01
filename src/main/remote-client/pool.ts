@@ -14,11 +14,7 @@ import {
   type WorkspaceFrameDocument,
 } from '@tidehand/remote-protocol';
 import { nodeCompressionProvider, nodeCryptoProvider } from '@tidehand/remote-protocol/node';
-import {
-  createRelayProxyAgent,
-  resolveSystemProxyForUrl,
-  type RelayProxyMode,
-} from '../remote/proxy-agent';
+import { createRelayProxyAgent, resolveSystemProxyForUrl, type RelayProxyMode } from '../remote/proxy-agent';
 import {
   connectPairedHost,
   createMultiHostPool,
@@ -28,7 +24,6 @@ import {
   type ConnectedHostSession,
   type HostPoolConnectionHandle,
   type HostPoolProfile,
-  type PairedHostCredential,
   type RemoteAttentionSummary,
   type WebSocketFactory,
   type WebSocketLike,
@@ -41,11 +36,7 @@ import {
   type DiscoveredLanHost,
   type MdnsLanBrowser,
 } from './mdns-browser';
-import type {
-  DesktopRemoteClientStorage,
-  RemoteStartupTarget,
-  StoredRemoteHostIndexEntry,
-} from './storage';
+import type { DesktopRemoteClientStorage, RemoteStartupTarget, StoredRemoteHostIndexEntry } from './storage';
 
 export interface RemoteHostPublicEntry {
   hostId: string;
@@ -105,7 +96,10 @@ export interface DesktopRemoteClientPoolOptions {
   responsivenessProbeTimeoutMs?: number;
   onChange?: () => void;
   onActiveHostOnline?: (hostId: string) => void;
-  onRemoteTopicEvent?: (hostId: string, event: { topic: RemoteTopic; seq: number; type: string; payload: Record<string, unknown> }) => void;
+  onRemoteTopicEvent?: (
+    hostId: string,
+    event: { topic: RemoteTopic; seq: number; type: string; payload: Record<string, unknown> },
+  ) => void;
   onHostRevoked?: (hostId: string) => void;
   now?: () => number;
 }
@@ -143,8 +137,7 @@ export function createNodeWebSocketFactory(factoryOptions?: NodeWebSocketFactory
     }
 
     const proxyMode = factoryOptions?.getProxyMode?.() ?? 'direct';
-    const shouldResolveProxy =
-      !bypassProxy && (proxyMode === 'system' || (proxyMode === 'auto' && autoUseSystemProxy));
+    const shouldResolveProxy = !bypassProxy && (proxyMode === 'system' || (proxyMode === 'auto' && autoUseSystemProxy));
 
     let ws: WebSocket | undefined;
     let closedBeforeAttach = false;
@@ -342,7 +335,11 @@ export function createDesktopRemoteClientPool(options: DesktopRemoteClientPoolOp
     }
 
     const offTopic = session.rpc.onTopicEvent((event) => {
-      if (event.type === 'acl.updated' && event.payload.effectiveAcl && typeof event.payload.effectiveAcl === 'object') {
+      if (
+        event.type === 'acl.updated' &&
+        event.payload.effectiveAcl &&
+        typeof event.payload.effectiveAcl === 'object'
+      ) {
         const nextAcl = event.payload.effectiveAcl as EffectiveAclView;
         aclByHost.set(hostId, nextAcl);
         const entry = indexByHost.get(hostId);
@@ -420,11 +417,7 @@ export function createDesktopRemoteClientPool(options: DesktopRemoteClientPoolOp
     return handle;
   }
 
-  async function saveSkeletonFromLists(
-    hostId: string,
-    bots: unknown,
-    flows: unknown,
-  ): Promise<void> {
+  async function saveSkeletonFromLists(hostId: string, bots: unknown, flows: unknown): Promise<void> {
     const botSkeletons: CachedBotSkeleton[] = Array.isArray(bots)
       ? (bots as Array<Record<string, unknown>>)
           .filter((b) => typeof b.id === 'string' && typeof b.name === 'string')
@@ -480,7 +473,11 @@ export function createDesktopRemoteClientPool(options: DesktopRemoteClientPoolOp
         const attentions = Array.isArray(snapshot.attentions) ? (snapshot.attentions as RemoteAttentionSummary[]) : [];
         pool.updateHostAttentions(hostId, attentions);
         if (snapshot.hostSummary && typeof snapshot.hostSummary === 'object') {
-          const hs = snapshot.hostSummary as { hostVersion?: unknown; hostCommit?: unknown; effectiveAcl?: EffectiveAclView };
+          const hs = snapshot.hostSummary as {
+            hostVersion?: unknown;
+            hostCommit?: unknown;
+            effectiveAcl?: EffectiveAclView;
+          };
           if (hs.effectiveAcl) aclByHost.set(hostId, hs.effectiveAcl);
           const prevBuild = buildInfoByHost.get(hostId);
           buildInfoByHost.set(hostId, {
@@ -616,8 +613,7 @@ export function createDesktopRemoteClientPool(options: DesktopRemoteClientPoolOp
         const prevOverlay = cred.overlayHints ?? [];
         const nextOverlay = session.ready.overlayHints;
         const changed =
-          prevOverlay.length !== nextOverlay.length ||
-          prevOverlay.some((item, idx) => item !== nextOverlay[idx]);
+          prevOverlay.length !== nextOverlay.length || prevOverlay.some((item, idx) => item !== nextOverlay[idx]);
         if (changed) {
           void options.storage.saveCredential({ ...cred, overlayHints: [...nextOverlay] }).catch(() => {});
         }
@@ -823,7 +819,9 @@ export function createDesktopRemoteClientPool(options: DesktopRemoteClientPoolOp
     sessions.clear();
   }
 
-  async function selectHost(targetHostId: string | 'local'): Promise<{ activeHostId: string | 'local'; reusedConnection: boolean }> {
+  async function selectHost(
+    targetHostId: string | 'local',
+  ): Promise<{ activeHostId: string | 'local'; reusedConnection: boolean }> {
     if (targetHostId === 'local') {
       const prevHostId = activeHostId;
       activeHostId = 'local';
@@ -1024,7 +1022,8 @@ export function createDesktopRemoteClientPool(options: DesktopRemoteClientPoolOp
     const data = cached.data;
     if (action === 'attention.list' && Array.isArray(data.attentions)) return { hit: true, value: data.attentions };
     if (action === 'botGroups.list' && Array.isArray(data.botGroups)) return { hit: true, value: data.botGroups };
-    if (action === 'sidebarPrefs.get' && data.sidebarPrefs !== undefined) return { hit: true, value: data.sidebarPrefs };
+    if (action === 'sidebarPrefs.get' && data.sidebarPrefs !== undefined)
+      return { hit: true, value: data.sidebarPrefs };
     if (action === 'groupChats.list' && Array.isArray(data.groupChats)) return { hit: true, value: data.groupChats };
     return { hit: false };
   }
@@ -1074,13 +1073,23 @@ export function createDesktopRemoteClientPool(options: DesktopRemoteClientPoolOp
     if (warm.hit) {
       return warm.value as T;
     }
-    if (!action.endsWith('.list') && !action.endsWith('.get') && !action.endsWith('.page') && action !== 'remote.hostSummary') {
+    if (
+      !action.endsWith('.list') &&
+      !action.endsWith('.get') &&
+      !action.endsWith('.page') &&
+      action !== 'remote.hostSummary'
+    ) {
       warmSnapshotByHost.delete(hostId);
     }
     const result = await session.rpc.invoke<T>(action, input);
 
     // Opportunistically update offline read-only skeleton cache for key reads.
-    if (action === 'bots.list' || action === 'flows.list' || action === 'conversations.list' || action === 'conversations.page') {
+    if (
+      action === 'bots.list' ||
+      action === 'flows.list' ||
+      action === 'conversations.list' ||
+      action === 'conversations.page'
+    ) {
       void updateOfflineCacheSlice(hostId, action, input, result);
     }
     return result;
@@ -1114,7 +1123,12 @@ export function createDesktopRemoteClientPool(options: DesktopRemoteClientPoolOp
             ...(typeof t.updatedAt === 'number' ? { updatedAt: t.updatedAt } : {}),
           }));
         await options.storage.workspaceCache.saveSkeleton(hostId, { flows });
-      } else if (action === 'conversations.page' && typeof input.sessionId === 'string' && result && typeof result === 'object') {
+      } else if (
+        action === 'conversations.page' &&
+        typeof input.sessionId === 'string' &&
+        result &&
+        typeof result === 'object'
+      ) {
         const items = (result as { items?: unknown }).items;
         if (Array.isArray(items)) {
           const messages = (items as Array<Record<string, unknown>>)
@@ -1154,8 +1168,7 @@ export function createDesktopRemoteClientPool(options: DesktopRemoteClientPoolOp
         if (fp) fpToHostId.set(fp, entry.hostId);
         const snap = snapById.get(entry.hostId);
         const connectionState: ConnectionState = snap?.connectionState ?? { kind: 'host_offline', reason: 'offline' };
-        const route: TransportMode | undefined =
-          connectionState.kind === 'online' ? connectionState.route : undefined;
+        const route: TransportMode | undefined = connectionState.kind === 'online' ? connectionState.route : undefined;
         return {
           hostId: entry.hostId,
           alias: entry.alias,
@@ -1172,8 +1185,12 @@ export function createDesktopRemoteClientPool(options: DesktopRemoteClientPoolOp
           subscriptionMode: snap?.subscriptionMode ?? 'disconnected',
           pendingAttentionCount: snap?.pendingAttentionCount ?? 0,
           effectiveAcl: aclByHost.get(entry.hostId),
-          ...(buildInfoByHost.get(entry.hostId)?.hostVersion ? { hostVersion: buildInfoByHost.get(entry.hostId)!.hostVersion } : {}),
-          ...(buildInfoByHost.get(entry.hostId)?.hostCommit ? { hostCommit: buildInfoByHost.get(entry.hostId)!.hostCommit } : {}),
+          ...(buildInfoByHost.get(entry.hostId)?.hostVersion
+            ? { hostVersion: buildInfoByHost.get(entry.hostId)!.hostVersion }
+            : {}),
+          ...(buildInfoByHost.get(entry.hostId)?.hostCommit
+            ? { hostCommit: buildInfoByHost.get(entry.hostId)!.hostCommit }
+            : {}),
         };
       });
 

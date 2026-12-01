@@ -48,15 +48,15 @@ docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
 
 ## Environment Variables
 
-| Variable | Default | Description |
-| --- | --- | --- |
-| `TIDEHAND_RELAY_IMAGE` | `tidehand/tidehand-relay:latest` | Docker Hub image reference (pin a semver tag like `:v0.1.0` in production) |
-| `TIDEHAND_RELAY_BIND_ADDR` | `127.0.0.1` | Host bind address for port `8443` (set `0.0.0.0` only if terminating TLS directly) |
-| `TIDEHAND_RELAY_HOST_PORT` | `8443` | Host port mapped to container port `8443` |
-| `TIDEHAND_RELAY_HOST` | `0.0.0.0` | Listen address inside the container |
-| `TIDEHAND_RELAY_PORT` | `8443` | Listen port inside the container |
-| `TIDEHAND_RELAY_DATA_DIR` | `/data` | Persistent state directory (`config.json`, `peers.json`) |
-| `RELAY_DOMAIN` | *(required for `--profile tls`)* | Public HTTPS domain served by the optional Caddy container |
+| Variable                   | Default                          | Description                                                                        |
+| -------------------------- | -------------------------------- | ---------------------------------------------------------------------------------- |
+| `TIDEHAND_RELAY_IMAGE`     | `tidehand/tidehand-relay:latest` | Docker Hub image reference (pin a semver tag like `:v0.1.0` in production)         |
+| `TIDEHAND_RELAY_BIND_ADDR` | `127.0.0.1`                      | Host bind address for port `8443` (set `0.0.0.0` only if terminating TLS directly) |
+| `TIDEHAND_RELAY_HOST_PORT` | `8443`                           | Host port mapped to container port `8443`                                          |
+| `TIDEHAND_RELAY_HOST`      | `0.0.0.0`                        | Listen address inside the container                                                |
+| `TIDEHAND_RELAY_PORT`      | `8443`                           | Listen port inside the container                                                   |
+| `TIDEHAND_RELAY_DATA_DIR`  | `/data`                          | Persistent state directory (`config.json`, `peers.json`)                           |
+| `RELAY_DOMAIN`             | _(required for `--profile tls`)_ | Public HTTPS domain served by the optional Caddy container                         |
 
 ## Standalone Node CLI
 

@@ -10,12 +10,7 @@ const APNS_REQUEST_TIMEOUT_MS = 5_000;
 const APNS_MAX_COLLAPSE_ID_BYTES = 64;
 
 const APNS_TOKEN_HEX_RE = /^(?:[0-9a-fA-F]{2}){16,256}$/;
-const GONE_REASONS = new Set([
-  'BadDeviceToken',
-  'DeviceTokenNotForTopic',
-  'ExpiredToken',
-  'Unregistered',
-]);
+const GONE_REASONS = new Set(['BadDeviceToken', 'DeviceTokenNotForTopic', 'ExpiredToken', 'Unregistered']);
 
 export interface ApnsConfig {
   privateKeyPem: string;
@@ -32,8 +27,7 @@ export function readApnsConfig(env: Env): ApnsConfig | null {
   const teamId = env.APNS_TEAM_ID?.trim() ?? '';
   const topic = env.APNS_TOPIC?.trim() || 'com.fiftysea.tidehand.mobile';
   if (!privateKeyPem || !keyId || !teamId || !topic) return null;
-  const defaultEnvironment: ApnsEnvironment =
-    env.APNS_DEFAULT_ENV === 'development' ? 'development' : 'production';
+  const defaultEnvironment: ApnsEnvironment = env.APNS_DEFAULT_ENV === 'development' ? 'development' : 'production';
   return {
     privateKeyPem,
     keyId,

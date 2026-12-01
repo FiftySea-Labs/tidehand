@@ -31,31 +31,59 @@ export function BotWorkspace(props: { bot: ExampleBot; panel: WorkspacePanel; sc
     queueMicrotask(() => draft.focus());
   }
 
-  const atTime = () => language() === 'zh-CN' ? props.bot.time : `${props.bot.time} AM`;
+  const atTime = () => (language() === 'zh-CN' ? props.bot.time : `${props.bot.time} AM`);
 
   return (
     <>
-      <WorkspaceLayout panel={props.panel} name={t(props.bot.name)} inspectorLabel={t('details')} mark={<Avatar bot={props.bot} size="small" />}
-        actions={<>
-          <button class="icon-button outlined" type="button" popovertarget="bot-conversations"
-            aria-label={t('conversations')} title={t('conversations')}><Icon name="more" /></button>
-          <div ref={conversationMenu} class="action-popover conversation-menu" id="bot-conversations" popover="auto">
-            <button type="button" class="nav-link" aria-current={!draftConversation() ? 'true' : undefined} onClick={() => showConversation(false)}>
-              <Icon name="chat" /><span>{t(props.bot.title)}</span>
+      <WorkspaceLayout
+        panel={props.panel}
+        name={t(props.bot.name)}
+        inspectorLabel={t('details')}
+        mark={<Avatar bot={props.bot} size="small" />}
+        actions={
+          <>
+            <button
+              class="icon-button outlined"
+              type="button"
+              popovertarget="bot-conversations"
+              aria-label={t('conversations')}
+              title={t('conversations')}
+            >
+              <Icon name="more" />
             </button>
-            <button type="button" class="nav-link" aria-current={draftConversation() ? 'true' : undefined} onClick={() => showConversation(true)}>
-              <Icon name="plus" /><span>{t(draftConversation() ? 'draftConversation' : 'newConversation')}</span>
-            </button>
-          </div>
-        </>}
+            <div ref={conversationMenu} class="action-popover conversation-menu" id="bot-conversations" popover="auto">
+              <button
+                type="button"
+                class="nav-link"
+                aria-current={!draftConversation() ? 'true' : undefined}
+                onClick={() => showConversation(false)}
+              >
+                <Icon name="chat" />
+                <span>{t(props.bot.title)}</span>
+              </button>
+              <button
+                type="button"
+                class="nav-link"
+                aria-current={draftConversation() ? 'true' : undefined}
+                onClick={() => showConversation(true)}
+              >
+                <Icon name="plus" />
+                <span>{t(draftConversation() ? 'draftConversation' : 'newConversation')}</span>
+              </button>
+            </div>
+          </>
+        }
         inspector={<BotDetails bot={props.bot} schedules={props.schedules} />}
-        footer={<div class="composer-wrap">
-          <div class="composer">
-            <IconButton icon="plus" label={t('attachments')} onClick={() => setDialog('attachments')} />
-            <textarea ref={draft} rows={1} aria-label={t('message')} placeholder={t('message')} />
-            <IconButton class="send-button" icon="send" label={t('send')} disabled />
+        footer={
+          <div class="composer-wrap">
+            <div class="composer">
+              <IconButton icon="plus" label={t('attachments')} onClick={() => setDialog('attachments')} />
+              <textarea ref={draft} rows={1} aria-label={t('message')} placeholder={t('message')} />
+              <IconButton class="send-button" icon="send" label={t('send')} disabled />
+            </div>
           </div>
-        </div>}>
+        }
+      >
         <Show when={!draftConversation()} fallback={<Empty icon="chat" label={t('noConversation')} />}>
           <div class="transcript">
             <div class="message-date">{t('today')}</div>
@@ -66,20 +94,36 @@ export function BotWorkspace(props: { bot: ExampleBot; panel: WorkspacePanel; sc
             <article class="message-bot">
               <Avatar bot={props.bot} size="small" />
               <div class="message-copy">
-                <div class="message-author"><strong>{t(props.bot.name)}</strong><time>{atTime()}</time></div>
+                <div class="message-author">
+                  <strong>{t(props.bot.name)}</strong>
+                  <time>{atTime()}</time>
+                </div>
                 <p>{t(props.bot.reply)}</p>
                 <Show when={props.bot.id === 'harbor'}>
                   <section class="plan">
                     <h2>{t('planTitle')}</h2>
                     <ul>
-                      <For each={plan}>{([item, day]) => (
-                        <li><span class="plan-item"><span class="plan-check" aria-hidden="true" />{t(item)}</span><span>{t(day)}</span></li>
-                      )}</For>
+                      <For each={plan}>
+                        {([item, day]) => (
+                          <li>
+                            <span class="plan-item">
+                              <span class="plan-check" aria-hidden="true" />
+                              {t(item)}
+                            </span>
+                            <span>{t(day)}</span>
+                          </li>
+                        )}
+                      </For>
                     </ul>
                   </section>
                   <button class="file-link" type="button" onClick={() => setDialog('artifact')}>
-                    <span class="file-mark"><Icon name="file" /></span>
-                    <span class="entry-copy"><strong>{t('briefFile')}</strong><span>{t('markdown')}</span></span>
+                    <span class="file-mark">
+                      <Icon name="file" />
+                    </span>
+                    <span class="entry-copy">
+                      <strong>{t('briefFile')}</strong>
+                      <span>{t('markdown')}</span>
+                    </span>
                     <Icon name="next" />
                   </button>
                 </Show>
@@ -93,7 +137,9 @@ export function BotWorkspace(props: { bot: ExampleBot; panel: WorkspacePanel; sc
           <div class="artifact-copy">
             <p class="preview-label">{t('exampleOutput')}</p>
             <h2>{t('brief')}</h2>
-            <ul><For each={plan}>{([item]) => <li>{t(item)}</li>}</For></ul>
+            <ul>
+              <For each={plan}>{([item]) => <li>{t(item)}</li>}</For>
+            </ul>
           </div>
         </Modal>
       </Show>

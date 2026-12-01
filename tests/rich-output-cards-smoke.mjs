@@ -9,7 +9,7 @@ import { compileInteractiveCard } from '../src/main/domains/interactive-card';
 const executable = resolve(
   process.env.TIDEHAND_APP_EXECUTABLE ?? 'out/TideHand-darwin-arm64/TideHand.app/Contents/MacOS/TideHand',
 );
-const evidence = process.env.TIDEHAND_EVIDENCE ?? await mkdtemp(join(tmpdir(), 'tidehand-rich-cards-evidence-'));
+const evidence = process.env.TIDEHAND_EVIDENCE ?? (await mkdtemp(join(tmpdir(), 'tidehand-rich-cards-evidence-')));
 const profile = await mkdtemp(join(tmpdir(), 'tidehand-rich-cards-profile-'));
 await mkdir(evidence, { recursive: true });
 
@@ -26,7 +26,7 @@ try {
   });
   const page = await desktop.firstWindow();
   page.setDefaultTimeout(15_000);
-  page.on('pageerror', err => errors.push(err.message));
+  page.on('pageerror', (err) => errors.push(err.message));
   await page.waitForFunction(() => !!window.tidehand?.invoke);
 
   const invoke = async (action, input = {}) => {
@@ -34,13 +34,17 @@ try {
     assert.equal(res.ok, true, `${action}: ${JSON.stringify(res)}`);
     return res.value;
   };
-  const go = async (path) => page.evaluate((p) => { location.hash = '/' + p; }, path);
-  const setLanguage = async (language) => page.evaluate((lang) => {
-    const existing = JSON.parse(localStorage.getItem('tidehand.preferences') || '{}');
-    localStorage.setItem('tidehand.preferences', JSON.stringify({ ...existing, language: lang }));
-    document.documentElement.lang = lang;
-    window.tidehand.setPresentation(lang, existing.theme || 'light');
-  }, language);
+  const go = async (path) =>
+    page.evaluate((p) => {
+      location.hash = '/' + p;
+    }, path);
+  const setLanguage = async (language) =>
+    page.evaluate((lang) => {
+      const existing = JSON.parse(localStorage.getItem('tidehand.preferences') || '{}');
+      localStorage.setItem('tidehand.preferences', JSON.stringify({ ...existing, language: lang }));
+      document.documentElement.lang = lang;
+      window.tidehand.setPresentation(lang, existing.theme || 'light');
+    }, language);
   const setThemeMode = async (mode) => {
     await invoke('appearance.update', { mode });
     const target = mode === 'dark' ? 'dark' : 'light';
@@ -156,7 +160,11 @@ try {
   const db = new DatabaseSync(join(profile, 'workspace', 'workspace.sqlite'));
   const now = Date.now();
   const putRecord = (scope, id, body) => {
-    db.prepare('INSERT OR REPLACE INTO records (scope, id, body) VALUES (?, ?, ?)').run(scope, id, JSON.stringify(body));
+    db.prepare('INSERT OR REPLACE INTO records (scope, id, body) VALUES (?, ?, ?)').run(
+      scope,
+      id,
+      JSON.stringify(body),
+    );
   };
 
   putRecord('messages', 'msg-rc-u1', {
@@ -250,8 +258,8 @@ try {
 
   // Wait for user message echo `[A2UI Action] deploy (...)` to appear in conversation.
   await page.waitForFunction(() => {
-    const texts = [...document.querySelectorAll('.message-user')].map(el => el.textContent || '');
-    return texts.some(t => t.includes('[A2UI Action]') && t.includes('v2.4.0') && t.includes('prod'));
+    const texts = [...document.querySelectorAll('.message-user')].map((el) => el.textContent || '');
+    return texts.some((t) => t.includes('[A2UI Action]') && t.includes('v2.4.0') && t.includes('prod'));
   });
   // Verify submitted card retains the exact submitted choices and input values after refreshHostViews().
   await page.waitForTimeout(300);
@@ -265,8 +273,8 @@ try {
 
   // Verify submittedAction persisted in host SQLite store.
   const pageData = await invoke('conversations.page', { botId: bot.id, sessionId: session.id, limit: 20 });
-  const persistedAssistant = pageData.items.find(m => m.id === 'msg-rc-a1');
-  const persistedCard = persistedAssistant?.uiBlocks?.find(b => b.id === compiledFormCard.block.id);
+  const persistedAssistant = pageData.items.find((m) => m.id === 'msg-rc-a1');
+  const persistedCard = persistedAssistant?.uiBlocks?.find((b) => b.id === compiledFormCard.block.id);
   assert.equal(persistedCard?.submittedAction?.name, 'deploy');
 
   // 3. Seed an unsubmitted confirmation card in a second message and inspect Stone Dark mode.
@@ -295,7 +303,10 @@ try {
   await page.locator('.a2ui-card').last().scrollIntoViewIfNeeded();
 
   // Verify persisted submitted pill AND submitted field values survived full page reload.
-  assert.ok((await page.locator('.a2ui-submitted-pill').count()) >= 1, 'Expected persisted submitted pill after reload');
+  assert.ok(
+    (await page.locator('.a2ui-submitted-pill').count()) >= 1,
+    'Expected persisted submitted pill after reload',
+  );
   assert.equal(await page.locator('.a2ui-card input[type="text"]').first().inputValue(), 'v2.4.0');
   assert.equal(
     await page.locator('.a2ui-choice-chip', { hasText: 'Production 生产' }).getAttribute('aria-pressed'),
@@ -309,16 +320,22 @@ try {
   await shot('03-rich-card-dark-mode.png', [1320, 860]);
 
   assert.deepEqual(errors, [], `Unexpected renderer page errors: ${errors.join('; ')}`);
-  console.log(JSON.stringify({
-    ok: true,
-    evidence,
-    screenshots: [
-      '01-rich-card-light-active.png',
-      '02-rich-card-light-submitted.png',
-      '03-rich-card-dark-mode.png',
-    ],
-    submittedAction: persistedCard?.submittedAction,
-  }, null, 2));
+  console.log(
+    JSON.stringify(
+      {
+        ok: true,
+        evidence,
+        screenshots: [
+          '01-rich-card-light-active.png',
+          '02-rich-card-light-submitted.png',
+          '03-rich-card-dark-mode.png',
+        ],
+        submittedAction: persistedCard?.submittedAction,
+      },
+      null,
+      2,
+    ),
+  );
 } finally {
   if (desktop) await desktop.close().catch(() => {});
 }

@@ -107,9 +107,7 @@ function printStatus(status: HeadlessServerStatus): void {
   console.log(`  Host ID:      ${status.hostId} (fingerprint ${status.fingerprint})`);
   console.log(`  Data Dir:     ${status.dataDir}`);
   console.log(`  Runtime:      Node ${status.nodeVersion} (${status.platform}/${status.arch})`);
-  console.log(
-    `  Direct Port:  ${status.listen.listening ? `listening on :${status.listen.port}` : 'stopped'}`,
-  );
+  console.log(`  Direct Port:  ${status.listen.listening ? `listening on :${status.listen.port}` : 'stopped'}`);
   console.log(
     `  Direct URLs:  ${status.direct.endpoints.length ? status.direct.endpoints.join(', ') : '(none configured)'}`,
   );
@@ -263,7 +261,10 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
 
     const trustedProxiesStr = flagString(flags, 'trusted-proxies');
     const trustedProxyCidrs = trustedProxiesStr
-      ? trustedProxiesStr.split(',').map((s) => s.trim()).filter(Boolean)
+      ? trustedProxiesStr
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean)
       : undefined;
 
     const handle = await startHeadlessServer({
@@ -408,17 +409,12 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
       return 1;
     }
     const endpoints = positionals.slice(2).filter((s) => s.trim().length > 0);
-    const updated = await callControlSocket<HeadlessServerStatus>(
-      socketPath,
-      'POST',
-      '/v1/direct/configure',
-      {
-        ...(endpoints.length > 0 ? { customDirectEndpoints: endpoints, allowOverlayDirect: true } : {}),
-        ...(flagString(flags, 'relay-mode') ? { relayMode: flagString(flags, 'relay-mode') } : {}),
-        ...(flagString(flags, 'relay-url') ? { customRelayUrl: flagString(flags, 'relay-url') } : {}),
-        ...(flagString(flags, 'push-mode') ? { pushDeliveryMode: flagString(flags, 'push-mode') } : {}),
-      },
-    );
+    const updated = await callControlSocket<HeadlessServerStatus>(socketPath, 'POST', '/v1/direct/configure', {
+      ...(endpoints.length > 0 ? { customDirectEndpoints: endpoints, allowOverlayDirect: true } : {}),
+      ...(flagString(flags, 'relay-mode') ? { relayMode: flagString(flags, 'relay-mode') } : {}),
+      ...(flagString(flags, 'relay-url') ? { customRelayUrl: flagString(flags, 'relay-url') } : {}),
+      ...(flagString(flags, 'push-mode') ? { pushDeliveryMode: flagString(flags, 'push-mode') } : {}),
+    });
     printStatus(updated);
     return 0;
   }

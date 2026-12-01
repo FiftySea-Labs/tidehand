@@ -19,7 +19,11 @@ import { parseAapt2Badging, parseApksignerCertDigests } from '../../../scripts/a
 import { routeRequest, type CacheLike, type UpdateBucket, type UpdateObject } from './index';
 import { POLICY_OBJECT_KEY, rolloutBucket } from './protocol';
 
-function createMemoryR2AndStore(): { bucket: UpdateBucket; store: OtaObjectStore; raw: Map<string, { bytes: Buffer; contentType: string }> } {
+function createMemoryR2AndStore(): {
+  bucket: UpdateBucket;
+  store: OtaObjectStore;
+  raw: Map<string, { bytes: Buffer; contentType: string }>;
+} {
   const raw = new Map<string, { bytes: Buffer; contentType: string }>();
   const store: OtaObjectStore = {
     async getText(key) {
@@ -179,10 +183,9 @@ test('AC-UPD-4 & AC-UPD-5: offline RSA-signed OTA publish, Worker manifest verif
 
     // Fetch immutable asset with 1-year cache header.
     const assetHash = published.assetHashes[0]!;
-    const assetRes = await routeRequest(
-      new Request(`https://updates.tidehand.app/assets/${assetHash}`),
-      { UPDATES: bucket },
-    );
+    const assetRes = await routeRequest(new Request(`https://updates.tidehand.app/assets/${assetHash}`), {
+      UPDATES: bucket,
+    });
     equal(assetRes.status, 200);
     equal(assetRes.headers.get('cache-control'), 'public, max-age=31536000, immutable');
     equal(await assetRes.text(), 'console.log("tidehand-ota-v1");');
@@ -276,10 +279,9 @@ test('AC-UPD-4 & AC-UPD-5: offline RSA-signed OTA publish, Worker manifest verif
     const policyRes = await routeRequest(new Request('https://updates.tidehand.app/policy.json'), { UPDATES: bucket });
     equal(policyRes.status, 200);
     equal(policyRes.headers.get('cache-control'), 'public, max-age=300');
-    const postRes = await routeRequest(
-      new Request('https://updates.tidehand.app/manifest', { method: 'POST' }),
-      { UPDATES: bucket },
-    );
+    const postRes = await routeRequest(new Request('https://updates.tidehand.app/manifest', { method: 'POST' }), {
+      UPDATES: bucket,
+    });
     equal(postRes.status, 405);
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -297,11 +299,13 @@ test('AC-UPD-7: Android APK release parsers extract package identity and signing
   });
 
   const digest = 'a'.repeat(64);
-  const certs = parseApksignerCertDigests([
-    'Signer #1 certificate DN: CN=TideHand',
-    `Signer #1 certificate SHA-256 digest: ${digest}`,
-    `Source Stamp Signer certificate SHA-256 digest: ${'b'.repeat(64)}`,
-  ].join('\n'));
+  const certs = parseApksignerCertDigests(
+    [
+      'Signer #1 certificate DN: CN=TideHand',
+      `Signer #1 certificate SHA-256 digest: ${digest}`,
+      `Source Stamp Signer certificate SHA-256 digest: ${'b'.repeat(64)}`,
+    ].join('\n'),
+  );
   deepEqual(certs, [digest]);
 });
 

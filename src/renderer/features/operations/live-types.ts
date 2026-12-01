@@ -38,7 +38,10 @@ export interface Occurrence {
   runStatus?: string;
 }
 
-export interface ScheduleListResult { rules: Schedule[]; occurrences: Occurrence[] }
+export interface ScheduleListResult {
+  rules: Schedule[];
+  occurrences: Occurrence[];
+}
 
 export interface AttentionItem {
   id: string;

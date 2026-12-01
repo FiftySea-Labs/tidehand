@@ -18,25 +18,77 @@ const workspaceRoot = join(userData, 'workspace');
 const store = openWorkspace(workspaceRoot);
 const now = Date.now();
 
-store.put('bots', { id: 'bot-harbor', name: 'Harbor', role: 'Project planning', archived: false, version: 1, createdAt: now - 30 * 86_400_000 });
-store.put('bots', { id: 'bot-atlas', name: 'Atlas', role: 'Deep research', archived: false, version: 1, createdAt: now - 25 * 86_400_000 });
-store.put('flows', { id: 'task-brief', name: 'Weekly Brief', goal: 'Compile weekly brief', archived: false, version: 1, createdAt: now - 20 * 86_400_000 });
-store.put('bot_sessions', { id: 'sess-harbor-1', botId: 'bot-harbor', title: 'Q4 roadmap', createdAt: now - 86_400_000, updatedAt: now });
+store.put('bots', {
+  id: 'bot-harbor',
+  name: 'Harbor',
+  role: 'Project planning',
+  archived: false,
+  version: 1,
+  createdAt: now - 30 * 86_400_000,
+});
+store.put('bots', {
+  id: 'bot-atlas',
+  name: 'Atlas',
+  role: 'Deep research',
+  archived: false,
+  version: 1,
+  createdAt: now - 25 * 86_400_000,
+});
+store.put('flows', {
+  id: 'task-brief',
+  name: 'Weekly Brief',
+  goal: 'Compile weekly brief',
+  archived: false,
+  version: 1,
+  createdAt: now - 20 * 86_400_000,
+});
+store.put('bot_sessions', {
+  id: 'sess-harbor-1',
+  botId: 'bot-harbor',
+  title: 'Q4 roadmap',
+  createdAt: now - 86_400_000,
+  updatedAt: now,
+});
 
 const codexConn = {
-  id: 'conn-codex', version: 1, name: 'Codex Pro', kind: 'codex', enabled: true, identityEpoch: 1,
-  authMode: 'subscription', accountLabel: 'user@example.com',
-  configStatus: 'passed', catalogStatus: 'passed', authStatus: 'passed',
+  id: 'conn-codex',
+  version: 1,
+  name: 'Codex Pro',
+  kind: 'codex',
+  enabled: true,
+  identityEpoch: 1,
+  authMode: 'subscription',
+  accountLabel: 'user@example.com',
+  configStatus: 'passed',
+  catalogStatus: 'passed',
+  authStatus: 'passed',
 };
 const orConn = {
-  id: 'conn-or', version: 1, name: 'OpenRouter', kind: 'pi', presetId: 'openrouter', authMode: 'api-key',
-  baseUrl: 'https://openrouter.ai/api/v1', enabled: true, identityEpoch: 1,
-  configStatus: 'passed', catalogStatus: 'passed', authStatus: 'passed',
+  id: 'conn-or',
+  version: 1,
+  name: 'OpenRouter',
+  kind: 'pi',
+  presetId: 'openrouter',
+  authMode: 'api-key',
+  baseUrl: 'https://openrouter.ai/api/v1',
+  enabled: true,
+  identityEpoch: 1,
+  configStatus: 'passed',
+  catalogStatus: 'passed',
+  authStatus: 'passed',
 };
 const ollamaConn = {
-  id: 'conn-ollama', version: 1, name: 'Ollama Local', kind: 'pi', presetId: 'ollama',
-  baseUrl: 'http://127.0.0.1:11434/v1', enabled: true, identityEpoch: 1,
-  configStatus: 'passed', catalogStatus: 'passed', authStatus: 'passed',
+  id: 'conn-ollama',
+  version: 1,
+  name: 'Ollama Local',
+  kind: 'pi',
+  presetId: 'ollama',
+  baseUrl: 'http://127.0.0.1:11434/v1',
+  enabled: true,
+  identityEpoch: 1,
+  configStatus: 'passed',
+  catalogStatus: 'passed',
+  authStatus: 'passed',
 };
 store.put(TABLE.connection, codexConn);
 store.put(TABLE.connection, orConn);
@@ -79,13 +131,38 @@ store.transaction(() => {
     const cr1 = 12000 + (d % 3) * 4000;
     const cw1 = 1500;
     insert.run(
-      `run-or-${d}`, baseTs - 3600_000, day, 'bot', 'bot-harbor', 'Harbor', 'sess-harbor-1',
-      'bot_message', d === 7 ? 'failed' : 'succeeded',
-      'conn-or', 'OpenRouter', 'openrouter', 'pi', 'claude-sonnet-5',
-      'route-main', 'Primary Route', 'cheapest', d === 2 ? 'fallback' : 'initial',
-      'api', in1, out1, cr1, cw1, 0, in1 + out1 + cr1 + cw1,
-      'actual_estimate', ((in1 * 2 + out1 * 10 + cr1 * 0.2 + cw1 * 2.5) / 1_000_000), 'catalog_bundled',
-      620 + (d % 4) * 80, 3200 + (d % 3) * 400, 2500, 2,
+      `run-or-${d}`,
+      baseTs - 3600_000,
+      day,
+      'bot',
+      'bot-harbor',
+      'Harbor',
+      'sess-harbor-1',
+      'bot_message',
+      d === 7 ? 'failed' : 'succeeded',
+      'conn-or',
+      'OpenRouter',
+      'openrouter',
+      'pi',
+      'claude-sonnet-5',
+      'route-main',
+      'Primary Route',
+      'cheapest',
+      d === 2 ? 'fallback' : 'initial',
+      'api',
+      in1,
+      out1,
+      cr1,
+      cw1,
+      0,
+      in1 + out1 + cr1 + cw1,
+      'actual_estimate',
+      (in1 * 2 + out1 * 10 + cr1 * 0.2 + cw1 * 2.5) / 1_000_000,
+      'catalog_bundled',
+      620 + (d % 4) * 80,
+      3200 + (d % 3) * 400,
+      2500,
+      2,
     );
     if (d % 2 === 0 || d < 5) {
       const in2 = 6000 + (d % 3) * 1200;
@@ -93,24 +170,74 @@ store.transaction(() => {
       const cr2 = 18000;
       const r2 = 800;
       insert.run(
-        `run-codex-${d}`, baseTs - 1800_000, day, 'flow', 'task-brief', 'Weekly Brief', null,
-        'schedule', 'succeeded',
-        'conn-codex', 'Codex Pro', 'openai', 'codex', 'gpt-5.3-codex',
-        null, null, null, 'initial',
-        'subscription', in2, out2, cr2, 0, r2, in2 + out2 + cr2 + r2,
-        'subscription_value', ((in2 * 1.75 + (out2 + r2) * 14 + cr2 * 0.175) / 1_000_000), 'catalog_bundled',
-        480, 4100, 3600, 1,
+        `run-codex-${d}`,
+        baseTs - 1800_000,
+        day,
+        'flow',
+        'task-brief',
+        'Weekly Brief',
+        null,
+        'schedule',
+        'succeeded',
+        'conn-codex',
+        'Codex Pro',
+        'openai',
+        'codex',
+        'gpt-5.3-codex',
+        null,
+        null,
+        null,
+        'initial',
+        'subscription',
+        in2,
+        out2,
+        cr2,
+        0,
+        r2,
+        in2 + out2 + cr2 + r2,
+        'subscription_value',
+        (in2 * 1.75 + (out2 + r2) * 14 + cr2 * 0.175) / 1_000_000,
+        'catalog_bundled',
+        480,
+        4100,
+        3600,
+        1,
       );
     }
     if (d % 3 === 0) {
       insert.run(
-        `run-local-${d}`, baseTs - 900_000, day, 'bot', 'bot-atlas', 'Atlas', null,
-        'memory_review', 'succeeded',
-        'conn-ollama', 'Ollama Local', 'ollama', 'pi', 'qwen3-32b',
-        null, null, null, 'initial',
-        'local', 3000, 900, 0, 0, 0, 3900,
-        'free', 0, 'none',
-        260, 1800, 1540, 0,
+        `run-local-${d}`,
+        baseTs - 900_000,
+        day,
+        'bot',
+        'bot-atlas',
+        'Atlas',
+        null,
+        'memory_review',
+        'succeeded',
+        'conn-ollama',
+        'Ollama Local',
+        'ollama',
+        'pi',
+        'qwen3-32b',
+        null,
+        null,
+        null,
+        'initial',
+        'local',
+        3000,
+        900,
+        0,
+        0,
+        0,
+        3900,
+        'free',
+        0,
+        'none',
+        260,
+        1800,
+        1540,
+        0,
       );
     }
   }
@@ -173,9 +300,12 @@ const consoleErrors = [];
 
 try {
   const win = await app.firstWindow();
-  win.on('pageerror', err => pageErrors.push(err.message));
-  win.on('console', msg => {
-    if (msg.type() === 'error' && !msg.text().includes("violates the following Content Security Policy directive: \"font-src 'self'\"")) {
+  win.on('pageerror', (err) => pageErrors.push(err.message));
+  win.on('console', (msg) => {
+    if (
+      msg.type() === 'error' &&
+      !msg.text().includes('violates the following Content Security Policy directive: "font-src \'self\'"')
+    ) {
       consoleErrors.push(msg.text());
     }
   });
@@ -185,7 +315,10 @@ try {
   await win.evaluate(async () => {
     const cur = await window.tidehand.invoke('appearance.get');
     const ver = cur.ok ? cur.value.preference.version : 1;
-    await window.tidehand.invoke('appearance.update', { expectedVersion: ver, patch: { mode: 'light', themeId: 'stone' } });
+    await window.tidehand.invoke('appearance.update', {
+      expectedVersion: ver,
+      patch: { mode: 'light', themeId: 'stone' },
+    });
     localStorage.setItem('tidehand.preferences', JSON.stringify({ language: 'en', theme: 'light' }));
     location.hash = '#/settings/usage';
   });
@@ -197,7 +330,8 @@ try {
     const svgShapes = document.querySelectorAll('.usage-recharts-wrap svg path, .usage-recharts-wrap svg rect').length;
     const heatCells = document.querySelectorAll('.usage-heat-cell:not(.empty)').length;
     const heatScroll = document.querySelector('.usage-heatmap-scroll');
-    const alignedRight = !heatScroll || heatScroll.scrollWidth <= heatScroll.clientWidth + 2 || heatScroll.scrollLeft > 0;
+    const alignedRight =
+      !heatScroll || heatScroll.scrollWidth <= heatScroll.clientWidth + 2 || heatScroll.scrollLeft > 0;
     const overflow = document.documentElement.scrollWidth > window.innerWidth + 2;
     return { svgShapes, heatCells, alignedRight, overflow };
   });
@@ -219,7 +353,10 @@ try {
   await win.evaluate(async () => {
     const cur = await window.tidehand.invoke('appearance.get');
     const ver = cur.ok ? cur.value.preference.version : 2;
-    await window.tidehand.invoke('appearance.update', { expectedVersion: ver, patch: { mode: 'dark', themeId: 'stone' } });
+    await window.tidehand.invoke('appearance.update', {
+      expectedVersion: ver,
+      patch: { mode: 'dark', themeId: 'stone' },
+    });
     localStorage.setItem('tidehand.preferences', JSON.stringify({ language: 'zh-CN', theme: 'dark' }));
   });
   await win.reload();
@@ -243,7 +380,9 @@ try {
   await win.screenshot({ path: join(evidenceDir, 'run-detail-usage.png') });
 
   // Narrow 420px check
-  await win.evaluate(() => { location.hash = '#/settings/usage'; });
+  await win.evaluate(() => {
+    location.hash = '#/settings/usage';
+  });
   await win.setViewportSize({ width: 420, height: 840 });
   await win.waitForSelector('.usage-kpi-strip', { timeout: 8_000 });
   await win.waitForTimeout(350);
@@ -257,7 +396,10 @@ try {
   await win.evaluate(async () => {
     const cur = await window.tidehand.invoke('appearance.get');
     const ver = cur.ok ? cur.value.preference.version : 3;
-    await window.tidehand.invoke('appearance.update', { expectedVersion: ver, patch: { mode: 'light', highContrast: true } });
+    await window.tidehand.invoke('appearance.update', {
+      expectedVersion: ver,
+      patch: { mode: 'light', highContrast: true },
+    });
   });
   await win.waitForTimeout(400);
   await win.screenshot({ path: join(evidenceDir, 'usage-high-contrast.png') });

@@ -3,24 +3,14 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import {
-  HostError,
-  type ControlActionRecord,
-  type Data,
-  type Execution,
-  type Models,
-} from '../../shared/host';
+import { HostError, type ControlActionRecord, type Data, type Execution, type Models } from '../../shared/host';
 import { createRuntime } from '../runtime/runs';
 import { openWorkspace } from '../storage/sqlite';
 import { createDomains } from './index';
 import type { RedactedModelSummary } from './settings-tools';
 import { TOOL_CALL_NAME, TOOL_DESCRIBE_NAME, TOOL_SEARCH_NAME } from './tool-registry';
 
-function makeHarness(
-  dir: string,
-  execute: Models['execute'],
-  modelsSummary?: RedactedModelSummary,
-) {
+function makeHarness(dir: string, execute: Models['execute'], modelsSummary?: RedactedModelSummary) {
   const store = openWorkspace(dir);
   const runtime = createRuntime(store);
   const domains = createDomains(store, runtime.runs, undefined, undefined, { root: dir });
@@ -86,7 +76,7 @@ test('P0/P1 deferred tool discovery finds BOT, Skill, Flow, Group, and Delegatio
 
   const harness = makeHarness(dir, async (execution: Execution) => {
     const attemptId = execution.attempt({ source: 'mock:disc' });
-    eagerNames = (execution.prepared.tools ?? []).map(t => t.name);
+    eagerNames = (execution.prepared.tools ?? []).map((t) => t.name);
     eagerBytes = Buffer.byteLength(JSON.stringify(execution.prepared.tools ?? []), 'utf8');
 
     for (const [key, queries] of Object.entries({
@@ -95,16 +85,16 @@ test('P0/P1 deferred tool discovery finds BOT, Skill, Flow, Group, and Delegatio
       flow: ['update_flow', 'list_flow_runs', 'get_flow_run'],
       collab: ['delegate_to_bot', 'manage_bot_group'],
     })) {
-      const res = await execution.callTool(attemptId, `s-${key}`, TOOL_SEARCH_NAME, {
+      const res = (await execution.callTool(attemptId, `s-${key}`, TOOL_SEARCH_NAME, {
         queries,
         limit: 8,
-      }) as { tools: Array<{ name: string }> };
-      searchHits[key] = res.tools.map(t => t.name);
+      })) as { tools: Array<{ name: string }> };
+      searchHits[key] = res.tools.map((t) => t.name);
     }
 
-    const described = await execution.callTool(attemptId, 'desc-1', TOOL_DESCRIBE_NAME, {
+    const described = (await execution.callTool(attemptId, 'desc-1', TOOL_DESCRIBE_NAME, {
       names: ['create_bot', 'create_skill', 'update_flow', 'delegate_to_bot'],
-    }) as { tools: Array<{ name: string; inputSchema: Data }> };
+    })) as { tools: Array<{ name: string; inputSchema: Data }> };
     assert.equal(described.tools.length, 4);
 
     return { text: 'ok' };
@@ -170,7 +160,7 @@ test('P0 end-to-end BOT migration flow: create_bot + AGENTS.md + create_skill + 
     const attemptId = execution.attempt({ source: 'mock:mig' });
 
     // 1. Create new specialist BOT "阿斗爱收集" with AGENTS.md
-    const createdBot = await execution.callTool(attemptId, 'c-bot', TOOL_CALL_NAME, {
+    const createdBot = (await execution.callTool(attemptId, 'c-bot', TOOL_CALL_NAME, {
       name: 'create_bot',
       arguments: {
         name: '阿斗爱收集',
@@ -180,7 +170,7 @@ test('P0 end-to-end BOT migration flow: create_bot + AGENTS.md + create_skill + 
         selection: { kind: 'direct', connectionId: 'conn-ds', modelId: 'deepseek-flash' },
         workspaceAgentsMd: '# 链接读取\n\n只在用户亲自发来 HTTP(S) 链接时工作。\n',
       },
-    }) as Data;
+    })) as Data;
     assert.equal(createdBot.created, true);
     assert.equal(createdBot.permissionPolicy, 'workspace_auto');
     assert.equal(createdBot.allowShell, false);
@@ -190,43 +180,41 @@ test('P0 end-to-end BOT migration flow: create_bot + AGENTS.md + create_skill + 
     botCreateActionId = String(createdBot.controlActionId);
 
     // 2. Inspect via get_bot
-    const inspected = await execution.callTool(attemptId, 'c-get-bot', TOOL_CALL_NAME, {
+    const inspected = (await execution.callTool(attemptId, 'c-get-bot', TOOL_CALL_NAME, {
       name: 'get_bot',
       arguments: { botId: createdBotId },
-    }) as { bot: Data };
+    })) as { bot: Data };
     assert.equal(inspected.bot.name, '阿斗爱收集');
     assert.equal(inspected.bot.hasAgentsMd, true);
     assert.ok(String(inspected.bot.agentsMdExcerpt).includes('链接读取'));
 
     // 3. Create managed local skill with companion reference file and bind directly to new BOT
-    const createdSkill = await execution.callTool(attemptId, 'c-skill', TOOL_CALL_NAME, {
+    const createdSkill = (await execution.callTool(attemptId, 'c-skill', TOOL_CALL_NAME, {
       name: 'create_skill',
       arguments: {
         slug: 'link-archiving-notion',
         name: 'Link Archiving (Notion)',
         content: '# Link Archiving Notion\n\nFetch page text, classify Links vs Bookmarks, write to Notion.\n',
-        files: [
-          { path: 'references/fields.md', content: '| 名称 | title |\n| 网址 | url |\n' },
-        ],
+        files: [{ path: 'references/fields.md', content: '| 名称 | title |\n| 网址 | url |\n' }],
         bindTo: [{ kind: 'bot', id: createdBotId }],
       },
-    }) as Data;
+    })) as Data;
     assert.equal(createdSkill.created, true);
     assert.equal(createdSkill.slug, 'link-archiving-notion');
     assert.deepEqual(createdSkill.companionFiles, ['references/fields.md']);
     createdSkillId = String(createdSkill.skillId);
 
     // 4. Read skill back
-    const readSkillRes = await execution.callTool(attemptId, 'c-read-skill', TOOL_CALL_NAME, {
+    const readSkillRes = (await execution.callTool(attemptId, 'c-read-skill', TOOL_CALL_NAME, {
       name: 'read_skill',
       arguments: { skillId: createdSkillId },
-    }) as { skill: Data };
+    })) as { skill: Data };
     assert.equal(readSkillRes.skill.managed, true);
     assert.ok(String(readSkillRes.skill.content).includes('classify Links vs Bookmarks'));
     assert.equal((readSkillRes.skill.bindings as Array<Data>).length, 1);
 
     // 5. Create cross-BOT schedule targeting the newly created BOT
-    const sched = await execution.callTool(attemptId, 'c-sched', 'schedule_create', {
+    const sched = (await execution.callTool(attemptId, 'c-sched', 'schedule_create', {
       name: '每日收集复核',
       mode: 'bot',
       targetBotId: createdBotId,
@@ -234,28 +222,28 @@ test('P0 end-to-end BOT migration flow: create_bot + AGENTS.md + create_skill + 
       frequency: 'daily',
       time: '21:00',
       timeZone: 'Asia/Shanghai',
-    }) as Data;
+    })) as Data;
     assert.equal(sched.created, true);
     assert.equal(sched.boundToCurrentSession, false);
     createdScheduleId = String(sched.scheduleId);
 
     // Verify schedule_list({ botId }) finds it
-    const listedSched = await execution.callTool(attemptId, 'c-sched-list', TOOL_CALL_NAME, {
+    const listedSched = (await execution.callTool(attemptId, 'c-sched-list', TOOL_CALL_NAME, {
       name: 'schedule_list',
       arguments: { botId: createdBotId },
-    }) as { schedules: Array<Data>; count: number };
+    })) as { schedules: Array<Data>; count: number };
     assert.equal(listedSched.count, 1);
     assert.equal(listedSched.schedules[0]!.targetId, createdBotId);
 
     // 6. Update BOT role & AGENTS.md
-    const updatedBot = await execution.callTool(attemptId, 'c-upd-bot', TOOL_CALL_NAME, {
+    const updatedBot = (await execution.callTool(attemptId, 'c-upd-bot', TOOL_CALL_NAME, {
       name: 'update_bot',
       arguments: {
         botId: createdBotId,
         role: '更新后的阿斗爱收集人设',
         workspaceAgentsMd: '# 链接读取 V2\n',
       },
-    }) as Data;
+    })) as Data;
     assert.equal(updatedBot.updated, true);
     botUpdateActionId = String(updatedBot.controlActionId);
 
@@ -288,9 +276,9 @@ test('P0 end-to-end BOT migration flow: create_bot + AGENTS.md + create_skill + 
     assert.equal(selfArchiveError, 'BOT_SELF_ARCHIVE_FORBIDDEN');
 
     // Verify Tier 2 F10 confirmation cards fired for create_bot, create_skill, update_bot
-    assert.ok(harness.approvals.some(a => a.toolName === 'create_bot'));
-    assert.ok(harness.approvals.some(a => a.toolName === 'create_skill'));
-    assert.ok(harness.approvals.some(a => a.toolName === 'update_bot'));
+    assert.ok(harness.approvals.some((a) => a.toolName === 'create_bot'));
+    assert.ok(harness.approvals.some((a) => a.toolName === 'create_skill'));
+    assert.ok(harness.approvals.some((a) => a.toolName === 'update_bot'));
 
     // Verify files on disk
     assert.equal(readFileSync(join(createdBotWorkspace, 'AGENTS.md'), 'utf8'), '# 链接读取 V2\n');
@@ -299,14 +287,17 @@ test('P0 end-to-end BOT migration flow: create_bot + AGENTS.md + create_skill + 
 
     // Verify targetRoute recorded on control_actions
     const actions = harness.domains.handlers['controlActions.list']({ botId: chief.id }) as ControlActionRecord[];
-    const createRec = actions.find(a => a.id === botCreateActionId);
+    const createRec = actions.find((a) => a.id === botCreateActionId);
     assert.equal(createRec?.targetRoute, `bots/${createdBotId}`);
 
     // Undo update_bot -> restores previous role AND previous AGENTS.md!
     harness.domains.handlers['controlActions.undo']({ actionId: botUpdateActionId });
     const restoredBot = harness.domains.handlers['bots.get']({ botId: createdBotId }) as { role: string };
     assert.ok(restoredBot.role.includes('阿斗爱收集'));
-    assert.equal(readFileSync(join(createdBotWorkspace, 'AGENTS.md'), 'utf8'), '# 链接读取\n\n只在用户亲自发来 HTTP(S) 链接时工作。\n');
+    assert.equal(
+      readFileSync(join(createdBotWorkspace, 'AGENTS.md'), 'utf8'),
+      '# 链接读取\n\n只在用户亲自发来 HTTP(S) 链接时工作。\n',
+    );
 
     // Archive BOT via another turn, confirm schedule paused, then Undo restores both
     const harness2Run = harness.domains.handlers['conversations.send']({
@@ -343,77 +334,81 @@ test('P0 archive_bot + Skill guardrails (forbidden script extensions, external r
 
     // 1. Reject executable companion file (.sh)
     await assert.rejects(
-      () => execution.callTool(attemptId, 'bad-sh', TOOL_CALL_NAME, {
-        name: 'create_skill',
-        arguments: {
-          slug: 'bad-skill',
-          content: '# Bad',
-          files: [{ path: 'scripts/run.sh', content: 'echo pwn' }],
-        },
-      }),
+      () =>
+        execution.callTool(attemptId, 'bad-sh', TOOL_CALL_NAME, {
+          name: 'create_skill',
+          arguments: {
+            slug: 'bad-skill',
+            content: '# Bad',
+            files: [{ path: 'scripts/run.sh', content: 'echo pwn' }],
+          },
+        }),
       (err: HostError) => err.code === 'SKILL_FILE_FORBIDDEN',
     );
 
     // 2. Reject path traversal in companion file
     await assert.rejects(
-      () => execution.callTool(attemptId, 'bad-trav', TOOL_CALL_NAME, {
-        name: 'create_skill',
-        arguments: {
-          slug: 'bad-skill-2',
-          content: '# Bad',
-          files: [{ path: '../escape.md', content: 'nope' }],
-        },
-      }),
+      () =>
+        execution.callTool(attemptId, 'bad-trav', TOOL_CALL_NAME, {
+          name: 'create_skill',
+          arguments: {
+            slug: 'bad-skill-2',
+            content: '# Bad',
+            files: [{ path: '../escape.md', content: 'nope' }],
+          },
+        }),
       (err: HostError) => err.code === 'SKILL_FILE_FORBIDDEN',
     );
 
     // 3. Reject updating external non-managed skill
     await assert.rejects(
-      () => execution.callTool(attemptId, 'ext-upd', TOOL_CALL_NAME, {
-        name: 'update_skill',
-        arguments: { skillId: externalSkillId, content: '# Hijacked' },
-      }),
+      () =>
+        execution.callTool(attemptId, 'ext-upd', TOOL_CALL_NAME, {
+          name: 'update_skill',
+          arguments: { skillId: externalSkillId, content: '# Hijacked' },
+        }),
       (err: HostError) => err.code === 'SKILL_EXTERNAL_READONLY',
     );
 
     // 4. Create managed skill, reject duplicate slug, then update_skill + bind_skill to Flow
-    const created = await execution.callTool(attemptId, 'ok-skill', TOOL_CALL_NAME, {
+    const created = (await execution.callTool(attemptId, 'ok-skill', TOOL_CALL_NAME, {
       name: 'create_skill',
       arguments: { slug: 'report-style', name: 'Report Style', content: '# V1\nInitial style.\n' },
-    }) as Data;
+    })) as Data;
     createdSkillId = String(created.skillId);
 
     await assert.rejects(
-      () => execution.callTool(attemptId, 'dup-skill', TOOL_CALL_NAME, {
-        name: 'create_skill',
-        arguments: { slug: 'report-style', content: '# Duplicate' },
-      }),
+      () =>
+        execution.callTool(attemptId, 'dup-skill', TOOL_CALL_NAME, {
+          name: 'create_skill',
+          arguments: { slug: 'report-style', content: '# Duplicate' },
+        }),
       (err: HostError) => err.code === 'SKILL_ALREADY_EXISTS',
     );
 
-    const updated = await execution.callTool(attemptId, 'upd-skill', TOOL_CALL_NAME, {
+    const updated = (await execution.callTool(attemptId, 'upd-skill', TOOL_CALL_NAME, {
       name: 'update_skill',
       arguments: { skillId: createdSkillId, content: '# V2\nUpdated style.\n' },
-    }) as Data;
+    })) as Data;
     assert.equal(updated.updated, true);
     skillUpdateActionId = String(updated.controlActionId);
 
-    const bound = await execution.callTool(attemptId, 'bind-flow', TOOL_CALL_NAME, {
+    const bound = (await execution.callTool(attemptId, 'bind-flow', TOOL_CALL_NAME, {
       name: 'bind_skill',
       arguments: {
         skillId: createdSkillId,
         target: { kind: 'flow', id: flowId },
         bound: true,
       },
-    }) as Data;
+    })) as Data;
     assert.equal(bound.bound, true);
     skillBindActionId = String(bound.controlActionId);
 
     // 5. Archive another BOT (pausing its schedules)
-    const archived = await execution.callTool(attemptId, 'arch-bot', TOOL_CALL_NAME, {
+    const archived = (await execution.callTool(attemptId, 'arch-bot', TOOL_CALL_NAME, {
       name: 'archive_bot',
       arguments: { botId: targetBotId, reason: 'Retired' },
-    }) as Data;
+    })) as Data;
     assert.equal(archived.archived, true);
     assert.equal(archived.disabledScheduleCount, 1);
     archiveActionId = String(archived.controlActionId);
@@ -497,23 +492,23 @@ test('P0+P1 Flow lifecycle: create_flow(skillIds) + update_flow + Undo + isolate
       assert.ok(flowOutputDirSeen.length > 0 && existsSync(flowOutputDirSeen));
 
       // Write deliverable into isolated run output sandbox and attach via attach_file
-      const written = await execution.callTool(attemptId, 'f-write', 'write_file', {
+      const written = (await execution.callTool(attemptId, 'f-write', 'write_file', {
         path: 'weekly-summary.md',
         content: '# Weekly Summary\nAll systems green.\n',
-      }) as Data;
+      })) as Data;
       assert.equal(written.ok, true);
 
-      const attached = await execution.callTool(attemptId, 'f-attach', TOOL_CALL_NAME, {
+      const attached = (await execution.callTool(attemptId, 'f-attach', TOOL_CALL_NAME, {
         name: 'attach_file',
         arguments: { path: 'weekly-summary.md', caption: 'Weekly report' },
-      }) as Data;
+      })) as Data;
       assert.equal(attached.attached, true);
       return { text: 'Generated weekly-summary.md and attached it.' };
     }
 
     const skillId = String(execution.run.request.input?.text);
     // 1. Create Flow with skillIds
-    const created = await execution.callTool(attemptId, 'c-flow', 'create_flow', {
+    const created = (await execution.callTool(attemptId, 'c-flow', 'create_flow', {
       definition: {
         name: 'Weekly Report Flow',
         goal: 'Generate weekly report',
@@ -521,12 +516,12 @@ test('P0+P1 Flow lifecycle: create_flow(skillIds) + update_flow + Undo + isolate
         output: 'Markdown report',
       },
       skillIds: [skillId],
-    }) as Data;
+    })) as Data;
     flowId = String(created.flowId);
     assert.deepEqual(created.skillIds, [skillId]);
 
     // 2. Update Flow in place (preserves flowId)
-    const updated = await execution.callTool(attemptId, 'u-flow', TOOL_CALL_NAME, {
+    const updated = (await execution.callTool(attemptId, 'u-flow', TOOL_CALL_NAME, {
       name: 'update_flow',
       arguments: {
         flowId,
@@ -535,29 +530,29 @@ test('P0+P1 Flow lifecycle: create_flow(skillIds) + update_flow + Undo + isolate
           steps: ['Collect updates', 'Extract top 3 highlights', 'Write summary'],
         },
       },
-    }) as Data;
+    })) as Data;
     assert.equal(updated.updated, true);
     assert.equal(updated.flowId, flowId);
     flowUpdateActionId = String(updated.controlActionId);
 
     // 3. Run the Flow via invoke_flow
-    const invoked = await execution.callTool(attemptId, 'r-flow', 'invoke_flow', {
+    const invoked = (await execution.callTool(attemptId, 'r-flow', 'invoke_flow', {
       flowId,
       input: {},
-    }) as Data;
+    })) as Data;
     assert.equal(invoked.status, 'succeeded');
 
     // 4. Inspect Flow run history via list_flow_runs & get_flow_run
-    runsListed = await execution.callTool(attemptId, 'l-runs', TOOL_CALL_NAME, {
+    runsListed = (await execution.callTool(attemptId, 'l-runs', TOOL_CALL_NAME, {
       name: 'list_flow_runs',
       arguments: { flowId, limit: 5 },
-    }) as Data;
+    })) as Data;
     assert.equal(runsListed.count, 1);
 
-    runDetail = await execution.callTool(attemptId, 'g-run', TOOL_CALL_NAME, {
+    runDetail = (await execution.callTool(attemptId, 'g-run', TOOL_CALL_NAME, {
       name: 'get_flow_run',
       arguments: { flowId, runId: flowRunId },
-    }) as Data;
+    })) as Data;
 
     return { text: 'Flow lifecycle succeeded' };
   });
@@ -616,19 +611,19 @@ test('P1 delegate_to_bot (with cycle guard), manage_bot_group (with Undo), and M
     if (inputText.startsWith('NON_OWNER:')) {
       nonOwnerDeferredNames = (execution.prepared.metadata?.deferredToolNames as string[]) ?? [];
       const targetId = inputText.slice('NON_OWNER:'.length);
-      nonOwnerGetBotResult = await execution.callTool(attemptId, 'no-get', TOOL_CALL_NAME, {
+      nonOwnerGetBotResult = (await execution.callTool(attemptId, 'no-get', TOOL_CALL_NAME, {
         name: 'get_bot',
         arguments: { botId: targetId },
-      }) as Data;
+      })) as Data;
       return { text: 'non-owner checked' };
     }
 
     const specialistId = inputText;
     // 1. Delegate task to specialist BOT
-    delegateResult = await execution.callTool(attemptId, 'del-1', TOOL_CALL_NAME, {
+    delegateResult = (await execution.callTool(attemptId, 'del-1', TOOL_CALL_NAME, {
       name: 'delegate_to_bot',
       arguments: { botId: specialistId, request: 'Summarize today macro news' },
-    }) as Data;
+    })) as Data;
 
     // 2. Self-delegation must be blocked with OBJECT_CALL_CYCLE
     try {
@@ -641,10 +636,10 @@ test('P1 delegate_to_bot (with cycle guard), manage_bot_group (with Undo), and M
     }
 
     // 3. manage_bot_group: create -> rename -> assign -> delete
-    const grp = await execution.callTool(attemptId, 'grp-c', TOOL_CALL_NAME, {
+    const grp = (await execution.callTool(attemptId, 'grp-c', TOOL_CALL_NAME, {
       name: 'manage_bot_group',
       arguments: { action: 'create', name: 'Research Team' },
-    }) as { group: { id: string } };
+    })) as { group: { id: string } };
     const groupId = grp.group.id;
 
     await execution.callTool(attemptId, 'grp-r', TOOL_CALL_NAME, {
@@ -657,10 +652,10 @@ test('P1 delegate_to_bot (with cycle guard), manage_bot_group (with Undo), and M
       arguments: { action: 'assign', groupId, botId: specialistId },
     });
 
-    const delGrp = await execution.callTool(attemptId, 'grp-d', TOOL_CALL_NAME, {
+    const delGrp = (await execution.callTool(attemptId, 'grp-d', TOOL_CALL_NAME, {
       name: 'manage_bot_group',
       arguments: { action: 'delete', groupId },
-    }) as Data;
+    })) as Data;
     assert.equal(delGrp.deleted, true);
     assert.equal(delGrp.ungroupedCount, 1);
 
@@ -743,7 +738,16 @@ test('P1 delegate_to_bot (with cycle guard), manage_bot_group (with Undo), and M
     assert.equal(guestRun.status, 'succeeded');
 
     // Non-owner must NEVER see mutating BOT/Skill/Flow lifecycle tools
-    for (const forbidden of ['create_bot', 'update_bot', 'archive_bot', 'manage_bot_group', 'create_skill', 'update_skill', 'bind_skill', 'update_flow']) {
+    for (const forbidden of [
+      'create_bot',
+      'update_bot',
+      'archive_bot',
+      'manage_bot_group',
+      'create_skill',
+      'update_skill',
+      'bind_skill',
+      'update_flow',
+    ]) {
       assert.ok(!nonOwnerDeferredNames.includes(forbidden), `Non-owner must not receive ${forbidden}`);
     }
     // Non-owner get_bot must be redacted (no private role or workspacePath)

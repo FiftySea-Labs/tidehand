@@ -17,7 +17,11 @@ const WEEKDAY_HEADERS_EN = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const WEEKDAY_HEADERS_ZH = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
 
 export function DesktopSchedules(props: {
-  id?: string; newOwner?: ObjectRef; bots: Bot[]; flows: Flow[]; onNew: () => void;
+  id?: string;
+  newOwner?: ObjectRef;
+  bots: Bot[];
+  flows: Flow[];
+  onNew: () => void;
 }) {
   const { t, tr, language } = usePreferences();
   const list = createHostQuery<ScheduleListResult>('schedules.list', () => ({}), true);
@@ -62,138 +66,289 @@ export function DesktopSchedules(props: {
     }).format(d);
   };
 
-  return <section class="page">
-    <Loading active={list.loading()} /><ErrorNotice error={list.error()} onRetry={list.refresh} />
-    <Show when={current()} fallback={<>
-      <PageHead title={t('schedules')} actions={<>
-        <ChoiceGroup
-          label={tr('Schedule view', '视图切换')}
-          value={viewMode()}
-          onChange={setViewMode}
-          items={[
-            { value: 'list', label: tr('List', '列表') },
-            { value: 'calendar', label: tr('Calendar', '日历') },
-          ]}
-        />
-        <Show when={rules().length > 0}>
-          <Action icon="calendar" onClick={exportIcs}>{tr('Export .ics', '导出日历')}</Action>
-        </Show>
-        <Action primary icon="plus" onClick={props.onNew}>{t('newSchedule')}</Action>
-      </>} />
-      <Show when={rules().length} fallback={<Show when={!list.loading()}><Empty icon="calendar" label={t('noSchedules')} /></Show>}>
-        <Show when={viewMode() === 'list'} fallback={
-          <div class="schedule-calendar">
-            <div class="schedule-cal-bar">
-              <strong class="schedule-cal-month">{monthHeading()}</strong>
-              <div class="schedule-cal-nav">
-                <Action onClick={() => stepMonth(-1)}>{tr('Prev', '上月')}</Action>
-                <Action onClick={resetToday}>{tr('Today', '本月')}</Action>
-                <Action onClick={() => stepMonth(1)}>{tr('Next', '下月')}</Action>
-              </div>
-            </div>
-            <div class="schedule-cal-grid" role="grid" aria-label={monthHeading()}>
-              <For each={language() === 'zh-CN' ? WEEKDAY_HEADERS_ZH : WEEKDAY_HEADERS_EN}>{(label) => (
-                <div class="schedule-cal-weekday" role="columnheader">{label}</div>
-              )}</For>
-              <For each={calendarCells()}>{(cell) => (
-                <div class={['schedule-cal-cell', { 'is-outside': !cell.inMonth, 'is-today': cell.isToday }]} role="gridcell">
-                  <span class="schedule-cal-day">{cell.day}</span>
-                  <div class="schedule-cal-items">
-                    <For each={cell.rules.slice(0, 3)}>{(rule) => (
-                      <a
-                        class={['schedule-cal-pill', { 'is-paused': !rule.enabled }]}
-                        href={href(`schedules/${rule.id}`)}
-                        title={`${rule.name} · ${formatScheduleHuman(rule, language())}`}
-                      >
-                        <span class="schedule-cal-time">{rule.time || '—'}</span>
-                        <span class="schedule-cal-name">{rule.name}</span>
-                      </a>
-                    )}</For>
-                    <Show when={cell.rules.length > 3}>
-                      <span class="schedule-cal-more">+{cell.rules.length - 3}</span>
-                    </Show>
+  return (
+    <section class="page">
+      <Loading active={list.loading()} />
+      <ErrorNotice error={list.error()} onRetry={list.refresh} />
+      <Show
+        when={current()}
+        fallback={
+          <>
+            <PageHead
+              title={t('schedules')}
+              actions={
+                <>
+                  <ChoiceGroup
+                    label={tr('Schedule view', '视图切换')}
+                    value={viewMode()}
+                    onChange={setViewMode}
+                    items={[
+                      { value: 'list', label: tr('List', '列表') },
+                      { value: 'calendar', label: tr('Calendar', '日历') },
+                    ]}
+                  />
+                  <Show when={rules().length > 0}>
+                    <Action icon="calendar" onClick={exportIcs}>
+                      {tr('Export .ics', '导出日历')}
+                    </Action>
+                  </Show>
+                  <Action primary icon="plus" onClick={props.onNew}>
+                    {t('newSchedule')}
+                  </Action>
+                </>
+              }
+            />
+            <Show
+              when={rules().length}
+              fallback={
+                <Show when={!list.loading()}>
+                  <Empty icon="calendar" label={t('noSchedules')} />
+                </Show>
+              }
+            >
+              <Show
+                when={viewMode() === 'list'}
+                fallback={
+                  <div class="schedule-calendar">
+                    <div class="schedule-cal-bar">
+                      <strong class="schedule-cal-month">{monthHeading()}</strong>
+                      <div class="schedule-cal-nav">
+                        <Action onClick={() => stepMonth(-1)}>{tr('Prev', '上月')}</Action>
+                        <Action onClick={resetToday}>{tr('Today', '本月')}</Action>
+                        <Action onClick={() => stepMonth(1)}>{tr('Next', '下月')}</Action>
+                      </div>
+                    </div>
+                    <div class="schedule-cal-grid" role="grid" aria-label={monthHeading()}>
+                      <For each={language() === 'zh-CN' ? WEEKDAY_HEADERS_ZH : WEEKDAY_HEADERS_EN}>
+                        {(label) => (
+                          <div class="schedule-cal-weekday" role="columnheader">
+                            {label}
+                          </div>
+                        )}
+                      </For>
+                      <For each={calendarCells()}>
+                        {(cell) => (
+                          <div
+                            class={['schedule-cal-cell', { 'is-outside': !cell.inMonth, 'is-today': cell.isToday }]}
+                            role="gridcell"
+                          >
+                            <span class="schedule-cal-day">{cell.day}</span>
+                            <div class="schedule-cal-items">
+                              <For each={cell.rules.slice(0, 3)}>
+                                {(rule) => (
+                                  <a
+                                    class={['schedule-cal-pill', { 'is-paused': !rule.enabled }]}
+                                    href={href(`schedules/${rule.id}`)}
+                                    title={`${rule.name} · ${formatScheduleHuman(rule, language())}`}
+                                  >
+                                    <span class="schedule-cal-time">{rule.time || '—'}</span>
+                                    <span class="schedule-cal-name">{rule.name}</span>
+                                  </a>
+                                )}
+                              </For>
+                              <Show when={cell.rules.length > 3}>
+                                <span class="schedule-cal-more">+{cell.rules.length - 3}</span>
+                              </Show>
+                            </div>
+                          </div>
+                        )}
+                      </For>
+                    </div>
                   </div>
+                }
+              >
+                <div class="entry-list">
+                  <For each={rules()}>
+                    {(item) => (
+                      <a class="entry" href={href(`schedules/${item.id}`)}>
+                        <span class="item-mark">
+                          <Icon name="calendar" />
+                        </span>
+                        <span class="entry-copy">
+                          <strong>{item.name}</strong>
+                          <span>
+                            {timestamp(item.nextAt, language(), item.timeZone)} · {item.timeZone}
+                          </span>
+                        </span>
+                        <span class="live-status">{t(item.enabled ? 'enabled' : 'paused')}</span>
+                        <Icon name="next" />
+                      </a>
+                    )}
+                  </For>
                 </div>
-              )}</For>
-            </div>
-          </div>
-        }>
-          <div class="entry-list"><For each={rules()}>{(item) => <a class="entry" href={href(`schedules/${item.id}`)}>
-            <span class="item-mark"><Icon name="calendar" /></span>
-            <span class="entry-copy"><strong>{item.name}</strong><span>{timestamp(item.nextAt, language(), item.timeZone)} · {item.timeZone}</span></span>
-            <span class="live-status">{t(item.enabled ? 'enabled' : 'paused')}</span><Icon name="next" />
-          </a>}</For></div>
-        </Show>
+              </Show>
+            </Show>
+          </>
+        }
+      >
+        {(value) => (
+          <ScheduleDetail
+            rule={value()}
+            items={list.data() ?? { rules: [], occurrences: [] }}
+            bots={props.bots}
+            flows={props.flows}
+          />
+        )}
       </Show>
-    </>}>
-      {(value) => <ScheduleDetail rule={value()} items={list.data() ?? { rules: [], occurrences: [] }} bots={props.bots} flows={props.flows} />}
-    </Show>
-    <Show when={props.id === 'new'}>
-      <Modal title={t('newSchedule')} onClose={() => go('schedules')}>
-        <ScheduleEditor bots={props.bots} flows={props.flows} owner={props.newOwner} onSave={(item) => go(`schedules/${item.id}`)} />
-      </Modal>
-    </Show>
-  </section>;
+      <Show when={props.id === 'new'}>
+        <Modal title={t('newSchedule')} onClose={() => go('schedules')}>
+          <ScheduleEditor
+            bots={props.bots}
+            flows={props.flows}
+            owner={props.newOwner}
+            onSave={(item) => go(`schedules/${item.id}`)}
+          />
+        </Modal>
+      </Show>
+    </section>
+  );
 }
 
 function ScheduleDetail(props: { rule: Schedule; items: ScheduleListResult; bots: Bot[]; flows: Flow[] }) {
   const { t, tr, language } = usePreferences();
   const [editing, setEditing] = createSignal(false);
   const runs = createHostQuery<Run[]>('runs.list', () => ({}), true);
-  const name = (kind: 'bot' | 'flow', id: string) => (kind === 'bot' ? props.bots : props.flows).find((item) => item.id === id)?.name ?? id;
+  const name = (kind: 'bot' | 'flow', id: string) =>
+    (kind === 'bot' ? props.bots : props.flows).find((item) => item.id === id)?.name ?? id;
   const history = () => props.items.occurrences.filter((item) => item.scheduleId === props.rule.id);
-  const trials = () => runs.data()?.filter((run) => run.request.trigger === 'schedule_trial' && run.request.origin?.scheduleId === props.rule.id) ?? [];
+  const trials = () =>
+    runs
+      .data()
+      ?.filter((run) => run.request.trigger === 'schedule_trial' && run.request.origin?.scheduleId === props.rule.id) ??
+    [];
   const input = () => ({ id: props.rule.id, expectedVersion: props.rule.version });
 
-  return <>
-    <a class="breadcrumb" href={href('schedules')}><Icon name="back" />{t('schedules')}</a>
-    <PageHead title={props.rule.name} actions={<>
-      <CommandButton primary action="schedules.runNow" label={tr('Run now', '立即试跑')}
-        input={() => ({ ...input(), requestId: requestId() })}
-        onSuccess={(result) => { const runId = (result as { runId?: string; id?: string })?.runId ?? (result as { id?: string })?.id; if (runId) go(`runs/${runId}`); }} />
-      <Action onClick={() => setEditing(true)}>{t('edit')}</Action>
-    </>} />
-    <KeyValues items={[
-      [t('status'), t(props.rule.enabled ? 'enabled' : 'paused')],
-      [tr('Created for', '归属对象'), name(props.rule.owner.kind, props.rule.owner.id)],
-      [t('mode'), t(props.rule.mode === 'bot' ? 'botMode' : 'flowMode')],
-      [t('executor'), <a class="text-link" href={href(`${props.rule.mode === 'bot' ? 'bots' : 'flows'}/${props.rule.targetId}`)}>
-        {name(props.rule.mode, props.rule.targetId)}</a>],
-      [t('session'), props.rule.mode === 'bot' ? props.rule.sessionId ?
-        <a class="text-link" href={href(`bots/${props.rule.targetId}/${props.rule.sessionId}`)}>{t('existingSession')}</a> : t('dedicatedSession') : '—'],
-      [t('frequency'), formatScheduleHuman(props.rule, language())],
-      [t('time'), `${props.rule.time || '—'} · ${props.rule.timeZone}`],
-      [t('nextRun'), timestamp(props.rule.nextAt, language(), props.rule.timeZone)],
-    ]} />
-    <div class="page-sections">
-      <Show when={props.rule.instruction}><section><h2>{t('instructions')}</h2><p class="live-wrap">{props.rule.instruction}</p></section></Show>
-      <section><h2>{t('runHistory')}</h2>
-        <Show when={history().length || trials().length} fallback={<Empty icon="clock" compact label={t('noRecentRun')} />}>
-          <ul class="live-rows">
-            <For each={history()}>{(item) => <li class="live-row">
-              <span>{item.nominalLocal || timestamp(item.scheduledForUtc, language(), props.rule.timeZone)} · {props.rule.timeZone}</span>
-              <Status value={item.status} />
-              <Show when={item.actualStartedAt}><p class="muted">{t('started')} {timestamp(item.actualStartedAt, language(), props.rule.timeZone)}</p></Show>
-              <Show when={item.reason}><p class="muted">{item.reason}</p></Show>
-              <Show when={item.runId}><a class="text-link" href={href(`runs/${item.runId}`)}>{t('runDetails')}</a></Show>
-            </li>}</For>
-            <For each={trials()}>{(run) => <li class="live-row">
-              <a class="text-link" href={href(`runs/${run.id}`)}>{tr('Trial', '试跑')} · {timestamp(run.createdAt, language())}</a>
-              <Status value={run.status} />
-            </li>}</For>
-          </ul>
+  return (
+    <>
+      <a class="breadcrumb" href={href('schedules')}>
+        <Icon name="back" />
+        {t('schedules')}
+      </a>
+      <PageHead
+        title={props.rule.name}
+        actions={
+          <>
+            <CommandButton
+              primary
+              action="schedules.runNow"
+              label={tr('Run now', '立即试跑')}
+              input={() => ({ ...input(), requestId: requestId() })}
+              onSuccess={(result) => {
+                const runId = (result as { runId?: string; id?: string })?.runId ?? (result as { id?: string })?.id;
+                if (runId) go(`runs/${runId}`);
+              }}
+            />
+            <Action onClick={() => setEditing(true)}>{t('edit')}</Action>
+          </>
+        }
+      />
+      <KeyValues
+        items={[
+          [t('status'), t(props.rule.enabled ? 'enabled' : 'paused')],
+          [tr('Created for', '归属对象'), name(props.rule.owner.kind, props.rule.owner.id)],
+          [t('mode'), t(props.rule.mode === 'bot' ? 'botMode' : 'flowMode')],
+          [
+            t('executor'),
+            <a class="text-link" href={href(`${props.rule.mode === 'bot' ? 'bots' : 'flows'}/${props.rule.targetId}`)}>
+              {name(props.rule.mode, props.rule.targetId)}
+            </a>,
+          ],
+          [
+            t('session'),
+            props.rule.mode === 'bot' ? (
+              props.rule.sessionId ? (
+                <a class="text-link" href={href(`bots/${props.rule.targetId}/${props.rule.sessionId}`)}>
+                  {t('existingSession')}
+                </a>
+              ) : (
+                t('dedicatedSession')
+              )
+            ) : (
+              '—'
+            ),
+          ],
+          [t('frequency'), formatScheduleHuman(props.rule, language())],
+          [t('time'), `${props.rule.time || '—'} · ${props.rule.timeZone}`],
+          [t('nextRun'), timestamp(props.rule.nextAt, language(), props.rule.timeZone)],
+        ]}
+      />
+      <div class="page-sections">
+        <Show when={props.rule.instruction}>
+          <section>
+            <h2>{t('instructions')}</h2>
+            <p class="live-wrap">{props.rule.instruction}</p>
+          </section>
         </Show>
-        <ErrorNotice error={runs.error()} onRetry={runs.refresh} />
-      </section>
-      <div class="live-actions">
-        <CommandButton action="schedules.setEnabled" label={props.rule.enabled ? tr('Pause', '暂停') : tr('Resume', '恢复')}
-          input={() => ({ ...input(), enabled: !props.rule.enabled })} />
-        <CommandButton action="schedules.delete" label={tr('Delete', '删除')}
-          confirm={tr('Delete this schedule?', '删除这条定时规则？')} input={input} onSuccess={() => go('schedules')} />
+        <section>
+          <h2>{t('runHistory')}</h2>
+          <Show
+            when={history().length || trials().length}
+            fallback={<Empty icon="clock" compact label={t('noRecentRun')} />}
+          >
+            <ul class="live-rows">
+              <For each={history()}>
+                {(item) => (
+                  <li class="live-row">
+                    <span>
+                      {item.nominalLocal || timestamp(item.scheduledForUtc, language(), props.rule.timeZone)} ·{' '}
+                      {props.rule.timeZone}
+                    </span>
+                    <Status value={item.status} />
+                    <Show when={item.actualStartedAt}>
+                      <p class="muted">
+                        {t('started')} {timestamp(item.actualStartedAt, language(), props.rule.timeZone)}
+                      </p>
+                    </Show>
+                    <Show when={item.reason}>
+                      <p class="muted">{item.reason}</p>
+                    </Show>
+                    <Show when={item.runId}>
+                      <a class="text-link" href={href(`runs/${item.runId}`)}>
+                        {t('runDetails')}
+                      </a>
+                    </Show>
+                  </li>
+                )}
+              </For>
+              <For each={trials()}>
+                {(run) => (
+                  <li class="live-row">
+                    <a class="text-link" href={href(`runs/${run.id}`)}>
+                      {tr('Trial', '试跑')} · {timestamp(run.createdAt, language())}
+                    </a>
+                    <Status value={run.status} />
+                  </li>
+                )}
+              </For>
+            </ul>
+          </Show>
+          <ErrorNotice error={runs.error()} onRetry={runs.refresh} />
+        </section>
+        <div class="live-actions">
+          <CommandButton
+            action="schedules.setEnabled"
+            label={props.rule.enabled ? tr('Pause', '暂停') : tr('Resume', '恢复')}
+            input={() => ({ ...input(), enabled: !props.rule.enabled })}
+          />
+          <CommandButton
+            action="schedules.delete"
+            label={tr('Delete', '删除')}
+            confirm={tr('Delete this schedule?', '删除这条定时规则？')}
+            input={input}
+            onSuccess={() => go('schedules')}
+          />
+        </div>
       </div>
-    </div>
-    <Show when={editing()}><Modal title={t('edit')} onClose={() => setEditing(false)}>
-      <ScheduleEditor existing={props.rule} bots={props.bots} flows={props.flows} onSave={() => setEditing(false)} />
-    </Modal></Show>
-  </>;
+      <Show when={editing()}>
+        <Modal title={t('edit')} onClose={() => setEditing(false)}>
+          <ScheduleEditor
+            existing={props.rule}
+            bots={props.bots}
+            flows={props.flows}
+            onSave={() => setEditing(false)}
+          />
+        </Modal>
+      </Show>
+    </>
+  );
 }

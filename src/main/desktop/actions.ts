@@ -19,10 +19,15 @@ function valid(value: unknown, depth: number, state: { nodes: number; size: numb
     state.size += value.length;
     return state.size <= state.maxSize;
   }
-  if (Array.isArray(value)) return value.every(item => valid(item, depth + 1, state));
+  if (Array.isArray(value)) return value.every((item) => valid(item, depth + 1, state));
   if (typeof value !== 'object' || !value || Object.getPrototypeOf(value) !== Object.prototype) return false;
-  return Object.entries(value).every(([key, item]) =>
-    key.length < 160 && key !== '__proto__' && key !== 'constructor' && (item === undefined || valid(item, depth + 1, state)));
+  return Object.entries(value).every(
+    ([key, item]) =>
+      key.length < 160 &&
+      key !== '__proto__' &&
+      key !== 'constructor' &&
+      (item === undefined || valid(item, depth + 1, state)),
+  );
 }
 
 export interface CreateActionsOptions {
@@ -37,12 +42,17 @@ export function createActions(handlers: Handlers, options: CreateActionsOptions 
       return { ok: false, error: { code: 'ACTION_UNAVAILABLE' } };
     }
     const maxSize = name === 'attachments.stageFromData' ? ATTACHMENT_DATA_MAX_STRING_CHARS : DEFAULT_MAX_STRING_CHARS;
-    if (!input || Array.isArray(input) || typeof input !== 'object' || !valid(input, 0, { nodes: 0, size: 0, maxSize })) {
+    if (
+      !input ||
+      Array.isArray(input) ||
+      typeof input !== 'object' ||
+      !valid(input, 0, { nodes: 0, size: 0, maxSize })
+    ) {
       log.warn('Invalid action input', { action: name }, { reqId, errRef: 'ipc/INVALID_INPUT' });
       return { ok: false, error: { code: 'INVALID_INPUT' } };
     }
     const startedAt = Date.now();
-    const runId = typeof (input as Data).runId === 'string' ? (input as Data).runId as string : undefined;
+    const runId = typeof (input as Data).runId === 'string' ? ((input as Data).runId as string) : undefined;
     try {
       const value = await handlers[name](input as Data);
       const durationMs = Date.now() - startedAt;

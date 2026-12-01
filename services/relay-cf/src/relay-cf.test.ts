@@ -72,11 +72,7 @@ async function createEd25519HostProof(hostId: string) {
   const rawPub = new Uint8Array((await crypto.subtle.exportKey('raw', pair.publicKey)) as ArrayBuffer);
   const hostPubKey = encodeBase64Url(rawPub);
   const ts = Date.now();
-  const sigBuf = await crypto.subtle.sign(
-    'Ed25519',
-    pair.privateKey,
-    hostRegisterSigningBytes(hostId, hostPubKey, ts),
-  );
+  const sigBuf = await crypto.subtle.sign('Ed25519', pair.privateKey, hostRegisterSigningBytes(hostId, hostPubKey, ts));
   return {
     hostId,
     hostPubKey,
@@ -211,9 +207,7 @@ describe('TideHand Cloudflare Workers + DO Hibernation Relay', () => {
     expect((await legacyPong).msgId).toBe('legacy-1');
 
     const diagAfter = (await (
-      await SELF.fetch(
-        `https://relay-staging.tidehand.app/v1/_diag/hibernation?hostId=${encodeURIComponent(hostId)}`,
-      )
+      await SELF.fetch(`https://relay-staging.tidehand.app/v1/_diag/hibernation?hostId=${encodeURIComponent(hostId)}`)
     ).json()) as { messageHandledCount: number };
     expect(diagAfter.messageHandledCount).toBe(1);
 
@@ -313,9 +307,7 @@ describe('TideHand Cloudflare Workers + DO Hibernation Relay', () => {
 
     // Give close callbacks a beat to settle, then verify zero offline presence for dev-A.
     await new Promise((r) => setTimeout(r, 50));
-    const spuriousOffline = hostAPresences.filter(
-      (e) => e.payload?.peerId === 'dev-A' && e.payload?.online === false,
-    );
+    const spuriousOffline = hostAPresences.filter((e) => e.payload?.peerId === 'dev-A' && e.payload?.online === false);
     expect(spuriousOffline).toHaveLength(0);
 
     // 5. Revoke disconnects active device with 4410.
@@ -370,7 +362,9 @@ describe('TideHand Cloudflare Workers + DO Hibernation Relay', () => {
     expect(submitRes.status).toBe(202);
     const submitted = (await submitRes.json()) as { requestId: string; pollToken: string };
     expect(parseSelfRoutingRequestId(submitted.requestId)).toBe(hostId);
-    expect(((await pairNotice).payload?.request as { requestId: string }).requestId).toBe(submitted.requestId);
+    expect(((await pairNotice).payload?.request as { requestId: string } | undefined)?.requestId).toBe(
+      submitted.requestId,
+    );
 
     // Start long-poll concurrently, then approve from host.
     const pollPromise = SELF.fetch(
@@ -464,7 +458,9 @@ describe('TideHand Cloudflare Workers + DO Hibernation Relay', () => {
     });
 
     // Mobile connects while host is offline -> receives hostOnline: false and stays in hibernated standby.
-    const wsMob = await openWorkerWs(`/v1/ws?token=${encodeURIComponent(deviceToken)}&hostId=${encodeURIComponent(hostId)}`);
+    const wsMob = await openWorkerWs(
+      `/v1/ws?token=${encodeURIComponent(deviceToken)}&hostId=${encodeURIComponent(hostId)}`,
+    );
     const mobReg = await nextEnvelope(wsMob, (e) => e.kind === 'registered');
     expect(mobReg.payload?.hostOnline).toBe(false);
 

@@ -4,7 +4,10 @@ interface SpeechRecognitionNativeModule {
   requestPermissionsAsync?: () => Promise<{ granted?: boolean }>;
   start?: (options: { lang?: string; interimResults?: boolean; continuous?: boolean }) => void;
   stop?: () => void;
-  addListener?: (event: string, listener: (payload: { results?: Array<{ transcript?: string }> }) => void) => { remove(): void };
+  addListener?: (
+    event: string,
+    listener: (payload: { results?: Array<{ transcript?: string }> }) => void,
+  ) => { remove(): void };
 }
 
 export interface VoiceDictationSession {

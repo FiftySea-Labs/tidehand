@@ -14,7 +14,8 @@ import { z } from 'zod';
 import { HostError, type Data, type Execution } from '../../shared/host';
 import { defineBuiltinTool, parseToolArguments, type BuiltinToolSpec } from './tool-registry';
 
-const SECRET_PROMPT_RE = /\b(?:password|passwd|api[\s_-]?key|access[\s_-]?token|secret[\s_-]?key|private[\s_-]?key|otp|verification\s+code)\b|密码|密钥|令牌|验证码/i;
+const SECRET_PROMPT_RE =
+  /\b(?:password|passwd|api[\s_-]?key|access[\s_-]?token|secret[\s_-]?key|private[\s_-]?key|otp|verification\s+code)\b|密码|密钥|令牌|验证码/i;
 
 const askOptionSchema = z.strictObject({
   value: z.string().trim().min(1).max(120),
@@ -23,10 +24,19 @@ const askOptionSchema = z.strictObject({
 });
 
 const askQuestionSchema = z.strictObject({
-  id: z.string().trim().min(1).max(64).optional().describe('Stable identifier for this question (defaults to q1, q2, q3).'),
+  id: z
+    .string()
+    .trim()
+    .min(1)
+    .max(64)
+    .optional()
+    .describe('Stable identifier for this question (defaults to q1, q2, q3).'),
   header: z.string().trim().min(1).max(60).optional().describe('Optional short category label.'),
   question: z.string().trim().min(1).max(400).describe('Concise question shown to the user.'),
-  type: z.enum(['single_select', 'multi_select', 'text']).optional().describe('Input type (default: single_select when options are provided, otherwise text).'),
+  type: z
+    .enum(['single_select', 'multi_select', 'text'])
+    .optional()
+    .describe('Input type (default: single_select when options are provided, otherwise text).'),
   options: z.array(askOptionSchema).min(2).max(8).optional().describe('Choices for single_select or multi_select.'),
   required: z.boolean().optional().describe('Whether an answer is required (default true).'),
   allowOther: z.boolean().optional().describe('Allow freeform "Other" input alongside options.'),
@@ -40,8 +50,10 @@ export const askUserSchema = z.strictObject({
 export const ASK_USER_SPEC: BuiltinToolSpec = defineBuiltinTool({
   name: 'ask_user',
   domain: 'presentation',
-  description: 'Pause the current interactive 1:1 BOT turn to ask the user 1-3 concise structured questions (single_select, multi_select, or text) and continue working immediately after they answer.',
-  guidance: 'Use ask_user when missing 1-3 key choices blocks creating a BOT/Flow or completing a multi-step task. Never ask for passwords, API keys, or tokens with ask_user — use request_secret_handoff instead.',
+  description:
+    'Pause the current interactive 1:1 BOT turn to ask the user 1-3 concise structured questions (single_select, multi_select, or text) and continue working immediately after they answer.',
+  guidance:
+    'Use ask_user when missing 1-3 key choices blocks creating a BOT/Flow or completing a multi-step task. Never ask for passwords, API keys, or tokens with ask_user — use request_secret_handoff instead.',
   searchAlias: 'ask_user clarify question prompt choice options 追问 澄清 确认选项 询问用户',
   schema: askUserSchema,
   annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: false },
@@ -49,11 +61,7 @@ export const ASK_USER_SPEC: BuiltinToolSpec = defineBuiltinTool({
   exposure: 'deferred',
 });
 
-export async function executeAskUser(deps: {
-  execution: Execution;
-  input: Data;
-  intent: () => void;
-}): Promise<Data> {
+export async function executeAskUser(deps: { execution: Execution; input: Data; intent: () => void }): Promise<Data> {
   const { execution, input, intent } = deps;
   const run = execution.run;
   const isGroupChannel = run.request.origin?.kind === 'channel' && run.request.origin?.chatType === 'group';
@@ -103,7 +111,7 @@ export async function executeAskUser(deps: {
     toolName: ASK_USER_SPEC.name,
     toolLabel: 'Clarification needed',
     ...(parsed.title ? { title: parsed.title } : {}),
-    question: normalizedQuestions.map(q => q.question).join(' / '),
+    question: normalizedQuestions.map((q) => q.question).join(' / '),
     questions: normalizedQuestions,
   });
 

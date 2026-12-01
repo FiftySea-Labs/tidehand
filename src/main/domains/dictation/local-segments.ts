@@ -36,11 +36,13 @@ export function planDecodeSegments(
   const maxSamples = Math.max(sampleRate, Math.floor(maxSegmentSeconds * sampleRate));
 
   if (totalSamples <= maxSamples) {
-    return [{
-      startSample: 0,
-      endSample: totalSamples,
-      pcm16: pcm16Bytes.subarray(0, alignedLen),
-    }];
+    return [
+      {
+        startSample: 0,
+        endSample: totalSamples,
+        pcm16: pcm16Bytes.subarray(0, alignedLen),
+      },
+    ];
   }
 
   const samples = new Int16Array(pcm16Bytes.buffer, pcm16Bytes.byteOffset, totalSamples);
@@ -105,9 +107,12 @@ export function joinDecodedPieces(pieces: readonly string[]): string {
     const prevChar = out[out.length - 1] ?? '';
     const nextChar = piece[0] ?? '';
     const needSpace =
-      (LATIN_WORD_RE.test(prevChar) && LATIN_WORD_RE.test(nextChar))
-      || (/[.,!?;:]/.test(prevChar) && LATIN_WORD_RE.test(nextChar))
-      || (!CJK_CHAR_RE.test(prevChar) && !CJK_CHAR_RE.test(nextChar) && !/\s/.test(prevChar) && !/[.,!?;:，。！？；：]/.test(nextChar));
+      (LATIN_WORD_RE.test(prevChar) && LATIN_WORD_RE.test(nextChar)) ||
+      (/[.,!?;:]/.test(prevChar) && LATIN_WORD_RE.test(nextChar)) ||
+      (!CJK_CHAR_RE.test(prevChar) &&
+        !CJK_CHAR_RE.test(nextChar) &&
+        !/\s/.test(prevChar) &&
+        !/[.,!?;:，。！？；：]/.test(nextChar));
     out = needSpace ? `${out} ${piece}` : `${out}${piece}`;
   }
   return out;

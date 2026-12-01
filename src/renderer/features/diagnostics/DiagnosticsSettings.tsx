@@ -30,8 +30,16 @@ function formatBytes(bytes: number): string {
 
 export function DiagnosticsSettings(props: { desktop?: boolean }) {
   const { tr } = usePreferences();
-  const stateQuery = createHostQuery<DiagnosticsState>('diagnostics.getState', () => props.desktop ? {} : undefined, false);
-  const backupsQuery = createHostQuery<WorkspaceBackupInfo[]>('diagnostics.listBackups', () => props.desktop ? {} : undefined, false);
+  const stateQuery = createHostQuery<DiagnosticsState>(
+    'diagnostics.getState',
+    () => (props.desktop ? {} : undefined),
+    false,
+  );
+  const backupsQuery = createHostQuery<WorkspaceBackupInfo[]>(
+    'diagnostics.listBackups',
+    () => (props.desktop ? {} : undefined),
+    false,
+  );
   const remoteClientsQuery = createHostQuery<RemoteClientsPublicState>(
     'remoteClients.getState',
     () => (props.desktop ? {} : undefined),
@@ -43,9 +51,8 @@ export function DiagnosticsSettings(props: { desktop?: boolean }) {
   const [toast, setToast] = createSignal('');
   const [restoreNotice, setRestoreNotice] = createSignal('');
 
-  const previewRemoteMode = typeof window !== 'undefined'
-    ? new URLSearchParams(window.location.search).get('previewRemoteHosts')
-    : null;
+  const previewRemoteMode =
+    typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('previewRemoteHosts') : null;
   const previewRemoteState: RemoteClientsPublicState = createPreviewRemoteClientsState(
     previewRemoteMode === 'offline' ? 'offline' : previewRemoteMode === '1' ? 'multi' : 'empty',
   );
@@ -93,9 +100,7 @@ export function DiagnosticsSettings(props: { desktop?: boolean }) {
 
   function formatRemoteHostVersionText(host: RemoteHostPublicEntry): string {
     const hostLabel = host.alias || host.hostName;
-    const versionPart = host.hostVersion
-      ? formatAppVersion(host.hostVersion)
-      : tr('Version pending', '等待连接同步');
+    const versionPart = host.hostVersion ? formatAppVersion(host.hostVersion) : tr('Version pending', '等待连接同步');
     return `${hostLabel} · ${versionPart} · ${formatRemoteRoute(host)}`;
   }
 
@@ -128,11 +133,16 @@ export function DiagnosticsSettings(props: { desktop?: boolean }) {
     const report = current.lastExitReport;
     if (!report) return tr('Clean', '正常');
     switch (report.kind) {
-      case 'clean': return tr('Clean exit', '上次正常退出');
-      case 'sleep-os-reboot': return tr('OS rebooted during sleep', '休眠期间系统重启');
-      case 'shutdown-incomplete': return tr('Previous shutdown did not finish', '上次退出未完整结束');
-      case 'abnormal-crash-or-hang': return tr('Previous session exited unexpectedly', '上次运行异常中断或卡死');
-      case 'still-running': return tr('Another instance detected', '检测到并存实例');
+      case 'clean':
+        return tr('Clean exit', '上次正常退出');
+      case 'sleep-os-reboot':
+        return tr('OS rebooted during sleep', '休眠期间系统重启');
+      case 'shutdown-incomplete':
+        return tr('Previous shutdown did not finish', '上次退出未完整结束');
+      case 'abnormal-crash-or-hang':
+        return tr('Previous session exited unexpectedly', '上次运行异常中断或卡死');
+      case 'still-running':
+        return tr('Another instance detected', '检测到并存实例');
     }
   }
 
@@ -190,9 +200,7 @@ export function DiagnosticsSettings(props: { desktop?: boolean }) {
                     '检测到搭把手上一次运行意外中断，可一键导出脱敏诊断包辅助排查。',
                   )}
                 </span>
-                <Action onClick={() => setFeedbackOpen(true)}>
-                  {tr('Export diagnostics', '导出诊断包')}
-                </Action>
+                <Action onClick={() => setFeedbackOpen(true)}>{tr('Export diagnostics', '导出诊断包')}</Action>
               </div>
             </Show>
 
@@ -210,7 +218,9 @@ export function DiagnosticsSettings(props: { desktop?: boolean }) {
             <div class="diag-section">
               <div class="diag-section-head">
                 <h3>{tr('Health & local storage', '运行状态与日志留存')}</h3>
-                <Show when={toast()}><span class="diag-status-note">{toast()}</span></Show>
+                <Show when={toast()}>
+                  <span class="diag-status-note">{toast()}</span>
+                </Show>
               </div>
               <KeyValues
                 items={(() => {
@@ -225,7 +235,9 @@ export function DiagnosticsSettings(props: { desktop?: boolean }) {
                     [
                       remote ? tr('Local client', '本机客户端') : tr('Version', '版本'),
                       <span class="diag-build-value">
-                        <span>{formatAppVersion(cur.appVersion)} · {cur.platform}/{cur.arch}</span>
+                        <span>
+                          {formatAppVersion(cur.appVersion)} · {cur.platform}/{cur.arch}
+                        </span>
                         <button
                           type="button"
                           class="diag-ref-pill"
@@ -267,11 +279,20 @@ export function DiagnosticsSettings(props: { desktop?: boolean }) {
                   return [
                     ...buildRows,
                     [tr('Previous exit', '上次退出状态'), exitReportSummary(cur)],
-                    [tr('Effective log level', '当前生效级别'), <span class="diag-badge info">{cur.effectiveLevel}</span>],
-                    [tr('Log storage', '日志占用'), `${cur.fileCount} ${tr('files', '个文件')} · ${formatBytes(cur.diskUsageBytes)} / ${cur.config.maxTotalMb} MB`],
-                    [tr('Local crash dumps', '本地崩溃转储 (.dmp)'), cur.recentCrashDumps.length > 0
-                      ? `${cur.recentCrashDumps.length} ${tr('recent (not exported by default)', '份（默认不随诊断包导出）')}`
-                      : tr('None in last 14 days', '近 14 天无记录')],
+                    [
+                      tr('Effective log level', '当前生效级别'),
+                      <span class="diag-badge info">{cur.effectiveLevel}</span>,
+                    ],
+                    [
+                      tr('Log storage', '日志占用'),
+                      `${cur.fileCount} ${tr('files', '个文件')} · ${formatBytes(cur.diskUsageBytes)} / ${cur.config.maxTotalMb} MB`,
+                    ],
+                    [
+                      tr('Local crash dumps', '本地崩溃转储 (.dmp)'),
+                      cur.recentCrashDumps.length > 0
+                        ? `${cur.recentCrashDumps.length} ${tr('recent (not exported by default)', '份（默认不随诊断包导出）')}`
+                        : tr('None in last 14 days', '近 14 天无记录'),
+                    ],
                     [tr('Logs folder', '日志目录'), cur.logDir],
                   ];
                 })()}
@@ -285,7 +306,10 @@ export function DiagnosticsSettings(props: { desktop?: boolean }) {
                   <CommandButton
                     action="diagnostics.clearLogs"
                     label={tr('Clear old logs', '清理历史日志')}
-                    confirm={tr('Delete historical log files (active files are kept)?', '确认清理历史日志文件（保留当前活跃文件）？')}
+                    confirm={tr(
+                      'Delete historical log files (active files are kept)?',
+                      '确认清理历史日志文件（保留当前活跃文件）？',
+                    )}
                     onSuccess={() => stateQuery.refresh()}
                     input={() => ({})}
                   />
@@ -299,7 +323,7 @@ export function DiagnosticsSettings(props: { desktop?: boolean }) {
                     label={tr('Log level', '日志级别')}
                     items={levelChoices()}
                     value={current().config.level}
-                    onChange={level => patchConfig({ level })}
+                    onChange={(level) => patchConfig({ level })}
                   />
                 </div>
                 <div class="setting-row">
@@ -308,7 +332,7 @@ export function DiagnosticsSettings(props: { desktop?: boolean }) {
                     label={tr('Retention period', '保留天数')}
                     items={retentionChoices()}
                     value={String(current().config.retentionDays)}
-                    onChange={days => patchConfig({ retentionDays: Number(days) as RetentionDays })}
+                    onChange={(days) => patchConfig({ retentionDays: Number(days) as RetentionDays })}
                   />
                 </div>
                 <SwitchField
@@ -319,22 +343,24 @@ export function DiagnosticsSettings(props: { desktop?: boolean }) {
                   )}
                   checked={current().config.developerMode}
                   disabled={!props.desktop || update.pending()}
-                  onChange={developerMode => patchConfig({ developerMode })}
+                  onChange={(developerMode) => patchConfig({ developerMode })}
                 />
                 <SwitchField
-                  label={current().protocolTraceActive
-                    ? tr(
-                      `Protocol wire trace (auto-off in ${protocolTraceMinutesLeft(current())}m)`,
-                      `协议详细抓包（${protocolTraceMinutesLeft(current())} 分钟后自动关闭）`,
-                    )
-                    : tr('Protocol wire trace (30m auto-off)', '协议详细抓包（30 分钟自动关闭）')}
+                  label={
+                    current().protocolTraceActive
+                      ? tr(
+                          `Protocol wire trace (auto-off in ${protocolTraceMinutesLeft(current())}m)`,
+                          `协议详细抓包（${protocolTraceMinutesLeft(current())} 分钟后自动关闭）`,
+                        )
+                      : tr('Protocol wire trace (30m auto-off)', '协议详细抓包（30 分钟自动关闭）')
+                  }
                   description={tr(
                     'Records local-only sanitized model/MCP protocol frames for troubleshooting. Strictly stripped from exported diagnostic bundles.',
                     '仅在本机记录脱敏后的模型/MCP 协议元信息，自动在 30 分钟后关闭，导出诊断包时强制剥离。',
                   )}
                   checked={current().protocolTraceActive}
                   disabled={!props.desktop || update.pending()}
-                  onChange={enabled => patchConfig({ protocolTraceEnabled: enabled, protocolTraceMinutes: 30 })}
+                  onChange={(enabled) => patchConfig({ protocolTraceEnabled: enabled, protocolTraceMinutes: 30 })}
                 />
               </div>
             </div>
@@ -366,29 +392,35 @@ export function DiagnosticsSettings(props: { desktop?: boolean }) {
                 }
               >
                 <div class="settings-rows">
-                  <For each={(backupsQuery.data() ?? []).slice(0, 8)}>{(item) => (
-                    <div class="setting-row">
-                      <span>
-                        {new Date(item.createdAt).toLocaleString()} · {item.kind === 'manual' ? tr('Manual', '手动') : tr('Migration', '升级前')} · {formatBytes(item.sqliteBytes)}
-                      </span>
-                      <CommandButton
-                        action="diagnostics.restoreBackup"
-                        label={tr('Restore', '还原')}
-                        confirm={tr(
-                          'Restore this snapshot? Your current workspace will be archived under pre-restore backups, and a restart is required.',
-                          '确认还原此快照？当前数据会先自动归档到 pre-restore 备份目录，还原后需重启应用生效。',
-                        )}
-                        onSuccess={() => {
-                          backupsQuery.refresh();
-                          setRestoreNotice(tr(
-                            'Backup restored. Please quit and reopen TideHand to load the restored workspace.',
-                            '备份已还原，请退出并重新打开搭把手以加载还原后的数据。',
-                          ));
-                        }}
-                        input={() => ({ backupId: item.id })}
-                      />
-                    </div>
-                  )}</For>
+                  <For each={(backupsQuery.data() ?? []).slice(0, 8)}>
+                    {(item) => (
+                      <div class="setting-row">
+                        <span>
+                          {new Date(item.createdAt).toLocaleString()} ·{' '}
+                          {item.kind === 'manual' ? tr('Manual', '手动') : tr('Migration', '升级前')} ·{' '}
+                          {formatBytes(item.sqliteBytes)}
+                        </span>
+                        <CommandButton
+                          action="diagnostics.restoreBackup"
+                          label={tr('Restore', '还原')}
+                          confirm={tr(
+                            'Restore this snapshot? Your current workspace will be archived under pre-restore backups, and a restart is required.',
+                            '确认还原此快照？当前数据会先自动归档到 pre-restore 备份目录，还原后需重启应用生效。',
+                          )}
+                          onSuccess={() => {
+                            backupsQuery.refresh();
+                            setRestoreNotice(
+                              tr(
+                                'Backup restored. Please quit and reopen TideHand to load the restored workspace.',
+                                '备份已还原，请退出并重新打开搭把手以加载还原后的数据。',
+                              ),
+                            );
+                          }}
+                          input={() => ({ backupId: item.id })}
+                        />
+                      </div>
+                    )}
+                  </For>
                 </div>
               </Show>
             </div>
@@ -399,11 +431,7 @@ export function DiagnosticsSettings(props: { desktop?: boolean }) {
       </Show>
 
       <Show when={feedbackOpen()}>
-        <FeedbackBundleModal
-          mode="standard"
-          desktop={props.desktop}
-          onClose={() => setFeedbackOpen(false)}
-        />
+        <FeedbackBundleModal mode="standard" desktop={props.desktop} onClose={() => setFeedbackOpen(false)} />
       </Show>
     </div>
   );

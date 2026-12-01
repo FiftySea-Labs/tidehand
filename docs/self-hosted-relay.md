@@ -121,13 +121,7 @@ Expected response:
   "ok": true,
   "product": "TideHand-Relay",
   "protocolVersion": 1,
-  "capabilities": [
-    "static-ping-v1",
-    "admit-batch-v1",
-    "register-proof-v1",
-    "push-sealed-v1",
-    "desktop-peer-v1"
-  ],
+  "capabilities": ["static-ping-v1", "admit-batch-v1", "register-proof-v1", "push-sealed-v1", "desktop-peer-v1"],
   "onlinePeers": 0
 }
 ```

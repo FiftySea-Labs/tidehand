@@ -3,8 +3,13 @@ import { HostError, type Data, type Handlers, type Item, type Run, type Store } 
 import { queryAttentionRecords, queryPendingAttentionRecords } from '../storage/indexed-queries';
 
 export type AttentionRecord = Item & {
-  version: number; runId: string; kind: 'approval' | 'input'; status: string;
-  details: Data; createdAt: number; expiresAt?: number;
+  version: number;
+  runId: string;
+  kind: 'approval' | 'input';
+  status: string;
+  details: Data;
+  createdAt: number;
+  expiresAt?: number;
 };
 
 export type AttentionListener = {
@@ -17,9 +22,17 @@ export function createAttention(store: Store, getRun: (id: string) => Run | unde
   const listeners = new Set<AttentionListener>();
 
   function close(record: AttentionRecord, status: string, value?: Data) {
-    const updated = store.put<AttentionRecord>('attention_requests', { ...record, status, version: record.version + 1 });
+    const updated = store.put<AttentionRecord>('attention_requests', {
+      ...record,
+      status,
+      version: record.version + 1,
+    });
     for (const listener of listeners) {
-      try { listener.onSettled?.(updated); } catch { /* ignore listener errors */ }
+      try {
+        listener.onSettled?.(updated);
+      } catch {
+        /* ignore listener errors */
+      }
     }
     return { updated, value };
   }
@@ -34,14 +47,13 @@ export function createAttention(store: Store, getRun: (id: string) => Run | unde
 
   const handlers: Handlers = {
     'attention.list': () => queryAttentionRecords<AttentionRecord>(store),
-    'attention.respond': input => {
-      if (typeof input.attentionId !== 'string' || typeof input.requestId !== 'string') throw new HostError('INVALID_INPUT');
+    'attention.respond': (input) => {
+      if (typeof input.attentionId !== 'string' || typeof input.requestId !== 'string')
+        throw new HostError('INVALID_INPUT');
       const requestId = input.requestId;
       const previous = store.get('attention_responses', requestId);
       if (previous) {
-        const answerMismatch = previous.redacted === true
-          ? false
-          : previous.answer !== input.answer;
+        const answerMismatch = previous.redacted === true ? false : previous.answer !== input.answer;
         if (previous.attentionId !== input.attentionId || previous.intent !== input.decision || answerMismatch) {
           throw new HostError('REQUEST_CONFLICT');
         }
@@ -51,18 +63,27 @@ export function createAttention(store: Store, getRun: (id: string) => Run | unde
       if (!record) throw new HostError('NOT_FOUND');
       if (record.version !== input.expectedVersion) throw new HostError('VERSION_CONFLICT');
       const run = getRun(record.runId);
-      if (!run || !['waiting_input', 'waiting_approval'].includes(run.status) || record.status !== 'pending' || !answers.has(record.id)) {
+      if (
+        !run ||
+        !['waiting_input', 'waiting_approval'].includes(run.status) ||
+        record.status !== 'pending' ||
+        !answers.has(record.id)
+      ) {
         throw new HostError('ATTENTION_INACTIVE');
       }
       const ruleId = run.request.origin?.scheduleId;
       const rule = typeof ruleId === 'string' ? store.get('schedules', ruleId) : undefined;
-      if (typeof ruleId === 'string' && (!rule || rule.version !== run.request.origin?.scheduleVersion ||
-        (run.request.trigger === 'schedule' && rule.enabled !== true))) {
-        invalidate(item => item.id === record.id, 'revoked');
+      if (
+        typeof ruleId === 'string' &&
+        (!rule ||
+          rule.version !== run.request.origin?.scheduleVersion ||
+          (run.request.trigger === 'schedule' && rule.enabled !== true))
+      ) {
+        invalidate((item) => item.id === record.id, 'revoked');
         throw new HostError('SCHEDULE_CHANGED');
       }
       if (record.expiresAt !== undefined && now() >= record.expiresAt) {
-        invalidate(item => item.id === record.id, 'expired');
+        invalidate((item) => item.id === record.id, 'expired');
         throw new HostError('ATTENTION_EXPIRED');
       }
       const decision = input.decision === 'approve' ? 'allow' : input.decision;
@@ -73,7 +94,8 @@ export function createAttention(store: Store, getRun: (id: string) => Run | unde
       if (answer.length > 16000 || (decision === 'allow' && record.kind === 'input' && !answer && !allowEmptyAnswer)) {
         throw new HostError('INVALID_INPUT');
       }
-      const rememberForSession = record.kind === 'approval' && decision === 'allow' && input.rememberForSession === true;
+      const rememberForSession =
+        record.kind === 'approval' && decision === 'allow' && input.rememberForSession === true;
       const rememberRule =
         record.kind === 'approval' &&
         decision === 'allow' &&
@@ -96,11 +118,7 @@ export function createAttention(store: Store, getRun: (id: string) => Run | unde
           intent: input.decision,
           ...(rememberForSession ? { rememberForSession: true } : {}),
           ...(rememberRule ? { rememberRule: true } : {}),
-          ...(record.kind === 'input'
-            ? isSecretHandoff
-              ? { redacted: true }
-              : { answer: input.answer }
-            : {}),
+          ...(record.kind === 'input' ? (isSecretHandoff ? { redacted: true } : { answer: input.answer }) : {}),
           responseVersion: result.version,
         });
         return result;
@@ -112,10 +130,14 @@ export function createAttention(store: Store, getRun: (id: string) => Run | unde
 
   return {
     handlers,
-    get(attentionId: string) { return store.get<AttentionRecord>('attention_requests', attentionId); },
+    get(attentionId: string) {
+      return store.get<AttentionRecord>('attention_requests', attentionId);
+    },
     subscribe(listener: AttentionListener) {
       listeners.add(listener);
-      return () => { listeners.delete(listener); };
+      return () => {
+        listeners.delete(listener);
+      };
     },
     ask(run: Run, kind: AttentionRecord['kind'], details: Data, signal: AbortSignal): Promise<Data> {
       if (signal.aborted) return Promise.reject(new HostError('EXECUTION_CANCELLED'));
@@ -123,13 +145,26 @@ export function createAttention(store: Store, getRun: (id: string) => Run | unde
       const scheduleId = run.request.origin?.scheduleId;
       const rule = typeof scheduleId === 'string' ? store.get('schedules', scheduleId) : undefined;
       const next = typeof rule?.nextAt === 'number' ? rule.nextAt : Infinity;
-      const expiresAt = typeof scheduleId === 'string' ? Math.min(timestamp + 86_400_000, next) : timestamp + 86_400_000;
-      const record: AttentionRecord = { id: randomUUID(), version: 1, runId: run.id, kind, status: 'pending', details, createdAt: timestamp, expiresAt };
+      const expiresAt =
+        typeof scheduleId === 'string' ? Math.min(timestamp + 86_400_000, next) : timestamp + 86_400_000;
+      const record: AttentionRecord = {
+        id: randomUUID(),
+        version: 1,
+        runId: run.id,
+        kind,
+        status: 'pending',
+        details,
+        createdAt: timestamp,
+        expiresAt,
+      };
       store.put('attention_requests', record);
       return new Promise<Data>((resolve, reject) => {
-        const timeout = setTimeout(() => invalidate(item => item.id === record.id, 'expired'), Math.max(0, expiresAt - timestamp));
-        const cancel = () => invalidate(item => item.id === record.id, 'cancelled');
-        answers.set(record.id, value => {
+        const timeout = setTimeout(
+          () => invalidate((item) => item.id === record.id, 'expired'),
+          Math.max(0, expiresAt - timestamp),
+        );
+        const cancel = () => invalidate((item) => item.id === record.id, 'cancelled');
+        answers.set(record.id, (value) => {
           clearTimeout(timeout);
           signal.removeEventListener('abort', cancel);
           answers.delete(record.id);
@@ -138,18 +173,28 @@ export function createAttention(store: Store, getRun: (id: string) => Run | unde
         });
         signal.addEventListener('abort', cancel, { once: true });
         for (const listener of listeners) {
-          try { listener.onCreated?.(record); } catch { /* ignore listener errors */ }
+          try {
+            listener.onCreated?.(record);
+          } catch {
+            /* ignore listener errors */
+          }
         }
       });
     },
-    invalidateRun(runId: string) { invalidate(record => record.runId === runId, 'cancelled'); },
+    invalidateRun(runId: string) {
+      invalidate((record) => record.runId === runId, 'cancelled');
+    },
     invalidateSchedule(scheduleId: string, exemptRunId?: string) {
       invalidate(
-        record => record.runId !== exemptRunId && getRun(record.runId)?.request.origin?.scheduleId === scheduleId,
+        (record) => record.runId !== exemptRunId && getRun(record.runId)?.request.origin?.scheduleId === scheduleId,
         'revoked',
       );
     },
-    expire() { invalidate(record => record.expiresAt !== undefined && now() >= record.expiresAt, 'expired'); },
-    recover() { invalidate(() => true, 'cancelled'); },
+    expire() {
+      invalidate((record) => record.expiresAt !== undefined && now() >= record.expiresAt, 'expired');
+    },
+    recover() {
+      invalidate(() => true, 'cancelled');
+    },
   };
 }

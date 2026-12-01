@@ -67,14 +67,7 @@ const MCP_OWNER_UI_ACTIONS = new Set([
   'sign_out',
 ]);
 
-const SKILL_OWNER_UI_ACTIONS = new Set([
-  'add',
-  'create',
-  'install',
-  'install_github',
-  'delete',
-  'remove',
-]);
+const SKILL_OWNER_UI_ACTIONS = new Set(['add', 'create', 'install', 'install_github', 'delete', 'remove']);
 
 export interface CapabilityControlDeps {
   store: Store;
@@ -87,10 +80,10 @@ export interface CapabilityControlDeps {
 export function serverHoldsSecrets(server: McpServerRecord): boolean {
   return Boolean(
     server.secretRef ||
-    server.oauthRef ||
-    (Array.isArray(server.secretNames) && server.secretNames.length > 0) ||
-    (Array.isArray(server.secretHeaderNames) && server.secretHeaderNames.length > 0) ||
-    server.oauthStatus === 'signed_in',
+      server.oauthRef ||
+      (Array.isArray(server.secretNames) && server.secretNames.length > 0) ||
+      (Array.isArray(server.secretHeaderNames) && server.secretHeaderNames.length > 0) ||
+      server.oauthStatus === 'signed_in',
   );
 }
 
@@ -118,7 +111,7 @@ function getRawServer(store: Store, serverId: string): McpServerRecord {
 }
 
 export function buildMcpDiscovery(store: Store, botId: string): Data {
-  const servers = store.list<McpServerRecord>('mcp_servers').filter(row => row.status !== 'removed');
+  const servers = store.list<McpServerRecord>('mcp_servers').filter((row) => row.status !== 'removed');
   return {
     section: 'mcp',
     tier: 'confirm',
@@ -134,7 +127,7 @@ export function buildMcpDiscovery(store: Store, botId: string): Data {
       disabled: 'boolean (required for set_tool_disabled)',
       access: '"read" | "write" (optional for bind, default "write")',
     },
-    servers: servers.map(server => {
+    servers: servers.map((server) => {
       const disabledSet = new Set(server.disabledTools ?? []);
       return {
         id: server.id,
@@ -148,7 +141,7 @@ export function buildMcpDiscovery(store: Store, botId: string): Data {
         boundToCurrentBot: isServerBoundToBot(store, botId, server),
         progressiveDiscovery: server.progressiveDiscovery ?? 'auto',
         trustReadOnlyHint: server.trustReadOnlyHint === true,
-        tools: server.tools.slice(0, 60).map(tool => ({
+        tools: server.tools.slice(0, 60).map((tool) => ({
           name: tool.name,
           qualifiedName: tool.qualifiedName,
           disabled: disabledSet.has(tool.name) || disabledSet.has(tool.qualifiedName),
@@ -173,14 +166,14 @@ export function buildSkillsDiscovery(store: Store, botId: string, skills?: Retur
       enabled: 'boolean (required for set_enabled)',
       required: 'boolean (optional for bind, default false)',
     },
-    skills: rows.map(row => ({
+    skills: rows.map((row) => ({
       id: row.id,
       version: row.version,
       name: row.name,
       enabled: row.enabled,
       status: row.status,
       boundToCurrentBot: Array.isArray(row.bindings)
-        ? row.bindings.some(b => b.kind === 'bot' && b.id === botId)
+        ? row.bindings.some((b) => b.kind === 'bot' && b.id === botId)
         : false,
       ...(row.sourceUrl ? { sourceUrl: row.sourceUrl } : {}),
     })),
@@ -220,7 +213,20 @@ export interface ExecuteCapabilitySettingsParams extends CapabilityControlDeps {
 }
 
 export async function executeMcpSettingsUpdate(params: ExecuteCapabilitySettingsParams): Promise<Data> {
-  const { store, mcp, bindMcpServer, unbindMcpServer, runId, botId, sessionId, patch, directApplyAllowed, intent, approve, recordControlAction } = params;
+  const {
+    store,
+    mcp,
+    bindMcpServer,
+    unbindMcpServer,
+    runId,
+    botId,
+    sessionId,
+    patch,
+    directApplyAllowed,
+    intent,
+    approve,
+    recordControlAction,
+  } = params;
   if (!mcp) {
     throw new HostError('TOOL_NOT_AVAILABLE', { toolName: 'app_settings_update', section: 'mcp' });
   }
@@ -231,14 +237,15 @@ export async function executeMcpSettingsUpdate(params: ExecuteCapabilitySettings
 
   // Hard guard: never allow moving endpoints/commands/env on MCP servers via AI tools.
   // If the server holds secrets or OAuth credentials, raise the dedicated credential-redirect error.
-  const forbiddenMoveKey = Object.keys(patch).find(key => MCP_ENDPOINT_MOVE_KEYS.has(key));
+  const forbiddenMoveKey = Object.keys(patch).find((key) => MCP_ENDPOINT_MOVE_KEYS.has(key));
   if (forbiddenMoveKey) {
     if (liveTarget && serverHoldsSecrets(liveTarget)) {
       throw new HostError('SETTINGS_MCP_CREDENTIAL_REDIRECT_FORBIDDEN', {
         serverId: liveTarget.id,
         field: `patch.${forbiddenMoveKey}`,
         settingsPath: 'settings/mcp',
-        reason: 'Cannot modify transport, URL, command, arguments, cwd, env, or headers of an MCP server that holds credentials.',
+        reason:
+          'Cannot modify transport, URL, command, arguments, cwd, env, or headers of an MCP server that holds credentials.',
       });
     }
     throw new HostError('SETTINGS_OWNER_UI_ONLY', {
@@ -246,7 +253,8 @@ export async function executeMcpSettingsUpdate(params: ExecuteCapabilitySettings
       field: `patch.${forbiddenMoveKey}`,
       page: 'mcp',
       settingsPath: 'settings/mcp',
-      reason: 'Creating or editing MCP server endpoints, commands, or environment variables must be done by the owner in Settings -> MCP.',
+      reason:
+        'Creating or editing MCP server endpoints, commands, or environment variables must be done by the owner in Settings -> MCP.',
     });
   }
 
@@ -274,10 +282,10 @@ export async function executeMcpSettingsUpdate(params: ExecuteCapabilitySettings
 
   if (rawAction === 'test_connection') {
     intent();
-    const probed = await mcp.handlers['tools.testConnection']({
+    const probed = (await mcp.handlers['tools.testConnection']({
       id: server.id,
       expectedVersion: server.version,
-    }) as { id: string; status: string; tools?: unknown[]; version: number };
+    })) as { id: string; status: string; tools?: unknown[]; version: number };
     return {
       ok: true,
       section: 'mcp',
@@ -298,17 +306,21 @@ export async function executeMcpSettingsUpdate(params: ExecuteCapabilitySettings
     const nextEnabled = patch.enabled;
     const isExpanding = nextEnabled === true;
     if (isExpanding || !directApplyAllowed) {
-      await approve('app_settings_update', {
-        section: 'mcp',
-        action: nextEnabled ? 'enable_server' : 'disable_server',
-        serverId: server.id,
-        serverName: server.name,
-        enabled: nextEnabled,
-      }, {
-        destinationOverride: `MCP · ${server.name}`,
-        riskLevel: isExpanding ? 'medium' : 'low',
-        approvalType: 'settings_action',
-      });
+      await approve(
+        'app_settings_update',
+        {
+          section: 'mcp',
+          action: nextEnabled ? 'enable_server' : 'disable_server',
+          serverId: server.id,
+          serverName: server.name,
+          enabled: nextEnabled,
+        },
+        {
+          destinationOverride: `MCP · ${server.name}`,
+          riskLevel: isExpanding ? 'medium' : 'low',
+          approvalType: 'settings_action',
+        },
+      );
     }
     intent();
     const previousEnabled = server.enabled;
@@ -321,10 +333,10 @@ export async function executeMcpSettingsUpdate(params: ExecuteCapabilitySettings
     // Pre-enable live probe: when enabling an unready server, verify connectivity and roll back on failure.
     if (nextEnabled && updated.status !== 'ready') {
       try {
-        updated = await mcp.handlers['tools.testConnection']({
+        updated = (await mcp.handlers['tools.testConnection']({
           id: server.id,
           expectedVersion: updated.version,
-        }) as typeof updated;
+        })) as typeof updated;
       } catch (probeError) {
         const latestAfterFail = store.get<McpServerRecord>('mcp_servers', server.id);
         if (latestAfterFail && latestAfterFail.status !== 'removed' && latestAfterFail.enabled) {
@@ -365,7 +377,9 @@ export async function executeMcpSettingsUpdate(params: ExecuteCapabilitySettings
       status: updated.status,
       effective: 'next_turn',
       settingsPath: 'settings/mcp',
-      ...(controlAction ? { controlActionId: controlAction.id, directApplied: !isExpanding && directApplyAllowed } : {}),
+      ...(controlAction
+        ? { controlActionId: controlAction.id, directApplied: !isExpanding && directApplyAllowed }
+        : {}),
     };
   }
 
@@ -377,27 +391,32 @@ export async function executeMcpSettingsUpdate(params: ExecuteCapabilitySettings
     if (typeof patch.disabled !== 'boolean') {
       throw new HostError('INVALID_FIELD', { field: 'patch.disabled', reason: 'Expected boolean.' });
     }
-    const matchingTool = server.tools.find(t => t.name === toolName || t.qualifiedName === toolName);
+    const matchingTool = server.tools.find((t) => t.name === toolName || t.qualifiedName === toolName);
     if (!matchingTool) {
       throw new HostError('TOOL_NOT_AVAILABLE', { serverId: server.id, toolName });
     }
     const canonicalName = matchingTool.name;
-    const prevDisabled = (server.disabledTools ?? []).includes(canonicalName) ||
+    const prevDisabled =
+      (server.disabledTools ?? []).includes(canonicalName) ||
       (server.disabledTools ?? []).includes(matchingTool.qualifiedName);
     const isExpanding = patch.disabled === false;
     if (isExpanding || !directApplyAllowed) {
-      await approve('app_settings_update', {
-        section: 'mcp',
-        action: patch.disabled ? 'disable_tool' : 'enable_tool',
-        serverId: server.id,
-        serverName: server.name,
-        toolName: canonicalName,
-        disabled: patch.disabled,
-      }, {
-        destinationOverride: `MCP · ${server.name}`,
-        riskLevel: isExpanding ? 'medium' : 'low',
-        approvalType: 'settings_action',
-      });
+      await approve(
+        'app_settings_update',
+        {
+          section: 'mcp',
+          action: patch.disabled ? 'disable_tool' : 'enable_tool',
+          serverId: server.id,
+          serverName: server.name,
+          toolName: canonicalName,
+          disabled: patch.disabled,
+        },
+        {
+          destinationOverride: `MCP · ${server.name}`,
+          riskLevel: isExpanding ? 'medium' : 'low',
+          approvalType: 'settings_action',
+        },
+      );
     }
     intent();
     const updated = mcp.handlers['tools.setToolDisabled']({
@@ -429,7 +448,9 @@ export async function executeMcpSettingsUpdate(params: ExecuteCapabilitySettings
       disabled: patch.disabled,
       effective: 'next_turn',
       settingsPath: 'settings/mcp',
-      ...(controlAction ? { controlActionId: controlAction.id, directApplied: !isExpanding && directApplyAllowed } : {}),
+      ...(controlAction
+        ? { controlActionId: controlAction.id, directApplied: !isExpanding && directApplyAllowed }
+        : {}),
     };
   }
 
@@ -437,7 +458,8 @@ export async function executeMcpSettingsUpdate(params: ExecuteCapabilitySettings
     if (!bindMcpServer || !unbindMcpServer) {
       throw new HostError('TOOL_NOT_AVAILABLE', { toolName: 'app_settings_update', section: 'mcp' });
     }
-    const access = patch.access === 'read' ? 'read' : patch.access === undefined || patch.access === 'write' ? 'write' : null;
+    const access =
+      patch.access === 'read' ? 'read' : patch.access === undefined || patch.access === 'write' ? 'write' : null;
     if (!access) {
       throw new HostError('INVALID_FIELD', { field: 'patch.access', reason: 'Expected "read" or "write".' });
     }
@@ -450,17 +472,21 @@ export async function executeMcpSettingsUpdate(params: ExecuteCapabilitySettings
       });
     }
     if (isBind || !directApplyAllowed) {
-      await approve('app_settings_update', {
-        section: 'mcp',
-        action: isBind ? 'bind_server' : 'unbind_server',
-        serverId: server.id,
-        serverName: server.name,
-        ...(isBind ? { access } : {}),
-      }, {
-        destinationOverride: `MCP · ${server.name}`,
-        riskLevel: isBind ? 'medium' : 'low',
-        approvalType: 'settings_action',
-      });
+      await approve(
+        'app_settings_update',
+        {
+          section: 'mcp',
+          action: isBind ? 'bind_server' : 'unbind_server',
+          serverId: server.id,
+          serverName: server.name,
+          ...(isBind ? { access } : {}),
+        },
+        {
+          destinationOverride: `MCP · ${server.name}`,
+          riskLevel: isBind ? 'medium' : 'low',
+          approvalType: 'settings_action',
+        },
+      );
     }
     intent();
     if (isBind) {
@@ -538,7 +564,8 @@ export async function executeMcpSettingsUpdate(params: ExecuteCapabilitySettings
 }
 
 export async function executeSkillSettingsUpdate(params: ExecuteCapabilitySettingsParams): Promise<Data> {
-  const { store, skills, runId, botId, sessionId, patch, directApplyAllowed, intent, approve, recordControlAction } = params;
+  const { store, skills, runId, botId, sessionId, patch, directApplyAllowed, intent, approve, recordControlAction } =
+    params;
   if (!skills) {
     throw new HostError('TOOL_NOT_AVAILABLE', { toolName: 'app_settings_update', section: 'skills' });
   }
@@ -576,17 +603,21 @@ export async function executeSkillSettingsUpdate(params: ExecuteCapabilitySettin
     const nextEnabled = patch.enabled;
     const isExpanding = nextEnabled === true;
     if (isExpanding || !directApplyAllowed) {
-      await approve('app_settings_update', {
-        section: 'skills',
-        action: nextEnabled ? 'enable_skill' : 'disable_skill',
-        skillId: skill.id,
-        skillName: skill.name,
-        enabled: nextEnabled,
-      }, {
-        destinationOverride: `Skill · ${skill.name}`,
-        riskLevel: isExpanding ? 'medium' : 'low',
-        approvalType: 'settings_action',
-      });
+      await approve(
+        'app_settings_update',
+        {
+          section: 'skills',
+          action: nextEnabled ? 'enable_skill' : 'disable_skill',
+          skillId: skill.id,
+          skillName: skill.name,
+          enabled: nextEnabled,
+        },
+        {
+          destinationOverride: `Skill · ${skill.name}`,
+          riskLevel: isExpanding ? 'medium' : 'low',
+          approvalType: 'settings_action',
+        },
+      );
     }
     intent();
     const prevEnabled = skill.enabled;
@@ -616,7 +647,9 @@ export async function executeSkillSettingsUpdate(params: ExecuteCapabilitySettin
       enabled: saved.enabled,
       effective: 'next_turn',
       settingsPath: 'settings/skills',
-      ...(controlAction ? { controlActionId: controlAction.id, directApplied: !isExpanding && directApplyAllowed } : {}),
+      ...(controlAction
+        ? { controlActionId: controlAction.id, directApplied: !isExpanding && directApplyAllowed }
+        : {}),
     };
   }
 
@@ -631,16 +664,20 @@ export async function executeSkillSettingsUpdate(params: ExecuteCapabilitySettin
       });
     }
     if (isBind || !directApplyAllowed) {
-      await approve('app_settings_update', {
-        section: 'skills',
-        action: isBind ? 'bind_skill' : 'unbind_skill',
-        skillId: skill.id,
-        skillName: skill.name,
-      }, {
-        destinationOverride: `Skill · ${skill.name}`,
-        riskLevel: isBind ? 'medium' : 'low',
-        approvalType: 'settings_action',
-      });
+      await approve(
+        'app_settings_update',
+        {
+          section: 'skills',
+          action: isBind ? 'bind_skill' : 'unbind_skill',
+          skillId: skill.id,
+          skillName: skill.name,
+        },
+        {
+          destinationOverride: `Skill · ${skill.name}`,
+          riskLevel: isBind ? 'medium' : 'low',
+          approvalType: 'settings_action',
+        },
+      );
     }
     intent();
     if (isBind) {
@@ -673,10 +710,7 @@ export async function executeSkillSettingsUpdate(params: ExecuteCapabilitySettin
       };
     }
 
-    const existingBinding = store.get<Item & { required?: boolean }>(
-      'capability_refs',
-      `${skill.id}:bot:${botId}`,
-    );
+    const existingBinding = store.get<Item & { required?: boolean }>('capability_refs', `${skill.id}:bot:${botId}`);
     skills.handlers['skills.unbind']({
       skillId: skill.id,
       executor: { kind: 'bot', id: botId },

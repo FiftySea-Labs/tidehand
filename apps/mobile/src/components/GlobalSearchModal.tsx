@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   FlatList,
@@ -148,15 +148,10 @@ export function GlobalSearchModal(props: {
           </View>
           <View style={{ flex: 1, gap: 2 }}>
             <View style={styles.rowBetween}>
-              <Text
-                style={{ color: theme.colors.text, fontSize: 14.5, fontWeight: '600', flex: 1 }}
-                numberOfLines={1}
-              >
+              <Text style={{ color: theme.colors.text, fontSize: 14.5, fontWeight: '600', flex: 1 }} numberOfLines={1}>
                 {hit.title}
               </Text>
-              <Text style={{ color: theme.colors.muted, fontSize: 11.5 }}>
-                {kindLabel(hit.kind, props.language)}
-              </Text>
+              <Text style={{ color: theme.colors.muted, fontSize: 11.5 }}>{kindLabel(hit.kind, props.language)}</Text>
             </View>
             {hit.snippet ? (
               <Text style={{ color: theme.colors.textSecondary, fontSize: 12.5, lineHeight: 17 }} numberOfLines={2}>

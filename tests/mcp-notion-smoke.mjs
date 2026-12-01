@@ -6,8 +6,10 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { _electron as electron } from 'playwright';
 
-const executable = resolve(process.env.TIDEHAND_APP_EXECUTABLE ?? 'out/TideHand-darwin-arm64/TideHand.app/Contents/MacOS/TideHand');
-const evidence = process.env.TIDEHAND_EVIDENCE ?? await mkdtemp(join(tmpdir(), 'tidehand-notion-mcp-evidence-'));
+const executable = resolve(
+  process.env.TIDEHAND_APP_EXECUTABLE ?? 'out/TideHand-darwin-arm64/TideHand.app/Contents/MacOS/TideHand',
+);
+const evidence = process.env.TIDEHAND_EVIDENCE ?? (await mkdtemp(join(tmpdir(), 'tidehand-notion-mcp-evidence-')));
 const profile = await mkdtemp(join(tmpdir(), 'tidehand-notion-mcp-profile-'));
 await mkdir(evidence, { recursive: true });
 
@@ -59,25 +61,31 @@ const mockServer = createServer(async (req, res) => {
   const url = new URL(req.url ?? '/', base);
 
   if (req.method === 'GET' && url.pathname === '/.well-known/oauth-protected-resource/mcp') {
-    res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
-      resource: `${base}/mcp`,
-      authorization_servers: [base],
-      scopes_supported: ['default'],
-    }));
+    res.writeHead(200, { 'content-type': 'application/json' }).end(
+      JSON.stringify({
+        resource: `${base}/mcp`,
+        authorization_servers: [base],
+        scopes_supported: ['default'],
+      }),
+    );
     return;
   }
   if (req.method === 'GET' && url.pathname === '/.well-known/oauth-authorization-server') {
-    res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
-      issuer: base,
-      authorization_endpoint: `${base}/authorize`,
-      token_endpoint: `${base}/token`,
-      registration_endpoint: `${base}/register`,
-      code_challenge_methods_supported: ['S256'],
-    }));
+    res.writeHead(200, { 'content-type': 'application/json' }).end(
+      JSON.stringify({
+        issuer: base,
+        authorization_endpoint: `${base}/authorize`,
+        token_endpoint: `${base}/token`,
+        registration_endpoint: `${base}/register`,
+        code_challenge_methods_supported: ['S256'],
+      }),
+    );
     return;
   }
   if (req.method === 'POST' && url.pathname === '/register') {
-    res.writeHead(201, { 'content-type': 'application/json' }).end(JSON.stringify({ client_id: 'notion-smoke-client' }));
+    res
+      .writeHead(201, { 'content-type': 'application/json' })
+      .end(JSON.stringify({ client_id: 'notion-smoke-client' }));
     return;
   }
   if (req.method === 'POST' && url.pathname === '/token') {
@@ -86,18 +94,22 @@ const mockServer = createServer(async (req, res) => {
     const form = new URLSearchParams(Buffer.concat(chunks).toString('utf8'));
     const verifier = form.get('code_verifier') ?? '';
     assert.equal(createHash('sha256').update(verifier).digest('base64url'), lastChallenge);
-    res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
-      access_token: 'notion-smoke-token',
-      refresh_token: 'notion-smoke-refresh',
-      expires_in: 3600,
-    }));
+    res.writeHead(200, { 'content-type': 'application/json' }).end(
+      JSON.stringify({
+        access_token: 'notion-smoke-token',
+        refresh_token: 'notion-smoke-refresh',
+        expires_in: 3600,
+      }),
+    );
     return;
   }
   if (req.method === 'POST' && (url.pathname === '/mcp' || url.pathname === '/broken-mcp')) {
     if (url.pathname === '/mcp' && req.headers.authorization !== 'Bearer notion-smoke-token') {
-      res.writeHead(401, {
-        'www-authenticate': `Bearer resource_metadata="${base}/.well-known/oauth-protected-resource/mcp"`,
-      }).end();
+      res
+        .writeHead(401, {
+          'www-authenticate': `Bearer resource_metadata="${base}/.well-known/oauth-protected-resource/mcp"`,
+        })
+        .end();
       return;
     }
     const chunks = [];
@@ -119,18 +131,22 @@ const mockServer = createServer(async (req, res) => {
         'mcp-protocol-version': '2025-11-25',
       });
       res.write(`event: message\ndata: ${frame}\n\n`);
-      const timer = setTimeout(() => { if (!res.writableEnded) res.end(); }, 4000);
+      const timer = setTimeout(() => {
+        if (!res.writableEnded) res.end();
+      }, 4000);
       timer.unref();
       openTimers.push(timer);
       return;
     }
     if (body.method === 'tools/list') {
       if (url.pathname === '/broken-mcp') {
-        res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
-          jsonrpc: '2.0',
-          id: body.id,
-          result: { tools: [{ name: 'bad_tool', inputSchema: { type: 'string' } }] },
-        }));
+        res.writeHead(200, { 'content-type': 'application/json' }).end(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id: body.id,
+            result: { tools: [{ name: 'bad_tool', inputSchema: { type: 'string' } }] },
+          }),
+        );
         return;
       }
       assert.equal(req.headers['mcp-protocol-version'], '2025-11-25');
@@ -190,7 +206,10 @@ try {
     assert.equal(res.ok, true, `${action}: ${JSON.stringify(res)}`);
     return res.value;
   };
-  const go = async (path) => page.evaluate((p) => { location.hash = '/' + p; }, path);
+  const go = async (path) =>
+    page.evaluate((p) => {
+      location.hash = '/' + p;
+    }, path);
   const shot = async (name, size) => {
     if (size) {
       const win = await desktop.browserWindow(page);
@@ -216,7 +235,9 @@ try {
   const flow = await invoke('tools.oauthStart', { serverId: notionSaved.id, expectedVersion: notionSaved.version });
   const authUrl = new URL(flow.authorizeUrl);
   lastChallenge = authUrl.searchParams.get('code_challenge') ?? '';
-  const cbRes = await fetch(`${flow.redirectUri}?code=smoke-ok&state=${encodeURIComponent(authUrl.searchParams.get('state'))}`);
+  const cbRes = await fetch(
+    `${flow.redirectUri}?code=smoke-ok&state=${encodeURIComponent(authUrl.searchParams.get('state'))}`,
+  );
   assert.equal(cbRes.status, 200);
 
   // 2. Save a broken-schema MCP server to verify friendly Chinese error UX (no raw MCP_INVALID_SCHEMA).

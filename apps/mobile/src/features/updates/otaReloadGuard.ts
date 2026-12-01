@@ -51,10 +51,7 @@ export function createOtaReloadGuard(storage: KeyValueStoreLike): OtaReloadGuard
   async function write(state: ReloadGuardState): Promise<void> {
     // Bound stored keys to the most recent 20 update IDs.
     const entries = Object.entries(state.attemptsById).slice(-20);
-    await storage.setItem(
-      GUARD_STORAGE_KEY,
-      JSON.stringify({ attemptsById: Object.fromEntries(entries) }),
-    );
+    await storage.setItem(GUARD_STORAGE_KEY, JSON.stringify({ attemptsById: Object.fromEntries(entries) }));
   }
 
   return {

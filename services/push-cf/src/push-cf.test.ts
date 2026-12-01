@@ -1,9 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import {
-  encodeBase64Url,
-  signBlindPushDispatch,
-  type BlindPushDispatchRequest,
-} from '@tidehand/remote-protocol';
+import { encodeBase64Url, signBlindPushDispatch, type BlindPushDispatchRequest } from '@tidehand/remote-protocol';
 import { nodeCryptoProvider } from '@tidehand/remote-protocol/node';
 import { ApnsClient, normalizeApnsCollapseId } from './apns';
 import { FcmClient } from './fcm';
@@ -38,11 +34,10 @@ const SAMPLE_SEALED = {
 
 describe('services/push-cf', () => {
   it('signs real ES256 APNs JWTs, routes sandbox vs production, caches token for 50m, and normalizes long collapseId', async () => {
-    const keyPair = (await crypto.subtle.generateKey(
-      { name: 'ECDSA', namedCurve: 'P-256' },
-      true,
-      ['sign', 'verify'],
-    )) as CryptoKeyPair;
+    const keyPair = (await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, [
+      'sign',
+      'verify',
+    ])) as CryptoKeyPair;
     const pkcs8 = (await crypto.subtle.exportKey('pkcs8', keyPair.privateKey)) as ArrayBuffer;
     const privateKeyPem = arrayBufferToPem(pkcs8, 'PRIVATE KEY');
 
@@ -139,11 +134,10 @@ describe('services/push-cf', () => {
   });
 
   it('reports unregistered (gone) on APNs 410 and BadDeviceToken, and invalidates cached JWT on ExpiredProviderToken', async () => {
-    const keyPair = (await crypto.subtle.generateKey(
-      { name: 'ECDSA', namedCurve: 'P-256' },
-      true,
-      ['sign', 'verify'],
-    )) as CryptoKeyPair;
+    const keyPair = (await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, [
+      'sign',
+      'verify',
+    ])) as CryptoKeyPair;
     const pkcs8 = (await crypto.subtle.exportKey('pkcs8', keyPair.privateKey)) as ArrayBuffer;
     const privateKeyPem = arrayBufferToPem(pkcs8, 'PRIVATE KEY');
 
@@ -311,11 +305,9 @@ describe('services/push-cf', () => {
         }
         sendCount++;
         fcmBody = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
-        if (sendCount === 1) return new Response(JSON.stringify({ name: 'projects/tidehand-prod/messages/1' }), { status: 200 });
-        return new Response(
-          JSON.stringify({ error: { details: [{ errorCode: 'UNREGISTERED' }] } }),
-          { status: 404 },
-        );
+        if (sendCount === 1)
+          return new Response(JSON.stringify({ name: 'projects/tidehand-prod/messages/1' }), { status: 200 });
+        return new Response(JSON.stringify({ error: { details: [{ errorCode: 'UNREGISTERED' }] } }), { status: 404 });
       },
     );
 
@@ -343,11 +335,10 @@ describe('services/push-cf', () => {
   });
 
   it('verifies Ed25519 self-signed /v1/push/blind-dispatch, enforces zero plaintext, replay window, rate limits, and kill switch (AC-M17-1)', async () => {
-    const keyPair = (await crypto.subtle.generateKey(
-      { name: 'ECDSA', namedCurve: 'P-256' },
-      true,
-      ['sign', 'verify'],
-    )) as CryptoKeyPair;
+    const keyPair = (await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, [
+      'sign',
+      'verify',
+    ])) as CryptoKeyPair;
     const pkcs8 = (await crypto.subtle.exportKey('pkcs8', keyPair.privateKey)) as ArrayBuffer;
     const privateKeyPem = arrayBufferToPem(pkcs8, 'PRIVATE KEY');
 

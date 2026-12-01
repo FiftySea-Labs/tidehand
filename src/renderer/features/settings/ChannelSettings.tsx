@@ -2,7 +2,7 @@ import { createSignal, For, onCleanup, Show } from 'solid-js';
 import { createHostQuery, invoke, refreshHostViews } from '../../app/host';
 import { RemoteLockBox, useRemoteContext } from '../../app/remote-context';
 import { usePreferences } from '../../i18n/preferences';
-import { Action, ChoiceGroup, Empty, Field, Modal } from '../../ui/components';
+import { Action, ChoiceGroup, Field, Modal } from '../../ui/components';
 import { CommandButton, ErrorNotice, LiveForm, Loading, SelectField, Status, SwitchField } from '../../ui/live';
 import type { Bot } from '../bots/live-types';
 import type { ChannelItem } from './capability-types';
@@ -11,23 +11,35 @@ type PlatformKind = 'feishu' | 'telegram' | 'slack' | 'discord' | 'dingtalk' | '
 
 function platformBadge(item: ChannelItem, tr: (en: string, zh: string) => string): string {
   switch (item.platform) {
-    case 'feishu': return item.feishuDomain === 'lark' ? 'Lark WS' : tr('Feishu WS', '飞书长连接');
-    case 'telegram': return 'Telegram';
-    case 'slack': return 'Slack';
-    case 'discord': return 'Discord';
-    case 'dingtalk': return tr('DingTalk', '钉钉');
-    case 'wecom': return tr('WeCom', '企业微信');
+    case 'feishu':
+      return item.feishuDomain === 'lark' ? 'Lark WS' : tr('Feishu WS', '飞书长连接');
+    case 'telegram':
+      return 'Telegram';
+    case 'slack':
+      return 'Slack';
+    case 'discord':
+      return 'Discord';
+    case 'dingtalk':
+      return tr('DingTalk', '钉钉');
+    case 'wecom':
+      return tr('WeCom', '企业微信');
   }
 }
 
 function defaultChannelName(platform: PlatformKind, tr: (en: string, zh: string) => string): string {
   switch (platform) {
-    case 'feishu': return tr('Feishu Bot', '飞书助手');
-    case 'telegram': return 'Telegram Bot';
-    case 'slack': return 'Slack Bot';
-    case 'discord': return 'Discord Bot';
-    case 'dingtalk': return tr('DingTalk Robot', '钉钉机器人');
-    case 'wecom': return tr('WeCom Robot', '企业微信机器人');
+    case 'feishu':
+      return tr('Feishu Bot', '飞书助手');
+    case 'telegram':
+      return 'Telegram Bot';
+    case 'slack':
+      return 'Slack Bot';
+    case 'discord':
+      return 'Discord Bot';
+    case 'dingtalk':
+      return tr('DingTalk Robot', '钉钉机器人');
+    case 'wecom':
+      return tr('WeCom Robot', '企业微信机器人');
   }
 }
 
@@ -75,7 +87,12 @@ export function ChannelSettings() {
                       <strong>{tr('Feishu / Lark', '飞书 / Lark')}</strong>
                       <span class="status-chip">{tr('WebSocket · Local', '长连接 · 本机直连')}</span>
                     </div>
-                    <p class="muted">{tr('Connect a self-built Feishu app with App ID & Secret. No public server required.', '使用自建应用 App ID 与 App Secret 长连接接入，无需公网服务器。')}</p>
+                    <p class="muted">
+                      {tr(
+                        'Connect a self-built Feishu app with App ID & Secret. No public server required.',
+                        '使用自建应用 App ID 与 App Secret 长连接接入，无需公网服务器。',
+                      )}
+                    </p>
                   </div>
                   <div class="apps-catalog-actions">
                     <Action onClick={() => setEditor('feishu')}>{tr('Connect', '接入')}</Action>
@@ -87,7 +104,12 @@ export function ChannelSettings() {
                       <strong>Telegram</strong>
                       <span class="status-chip">{tr('Long Polling · Local', '长轮询 · 本机直连')}</span>
                     </div>
-                    <p class="muted">{tr('Connect a Telegram bot using a @BotFather token. Supports DM, groups, and approval buttons.', '填入 @BotFather 令牌即可本机直连，支持私聊、群聊与审批按钮。')}</p>
+                    <p class="muted">
+                      {tr(
+                        'Connect a Telegram bot using a @BotFather token. Supports DM, groups, and approval buttons.',
+                        '填入 @BotFather 令牌即可本机直连，支持私聊、群聊与审批按钮。',
+                      )}
+                    </p>
                   </div>
                   <div class="apps-catalog-actions">
                     <Action onClick={() => setEditor('telegram')}>{tr('Connect', '接入')}</Action>
@@ -99,7 +121,12 @@ export function ChannelSettings() {
                       <strong>Slack</strong>
                       <span class="status-chip">{tr('Bot API · Block Kit', 'Bot API · 交互审批')}</span>
                     </div>
-                    <p class="muted">{tr('Connect a Slack app using a Bot User OAuth Token (xoxb-…) with Block Kit approval actions.', '填入 Slack Bot Token（xoxb-…）接入，支持频道消息与 Block Kit 审批卡片。')}</p>
+                    <p class="muted">
+                      {tr(
+                        'Connect a Slack app using a Bot User OAuth Token (xoxb-…) with Block Kit approval actions.',
+                        '填入 Slack Bot Token（xoxb-…）接入，支持频道消息与 Block Kit 审批卡片。',
+                      )}
+                    </p>
                   </div>
                   <div class="apps-catalog-actions">
                     <Action onClick={() => setEditor('slack')}>{tr('Connect', '接入')}</Action>
@@ -111,7 +138,12 @@ export function ChannelSettings() {
                       <strong>Discord</strong>
                       <span class="status-chip">{tr('Bot REST · Components', 'Bot 接口 · 按钮卡片')}</span>
                     </div>
-                    <p class="muted">{tr('Connect a Discord bot token for DM/channel delivery and interactive approval buttons.', '填入 Discord Bot Token 接入，支持频道消息与交互按钮审批。')}</p>
+                    <p class="muted">
+                      {tr(
+                        'Connect a Discord bot token for DM/channel delivery and interactive approval buttons.',
+                        '填入 Discord Bot Token 接入，支持频道消息与交互按钮审批。',
+                      )}
+                    </p>
                   </div>
                   <div class="apps-catalog-actions">
                     <Action onClick={() => setEditor('discord')}>{tr('Connect', '接入')}</Action>
@@ -123,7 +155,12 @@ export function ChannelSettings() {
                       <strong>{tr('DingTalk', '钉钉机器人')}</strong>
                       <span class="status-chip">{tr('HMAC-SHA256 Webhook', '加签 Webhook')}</span>
                     </div>
-                    <p class="muted">{tr('Connect a DingTalk custom robot webhook with optional HMAC-SHA256 signing secret.', '接入钉钉自定义群机器人 Webhook，支持官方加签密钥安全校验。')}</p>
+                    <p class="muted">
+                      {tr(
+                        'Connect a DingTalk custom robot webhook with optional HMAC-SHA256 signing secret.',
+                        '接入钉钉自定义群机器人 Webhook，支持官方加签密钥安全校验。',
+                      )}
+                    </p>
                   </div>
                   <div class="apps-catalog-actions">
                     <Action onClick={() => setEditor('dingtalk')}>{tr('Connect', '接入')}</Action>
@@ -135,7 +172,12 @@ export function ChannelSettings() {
                       <strong>{tr('WeCom', '企业微信机器人')}</strong>
                       <span class="status-chip">{tr('Markdown Webhook', 'Webhook 推送')}</span>
                     </div>
-                    <p class="muted">{tr('Connect an Enterprise WeChat group robot webhook for redacted flow & approval updates.', '接入企业微信群机器人 Webhook，安全推送脱敏流程摘要与审批提醒。')}</p>
+                    <p class="muted">
+                      {tr(
+                        'Connect an Enterprise WeChat group robot webhook for redacted flow & approval updates.',
+                        '接入企业微信群机器人 Webhook，安全推送脱敏流程摘要与审批提醒。',
+                      )}
+                    </p>
                   </div>
                   <div class="apps-catalog-actions">
                     <Action onClick={() => setEditor('wecom')}>{tr('Connect', '接入')}</Action>
@@ -146,79 +188,83 @@ export function ChannelSettings() {
           }
         >
           <ul class="live-rows">
-            <For each={channels.data()}>{(item) => (
-              <li class="live-row app-server-row">
-                <div class="live-step-head">
-                  <div class="apps-catalog-title">
-                    <span class={channelDotClass(item)} />
-                    <strong>{item.name}</strong>
-                    <span class="status-chip">
-                      {platformBadge(item, tr)}
-                    </span>
-                    <Show
-                      when={item.ownerUserId}
-                      fallback={<span class="status-chip">{tr('Waiting first DM', '等待首次私聊认主')}</span>}
-                    >
-                      <span class="status-chip passed">{tr('Owner bound', '已认主')}</span>
-                    </Show>
+            <For each={channels.data()}>
+              {(item) => (
+                <li class="live-row app-server-row">
+                  <div class="live-step-head">
+                    <div class="apps-catalog-title">
+                      <span class={channelDotClass(item)} />
+                      <strong>{item.name}</strong>
+                      <span class="status-chip">{platformBadge(item, tr)}</span>
+                      <Show
+                        when={item.ownerUserId}
+                        fallback={<span class="status-chip">{tr('Waiting first DM', '等待首次私聊认主')}</span>}
+                      >
+                        <span class="status-chip passed">{tr('Owner bound', '已认主')}</span>
+                      </Show>
+                    </div>
+                    <Status value={item.enabled ? item.status : 'offline'} />
                   </div>
-                  <Status value={item.enabled ? item.status : 'offline'} />
-                </div>
-                <p class="muted app-server-target">
-                  {botName(item.defaultBotId)
-                    ? tr(`Default BOT: ${botName(item.defaultBotId)}`, `默认 BOT：${botName(item.defaultBotId)}`)
-                    : tr('No default BOT selected', '未绑定默认 BOT')}
-                  {' · '}
-                  {item.groupPolicy === 'mention_only'
-                    ? tr('Group @mention (Owner DM approval)', '群聊 @触发（非只读审批仅发主人私聊）')
-                    : tr('Groups disabled', '群聊已关闭')}
-                </p>
-                <Show when={item.errorCode}><ErrorNotice error={item.errorCode} /></Show>
-                <div class="live-actions row-secondary">
-                  <Action onClick={() => setEditor(item)}>{t('edit')}</Action>
-                  <CommandButton
-                    action="channels.reconnect"
-                    label={tr('Reconnect', '重连')}
-                    disabled={!item.enabled}
-                    input={() => ({ id: item.id, expectedVersion: item.version })}
-                  />
-                  <Show when={item.status === 'connected' && item.ownerDmChatId}>
+                  <p class="muted app-server-target">
+                    {botName(item.defaultBotId)
+                      ? tr(`Default BOT: ${botName(item.defaultBotId)}`, `默认 BOT：${botName(item.defaultBotId)}`)
+                      : tr('No default BOT selected', '未绑定默认 BOT')}
+                    {' · '}
+                    {item.groupPolicy === 'mention_only'
+                      ? tr('Group @mention (Owner DM approval)', '群聊 @触发（非只读审批仅发主人私聊）')
+                      : tr('Groups disabled', '群聊已关闭')}
+                  </p>
+                  <Show when={item.errorCode}>
+                    <ErrorNotice error={item.errorCode} />
+                  </Show>
+                  <div class="live-actions row-secondary">
+                    <Action onClick={() => setEditor(item)}>{t('edit')}</Action>
                     <CommandButton
-                      action="channels.testSend"
-                      label={tr('Test message', '发送测试')}
+                      action="channels.reconnect"
+                      label={tr('Reconnect', '重连')}
+                      disabled={!item.enabled}
                       input={() => ({ id: item.id, expectedVersion: item.version })}
                     />
-                  </Show>
-                  <CommandButton
-                    action="channels.setEnabled"
-                    label={item.enabled ? tr('Pause', '停用') : tr('Enable', '启用')}
-                    input={() => ({ id: item.id, expectedVersion: item.version, enabled: !item.enabled })}
-                  />
-                  <CommandButton
-                    action="channels.delete"
-                    label={tr('Remove', '移除')}
-                    confirm={tr('Remove this channel connection?', '移除此消息渠道？')}
-                    input={() => ({ id: item.id, expectedVersion: item.version })}
-                  />
-                </div>
-              </li>
-            )}</For>
+                    <Show when={item.status === 'connected' && item.ownerDmChatId}>
+                      <CommandButton
+                        action="channels.testSend"
+                        label={tr('Test message', '发送测试')}
+                        input={() => ({ id: item.id, expectedVersion: item.version })}
+                      />
+                    </Show>
+                    <CommandButton
+                      action="channels.setEnabled"
+                      label={item.enabled ? tr('Pause', '停用') : tr('Enable', '启用')}
+                      input={() => ({ id: item.id, expectedVersion: item.version, enabled: !item.enabled })}
+                    />
+                    <CommandButton
+                      action="channels.delete"
+                      label={tr('Remove', '移除')}
+                      confirm={tr('Remove this channel connection?', '移除此消息渠道？')}
+                      input={() => ({ id: item.id, expectedVersion: item.version })}
+                    />
+                  </div>
+                </li>
+              )}
+            </For>
           </ul>
         </Show>
       </RemoteLockBox>
 
-      <Show when={editor()} keyed>{(current) => (
-        <ChannelEditorModal
-          initialPlatform={typeof current === 'string' ? current : current.platform}
-          channel={typeof current === 'string' ? undefined : current}
-          bots={bots.data() ?? []}
-          onClose={() => {
-            setEditor(undefined);
-            refreshHostViews();
-            channels.refresh();
-          }}
-        />
-      )}</Show>
+      <Show when={editor()} keyed>
+        {(current) => (
+          <ChannelEditorModal
+            initialPlatform={typeof current === 'string' ? current : current.platform}
+            channel={typeof current === 'string' ? undefined : current}
+            bots={bots.data() ?? []}
+            onClose={() => {
+              setEditor(undefined);
+              refreshHostViews();
+              channels.refresh();
+            }}
+          />
+        )}
+      </Show>
     </>
   );
 }
@@ -231,9 +277,7 @@ function ChannelEditorModal(props: {
 }) {
   const { t, tr } = usePreferences();
   const [platform, setPlatform] = createSignal<PlatformKind>(props.channel?.platform ?? props.initialPlatform);
-  const [name, setName] = createSignal(
-    props.channel?.name ?? defaultChannelName(props.initialPlatform, tr),
-  );
+  const [name, setName] = createSignal(props.channel?.name ?? defaultChannelName(props.initialPlatform, tr));
   const [feishuDomain, setFeishuDomain] = createSignal<'feishu' | 'lark'>(props.channel?.feishuDomain ?? 'feishu');
   const [feishuAuthMode, setFeishuAuthMode] = createSignal<'qr' | 'manual'>(props.channel ? 'manual' : 'qr');
   const [qrState, setQrState] = createSignal<{
@@ -294,7 +338,12 @@ function ChannelEditorModal(props: {
             if (next.status === 'connected') {
               stopQrPolling();
               props.onClose();
-            } else if (next.status === 'denied' || next.status === 'expired' || next.status === 'cancelled' || next.status === 'error') {
+            } else if (
+              next.status === 'denied' ||
+              next.status === 'expired' ||
+              next.status === 'cancelled' ||
+              next.status === 'error'
+            ) {
               stopQrPolling();
             }
           })
@@ -312,7 +361,9 @@ function ChannelEditorModal(props: {
   const [webhookUrl, setWebhookUrl] = createSignal('');
   const [webhookSecret, setWebhookSecret] = createSignal('');
   const [defaultBotId, setDefaultBotId] = createSignal(props.channel?.defaultBotId ?? props.bots[0]?.id ?? '');
-  const [groupPolicy, setGroupPolicy] = createSignal<'mention_only' | 'disabled'>(props.channel?.groupPolicy ?? 'mention_only');
+  const [groupPolicy, setGroupPolicy] = createSignal<'mention_only' | 'disabled'>(
+    props.channel?.groupPolicy ?? 'mention_only',
+  );
   const [pushSchedules, setPushSchedules] = createSignal(props.channel?.pushSchedules ?? true);
   const [pushScheduleApprovals, setPushScheduleApprovals] = createSignal(props.channel?.pushScheduleApprovals ?? false);
   const [pushFollowUps, setPushFollowUps] = createSignal(props.channel?.pushFollowUps ?? true);
@@ -336,13 +387,16 @@ function ChannelEditorModal(props: {
         disabled={!canSubmit()}
         onSubmit={() => {
           const creds = hasCredentialsInput()
-            ? (platform() === 'feishu'
-                ? { appId: appId().trim(), appSecret: appSecret().trim() }
-                : platform() === 'dingtalk'
-                  ? { webhookUrl: webhookUrl().trim(), ...(webhookSecret().trim() ? { secret: webhookSecret().trim() } : {}) }
-                  : platform() === 'wecom'
-                    ? { webhookUrl: webhookUrl().trim() }
-                    : { botToken: botToken().trim() })
+            ? platform() === 'feishu'
+              ? { appId: appId().trim(), appSecret: appSecret().trim() }
+              : platform() === 'dingtalk'
+                ? {
+                    webhookUrl: webhookUrl().trim(),
+                    ...(webhookSecret().trim() ? { secret: webhookSecret().trim() } : {}),
+                  }
+                : platform() === 'wecom'
+                  ? { webhookUrl: webhookUrl().trim() }
+                  : { botToken: botToken().trim() }
             : undefined;
           return invoke('channels.save', {
             id: props.channel?.id,
@@ -356,7 +410,9 @@ function ChannelEditorModal(props: {
             pushFollowUps: pushFollowUps(),
             ...(platform() === 'feishu' ? { feishuDomain: feishuDomain() } : {}),
             ...(creds ? { credentials: creds } : {}),
-            ...(ownerUserId().trim() !== (props.channel?.ownerUserId ?? '') ? { ownerUserId: ownerUserId().trim() } : {}),
+            ...(ownerUserId().trim() !== (props.channel?.ownerUserId ?? '')
+              ? { ownerUserId: ownerUserId().trim() }
+              : {}),
           });
         }}
         onSuccess={props.onClose}
@@ -411,7 +467,11 @@ function ChannelEditorModal(props: {
                 required={!props.channel}
                 value={webhookUrl()}
                 onInput={setWebhookUrl}
-                placeholder={platform() === 'dingtalk' ? 'https://oapi.dingtalk.com/robot/send?access_token=...' : 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=...'}
+                placeholder={
+                  platform() === 'dingtalk'
+                    ? 'https://oapi.dingtalk.com/robot/send?access_token=...'
+                    : 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=...'
+                }
               />
               <Show when={platform() === 'dingtalk'}>
                 <Field
@@ -467,7 +527,9 @@ function ChannelEditorModal(props: {
                         )}
                       </p>
                       <Action primary disabled={qrLoading()} onClick={() => void startFeishuQr()}>
-                        {qrLoading() ? tr('Generating QR…', '正在生成二维码…') : tr('Generate QR code', '生成扫码二维码')}
+                        {qrLoading()
+                          ? tr('Generating QR…', '正在生成二维码…')
+                          : tr('Generate QR code', '生成扫码二维码')}
                       </Action>
                     </div>
                   }
@@ -488,7 +550,9 @@ function ChannelEditorModal(props: {
                                   : tr('Scan with Feishu / Lark', '请使用飞书 / Lark 扫码确认')}
                         </strong>
                         <Show when={qrState()?.userCode}>
-                          <span class="muted">{tr('Code:', '确认码：')} <code>{qrState()!.userCode}</code></span>
+                          <span class="muted">
+                            {tr('Code:', '确认码：')} <code>{qrState()!.userCode}</code>
+                          </span>
                         </Show>
                         <div class="live-actions">
                           <Action onClick={() => void startFeishuQr()}>{tr('Refresh QR', '刷新二维码')}</Action>
@@ -498,9 +562,7 @@ function ChannelEditorModal(props: {
                     </div>
                   )}
                 </Show>
-                <Show when={qrError() ?? qrState()?.errorCode}>
-                  {(err) => <ErrorNotice error={err()} />}
-                </Show>
+                <Show when={qrError() ?? qrState()?.errorCode}>{(err) => <ErrorNotice error={err()} />}</Show>
               </div>
             }
           >
@@ -547,13 +609,19 @@ function ChannelEditorModal(props: {
 
         <SwitchField
           label={tr('Push scheduled run summaries', '推送定时结果')}
-          description={tr('Send redacted results to owner DM when bound BOT schedules finish.', '绑定的 BOT 定时执行完成时向主人私聊发送脱敏摘要。')}
+          description={tr(
+            'Send redacted results to owner DM when bound BOT schedules finish.',
+            '绑定的 BOT 定时执行完成时向主人私聊发送脱敏摘要。',
+          )}
           checked={pushSchedules()}
           onChange={setPushSchedules}
         />
         <SwitchField
           label={tr('Forward scheduled approvals to owner DM', '转发定时审批到主人私聊')}
-          description={tr('Send interactive approval cards when a background scheduled run requires owner confirmation.', '后台定时运行触发高危操作审批时，转发至主人私聊确认。')}
+          description={tr(
+            'Send interactive approval cards when a background scheduled run requires owner confirmation.',
+            '后台定时运行触发高危操作审批时，转发至主人私聊确认。',
+          )}
           checked={pushScheduleApprovals()}
           onChange={setPushScheduleApprovals}
         />
@@ -565,7 +633,12 @@ function ChannelEditorModal(props: {
 
         <details class="live-disclosure">
           <summary>{tr('Owner & access security', '认主与访问安全')}</summary>
-          <p class="muted">{tr('First direct message automatically claims owner (TOFU). Group non-read-only approvals are always routed only to owner DM and desktop.', '首次私聊自动认主；群聊中所有非只读工具调用均强制审批，且审批仅发往主人私聊与桌面端。')}</p>
+          <p class="muted">
+            {tr(
+              'First direct message automatically claims owner (TOFU). Group non-read-only approvals are always routed only to owner DM and desktop.',
+              '首次私聊自动认主；群聊中所有非只读工具调用均强制审批，且审批仅发往主人私聊与桌面端。',
+            )}
+          </p>
           <Field
             label={tr('Owner User ID (optional)', '主人用户 ID（可选）')}
             value={ownerUserId()}

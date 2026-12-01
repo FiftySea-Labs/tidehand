@@ -205,9 +205,12 @@ test('AC-RP-1: compress-v1 shrinks compressible payloads >75% across Node <-> ff
 
   // 3. Tampering with `z` flag fails AEAD AAD authentication.
   const tampered: EncryptedFrame = { ...hostSession.encrypt('control', largeMsg), z: undefined };
-  assert.throws(() => clientSession.decrypt(tampered), (err: unknown) => {
-    return err instanceof RemoteProtocolError && err.code === 'E2EE_DECRYPT_FAILED';
-  });
+  assert.throws(
+    () => clientSession.decrypt(tampered),
+    (err: unknown) => {
+      return err instanceof RemoteProtocolError && err.code === 'E2EE_DECRYPT_FAILED';
+    },
+  );
 
   // 4. Zip bomb (>2 MiB decompressed) is rejected by BOTH Node and fflate providers.
   const bombPlain = new Uint8Array(3 * 1024 * 1024); // 3 MiB zeros compresses to ~3 KB
@@ -303,7 +306,13 @@ test('AC-RP-2 & AC-RP-3: no-redundant-ack-v1 eliminates wire ACKs, runs.list tri
       fingerprint: 'fp',
       getSeed: async () => new Uint8Array(hostSeed),
       signCertificate: async (deviceId, devicePubKey, authEpoch, issuedAt = clock) =>
-        signDeviceCert(nodeCryptoProvider, hostSeed, { hostId: 'host-ack', deviceId, devicePubKey, authEpoch, issuedAt }),
+        signDeviceCert(nodeCryptoProvider, hostSeed, {
+          hostId: 'host-ack',
+          deviceId,
+          devicePubKey,
+          authEpoch,
+          issuedAt,
+        }),
     }),
     devices,
     gateway,
@@ -381,7 +390,10 @@ test('AC-RP-2 & AC-RP-3: no-redundant-ack-v1 eliminates wire ACKs, runs.list tri
   assert.equal(settledRun.steps, undefined);
   const rawRunsBytes = Buffer.byteLength(JSON.stringify(allRuns.slice(0, 60)), 'utf8');
   const projectedBytes = Buffer.byteLength(JSON.stringify(projectedRuns), 'utf8');
-  assert.ok(projectedBytes < rawRunsBytes * 0.1, `Expected >90% runs.list reduction (raw=${rawRunsBytes}, proj=${projectedBytes})`);
+  assert.ok(
+    projectedBytes < rawRunsBytes * 0.1,
+    `Expected >90% runs.list reduction (raw=${rawRunsBytes}, proj=${projectedBytes})`,
+  );
 
   // Verify transferPullChunk responses travel on the `bulk` lane and download concurrently.
   sentByHost.length = 0;
@@ -422,7 +434,10 @@ test('AC-RP-4: desktop remote topic router routes streaming events to runtime ch
     payload: { runId: 'r1' },
   });
   assert.equal(shouldRefreshForScopes(inferWatchedScopes('runs.list'), { scopes: settledDispatch.scopes }), true);
-  assert.equal(shouldRefreshForScopes(inferWatchedScopes('conversations.page'), { scopes: settledDispatch.scopes }), true);
+  assert.equal(
+    shouldRefreshForScopes(inferWatchedScopes('conversations.page'), { scopes: settledDispatch.scopes }),
+    true,
+  );
   assert.equal(shouldRefreshForScopes(inferWatchedScopes('flows.list'), { scopes: settledDispatch.scopes }), false);
   assert.equal(shouldRefreshForScopes(inferWatchedScopes('models.list'), { scopes: settledDispatch.scopes }), false);
 });
@@ -606,7 +621,13 @@ test('AC-RP-6: client relay-link preserves link across PEER_OFFLINE grace window
       fingerprint: 'fp',
       getSeed: async () => new Uint8Array(hostSeed),
       signCertificate: async (deviceId, devicePubKey, authEpoch, issuedAt = Date.now()) =>
-        signDeviceCert(nodeCryptoProvider, hostSeed, { hostId: 'host-storm', deviceId, devicePubKey, authEpoch, issuedAt }),
+        signDeviceCert(nodeCryptoProvider, hostSeed, {
+          hostId: 'host-storm',
+          deviceId,
+          devicePubKey,
+          authEpoch,
+          issuedAt,
+        }),
     }),
     devices,
     gateway,
@@ -755,7 +776,13 @@ test('AC-RP-7: system proxy parsing, HTTP CONNECT tunnel agent, diagnostics, rel
       fingerprint: 'fp',
       getSeed: async () => new Uint8Array(hostSeed),
       signCertificate: async (deviceId, devicePubKey, authEpoch, issuedAt = Date.now()) =>
-        signDeviceCert(nodeCryptoProvider, hostSeed, { hostId: 'host-proxy', deviceId, devicePubKey, authEpoch, issuedAt }),
+        signDeviceCert(nodeCryptoProvider, hostSeed, {
+          hostId: 'host-proxy',
+          deviceId,
+          devicePubKey,
+          authEpoch,
+          issuedAt,
+        }),
     }),
   });
   const initial = await service.getState();

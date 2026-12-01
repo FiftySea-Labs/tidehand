@@ -20,19 +20,30 @@ import { inspectNavigationUrl } from './safety';
 function createMemorySecrets(): DomainSecrets {
   const secretBox = new Map<string, string>();
   return {
-    async get(key) { return secretBox.get(key); },
-    async set(key, value) { secretBox.set(key, value); },
-    async remove(key) { secretBox.delete(key); },
+    async get(key) {
+      return secretBox.get(key);
+    },
+    async set(key, value) {
+      secretBox.set(key, value);
+    },
+    async remove(key) {
+      secretBox.delete(key);
+    },
   };
 }
 
 test('Built-in browser SSRF & localhost policy: blocks metadata IPs, requires approval for localhost unless opted in', () => {
   throws(
-    () => inspectNavigationUrl('http://169.254.169.254/latest/meta-data/', { allowedDomains: [], allowLocalhost: true }),
+    () =>
+      inspectNavigationUrl('http://169.254.169.254/latest/meta-data/', { allowedDomains: [], allowLocalhost: true }),
     (err) => err instanceof HostError && err.code === 'BROWSER_SSRF_BLOCKED',
   );
   throws(
-    () => inspectNavigationUrl('http://metadata.google.internal/computeMetadata/v1/', { allowedDomains: [], allowLocalhost: true }),
+    () =>
+      inspectNavigationUrl('http://metadata.google.internal/computeMetadata/v1/', {
+        allowedDomains: [],
+        allowLocalhost: true,
+      }),
     (err) => err instanceof HostError && err.code === 'BROWSER_SSRF_BLOCKED',
   );
   throws(
@@ -49,7 +60,10 @@ test('Built-in browser SSRF & localhost policy: blocks metadata IPs, requires ap
   const localAllowed = inspectNavigationUrl('http://localhost:5173/', { allowedDomains: [], allowLocalhost: true });
   equal(localAllowed.requiresApproval, false);
 
-  const localAllowlisted = inspectNavigationUrl('http://127.0.0.1:8080/test', { allowedDomains: ['127.0.0.1'], allowLocalhost: false });
+  const localAllowlisted = inspectNavigationUrl('http://127.0.0.1:8080/test', {
+    allowedDomains: ['127.0.0.1'],
+    allowLocalhost: false,
+  });
   equal(localAllowlisted.requiresApproval, false);
 });
 
@@ -126,7 +140,7 @@ test('3-tier Browser Profile CRUD, binding, deletion cascade, ephemeral non-owne
     ok(!guestResolved.partition.startsWith('persist:'));
 
     // Deleting a named profile safely disables bound executors (preventing accidental fallback to Default credentials)
-    const deleted = await domains.handlers['browser.profiles.delete']!({ id: created.id }) as {
+    const deleted = (await domains.handlers['browser.profiles.delete']!({ id: created.id })) as {
       deleted: boolean;
       unboundCount: number;
     };
@@ -142,9 +156,12 @@ test('3-tier Browser Profile CRUD, binding, deletion cascade, ephemeral non-owne
     });
 
     // 3. Verify 3 Direct / 11 Deferred split (7 P0 + 4 P1/P1.5) and compact Eager schema size (< Antigravity 12 KB budget)
-    const directSpecs = BUILTIN_BROWSER_SPECS.filter(s => s.exposure === 'direct');
-    const deferredSpecs = BUILTIN_BROWSER_SPECS.filter(s => s.exposure === 'deferred');
-    deepEqual(directSpecs.map(s => s.name), ['browser_open', 'browser_snapshot', 'browser_act']);
+    const directSpecs = BUILTIN_BROWSER_SPECS.filter((s) => s.exposure === 'direct');
+    const deferredSpecs = BUILTIN_BROWSER_SPECS.filter((s) => s.exposure === 'deferred');
+    deepEqual(
+      directSpecs.map((s) => s.name),
+      ['browser_open', 'browser_snapshot', 'browser_act'],
+    );
     equal(deferredSpecs.length, 11);
 
     const conv = domains.handlers['conversations.create']!({ botId: bot.id, title: 'Check tools' }) as Item;
@@ -159,11 +176,11 @@ test('3-tier Browser Profile CRUD, binding, deletion cascade, ephemeral non-owne
         const attemptId = execution.attempt({ model: 'mock' });
         preparedTools = execution.prepared.tools ?? [];
         deferredNames = (execution.prepared.metadata?.deferredToolNames as string[]) ?? [];
-        botSystemPrompt = execution.prepared.messages.find(m => m.role === 'system')?.content ?? '';
-        discoveredBrowser = await execution.callTool(attemptId, 'disc-1', 'tool_call', {
+        botSystemPrompt = execution.prepared.messages.find((m) => m.role === 'system')?.content ?? '';
+        discoveredBrowser = (await execution.callTool(attemptId, 'disc-1', 'tool_call', {
           name: 'app_settings_discover',
           arguments: { section: 'browser' },
-        }) as Data;
+        })) as Data;
         return { text: 'ok' };
       },
     };
@@ -226,14 +243,16 @@ test('Flow capability alignment: default workspace_auto read access, FLOW_CAPABI
       handlers: {},
       async execute(execution) {
         const attemptId = execution.attempt({ model: 'mock' });
-        flowDirectTools = (execution.prepared.tools ?? []).map(t => t.name);
+        flowDirectTools = (execution.prepared.tools ?? []).map((t) => t.name);
         flowDeferredTools = (execution.prepared.metadata?.deferredToolNames as string[]) ?? [];
-        flowSystemPrompt = execution.prepared.messages.find(m => m.role === 'system')?.content ?? '';
-        const res = await execution.callTool(attemptId, 'r1', 'read_file', { path: 'notes.txt' }) as Data;
+        flowSystemPrompt = execution.prepared.messages.find((m) => m.role === 'system')?.content ?? '';
+        const res = (await execution.callTool(attemptId, 'r1', 'read_file', { path: 'notes.txt' })) as Data;
         readText = String(res.text ?? '');
         await rejects(
           () => execution.callTool(attemptId, 'h1', 'browser_handoff', { reason: 'login', note: 'Sign in' }),
-          (err) => err instanceof HostError && (err.code === 'TOOL_NOT_AVAILABLE' || err.code === 'BROWSER_HANDOFF_UNAVAILABLE_UNATTENDED'),
+          (err) =>
+            err instanceof HostError &&
+            (err.code === 'TOOL_NOT_AVAILABLE' || err.code === 'BROWSER_HANDOFF_UNAVAILABLE_UNATTENDED'),
         );
         return { text: readText };
       },
@@ -334,46 +353,54 @@ test('Playwright P0 full workflow: browser_open, aria snapshot refs, browser_act
       async execute(execution) {
         const attemptId = execution.attempt({ model: 'mock' });
         // Opening 127.0.0.1 with default allowLocalhost=false triggers LOCALHOST_ACCESS_REVIEW approval
-        openRes = await execution.callTool(attemptId, 'c1', 'browser_open', { url: pageUrl }) as Data;
-        snapRes = await execution.callTool(attemptId, 'c2', 'browser_snapshot', {}) as Data;
+        openRes = (await execution.callTool(attemptId, 'c1', 'browser_open', { url: pageUrl })) as Data;
+        snapRes = (await execution.callTool(attemptId, 'c2', 'browser_snapshot', {})) as Data;
 
         // Fill search box and click Apply via browser_act
-        await execution.callTool(attemptId, 'c3', 'browser_act', { action: 'fill', selector: '#search', text: 'playwright-ok' });
+        await execution.callTool(attemptId, 'c3', 'browser_act', {
+          action: 'fill',
+          selector: '#search',
+          text: 'playwright-ok',
+        });
         await execution.callTool(attemptId, 'c4', 'browser_act', { action: 'click', selector: '#apply' });
 
         // Deferred browser_read via tool_call
-        readRes = await execution.callTool(attemptId, 'c5', 'tool_call', {
+        readRes = (await execution.callTool(attemptId, 'c5', 'tool_call', {
           name: 'browser_read',
           arguments: { offset: 0, maxChars: 2000 },
-        }) as Data;
+        })) as Data;
 
         // Deferred browser_screenshot stages a managed attachment
-        shotRes = await execution.callTool(attemptId, 'c6', 'tool_call', {
+        shotRes = (await execution.callTool(attemptId, 'c6', 'tool_call', {
           name: 'browser_screenshot',
           arguments: {},
-        }) as Data;
+        })) as Data;
 
         // Deferred browser_tabs list
-        tabsRes = await execution.callTool(attemptId, 'c7', 'tool_call', {
+        tabsRes = (await execution.callTool(attemptId, 'c7', 'tool_call', {
           name: 'browser_tabs',
           arguments: { action: 'list' },
-        }) as Data;
+        })) as Data;
 
         // Deferred browser_console_network captures console.log
-        diagRes = await execution.callTool(attemptId, 'c8', 'tool_call', {
+        diagRes = (await execution.callTool(attemptId, 'c8', 'tool_call', {
           name: 'browser_console_network',
           arguments: { kind: 'console' },
-        }) as Data;
+        })) as Data;
 
         // Before touching a password field, browser_evaluate returns bounded result
-        const evalOk = await execution.callTool(attemptId, 'c9a', 'tool_call', {
+        const evalOk = (await execution.callTool(attemptId, 'c9a', 'tool_call', {
           name: 'browser_evaluate',
           arguments: { expression: 'document.title' },
-        }) as Data;
+        })) as Data;
         evalTitleBeforeTaint = String(evalOk.result ?? '');
 
         // Interacting with a password field taints the tab; subsequent browser_evaluate MUST be blocked
-        await execution.callTool(attemptId, 'c9b', 'browser_act', { action: 'fill', selector: '#secret', text: 'demo-pw' });
+        await execution.callTool(attemptId, 'c9b', 'browser_act', {
+          action: 'fill',
+          selector: '#secret',
+          text: 'demo-pw',
+        });
         try {
           await execution.callTool(attemptId, 'c9c', 'tool_call', {
             name: 'browser_evaluate',
@@ -402,14 +429,26 @@ test('Playwright P0 full workflow: browser_open, aria snapshot refs, browser_act
     equal(settled.status, 'succeeded');
 
     // Verify localhost approval fired
-    ok(approvals.some(a => a.reason === 'LOCALHOST_ACCESS_REVIEW'), 'Expected LOCALHOST_ACCESS_REVIEW approval');
+    ok(
+      approvals.some((a) => a.reason === 'LOCALHOST_ACCESS_REVIEW'),
+      'Expected LOCALHOST_ACCESS_REVIEW approval',
+    );
     equal(openRes?.title, 'P0 Browser Test');
-    ok(typeof snapRes?.tree === 'string' && String(snapRes.tree).length > 0, 'Expected non-empty ARIA tree in snapshot');
+    ok(
+      typeof snapRes?.tree === 'string' && String(snapRes.tree).length > 0,
+      'Expected non-empty ARIA tree in snapshot',
+    );
     ok(!String(snapRes?.tree).includes('top-secret-123'), 'Password value must never leak in ARIA tree');
     match(String(readRes?.content), /Applied: playwright-ok/);
-    ok(typeof shotRes?.attachmentId === 'string' && String(shotRes.attachmentId).length > 0, 'Screenshot must be staged as a managed attachment');
+    ok(
+      typeof shotRes?.attachmentId === 'string' && String(shotRes.attachmentId).length > 0,
+      'Screenshot must be staged as a managed attachment',
+    );
     ok(Array.isArray(tabsRes?.tabs) && (tabsRes.tabs as unknown[]).length >= 1);
-    ok(Array.isArray(diagRes?.console) && (diagRes.console as Data[]).some(c => String(c.text).includes('applied:playwright-ok')));
+    ok(
+      Array.isArray(diagRes?.console) &&
+        (diagRes.console as Data[]).some((c) => String(c.text).includes('applied:playwright-ok')),
+    );
     equal(evalTitleBeforeTaint, 'P0 Browser Test');
     equal(evalBlocked, true, 'browser_evaluate must be blocked on password-tainted tab');
   } finally {

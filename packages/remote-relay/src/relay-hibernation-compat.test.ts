@@ -107,7 +107,9 @@ test('Node relay is 100% wire-protocol isomorphic with CF hibernation relay (sta
     assert.deepEqual(await batch2.json(), { admitted: 1, updated: 0 });
 
     // Static ping frame returns exact canonical static pong frame.
-    const ws = new WebSocket(`${relay.wsUrl}?token=${encodeURIComponent(devToken)}&hostId=${encodeURIComponent(hostId)}`);
+    const ws = new WebSocket(
+      `${relay.wsUrl}?token=${encodeURIComponent(devToken)}&hostId=${encodeURIComponent(hostId)}`,
+    );
     await new Promise<void>((resolve, reject) => {
       ws.once('open', () => resolve());
       ws.once('error', reject);

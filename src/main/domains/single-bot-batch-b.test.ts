@@ -56,7 +56,7 @@ async function waitRunTerminal(runtime: ReturnType<typeof createRuntime>, runId:
     if (row && ['succeeded', 'partial', 'failed', 'cancelled', 'interrupted'].includes(row.status)) {
       return row;
     }
-    await new Promise(resolve => setTimeout(resolve, 15));
+    await new Promise((resolve) => setTimeout(resolve, 15));
   }
   throw new Error(`Timed out waiting for run ${runId}`);
 }
@@ -102,11 +102,17 @@ test('HTML artifact sandbox enforces zero-egress CSP, DEVICE_SURFACE_GUARD, size
 
   // Wrong host or unknown UUID returns 404.
   assert.equal(handleArtifactRequest(new Request(`${ARTIFACT_SCHEME}://other/${registered.id}.html`)).status, 404);
-  assert.equal(handleArtifactRequest(new Request(`${ARTIFACT_SCHEME}://sandbox/00000000-0000-0000-0000-000000000000.html`)).status, 404);
+  assert.equal(
+    handleArtifactRequest(new Request(`${ARTIFACT_SCHEME}://sandbox/00000000-0000-0000-0000-000000000000.html`)).status,
+    404,
+  );
 
   // Size limit enforcement (> 512 KB rejected).
   const oversized = '<div>' + 'x'.repeat(MAX_ARTIFACT_BYTES + 100) + '</div>';
-  assert.throws(() => registerArtifactView(oversized), (err: HostError) => err.code === 'ARTIFACT_TOO_LARGE');
+  assert.throws(
+    () => registerArtifactView(oversized),
+    (err: HostError) => err.code === 'ARTIFACT_TOO_LARGE',
+  );
 
   // LRU eviction caps stored views at 64.
   const first = registerArtifactView('<p>first</p>');
@@ -136,7 +142,7 @@ test('render_html_preview tool emits html_artifact UiBlock on run and assistant 
   let sawRenderTool = false;
   let oversizedError = '';
   const harness = makeHarness(dir, async (execution) => {
-    sawRenderTool = (execution.prepared.tools ?? []).some(t => t.name === 'render_html_preview');
+    sawRenderTool = (execution.prepared.tools ?? []).some((t) => t.name === 'render_html_preview');
     await execution.callTool('attempt-1', 'call-render-1', 'render_html_preview', {
       title: 'Revenue Calculator',
       html: '<div style="padding:16px"><h1>MRR</h1><p id="val">$12,400</p></div>',
@@ -154,7 +160,9 @@ test('render_html_preview tool emits html_artifact UiBlock on run and assistant 
   });
 
   try {
-    const bot = harness.domains.handlers['bots.save']({ name: 'VisualBot', role: 'Build offline HTML previews' }) as { id: string };
+    const bot = harness.domains.handlers['bots.save']({ name: 'VisualBot', role: 'Build offline HTML previews' }) as {
+      id: string;
+    };
     const sent = harness.domains.handlers['conversations.send']({
       botId: bot.id,
       requestId: 'req-html-1',
@@ -180,7 +188,7 @@ test('render_html_preview tool emits html_artifact UiBlock on run and assistant 
       sessionId: sent.sessionId,
       limit: 10,
     }) as { items: Array<{ role: string; uiBlocks?: Array<{ kind: string; title?: string }> }> };
-    const assistant = page.items.find(m => m.role === 'assistant');
+    const assistant = page.items.find((m) => m.role === 'assistant');
     assert.equal(assistant?.uiBlocks?.length, 1);
     assert.equal(assistant?.uiBlocks?.[0]?.kind, 'html_artifact');
     assert.equal(assistant?.uiBlocks?.[0]?.title, 'Revenue Calculator');
@@ -229,12 +237,15 @@ test('Image annotation geometry, clustering, and attachment prompt coordinate in
   const dir = mkdtempSync(join(tmpdir(), 'tidehand-batch-b-ann-'));
   let capturedPrompt = '';
   const harness = makeHarness(dir, async (execution) => {
-    capturedPrompt = execution.prepared.messages.map(m => m.content).join('\n');
+    capturedPrompt = execution.prepared.messages.map((m) => m.content).join('\n');
     return { text: 'Fixed price wrap.' };
   });
   try {
-    const bot = harness.domains.handlers['bots.save']({ name: 'DesignBot', role: 'Inspect UI screenshots' }) as { id: string };
-    const tinyPngBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII=';
+    const bot = harness.domains.handlers['bots.save']({ name: 'DesignBot', role: 'Inspect UI screenshots' }) as {
+      id: string;
+    };
+    const tinyPngBase64 =
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII=';
 
     const original = harness.domains.handlers['attachments.stageFromData']({
       botId: bot.id,
@@ -256,7 +267,9 @@ test('Image annotation geometry, clustering, and attachment prompt coordinate in
     assert.deepEqual(annotated.annotationSummary, summary);
 
     // Original remains untouched without annotationSummary.
-    const origRead = harness.domains.handlers['attachments.read']({ botId: bot.id, attachmentId: original.id }) as { meta: Data };
+    const origRead = harness.domains.handlers['attachments.read']({ botId: bot.id, attachmentId: original.id }) as {
+      meta: Data;
+    };
     assert.equal(origRead.meta.annotationSummary, undefined);
 
     const sent = harness.domains.handlers['conversations.send']({

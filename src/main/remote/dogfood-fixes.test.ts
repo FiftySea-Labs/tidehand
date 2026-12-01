@@ -134,13 +134,76 @@ test('P5: RemoteTransferManager commits >1 MiB upload via direct stageBuffer wit
 
 test('P7: selectRankedLanIpv4 excludes VPN/TUN/link-local interfaces and prioritizes en0 RFC1918', () => {
   const ranked = selectRankedLanIpv4({
-    lo0: [{ address: '127.0.0.1', netmask: '255.0.0.0', family: 'IPv4', mac: '00:00:00:00:00:00', internal: true, cidr: '127.0.0.1/8' }],
-    utun3: [{ address: '198.18.0.1', netmask: '255.254.0.0', family: 'IPv4', mac: '00:00:00:00:00:00', internal: false, cidr: '198.18.0.1/15' }],
-    utun4: [{ address: '100.64.0.12', netmask: '255.192.0.0', family: 'IPv4', mac: '00:00:00:00:00:00', internal: false, cidr: '100.64.0.12/10' }],
-    bridge100: [{ address: '192.168.64.1', netmask: '255.255.255.0', family: 'IPv4', mac: '00:00:00:00:00:00', internal: false, cidr: '192.168.64.1/24' }],
-    en5: [{ address: '169.254.12.34', netmask: '255.255.0.0', family: 'IPv4', mac: '00:00:00:00:00:00', internal: false, cidr: '169.254.12.34/16' }],
-    en1: [{ address: '10.0.0.24', netmask: '255.255.255.0', family: 'IPv4', mac: '00:00:00:00:00:00', internal: false, cidr: '10.0.0.24/24' }],
-    en0: [{ address: '192.168.1.88', netmask: '255.255.255.0', family: 'IPv4', mac: '00:00:00:00:00:00', internal: false, cidr: '192.168.1.88/24' }],
+    lo0: [
+      {
+        address: '127.0.0.1',
+        netmask: '255.0.0.0',
+        family: 'IPv4',
+        mac: '00:00:00:00:00:00',
+        internal: true,
+        cidr: '127.0.0.1/8',
+      },
+    ],
+    utun3: [
+      {
+        address: '198.18.0.1',
+        netmask: '255.254.0.0',
+        family: 'IPv4',
+        mac: '00:00:00:00:00:00',
+        internal: false,
+        cidr: '198.18.0.1/15',
+      },
+    ],
+    utun4: [
+      {
+        address: '100.64.0.12',
+        netmask: '255.192.0.0',
+        family: 'IPv4',
+        mac: '00:00:00:00:00:00',
+        internal: false,
+        cidr: '100.64.0.12/10',
+      },
+    ],
+    bridge100: [
+      {
+        address: '192.168.64.1',
+        netmask: '255.255.255.0',
+        family: 'IPv4',
+        mac: '00:00:00:00:00:00',
+        internal: false,
+        cidr: '192.168.64.1/24',
+      },
+    ],
+    en5: [
+      {
+        address: '169.254.12.34',
+        netmask: '255.255.0.0',
+        family: 'IPv4',
+        mac: '00:00:00:00:00:00',
+        internal: false,
+        cidr: '169.254.12.34/16',
+      },
+    ],
+    en1: [
+      {
+        address: '10.0.0.24',
+        netmask: '255.255.255.0',
+        family: 'IPv4',
+        mac: '00:00:00:00:00:00',
+        internal: false,
+        cidr: '10.0.0.24/24',
+      },
+    ],
+    en0: [
+      {
+        address: '192.168.1.88',
+        netmask: '255.255.255.0',
+        family: 'IPv4',
+        mac: '00:00:00:00:00:00',
+        internal: false,
+        cidr: '192.168.1.88/24',
+      },
+    ],
   });
 
   deepEqual(ranked, ['192.168.1.88', '10.0.0.24']);
@@ -191,7 +254,9 @@ test('M5: refreshAccountQuota bypasses TTL and failure backoff when forced and s
   let shouldFail = true;
   const runtime: Runtime = {
     tools: true,
-    async run() { throw new Error('unused'); },
+    async run() {
+      throw new Error('unused');
+    },
     async quota() {
       calls++;
       if (shouldFail) throw new HostError('CODEX_QUOTA_TIMEOUT');
@@ -229,9 +294,15 @@ test('M5: refreshAccountQuota bypasses TTL and failure backoff when forced and s
 test('P4: WorkspaceFrameCache preserves BOT summary, workspaceLabel, and hasWorkspace for offline cold launch', async () => {
   const kv = new Map<string, string>();
   const cache = new WorkspaceFrameCache({
-    async getItem(k: string) { return kv.get(k) ?? null; },
-    async setItem(k: string, v: string) { kv.set(k, v); },
-    async removeItem(k: string) { kv.delete(k); },
+    async getItem(k: string) {
+      return kv.get(k) ?? null;
+    },
+    async setItem(k: string, v: string) {
+      kv.set(k, v);
+    },
+    async removeItem(k: string) {
+      kv.delete(k);
+    },
   });
 
   await cache.saveSkeleton('host-1', {

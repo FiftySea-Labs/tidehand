@@ -6,15 +6,7 @@
  * shipped IDs. Unknown IDs gracefully normalize to `default`.
  */
 
-export const APP_ICON_IDS = [
-  'default',
-  'porcelain',
-  'abyssal',
-  'coral',
-  'copper',
-  'glass',
-  'blueprint',
-] as const;
+export const APP_ICON_IDS = ['default', 'porcelain', 'abyssal', 'coral', 'copper', 'glass', 'blueprint'] as const;
 
 export type AppIconId = (typeof APP_ICON_IDS)[number];
 

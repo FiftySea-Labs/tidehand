@@ -17,8 +17,8 @@ export function useWorkspacePanels() {
   const [overlay, setOverlay] = createSignal<Overlay>();
 
   const navigationOpen = () => overlay() === 'navigation';
-  const sidebarOpen = () => compact() ? navigationOpen() : dockedSidebar();
-  const inspectorOpen = () => wide() ? dockedInspector() : overlay() === 'inspector';
+  const sidebarOpen = () => (compact() ? navigationOpen() : dockedSidebar());
+  const inspectorOpen = () => (wide() ? dockedInspector() : overlay() === 'inspector');
 
   function closeOverlay() {
     setOverlay(undefined);

@@ -151,12 +151,27 @@ test('AC-P2-1: search-v1 and usage-v1 enforce strict M18 principal isolation wit
     assert.equal(aliceSearch.ok, true);
     const hits = (aliceSearch.value as { items: Array<{ kind: string; id: string; title: string }> }).items;
     // Zero Owner secret BOT, zero Owner private group chat, zero Owner private session!
-    assert.equal(hits.some((h) => h.id === secretBotId), false);
-    assert.equal(hits.some((h) => h.title.includes('Boardroom')), false);
-    assert.equal(hits.some((h) => h.title.includes('Owner Private')), false);
+    assert.equal(
+      hits.some((h) => h.id === secretBotId),
+      false,
+    );
+    assert.equal(
+      hits.some((h) => h.title.includes('Boardroom')),
+      false,
+    );
+    assert.equal(
+      hits.some((h) => h.title.includes('Owner Private')),
+      false,
+    );
     // Alice DOES find the authorized shared BOT & her own session
-    assert.equal(hits.some((h) => h.kind === 'bot' && h.id === sharedBotId), true);
-    assert.equal(hits.some((h) => h.kind === 'session' && h.title.includes('Alice Pineapple')), true);
+    assert.equal(
+      hits.some((h) => h.kind === 'bot' && h.id === sharedBotId),
+      true,
+    );
+    assert.equal(
+      hits.some((h) => h.kind === 'session' && h.title.includes('Alice Pineapple')),
+      true,
+    );
 
     // 6. Seed usage_ledger rows for Owner (9000 tokens), Alice on authorized BOT (1200 tokens),
     //    and Alice historical row on now-revoked secretBotId (300 tokens) with private connection_name
@@ -196,9 +211,18 @@ test('AC-P2-1: search-v1 and usage-v1 enforce strict M18 principal isolation wit
     const aliceBdObj = await ctx.gateway.dispatchInvoke(aliceDevice, 'usage.breakdown', { range: '7d' });
     assert.equal(aliceBdObj.ok, true);
     const bdObj = aliceBdObj.value as { model: Array<Record<string, unknown>>; executor: Array<{ key: string }> };
-    assert.equal(bdObj.model.every((r) => !Object.hasOwn(r, 'secondary')), true);
-    assert.equal(bdObj.executor.some((r) => r.key.includes(secretBotId)), false);
-    assert.equal(bdObj.executor.some((r) => r.key.includes(sharedBotId)), true);
+    assert.equal(
+      bdObj.model.every((r) => !Object.hasOwn(r, 'secondary')),
+      true,
+    );
+    assert.equal(
+      bdObj.executor.some((r) => r.key.includes(secretBotId)),
+      false,
+    );
+    assert.equal(
+      bdObj.executor.some((r) => r.key.includes(sharedBotId)),
+      true,
+    );
 
     // Array form breakdown with dimension='executor' / 'provider' / 'model' cannot bypass M18 filter
     const aliceBdExec = await ctx.gateway.dispatchInvoke(aliceDevice, 'usage.breakdown', {
@@ -207,8 +231,14 @@ test('AC-P2-1: search-v1 and usage-v1 enforce strict M18 principal isolation wit
     });
     assert.equal(aliceBdExec.ok, true);
     const execRows = aliceBdExec.value as Array<{ key: string }>;
-    assert.equal(execRows.some((r) => r.key.includes(secretBotId)), false);
-    assert.equal(execRows.some((r) => r.key.includes(sharedBotId)), true);
+    assert.equal(
+      execRows.some((r) => r.key.includes(secretBotId)),
+      false,
+    );
+    assert.equal(
+      execRows.some((r) => r.key.includes(sharedBotId)),
+      true,
+    );
 
     const aliceBdProvider = await ctx.gateway.dispatchInvoke(aliceDevice, 'usage.breakdown', {
       range: '7d',
@@ -258,7 +288,10 @@ test('AC-P2-1: search-v1 and usage-v1 enforce strict M18 principal isolation wit
     const orphanSearch = await ctx.gateway.dispatchInvoke(aliceDevice, 'search.global', { query: 'Orphan Pineapple' });
     assert.equal(orphanSearch.ok, true);
     const orphanHits = (orphanSearch.value as { items: Array<{ id: string }> }).items;
-    assert.equal(orphanHits.some((h) => h.id === orphanGroupId), false);
+    assert.equal(
+      orphanHits.some((h) => h.id === orphanGroupId),
+      false,
+    );
 
     // 8. Owner sees full host totals (9000 + 1200 + 300 = 10500) and owner-scoped quotas
     const ownerUsage = await ctx.gateway.dispatchInvoke(ctx.ownerDevice, 'usage.summary', { range: '7d' });
@@ -455,7 +488,10 @@ test('AC-P2-2: capabilities-manage-v1 projects desensitized MCP/Skills/workspace
     assert.equal(treeRes.ok, true);
     const tree = treeRes.value as { items: Array<Record<string, unknown>> };
     assert.ok(tree.items.some((item) => item.displayPath === 'src/index.ts'));
-    assert.equal(tree.items.every((item) => !Object.hasOwn(item, 'path')), true);
+    assert.equal(
+      tree.items.every((item) => !Object.hasOwn(item, 'path')),
+      true,
+    );
 
     // 5. L0 Desktop-only actions remain strictly blocked
     for (const denied of ['tools.save', 'tools.delete', 'skills.add', 'skills.remove', 'remote.listPrincipals']) {

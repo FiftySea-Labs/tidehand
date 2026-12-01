@@ -182,18 +182,9 @@ export function resolveRuntimeArchiveAsset(
   return null;
 }
 
-const EXACT_ALLOWED_HOSTS = new Set([
-  'github.com',
-  'huggingface.co',
-  'hf-mirror.com',
-]);
+const EXACT_ALLOWED_HOSTS = new Set(['github.com', 'huggingface.co', 'hf-mirror.com']);
 
-const SUFFIX_ALLOWED_HOSTS = [
-  '.githubusercontent.com',
-  '.hf.co',
-  '.huggingface.co',
-  '.hf-mirror.com',
-] as const;
+const SUFFIX_ALLOWED_HOSTS = ['.githubusercontent.com', '.hf.co', '.huggingface.co', '.hf-mirror.com'] as const;
 
 export function isAllowedDictationDownloadHost(hostname: string): boolean {
   const normalized = hostname.toLowerCase();

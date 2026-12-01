@@ -50,7 +50,10 @@ function normalizeFamilyFromFilename(fileName: string): string | null {
   if (!base || base.startsWith('.') || base.startsWith('_')) return null;
   // Strip common weight/style suffixes (e.g., "JetBrainsMono-Regular", "Inter_Bold").
   const stripped = base
-    .replace(/[-_](Regular|Medium|SemiBold|Semibold|Bold|Light|Thin|Black|Heavy|Italic|Oblique|Variable|VF|Book|ExtraLight|ExtraBold|Condensed|Expanded|Display|Text|UI|NerdFont.*)+$/gi, '')
+    .replace(
+      /[-_](Regular|Medium|SemiBold|Semibold|Bold|Light|Thin|Black|Heavy|Italic|Oblique|Variable|VF|Book|ExtraLight|ExtraBold|Condensed|Expanded|Display|Text|UI|NerdFont.*)+$/gi,
+      '',
+    )
     .replace(/([a-z])([A-Z])/g, '$1 $2')
     .replace(/[_-]+/g, ' ')
     .replace(/\s+/g, ' ')
@@ -73,12 +76,7 @@ export function fontDirectoriesForPlatform(
     const localAppData = env.LOCALAPPDATA ?? join(home, 'AppData', 'Local');
     return [join(winDir, 'Fonts'), join(localAppData, 'Microsoft', 'Windows', 'Fonts')];
   }
-  return [
-    '/usr/share/fonts',
-    '/usr/local/share/fonts',
-    join(home, '.local', 'share', 'fonts'),
-    join(home, '.fonts'),
-  ];
+  return ['/usr/share/fonts', '/usr/local/share/fonts', join(home, '.local', 'share', 'fonts'), join(home, '.fonts')];
 }
 
 function scanFontDirectories(): string[] {

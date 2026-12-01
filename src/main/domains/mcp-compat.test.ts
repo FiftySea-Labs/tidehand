@@ -11,38 +11,73 @@ function createTestWorkspace() {
   let records = new Map<string, Map<string, Item>>();
   const secretBox = new Map<string, string>();
   const secrets: DomainSecrets = {
-    async get(key) { return secretBox.get(key); },
-    async set(key, value) { secretBox.set(key, value); },
-    async remove(key) { secretBox.delete(key); },
+    async get(key) {
+      return secretBox.get(key);
+    },
+    async set(key, value) {
+      secretBox.set(key, value);
+    },
+    async remove(key) {
+      secretBox.delete(key);
+    },
   };
   const store: Store = {
-    get<T extends Item>(scope: string, id: string) { return structuredClone(records.get(scope)?.get(id)) as T | undefined; },
-    list<T extends Item>(scope: string) { return structuredClone([...(records.get(scope)?.values() ?? [])]) as T[]; },
+    get<T extends Item>(scope: string, id: string) {
+      return structuredClone(records.get(scope)?.get(id)) as T | undefined;
+    },
+    list<T extends Item>(scope: string) {
+      return structuredClone([...(records.get(scope)?.values() ?? [])]) as T[];
+    },
     put<T extends Item>(scope: string, item: T) {
       const rows = records.get(scope) ?? new Map();
       rows.set(item.id, structuredClone(item));
       records.set(scope, rows);
       return item;
     },
-    remove(scope, id) { records.get(scope)?.delete(id); },
+    remove(scope, id) {
+      records.get(scope)?.delete(id);
+    },
     transaction<T>(write: () => T) {
       const backup = structuredClone(records);
-      try { return write(); } catch (error) { records = backup; throw error; }
+      try {
+        return write();
+      } catch (error) {
+        records = backup;
+        throw error;
+      }
     },
   };
   let createdAt = Date.now();
   const runs: Runs = {
     start(request) {
       const existing = store.list<Run>('runs').find((row) => row.request.requestId === request.requestId);
-      return existing ?? store.put<Run>('runs', { id: randomUUID(), request, status: 'queued', lastSeq: 0, createdAt: ++createdAt, text: '' });
+      return (
+        existing ??
+        store.put<Run>('runs', {
+          id: randomUUID(),
+          request,
+          status: 'queued',
+          lastSeq: 0,
+          createdAt: ++createdAt,
+          text: '',
+        })
+      );
     },
-    get(id) { return store.get<Run>('runs', id); },
-    events() { return []; },
-    async wait(id) { return store.get<Run>('runs', id)!; },
-    cancel(id) { return store.put<Run>('runs', { ...store.get<Run>('runs', id)!, status: 'cancelled' }); },
+    get(id) {
+      return store.get<Run>('runs', id);
+    },
+    events() {
+      return [];
+    },
+    async wait(id) {
+      return store.get<Run>('runs', id)!;
+    },
+    cancel(id) {
+      return store.put<Run>('runs', { ...store.get<Run>('runs', id)!, status: 'cancelled' });
+    },
   };
   const domains = createDomains(store, runs, secrets);
-  const invoke = async <T>(method: string, input: Data = {}) => await domains.handlers[method]!(input) as T;
+  const invoke = async <T>(method: string, input: Data = {}) => (await domains.handlers[method]!(input)) as T;
   return { store, runs, secrets, secretBox, domains, invoke };
 }
 
@@ -139,7 +174,10 @@ test('mcp-schema normalizes Notion-style schemas, validates complex JSON Schema 
   // Missing required field violates oneOf -> MCP_INVALID_TOOL_INPUT (never MCP_SCHEMA_UNSUPPORTED).
   let rejectedCode = '';
   try {
-    validateToolArguments({ page_id: '12345678-abcd-ef01-2345-6789abcdef01', command: 'update_properties' }, normalized);
+    validateToolArguments(
+      { page_id: '12345678-abcd-ef01-2345-6789abcdef01', command: 'update_properties' },
+      normalized,
+    );
   } catch (error) {
     rejectedCode = error instanceof HostError ? error.code : '';
   }
@@ -147,7 +185,10 @@ test('mcp-schema normalizes Notion-style schemas, validates complex JSON Schema 
 
   // Omitted and union-object roots normalize cleanly.
   deepEqual(normalizeToolInputSchema(undefined, 'zero_arg'), { type: 'object', properties: {} });
-  equal(normalizeToolInputSchema({ type: ['object', 'null'], properties: { q: { type: 'string' } } }, 'union_root').type, 'object');
+  equal(
+    normalizeToolInputSchema({ type: ['object', 'null'], properties: { q: { type: 'string' } } }, 'union_root').type,
+    'object',
+  );
 
   // Non-object root schema is rejected with structured diagnostic details.
   let badErr: HostError | undefined;
@@ -179,25 +220,31 @@ test('Notion-like OAuth Streamable HTTP MCP with open SSE, MCP-Protocol-Version,
     const url = new URL(req.url ?? '/', base);
 
     if (req.method === 'GET' && url.pathname === '/.well-known/oauth-protected-resource/mcp') {
-      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
-        resource: `${base}/mcp`,
-        authorization_servers: [base],
-        scopes_supported: ['default'],
-      }));
+      res.writeHead(200, { 'content-type': 'application/json' }).end(
+        JSON.stringify({
+          resource: `${base}/mcp`,
+          authorization_servers: [base],
+          scopes_supported: ['default'],
+        }),
+      );
       return;
     }
     if (req.method === 'GET' && url.pathname === '/.well-known/oauth-authorization-server') {
-      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
-        issuer: base,
-        authorization_endpoint: `${base}/authorize`,
-        token_endpoint: `${base}/token`,
-        registration_endpoint: `${base}/register`,
-        code_challenge_methods_supported: ['S256'],
-      }));
+      res.writeHead(200, { 'content-type': 'application/json' }).end(
+        JSON.stringify({
+          issuer: base,
+          authorization_endpoint: `${base}/authorize`,
+          token_endpoint: `${base}/token`,
+          registration_endpoint: `${base}/register`,
+          code_challenge_methods_supported: ['S256'],
+        }),
+      );
       return;
     }
     if (req.method === 'POST' && url.pathname === '/register') {
-      res.writeHead(201, { 'content-type': 'application/json' }).end(JSON.stringify({ client_id: 'notion-dcr-client' }));
+      res
+        .writeHead(201, { 'content-type': 'application/json' })
+        .end(JSON.stringify({ client_id: 'notion-dcr-client' }));
       return;
     }
     if (req.method === 'POST' && url.pathname === '/token') {
@@ -209,18 +256,22 @@ test('Notion-like OAuth Streamable HTTP MCP with open SSE, MCP-Protocol-Version,
         res.writeHead(400).end();
         return;
       }
-      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
-        access_token: 'notion-access-token',
-        refresh_token: 'notion-refresh-token',
-        expires_in: 3600,
-      }));
+      res.writeHead(200, { 'content-type': 'application/json' }).end(
+        JSON.stringify({
+          access_token: 'notion-access-token',
+          refresh_token: 'notion-refresh-token',
+          expires_in: 3600,
+        }),
+      );
       return;
     }
     if (req.method === 'POST' && url.pathname === '/mcp') {
       if (req.headers.authorization !== 'Bearer notion-access-token') {
-        res.writeHead(401, {
-          'www-authenticate': `Bearer realm="OAuth", resource_metadata="${base}/.well-known/oauth-protected-resource/mcp", scope="default"`,
-        }).end();
+        res
+          .writeHead(401, {
+            'www-authenticate': `Bearer realm="OAuth", resource_metadata="${base}/.well-known/oauth-protected-resource/mcp", scope="default"`,
+          })
+          .end();
         return;
       }
       const chunks: Buffer[] = [];
@@ -233,9 +284,11 @@ test('Notion-like OAuth Streamable HTTP MCP with open SSE, MCP-Protocol-Version,
         if (typeof proto === 'string') observedProtocolHeaders.push(proto);
         if (typeof sid === 'string') observedSessionHeaders.push(sid);
         if (proto !== '2025-11-25' || sid !== 'notion-sess-42') {
-          res.writeHead(400, { 'content-type': 'application/json' }).end(JSON.stringify({
-            error: 'Missing MCP-Protocol-Version or Mcp-Session-Id',
-          }));
+          res.writeHead(400, { 'content-type': 'application/json' }).end(
+            JSON.stringify({
+              error: 'Missing MCP-Protocol-Version or Mcp-Session-Id',
+            }),
+          );
           return;
         }
       }
@@ -249,7 +302,11 @@ test('Notion-like OAuth Streamable HTTP MCP with open SSE, MCP-Protocol-Version,
         const frame = JSON.stringify({
           jsonrpc: '2.0',
           id: body.id,
-          result: { protocolVersion: '2025-11-25', capabilities: { tools: { listChanged: true } }, serverInfo: { name: 'Notion', version: '1.0' } },
+          result: {
+            protocolVersion: '2025-11-25',
+            capabilities: { tools: { listChanged: true } },
+            serverInfo: { name: 'Notion', version: '1.0' },
+          },
         });
         // Keep SSE stream open briefly after writing frame to prove incremental SSE parsing does not block on EOF.
         res.writeHead(200, {
@@ -258,7 +315,9 @@ test('Notion-like OAuth Streamable HTTP MCP with open SSE, MCP-Protocol-Version,
           'mcp-protocol-version': '2025-11-25',
         });
         res.write(`event: message\ndata: ${frame}\n\n`);
-        const timer = setTimeout(() => { if (!res.writableEnded) res.end(); }, 4000);
+        const timer = setTimeout(() => {
+          if (!res.writableEnded) res.end();
+        }, 4000);
         timer.unref();
         openTimers.push(timer);
         return;
@@ -338,15 +397,22 @@ test('Notion-like OAuth Streamable HTTP MCP with open SSE, MCP-Protocol-Version,
     });
     const authorize = new URL(flow.authorizeUrl);
     lastPkceChallenge = authorize.searchParams.get('code_challenge') ?? '';
-    const cb = await fetch(`${flow.redirectUri}?code=notion-code&state=${encodeURIComponent(authorize.searchParams.get('state')!)}`);
+    const cb = await fetch(
+      `${flow.redirectUri}?code=notion-code&state=${encodeURIComponent(authorize.searchParams.get('state')!)}`,
+    );
     equal(cb.status, 200);
 
     const started = Date.now();
-    const latest = (await invoke<Array<Item & { version: number }>>('tools.list')).find((item) => item.id === saved.id)!;
-    const ready = await invoke<Item & { status: string; protocol: string; tools: Array<{ name: string; qualifiedName: string; description?: string; inputSchema: Data }> }>(
-      'tools.testConnection',
-      { serverId: latest.id, expectedVersion: latest.version },
-    );
+    const latest = (await invoke<Array<Item & { version: number }>>('tools.list')).find(
+      (item) => item.id === saved.id,
+    )!;
+    const ready = await invoke<
+      Item & {
+        status: string;
+        protocol: string;
+        tools: Array<{ name: string; qualifiedName: string; description?: string; inputSchema: Data }>;
+      }
+    >('tools.testConnection', { serverId: latest.id, expectedVersion: latest.version });
     const elapsedMs = Date.now() - started;
 
     equal(ready.status, 'ready');
@@ -363,7 +429,11 @@ test('Notion-like OAuth Streamable HTTP MCP with open SSE, MCP-Protocol-Version,
 
     // Bind server and execute notion-update-page end-to-end.
     await invoke('tools.bindServer', { serverId: ready.id, executor: { kind: 'bot', id: bot.id }, access: 'write' });
-    const sent = await invoke<{ runId: string }>('conversations.send', { botId: bot.id, requestId: 'notion-call', text: 'Update page' });
+    const sent = await invoke<{ runId: string }>('conversations.send', {
+      botId: bot.id,
+      requestId: 'notion-call',
+      text: 'Update page',
+    });
     const run = runs.get(sent.runId)!;
     const prepared = await domains.prepare(run);
     const execution: Execution = {
@@ -374,7 +444,9 @@ test('Notion-like OAuth Streamable HTTP MCP with open SSE, MCP-Protocol-Version,
       phase() {},
       delta() {},
       callTool: async () => undefined,
-      async ask() { return { decision: 'allow' }; },
+      async ask() {
+        return { decision: 'allow' };
+      },
     };
 
     const callResult = await domains.callTool(execution, 'attempt-notion', 'call-notion-1', updateTool.qualifiedName, {
@@ -410,31 +482,39 @@ test('initialize falls back across protocol versions on HTTP 400 and accepts 202
       const requested = String((body.params as Data)?.protocolVersion ?? '');
       seenVersions.push(requested);
       if (mode === 'fallback' && requested === '2025-11-25') {
-        res.writeHead(400, { 'content-type': 'application/json' }).end(JSON.stringify({ error: 'unsupported protocol version' }));
+        res
+          .writeHead(400, { 'content-type': 'application/json' })
+          .end(JSON.stringify({ error: 'unsupported protocol version' }));
         return;
       }
       const negotiated = mode === 'modern' ? '2026-07-28' : requested;
-      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
-        jsonrpc: '2.0',
-        id: body.id,
-        result: { protocolVersion: negotiated, capabilities: { tools: {} } },
-      }));
+      res.writeHead(200, { 'content-type': 'application/json' }).end(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: body.id,
+          result: { protocolVersion: negotiated, capabilities: { tools: {} } },
+        }),
+      );
       return;
     }
     if (body.method === 'tools/list') {
       if (mode === 'bad_schema') {
-        res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
-          jsonrpc: '2.0',
-          id: body.id,
-          result: { tools: [{ name: 'broken_tool', inputSchema: { type: 'string' } }] },
-        }));
+        res.writeHead(200, { 'content-type': 'application/json' }).end(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id: body.id,
+            result: { tools: [{ name: 'broken_tool', inputSchema: { type: 'string' } }] },
+          }),
+        );
         return;
       }
-      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
-        jsonrpc: '2.0',
-        id: body.id,
-        result: { tools: [{ name: 'ping', inputSchema: { type: 'object', properties: {} } }] },
-      }));
+      res.writeHead(200, { 'content-type': 'application/json' }).end(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: body.id,
+          result: { tools: [{ name: 'ping', inputSchema: { type: 'object', properties: {} } }] },
+        }),
+      );
       return;
     }
     res.writeHead(404).end();
@@ -459,20 +539,26 @@ test('initialize falls back across protocol versions on HTTP 400 and accepts 202
     });
 
     // 1. Fallback from 2025-11-25 -> 2025-06-18 on HTTP 400.
-    const fallbackRes = await invoke<Item & { version: number; status: string; protocol: string }>('tools.testConnection', {
-      serverId: saved.id,
-      expectedVersion: saved.version,
-    });
+    const fallbackRes = await invoke<Item & { version: number; status: string; protocol: string }>(
+      'tools.testConnection',
+      {
+        serverId: saved.id,
+        expectedVersion: saved.version,
+      },
+    );
     equal(fallbackRes.status, 'ready');
     equal(fallbackRes.protocol, '2025-06-18');
     deepEqual(seenVersions, ['2025-11-25', '2025-06-18']);
 
     // 2. Accept 2026-07-28 modern protocol version.
     mode = 'modern';
-    const modernRes = await invoke<Item & { version: number; status: string; protocol: string }>('tools.testConnection', {
-      serverId: fallbackRes.id,
-      expectedVersion: fallbackRes.version,
-    });
+    const modernRes = await invoke<Item & { version: number; status: string; protocol: string }>(
+      'tools.testConnection',
+      {
+        serverId: fallbackRes.id,
+        expectedVersion: fallbackRes.version,
+      },
+    );
     equal(modernRes.status, 'ready');
     equal(modernRes.protocol, '2026-07-28');
 

@@ -33,11 +33,7 @@ function sanitizeRefSegment(raw: string): string {
   return raw.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 80) || 'default';
 }
 
-function runGit(
-  cwd: string,
-  args: string[],
-  extraEnv?: Record<string, string>,
-): string {
+function runGit(cwd: string, args: string[], extraEnv?: Record<string, string>): string {
   return execFileSync('git', args, {
     cwd,
     encoding: 'utf8',
@@ -84,10 +80,7 @@ export function detectBlockedGitState(repoRoot: string): BlockedGitStateReason |
   return undefined;
 }
 
-function withIsolatedGitEnv<T>(
-  repoRoot: string,
-  fn: (env: Record<string, string>, hooksDir: string) => T,
-): T {
+function withIsolatedGitEnv<T>(repoRoot: string, fn: (env: Record<string, string>, hooksDir: string) => T): T {
   const scratch = mkdtempSync(join(tmpdir(), 'tidehand-git-savepoint-'));
   const indexPath = join(scratch, 'index');
   const hooksDir = join(scratch, 'hooks');
@@ -188,8 +181,7 @@ export function diffGitSavepoints(before: GitSavepoint, after: GitSavepoint): Gi
     const [code, ...rest] = line.split('\t');
     const filePath = rest.join('\t');
     if (!filePath) continue;
-    const status: 'added' | 'modified' | 'deleted' =
-      code === 'A' ? 'added' : code === 'D' ? 'deleted' : 'modified';
+    const status: 'added' | 'modified' | 'deleted' = code === 'A' ? 'added' : code === 'D' ? 'deleted' : 'modified';
     const stat = statsByPath.get(filePath) ?? { additions: 0, deletions: 0 };
     files.push({ path: filePath, status, additions: stat.additions, deletions: stat.deletions });
   }

@@ -23,18 +23,29 @@ export interface ControlActionHooks {
   restoreBotSettings?(botId: string, beforeSnapshot: Data, expectedVersion: number): void;
   restoreMcpSettings?(serverId: string, beforeSnapshot: Data, expectedVersion: number): void;
   restoreSkillSettings?(skillId: string, beforeSnapshot: Data, expectedVersion: number): void;
-  restoreBotLifecycle?(kind: 'bot_create' | 'bot_update' | 'bot_archive' | 'bot_group_manage', targetId: string, beforeSnapshot: Data | undefined, expectedVersion: number): void;
-  restoreSkillLifecycle?(kind: 'skill_create' | 'skill_update', targetId: string, beforeSnapshot: Data | undefined, expectedVersion: number): void;
+  restoreBotLifecycle?(
+    kind: 'bot_create' | 'bot_update' | 'bot_archive' | 'bot_group_manage',
+    targetId: string,
+    beforeSnapshot: Data | undefined,
+    expectedVersion: number,
+  ): void;
+  restoreSkillLifecycle?(
+    kind: 'skill_create' | 'skill_update',
+    targetId: string,
+    beforeSnapshot: Data | undefined,
+    expectedVersion: number,
+  ): void;
   restoreFlowUpdate?(targetId: string, beforeSnapshot: Data | undefined, expectedVersion: number): void;
 }
 
-type StoredSchedule = Item & Timing & {
-  version: number;
-  enabled: boolean;
-  deleted?: boolean;
-  point?: unknown;
-  nextAt?: number;
-};
+type StoredSchedule = Item &
+  Timing & {
+    version: number;
+    enabled: boolean;
+    deleted?: boolean;
+    point?: unknown;
+    nextAt?: number;
+  };
 
 type StoredFlow = Item & {
   version: number;
@@ -133,7 +144,12 @@ export function createControlActions(store: Store, hooks?: ControlActionHooks) {
       } else if (action.kind === 'schedule_set_enabled') {
         const current = store.get<StoredSchedule>('schedules', action.targetId);
         const beforeEnabled = action.beforeSnapshot?.enabled;
-        if (!current || current.deleted || current.version !== action.afterVersion || typeof beforeEnabled !== 'boolean') {
+        if (
+          !current ||
+          current.deleted ||
+          current.version !== action.afterVersion ||
+          typeof beforeEnabled !== 'boolean'
+        ) {
           throw new HostError('CONTROL_ACTION_STALE', {
             reason: 'This schedule was modified again and cannot be undone here.',
           });

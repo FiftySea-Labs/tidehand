@@ -3,7 +3,7 @@ import type { CrossProviderHandoffPolicy, ModelSelection } from '../../../shared
 import { createHostAction, createHostQuery, invoke } from '../../app/host';
 import { RemoteLockBox, useRemoteContext } from '../../app/remote-context';
 import { usePreferences } from '../../i18n/preferences';
-import { Action, Modal } from '../../ui/components';
+import { Modal } from '../../ui/components';
 import { Icon } from '../../ui/icons';
 import { ErrorNotice, LiveForm, SwitchField } from '../../ui/live';
 import type { Bot } from '../bots/live-types';
@@ -36,183 +36,245 @@ export function ModelDefaults(props: { directory?: ModelDirectory; botId?: strin
     );
   }
 
-  const defaultLabel = (scope: 'bot' | 'flow') => scope === 'bot'
-    ? tr('Default companion model', '伙伴默认模型') : tr('Default flow model', '流程默认模型');
+  const defaultLabel = (scope: 'bot' | 'flow') =>
+    scope === 'bot' ? tr('Default companion model', '伙伴默认模型') : tr('Default flow model', '流程默认模型');
 
-  const auxSlots = [0, 1, 2].map(slot => ({ modelRole: 'auxiliary' as const, slot }));
-  const auxLabel = (slot: number) => [tr('Preferred', '首选'), tr('First backup', '第一备用'), tr('Second backup', '第二备用')][slot];
+  const auxSlots = [0, 1, 2].map((slot) => ({ modelRole: 'auxiliary' as const, slot }));
+  const auxLabel = (slot: number) =>
+    [tr('Preferred', '首选'), tr('First backup', '第一备用'), tr('Second backup', '第二备用')][slot];
 
-  const orderedBots = () => (bots.data() ?? []).slice().sort((a, b) =>
-    Number(b.id === props.botId) - Number(a.id === props.botId) || a.name.localeCompare(b.name));
+  const orderedBots = () =>
+    (bots.data() ?? [])
+      .slice()
+      .sort((a, b) => Number(b.id === props.botId) - Number(a.id === props.botId) || a.name.localeCompare(b.name));
 
   function resetBotOverride(bot: Bot) {
-    void resetAction.execute(() => invoke('bots.save', {
-      id: bot.id, expectedVersion: bot.version, name: bot.name, role: bot.role, selection: null,
-    }));
+    void resetAction.execute(() =>
+      invoke('bots.save', {
+        id: bot.id,
+        expectedVersion: bot.version,
+        name: bot.name,
+        role: bot.role,
+        selection: null,
+      }),
+    );
   }
 
-  return <>
-    <RemoteLockBox>
-    <section class="model-defaults">
-      <h3>{tr('Default models', '默认模型')}</h3>
-      <div class="settings-rows compact-rows">
-        <For each={['flow', 'bot'] as const}>{scope => {
-          const selection = () => scope === 'bot' ? props.directory?.botSelection : props.directory?.selection;
-          const label = () => modelLabel(props.directory, selection());
-          const inherited = () => scope === 'bot' && props.directory?.botInheritsFlow;
-          return (
+  return (
+    <>
+      <RemoteLockBox>
+        <section class="model-defaults">
+          <h3>{tr('Default models', '默认模型')}</h3>
+          <div class="settings-rows compact-rows">
+            <For each={['flow', 'bot'] as const}>
+              {(scope) => {
+                const selection = () => (scope === 'bot' ? props.directory?.botSelection : props.directory?.selection);
+                const label = () => modelLabel(props.directory, selection());
+                const inherited = () => scope === 'bot' && props.directory?.botInheritsFlow;
+                return (
+                  <div class="setting-row">
+                    <div class="setting-label">
+                      <span>{defaultLabel(scope)}</span>
+                      <Show when={inherited()}>
+                        <small class="muted">{tr('Inherits flow default', '沿用流程默认')}</small>
+                      </Show>
+                    </div>
+                    <button
+                      type="button"
+                      class={['model-value-button', { 'is-placeholder': !label() }]}
+                      onClick={() => setTarget(scope)}
+                    >
+                      <span>{label() || t('noModel')}</span>
+                      <Icon name="down" />
+                    </button>
+                  </div>
+                );
+              }}
+            </For>
             <div class="setting-row">
               <div class="setting-label">
-                <span>{defaultLabel(scope)}</span>
-                <Show when={inherited()}>
-                  <small class="muted">{tr('Inherits flow default', '沿用流程默认')}</small>
-                </Show>
+                <span>{tr('Cross-provider handoff', '跨供应商模型交接')}</span>
               </div>
-              <button type="button" class={['model-value-button', { 'is-placeholder': !label() }]} onClick={() => setTarget(scope)}>
-                <span>{label() || t('noModel')}</span>
-                <Icon name="down" />
-              </button>
+              <select
+                class="setting-select"
+                aria-label={tr('Cross-provider handoff policy', '跨供应商模型交接策略')}
+                value={handoffPolicy.data()?.policy ?? 'ask_on_cross_provider'}
+                disabled={handoffAction.pending()}
+                onChange={(e) => updateHandoffPolicy(e.currentTarget.value as CrossProviderHandoffPolicy)}
+              >
+                <option value="ask_on_cross_provider">
+                  {tr('Ask only on automatic cross-provider fallback', '仅自动跨供应商降级时确认')}
+                </option>
+                <option value="trust_configured_routes">
+                  {tr('Trust configured routes automatically', '信任已配置路由内自动交接')}
+                </option>
+                <option value="strict_always_ask">
+                  {tr('Always ask when switching connections', '切换任何连接时均确认')}
+                </option>
+              </select>
             </div>
-          );
-        }}</For>
-        <div class="setting-row">
-          <div class="setting-label">
-            <span>{tr('Cross-provider handoff', '跨供应商模型交接')}</span>
           </div>
-          <select
-            class="setting-select"
-            aria-label={tr('Cross-provider handoff policy', '跨供应商模型交接策略')}
-            value={handoffPolicy.data()?.policy ?? 'ask_on_cross_provider'}
-            disabled={handoffAction.pending()}
-            onChange={(e) => updateHandoffPolicy(e.currentTarget.value as CrossProviderHandoffPolicy)}
-          >
-            <option value="ask_on_cross_provider">
-              {tr('Ask only on automatic cross-provider fallback', '仅自动跨供应商降级时确认')}
-            </option>
-            <option value="trust_configured_routes">
-              {tr('Trust configured routes automatically', '信任已配置路由内自动交接')}
-            </option>
-            <option value="strict_always_ask">
-              {tr('Always ask when switching connections', '切换任何连接时均确认')}
-            </option>
-          </select>
-        </div>
-      </div>
-    </section>
-    </RemoteLockBox>
+        </section>
+      </RemoteLockBox>
 
-    <Show when={orderedBots().length > 0 || bots.error()}>
-      <section class="model-defaults">
-        <h3>{tr('Companion models', '伙伴模型')}</h3>
-        <ErrorNotice error={bots.error()} onRetry={bots.refresh} />
-        <ErrorNotice error={resetAction.error()} />
-        <div class="settings-rows compact-rows">
-          <For each={orderedBots()}>{bot => {
-            const label = () => modelLabel(props.directory, bot.selection);
-            return (
-              <div class={['setting-row model-bot-row', { 'model-bot-highlight': bot.id === props.botId }]}>
-                <span class="model-bot-name"><Icon name="chat" />{bot.name}</span>
-                <div class="model-bot-controls">
-                  <Show when={bot.selection}>
-                    <div class="row-secondary">
-                      <button type="button" class="text-link" disabled={resetAction.pending()} onClick={() => resetBotOverride(bot)}>
-                        {tr('Reset', '恢复默认')}
+      <Show when={orderedBots().length > 0 || bots.error()}>
+        <section class="model-defaults">
+          <h3>{tr('Companion models', '伙伴模型')}</h3>
+          <ErrorNotice error={bots.error()} onRetry={bots.refresh} />
+          <ErrorNotice error={resetAction.error()} />
+          <div class="settings-rows compact-rows">
+            <For each={orderedBots()}>
+              {(bot) => {
+                const label = () => modelLabel(props.directory, bot.selection);
+                return (
+                  <div class={['setting-row model-bot-row', { 'model-bot-highlight': bot.id === props.botId }]}>
+                    <span class="model-bot-name">
+                      <Icon name="chat" />
+                      {bot.name}
+                    </span>
+                    <div class="model-bot-controls">
+                      <Show when={bot.selection}>
+                        <div class="row-secondary">
+                          <button
+                            type="button"
+                            class="text-link"
+                            disabled={resetAction.pending()}
+                            onClick={() => resetBotOverride(bot)}
+                          >
+                            {tr('Reset', '恢复默认')}
+                          </button>
+                        </div>
+                      </Show>
+                      <button
+                        type="button"
+                        class={['model-value-button', { 'is-placeholder': !label() }]}
+                        onClick={() => setTarget(bot)}
+                      >
+                        <span>{label() || t('inheritDefault')}</span>
+                        <Icon name="down" />
                       </button>
                     </div>
-                  </Show>
-                  <button type="button" class={['model-value-button', { 'is-placeholder': !label() }]} onClick={() => setTarget(bot)}>
-                    <span>{label() || t('inheritDefault')}</span>
-                    <Icon name="down" />
-                  </button>
-                </div>
-              </div>
-            );
-          }}</For>
+                  </div>
+                );
+              }}
+            </For>
+          </div>
+        </section>
+      </Show>
+
+      <section class="model-defaults">
+        <h3>{tr('Subagent and auxiliary models', '子代理与辅助模型')}</h3>
+        <div class="settings-rows compact-rows">
+          <div class="setting-row">
+            <div class="setting-label">
+              <span>{tr('Subagent', '子代理')}</span>
+              <small class="muted">
+                {tr('Used for child runs on the same authorized source.', '用于同一已授权来源上的子运行。')}
+              </small>
+            </div>
+            <button
+              type="button"
+              class={['model-value-button', { 'is-placeholder': !props.directory?.roleDefaults?.subagent }]}
+              onClick={() => setTarget({ modelRole: 'subagent' })}
+            >
+              <span>
+                {modelLabel(props.directory, props.directory?.roleDefaults?.subagent ?? undefined) ||
+                  tr('Follow the original model', '沿用原模型')}
+              </span>
+              <Icon name="down" />
+            </button>
+          </div>
+
+          <div class="setting-row auxiliary-chain-row">
+            <div class="setting-label">
+              <span>{tr('Auxiliary models', '辅助模型')}</span>
+              <small class="muted">
+                {tr('Ordered fallback slots for background reviews.', '后台复核按顺位尝试的备用槽位。')}
+              </small>
+            </div>
+            <div class="auxiliary-slots">
+              <For each={auxSlots}>
+                {(item) => {
+                  const sel = () => props.directory?.roleDefaults?.auxiliary?.[item.slot] ?? undefined;
+                  const label = () => modelLabel(props.directory, sel());
+                  return (
+                    <div class="auxiliary-slot">
+                      <span class="muted">{auxLabel(item.slot)}</span>
+                      <button
+                        type="button"
+                        class={['model-value-button', { 'is-placeholder': !label() }]}
+                        onClick={() => setTarget(item)}
+                      >
+                        <span>{label() || tr('Follow the original model', '沿用原模型')}</span>
+                        <Icon name="down" />
+                      </button>
+                    </div>
+                  );
+                }}
+              </For>
+            </div>
+          </div>
         </div>
       </section>
-    </Show>
 
-    <section class="model-defaults">
-      <h3>{tr('Subagent and auxiliary models', '子代理与辅助模型')}</h3>
-      <div class="settings-rows compact-rows">
-        <div class="setting-row">
-          <div class="setting-label">
-            <span>{tr('Subagent', '子代理')}</span>
-            <small class="muted">{tr('Used for child runs on the same authorized source.', '用于同一已授权来源上的子运行。')}</small>
-          </div>
-          <button
-            type="button"
-            class={['model-value-button', { 'is-placeholder': !props.directory?.roleDefaults?.subagent }]}
-            onClick={() => setTarget({ modelRole: 'subagent' })}
-          >
-            <span>{modelLabel(props.directory, props.directory?.roleDefaults?.subagent ?? undefined) || tr('Follow the original model', '沿用原模型')}</span>
-            <Icon name="down" />
-          </button>
-        </div>
-
-        <div class="setting-row auxiliary-chain-row">
-          <div class="setting-label">
-            <span>{tr('Auxiliary models', '辅助模型')}</span>
-            <small class="muted">{tr('Ordered fallback slots for background reviews.', '后台复核按顺位尝试的备用槽位。')}</small>
-          </div>
-          <div class="auxiliary-slots">
-            <For each={auxSlots}>{item => {
-              const sel = () => props.directory?.roleDefaults?.auxiliary?.[item.slot] ?? undefined;
-              const label = () => modelLabel(props.directory, sel());
-              return (
-                <div class="auxiliary-slot">
-                  <span class="muted">{auxLabel(item.slot)}</span>
-                  <button type="button" class={['model-value-button', { 'is-placeholder': !label() }]} onClick={() => setTarget(item)}>
-                    <span>{label() || tr('Follow the original model', '沿用原模型')}</span>
-                    <Icon name="down" />
-                  </button>
-                </div>
-              );
-            }}</For>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <Show when={target()} keyed>{item => (
-      <SelectionEditor
-        title={typeof item === 'string'
-          ? defaultLabel(item)
-          : 'modelRole' in item
-            ? (item.modelRole === 'subagent' ? tr('Subagent', '子代理') : `${tr('Auxiliary', '辅助模型')} · ${auxLabel(item.slot ?? 0)}`)
-            : item.name}
-        target={item}
-        directory={props.directory}
-        onClose={() => setTarget(undefined)}
-      />
-    )}</Show>
-  </>;
+      <Show when={target()} keyed>
+        {(item) => (
+          <SelectionEditor
+            title={
+              typeof item === 'string'
+                ? defaultLabel(item)
+                : 'modelRole' in item
+                  ? item.modelRole === 'subagent'
+                    ? tr('Subagent', '子代理')
+                    : `${tr('Auxiliary', '辅助模型')} · ${auxLabel(item.slot ?? 0)}`
+                  : item.name
+            }
+            target={item}
+            directory={props.directory}
+            onClose={() => setTarget(undefined)}
+          />
+        )}
+      </Show>
+    </>
+  );
 }
 
 function SelectionEditor(props: { title: string; target: Target; directory?: ModelDirectory; onClose: () => void }) {
   const { t, tr } = usePreferences();
   const role = typeof props.target === 'object' && 'modelRole' in props.target ? props.target : undefined;
   const roleVersion = props.directory?.roleDefaults?.version ?? 0;
-  const initial = typeof props.target === 'object'
-    ? ('modelRole' in props.target
-      ? (props.target.modelRole === 'subagent'
-        ? props.directory?.roleDefaults?.subagent
-        : props.directory?.roleDefaults?.auxiliary?.[props.target.slot ?? 0])
-      : props.target.selection)
-    : props.target === 'bot' ? props.directory?.botSelection : props.directory?.selection;
+  const initial =
+    typeof props.target === 'object'
+      ? 'modelRole' in props.target
+        ? props.target.modelRole === 'subagent'
+          ? props.directory?.roleDefaults?.subagent
+          : props.directory?.roleDefaults?.auxiliary?.[props.target.slot ?? 0]
+        : props.target.selection
+      : props.target === 'bot'
+        ? props.directory?.botSelection
+        : props.directory?.selection;
   const [selection, setSelection] = createSignal<ModelSelection | undefined>(initial ?? undefined);
-  const [inheritFlow, setInheritFlow] = createSignal(props.target === 'bot' && props.directory?.botInheritsFlow === true);
+  const [inheritFlow, setInheritFlow] = createSignal(
+    props.target === 'bot' && props.directory?.botInheritsFlow === true,
+  );
 
   function save() {
     const target = props.target;
     if (typeof target === 'object' && 'modelRole' in target) {
       return invoke('models.setRoleDefault', {
-        role: target.modelRole, slot: target.slot, expectedVersion: roleVersion, selection: selection() ?? null,
+        role: target.modelRole,
+        slot: target.slot,
+        expectedVersion: roleVersion,
+        selection: selection() ?? null,
       });
     }
     if (typeof target === 'object') {
       return invoke('bots.save', {
-        id: target.id, expectedVersion: target.version, name: target.name, role: target.role, selection: selection() ?? null,
+        id: target.id,
+        expectedVersion: target.version,
+        name: target.name,
+        role: target.role,
+        selection: selection() ?? null,
       });
     }
     return invoke('models.setDefault', { scope: target, inheritFlow: inheritFlow(), selection: selection() ?? null });
@@ -231,18 +293,30 @@ function SelectionEditor(props: { title: string; target: Target; directory?: Mod
         <Show when={!inheritFlow()}>
           <ModelPicker
             label={t('model')}
-            emptyLabel={role ? tr('Follow the original model', '沿用原模型')
-              : typeof props.target === 'object' ? t('inheritDefault') : t('noModel')}
+            emptyLabel={
+              role
+                ? tr('Follow the original model', '沿用原模型')
+                : typeof props.target === 'object'
+                  ? t('inheritDefault')
+                  : t('noModel')
+            }
             requireTools={role?.modelRole === 'auxiliary'}
             selection={selection()}
             autoOpen
             onChange={setSelection}
           />
           <Show when={role}>
-            <p class="muted">{role?.modelRole === 'subagent'
-              ? tr('Applies to TideHand child runs on the same authorized source.', '用于同一已授权来源上的搭把手子运行。')
-              : tr('Used for memory reviews on the original connection. Previewing a slot does not advance rotation.',
-                '在原连接执行记忆复核。辅助槽解析不推进轮转。')}</p>
+            <p class="muted">
+              {role?.modelRole === 'subagent'
+                ? tr(
+                    'Applies to TideHand child runs on the same authorized source.',
+                    '用于同一已授权来源上的搭把手子运行。',
+                  )
+                : tr(
+                    'Used for memory reviews on the original connection. Previewing a slot does not advance rotation.',
+                    '在原连接执行记忆复核。辅助槽解析不推进轮转。',
+                  )}
+            </p>
           </Show>
         </Show>
       </LiveForm>

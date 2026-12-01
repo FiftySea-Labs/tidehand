@@ -13,8 +13,7 @@ const enableSelfUpdateApk = process.env.TIDEHAND_ENABLE_SELF_UPDATE_APK === '1';
 const otaUrl = process.env.TIDEHAND_MOBILE_OTA_URL?.trim() || '';
 const defaultOtaCertFile = join(__dirname, 'certs', 'ota-cert.pem');
 const otaCertPath =
-  process.env.TIDEHAND_MOBILE_OTA_CERT_PATH?.trim() ||
-  (existsSync(defaultOtaCertFile) ? './certs/ota-cert.pem' : '');
+  process.env.TIDEHAND_MOBILE_OTA_CERT_PATH?.trim() || (existsSync(defaultOtaCertFile) ? './certs/ota-cert.pem' : '');
 const easProjectId = process.env.EAS_PROJECT_ID?.trim() || '';
 const easOwner = process.env.EAS_OWNER?.trim() || '';
 const easSlug = process.env.EAS_SLUG?.trim() || 'tidehand-mobile';
@@ -101,8 +100,7 @@ export default {
           'TideHand uses the camera to scan your Mac pairing QR code and capture photos you attach to a conversation.',
         NSPhotoLibraryUsageDescription:
           'TideHand accesses photos you select so you can share them with your BOTs on your Mac.',
-        NSMicrophoneUsageDescription:
-          'TideHand uses the microphone only when you press to dictate a voice message.',
+        NSMicrophoneUsageDescription: 'TideHand uses the microphone only when you press to dictate a voice message.',
         NSSpeechRecognitionUsageDescription:
           'TideHand uses on-device speech recognition to transcribe your voice input.',
         NSFaceIDUsageDescription:

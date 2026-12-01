@@ -41,10 +41,7 @@ import {
   formatRemoteErrorMessage,
   isOwnerAcl,
 } from '../../../src/features/security/aclPermissions';
-import {
-  createSessionSwitchGuard,
-  type SessionSwitchGuard,
-} from '../../../src/features/bots/sessionSwitchGuard';
+import { createSessionSwitchGuard, type SessionSwitchGuard } from '../../../src/features/bots/sessionSwitchGuard';
 import { translateMobile, type MobileLanguage } from '../../../src/i18n';
 import {
   useAttentionStore,
@@ -90,8 +87,7 @@ const GroupLiveStreamFooter = React.memo(function GroupLiveStreamFooter(props: {
     }
     return attentions.filter(
       (item) =>
-        item.status === 'pending' &&
-        (runIdSet.has(item.runId) || item.details?.groupChatId === props.groupChatId),
+        item.status === 'pending' && (runIdSet.has(item.runId) || item.details?.groupChatId === props.groupChatId),
     );
   }, [attentions, props.groupChatId, liveMemberRuns, props.messages]);
 
@@ -104,10 +100,7 @@ const GroupLiveStreamFooter = React.memo(function GroupLiveStreamFooter(props: {
         return (
           <View
             key={entry.stream.runId}
-            style={[
-              styles.liveCard,
-              { backgroundColor: theme.colors.surface, borderColor: theme.colors.border },
-            ]}
+            style={[styles.liveCard, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
           >
             <View style={styles.liveHeader}>
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flex: 1 }}>
@@ -131,9 +124,7 @@ const GroupLiveStreamFooter = React.memo(function GroupLiveStreamFooter(props: {
               reasoningText={entry.stream.reasoningText}
               steps={entry.stream.steps}
             />
-            {entry.stream.text ? (
-              <RichMessageContent text={entry.stream.text} language={props.language} />
-            ) : null}
+            {entry.stream.text ? <RichMessageContent text={entry.stream.text} language={props.language} /> : null}
             {(entry.stream.uiBlocks ?? []).map((block, idx) => (
               <InteractiveUiBlockCard
                 key={`grp-live-ui-${entry.stream.runId}-${idx}`}
@@ -215,9 +206,7 @@ const GroupChatMessageRow = React.memo(function GroupChatMessageRow(props: {
   return (
     <Pressable onLongPress={() => props.onLongPress(msg)} style={styles.botFlow}>
       <View style={styles.botHeader}>
-        <Text style={{ color: theme.colors.text, fontSize: 13.5, fontWeight: '700' }}>
-          {msg.sender.displayName}
-        </Text>
+        <Text style={{ color: theme.colors.text, fontSize: 13.5, fontWeight: '700' }}>{msg.sender.displayName}</Text>
         {msg.routingMeta?.reason === 'lead' ? (
           <Text style={{ color: theme.colors.muted, fontSize: 11.5 }}>
             {language === 'zh-CN' ? '主持回复' : 'Lead'}
@@ -322,9 +311,7 @@ export default function GroupChatScreen() {
   const botsById = useMemo(() => new Map(bots.map((b) => [b.id, b])), [bots]);
   const memberBots = useMemo(
     () =>
-      (groupChat?.memberBotIds ?? [])
-        .map((id) => botsById.get(id))
-        .filter((b): b is MobileBotSummary => Boolean(b)),
+      (groupChat?.memberBotIds ?? []).map((id) => botsById.get(id)).filter((b): b is MobileBotSummary => Boolean(b)),
     [groupChat, botsById],
   );
 
@@ -358,10 +345,7 @@ export default function GroupChatScreen() {
 
   const sessions = useGroupSessions(decodedId);
   const activeSessionId = sessionId ?? sessions[0]?.id;
-  const activeSession = useMemo(
-    () => sessions.find((s) => s.id === activeSessionId),
-    [activeSessionId, sessions],
-  );
+  const activeSession = useMemo(() => sessions.find((s) => s.id === activeSessionId), [activeSessionId, sessions]);
   const messages = useGroupMessages(activeSessionId);
   // Select only the primitive roundId so token deltas never re-render GroupChatScreen.
   const activeRoundId = useRunStreamStore((s) =>
@@ -375,9 +359,7 @@ export default function GroupChatScreen() {
 
   const mentionSuggestions = useMemo(() => {
     if (mentionQuery === null) return [];
-    return memberBots.filter(
-      (b) => !mentionQuery || b.name.toLowerCase().includes(mentionQuery),
-    );
+    return memberBots.filter((b) => !mentionQuery || b.name.toLowerCase().includes(mentionQuery));
   }, [mentionQuery, memberBots]);
 
   function flashNotice(text: string) {
@@ -486,9 +468,7 @@ export default function GroupChatScreen() {
   }, [chatKeyboardHeight]);
 
   const topChromeHeight = insets.top + 56;
-  const bottomComposerClearance =
-    (chatKeyboardHeight > 0 ? 86 : Math.max(insets.bottom, 12) + 96) +
-    (replyTo ? 40 : 0);
+  const bottomComposerClearance = (chatKeyboardHeight > 0 ? 86 : Math.max(insets.bottom, 12) + 96) + (replyTo ? 40 : 0);
 
   const handleLongPressMsg = useCallback((msg: MobileGroupMessage) => {
     setActionMsg(msg);
@@ -619,12 +599,12 @@ export default function GroupChatScreen() {
                 contentStyle={styles.titlePillContent}
               >
                 <View
-                  style={[
-                    styles.titleDot,
-                    { backgroundColor: isOnline ? theme.colors.success : theme.colors.muted },
-                  ]}
+                  style={[styles.titleDot, { backgroundColor: isOnline ? theme.colors.success : theme.colors.muted }]}
                 />
-                <Text style={{ color: theme.colors.text, fontSize: 14, fontWeight: '600', flexShrink: 1 }} numberOfLines={1}>
+                <Text
+                  style={{ color: theme.colors.text, fontSize: 14, fontWeight: '600', flexShrink: 1 }}
+                  numberOfLines={1}
+                >
                   {activeSession?.title && sessions.length > 1
                     ? `${groupChat?.name ?? 'Group'} · ${activeSession.title}`
                     : `${groupChat?.name ?? (language === 'zh-CN' ? '群聊' : 'Group')} (${memberBots.length})`}
@@ -664,138 +644,156 @@ export default function GroupChatScreen() {
               };
           return (
             <GroupComposerContainer {...(groupComposerProps as object)}>
-          {notice ? (
-            <View style={[styles.noticePill, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
-              <Text style={{ color: theme.colors.textSecondary, fontSize: 12, fontWeight: '500' }}>{notice}</Text>
-            </View>
-          ) : null}
-
-          {mentionQuery !== null && writable ? (
-            <ScrollView
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              contentContainerStyle={[
-                styles.mentionBar,
-                { borderColor: theme.colors.border, backgroundColor: theme.colors.surface },
-              ]}
-            >
-              <Pressable
-                onPress={() => insertMention(undefined)}
-                style={[styles.mentionChip, { backgroundColor: theme.colors.quiet }]}
-              >
-                <Text style={{ color: theme.colors.accent, fontSize: 13, fontWeight: '600' }}>@all</Text>
-              </Pressable>
-              {mentionSuggestions.map((bot) => (
-                <Pressable
-                  key={bot.id}
-                  onPress={() => insertMention(bot)}
-                  style={[styles.mentionChip, { backgroundColor: theme.colors.quiet }]}
-                >
-                  <Text style={{ color: theme.colors.text, fontSize: 13, fontWeight: '500' }}>@{bot.name}</Text>
-                </Pressable>
-              ))}
-            </ScrollView>
-          ) : null}
-
-          {replyTo ? (
-            <View
-              style={[
-                styles.noticePill,
-                {
-                  backgroundColor: theme.colors.surface,
-                  borderColor: theme.colors.border,
-                  flexDirection: 'row',
-                  alignItems: 'center',
-                  gap: 8,
-                },
-              ]}
-            >
-              <Text style={{ color: theme.colors.textSecondary, fontSize: 12, flex: 1 }} numberOfLines={1}>
-                {language === 'zh-CN' ? `回复 ${replyTo.sender.displayName}：` : `Replying to ${replyTo.sender.displayName}: `}
-                {renderMobileMentionText(replyTo.text)}
-              </Text>
-              <Pressable onPress={() => setReplyTo(null)} hitSlop={6}>
-                <Reicon name="x" color={theme.colors.muted} size={13} boxSize={16} />
-              </Pressable>
-            </View>
-          ) : null}
-
-          {!writable ? (
-            <LiquidGlassSurface
-              cornerRadius={24}
-              glassStyle="regular"
-              contentStyle={{ paddingHorizontal: 18, paddingVertical: 14, flexDirection: 'row', alignItems: 'center', gap: 8 }}
-            >
-              <Reicon name="lock" color={theme.colors.muted} size={15} boxSize={18} />
-              <Text style={{ color: theme.colors.textSecondary, fontSize: 13.5, flex: 1 }}>
-                {groupChat?.archived
-                  ? language === 'zh-CN'
-                    ? '此群聊已归档，可在右上角详情中恢复'
-                    : 'This group chat is archived — restore it from details'
-                  : language === 'zh-CN'
-                    ? '当前为只读权限'
-                    : 'Read-only access'}
-              </Text>
-            </LiquidGlassSurface>
-          ) : (
-            <LiquidGlassSurface cornerRadius={28} glassStyle="regular" interactive contentStyle={styles.composerInner}>
-              <TextInput
-                ref={inputRef}
-                style={[styles.input, { color: theme.colors.text, fontSize: theme.typography.base + 1 }]}
-                value={draft}
-                onChangeText={setDraft}
-                multiline
-                placeholder={
-                  voiceListening
-                    ? translateMobile(language, 'chatVoiceListening')
-                    : language === 'zh-CN'
-                      ? '输入消息（@ 点名成员或 @all）…'
-                      : 'Message group (@ to mention)…'
-                }
-                placeholderTextColor={voiceListening ? theme.colors.accent : theme.colors.muted}
-              />
-
-              <Pressable
-                onPress={() => void handleVoiceToggle()}
-                style={[
-                  styles.iconBtn,
-                  { backgroundColor: voiceListening ? theme.colors.selected : 'transparent' },
-                ]}
-              >
-                <Reicon
-                  name="mic"
-                  color={voiceListening ? theme.colors.accent : theme.colors.textSecondary}
-                  size={17}
-                  boxSize={22}
-                />
-              </Pressable>
-
-              {!draft.trim() && activeRoundId ? (
-                <Pressable
-                  onPress={() => void cancelGroupRound(activeRoundId)}
-                  style={[styles.sendCircle, { backgroundColor: theme.colors.text }]}
-                >
-                  <Reicon name="stop" color={theme.colors.background} size={15} boxSize={20} />
-                </Pressable>
-              ) : (
-                <Pressable
-                  onPress={() => void handleSend()}
-                  disabled={sending || !draft.trim()}
+              {notice ? (
+                <View
                   style={[
-                    styles.sendCircle,
-                    { backgroundColor: draft.trim() ? theme.colors.action : theme.colors.quiet },
+                    styles.noticePill,
+                    { backgroundColor: theme.colors.surface, borderColor: theme.colors.border },
                   ]}
                 >
-                  <Reicon
-                    name="arrowUp"
-                    color={draft.trim() ? theme.colors.onAction : theme.colors.muted}
-                    size={16}
-                    boxSize={20}
+                  <Text style={{ color: theme.colors.textSecondary, fontSize: 12, fontWeight: '500' }}>{notice}</Text>
+                </View>
+              ) : null}
+
+              {mentionQuery !== null && writable ? (
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  contentContainerStyle={[
+                    styles.mentionBar,
+                    { borderColor: theme.colors.border, backgroundColor: theme.colors.surface },
+                  ]}
+                >
+                  <Pressable
+                    onPress={() => insertMention(undefined)}
+                    style={[styles.mentionChip, { backgroundColor: theme.colors.quiet }]}
+                  >
+                    <Text style={{ color: theme.colors.accent, fontSize: 13, fontWeight: '600' }}>@all</Text>
+                  </Pressable>
+                  {mentionSuggestions.map((bot) => (
+                    <Pressable
+                      key={bot.id}
+                      onPress={() => insertMention(bot)}
+                      style={[styles.mentionChip, { backgroundColor: theme.colors.quiet }]}
+                    >
+                      <Text style={{ color: theme.colors.text, fontSize: 13, fontWeight: '500' }}>@{bot.name}</Text>
+                    </Pressable>
+                  ))}
+                </ScrollView>
+              ) : null}
+
+              {replyTo ? (
+                <View
+                  style={[
+                    styles.noticePill,
+                    {
+                      backgroundColor: theme.colors.surface,
+                      borderColor: theme.colors.border,
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      gap: 8,
+                    },
+                  ]}
+                >
+                  <Text style={{ color: theme.colors.textSecondary, fontSize: 12, flex: 1 }} numberOfLines={1}>
+                    {language === 'zh-CN'
+                      ? `回复 ${replyTo.sender.displayName}：`
+                      : `Replying to ${replyTo.sender.displayName}: `}
+                    {renderMobileMentionText(replyTo.text)}
+                  </Text>
+                  <Pressable onPress={() => setReplyTo(null)} hitSlop={6}>
+                    <Reicon name="x" color={theme.colors.muted} size={13} boxSize={16} />
+                  </Pressable>
+                </View>
+              ) : null}
+
+              {!writable ? (
+                <LiquidGlassSurface
+                  cornerRadius={24}
+                  glassStyle="regular"
+                  contentStyle={{
+                    paddingHorizontal: 18,
+                    paddingVertical: 14,
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 8,
+                  }}
+                >
+                  <Reicon name="lock" color={theme.colors.muted} size={15} boxSize={18} />
+                  <Text style={{ color: theme.colors.textSecondary, fontSize: 13.5, flex: 1 }}>
+                    {groupChat?.archived
+                      ? language === 'zh-CN'
+                        ? '此群聊已归档，可在右上角详情中恢复'
+                        : 'This group chat is archived — restore it from details'
+                      : language === 'zh-CN'
+                        ? '当前为只读权限'
+                        : 'Read-only access'}
+                  </Text>
+                </LiquidGlassSurface>
+              ) : (
+                <LiquidGlassSurface
+                  cornerRadius={28}
+                  glassStyle="regular"
+                  interactive
+                  contentStyle={styles.composerInner}
+                >
+                  <TextInput
+                    ref={inputRef}
+                    style={[styles.input, { color: theme.colors.text, fontSize: theme.typography.base + 1 }]}
+                    value={draft}
+                    onChangeText={setDraft}
+                    multiline
+                    placeholder={
+                      voiceListening
+                        ? translateMobile(language, 'chatVoiceListening')
+                        : language === 'zh-CN'
+                          ? '输入消息（@ 点名成员或 @all）…'
+                          : 'Message group (@ to mention)…'
+                    }
+                    placeholderTextColor={voiceListening ? theme.colors.accent : theme.colors.muted}
                   />
-                </Pressable>
+
+                  <Pressable
+                    onPress={() => void handleVoiceToggle()}
+                    style={[
+                      styles.iconBtn,
+                      { backgroundColor: voiceListening ? theme.colors.selected : 'transparent' },
+                    ]}
+                  >
+                    <Reicon
+                      name="mic"
+                      color={voiceListening ? theme.colors.accent : theme.colors.textSecondary}
+                      size={17}
+                      boxSize={22}
+                    />
+                  </Pressable>
+
+                  {!draft.trim() && activeRoundId ? (
+                    <Pressable
+                      onPress={() => void cancelGroupRound(activeRoundId)}
+                      style={[styles.sendCircle, { backgroundColor: theme.colors.text }]}
+                    >
+                      <Reicon name="stop" color={theme.colors.background} size={15} boxSize={20} />
+                    </Pressable>
+                  ) : (
+                    <Pressable
+                      onPress={() => void handleSend()}
+                      disabled={sending || !draft.trim()}
+                      style={[
+                        styles.sendCircle,
+                        { backgroundColor: draft.trim() ? theme.colors.action : theme.colors.quiet },
+                      ]}
+                    >
+                      <Reicon
+                        name="arrowUp"
+                        color={draft.trim() ? theme.colors.onAction : theme.colors.muted}
+                        size={16}
+                        boxSize={20}
+                      />
+                    </Pressable>
+                  )}
+                </LiquidGlassSurface>
               )}
-            </LiquidGlassSurface>
-          )}
             </GroupComposerContainer>
           );
         })()}
@@ -803,59 +801,63 @@ export default function GroupChatScreen() {
 
       {/* Group message action menu (Copy / Quote / Retry) */}
       {actionMsg ? (
-      <Modal visible transparent animationType="fade" onRequestClose={() => setActionMsg(null)}>
-        <Pressable style={styles.sheetBackdrop} onPress={() => setActionMsg(null)}>
-          <Pressable
-            onPress={() => {}}
-            style={[styles.sheet, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
-          >
+        <Modal visible transparent animationType="fade" onRequestClose={() => setActionMsg(null)}>
+          <Pressable style={styles.sheetBackdrop} onPress={() => setActionMsg(null)}>
             <Pressable
-              onPress={async () => {
-                if (actionMsg?.text) {
-                  await Clipboard.setStringAsync(actionMsg.text).catch(() => {});
-                  flashNotice(language === 'zh-CN' ? '已复制消息全文' : 'Message copied');
-                }
-                setActionMsg(null);
-              }}
-              style={styles.sheetRow}
+              onPress={() => {}}
+              style={[styles.sheet, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
             >
-              <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
-                {language === 'zh-CN' ? '复制全文' : 'Copy text'}
-              </Text>
+              <Pressable
+                onPress={async () => {
+                  if (actionMsg?.text) {
+                    await Clipboard.setStringAsync(actionMsg.text).catch(() => {});
+                    flashNotice(language === 'zh-CN' ? '已复制消息全文' : 'Message copied');
+                  }
+                  setActionMsg(null);
+                }}
+                style={styles.sheetRow}
+              >
+                <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
+                  {language === 'zh-CN' ? '复制全文' : 'Copy text'}
+                </Text>
+              </Pressable>
+              {writable && actionMsg ? (
+                <Pressable
+                  onPress={() => {
+                    setReplyTo(actionMsg);
+                    setActionMsg(null);
+                    inputRef.current?.focus();
+                  }}
+                  style={[
+                    styles.sheetRow,
+                    { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border },
+                  ]}
+                >
+                  <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
+                    {language === 'zh-CN' ? '引用回复' : 'Quote reply'}
+                  </Text>
+                </Pressable>
+              ) : null}
+              {writable && actionMsg?.sender.kind === 'bot' && actionMsg.runId ? (
+                <Pressable
+                  onPress={() => {
+                    const rid = actionMsg.runId!;
+                    setActionMsg(null);
+                    void retryGroupMemberRun(rid).catch((err) => flashNotice(formatRemoteErrorMessage(err, language)));
+                  }}
+                  style={[
+                    styles.sheetRow,
+                    { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border },
+                  ]}
+                >
+                  <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
+                    {language === 'zh-CN' ? '重新生成此成员回复' : 'Retry this BOT reply'}
+                  </Text>
+                </Pressable>
+              ) : null}
             </Pressable>
-            {writable && actionMsg ? (
-              <Pressable
-                onPress={() => {
-                  setReplyTo(actionMsg);
-                  setActionMsg(null);
-                  inputRef.current?.focus();
-                }}
-                style={[styles.sheetRow, { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border }]}
-              >
-                <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
-                  {language === 'zh-CN' ? '引用回复' : 'Quote reply'}
-                </Text>
-              </Pressable>
-            ) : null}
-            {writable && actionMsg?.sender.kind === 'bot' && actionMsg.runId ? (
-              <Pressable
-                onPress={() => {
-                  const rid = actionMsg.runId!;
-                  setActionMsg(null);
-                  void retryGroupMemberRun(rid).catch((err) =>
-                    flashNotice(formatRemoteErrorMessage(err, language)),
-                  );
-                }}
-                style={[styles.sheetRow, { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border }]}
-              >
-                <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
-                  {language === 'zh-CN' ? '重新生成此成员回复' : 'Retry this BOT reply'}
-                </Text>
-              </Pressable>
-            ) : null}
           </Pressable>
-        </Pressable>
-      </Modal>
+        </Modal>
       ) : null}
 
       {showInspector ? (

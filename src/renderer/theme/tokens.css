@@ -9,8 +9,8 @@
 
 :root {
   color-scheme: light;
-  --font-sans: 'Geist Variable', 'PingFang SC', 'Microsoft YaHei', sans-serif;
-  --font-mono: 'SF Mono', ui-monospace, Menlo, Monaco, 'Cascadia Code', monospace;
+  --font-sans: "Geist Variable", "PingFang SC", "Microsoft YaHei", sans-serif;
+  --font-mono: "SF Mono", ui-monospace, Menlo, Monaco, "Cascadia Code", monospace;
   --text-base: 14px;
   --text-heading: 18px;
   --text-code: 13px;

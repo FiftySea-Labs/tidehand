@@ -13,9 +13,7 @@ function createTempDir(prefix: string) {
   return mkdtempSync(join(tmpdir(), prefix));
 }
 
-function setupHarness(
-  replyFn: (execution: Parameters<Models['execute']>[0]) => Promise<Data>,
-) {
+function setupHarness(replyFn: (execution: Parameters<Models['execute']>[0]) => Promise<Data>) {
   const root = createTempDir('tidehand-task-p0-host-');
   const store = openWorkspace(root);
   const runtime = createRuntime(store);
@@ -26,7 +24,7 @@ function setupHarness(
   const invoke = async <T = unknown>(action: string, input: Data = {}): Promise<T> => {
     const handler = runtime.handlers[action] ?? domains.handlers[action];
     assert.ok(handler, `missing handler for ${action}`);
-    return await handler(input) as T;
+    return (await handler(input)) as T;
   };
 
   const cleanup = async () => {
@@ -52,7 +50,7 @@ test('Task workspacePath and three-tier permissionPolicy persist across versions
   const { cleanup, invoke, runtime } = setupHarness(async (execution) => {
     const attemptId = execution.attempt({ kind: 'fake' });
     execution.phase(attemptId, 'accepted');
-    if (execution.prepared.tools?.some(t => t.name === 'read_file')) {
+    if (execution.prepared.tools?.some((t) => t.name === 'read_file')) {
       try {
         lastToolResult = await execution.callTool(attemptId, 'call-read', 'read_file', { path: readPath });
         lastToolError = undefined;
@@ -68,14 +66,17 @@ test('Task workspacePath and three-tier permissionPolicy persist across versions
 
   try {
     // 1. Default policy is `workspace_auto` (DEC-01): allows bounded read inside task.workspacePath and blocks symlink escape.
-    const created = await invoke<{ id: string; version: number; permissionPolicy: string; workspacePath?: string }>('flows.save', {
-      name: 'Workspace Auditor',
-      goal: 'Audit workspace documents',
-      steps: [{ id: 's1', instruction: 'Read target report', required: true, kind: 'instruction' }],
-      inputFields: [],
-      output: 'Audit summary',
-      workspacePath: workspace,
-    });
+    const created = await invoke<{ id: string; version: number; permissionPolicy: string; workspacePath?: string }>(
+      'flows.save',
+      {
+        name: 'Workspace Auditor',
+        goal: 'Audit workspace documents',
+        steps: [{ id: 's1', instruction: 'Read target report', required: true, kind: 'instruction' }],
+        inputFields: [],
+        output: 'Audit summary',
+        workspacePath: workspace,
+      },
+    );
     assert.equal(created.version, 1);
     assert.equal(created.permissionPolicy, 'workspace_auto');
     assert.equal(created.workspacePath, realpathSync(workspace));
@@ -123,18 +124,29 @@ test('Generalized attachments enforce cross-executor isolation across Tasks and 
   const { cleanup, invoke } = setupHarness(async () => ({ text: 'ok' }));
   try {
     const taskA = await invoke<{ id: string }>('flows.save', {
-      name: 'Task A', goal: 'A', steps: ['Step 1'], inputFields: [], output: 'Out',
+      name: 'Task A',
+      goal: 'A',
+      steps: ['Step 1'],
+      inputFields: [],
+      output: 'Out',
     });
     const taskB = await invoke<{ id: string }>('flows.save', {
-      name: 'Task B', goal: 'B', steps: ['Step 1'], inputFields: [], output: 'Out',
+      name: 'Task B',
+      goal: 'B',
+      steps: ['Step 1'],
+      inputFields: [],
+      output: 'Out',
     });
     const bot = await invoke<{ id: string }>('bots.save', { name: 'Helper', role: 'Assist' });
 
-    const staged = await invoke<{ id: string; owner: { kind: string; id: string }; kind: string }>('attachments.stageFromData', {
-      owner: { kind: 'flow', id: taskA.id },
-      name: 'notes.md',
-      base64: Buffer.from('# Task A Notes').toString('base64'),
-    });
+    const staged = await invoke<{ id: string; owner: { kind: string; id: string }; kind: string }>(
+      'attachments.stageFromData',
+      {
+        owner: { kind: 'flow', id: taskA.id },
+        name: 'notes.md',
+        base64: Buffer.from('# Task A Notes').toString('base64'),
+      },
+    );
     assert.deepEqual(staged.owner, { kind: 'flow', id: taskA.id });
     assert.equal(staged.kind, 'text');
 
@@ -176,7 +188,7 @@ test('MCP Apps callTool and recordA2uiAction support Task executors under strict
     ];
     const fakeMcp = {
       listTools: () => entries as never,
-      find: (name: string) => entries.find(item => item.tool.qualifiedName === name) as never,
+      find: (name: string) => entries.find((item) => item.tool.qualifiedName === name) as never,
       readResource: async () => ({ uri: 'ui://metrics', mimeType: 'text/html', html: '<html></html>' }),
       invoke: async (_found: unknown, args: Data, _signal: AbortSignal, revalidate: () => void) => {
         revalidate();
@@ -189,36 +201,47 @@ test('MCP Apps callTool and recordA2uiAction support Task executors under strict
     const flowId = 'task-1';
     store.put('flows', { id: flowId, version: 1, archived: false, permissionPolicy: 'ask' });
     store.put('grants', {
-      id: 'g-1', version: 1, executor: { kind: 'flow', id: flowId },
-      toolName: safeTool.qualifiedName, schemaDigest: safeTool.schemaDigest,
-      serverIdentity: server.environmentIdentity, revoked: false,
+      id: 'g-1',
+      version: 1,
+      executor: { kind: 'flow', id: flowId },
+      toolName: safeTool.qualifiedName,
+      schemaDigest: safeTool.schemaDigest,
+      serverIdentity: server.environmentIdentity,
+      revoked: false,
     });
     store.put('grants', {
-      id: 'g-2', version: 1, executor: { kind: 'flow', id: flowId },
-      toolName: dangerTool.qualifiedName, schemaDigest: dangerTool.schemaDigest,
-      serverIdentity: server.environmentIdentity, revoked: false,
+      id: 'g-2',
+      version: 1,
+      executor: { kind: 'flow', id: flowId },
+      toolName: dangerTool.qualifiedName,
+      schemaDigest: dangerTool.schemaDigest,
+      serverIdentity: server.environmentIdentity,
+      revoked: false,
     });
 
     // Under `ask`, safe tool fails closed with APPROVAL_REQUIRED.
     await assert.rejects(
-      () => Promise.resolve(mcpApps.handlers['mcpApps.callTool']({
-        executor: { kind: 'flow', id: flowId },
-        serverId: server.id,
-        toolName: safeTool.name,
-        arguments: { window: '7d' },
-      })),
+      () =>
+        Promise.resolve(
+          mcpApps.handlers['mcpApps.callTool']({
+            executor: { kind: 'flow', id: flowId },
+            serverId: server.id,
+            toolName: safeTool.name,
+            arguments: { window: '7d' },
+          }),
+        ),
       /APPROVAL_REQUIRED/,
     );
     assert.equal(invokedCount, 0);
 
     // Under `trusted`, granted non-destructive tool executes and records a confirmed F10 receipt.
     store.put('flows', { id: flowId, version: 2, archived: false, permissionPolicy: 'trusted' });
-    const res = await mcpApps.handlers['mcpApps.callTool']({
+    const res = (await mcpApps.handlers['mcpApps.callTool']({
       executor: { kind: 'flow', id: flowId },
       serverId: server.id,
       toolName: safeTool.name,
       arguments: { window: '7d' },
-    }) as Data;
+    })) as Data;
     assert.equal(res.ok, true);
     assert.equal(invokedCount, 1);
     const receipts = store.list<{ id: string; status: string; toolName: string }>('tool_receipts');
@@ -228,12 +251,15 @@ test('MCP Apps callTool and recordA2uiAction support Task executors under strict
 
     // Even under `trusted`, destructive tools remain strictly gated.
     await assert.rejects(
-      () => Promise.resolve(mcpApps.handlers['mcpApps.callTool']({
-        executor: { kind: 'flow', id: flowId },
-        serverId: server.id,
-        toolName: dangerTool.name,
-        arguments: {},
-      })),
+      () =>
+        Promise.resolve(
+          mcpApps.handlers['mcpApps.callTool']({
+            executor: { kind: 'flow', id: flowId },
+            serverId: server.id,
+            toolName: dangerTool.name,
+            arguments: {},
+          }),
+        ),
       /APPROVAL_REQUIRED/,
     );
     assert.equal(invokedCount, 1);
@@ -271,7 +297,7 @@ test('flows.exportMarkdown and flows.handoffToBot redact secrets, preserve state
   const { cleanup, invoke, runtime, store } = setupHarness(async (execution) => {
     const attemptId = execution.attempt({ kind: 'fake' });
     execution.phase(attemptId, 'accepted');
-    const userMsg = execution.prepared.messages.find(m => m.role === 'user')?.content ?? '';
+    const userMsg = execution.prepared.messages.find((m) => m.role === 'user')?.content ?? '';
     seenPrompts.push(userMsg);
     if (execution.run.request.executor.kind === 'flow') {
       execution.reasoningDelta?.('Checking service latency and error budget.');
@@ -341,9 +367,10 @@ test('flows.exportMarkdown and flows.handoffToBot redact secrets, preserve state
     assert.equal(botRun.request.origin?.kind, 'flow_handoff');
     assert.equal(botRun.request.origin?.handoffFromRunId, started.runId);
 
-    const botMessages = store.list<{ id: string; sessionId: string; role: string; text: string }>('messages')
-      .filter(m => m.sessionId === handoff.sessionId);
-    const userHandoff = botMessages.find(m => m.role === 'user');
+    const botMessages = store
+      .list<{ id: string; sessionId: string; role: string; text: string }>('messages')
+      .filter((m) => m.sessionId === handoff.sessionId);
+    const userHandoff = botMessages.find((m) => m.role === 'user');
     assert.ok(userHandoff?.text.includes('[Flow Handoff] Daily Health Check'));
     assert.ok(userHandoff?.text.includes('All checks green, p95 latency 42ms.'));
     assert.ok(userHandoff?.text.includes('Why was latency 42ms instead of 20ms?'));

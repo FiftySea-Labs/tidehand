@@ -260,7 +260,7 @@
   background: var(--hover);
 }
 
-.diag-file-item[aria-current='true'] {
+.diag-file-item[aria-current="true"] {
   background: var(--selected);
 }
 

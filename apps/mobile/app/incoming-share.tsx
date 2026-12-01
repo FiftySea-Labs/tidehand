@@ -1,4 +1,4 @@
-import React, { useMemo, useState, useSyncExternalStore } from 'react';
+import { useMemo, useState, useSyncExternalStore } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import * as FileSystem from 'expo-file-system';
 import { useRouter } from 'expo-router';
@@ -84,10 +84,7 @@ export default function IncomingShareScreen() {
       ) : (
         <ScrollView contentContainerStyle={styles.content}>
           <View
-            style={[
-              styles.previewCard,
-              { backgroundColor: theme.colors.surface, borderColor: theme.colors.border },
-            ]}
+            style={[styles.previewCard, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
             testID="incomingShare.preview"
           >
             {previewText ? (

@@ -7,10 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import type { HostError, Models } from '../../shared/host';
-import {
-  downsampleFloat32ToPcm16,
-  encodePcm16ToWav,
-} from '../../shared/dictation';
+import { downsampleFloat32ToPcm16, encodePcm16ToWav } from '../../shared/dictation';
 import { createRuntime } from '../runtime/runs';
 import { openWorkspace } from '../storage/sqlite';
 import { createDomains } from './index';
@@ -22,9 +19,15 @@ import type { DictationModelManifest, DictationRuntimeArchiveAsset } from './dic
 function createMemorySecrets() {
   const map = new Map<string, string>();
   return {
-    async get(id: string) { return map.get(id); },
-    async set(id: string, value: string) { map.set(id, value); },
-    async remove(id: string) { map.delete(id); },
+    async get(id: string) {
+      return map.get(id);
+    },
+    async set(id: string, value: string) {
+      map.set(id, value);
+    },
+    async remove(id: string) {
+      map.delete(id);
+    },
   };
 }
 
@@ -44,7 +47,7 @@ test('Stateless Side Question enforces zero tools, zero DB pollution, and BOT se
     execute: async (execution) => {
       capturedToolCount = execution.prepared.tools?.length ?? 0;
       capturedSessionMode = execution.prepared.sessionMode ?? '';
-      capturedPromptText = execution.prepared.messages.map(m => `${m.role}:${m.content}`).join('\n');
+      capturedPromptText = execution.prepared.messages.map((m) => `${m.role}:${m.content}`).join('\n');
       try {
         await execution.callTool('att-1', 'call-1', 'read_file', { path: '/etc/passwd' });
       } catch (err) {
@@ -58,14 +61,52 @@ test('Stateless Side Question enforces zero tools, zero DB pollution, and BOT se
   try {
     const botA = domains.handlers['bots.save']({ name: 'Atlas', role: 'Architecture advisor' }) as { id: string };
     const botB = domains.handlers['bots.save']({ name: 'Quill', role: 'Writer' }) as { id: string };
-    const sessionA = domains.handlers['conversations.create']({ botId: botA.id, title: 'Layout review' }) as { id: string };
-    const sessionB = domains.handlers['conversations.create']({ botId: botB.id, title: 'Other bot chat' }) as { id: string };
+    const sessionA = domains.handlers['conversations.create']({ botId: botA.id, title: 'Layout review' }) as {
+      id: string;
+    };
+    const sessionB = domains.handlers['conversations.create']({ botId: botB.id, title: 'Other bot chat' }) as {
+      id: string;
+    };
 
     // Seed normal, deleted, and compaction messages in sessionA.
-    store.put('messages', { id: 'm1', botId: botA.id, sessionId: sessionA.id, seq: 1, role: 'user', text: 'Should we keep 3 columns max?', createdAt: 100 });
-    store.put('messages', { id: 'm2', botId: botA.id, sessionId: sessionA.id, seq: 2, role: 'assistant', text: 'Yes, AGENTS.md requires calm 3-column discipline.', createdAt: 200 });
-    store.put('messages', { id: 'm3', botId: botA.id, sessionId: sessionA.id, seq: 3, role: 'user', text: 'SECRET_DELETED_TEXT', deleted: true, createdAt: 300 });
-    store.put('messages', { id: 'm4', botId: botA.id, sessionId: sessionA.id, seq: 4, role: 'system', kind: 'compaction', text: 'Compaction boundary', createdAt: 400 });
+    store.put('messages', {
+      id: 'm1',
+      botId: botA.id,
+      sessionId: sessionA.id,
+      seq: 1,
+      role: 'user',
+      text: 'Should we keep 3 columns max?',
+      createdAt: 100,
+    });
+    store.put('messages', {
+      id: 'm2',
+      botId: botA.id,
+      sessionId: sessionA.id,
+      seq: 2,
+      role: 'assistant',
+      text: 'Yes, AGENTS.md requires calm 3-column discipline.',
+      createdAt: 200,
+    });
+    store.put('messages', {
+      id: 'm3',
+      botId: botA.id,
+      sessionId: sessionA.id,
+      seq: 3,
+      role: 'user',
+      text: 'SECRET_DELETED_TEXT',
+      deleted: true,
+      createdAt: 300,
+    });
+    store.put('messages', {
+      id: 'm4',
+      botId: botA.id,
+      sessionId: sessionA.id,
+      seq: 4,
+      role: 'system',
+      kind: 'compaction',
+      text: 'Compaction boundary',
+      createdAt: 400,
+    });
 
     const beforeMessageCount = store.list('messages').length;
     const beforeRunCount = store.list('runs').length;
@@ -113,9 +154,15 @@ test('Voice dictation cloud track uploads WAV multipart, keeps keys secret, and 
   assert.equal(Buffer.from(wav.subarray(8, 12)).toString('ascii'), 'WAVE');
   assert.equal(wav.byteLength, 44 + pcm.byteLength);
 
-  assert.equal(resolveTranscriptionEndpoint('https://api.openai.com/v1'), 'https://api.openai.com/v1/audio/transcriptions');
+  assert.equal(
+    resolveTranscriptionEndpoint('https://api.openai.com/v1'),
+    'https://api.openai.com/v1/audio/transcriptions',
+  );
   assert.equal(resolveTranscriptionEndpoint('http://127.0.0.1:8080'), 'http://127.0.0.1:8080/v1/audio/transcriptions');
-  assert.throws(() => resolveTranscriptionEndpoint('http://evil.example.com/v1'), (err: HostError) => err.code === 'DICTATION_INSECURE_ENDPOINT');
+  assert.throws(
+    () => resolveTranscriptionEndpoint('http://evil.example.com/v1'),
+    (err: HostError) => err.code === 'DICTATION_INSECURE_ENDPOINT',
+  );
 
   // 2. Loopback mock OpenAI-compatible STT server
   let receivedAuth = '';
@@ -123,14 +170,14 @@ test('Voice dictation cloud track uploads WAV multipart, keeps keys secret, and 
   const server = createServer((req, res) => {
     receivedAuth = req.headers.authorization ?? '';
     const chunks: Buffer[] = [];
-    req.on('data', chunk => chunks.push(chunk));
+    req.on('data', (chunk) => chunks.push(chunk));
     req.on('end', () => {
       receivedBody = Buffer.concat(chunks).toString('latin1');
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ text: '嗯帮我查一下今天的 PR 进度' }));
     });
   });
-  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const address = server.address();
   assert.ok(address && typeof address === 'object');
   const baseUrl = `http://127.0.0.1:${address.port}/v1`;
@@ -142,7 +189,8 @@ test('Voice dictation cloud track uploads WAV multipart, keeps keys secret, and 
   const models: Models = {
     handlers: {},
     execute: async (execution) => {
-      polishSawZeroTools = (execution.prepared.tools?.length ?? 0) === 0 && execution.prepared.sessionMode === 'new_ephemeral';
+      polishSawZeroTools =
+        (execution.prepared.tools?.length ?? 0) === 0 && execution.prepared.sessionMode === 'new_ephemeral';
       return { text: '帮我查一下今天的 PR 进度。' };
     },
   };
@@ -291,7 +339,7 @@ test('Voice dictation local track installs on-demand with SHA-256 verification a
     assert.equal(out.text, '测试 SenseVoice 中英混说识别成功');
     assert.equal(dictation.isWorkerRunning(), true);
 
-    await new Promise(resolve => setTimeout(resolve, 140));
+    await new Promise((resolve) => setTimeout(resolve, 140));
     assert.equal(dictation.isWorkerRunning(), false);
 
     // Removing local files clears disk footprint cleanly.

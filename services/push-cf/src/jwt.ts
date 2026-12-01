@@ -35,24 +35,14 @@ export function pemToDerBytes(pem: string): Uint8Array {
 
 export async function importEs256PrivateKey(pkcs8Pem: string): Promise<CryptoKey> {
   const der = pemToDerBytes(pkcs8Pem);
-  return crypto.subtle.importKey(
-    'pkcs8',
-    der as BufferSource,
-    { name: 'ECDSA', namedCurve: 'P-256' },
-    false,
-    ['sign'],
-  );
+  return crypto.subtle.importKey('pkcs8', der as BufferSource, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign']);
 }
 
 export async function importRs256PrivateKey(pkcs8Pem: string): Promise<CryptoKey> {
   const der = pemToDerBytes(pkcs8Pem);
-  return crypto.subtle.importKey(
-    'pkcs8',
-    der as BufferSource,
-    { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' },
-    false,
-    ['sign'],
-  );
+  return crypto.subtle.importKey('pkcs8', der as BufferSource, { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, [
+    'sign',
+  ]);
 }
 
 /**
@@ -68,11 +58,7 @@ export async function signEs256Jwt(params: {
   const header = base64UrlEncodeJson({ alg: 'ES256', kid: params.keyId });
   const payload = base64UrlEncodeJson({ iss: params.teamId, iat: params.issuedAtSec });
   const signingInput = `${header}.${payload}`;
-  const sigBuf = await crypto.subtle.sign(
-    { name: 'ECDSA', hash: 'SHA-256' },
-    params.key,
-    encoder.encode(signingInput),
-  );
+  const sigBuf = await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, params.key, encoder.encode(signingInput));
   return `${signingInput}.${base64UrlEncodeBytes(new Uint8Array(sigBuf))}`;
 }
 
@@ -87,11 +73,7 @@ export async function signRs256Jwt(params: {
   const encodedHeader = base64UrlEncodeJson(header);
   const encodedPayload = base64UrlEncodeJson(params.payload);
   const signingInput = `${encodedHeader}.${encodedPayload}`;
-  const sigBuf = await crypto.subtle.sign(
-    { name: 'RSASSA-PKCS1-v1_5' },
-    params.key,
-    encoder.encode(signingInput),
-  );
+  const sigBuf = await crypto.subtle.sign({ name: 'RSASSA-PKCS1-v1_5' }, params.key, encoder.encode(signingInput));
   return `${signingInput}.${base64UrlEncodeBytes(new Uint8Array(sigBuf))}`;
 }
 

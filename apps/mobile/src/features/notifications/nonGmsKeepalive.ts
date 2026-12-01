@@ -36,10 +36,7 @@ export function formatKeepaliveNotificationCopy(
   if (language === 'zh-CN') {
     return {
       title: '搭把手 · 后台加密连接运行中',
-      body:
-        onlineHostCount > 0
-          ? `已连接 ${host}，无 GMS 模式下保持审批与结果通知`
-          : `正在保持与 ${host} 的后台重连`,
+      body: onlineHostCount > 0 ? `已连接 ${host}，无 GMS 模式下保持审批与结果通知` : `正在保持与 ${host} 的后台重连`,
     };
   }
   return {

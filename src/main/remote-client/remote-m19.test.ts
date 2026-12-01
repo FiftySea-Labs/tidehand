@@ -284,7 +284,12 @@ test('AC-M19-1: Desktop-to-Desktop LAN pairing, direct LAN RPC, and mDNS DHCP/po
 
     await waitFor(() => {
       const h = clientPool.getPublicState().hosts[0];
-      return Boolean(h && h.connectionState.kind === 'online' && h.route === 'lan' && h.dynamicLanHint === `127.0.0.1:${hostLanPort2}`);
+      return Boolean(
+        h &&
+          h.connectionState.kind === 'online' &&
+          h.route === 'lan' &&
+          h.dynamicLanHint === `127.0.0.1:${hostLanPort2}`,
+      );
     }, 6_000);
 
     const botsAfterHeal = await router.invoke('bots.list');

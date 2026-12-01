@@ -127,7 +127,11 @@ export function normalizeMobileFlow(raw: unknown): MobileFlowSummary | null {
         .map((s, idx) => {
           const rawPos = s.position && typeof s.position === 'object' ? (s.position as Record<string, unknown>) : null;
           const position: FlowPoint | undefined =
-            rawPos && typeof rawPos.x === 'number' && Number.isFinite(rawPos.x) && typeof rawPos.y === 'number' && Number.isFinite(rawPos.y)
+            rawPos &&
+            typeof rawPos.x === 'number' &&
+            Number.isFinite(rawPos.x) &&
+            typeof rawPos.y === 'number' &&
+            Number.isFinite(rawPos.y)
               ? { x: rawPos.x, y: rawPos.y }
               : undefined;
           const kind: MobileFlowStepKind =
@@ -148,7 +152,9 @@ export function normalizeMobileFlow(raw: unknown): MobileFlowSummary | null {
             ...(typeof s.onFalseStepId === 'string' ? { onFalseStepId: s.onFalseStepId } : {}),
             ...(typeof s.approvalPrompt === 'string' ? { approvalPrompt: s.approvalPrompt } : {}),
             ...(typeof s.answerSpec === 'string' ? { answerSpec: s.answerSpec } : {}),
-            ...(typeof s.maxIterations === 'number' && Number.isFinite(s.maxIterations) ? { maxIterations: s.maxIterations } : {}),
+            ...(typeof s.maxIterations === 'number' && Number.isFinite(s.maxIterations)
+              ? { maxIterations: s.maxIterations }
+              : {}),
             ...(position ? { position } : {}),
           };
         })
@@ -218,9 +224,8 @@ export function normalizeScheduleList(raw: unknown): MobileScheduleSummary[] {
     : raw && typeof raw === 'object' && Array.isArray((raw as { rules?: unknown }).rules)
       ? (raw as { rules: unknown[] }).rules
       : [];
-  return list.filter(
-    (item): item is MobileScheduleSummary =>
-      Boolean(item && typeof item === 'object' && typeof (item as { id?: unknown }).id === 'string'),
+  return list.filter((item): item is MobileScheduleSummary =>
+    Boolean(item && typeof item === 'object' && typeof (item as { id?: unknown }).id === 'string'),
   );
 }
 
@@ -332,7 +337,9 @@ export function createFlowController(
       return normalizeMobileFlow(raw);
     },
 
-    async exportFile(flowId: string): Promise<{ formatVersion: number; exportedAt: string; flow: Record<string, unknown> }> {
+    async exportFile(
+      flowId: string,
+    ): Promise<{ formatVersion: number; exportedAt: string; flow: Record<string, unknown> }> {
       return client.invoke<{ formatVersion: number; exportedAt: string; flow: Record<string, unknown> }>(
         'flows.exportFile',
         { flowId },

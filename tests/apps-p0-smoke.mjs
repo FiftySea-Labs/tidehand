@@ -6,8 +6,10 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { _electron as electron } from 'playwright';
 
-const executable = resolve(process.env.TIDEHAND_APP_EXECUTABLE ?? 'out/TideHand-darwin-arm64/TideHand.app/Contents/MacOS/TideHand');
-const evidence = process.env.TIDEHAND_EVIDENCE ?? await mkdtemp(join(tmpdir(), 'tidehand-p0-evidence-'));
+const executable = resolve(
+  process.env.TIDEHAND_APP_EXECUTABLE ?? 'out/TideHand-darwin-arm64/TideHand.app/Contents/MacOS/TideHand',
+);
+const evidence = process.env.TIDEHAND_EVIDENCE ?? (await mkdtemp(join(tmpdir(), 'tidehand-p0-evidence-')));
 const profile = await mkdtemp(join(tmpdir(), 'tidehand-p0-profile-'));
 await mkdir(evidence, { recursive: true });
 
@@ -16,74 +18,106 @@ let lastChallenge = '';
 
 const mockOAuthMcp = createServer(async (req, res) => {
   try {
-  const host = req.headers.host;
-  const base = `http://${host}`;
-  const url = new URL(req.url ?? '/', base);
-  if (req.method === 'GET' && url.pathname === '/.well-known/oauth-protected-resource') {
-    res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
-      resource: `${base}/mcp`, authorization_servers: [base], scopes_supported: ['notes:read'],
-    }));
-    return;
-  }
-  if (req.method === 'GET' && url.pathname === '/.well-known/oauth-authorization-server') {
-    res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
-      issuer: base,
-      authorization_endpoint: `${base}/authorize`,
-      token_endpoint: `${base}/token`,
-      registration_endpoint: `${base}/register`,
-      code_challenge_methods_supported: ['S256'],
-    }));
-    return;
-  }
-  if (req.method === 'POST' && url.pathname === '/register') {
-    res.writeHead(201, { 'content-type': 'application/json' }).end(JSON.stringify({ client_id: 'smoke-dcr-client' }));
-    return;
-  }
-  if (req.method === 'POST' && url.pathname === '/token') {
-    const chunks = [];
-    for await (const chunk of req) chunks.push(chunk);
-    const form = new URLSearchParams(Buffer.concat(chunks).toString('utf8'));
-    if (form.get('grant_type') === 'authorization_code') {
-      const verifier = form.get('code_verifier') ?? '';
-      assert.equal(createHash('sha256').update(verifier).digest('base64url'), lastChallenge);
-      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
-        access_token: activeToken, refresh_token: 'smoke-refresh', expires_in: 3600,
-      }));
+    const host = req.headers.host;
+    const base = `http://${host}`;
+    const url = new URL(req.url ?? '/', base);
+    if (req.method === 'GET' && url.pathname === '/.well-known/oauth-protected-resource') {
+      res.writeHead(200, { 'content-type': 'application/json' }).end(
+        JSON.stringify({
+          resource: `${base}/mcp`,
+          authorization_servers: [base],
+          scopes_supported: ['notes:read'],
+        }),
+      );
       return;
     }
-    res.writeHead(400).end();
-    return;
-  }
-  if (req.method === 'POST' && url.pathname === '/mcp') {
-    if (req.headers.authorization !== `Bearer ${activeToken}`) {
-      res.writeHead(401, {
-        'content-type': 'application/json',
-        'www-authenticate': `Bearer resource_metadata="${base}/.well-known/oauth-protected-resource"`,
-      }).end(JSON.stringify({ error: 'unauthorized' }));
+    if (req.method === 'GET' && url.pathname === '/.well-known/oauth-authorization-server') {
+      res.writeHead(200, { 'content-type': 'application/json' }).end(
+        JSON.stringify({
+          issuer: base,
+          authorization_endpoint: `${base}/authorize`,
+          token_endpoint: `${base}/token`,
+          registration_endpoint: `${base}/register`,
+          code_challenge_methods_supported: ['S256'],
+        }),
+      );
       return;
     }
-    const chunks = [];
-    for await (const chunk of req) chunks.push(chunk);
-    const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-    if (body.method === 'notifications/initialized') {
-      res.writeHead(202).end();
+    if (req.method === 'POST' && url.pathname === '/register') {
+      res.writeHead(201, { 'content-type': 'application/json' }).end(JSON.stringify({ client_id: 'smoke-dcr-client' }));
       return;
     }
-    let result;
-    if (body.method === 'initialize') {
-      result = { protocolVersion: '2025-11-25', capabilities: { tools: {} } };
-    } else if (body.method === 'tools/list') {
-      result = {
-        tools: [
-          { name: 'search_docs', description: 'Search workspace documents', inputSchema: { type: 'object', properties: { q: { type: 'string' } }, required: ['q'], additionalProperties: false } },
-          { name: 'create_note', description: 'Create a workspace note', inputSchema: { type: 'object', properties: { title: { type: 'string' } }, required: ['title'], additionalProperties: false } },
-        ],
-      };
+    if (req.method === 'POST' && url.pathname === '/token') {
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      const form = new URLSearchParams(Buffer.concat(chunks).toString('utf8'));
+      if (form.get('grant_type') === 'authorization_code') {
+        const verifier = form.get('code_verifier') ?? '';
+        assert.equal(createHash('sha256').update(verifier).digest('base64url'), lastChallenge);
+        res.writeHead(200, { 'content-type': 'application/json' }).end(
+          JSON.stringify({
+            access_token: activeToken,
+            refresh_token: 'smoke-refresh',
+            expires_in: 3600,
+          }),
+        );
+        return;
+      }
+      res.writeHead(400).end();
+      return;
     }
-    res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ jsonrpc: '2.0', id: body.id, result }));
-    return;
-  }
-  res.writeHead(404).end();
+    if (req.method === 'POST' && url.pathname === '/mcp') {
+      if (req.headers.authorization !== `Bearer ${activeToken}`) {
+        res
+          .writeHead(401, {
+            'content-type': 'application/json',
+            'www-authenticate': `Bearer resource_metadata="${base}/.well-known/oauth-protected-resource"`,
+          })
+          .end(JSON.stringify({ error: 'unauthorized' }));
+        return;
+      }
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      if (body.method === 'notifications/initialized') {
+        res.writeHead(202).end();
+        return;
+      }
+      let result;
+      if (body.method === 'initialize') {
+        result = { protocolVersion: '2025-11-25', capabilities: { tools: {} } };
+      } else if (body.method === 'tools/list') {
+        result = {
+          tools: [
+            {
+              name: 'search_docs',
+              description: 'Search workspace documents',
+              inputSchema: {
+                type: 'object',
+                properties: { q: { type: 'string' } },
+                required: ['q'],
+                additionalProperties: false,
+              },
+            },
+            {
+              name: 'create_note',
+              description: 'Create a workspace note',
+              inputSchema: {
+                type: 'object',
+                properties: { title: { type: 'string' } },
+                required: ['title'],
+                additionalProperties: false,
+              },
+            },
+          ],
+        };
+      }
+      res
+        .writeHead(200, { 'content-type': 'application/json' })
+        .end(JSON.stringify({ jsonrpc: '2.0', id: body.id, result }));
+      return;
+    }
+    res.writeHead(404).end();
   } catch (err) {
     console.error('mockOAuthMcp error:', err);
     res.writeHead(500).end(String(err));
@@ -116,7 +150,10 @@ try {
     assert.equal(res.ok, true, `${action}: ${JSON.stringify(res)}`);
     return res.value;
   };
-  const go = async (path) => page.evaluate((p) => { location.hash = '/' + p; }, path);
+  const go = async (path) =>
+    page.evaluate((p) => {
+      location.hash = '/' + p;
+    }, path);
   const shot = async (name, size) => {
     if (size) {
       const win = await desktop.browserWindow(page);
@@ -142,14 +179,20 @@ try {
   // 3. Add a live remote HTTP OAuth MCP server, run full loopback OAuth + testConnection
   console.error('[smoke] step 3: tools.save');
   const saved = await invoke('tools.save', {
-    transport: 'http', name: 'Workspace Notes', accountLabel: 'Work', url: mcpUrl, authKind: 'oauth',
+    transport: 'http',
+    name: 'Workspace Notes',
+    accountLabel: 'Work',
+    url: mcpUrl,
+    authKind: 'oauth',
   });
   console.error('[smoke] step 3: tools.oauthStart');
   const flow = await invoke('tools.oauthStart', { serverId: saved.id, expectedVersion: saved.version });
   console.error('[smoke] step 3: callback fetch', flow.redirectUri);
   const authUrl = new URL(flow.authorizeUrl);
   lastChallenge = authUrl.searchParams.get('code_challenge') ?? '';
-  const cbRes = await fetch(`${flow.redirectUri}?code=smoke-code&state=${encodeURIComponent(authUrl.searchParams.get('state'))}`);
+  const cbRes = await fetch(
+    `${flow.redirectUri}?code=smoke-code&state=${encodeURIComponent(authUrl.searchParams.get('state'))}`,
+  );
   assert.equal(cbRes.status, 200);
   console.error('[smoke] step 3: tools.testConnection');
   const latest = (await invoke('tools.list')).find((item) => item.id === saved.id);

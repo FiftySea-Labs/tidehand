@@ -1,5 +1,9 @@
 import type { WorkspaceFrameCache } from '@tidehand/remote-protocol';
-import { createMobileCredentialStore, type PairedHostCredential, type SecretStorageAdapter } from '../../transport/secureStore';
+import {
+  createMobileCredentialStore,
+  type PairedHostCredential,
+  type SecretStorageAdapter,
+} from '../../transport/secureStore';
 
 export interface HostMediaCacheAdapter {
   wipeHostMedia(hostId: string): Promise<void>;
@@ -86,7 +90,10 @@ export function createMobileHostManager(params: {
       return updated;
     },
 
-    async updateHostOverlayHints(hostId: string, overlayHints: readonly string[]): Promise<PairedHostCredential | null> {
+    async updateHostOverlayHints(
+      hostId: string,
+      overlayHints: readonly string[],
+    ): Promise<PairedHostCredential | null> {
       const next = [...new Set(overlayHints.map((item) => item.trim()).filter(Boolean))].slice(0, 8);
       const cred = await creds.loadCredential(hostId);
       if (!cred) return null;

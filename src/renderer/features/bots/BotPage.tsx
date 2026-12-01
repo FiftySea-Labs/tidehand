@@ -1,6 +1,14 @@
 import { createEffect, createMemo, createSignal, createUniqueId, For, onCleanup, Show } from 'solid-js';
 import type { ControlActionRecord, Run } from '../../../shared/host';
-import { activeRunStatuses, createHostAction, createHostQuery, desktopBridge, invoke, refreshHostViews, requestId } from '../../app/host';
+import {
+  activeRunStatuses,
+  createHostAction,
+  createHostQuery,
+  desktopBridge,
+  invoke,
+  refreshHostViews,
+  requestId,
+} from '../../app/host';
 import { go, href } from '../../app/navigation';
 import { useRemoteContext } from '../../app/remote-context';
 import { matchesAppShortcut } from '../../app/shortcuts';
@@ -32,7 +40,15 @@ import { SecondarySessionPane } from './SecondarySessionPane';
 import { SessionPopover } from './SessionPopover';
 import { SideQuestionView, type SideQuestionEntry } from './SideQuestionView';
 import { TurnDiffModal } from '../../shared/execution/TurnDiffModal';
-import type { AttachmentMeta, Bot, Conversation, ConversationMessage, ConversationPage, SteerDeliveryResult, TurnChangeSetSummary } from './live-types';
+import type {
+  AttachmentMeta,
+  Bot,
+  Conversation,
+  ConversationMessage,
+  ConversationPage,
+  SteerDeliveryResult,
+  TurnChangeSetSummary,
+} from './live-types';
 import '../../shared/execution/execution.css';
 import './bots.css';
 
@@ -49,30 +65,35 @@ function fileToBase64(file: File): Promise<string> {
   });
 }
 
-export function BotPage(props: {
-  bot: Bot; sessionId?: string; panel: WorkspacePanel;
-}) {
+export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspacePanel }) {
   const { t, tr } = usePreferences();
   const remote = useRemoteContext();
-  const sessions = createHostQuery<Conversation[]>('conversations.list', () => ({ botId: props.bot.id, includeArchived: true }), true);
+  const sessions = createHostQuery<Conversation[]>(
+    'conversations.list',
+    () => ({ botId: props.bot.id, includeArchived: true }),
+    true,
+  );
   // Default to the latest active manual chat session so opening a BOT resumes smoothly.
   const defaultSessionId = () => {
     const list = sessions.data() ?? [];
-    return list.find(s => !s.archived && s.purpose === 'chat')?.id ?? list.find(s => !s.archived)?.id;
+    return list.find((s) => !s.archived && s.purpose === 'chat')?.id ?? list.find((s) => !s.archived)?.id;
   };
-  const selected = () => props.sessionId === 'new' ? undefined : props.sessionId ?? defaultSessionId();
-  const session = () => sessions.data()?.find(item => item.id === selected());
-  const messages = createHostQuery<ConversationPage>('conversations.page',
-    () => selected() ? { botId: props.bot.id, sessionId: selected(), limit: 50 } : undefined, true);
+  const selected = () => (props.sessionId === 'new' ? undefined : (props.sessionId ?? defaultSessionId()));
+  const session = () => sessions.data()?.find((item) => item.id === selected());
+  const messages = createHostQuery<ConversationPage>(
+    'conversations.page',
+    () => (selected() ? { botId: props.bot.id, sessionId: selected(), limit: 50 } : undefined),
+    true,
+  );
   const runs = createHostQuery<Run[]>('runs.list', () => ({ botId: props.bot.id, limit: 30 }), true);
   const turnChanges = createHostQuery<TurnChangeSetSummary[]>(
     'turnChanges.list',
-    () => selected() ? { botId: props.bot.id, sessionId: selected() } : undefined,
+    () => (selected() ? { botId: props.bot.id, sessionId: selected() } : undefined),
     true,
   );
   const controlActions = createHostQuery<ControlActionRecord[]>(
     'controlActions.list',
-    () => selected() ? { botId: props.bot.id, sessionId: selected() } : undefined,
+    () => (selected() ? { botId: props.bot.id, sessionId: selected() } : undefined),
     true,
   );
   const models = createHostQuery<ModelDirectory>('models.list');
@@ -117,12 +138,13 @@ export function BotPage(props: {
 
   const SPLIT_MIN_WIDTH = 1040;
   const canSplit = () => workspaceWidth() >= SPLIT_MIN_WIDTH;
-  const splitActive = () => Boolean(
-    canSplit()
-    && secondarySessionId()
-    && secondarySessionId() !== selected()
-    && (sessions.data() ?? []).some(s => s.id === secondarySessionId() && !s.archived),
-  );
+  const splitActive = () =>
+    Boolean(
+      canSplit() &&
+        secondarySessionId() &&
+        secondarySessionId() !== selected() &&
+        (sessions.data() ?? []).some((s) => s.id === secondarySessionId() && !s.archived),
+    );
 
   // Measure available workspace width so split view strictly enforces the >= 1040px gate.
   function bindMainHost(el: HTMLElement) {
@@ -139,21 +161,26 @@ export function BotPage(props: {
   }
 
   // Clear ephemeral side-question state whenever right rail closes or active session changes.
-  createEffect(() => props.panel.open, (open) => {
-    if (!open && rightRailMode() === 'side_question') {
-      setRightRailMode('inspector');
-      setSideEntries([]);
-      setSideQuote(undefined);
-    }
-  });
+  createEffect(
+    () => props.panel.open,
+    (open) => {
+      if (!open && rightRailMode() === 'side_question') {
+        setRightRailMode('inspector');
+        setSideEntries([]);
+        setSideQuote(undefined);
+      }
+    },
+  );
 
-  const cursor = () => olderCursor() === undefined ? messages.data()?.nextBeforeSeq : olderCursor() ?? undefined;
+  const cursor = () => (olderCursor() === undefined ? messages.data()?.nextBeforeSeq : (olderCursor() ?? undefined));
   const transcript = createMemo(() => {
     const all = [...older(), ...(messages.data()?.items ?? [])];
-    return [...new Map(all.map(message => [message.id, message])).values()].sort((a, b) => a.seq - b.seq);
+    return [...new Map(all.map((message) => [message.id, message])).values()].sort((a, b) => a.seq - b.seq);
   });
 
-  const [remoteLiveByRun, setRemoteLiveByRun] = createSignal<Record<string, { text?: string; reasoning?: string; status?: Run['status'] }>>({});
+  const [remoteLiveByRun, setRemoteLiveByRun] = createSignal<
+    Record<string, { text?: string; reasoning?: string; status?: Run['status'] }>
+  >({});
 
   // Subscribe to remote BOT session & active run streaming topics when viewing a remote host.
   createEffect(
@@ -233,7 +260,12 @@ export function BotPage(props: {
     if (!id) return [] as Run[];
     const liveOverlay = remoteLiveByRun();
     return (runs.data() ?? [])
-      .filter(item => item.request.executor.kind === 'bot' && item.request.executor.id === props.bot.id && item.request.target.sessionId === id)
+      .filter(
+        (item) =>
+          item.request.executor.kind === 'bot' &&
+          item.request.executor.id === props.bot.id &&
+          item.request.target.sessionId === id,
+      )
       .map((item) => {
         const overlay = liveOverlay[item.id];
         if (!overlay) return item;
@@ -257,8 +289,8 @@ export function BotPage(props: {
       .sort((a, b) => b.createdAt - a.createdAt);
   });
 
-  const runsById = createMemo(() => new Map(sessionRuns().map(r => [r.id, r])));
-  const changeSetsByRunId = createMemo(() => new Map((turnChanges.data() ?? []).map(cs => [cs.runId, cs])));
+  const runsById = createMemo(() => new Map(sessionRuns().map((r) => [r.id, r])));
+  const changeSetsByRunId = createMemo(() => new Map((turnChanges.data() ?? []).map((cs) => [cs.runId, cs])));
   const controlActionsByRunId = createMemo(() => {
     const grouped = new Map<string, ControlActionRecord[]>();
     for (const item of controlActions.data() ?? []) {
@@ -268,19 +300,22 @@ export function BotPage(props: {
     }
     return grouped;
   });
-  const activeRun = () => sessionRuns().find(r => activeRunStatuses.has(r.status) && r.status !== 'queued')
-    ?? sessionRuns().find(r => activeRunStatuses.has(r.status));
+  const activeRun = () =>
+    sessionRuns().find((r) => activeRunStatuses.has(r.status) && r.status !== 'queued') ??
+    sessionRuns().find((r) => activeRunStatuses.has(r.status));
   const queuedRuns = () => {
     const current = activeRun();
     return sessionRuns()
-      .filter(r => r.status === 'queued' && r.id !== current?.id)
+      .filter((r) => r.status === 'queued' && r.id !== current?.id)
       .sort((a, b) => (a.queueOrder ?? a.createdAt) - (b.queueOrder ?? b.createdAt) || a.createdAt - b.createdAt);
   };
   const latestRun = () => sessionRuns()[0];
   const inProgress = () => !!activeRun();
   const interim = () => {
     const current = activeRun();
-    return current && !transcript().some(item => item.runId === current.id && item.role === 'assistant') ? current.text : '';
+    return current && !transcript().some((item) => item.runId === current.id && item.role === 'assistant')
+      ? current.text
+      : '';
   };
   const lastUserMessageId = createMemo(() => {
     const items = transcript();
@@ -290,13 +325,18 @@ export function BotPage(props: {
     return undefined;
   });
   const userHistory = createMemo(() =>
-    [...transcript()].reverse().filter(item => item.role === 'user' && item.text.trim()).map(item => item.text),
+    [...transcript()]
+      .reverse()
+      .filter((item) => item.role === 'user' && item.text.trim())
+      .map((item) => item.text),
   );
 
   const findMatches = createMemo(() => {
     const q = findQuery().trim().toLowerCase();
     if (!q) return [] as string[];
-    return transcript().filter(msg => msg.text.toLowerCase().includes(q)).map(msg => msg.id);
+    return transcript()
+      .filter((msg) => msg.text.toLowerCase().includes(q))
+      .map((msg) => msg.id);
   });
   const findMatchSet = createMemo(() => new Set(findMatches()));
   const activeMatchId = () => findMatches()[findIndex()];
@@ -306,7 +346,10 @@ export function BotPage(props: {
     if (matchesAppShortcut(event, 'findInChat')) {
       event.preventDefault();
       setFindOpen(true);
-      queueMicrotask(() => { findInput?.focus(); findInput?.select(); });
+      queueMicrotask(() => {
+        findInput?.focus();
+        findInput?.select();
+      });
     } else if (findOpen() && event.key === 'Escape') {
       event.preventDefault();
       setFindOpen(false);
@@ -317,35 +360,54 @@ export function BotPage(props: {
   onCleanup(() => document.removeEventListener('keydown', onGlobalKeyDown));
 
   // Honor session jump requests initiated by Cmd+K global FTS5 search results.
-  createEffect(() => sessions.data(), (list) => {
-    if (!list?.length) return;
-    let jumpId: string | null = null;
-    try { jumpId = sessionStorage.getItem('tidehand:jump-session'); } catch { /* ignore */ }
-    if (jumpId && list.some((s) => s.id === jumpId)) {
-      try { sessionStorage.removeItem('tidehand:jump-session'); } catch { /* ignore */ }
-      if (selected() !== jumpId) go(`bots/${props.bot.id}/${jumpId}`);
-    }
-  });
+  createEffect(
+    () => sessions.data(),
+    (list) => {
+      if (!list?.length) return;
+      let jumpId: string | null = null;
+      try {
+        jumpId = sessionStorage.getItem('tidehand:jump-session');
+      } catch {
+        /* ignore */
+      }
+      if (jumpId && list.some((s) => s.id === jumpId)) {
+        try {
+          sessionStorage.removeItem('tidehand:jump-session');
+        } catch {
+          /* ignore */
+        }
+        if (selected() !== jumpId) go(`bots/${props.bot.id}/${jumpId}`);
+      }
+    },
+  );
 
   const needsModelSetup = () => {
     const dir = models.data();
     return Boolean(dir && Array.isArray(dir.connections) && dir.connections.length === 0);
   };
 
-  createEffect(() => ({ q: findQuery(), total: findMatches().length }), () => {
-    setFindIndex(0);
-  });
+  createEffect(
+    () => ({ q: findQuery(), total: findMatches().length }),
+    () => {
+      setFindIndex(0);
+    },
+  );
 
-  createEffect(() => activeMatchId(), (targetId) => {
-    if (!targetId || !scroll) return;
-    const node = scroll.querySelector(`[data-message-id="${CSS.escape(targetId)}"]`);
-    node?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-  });
+  createEffect(
+    () => activeMatchId(),
+    (targetId) => {
+      if (!targetId || !scroll) return;
+      const node = scroll.querySelector(`[data-message-id="${CSS.escape(targetId)}"]`);
+      node?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    },
+  );
 
   function showNotice(text: string, action?: { label: string; onClick: () => void }) {
     const entry = { text, actionLabel: action?.label, onAction: action?.onClick };
     setNotice(entry);
-    setTimeout(() => { if (notice() === entry) setNotice(undefined); }, 4200);
+    setTimeout(() => {
+      if (notice() === entry) setNotice(undefined);
+    }, 4200);
   }
 
   function openSideQuestion(options?: { quote?: string; question?: string }) {
@@ -391,26 +453,34 @@ export function BotPage(props: {
     window.addEventListener('pointercancel', onUp);
   }
 
-  createEffect(() => props.sessionId, (_, previous) => {
-    if (previous !== undefined) {
-      setDraft('');
-      setStagedAttachments([]);
-      setStagedAnnotations({});
-      setReplyTo(undefined);
-      setSideEntries([]);
-      setSideQuote(undefined);
-    }
-    setOlder([]);
-    setOlderCursor(undefined);
-  });
+  createEffect(
+    () => props.sessionId,
+    (_, previous) => {
+      if (previous !== undefined) {
+        setDraft('');
+        setStagedAttachments([]);
+        setStagedAnnotations({});
+        setReplyTo(undefined);
+        setSideEntries([]);
+        setSideQuote(undefined);
+      }
+      setOlder([]);
+      setOlderCursor(undefined);
+    },
+  );
 
-  createEffect(() => ({ last: transcript().at(-1)?.seq, length: interim().length, selected: selected() }), (_, previous) => {
-    if (!scroll) return;
-    const closeToBottom = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 144;
-    if (!previous || closeToBottom || previous.selected !== selected()) {
-      requestAnimationFrame(() => { if (scroll) scroll.scrollTop = scroll.scrollHeight; });
-    }
-  });
+  createEffect(
+    () => ({ last: transcript().at(-1)?.seq, length: interim().length, selected: selected() }),
+    (_, previous) => {
+      if (!scroll) return;
+      const closeToBottom = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 144;
+      if (!previous || closeToBottom || previous.selected !== selected()) {
+        requestAnimationFrame(() => {
+          if (scroll) scroll.scrollTop = scroll.scrollHeight;
+        });
+      }
+    },
+  );
 
   function selectSession(id: string) {
     setDraft('');
@@ -422,8 +492,8 @@ export function BotPage(props: {
   }
 
   function removeStagedAttachment(attachmentId: string) {
-    setStagedAttachments(list => list.filter(item => item.id !== attachmentId));
-    setStagedAnnotations(prev => {
+    setStagedAttachments((list) => list.filter((item) => item.id !== attachmentId));
+    setStagedAnnotations((prev) => {
       if (!(attachmentId in prev)) return prev;
       const next = { ...prev };
       delete next[attachmentId];
@@ -432,7 +502,7 @@ export function BotPage(props: {
   }
 
   function saveDraftAnnotations(attachmentId: string, items: ImageAnnotationItem[]) {
-    setStagedAnnotations(prev => {
+    setStagedAnnotations((prev) => {
       const next = { ...prev };
       if (items.length) next[attachmentId] = items;
       else delete next[attachmentId];
@@ -447,7 +517,7 @@ export function BotPage(props: {
    */
   async function resolveAttachmentsWithBurnIn(attachmentIds: string[]): Promise<string[]> {
     const annMap = stagedAnnotations();
-    const needsBurn = attachmentIds.some(id => (annMap[id]?.length ?? 0) > 0);
+    const needsBurn = attachmentIds.some((id) => (annMap[id]?.length ?? 0) > 0);
     if (!needsBurn) return attachmentIds;
     setBurningAnnotations(true);
     try {
@@ -482,65 +552,92 @@ export function BotPage(props: {
   }
 
   function send(messageText: string, attachmentIds: string[]) {
-    if ((!messageText.trim() && !attachmentIds.length) || props.bot.archived || session()?.archived || burningAnnotations()) return;
+    if (
+      (!messageText.trim() && !attachmentIds.length) ||
+      props.bot.archived ||
+      session()?.archived ||
+      burningAnnotations()
+    )
+      return;
     const replyId = replyTo()?.id;
-    void action.execute(async () => {
-      let finalIds = attachmentIds;
-      try {
-        finalIds = await resolveAttachmentsWithBurnIn(attachmentIds);
-      } catch {
+    void action.execute(
+      async () => {
+        let finalIds = attachmentIds;
+        try {
+          finalIds = await resolveAttachmentsWithBurnIn(attachmentIds);
+        } catch {
+          setStarterSending(false);
+          showNotice(
+            tr(
+              'Failed to render image annotations — send aborted so no marks are lost. Please retry.',
+              '图片标注烧录失败，已中止发送以保留全部草稿与标注，请重试。',
+            ),
+          );
+          throw new Error('ANNOTATION_BURN_FAILED');
+        }
+        return invoke<{ sessionId: string; runId: string }>('conversations.send', {
+          botId: props.bot.id,
+          sessionId: selected(),
+          requestId: requestId(),
+          text: messageText,
+          ...(finalIds.length ? { attachmentIds: finalIds } : {}),
+          ...(replyId ? { replyToMessageId: replyId } : {}),
+        });
+      },
+      (result) => {
+        setDraft('');
+        setStagedAttachments([]);
+        setStagedAnnotations({});
+        setReplyTo(undefined);
         setStarterSending(false);
-        showNotice(tr('Failed to render image annotations — send aborted so no marks are lost. Please retry.', '图片标注烧录失败，已中止发送以保留全部草稿与标注，请重试。'));
-        throw new Error('ANNOTATION_BURN_FAILED');
-      }
-      return invoke<{ sessionId: string; runId: string }>('conversations.send', {
-        botId: props.bot.id,
-        sessionId: selected(),
-        requestId: requestId(),
-        text: messageText,
-        ...(finalIds.length ? { attachmentIds: finalIds } : {}),
-        ...(replyId ? { replyToMessageId: replyId } : {}),
-      });
-    }, (result) => {
-      setDraft('');
-      setStagedAttachments([]);
-      setStagedAnnotations({});
-      setReplyTo(undefined);
-      setStarterSending(false);
-      if (result.sessionId !== selected() || !props.sessionId) go(`bots/${props.bot.id}/${result.sessionId}`);
-      refreshHostViews();
-    });
+        if (result.sessionId !== selected() || !props.sessionId) go(`bots/${props.bot.id}/${result.sessionId}`);
+        refreshHostViews();
+      },
+    );
   }
 
   function steer(messageText: string, attachmentIds: string[]) {
     const sid = selected();
     if (!sid || !messageText.trim() || props.bot.archived || session()?.archived || burningAnnotations()) return;
-    void action.execute(async () => {
-      let finalIds = attachmentIds;
-      try {
-        finalIds = await resolveAttachmentsWithBurnIn(attachmentIds);
-      } catch {
-        showNotice(tr('Failed to render image annotations — steer aborted so no marks are lost. Please retry.', '图片标注烧录失败，已中止插话以保留全部标注，请重试。'));
-        throw new Error('ANNOTATION_BURN_FAILED');
-      }
-      return invoke<SteerDeliveryResult>('runs.steerActive', {
-        botId: props.bot.id,
-        sessionId: sid,
-        text: messageText,
-        ...(finalIds.length ? { attachmentIds: finalIds } : {}),
-      });
-    }, (result) => {
-      setDraft('');
-      setStagedAttachments([]);
-      setStagedAnnotations({});
-      setReplyTo(undefined);
-      refreshHostViews();
-      if (result.delivery === 'steered') {
-        showNotice(tr('Steered active turn', '已原地插话至当前运行'));
-      } else {
-        showNotice(tr('Engine does not support mid-turn steer — queued first for next turn', '当前引擎不支持同轮插话，已置顶为下一轮优先发送'));
-      }
-    });
+    void action.execute(
+      async () => {
+        let finalIds = attachmentIds;
+        try {
+          finalIds = await resolveAttachmentsWithBurnIn(attachmentIds);
+        } catch {
+          showNotice(
+            tr(
+              'Failed to render image annotations — steer aborted so no marks are lost. Please retry.',
+              '图片标注烧录失败，已中止插话以保留全部标注，请重试。',
+            ),
+          );
+          throw new Error('ANNOTATION_BURN_FAILED');
+        }
+        return invoke<SteerDeliveryResult>('runs.steerActive', {
+          botId: props.bot.id,
+          sessionId: sid,
+          text: messageText,
+          ...(finalIds.length ? { attachmentIds: finalIds } : {}),
+        });
+      },
+      (result) => {
+        setDraft('');
+        setStagedAttachments([]);
+        setStagedAnnotations({});
+        setReplyTo(undefined);
+        refreshHostViews();
+        if (result.delivery === 'steered') {
+          showNotice(tr('Steered active turn', '已原地插话至当前运行'));
+        } else {
+          showNotice(
+            tr(
+              'Engine does not support mid-turn steer — queued first for next turn',
+              '当前引擎不支持同轮插话，已置顶为下一轮优先发送',
+            ),
+          );
+        }
+      },
+    );
   }
 
   function sendStarterPrompt(promptText: string) {
@@ -551,63 +648,85 @@ export function BotPage(props: {
 
   function retryRun(runId: string) {
     if (inProgress() || props.bot.archived || session()?.archived) return;
-    void action.execute(() => invoke('conversations.retry', {
-      botId: props.bot.id,
-      runId,
-      requestId: requestId(),
-    }), refreshHostViews);
+    void action.execute(
+      () =>
+        invoke('conversations.retry', {
+          botId: props.bot.id,
+          runId,
+          requestId: requestId(),
+        }),
+      refreshHostViews,
+    );
   }
 
   function editAndResend(message: ConversationMessage, nextText: string) {
     const sid = selected();
     if (!sid || inProgress() || props.bot.archived || session()?.archived) return;
-    void action.execute(() => invoke('conversations.editAndResend', {
-      botId: props.bot.id,
-      sessionId: sid,
-      messageId: message.id,
-      text: nextText,
-      requestId: requestId(),
-    }), refreshHostViews);
+    void action.execute(
+      () =>
+        invoke('conversations.editAndResend', {
+          botId: props.bot.id,
+          sessionId: sid,
+          messageId: message.id,
+          text: nextText,
+          requestId: requestId(),
+        }),
+      refreshHostViews,
+    );
   }
 
   function deleteMessage(message: ConversationMessage) {
     const sid = selected();
     if (!sid || inProgress() || props.bot.archived || session()?.archived) return;
-    void action.execute(() => invoke('conversations.deleteMessage', {
-      botId: props.bot.id,
-      sessionId: sid,
-      messageId: message.id,
-    }), refreshHostViews);
+    void action.execute(
+      () =>
+        invoke('conversations.deleteMessage', {
+          botId: props.bot.id,
+          sessionId: sid,
+          messageId: message.id,
+        }),
+      refreshHostViews,
+    );
   }
 
   function forkMessage(message: ConversationMessage) {
     const sid = selected();
     if (!sid || props.bot.archived) return;
-    void action.execute(() => invoke<Conversation>('conversations.fork', {
-      botId: props.bot.id,
-      sessionId: sid,
-      fromMessageId: message.id,
-    }), (forked) => {
-      refreshHostViews();
-      selectSession(forked.id);
-      showNotice(
-        tr(`Forked into "${forked.title}"`, `已分叉至新会话「${forked.title}」`),
-        canSplit() ? { label: tr('Compare side by side', '并排对照'), onClick: () => openSplitSession(sid) } : undefined,
-      );
-    });
+    void action.execute(
+      () =>
+        invoke<Conversation>('conversations.fork', {
+          botId: props.bot.id,
+          sessionId: sid,
+          fromMessageId: message.id,
+        }),
+      (forked) => {
+        refreshHostViews();
+        selectSession(forked.id);
+        showNotice(
+          tr(`Forked into "${forked.title}"`, `已分叉至新会话「${forked.title}」`),
+          canSplit()
+            ? { label: tr('Compare side by side', '并排对照'), onClick: () => openSplitSession(sid) }
+            : undefined,
+        );
+      },
+    );
   }
 
   function compactSession(focus?: string) {
     const sid = selected();
     if (!sid || inProgress() || props.bot.archived || session()?.archived) return;
-    void action.execute(() => invoke<{ beforeTokens: number; afterTokens: number }>('conversations.compact', {
-      botId: props.bot.id,
-      sessionId: sid,
-      ...(focus ? { instructions: focus } : {}),
-    }), () => {
-      refreshHostViews();
-      showNotice(tr('Context compacted', '已完成上下文压缩'));
-    });
+    void action.execute(
+      () =>
+        invoke<{ beforeTokens: number; afterTokens: number }>('conversations.compact', {
+          botId: props.bot.id,
+          sessionId: sid,
+          ...(focus ? { instructions: focus } : {}),
+        }),
+      () => {
+        refreshHostViews();
+        showNotice(tr('Context compacted', '已完成上下文压缩'));
+      },
+    );
   }
 
   function exportSession(targetSessionId?: string) {
@@ -643,7 +762,9 @@ export function BotPage(props: {
         actionName: act.name,
         summary,
         values: act.context,
-      }).then(() => refreshHostViews()).catch(() => {});
+      })
+        .then(() => refreshHostViews())
+        .catch(() => {});
     }
     const payload = `[A2UI Action] ${summary}\n\`\`\`json\n${JSON.stringify(act, null, 2)}\n\`\`\``;
     send(payload, []);
@@ -653,14 +774,23 @@ export function BotPage(props: {
     const sessionId = selected();
     if (!sessionId || cursor() === undefined) return;
     const previousHeight = scroll.scrollHeight;
-    void loadOlder.execute(() => invoke<ConversationPage>('conversations.page', {
-      botId: props.bot.id, sessionId, beforeSeq: cursor(), limit: 50,
-    }), (result) => {
-      if (sessionId !== selected()) return;
-      setOlder((current) => [...result.items, ...current]);
-      setOlderCursor(result.nextBeforeSeq ?? null);
-      requestAnimationFrame(() => { scroll.scrollTop += scroll.scrollHeight - previousHeight; });
-    });
+    void loadOlder.execute(
+      () =>
+        invoke<ConversationPage>('conversations.page', {
+          botId: props.bot.id,
+          sessionId,
+          beforeSeq: cursor(),
+          limit: 50,
+        }),
+      (result) => {
+        if (sessionId !== selected()) return;
+        setOlder((current) => [...result.items, ...current]);
+        setOlderCursor(result.nextBeforeSeq ?? null);
+        requestAnimationFrame(() => {
+          scroll.scrollTop += scroll.scrollHeight - previousHeight;
+        });
+      },
+    );
   }
 
   async function handleDrop(event: DragEvent) {
@@ -677,7 +807,7 @@ export function BotPage(props: {
           mimeType: file.type || undefined,
           base64,
         });
-        setStagedAttachments(list => [...list, meta]);
+        setStagedAttachments((list) => [...list, meta]);
       } catch {
         // Ignore unreadable dropped items gracefully.
       }
@@ -686,18 +816,27 @@ export function BotPage(props: {
 
   const renderPrimaryFooter = () => (
     <>
-      <Show when={notice()}>{(msg) => (
-        <div class="chat-toast" role="status">
-          <span class="chat-toast-row">
-            <span>{msg().text}</span>
-            <Show when={msg().actionLabel && msg().onAction}>
-              <button type="button" class="chat-toast-btn" onClick={() => { msg().onAction?.(); setNotice(undefined); }}>
-                {msg().actionLabel}
-              </button>
-            </Show>
-          </span>
-        </div>
-      )}</Show>
+      <Show when={notice()}>
+        {(msg) => (
+          <div class="chat-toast" role="status">
+            <span class="chat-toast-row">
+              <span>{msg().text}</span>
+              <Show when={msg().actionLabel && msg().onAction}>
+                <button
+                  type="button"
+                  class="chat-toast-btn"
+                  onClick={() => {
+                    msg().onAction?.();
+                    setNotice(undefined);
+                  }}
+                >
+                  {msg().actionLabel}
+                </button>
+              </Show>
+            </span>
+          </div>
+        )}
+      </Show>
       <InlineAttentionCard sessionRuns={sessionRuns()} bot={props.bot} />
       <BotComposer
         bot={props.bot}
@@ -727,7 +866,9 @@ export function BotPage(props: {
         onCompact={compactSession}
         onExport={() => exportSession()}
         onPreviewAttachment={(att) => setPreviewTarget({ attachment: att })}
-        inputRef={(el) => { input = el; }}
+        inputRef={(el) => {
+          input = el;
+        }}
         pending={action.pending() || burningAnnotations()}
         error={action.error()}
       />
@@ -764,9 +905,9 @@ export function BotPage(props: {
             onKeyDown={(e) => {
               if (e.key === 'Enter' && findMatches().length > 0) {
                 e.preventDefault();
-                setFindIndex(i => e.shiftKey
-                  ? (i - 1 + findMatches().length) % findMatches().length
-                  : (i + 1) % findMatches().length);
+                setFindIndex((i) =>
+                  e.shiftKey ? (i - 1 + findMatches().length) % findMatches().length : (i + 1) % findMatches().length,
+                );
               } else if (e.key === 'Escape') {
                 e.preventDefault();
                 setFindOpen(false);
@@ -777,83 +918,125 @@ export function BotPage(props: {
           <span class="chat-find-count muted">
             {findMatches().length ? `${findIndex() + 1} / ${findMatches().length}` : '0'}
           </span>
-          <button type="button" class="mini-icon-btn" disabled={!findMatches().length}
+          <button
+            type="button"
+            class="mini-icon-btn"
+            disabled={!findMatches().length}
             title={tr('Previous match', '上一条')}
-            onClick={() => setFindIndex(i => (i - 1 + findMatches().length) % findMatches().length)}>
+            onClick={() => setFindIndex((i) => (i - 1 + findMatches().length) % findMatches().length)}
+          >
             <Icon name="up" />
           </button>
-          <button type="button" class="mini-icon-btn" disabled={!findMatches().length}
+          <button
+            type="button"
+            class="mini-icon-btn"
+            disabled={!findMatches().length}
             title={tr('Next match', '下一条')}
-            onClick={() => setFindIndex(i => (i + 1) % findMatches().length)}>
+            onClick={() => setFindIndex((i) => (i + 1) % findMatches().length)}
+          >
             <Icon name="down" />
           </button>
-          <button type="button" class="mini-icon-btn" title={t('close')}
-            onClick={() => { setFindOpen(false); setFindQuery(''); }}>
+          <button
+            type="button"
+            class="mini-icon-btn"
+            title={t('close')}
+            onClick={() => {
+              setFindOpen(false);
+              setFindQuery('');
+            }}
+          >
             <Icon name="close" />
           </button>
         </div>
       </Show>
 
       <div class={['transcript', { 'split-transcript': splitActive() }]}>
-        <ErrorNotice error={messages.error() ?? sessions.error() ?? runs.error()} onRetry={() => { messages.refresh(); sessions.refresh(); runs.refresh(); }} />
+        <ErrorNotice
+          error={messages.error() ?? sessions.error() ?? runs.error()}
+          onRetry={() => {
+            messages.refresh();
+            sessions.refresh();
+            runs.refresh();
+          }}
+        />
         <Loading active={messages.loading() || sessions.loading()} />
         <Show when={cursor() !== undefined}>
-          <Action disabled={loadOlder.pending()} onClick={showOlder}>{tr('Load older messages', '加载更早消息')}</Action>
+          <Action disabled={loadOlder.pending()} onClick={showOlder}>
+            {tr('Load older messages', '加载更早消息')}
+          </Action>
         </Show>
         <ErrorNotice error={loadOlder.error()} />
 
-        <Show when={transcript().length || interim() || inProgress()} fallback={
-          <Show when={!messages.loading() && !sessions.loading()}>
-            <Show when={(props.bot.starterPrompts?.length ?? 0) > 0 && !props.bot.archived} fallback={
-              <Empty icon="chat" label={t('noConversation')} />
-            }>
-              <div class="starter-empty">
-                <Avatar bot={props.bot} size="large" />
-                <h2>{props.bot.name}</h2>
-                <div class="starter-prompts" role="group" aria-label={tr('Starter prompts', '快捷开场白')}>
-                  <For each={props.bot.starterPrompts}>{(prompt) => (
-                    <button
-                      type="button"
-                      class="starter-pill"
-                      disabled={starterSending() || action.pending()}
-                      onClick={() => sendStarterPrompt(prompt)}
-                    >
-                      {prompt}
-                    </button>
-                  )}</For>
+        <Show
+          when={transcript().length || interim() || inProgress()}
+          fallback={
+            <Show when={!messages.loading() && !sessions.loading()}>
+              <Show
+                when={(props.bot.starterPrompts?.length ?? 0) > 0 && !props.bot.archived}
+                fallback={<Empty icon="chat" label={t('noConversation')} />}
+              >
+                <div class="starter-empty">
+                  <Avatar bot={props.bot} size="large" />
+                  <h2>{props.bot.name}</h2>
+                  <div class="starter-prompts" role="group" aria-label={tr('Starter prompts', '快捷开场白')}>
+                    <For each={props.bot.starterPrompts}>
+                      {(prompt) => (
+                        <button
+                          type="button"
+                          class="starter-pill"
+                          disabled={starterSending() || action.pending()}
+                          onClick={() => sendStarterPrompt(prompt)}
+                        >
+                          {prompt}
+                        </button>
+                      )}
+                    </For>
+                  </div>
                 </div>
-              </div>
+              </Show>
             </Show>
-          </Show>
-        }>
-          <For each={transcript()}>{(message) => (
-            <MessageItem
-              bot={props.bot}
-              sessionId={selected()}
-              message={message}
-              run={message.runId ? runsById().get(message.runId) : undefined}
-              turnChangeSet={message.role === 'assistant' && message.runId ? changeSetsByRunId().get(message.runId) : undefined}
-              controlActions={message.role === 'assistant' && message.runId ? controlActionsByRunId().get(message.runId) : undefined}
-              isLastUser={message.id === lastUserMessageId()}
-              busy={inProgress()}
-              archived={props.bot.archived || session()?.archived}
-              searchHit={findMatchSet().has(message.id)}
-              searchActive={activeMatchId() === message.id}
-              onReply={(msg) => { setReplyTo(msg); queueMicrotask(() => input?.focus()); }}
-              onFork={forkMessage}
-              onRewind={(msg) => setRewindTarget(msg)}
-              onRetry={retryRun}
-              onEditResend={editAndResend}
-              onDelete={deleteMessage}
-              onPreviewAttachment={(att) => setPreviewTarget({ attachment: att })}
-              onInspectDiff={(cs, initialFile) => setInspectDiff({ changeSet: cs, initialFile })}
-              onSideQuestion={(quote) => openSideQuestion(quote ? { quote } : undefined)}
-              onA2uiAction={handleA2uiAction}
-              onMcpAppMessage={(text) => send(text, [])}
-              onInsertDraft={(text) => { setDraft(prev => prev ? `${prev}\n${text}` : text); queueMicrotask(() => input?.focus()); }}
-              onNotice={showNotice}
-            />
-          )}</For>
+          }
+        >
+          <For each={transcript()}>
+            {(message) => (
+              <MessageItem
+                bot={props.bot}
+                sessionId={selected()}
+                message={message}
+                run={message.runId ? runsById().get(message.runId) : undefined}
+                turnChangeSet={
+                  message.role === 'assistant' && message.runId ? changeSetsByRunId().get(message.runId) : undefined
+                }
+                controlActions={
+                  message.role === 'assistant' && message.runId ? controlActionsByRunId().get(message.runId) : undefined
+                }
+                isLastUser={message.id === lastUserMessageId()}
+                busy={inProgress()}
+                archived={props.bot.archived || session()?.archived}
+                searchHit={findMatchSet().has(message.id)}
+                searchActive={activeMatchId() === message.id}
+                onReply={(msg) => {
+                  setReplyTo(msg);
+                  queueMicrotask(() => input?.focus());
+                }}
+                onFork={forkMessage}
+                onRewind={(msg) => setRewindTarget(msg)}
+                onRetry={retryRun}
+                onEditResend={editAndResend}
+                onDelete={deleteMessage}
+                onPreviewAttachment={(att) => setPreviewTarget({ attachment: att })}
+                onInspectDiff={(cs, initialFile) => setInspectDiff({ changeSet: cs, initialFile })}
+                onSideQuestion={(quote) => openSideQuestion(quote ? { quote } : undefined)}
+                onA2uiAction={handleA2uiAction}
+                onMcpAppMessage={(text) => send(text, [])}
+                onInsertDraft={(text) => {
+                  setDraft((prev) => (prev ? `${prev}\n${text}` : text));
+                  queueMicrotask(() => input?.focus());
+                }}
+                onNotice={showNotice}
+              />
+            )}
+          </For>
 
           <Show when={interim() || inProgress()}>
             <article class="message-bot is-streaming">
@@ -867,8 +1050,10 @@ export function BotPage(props: {
                 <Show
                   when={interim()}
                   fallback={
-                    <Show when={!(activeRun()?.uiBlocks?.some(block => block.kind === 'image_generation'))}>
-                      <div class="message-bubble"><span class="streaming-dots">…</span></div>
+                    <Show when={!activeRun()?.uiBlocks?.some((block) => block.kind === 'image_generation')}>
+                      <div class="message-bubble">
+                        <span class="streaming-dots">…</span>
+                      </div>
                     </Show>
                   }
                 >
@@ -878,36 +1063,48 @@ export function BotPage(props: {
                 </Show>
                 <Show when={(activeRun()?.uiBlocks?.length ?? 0) > 0}>
                   <div class="message-ui-blocks">
-                    <For each={activeRun()?.uiBlocks}>{(block) => (
-                      block.kind === 'mcp_app'
-                        ? <McpAppFrame botId={props.bot.id} sessionId={selected()} block={block} onUserMessage={(text) => send(text, [])} />
-                        : block.kind === 'html_artifact'
-                          ? (
-                            <HtmlArtifactFrame
-                              title={block.title}
-                              html={block.html}
-                              initialHeight={block.height}
-                              defaultView="preview"
-                              onSendMessage={(text) => send(text, [])}
-                              onInsertDraft={(text) => { setDraft(prev => prev ? `${prev}\n${text}` : text); queueMicrotask(() => input?.focus()); }}
-                              onNotice={showNotice}
-                            />
-                          )
-                          : block.kind === 'image_generation'
-                            ? (
-                              <ImageGenerationBlock
-                                block={block}
-                                botId={props.bot.id}
-                                onPreviewAttachment={(att) => setPreviewTarget({ attachment: att })}
-                              />
-                            )
-                            : <A2uiCard block={block} disabled />
-                    )}</For>
+                    <For each={activeRun()?.uiBlocks}>
+                      {(block) =>
+                        block.kind === 'mcp_app' ? (
+                          <McpAppFrame
+                            botId={props.bot.id}
+                            sessionId={selected()}
+                            block={block}
+                            onUserMessage={(text) => send(text, [])}
+                          />
+                        ) : block.kind === 'html_artifact' ? (
+                          <HtmlArtifactFrame
+                            title={block.title}
+                            html={block.html}
+                            initialHeight={block.height}
+                            defaultView="preview"
+                            onSendMessage={(text) => send(text, [])}
+                            onInsertDraft={(text) => {
+                              setDraft((prev) => (prev ? `${prev}\n${text}` : text));
+                              queueMicrotask(() => input?.focus());
+                            }}
+                            onNotice={showNotice}
+                          />
+                        ) : block.kind === 'image_generation' ? (
+                          <ImageGenerationBlock
+                            block={block}
+                            botId={props.bot.id}
+                            onPreviewAttachment={(att) => setPreviewTarget({ attachment: att })}
+                          />
+                        ) : (
+                          <A2uiCard block={block} disabled />
+                        )
+                      }
+                    </For>
                   </div>
                 </Show>
-                <Show when={activeRun()}>{(value) => (
-                  <a class="message-meta-link" href={href(`runs/${value().id}`)}>{t('runDetails')}</a>
-                )}</Show>
+                <Show when={activeRun()}>
+                  {(value) => (
+                    <a class="message-meta-link" href={href(`runs/${value().id}`)}>
+                      {t('runDetails')}
+                    </a>
+                  )}
+                </Show>
               </div>
             </article>
           </Show>
@@ -915,261 +1112,354 @@ export function BotPage(props: {
 
         <Show when={latestRun()?.error && !inProgress()}>
           <ErrorNotice error={latestRun()?.error} detail={latestRun()?.errorDetail} />
-          <Show when={latestRun()}>{(failed) => (
-            <SwitchOfferBanner run={failed()} onSwitched={refreshHostViews} />
-          )}</Show>
+          <Show when={latestRun()}>
+            {(failed) => <SwitchOfferBanner run={failed()} onSwitched={refreshHostViews} />}
+          </Show>
           <div class="failed-turn-actions">
-            <Show when={latestRun()?.id}>{(runId) => (
-              <Action icon="refresh" onClick={() => retryRun(runId())}>{tr('Retry', '重试')}</Action>
-            )}</Show>
-            <Action onClick={() => {
-              const previous = transcript().findLast(item => item.role === 'user' && !!item.text)?.text;
-              if (previous) { setDraft(previous); input?.focus(); }
-            }}>{tr('Reuse last message', '复用上条消息')}</Action>
+            <Show when={latestRun()?.id}>
+              {(runId) => (
+                <Action icon="refresh" onClick={() => retryRun(runId())}>
+                  {tr('Retry', '重试')}
+                </Action>
+              )}
+            </Show>
+            <Action
+              onClick={() => {
+                const previous = transcript().findLast((item) => item.role === 'user' && !!item.text)?.text;
+                if (previous) {
+                  setDraft(previous);
+                  input?.focus();
+                }
+              }}
+            >
+              {tr('Reuse last message', '复用上条消息')}
+            </Action>
           </div>
         </Show>
       </div>
     </>
   );
 
-  return <>
-    <div
-      class={['bot-drop-host', { 'is-dragging': draggingOver() }]}
-      onDragOver={(e) => { if (e.dataTransfer?.types.includes('Files')) { e.preventDefault(); setDraggingOver(true); } }}
-      onDragLeave={(e) => { if (e.currentTarget === e.target) setDraggingOver(false); }}
-      onDrop={(e) => void handleDrop(e)}
-    >
-      <WorkspaceLayout
-        panel={props.panel}
-        forceInspectorOverlay={splitActive()}
-        splitBody={splitActive()}
-        mainRef={bindMainHost}
-        name={props.bot.name}
-        inspectorLabel={rightRailMode() === 'side_question' ? tr('Side question', '无状态侧问') : t('details')}
-        mark={<Avatar bot={props.bot} size="small" />}
-        actions={
-          <>
-            <IconButton
-              class={['outlined', { 'is-active': props.panel.open && rightRailMode() === 'side_question' }].filter(Boolean).join(' ')}
-              icon="help"
-              label={tr('Side question', '无状态侧问')}
-              onClick={() => {
-                if (props.panel.open && rightRailMode() === 'side_question') {
-                  props.panel.toggle();
-                } else {
-                  openSideQuestion();
-                }
-              }}
-            />
-            <SessionPopover
-              bot={props.bot}
-              sessions={sessions.data() ?? []}
-              selected={selected()}
-              canSplit={canSplit()}
-              secondarySessionId={splitActive() ? secondarySessionId() : undefined}
-              onSelect={selectSession}
-              onOpenSplit={openSplitSession}
-              onExport={(sid) => exportSession(sid)}
-            />
-          </>
-        }
-        inspectorActions={
-          <Show when={rightRailMode() === 'inspector'}>
-            <IconButton class="outlined" icon="edit" label={t('edit')} onClick={() => setEditing(true)} />
-            <div class="inspector-more-wrap">
-              <button type="button" class="icon-button outlined" popovertarget={moreMenuId} aria-label={tr('More actions', '更多操作')} title={tr('More actions', '更多操作')}>
-                <Icon name="more" />
-              </button>
-              <div ref={moreMenuRef} id={moreMenuId} popover="auto" class="action-popover inspector-more-menu">
-                <button type="button" class="nav-link" onClick={() => { moreMenuRef?.hidePopover?.(); setEditing(true); }}>
-                  <Icon name="edit" /><span>{t('edit')}</span>
-                </button>
-                <button type="button" class="nav-link" onClick={() => { moreMenuRef?.hidePopover?.(); setArchiveConfirm(true); }}>
-                  <Icon name="history" /><span>{props.bot.archived ? tr('Restore BOT', '恢复 BOT') : tr('Archive BOT', '归档 BOT')}</span>
-                </button>
-                <button type="button" class="nav-link danger-link" onClick={() => { moreMenuRef?.hidePopover?.(); setDeleteConfirm(true); }}>
-                  <Icon name="trash" /><span>{tr('Delete BOT permanently', '永久删除 BOT')}</span>
-                </button>
-              </div>
-            </div>
-          </Show>
-        }
-        inspector={
-          <Show when={props.panel.open}>
-            <Show when={rightRailMode() === 'side_question'} fallback={<BotInspector bot={props.bot} session={session()} />}>
-              <SideQuestionView
-                bot={props.bot}
-                sessionId={selected()}
-                entries={sideEntries()}
-                setEntries={setSideEntries}
-                quote={sideQuote()}
-                onClearQuote={() => setSideQuote(undefined)}
-                pendingQuestion={sidePendingQuestion()}
-                onConsumePendingQuestion={() => setSidePendingQuestion(undefined)}
-                onQuoteToMain={(answerText) => {
-                  const snippet = answerText.trim().slice(0, 600);
-                  setDraft(prev => prev ? `${prev}\n> ${snippet.replace(/\n/g, '\n> ')}\n` : `> ${snippet.replace(/\n/g, '\n> ')}\n`);
-                  queueMicrotask(() => input?.focus());
-                }}
-                onBackToInspector={() => {
-                  setRightRailMode('inspector');
-                  setSideEntries([]);
-                  setSideQuote(undefined);
+  return (
+    <>
+      <div
+        class={['bot-drop-host', { 'is-dragging': draggingOver() }]}
+        onDragOver={(e) => {
+          if (e.dataTransfer?.types.includes('Files')) {
+            e.preventDefault();
+            setDraggingOver(true);
+          }
+        }}
+        onDragLeave={(e) => {
+          if (e.currentTarget === e.target) setDraggingOver(false);
+        }}
+        onDrop={(e) => void handleDrop(e)}
+      >
+        <WorkspaceLayout
+          panel={props.panel}
+          forceInspectorOverlay={splitActive()}
+          splitBody={splitActive()}
+          mainRef={bindMainHost}
+          name={props.bot.name}
+          inspectorLabel={rightRailMode() === 'side_question' ? tr('Side question', '无状态侧问') : t('details')}
+          mark={<Avatar bot={props.bot} size="small" />}
+          actions={
+            <>
+              <IconButton
+                class={['outlined', { 'is-active': props.panel.open && rightRailMode() === 'side_question' }]
+                  .filter(Boolean)
+                  .join(' ')}
+                icon="help"
+                label={tr('Side question', '无状态侧问')}
+                onClick={() => {
+                  if (props.panel.open && rightRailMode() === 'side_question') {
+                    props.panel.toggle();
+                  } else {
+                    openSideQuestion();
+                  }
                 }}
               />
-            </Show>
-          </Show>
-        }
-        scrollRef={(element) => { scroll = element; }}
-        footer={<Show when={!splitActive()}>{renderPrimaryFooter()}</Show>}
-      >
-        <Show when={splitActive()} fallback={renderPrimaryTranscript()}>
-          <div ref={splitContainerEl} class="bot-split-container">
-            <section
-              class={['bot-split-pane bot-split-primary', { 'is-focused': focusedPane() === 'primary' }]}
-              style={{ width: `${splitRatio()}%` }}
-              aria-label={tr('Primary conversation pane', '主会话分屏')}
-              onPointerDown={() => setFocusedPane('primary')}
-              onFocusIn={() => setFocusedPane('primary')}
-            >
-              <div class="split-pane-head">
-                <div class="split-pane-title-wrap">
-                  <Icon name="chat" />
-                  <strong>{session()?.title ?? t('draftConversation')}</strong>
+              <SessionPopover
+                bot={props.bot}
+                sessions={sessions.data() ?? []}
+                selected={selected()}
+                canSplit={canSplit()}
+                secondarySessionId={splitActive() ? secondarySessionId() : undefined}
+                onSelect={selectSession}
+                onOpenSplit={openSplitSession}
+                onExport={(sid) => exportSession(sid)}
+              />
+            </>
+          }
+          inspectorActions={
+            <Show when={rightRailMode() === 'inspector'}>
+              <IconButton class="outlined" icon="edit" label={t('edit')} onClick={() => setEditing(true)} />
+              <div class="inspector-more-wrap">
+                <button
+                  type="button"
+                  class="icon-button outlined"
+                  popovertarget={moreMenuId}
+                  aria-label={tr('More actions', '更多操作')}
+                  title={tr('More actions', '更多操作')}
+                >
+                  <Icon name="more" />
+                </button>
+                <div ref={moreMenuRef} id={moreMenuId} popover="auto" class="action-popover inspector-more-menu">
+                  <button
+                    type="button"
+                    class="nav-link"
+                    onClick={() => {
+                      moreMenuRef?.hidePopover?.();
+                      setEditing(true);
+                    }}
+                  >
+                    <Icon name="edit" />
+                    <span>{t('edit')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="nav-link"
+                    onClick={() => {
+                      moreMenuRef?.hidePopover?.();
+                      setArchiveConfirm(true);
+                    }}
+                  >
+                    <Icon name="history" />
+                    <span>{props.bot.archived ? tr('Restore BOT', '恢复 BOT') : tr('Archive BOT', '归档 BOT')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="nav-link danger-link"
+                    onClick={() => {
+                      moreMenuRef?.hidePopover?.();
+                      setDeleteConfirm(true);
+                    }}
+                  >
+                    <Icon name="trash" />
+                    <span>{tr('Delete BOT permanently', '永久删除 BOT')}</span>
+                  </button>
                 </div>
               </div>
-              <div class="entity-scroll split-pane-scroll" ref={(element) => { scroll = element; }}>
-                {renderPrimaryTranscript()}
-              </div>
-              {renderPrimaryFooter()}
-            </section>
-            <button
-              type="button"
-              class={['bot-split-divider', { 'is-dragging': draggingSplit() }]}
-              aria-label={tr('Resize split panes', '拖拽调整分屏比例')}
-              onPointerDown={startSplitResize}
-            />
-            <SecondarySessionPane
-              bot={props.bot}
-              sessionId={secondarySessionId()!}
-              primarySessionId={selected()}
-              sessions={sessions.data() ?? []}
-              runs={runs.data() ?? []}
-              models={models.data()}
-              focused={focusedPane() === 'secondary'}
-              onFocus={() => setFocusedPane('secondary')}
-              onSelectSession={(nextId) => {
-                if (nextId === selected()) return;
-                setSecondarySessionId(nextId);
-              }}
-              onSwapWithPrimary={swapSplitPanes}
-              onClose={() => { setSecondarySessionId(undefined); setFocusedPane('primary'); }}
-              onPreviewAttachment={(att, annotate) => setPreviewTarget({ attachment: att, annotate })}
-              onInspectDiff={(cs, initialFile) => setInspectDiff({ changeSet: cs, initialFile })}
-              onSideQuestion={(quote) => openSideQuestion(quote ? { quote } : undefined)}
-              onNotice={showNotice}
-            />
+            </Show>
+          }
+          inspector={
+            <Show when={props.panel.open}>
+              <Show
+                when={rightRailMode() === 'side_question'}
+                fallback={<BotInspector bot={props.bot} session={session()} />}
+              >
+                <SideQuestionView
+                  bot={props.bot}
+                  sessionId={selected()}
+                  entries={sideEntries()}
+                  setEntries={setSideEntries}
+                  quote={sideQuote()}
+                  onClearQuote={() => setSideQuote(undefined)}
+                  pendingQuestion={sidePendingQuestion()}
+                  onConsumePendingQuestion={() => setSidePendingQuestion(undefined)}
+                  onQuoteToMain={(answerText) => {
+                    const snippet = answerText.trim().slice(0, 600);
+                    setDraft((prev) =>
+                      prev ? `${prev}\n> ${snippet.replace(/\n/g, '\n> ')}\n` : `> ${snippet.replace(/\n/g, '\n> ')}\n`,
+                    );
+                    queueMicrotask(() => input?.focus());
+                  }}
+                  onBackToInspector={() => {
+                    setRightRailMode('inspector');
+                    setSideEntries([]);
+                    setSideQuote(undefined);
+                  }}
+                />
+              </Show>
+            </Show>
+          }
+          scrollRef={(element) => {
+            scroll = element;
+          }}
+          footer={<Show when={!splitActive()}>{renderPrimaryFooter()}</Show>}
+        >
+          <Show when={splitActive()} fallback={renderPrimaryTranscript()}>
+            <div ref={splitContainerEl} class="bot-split-container">
+              <section
+                class={['bot-split-pane bot-split-primary', { 'is-focused': focusedPane() === 'primary' }]}
+                style={{ width: `${splitRatio()}%` }}
+                aria-label={tr('Primary conversation pane', '主会话分屏')}
+                onPointerDown={() => setFocusedPane('primary')}
+                onFocusIn={() => setFocusedPane('primary')}
+              >
+                <div class="split-pane-head">
+                  <div class="split-pane-title-wrap">
+                    <Icon name="chat" />
+                    <strong>{session()?.title ?? t('draftConversation')}</strong>
+                  </div>
+                </div>
+                <div
+                  class="entity-scroll split-pane-scroll"
+                  ref={(element) => {
+                    scroll = element;
+                  }}
+                >
+                  {renderPrimaryTranscript()}
+                </div>
+                {renderPrimaryFooter()}
+              </section>
+              <button
+                type="button"
+                class={['bot-split-divider', { 'is-dragging': draggingSplit() }]}
+                aria-label={tr('Resize split panes', '拖拽调整分屏比例')}
+                onPointerDown={startSplitResize}
+              />
+              <SecondarySessionPane
+                bot={props.bot}
+                sessionId={secondarySessionId()!}
+                primarySessionId={selected()}
+                sessions={sessions.data() ?? []}
+                runs={runs.data() ?? []}
+                models={models.data()}
+                focused={focusedPane() === 'secondary'}
+                onFocus={() => setFocusedPane('secondary')}
+                onSelectSession={(nextId) => {
+                  if (nextId === selected()) return;
+                  setSecondarySessionId(nextId);
+                }}
+                onSwapWithPrimary={swapSplitPanes}
+                onClose={() => {
+                  setSecondarySessionId(undefined);
+                  setFocusedPane('primary');
+                }}
+                onPreviewAttachment={(att, annotate) => setPreviewTarget({ attachment: att, annotate })}
+                onInspectDiff={(cs, initialFile) => setInspectDiff({ changeSet: cs, initialFile })}
+                onSideQuestion={(quote) => openSideQuestion(quote ? { quote } : undefined)}
+                onNotice={showNotice}
+              />
+            </div>
+          </Show>
+        </WorkspaceLayout>
+
+        <Show when={draggingOver()}>
+          <div class="drop-overlay" aria-hidden="true">
+            <div class="drop-overlay-card">
+              <Icon name="attachment" />
+              <strong>{tr('Drop files to attach', '松开以添加附件')}</strong>
+            </div>
           </div>
         </Show>
-      </WorkspaceLayout>
+      </div>
 
-      <Show when={draggingOver()}>
-        <div class="drop-overlay" aria-hidden="true">
-          <div class="drop-overlay-card">
-            <Icon name="attachment" />
-            <strong>{tr('Drop files to attach', '松开以添加附件')}</strong>
-          </div>
-        </div>
-      </Show>
-    </div>
-
-    <Show when={previewTarget()} keyed>{(target) => {
-      const isDraft = stagedAttachments().some(item => item.id === target.attachment.id);
-      return (
-        <AttachmentPreviewModal
-          botId={props.bot.id}
-          attachment={target.attachment}
-          initialAnnotate={target.annotate}
-          isDraftAttachment={isDraft}
-          initialAnnotations={isDraft ? stagedAnnotations()[target.attachment.id] : undefined}
-          onSaveDraftAnnotations={(attId, items) => {
-            saveDraftAnnotations(attId, items);
-            if (items.length) showNotice(tr(`Saved ${items.length} annotation marks`, `已保存 ${items.length} 处图片标注`));
-          }}
-          onQuoteAnnotatedAttachment={(annotatedMeta) => {
-            setStagedAttachments(list => [...list, annotatedMeta]);
-            showNotice(tr('Annotated copy attached to composer', '已将带标注副本引用至输入框'));
-            queueMicrotask(() => input?.focus());
-          }}
-          onClose={() => setPreviewTarget(undefined)}
-        />
-      );
-    }}</Show>
-
-    <Show when={inspectDiff()} keyed>{(target) => (
-      <TurnDiffModal
-        botId={props.bot.id}
-        sessionId={selected()!}
-        changeSet={target.changeSet}
-        initialFile={target.initialFile}
-        onClose={() => setInspectDiff(undefined)}
-      />
-    )}</Show>
-
-    <Show when={rewindTarget()} keyed>{(target) => (
-      <RewindPreviewModal
-        botId={props.bot.id}
-        sessionId={selected()!}
-        message={target}
-        onClose={() => setRewindTarget(undefined)}
-        onCompleted={(result) => {
-          setRewindTarget(undefined);
-          setDraft(result.targetMessageText);
-          queueMicrotask(() => input?.focus());
-          showNotice(
-            result.revertedFileCount > 0
-              ? tr(
-                `Rewound ${result.removedMessageCount} message(s) and reverted ${result.revertedFileCount} file(s)`,
-                `已回退 ${result.removedMessageCount} 条消息并撤销 ${result.revertedFileCount} 个文件改动`,
-              )
-              : tr(
-                `Rewound ${result.removedMessageCount} message(s)`,
-                `已回退 ${result.removedMessageCount} 条消息`,
-              ),
+      <Show when={previewTarget()} keyed>
+        {(target) => {
+          const isDraft = stagedAttachments().some((item) => item.id === target.attachment.id);
+          return (
+            <AttachmentPreviewModal
+              botId={props.bot.id}
+              attachment={target.attachment}
+              initialAnnotate={target.annotate}
+              isDraftAttachment={isDraft}
+              initialAnnotations={isDraft ? stagedAnnotations()[target.attachment.id] : undefined}
+              onSaveDraftAnnotations={(attId, items) => {
+                saveDraftAnnotations(attId, items);
+                if (items.length)
+                  showNotice(tr(`Saved ${items.length} annotation marks`, `已保存 ${items.length} 处图片标注`));
+              }}
+              onQuoteAnnotatedAttachment={(annotatedMeta) => {
+                setStagedAttachments((list) => [...list, annotatedMeta]);
+                showNotice(tr('Annotated copy attached to composer', '已将带标注副本引用至输入框'));
+                queueMicrotask(() => input?.focus());
+              }}
+              onClose={() => setPreviewTarget(undefined)}
+            />
           );
         }}
-      />
-    )}</Show>
+      </Show>
 
-    <Show when={editing()}><Modal title={t('configure')} onClose={() => setEditing(false)}>
-      <BotEditor bot={props.bot} onSave={() => { setEditing(false); refreshHostViews(); }} />
-    </Modal></Show>
+      <Show when={inspectDiff()} keyed>
+        {(target) => (
+          <TurnDiffModal
+            botId={props.bot.id}
+            sessionId={selected()!}
+            changeSet={target.changeSet}
+            initialFile={target.initialFile}
+            onClose={() => setInspectDiff(undefined)}
+          />
+        )}
+      </Show>
 
-    <Show when={archiveConfirm()}>
-      <Modal title={props.bot.archived ? tr('Restore BOT', '恢复 BOT') : tr('Archive BOT', '归档 BOT')} onClose={() => setArchiveConfirm(false)}>
-        <div class="live-stack">
-          <p>{props.bot.archived
-            ? tr('Restore this BOT to active workspace navigation?', '将此 BOT 恢复到使用中列表？')
-            : tr('Archive this BOT and stop its future triggers?', '归档 BOT 并停止它后续的触发？')}</p>
-          <div class="dialog-footer-actions">
-            <Action onClick={() => setArchiveConfirm(false)}>{t('cancel')}</Action>
-            <CommandButton
-              primary
-              action={props.bot.archived ? 'bots.restore' : 'bots.archive'}
-              label={props.bot.archived ? tr('Restore BOT', '恢复 BOT') : tr('Archive BOT', '归档 BOT')}
-              input={() => ({ id: props.bot.id, expectedVersion: props.bot.version })}
-              onSuccess={() => { setArchiveConfirm(false); if (props.bot.archived) go('bots/archived'); }}
-            />
+      <Show when={rewindTarget()} keyed>
+        {(target) => (
+          <RewindPreviewModal
+            botId={props.bot.id}
+            sessionId={selected()!}
+            message={target}
+            onClose={() => setRewindTarget(undefined)}
+            onCompleted={(result) => {
+              setRewindTarget(undefined);
+              setDraft(result.targetMessageText);
+              queueMicrotask(() => input?.focus());
+              showNotice(
+                result.revertedFileCount > 0
+                  ? tr(
+                      `Rewound ${result.removedMessageCount} message(s) and reverted ${result.revertedFileCount} file(s)`,
+                      `已回退 ${result.removedMessageCount} 条消息并撤销 ${result.revertedFileCount} 个文件改动`,
+                    )
+                  : tr(
+                      `Rewound ${result.removedMessageCount} message(s)`,
+                      `已回退 ${result.removedMessageCount} 条消息`,
+                    ),
+              );
+            }}
+          />
+        )}
+      </Show>
+
+      <Show when={editing()}>
+        <Modal title={t('configure')} onClose={() => setEditing(false)}>
+          <BotEditor
+            bot={props.bot}
+            onSave={() => {
+              setEditing(false);
+              refreshHostViews();
+            }}
+          />
+        </Modal>
+      </Show>
+
+      <Show when={archiveConfirm()}>
+        <Modal
+          title={props.bot.archived ? tr('Restore BOT', '恢复 BOT') : tr('Archive BOT', '归档 BOT')}
+          onClose={() => setArchiveConfirm(false)}
+        >
+          <div class="live-stack">
+            <p>
+              {props.bot.archived
+                ? tr('Restore this BOT to active workspace navigation?', '将此 BOT 恢复到使用中列表？')
+                : tr('Archive this BOT and stop its future triggers?', '归档 BOT 并停止它后续的触发？')}
+            </p>
+            <div class="dialog-footer-actions">
+              <Action onClick={() => setArchiveConfirm(false)}>{t('cancel')}</Action>
+              <CommandButton
+                primary
+                action={props.bot.archived ? 'bots.restore' : 'bots.archive'}
+                label={props.bot.archived ? tr('Restore BOT', '恢复 BOT') : tr('Archive BOT', '归档 BOT')}
+                input={() => ({ id: props.bot.id, expectedVersion: props.bot.version })}
+                onSuccess={() => {
+                  setArchiveConfirm(false);
+                  if (props.bot.archived) go('bots/archived');
+                }}
+              />
+            </div>
           </div>
-        </div>
-      </Modal>
-    </Show>
-    <Show when={deleteConfirm()}>
-      <DeleteBotModal
-        bot={props.bot}
-        onClose={() => setDeleteConfirm(false)}
-        onDeleted={() => { setDeleteConfirm(false); go(''); }}
-      />
-    </Show>
-  </>;
+        </Modal>
+      </Show>
+      <Show when={deleteConfirm()}>
+        <DeleteBotModal
+          bot={props.bot}
+          onClose={() => setDeleteConfirm(false)}
+          onDeleted={() => {
+            setDeleteConfirm(false);
+            go('');
+          }}
+        />
+      </Show>
+    </>
+  );
 }

@@ -68,7 +68,10 @@ export function parseInlineChartSpec(raw: string): InlineChartSpec | null {
       values.push(num);
     }
     if ((type === 'pie' || type === 'donut') && values.every((v) => v <= 0)) return null;
-    const seriesName = typeof obj.seriesName === 'string' && obj.seriesName.trim() ? obj.seriesName.trim().slice(0, 48) : (title ?? 'Value');
+    const seriesName =
+      typeof obj.seriesName === 'string' && obj.seriesName.trim()
+        ? obj.seriesName.trim().slice(0, 48)
+        : (title ?? 'Value');
     return { type, title, unit, labels, series: [{ name: seriesName, values }] };
   }
 

@@ -19,23 +19,40 @@ function createMemoryStoreAndSecrets() {
   let records = new Map<string, Map<string, Item>>();
   const secretBox = new Map<string, string>();
   const secrets: DomainSecrets = {
-    async get(key) { return secretBox.get(key); },
-    async set(key, value) { secretBox.set(key, value); },
-    async remove(key) { secretBox.delete(key); },
+    async get(key) {
+      return secretBox.get(key);
+    },
+    async set(key, value) {
+      secretBox.set(key, value);
+    },
+    async remove(key) {
+      secretBox.delete(key);
+    },
   };
   const store: Store = {
-    get<T extends Item>(scope: string, id: string) { return structuredClone(records.get(scope)?.get(id)) as T | undefined; },
-    list<T extends Item>(scope: string) { return structuredClone([...(records.get(scope)?.values() ?? [])]) as T[]; },
+    get<T extends Item>(scope: string, id: string) {
+      return structuredClone(records.get(scope)?.get(id)) as T | undefined;
+    },
+    list<T extends Item>(scope: string) {
+      return structuredClone([...(records.get(scope)?.values() ?? [])]) as T[];
+    },
     put<T extends Item>(scope: string, item: T) {
       const rows = records.get(scope) ?? new Map();
       rows.set(item.id, structuredClone(item));
       records.set(scope, rows);
       return item;
     },
-    remove(scope, id) { records.get(scope)?.delete(id); },
+    remove(scope, id) {
+      records.get(scope)?.delete(id);
+    },
     transaction<T>(write: () => T) {
       const backup = structuredClone(records);
-      try { return write(); } catch (error) { records = backup; throw error; }
+      try {
+        return write();
+      } catch (error) {
+        records = backup;
+        throw error;
+      }
     },
   };
   return { store, secrets, secretBox };
@@ -74,14 +91,16 @@ test('TelegramChannelDriver over loopback mock Bot API: DM TOFU, stranger drop, 
   const mockApi = createServer(async (req, res) => {
     const chunks: Buffer[] = [];
     for await (const chunk of req) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
-    const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) as Data : {};
+    const body = chunks.length ? (JSON.parse(Buffer.concat(chunks).toString('utf8')) as Data) : {};
     const method = (req.url ?? '').split('/').pop();
 
     if (method === 'getMe') {
-      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
-        ok: true,
-        result: { id: 99001, username: 'tidehand_test_bot', first_name: 'TideHand Test' },
-      }));
+      res.writeHead(200, { 'content-type': 'application/json' }).end(
+        JSON.stringify({
+          ok: true,
+          result: { id: 99001, username: 'tidehand_test_bot', first_name: 'TideHand Test' },
+        }),
+      );
       return;
     }
     if (method === 'getUpdates') {
@@ -107,10 +126,12 @@ test('TelegramChannelDriver over loopback mock Bot API: DM TOFU, stranger drop, 
         text: String(body.text),
         reply_to_message_id: typeof body.reply_to_message_id === 'number' ? body.reply_to_message_id : undefined,
       });
-      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
-        ok: true,
-        result: { message_id: 500 + sentMessages.length },
-      }));
+      res.writeHead(200, { 'content-type': 'application/json' }).end(
+        JSON.stringify({
+          ok: true,
+          result: { message_id: 500 + sentMessages.length },
+        }),
+      );
       return;
     }
     res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ ok: true, result: true }));
@@ -134,10 +155,18 @@ test('TelegramChannelDriver over loopback mock Bot API: DM TOFU, stranger drop, 
       };
       return store.put('runs', run);
     },
-    get(id) { return store.get<Run>('runs', id); },
-    events() { return []; },
-    async wait(id) { return store.get<Run>('runs', id)!; },
-    cancel(id) { return store.get<Run>('runs', id)!; },
+    get(id) {
+      return store.get<Run>('runs', id);
+    },
+    events() {
+      return [];
+    },
+    async wait(id) {
+      return store.get<Run>('runs', id)!;
+    },
+    cancel(id) {
+      return store.get<Run>('runs', id)!;
+    },
   };
   store.put('bots', { id: 'bot-1', version: 1, name: 'Ops BOT', archived: false });
 
@@ -147,7 +176,12 @@ test('TelegramChannelDriver over loopback mock Bot API: DM TOFU, stranger drop, 
     secrets,
     {
       submitBotMessage(params) {
-        submitted.push({ botId: params.botId, sessionKey: params.sessionKey, text: params.text, origin: params.origin });
+        submitted.push({
+          botId: params.botId,
+          sessionKey: params.sessionKey,
+          text: params.text,
+          origin: params.origin,
+        });
         const run = runs.start({
           requestId: params.requestId,
           executor: { kind: 'bot', id: params.botId },
@@ -164,12 +198,12 @@ test('TelegramChannelDriver over loopback mock Bot API: DM TOFU, stranger drop, 
   );
 
   try {
-    const saved = await channels.handlers['channels.save']!({
+    const saved = (await channels.handlers['channels.save']!({
       platform: 'telegram',
       name: 'Personal Telegram',
       defaultBotId: 'bot-1',
       credentials: { botToken: '123456:TEST_TOKEN_SECRET_999' },
-    }) as ChannelRecord;
+    })) as ChannelRecord;
 
     equal(saved.status, 'connected');
     equal(saved.botIdentity?.username, 'tidehand_test_bot');
@@ -234,7 +268,10 @@ test('TelegramChannelDriver over loopback mock Bot API: DM TOFU, stranger drop, 
     equal(sentMessages[1]!.reply_to_message_id, 104);
 
     // 4. 429 rate limit recovers and processes subsequent update.
-    forceNextGetUpdatesStatus = { status: 429, body: { ok: false, error_code: 429, parameters: { retry_after: 0.05 } } };
+    forceNextGetUpdatesStatus = {
+      status: 429,
+      body: { ok: false, error_code: 429, parameters: { retry_after: 0.05 } },
+    };
     pendingUpdates.push({
       update_id: 5,
       message: {
@@ -333,12 +370,12 @@ test('Group anti-injection, F10 owner-DM-only approval routing, atomic settlemen
 
   try {
     const bot = domains.handlers['bots.save']!({ name: 'Release BOT', role: 'Release engineer' }) as Item;
-    const saved = await channels.handlers['channels.save']!({
+    const saved = (await channels.handlers['channels.save']!({
       platform: 'feishu',
       name: 'Feishu Workspace',
       defaultBotId: bot.id,
       credentials: { appId: 'cli_test_app', appSecret: 'feishu-super-secret-value-123' },
-    }) as ChannelRecord;
+    })) as ChannelRecord;
 
     // 1. Group message BEFORE owner claim MUST NOT TOFU-claim owner and MUST be dropped.
     await driverCallbacks!.onMessage({

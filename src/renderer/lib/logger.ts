@@ -110,7 +110,7 @@ export function installRendererDiagnostics(): void {
   handlersInstalled = true;
   const errLog = createRendererLogger('error-boundary');
 
-  window.addEventListener('error', event => {
+  window.addEventListener('error', (event) => {
     errLog.error(
       event.message || 'Uncaught renderer error',
       event.error ?? { filename: event.filename, lineno: event.lineno, colno: event.colno },
@@ -119,7 +119,7 @@ export function installRendererDiagnostics(): void {
     flushBatch();
   });
 
-  window.addEventListener('unhandledrejection', event => {
+  window.addEventListener('unhandledrejection', (event) => {
     const reason = event.reason;
     const message = reason instanceof Error ? reason.message : String(reason ?? 'Unhandled rejection');
     errLog.error(`Unhandled promise rejection: ${message}`, reason, { errRef: 'renderer/UNHANDLED_REJECTION' });

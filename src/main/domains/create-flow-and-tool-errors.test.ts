@@ -17,11 +17,7 @@ import {
   type Store,
   type ToolDefinition,
 } from '../../shared/host';
-import {
-  formatToolErrorPayload,
-  formatToolErrorText,
-  formatToolStepErrorDetail,
-} from '../../shared/tool-errors';
+import { formatToolErrorPayload, formatToolErrorText, formatToolStepErrorDetail } from '../../shared/tool-errors';
 import { createControlledToolBridge } from '../models/acp-bridge';
 import { createCodex } from '../models/codex';
 import { piProxy } from '../models/pi-proxy';
@@ -44,10 +40,10 @@ function memoryStore(): Store {
   return {
     get<T extends Item = Item>(name: string, key: string) {
       const value = table(name).get(key);
-      return value ? structuredClone(value) as T : undefined;
+      return value ? (structuredClone(value) as T) : undefined;
     },
     list<T extends Item = Item>(name: string) {
-      return [...table(name).values()].map(item => structuredClone(item) as T);
+      return [...table(name).values()].map((item) => structuredClone(item) as T);
     },
     put<T extends Item>(name: string, item: T) {
       table(name).set(item.id, structuredClone(item));
@@ -66,7 +62,7 @@ function fakeRuns(store: Store): Runs {
   let seq = 0;
   return {
     start(request: RunRequest) {
-      const existing = store.list<Run>('runs').find(row => row.request.requestId === request.requestId);
+      const existing = store.list<Run>('runs').find((row) => row.request.requestId === request.requestId);
       if (existing) return existing;
       const run: Run = {
         id: `run-${++seq}`,
@@ -98,7 +94,10 @@ function findBareObjectSchemas(node: unknown, path = 'root'): string[] {
   if (!node || typeof node !== 'object' || Array.isArray(node)) return [];
   const obj = node as Data;
   const issues: string[] = [];
-  if (obj.type === 'object' && (!obj.properties || typeof obj.properties !== 'object' || Array.isArray(obj.properties))) {
+  if (
+    obj.type === 'object' &&
+    (!obj.properties || typeof obj.properties !== 'object' || Array.isArray(obj.properties))
+  ) {
     issues.push(path);
   }
   if (obj.properties && typeof obj.properties === 'object' && !Array.isArray(obj.properties)) {
@@ -117,7 +116,7 @@ test('create_flow and all built-in tools declare complete schemas with no bare {
   const runs = fakeRuns(store);
   const domains = createDomains(store, runs);
   try {
-    const createTaskTool = botCallTools.find(tool => tool.name === 'create_flow')!;
+    const createTaskTool = botCallTools.find((tool) => tool.name === 'create_flow')!;
     ok(createTaskTool);
     equal(createTaskTool.inputSchema.additionalProperties, false);
     const defSchema = (createTaskTool.inputSchema.properties as Data).definition as Data;
@@ -152,19 +151,19 @@ test('create_flow and all built-in tools declare complete schemas with no bare {
     // Prepare BOT and Task runs to inspect all dynamically exposed built-in tools.
     const root = mkdtempSync(join(tmpdir(), 'tidehand-schema-audit-'));
     try {
-      const bot = await domains.handlers['bots.save']({
+      const bot = (await domains.handlers['bots.save']({
         name: 'AuditBot',
         role: 'Audit',
         workspacePath: root,
-      }) as { id: string };
-      const { runId: botRunId } = await domains.handlers['conversations.send']({
+      })) as { id: string };
+      const { runId: botRunId } = (await domains.handlers['conversations.send']({
         botId: bot.id,
         text: 'Check tools',
         requestId: 'req-bot-tools',
-      }) as { runId: string };
+      })) as { runId: string };
       const botPrepared = await domains.prepare(runs.get(botRunId)!);
 
-      const task = await domains.handlers['flows.save']({
+      const task = (await domains.handlers['flows.save']({
         name: 'AuditTask',
         goal: 'Verify task tools',
         output: 'Report',
@@ -175,12 +174,12 @@ test('create_flow and all built-in tools declare complete schemas with no bare {
           { id: 's1', instruction: 'Read workspace file', kind: 'tool', toolName: 'read_file' },
           { id: 's2', instruction: 'Call helper BOT', kind: 'object_call', targetBotId: bot.id },
         ],
-      }) as { id: string };
-      const { runId: taskRunId } = await domains.handlers['flows.start']({
+      })) as { id: string };
+      const { runId: taskRunId } = (await domains.handlers['flows.start']({
         flowId: task.id,
         requestId: 'req-task-tools',
         input: {},
-      }) as { runId: string };
+      })) as { runId: string };
       const taskPrepared = await domains.prepare(runs.get(taskRunId)!);
 
       const allTools: ToolDefinition[] = [
@@ -189,10 +188,10 @@ test('create_flow and all built-in tools declare complete schemas with no bare {
         ...(botPrepared.tools ?? []),
         ...(taskPrepared.tools ?? []),
       ];
-      ok(allTools.some(tool => tool.name === 'create_flow'));
-      ok(allTools.some(tool => tool.name === 'invoke_flow'));
-      ok(allTools.some(tool => tool.name === 'invoke_bot'));
-      ok(allTools.some(tool => tool.name === 'invoke_flow_tool'));
+      ok(allTools.some((tool) => tool.name === 'create_flow'));
+      ok(allTools.some((tool) => tool.name === 'invoke_flow'));
+      ok(allTools.some((tool) => tool.name === 'invoke_bot'));
+      ok(allTools.some((tool) => tool.name === 'invoke_flow_tool'));
 
       for (const tool of allTools) {
         const bare = findBareObjectSchemas(tool.inputSchema, tool.name);
@@ -211,12 +210,14 @@ test('create_flow validates full Task definition before prompting user approval 
   const runs = fakeRuns(store);
   const domains = createDomains(store, runs);
   try {
-    const bot = await domains.handlers['bots.save']({ name: 'Planner', role: 'Helper', permissionPolicy: 'ask' }) as { id: string };
-    const { runId } = await domains.handlers['conversations.send']({
+    const bot = (await domains.handlers['bots.save']({ name: 'Planner', role: 'Helper', permissionPolicy: 'ask' })) as {
+      id: string;
+    };
+    const { runId } = (await domains.handlers['conversations.send']({
       botId: bot.id,
       text: 'Create a task',
       requestId: 'req-prevalidate',
-    }) as { runId: string };
+    })) as { runId: string };
     const run = runs.get(runId)!;
     const prepared = await domains.prepare(run);
 
@@ -245,10 +246,10 @@ test('create_flow validates full Task definition before prompting user approval 
         definition: '{"name":"Weekly Weather"}',
       }),
       (err: unknown) =>
-        err instanceof HostError
-        && err.code === 'INVALID_FIELD'
-        && err.details?.field === 'definition'
-        && err.details?.received === 'string',
+        err instanceof HostError &&
+        err.code === 'INVALID_FIELD' &&
+        err.details?.field === 'definition' &&
+        err.details?.received === 'string',
     );
     equal(approvalPrompts, 0);
     const stringStep = recordedSteps.at(-1)!;
@@ -261,10 +262,7 @@ test('create_flow validates full Task definition before prompting user approval 
       domains.callTool(execution, 'attempt-1', 'c-missing-steps', 'create_flow', {
         definition: { name: 'Weather Check', goal: 'Check Beijing weather', output: 'Summary' },
       }),
-      (err: unknown) =>
-        err instanceof HostError
-        && err.code === 'INVALID_FIELD'
-        && err.details?.field === 'steps',
+      (err: unknown) => err instanceof HostError && err.code === 'INVALID_FIELD' && err.details?.field === 'steps',
     );
     equal(approvalPrompts, 0);
 
@@ -280,11 +278,11 @@ test('create_flow validates full Task definition before prompting user approval 
         },
       }),
       (err: unknown) =>
-        err instanceof HostError
-        && err.code === 'INVALID_FIELD'
-        && err.details?.field === 'definition.schedule'
-        && typeof err.details?.hint === 'string'
-        && err.details.hint.includes('schedule'),
+        err instanceof HostError &&
+        err.code === 'INVALID_FIELD' &&
+        err.details?.field === 'definition.schedule' &&
+        typeof err.details?.hint === 'string' &&
+        err.details.hint.includes('schedule'),
     );
     equal(approvalPrompts, 0);
 
@@ -300,14 +298,12 @@ test('create_flow validates full Task definition before prompting user approval 
         },
       }),
       (err: unknown) =>
-        err instanceof HostError
-        && err.code === 'INVALID_FIELD'
-        && err.details?.field === 'inputFields.city.options',
+        err instanceof HostError && err.code === 'INVALID_FIELD' && err.details?.field === 'inputFields.city.options',
     );
     equal(approvalPrompts, 0);
 
     // 5. Valid complete definition passes pre-validation, asks approval once, and saves Task v1.
-    const created = await domains.callTool(execution, 'attempt-1', 'c-valid', 'create_flow', {
+    const created = (await domains.callTool(execution, 'attempt-1', 'c-valid', 'create_flow', {
       definition: {
         name: 'Beijing Sunday Weather',
         goal: 'Check Beijing weather forecast for Sunday',
@@ -319,7 +315,7 @@ test('create_flow validates full Task definition before prompting user approval 
         permissionPolicy: 'ask',
         inputFields: [{ name: 'city', type: 'text', required: true, defaultValue: 'Beijing' }],
       },
-    }) as { flowId: string; version: number };
+    })) as { flowId: string; version: number };
     equal(approvalPrompts, 1);
     ok(created.flowId);
     equal(created.version, 1);
@@ -371,7 +367,12 @@ test('formatToolErrorPayload and formatToolErrorText sanitize secrets, drop non-
 
   // Step error detail omits redundant output when no safe structured detail exists.
   equal(formatToolStepErrorDetail(new HostError('TOOL_APPROVAL_DENIED')), undefined);
-  match(formatToolStepErrorDetail(new HostError('INVALID_FIELD', { field: 'output', reason: 'Required non-empty string' })) ?? '', /output: Required non-empty string/);
+  match(
+    formatToolStepErrorDetail(
+      new HostError('INVALID_FIELD', { field: 'output', reason: 'Required non-empty string' }),
+    ) ?? '',
+    /output: Required non-empty string/,
+  );
 });
 
 test('validateToolArguments attaches field and reason details to MCP_INVALID_TOOL_INPUT', () => {
@@ -496,7 +497,7 @@ rl.on('line', line => {
     });
 
     equal(output.text, 'Recovered');
-    const observed = JSON.parse(await import('node:fs/promises').then(fs => fs.readFile(observedPath, 'utf8'))) as {
+    const observed = JSON.parse(await import('node:fs/promises').then((fs) => fs.readFile(observedPath, 'utf8'))) as {
       createTaskSchema: Data;
       badResponse: { success: boolean; contentItems: Array<{ text: string }> };
       unauthResponse: { success: boolean; contentItems: Array<{ text: string }> };
@@ -560,10 +561,11 @@ test('piProxy and ACP controlled tool bridge propagate sanitized HostError detai
   const proc = spawn(process.execPath, [bridge.scriptPath], { stdio: ['pipe', 'pipe', 'pipe'] });
   try {
     const rl = createInterface({ input: proc.stdout, crlfDelay: Infinity });
-    const nextFrame = () => new Promise<Data>((resolve, reject) => {
-      rl.once('line', line => resolve(JSON.parse(line) as Data));
-      proc.once('exit', code => reject(new Error(`Bridge exited ${code}`)));
-    });
+    const nextFrame = () =>
+      new Promise<Data>((resolve, reject) => {
+        rl.once('line', (line) => resolve(JSON.parse(line) as Data));
+        proc.once('exit', (code) => reject(new Error(`Bridge exited ${code}`)));
+      });
 
     proc.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} })}\n`);
     await nextFrame();
@@ -576,12 +578,14 @@ test('piProxy and ACP controlled tool bridge propagate sanitized HostError detai
     }
 
     // Invoke deferred create_flow via tidehand_run_tool to verify structured error propagation.
-    proc.stdin.write(`${JSON.stringify({
-      jsonrpc: '2.0',
-      id: 3,
-      method: 'tools/call',
-      params: { name: 'tidehand_run_tool', arguments: { name: 'create_flow', arguments: { definition: {} } } },
-    })}\n`);
+    proc.stdin.write(
+      `${JSON.stringify({
+        jsonrpc: '2.0',
+        id: 3,
+        method: 'tools/call',
+        params: { name: 'tidehand_run_tool', arguments: { name: 'create_flow', arguments: { definition: {} } } },
+      })}\n`,
+    );
     const callResp = await nextFrame();
     const callResult = callResp.result as { isError?: boolean; content: Array<{ text: string }> };
     equal(callResult.isError, true);
@@ -600,7 +604,7 @@ test('piProxy and ACP controlled tool bridge propagate sanitized HostError detai
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ id: 'c1', choices: [{ message: { role: 'assistant', content: 'ok' } }] }));
   });
-  await new Promise<void>(resolve => upstreamServer.listen(0, '127.0.0.1', resolve));
+  await new Promise<void>((resolve) => upstreamServer.listen(0, '127.0.0.1', resolve));
   const addr = upstreamServer.address() as { port: number };
   const proxy = await piProxy({
     ...baseInput,
@@ -621,7 +625,7 @@ test('piProxy and ACP controlled tool bridge propagate sanitized HostError detai
       body: JSON.stringify({ id: 'call-pi-1', name: 'tidehand_0', input: { definition: {} } }),
     });
     equal(toolRes.status, 200);
-    const body = await toolRes.json() as { result: Data };
+    const body = (await toolRes.json()) as { result: Data };
     equal(body.result.error, 'INVALID_FIELD');
     equal(body.result.field, 'outputMode');
     match(String(body.result.message), /outputMode/);

@@ -68,9 +68,10 @@ export function createVault(store: Store, secrets: DomainSecrets | undefined) {
 
   const handlers: Handlers = {
     'vault.list': (input) => {
-      const scopeFilter = typeof input.scope === 'string' && VALID_SCOPES.has(input.scope as VaultScope)
-        ? (input.scope as VaultScope)
-        : undefined;
+      const scopeFilter =
+        typeof input.scope === 'string' && VALID_SCOPES.has(input.scope as VaultScope)
+          ? (input.scope as VaultScope)
+          : undefined;
       return store
         .list<VaultEntryRecord>(VAULT_TABLE)
         .filter((row) => !scopeFilter || row.scope === scopeFilter)

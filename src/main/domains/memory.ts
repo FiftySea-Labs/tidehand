@@ -51,17 +51,23 @@ export function createMemory(store: Store, getBots: () => Bots) {
 
   function refs(botId: string, value: unknown) {
     if (!Array.isArray(value) || value.length > 60) throw new HostError('INVALID_FIELD', { field: 'sourceRefs' });
-    const items = [...new Set(value.map(source => text(source, 'sourceRefs', 200)))];
-    if (items.some(source => store.get('messages', source)?.botId !== botId &&
-        store.get('bot_sessions', source)?.botId !== botId)) throw new HostError('MEMORY_SOURCE_NOT_FOUND');
+    const items = [...new Set(value.map((source) => text(source, 'sourceRefs', 200)))];
+    if (
+      items.some(
+        (source) =>
+          store.get('messages', source)?.botId !== botId && store.get('bot_sessions', source)?.botId !== botId,
+      )
+    )
+      throw new HostError('MEMORY_SOURCE_NOT_FOUND');
     return items;
   }
 
   function snapshot(botId: string) {
-    const active = store.list<Memory>('memories')
-      .filter(row => row.botId === botId && row.enabled)
+    const active = store
+      .list<Memory>('memories')
+      .filter((row) => row.botId === botId && row.enabled)
       .sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id));
-    const essentialItems = active.filter(row => effectiveTier(row) === 'essential');
+    const essentialItems = active.filter((row) => effectiveTier(row) === 'essential');
     const searchableCount = active.length - essentialItems.length;
     return {
       epoch: store.get<Epoch>('memory_epochs', botId)?.value ?? 0,
@@ -73,10 +79,16 @@ export function createMemory(store: Store, getBots: () => Bots) {
     };
   }
 
-  function essentialBytesFor(botId: string, candidateRow?: { id?: string; text: string; enabled: boolean; tier: MemoryTier }): number {
-    const existing = store.list<Memory>('memories').filter(
-      row => row.botId === botId && row.enabled && row.id !== candidateRow?.id && effectiveTier(row) === 'essential',
-    );
+  function essentialBytesFor(
+    botId: string,
+    candidateRow?: { id?: string; text: string; enabled: boolean; tier: MemoryTier },
+  ): number {
+    const existing = store
+      .list<Memory>('memories')
+      .filter(
+        (row) =>
+          row.botId === botId && row.enabled && row.id !== candidateRow?.id && effectiveTier(row) === 'essential',
+      );
     const base = byteLengthOf(existing);
     if (!candidateRow || !candidateRow.enabled || candidateRow.tier !== 'essential') return base;
     return base + Buffer.byteLength(candidateRow.text, 'utf8');
@@ -88,7 +100,11 @@ export function createMemory(store: Store, getBots: () => Bots) {
 
   function saveRevision(row: Memory) {
     const normalized: Memory = { ...row, tier: effectiveTier(row) };
-    store.put<Revision>('memory_revisions', { ...normalized, id: normalized.id + ':' + normalized.version, memoryId: normalized.id });
+    store.put<Revision>('memory_revisions', {
+      ...normalized,
+      id: normalized.id + ':' + normalized.version,
+      memoryId: normalized.id,
+    });
     store.put<Memory>('memories', normalized);
     bump(normalized.botId);
     return normalized;
@@ -101,12 +117,11 @@ export function createMemory(store: Store, getBots: () => Bots) {
       const memoryId = optionalText(input.id, 'memoryId', 200);
       const previous = memoryId ? get(botId, memoryId) : undefined;
       if (previous) version(previous, input.expectedVersion);
-      const sourceRefs = adoptedRefs ?? (input.sourceRefs === undefined ? previous?.sourceRefs ?? [] : refs(botId, input.sourceRefs));
+      const sourceRefs =
+        adoptedRefs ?? (input.sourceRefs === undefined ? (previous?.sourceRefs ?? []) : refs(botId, input.sourceRefs));
       const body = text(input.text, 'text', 4000);
       const enabled = previous?.enabled ?? true;
-      let tier = Object.hasOwn(input, 'tier')
-        ? normalizeTier(input.tier)
-        : effectiveTier(previous ?? {});
+      let tier = Object.hasOwn(input, 'tier') ? normalizeTier(input.tier) : effectiveTier(previous ?? {});
 
       if (enabled && tier === 'essential') {
         const projected = essentialBytesFor(botId, { id: previous?.id, text: body, enabled, tier });
@@ -139,12 +154,16 @@ export function createMemory(store: Store, getBots: () => Bots) {
     if (!sourceIds.length) return { memoryIds: [], candidateIds: [] };
     const removed = new Set(sourceIds);
     const references = (row: { botId: string; sourceRefs: string[] }) =>
-      row.botId === botId && row.sourceRefs.some(ref => removed.has(ref));
+      row.botId === botId && row.sourceRefs.some((ref) => removed.has(ref));
     return {
-      memoryIds: store.list<Memory>('memories').filter(references).map(row => row.id),
-      candidateIds: store.list<Candidate>('memory_candidates')
-        .filter(row => row.status !== 'invalidated' && references(row))
-        .map(row => row.id),
+      memoryIds: store
+        .list<Memory>('memories')
+        .filter(references)
+        .map((row) => row.id),
+      candidateIds: store
+        .list<Candidate>('memory_candidates')
+        .filter((row) => row.status !== 'invalidated' && references(row))
+        .map((row) => row.id),
     };
   }
 
@@ -152,12 +171,13 @@ export function createMemory(store: Store, getBots: () => Bots) {
     const removed = new Set(sourceIds);
     let changed = false;
     const references = (row: { botId: string; sourceRefs: string[] }) =>
-      row.botId === botId && row.sourceRefs.some(ref => removed.has(ref));
+      row.botId === botId && row.sourceRefs.some((ref) => removed.has(ref));
     for (const row of store.list<Memory>('memories').filter(references)) {
       store.remove('memories', row.id);
       changed = true;
     }
-    for (const row of store.list<Revision>('memory_revisions').filter(references)) store.remove('memory_revisions', row.id);
+    for (const row of store.list<Revision>('memory_revisions').filter(references))
+      store.remove('memory_revisions', row.id);
     for (const row of store.list<Candidate>('memory_candidates').filter(references)) {
       store.put<Candidate>('memory_candidates', { ...row, text: '', status: 'invalidated', version: row.version + 1 });
     }
@@ -167,28 +187,36 @@ export function createMemory(store: Store, getBots: () => Bots) {
   function propose(botId: string, reviewId: string, input: Data, allowed: readonly string[]) {
     const proposalText = text(input.text, 'text', 4000);
     const sourceRefs = refs(botId, input.sourceRefs);
-    if (!sourceRefs.length || sourceRefs.some(source => !allowed.includes(source))) throw new HostError('MEMORY_SOURCE_NOT_FOUND');
+    if (!sourceRefs.length || sourceRefs.some((source) => !allowed.includes(source)))
+      throw new HostError('MEMORY_SOURCE_NOT_FOUND');
     const targetId = optionalText(input.targetMemoryId, 'targetMemoryId', 200);
     const target = targetId ? get(botId, targetId) : undefined;
     const candidateId = digest([botId, proposalText, sourceRefs.sort(), target?.id, target?.version]);
-    return store.get<Candidate>('memory_candidates', candidateId) ?? {
-      id: candidateId,
-      version: 1,
-      botId,
-      text: proposalText,
-      sourceRefs,
-      reviewId,
-      status: 'pending' as const,
-      targetMemoryId: target?.id,
-      targetVersion: target?.version,
-      createdAt: Date.now(),
-    };
+    return (
+      store.get<Candidate>('memory_candidates', candidateId) ?? {
+        id: candidateId,
+        version: 1,
+        botId,
+        text: proposalText,
+        sourceRefs,
+        reviewId,
+        status: 'pending' as const,
+        targetMemoryId: target?.id,
+        targetVersion: target?.version,
+        createdAt: Date.now(),
+      }
+    );
   }
 
   function candidate(input: Data) {
     const botId = text(input.botId, 'botId', 200);
     getBots().active(botId);
-    const item = read<Candidate>(store, 'memory_candidates', text(input.candidateId ?? input.id, 'candidateId', 200), 'CANDIDATE_NOT_FOUND');
+    const item = read<Candidate>(
+      store,
+      'memory_candidates',
+      text(input.candidateId ?? input.id, 'candidateId', 200),
+      'CANDIDATE_NOT_FOUND',
+    );
     if (item.botId !== botId) throw new HostError('CANDIDATE_NOT_FOUND');
     version(item, input.expectedVersion ?? input.expectedCandidateVersion);
     if (item.status !== 'pending') throw new HostError('CANDIDATE_RESOLVED');
@@ -206,14 +234,17 @@ export function createMemory(store: Store, getBots: () => Bots) {
       ? lookupText<Memory>(store, 'memories', botId, needle, 'text')
       : store.list<Memory>('memories');
     const filtered = matches
-      .filter(row => row.botId === botId && row.enabled)
+      .filter((row) => row.botId === botId && row.enabled)
       .sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id));
 
     const results: Array<{ id: string; text: string; tier: MemoryTier; updatedAt: number }> = [];
     let hasMore = filtered.length > cap;
     for (const row of filtered.slice(0, cap)) {
       const item = { id: row.id, text: row.text, tier: effectiveTier(row), updatedAt: row.updatedAt };
-      if (Buffer.byteLength(JSON.stringify({ memories: [...results, item], hasMore: true }), 'utf8') > RETRIEVAL_RESPONSE_BUDGET_BYTES) {
+      if (
+        Buffer.byteLength(JSON.stringify({ memories: [...results, item], hasMore: true }), 'utf8') >
+        RETRIEVAL_RESPONSE_BUDGET_BYTES
+      ) {
         hasMore = true;
         break;
       }
@@ -227,16 +258,20 @@ export function createMemory(store: Store, getBots: () => Bots) {
    */
   function listEffectivePage(botId: string, cursor?: string, limit = 15) {
     const cap = Math.max(1, Math.min(20, Math.trunc(limit)));
-    const active = store.list<Memory>('memories')
-      .filter(row => row.botId === botId && row.enabled)
+    const active = store
+      .list<Memory>('memories')
+      .filter((row) => row.botId === botId && row.enabled)
       .sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id));
-    const startIndex = cursor ? Math.max(0, active.findIndex(row => row.id === cursor) + 1) : 0;
+    const startIndex = cursor ? Math.max(0, active.findIndex((row) => row.id === cursor) + 1) : 0;
     const slice = active.slice(startIndex, startIndex + cap + 1);
     let hasMore = slice.length > cap;
     const results: Array<{ id: string; text: string; tier: MemoryTier; updatedAt: number }> = [];
     for (const row of slice.slice(0, cap)) {
       const item = { id: row.id, text: row.text, tier: effectiveTier(row), updatedAt: row.updatedAt };
-      if (Buffer.byteLength(JSON.stringify({ memories: [...results, item], hasMore: true, nextCursor: row.id }), 'utf8') > RETRIEVAL_RESPONSE_BUDGET_BYTES) {
+      if (
+        Buffer.byteLength(JSON.stringify({ memories: [...results, item], hasMore: true, nextCursor: row.id }), 'utf8') >
+        RETRIEVAL_RESPONSE_BUDGET_BYTES
+      ) {
         hasMore = true;
         break;
       }
@@ -250,19 +285,19 @@ export function createMemory(store: Store, getBots: () => Bots) {
   }
 
   const handlers: Handlers = {
-    'memory.list': input => {
+    'memory.list': (input) => {
       const botId = text(input.botId, 'botId', 200);
       getBots().get(botId);
       const query = optionalText(input.query, 'query', 200);
       const rows = query ? lookupText<Memory>(store, 'memories', botId, query, 'text') : store.list<Memory>('memories');
       return rows
-        .filter(row => row.botId === botId && (input.includeInactive === true || row.enabled))
+        .filter((row) => row.botId === botId && (input.includeInactive === true || row.enabled))
         .sort((a, b) => b.updatedAt - a.updatedAt)
         .slice(0, 200)
-        .map(row => ({ ...row, tier: effectiveTier(row) }));
+        .map((row) => ({ ...row, tier: effectiveTier(row) }));
     },
-    'memory.search': input => handlers['memory.list'](input),
-    'memory.budget': input => {
+    'memory.search': (input) => handlers['memory.list'](input),
+    'memory.budget': (input) => {
       const botId = text(input.botId, 'botId', 200);
       getBots().get(botId);
       const snap = snapshot(botId);
@@ -274,128 +309,163 @@ export function createMemory(store: Store, getBots: () => Bots) {
         totalActiveCount: snap.items.length,
       };
     },
-    'memory.save': input => save(input),
-    'memory.setTier': input => store.transaction(() => {
-      const botId = text(input.botId, 'botId', 200);
-      getBots().active(botId);
-      const row = get(botId, text(input.id ?? input.memoryId, 'memoryId', 200));
-      version(row, input.expectedVersion);
-      const nextTier = normalizeTier(input.tier);
-      if (row.enabled && nextTier === 'essential') {
-        const projected = essentialBytesFor(botId, { id: row.id, text: row.text, enabled: row.enabled, tier: nextTier });
-        if (projected > ESSENTIAL_MEMORY_BUDGET_BYTES) {
-          throw new HostError('MEMORY_ESSENTIAL_BUDGET_EXCEEDED', {
-            usedBytes: projected,
-            maxBytes: ESSENTIAL_MEMORY_BUDGET_BYTES,
+    'memory.save': (input) => save(input),
+    'memory.setTier': (input) =>
+      store.transaction(() => {
+        const botId = text(input.botId, 'botId', 200);
+        getBots().active(botId);
+        const row = get(botId, text(input.id ?? input.memoryId, 'memoryId', 200));
+        version(row, input.expectedVersion);
+        const nextTier = normalizeTier(input.tier);
+        if (row.enabled && nextTier === 'essential') {
+          const projected = essentialBytesFor(botId, {
+            id: row.id,
+            text: row.text,
+            enabled: row.enabled,
+            tier: nextTier,
           });
+          if (projected > ESSENTIAL_MEMORY_BUDGET_BYTES) {
+            throw new HostError('MEMORY_ESSENTIAL_BUDGET_EXCEEDED', {
+              usedBytes: projected,
+              maxBytes: ESSENTIAL_MEMORY_BUDGET_BYTES,
+            });
+          }
         }
-      }
-      return saveRevision({ ...row, tier: nextTier, version: row.version + 1, updatedAt: Date.now() });
-    }),
-    'memory.revisions': input => {
+        return saveRevision({ ...row, tier: nextTier, version: row.version + 1, updatedAt: Date.now() });
+      }),
+    'memory.revisions': (input) => {
       const botId = text(input.botId, 'botId', 200);
       const memoryId = text(input.id ?? input.memoryId, 'memoryId', 200);
       get(botId, memoryId);
-      return store.list<Revision>('memory_revisions')
-        .filter(row => row.memoryId === memoryId && row.botId === botId)
+      return store
+        .list<Revision>('memory_revisions')
+        .filter((row) => row.memoryId === memoryId && row.botId === botId)
         .sort((a, b) => b.version - a.version)
         .slice(0, 100);
     },
-    'memory.setEnabled': input => store.transaction(() => {
-      const botId = text(input.botId, 'botId', 200);
-      getBots().active(botId);
-      const row = get(botId, text(input.id ?? input.memoryId, 'memoryId', 200));
-      version(row, input.expectedVersion);
-      const nextEnabled = bool(input.enabled, 'enabled');
-      let nextTier = effectiveTier(row);
-      if (nextEnabled && nextTier === 'essential') {
-        const projected = essentialBytesFor(botId, { id: row.id, text: row.text, enabled: true, tier: nextTier });
-        if (projected > ESSENTIAL_MEMORY_BUDGET_BYTES) nextTier = 'searchable';
-      }
-      return saveRevision({ ...row, enabled: nextEnabled, tier: nextTier, version: row.version + 1, updatedAt: Date.now() });
-    }),
-    'memory.revert': input => store.transaction(() => {
-      const botId = text(input.botId, 'botId', 200);
-      getBots().active(botId);
-      const row = get(botId, text(input.id ?? input.memoryId, 'memoryId', 200));
-      version(row, input.expectedVersion);
-      const number = integer(input.revision, 'revision', 1, Number.MAX_SAFE_INTEGER);
-      const revision = read<Revision>(store, 'memory_revisions', row.id + ':' + number, 'MEMORY_REVISION_NOT_FOUND');
-      refs(botId, revision.sourceRefs);
-      let nextTier = effectiveTier(revision);
-      if (revision.enabled && nextTier === 'essential') {
-        const projected = essentialBytesFor(botId, { id: row.id, text: revision.text, enabled: true, tier: nextTier });
-        if (projected > ESSENTIAL_MEMORY_BUDGET_BYTES) nextTier = 'searchable';
-      }
-      return saveRevision({
-        ...row,
-        version: row.version + 1,
-        text: revision.text,
-        tier: nextTier,
-        enabled: revision.enabled,
-        sourceRefs: revision.sourceRefs,
-        updatedAt: Date.now(),
-      });
-    }),
-    'memory.delete': input => store.transaction(() => {
+    'memory.setEnabled': (input) =>
+      store.transaction(() => {
+        const botId = text(input.botId, 'botId', 200);
+        getBots().active(botId);
+        const row = get(botId, text(input.id ?? input.memoryId, 'memoryId', 200));
+        version(row, input.expectedVersion);
+        const nextEnabled = bool(input.enabled, 'enabled');
+        let nextTier = effectiveTier(row);
+        if (nextEnabled && nextTier === 'essential') {
+          const projected = essentialBytesFor(botId, { id: row.id, text: row.text, enabled: true, tier: nextTier });
+          if (projected > ESSENTIAL_MEMORY_BUDGET_BYTES) nextTier = 'searchable';
+        }
+        return saveRevision({
+          ...row,
+          enabled: nextEnabled,
+          tier: nextTier,
+          version: row.version + 1,
+          updatedAt: Date.now(),
+        });
+      }),
+    'memory.revert': (input) =>
+      store.transaction(() => {
+        const botId = text(input.botId, 'botId', 200);
+        getBots().active(botId);
+        const row = get(botId, text(input.id ?? input.memoryId, 'memoryId', 200));
+        version(row, input.expectedVersion);
+        const number = integer(input.revision, 'revision', 1, Number.MAX_SAFE_INTEGER);
+        const revision = read<Revision>(store, 'memory_revisions', row.id + ':' + number, 'MEMORY_REVISION_NOT_FOUND');
+        refs(botId, revision.sourceRefs);
+        let nextTier = effectiveTier(revision);
+        if (revision.enabled && nextTier === 'essential') {
+          const projected = essentialBytesFor(botId, {
+            id: row.id,
+            text: revision.text,
+            enabled: true,
+            tier: nextTier,
+          });
+          if (projected > ESSENTIAL_MEMORY_BUDGET_BYTES) nextTier = 'searchable';
+        }
+        return saveRevision({
+          ...row,
+          version: row.version + 1,
+          text: revision.text,
+          tier: nextTier,
+          enabled: revision.enabled,
+          sourceRefs: revision.sourceRefs,
+          updatedAt: Date.now(),
+        });
+      }),
+    'memory.delete': (input) =>
+      store.transaction(() => {
+        const botId = text(input.botId, 'botId', 200);
+        getBots().get(botId);
+        const row = get(botId, text(input.id ?? input.memoryId, 'memoryId', 200));
+        version(row, input.expectedVersion);
+        store.remove('memories', row.id);
+        for (const revision of store.list<Revision>('memory_revisions')) {
+          if (revision.memoryId === row.id) store.remove('memory_revisions', revision.id);
+        }
+        bump(botId);
+        return { id: row.id };
+      }),
+    'memory.candidates': (input) => {
       const botId = text(input.botId, 'botId', 200);
       getBots().get(botId);
-      const row = get(botId, text(input.id ?? input.memoryId, 'memoryId', 200));
-      version(row, input.expectedVersion);
-      store.remove('memories', row.id);
-      for (const revision of store.list<Revision>('memory_revisions')) {
-        if (revision.memoryId === row.id) store.remove('memory_revisions', revision.id);
-      }
-      bump(botId);
-      return { id: row.id };
-    }),
-    'memory.candidates': input => {
-      const botId = text(input.botId, 'botId', 200);
-      getBots().get(botId);
-      return store.list<Candidate>('memory_candidates')
-        .filter(row => row.botId === botId && row.status !== 'invalidated')
+      return store
+        .list<Candidate>('memory_candidates')
+        .filter((row) => row.botId === botId && row.status !== 'invalidated')
         .sort((a, b) => b.createdAt - a.createdAt)
         .slice(0, 100);
     },
-    'memory.applyCandidate': input => store.transaction(() => {
-      const item = candidate(input);
-      const sourceRefs = refs(item.botId, item.sourceRefs);
-      const target = item.targetMemoryId ? get(item.botId, item.targetMemoryId) : undefined;
-      if (target && target.version !== item.targetVersion && target.version !== input.expectedMemoryVersion) {
-        throw new HostError('VERSION_CONFLICT', { id: target.id, version: target.version });
-      }
-      const saved = save(
-        {
-          botId: item.botId,
-          id: target?.id,
-          expectedVersion: target?.version,
-          text: input.editedText ?? input.text ?? item.text,
-          ...(Object.hasOwn(input, 'tier') ? { tier: input.tier } : {}),
-        },
-        sourceRefs,
-        { autoDemoteOnOverflow: true },
-      );
-      store.put<Candidate>('memory_candidates', { ...item, status: 'accepted', version: item.version + 1 });
-      return saved;
-    }),
-    'memory.rejectCandidate': input => store.transaction(() => {
-      const item = candidate(input);
-      return store.put<Candidate>('memory_candidates', { ...item, status: 'rejected', version: item.version + 1 });
-    }),
+    'memory.applyCandidate': (input) =>
+      store.transaction(() => {
+        const item = candidate(input);
+        const sourceRefs = refs(item.botId, item.sourceRefs);
+        const target = item.targetMemoryId ? get(item.botId, item.targetMemoryId) : undefined;
+        if (target && target.version !== item.targetVersion && target.version !== input.expectedMemoryVersion) {
+          throw new HostError('VERSION_CONFLICT', { id: target.id, version: target.version });
+        }
+        const saved = save(
+          {
+            botId: item.botId,
+            id: target?.id,
+            expectedVersion: target?.version,
+            text: input.editedText ?? input.text ?? item.text,
+            ...(Object.hasOwn(input, 'tier') ? { tier: input.tier } : {}),
+          },
+          sourceRefs,
+          { autoDemoteOnOverflow: true },
+        );
+        store.put<Candidate>('memory_candidates', { ...item, status: 'accepted', version: item.version + 1 });
+        return saved;
+      }),
+    'memory.rejectCandidate': (input) =>
+      store.transaction(() => {
+        const item = candidate(input);
+        return store.put<Candidate>('memory_candidates', { ...item, status: 'rejected', version: item.version + 1 });
+      }),
   };
 
   /**
    * Stages a direct chat memory proposal into the F20 `memory_candidates` review queue.
    * Never silently activates a memory; the user explicitly approves or rejects it in UI.
    */
-  function proposeDirect(botId: string, input: { text: string; targetMemoryId?: string }, sourceRefs: readonly string[]) {
+  function proposeDirect(
+    botId: string,
+    input: { text: string; targetMemoryId?: string },
+    sourceRefs: readonly string[],
+  ) {
     return store.transaction(() => {
       getBots().active(botId);
       const proposalText = text(input.text, 'text', 2000);
       const validRefs = refs(botId, [...sourceRefs]);
       const targetId = optionalText(input.targetMemoryId, 'targetMemoryId', 200);
       const target = targetId ? get(botId, targetId) : undefined;
-      const candidateId = digest([botId, 'direct-chat', proposalText, [...validRefs].sort(), target?.id, target?.version]);
+      const candidateId = digest([
+        botId,
+        'direct-chat',
+        proposalText,
+        [...validRefs].sort(),
+        target?.id,
+        target?.version,
+      ]);
       const existing = store.get<Candidate>('memory_candidates', candidateId);
       if (existing && existing.status === 'pending') {
         return { proposed: true, candidateId: existing.id, pendingApproval: true, duplicate: true };

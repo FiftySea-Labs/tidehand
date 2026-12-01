@@ -97,7 +97,8 @@ function toPublicView(row: RemoteDeviceRecord): RemoteDevicePublicView {
     platform,
     clientKind: inferClientKind(platform, rest.clientKind),
     // Legacy devices paired before M18 default seamlessly to 'owner' (M18 §2.2).
-    principalId: typeof rest.principalId === 'string' && rest.principalId.trim() ? rest.principalId.trim() : OWNER_PRINCIPAL_ID,
+    principalId:
+      typeof rest.principalId === 'string' && rest.principalId.trim() ? rest.principalId.trim() : OWNER_PRINCIPAL_ID,
   };
 }
 
@@ -313,7 +314,9 @@ export function createRemoteDeviceStore(store: Store, now: () => number = Date.n
   function listActiveRelayPeers(): Array<{ deviceId: string; tokenHash: string }> {
     return store
       .list<RemoteDeviceRecord>(REMOTE_DEVICES_TABLE)
-      .filter((row) => row.status === 'active' && typeof row.relayTokenHash === 'string' && row.relayTokenHash.length === 64)
+      .filter(
+        (row) => row.status === 'active' && typeof row.relayTokenHash === 'string' && row.relayTokenHash.length === 64,
+      )
       .map((row) => ({ deviceId: row.id, tokenHash: row.relayTokenHash! }));
   }
 

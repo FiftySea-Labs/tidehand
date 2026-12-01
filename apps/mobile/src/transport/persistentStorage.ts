@@ -67,7 +67,9 @@ export function createFileKeyValueStorage(): KeyValueStorage {
  * - Only `__DEV__` unsigned simulator builds (which lack iOS keychain
  *   entitlement `-34018`) fall back to an app-sandbox file.
  */
-export function createMobileSecretStorage(allowDevSandboxFallback = typeof __DEV__ !== 'undefined' && __DEV__): SecretStorageAdapter {
+export function createMobileSecretStorage(
+  allowDevSandboxFallback = typeof __DEV__ !== 'undefined' && __DEV__,
+): SecretStorageAdapter {
   const devMemory = new Map<string, string>();
 
   function devFallbackUri(key: string): string | null {

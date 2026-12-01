@@ -116,7 +116,8 @@ export function wrapWsAsTransportLink(ws: WebSocket, mode: 'lan' | 'overlay' | '
   };
 }
 
-const VIRTUAL_IFACE_RE = /^(?:lo|utun|tun|tap|ppp|ipsec|bridge|awdl|llw|anpi|docker|veth|vmnet|vboxnet|tailscale|wg|zt|feth)/i;
+const VIRTUAL_IFACE_RE =
+  /^(?:lo|utun|tun|tap|ppp|ipsec|bridge|awdl|llw|anpi|docker|veth|vmnet|vboxnet|tailscale|wg|zt|feth)/i;
 
 function isPrivateLanIpv4(address: string): boolean {
   const parts = address.split('.').map(Number);
@@ -143,9 +144,7 @@ function isExcludedLanIpv4(address: string): boolean {
  * Ranks local IPv4 addresses for LAN direct access, prioritizing physical Wi-Fi /
  * Ethernet RFC1918 interfaces (`en0`, `en1`, `wlan*`, `eth*`) and excluding VPN/TUN/bridge NICs.
  */
-export function selectRankedLanIpv4(
-  interfaces: ReturnType<typeof networkInterfaces> = networkInterfaces(),
-): string[] {
+export function selectRankedLanIpv4(interfaces: ReturnType<typeof networkInterfaces> = networkInterfaces()): string[] {
   const scored: Array<{ address: string; priority: number }> = [];
   const seen = new Set<string>();
   for (const [ifaceName, entries] of Object.entries(interfaces)) {
@@ -157,7 +156,8 @@ export function selectRankedLanIpv4(
       if (isVirtual) continue;
       seen.add(entry.address);
       const isRfc1918 = isPrivateLanIpv4(entry.address);
-      const priority = (isPrimaryPhysical ? 100 : 50) + (isRfc1918 ? 20 : 0) + (ifaceName.toLowerCase() === 'en0' ? 10 : 0);
+      const priority =
+        (isPrimaryPhysical ? 100 : 50) + (isRfc1918 ? 20 : 0) + (ifaceName.toLowerCase() === 'en0' ? 10 : 0);
       scored.push({ address: entry.address, priority });
     }
   }
@@ -220,7 +220,10 @@ function ipv4ToUint32(ip: string): number | null {
  * Defaults strictly to loopback when `trustedCidrs` is empty or omitted.
  */
 export function isTrustedProxyAddress(rawIp: string, trustedCidrs?: readonly string[]): boolean {
-  const ip = rawIp.trim().replace(/^::ffff:/i, '').toLowerCase();
+  const ip = rawIp
+    .trim()
+    .replace(/^::ffff:/i, '')
+    .toLowerCase();
   if (!ip) return false;
   if (!trustedCidrs || trustedCidrs.length === 0) {
     return isLoopbackHost(ip);
@@ -342,7 +345,8 @@ export async function startHostLanServer(options: LanServerOptions) {
       }
       const pollMatch = /^\/v1\/pair\/poll\/([A-Za-z0-9_-]+)$/.exec(url.pathname);
       if (method === 'GET' && pollMatch) {
-        const pollToken = typeof req.headers[POLL_TOKEN_HEADER] === 'string' ? req.headers[POLL_TOKEN_HEADER].trim() : '';
+        const pollToken =
+          typeof req.headers[POLL_TOKEN_HEADER] === 'string' ? req.headers[POLL_TOKEN_HEADER].trim() : '';
         const waitMs = Number(url.searchParams.get('waitMs') ?? '0');
         const result = await lanPairing.poll(pollMatch[1]!, pollToken, Number.isFinite(waitMs) ? waitMs : 0);
         writeJson(res, 200, result);
@@ -417,7 +421,16 @@ export async function startHostLanServer(options: LanServerOptions) {
       // Broadcast only non-sensitive metadata: version, 12-char host fingerprint, and port.
       mdnsProcess = spawn(
         '/usr/bin/dns-sd',
-        ['-R', `th-${identity.fingerprint}`, '_tidehand._tcp', 'local', String(boundPort), 'v=1', `hid=${identity.fingerprint}`, `p=${boundPort}`],
+        [
+          '-R',
+          `th-${identity.fingerprint}`,
+          '_tidehand._tcp',
+          'local',
+          String(boundPort),
+          'v=1',
+          `hid=${identity.fingerprint}`,
+          `p=${boundPort}`,
+        ],
         { stdio: 'ignore' },
       );
       mdnsProcess.on('error', () => {

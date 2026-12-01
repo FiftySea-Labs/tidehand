@@ -73,7 +73,10 @@ test('createCachedSecrets caches decrypted values, deduplicates concurrent reads
   const secrets = createCachedSecrets(store, backend);
 
   // Seed persisted ciphertext directly to simulate cold launch reading an existing token.
-  store.put('secret_material', { id: 'mcp-oauth:notion', value: Buffer.from('enc:0:tok-1', 'utf8').toString('base64') });
+  store.put('secret_material', {
+    id: 'mcp-oauth:notion',
+    value: Buffer.from('enc:0:tok-1', 'utf8').toString('base64'),
+  });
 
   // Concurrent reads collapse into a single OS Keychain decryption call.
   const [a, b, c] = await Promise.all([
@@ -99,7 +102,10 @@ test('createCachedSecrets caches decrypted values, deduplicates concurrent reads
 
   // External ciphertext change invalidates cache and triggers re-decryption + shouldReEncrypt persistence.
   shouldReEncrypt = true;
-  store.put('secret_material', { id: 'mcp-oauth:notion', value: Buffer.from('enc:9:tok-3', 'utf8').toString('base64') });
+  store.put('secret_material', {
+    id: 'mcp-oauth:notion',
+    value: Buffer.from('enc:9:tok-3', 'utf8').toString('base64'),
+  });
   equal(await secrets.get('mcp-oauth:notion'), 'tok-3');
   equal(decryptCount, 2);
   equal(encryptCount, 2);

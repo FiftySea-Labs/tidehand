@@ -1,14 +1,5 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
-import {
-  ActivityIndicator,
-  Modal,
-  Platform,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  Text,
-  View,
-} from 'react-native';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { ActivityIndicator, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import type {
   MobileUsageBreakdownRow,
@@ -134,7 +125,11 @@ export function UsageOverviewModal(props: {
           <Text style={{ color: theme.colors.text, fontSize: 18, fontWeight: '700', flex: 1 }}>
             {props.language === 'zh-CN' ? '用量与配额' : 'Usage & Quotas'}
           </Text>
-          <Pressable onPress={() => void loadAll(range, true)} hitSlop={8} style={{ paddingHorizontal: 6, paddingVertical: 4 }}>
+          <Pressable
+            onPress={() => void loadAll(range, true)}
+            hitSlop={8}
+            style={{ paddingHorizontal: 6, paddingVertical: 4 }}
+          >
             <Text style={{ color: theme.colors.accent, fontSize: 13.5, fontWeight: '600' }}>
               {props.language === 'zh-CN' ? '刷新' : 'Refresh'}
             </Text>
@@ -195,7 +190,9 @@ export function UsageOverviewModal(props: {
             <>
               {/* KPI Grid */}
               <View style={styles.kpiGrid}>
-                <View style={[styles.kpiCell, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
+                <View
+                  style={[styles.kpiCell, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
+                >
                   <Text style={{ color: theme.colors.muted, fontSize: 12 }}>
                     {props.language === 'zh-CN' ? '总 Token' : 'Total Tokens'}
                   </Text>
@@ -203,7 +200,9 @@ export function UsageOverviewModal(props: {
                     {formatTokens(totals?.totalTokens)}
                   </Text>
                 </View>
-                <View style={[styles.kpiCell, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
+                <View
+                  style={[styles.kpiCell, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
+                >
                   <Text style={{ color: theme.colors.muted, fontSize: 12 }}>
                     {props.language === 'zh-CN' ? '预估 API 费用' : 'Est. API Cost'}
                   </Text>
@@ -211,7 +210,9 @@ export function UsageOverviewModal(props: {
                     {formatUsd(totals?.apiCostUsd)}
                   </Text>
                 </View>
-                <View style={[styles.kpiCell, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
+                <View
+                  style={[styles.kpiCell, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
+                >
                   <Text style={{ color: theme.colors.muted, fontSize: 12 }}>
                     {props.language === 'zh-CN' ? '执行次数' : 'Runs'}
                   </Text>
@@ -219,7 +220,9 @@ export function UsageOverviewModal(props: {
                     {totals?.runCount ?? 0}
                   </Text>
                 </View>
-                <View style={[styles.kpiCell, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
+                <View
+                  style={[styles.kpiCell, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
+                >
                   <Text style={{ color: theme.colors.muted, fontSize: 12 }}>
                     {props.language === 'zh-CN' ? '缓存命中' : 'Cache Hit'}
                   </Text>
@@ -231,7 +234,9 @@ export function UsageOverviewModal(props: {
 
               {/* Quotas Section */}
               {quotas?.scope === 'member' ? (
-                <View style={[styles.section, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
+                <View
+                  style={[styles.section, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
+                >
                   <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '600' }}>
                     {props.language === 'zh-CN' ? '我的个人配额' : 'My Personal Quota'}
                   </Text>
@@ -297,7 +302,9 @@ export function UsageOverviewModal(props: {
                   </View>
                 </View>
               ) : quotas?.scope === 'owner' && quotas.connections.length > 0 ? (
-                <View style={[styles.section, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
+                <View
+                  style={[styles.section, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
+                >
                   <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '600' }}>
                     {props.language === 'zh-CN' ? '模型账号配额' : 'Account Quotas'}
                   </Text>
@@ -346,7 +353,9 @@ export function UsageOverviewModal(props: {
 
               {/* Model Breakdown */}
               {breakdown.model.length > 0 ? (
-                <View style={[styles.section, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
+                <View
+                  style={[styles.section, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
+                >
                   <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '600' }}>
                     {props.language === 'zh-CN' ? '按模型分布' : 'By Model'}
                   </Text>
@@ -378,7 +387,9 @@ export function UsageOverviewModal(props: {
 
               {/* Executor Breakdown */}
               {breakdown.executor.length > 0 ? (
-                <View style={[styles.section, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
+                <View
+                  style={[styles.section, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
+                >
                   <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '600' }}>
                     {props.language === 'zh-CN' ? '按 BOT / 流程分布' : 'By BOT / Flow'}
                   </Text>

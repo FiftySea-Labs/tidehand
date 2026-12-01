@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
@@ -21,12 +21,15 @@ export function evaluateIosReleaseMetadata(meta, options = {}) {
   const expectedAppGroup = options.expectedAppGroup ?? `group.${expectedBundleId}`;
 
   if (meta.mainPlist.CFBundleIdentifier !== expectedBundleId) {
-    errors.push(`Main bundle ID mismatch: expected "${expectedBundleId}", got "${meta.mainPlist.CFBundleIdentifier ?? 'missing'}".`);
+    errors.push(
+      `Main bundle ID mismatch: expected "${expectedBundleId}", got "${meta.mainPlist.CFBundleIdentifier ?? 'missing'}".`,
+    );
   }
   if (meta.mainPlist.ITSAppUsesNonExemptEncryption !== false) {
     errors.push('Main Info.plist missing ITSAppUsesNonExemptEncryption=false.');
   }
-  const sceneRoles = meta.mainPlist?.UIApplicationSceneManifest?.UISceneConfigurations?.UIWindowSceneSessionRoleApplication;
+  const sceneRoles =
+    meta.mainPlist?.UIApplicationSceneManifest?.UISceneConfigurations?.UIWindowSceneSessionRoleApplication;
   if (!Array.isArray(sceneRoles) || sceneRoles.length === 0) {
     errors.push('Main Info.plist missing UIApplicationSceneManifest (required for iOS 27+ UIScene lifecycle).');
   }
@@ -37,7 +40,10 @@ export function evaluateIosReleaseMetadata(meta, options = {}) {
   }
 
   const mainKeychain = meta.mainEntitlements['keychain-access-groups'];
-  if (!Array.isArray(mainKeychain) || !mainKeychain.some((g) => typeof g === 'string' && g.endsWith(expectedAppGroup))) {
+  if (
+    !Array.isArray(mainKeychain) ||
+    !mainKeychain.some((g) => typeof g === 'string' && g.endsWith(expectedAppGroup))
+  ) {
     errors.push(`Main app entitlements missing keychain-access-groups ending with "${expectedAppGroup}".`);
   }
 
@@ -53,7 +59,9 @@ export function evaluateIosReleaseMetadata(meta, options = {}) {
     errors.push('Embedded Notification Service Extension (.appex) not found inside PlugIns/.');
   } else {
     if (meta.extensionPlist.CFBundleIdentifier !== expectedExtBundleId) {
-      errors.push(`Extension bundle ID mismatch: expected "${expectedExtBundleId}", got "${meta.extensionPlist.CFBundleIdentifier ?? 'missing'}".`);
+      errors.push(
+        `Extension bundle ID mismatch: expected "${expectedExtBundleId}", got "${meta.extensionPlist.CFBundleIdentifier ?? 'missing'}".`,
+      );
     }
     if (meta.extensionPlist.CFBundleShortVersionString !== meta.mainPlist.CFBundleShortVersionString) {
       errors.push('Extension CFBundleShortVersionString does not match main app.');
@@ -66,7 +74,10 @@ export function evaluateIosReleaseMetadata(meta, options = {}) {
       errors.push(`Extension entitlements missing App Group "${expectedAppGroup}".`);
     }
     const extKeychain = meta.extensionEntitlements?.['keychain-access-groups'];
-    if (!Array.isArray(extKeychain) || !extKeychain.some((g) => typeof g === 'string' && g.endsWith(expectedAppGroup))) {
+    if (
+      !Array.isArray(extKeychain) ||
+      !extKeychain.some((g) => typeof g === 'string' && g.endsWith(expectedAppGroup))
+    ) {
       errors.push(`Extension entitlements missing keychain-access-groups ending with "${expectedAppGroup}".`);
     }
   }
@@ -77,13 +88,20 @@ export function evaluateIosReleaseMetadata(meta, options = {}) {
       errors.push('Expo.plist missing valid HTTPS EXUpdatesURL.');
     }
     if (options.expectedOtaUrl && expoPlist.EXUpdatesURL !== options.expectedOtaUrl) {
-      errors.push(`EXUpdatesURL mismatch: expected "${options.expectedOtaUrl}", got "${expoPlist.EXUpdatesURL ?? 'missing'}".`);
+      errors.push(
+        `EXUpdatesURL mismatch: expected "${options.expectedOtaUrl}", got "${expoPlist.EXUpdatesURL ?? 'missing'}".`,
+      );
     }
-    if (typeof expoPlist.EXUpdatesCodeSigningCertificate !== 'string' || !expoPlist.EXUpdatesCodeSigningCertificate.includes('BEGIN CERTIFICATE')) {
+    if (
+      typeof expoPlist.EXUpdatesCodeSigningCertificate !== 'string' ||
+      !expoPlist.EXUpdatesCodeSigningCertificate.includes('BEGIN CERTIFICATE')
+    ) {
       errors.push('Expo.plist missing embedded X.509 EXUpdatesCodeSigningCertificate.');
     }
     if (options.expectedRuntimeVersion && expoPlist.EXUpdatesRuntimeVersion !== options.expectedRuntimeVersion) {
-      errors.push(`EXUpdatesRuntimeVersion mismatch: expected "${options.expectedRuntimeVersion}", got "${expoPlist.EXUpdatesRuntimeVersion ?? 'missing'}".`);
+      errors.push(
+        `EXUpdatesRuntimeVersion mismatch: expected "${options.expectedRuntimeVersion}", got "${expoPlist.EXUpdatesRuntimeVersion ?? 'missing'}".`,
+      );
     }
   }
 
@@ -180,7 +198,7 @@ async function main() {
   }
   console.info(
     `[tidehand:verify-ios] OK ${meta.mainPlist.CFBundleIdentifier} v${meta.mainPlist.CFBundleShortVersionString} (${meta.mainPlist.CFBundleVersion}), ` +
-    `aps=${meta.mainEntitlements['aps-environment']}, ext=${meta.extensionPlist?.CFBundleIdentifier ?? 'none'}`,
+      `aps=${meta.mainEntitlements['aps-environment']}, ext=${meta.extensionPlist?.CFBundleIdentifier ?? 'none'}`,
   );
 }
 

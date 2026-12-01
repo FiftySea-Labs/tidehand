@@ -26,20 +26,15 @@ export function ForcedUpdateGate(props: { language: MobileLanguage; children: Re
           {translateMobile(props.language, 'updateRequiredTitle')}
         </Text>
         <Text style={[styles.body, { color: theme.colors.textSecondary }]}>
-          {translateMobile(props.language, 'updateRequiredBody')
-            .replace('{version}', target.minimumVersion)}
+          {translateMobile(props.language, 'updateRequiredBody').replace('{version}', target.minimumVersion)}
         </Text>
-        {target.notes ? (
-          <Text style={[styles.notes, { color: theme.colors.muted }]}>{target.notes}</Text>
-        ) : null}
+        {target.notes ? <Text style={[styles.notes, { color: theme.colors.muted }]}>{target.notes}</Text> : null}
 
         <Pressable
           onPress={() => void Linking.openURL(target.installUrl)}
           style={[styles.primaryBtn, { backgroundColor: theme.colors.accent, borderRadius: theme.radius.pill }]}
         >
-          <Text style={styles.primaryBtnText}>
-            {translateMobile(props.language, 'updateNowAction')}
-          </Text>
+          <Text style={styles.primaryBtnText}>{translateMobile(props.language, 'updateNowAction')}</Text>
         </Pressable>
 
         <Pressable

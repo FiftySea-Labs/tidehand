@@ -181,10 +181,11 @@ export function generateOtaSigningKeypair(): { privateKeyPem: string; publicKeyP
  * Generates an Expo Updates compatible RSA-2048 private key and self-signed
  * X.509 code-signing certificate (`-----BEGIN CERTIFICATE-----` with EKU `codeSigning`).
  */
-export function generateOtaCodeSigningCertificate(options: {
-  commonName?: string;
-  validDays?: number;
-} = {}): { privateKeyPem: string; certificatePem: string; publicKeyPem: string } {
+export function generateOtaCodeSigningCertificate(options: { commonName?: string; validDays?: number } = {}): {
+  privateKeyPem: string;
+  certificatePem: string;
+  publicKeyPem: string;
+} {
   const { privateKeyPem, publicKeyPem } = generateOtaSigningKeypair();
   const commonName = options.commonName ?? 'TideHand Mobile OTA';
   const validDays = options.validDays ?? 3650;
@@ -326,12 +327,7 @@ export function buildR2SigV4Headers(params: {
   ].join('\n');
 
   const credentialScope = `${dateStamp}/${region}/${service}/aws4_request`;
-  const stringToSign = [
-    'AWS4-HMAC-SHA256',
-    amzDate,
-    credentialScope,
-    sha256Hex(canonicalRequest),
-  ].join('\n');
+  const stringToSign = ['AWS4-HMAC-SHA256', amzDate, credentialScope, sha256Hex(canonicalRequest)].join('\n');
 
   const kDate = hmacSha256(`AWS4${params.secretAccessKey}`, dateStamp);
   const kRegion = hmacSha256(kDate, region);
@@ -356,9 +352,7 @@ export function buildR2SigV4Headers(params: {
  */
 export function createR2OtaStore(config: R2OtaStoreConfig): OtaObjectStore {
   const fetchImpl = config.fetchImpl ?? fetch;
-  const baseEndpoint = (
-    config.endpoint ?? `https://${config.accountId}.r2.cloudflarestorage.com`
-  ).replace(/\/+$/, '');
+  const baseEndpoint = (config.endpoint ?? `https://${config.accountId}.r2.cloudflarestorage.com`).replace(/\/+$/, '');
   const bucket = config.bucket.replace(/^\/+|\/+$/g, '');
 
   const buildUrl = (key: string): URL =>
@@ -516,10 +510,7 @@ export async function publishSignedOtaUpdate(input: PublishOtaInput): Promise<{
       rollout,
       baseId: rollout < 100 ? previousActiveId : null,
     },
-    history: [
-      { at: createdAt, action: `publish:${rollout}%`, id: updateId },
-      ...(prev?.history ?? []),
-    ].slice(0, 50),
+    history: [{ at: createdAt, action: `publish:${rollout}%`, id: updateId }, ...(prev?.history ?? [])].slice(0, 50),
   };
   await input.store.put(pKey, JSON.stringify(nextPointer, null, 2), 'application/json');
 
@@ -587,10 +578,7 @@ export async function rollbackOtaToEmbedded(options: {
       kind: 'embedded',
       directive: { body: directiveBody, signature },
     },
-    history: [
-      { at: createdAt, action: 'rollback:embedded', id: null },
-      ...(prev?.history ?? []),
-    ].slice(0, 50),
+    history: [{ at: createdAt, action: 'rollback:embedded', id: null }, ...(prev?.history ?? [])].slice(0, 50),
   };
   await options.store.put(pKey, JSON.stringify(next, null, 2), 'application/json');
   return next;

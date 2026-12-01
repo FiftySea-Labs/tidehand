@@ -72,9 +72,7 @@ export function buildSherpaCliArgs(params: {
  * Depending on build version, sherpa-onnx emits the JSON result line (`{"text":"..."}`) to `stderr` or `stdout`.
  */
 export function parseSherpaOutput(stdout: string, stderr: string): string {
-  const combinedLines = [...stdout.split(/\r?\n/), ...stderr.split(/\r?\n/)]
-    .map((line) => line.trim())
-    .filter(Boolean);
+  const combinedLines = [...stdout.split(/\r?\n/), ...stderr.split(/\r?\n/)].map((line) => line.trim()).filter(Boolean);
 
   for (let i = combinedLines.length - 1; i >= 0; i--) {
     const line = combinedLines[i]!;
@@ -90,7 +88,10 @@ export function parseSherpaOutput(stdout: string, stderr: string): string {
   }
 
   // Fallback: last non-log stdout line when no JSON object was emitted.
-  const stdoutLines = stdout.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  const stdoutLines = stdout
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
   return stdoutLines[stdoutLines.length - 1] ?? '';
 }
 
@@ -116,20 +117,30 @@ function defaultSherpaRunner(params: {
   };
 
   return new Promise((resolve, reject) => {
-    const child: ChildProcess = execFile(paths.runtimeBin, args, {
-      timeout: 60_000,
-      maxBuffer: 4 * 1024 * 1024,
-      env,
-    }, (error, stdout, stderr) => {
-      if (error) {
-        const errTail = String(stderr || error.message || '').trim().slice(-240);
-        reject(new HostError('DICTATION_LOCAL_INFERENCE_FAILED', { detail: errTail || 'exit-error' }));
-        return;
-      }
-      resolve(parseSherpaOutput(stdout, stderr));
-    });
+    const child: ChildProcess = execFile(
+      paths.runtimeBin,
+      args,
+      {
+        timeout: 60_000,
+        maxBuffer: 4 * 1024 * 1024,
+        env,
+      },
+      (error, stdout, stderr) => {
+        if (error) {
+          const errTail = String(stderr || error.message || '')
+            .trim()
+            .slice(-240);
+          reject(new HostError('DICTATION_LOCAL_INFERENCE_FAILED', { detail: errTail || 'exit-error' }));
+          return;
+        }
+        resolve(parseSherpaOutput(stdout, stderr));
+      },
+    );
     if (signal) {
-      const onAbort = () => { child.kill('SIGTERM'); reject(new HostError('DICTATION_ABORTED')); };
+      const onAbort = () => {
+        child.kill('SIGTERM');
+        reject(new HostError('DICTATION_ABORTED'));
+      };
       signal.addEventListener('abort', onAbort, { once: true });
       child.once('exit', () => signal.removeEventListener('abort', onAbort));
     }

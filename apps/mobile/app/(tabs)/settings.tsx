@@ -184,7 +184,10 @@ export default function SettingsTab() {
       if (res.forwarded > 0) {
         setPushTestFeedback({
           ok: true,
-          text: language === 'zh-CN' ? '测试推送已投递，请留意系统通知横幅。' : 'Test push forwarded. Watch for the notification banner.',
+          text:
+            language === 'zh-CN'
+              ? '测试推送已投递，请留意系统通知横幅。'
+              : 'Test push forwarded. Watch for the notification banner.',
         });
       } else {
         const reason = res.results[0]?.error || res.results[0]?.outcome || 'unforwarded';
@@ -196,7 +199,7 @@ export default function SettingsTab() {
     } catch (err) {
       setPushTestFeedback({
         ok: false,
-        text: err instanceof Error ? err.message : (language === 'zh-CN' ? '测试推送失败' : 'Test push failed'),
+        text: err instanceof Error ? err.message : language === 'zh-CN' ? '测试推送失败' : 'Test push failed',
       });
     } finally {
       setPushTestBusy(false);
@@ -226,7 +229,11 @@ export default function SettingsTab() {
   const allowManageCaps = canManageCapabilitiesOnHost(effectiveAcl, hostCapabilities);
 
   return (
-    <SafeAreaView style={[styles.screen, { backgroundColor: theme.colors.background }]} edges={['top']} testID="settings.screen">
+    <SafeAreaView
+      style={[styles.screen, { backgroundColor: theme.colors.background }]}
+      edges={['top']}
+      testID="settings.screen"
+    >
       <ScrollView
         contentInsetAdjustmentBehavior="automatic"
         contentContainerStyle={{
@@ -239,7 +246,9 @@ export default function SettingsTab() {
           alignSelf: 'center',
         }}
       >
-        <Text style={{ color: theme.colors.text, fontSize: 32, fontWeight: '700', letterSpacing: -0.7, paddingVertical: 4 }}>
+        <Text
+          style={{ color: theme.colors.text, fontSize: 32, fontWeight: '700', letterSpacing: -0.7, paddingVertical: 4 }}
+        >
           {translateMobile(language, 'tabSettings')}
         </Text>
 
@@ -290,47 +299,53 @@ export default function SettingsTab() {
               </Text>
             </View>
           </View>
-          {activeHost ? (() => {
-            const activeEntry = hostPoolEntries.find((e) => e.profile.hostId === activeHost.hostId);
-            const activeLanAddr = activeEntry?.profile.dynamicLanHint ?? activeHost.lanHint;
-            const activeDirectAddr = activeEntry?.profile.activeEndpoint;
-            let relayHostLabel = activeHost.relayUrl;
-            try {
-              relayHostLabel = new URL(activeHost.relayUrl).host || activeHost.relayUrl;
-            } catch {
-              // Keep raw URL when not parseable.
-            }
-            const routeEndpoint = isOnline
-              ? connectionState.route === 'lan'
-                ? (activeDirectAddr ?? activeLanAddr ?? translateMobile(language, 'settingsRouteLan'))
-                : connectionState.route === 'overlay'
-                  ? (activeDirectAddr ??
-                    activeEntry?.profile.overlayHints?.[0] ??
-                    activeHost.overlayHints?.[0] ??
-                    translateMobile(language, 'settingsRouteOverlay'))
-                  : relayHostLabel
-              : translateMobile(language, 'statusHostOffline');
-            return (
-              <View style={{ gap: 6 }}>
-                <View style={styles.cipherRow}>
-                  <Reicon name="lock" color={theme.colors.muted} size={13} boxSize={16} />
-                  <Text style={{ color: theme.colors.muted, fontSize: 12, flex: 1 }} numberOfLines={1}>
-                    Ed25519 + X25519 + AES-256-GCM · {routeEndpoint}
-                  </Text>
-                </View>
-                {hostHealthLine ? (
-                  <Text style={{ color: theme.colors.textSecondary, fontSize: 12 }} numberOfLines={1} testID="settings.hostHealth">
-                    {hostHealthLine}
-                  </Text>
-                ) : null}
-                {isOnline && connectionState.route === 'relay' ? (
-                  <Text style={{ color: theme.colors.muted, fontSize: 11.5, lineHeight: 16 }}>
-                    {translateMobile(language, 'settingsLocalNetworkHint')}
-                  </Text>
-                ) : null}
-              </View>
-            );
-          })() : null}
+          {activeHost
+            ? (() => {
+                const activeEntry = hostPoolEntries.find((e) => e.profile.hostId === activeHost.hostId);
+                const activeLanAddr = activeEntry?.profile.dynamicLanHint ?? activeHost.lanHint;
+                const activeDirectAddr = activeEntry?.profile.activeEndpoint;
+                let relayHostLabel = activeHost.relayUrl;
+                try {
+                  relayHostLabel = new URL(activeHost.relayUrl).host || activeHost.relayUrl;
+                } catch {
+                  // Keep raw URL when not parseable.
+                }
+                const routeEndpoint = isOnline
+                  ? connectionState.route === 'lan'
+                    ? (activeDirectAddr ?? activeLanAddr ?? translateMobile(language, 'settingsRouteLan'))
+                    : connectionState.route === 'overlay'
+                      ? (activeDirectAddr ??
+                        activeEntry?.profile.overlayHints?.[0] ??
+                        activeHost.overlayHints?.[0] ??
+                        translateMobile(language, 'settingsRouteOverlay'))
+                      : relayHostLabel
+                  : translateMobile(language, 'statusHostOffline');
+                return (
+                  <View style={{ gap: 6 }}>
+                    <View style={styles.cipherRow}>
+                      <Reicon name="lock" color={theme.colors.muted} size={13} boxSize={16} />
+                      <Text style={{ color: theme.colors.muted, fontSize: 12, flex: 1 }} numberOfLines={1}>
+                        Ed25519 + X25519 + AES-256-GCM · {routeEndpoint}
+                      </Text>
+                    </View>
+                    {hostHealthLine ? (
+                      <Text
+                        style={{ color: theme.colors.textSecondary, fontSize: 12 }}
+                        numberOfLines={1}
+                        testID="settings.hostHealth"
+                      >
+                        {hostHealthLine}
+                      </Text>
+                    ) : null}
+                    {isOnline && connectionState.route === 'relay' ? (
+                      <Text style={{ color: theme.colors.muted, fontSize: 11.5, lineHeight: 16 }}>
+                        {translateMobile(language, 'settingsLocalNetworkHint')}
+                      </Text>
+                    ) : null}
+                  </View>
+                );
+              })()
+            : null}
         </Pressable>
 
         {/* Host Insights, AI Capabilities & Shared Access Role (Phase 2) */}
@@ -415,56 +430,56 @@ export default function SettingsTab() {
                 </View>
               </View>
               <View style={styles.pills}>
-                {(
-                  [
-                    effectiveAcl?.isOwner
+                {[
+                  effectiveAcl?.isOwner
+                    ? language === 'zh-CN'
+                      ? '完整管理权限'
+                      : 'Full management'
+                    : effectiveAcl?.capabilities?.canCreateDedicatedBot
                       ? language === 'zh-CN'
-                        ? '完整管理权限'
-                        : 'Full management'
-                      : effectiveAcl?.capabilities?.canCreateDedicatedBot
-                        ? language === 'zh-CN'
-                          ? `专属 BOT 额度剩余 ${effectiveAcl.capabilities.remainingDedicatedBotSlots ?? 0}`
-                          : `Dedicated BOT slots: ${effectiveAcl.capabilities.remainingDedicatedBotSlots ?? 0}`
-                        : language === 'zh-CN'
-                          ? '仅限授权 BOT'
-                          : 'Granted BOTs only',
-                    effectiveAcl?.capabilities?.canApproveTools === 'full'
+                        ? `专属 BOT 额度剩余 ${effectiveAcl.capabilities.remainingDedicatedBotSlots ?? 0}`
+                        : `Dedicated BOT slots: ${effectiveAcl.capabilities.remainingDedicatedBotSlots ?? 0}`
+                      : language === 'zh-CN'
+                        ? '仅限授权 BOT'
+                        : 'Granted BOTs only',
+                  effectiveAcl?.capabilities?.canApproveTools === 'full'
+                    ? language === 'zh-CN'
+                      ? '可审批工具'
+                      : 'Tool approvals'
+                    : effectiveAcl?.capabilities?.canApproveTools === 'low_risk_only'
                       ? language === 'zh-CN'
-                        ? '可审批工具'
-                        : 'Tool approvals'
-                      : effectiveAcl?.capabilities?.canApproveTools === 'low_risk_only'
-                        ? language === 'zh-CN'
-                          ? '低风险自审批'
-                          : 'Low-risk approvals'
-                        : language === 'zh-CN'
-                          ? '审批委托主机主人'
-                          : 'Approvals delegated to owner',
-                    effectiveAcl?.capabilities?.workspaceBrowseAndDiff
+                        ? '低风险自审批'
+                        : 'Low-risk approvals'
+                      : language === 'zh-CN'
+                        ? '审批委托主机主人'
+                        : 'Approvals delegated to owner',
+                  effectiveAcl?.capabilities?.workspaceBrowseAndDiff
+                    ? language === 'zh-CN'
+                      ? '可浏览工作区'
+                      : 'Workspace browse'
+                    : null,
+                  effectiveAcl?.capabilities?.memoryAccess === 'full'
+                    ? language === 'zh-CN'
+                      ? '记忆可读写'
+                      : 'Full memory'
+                    : effectiveAcl?.capabilities?.memoryAccess === 'dedicated_only'
                       ? language === 'zh-CN'
-                        ? '可浏览工作区'
-                        : 'Workspace browse'
+                        ? '仅专属 BOT 记忆'
+                        : 'Dedicated memory'
                       : null,
-                    effectiveAcl?.capabilities?.memoryAccess === 'full'
-                      ? language === 'zh-CN'
-                        ? '记忆可读写'
-                        : 'Full memory'
-                      : effectiveAcl?.capabilities?.memoryAccess === 'dedicated_only'
-                        ? language === 'zh-CN'
-                          ? '仅专属 BOT 记忆'
-                          : 'Dedicated memory'
-                        : null,
-                  ].filter((x): x is string => Boolean(x))
-                ).map((pill) => (
-                  <View
-                    key={pill}
-                    style={[
-                      styles.sizePill,
-                      { backgroundColor: theme.colors.quiet, borderColor: 'transparent', paddingVertical: 5 },
-                    ]}
-                  >
-                    <Text style={{ color: theme.colors.textSecondary, fontSize: 12 }}>{pill}</Text>
-                  </View>
-                ))}
+                ]
+                  .filter((x): x is string => Boolean(x))
+                  .map((pill) => (
+                    <View
+                      key={pill}
+                      style={[
+                        styles.sizePill,
+                        { backgroundColor: theme.colors.quiet, borderColor: 'transparent', paddingVertical: 5 },
+                      ]}
+                    >
+                      <Text style={{ color: theme.colors.textSecondary, fontSize: 12 }}>{pill}</Text>
+                    </View>
+                  ))}
               </View>
               <Text style={{ color: theme.colors.muted, fontSize: 11.5, lineHeight: 16 }}>
                 {language === 'zh-CN'
@@ -549,10 +564,7 @@ export default function SettingsTab() {
                     ]}
                   >
                     <View
-                      style={[
-                        styles.dualSwatch,
-                        { backgroundColor: variant.background, borderColor: variant.border },
-                      ]}
+                      style={[styles.dualSwatch, { backgroundColor: variant.background, borderColor: variant.border }]}
                     >
                       <View style={[styles.swatchDot, { backgroundColor: defaultAcc }]} />
                     </View>
@@ -657,7 +669,9 @@ export default function SettingsTab() {
               </View>
               {appIconState.pendingRestartHint ? (
                 <Text style={{ color: theme.colors.muted, fontSize: 11.5 }}>
-                  {language === 'zh-CN' ? '返回主屏幕后自动切换新图标。' : 'Applies when you return to the home screen.'}
+                  {language === 'zh-CN'
+                    ? '返回主屏幕后自动切换新图标。'
+                    : 'Applies when you return to the home screen.'}
                 </Text>
               ) : null}
               {appIconState.error ? (
@@ -807,7 +821,14 @@ export default function SettingsTab() {
             { backgroundColor: theme.colors.surface, borderColor: theme.colors.border, overflow: 'hidden' },
           ]}
         >
-          <View style={{ padding: 18, gap: 10, borderBottomColor: theme.colors.border, borderBottomWidth: StyleSheet.hairlineWidth }}>
+          <View
+            style={{
+              padding: 18,
+              gap: 10,
+              borderBottomColor: theme.colors.border,
+              borderBottomWidth: StyleSheet.hairlineWidth,
+            }}
+          >
             <View style={styles.settingRowLeft}>
               <Reicon name="lock" color={theme.colors.textSecondary} size={17} />
               <View style={{ flex: 1 }}>
@@ -860,9 +881,18 @@ export default function SettingsTab() {
             </View>
           </View>
 
-          <View style={[styles.settingRow, { borderBottomColor: theme.colors.border, borderBottomWidth: StyleSheet.hairlineWidth }]}>
+          <View
+            style={[
+              styles.settingRow,
+              { borderBottomColor: theme.colors.border, borderBottomWidth: StyleSheet.hairlineWidth },
+            ]}
+          >
             <View style={styles.settingRowLeft}>
-              <Reicon name="shieldCheck" color={pushStatus?.registered ? theme.colors.successFg : theme.colors.muted} size={17} />
+              <Reicon
+                name="shieldCheck"
+                color={pushStatus?.registered ? theme.colors.successFg : theme.colors.muted}
+                size={17}
+              />
               <View style={{ flex: 1 }}>
                 <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
                   {translateMobile(language, 'pushSectionTitle')}
@@ -906,8 +936,12 @@ export default function SettingsTab() {
                 >
                   <Text style={{ color: theme.colors.accent, fontSize: 12.5, fontWeight: '600' }}>
                     {pushTestBusy
-                      ? (language === 'zh-CN' ? '发送中…' : 'Sending…')
-                      : (language === 'zh-CN' ? '测试推送' : 'Test push')}
+                      ? language === 'zh-CN'
+                        ? '发送中…'
+                        : 'Sending…'
+                      : language === 'zh-CN'
+                        ? '测试推送'
+                        : 'Test push'}
                   </Text>
                 </Pressable>
               </View>
@@ -945,7 +979,16 @@ export default function SettingsTab() {
                   );
                 })}
               </View>
-              <Text style={{ color: pushTestFeedback ? (pushTestFeedback.ok ? theme.colors.successFg : theme.colors.dangerFg) : theme.colors.muted, fontSize: 12 }}>
+              <Text
+                style={{
+                  color: pushTestFeedback
+                    ? pushTestFeedback.ok
+                      ? theme.colors.successFg
+                      : theme.colors.dangerFg
+                    : theme.colors.muted,
+                  fontSize: 12,
+                }}
+              >
                 {pushTestFeedback
                   ? pushTestFeedback.text
                   : language === 'zh-CN'
@@ -1024,7 +1067,12 @@ export default function SettingsTab() {
           </Pressable>
 
           {showAuditPreview ? (
-            <View style={[styles.auditBox, { backgroundColor: theme.colors.quiet, borderTopColor: theme.colors.border, gap: 6 }]}>
+            <View
+              style={[
+                styles.auditBox,
+                { backgroundColor: theme.colors.quiet, borderTopColor: theme.colors.border, gap: 6 },
+              ]}
+            >
               <Text style={{ color: theme.colors.textSecondary, fontSize: 12, lineHeight: 18 }}>
                 {language === 'zh-CN'
                   ? `• 本机客户端：${clientBuildLabel}${updateSnapshot.currentUpdateId && !updateSnapshot.isEmbeddedLaunch ? ` · ${otaTagLabel}` : ''}\n• 远端宿主：${activeHost ? `${activeHost.hostName}${remoteHostBuildLabel ? ` · ${remoteHostBuildLabel}` : ''}` : '未配对'}\n• 身份角色：${getAclRoleLabel(effectiveAcl, language)}\n• 当前链路：${isOnline ? (connectionState.route === 'lan' ? '局域网直连 (LAN)' : connectionState.route === 'overlay' ? '虚拟内网直连 (Overlay)' : '端到端加密中继 (Relay)') : connectionState.kind}\n• 主机指纹：${activeHost?.hostPubKey ? `${activeHost.hostPubKey.slice(0, 14)}…` : '未配对'}\n• 本机设备 ID：${activeHost?.deviceId ?? '未分配'}\n• 完整操作审计请在 Mac「设置 → 远程与手机」查看`
@@ -1105,9 +1153,7 @@ export default function SettingsTab() {
                 </Pressable>
               </View>
               {diagNotice ? (
-                <Text style={{ color: theme.colors.successFg, fontSize: 11.5, fontWeight: '600' }}>
-                  {diagNotice}
-                </Text>
+                <Text style={{ color: theme.colors.successFg, fontSize: 11.5, fontWeight: '600' }}>{diagNotice}</Text>
               ) : null}
             </View>
           ) : null}
@@ -1182,7 +1228,9 @@ export default function SettingsTab() {
               style={[
                 styles.badge,
                 {
-                  backgroundColor: updateSnapshot.preferences.autoOtaEnabled ? theme.colors.selected : theme.colors.quiet,
+                  backgroundColor: updateSnapshot.preferences.autoOtaEnabled
+                    ? theme.colors.selected
+                    : theme.colors.quiet,
                   borderRadius: theme.radius.pill,
                 },
               ]}
@@ -1195,8 +1243,12 @@ export default function SettingsTab() {
                 }}
               >
                 {updateSnapshot.preferences.autoOtaEnabled
-                  ? (language === 'zh-CN' ? '已开启' : 'On')
-                  : (language === 'zh-CN' ? '已关闭' : 'Off')}
+                  ? language === 'zh-CN'
+                    ? '已开启'
+                    : 'On'
+                  : language === 'zh-CN'
+                    ? '已关闭'
+                    : 'Off'}
               </Text>
             </View>
           </Pressable>
@@ -1314,7 +1366,12 @@ export default function SettingsTab() {
             {translateMobile(language, 'settingsLanguage')}
           </Text>
           <View style={styles.pills}>
-            {([['zh-CN', '简体中文（搭把手）'], ['en', 'English (TideHand)']] as const).map(([code, label]) => {
+            {(
+              [
+                ['zh-CN', '简体中文（搭把手）'],
+                ['en', 'English (TideHand)'],
+              ] as const
+            ).map(([code, label]) => {
               const active = language === code;
               return (
                 <Pressable

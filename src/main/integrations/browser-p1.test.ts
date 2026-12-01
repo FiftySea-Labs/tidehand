@@ -14,16 +14,31 @@ import { detectLocalChromiumBinary, validateBrowserUrl } from './browser';
 function createMemorySecrets(): DomainSecrets {
   const secretBox = new Map<string, string>();
   return {
-    async get(key) { return secretBox.get(key); },
-    async set(key, value) { secretBox.set(key, value); },
-    async remove(key) { secretBox.delete(key); },
+    async get(key) {
+      return secretBox.get(key);
+    },
+    async set(key, value) {
+      secretBox.set(key, value);
+    },
+    async remove(key) {
+      secretBox.delete(key);
+    },
   };
 }
 
 test('validateBrowserUrl blocks non-HTTP schemes and enforces allowedDomains', () => {
-  throws(() => validateBrowserUrl('file:///etc/passwd', []), (err) => err instanceof HostError && err.code === 'BROWSER_URL_BLOCKED');
-  throws(() => validateBrowserUrl('javascript:alert(1)', []), (err) => err instanceof HostError && err.code === 'BROWSER_URL_BLOCKED');
-  throws(() => validateBrowserUrl('https://evil.example.com', ['github.com']), (err) => err instanceof HostError && err.code === 'BROWSER_DOMAIN_BLOCKED');
+  throws(
+    () => validateBrowserUrl('file:///etc/passwd', []),
+    (err) => err instanceof HostError && err.code === 'BROWSER_URL_BLOCKED',
+  );
+  throws(
+    () => validateBrowserUrl('javascript:alert(1)', []),
+    (err) => err instanceof HostError && err.code === 'BROWSER_URL_BLOCKED',
+  );
+  throws(
+    () => validateBrowserUrl('https://evil.example.com', ['github.com']),
+    (err) => err instanceof HostError && err.code === 'BROWSER_DOMAIN_BLOCKED',
+  );
   equal(validateBrowserUrl('https://api.github.com/repos', ['github.com']), 'https://api.github.com/repos');
   equal(validateBrowserUrl('http://127.0.0.1:8080/page', ['127.0.0.1']), 'http://127.0.0.1:8080/page');
 });
@@ -77,7 +92,9 @@ test('Controlled local browser end-to-end: bind/unbind, snapshot password redact
     },
   });
 
-  let runAction: ((callTool: (id: string, name: string, input: Data) => Promise<unknown>, tools: string[]) => Promise<string>) | undefined;
+  let runAction:
+    | ((callTool: (id: string, name: string, input: Data) => Promise<unknown>, tools: string[]) => Promise<string>)
+    | undefined;
   const models: Models = {
     handlers: {},
     async execute(execution) {
@@ -108,17 +125,17 @@ test('Controlled local browser end-to-end: bind/unbind, snapshot password redact
 
     runAction = async (callTool, tools) => {
       exposedTools = tools;
-      const nav = await callTool('b1', 'browser_navigate', { url: pageUrl }) as Data;
+      const nav = (await callTool('b1', 'browser_navigate', { url: pageUrl })) as Data;
       equal(nav.title, 'TideHand Browser Test');
 
-      snapshotData = await callTool('b2', 'browser_snapshot', {}) as Data;
+      snapshotData = (await callTool('b2', 'browser_snapshot', {})) as Data;
       await callTool('b3', 'browser_type', { selector: '#query', text: 'hello tidehand' });
       await callTool('b4', 'browser_click', { selector: '#go' });
 
-      const afterClick = await callTool('b5', 'browser_snapshot', {}) as Data;
+      const afterClick = (await callTool('b5', 'browser_snapshot', {})) as Data;
       match(String(afterClick.text), /Submitted: hello tidehand/);
 
-      const shot = await callTool('b6', 'browser_screenshot', {}) as Data;
+      const shot = (await callTool('b6', 'browser_screenshot', {})) as Data;
       screenshotPath = String(shot.path);
       return 'workflow complete';
     };

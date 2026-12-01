@@ -5,8 +5,10 @@ import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { _electron as electron } from 'playwright';
 
-const executable = resolve(process.env.TIDEHAND_APP_EXECUTABLE ?? 'out/TideHand-darwin-arm64/TideHand.app/Contents/MacOS/TideHand');
-const evidence = process.env.TIDEHAND_EVIDENCE ?? await mkdtemp(join(tmpdir(), 'tidehand-batch-b-evidence-'));
+const executable = resolve(
+  process.env.TIDEHAND_APP_EXECUTABLE ?? 'out/TideHand-darwin-arm64/TideHand.app/Contents/MacOS/TideHand',
+);
+const evidence = process.env.TIDEHAND_EVIDENCE ?? (await mkdtemp(join(tmpdir(), 'tidehand-batch-b-evidence-')));
 const profile = await mkdtemp(join(tmpdir(), 'tidehand-batch-b-profile-'));
 await mkdir(evidence, { recursive: true });
 
@@ -22,7 +24,7 @@ try {
   });
   const page = await desktop.firstWindow();
   page.setDefaultTimeout(15_000);
-  page.on('pageerror', err => errors.push(err.message));
+  page.on('pageerror', (err) => errors.push(err.message));
   await page.waitForFunction(() => !!window.tidehand?.invoke);
 
   const invoke = async (action, input = {}) => {
@@ -30,13 +32,17 @@ try {
     assert.equal(res.ok, true, `${action}: ${JSON.stringify(res)}`);
     return res.value;
   };
-  const go = async (path) => page.evaluate((p) => { location.hash = '/' + p; }, path);
-  const setLanguage = async (language) => page.evaluate((lang) => {
-    const existing = JSON.parse(localStorage.getItem('tidehand.preferences') || '{}');
-    localStorage.setItem('tidehand.preferences', JSON.stringify({ ...existing, language: lang }));
-    document.documentElement.lang = lang;
-    window.tidehand.setPresentation(lang, existing.theme || 'light');
-  }, language);
+  const go = async (path) =>
+    page.evaluate((p) => {
+      location.hash = '/' + p;
+    }, path);
+  const setLanguage = async (language) =>
+    page.evaluate((lang) => {
+      const existing = JSON.parse(localStorage.getItem('tidehand.preferences') || '{}');
+      localStorage.setItem('tidehand.preferences', JSON.stringify({ ...existing, language: lang }));
+      document.documentElement.lang = lang;
+      window.tidehand.setPresentation(lang, existing.theme || 'light');
+    }, language);
   const setThemeMode = async (mode) => {
     await invoke('appearance.update', { mode });
     const target = mode === 'dark' ? 'dark' : 'light';
@@ -144,7 +150,11 @@ try {
   const db = new DatabaseSync(join(profile, 'workspace', 'workspace.sqlite'));
   const now = Date.now();
   const putRecord = (scope, id, body) => {
-    db.prepare('INSERT OR REPLACE INTO records (scope, id, body) VALUES (?, ?, ?)').run(scope, id, JSON.stringify(body));
+    db.prepare('INSERT OR REPLACE INTO records (scope, id, body) VALUES (?, ?, ?)').run(
+      scope,
+      id,
+      JSON.stringify(body),
+    );
   };
   const userMsg = {
     id: 'msg-b-u1',
@@ -216,7 +226,11 @@ try {
   assert.equal(await artifactFrame.locator('#clicks').textContent(), '1');
 
   // Toggle the SVG code fence from Code -> Preview
-  const svgPreviewBtn = page.locator('.artifact-card').filter({ hasText: 'SVG' }).locator('.artifact-mode-group button').first();
+  const svgPreviewBtn = page
+    .locator('.artifact-card')
+    .filter({ hasText: 'SVG' })
+    .locator('.artifact-mode-group button')
+    .first();
   await svgPreviewBtn.click();
   await page.waitForFunction(() => document.querySelectorAll('.artifact-iframe').length >= 2);
   await shot('01-html-sandbox-light.png', [1320, 860]);
@@ -260,7 +274,7 @@ try {
     ctx.font = '600 20px -apple-system, sans-serif';
     ctx.fillText('Confirm Order', 662, 455);
 
-    const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
+    const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
     const file = new File([blob], 'checkout.png', { type: 'image/png' });
     const dt = new DataTransfer();
     dt.items.add(file);
@@ -287,7 +301,7 @@ try {
   // Draw 2: Amber rectangle around price
   await page.locator('.annotator-tool-btn', { hasText: '框选' }).click();
   await page.locator('.annotator-color-dot.is-swatch-amber').click();
-  await page.mouse.move(svgBox.x + svgBox.width * 0.09, svgBox.y + svgBox.height * 0.30);
+  await page.mouse.move(svgBox.x + svgBox.width * 0.09, svgBox.y + svgBox.height * 0.3);
   await page.mouse.down();
   await page.mouse.move(svgBox.x + svgBox.width * 0.38, svgBox.y + svgBox.height * 0.44, { steps: 6 });
   await page.mouse.up();
@@ -295,7 +309,7 @@ try {
   // Draw 3: Cobalt arrow pointing to Confirm Order CTA
   await page.locator('.annotator-tool-btn', { hasText: '箭头' }).click();
   await page.locator('.annotator-color-dot.is-swatch-cobalt').click();
-  await page.mouse.move(svgBox.x + svgBox.width * 0.50, svgBox.y + svgBox.height * 0.58);
+  await page.mouse.move(svgBox.x + svgBox.width * 0.5, svgBox.y + svgBox.height * 0.58);
   await page.mouse.down();
   await page.mouse.move(svgBox.x + svgBox.width * 0.66, svgBox.y + svgBox.height * 0.72, { steps: 6 });
   await page.mouse.up();
@@ -321,14 +335,22 @@ try {
   // Send message to trigger atomic Canvas burn-in -> checkout-annotated.png + persisted annotationSummary
   await page.locator('.live-composer textarea').fill('请按截图上的 4 处标注优化排版');
   await page.locator('.send-button').click();
-  await page.waitForFunction(() => {
-    const chips = [...document.querySelectorAll('.message-attachments .attachment-chip-name')];
-    return chips.some(el => (el.textContent || '').includes('checkout-annotated.png'));
-  }, null, { timeout: 10_000 });
+  await page.waitForFunction(
+    () => {
+      const chips = [...document.querySelectorAll('.message-attachments .attachment-chip-name')];
+      return chips.some((el) => (el.textContent || '').includes('checkout-annotated.png'));
+    },
+    null,
+    { timeout: 10_000 },
+  );
 
   // Switch to Dark Mode and open the burned-in annotated image in lightbox to visually inspect burn-in output
   await setThemeMode('dark');
-  await page.locator('.message-attachments .attachment-chip').filter({ hasText: 'checkout-annotated.png' }).first().click();
+  await page
+    .locator('.message-attachments .attachment-chip')
+    .filter({ hasText: 'checkout-annotated.png' })
+    .first()
+    .click();
   await page.waitForSelector('.attachment-lightbox-img', { timeout: 10_000 });
   await shot('04-annotated-burned-dark.png', [1320, 860]);
 

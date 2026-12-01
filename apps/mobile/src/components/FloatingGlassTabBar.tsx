@@ -19,7 +19,11 @@ const ROUTE_ICONS: Record<string, ReiconName> = {
  * Floating iOS 26+ Liquid Glass capsule tab bar (Scheme B).
  * Uses native `UIGlassEffect` backdrop, Reanimated spring pill indicator, and Reicon stroke icons.
  */
-export const FloatingGlassTabBar = React.memo(function FloatingGlassTabBar({ state, descriptors, navigation }: BottomTabBarProps) {
+export const FloatingGlassTabBar = React.memo(function FloatingGlassTabBar({
+  state,
+  descriptors,
+  navigation,
+}: BottomTabBarProps) {
   const { theme } = useMobileTheme();
   const insets = useSafeAreaInsets();
   const [innerWidth, setInnerWidth] = useState(0);

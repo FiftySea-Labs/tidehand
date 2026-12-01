@@ -134,10 +134,11 @@ export async function startHeadlessServer(options: HeadlessServerOptions = {}): 
         ? Number(process.env.TIDEHAND_SERVER_PORT)
         : 49218;
   const trustProxy =
-    options.trustProxy ??
-    (process.env.TIDEHAND_TRUST_PROXY === '1' || process.env.TIDEHAND_TRUST_PROXY === 'true');
+    options.trustProxy ?? (process.env.TIDEHAND_TRUST_PROXY === '1' || process.env.TIDEHAND_TRUST_PROXY === 'true');
   const envTrustedProxies = process.env.TIDEHAND_TRUSTED_PROXIES?.trim()
-    ? process.env.TIDEHAND_TRUSTED_PROXIES.split(',').map((s) => s.trim()).filter(Boolean)
+    ? process.env.TIDEHAND_TRUSTED_PROXIES.split(',')
+        .map((s) => s.trim())
+        .filter(Boolean)
     : undefined;
   const trustedProxyCidrs = options.trustedProxyCidrs ?? envTrustedProxies;
   const appVersion = options.appVersion ?? process.env.npm_package_version ?? '0.1.0';
@@ -207,8 +208,7 @@ export async function startHeadlessServer(options: HeadlessServerOptions = {}): 
   }
 
   const explicitRelayUrl = options.relayUrl?.trim() || process.env.TIDEHAND_RELAY_URL?.trim();
-  const explicitRelayModeRaw =
-    options.relayMode ?? (process.env.TIDEHAND_RELAY_MODE?.trim() || undefined);
+  const explicitRelayModeRaw = options.relayMode ?? (process.env.TIDEHAND_RELAY_MODE?.trim() || undefined);
   const explicitRelayMode: RelayMode | undefined =
     explicitRelayModeRaw === 'lan_only' || explicitRelayModeRaw === 'custom' || explicitRelayModeRaw === 'default'
       ? explicitRelayModeRaw
@@ -218,8 +218,7 @@ export async function startHeadlessServer(options: HeadlessServerOptions = {}): 
     throw new HostError('INVALID_INPUT', { field: 'relayMode' });
   }
 
-  const explicitPushModeRaw =
-    options.pushMode ?? (process.env.TIDEHAND_PUSH_MODE?.trim() || undefined);
+  const explicitPushModeRaw = options.pushMode ?? (process.env.TIDEHAND_PUSH_MODE?.trim() || undefined);
   const explicitPushMode: PushDeliveryMode | undefined =
     explicitPushModeRaw === 'auto' ||
     explicitPushModeRaw === 'official_blind_proxy' ||
@@ -248,13 +247,9 @@ export async function startHeadlessServer(options: HeadlessServerOptions = {}): 
     }
 
     if (explicitPushMode) {
-      unwrapHostResponse(
-        await coreHost.invoke('remote.setPushDeliveryMode', { pushDeliveryMode: explicitPushMode }),
-      );
+      unwrapHostResponse(await coreHost.invoke('remote.setPushDeliveryMode', { pushDeliveryMode: explicitPushMode }));
     } else if (!hasPersistedRemoteSettings) {
-      unwrapHostResponse(
-        await coreHost.invoke('remote.setPushDeliveryMode', { pushDeliveryMode: 'disabled' }),
-      );
+      unwrapHostResponse(await coreHost.invoke('remote.setPushDeliveryMode', { pushDeliveryMode: 'disabled' }));
     }
 
     const effectiveRelayMode: RelayMode | undefined =
@@ -286,7 +281,10 @@ export async function startHeadlessServer(options: HeadlessServerOptions = {}): 
     const bots = coreHost.store.list('bots');
     const modelRes = await coreHost.invoke('models.list', {});
     const connections =
-      modelRes.ok && modelRes.value && typeof modelRes.value === 'object' && Array.isArray((modelRes.value as Data).connections)
+      modelRes.ok &&
+      modelRes.value &&
+      typeof modelRes.value === 'object' &&
+      Array.isArray((modelRes.value as Data).connections)
         ? ((modelRes.value as Data).connections as unknown[])
         : [];
     return {
@@ -339,7 +337,8 @@ export async function startHeadlessServer(options: HeadlessServerOptions = {}): 
       revokeDevice: async (input) => unwrapHostResponse(await coreHost.invoke('remote.revokeDevice', input)),
       listModels: async () => unwrapHostResponse(await coreHost.invoke('models.list', {})),
       addApiKeyModel: async (input) => {
-        const rawPresetId = typeof input.presetId === 'string' && input.presetId.trim() ? input.presetId.trim() : undefined;
+        const rawPresetId =
+          typeof input.presetId === 'string' && input.presetId.trim() ? input.presetId.trim() : undefined;
         const presetAliasMap: Record<string, string> = {
           openai: 'openai-api',
           anthropic: 'anthropic-api',
@@ -349,13 +348,8 @@ export async function startHeadlessServer(options: HeadlessServerOptions = {}): 
         const preset = resolvedPresetId ? providerPreset(resolvedPresetId) : undefined;
         const apiKey = typeof input.apiKey === 'string' ? input.apiKey.trim() : '';
         if (!apiKey) throw new HostError('INVALID_INPUT', { field: 'apiKey' });
-        const name =
-          (typeof input.name === 'string' && input.name.trim()) ||
-          preset?.name ||
-          'API Provider';
-        const baseUrl =
-          (typeof input.baseUrl === 'string' && input.baseUrl.trim()) ||
-          preset?.baseUrl;
+        const name = (typeof input.name === 'string' && input.name.trim()) || preset?.name || 'API Provider';
+        const baseUrl = (typeof input.baseUrl === 'string' && input.baseUrl.trim()) || preset?.baseUrl;
         const protocol =
           typeof input.protocol === 'string' && input.protocol.trim()
             ? modelProtocol(input.protocol.trim())

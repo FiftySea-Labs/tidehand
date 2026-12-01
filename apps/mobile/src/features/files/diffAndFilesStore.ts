@@ -333,10 +333,7 @@ export async function applyRemoteTurnChangeAction(
   return client.invoke('turnChanges.applyAction', params);
 }
 
-export async function listRemoteRunArtifacts(
-  client: RemoteRpcClient,
-  runId: string,
-): Promise<MobileArtifactRecord[]> {
+export async function listRemoteRunArtifacts(client: RemoteRpcClient, runId: string): Promise<MobileArtifactRecord[]> {
   const res = await client.invoke<MobileArtifactRecord[]>('artifacts.list', { runId });
   return Array.isArray(res) ? res : [];
 }

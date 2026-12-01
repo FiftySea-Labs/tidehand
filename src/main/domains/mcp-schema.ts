@@ -31,17 +31,16 @@ const ROOT_OBJECT_HINT_KEYS = new Set([
   'description',
 ]);
 
-function inspectSchemaBounds(
-  value: unknown,
-  depth: number,
-  state: { nodes: number },
-  toolName: string,
-): void {
+function inspectSchemaBounds(value: unknown, depth: number, state: { nodes: number }, toolName: string): void {
   if (depth > MAX_TOOL_SCHEMA_DEPTH) {
     throw new HostError('MCP_INVALID_SCHEMA', { toolName, reason: 'schema_too_deep', maxDepth: MAX_TOOL_SCHEMA_DEPTH });
   }
   if (++state.nodes > MAX_TOOL_SCHEMA_NODES) {
-    throw new HostError('MCP_INVALID_SCHEMA', { toolName, reason: 'schema_too_complex', maxNodes: MAX_TOOL_SCHEMA_NODES });
+    throw new HostError('MCP_INVALID_SCHEMA', {
+      toolName,
+      reason: 'schema_too_complex',
+      maxNodes: MAX_TOOL_SCHEMA_NODES,
+    });
   }
   if (Array.isArray(value)) {
     for (const item of value) inspectSchemaBounds(item, depth + 1, state, toolName);
@@ -309,12 +308,16 @@ function validateNode(
         }
       }
     }
-    const props = schema.properties && typeof schema.properties === 'object' && !Array.isArray(schema.properties)
-      ? schema.properties as Data
-      : undefined;
-    const patternProps = schema.patternProperties && typeof schema.patternProperties === 'object' && !Array.isArray(schema.patternProperties)
-      ? Object.entries(schema.patternProperties as Data)
-      : undefined;
+    const props =
+      schema.properties && typeof schema.properties === 'object' && !Array.isArray(schema.properties)
+        ? (schema.properties as Data)
+        : undefined;
+    const patternProps =
+      schema.patternProperties &&
+      typeof schema.patternProperties === 'object' &&
+      !Array.isArray(schema.patternProperties)
+        ? Object.entries(schema.patternProperties as Data)
+        : undefined;
 
     for (const [key, item] of Object.entries(input)) {
       const nextPath = childPath(path, key);
@@ -339,7 +342,8 @@ function validateNode(
         }
       }
       if (!matchedProperty && schema.additionalProperties !== undefined) {
-        if (!validateNode(item, schema.additionalProperties, root, depth + 1, activeRefs, nextPath, tracker)) return false;
+        if (!validateNode(item, schema.additionalProperties, root, depth + 1, activeRefs, nextPath, tracker))
+          return false;
       }
     }
   }
@@ -366,18 +370,21 @@ function validateNode(
     const prefixItems = Array.isArray(schema.prefixItems) ? schema.prefixItems : undefined;
     if (prefixItems) {
       for (let i = 0; i < Math.min(value.length, prefixItems.length); i++) {
-        if (!validateNode(value[i], prefixItems[i], root, depth + 1, activeRefs, `${path}[${i}]`, tracker)) return false;
+        if (!validateNode(value[i], prefixItems[i], root, depth + 1, activeRefs, `${path}[${i}]`, tracker))
+          return false;
       }
     }
     if (schema.items !== undefined) {
       if (Array.isArray(schema.items)) {
         for (let i = 0; i < Math.min(value.length, schema.items.length); i++) {
-          if (!validateNode(value[i], schema.items[i], root, depth + 1, activeRefs, `${path}[${i}]`, tracker)) return false;
+          if (!validateNode(value[i], schema.items[i], root, depth + 1, activeRefs, `${path}[${i}]`, tracker))
+            return false;
         }
       } else {
         const startIndex = prefixItems ? prefixItems.length : 0;
         for (let i = startIndex; i < value.length; i++) {
-          if (!validateNode(value[i], schema.items, root, depth + 1, activeRefs, `${path}[${i}]`, tracker)) return false;
+          if (!validateNode(value[i], schema.items, root, depth + 1, activeRefs, `${path}[${i}]`, tracker))
+            return false;
         }
       }
     }
@@ -441,8 +448,9 @@ export function validateToolArguments(value: unknown, shape: unknown): void {
   const root = shape as Data;
   const tracker: ValidationFailure = { path: '', reason: '' };
   if (!validateNode(input, root, root, 0, new Set(), '', tracker)) {
-    throw new HostError('MCP_INVALID_TOOL_INPUT', tracker.reason
-      ? { field: tracker.path || 'arguments', reason: tracker.reason }
-      : undefined);
+    throw new HostError(
+      'MCP_INVALID_TOOL_INPUT',
+      tracker.reason ? { field: tracker.path || 'arguments', reason: tracker.reason } : undefined,
+    );
   }
 }

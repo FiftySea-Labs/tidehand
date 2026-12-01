@@ -48,7 +48,8 @@ export function parseNotificationResponseAction(
   const actionId = typeof response?.actionIdentifier === 'string' ? response.actionIdentifier : DEFAULT_TAP_ACTION;
   const hostId = typeof data.hostId === 'string' && data.hostId.trim() ? data.hostId.trim() : undefined;
   const deepLink = typeof data.deepLink === 'string' && data.deepLink.trim() ? data.deepLink.trim() : undefined;
-  const attentionId = typeof data.attentionId === 'string' && data.attentionId.trim() ? data.attentionId.trim() : undefined;
+  const attentionId =
+    typeof data.attentionId === 'string' && data.attentionId.trim() ? data.attentionId.trim() : undefined;
   const requiresUnlock = data.requiresUnlock === true;
 
   if (actionId === ACTION_ALLOW_ONCE || actionId === ACTION_DENY) {
@@ -84,9 +85,9 @@ interface OptionalNotificationsRuntime {
       options?: { opensAppToForeground?: boolean; isDestructive?: boolean; isAuthenticationRequired?: boolean };
     }>,
   ) => Promise<unknown>;
-  addNotificationResponseReceivedListener?: (
-    listener: (response: NotificationResponseLike) => void,
-  ) => { remove: () => void };
+  addNotificationResponseReceivedListener?: (listener: (response: NotificationResponseLike) => void) => {
+    remove: () => void;
+  };
   getLastNotificationResponseAsync?: () => Promise<NotificationResponseLike | null>;
   scheduleNotificationAsync?: (input: {
     content: { title?: string; body?: string; data?: Record<string, unknown> };
@@ -148,9 +149,7 @@ export async function registerNotificationCategories(language: 'en' | 'zh-CN' = 
 /**
  * Attaches live + cold-start OS notification response listeners safely.
  */
-export function startNotificationResponseListener(
-  onAction: (action: ParsedNotificationAction) => void,
-): () => void {
+export function startNotificationResponseListener(onAction: (action: ParsedNotificationAction) => void): () => void {
   const mod = loadNotificationsRuntime();
   if (!mod?.addNotificationResponseReceivedListener) return () => {};
   const seen = new Set<string>();
@@ -164,7 +163,10 @@ export function startNotificationResponseListener(
   };
 
   const sub = mod.addNotificationResponseReceivedListener(dispatch);
-  void mod.getLastNotificationResponseAsync?.().then(dispatch).catch(() => {});
+  void mod
+    .getLastNotificationResponseAsync?.()
+    .then(dispatch)
+    .catch(() => {});
   return () => sub?.remove?.();
 }
 

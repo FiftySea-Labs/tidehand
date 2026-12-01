@@ -48,7 +48,9 @@ try {
   await page.screenshot({ path: join(evidenceDir, '01-crash-banner.png') });
 
   // Switch to Chinese & navigate to Settings -> General.
-  await page.evaluate(() => { location.hash = '#/settings/general'; });
+  await page.evaluate(() => {
+    location.hash = '#/settings/general';
+  });
   await page.getByRole('button', { name: '简体中文', exact: true }).click();
   await page.getByText('后台运行与启动').waitFor({ timeout: 5_000 });
   await page.getByText('软件更新').waitFor({ timeout: 5_000 });
@@ -86,7 +88,9 @@ try {
   if (!darkRes.ok) {
     await page.evaluate(() => window.tidehand.invoke('appearance.update', { mode: 'dark' }));
   }
-  await page.evaluate(() => { location.hash = '#/settings/general'; });
+  await page.evaluate(() => {
+    location.hash = '#/settings/general';
+  });
   await page.getByText('后台运行与启动').waitFor({ timeout: 5_000 });
   await page.waitForTimeout(300);
   await page.screenshot({ path: join(evidenceDir, '04-settings-general-zh-dark.png') });

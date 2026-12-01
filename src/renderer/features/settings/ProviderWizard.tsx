@@ -43,9 +43,11 @@ export function ProviderWizard(props: { onClose: () => void }) {
   const guidance = createHostQuery<CloudGuidanceInfo>('models.cloudGuidance');
   const term = () => query().trim().toLocaleLowerCase();
   const official = (item: ProviderPreset) => Object.hasOwn(subscriptions, item.id);
-  const shown = createMemo(() => providerPresets.filter(item =>
-    [item.id, item.name, item.nameEn, subscriptions[item.id]].join(' ').toLocaleLowerCase().includes(term()),
-  ));
+  const shown = createMemo(() =>
+    providerPresets.filter((item) =>
+      [item.id, item.name, item.nameEn, subscriptions[item.id]].join(' ').toLocaleLowerCase().includes(term()),
+    ),
+  );
 
   const showAntigravityOfficial = createMemo(() => {
     const search = term();
@@ -68,7 +70,9 @@ export function ProviderWizard(props: { onClose: () => void }) {
         icon: 'plug',
       },
     ];
-    return items.filter(item => (item.id + ' ' + item.name + ' ' + item.subtitle).toLocaleLowerCase().includes(term()));
+    return items.filter((item) =>
+      (item.id + ' ' + item.name + ' ' + item.subtitle).toLocaleLowerCase().includes(term()),
+    );
   });
 
   const name = () => {
@@ -80,8 +84,7 @@ export function ProviderWizard(props: { onClose: () => void }) {
     return item ? presetLabel(item, language()) : t('addConnection');
   };
 
-  const categoryIcon = (item: ProviderPreset): IconName =>
-    item.local ? 'cpu' : official(item) ? 'user' : 'cloud';
+  const categoryIcon = (item: ProviderPreset): IconName => (item.local ? 'cpu' : official(item) ? 'user' : 'cloud');
 
   const capabilityBadge = (item: ProviderPreset) => {
     if (!item.available) return tr('Guidance', '配置说明');
@@ -91,7 +94,9 @@ export function ProviderWizard(props: { onClose: () => void }) {
     const oauth = providerOAuthDescriptor(item.id);
     if (oauth?.flow === 'pkce') return tr('OAuth · API key', 'OAuth · API Key');
     if (oauth?.flow === 'device-code') {
-      return item.id === 'github-copilot' ? tr('Device code', '设备码登录') : tr('Device code · API key', '设备码 · API Key');
+      return item.id === 'github-copilot'
+        ? tr('Device code', '设备码登录')
+        : tr('Device code · API key', '设备码 · API Key');
     }
     if (item.local) return tr('Local', '本机');
     return 'API key';
@@ -124,29 +129,41 @@ export function ProviderWizard(props: { onClose: () => void }) {
                 aria-label={tr('Search providers', '搜索供应商')}
                 placeholder={tr('Search providers…', '搜索供应商…')}
                 value={query()}
-                onInput={event => setQuery(event.currentTarget.value)}
+                onInput={(event) => setQuery(event.currentTarget.value)}
               />
             </label>
-            <Action icon="plug" onClick={() => setActive('custom')}>{tr('Custom provider', '自定义供应商')}</Action>
+            <Action icon="plug" onClick={() => setActive('custom')}>
+              {tr('Custom provider', '自定义供应商')}
+            </Action>
           </div>
           <div class="provider-list">
             <Show when={shown().filter(official).length > 0 || showAntigravityOfficial() || showOpenCodeOfficial()}>
               <section>
                 <h3>{tr('Official providers', '官方供应商')}</h3>
                 <div class="provider-grid">
-                  <For each={shown().filter(official)}>{item => (
-                    <button class={['entry provider-card-entry', { 'is-unavailable': !item.available }]} type="button" onClick={() => setActive(item)}>
-                      <span class="provider-card-icon"><Icon name={categoryIcon(item)} /></span>
-                      <span class="entry-copy">
-                        <strong>{presetLabel(item, language())}</strong>
-                        <span>{capabilityBadge(item)}</span>
-                      </span>
-                      <Icon name="next" />
-                    </button>
-                  )}</For>
+                  <For each={shown().filter(official)}>
+                    {(item) => (
+                      <button
+                        class={['entry provider-card-entry', { 'is-unavailable': !item.available }]}
+                        type="button"
+                        onClick={() => setActive(item)}
+                      >
+                        <span class="provider-card-icon">
+                          <Icon name={categoryIcon(item)} />
+                        </span>
+                        <span class="entry-copy">
+                          <strong>{presetLabel(item, language())}</strong>
+                          <span>{capabilityBadge(item)}</span>
+                        </span>
+                        <Icon name="next" />
+                      </button>
+                    )}
+                  </For>
                   <Show when={showAntigravityOfficial()}>
                     <button class="entry provider-card-entry" type="button" onClick={() => setActive('antigravity')}>
-                      <span class="provider-card-icon"><Icon name="sparkles" /></span>
+                      <span class="provider-card-icon">
+                        <Icon name="sparkles" />
+                      </span>
                       <span class="entry-copy">
                         <strong>Antigravity</strong>
                         <span>{tr('Google · API key', 'Google 登录 · API Key')}</span>
@@ -156,7 +173,9 @@ export function ProviderWizard(props: { onClose: () => void }) {
                   </Show>
                   <Show when={showOpenCodeOfficial()}>
                     <button class="entry provider-card-entry" type="button" onClick={() => setActive('opencode')}>
-                      <span class="provider-card-icon"><Icon name="terminal" /></span>
+                      <span class="provider-card-icon">
+                        <Icon name="terminal" />
+                      </span>
                       <span class="entry-copy">
                         <strong>OpenCode</strong>
                         <span>{tr('Free models · No account', '免费模型 · 免账号')}</span>
@@ -168,71 +187,108 @@ export function ProviderWizard(props: { onClose: () => void }) {
               </section>
             </Show>
 
-            <For each={[
-              {
-                label: tr('API & Subscription providers', 'API 与订阅供应商'),
-                items: shown().filter(item => !official(item) && !item.local && item.id !== 'opencode'),
-              },
-              { label: tr('Local services', '本机服务'), items: shown().filter(item => item.local) },
-            ]}>{group => (
-              <Show when={group.items.length > 0}>
-                <section>
-                  <h3>{group.label}</h3>
-                  <div class="provider-grid">
-                    <For each={group.items}>{item => (
-                      <button class={['entry provider-card-entry', { 'is-unavailable': !item.available }]} type="button" onClick={() => setActive(item)}>
-                        <span class="provider-card-icon"><Icon name={categoryIcon(item)} /></span>
-                        <span class="entry-copy">
-                          <strong>{presetLabel(item, language())}</strong>
-                          <span>{capabilityBadge(item)}</span>
-                        </span>
-                        <Icon name="next" />
-                      </button>
-                    )}</For>
-                  </div>
-                </section>
-              </Show>
-            )}</For>
+            <For
+              each={[
+                {
+                  label: tr('API & Subscription providers', 'API 与订阅供应商'),
+                  items: shown().filter((item) => !official(item) && !item.local && item.id !== 'opencode'),
+                },
+                { label: tr('Local services', '本机服务'), items: shown().filter((item) => item.local) },
+              ]}
+            >
+              {(group) => (
+                <Show when={group.items.length > 0}>
+                  <section>
+                    <h3>{group.label}</h3>
+                    <div class="provider-grid">
+                      <For each={group.items}>
+                        {(item) => (
+                          <button
+                            class={['entry provider-card-entry', { 'is-unavailable': !item.available }]}
+                            type="button"
+                            onClick={() => setActive(item)}
+                          >
+                            <span class="provider-card-icon">
+                              <Icon name={categoryIcon(item)} />
+                            </span>
+                            <span class="entry-copy">
+                              <strong>{presetLabel(item, language())}</strong>
+                              <span>{capabilityBadge(item)}</span>
+                            </span>
+                            <Icon name="next" />
+                          </button>
+                        )}
+                      </For>
+                    </div>
+                  </section>
+                </Show>
+              )}
+            </For>
 
             <Show when={harnessEntries().length > 0}>
               <section>
                 <h3>{tr('Local harnesses & ACP engines', '本机 Harness 与 ACP 引擎')}</h3>
                 <div class="provider-grid harness-grid">
-                  <For each={harnessEntries()}>{entry => (
-                    <button class="entry provider-card-entry" type="button" onClick={() => setActive(entry.id)}>
-                      <span class="provider-card-icon"><Icon name={entry.icon} /></span>
-                      <span class="entry-copy">
-                        <strong>{entry.name}</strong>
-                        <span>{entry.subtitle}</span>
-                      </span>
-                      <Icon name="next" />
-                    </button>
-                  )}</For>
+                  <For each={harnessEntries()}>
+                    {(entry) => (
+                      <button class="entry provider-card-entry" type="button" onClick={() => setActive(entry.id)}>
+                        <span class="provider-card-icon">
+                          <Icon name={entry.icon} />
+                        </span>
+                        <span class="entry-copy">
+                          <strong>{entry.name}</strong>
+                          <span>{entry.subtitle}</span>
+                        </span>
+                        <Icon name="next" />
+                      </button>
+                    )}
+                  </For>
                 </div>
               </section>
             </Show>
 
-            <Show when={shown().length === 0 && !showAntigravityOfficial() && !showOpenCodeOfficial() && harnessEntries().length === 0}><Empty icon="search" compact label={t('noMatches')} /></Show>
+            <Show
+              when={
+                shown().length === 0 &&
+                !showAntigravityOfficial() &&
+                !showOpenCodeOfficial() &&
+                harnessEntries().length === 0
+              }
+            >
+              <Empty icon="search" compact label={t('noMatches')} />
+            </Show>
           </div>
         </Match>
 
         <Match when={active() === 'antigravity'}>
-          <button type="button" class="breadcrumb" onClick={back}><Icon name="back" />{t('back')}</button>
+          <button type="button" class="breadcrumb" onClick={back}>
+            <Icon name="back" />
+            {t('back')}
+          </button>
           <AntigravityConnect onClose={props.onClose} />
         </Match>
 
         <Match when={active() === 'opencode'}>
-          <button type="button" class="breadcrumb" onClick={back}><Icon name="back" />{t('back')}</button>
+          <button type="button" class="breadcrumb" onClick={back}>
+            <Icon name="back" />
+            {t('back')}
+          </button>
           <OpenCodeConnect onClose={props.onClose} />
         </Match>
 
         <Match when={active() === 'acp-plugin'}>
-          <button type="button" class="breadcrumb" onClick={back}><Icon name="back" />{t('back')}</button>
+          <button type="button" class="breadcrumb" onClick={back}>
+            <Icon name="back" />
+            {t('back')}
+          </button>
           <AcpPluginConnect onClose={props.onClose} />
         </Match>
 
         <Match when={active()}>
-          <button type="button" class="breadcrumb" onClick={back}><Icon name="back" />{t('back')}</button>
+          <button type="button" class="breadcrumb" onClick={back}>
+            <Icon name="back" />
+            {t('back')}
+          </button>
           <Switch>
             <Match when={activePreset() && !activePreset()!.available}>
               <div class="cloud-guidance-card">
@@ -255,12 +311,15 @@ export function ProviderWizard(props: { onClose: () => void }) {
                 </div>
                 <p>
                   {language() === 'zh-CN'
-                    ? activePreset()?.guidance?.summaryZh ?? '该供应商要求的原生云签名协议暂未内置。'
-                    : activePreset()?.guidance?.summary ?? 'This provider requires a native cloud protocol TideHand does not sign yet.'}
+                    ? (activePreset()?.guidance?.summaryZh ?? '该供应商要求的原生云签名协议暂未内置。')
+                    : (activePreset()?.guidance?.summary ??
+                      'This provider requires a native cloud protocol TideHand does not sign yet.')}
                 </p>
                 <Show when={activePreset()?.guidance}>
                   <p class="muted">
-                    {language() === 'zh-CN' ? activePreset()?.guidance?.credentialNoteZh : activePreset()?.guidance?.credentialNote}
+                    {language() === 'zh-CN'
+                      ? activePreset()?.guidance?.credentialNoteZh
+                      : activePreset()?.guidance?.credentialNote}
                   </p>
                 </Show>
                 <div class="actions">

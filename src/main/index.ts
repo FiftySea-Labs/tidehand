@@ -74,10 +74,11 @@ if (systemCaResult.applied) {
 
 // Inject Electron's proxy-aware net.fetch into shared registry domain code without
 // introducing an `electron` import into the headless server bundle.
-registerRuntimeFetch(
-  ((input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) =>
-    net.fetch(input as Parameters<typeof net.fetch>[0], init as Parameters<typeof net.fetch>[1])) as unknown as typeof fetch,
-);
+registerRuntimeFetch(((input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) =>
+  net.fetch(
+    input as Parameters<typeof net.fetch>[0],
+    init as Parameters<typeof net.fetch>[1],
+  )) as unknown as typeof fetch);
 
 const DEFAULT_WINDOW_SIZE = { width: 1440, height: 900 };
 const MIN_WINDOW_SIZE = { width: 360, height: 540 };
@@ -108,14 +109,18 @@ try {
 
 armPosixExitWatchdog(join(app.getPath('userData'), 'logs'));
 
-process.on('uncaughtException', error => {
+process.on('uncaughtException', (error) => {
   processLog.fatal('Uncaught exception in main process', { error }, { errRef: 'process/UNCAUGHT_EXCEPTION' });
   startAttempts?.markFailed('exception', error instanceof HostError ? error.code : 'UNCAUGHT_EXCEPTION');
 });
-process.on('unhandledRejection', reason => {
-  processLog.error('Unhandled promise rejection in main process', { error: reason }, { errRef: 'process/UNHANDLED_REJECTION' });
+process.on('unhandledRejection', (reason) => {
+  processLog.error(
+    'Unhandled promise rejection in main process',
+    { error: reason },
+    { errRef: 'process/UNHANDLED_REJECTION' },
+  );
 });
-process.on('exit', code => {
+process.on('exit', (code) => {
   host?.diagnostics.markExited(code);
 });
 
@@ -233,10 +238,7 @@ const TRAY_RELEVANT_SCOPES = new Set(['runs', 'schedules', 'settings', 'connecti
 function notifyRenderer(extra?: { hostContextChanged?: boolean; scopes?: string[] }) {
   const scopes = extra?.scopes;
   const shouldSyncTray =
-    extra?.hostContextChanged ||
-    !scopes ||
-    scopes.length === 0 ||
-    scopes.some((s) => TRAY_RELEVANT_SCOPES.has(s));
+    extra?.hostContextChanged || !scopes || scopes.length === 0 || scopes.some((s) => TRAY_RELEVANT_SCOPES.has(s));
   if (shouldSyncTray) {
     syncTrayState(false);
   }
@@ -277,7 +279,9 @@ function openDeepLink(rawUrl: string) {
     return;
   }
   if (link.kind === 'host_navigate') {
-    const knownRemote = remoteClients?.getPublicState().hosts.some((item: { hostId: string }) => item.hostId === link.hostId);
+    const knownRemote = remoteClients
+      ?.getPublicState()
+      .hosts.some((item: { hostId: string }) => item.hostId === link.hostId);
     if (knownRemote) {
       remoteClients?.selectHost(link.hostId);
     }
@@ -315,7 +319,9 @@ function allowedSender(event: Electron.IpcMainEvent | Electron.IpcMainInvokeEven
       return url.origin === expected.origin && [expected.pathname, '/index.html'].includes(url.pathname);
     }
     return url.protocol === 'file:' && fileURLToPath(url) === rendererFile;
-  } catch { return false; }
+  } catch {
+    return false;
+  }
 }
 
 function windowBackground() {
@@ -328,93 +334,97 @@ function windowBackground() {
 function setMenu(language: 'en' | 'zh-CN') {
   currentLanguage = language;
   const chinese = language === 'zh-CN';
-  Menu.setApplicationMenu(Menu.buildFromTemplate([
-    {
-      label: chinese ? '搭把手' : 'TideHand',
-      submenu: [
-        {
-          label: chinese ? '检查更新…' : 'Check for Updates…',
-          click: () => {
-            openPath('settings/general');
-            void host?.updates.checkForUpdates();
+  Menu.setApplicationMenu(
+    Menu.buildFromTemplate([
+      {
+        label: chinese ? '搭把手' : 'TideHand',
+        submenu: [
+          {
+            label: chinese ? '检查更新…' : 'Check for Updates…',
+            click: () => {
+              openPath('settings/general');
+              void host?.updates.checkForUpdates();
+            },
           },
-        },
-        { type: 'separator' },
-        { label: chinese ? '退出搭把手' : 'Quit TideHand', role: 'quit' },
-      ],
-    },
-    {
-      label: chinese ? '编辑' : 'Edit',
-      submenu: [
-        { label: chinese ? '撤销' : 'Undo', role: 'undo' },
-        { label: chinese ? '重做' : 'Redo', role: 'redo' },
-        { type: 'separator' },
-        { label: chinese ? '剪切' : 'Cut', role: 'cut' },
-        { label: chinese ? '复制' : 'Copy', role: 'copy' },
-        { label: chinese ? '粘贴' : 'Paste', role: 'paste' },
-        { label: chinese ? '全选' : 'Select All', role: 'selectAll' },
-      ],
-    },
-    {
-      label: chinese ? '窗口' : 'Window',
-      submenu: [
-        {
-          label: chinese ? '新建窗口' : 'New Window',
-          accelerator: 'CmdOrCtrl+Shift+N',
-          click: () => { createWindow(); },
-        },
-        { type: 'separator' },
-        { label: chinese ? '最小化' : 'Minimize', role: 'minimize' },
-        { label: chinese ? '关闭窗口' : 'Close Window', role: 'close' },
-      ],
-    },
-    {
-      label: chinese ? '帮助' : 'Help',
-      submenu: [
-        {
-          label: chinese ? '检查更新…' : 'Check for Updates…',
-          click: () => {
-            openPath('settings/general');
-            void host?.updates.checkForUpdates();
+          { type: 'separator' },
+          { label: chinese ? '退出搭把手' : 'Quit TideHand', role: 'quit' },
+        ],
+      },
+      {
+        label: chinese ? '编辑' : 'Edit',
+        submenu: [
+          { label: chinese ? '撤销' : 'Undo', role: 'undo' },
+          { label: chinese ? '重做' : 'Redo', role: 'redo' },
+          { type: 'separator' },
+          { label: chinese ? '剪切' : 'Cut', role: 'cut' },
+          { label: chinese ? '复制' : 'Copy', role: 'copy' },
+          { label: chinese ? '粘贴' : 'Paste', role: 'paste' },
+          { label: chinese ? '全选' : 'Select All', role: 'selectAll' },
+        ],
+      },
+      {
+        label: chinese ? '窗口' : 'Window',
+        submenu: [
+          {
+            label: chinese ? '新建窗口' : 'New Window',
+            accelerator: 'CmdOrCtrl+Shift+N',
+            click: () => {
+              createWindow();
+            },
           },
-        },
-        { type: 'separator' },
-        {
-          label: chinese ? '打开日志目录' : 'Open Logs Folder',
-          click: () => {
-            void (async () => {
-              const target = host
-                ? await host.diagnostics.openLogsDir()
-                : !(await shell.openPath(join(app.getPath('userData'), 'logs')));
-              if (!target) mainLog.warn('Could not open logs folder from menu');
-            })();
+          { type: 'separator' },
+          { label: chinese ? '最小化' : 'Minimize', role: 'minimize' },
+          { label: chinese ? '关闭窗口' : 'Close Window', role: 'close' },
+        ],
+      },
+      {
+        label: chinese ? '帮助' : 'Help',
+        submenu: [
+          {
+            label: chinese ? '检查更新…' : 'Check for Updates…',
+            click: () => {
+              openPath('settings/general');
+              void host?.updates.checkForUpdates();
+            },
           },
-        },
-        {
-          label: chinese ? '导出诊断包…' : 'Export Diagnostic Bundle…',
-          click: () => {
-            void host?.diagnostics.exportBundle({ mode: 'standard' }).catch(error => {
-              mainLog.error('Menu diagnostic export failed', { error });
-            });
+          { type: 'separator' },
+          {
+            label: chinese ? '打开日志目录' : 'Open Logs Folder',
+            click: () => {
+              void (async () => {
+                const target = host
+                  ? await host.diagnostics.openLogsDir()
+                  : !(await shell.openPath(join(app.getPath('userData'), 'logs')));
+                if (!target) mainLog.warn('Could not open logs folder from menu');
+              })();
+            },
           },
-        },
-        {
-          label: chinese ? '诊断与日志' : 'Diagnostics & Logs',
-          click: () => openPath('settings/diagnostics'),
-        },
-        { type: 'separator' },
-        {
-          label: chinese ? '切换开发者工具' : 'Toggle Developer Tools',
-          accelerator: process.platform === 'darwin' ? 'Alt+Command+I' : 'Ctrl+Shift+I',
-          click: () => {
-            const target = BrowserWindow.getFocusedWindow() ?? mainWindow;
-            if (!target || target.isDestroyed()) return;
-            target.webContents.toggleDevTools();
+          {
+            label: chinese ? '导出诊断包…' : 'Export Diagnostic Bundle…',
+            click: () => {
+              void host?.diagnostics.exportBundle({ mode: 'standard' }).catch((error) => {
+                mainLog.error('Menu diagnostic export failed', { error });
+              });
+            },
           },
-        },
-      ],
-    },
-  ]));
+          {
+            label: chinese ? '诊断与日志' : 'Diagnostics & Logs',
+            click: () => openPath('settings/diagnostics'),
+          },
+          { type: 'separator' },
+          {
+            label: chinese ? '切换开发者工具' : 'Toggle Developer Tools',
+            accelerator: process.platform === 'darwin' ? 'Alt+Command+I' : 'Ctrl+Shift+I',
+            click: () => {
+              const target = BrowserWindow.getFocusedWindow() ?? mainWindow;
+              if (!target || target.isDestroyed()) return;
+              target.webContents.toggleDevTools();
+            },
+          },
+        ],
+      },
+    ]),
+  );
   syncTrayState();
 }
 
@@ -439,7 +449,7 @@ function sanitizeWindowRoute(raw: unknown): string | undefined {
 
 function createWindow(options: { initialRoute?: string } = {}) {
   const vibrant = windowUsesVibrancy();
-  const displays = screen.getAllDisplays().map(d => d.workArea);
+  const displays = screen.getAllDisplays().map((d) => d.workArea);
   const primaryWorkArea = screen.getPrimaryDisplay().workArea;
   const resolved = resolveWindowBounds(
     boundsStore.get(),
@@ -499,10 +509,18 @@ function createWindow(options: { initialRoute?: string } = {}) {
     return { action: 'deny' };
   });
   window.webContents.on('will-navigate', (event) => event.preventDefault());
-  window.on('resize', () => { if (window === mainWindow) captureWindowBounds(window); });
-  window.on('move', () => { if (window === mainWindow) captureWindowBounds(window); });
-  window.on('maximize', () => { if (window === mainWindow) captureWindowBounds(window); });
-  window.on('unmaximize', () => { if (window === mainWindow) captureWindowBounds(window); });
+  window.on('resize', () => {
+    if (window === mainWindow) captureWindowBounds(window);
+  });
+  window.on('move', () => {
+    if (window === mainWindow) captureWindowBounds(window);
+  });
+  window.on('maximize', () => {
+    if (window === mainWindow) captureWindowBounds(window);
+  });
+  window.on('unmaximize', () => {
+    if (window === mainWindow) captureWindowBounds(window);
+  });
   window.on('close', () => {
     if (window === mainWindow && !window.isDestroyed()) {
       const normal = window.getNormalBounds();
@@ -522,7 +540,11 @@ function createWindow(options: { initialRoute?: string } = {}) {
   });
   window.webContents.on('did-finish-load', () => notifyRenderer());
   window.webContents.on('render-process-gone', (_event, details) => {
-    processLog.fatal('Renderer process gone', { reason: details.reason, exitCode: details.exitCode }, { errRef: `renderer/${details.reason}` });
+    processLog.fatal(
+      'Renderer process gone',
+      { reason: details.reason, exitCode: details.exitCode },
+      { errRef: `renderer/${details.reason}` },
+    );
   });
   window.webContents.on('unresponsive', () => {
     processLog.warn('Window became unresponsive', undefined, { errRef: 'renderer/UNRESPONSIVE' });
@@ -711,90 +733,100 @@ async function startDesktopApp() {
       const info = app.getLoginItemSettings();
       return process.platform === 'win32' ? Boolean(info.executableWillLaunchAtLogin) : Boolean(info.openAtLogin);
     },
-    setElectronOpenAtLogin: enabled => {
+    setElectronOpenAtLogin: (enabled) => {
       app.setLoginItemSettings({ openAtLogin: enabled });
     },
   });
 
-  const updateBackend = app.isPackaged ? (await createElectronUpdaterBackend()) ?? undefined : undefined;
+  const updateBackend = app.isPackaged ? ((await createElectronUpdaterBackend()) ?? undefined) : undefined;
   const officialMirrorUrl = process.env.TIDEHAND_UPDATE_MIRROR_URL?.trim() || undefined;
   const policyBaseUrl = process.env.TIDEHAND_UPDATE_POLICY_BASE_URL?.trim() || officialMirrorUrl;
 
   while (!host) {
     try {
-      host = createDesktopHost(root, {
-        appearance,
-        loginItem,
-        updateBackend,
-        updateHooks: {
-          isMacApplicationsFolderOk: () =>
-            process.platform !== 'darwin' || !app.isPackaged || app.isInApplicationsFolder(),
-          getSystemIdle: () => {
-            try {
-              const state = powerMonitor.getSystemIdleState(600) as UpdateSystemIdleState;
-              const idleSeconds = powerMonitor.getSystemIdleTime();
-              return { state, idleSeconds };
-            } catch {
-              return { state: 'unknown', idleSeconds: 0 };
-            }
+      host = createDesktopHost(
+        root,
+        {
+          appearance,
+          loginItem,
+          updateBackend,
+          updateHooks: {
+            isMacApplicationsFolderOk: () =>
+              process.platform !== 'darwin' || !app.isPackaged || app.isInApplicationsFolder(),
+            getSystemIdle: () => {
+              try {
+                const state = powerMonitor.getSystemIdleState(600) as UpdateSystemIdleState;
+                const idleSeconds = powerMonitor.getSystemIdleTime();
+                return { state, idleSeconds };
+              } catch {
+                return { state: 'unknown', idleSeconds: 0 };
+              }
+            },
+            beforeInstall: async (targetVersion) => {
+              // Perform bounded shutdown BEFORE calling quitAndInstall so before-quit never cancels ShipIt.
+              startAttempts?.markQuitting();
+              wakeCoordinator?.dispose();
+              if (idleUpdateTimer) {
+                clearInterval(idleUpdateTimer);
+                idleUpdateTimer = undefined;
+              }
+              tray?.destroy();
+              appearance?.close();
+              remoteClients?.stop();
+              if (host) {
+                await runBoundedShutdown(
+                  () => host!.shutdown(),
+                  SHUTDOWN_TIMEOUT_MS,
+                  () =>
+                    mainLog.fatal('Host shutdown exceeded timeout before update install', {
+                      timeoutMs: SHUTDOWN_TIMEOUT_MS,
+                    }),
+                );
+              }
+              writeUpdateHandover(userDataDir, appVersion, targetVersion);
+              writeUpdateInstallRecord(userDataDir, appVersion, targetVersion);
+              quitting = true;
+              quittingForUpdate = true;
+            },
+            previousFailedVersion: previousUpdateOutcome.failedVersion,
+            autoInstallSuppressed: previousUpdateOutcome.autoInstallSuppressed,
+            officialMirrorUrl,
+            policyBaseUrl,
           },
-          beforeInstall: async (targetVersion) => {
-            // Perform bounded shutdown BEFORE calling quitAndInstall so before-quit never cancels ShipIt.
-            startAttempts?.markQuitting();
-            wakeCoordinator?.dispose();
-            if (idleUpdateTimer) {
-              clearInterval(idleUpdateTimer);
-              idleUpdateTimer = undefined;
-            }
-            tray?.destroy();
-            appearance?.close();
-            remoteClients?.stop();
-            if (host) {
-              await runBoundedShutdown(
-                () => host!.shutdown(),
-                SHUTDOWN_TIMEOUT_MS,
-                () => mainLog.fatal('Host shutdown exceeded timeout before update install', { timeoutMs: SHUTDOWN_TIMEOUT_MS }),
-              );
-            }
-            writeUpdateHandover(userDataDir, appVersion, targetVersion);
-            writeUpdateInstallRecord(userDataDir, appVersion, targetVersion);
-            quitting = true;
-            quittingForUpdate = true;
+          isWindowFocused: () => [...windows].some((w) => !w.isDestroyed() && w.isFocused()),
+          onBehaviorChange: () => syncTrayState(),
+          onLanguageChange: (language) => {
+            setMenu(language);
+            syncTrayState();
+            broadcastToWindows({ language });
           },
-          previousFailedVersion: previousUpdateOutcome.failedVersion,
-          autoInstallSuppressed: previousUpdateOutcome.autoInstallSuppressed,
-          officialMirrorUrl,
-          policyBaseUrl,
-        },
-        isWindowFocused: () => [...windows].some(w => !w.isDestroyed() && w.isFocused()),
-        onBehaviorChange: () => syncTrayState(),
-        onLanguageChange: (language) => {
-          setMenu(language);
-          syncTrayState();
-          broadcastToWindows({ language });
-        },
-        diagnostics: {
-          logDir: logsDir,
-          crashDumpsDir: app.getPath('crashDumps'),
-          appVersion,
-          gitCommit,
-          isPackaged: app.isPackaged,
-        },
-        remoteOptions: {
-          resolveSystemProxy: (targetUrl) =>
-            resolveSystemProxyForUrl(targetUrl, {
-              resolveProxy: (url) => session.defaultSession.resolveProxy(url),
+          diagnostics: {
+            logDir: logsDir,
+            crashDumpsDir: app.getPath('crashDumps'),
+            appVersion,
+            gitCommit,
+            isPackaged: app.isPackaged,
+          },
+          remoteOptions: {
+            resolveSystemProxy: (targetUrl) =>
+              resolveSystemProxyForUrl(targetUrl, {
+                resolveProxy: (url) => session.defaultSession.resolveProxy(url),
+              }),
+          },
+          domains: createDomains,
+          models: (store, secrets, trackProcess) =>
+            createModels(store, secrets, {
+              runtimeRoot: join(root, 'model-runtimes'),
+              trackProcess,
+              fetchAsset: fetchRuntimeAsset,
+              onRuntimeChange(runtime) {
+                broadcastToWindows({ runtime });
+              },
             }),
         },
-        domains: createDomains,
-        models: (store, secrets, trackProcess) => createModels(store, secrets, {
-          runtimeRoot: join(root, 'model-runtimes'), trackProcess,
-          fetchAsset: fetchRuntimeAsset,
-          onRuntimeChange(runtime) {
-            broadcastToWindows({ runtime });
-          },
-        }),
-      }, notifyRenderer, openPath);
+        notifyRenderer,
+        openPath,
+      );
       host.resume(true);
     } catch (error) {
       const errorCode = error instanceof HostError ? error.code : 'STARTUP_FAILED';
@@ -925,7 +957,11 @@ async function startDesktopApp() {
   });
 
   app.on('child-process-gone', (_event, details) => {
-    processLog.error('Electron child process gone', { type: details.type, reason: details.reason, exitCode: details.exitCode }, { errRef: `child/${details.reason}` });
+    processLog.error(
+      'Electron child process gone',
+      { type: details.type, reason: details.reason, exitCode: details.exitCode },
+      { errRef: `child/${details.reason}` },
+    );
   });
 
   createWindow();
@@ -950,7 +986,9 @@ async function startDesktopApp() {
   });
   powerMonitor.on('suspend', () => wakeCoordinator?.suspend());
   powerMonitor.on('resume', () => wakeCoordinator?.resume());
-  app.on('activate', () => { if (!mainWindow) createWindow(); });
+  app.on('activate', () => {
+    if (!mainWindow) createWindow();
+  });
 }
 
 if (!app.requestSingleInstanceLock()) app.quit();
@@ -975,7 +1013,7 @@ else {
   void app.whenReady().then(() => startDesktopApp());
 }
 
-app.on('before-quit', event => {
+app.on('before-quit', (event) => {
   if (quittingForUpdate) return;
   if (idleUpdateTimer) {
     clearInterval(idleUpdateTimer);
@@ -1009,7 +1047,7 @@ app.on('before-quit', event => {
       mainLog.fatal('Host shutdown exceeded timeout; forcing process exit', { timeoutMs: SHUTDOWN_TIMEOUT_MS });
       app.exit(1);
     },
-  ).then(result => {
+  ).then((result) => {
     if (result.error) {
       mainLog.error('TideHand workspace failed to close cleanly', { error: result.error });
     }

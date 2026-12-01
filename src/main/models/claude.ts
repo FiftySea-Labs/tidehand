@@ -6,12 +6,33 @@ import { normalizeAnthropicUsage } from '../usage/normalize';
 import { createControlledToolBridge, wrapPromptEnvelope } from './acp-bridge';
 import { claudeProfiles } from './claude-profile';
 import { completion, executablePath, processEnv, ProtocolClient, workspace, type ChildProcesses } from './process';
-import { record, RunError, str, type Connection, type ListedModel, type Runtime, type RuntimeOutput } from './types';
+import { RunError, str, type Connection, type ListedModel, type Runtime, type RuntimeOutput } from './types';
 
 const DEFAULT_CLAUDE_MODELS: ListedModel[] = [
-  { modelId: 'claude-opus-5', name: 'Claude Opus 5', modelKey: 'anthropic/claude-opus-5', contextWindow: 1_000_000, efforts: ['low', 'medium', 'high'], tools: true },
-  { modelId: 'claude-sonnet-5', name: 'Claude Sonnet 5', modelKey: 'anthropic/claude-sonnet-5', contextWindow: 1_000_000, efforts: ['low', 'medium', 'high'], tools: true },
-  { modelId: 'claude-haiku-4-5', name: 'Claude Haiku 4.5', modelKey: 'anthropic/claude-haiku-4-5', contextWindow: 200_000, efforts: ['low', 'medium'], tools: true },
+  {
+    modelId: 'claude-opus-5',
+    name: 'Claude Opus 5',
+    modelKey: 'anthropic/claude-opus-5',
+    contextWindow: 1_000_000,
+    efforts: ['low', 'medium', 'high'],
+    tools: true,
+  },
+  {
+    modelId: 'claude-sonnet-5',
+    name: 'Claude Sonnet 5',
+    modelKey: 'anthropic/claude-sonnet-5',
+    contextWindow: 1_000_000,
+    efforts: ['low', 'medium', 'high'],
+    tools: true,
+  },
+  {
+    modelId: 'claude-haiku-4-5',
+    name: 'Claude Haiku 4.5',
+    modelKey: 'anthropic/claude-haiku-4-5',
+    contextWindow: 200_000,
+    efforts: ['low', 'medium'],
+    tools: true,
+  },
 ];
 
 // Isolated worker script hosting Claude Agent SDK with strict permission isolation:
@@ -174,7 +195,8 @@ export function createClaude(processes: ChildProcesses, root?: string, localHome
     if (connection.accountFingerprint && connection.accountFingerprint !== fingerprint) {
       throw new HostError('MODEL_ACCOUNT_CHANGED');
     }
-    const label = [status.email, status.planDisplayName ?? status.subscriptionType].filter(Boolean).join(' · ') || 'Claude Code';
+    const label =
+      [status.email, status.planDisplayName ?? status.subscriptionType].filter(Boolean).join(' · ') || 'Claude Code';
     return { fingerprint, label, models: DEFAULT_CLAUDE_MODELS };
   }
 
@@ -214,7 +236,7 @@ export function createClaude(processes: ChildProcesses, root?: string, localHome
       if (!subscription && (!input.credentials.apiKey || input.credentials.headers)) {
         throw new HostError('MODEL_AUTH_REQUIRED');
       }
-      return workspace(async dir => {
+      return workspace(async (dir) => {
         const node = await executablePath(undefined, 'node');
         const script = join(dir, 'adapter.mjs');
         await writeFile(script, worker, { mode: 0o600 });
@@ -243,8 +265,12 @@ export function createClaude(processes: ChildProcesses, root?: string, localHome
           extraEnv = { ...extraEnv, ANTHROPIC_API_KEY: input.credentials.apiKey };
         }
         const client = new ProtocolClient(
-          processes.start(node, [script, sdkPath(input.connection.executable)], join(dir, 'work'),
-            processEnv(dir, node, extraEnv)),
+          processes.start(
+            node,
+            [script, sdkPath(input.connection.executable)],
+            join(dir, 'work'),
+            processEnv(dir, node, extraEnv),
+          ),
           'pi',
         );
         try {
@@ -258,7 +284,7 @@ export function createClaude(processes: ChildProcesses, root?: string, localHome
           });
           activeComplete = complete;
           client.disconnect = complete.reject;
-          client.notify = event => {
+          client.notify = (event) => {
             complete.touch();
             if (event.type === 'session') handle = str(event.id);
             if (event.type === 'delta' && typeof event.text === 'string') {
@@ -273,7 +299,8 @@ export function createClaude(processes: ChildProcesses, root?: string, localHome
             if (event.type === 'completed') {
               if (event.success === true) {
                 input.accepted();
-                const reportedCost = !subscription && typeof event.totalCostUsd === 'number' ? event.totalCostUsd : undefined;
+                const reportedCost =
+                  !subscription && typeof event.totalCostUsd === 'number' ? event.totalCostUsd : undefined;
                 const usage = normalizeAnthropicUsage(event.usage, reportedCost);
                 complete.resolve({
                   text: text || str(event.text),
@@ -292,7 +319,7 @@ export function createClaude(processes: ChildProcesses, root?: string, localHome
           try {
             if (input.signal.aborted) throw new RunError('EXECUTION_CANCELLED', 'cancelled');
             const allowedTools = bridge
-              ? [...bridge.exposedNames].flatMap(name => [name, `mcp__tidehand__${name}`])
+              ? [...bridge.exposedNames].flatMap((name) => [name, `mcp__tidehand__${name}`])
               : [];
             const persist = input.sessionMode !== 'new_ephemeral';
             const resume = input.sessionMode === 'resume_owned' && input.handle ? input.handle : undefined;
@@ -306,15 +333,20 @@ export function createClaude(processes: ChildProcesses, root?: string, localHome
                 return false;
               }
             });
-            const systemPrompt = input.messages
-              .filter(message => message.role === 'system')
-              .map(message => message.content.trim())
-              .filter(Boolean)
-              .join('\n\n') || undefined;
-            const nonSystemMessages = input.messages.filter(message => message.role !== 'system');
+            const systemPrompt =
+              input.messages
+                .filter((message) => message.role === 'system')
+                .map((message) => message.content.trim())
+                .filter(Boolean)
+                .join('\n\n') || undefined;
+            const nonSystemMessages = input.messages.filter((message) => message.role !== 'system');
             const promptMessages = resume
-              ? (nonSystemMessages.length ? nonSystemMessages.slice(-1) : input.messages.slice(-1))
-              : (nonSystemMessages.length ? nonSystemMessages : input.messages);
+              ? nonSystemMessages.length
+                ? nonSystemMessages.slice(-1)
+                : input.messages.slice(-1)
+              : nonSystemMessages.length
+                ? nonSystemMessages
+                : input.messages;
             await client.call('start', {
               prompt: wrapPromptEnvelope(promptMessages),
               systemPrompt,

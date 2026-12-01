@@ -8,21 +8,12 @@ import {
   connectPairedHost,
   type WebSocketLike,
 } from '@tidehand/remote-client';
-import {
-  encodeBase64Url,
-  RELAY_PING_FRAME,
-  RELAY_PONG_FRAME,
-  signDeviceCert,
-} from '@tidehand/remote-protocol';
+import { encodeBase64Url, RELAY_PING_FRAME, RELAY_PONG_FRAME, signDeviceCert } from '@tidehand/remote-protocol';
 import { nodeCryptoProvider } from '@tidehand/remote-protocol/node';
 import { startRelayServer } from '@tidehand/remote-relay';
 import WebSocket, { WebSocketServer } from 'ws';
 import type { Item, Store } from '../../shared/host';
-import {
-  DiagnosticsLogger,
-  getGlobalDiagnosticsLogger,
-  setGlobalDiagnosticsLogger,
-} from '../diagnostics/logger';
+import { DiagnosticsLogger, getGlobalDiagnosticsLogger, setGlobalDiagnosticsLogger } from '../diagnostics/logger';
 import { createRemoteDeviceStore } from './devices';
 import { createRemoteGateway } from './gateway';
 import { createHostIdentityService } from './identity';
@@ -332,7 +323,10 @@ test('AC-M02-6: zombie socket heartbeat timeout tears down silent relay and LAN 
     await hostClient.waitOnline(2_000);
     // 2 missed 40ms ticks (~120ms) + fast first-hop reconnect (~300ms + jitter <= 360ms).
     await new Promise((r) => setTimeout(r, 650));
-    assert.ok(connectionCount >= prevConnCount + 2, `host must terminate zombie socket and reconnect (got ${connectionCount - prevConnCount})`);
+    assert.ok(
+      connectionCount >= prevConnCount + 2,
+      `host must terminate zombie socket and reconnect (got ${connectionCount - prevConnCount})`,
+    );
     hostClient.close();
   } finally {
     for (const client of wss.clients) client.terminate();

@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Animated, Image, Pressable, StyleSheet, Text, View } from 'react-native';
 import { formatRemoteErrorMessage } from '../features/security/aclPermissions';
 import type { MobileLanguage } from '../i18n';
@@ -129,15 +129,20 @@ export function MobileImageGenerationBlock(props: {
     return () => {
       cancelled = true;
     };
-  }, [attachmentId, block.attachment?.owner, block.status, language, props.canDownload, props.onDownloadAttachment, reloadNonce]);
+  }, [
+    attachmentId,
+    block.attachment?.owner,
+    block.status,
+    language,
+    props.canDownload,
+    props.onDownloadAttachment,
+    reloadNonce,
+  ]);
 
   if (block.status === 'failed' || block.status === 'interrupted') {
     return (
       <View
-        style={[
-          styles.statusRow,
-          { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border },
-        ]}
+        style={[styles.statusRow, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]}
         testID={`imageGen.${block.id}.${block.status}`}
       >
         <Reicon name="shieldAlert" color={theme.colors.muted} size={15} boxSize={18} />
@@ -169,20 +174,12 @@ export function MobileImageGenerationBlock(props: {
           {Array.from({ length: DOT_ROWS }).map((_, r) => (
             <View key={r} style={styles.dotRow}>
               {Array.from({ length: DOT_COLS }).map((__, c) => (
-                <View
-                  key={c}
-                  style={[styles.dotCell, { backgroundColor: theme.colors.muted }]}
-                />
+                <View key={c} style={[styles.dotCell, { backgroundColor: theme.colors.muted }]} />
               ))}
             </View>
           ))}
         </Animated.View>
-        <View
-          style={[
-            styles.centerPill,
-            { backgroundColor: theme.colors.surface, borderColor: theme.colors.border },
-          ]}
-        >
+        <View style={[styles.centerPill, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
           <Text style={{ color: theme.colors.text, fontSize: 12.5, fontWeight: '600' }}>
             {language === 'zh-CN' ? `正在生成图片… ${elapsedSec}s` : `Generating image… ${elapsedSec}s`}
           </Text>
@@ -240,9 +237,7 @@ export function MobileImageGenerationBlock(props: {
             </Text>
           ) : loadError ? (
             <View style={{ alignItems: 'center', gap: 10, paddingHorizontal: 16 }}>
-              <Text style={{ color: theme.colors.dangerFg, fontSize: 12.5, textAlign: 'center' }}>
-                {loadError}
-              </Text>
+              <Text style={{ color: theme.colors.dangerFg, fontSize: 12.5, textAlign: 'center' }}>{loadError}</Text>
               <Pressable
                 onPress={() => setReloadNonce((n) => n + 1)}
                 style={[styles.retryPill, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
@@ -254,23 +249,15 @@ export function MobileImageGenerationBlock(props: {
             </View>
           ) : (
             <Text style={{ color: theme.colors.textSecondary, fontSize: 12.5, fontWeight: '500' }}>
-              {language === 'zh-CN'
-                ? `正在加载原图… ${loadingPct ?? 0}%`
-                : `Loading image… ${loadingPct ?? 0}%`}
+              {language === 'zh-CN' ? `正在加载原图… ${loadingPct ?? 0}%` : `Loading image… ${loadingPct ?? 0}%`}
             </Text>
           )}
         </View>
       )}
 
-      {metaLine ? (
-        <Text style={{ color: theme.colors.muted, fontSize: 11.5 }}>{metaLine}</Text>
-      ) : null}
+      {metaLine ? <Text style={{ color: theme.colors.muted, fontSize: 11.5 }}>{metaLine}</Text> : null}
 
-      <ArtifactPreviewModal
-        payload={lightbox}
-        language={language}
-        onClose={() => setLightbox(null)}
-      />
+      <ArtifactPreviewModal payload={lightbox} language={language} onClose={() => setLightbox(null)} />
     </View>
   );
 }

@@ -224,7 +224,12 @@ test('AC-M18-1: Default-Deny resource isolation, anti-enumeration, Fail-Closed, 
   const h = createM18Harness();
   try {
     // Tier D ACL management actions are permanently forbidden over remote RPC.
-    for (const action of ['remote.listPrincipals', 'remote.savePrincipal', 'remote.deletePrincipal', 'remote.assignDevicePrincipal']) {
+    for (const action of [
+      'remote.listPrincipals',
+      'remote.savePrincipal',
+      'remote.deletePrincipal',
+      'remote.assignDevicePrincipal',
+    ]) {
       assert.equal(isRemoteActionAllowed(action, new Set(['diff-v1', 'push-seal-v1'])), false);
     }
 
@@ -245,14 +250,20 @@ test('AC-M18-1: Default-Deny resource isolation, anti-enumeration, Fail-Closed, 
     assert.equal(botBConvs.ok, false);
     assert.equal(botBConvs.error.code, 'BOT_NOT_FOUND');
 
-    const taskBStart = await h.gateway.dispatchInvoke(h.momPhone, 'flows.start', { flowId: h.taskB.id, requestId: 'req-tb' });
+    const taskBStart = await h.gateway.dispatchInvoke(h.momPhone, 'flows.start', {
+      flowId: h.taskB.id,
+      requestId: 'req-tb',
+    });
     assert.equal(taskBStart.ok, false);
     assert.equal(taskBStart.error.code, 'FLOW_NOT_FOUND');
 
     // Task A is view_results only -> readable, but starting is ACL_FORBIDDEN.
     const taskAGet = await h.gateway.dispatchInvoke(h.momPhone, 'flows.get', { flowId: h.taskA.id });
     assert.equal(taskAGet.ok, true);
-    const taskAStart = await h.gateway.dispatchInvoke(h.momPhone, 'flows.start', { flowId: h.taskA.id, requestId: 'req-ta' });
+    const taskAStart = await h.gateway.dispatchInvoke(h.momPhone, 'flows.start', {
+      flowId: h.taskA.id,
+      requestId: 'req-ta',
+    });
     assert.equal(taskAStart.ok, false);
     assert.equal(taskAStart.error.code, 'ACL_FORBIDDEN');
 
@@ -260,7 +271,10 @@ test('AC-M18-1: Default-Deny resource isolation, anti-enumeration, Fail-Closed, 
     const botC = h.domains.handlers['bots.save']!({ name: 'New Secret Diary', role: 'Diary.' }) as { id: string };
     const botsAfterC = await h.gateway.dispatchInvoke(h.momPhone, 'bots.list', {});
     assert.equal(botsAfterC.ok, true);
-    assert.deepEqual((botsAfterC.value as Array<{ id: string }>).map((b) => b.id), [h.botA.id]);
+    assert.deepEqual(
+      (botsAfterC.value as Array<{ id: string }>).map((b) => b.id),
+      [h.botA.id],
+    );
     const botCGet = await h.gateway.dispatchInvoke(h.momPhone, 'bots.get', { botId: botC.id });
     assert.equal(botCGet.ok, false);
     assert.equal(botCGet.error.code, 'BOT_NOT_FOUND');
@@ -268,10 +282,17 @@ test('AC-M18-1: Default-Deny resource isolation, anti-enumeration, Fail-Closed, 
     // Non-owner models.list scrubs owner connections and routes.
     const modelsRes = await h.gateway.dispatchInvoke(h.momPhone, 'models.list', {});
     assert.equal(modelsRes.ok, true);
-    const catalog = modelsRes.value as { connections: unknown[]; routes: unknown[]; models: Array<{ modelId: string }> };
+    const catalog = modelsRes.value as {
+      connections: unknown[];
+      routes: unknown[];
+      models: Array<{ modelId: string }>;
+    };
     assert.deepEqual(catalog.connections, []);
     assert.deepEqual(catalog.routes, []);
-    assert.deepEqual(catalog.models.map((m) => m.modelId), ['gpt-4o']);
+    assert.deepEqual(
+      catalog.models.map((m) => m.modelId),
+      ['gpt-4o'],
+    );
 
     // Host summary counts are scoped strictly to Mom's authorized entities.
     const sumRes = await h.gateway.dispatchInvoke(h.momPhone, 'remote.hostSummary', {});
@@ -316,7 +337,10 @@ test('AC-M18-2: Private session isolation on shared BOT (DEC-02) and same-member
     // Mom cannot see ownerSessionId in list, search, or page.
     const momList = await h.gateway.dispatchInvoke(h.momPhone, 'conversations.list', { botId: h.botA.id });
     assert.equal(momList.ok, true);
-    assert.deepEqual((momList.value as Array<{ id: string }>).map((s) => s.id), [momSessionId]);
+    assert.deepEqual(
+      (momList.value as Array<{ id: string }>).map((s) => s.id),
+      [momSessionId],
+    );
 
     const momSearchOwner = await h.gateway.dispatchInvoke(h.momPhone, 'conversations.search', {
       botId: h.botA.id,
@@ -335,7 +359,10 @@ test('AC-M18-2: Private session isolation on shared BOT (DEC-02) and same-member
     // Mom's MacBook (same principalId) seamlessly sees her phone's conversation!
     const momMacList = await h.gateway.dispatchInvoke(h.momMac, 'conversations.list', { botId: h.botA.id });
     assert.equal(momMacList.ok, true);
-    assert.deepEqual((momMacList.value as Array<{ id: string }>).map((s) => s.id), [momSessionId]);
+    assert.deepEqual(
+      (momMacList.value as Array<{ id: string }>).map((s) => s.id),
+      [momSessionId],
+    );
 
     // Owner still sees both sessions on desktop / owner phone.
     const ownerList = await h.gateway.dispatchInvoke(h.ownerDev, 'conversations.list', { botId: h.botA.id });
@@ -386,8 +413,12 @@ test('AC-M18-3: Tool approvals delegate to Host owner, block family self-approva
     // Subscribe both owner and Mom to attention:inbox and emit attention.created.
     const ownerEvents: RemoteMessage[] = [];
     const momEvents: RemoteMessage[] = [];
-    await h.gateway.handleMessage(h.ownerDev, { kind: 'topic.subscribe', id: 's1', topics: ['attention:inbox'] }, (m) => ownerEvents.push(m));
-    await h.gateway.handleMessage(h.momPhone, { kind: 'topic.subscribe', id: 's2', topics: ['attention:inbox'] }, (m) => momEvents.push(m));
+    await h.gateway.handleMessage(h.ownerDev, { kind: 'topic.subscribe', id: 's1', topics: ['attention:inbox'] }, (m) =>
+      ownerEvents.push(m),
+    );
+    await h.gateway.handleMessage(h.momPhone, { kind: 'topic.subscribe', id: 's2', topics: ['attention:inbox'] }, (m) =>
+      momEvents.push(m),
+    );
     h.eventBus.emitAttention('attention.created', approvalRec as unknown as Record<string, unknown>);
 
     const ownerAttEv = ownerEvents.find((m) => m.kind === 'topic.event' && m.type === 'attention.created');
@@ -511,23 +542,35 @@ test('AC-M18-4: Confused Deputy prompt-injection defenses (SEC-01..SEC-03)', asy
     } as unknown as Execution;
 
     // SEC-01: list_flows returns ONLY authorized Flow A (never Flow B).
-    const listedFlows = await h.domains.callTool!(exec, 'att-1', 'c1', 'list_flows', {}) as { flows: Array<{ id: string }> };
-    assert.deepEqual(listedFlows.flows.map((f) => f.id), [h.taskA.id]);
+    const listedFlows = (await h.domains.callTool!(exec, 'att-1', 'c1', 'list_flows', {})) as {
+      flows: Array<{ id: string }>;
+    };
+    assert.deepEqual(
+      listedFlows.flows.map((f) => f.id),
+      [h.taskA.id],
+    );
 
     // SEC-01: get_flow(taskB) is rejected with FLOW_NOT_FOUND.
     await assert.rejects(
-      async () => { await h.domains.callTool!(exec, 'att-1', 'c2', 'get_flow', { flowId: h.taskB.id }); },
+      async () => {
+        await h.domains.callTool!(exec, 'att-1', 'c2', 'get_flow', { flowId: h.taskB.id });
+      },
       (err: unknown) => err instanceof HostError && err.code === 'FLOW_NOT_FOUND',
     );
 
     // SEC-01: schedule_list filters out private Task B schedule.
-    const listedSchedules = await h.domains.callTool!(exec, 'att-1', 'c3', 'schedule_list', { scope: 'all' }) as { schedules: Array<{ id: string }> };
-    assert.equal(listedSchedules.schedules.some((s) => s.id === 'sched-private-task'), false);
+    const listedSchedules = (await h.domains.callTool!(exec, 'att-1', 'c3', 'schedule_list', { scope: 'all' })) as {
+      schedules: Array<{ id: string }>;
+    };
+    assert.equal(
+      listedSchedules.schedules.some((s) => s.id === 'sched-private-task'),
+      false,
+    );
 
     // SEC-02: session_history_search on BOT A MUST NOT return owner's private ZEBRA-777 message!
-    const historyRes = await h.domains.callTool!(exec, 'att-1', 'c4', 'session_history_search', {
+    const historyRes = (await h.domains.callTool!(exec, 'att-1', 'c4', 'session_history_search', {
       query: 'ZEBRA-777',
-    }) as { matches: unknown[] };
+    })) as { matches: unknown[] };
     assert.deepEqual(historyRes.matches, []);
 
     // SEC-03: BOT A has permissionPolicy='trusted', yet Mom's write_file MUST downgrade to 'ask' and prompt owner approval!
@@ -630,8 +673,8 @@ test('AC-M18-6: usage_ledger attributes real device_id & principal_id and enforc
     };
     recordRunToLedger(h.store.db!, h.store, settledRun);
 
-    const row = h.store.db!
-      .prepare('SELECT device_id, principal_id, total_tokens FROM usage_ledger WHERE run_id = ?')
+    const row = h.store
+      .db!.prepare('SELECT device_id, principal_id, total_tokens FROM usage_ledger WHERE run_id = ?')
       .get(runId) as { device_id: string; principal_id: string; total_tokens: number } | undefined;
     assert.ok(row);
     assert.equal(row.device_id, 'mom-phone');

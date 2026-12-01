@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { formatRemoteScheduleHuman } from '@tidehand/remote-protocol';
 import type { MobileBotSummary } from '../features/bots/botChatStore';
@@ -89,8 +89,7 @@ export function ScheduleEditorModal(props: {
     } else {
       const defMode = props.defaultTarget?.mode ?? (props.flows.length > 0 ? 'flow' : 'bot');
       const defTarget =
-        props.defaultTarget?.targetId ??
-        (defMode === 'flow' ? props.flows[0]?.id ?? '' : props.bots[0]?.id ?? '');
+        props.defaultTarget?.targetId ?? (defMode === 'flow' ? (props.flows[0]?.id ?? '') : (props.bots[0]?.id ?? ''));
       setName('');
       setMode(defMode);
       setTargetId(defTarget);
@@ -109,7 +108,13 @@ export function ScheduleEditorModal(props: {
 
   const timingPayload = useMemo(() => {
     const out: Record<string, unknown> = { frequency, timeZone };
-    if (frequency === 'daily' || frequency === 'weekdays' || frequency === 'weekly' || frequency === 'monthly' || frequency === 'once') {
+    if (
+      frequency === 'daily' ||
+      frequency === 'weekdays' ||
+      frequency === 'weekly' ||
+      frequency === 'monthly' ||
+      frequency === 'once'
+    ) {
       out.time = time.trim() || '09:00';
     }
     if (frequency === 'weekly') out.weekday = Number(weekday) || 1;
@@ -218,339 +223,405 @@ export function ScheduleEditorModal(props: {
 
   return (
     <KeyboardAwareBottomSheet visible={props.visible} onClose={props.onClose} maxHeightRatio={0.9}>
-          <View style={[styles.sheetHead, { borderBottomColor: theme.colors.border }]}>
-            <Text style={{ color: theme.colors.text, fontSize: 16, fontWeight: '700', flex: 1 }}>
-              {isEdit
-                ? props.language === 'zh-CN'
-                  ? '编辑定时'
-                  : 'Edit schedule'
-                : props.language === 'zh-CN'
-                  ? '新建定时'
-                  : 'New schedule'}
-            </Text>
-            <Pressable onPress={props.onClose} hitSlop={8}>
-              <Reicon name="x" color={theme.colors.muted} size={17} />
-            </Pressable>
-          </View>
+      <View style={[styles.sheetHead, { borderBottomColor: theme.colors.border }]}>
+        <Text style={{ color: theme.colors.text, fontSize: 16, fontWeight: '700', flex: 1 }}>
+          {isEdit
+            ? props.language === 'zh-CN'
+              ? '编辑定时'
+              : 'Edit schedule'
+            : props.language === 'zh-CN'
+              ? '新建定时'
+              : 'New schedule'}
+        </Text>
+        <Pressable onPress={props.onClose} hitSlop={8}>
+          <Reicon name="x" color={theme.colors.muted} size={17} />
+        </Pressable>
+      </View>
 
-          {errorText ? (
-            <View style={[styles.errorBar, { backgroundColor: theme.colors.dangerBg }]}>
-              <Text style={{ color: theme.colors.dangerFg, fontSize: 12.5 }}>{errorText}</Text>
+      {errorText ? (
+        <View style={[styles.errorBar, { backgroundColor: theme.colors.dangerBg }]}>
+          <Text style={{ color: theme.colors.dangerFg, fontSize: 12.5 }}>{errorText}</Text>
+        </View>
+      ) : null}
+
+      <ScrollView contentContainerStyle={{ padding: 16, gap: 15 }} style={{ maxHeight: 560 }}>
+        {/* Quick presets */}
+        <View style={styles.chipRow}>
+          {(
+            [
+              ['workdays9', props.language === 'zh-CN' ? '工作日 09:00' : 'Weekdays 09:00'],
+              ['fri16', props.language === 'zh-CN' ? '周五 16:00' : 'Fri 16:00'],
+              ['every2h', props.language === 'zh-CN' ? '每 2 小时' : 'Every 2h'],
+              ['month1', props.language === 'zh-CN' ? '每月 1 日' : '1st of month'],
+            ] as const
+          ).map(([id, label]) => (
+            <Pressable
+              key={id}
+              onPress={() => applyQuickPreset(id)}
+              style={[styles.chip, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]}
+            >
+              <Text style={{ color: theme.colors.text, fontSize: 12 }}>{label}</Text>
+            </Pressable>
+          ))}
+        </View>
+
+        <View style={{ gap: 6 }}>
+          <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
+            {props.language === 'zh-CN' ? '定时名称 *' : 'Schedule name *'}
+          </Text>
+          <TextInput
+            maxLength={160}
+            value={name}
+            onChangeText={setName}
+            placeholder={props.language === 'zh-CN' ? '例如：晨间简报推送' : 'e.g. Morning briefing'}
+            placeholderTextColor={theme.colors.muted}
+            style={[
+              styles.input,
+              { backgroundColor: theme.colors.background, borderColor: theme.colors.border, color: theme.colors.text },
+            ]}
+          />
+        </View>
+
+        {/* Target mode + target picker */}
+        {!isEdit ? (
+          <View style={{ gap: 8 }}>
+            <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
+              {props.language === 'zh-CN' ? '执行对象' : 'Target'}
+            </Text>
+            <View style={[styles.segTrack, { backgroundColor: theme.colors.quiet }]}>
+              {(
+                [
+                  ['flow', props.language === 'zh-CN' ? '流程 (Flow)' : 'Flow'],
+                  ['bot', 'BOT'],
+                ] as const
+              ).map(([m, label]) => {
+                const active = mode === m;
+                return (
+                  <Pressable
+                    key={m}
+                    onPress={() => {
+                      setMode(m);
+                      setTargetId(m === 'flow' ? (props.flows[0]?.id ?? '') : (props.bots[0]?.id ?? ''));
+                    }}
+                    style={[styles.segBtn, { backgroundColor: active ? theme.colors.surface : 'transparent' }]}
+                  >
+                    <Text
+                      style={{
+                        color: active ? theme.colors.text : theme.colors.muted,
+                        fontSize: 13,
+                        fontWeight: active ? '600' : '500',
+                      }}
+                    >
+                      {label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+            <View style={styles.chipRow}>
+              {targets.map((item) => {
+                const active = targetId === item.id;
+                return (
+                  <Pressable
+                    key={item.id}
+                    onPress={() => setTargetId(item.id)}
+                    style={[
+                      styles.chip,
+                      {
+                        backgroundColor: active ? theme.colors.selected : theme.colors.quiet,
+                        borderColor: active ? theme.colors.accent : 'transparent',
+                      },
+                    ]}
+                  >
+                    <Text style={{ color: active ? theme.colors.accent : theme.colors.text, fontSize: 12.5 }}>
+                      {item.name}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+          </View>
+        ) : null}
+
+        {mode === 'bot' ? (
+          <View style={{ gap: 6 }}>
+            <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
+              {props.language === 'zh-CN' ? '触发时发送给 BOT 的指令 *' : 'Prompt sent to BOT *'}
+            </Text>
+            <TextInput
+              multiline
+              value={instruction}
+              onChangeText={setInstruction}
+              placeholder={
+                props.language === 'zh-CN' ? '例如：汇总昨日待办并给出今日优先级' : 'e.g. Summarize pending work'
+              }
+              placeholderTextColor={theme.colors.muted}
+              style={[
+                styles.input,
+                {
+                  minHeight: 72,
+                  textAlignVertical: 'top',
+                  backgroundColor: theme.colors.background,
+                  borderColor: theme.colors.border,
+                  color: theme.colors.text,
+                },
+              ]}
+            />
+          </View>
+        ) : null}
+
+        {/* Frequency */}
+        <View style={{ gap: 8 }}>
+          <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
+            {props.language === 'zh-CN' ? '触发频率' : 'Frequency'}
+          </Text>
+          <View style={styles.chipRow}>
+            {FREQUENCIES.map((f) => {
+              const active = frequency === f.id;
+              return (
+                <Pressable
+                  key={f.id}
+                  onPress={() => {
+                    setFrequency(f.id);
+                    setPreviewTimes([]);
+                  }}
+                  style={[
+                    styles.chip,
+                    {
+                      backgroundColor: active ? theme.colors.selected : theme.colors.quiet,
+                      borderColor: active ? theme.colors.accent : 'transparent',
+                    },
+                  ]}
+                >
+                  <Text style={{ color: active ? theme.colors.accent : theme.colors.textSecondary, fontSize: 12.5 }}>
+                    {props.language === 'zh-CN' ? f.zh : f.en}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+        </View>
+
+        {/* Timing fields per frequency */}
+        <View style={{ gap: 10 }}>
+          {frequency === 'daily' ||
+          frequency === 'weekdays' ||
+          frequency === 'weekly' ||
+          frequency === 'monthly' ||
+          frequency === 'once' ? (
+            <View style={{ gap: 4 }}>
+              <Text style={{ color: theme.colors.muted, fontSize: 12 }}>
+                {props.language === 'zh-CN' ? '时间 (HH:MM)' : 'Time (HH:MM)'}
+              </Text>
+              <TextInput
+                value={time}
+                onChangeText={setTime}
+                placeholder="09:00"
+                placeholderTextColor={theme.colors.muted}
+                style={[
+                  styles.input,
+                  {
+                    backgroundColor: theme.colors.background,
+                    borderColor: theme.colors.border,
+                    color: theme.colors.text,
+                  },
+                ]}
+              />
             </View>
           ) : null}
 
-          <ScrollView contentContainerStyle={{ padding: 16, gap: 15 }} style={{ maxHeight: 560 }}>
-            {/* Quick presets */}
-            <View style={styles.chipRow}>
-              {(
-                [
-                  ['workdays9', props.language === 'zh-CN' ? '工作日 09:00' : 'Weekdays 09:00'],
-                  ['fri16', props.language === 'zh-CN' ? '周五 16:00' : 'Fri 16:00'],
-                  ['every2h', props.language === 'zh-CN' ? '每 2 小时' : 'Every 2h'],
-                  ['month1', props.language === 'zh-CN' ? '每月 1 日' : '1st of month'],
-                ] as const
-              ).map(([id, label]) => (
-                <Pressable
-                  key={id}
-                  onPress={() => applyQuickPreset(id)}
-                  style={[styles.chip, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]}
-                >
-                  <Text style={{ color: theme.colors.text, fontSize: 12 }}>{label}</Text>
-                </Pressable>
-              ))}
-            </View>
-
-            <View style={{ gap: 6 }}>
-              <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-                {props.language === 'zh-CN' ? '定时名称 *' : 'Schedule name *'}
+          {frequency === 'weekly' ? (
+            <View style={{ gap: 4 }}>
+              <Text style={{ color: theme.colors.muted, fontSize: 12 }}>
+                {props.language === 'zh-CN' ? '星期（0=周日, 1=周一 … 6=周六）' : 'Weekday (0=Sun … 6=Sat)'}
               </Text>
               <TextInput
-                maxLength={160}
-                value={name}
-                onChangeText={setName}
-                placeholder={props.language === 'zh-CN' ? '例如：晨间简报推送' : 'e.g. Morning briefing'}
-                placeholderTextColor={theme.colors.muted}
-                style={[styles.input, { backgroundColor: theme.colors.background, borderColor: theme.colors.border, color: theme.colors.text }]}
+                value={weekday}
+                onChangeText={setWeekday}
+                keyboardType="numeric"
+                style={[
+                  styles.input,
+                  {
+                    backgroundColor: theme.colors.background,
+                    borderColor: theme.colors.border,
+                    color: theme.colors.text,
+                  },
+                ]}
               />
             </View>
+          ) : null}
 
-            {/* Target mode + target picker */}
-            {!isEdit ? (
-              <View style={{ gap: 8 }}>
-                <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-                  {props.language === 'zh-CN' ? '执行对象' : 'Target'}
-                </Text>
-                <View style={[styles.segTrack, { backgroundColor: theme.colors.quiet }]}>
-                  {(
-                    [
-                      ['flow', props.language === 'zh-CN' ? '流程 (Flow)' : 'Flow'],
-                      ['bot', 'BOT'],
-                    ] as const
-                  ).map(([m, label]) => {
-                    const active = mode === m;
-                    return (
-                      <Pressable
-                        key={m}
-                        onPress={() => {
-                          setMode(m);
-                          setTargetId(m === 'flow' ? (props.flows[0]?.id ?? '') : (props.bots[0]?.id ?? ''));
-                        }}
-                        style={[styles.segBtn, { backgroundColor: active ? theme.colors.surface : 'transparent' }]}
-                      >
-                        <Text style={{ color: active ? theme.colors.text : theme.colors.muted, fontSize: 13, fontWeight: active ? '600' : '500' }}>
-                          {label}
-                        </Text>
-                      </Pressable>
-                    );
-                  })}
-                </View>
-                <View style={styles.chipRow}>
-                  {targets.map((item) => {
-                    const active = targetId === item.id;
-                    return (
-                      <Pressable
-                        key={item.id}
-                        onPress={() => setTargetId(item.id)}
-                        style={[
-                          styles.chip,
-                          {
-                            backgroundColor: active ? theme.colors.selected : theme.colors.quiet,
-                            borderColor: active ? theme.colors.accent : 'transparent',
-                          },
-                        ]}
-                      >
-                        <Text style={{ color: active ? theme.colors.accent : theme.colors.text, fontSize: 12.5 }}>
-                          {item.name}
-                        </Text>
-                      </Pressable>
-                    );
-                  })}
-                </View>
-              </View>
-            ) : null}
-
-            {mode === 'bot' ? (
-              <View style={{ gap: 6 }}>
-                <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-                  {props.language === 'zh-CN' ? '触发时发送给 BOT 的指令 *' : 'Prompt sent to BOT *'}
-                </Text>
-                <TextInput
-                  multiline
-                  value={instruction}
-                  onChangeText={setInstruction}
-                  placeholder={props.language === 'zh-CN' ? '例如：汇总昨日待办并给出今日优先级' : 'e.g. Summarize pending work'}
-                  placeholderTextColor={theme.colors.muted}
-                  style={[styles.input, { minHeight: 72, textAlignVertical: 'top', backgroundColor: theme.colors.background, borderColor: theme.colors.border, color: theme.colors.text }]}
-                />
-              </View>
-            ) : null}
-
-            {/* Frequency */}
-            <View style={{ gap: 8 }}>
-              <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-                {props.language === 'zh-CN' ? '触发频率' : 'Frequency'}
+          {frequency === 'monthly' ? (
+            <View style={{ gap: 4 }}>
+              <Text style={{ color: theme.colors.muted, fontSize: 12 }}>
+                {props.language === 'zh-CN' ? '每月第几天 (1-31)' : 'Day of month (1-31)'}
               </Text>
-              <View style={styles.chipRow}>
-                {FREQUENCIES.map((f) => {
-                  const active = frequency === f.id;
-                  return (
-                    <Pressable
-                      key={f.id}
-                      onPress={() => {
-                        setFrequency(f.id);
-                        setPreviewTimes([]);
-                      }}
-                      style={[
-                        styles.chip,
-                        {
-                          backgroundColor: active ? theme.colors.selected : theme.colors.quiet,
-                          borderColor: active ? theme.colors.accent : 'transparent',
-                        },
-                      ]}
-                    >
-                      <Text style={{ color: active ? theme.colors.accent : theme.colors.textSecondary, fontSize: 12.5 }}>
-                        {props.language === 'zh-CN' ? f.zh : f.en}
-                      </Text>
-                    </Pressable>
-                  );
-                })}
-              </View>
+              <TextInput
+                value={dayOfMonth}
+                onChangeText={setDayOfMonth}
+                keyboardType="numeric"
+                style={[
+                  styles.input,
+                  {
+                    backgroundColor: theme.colors.background,
+                    borderColor: theme.colors.border,
+                    color: theme.colors.text,
+                  },
+                ]}
+              />
             </View>
+          ) : null}
 
-            {/* Timing fields per frequency */}
-            <View style={{ gap: 10 }}>
-              {(frequency === 'daily' || frequency === 'weekdays' || frequency === 'weekly' || frequency === 'monthly' || frequency === 'once') ? (
-                <View style={{ gap: 4 }}>
-                  <Text style={{ color: theme.colors.muted, fontSize: 12 }}>
-                    {props.language === 'zh-CN' ? '时间 (HH:MM)' : 'Time (HH:MM)'}
-                  </Text>
-                  <TextInput
-                    value={time}
-                    onChangeText={setTime}
-                    placeholder="09:00"
-                    placeholderTextColor={theme.colors.muted}
-                    style={[styles.input, { backgroundColor: theme.colors.background, borderColor: theme.colors.border, color: theme.colors.text }]}
-                  />
-                </View>
-              ) : null}
-
-              {frequency === 'weekly' ? (
-                <View style={{ gap: 4 }}>
-                  <Text style={{ color: theme.colors.muted, fontSize: 12 }}>
-                    {props.language === 'zh-CN' ? '星期（0=周日, 1=周一 … 6=周六）' : 'Weekday (0=Sun … 6=Sat)'}
-                  </Text>
-                  <TextInput
-                    value={weekday}
-                    onChangeText={setWeekday}
-                    keyboardType="numeric"
-                    style={[styles.input, { backgroundColor: theme.colors.background, borderColor: theme.colors.border, color: theme.colors.text }]}
-                  />
-                </View>
-              ) : null}
-
-              {frequency === 'monthly' ? (
-                <View style={{ gap: 4 }}>
-                  <Text style={{ color: theme.colors.muted, fontSize: 12 }}>
-                    {props.language === 'zh-CN' ? '每月第几天 (1-31)' : 'Day of month (1-31)'}
-                  </Text>
-                  <TextInput
-                    value={dayOfMonth}
-                    onChangeText={setDayOfMonth}
-                    keyboardType="numeric"
-                    style={[styles.input, { backgroundColor: theme.colors.background, borderColor: theme.colors.border, color: theme.colors.text }]}
-                  />
-                </View>
-              ) : null}
-
-              {frequency === 'hourly' ? (
-                <View style={{ gap: 4 }}>
-                  <Text style={{ color: theme.colors.muted, fontSize: 12 }}>
-                    {props.language === 'zh-CN' ? '每小时第几分钟 (0-59)' : 'Minute of hour (0-59)'}
-                  </Text>
-                  <TextInput
-                    value={minute}
-                    onChangeText={setMinute}
-                    keyboardType="numeric"
-                    style={[styles.input, { backgroundColor: theme.colors.background, borderColor: theme.colors.border, color: theme.colors.text }]}
-                  />
-                </View>
-              ) : null}
-
-              {frequency === 'interval' ? (
-                <View style={{ gap: 4 }}>
-                  <Text style={{ color: theme.colors.muted, fontSize: 12 }}>
-                    {props.language === 'zh-CN' ? '间隔分钟数（≥5）' : 'Interval minutes (≥5)'}
-                  </Text>
-                  <TextInput
-                    value={intervalMinutes}
-                    onChangeText={setIntervalMinutes}
-                    keyboardType="numeric"
-                    style={[styles.input, { backgroundColor: theme.colors.background, borderColor: theme.colors.border, color: theme.colors.text }]}
-                  />
-                </View>
-              ) : null}
-
-              {frequency === 'once' ? (
-                <View style={{ gap: 4 }}>
-                  <Text style={{ color: theme.colors.muted, fontSize: 12 }}>
-                    {props.language === 'zh-CN' ? '日期 (YYYY-MM-DD)' : 'Date (YYYY-MM-DD)'}
-                  </Text>
-                  <TextInput
-                    value={date}
-                    onChangeText={setDate}
-                    placeholder="2026-12-01"
-                    placeholderTextColor={theme.colors.muted}
-                    style={[styles.input, { backgroundColor: theme.colors.background, borderColor: theme.colors.border, color: theme.colors.text }]}
-                  />
-                </View>
-              ) : null}
-
-              {frequency === 'cron' ? (
-                <View style={{ gap: 4 }}>
-                  <Text style={{ color: theme.colors.muted, fontSize: 12 }}>
-                    {props.language === 'zh-CN' ? '5 段 Cron 表达式' : '5-field Cron expression'}
-                  </Text>
-                  <TextInput
-                    value={cronExpr}
-                    onChangeText={setCronExpr}
-                    autoCapitalize="none"
-                    autoCorrect={false}
-                    placeholder="0 9 * * 1-5"
-                    placeholderTextColor={theme.colors.muted}
-                    style={[
-                      styles.input,
-                      {
-                        fontFamily: theme.typography.fontMono,
-                        backgroundColor: theme.colors.background,
-                        borderColor: theme.colors.border,
-                        color: theme.colors.text,
-                      },
-                    ]}
-                  />
-                </View>
-              ) : null}
+          {frequency === 'hourly' ? (
+            <View style={{ gap: 4 }}>
+              <Text style={{ color: theme.colors.muted, fontSize: 12 }}>
+                {props.language === 'zh-CN' ? '每小时第几分钟 (0-59)' : 'Minute of hour (0-59)'}
+              </Text>
+              <TextInput
+                value={minute}
+                onChangeText={setMinute}
+                keyboardType="numeric"
+                style={[
+                  styles.input,
+                  {
+                    backgroundColor: theme.colors.background,
+                    borderColor: theme.colors.border,
+                    color: theme.colors.text,
+                  },
+                ]}
+              />
             </View>
+          ) : null}
 
-            {/* Human summary + Preview next 4 runs */}
-            <View style={[styles.previewBox, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]}>
-              <View style={styles.rowBetween}>
-                <Text style={{ color: theme.colors.text, fontSize: 13, fontWeight: '500', flex: 1 }}>
-                  {humanSummary} ({timeZone})
-                </Text>
-                <Pressable onPress={() => void handlePreview()} hitSlop={8}>
-                  <Text style={{ color: theme.colors.accent, fontSize: 12.5, fontWeight: '600' }}>
-                    {props.language === 'zh-CN' ? '预览 4 次' : 'Preview 4×'}
-                  </Text>
-                </Pressable>
-              </View>
-              {previewTimes.length > 0 ? (
-                <View style={{ gap: 3, marginTop: 6 }}>
-                  {previewTimes.map((ts, idx) => (
-                    <Text key={ts} style={{ color: theme.colors.muted, fontSize: 12 }}>
-                      {idx + 1}. {new Date(ts).toLocaleString()}
-                    </Text>
-                  ))}
-                </View>
-              ) : null}
+          {frequency === 'interval' ? (
+            <View style={{ gap: 4 }}>
+              <Text style={{ color: theme.colors.muted, fontSize: 12 }}>
+                {props.language === 'zh-CN' ? '间隔分钟数（≥5）' : 'Interval minutes (≥5)'}
+              </Text>
+              <TextInput
+                value={intervalMinutes}
+                onChangeText={setIntervalMinutes}
+                keyboardType="numeric"
+                style={[
+                  styles.input,
+                  {
+                    backgroundColor: theme.colors.background,
+                    borderColor: theme.colors.border,
+                    color: theme.colors.text,
+                  },
+                ]}
+              />
             </View>
+          ) : null}
 
-            <Pressable
-              disabled={!canSubmit}
-              onPress={() => void handleSave()}
-              style={[styles.primaryBtn, { backgroundColor: theme.colors.action, opacity: canSubmit ? 1 : 0.45 }]}
-              testID="scheduleEditor.submitButton"
-            >
-              <Text style={{ color: theme.colors.onAction, fontSize: 14.5, fontWeight: '600' }}>
-                {busy
-                  ? '…'
-                  : isEdit
-                    ? props.language === 'zh-CN'
-                      ? '保存定时'
-                      : 'Save schedule'
-                    : props.language === 'zh-CN'
-                      ? '创建定时'
-                      : 'Create schedule'}
+          {frequency === 'once' ? (
+            <View style={{ gap: 4 }}>
+              <Text style={{ color: theme.colors.muted, fontSize: 12 }}>
+                {props.language === 'zh-CN' ? '日期 (YYYY-MM-DD)' : 'Date (YYYY-MM-DD)'}
+              </Text>
+              <TextInput
+                value={date}
+                onChangeText={setDate}
+                placeholder="2026-12-01"
+                placeholderTextColor={theme.colors.muted}
+                style={[
+                  styles.input,
+                  {
+                    backgroundColor: theme.colors.background,
+                    borderColor: theme.colors.border,
+                    color: theme.colors.text,
+                  },
+                ]}
+              />
+            </View>
+          ) : null}
+
+          {frequency === 'cron' ? (
+            <View style={{ gap: 4 }}>
+              <Text style={{ color: theme.colors.muted, fontSize: 12 }}>
+                {props.language === 'zh-CN' ? '5 段 Cron 表达式' : '5-field Cron expression'}
+              </Text>
+              <TextInput
+                value={cronExpr}
+                onChangeText={setCronExpr}
+                autoCapitalize="none"
+                autoCorrect={false}
+                placeholder="0 9 * * 1-5"
+                placeholderTextColor={theme.colors.muted}
+                style={[
+                  styles.input,
+                  {
+                    fontFamily: theme.typography.fontMono,
+                    backgroundColor: theme.colors.background,
+                    borderColor: theme.colors.border,
+                    color: theme.colors.text,
+                  },
+                ]}
+              />
+            </View>
+          ) : null}
+        </View>
+
+        {/* Human summary + Preview next 4 runs */}
+        <View style={[styles.previewBox, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]}>
+          <View style={styles.rowBetween}>
+            <Text style={{ color: theme.colors.text, fontSize: 13, fontWeight: '500', flex: 1 }}>
+              {humanSummary} ({timeZone})
+            </Text>
+            <Pressable onPress={() => void handlePreview()} hitSlop={8}>
+              <Text style={{ color: theme.colors.accent, fontSize: 12.5, fontWeight: '600' }}>
+                {props.language === 'zh-CN' ? '预览 4 次' : 'Preview 4×'}
               </Text>
             </Pressable>
-
-            {isEdit && props.onDelete ? (
-              <Pressable
-                disabled={busy}
-                onPress={() => void handleDelete()}
-                style={[styles.dangerBtn, { backgroundColor: theme.colors.dangerBg }]}
-              >
-                <Text style={{ color: theme.colors.dangerFg, fontSize: 14, fontWeight: '600' }}>
-                  {confirmDelete
-                    ? props.language === 'zh-CN'
-                      ? '再次点击确认删除此定时'
-                      : 'Tap again to confirm delete'
-                    : props.language === 'zh-CN'
-                      ? '删除此定时'
-                      : 'Delete schedule'}
+          </View>
+          {previewTimes.length > 0 ? (
+            <View style={{ gap: 3, marginTop: 6 }}>
+              {previewTimes.map((ts, idx) => (
+                <Text key={ts} style={{ color: theme.colors.muted, fontSize: 12 }}>
+                  {idx + 1}. {new Date(ts).toLocaleString()}
                 </Text>
-              </Pressable>
-            ) : null}
-          </ScrollView>
+              ))}
+            </View>
+          ) : null}
+        </View>
+
+        <Pressable
+          disabled={!canSubmit}
+          onPress={() => void handleSave()}
+          style={[styles.primaryBtn, { backgroundColor: theme.colors.action, opacity: canSubmit ? 1 : 0.45 }]}
+          testID="scheduleEditor.submitButton"
+        >
+          <Text style={{ color: theme.colors.onAction, fontSize: 14.5, fontWeight: '600' }}>
+            {busy
+              ? '…'
+              : isEdit
+                ? props.language === 'zh-CN'
+                  ? '保存定时'
+                  : 'Save schedule'
+                : props.language === 'zh-CN'
+                  ? '创建定时'
+                  : 'Create schedule'}
+          </Text>
+        </Pressable>
+
+        {isEdit && props.onDelete ? (
+          <Pressable
+            disabled={busy}
+            onPress={() => void handleDelete()}
+            style={[styles.dangerBtn, { backgroundColor: theme.colors.dangerBg }]}
+          >
+            <Text style={{ color: theme.colors.dangerFg, fontSize: 14, fontWeight: '600' }}>
+              {confirmDelete
+                ? props.language === 'zh-CN'
+                  ? '再次点击确认删除此定时'
+                  : 'Tap again to confirm delete'
+                : props.language === 'zh-CN'
+                  ? '删除此定时'
+                  : 'Delete schedule'}
+            </Text>
+          </Pressable>
+        ) : null}
+      </ScrollView>
     </KeyboardAwareBottomSheet>
   );
 }

@@ -57,9 +57,7 @@ function selectSigningIdentity({ platform = process.platform, env = process.env,
     return { identity: '-', source: 'non-darwin', hardenedRuntime: false, isAdHoc: true };
   }
 
-  const explicit = typeof env.TIDEHAND_CODESIGN_IDENTITY === 'string'
-    ? env.TIDEHAND_CODESIGN_IDENTITY.trim()
-    : '';
+  const explicit = typeof env.TIDEHAND_CODESIGN_IDENTITY === 'string' ? env.TIDEHAND_CODESIGN_IDENTITY.trim() : '';
   if (explicit) {
     if (explicit === '-') {
       return { identity: '-', source: 'env:adhoc', hardenedRuntime: false, isAdHoc: true };
@@ -67,11 +65,8 @@ function selectSigningIdentity({ platform = process.platform, env = process.env,
     const matched = identities.find((item) => item.sha1 === explicit.toUpperCase() || item.name === explicit);
     const label = matched ? matched.name : explicit;
     const isDeveloperId = label.startsWith('Developer ID Application:');
-    const hardenedRuntime = env.TIDEHAND_HARDENED_RUNTIME === '1'
-      ? true
-      : env.TIDEHAND_HARDENED_RUNTIME === '0'
-        ? false
-        : isDeveloperId;
+    const hardenedRuntime =
+      env.TIDEHAND_HARDENED_RUNTIME === '1' ? true : env.TIDEHAND_HARDENED_RUNTIME === '0' ? false : isDeveloperId;
     return {
       identity: matched ? matched.sha1 : explicit,
       source: 'env',
@@ -164,7 +159,8 @@ function resolveMacNotarizeConfig(env = process.env) {
     };
   }
   const appleId = typeof env.APPLE_ID === 'string' ? env.APPLE_ID.trim() : '';
-  const appleIdPassword = typeof env.APPLE_APP_SPECIFIC_PASSWORD === 'string' ? env.APPLE_APP_SPECIFIC_PASSWORD.trim() : '';
+  const appleIdPassword =
+    typeof env.APPLE_APP_SPECIFIC_PASSWORD === 'string' ? env.APPLE_APP_SPECIFIC_PASSWORD.trim() : '';
   const teamId = resolveEffectiveAppleTeamId({ env });
   if (appleId && appleIdPassword && teamId) {
     return { appleId, appleIdPassword, teamId };

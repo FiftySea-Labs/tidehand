@@ -91,7 +91,8 @@ export async function executePairingSubmission(
     hostId: payload.hostId,
     joinCode: payload.joinCode,
     deviceId,
-    deviceName: options.deviceName.trim().slice(0, 80) || (inferredKind === 'desktop' ? 'TideHand Desktop' : 'Mobile Device'),
+    deviceName:
+      options.deviceName.trim().slice(0, 80) || (inferredKind === 'desktop' ? 'TideHand Desktop' : 'Mobile Device'),
     platform: options.platform,
     clientKind: inferredKind,
     devicePubKey,
@@ -108,7 +109,11 @@ export async function executePairingSubmission(
   };
   if (payload.lanHint) {
     try {
-      pushCandidate('lan', buildDirectHttpBaseUrl(payload.lanHint), options.lanTimeoutMs ?? DEFAULT_LAN_PAIR_TIMEOUT_MS);
+      pushCandidate(
+        'lan',
+        buildDirectHttpBaseUrl(payload.lanHint),
+        options.lanTimeoutMs ?? DEFAULT_LAN_PAIR_TIMEOUT_MS,
+      );
     } catch {
       // Skip malformed LAN hint and fall through to directUrl / relayUrl.
     }

@@ -1,7 +1,13 @@
 import * as Lark from '@larksuiteoapi/node-sdk';
 import { HostError, type Data } from '../../shared/host';
 import { ConnectionRetry } from './retry';
-import type { ApprovalCardSpec, ChannelBotIdentity, ChannelDriver, ChannelDriverCallbacks, FeishuDomainKind } from './types';
+import type {
+  ApprovalCardSpec,
+  ChannelBotIdentity,
+  ChannelDriver,
+  ChannelDriverCallbacks,
+  FeishuDomainKind,
+} from './types';
 
 interface FeishuMention {
   key?: string;
@@ -29,7 +35,11 @@ interface FeishuCardEvent {
   action?: { value?: Data };
 }
 
-function parseFeishuTextContent(messageType: string | undefined, content: string | undefined, mentions: FeishuMention[] = []): string {
+function parseFeishuTextContent(
+  messageType: string | undefined,
+  content: string | undefined,
+  mentions: FeishuMention[] = [],
+): string {
   if (!content) return '';
   try {
     const parsed = JSON.parse(content) as Data;
@@ -39,7 +49,11 @@ function parseFeishuTextContent(messageType: string | undefined, content: string
     } else if (messageType === 'post' && Array.isArray(parsed.content)) {
       text = (parsed.content as unknown[])
         .flatMap((line) => (Array.isArray(line) ? line : []))
-        .map((node) => (node && typeof node === 'object' && typeof (node as Data).text === 'string' ? String((node as Data).text) : ''))
+        .map((node) =>
+          node && typeof node === 'object' && typeof (node as Data).text === 'string'
+            ? String((node as Data).text)
+            : '',
+        )
         .join(' ');
     }
     for (const mention of mentions) {
@@ -52,7 +66,14 @@ function parseFeishuTextContent(messageType: string | undefined, content: string
 }
 
 function buildFeishuApprovalCardJson(spec: ApprovalCardSpec, resolved?: 'approved' | 'denied' | 'expired'): string {
-  const statusTag = resolved === 'approved' ? 'Approved' : resolved === 'denied' ? 'Declined' : resolved === 'expired' ? 'Expired' : undefined;
+  const statusTag =
+    resolved === 'approved'
+      ? 'Approved'
+      : resolved === 'denied'
+        ? 'Declined'
+        : resolved === 'expired'
+          ? 'Expired'
+          : undefined;
   const elements: unknown[] = [
     {
       tag: 'markdown',
@@ -75,12 +96,19 @@ function buildFeishuApprovalCardJson(spec: ApprovalCardSpec, resolved?: 'approve
           value: { kind: 'tidehand_approval', attentionId: spec.attentionId, decision: 'allow' },
         },
         ...(spec.sessionApprovalEligible
-          ? [{
-              tag: 'button',
-              text: { tag: 'plain_text', content: 'Allow for session' },
-              type: 'default',
-              value: { kind: 'tidehand_approval', attentionId: spec.attentionId, decision: 'allow', rememberForSession: true },
-            }]
+          ? [
+              {
+                tag: 'button',
+                text: { tag: 'plain_text', content: 'Allow for session' },
+                type: 'default',
+                value: {
+                  kind: 'tidehand_approval',
+                  attentionId: spec.attentionId,
+                  decision: 'allow',
+                  rememberForSession: true,
+                },
+              },
+            ]
           : []),
         {
           tag: 'button',
@@ -133,7 +161,7 @@ export class FeishuChannelDriver implements ChannelDriver {
 
     // Fetch bot open_id to strictly validate group @-mentions against real identity.
     try {
-      const info = await client.request({ method: 'GET', url: '/open-apis/bot/v3/info' }) as {
+      const info = (await client.request({ method: 'GET', url: '/open-apis/bot/v3/info' })) as {
         code?: number;
         bot?: { open_id?: string; app_name?: string };
       };
@@ -261,7 +289,11 @@ export class FeishuChannelDriver implements ChannelDriver {
     return { messageId };
   }
 
-  async updateApprovalResult(_chatId: string, messageId: string, resolved: 'approved' | 'denied' | 'expired'): Promise<void> {
+  async updateApprovalResult(
+    _chatId: string,
+    messageId: string,
+    resolved: 'approved' | 'denied' | 'expired',
+  ): Promise<void> {
     if (!this.client) return;
     const spec = this.cardSpecs.get(messageId) ?? {
       attentionId: '',
@@ -269,10 +301,12 @@ export class FeishuChannelDriver implements ChannelDriver {
       summary: '',
       executorName: 'BOT',
     };
-    await this.client.im.v1.message.patch({
-      path: { message_id: messageId },
-      data: { content: buildFeishuApprovalCardJson(spec, resolved) },
-    }).catch(() => {});
+    await this.client.im.v1.message
+      .patch({
+        path: { message_id: messageId },
+        data: { content: buildFeishuApprovalCardJson(spec, resolved) },
+      })
+      .catch(() => {});
     this.cardSpecs.delete(messageId);
   }
 }

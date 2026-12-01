@@ -89,7 +89,15 @@ export class AcpDirectoryGuard {
       const out: string[] = [];
       for (const dir of list) {
         if (!dir || typeof dir !== 'string') continue;
-        const resolved = existsSync(dir) ? (() => { try { return realpathSync(dir); } catch { return resolve(dir); } })() : resolve(dir);
+        const resolved = existsSync(dir)
+          ? (() => {
+              try {
+                return realpathSync(dir);
+              } catch {
+                return resolve(dir);
+              }
+            })()
+          : resolve(dir);
         if (!seen.has(resolved)) {
           seen.add(resolved);
           out.push(resolved);
@@ -100,7 +108,15 @@ export class AcpDirectoryGuard {
     this.writableDirs = normalize(writableDirs);
     this.readOnlyDirs = normalize(readOnlyDirs);
     this.hostLibraryRoot = hostLibraryRoot
-      ? (existsSync(hostLibraryRoot) ? (() => { try { return realpathSync(hostLibraryRoot); } catch { return resolve(hostLibraryRoot); } })() : resolve(hostLibraryRoot))
+      ? existsSync(hostLibraryRoot)
+        ? (() => {
+            try {
+              return realpathSync(hostLibraryRoot);
+            } catch {
+              return resolve(hostLibraryRoot);
+            }
+          })()
+        : resolve(hostLibraryRoot)
       : undefined;
     this.generation += 1;
     return this.generation;
@@ -151,7 +167,12 @@ export class AcpDirectoryGuard {
 
     // Fail closed if directory grants changed while validating.
     if (this.generation !== snapGen) {
-      return { allowed: false, resolvedPath: resolved, reason: 'DIRECTORY_GRANT_REVOKED_RACE', generation: this.generation };
+      return {
+        allowed: false,
+        resolvedPath: resolved,
+        reason: 'DIRECTORY_GRANT_REVOKED_RACE',
+        generation: this.generation,
+      };
     }
     return { allowed: true, resolvedPath: resolved, generation: snapGen };
   }

@@ -27,12 +27,19 @@ export function FlowWorkspace(props: {
 
   return (
     <>
-      <WorkspaceLayout panel={props.panel} name={t(props.flow.name)} inspectorLabel={t('flowDetails')}
-        mark={<FlowMark />} inspector={<FlowInspector flow={props.flow} schedules={props.schedules} />}>
+      <WorkspaceLayout
+        panel={props.panel}
+        name={t(props.flow.name)}
+        inspectorLabel={t('flowDetails')}
+        mark={<FlowMark />}
+        inspector={<FlowInspector flow={props.flow} schedules={props.schedules} />}
+      >
         <div class="flow-runs">
           <div class="flow-runs-header">
             <h2>{t('runHistory')}</h2>
-            <Action icon="play" primary onClick={() => setRunForm(true)}>{t('run')}</Action>
+            <Action icon="play" primary onClick={() => setRunForm(true)}>
+              {t('run')}
+            </Action>
           </div>
           <Show when={history().length} fallback={<Empty icon="clock" label={t('noRuns')} />}>
             <div class="entry-list">
@@ -44,7 +51,10 @@ export function FlowWorkspace(props: {
               <section class="flow-result">
                 <div class="flow-runs-header">
                   <h2>{t('result')}</h2>
-                  <a class="text-link" href={href(`runs/${run.id}`)}>{t('runDetails')}<Icon name="next" /></a>
+                  <a class="text-link" href={href(`runs/${run.id}`)}>
+                    {t('runDetails')}
+                    <Icon name="next" />
+                  </a>
                 </div>
                 <RunResult run={run} />
               </section>
@@ -56,7 +66,13 @@ export function FlowWorkspace(props: {
         <Modal title={t('run')} onClose={() => setRunForm(false)}>
           <PreviewForm finish="run">
             <Field label={t(props.flow.input)} multiline />
-            <KeyValues items={[[t('context'), t('isolatedContext')], [t('model'), t('workspaceDefault')], [t('permissions'), t('noFolders')]]} />
+            <KeyValues
+              items={[
+                [t('context'), t('isolatedContext')],
+                [t('model'), t('workspaceDefault')],
+                [t('permissions'), t('noFolders')],
+              ]}
+            />
           </PreviewForm>
         </Modal>
       </Show>
@@ -68,31 +84,66 @@ function FlowInspector(props: { flow: ExampleFlow; schedules: readonly ExampleSc
   const { t } = usePreferences();
   const [tab, setTab] = createSignal<'definition' | 'schedules'>('definition');
   const [editing, setEditing] = createSignal(false);
-  const schedules = () => props.schedules.filter((schedule) => schedule.mode === 'flowMode' && schedule.executor === props.flow.name);
+  const schedules = () =>
+    props.schedules.filter((schedule) => schedule.mode === 'flowMode' && schedule.executor === props.flow.name);
 
   return (
     <>
-      <div class="inspector-identity"><FlowMark /><h2>{t(props.flow.name)}</h2></div>
-      <ChoiceGroup label={t('flowDetails')} items={[
-        { value: 'definition', label: t('definition') }, { value: 'schedules', label: t('schedules') },
-      ]} value={tab()} onChange={setTab} />
-      <Show when={tab() === 'definition'} fallback={
-        <div class="detail-section"><ScheduleLinks schedules={schedules()} /></div>
-      }>
+      <div class="inspector-identity">
+        <FlowMark />
+        <h2>{t(props.flow.name)}</h2>
+      </div>
+      <ChoiceGroup
+        label={t('flowDetails')}
+        items={[
+          { value: 'definition', label: t('definition') },
+          { value: 'schedules', label: t('schedules') },
+        ]}
+        value={tab()}
+        onChange={setTab}
+      />
+      <Show
+        when={tab() === 'definition'}
+        fallback={
+          <div class="detail-section">
+            <ScheduleLinks schedules={schedules()} />
+          </div>
+        }
+      >
         <div class="flow-definition">
-          <section><h3>{t('goal')}</h3><p>{t(props.flow.goal)}</p></section>
-          <section><h3>{t('steps')}</h3><ol><For each={props.flow.steps}>{(step) => <li>{t(step)}</li>}</For></ol></section>
-          <KeyValues items={[[t('inputs'), t(props.flow.input)], [t('output'), t(props.flow.output)], [t('model'), t('workspaceDefault')]]} />
+          <section>
+            <h3>{t('goal')}</h3>
+            <p>{t(props.flow.goal)}</p>
+          </section>
+          <section>
+            <h3>{t('steps')}</h3>
+            <ol>
+              <For each={props.flow.steps}>{(step) => <li>{t(step)}</li>}</For>
+            </ol>
+          </section>
+          <KeyValues
+            items={[
+              [t('inputs'), t(props.flow.input)],
+              [t('output'), t(props.flow.output)],
+              [t('model'), t('workspaceDefault')],
+            ]}
+          />
           <Action onClick={() => setEditing(true)}>{t('edit')}</Action>
         </div>
       </Show>
       <Show when={editing()}>
-        <Modal title={t('definition')} onClose={() => setEditing(false)}><FlowForm flow={props.flow} /></Modal>
+        <Modal title={t('definition')} onClose={() => setEditing(false)}>
+          <FlowForm flow={props.flow} />
+        </Modal>
       </Show>
     </>
   );
 }
 
 function FlowMark() {
-  return <span class="item-mark"><Icon name="checklist" /></span>;
+  return (
+    <span class="item-mark">
+      <Icon name="checklist" />
+    </span>
+  );
 }

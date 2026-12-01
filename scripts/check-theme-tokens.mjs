@@ -31,9 +31,7 @@ for (const file of walk(root)) {
   lines.forEach((line, index) => {
     const stripped = line.replace(/\/\*.*?\*\//g, '').replace(/\/\/.*$/, '');
     // Ignore URL hash fragments like href="#/settings" or SVG url(#id)
-    const cleaned = stripped
-      .replace(/href\s*=\s*["']#[^"']*["']/g, '')
-      .replace(/url\(\s*["']?#[^"')]*["']?\s*\)/g, '');
+    const cleaned = stripped.replace(/href\s*=\s*["']#[^"']*["']/g, '').replace(/url\(\s*["']?#[^"')]*["']?\s*\)/g, '');
     const matches = cleaned.match(COLOR_LITERAL_RE);
     if (matches) {
       violations.push(`src/renderer/${rel}:${index + 1}: ${matches.join(', ')}`);

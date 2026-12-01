@@ -13,12 +13,7 @@ export function clampZoom(scale: number): number {
   return Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, scale));
 }
 
-export function screenToWorld(
-  clientX: number,
-  clientY: number,
-  rect: DOMRect,
-  vp: FlowViewport,
-): FlowPoint {
+export function screenToWorld(clientX: number, clientY: number, rect: DOMRect, vp: FlowViewport): FlowPoint {
   return {
     x: (clientX - rect.left - vp.x) / vp.scale,
     y: (clientY - rect.top - vp.y) / vp.scale,
@@ -74,11 +69,7 @@ export function inputPortPoint(nodePos: FlowPoint): FlowPoint {
 /**
  * Computes an SVG cubic Bezier path and label midpoint for forward edges and loop back-edges.
  */
-export function buildEdgePath(
-  from: FlowPoint,
-  to: FlowPoint,
-  isLoop: boolean,
-): { d: string; labelPos: FlowPoint } {
+export function buildEdgePath(from: FlowPoint, to: FlowPoint, isLoop: boolean): { d: string; labelPos: FlowPoint } {
   if (isLoop || to.x < from.x - 24) {
     // Route loop back-edges cleanly beneath both nodes so they never cross node headers.
     const dropY = Math.max(from.y, to.y) + 88;

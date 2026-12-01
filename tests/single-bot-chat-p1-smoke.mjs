@@ -4,8 +4,10 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { _electron as electron } from 'playwright';
 
-const executable = resolve(process.env.TIDEHAND_APP_EXECUTABLE ?? 'out/TideHand-darwin-arm64/TideHand.app/Contents/MacOS/TideHand');
-const evidence = process.env.TIDEHAND_EVIDENCE ?? await mkdtemp(join(tmpdir(), 'tidehand-single-bot-p1-'));
+const executable = resolve(
+  process.env.TIDEHAND_APP_EXECUTABLE ?? 'out/TideHand-darwin-arm64/TideHand.app/Contents/MacOS/TideHand',
+);
+const evidence = process.env.TIDEHAND_EVIDENCE ?? (await mkdtemp(join(tmpdir(), 'tidehand-single-bot-p1-')));
 const profile = await mkdtemp(join(tmpdir(), 'tidehand-p1-profile-'));
 const workspaceDir = await mkdtemp(join(tmpdir(), 'tidehand-p1-ws-'));
 const skillDir = await mkdtemp(join(tmpdir(), 'tidehand-p1-skill-'));
@@ -14,7 +16,10 @@ await mkdir(join(workspaceDir, 'src'), { recursive: true });
 await writeFile(join(workspaceDir, 'AGENTS.md'), '# TideHand Rules\nKeep output concise.');
 await writeFile(join(workspaceDir, 'roadmap.md'), '# Q4 Roadmap\n- Ship P1 MCP Apps & A2UI\n');
 await writeFile(join(workspaceDir, 'src', 'metrics.ts'), 'export const p95LatencyMs = 42;\n');
-await writeFile(join(skillDir, 'SKILL.md'), '---\nname: release-checklist\ndescription: Verify release gates before shipping\n---\nCheck tests and screenshots.\n');
+await writeFile(
+  join(skillDir, 'SKILL.md'),
+  '---\nname: release-checklist\ndescription: Verify release gates before shipping\n---\nCheck tests and screenshots.\n',
+);
 
 let desktop;
 const errors = [];
@@ -28,7 +33,7 @@ try {
   });
   const page = await desktop.firstWindow();
   page.setDefaultTimeout(15_000);
-  page.on('pageerror', err => errors.push(err.message));
+  page.on('pageerror', (err) => errors.push(err.message));
   await page.waitForFunction(() => !!window.tidehand?.invoke);
 
   const invoke = async (action, input = {}) => {
@@ -36,13 +41,20 @@ try {
     assert.equal(res.ok, true, `${action}: ${JSON.stringify(res)}`);
     return res.value;
   };
-  const go = async (path) => page.evaluate((p) => { location.hash = '/' + p; }, path);
-  const setPrefs = async (language, theme) => page.evaluate(([lang, th]) => {
-    localStorage.setItem('tidehand.preferences', JSON.stringify({ language: lang, theme: th }));
-    document.documentElement.lang = lang;
-    document.documentElement.dataset.theme = th === 'dark' ? 'dark' : 'light';
-    window.tidehand.setPresentation(lang, th);
-  }, [language, theme]);
+  const go = async (path) =>
+    page.evaluate((p) => {
+      location.hash = '/' + p;
+    }, path);
+  const setPrefs = async (language, theme) =>
+    page.evaluate(
+      ([lang, th]) => {
+        localStorage.setItem('tidehand.preferences', JSON.stringify({ language: lang, theme: th }));
+        document.documentElement.lang = lang;
+        document.documentElement.dataset.theme = th === 'dark' ? 'dark' : 'light';
+        window.tidehand.setPresentation(lang, th);
+      },
+      [language, theme],
+    );
 
   const shot = async (name, size) => {
     if (size) {
@@ -147,7 +159,11 @@ try {
   const db = new DatabaseSync(join(profile, 'workspace', 'workspace.sqlite'));
   const now = Date.now();
   const putRecord = (scope, id, body) => {
-    db.prepare('INSERT OR REPLACE INTO records (scope, id, body) VALUES (?, ?, ?)').run(scope, id, JSON.stringify(body));
+    db.prepare('INSERT OR REPLACE INTO records (scope, id, body) VALUES (?, ?, ?)').run(
+      scope,
+      id,
+      JSON.stringify(body),
+    );
   };
 
   putRecord('messages', 'p1-msg-1', {
@@ -197,7 +213,11 @@ try {
               surfaceId: 'rollout-signoff',
               components: [
                 { id: 'root', component: 'Column', children: ['desc', 'ring', 'note', 'notify', 'actions'] },
-                { id: 'desc', component: 'Text', text: 'Select the rollout ring and optional release note before proceeding.' },
+                {
+                  id: 'desc',
+                  component: 'Text',
+                  text: 'Select the rollout ring and optional release note before proceeding.',
+                },
                 {
                   id: 'ring',
                   component: 'MultipleChoice',
@@ -209,8 +229,19 @@ try {
                     { value: 'prod', label: 'Production (100%)' },
                   ],
                 },
-                { id: 'note', component: 'TextField', label: 'Release note', placeholder: 'Optional summary…', text: { path: '/note' } },
-                { id: 'notify', component: 'CheckBox', label: 'Post summary to team channel', value: { path: '/notify' } },
+                {
+                  id: 'note',
+                  component: 'TextField',
+                  label: 'Release note',
+                  placeholder: 'Optional summary…',
+                  text: { path: '/note' },
+                },
+                {
+                  id: 'notify',
+                  component: 'CheckBox',
+                  label: 'Post summary to team channel',
+                  value: { path: '/notify' },
+                },
                 { id: 'actions', component: 'Row', children: ['deferBtn', 'shipBtn'] },
                 { id: 'deferBtn', component: 'Button', label: 'Defer', action: { name: 'defer_rollout' } },
                 {
@@ -254,10 +285,12 @@ try {
   // Verify iframe completed MCP 2026-01-26 handshake and received structuredContent
   const frame = page.frameLocator('.mcp-app-iframe');
   await frame.locator('#lat').waitFor();
-  await page.waitForFunction(() => {
-    const el = document.querySelector('.mcp-app-iframe');
-    return el && parseInt(el.style.height || '0', 10) !== 240;
-  }).catch(() => {});
+  await page
+    .waitForFunction(() => {
+      const el = document.querySelector('.mcp-app-iframe');
+      return el && parseInt(el.style.height || '0', 10) !== 240;
+    })
+    .catch(() => {});
   assert.equal(await frame.locator('#lat').textContent(), '42ms');
   assert.equal(await frame.locator('#status').textContent(), 'MCP 2026-01-26 Ready');
   await shot('01-p1-a2ui-and-mcp-app-zh-light.png', [1360, 880]);

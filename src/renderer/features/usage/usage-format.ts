@@ -44,9 +44,10 @@ export function formatRunCost(
   if (costKind === 'subscription_value') {
     return {
       primary: zero,
-      secondary: costUsd !== null && costUsd !== undefined
-        ? tr(`≈${formatUsd(costUsd, false, currency)} incl.`, `折算 ≈${formatUsd(costUsd, false, currency)}`)
-        : tr('Plan', '套餐内'),
+      secondary:
+        costUsd !== null && costUsd !== undefined
+          ? tr(`≈${formatUsd(costUsd, false, currency)} incl.`, `折算 ≈${formatUsd(costUsd, false, currency)}`)
+          : tr('Plan', '套餐内'),
     };
   }
   if (costKind === 'actual_estimate' && costUsd !== null && costUsd !== undefined) {
@@ -69,7 +70,11 @@ export function formatDurationMs(ms: number | null | undefined): string {
   return `${mins}m ${secs}s`;
 }
 
-export function formatResetIn(resetsAt: number | undefined, now: number, tr: (en: string, zh: string) => string): string {
+export function formatResetIn(
+  resetsAt: number | undefined,
+  now: number,
+  tr: (en: string, zh: string) => string,
+): string {
   if (!resetsAt || resetsAt <= now) return '';
   const diffMin = Math.max(1, Math.round((resetsAt - now) / 60_000));
   if (diffMin < 60) return tr(`Resets in ${diffMin}m`, `${diffMin} 分钟后重置`);
@@ -88,25 +93,40 @@ export function chartColorVar(colorIndex: number): string {
 
 export function triggerLabel(trigger: string, tr: (en: string, zh: string) => string): string {
   switch (trigger) {
-    case 'bot_message': return tr('BOT chat', 'BOT 对话');
-    case 'flow_manual': return tr('Flow manual', '手动流程');
-    case 'object_call': return tr('Object call', '跨对象调用');
-    case 'schedule': return tr('Scheduled', '定时运行');
-    case 'schedule_trial': return tr('Schedule trial', '定时试跑');
-    case 'follow_up': return tr('Follow-up', '主动跟进');
-    case 'memory_review': return tr('Memory review', '经验回顾');
-    default: return trigger;
+    case 'bot_message':
+      return tr('BOT chat', 'BOT 对话');
+    case 'flow_manual':
+      return tr('Flow manual', '手动流程');
+    case 'object_call':
+      return tr('Object call', '跨对象调用');
+    case 'schedule':
+      return tr('Scheduled', '定时运行');
+    case 'schedule_trial':
+      return tr('Schedule trial', '定时试跑');
+    case 'follow_up':
+      return tr('Follow-up', '主动跟进');
+    case 'memory_review':
+      return tr('Memory review', '经验回顾');
+    default:
+      return trigger;
   }
 }
 
 export function harnessLabel(harness: string | undefined, tr: (en: string, zh: string) => string): string {
   switch (harness) {
-    case 'codex': return 'Codex';
-    case 'pi': return 'Pi';
-    case 'claude': return 'Claude';
-    case 'opencode': return 'OpenCode';
-    case 'antigravity': return 'Antigravity';
-    case 'acp-plugin': return tr('ACP Plugin', 'ACP 插件');
-    default: return harness || '—';
+    case 'codex':
+      return 'Codex';
+    case 'pi':
+      return 'Pi';
+    case 'claude':
+      return 'Claude';
+    case 'opencode':
+      return 'OpenCode';
+    case 'antigravity':
+      return 'Antigravity';
+    case 'acp-plugin':
+      return tr('ACP Plugin', 'ACP 插件');
+    default:
+      return harness || '—';
   }
 }

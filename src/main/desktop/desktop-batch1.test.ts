@@ -98,7 +98,9 @@ describe('Batch 1 — Track A: P0 hardening (deep links, sensitive paths, system
     let appliedCerts: readonly string[] | undefined;
     const res = trustSystemCertificates({
       getCACertificates: (kind?: string) => (kind === 'system' ? ['CERT_A', 'CERT_SYS'] : ['CERT_A']),
-      setDefaultCACertificates: (certs: readonly string[]) => { appliedCerts = certs; },
+      setDefaultCACertificates: (certs: readonly string[]) => {
+        appliedCerts = certs;
+      },
     } as never);
     assert.equal(res.applied, true);
     assert.equal(res.addedCount, 1);
@@ -165,25 +167,33 @@ describe('Batch 1 — Track B: Built-in Tools P1', () => {
       assert.ok((taskPrepared.tools ?? []).some((t: { name: string }) => t.name === 'render_html_preview'));
 
       const recordedBlocks: Data[] = [];
-      const taskPreviewResult = await domains.callTool({
-        run: taskRun,
-        prepared: taskPrepared,
-        signal: new AbortController().signal,
-        attempt: () => 'att-1',
-        recordUiBlock: (block) => recordedBlocks.push(block as unknown as Data),
-        phase() {},
-        delta() {},
-        ask: async () => ({ decision: 'allow' }),
-        callTool: async () => ({}),
-      }, 'att-1', 'tc-1', 'render_html_preview', {
-        title: 'Task Report',
-        html: '<div>OK</div>',
-      }) as { ok: boolean; rendered: boolean };
+      const taskPreviewResult = (await domains.callTool(
+        {
+          run: taskRun,
+          prepared: taskPrepared,
+          signal: new AbortController().signal,
+          attempt: () => 'att-1',
+          recordUiBlock: (block) => recordedBlocks.push(block as unknown as Data),
+          phase() {},
+          delta() {},
+          ask: async () => ({ decision: 'allow' }),
+          callTool: async () => ({}),
+        },
+        'att-1',
+        'tc-1',
+        'render_html_preview',
+        {
+          title: 'Task Report',
+          html: '<div>OK</div>',
+        },
+      )) as { ok: boolean; rendered: boolean };
       assert.equal(taskPreviewResult.ok, true);
       assert.equal(recordedBlocks.length, 1);
 
       // 2. BOT chat: allowWebSearch metadata, list_bots, propose_memory (pending only), forget_memory, session_history_read, schedule_run_now.
-      const createdSession = domains.handlers['conversations.create']({ botId: botA.id, title: 'Prior session' }) as { id: string };
+      const createdSession = domains.handlers['conversations.create']({ botId: botA.id, title: 'Prior session' }) as {
+        id: string;
+      };
       const sessionId = createdSession.id;
       const submitted = domains.handlers['conversations.send']({
         botId: botA.id,
@@ -207,23 +217,26 @@ describe('Batch 1 — Track B: Built-in Tools P1', () => {
       };
 
       // list_bots via tool_call does not leak `role`.
-      const listBotsRes = await domains.callTool(execCtx, 'att-2', 'tc-bots', 'tool_call', {
+      const listBotsRes = (await domains.callTool(execCtx, 'att-2', 'tc-bots', 'tool_call', {
         name: 'list_bots',
         arguments: { query: 'Writing' },
-      }) as { bots: Array<Record<string, unknown>> };
+      })) as { bots: Array<Record<string, unknown>> };
       assert.equal(listBotsRes.bots.length, 1);
       assert.equal(listBotsRes.bots[0]!.id, botB.id);
       assert.equal(listBotsRes.bots[0]!.role, undefined);
 
       // propose_memory stages a pending candidate without activating memory.
-      const proposeRes = await domains.callTool(execCtx, 'att-2', 'tc-prop', 'tool_call', {
+      const proposeRes = (await domains.callTool(execCtx, 'att-2', 'tc-prop', 'tool_call', {
         name: 'propose_memory',
         arguments: { text: 'User prefers TypeScript strict mode.' },
-      }) as { proposed: boolean; candidateId: string; pendingApproval: boolean };
+      })) as { proposed: boolean; candidateId: string; pendingApproval: boolean };
       assert.equal(proposeRes.proposed, true);
       assert.equal(proposeRes.pendingApproval, true);
-      const candidates = domains.handlers['memory.candidates']({ botId: botA.id }) as Array<{ id: string; status: string }>;
-      assert.ok(candidates.some(c => c.id === proposeRes.candidateId && c.status === 'pending'));
+      const candidates = domains.handlers['memory.candidates']({ botId: botA.id }) as Array<{
+        id: string;
+        status: string;
+      }>;
+      assert.ok(candidates.some((c) => c.id === proposeRes.candidateId && c.status === 'pending'));
       const activeBefore = domains.handlers['memory.list']({ botId: botA.id }) as Array<unknown>;
       assert.equal(activeBefore.length, 0);
 
@@ -233,20 +246,20 @@ describe('Batch 1 — Track B: Built-in Tools P1', () => {
         candidateId: proposeRes.candidateId,
         expectedVersion: 1,
       }) as { id: string };
-      const forgetRes = await domains.callTool(execCtx, 'att-2', 'tc-forget', 'tool_call', {
+      const forgetRes = (await domains.callTool(execCtx, 'att-2', 'tc-forget', 'tool_call', {
         name: 'forget_memory',
         arguments: { memoryId: savedMem.id, reason: 'No longer relevant' },
-      }) as { forgotten: boolean };
+      })) as { forgotten: boolean };
       assert.equal(forgetRes.forgotten, true);
       const storedMem = store.get<{ id: string; enabled: boolean }>('memories', savedMem.id);
       assert.equal(storedMem?.enabled, false);
 
       // session_history_read returns the user message in that session.
-      const readHist = await domains.callTool(execCtx, 'att-2', 'tc-read-hist', 'tool_call', {
+      const readHist = (await domains.callTool(execCtx, 'att-2', 'tc-read-hist', 'tool_call', {
         name: 'session_history_read',
         arguments: { sessionId, limit: 10 },
-      }) as { messages: Array<{ text: string }> };
-      assert.ok(readHist.messages.some(m => m.text.includes('TypeScript strict mode')));
+      })) as { messages: Array<{ text: string }> };
+      assert.ok(readHist.messages.some((m) => m.text.includes('TypeScript strict mode')));
 
       // schedule_run_now triggers onRunNow hook after approval.
       store.put('schedules', {
@@ -263,10 +276,10 @@ describe('Batch 1 — Track B: Built-in Tools P1', () => {
         timeZone: 'UTC',
         enabled: true,
       });
-      const runNowRes = await domains.callTool(execCtx, 'att-2', 'tc-run-now', 'tool_call', {
+      const runNowRes = (await domains.callTool(execCtx, 'att-2', 'tc-run-now', 'tool_call', {
         name: 'schedule_run_now',
         arguments: { scheduleId: 'sched-b1' },
-      }) as { started: boolean; runId: string };
+      })) as { started: boolean; runId: string };
       assert.equal(runNowRes.started, true);
       assert.equal(triggeredScheduleId, 'sched-b1');
       assert.equal(runNowRes.runId, 'run-now-1');
@@ -282,16 +295,22 @@ describe('Batch 1 — Track B: Built-in Tools P1', () => {
       });
       const schedPrepared = await domains.prepare(schedRun);
       assert.ok((schedPrepared.tools ?? []).some((t: { name: string }) => t.name === 'schedule_report_no_update'));
-      await domains.callTool({
-        run: schedRun,
-        prepared: schedPrepared,
-        signal: new AbortController().signal,
-        attempt: () => 'att-3',
-        phase() {},
-        delta() {},
-        ask: async () => ({ decision: 'allow' }),
-        callTool: async () => ({}),
-      }, 'att-3', 'tc-quiet', 'schedule_report_no_update', { reason: 'Nothing changed' });
+      await domains.callTool(
+        {
+          run: schedRun,
+          prepared: schedPrepared,
+          signal: new AbortController().signal,
+          attempt: () => 'att-3',
+          phase() {},
+          delta() {},
+          ask: async () => ({ decision: 'allow' }),
+          callTool: async () => ({}),
+        },
+        'att-3',
+        'tc-quiet',
+        'schedule_report_no_update',
+        { reason: 'Nothing changed' },
+      );
       const settledSched = store.put('runs', { ...schedRun, status: 'succeeded', text: 'Nothing changed' });
       domains.settle(settledSched as never, schedPrepared);
       const storedRun = store.get<{ id: string; result?: { noUpdate?: boolean } }>('runs', schedRun.id);
@@ -326,10 +345,28 @@ describe('Batch 1 — Track C: Usage Analytics P1 & Multi-provider Quotas', () =
       assert.ok(Math.abs((tiered.costUsd ?? 0) - 2.025) < 1e-6);
 
       // Seed a connection + bot + 3 settled runs (1 unpriced custom model).
-      store.put('bots', { id: 'bot-u1', version: 1, name: 'Analyst', role: 'r', archived: false, historyEpoch: 0, createdAt: Date.now(), updatedAt: Date.now() });
+      store.put('bots', {
+        id: 'bot-u1',
+        version: 1,
+        name: 'Analyst',
+        role: 'r',
+        archived: false,
+        historyEpoch: 0,
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      });
       store.put('model_connections', {
-        id: 'conn-1', version: 1, name: 'OpenRouter', kind: 'pi', enabled: true, identityEpoch: 1,
-        presetId: 'openrouter', authMode: 'api-key', configStatus: 'passed', catalogStatus: 'passed', authStatus: 'passed',
+        id: 'conn-1',
+        version: 1,
+        name: 'OpenRouter',
+        kind: 'pi',
+        enabled: true,
+        identityEpoch: 1,
+        presetId: 'openrouter',
+        authMode: 'api-key',
+        configStatus: 'passed',
+        catalogStatus: 'passed',
+        authStatus: 'passed',
       });
 
       const now = Date.now();
@@ -347,17 +384,28 @@ describe('Batch 1 — Track C: Usage Analytics P1 & Multi-provider Quotas', () =
           if (headers?.['if-none-match'] === '"etag-v1"') {
             return new Response(null, { status: 304 });
           }
-          return new Response(JSON.stringify({
-            custom: {
-              models: {
-                'my-new-model': { cost: { input: 2, output: 8, cache_read: 0.2 } },
+          return new Response(
+            JSON.stringify({
+              custom: {
+                models: {
+                  'my-new-model': { cost: { input: 2, output: 8, cache_read: 0.2 } },
+                },
               },
-            },
-          }), { status: 200, headers: { etag: '"etag-v1"' } });
+            }),
+            { status: 200, headers: { etag: '"etag-v1"' } },
+          );
         },
       });
 
-      const makeRun = (id: string, modelId: string, ttftMs: number, genMs: number, outTok: number, decision: string, withTool = false) => {
+      const makeRun = (
+        id: string,
+        modelId: string,
+        ttftMs: number,
+        genMs: number,
+        outTok: number,
+        decision: string,
+        withTool = false,
+      ) => {
         const run = {
           id,
           status: 'succeeded',
@@ -383,7 +431,16 @@ describe('Batch 1 — Track C: Usage Analytics P1 & Multi-provider Quotas', () =
           usage: { inputTokens: 1_000, outputTokens: outTok, reasoningTokens: 200, totalTokens: 1_000 + outTok + 200 },
           timing: { ttftMs, generationMs: genMs },
           steps: withTool
-            ? [{ id: 'st-1', kind: 'tool', name: 'read_file', status: 'succeeded', startedAt: now - 3_000, endedAt: now - 2_850 }]
+            ? [
+                {
+                  id: 'st-1',
+                  kind: 'tool',
+                  name: 'read_file',
+                  status: 'succeeded',
+                  startedAt: now - 3_000,
+                  endedAt: now - 2_850,
+                },
+              ]
             : [],
         };
         store.put('runs', run);
@@ -410,10 +467,10 @@ describe('Batch 1 — Track C: Usage Analytics P1 & Multi-provider Quotas', () =
       assert.equal(dto.integrity.unpricedCount, 1);
 
       // Sync models.dev pricing -> reprices `my-new-model`, second sync hits 304 Not Modified.
-      const sync1 = await usage.handlers['usage.refreshPricing']({}) as { updated: boolean; repricedRuns: number };
+      const sync1 = (await usage.handlers['usage.refreshPricing']({})) as { updated: boolean; repricedRuns: number };
       assert.equal(sync1.updated, true);
       assert.equal(sync1.repricedRuns, 1);
-      const sync2 = await usage.handlers['usage.refreshPricing']({}) as { notModified: boolean };
+      const sync2 = (await usage.handlers['usage.refreshPricing']({})) as { notModified: boolean };
       assert.equal(sync2.notModified, true);
       assert.equal(fetchCalls, 2);
 
@@ -427,7 +484,10 @@ describe('Batch 1 — Track C: Usage Analytics P1 & Multi-provider Quotas', () =
       assert.equal(afterPref.preferences.retentionDays, 90);
       assert.equal(afterPref.budgetStatus.dailyState, 'exceeded');
 
-      const exp = await usage.handlers['usage.export']({ format: 'csv', range: '30d' }) as { saved: boolean; rows: number };
+      const exp = (await usage.handlers['usage.export']({ format: 'csv', range: '30d' })) as {
+        saved: boolean;
+        rows: number;
+      };
       assert.equal(exp.saved, true);
       assert.equal(exp.rows, 3);
       assert.ok(savedExport.includes('runId,occurredAt'));
@@ -528,20 +588,26 @@ describe('Batch 1 — Track D: Diagnostics P1 (timed protocol trace, TraceFile, 
       // Record trace spans & verify trace-summary.json is emitted in bundle while localOnly record is stripped.
       diag.trace.record({ category: 'startup', name: 'desktop.ready', durationMs: 420, ok: true });
       diag.trace.record({ category: 'ipc', name: 'usage.dashboard', durationMs: 350, ok: true });
-      const bundle = buildDiagnosticBundle({
-        store,
-        logger: diag.logger,
-        appVersion: '0.1.0',
-        isPackaged: true,
-        rosettaTranslated: false,
-        crashDumps: [],
-        traceSummary: diag.trace.summarize(),
-        now: () => fakeNow,
-      }, { mode: 'standard' });
+      const bundle = buildDiagnosticBundle(
+        {
+          store,
+          logger: diag.logger,
+          appVersion: '0.1.0',
+          isPackaged: true,
+          rosettaTranslated: false,
+          crashDumps: [],
+          traceSummary: diag.trace.summarize(),
+          now: () => fakeNow,
+        },
+        { mode: 'standard' },
+      );
 
-      const runtimeEntry = bundle.entries.find(e => e.path === 'logs/runtime.ndjson');
-      assert.ok(!runtimeEntry?.previewText?.includes('RPC -> initialize'), 'localOnly protocol trace must never be exported');
-      const traceEntry = bundle.entries.find(e => e.path === 'logs/trace-summary.json');
+      const runtimeEntry = bundle.entries.find((e) => e.path === 'logs/runtime.ndjson');
+      assert.ok(
+        !runtimeEntry?.previewText?.includes('RPC -> initialize'),
+        'localOnly protocol trace must never be exported',
+      );
+      const traceEntry = bundle.entries.find((e) => e.path === 'logs/trace-summary.json');
       assert.ok(traceEntry?.previewText?.includes('desktop.ready'));
 
       // Advance clock past 30 minutes -> protocol trace automatically expires.
@@ -550,7 +616,16 @@ describe('Batch 1 — Track D: Diagnostics P1 (timed protocol trace, TraceFile, 
       assert.equal(diag.getState().protocolTraceActive, false);
 
       // Manual backup + rotation + restore round-trip.
-      store.put('bots', { id: 'b-keep', version: 1, name: 'Before Backup', role: 'r', archived: false, historyEpoch: 0, createdAt: 1, updatedAt: 1 });
+      store.put('bots', {
+        id: 'b-keep',
+        version: 1,
+        name: 'Before Backup',
+        role: 'r',
+        archived: false,
+        historyEpoch: 0,
+        createdAt: 1,
+        updatedAt: 1,
+      });
       const b1 = createManualBackup(store.db!, dir, 3);
       assert.equal(b1.kind, 'manual');
       const b2 = createManualBackup(store.db!, dir, 3);
@@ -571,7 +646,13 @@ describe('Batch 1 — Track D: Diagnostics P1 (timed protocol trace, TraceFile, 
       // TraceRecorder standalone check.
       const standaloneTrace = createTraceRecorder({ logDir: join(dir, 'logs2') });
       standaloneTrace.record({ category: 'run', name: 'bot:bot_message', durationMs: 100, ok: true });
-      standaloneTrace.record({ category: 'run', name: 'bot:bot_message', durationMs: 300, ok: false, errorCode: 'TIMEOUT' });
+      standaloneTrace.record({
+        category: 'run',
+        name: 'bot:bot_message',
+        durationMs: 300,
+        ok: false,
+        errorCode: 'TIMEOUT',
+      });
       const summary = standaloneTrace.summarize();
       assert.equal(summary.totalSpans, 2);
       assert.equal(summary.entries[0]?.p50Ms, 200);

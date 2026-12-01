@@ -54,26 +54,35 @@ export function CodexConnect(props: { onClose: () => void; onApi: () => void }) 
 
   function checkLogin(id: string, attempt: number, remaining: number) {
     if (generation !== attempt) return;
-    void invoke<{ ready: boolean }>('models.completeCodexLogin', { connectionId: id, poolMode: poolMode() }).then(result => {
-      if (generation !== attempt) return;
-      if (result.ready) {
-        refreshHostViews();
-        props.onClose();
-      } else if (remaining > 0) {
-        retry = setTimeout(() => checkLogin(id, attempt, remaining - 1), 2_000);
-      } else {
+    void invoke<{ ready: boolean }>('models.completeCodexLogin', { connectionId: id, poolMode: poolMode() })
+      .then((result) => {
+        if (generation !== attempt) return;
+        if (result.ready) {
+          refreshHostViews();
+          props.onClose();
+        } else if (remaining > 0) {
+          retry = setTimeout(() => checkLogin(id, attempt, remaining - 1), 2_000);
+        } else {
+          setWaiting(undefined);
+          setStatus(
+            tr('Sign-in has not finished yet. Start sign-in again to retry.', '登录尚未完成，请重新发起登录后重试。'),
+          );
+        }
+      })
+      .catch((error) => {
+        if (generation !== attempt) return;
         setWaiting(undefined);
-        setStatus(tr('Sign-in has not finished yet. Start sign-in again to retry.', '登录尚未完成，请重新发起登录后重试。'));
-      }
-    }).catch(error => {
-      if (generation !== attempt) return;
-      setWaiting(undefined);
-      if (error instanceof HostFailure && error.code === 'MODEL_AUTH_FAILED') {
-        setStatus(tr('Browser sign-in did not complete. Please try signing in again.', '浏览器授权未完成或已失败，请重新发起登录。'));
-      } else {
-        setStatus(tr('Could not verify the signed-in account. Please try again.', '无法核验已登录账号，请重试。'));
-      }
-    });
+        if (error instanceof HostFailure && error.code === 'MODEL_AUTH_FAILED') {
+          setStatus(
+            tr(
+              'Browser sign-in did not complete. Please try signing in again.',
+              '浏览器授权未完成或已失败，请重新发起登录。',
+            ),
+          );
+        } else {
+          setStatus(tr('Could not verify the signed-in account. Please try again.', '无法核验已登录账号，请重试。'));
+        }
+      });
   }
 
   function signIn() {
@@ -130,45 +139,58 @@ export function CodexConnect(props: { onClose: () => void; onApi: () => void }) 
   return (
     <div class="provider-connect">
       <Switch>
-        <Match when={waiting()}>{url => (
-          <div class="provider-login-panel" role="status">
-            <div class="provider-login-head">
-              <strong>{tr('Waiting for browser sign-in', '等待浏览器完成登录')}</strong>
-              <span class="status-chip picked">{tr('In progress', '进行中')}</span>
+        <Match when={waiting()}>
+          {(url) => (
+            <div class="provider-login-panel" role="status">
+              <div class="provider-login-head">
+                <strong>{tr('Waiting for browser sign-in', '等待浏览器完成登录')}</strong>
+                <span class="status-chip picked">{tr('In progress', '进行中')}</span>
+              </div>
+              <p class="muted">
+                {tr(
+                  'Opened the official OpenAI sign-in page in your browser. Once you finish signing in, TideHand will save the account automatically.',
+                  '已在浏览器中打开 OpenAI 官方登录页。完成授权后，搭把手会自动保存账号并返回。',
+                )}
+              </p>
+              <div class="actions">
+                <Action
+                  primary
+                  disabled={action.pending()}
+                  onClick={() => void action.execute(() => invoke('links.open', { url: url() }))}
+                >
+                  {tr('Reopen sign-in page', '重新打开登录页')}
+                </Action>
+                <Action disabled={action.pending()} onClick={signIn}>
+                  {tr('Start a new sign-in', '重新发起登录')}
+                </Action>
+                <Action disabled={action.pending()} onClick={cancelSignIn}>
+                  {tr('Cancel', '取消')}
+                </Action>
+              </div>
             </div>
-            <p class="muted">
-              {tr(
-                'Opened the official OpenAI sign-in page in your browser. Once you finish signing in, TideHand will save the account automatically.',
-                '已在浏览器中打开 OpenAI 官方登录页。完成授权后，搭把手会自动保存账号并返回。',
-              )}
-            </p>
-            <div class="actions">
-              <Action primary disabled={action.pending()} onClick={() => void action.execute(() => invoke('links.open', { url: url() }))}>
-                {tr('Reopen sign-in page', '重新打开登录页')}
-              </Action>
-              <Action disabled={action.pending()} onClick={signIn}>
-                {tr('Start a new sign-in', '重新发起登录')}
-              </Action>
-              <Action disabled={action.pending()} onClick={cancelSignIn}>
-                {tr('Cancel', '取消')}
-              </Action>
-            </div>
-          </div>
-        )}</Match>
+          )}
+        </Match>
 
-        <Match when={pendingAction()}>{kind => (
-          <SubscriptionPlacementPicker
-            vendor={local.data()?.existingPoolName ?? 'OpenAI'}
-            value={poolMode()}
-            onChange={setPoolMode}
-            pending={action.pending() || runtime.pending()}
-            confirmLabel={kind() === 'local'
-              ? tr('Connect local account', '连接本机账号')
-              : tr('Continue to browser sign-in', '前往浏览器登录')}
-            onBack={() => { setPendingAction(undefined); setStatus(''); }}
-            onConfirm={confirmPlacement}
-          />
-        )}</Match>
+        <Match when={pendingAction()}>
+          {(kind) => (
+            <SubscriptionPlacementPicker
+              vendor={local.data()?.existingPoolName ?? 'OpenAI'}
+              value={poolMode()}
+              onChange={setPoolMode}
+              pending={action.pending() || runtime.pending()}
+              confirmLabel={
+                kind() === 'local'
+                  ? tr('Connect local account', '连接本机账号')
+                  : tr('Continue to browser sign-in', '前往浏览器登录')
+              }
+              onBack={() => {
+                setPendingAction(undefined);
+                setStatus('');
+              }}
+              onConfirm={confirmPlacement}
+            />
+          )}
+        </Match>
 
         <Match when={true}>
           <div class="connect-options">
@@ -178,7 +200,9 @@ export function CodexConnect(props: { onClose: () => void; onApi: () => void }) 
               disabled={action.pending()}
               onClick={() => chooseSubscription('local')}
             >
-              <span class="item-mark"><Icon name="user" /></span>
+              <span class="item-mark">
+                <Icon name="user" />
+              </span>
               <span class="connect-option-copy">
                 <strong>
                   {tr('Reuse local Codex account', '复用本机已登录的 Codex 账号')}
@@ -207,7 +231,9 @@ export function CodexConnect(props: { onClose: () => void; onApi: () => void }) 
               disabled={action.pending()}
               onClick={() => chooseSubscription('browser')}
             >
-              <span class="item-mark"><Icon name="globe" /></span>
+              <span class="item-mark">
+                <Icon name="globe" />
+              </span>
               <span class="connect-option-copy">
                 <strong>
                   {hasPeers()
@@ -224,13 +250,10 @@ export function CodexConnect(props: { onClose: () => void; onApi: () => void }) 
               <Icon name="next" />
             </button>
 
-            <button
-              type="button"
-              class="connect-option"
-              disabled={action.pending()}
-              onClick={props.onApi}
-            >
-              <span class="item-mark"><Icon name="key" /></span>
+            <button type="button" class="connect-option" disabled={action.pending()} onClick={props.onApi}>
+              <span class="item-mark">
+                <Icon name="key" />
+              </span>
               <span class="connect-option-copy">
                 <strong>{tr('Use an OpenAI API key', '使用 OpenAI API Key')}</strong>
                 <span class="muted">
@@ -246,8 +269,14 @@ export function CodexConnect(props: { onClose: () => void; onApi: () => void }) 
         </Match>
       </Switch>
 
-      <Show when={status()}><p class="muted" role="status">{status()}</p></Show>
-      <Show when={runtime.pending()}><RuntimeProgress status={runtime.status()} onCancel={runtime.cancel} /></Show>
+      <Show when={status()}>
+        <p class="muted" role="status">
+          {status()}
+        </p>
+      </Show>
+      <Show when={runtime.pending()}>
+        <RuntimeProgress status={runtime.status()} onCancel={runtime.cancel} />
+      </Show>
       <ErrorNotice error={action.error()} showCode={false} />
     </div>
   );

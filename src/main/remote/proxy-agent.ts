@@ -20,10 +20,18 @@ let cachedScutilSnapshot: ScutilProxySnapshot | undefined;
 let inflightScutilRead: Promise<ScutilProxySnapshot> | undefined;
 
 export function isPrivateOrLoopbackHost(hostname: string): boolean {
-  const lower = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '');
+  const lower = hostname
+    .trim()
+    .toLowerCase()
+    .replace(/^\[|\]$/g, '');
   if (!lower) return true;
   if (lower === 'localhost' || lower === '::1' || lower.endsWith('.local')) return true;
-  if (lower.startsWith('127.') || lower.startsWith('10.') || lower.startsWith('192.168.') || lower.startsWith('169.254.')) {
+  if (
+    lower.startsWith('127.') ||
+    lower.startsWith('10.') ||
+    lower.startsWith('192.168.') ||
+    lower.startsWith('169.254.')
+  ) {
     return true;
   }
   const m172 = /^172\.(\d+)\./.exec(lower);
@@ -122,7 +130,8 @@ export function parseScutilProxyOutput(output: string): Omit<ScutilProxySnapshot
   }
 
   return {
-    httpsProxy: httpsEnabled && httpsHost && httpsPort ? normalizeProxyUrl(`http://${httpsHost}:${httpsPort}`) : undefined,
+    httpsProxy:
+      httpsEnabled && httpsHost && httpsPort ? normalizeProxyUrl(`http://${httpsHost}:${httpsPort}`) : undefined,
     httpProxy: httpEnabled && httpHost && httpPort ? normalizeProxyUrl(`http://${httpHost}:${httpPort}`) : undefined,
     exceptions,
   };
@@ -142,9 +151,10 @@ async function readMacScutilProxySnapshot(now = Date.now): Promise<ScutilProxySn
       return;
     }
     execFile('/usr/sbin/scutil', ['--proxy'], { timeout: 1_500 }, (err, stdout) => {
-      const parsed = !err && typeof stdout === 'string'
-        ? parseScutilProxyOutput(stdout)
-        : { httpsProxy: undefined, httpProxy: undefined, exceptions: [] };
+      const parsed =
+        !err && typeof stdout === 'string'
+          ? parseScutilProxyOutput(stdout)
+          : { httpsProxy: undefined, httpProxy: undefined, exceptions: [] };
       const snap: ScutilProxySnapshot = { fetchedAt: now(), ...parsed };
       cachedScutilSnapshot = snap;
       resolve(snap);
@@ -213,9 +223,10 @@ export async function resolveSystemProxyForUrl(
     }
   }
 
-  const scutil = options?.scutilOutput !== undefined
-    ? { fetchedAt: Date.now(), ...parseScutilProxyOutput(options.scutilOutput) }
-    : await readMacScutilProxySnapshot();
+  const scutil =
+    options?.scutilOutput !== undefined
+      ? { fetchedAt: Date.now(), ...parseScutilProxyOutput(options.scutilOutput) }
+      : await readMacScutilProxySnapshot();
   if (scutil.exceptions.some((pattern) => matchesHostPattern(parsed.hostname, pattern))) {
     return undefined;
   }

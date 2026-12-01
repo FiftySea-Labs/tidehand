@@ -13,7 +13,10 @@ export type CloudGuidanceStatus = {
 };
 
 async function fileExists(path: string): Promise<boolean> {
-  return access(path).then(() => true, () => false);
+  return access(path).then(
+    () => true,
+    () => false,
+  );
 }
 
 async function probeLocalEndpoint(url: string): Promise<boolean> {
@@ -36,7 +39,9 @@ export async function inspectCloudAndLocalGuidance(
 ): Promise<CloudGuidanceStatus> {
   const [awsFile, gcpFile, ollama, lmstudio, vllm] = await Promise.all([
     fileExists(join(home, '.aws', 'credentials')),
-    fileExists(env.GOOGLE_APPLICATION_CREDENTIALS || join(home, '.config', 'gcloud', 'application_default_credentials.json')),
+    fileExists(
+      env.GOOGLE_APPLICATION_CREDENTIALS || join(home, '.config', 'gcloud', 'application_default_credentials.json'),
+    ),
     probeLocal ? probeLocalEndpoint('http://127.0.0.1:11434/v1/models') : Promise.resolve(false),
     probeLocal ? probeLocalEndpoint('http://127.0.0.1:1234/v1/models') : Promise.resolve(false),
     probeLocal ? probeLocalEndpoint('http://127.0.0.1:8000/v1/models') : Promise.resolve(false),

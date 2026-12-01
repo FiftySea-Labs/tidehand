@@ -25,10 +25,7 @@ export function sessionBrowserUserAgent(userAgent: string): string {
  * Produces a reduced desktop Chrome User-Agent string (`Chrome/<major>.0.0.0`)
  * matching the embedded Chromium major version and host OS platform.
  */
-export function buildSessionUserAgent(
-  chromeVersion?: string,
-  platform: NodeJS.Platform = process.platform,
-): string {
+export function buildSessionUserAgent(chromeVersion?: string, platform: NodeJS.Platform = process.platform): string {
   const raw = (chromeVersion || process.versions.chrome || '136.0.0.0').trim();
   const major = /^\d+/u.exec(raw)?.[0] || '136';
   const reduced = `${major}.0.0.0`;
@@ -49,11 +46,7 @@ export function buildSessionUserAgent(
  * reject the embedded Chromium runtime with `/signin/rejected`. All other hosts
  * and page JS (`navigator.userAgent`) keep the clean reduced Chrome User-Agent.
  */
-export function browserRequestUserAgent(
-  url: string,
-  userAgent: string,
-  electronVersion: string,
-): string {
+export function browserRequestUserAgent(url: string, userAgent: string, electronVersion: string): string {
   const cleanAgent = sessionBrowserUserAgent(userAgent);
   const hostname = parseUrl(url)?.hostname.toLowerCase().replace(/\.+$/u, '');
   if (hostname !== 'accounts.google.com' || !electronVersion) return cleanAgent;
@@ -63,9 +56,9 @@ export function browserRequestUserAgent(
 function browserBrandHeader(chromeVersion: string, full: boolean): string {
   const majorVersion = Number.parseInt(chromeVersion, 10) || 136;
   const greaseVersion = GREASE_VERSIONS[majorVersion % GREASE_VERSIONS.length]!;
-  const grease = `"Not${GREASE_CHARACTERS[majorVersion % GREASE_CHARACTERS.length]!}A${
-    GREASE_CHARACTERS[(majorVersion + 1) % GREASE_CHARACTERS.length]!
-  }Brand";v="${full ? `${greaseVersion}.0.0.0` : greaseVersion}"`;
+  const grease = `"Not${GREASE_CHARACTERS[majorVersion % GREASE_CHARACTERS.length]!}A${GREASE_CHARACTERS[
+    (majorVersion + 1) % GREASE_CHARACTERS.length
+  ]!}Brand";v="${full ? `${greaseVersion}.0.0.0` : greaseVersion}"`;
   const chromium = `"Chromium";v="${full ? chromeVersion : majorVersion}"`;
   return majorVersion % 2 === 0 ? `${grease}, ${chromium}` : `${chromium}, ${grease}`;
 }
@@ -75,10 +68,7 @@ function browserBrandHeader(chromeVersion: string, full: boolean): string {
  * `navigator.userAgentData.brands` (Chromium + version-derived GREASE brand,
  * without spoofing `"Google Chrome"`).
  */
-export function browserClientHints(
-  chromeVersion: string,
-  platform: NodeJS.Platform,
-): Record<string, string> {
+export function browserClientHints(chromeVersion: string, platform: NodeJS.Platform): Record<string, string> {
   const platformName = platform === 'darwin' ? 'macOS' : platform === 'win32' ? 'Windows' : 'Linux';
   return {
     'Sec-CH-UA': browserBrandHeader(chromeVersion, false),
@@ -183,8 +173,7 @@ export function buildBrowserRequestHeaders(
   const platform = options?.platform ?? process.platform;
   const arch = options?.arch ?? process.arch;
   const systemVersion =
-    options?.systemVersion ??
-    (typeof process.getSystemVersion === 'function' ? process.getSystemVersion() : '');
+    options?.systemVersion ?? (typeof process.getSystemVersion === 'function' ? process.getSystemVersion() : '');
 
   const userAgent = Object.entries(headers).find(([name]) => name.toLowerCase() === 'user-agent');
   if (userAgent) {
@@ -208,10 +197,7 @@ export function buildBrowserRequestHeaders(
         ).filter(([name]) => requestedHints.has(name.toLowerCase()))
       : [];
 
-    for (const [name, value] of [
-      ...Object.entries(browserClientHints(chromeVersion, platform)),
-      ...highEntropy,
-    ]) {
+    for (const [name, value] of [...Object.entries(browserClientHints(chromeVersion, platform)), ...highEntropy]) {
       if (!Object.keys(headers).some((candidate) => candidate.toLowerCase() === name.toLowerCase())) {
         headers[name] = value;
       }
@@ -239,10 +225,7 @@ export function validLanguageTags(values: readonly string[]): string[] {
  * Expands preferred system languages into a Chrome-style `Accept-Language` list,
  * appending the base language after each regional group (e.g. `en-GB,en`).
  */
-export function expandPreferredLanguageCodes(
-  preferredLanguages: readonly string[],
-  fallbackLocale: string,
-): string {
+export function expandPreferredLanguageCodes(preferredLanguages: readonly string[], fallbackLocale: string): string {
   const languages = validLanguageTags(preferredLanguages);
   const fallback = validLanguageTags([fallbackLocale]);
   const codes = languages.length > 0 ? languages : fallback.length > 0 ? fallback : ['en-US'];

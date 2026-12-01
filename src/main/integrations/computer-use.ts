@@ -6,11 +6,7 @@ import type { RuntimeFetch } from '../models/runtimes/download';
 import type { TrackProcess } from '../runtime/process-registry';
 import type { CuaDriverPinnedAsset } from './cua-driver-lock';
 import { CuaDriverRuntime, type CuaDriverSnapshot, type CuaPermissionsState } from './cua-driver-runtime';
-import {
-  buildMacPermissionGuidance,
-  createCuaSafetyGuard,
-  type CuaSafetyGuardOptions,
-} from './cua-safety';
+import { buildMacPermissionGuidance, createCuaSafetyGuard, type CuaSafetyGuardOptions } from './cua-safety';
 
 export const COMPUTER_USE_GRANT_NAME = 'computer_use:*';
 
@@ -26,7 +22,8 @@ export const SENSITIVE_DESKTOP_APPS: readonly string[] = [
   'Dashlane',
 ];
 
-const READ_ONLY_TOOL_PATTERN = /^(check_permissions|health_report|screenshot|capture|snapshot|list_|get_|read_|inspect_|find_|query_|frontmost|active_|windows|apps|screens|displays|accessibility_tree|ax_tree|ui_tree|describe_)/i;
+const READ_ONLY_TOOL_PATTERN =
+  /^(check_permissions|health_report|screenshot|capture|snapshot|list_|get_|read_|inspect_|find_|query_|frontmost|active_|windows|apps|screens|displays|accessibility_tree|ax_tree|ui_tree|describe_)/i;
 
 export interface ComputerUseSettings extends Item {
   version: number;
@@ -77,11 +74,7 @@ const SETTINGS_TABLE = 'computer_use_settings';
  * Provides on-demand verified driver installation, direct-spawn daemon management,
  * dynamic Accessibility-first MCP tool exposure, and F10 sensitivity classification.
  */
-export function createComputerUse(
-  store: Store,
-  profileRoot: string,
-  options?: CreateComputerUseOptions,
-) {
+export function createComputerUse(store: Store, profileRoot: string, options?: CreateComputerUseOptions) {
   const runtime = new CuaDriverRuntime({
     profileRoot,
     track: options?.track,
@@ -94,12 +87,14 @@ export function createComputerUse(
   const safetyGuard = createCuaSafetyGuard(options?.safety);
 
   function settings(): ComputerUseSettings {
-    return store.get<ComputerUseSettings>(SETTINGS_TABLE, SETTINGS_ID) ?? {
-      id: SETTINGS_ID,
-      version: 0,
-      enabled: false,
-      updatedAt: 0,
-    };
+    return (
+      store.get<ComputerUseSettings>(SETTINGS_TABLE, SETTINGS_ID) ?? {
+        id: SETTINGS_ID,
+        version: 0,
+        enabled: false,
+        updatedAt: 0,
+      }
+    );
   }
 
   function permissions(): MacPermissionsSnapshot {
@@ -138,20 +133,18 @@ export function createComputerUse(
     const rawName = found?.rawName ?? qualifiedName.replace(/^cua_/, '');
     const readOnly = isCuaReadOnlyTool(rawName);
 
-    const appCandidate = typeof input.app === 'string'
-      ? input.app
-      : typeof input.appName === 'string'
-        ? input.appName
-        : typeof input.application === 'string'
-          ? input.application
-          : typeof input.bundle_id === 'string'
-            ? input.bundle_id
-            : undefined;
-    const titleCandidate = typeof input.window === 'string'
-      ? input.window
-      : typeof input.title === 'string'
-        ? input.title
-        : undefined;
+    const appCandidate =
+      typeof input.app === 'string'
+        ? input.app
+        : typeof input.appName === 'string'
+          ? input.appName
+          : typeof input.application === 'string'
+            ? input.application
+            : typeof input.bundle_id === 'string'
+              ? input.bundle_id
+              : undefined;
+    const titleCandidate =
+      typeof input.window === 'string' ? input.window : typeof input.title === 'string' ? input.title : undefined;
 
     if (isSensitiveDesktopApp(appCandidate, titleCandidate)) {
       return {
@@ -226,7 +219,8 @@ export function createComputerUse(
     handlers,
     isEnabled: () => settings().enabled,
     isReady: () => settings().enabled && runtime.isRunning(),
-    listToolDefinitions: (): ToolDefinition[] => (settings().enabled && runtime.isRunning() ? runtime.toToolDefinitions() : []),
+    listToolDefinitions: (): ToolDefinition[] =>
+      settings().enabled && runtime.isRunning() ? runtime.toToolDefinitions() : [],
     hasTool: (qualifiedName: string) => Boolean(runtime.findTool(qualifiedName)),
     inspectToolCall,
     executeTool,

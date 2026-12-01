@@ -1,10 +1,6 @@
 import { decodeBase64Url, encodeBase64Url, utf8Encode } from './crypto/base64url';
 import type { RemoteCryptoProvider } from './crypto/types';
-import {
-  isValidRelayHostId,
-  validatePushDispatchBody,
-  type ApnsEnvironment,
-} from './relay-codec';
+import { isValidRelayHostId, validatePushDispatchBody, type ApnsEnvironment } from './relay-codec';
 import { RemoteProtocolError } from './types';
 
 const PUSH_SEAL_INFO = new TextEncoder().encode('tidehand-push-seal-v1');
@@ -237,10 +233,7 @@ export function signBlindPushDispatch(
  * Structural, zero-plaintext, and replay-window validation shared between Node
  * and Cloudflare Workers WebCrypto verifiers for `/v1/push/blind-dispatch`.
  */
-export function parseBlindPushDispatchEnvelope(
-  raw: unknown,
-  nowMs: number = Date.now(),
-): BlindPushEnvelopeParseResult {
+export function parseBlindPushDispatchEnvelope(raw: unknown, nowMs: number = Date.now()): BlindPushEnvelopeParseResult {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     return { ok: false, code: 'INVALID_INPUT' };
   }

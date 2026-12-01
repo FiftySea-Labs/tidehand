@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 import type { FlowInputFieldType } from '@tidehand/remote-protocol';
 import type { MobileFlowTemplate } from '../features/bots/controlAndInsightsStore';
@@ -100,7 +100,10 @@ export function FlowEditorModal(props: {
       setSilentWhenNoUpdate(false);
       setSteps([{ id: 'step_1', instruction: '' }]);
       setFields([]);
-      void props.onLoadTemplates().then(setTemplates).catch(() => setTemplates([]));
+      void props
+        .onLoadTemplates()
+        .then(setTemplates)
+        .catch(() => setTemplates([]));
     }
   }, [props.visible, isEdit, props.flow]);
 
@@ -116,16 +119,18 @@ export function FlowEditorModal(props: {
         : [{ id: 'step_1', instruction: '' }],
     );
     setFields(
-      (tpl.inputFields ?? []).map((raw) => {
-        const obj = raw as Record<string, unknown>;
-        const opts = Array.isArray(obj.options) ? obj.options.map(String) : [];
-        return {
-          name: String(obj.name ?? obj.key ?? ''),
-          type: (typeof obj.type === 'string' ? obj.type : 'text') as FlowInputFieldType,
-          required: obj.required === true,
-          optionsText: opts.join(', '),
-        };
-      }).filter((f) => f.name),
+      (tpl.inputFields ?? [])
+        .map((raw) => {
+          const obj = raw as Record<string, unknown>;
+          const opts = Array.isArray(obj.options) ? obj.options.map(String) : [];
+          return {
+            name: String(obj.name ?? obj.key ?? ''),
+            type: (typeof obj.type === 'string' ? obj.type : 'text') as FlowInputFieldType,
+            required: obj.required === true,
+            optionsText: opts.join(', '),
+          };
+        })
+        .filter((f) => f.name),
     );
   }
 
@@ -188,7 +193,9 @@ export function FlowEditorModal(props: {
         ...(isEdit && props.flow?.paused !== undefined ? { paused: props.flow.paused } : {}),
         inputFields: serializedFields,
         output: outputSpec.trim() || (props.language === 'zh-CN' ? '输出结构化结论' : 'Return structured summary'),
-        completion: completion.trim() || (props.language === 'zh-CN' ? '完成所有步骤并给出明确结果' : 'Complete all steps cleanly'),
+        completion:
+          completion.trim() ||
+          (props.language === 'zh-CN' ? '完成所有步骤并给出明确结果' : 'Complete all steps cleanly'),
         outputMode,
         allowWebSearch,
         silentWhenNoUpdate,
@@ -224,310 +231,341 @@ export function FlowEditorModal(props: {
 
   return (
     <KeyboardAwareBottomSheet visible={props.visible} onClose={props.onClose} maxHeightRatio={0.9}>
-          <View style={[styles.sheetHead, { borderBottomColor: theme.colors.border }]}>
-            <Text style={{ color: theme.colors.text, fontSize: 16, fontWeight: '700', flex: 1 }}>
-              {isEdit
-                ? props.language === 'zh-CN'
-                  ? '编辑流程'
-                  : 'Edit Flow'
-                : props.language === 'zh-CN'
-                  ? '新建流程'
-                  : 'New Flow'}
+      <View style={[styles.sheetHead, { borderBottomColor: theme.colors.border }]}>
+        <Text style={{ color: theme.colors.text, fontSize: 16, fontWeight: '700', flex: 1 }}>
+          {isEdit
+            ? props.language === 'zh-CN'
+              ? '编辑流程'
+              : 'Edit Flow'
+            : props.language === 'zh-CN'
+              ? '新建流程'
+              : 'New Flow'}
+        </Text>
+        <Pressable onPress={props.onClose} hitSlop={8}>
+          <Reicon name="x" color={theme.colors.muted} size={17} />
+        </Pressable>
+      </View>
+
+      {errorText ? (
+        <View style={[styles.errorBar, { backgroundColor: theme.colors.dangerBg }]}>
+          <Text style={{ color: theme.colors.dangerFg, fontSize: 12.5 }}>{errorText}</Text>
+        </View>
+      ) : null}
+
+      <ScrollView contentContainerStyle={{ padding: 16, gap: 16 }} style={{ maxHeight: 560 }}>
+        {!isEdit && templates.length > 0 ? (
+          <View style={{ gap: 8 }}>
+            <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
+              {props.language === 'zh-CN' ? '从模板快速开始' : 'Start from a template'}
             </Text>
-            <Pressable onPress={props.onClose} hitSlop={8}>
-              <Reicon name="x" color={theme.colors.muted} size={17} />
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
+              {templates.map((tpl) => (
+                <Pressable
+                  key={tpl.id}
+                  onPress={() => applyTemplate(tpl)}
+                  style={[
+                    styles.templateChip,
+                    { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border },
+                  ]}
+                >
+                  <Text style={{ color: theme.colors.text, fontSize: 13, fontWeight: '600' }}>{tpl.name}</Text>
+                  {tpl.description ? (
+                    <Text style={{ color: theme.colors.muted, fontSize: 11.5 }} numberOfLines={1}>
+                      {tpl.description}
+                    </Text>
+                  ) : null}
+                </Pressable>
+              ))}
+            </ScrollView>
+          </View>
+        ) : null}
+
+        <View style={{ gap: 6 }}>
+          <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
+            {props.language === 'zh-CN' ? '流程名称 *' : 'Flow name *'}
+          </Text>
+          <TextInput
+            maxLength={120}
+            value={name}
+            onChangeText={setName}
+            placeholder={props.language === 'zh-CN' ? '例如：每日舆情简报' : 'e.g. Daily Release Summary'}
+            placeholderTextColor={theme.colors.muted}
+            style={[
+              styles.input,
+              { backgroundColor: theme.colors.background, borderColor: theme.colors.border, color: theme.colors.text },
+            ]}
+          />
+        </View>
+
+        <View style={{ gap: 6 }}>
+          <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
+            {props.language === 'zh-CN' ? '目标 *' : 'Goal *'}
+          </Text>
+          <TextInput
+            multiline
+            value={goal}
+            onChangeText={setGoal}
+            placeholder={props.language === 'zh-CN' ? '说明此流程要产出的结果…' : 'Describe what this Flow produces…'}
+            placeholderTextColor={theme.colors.muted}
+            style={[
+              styles.input,
+              {
+                minHeight: 72,
+                textAlignVertical: 'top',
+                backgroundColor: theme.colors.background,
+                borderColor: theme.colors.border,
+                color: theme.colors.text,
+              },
+            ]}
+          />
+        </View>
+
+        <View style={{ gap: 8 }}>
+          <View style={styles.rowBetween}>
+            <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
+              {props.language === 'zh-CN' ? '执行步骤 *' : 'Steps *'}
+            </Text>
+            <Pressable
+              onPress={() => setSteps((prev) => [...prev, { id: `step_${Date.now()}`, instruction: '' }])}
+              hitSlop={6}
+            >
+              <Text style={{ color: theme.colors.accent, fontSize: 12.5, fontWeight: '600' }}>
+                + {props.language === 'zh-CN' ? '添加步骤' : 'Add step'}
+              </Text>
             </Pressable>
           </View>
 
-          {errorText ? (
-            <View style={[styles.errorBar, { backgroundColor: theme.colors.dangerBg }]}>
-              <Text style={{ color: theme.colors.dangerFg, fontSize: 12.5 }}>{errorText}</Text>
-            </View>
-          ) : null}
-
-          <ScrollView contentContainerStyle={{ padding: 16, gap: 16 }} style={{ maxHeight: 560 }}>
-            {!isEdit && templates.length > 0 ? (
-              <View style={{ gap: 8 }}>
-                <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-                  {props.language === 'zh-CN' ? '从模板快速开始' : 'Start from a template'}
+          {steps.map((step, idx) => (
+            <View key={step.id} style={{ gap: 6 }}>
+              <View style={styles.rowBetween}>
+                <Text style={{ color: theme.colors.muted, fontSize: 11.5, fontWeight: '600' }}>
+                  {props.language === 'zh-CN' ? `步骤 ${idx + 1}` : `Step ${idx + 1}`}
                 </Text>
-                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
-                  {templates.map((tpl) => (
-                    <Pressable
-                      key={tpl.id}
-                      onPress={() => applyTemplate(tpl)}
-                      style={[
-                        styles.templateChip,
-                        { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border },
-                      ]}
-                    >
-                      <Text style={{ color: theme.colors.text, fontSize: 13, fontWeight: '600' }}>{tpl.name}</Text>
-                      {tpl.description ? (
-                        <Text style={{ color: theme.colors.muted, fontSize: 11.5 }} numberOfLines={1}>
-                          {tpl.description}
-                        </Text>
-                      ) : null}
+                <View style={{ flexDirection: 'row', gap: 10 }}>
+                  {idx > 0 ? (
+                    <Pressable onPress={() => moveStep(idx, 'up')} hitSlop={6}>
+                      <Text style={{ color: theme.colors.textSecondary, fontSize: 12 }}>↑</Text>
                     </Pressable>
-                  ))}
-                </ScrollView>
+                  ) : null}
+                  {idx < steps.length - 1 ? (
+                    <Pressable onPress={() => moveStep(idx, 'down')} hitSlop={6}>
+                      <Text style={{ color: theme.colors.textSecondary, fontSize: 12 }}>↓</Text>
+                    </Pressable>
+                  ) : null}
+                  {steps.length > 1 ? (
+                    <Pressable onPress={() => setSteps((prev) => prev.filter((_, i) => i !== idx))} hitSlop={6}>
+                      <Text style={{ color: theme.colors.dangerFg, fontSize: 12 }}>
+                        {props.language === 'zh-CN' ? '删除' : 'Remove'}
+                      </Text>
+                    </Pressable>
+                  ) : null}
+                </View>
               </View>
-            ) : null}
-
-            <View style={{ gap: 6 }}>
-              <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-                {props.language === 'zh-CN' ? '流程名称 *' : 'Flow name *'}
-              </Text>
-              <TextInput
-                maxLength={120}
-                value={name}
-                onChangeText={setName}
-                placeholder={props.language === 'zh-CN' ? '例如：每日舆情简报' : 'e.g. Daily Release Summary'}
-                placeholderTextColor={theme.colors.muted}
-                style={[styles.input, { backgroundColor: theme.colors.background, borderColor: theme.colors.border, color: theme.colors.text }]}
-              />
-            </View>
-
-            <View style={{ gap: 6 }}>
-              <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-                {props.language === 'zh-CN' ? '目标 *' : 'Goal *'}
-              </Text>
               <TextInput
                 multiline
-                value={goal}
-                onChangeText={setGoal}
-                placeholder={props.language === 'zh-CN' ? '说明此流程要产出的结果…' : 'Describe what this Flow produces…'}
+                value={step.instruction}
+                onChangeText={(t) => updateStep(idx, t)}
+                placeholder={props.language === 'zh-CN' ? '输入步骤指令…' : 'Step instruction…'}
                 placeholderTextColor={theme.colors.muted}
-                style={[styles.input, { minHeight: 72, textAlignVertical: 'top', backgroundColor: theme.colors.background, borderColor: theme.colors.border, color: theme.colors.text }]}
+                style={[
+                  styles.input,
+                  {
+                    minHeight: 56,
+                    textAlignVertical: 'top',
+                    backgroundColor: theme.colors.background,
+                    borderColor: theme.colors.border,
+                    color: theme.colors.text,
+                  },
+                ]}
               />
             </View>
+          ))}
+        </View>
 
-            <View style={{ gap: 8 }}>
-              <View style={styles.rowBetween}>
-                <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-                  {props.language === 'zh-CN' ? '执行步骤 *' : 'Steps *'}
-                </Text>
-                <Pressable
-                  onPress={() => setSteps((prev) => [...prev, { id: `step_${Date.now()}`, instruction: '' }])}
-                  hitSlop={6}
-                >
-                  <Text style={{ color: theme.colors.accent, fontSize: 12.5, fontWeight: '600' }}>
-                    + {props.language === 'zh-CN' ? '添加步骤' : 'Add step'}
-                  </Text>
-                </Pressable>
-              </View>
-
-              {steps.map((step, idx) => (
-                <View key={step.id} style={{ gap: 6 }}>
-                  <View style={styles.rowBetween}>
-                    <Text style={{ color: theme.colors.muted, fontSize: 11.5, fontWeight: '600' }}>
-                      {props.language === 'zh-CN' ? `步骤 ${idx + 1}` : `Step ${idx + 1}`}
-                    </Text>
-                    <View style={{ flexDirection: 'row', gap: 10 }}>
-                      {idx > 0 ? (
-                        <Pressable onPress={() => moveStep(idx, 'up')} hitSlop={6}>
-                          <Text style={{ color: theme.colors.textSecondary, fontSize: 12 }}>↑</Text>
-                        </Pressable>
-                      ) : null}
-                      {idx < steps.length - 1 ? (
-                        <Pressable onPress={() => moveStep(idx, 'down')} hitSlop={6}>
-                          <Text style={{ color: theme.colors.textSecondary, fontSize: 12 }}>↓</Text>
-                        </Pressable>
-                      ) : null}
-                      {steps.length > 1 ? (
-                        <Pressable onPress={() => setSteps((prev) => prev.filter((_, i) => i !== idx))} hitSlop={6}>
-                          <Text style={{ color: theme.colors.dangerFg, fontSize: 12 }}>
-                            {props.language === 'zh-CN' ? '删除' : 'Remove'}
-                          </Text>
-                        </Pressable>
-                      ) : null}
-                    </View>
-                  </View>
-                  <TextInput
-                    multiline
-                    value={step.instruction}
-                    onChangeText={(t) => updateStep(idx, t)}
-                    placeholder={props.language === 'zh-CN' ? '输入步骤指令…' : 'Step instruction…'}
-                    placeholderTextColor={theme.colors.muted}
-                    style={[styles.input, { minHeight: 56, textAlignVertical: 'top', backgroundColor: theme.colors.background, borderColor: theme.colors.border, color: theme.colors.text }]}
-                  />
-                </View>
-              ))}
-            </View>
-
-            <View style={{ gap: 8 }}>
-              <View style={styles.rowBetween}>
-                <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-                  {props.language === 'zh-CN' ? '运行输入参数（可选）' : 'Input parameters (optional)'}
-                </Text>
-                <Pressable
-                  onPress={() =>
-                    setFields((prev) => [...prev, { name: '', type: 'text', required: false, optionsText: '' }])
-                  }
-                  hitSlop={6}
-                >
-                  <Text style={{ color: theme.colors.accent, fontSize: 12.5, fontWeight: '600' }}>
-                    + {props.language === 'zh-CN' ? '添加参数' : 'Add field'}
-                  </Text>
-                </Pressable>
-              </View>
-
-              {fields.map((f, idx) => (
-                <View
-                  key={`field-${idx}`}
-                  style={[styles.fieldBox, { borderColor: theme.colors.border, backgroundColor: theme.colors.background }]}
-                >
-                  <View style={styles.rowBetween}>
-                    <TextInput
-                      value={f.name}
-                      onChangeText={(t) =>
-                        setFields((prev) => prev.map((item, i) => (i === idx ? { ...item, name: t } : item)))
-                      }
-                      placeholder={props.language === 'zh-CN' ? '参数名（如 topic）' : 'Field name'}
-                      placeholderTextColor={theme.colors.muted}
-                      style={[styles.inlineInput, { color: theme.colors.text, borderColor: theme.colors.border }]}
-                    />
-                    <Pressable onPress={() => setFields((prev) => prev.filter((_, i) => i !== idx))} hitSlop={6}>
-                      <Reicon name="x" color={theme.colors.muted} size={15} boxSize={18} />
-                    </Pressable>
-                  </View>
-                  <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
-                    {FIELD_TYPE_CHOICES.map((t) => {
-                      const active = f.type === t;
-                      return (
-                        <Pressable
-                          key={t}
-                          onPress={() =>
-                            setFields((prev) => prev.map((item, i) => (i === idx ? { ...item, type: t } : item)))
-                          }
-                          style={[
-                            styles.miniChip,
-                            {
-                              backgroundColor: active ? theme.colors.selected : theme.colors.quiet,
-                              borderColor: active ? theme.colors.accent : 'transparent',
-                            },
-                          ]}
-                        >
-                          <Text style={{ color: active ? theme.colors.accent : theme.colors.textSecondary, fontSize: 11.5 }}>
-                            {t}
-                          </Text>
-                        </Pressable>
-                      );
-                    })}
-                  </ScrollView>
-                  {f.type === 'select' ? (
-                    <TextInput
-                      value={f.optionsText}
-                      onChangeText={(t) =>
-                        setFields((prev) => prev.map((item, i) => (i === idx ? { ...item, optionsText: t } : item)))
-                      }
-                      placeholder={props.language === 'zh-CN' ? '选项用逗号分隔（如：高, 中, 低）' : 'Comma-separated options'}
-                      placeholderTextColor={theme.colors.muted}
-                      style={[styles.inlineInput, { color: theme.colors.text, borderColor: theme.colors.border }]}
-                    />
-                  ) : null}
-                  <View style={styles.rowBetween}>
-                    <Text style={{ color: theme.colors.muted, fontSize: 12 }}>
-                      {props.language === 'zh-CN' ? '必填项' : 'Required'}
-                    </Text>
-                    <Switch
-                      value={f.required}
-                      onValueChange={(v) =>
-                        setFields((prev) => prev.map((item, i) => (i === idx ? { ...item, required: v } : item)))
-                      }
-                      trackColor={{ false: theme.colors.quiet, true: theme.colors.action }}
-                    />
-                  </View>
-                </View>
-              ))}
-            </View>
-
-            <View style={{ gap: 8 }}>
-              <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-                {props.language === 'zh-CN' ? '输出格式' : 'Output format'}
+        <View style={{ gap: 8 }}>
+          <View style={styles.rowBetween}>
+            <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
+              {props.language === 'zh-CN' ? '运行输入参数（可选）' : 'Input parameters (optional)'}
+            </Text>
+            <Pressable
+              onPress={() =>
+                setFields((prev) => [...prev, { name: '', type: 'text', required: false, optionsText: '' }])
+              }
+              hitSlop={6}
+            >
+              <Text style={{ color: theme.colors.accent, fontSize: 12.5, fontWeight: '600' }}>
+                + {props.language === 'zh-CN' ? '添加参数' : 'Add field'}
               </Text>
-              <View style={styles.chipRow}>
-                {(['markdown', 'table', 'json'] as const).map((m) => {
-                  const active = outputMode === m;
+            </Pressable>
+          </View>
+
+          {fields.map((f, idx) => (
+            <View
+              key={`field-${idx}`}
+              style={[styles.fieldBox, { borderColor: theme.colors.border, backgroundColor: theme.colors.background }]}
+            >
+              <View style={styles.rowBetween}>
+                <TextInput
+                  value={f.name}
+                  onChangeText={(t) =>
+                    setFields((prev) => prev.map((item, i) => (i === idx ? { ...item, name: t } : item)))
+                  }
+                  placeholder={props.language === 'zh-CN' ? '参数名（如 topic）' : 'Field name'}
+                  placeholderTextColor={theme.colors.muted}
+                  style={[styles.inlineInput, { color: theme.colors.text, borderColor: theme.colors.border }]}
+                />
+                <Pressable onPress={() => setFields((prev) => prev.filter((_, i) => i !== idx))} hitSlop={6}>
+                  <Reicon name="x" color={theme.colors.muted} size={15} boxSize={18} />
+                </Pressable>
+              </View>
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
+                {FIELD_TYPE_CHOICES.map((t) => {
+                  const active = f.type === t;
                   return (
                     <Pressable
-                      key={m}
-                      onPress={() => setOutputMode(m)}
+                      key={t}
+                      onPress={() =>
+                        setFields((prev) => prev.map((item, i) => (i === idx ? { ...item, type: t } : item)))
+                      }
                       style={[
-                        styles.chip,
+                        styles.miniChip,
                         {
                           backgroundColor: active ? theme.colors.selected : theme.colors.quiet,
                           borderColor: active ? theme.colors.accent : 'transparent',
                         },
                       ]}
                     >
-                      <Text style={{ color: active ? theme.colors.accent : theme.colors.textSecondary, fontSize: 12.5, fontWeight: active ? '600' : '500' }}>
-                        {m.toUpperCase()}
+                      <Text
+                        style={{ color: active ? theme.colors.accent : theme.colors.textSecondary, fontSize: 11.5 }}
+                      >
+                        {t}
                       </Text>
                     </Pressable>
                   );
                 })}
+              </ScrollView>
+              {f.type === 'select' ? (
+                <TextInput
+                  value={f.optionsText}
+                  onChangeText={(t) =>
+                    setFields((prev) => prev.map((item, i) => (i === idx ? { ...item, optionsText: t } : item)))
+                  }
+                  placeholder={
+                    props.language === 'zh-CN' ? '选项用逗号分隔（如：高, 中, 低）' : 'Comma-separated options'
+                  }
+                  placeholderTextColor={theme.colors.muted}
+                  style={[styles.inlineInput, { color: theme.colors.text, borderColor: theme.colors.border }]}
+                />
+              ) : null}
+              <View style={styles.rowBetween}>
+                <Text style={{ color: theme.colors.muted, fontSize: 12 }}>
+                  {props.language === 'zh-CN' ? '必填项' : 'Required'}
+                </Text>
+                <Switch
+                  value={f.required}
+                  onValueChange={(v) =>
+                    setFields((prev) => prev.map((item, i) => (i === idx ? { ...item, required: v } : item)))
+                  }
+                  trackColor={{ false: theme.colors.quiet, true: theme.colors.action }}
+                />
               </View>
             </View>
+          ))}
+        </View>
 
-            <View style={styles.rowBetween}>
-              <Text style={{ color: theme.colors.text, fontSize: 14, flex: 1 }}>
-                {props.language === 'zh-CN' ? '允许联网搜索' : 'Allow web search'}
-              </Text>
-              <Switch
-                value={allowWebSearch}
-                onValueChange={setAllowWebSearch}
-                trackColor={{ false: theme.colors.quiet, true: theme.colors.action }}
-              />
-            </View>
+        <View style={{ gap: 8 }}>
+          <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
+            {props.language === 'zh-CN' ? '输出格式' : 'Output format'}
+          </Text>
+          <View style={styles.chipRow}>
+            {(['markdown', 'table', 'json'] as const).map((m) => {
+              const active = outputMode === m;
+              return (
+                <Pressable
+                  key={m}
+                  onPress={() => setOutputMode(m)}
+                  style={[
+                    styles.chip,
+                    {
+                      backgroundColor: active ? theme.colors.selected : theme.colors.quiet,
+                      borderColor: active ? theme.colors.accent : 'transparent',
+                    },
+                  ]}
+                >
+                  <Text
+                    style={{
+                      color: active ? theme.colors.accent : theme.colors.textSecondary,
+                      fontSize: 12.5,
+                      fontWeight: active ? '600' : '500',
+                    }}
+                  >
+                    {m.toUpperCase()}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+        </View>
 
-            <View style={styles.rowBetween}>
-              <Text style={{ color: theme.colors.text, fontSize: 14, flex: 1 }}>
-                {props.language === 'zh-CN' ? '无更新时静默' : 'Silent when no update'}
-              </Text>
-              <Switch
-                value={silentWhenNoUpdate}
-                onValueChange={setSilentWhenNoUpdate}
-                trackColor={{ false: theme.colors.quiet, true: theme.colors.action }}
-              />
-            </View>
+        <View style={styles.rowBetween}>
+          <Text style={{ color: theme.colors.text, fontSize: 14, flex: 1 }}>
+            {props.language === 'zh-CN' ? '允许联网搜索' : 'Allow web search'}
+          </Text>
+          <Switch
+            value={allowWebSearch}
+            onValueChange={setAllowWebSearch}
+            trackColor={{ false: theme.colors.quiet, true: theme.colors.action }}
+          />
+        </View>
 
-            <Pressable
-              disabled={!canSubmit}
-              onPress={() => void handleSave()}
-              style={[styles.primaryBtn, { backgroundColor: theme.colors.action, opacity: canSubmit ? 1 : 0.45 }]}
-              testID="flowEditor.submitButton"
-            >
-              <Text style={{ color: theme.colors.onAction, fontSize: 14.5, fontWeight: '600' }}>
-                {busy
-                  ? '…'
-                  : isEdit
-                    ? props.language === 'zh-CN'
-                      ? '保存流程'
-                      : 'Save Flow'
-                    : props.language === 'zh-CN'
-                      ? '创建流程'
-                      : 'Create Flow'}
-              </Text>
-            </Pressable>
+        <View style={styles.rowBetween}>
+          <Text style={{ color: theme.colors.text, fontSize: 14, flex: 1 }}>
+            {props.language === 'zh-CN' ? '无更新时静默' : 'Silent when no update'}
+          </Text>
+          <Switch
+            value={silentWhenNoUpdate}
+            onValueChange={setSilentWhenNoUpdate}
+            trackColor={{ false: theme.colors.quiet, true: theme.colors.action }}
+          />
+        </View>
 
-            {isEdit && props.onArchiveFlow ? (
-              <Pressable
-                disabled={busy}
-                onPress={() => void handleArchive()}
-                style={[styles.dangerBtn, { backgroundColor: theme.colors.dangerBg }]}
-              >
-                <Text style={{ color: theme.colors.dangerFg, fontSize: 14, fontWeight: '600' }}>
-                  {confirmArchive
-                    ? props.language === 'zh-CN'
-                      ? '再次点击确认归档此流程'
-                      : 'Tap again to confirm archive'
-                    : props.language === 'zh-CN'
-                      ? '归档此流程'
-                      : 'Archive Flow'}
-                </Text>
-              </Pressable>
-            ) : null}
-          </ScrollView>
+        <Pressable
+          disabled={!canSubmit}
+          onPress={() => void handleSave()}
+          style={[styles.primaryBtn, { backgroundColor: theme.colors.action, opacity: canSubmit ? 1 : 0.45 }]}
+          testID="flowEditor.submitButton"
+        >
+          <Text style={{ color: theme.colors.onAction, fontSize: 14.5, fontWeight: '600' }}>
+            {busy
+              ? '…'
+              : isEdit
+                ? props.language === 'zh-CN'
+                  ? '保存流程'
+                  : 'Save Flow'
+                : props.language === 'zh-CN'
+                  ? '创建流程'
+                  : 'Create Flow'}
+          </Text>
+        </Pressable>
+
+        {isEdit && props.onArchiveFlow ? (
+          <Pressable
+            disabled={busy}
+            onPress={() => void handleArchive()}
+            style={[styles.dangerBtn, { backgroundColor: theme.colors.dangerBg }]}
+          >
+            <Text style={{ color: theme.colors.dangerFg, fontSize: 14, fontWeight: '600' }}>
+              {confirmArchive
+                ? props.language === 'zh-CN'
+                  ? '再次点击确认归档此流程'
+                  : 'Tap again to confirm archive'
+                : props.language === 'zh-CN'
+                  ? '归档此流程'
+                  : 'Archive Flow'}
+            </Text>
+          </Pressable>
+        ) : null}
+      </ScrollView>
     </KeyboardAwareBottomSheet>
   );
 }

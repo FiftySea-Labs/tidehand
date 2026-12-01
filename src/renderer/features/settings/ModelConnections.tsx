@@ -33,15 +33,20 @@ export function ModelConnections(_props: { page?: string }) {
   const [draggingId, setDraggingId] = createSignal<string>();
   const [dropTargetId, setDropTargetId] = createSignal<string>();
 
-  const visible = () => (catalog.data()?.connections ?? []).filter(row =>
-    !row.removed && (row.name + ' ' + (row.presetId ?? row.kind)).toLocaleLowerCase().includes(query().trim().toLocaleLowerCase()));
+  const visible = () =>
+    (catalog.data()?.connections ?? []).filter(
+      (row) =>
+        !row.removed &&
+        (row.name + ' ' + (row.presetId ?? row.kind)).toLocaleLowerCase().includes(query().trim().toLocaleLowerCase()),
+    );
 
-  const activeRows = () => visible().filter(row => row.enabled && !row.disconnected);
-  const inactiveRows = () => visible().filter(row => !row.enabled || row.disconnected);
-  const selected = () => visible().find(row => row.id === active()) ?? activeRows()[0] ?? inactiveRows()[0];
+  const activeRows = () => visible().filter((row) => row.enabled && !row.disconnected);
+  const inactiveRows = () => visible().filter((row) => !row.enabled || row.disconnected);
+  const selected = () => visible().find((row) => row.id === active()) ?? activeRows()[0] ?? inactiveRows()[0];
 
   const modelCount = (connectionId: string) =>
-    (catalog.data()?.models ?? []).filter(model => model.connectionId === connectionId && model.available !== false).length;
+    (catalog.data()?.models ?? []).filter((model) => model.connectionId === connectionId && model.available !== false)
+      .length;
 
   function beginDrag(event: PointerEvent, sourceId: string) {
     if (event.button !== 0 || activeRows().length < 2) return;
@@ -82,14 +87,17 @@ export function ModelConnections(_props: { page?: string }) {
       setDraggingId(undefined);
       setDropTargetId(undefined);
       if (!targetId || targetId === sourceId) return;
-      const all = (catalog.data()?.connections ?? []).filter(row => !row.removed).map(row => row.id);
+      const all = (catalog.data()?.connections ?? []).filter((row) => !row.removed).map((row) => row.id);
       const from = all.indexOf(sourceId);
       const to = all.indexOf(targetId);
       if (from < 0 || to < 0 || from === to) return;
       const next = [...all];
       const [moved] = next.splice(from, 1);
       next.splice(to, 0, moved);
-      void invoke('models.reorderConnections', { connectionIds: next }).then(() => catalog.refresh(), () => {});
+      void invoke('models.reorderConnections', { connectionIds: next }).then(
+        () => catalog.refresh(),
+        () => {},
+      );
     };
 
     const onCancel = () => {
@@ -121,7 +129,7 @@ export function ModelConnections(_props: { page?: string }) {
             role="presentation"
             title={tr('Drag to reorder', '拖拽排序')}
             aria-label={tr('Drag to reorder', '拖拽排序') + ' · ' + row.name}
-            onPointerDown={event => beginDrag(event, row.id)}
+            onPointerDown={(event) => beginDrag(event, row.id)}
           >
             <Icon name="menu" />
           </span>
@@ -137,7 +145,10 @@ export function ModelConnections(_props: { page?: string }) {
             <span>{row.name}</span>
           </span>
           <small class="provider-link-meta">
-            <Show when={row.enabled && !row.disconnected} fallback={row.disconnected ? tr('Disconnected', '已断开') : t('paused')}>
+            <Show
+              when={row.enabled && !row.disconnected}
+              fallback={row.disconnected ? tr('Disconnected', '已断开') : t('paused')}
+            >
               {count}
             </Show>
           </small>
@@ -146,67 +157,107 @@ export function ModelConnections(_props: { page?: string }) {
     );
   };
 
-  return <>
-    <ModelSettingsHeader
-      active="models"
-      actions={
-        <RemoteLockBox inline>
-          <Action icon="cpu" onClick={() => setLocalServersOpen(true)}>{tr('Local servers', '本地模型')}</Action>
-          <Action icon="upload" onClick={() => setImportMode('local')}>{tr('Import', '导入配置')}</Action>
-          <Action primary icon="plus" onClick={() => setAdding(true)}>{t('addConnection')}</Action>
-        </RemoteLockBox>
-      }
-    />
-    <Loading active={catalog.loading()} /><ErrorNotice error={catalog.error()} onRetry={catalog.refresh} />
-    <Show when={catalog.data()?.connections.some(row => !row.removed)} fallback={<Show when={!catalog.loading()}>
-      <Empty icon="link" compact label={t('noConnections')} />
-    </Show>}>
-      <div class="provider-management">
-        <aside class="provider-management-nav">
-          <label class="search-field compact-search">
-            <Icon name="search" />
-            <input
-              type="search"
-              aria-label={tr('Search connections', '搜索连接')}
-              placeholder={tr('Search', '搜索')}
-              value={query()}
-              onInput={event => setQuery(event.currentTarget.value)}
-            />
-          </label>
-          <div class="provider-nav-list" role="group" aria-label={t('providers')}>
-            <Show when={visible().length > 0} fallback={<p class="muted">{tr('No matching connections', '没有匹配的连接')}</p>}>
-              <For each={activeRows()}>{row => renderConnectionRow(row, true)}</For>
-              <Show when={inactiveRows().length > 0}>
-                <button type="button" class="provider-nav-group-toggle" aria-expanded={showPaused() ? 'true' : 'false'} onClick={() => setShowPaused(!showPaused())}>
-                  <Icon name={showPaused() ? 'down' : 'next'} />
-                  <span>{tr('Paused', '已停用')} · {inactiveRows().length}</span>
-                </button>
-                <Show when={showPaused()}>
-                  <For each={inactiveRows()}>{row => renderConnectionRow(row, false)}</For>
+  return (
+    <>
+      <ModelSettingsHeader
+        active="models"
+        actions={
+          <RemoteLockBox inline>
+            <Action icon="cpu" onClick={() => setLocalServersOpen(true)}>
+              {tr('Local servers', '本地模型')}
+            </Action>
+            <Action icon="upload" onClick={() => setImportMode('local')}>
+              {tr('Import', '导入配置')}
+            </Action>
+            <Action primary icon="plus" onClick={() => setAdding(true)}>
+              {t('addConnection')}
+            </Action>
+          </RemoteLockBox>
+        }
+      />
+      <Loading active={catalog.loading()} />
+      <ErrorNotice error={catalog.error()} onRetry={catalog.refresh} />
+      <Show
+        when={catalog.data()?.connections.some((row) => !row.removed)}
+        fallback={
+          <Show when={!catalog.loading()}>
+            <Empty icon="link" compact label={t('noConnections')} />
+          </Show>
+        }
+      >
+        <div class="provider-management">
+          <aside class="provider-management-nav">
+            <label class="search-field compact-search">
+              <Icon name="search" />
+              <input
+                type="search"
+                aria-label={tr('Search connections', '搜索连接')}
+                placeholder={tr('Search', '搜索')}
+                value={query()}
+                onInput={(event) => setQuery(event.currentTarget.value)}
+              />
+            </label>
+            <div class="provider-nav-list" role="group" aria-label={t('providers')}>
+              <Show
+                when={visible().length > 0}
+                fallback={<p class="muted">{tr('No matching connections', '没有匹配的连接')}</p>}
+              >
+                <For each={activeRows()}>{(row) => renderConnectionRow(row, true)}</For>
+                <Show when={inactiveRows().length > 0}>
+                  <button
+                    type="button"
+                    class="provider-nav-group-toggle"
+                    aria-expanded={showPaused() ? 'true' : 'false'}
+                    onClick={() => setShowPaused(!showPaused())}
+                  >
+                    <Icon name={showPaused() ? 'down' : 'next'} />
+                    <span>
+                      {tr('Paused', '已停用')} · {inactiveRows().length}
+                    </span>
+                  </button>
+                  <Show when={showPaused()}>
+                    <For each={inactiveRows()}>{(row) => renderConnectionRow(row, false)}</For>
+                  </Show>
                 </Show>
               </Show>
-            </Show>
-          </div>
-        </aside>
-        <Show when={selected()?.id} keyed>{id => {
-          const connection = () => catalog.data()?.connections.find(row => row.id === id && !row.removed);
-          return <Show when={connection()}>{conn => (
-            <ProviderDetail
-              connection={conn()}
-              catalog={catalog.data()!}
-              onEdit={() => setEditor(conn())}
-              onAddModel={() => setManual(conn())}
-            />
-          )}</Show>;
-        }}</Show>
-      </div>
-    </Show>
-    <Show when={importMode()}>{mode => <ProviderImport initialMode={mode()} onClose={() => setImportMode(null)} />}</Show>
-    <Show when={localServersOpen()}><LocalServersModal onClose={() => setLocalServersOpen(false)} onConnected={() => catalog.refresh()} /></Show>
-    <Show when={adding()}><ProviderWizard onClose={() => setAdding(false)} /></Show>
-    <Show when={editor()} keyed>{item => <ConnectionEditor connection={item} onClose={() => setEditor(undefined)} />}</Show>
-    <Show when={manual()} keyed>{item => <ManualModelEditor connection={item} onClose={() => setManual(undefined)} />}</Show>
-  </>;
+            </div>
+          </aside>
+          <Show when={selected()?.id} keyed>
+            {(id) => {
+              const connection = () => catalog.data()?.connections.find((row) => row.id === id && !row.removed);
+              return (
+                <Show when={connection()}>
+                  {(conn) => (
+                    <ProviderDetail
+                      connection={conn()}
+                      catalog={catalog.data()!}
+                      onEdit={() => setEditor(conn())}
+                      onAddModel={() => setManual(conn())}
+                    />
+                  )}
+                </Show>
+              );
+            }}
+          </Show>
+        </div>
+      </Show>
+      <Show when={importMode()}>
+        {(mode) => <ProviderImport initialMode={mode()} onClose={() => setImportMode(null)} />}
+      </Show>
+      <Show when={localServersOpen()}>
+        <LocalServersModal onClose={() => setLocalServersOpen(false)} onConnected={() => catalog.refresh()} />
+      </Show>
+      <Show when={adding()}>
+        <ProviderWizard onClose={() => setAdding(false)} />
+      </Show>
+      <Show when={editor()} keyed>
+        {(item) => <ConnectionEditor connection={item} onClose={() => setEditor(undefined)} />}
+      </Show>
+      <Show when={manual()} keyed>
+        {(item) => <ManualModelEditor connection={item} onClose={() => setManual(undefined)} />}
+      </Show>
+    </>
+  );
 }
 
 function ConnectionEditor(props: { connection: ModelConnection; onClose: () => void }) {
@@ -221,90 +272,151 @@ function ConnectionEditor(props: { connection: ModelConnection; onClose: () => v
   const [clear, setClear] = createSignal(false);
   const [savedVersion, setSavedVersion] = createSignal(props.connection.version);
   const withEndpoint = () => kind() === 'pi' || kind() === 'opencode';
-  const productChangesDestination = () => !!props.connection && (props.connection.kind !== kind()
-    || (props.connection.baseUrl ?? '') !== baseUrl().trim()
-    || (props.connection.executable ?? '') !== executable().trim()
-    || (props.connection.protocol ?? 'openai-chat') !== protocol());
-  const needsConfirm = () => productChangesDestination() && !!props.connection?.hasCredential && !key() && !headers() && !clear();
+  const productChangesDestination = () =>
+    !!props.connection &&
+    (props.connection.kind !== kind() ||
+      (props.connection.baseUrl ?? '') !== baseUrl().trim() ||
+      (props.connection.executable ?? '') !== executable().trim() ||
+      (props.connection.protocol ?? 'openai-chat') !== protocol());
+  const needsConfirm = () =>
+    productChangesDestination() && !!props.connection?.hasCredential && !key() && !headers() && !clear();
 
-  return <Modal title={t('edit') + ' · ' + props.connection.name} onClose={props.onClose}>
-    <LiveForm disabled={!name().trim() || (kind() === 'pi' && !baseUrl().trim()) || needsConfirm()} onSubmit={async () => {
-      let headersValue: Record<string, string> | undefined;
-      if (kind() !== 'codex' && headers().trim() && !clear()) {
-        try {
-          const value = JSON.parse(headers()) as unknown;
-          if (!value || typeof value !== 'object' || Array.isArray(value) || Object.values(value).some(entry => typeof entry !== 'string')) {
-            throw new Error();
+  return (
+    <Modal title={t('edit') + ' · ' + props.connection.name} onClose={props.onClose}>
+      <LiveForm
+        disabled={!name().trim() || (kind() === 'pi' && !baseUrl().trim()) || needsConfirm()}
+        onSubmit={async () => {
+          let headersValue: Record<string, string> | undefined;
+          if (kind() !== 'codex' && headers().trim() && !clear()) {
+            try {
+              const value = JSON.parse(headers()) as unknown;
+              if (
+                !value ||
+                typeof value !== 'object' ||
+                Array.isArray(value) ||
+                Object.values(value).some((entry) => typeof entry !== 'string')
+              ) {
+                throw new Error();
+              }
+              headersValue = value as Record<string, string>;
+            } catch {
+              throw new HostFailure('INVALID_INPUT');
+            }
           }
-          headersValue = value as Record<string, string>;
-        } catch {
-          throw new HostFailure('INVALID_INPUT');
-        }
-      }
-      const saved = await invoke<ModelConnection>('models.saveConnection', {
-        id: props.connection?.id, expectedVersion: savedVersion(), kind: kind(), name: name().trim(),
-        baseUrl: withEndpoint() ? baseUrl().trim() || undefined : undefined, protocol: kind() === 'pi' ? protocol() : undefined, executable: executable().trim(),
-        ...(kind() !== 'codex' && key() && !clear() ? { apiKey: key() } : {}), ...(headersValue ? { headers: headersValue } : {}),
-        clearCredentials: clear(),
-      });
-      setSavedVersion(saved.version);
-      if (kind() === 'opencode' && (key() || clear())) {
-        await invoke('models.refreshCatalog', { connectionId: saved.id });
-      }
-      return saved;
-    }} onSuccess={props.onClose}>
-      <Field label={t('name')} required value={name()} onInput={setName} />
-      <Show when={kind() === 'pi' || (kind() === 'opencode' && !!props.connection.baseUrl)}>
-        <Field label={t('endpoint')} type="url" required={kind() === 'pi'} value={baseUrl()} onInput={setBaseUrl} />
-      </Show>
-      <Show when={kind() === 'pi'}><SelectField label={tr('API format', 'API 格式')} value={protocol()}
-        items={modelProtocols.map(value => ({ value, label: value }))} onChange={value => setProtocol(value as ModelProtocol)} /></Show>
-      <Show when={kind() !== 'codex' && kind() !== 'acp-plugin' && !(kind() === 'antigravity' && props.connection.authMode !== 'api-key')}>
-        <Field
-          label={kind() === 'antigravity' ? 'Gemini API key' : kind() === 'opencode' ? 'OpenCode API key' : 'API key'}
-          type="password"
-          value={key()}
-          onInput={setKey}
-        />
-        <Show when={kind() !== 'antigravity' && !(kind() === 'opencode' && !props.connection.baseUrl)}>
-          <Field label={tr('Replacement request headers (JSON)', '替换请求头（JSON）')} type="password" value={headers()} onInput={setHeaders} />
+          const saved = await invoke<ModelConnection>('models.saveConnection', {
+            id: props.connection?.id,
+            expectedVersion: savedVersion(),
+            kind: kind(),
+            name: name().trim(),
+            baseUrl: withEndpoint() ? baseUrl().trim() || undefined : undefined,
+            protocol: kind() === 'pi' ? protocol() : undefined,
+            executable: executable().trim(),
+            ...(kind() !== 'codex' && key() && !clear() ? { apiKey: key() } : {}),
+            ...(headersValue ? { headers: headersValue } : {}),
+            clearCredentials: clear(),
+          });
+          setSavedVersion(saved.version);
+          if (kind() === 'opencode' && (key() || clear())) {
+            await invoke('models.refreshCatalog', { connectionId: saved.id });
+          }
+          return saved;
+        }}
+        onSuccess={props.onClose}
+      >
+        <Field label={t('name')} required value={name()} onInput={setName} />
+        <Show when={kind() === 'pi' || (kind() === 'opencode' && !!props.connection.baseUrl)}>
+          <Field label={t('endpoint')} type="url" required={kind() === 'pi'} value={baseUrl()} onInput={setBaseUrl} />
         </Show>
-        <Show when={props.connection?.hasCredential}>
-          <CheckField label={tr('Clear stored credentials', '清除已存凭据')} checked={clear()} onChange={setClear} />
+        <Show when={kind() === 'pi'}>
+          <SelectField
+            label={tr('API format', 'API 格式')}
+            value={protocol()}
+            items={modelProtocols.map((value) => ({ value, label: value }))}
+            onChange={(value) => setProtocol(value as ModelProtocol)}
+          />
         </Show>
-      </Show>
-      <Show when={props.connection.executable || (kind() === 'opencode' && !props.connection.baseUrl)}>
-        <details class="live-disclosure">
-          <summary>{tr('Advanced', '高级')}</summary>
-          <Show when={kind() === 'opencode' && !props.connection.baseUrl}>
-            <Field label={t('endpoint')} type="url" value={baseUrl()} onInput={setBaseUrl} />
-            <Field label={tr('Replacement request headers (JSON)', '替换请求头（JSON）')} type="password" value={headers()} onInput={setHeaders} />
+        <Show
+          when={
+            kind() !== 'codex' &&
+            kind() !== 'acp-plugin' &&
+            !(kind() === 'antigravity' && props.connection.authMode !== 'api-key')
+          }
+        >
+          <Field
+            label={kind() === 'antigravity' ? 'Gemini API key' : kind() === 'opencode' ? 'OpenCode API key' : 'API key'}
+            type="password"
+            value={key()}
+            onInput={setKey}
+          />
+          <Show when={kind() !== 'antigravity' && !(kind() === 'opencode' && !props.connection.baseUrl)}>
+            <Field
+              label={tr('Replacement request headers (JSON)', '替换请求头（JSON）')}
+              type="password"
+              value={headers()}
+              onInput={setHeaders}
+            />
           </Show>
-          <Show when={props.connection.executable}>
-            <LocalPathField label={tr('Runtime override', '运行时覆盖')} value={executable()} onChange={setExecutable} choices={['file']} />
+          <Show when={props.connection?.hasCredential}>
+            <CheckField label={tr('Clear stored credentials', '清除已存凭据')} checked={clear()} onChange={setClear} />
           </Show>
-        </details>
-      </Show>
-      <Show when={needsConfirm()}>
-        <p class="muted">{tr('Enter credentials for the new destination, or clear the stored credentials.',
-          '请为新目的地填写凭据，或清除已存凭据。')}</p>
-      </Show>
-    </LiveForm>
-  </Modal>;
+        </Show>
+        <Show when={props.connection.executable || (kind() === 'opencode' && !props.connection.baseUrl)}>
+          <details class="live-disclosure">
+            <summary>{tr('Advanced', '高级')}</summary>
+            <Show when={kind() === 'opencode' && !props.connection.baseUrl}>
+              <Field label={t('endpoint')} type="url" value={baseUrl()} onInput={setBaseUrl} />
+              <Field
+                label={tr('Replacement request headers (JSON)', '替换请求头（JSON）')}
+                type="password"
+                value={headers()}
+                onInput={setHeaders}
+              />
+            </Show>
+            <Show when={props.connection.executable}>
+              <LocalPathField
+                label={tr('Runtime override', '运行时覆盖')}
+                value={executable()}
+                onChange={setExecutable}
+                choices={['file']}
+              />
+            </Show>
+          </details>
+        </Show>
+        <Show when={needsConfirm()}>
+          <p class="muted">
+            {tr(
+              'Enter credentials for the new destination, or clear the stored credentials.',
+              '请为新目的地填写凭据，或清除已存凭据。',
+            )}
+          </p>
+        </Show>
+      </LiveForm>
+    </Modal>
+  );
 }
 
 function ManualModelEditor(props: { connection: ModelConnection; onClose: () => void }) {
   const { t, tr } = usePreferences();
   const [modelId, setModelId] = createSignal('');
   const [name, setName] = createSignal('');
-  return <Modal title={tr('Add model ID', '添加模型 ID')} onClose={props.onClose}>
-    <LiveForm disabled={!modelId().trim()} onSubmit={() => invoke('models.saveManualModel', {
-      connectionId: props.connection.id, modelId: modelId().trim(), name: name().trim() || undefined,
-    })} onSuccess={props.onClose}>
-      <Field label={t('modelId')} required value={modelId()} onInput={setModelId} />
-      <Field label={t('name')} value={name()} onInput={setName} />
-    </LiveForm>
-  </Modal>;
+  return (
+    <Modal title={tr('Add model ID', '添加模型 ID')} onClose={props.onClose}>
+      <LiveForm
+        disabled={!modelId().trim()}
+        onSubmit={() =>
+          invoke('models.saveManualModel', {
+            connectionId: props.connection.id,
+            modelId: modelId().trim(),
+            name: name().trim() || undefined,
+          })
+        }
+        onSuccess={props.onClose}
+      >
+        <Field label={t('modelId')} required value={modelId()} onInput={setModelId} />
+        <Field label={t('name')} value={name()} onInput={setName} />
+      </LiveForm>
+    </Modal>
+  );
 }
 
 interface LocalServerEntry {
@@ -353,54 +465,61 @@ function LocalServersModal(props: { onClose: () => void; onConnected: () => void
     }
   }
 
-  return <Modal title={tr('Local model servers', '本地模型服务')} onClose={props.onClose}>
-    <div class="live-stack">
-      <Loading active={discovery.loading()} />
-      <ErrorNotice error={discovery.error() ?? error()} onRetry={discovery.refresh} />
-      <div class="local-server-list">
-        <For each={discovery.data()?.servers ?? []}>{(server) => (
-          <div class="local-server-row">
-            <div class="local-server-copy">
-              <div class="local-server-title">
-                <i class={`status-dot ${server.reachable ? 'active' : 'paused'}`} aria-hidden="true" />
-                <strong>{server.name}</strong>
-                <span class="local-server-status">
-                  {server.reachable
-                    ? tr(`${server.models.length} models`, `${server.models.length} 个模型`)
-                    : tr('Not running', '未运行')}
-                </span>
-              </div>
-              <small class="muted local-server-url">{server.baseUrl}</small>
-              <Show when={server.models.length > 0}>
-                <div class="local-server-models">
-                  <For each={server.models.slice(0, 5)}>{(item) => (
-                    <span class="local-server-chip">{item.modelId}</span>
-                  )}</For>
-                  <Show when={server.models.length > 5}>
-                    <span class="local-server-chip">+{server.models.length - 5}</span>
+  return (
+    <Modal title={tr('Local model servers', '本地模型服务')} onClose={props.onClose}>
+      <div class="live-stack">
+        <Loading active={discovery.loading()} />
+        <ErrorNotice error={discovery.error() ?? error()} onRetry={discovery.refresh} />
+        <div class="local-server-list">
+          <For each={discovery.data()?.servers ?? []}>
+            {(server) => (
+              <div class="local-server-row">
+                <div class="local-server-copy">
+                  <div class="local-server-title">
+                    <i class={`status-dot ${server.reachable ? 'active' : 'paused'}`} aria-hidden="true" />
+                    <strong>{server.name}</strong>
+                    <span class="local-server-status">
+                      {server.reachable
+                        ? tr(`${server.models.length} models`, `${server.models.length} 个模型`)
+                        : tr('Not running', '未运行')}
+                    </span>
+                  </div>
+                  <small class="muted local-server-url">{server.baseUrl}</small>
+                  <Show when={server.models.length > 0}>
+                    <div class="local-server-models">
+                      <For each={server.models.slice(0, 5)}>
+                        {(item) => <span class="local-server-chip">{item.modelId}</span>}
+                      </For>
+                      <Show when={server.models.length > 5}>
+                        <span class="local-server-chip">+{server.models.length - 5}</span>
+                      </Show>
+                    </div>
                   </Show>
                 </div>
-              </Show>
-            </div>
-            <div class="local-server-action">
-              <Show when={!server.alreadyConnected} fallback={
-                <span class="live-status">{tr('Connected', '已接入')}</span>
-              }>
-                <Action
-                  primary={server.reachable}
-                  disabled={!server.reachable || busyId() === server.id}
-                  onClick={() => void connectServer(server)}
-                >
-                  {busyId() === server.id ? tr('Connecting…', '接入中…') : tr('Connect', '一键接入')}
-                </Action>
-              </Show>
-            </div>
-          </div>
-        )}</For>
+                <div class="local-server-action">
+                  <Show
+                    when={!server.alreadyConnected}
+                    fallback={<span class="live-status">{tr('Connected', '已接入')}</span>}
+                  >
+                    <Action
+                      primary={server.reachable}
+                      disabled={!server.reachable || busyId() === server.id}
+                      onClick={() => void connectServer(server)}
+                    >
+                      {busyId() === server.id ? tr('Connecting…', '接入中…') : tr('Connect', '一键接入')}
+                    </Action>
+                  </Show>
+                </div>
+              </div>
+            )}
+          </For>
+        </div>
+        <div class="live-actions">
+          <Action icon="refresh" onClick={discovery.refresh}>
+            {tr('Rescan', '重新探测')}
+          </Action>
+        </div>
       </div>
-      <div class="live-actions">
-        <Action icon="refresh" onClick={discovery.refresh}>{tr('Rescan', '重新探测')}</Action>
-      </div>
-    </div>
-  </Modal>;
+    </Modal>
+  );
 }

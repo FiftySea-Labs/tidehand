@@ -143,11 +143,7 @@ import {
   type PrincipalAclPolicy,
   type RemoteAclStore,
 } from '../remote/acl';
-import {
-  COMPUTER_USE_GRANT_NAME,
-  isComputerToolName,
-  type createComputerUse,
-} from '../integrations/computer-use';
+import { COMPUTER_USE_GRANT_NAME, isComputerToolName, type createComputerUse } from '../integrations/computer-use';
 import {
   APP_SETTINGS_DISCOVER_SPEC,
   APP_SETTINGS_RESET_SPEC,
@@ -286,18 +282,34 @@ const sessionHistorySearchSchema = z.strictObject({
 
 const sessionHistoryReadSchema = z.strictObject({
   sessionId: z.string().trim().min(1).max(200).describe('Conversation session ID from session_history_search.'),
-  aroundMessageId: z.string().trim().min(1).max(200).optional().describe('Optional message ID to center the window around.'),
+  aroundMessageId: z
+    .string()
+    .trim()
+    .min(1)
+    .max(200)
+    .optional()
+    .describe('Optional message ID to center the window around.'),
   offset: z.number().int().min(0).max(50_000).optional(),
   limit: z.number().int().min(1).max(30).optional().describe('Number of messages to read (default 12, max 30).'),
 });
 
 const proposeMemorySchema = z.strictObject({
-  text: z.string().trim().min(1).max(2000).describe('Concise, lasting user preference or reusable practice to propose for user approval.'),
+  text: z
+    .string()
+    .trim()
+    .min(1)
+    .max(2000)
+    .describe('Concise, lasting user preference or reusable practice to propose for user approval.'),
   targetMemoryId: z.string().trim().min(1).max(200).optional().describe('Optional existing memory ID to update.'),
 });
 
 const forgetMemorySchema = z.strictObject({
-  memoryId: z.string().trim().min(1).max(200).describe('Confirmed memory ID from memory_search or memory_list to disable.'),
+  memoryId: z
+    .string()
+    .trim()
+    .min(1)
+    .max(200)
+    .describe('Confirmed memory ID from memory_search or memory_list to disable.'),
   reason: z.string().trim().max(400).optional(),
 });
 
@@ -348,7 +360,8 @@ const SESSION_HISTORY_SEARCH_SPEC = defineBuiltinTool({
 const SESSION_HISTORY_READ_SPEC = defineBuiltinTool({
   name: 'session_history_read',
   domain: 'memory_history',
-  description: 'Read full messages from a specific prior conversation session of this BOT (supports aroundMessageId or offset/limit).',
+  description:
+    'Read full messages from a specific prior conversation session of this BOT (supports aroundMessageId or offset/limit).',
   schema: sessionHistoryReadSchema,
   annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   approvalTier: 'L0_auto',
@@ -358,7 +371,8 @@ const SESSION_HISTORY_READ_SPEC = defineBuiltinTool({
 const PROPOSE_MEMORY_SPEC = defineBuiltinTool({
   name: 'propose_memory',
   domain: 'memory_history',
-  description: 'Stage a user-reviewable memory candidate in the pending approval queue (never silently saves into active memory).',
+  description:
+    'Stage a user-reviewable memory candidate in the pending approval queue (never silently saves into active memory).',
   schema: proposeMemorySchema,
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   approvalTier: 'L0_auto',
@@ -368,7 +382,8 @@ const PROPOSE_MEMORY_SPEC = defineBuiltinTool({
 const FORGET_MEMORY_SPEC = defineBuiltinTool({
   name: 'forget_memory',
   domain: 'memory_history',
-  description: 'Disable an existing confirmed memory of this BOT with explicit user confirmation (preserves revision history).',
+  description:
+    'Disable an existing confirmed memory of this BOT with explicit user confirmation (preserves revision history).',
   schema: forgetMemorySchema,
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   approvalTier: 'L2_confirm',
@@ -388,7 +403,8 @@ const RENDER_HTML_PREVIEW_SPEC = defineBuiltinTool({
 const SCHEDULE_OPEN_ITEM_SPEC = defineBuiltinTool({
   name: 'schedule_set_open_item',
   domain: 'schedule',
-  description: 'Persist one explicit unresolved item for the next run of this same schedule. Pass an empty string when resolved.',
+  description:
+    'Persist one explicit unresolved item for the next run of this same schedule. Pass an empty string when resolved.',
   schema: scheduleOpenItemSchema,
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   approvalTier: 'L0_auto',
@@ -398,7 +414,8 @@ const SCHEDULE_OPEN_ITEM_SPEC = defineBuiltinTool({
 const SCHEDULE_NO_UPDATE_SPEC = defineBuiltinTool({
   name: 'schedule_report_no_update',
   domain: 'schedule',
-  description: 'Mark this scheduled BOT run as having no substantive update so it stays quiet without posting a redundant chat message or desktop notification.',
+  description:
+    'Mark this scheduled BOT run as having no substantive update so it stays quiet without posting a redundant chat message or desktop notification.',
   schema: flowNoUpdateSchema,
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   approvalTier: 'L0_auto',
@@ -408,7 +425,8 @@ const SCHEDULE_NO_UPDATE_SPEC = defineBuiltinTool({
 const FLOW_NO_UPDATE_SPEC = defineBuiltinTool({
   name: 'flow_report_no_update',
   domain: 'flow_bot',
-  description: 'Mark this Flow run as having no substantive update so desktop completion alerts stay quiet while keeping full audit history.',
+  description:
+    'Mark this Flow run as having no substantive update so desktop completion alerts stay quiet while keeping full audit history.',
   schema: flowNoUpdateSchema,
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   approvalTier: 'L0_auto',
@@ -425,7 +443,8 @@ const flowTool: ToolDefinition = {
       toolName: { type: 'string', description: 'Exact authorized tool name to execute for this step.' },
       arguments: {
         type: 'object',
-        description: 'JSON object of arguments matching the target tool inputSchema (pass {} if the tool takes no arguments).',
+        description:
+          'JSON object of arguments matching the target tool inputSchema (pass {} if the tool takes no arguments).',
         properties: {},
         additionalProperties: true,
       },
@@ -457,8 +476,8 @@ function wrapStaticSpec(
   };
 }
 
-const CREATE_FLOW_TOOL = botCallTools.find(tool => tool.name === 'create_flow')!;
-const INVOKE_FLOW_TOOL = botCallTools.find(tool => tool.name === 'invoke_flow')!;
+const CREATE_FLOW_TOOL = botCallTools.find((tool) => tool.name === 'create_flow')!;
+const INVOKE_FLOW_TOOL = botCallTools.find((tool) => tool.name === 'invoke_flow')!;
 
 const CREATE_FLOW_SPEC = wrapStaticSpec(
   CREATE_FLOW_TOOL,
@@ -468,20 +487,18 @@ const CREATE_FLOW_SPEC = wrapStaticSpec(
   { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   'Pass definition as a JSON object (never a JSON string). Use schedule_create instead for simple timed reminders.',
 );
-const INVOKE_FLOW_SPEC = wrapStaticSpec(
-  INVOKE_FLOW_TOOL,
-  'flow_bot',
-  'L2_confirm',
-  'direct',
-  { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
-);
-const INVOKE_BOT_SPEC = wrapStaticSpec(
-  flowCallTool,
-  'flow_bot',
-  'L2_confirm',
-  'direct',
-  { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
-);
+const INVOKE_FLOW_SPEC = wrapStaticSpec(INVOKE_FLOW_TOOL, 'flow_bot', 'L2_confirm', 'direct', {
+  readOnlyHint: false,
+  destructiveHint: false,
+  idempotentHint: false,
+  openWorldHint: false,
+});
+const INVOKE_BOT_SPEC = wrapStaticSpec(flowCallTool, 'flow_bot', 'L2_confirm', 'direct', {
+  readOnlyHint: false,
+  destructiveHint: false,
+  idempotentHint: false,
+  openWorldHint: false,
+});
 const RENDER_INTERACTIVE_CARD_SPEC = wrapStaticSpec(
   {
     ...RENDER_INTERACTIVE_CARD_TOOL,
@@ -501,8 +518,8 @@ const builtInMemoryTools = new Set([
   SESSION_HISTORY_SEARCH_SPEC.name,
   SESSION_HISTORY_READ_SPEC.name,
 ]);
-const workspaceReadTools = new Set(WORKSPACE_READ_SPECS.map(spec => spec.name));
-const workspaceWriteTools = new Set(WORKSPACE_WRITE_SPECS.map(spec => spec.name));
+const workspaceReadTools = new Set(WORKSPACE_READ_SPECS.map((spec) => spec.name));
+const workspaceWriteTools = new Set(WORKSPACE_WRITE_SPECS.map((spec) => spec.name));
 const crossTools = new Set(['create_flow', 'invoke_flow', 'invoke_bot', 'delegate_to_bot']);
 const LARGE_LIFECYCLE_TOOLS = new Set([
   CREATE_BOT_SPEC.name,
@@ -516,24 +533,26 @@ const LARGE_LIFECYCLE_TOOLS = new Set([
   DOCS_MAKE_PPTX_SPEC.name,
 ]);
 const MAX_LIFECYCLE_INPUT_CHARS = 256_000;
-const browserSpecByName = new Map(BUILTIN_BROWSER_SPECS.map(spec => [spec.name, spec]));
+const browserSpecByName = new Map(BUILTIN_BROWSER_SPECS.map((spec) => [spec.name, spec]));
 const destructiveToolPattern = /(?:delete|remove|unlink|rmdir|trash|erase|drop|destroy|purge)/i;
 const toolCallInputSchema = advertisedJsonSchema(toolCallSchema);
 
 function stepLabel(name: string, input: Data, serverName?: string, toolLabel?: string): string {
   if (name === TOOL_CALL_NAME) {
     const inner = typeof input.name === 'string' ? input.name : '';
-    const innerArgs = input.arguments && typeof input.arguments === 'object' && !Array.isArray(input.arguments)
-      ? input.arguments as Data
-      : {};
+    const innerArgs =
+      input.arguments && typeof input.arguments === 'object' && !Array.isArray(input.arguments)
+        ? (input.arguments as Data)
+        : {};
     if (inner) return stepLabel(inner, innerArgs, serverName, toolLabel);
     return 'Run deferred tool';
   }
   if (name === flowTool.name) {
     const inner = typeof input.toolName === 'string' ? input.toolName : '';
-    const innerArgs = input.arguments && typeof input.arguments === 'object' && !Array.isArray(input.arguments)
-      ? input.arguments as Data
-      : {};
+    const innerArgs =
+      input.arguments && typeof input.arguments === 'object' && !Array.isArray(input.arguments)
+        ? (input.arguments as Data)
+        : {};
     if (inner) return stepLabel(inner, innerArgs, serverName, toolLabel);
     return 'Run step tool';
   }
@@ -591,9 +610,12 @@ function stepLabel(name: string, input: Data, serverName?: string, toolLabel?: s
   if (name === BROWSER_RUN_SCRIPT_SPEC.name) return 'Run browser automation script';
   if (name === BROWSER_EXPORT_PDF_SPEC.name) return 'Export browser page to PDF';
   if (name === ATTACH_FILE_SPEC.name) {
-    const raw = typeof input.name === 'string' && input.name.trim()
-      ? input.name.trim()
-      : (typeof input.path === 'string' ? input.path.split(/[\\/]/).filter(Boolean).pop() ?? '' : '');
+    const raw =
+      typeof input.name === 'string' && input.name.trim()
+        ? input.name.trim()
+        : typeof input.path === 'string'
+          ? (input.path.split(/[\\/]/).filter(Boolean).pop() ?? '')
+          : '';
     return raw ? `Attach ${raw}` : 'Attach file';
   }
   if (name === READ_TOOL_RESULT_SPEC.name) return 'Read cached tool output';
@@ -633,9 +655,12 @@ function stepLabel(name: string, input: Data, serverName?: string, toolLabel?: s
   if (name === ARCHIVE_BOT_SPEC.name) return 'Archive BOT';
   if (name === MANAGE_BOT_GROUP_SPEC.name) return 'Manage BOT group';
   if (name === CREATE_SKILL_SPEC.name) {
-    const label = typeof input.name === 'string' && input.name.trim()
-      ? input.name.trim().slice(0, 50)
-      : (typeof input.slug === 'string' ? input.slug.trim().slice(0, 50) : '');
+    const label =
+      typeof input.name === 'string' && input.name.trim()
+        ? input.name.trim().slice(0, 50)
+        : typeof input.slug === 'string'
+          ? input.slug.trim().slice(0, 50)
+          : '';
     return label ? `Create skill: ${label}` : 'Create skill';
   }
   if (name === UPDATE_SKILL_SPEC.name) return 'Update skill';
@@ -692,7 +717,8 @@ function stepLabel(name: string, input: Data, serverName?: string, toolLabel?: s
 
 function redactSummary(input: Data): string | undefined {
   const summary = JSON.stringify(input, (key, value) =>
-    /token|password|secret|api.?key|authorization|credential|cookie/i.test(key) ? '…' : value);
+    /token|password|secret|api.?key|authorization|credential|cookie/i.test(key) ? '…' : value,
+  );
   return summary === '{}' ? undefined : summary.slice(0, 400);
 }
 
@@ -748,13 +774,18 @@ export function createTools(
   function relevant(grant: Grant, run: Run) {
     const { executor, origin, trigger } = run.request;
     const ruleId = typeof origin?.scheduleId === 'string' ? origin.scheduleId : undefined;
-    return !grant.revoked && (grant.expiresAt === undefined || grant.expiresAt > Date.now()) &&
-      grant.executor.kind === executor.kind && grant.executor.id === executor.id &&
-      (!grant.purpose || grant.purpose === trigger) && grant.ruleId === ruleId;
+    return (
+      !grant.revoked &&
+      (grant.expiresAt === undefined || grant.expiresAt > Date.now()) &&
+      grant.executor.kind === executor.kind &&
+      grant.executor.id === executor.id &&
+      (!grant.purpose || grant.purpose === trigger) &&
+      grant.ruleId === ruleId
+    );
   }
 
   function grants(run: Run) {
-    return store.list<Grant>(grantsTable).filter(row => relevant(row, run));
+    return store.list<Grant>(grantsTable).filter((row) => relevant(row, run));
   }
 
   function isMcpServerOptedOut(executor: ObjectRef, serverId: string): boolean {
@@ -762,197 +793,273 @@ export function createTools(
   }
 
   const handlers: Handlers = {
-    'grants.list': () => store.list<Grant>(grantsTable).filter(row => !row.revoked),
-    'tools.listOptOuts': input => {
+    'grants.list': () => store.list<Grant>(grantsTable).filter((row) => !row.revoked),
+    'tools.listOptOuts': (input) => {
       const all = store.list<McpServerOptOut>(mcpOptOutsTable);
       if (input.executor && typeof input.executor === 'object') {
         const exec = executorRef(input.executor);
-        return all.filter(row => row.executor.kind === exec.kind && row.executor.id === exec.id);
+        return all.filter((row) => row.executor.kind === exec.kind && row.executor.id === exec.id);
       }
       return all;
     },
-    'grants.save': input => store.transaction(() => {
-      const executor = executorRef(input.executor);
-      checkExecutor(store, executor);
-      const previousId = optionalText(input.id, 'grantId', 200);
-      const previous = previousId ? store.get<Grant>(grantsTable, previousId) : undefined;
-      if (previousId && !previous) throw new HostError('GRANT_NOT_FOUND');
-      if (previous) version(previous, input.expectedVersion);
-      const toolName = text(input.toolName, 'toolName', 200);
-      const resource = optionalText(input.resourcePath ?? input.path, 'resourcePath', 4096);
-      const access = input.access ?? 'read';
-      if (access !== 'read' && access !== 'write') throw new HostError('INVALID_FIELD', { field: 'access' });
-      let resourcePath: string | undefined;
-      let resourceIdentity: string | undefined;
-      if (resource) {
-        if (!isAbsolute(resource)) throw new HostError('INVALID_FIELD', { field: 'resourcePath' });
-        try {
-          resourcePath = realpathSync(resource);
-          resourceIdentity = directoryIdentity(resourcePath);
-        } catch { throw new HostError('INVALID_DIRECTORY'); }
-      }
-      const found = mcp.find(toolName);
-      const isBrowser = isAnyBrowserToolName(toolName);
-      const isComputer = toolName === COMPUTER_USE_GRANT_NAME || isComputerToolName(toolName);
-      if (toolName === READ_FILE_SPEC.name && (!resourcePath || access !== 'read')) throw new HostError('GRANT_SCOPE_REQUIRED');
-      if (toolName !== READ_FILE_SPEC.name && !found && !isBrowser && !isComputer) throw new HostError('TOOL_NOT_AVAILABLE');
-      if ((found || isBrowser || isComputer) && resourcePath) throw new HostError('MCP_PATH_CONSTRAINT_UNSUPPORTED');
-      const ruleId = optionalText(input.ruleId, 'ruleId', 200);
-      if (ruleId && !store.get('schedules', ruleId)) throw new HostError('SCHEDULE_NOT_FOUND');
-      return store.put<Grant>(grantsTable, {
-        id: previous?.id ?? id(),
-        version: (previous?.version ?? 0) + 1,
-        executor,
-        toolName,
-        resourcePath,
-        resourceIdentity,
-        ruleId,
-        purpose: optionalText(input.purpose, 'purpose', 100),
-        access,
-        schemaDigest: found?.tool.schemaDigest,
-        serverIdentity: found?.server.environmentIdentity,
-        revoked: false,
-        updatedAt: Date.now(),
-        expiresAt: input.expiresAt === undefined ? undefined : integer(input.expiresAt, 'expiresAt', Date.now(), Number.MAX_SAFE_INTEGER),
-      });
-    }),
-    'grants.revoke': input => {
+    'grants.save': (input) =>
+      store.transaction(() => {
+        const executor = executorRef(input.executor);
+        checkExecutor(store, executor);
+        const previousId = optionalText(input.id, 'grantId', 200);
+        const previous = previousId ? store.get<Grant>(grantsTable, previousId) : undefined;
+        if (previousId && !previous) throw new HostError('GRANT_NOT_FOUND');
+        if (previous) version(previous, input.expectedVersion);
+        const toolName = text(input.toolName, 'toolName', 200);
+        const resource = optionalText(input.resourcePath ?? input.path, 'resourcePath', 4096);
+        const access = input.access ?? 'read';
+        if (access !== 'read' && access !== 'write') throw new HostError('INVALID_FIELD', { field: 'access' });
+        let resourcePath: string | undefined;
+        let resourceIdentity: string | undefined;
+        if (resource) {
+          if (!isAbsolute(resource)) throw new HostError('INVALID_FIELD', { field: 'resourcePath' });
+          try {
+            resourcePath = realpathSync(resource);
+            resourceIdentity = directoryIdentity(resourcePath);
+          } catch {
+            throw new HostError('INVALID_DIRECTORY');
+          }
+        }
+        const found = mcp.find(toolName);
+        const isBrowser = isAnyBrowserToolName(toolName);
+        const isComputer = toolName === COMPUTER_USE_GRANT_NAME || isComputerToolName(toolName);
+        if (toolName === READ_FILE_SPEC.name && (!resourcePath || access !== 'read'))
+          throw new HostError('GRANT_SCOPE_REQUIRED');
+        if (toolName !== READ_FILE_SPEC.name && !found && !isBrowser && !isComputer)
+          throw new HostError('TOOL_NOT_AVAILABLE');
+        if ((found || isBrowser || isComputer) && resourcePath) throw new HostError('MCP_PATH_CONSTRAINT_UNSUPPORTED');
+        const ruleId = optionalText(input.ruleId, 'ruleId', 200);
+        if (ruleId && !store.get('schedules', ruleId)) throw new HostError('SCHEDULE_NOT_FOUND');
+        return store.put<Grant>(grantsTable, {
+          id: previous?.id ?? id(),
+          version: (previous?.version ?? 0) + 1,
+          executor,
+          toolName,
+          resourcePath,
+          resourceIdentity,
+          ruleId,
+          purpose: optionalText(input.purpose, 'purpose', 100),
+          access,
+          schemaDigest: found?.tool.schemaDigest,
+          serverIdentity: found?.server.environmentIdentity,
+          revoked: false,
+          updatedAt: Date.now(),
+          expiresAt:
+            input.expiresAt === undefined
+              ? undefined
+              : integer(input.expiresAt, 'expiresAt', Date.now(), Number.MAX_SAFE_INTEGER),
+        });
+      }),
+    'grants.revoke': (input) => {
       const key = text(input.id ?? input.grantId, 'grantId', 200);
       const grant = store.get<Grant>(grantsTable, key);
       if (!grant) throw new HostError('GRANT_NOT_FOUND');
       version(grant, input.expectedVersion);
-      return store.put<Grant>(grantsTable, { ...grant, revoked: true, version: grant.version + 1, updatedAt: Date.now() });
-    },
-    'tools.bindServer': input => store.transaction(() => {
-      const executor = executorRef(input.executor);
-      checkExecutor(store, executor);
-      const serverId = text(input.serverId ?? input.id, 'serverId', 200);
-      const access = input.access ?? 'write';
-      if (access !== 'read' && access !== 'write') throw new HostError('INVALID_FIELD', { field: 'access' });
-      const serverTools = mcp.listTools().filter(item => item.server.id === serverId);
-      if (!serverTools.length) throw new HostError('TOOL_NOT_AVAILABLE');
-      // Remove any explicit opt-out so this ready MCP app is active for the executor.
-      store.remove(mcpOptOutsTable, mcpOptOutKey(executor, serverId));
-      const existing = store.list<Grant>(grantsTable).filter(row =>
-        !row.revoked && row.executor.kind === executor.kind && row.executor.id === executor.id && !row.ruleId && !row.purpose);
-      const saved: Grant[] = [];
-      for (const item of serverTools) {
-        const current = existing.find(grant => grant.toolName === item.tool.qualifiedName);
-        if (current && current.schemaDigest === item.tool.schemaDigest && current.serverIdentity === item.server.environmentIdentity) {
-          saved.push(current);
-          continue;
-        }
-        saved.push(store.put<Grant>(grantsTable, {
-          id: current?.id ?? id(),
-          version: (current?.version ?? 0) + 1,
-          executor,
-          toolName: item.tool.qualifiedName,
-          access,
-          schemaDigest: item.tool.schemaDigest,
-          serverIdentity: item.server.environmentIdentity,
-          revoked: false,
-          updatedAt: Date.now(),
-        }));
-      }
-      return { serverId, count: saved.length, grants: saved };
-    }),
-    'tools.unbindServer': input => store.transaction(() => {
-      const executor = executorRef(input.executor);
-      checkExecutor(store, executor);
-      const serverId = text(input.serverId ?? input.id, 'serverId', 200);
-      const server = mcp.getServer(serverId);
-      const optKey = mcpOptOutKey(executor, serverId);
-      const newlyOptedOut = !store.get<McpServerOptOut>(mcpOptOutsTable, optKey);
-      store.put<McpServerOptOut>(mcpOptOutsTable, {
-        id: optKey,
-        executor,
-        serverId,
-        disabledAt: Date.now(),
-      });
-      const names = new Set(server.tools.map(tool => tool.qualifiedName));
-      let revoked = 0;
-      for (const grant of store.list<Grant>(grantsTable)) {
-        if (!grant.revoked && grant.executor.kind === executor.kind && grant.executor.id === executor.id && names.has(grant.toolName)) {
-          store.put<Grant>(grantsTable, { ...grant, revoked: true, version: grant.version + 1, updatedAt: Date.now() });
-          revoked++;
-        }
-      }
-      return { serverId, revoked: Math.max(revoked, newlyOptedOut ? 1 : 0) };
-    }),
-    'browser.bindExecutor': input => store.transaction(() => {
-      const executor = executorRef(input.executor);
-      checkExecutor(store, executor);
-      const table = executor.kind === 'bot' ? 'bots' : 'flows';
-      const entity = store.get<Item & { version: number; browserProfile?: { mode?: string; profileId?: string } }>(table, executor.id);
-      if (entity && entity.browserProfile?.mode === 'disabled') {
-        store.put(table, {
-          ...entity,
-          version: (entity.version ?? 0) + 1,
-          browserProfile: { mode: 'default' },
-          updatedAt: Date.now(),
-        });
-      }
-      return { count: BUILTIN_BROWSER_SPECS.length };
-    }),
-    'browser.unbindExecutor': input => store.transaction(() => {
-      const executor = executorRef(input.executor);
-      checkExecutor(store, executor);
-      const table = executor.kind === 'bot' ? 'bots' : 'flows';
-      const entity = store.get<Item & { version: number; browserProfile?: { mode?: string; profileId?: string } }>(table, executor.id);
-      if (entity) {
-        store.put(table, {
-          ...entity,
-          version: (entity.version ?? 0) + 1,
-          browserProfile: { mode: 'disabled' },
-          updatedAt: Date.now(),
-        });
-      }
-      let revoked = 0;
-      for (const grant of store.list<Grant>(grantsTable)) {
-        if (!grant.revoked && grant.executor.kind === executor.kind && grant.executor.id === executor.id && isAnyBrowserToolName(grant.toolName)) {
-          store.put<Grant>(grantsTable, { ...grant, revoked: true, version: grant.version + 1, updatedAt: Date.now() });
-          revoked++;
-        }
-      }
-      return { revoked };
-    }),
-    'computer.bindExecutor': input => store.transaction(() => {
-      const executor = executorRef(input.executor);
-      checkExecutor(store, executor);
-      const existing = store.list<Grant>(grantsTable).find(row =>
-        !row.revoked && row.executor.kind === executor.kind && row.executor.id === executor.id
-        && !row.ruleId && !row.purpose && row.toolName === COMPUTER_USE_GRANT_NAME);
-      if (existing) return { count: 1, grant: existing };
-      const saved = store.put<Grant>(grantsTable, {
-        id: id(),
-        version: 1,
-        executor,
-        toolName: COMPUTER_USE_GRANT_NAME,
-        access: 'write',
-        revoked: false,
+      return store.put<Grant>(grantsTable, {
+        ...grant,
+        revoked: true,
+        version: grant.version + 1,
         updatedAt: Date.now(),
       });
-      return { count: 1, grant: saved };
-    }),
-    'computer.unbindExecutor': input => store.transaction(() => {
-      const executor = executorRef(input.executor);
-      checkExecutor(store, executor);
-      let revoked = 0;
-      for (const grant of store.list<Grant>(grantsTable)) {
-        if (!grant.revoked && grant.executor.kind === executor.kind && grant.executor.id === executor.id
-          && (grant.toolName === COMPUTER_USE_GRANT_NAME || isComputerToolName(grant.toolName))) {
-          store.put<Grant>(grantsTable, { ...grant, revoked: true, version: grant.version + 1, updatedAt: Date.now() });
-          revoked++;
+    },
+    'tools.bindServer': (input) =>
+      store.transaction(() => {
+        const executor = executorRef(input.executor);
+        checkExecutor(store, executor);
+        const serverId = text(input.serverId ?? input.id, 'serverId', 200);
+        const access = input.access ?? 'write';
+        if (access !== 'read' && access !== 'write') throw new HostError('INVALID_FIELD', { field: 'access' });
+        const serverTools = mcp.listTools().filter((item) => item.server.id === serverId);
+        if (!serverTools.length) throw new HostError('TOOL_NOT_AVAILABLE');
+        // Remove any explicit opt-out so this ready MCP app is active for the executor.
+        store.remove(mcpOptOutsTable, mcpOptOutKey(executor, serverId));
+        const existing = store
+          .list<Grant>(grantsTable)
+          .filter(
+            (row) =>
+              !row.revoked &&
+              row.executor.kind === executor.kind &&
+              row.executor.id === executor.id &&
+              !row.ruleId &&
+              !row.purpose,
+          );
+        const saved: Grant[] = [];
+        for (const item of serverTools) {
+          const current = existing.find((grant) => grant.toolName === item.tool.qualifiedName);
+          if (
+            current &&
+            current.schemaDigest === item.tool.schemaDigest &&
+            current.serverIdentity === item.server.environmentIdentity
+          ) {
+            saved.push(current);
+            continue;
+          }
+          saved.push(
+            store.put<Grant>(grantsTable, {
+              id: current?.id ?? id(),
+              version: (current?.version ?? 0) + 1,
+              executor,
+              toolName: item.tool.qualifiedName,
+              access,
+              schemaDigest: item.tool.schemaDigest,
+              serverIdentity: item.server.environmentIdentity,
+              revoked: false,
+              updatedAt: Date.now(),
+            }),
+          );
         }
-      }
-      return { revoked };
-    }),
-    'tools.receipts': input => {
+        return { serverId, count: saved.length, grants: saved };
+      }),
+    'tools.unbindServer': (input) =>
+      store.transaction(() => {
+        const executor = executorRef(input.executor);
+        checkExecutor(store, executor);
+        const serverId = text(input.serverId ?? input.id, 'serverId', 200);
+        const server = mcp.getServer(serverId);
+        const optKey = mcpOptOutKey(executor, serverId);
+        const newlyOptedOut = !store.get<McpServerOptOut>(mcpOptOutsTable, optKey);
+        store.put<McpServerOptOut>(mcpOptOutsTable, {
+          id: optKey,
+          executor,
+          serverId,
+          disabledAt: Date.now(),
+        });
+        const names = new Set(server.tools.map((tool) => tool.qualifiedName));
+        let revoked = 0;
+        for (const grant of store.list<Grant>(grantsTable)) {
+          if (
+            !grant.revoked &&
+            grant.executor.kind === executor.kind &&
+            grant.executor.id === executor.id &&
+            names.has(grant.toolName)
+          ) {
+            store.put<Grant>(grantsTable, {
+              ...grant,
+              revoked: true,
+              version: grant.version + 1,
+              updatedAt: Date.now(),
+            });
+            revoked++;
+          }
+        }
+        return { serverId, revoked: Math.max(revoked, newlyOptedOut ? 1 : 0) };
+      }),
+    'browser.bindExecutor': (input) =>
+      store.transaction(() => {
+        const executor = executorRef(input.executor);
+        checkExecutor(store, executor);
+        const table = executor.kind === 'bot' ? 'bots' : 'flows';
+        const entity = store.get<Item & { version: number; browserProfile?: { mode?: string; profileId?: string } }>(
+          table,
+          executor.id,
+        );
+        if (entity && entity.browserProfile?.mode === 'disabled') {
+          store.put(table, {
+            ...entity,
+            version: (entity.version ?? 0) + 1,
+            browserProfile: { mode: 'default' },
+            updatedAt: Date.now(),
+          });
+        }
+        return { count: BUILTIN_BROWSER_SPECS.length };
+      }),
+    'browser.unbindExecutor': (input) =>
+      store.transaction(() => {
+        const executor = executorRef(input.executor);
+        checkExecutor(store, executor);
+        const table = executor.kind === 'bot' ? 'bots' : 'flows';
+        const entity = store.get<Item & { version: number; browserProfile?: { mode?: string; profileId?: string } }>(
+          table,
+          executor.id,
+        );
+        if (entity) {
+          store.put(table, {
+            ...entity,
+            version: (entity.version ?? 0) + 1,
+            browserProfile: { mode: 'disabled' },
+            updatedAt: Date.now(),
+          });
+        }
+        let revoked = 0;
+        for (const grant of store.list<Grant>(grantsTable)) {
+          if (
+            !grant.revoked &&
+            grant.executor.kind === executor.kind &&
+            grant.executor.id === executor.id &&
+            isAnyBrowserToolName(grant.toolName)
+          ) {
+            store.put<Grant>(grantsTable, {
+              ...grant,
+              revoked: true,
+              version: grant.version + 1,
+              updatedAt: Date.now(),
+            });
+            revoked++;
+          }
+        }
+        return { revoked };
+      }),
+    'computer.bindExecutor': (input) =>
+      store.transaction(() => {
+        const executor = executorRef(input.executor);
+        checkExecutor(store, executor);
+        const existing = store
+          .list<Grant>(grantsTable)
+          .find(
+            (row) =>
+              !row.revoked &&
+              row.executor.kind === executor.kind &&
+              row.executor.id === executor.id &&
+              !row.ruleId &&
+              !row.purpose &&
+              row.toolName === COMPUTER_USE_GRANT_NAME,
+          );
+        if (existing) return { count: 1, grant: existing };
+        const saved = store.put<Grant>(grantsTable, {
+          id: id(),
+          version: 1,
+          executor,
+          toolName: COMPUTER_USE_GRANT_NAME,
+          access: 'write',
+          revoked: false,
+          updatedAt: Date.now(),
+        });
+        return { count: 1, grant: saved };
+      }),
+    'computer.unbindExecutor': (input) =>
+      store.transaction(() => {
+        const executor = executorRef(input.executor);
+        checkExecutor(store, executor);
+        let revoked = 0;
+        for (const grant of store.list<Grant>(grantsTable)) {
+          if (
+            !grant.revoked &&
+            grant.executor.kind === executor.kind &&
+            grant.executor.id === executor.id &&
+            (grant.toolName === COMPUTER_USE_GRANT_NAME || isComputerToolName(grant.toolName))
+          ) {
+            store.put<Grant>(grantsTable, {
+              ...grant,
+              revoked: true,
+              version: grant.version + 1,
+              updatedAt: Date.now(),
+            });
+            revoked++;
+          }
+        }
+        return { revoked };
+      }),
+    'tools.receipts': (input) => {
       const runId = text(input.runId, 'runId', 200);
       if (!runs.get(runId)) throw new HostError('RUN_NOT_FOUND');
-      return store.list<Receipt>(ledger).filter(row => row.runId === runId);
+      return store.list<Receipt>(ledger).filter((row) => row.runId === runId);
     },
-    'attention.sessionApprovals': input => {
+    'attention.sessionApprovals': (input) => {
       const sid = optionalText(input.sessionId, 'sessionId', 200);
       if (!sid) return { scopes: [] as Array<{ key: string; label: string }> };
       const bucket = sessionApprovals.get(`session:${sid}`);
@@ -961,7 +1068,7 @@ export function createTools(
         scopes: [...bucket.entries()].map(([key, label]) => ({ key, label })),
       };
     },
-    'attention.clearSessionApprovals': input => {
+    'attention.clearSessionApprovals': (input) => {
       const sid = text(input.sessionId, 'sessionId', 200);
       const removed = sessionApprovals.get(`session:${sid}`)?.size ?? 0;
       sessionApprovals.delete(`session:${sid}`);
@@ -975,7 +1082,7 @@ export function createTools(
     const nonOwner = Boolean(policy && !isOwnerPolicy(policy));
     const allowHostMcpAndCua = !nonOwner || policy?.capabilities.allowHostMcpAndCua === true;
     const available = grants(run);
-    const used = new Set(available.map(row => row.toolName));
+    const used = new Set(available.map((row) => row.toolName));
     const tools: ToolDefinition[] = [];
     const deferredSpecs: BuiltinToolSpec[] = [];
     const allBuiltinSpecs: BuiltinToolSpec[] = [];
@@ -1015,7 +1122,12 @@ export function createTools(
           }
         }
         registerSpec(INVOKE_FLOW_SPEC);
-        if (extras?.flows && (run.request.trigger === 'bot_message' || run.request.trigger === 'schedule' || run.request.trigger === 'schedule_trial')) {
+        if (
+          extras?.flows &&
+          (run.request.trigger === 'bot_message' ||
+            run.request.trigger === 'schedule' ||
+            run.request.trigger === 'schedule_trial')
+        ) {
           for (const spec of OBJECT_DISCOVERY_SPECS) registerSpec(spec);
           registerSpec(LIST_FLOW_RUNS_SPEC);
           registerSpec(GET_FLOW_RUN_SPEC);
@@ -1094,13 +1206,13 @@ export function createTools(
       const steps = prepared.metadata?.steps;
       if (run.request.executor.kind === 'flow') {
         registerSpec(LIST_BOTS_SPEC);
-        if (Array.isArray(steps) && steps.some(step => step?.kind === 'object_call')) {
+        if (Array.isArray(steps) && steps.some((step) => step?.kind === 'object_call')) {
           registerSpec(INVOKE_BOT_SPEC);
         }
-        if (Array.isArray(steps) && steps.some(step => step?.kind === 'approval')) {
+        if (Array.isArray(steps) && steps.some((step) => step?.kind === 'approval')) {
           registerSpec(FLOW_REQUEST_APPROVAL_SPEC);
         }
-        if (Array.isArray(steps) && steps.some(step => step?.kind === 'flow_call')) {
+        if (Array.isArray(steps) && steps.some((step) => step?.kind === 'flow_call')) {
           registerSpec(INVOKE_FLOW_SPEC);
         }
         if (!nonOwner && extras?.getChannelBridge?.()) {
@@ -1115,9 +1227,12 @@ export function createTools(
         }
       }
 
-      const runOutputDir = typeof prepared.metadata?.runOutputDir === 'string' ? prepared.metadata.runOutputDir : undefined;
+      const runOutputDir =
+        typeof prepared.metadata?.runOutputDir === 'string' ? prepared.metadata.runOutputDir : undefined;
       const ws = resolveExecutorWorkspace(store, run, policy, extras?.dataRoot, runOutputDir);
-      const runDirs = Array.isArray(prepared.metadata?.runDirectoryPaths) ? prepared.metadata.runDirectoryPaths as string[] : [];
+      const runDirs = Array.isArray(prepared.metadata?.runDirectoryPaths)
+        ? (prepared.metadata.runDirectoryPaths as string[])
+        : [];
       if (hasWorkspaceReadAccess(run, ws, !nonOwner && used.has(READ_FILE_SPEC.name), runDirs)) {
         for (const spec of WORKSPACE_READ_SPECS) registerSpec(spec);
         registerSpec(DOCS_INSPECT_PDF_SPEC);
@@ -1147,7 +1262,8 @@ export function createTools(
           const browserProfile = resolveRunBrowserProfile(store, run, nonOwner);
           if (browserProfile) {
             const isGroupChannel = run.request.origin?.kind === 'channel' && run.request.origin?.chatType === 'group';
-            const isNativeGroupChat = run.request.trigger === 'group_message' || run.request.origin?.isGroupChat === true;
+            const isNativeGroupChat =
+              run.request.trigger === 'group_message' || run.request.origin?.isGroupChat === true;
             const unattended =
               run.request.executor.kind === 'flow' ||
               run.request.trigger === 'schedule' ||
@@ -1169,14 +1285,15 @@ export function createTools(
           }
         }
         // Apps (MCP servers) are enabled by default for all executors once ready, unless explicitly opted out.
-        const authorizedMcp = mcp.listTools().filter(item =>
-          !isMcpServerOptedOut(run.request.executor, item.server.id),
-        );
+        const authorizedMcp = mcp
+          .listTools()
+          .filter((item) => !isMcpServerOptedOut(run.request.executor, item.server.id));
         const autoDeferMcp = authorizedMcp.length > MCP_PROGRESSIVE_DISCOVERY_THRESHOLD;
         for (const item of authorizedMcp) {
           const mode = item.server.progressiveDiscovery ?? 'auto';
           const shouldDefer = mode === 'always' || (mode !== 'never' && autoDeferMcp);
-          const destructive = item.tool.annotations?.destructiveHint === true || destructiveToolPattern.test(item.tool.name);
+          const destructive =
+            item.tool.annotations?.destructiveHint === true || destructiveToolPattern.test(item.tool.name);
           if (shouldDefer) {
             const mcpSpec: BuiltinToolSpec = {
               name: item.tool.qualifiedName,
@@ -1186,7 +1303,11 @@ export function createTools(
               searchAlias: `${item.server.name} ${item.tool.name}`,
               schema: z.record(z.string(), z.unknown()),
               inputSchema: item.tool.inputSchema ?? { type: 'object', properties: {} },
-              annotations: item.tool.annotations ?? { readOnlyHint: false, destructiveHint: destructive, openWorldHint: true },
+              annotations: item.tool.annotations ?? {
+                readOnlyHint: false,
+                destructiveHint: destructive,
+                openWorldHint: true,
+              },
               approvalTier: destructive ? 'L3_destructive' : 'L2_confirm',
               exposure: 'deferred',
             };
@@ -1203,37 +1324,43 @@ export function createTools(
       }
     }
 
-    if ((run.request.trigger === 'schedule' || run.request.trigger === 'schedule_trial') &&
-        run.request.executor.kind === 'bot' && typeof run.request.origin?.scheduleId === 'string') {
+    if (
+      (run.request.trigger === 'schedule' || run.request.trigger === 'schedule_trial') &&
+      run.request.executor.kind === 'bot' &&
+      typeof run.request.origin?.scheduleId === 'string'
+    ) {
       registerSpec(SCHEDULE_OPEN_ITEM_SPEC);
     }
 
     const steps = prepared.metadata?.steps;
     if (Array.isArray(steps)) {
-      const explicit = (steps as FlowStep[]).filter(step => step.kind === 'tool');
-      const allAuthorizedToolNames = new Set([
-        ...tools.map(t => t.name),
-        ...deferredSpecs.map(s => s.name),
-      ]);
-      const supported = [...allAuthorizedToolNames].filter(toolName =>
-        workspaceReadTools.has(toolName) ||
-        workspaceWriteTools.has(toolName) ||
-        OFFICE_DOCS_TOOL_NAMES.has(toolName) ||
-        CHANNEL_OUTBOUND_TOOL_NAMES.has(toolName) ||
-        toolName === 'code_outline' ||
-        toolName === 'code_references' ||
-        toolName === RUN_SHELL_SPEC.name ||
-        toolName === WEB_SEARCH_SPEC.name ||
-        toolName === WEB_FETCH_SPEC.name ||
-        toolName.startsWith('mcp_') ||
-        isAnyBrowserToolName(toolName) ||
-        isComputerToolName(toolName),
+      const explicit = (steps as FlowStep[]).filter((step) => step.kind === 'tool');
+      const allAuthorizedToolNames = new Set([...tools.map((t) => t.name), ...deferredSpecs.map((s) => s.name)]);
+      const supported = [...allAuthorizedToolNames].filter(
+        (toolName) =>
+          workspaceReadTools.has(toolName) ||
+          workspaceWriteTools.has(toolName) ||
+          OFFICE_DOCS_TOOL_NAMES.has(toolName) ||
+          CHANNEL_OUTBOUND_TOOL_NAMES.has(toolName) ||
+          toolName === 'code_outline' ||
+          toolName === 'code_references' ||
+          toolName === RUN_SHELL_SPEC.name ||
+          toolName === WEB_SEARCH_SPEC.name ||
+          toolName === WEB_FETCH_SPEC.name ||
+          toolName.startsWith('mcp_') ||
+          isAnyBrowserToolName(toolName) ||
+          isComputerToolName(toolName),
       );
-      const missing = explicit.find(step => step.required && !supported.some(toolName =>
-        !step.toolName ||
-        toolName === step.toolName ||
-        (LEGACY_BROWSER_TOOL_NAMES.has(step.toolName) && toolName === BROWSER_OPEN_SPEC.name),
-      ));
+      const missing = explicit.find(
+        (step) =>
+          step.required &&
+          !supported.some(
+            (toolName) =>
+              !step.toolName ||
+              toolName === step.toolName ||
+              (LEGACY_BROWSER_TOOL_NAMES.has(step.toolName) && toolName === BROWSER_OPEN_SPEC.name),
+          ),
+      );
       if (missing) throw new HostError('FLOW_REQUIRED_TOOL_UNAVAILABLE', { stepId: missing.id });
       if (explicit.length && supported.length) tools.push(flowTool);
     }
@@ -1248,23 +1375,36 @@ export function createTools(
     // Normal BOT conversations expose authorized workspace/folder/MCP tools opportunistically without rejecting
     // otherwise working models when folders or capabilities are attached.
     (prepared as PreparedRun & { requiresTools?: boolean }).requiresTools =
-      Array.isArray(steps) && steps.some(step => step?.required && (
-        step.kind === 'tool' ||
-        step.kind === 'object_call' ||
-        step.kind === 'flow_call' ||
-        step.kind === 'approval'
-      ));
-    prepared.resourceKeys = available.flatMap(row => row.resourcePath ? [{ path: row.resourcePath, write: row.access === 'write' }] : []);
+      Array.isArray(steps) &&
+      steps.some(
+        (step) =>
+          step?.required &&
+          (step.kind === 'tool' ||
+            step.kind === 'object_call' ||
+            step.kind === 'flow_call' ||
+            step.kind === 'approval'),
+      );
+    prepared.resourceKeys = available.flatMap((row) =>
+      row.resourcePath ? [{ path: row.resourcePath, write: row.access === 'write' }] : [],
+    );
     const authorizationStamp = grantStamp(run);
-    const deferredToolNames = deferredSpecs.map(spec => spec.name);
+    const deferredToolNames = deferredSpecs.map((spec) => spec.name);
     prepared.metadata = { ...prepared.metadata, authorizationStamp, deferredToolNames };
-    prepared.contextFingerprint = digest([prepared.contextFingerprint, tools.map(tool => tool.name), deferredToolNames, authorizationStamp]);
+    prepared.contextFingerprint = digest([
+      prepared.contextFingerprint,
+      tools.map((tool) => tool.name),
+      deferredToolNames,
+      authorizationStamp,
+    ]);
   }
 
   function grantStamp(run: Run) {
     const policy = resolveRunPolicy(run);
     const entityTable = run.request.executor.kind === 'bot' ? 'bots' : 'flows';
-    const entity = store.get<Item & { allowShell?: boolean; browserProfile?: unknown }>(entityTable, run.request.executor.id);
+    const entity = store.get<Item & { allowShell?: boolean; browserProfile?: unknown }>(
+      entityTable,
+      run.request.executor.id,
+    );
     return digest([
       policy ? [policy.id, policy.version] : null,
       entity?.allowShell === true,
@@ -1273,21 +1413,24 @@ export function createTools(
       extras?.getEngineeringCapabilities?.()?.ssh === true,
       extras?.getEngineeringCapabilities?.()?.android === true,
       extras?.approvalRules?.stamp(run.request.executor) ?? null,
-      grants(run).map(row => {
-        const found = mcp.find(row.toolName);
-        return [
-          row.id,
-          row.version,
-          row.schemaDigest,
-          found?.tool.schemaDigest,
-          found?.server.environmentIdentity,
-          found?.server.version,
-          found?.server.trustReadOnlyHint === true,
-        ];
-      }).sort(),
-      mcp.listTools()
-        .filter(item => !isMcpServerOptedOut(run.request.executor, item.server.id))
-        .map(item => [
+      grants(run)
+        .map((row) => {
+          const found = mcp.find(row.toolName);
+          return [
+            row.id,
+            row.version,
+            row.schemaDigest,
+            found?.tool.schemaDigest,
+            found?.server.environmentIdentity,
+            found?.server.version,
+            found?.server.trustReadOnlyHint === true,
+          ];
+        })
+        .sort(),
+      mcp
+        .listTools()
+        .filter((item) => !isMcpServerOptedOut(run.request.executor, item.server.id))
+        .map((item) => [
           item.server.id,
           item.server.version,
           item.server.environmentIdentity,
@@ -1296,9 +1439,10 @@ export function createTools(
           item.tool.schemaDigest,
         ])
         .sort(),
-      store.list<McpServerOptOut>(mcpOptOutsTable)
-        .filter(row => row.executor.kind === run.request.executor.kind && row.executor.id === run.request.executor.id)
-        .map(row => row.serverId)
+      store
+        .list<McpServerOptOut>(mcpOptOutsTable)
+        .filter((row) => row.executor.kind === run.request.executor.kind && row.executor.id === run.request.executor.id)
+        .map((row) => row.serverId)
         .sort(),
     ]);
   }
@@ -1322,9 +1466,7 @@ export function createTools(
   function sessionBucketKey(run: Run): string {
     if (run.request.trigger === 'group_message') {
       const groupSessionId = run.request.target.groupSessionId ?? run.request.target.sessionId;
-      return groupSessionId
-        ? `group:${groupSessionId}:${run.request.executor.id}`
-        : `run:${run.id}`;
+      return groupSessionId ? `group:${groupSessionId}:${run.request.executor.id}` : `run:${run.id}`;
     }
     return typeof run.request.target.sessionId === 'string' && run.request.target.sessionId
       ? `session:${run.request.target.sessionId}`
@@ -1344,7 +1486,11 @@ export function createTools(
     bucket.set(scopeKey, scopeLabel);
   }
 
-  function canDirectApplyControlAction(run: Run, policy: 'ask' | 'workspace_auto' | 'trusted', nonOwner: boolean): boolean {
+  function canDirectApplyControlAction(
+    run: Run,
+    policy: 'ask' | 'workspace_auto' | 'trusted',
+    nonOwner: boolean,
+  ): boolean {
     const isGroupChannel = run.request.origin?.kind === 'channel' && run.request.origin?.chatType === 'group';
     const isNativeGroupChat = run.request.trigger === 'group_message' || run.request.origin?.isGroupChat === true;
     return (
@@ -1377,16 +1523,15 @@ export function createTools(
     const local = mcp.find(name);
     const isBrowser = isAnyBrowserToolName(name);
     const isComputer = isComputerToolName(name);
-    const isGroupChannel = execution.run.request.origin?.kind === 'channel' && execution.run.request.origin?.chatType === 'group';
-    const isRemoteOrigin = execution.run.request.origin?.kind === 'remote' || execution.run.request.origin?.kind === 'remote_mobile';
+    const isGroupChannel =
+      execution.run.request.origin?.kind === 'channel' && execution.run.request.origin?.chatType === 'group';
+    const isRemoteOrigin =
+      execution.run.request.origin?.kind === 'remote' || execution.run.request.origin?.kind === 'remote_mobile';
     const runPolicy = resolveRunPolicy(execution.run);
     const nonOwner = Boolean(runPolicy && !isOwnerPolicy(runPolicy));
     const bucketKey = sessionBucketKey(execution.run);
     const sessionApprovalEligible = Boolean(
-      options?.sessionScopeKey &&
-      !options?.destructive &&
-      !nonOwner &&
-      !isGroupChannel,
+      options?.sessionScopeKey && !options?.destructive && !nonOwner && !isGroupChannel,
     );
     if (sessionApprovalEligible && options?.sessionScopeKey) {
       if (sessionApprovals.get(bucketKey)?.has(options.sessionScopeKey)) {
@@ -1399,8 +1544,9 @@ export function createTools(
       }
     }
 
-    const riskLevel: 'low' | 'medium' | 'high' = options?.riskLevel ?? (
-      options?.destructive ||
+    const riskLevel: 'low' | 'medium' | 'high' =
+      options?.riskLevel ??
+      (options?.destructive ||
       isGroupChannel ||
       options?.sensitiveReason === 'SHELL_DANGEROUS_COMMAND_REVIEW' ||
       options?.sensitiveReason === 'SHELL_NETWORK_ACCESS_REVIEW' ||
@@ -1416,8 +1562,7 @@ export function createTools(
       options?.sensitiveReason === 'SCHEDULE_DELETE_CONFIRMATION' ||
       options?.sensitiveReason === 'FLOW_DELETE_CONFIRMATION'
         ? 'high'
-        : 'medium'
-    );
+        : 'medium');
     const ruleEligible = Boolean(sessionApprovalEligible && riskLevel !== 'high' && !isRemoteOrigin);
 
     const subject = target ? store.get(target.kind === 'bot' ? 'bots' : 'flows', target.id) : undefined;
@@ -1425,19 +1570,35 @@ export function createTools(
       if (options?.redactText && (key === 'text' || key === 'value')) return '[REDACTED]';
       return /token|password|secret|api.?key|authorization|credential|cookie/i.test(key) ? '…' : value;
     });
-    const isNativeGroupChat = execution.run.request.trigger === 'group_message' || execution.run.request.origin?.isGroupChat === true;
-    const executorBot = execution.run.request.executor.kind === 'bot'
-      ? store.get<Item & { name?: string }>('bots', execution.run.request.executor.id)
-      : undefined;
+    const isNativeGroupChat =
+      execution.run.request.trigger === 'group_message' || execution.run.request.origin?.isGroupChat === true;
+    const executorBot =
+      execution.run.request.executor.kind === 'bot'
+        ? store.get<Item & { name?: string }>('bots', execution.run.request.executor.id)
+        : undefined;
     const groupChatId = execution.run.request.target.groupChatId;
-    const groupChatName = typeof execution.run.request.origin?.groupChatName === 'string'
-      ? execution.run.request.origin.groupChatName
-      : (groupChatId ? store.get<Item & { name?: string }>('group_chats', groupChatId)?.name : undefined);
+    const groupChatName =
+      typeof execution.run.request.origin?.groupChatName === 'string'
+        ? execution.run.request.origin.groupChatName
+        : groupChatId
+          ? store.get<Item & { name?: string }>('group_chats', groupChatId)?.name
+          : undefined;
     const response = await execution.ask('approval', {
-      type: options?.approvalType ?? (local ? 'local_mcp_tool' : isBrowser ? 'controlled_browser' : isComputer ? 'computer_use' : 'object_action'),
+      type:
+        options?.approvalType ??
+        (local ? 'local_mcp_tool' : isBrowser ? 'controlled_browser' : isComputer ? 'computer_use' : 'object_action'),
       toolName: name,
       toolLabel: local?.tool.name ?? name,
-      destination: options?.destinationOverride ?? local?.server.name ?? (isBrowser ? 'Controlled Browser' : isComputer ? 'cua-driver (macOS Desktop)' : typeof subject?.name === 'string' ? subject.name : undefined),
+      destination:
+        options?.destinationOverride ??
+        local?.server.name ??
+        (isBrowser
+          ? 'Controlled Browser'
+          : isComputer
+            ? 'cua-driver (macOS Desktop)'
+            : typeof subject?.name === 'string'
+              ? subject.name
+              : undefined),
       argumentDigest: digest(input),
       argumentSummary: summary === '{}' ? undefined : summary.slice(0, 1200),
       executor: execution.run.request.executor,
@@ -1447,7 +1608,9 @@ export function createTools(
       target,
       riskLevel,
       ...(isGroupChannel ? { approvalRoute: 'owner_dm_only' } : {}),
-      ...(sessionApprovalEligible ? { sessionApprovalEligible: true, sessionScopeLabel: options?.sessionScopeLabel } : {}),
+      ...(sessionApprovalEligible
+        ? { sessionApprovalEligible: true, sessionScopeLabel: options?.sessionScopeLabel }
+        : {}),
       ...(ruleEligible ? { ruleApprovalEligible: true } : {}),
       ...(options?.destructive ? { destructive: true } : {}),
       ...(options?.extraDetails ?? {}),
@@ -1472,11 +1635,21 @@ export function createTools(
   }
 
   function toolGrants(run: Run, item: NonNullable<ReturnType<typeof mcp.find>>) {
-    return grants(run).filter(grant => grant.toolName === item.tool.qualifiedName &&
-      grant.schemaDigest === item.tool.schemaDigest && grant.serverIdentity === item.server.environmentIdentity);
+    return grants(run).filter(
+      (grant) =>
+        grant.toolName === item.tool.qualifiedName &&
+        grant.schemaDigest === item.tool.schemaDigest &&
+        grant.serverIdentity === item.server.environmentIdentity,
+    );
   }
 
-  async function perform(execution: Execution, key: string, name: string, input: Data, intent: () => void): Promise<unknown> {
+  async function perform(
+    execution: Execution,
+    key: string,
+    name: string,
+    input: Data,
+    intent: () => void,
+  ): Promise<unknown> {
     enforceLive(execution);
 
     // Progressive tool discovery meta-tools
@@ -1496,13 +1669,17 @@ export function createTools(
       const index = preparedIndices.get(execution.prepared);
       if (!index) throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
       const parsed = parseToolArguments(TOOL_CALL_NAME, toolCallSchema, input, toolCallInputSchema);
-      if (DISCOVERY_TOOL_NAMES.has(parsed.name) || parsed.name === flowTool.name || parsed.name === 'review_propose_memory') {
+      if (
+        DISCOVERY_TOOL_NAMES.has(parsed.name) ||
+        parsed.name === flowTool.name ||
+        parsed.name === 'review_propose_memory'
+      ) {
         throw new HostError('TOOL_NOT_AVAILABLE', { toolName: parsed.name });
       }
-      if (!index.all.some(spec => spec.name === parsed.name)) {
+      if (!index.all.some((spec) => spec.name === parsed.name)) {
         throw new HostError('TOOL_NOT_AVAILABLE', {
           toolName: parsed.name,
-          hint: `Available deferred tools: ${index.deferred.map(spec => spec.name).join(', ')}`,
+          hint: `Available deferred tools: ${index.deferred.map((spec) => spec.name).join(', ')}`,
         });
       }
       const targetArgs = (parsed.arguments ?? {}) as Data;
@@ -1513,17 +1690,31 @@ export function createTools(
       const stepId = text(input.stepId, 'stepId', 120);
       const target = text(input.toolName, 'toolName', 200);
       const steps = execution.prepared.metadata?.steps;
-      const step = Array.isArray(steps) ? (steps as FlowStep[]).find(item => item.id === stepId && item.kind === 'tool') : undefined;
+      const step = Array.isArray(steps)
+        ? (steps as FlowStep[]).find((item) => item.id === stepId && item.kind === 'tool')
+        : undefined;
       const deferredList = Array.isArray(execution.prepared.metadata?.deferredToolNames)
-        ? execution.prepared.metadata.deferredToolNames as string[]
+        ? (execution.prepared.metadata.deferredToolNames as string[])
         : [];
       const targetAvailable =
-        execution.prepared.tools?.some(tool => tool.name === target) ||
+        execution.prepared.tools?.some((tool) => tool.name === target) ||
         deferredList.includes(target) ||
-        (LEGACY_BROWSER_TOOL_NAMES.has(target) && execution.prepared.tools?.some(tool => tool.name === BROWSER_OPEN_SPEC.name));
-      if (!step || (step.toolName && step.toolName !== target) ||
-          (!workspaceReadTools.has(target) && !workspaceWriteTools.has(target) && target !== RUN_SHELL_SPEC.name && target !== WEB_SEARCH_SPEC.name && target !== WEB_FETCH_SPEC.name && !mcp.find(target) && !isAnyBrowserToolName(target) && !isComputerToolName(target)) ||
-          !targetAvailable) throw new HostError('FLOW_STEP_NOT_ALLOWED', { stepId });
+        (LEGACY_BROWSER_TOOL_NAMES.has(target) &&
+          execution.prepared.tools?.some((tool) => tool.name === BROWSER_OPEN_SPEC.name));
+      if (
+        !step ||
+        (step.toolName && step.toolName !== target) ||
+        (!workspaceReadTools.has(target) &&
+          !workspaceWriteTools.has(target) &&
+          target !== RUN_SHELL_SPEC.name &&
+          target !== WEB_SEARCH_SPEC.name &&
+          target !== WEB_FETCH_SPEC.name &&
+          !mcp.find(target) &&
+          !isAnyBrowserToolName(target) &&
+          !isComputerToolName(target)) ||
+        !targetAvailable
+      )
+        throw new HostError('FLOW_STEP_NOT_ALLOWED', { stepId });
       const isDagExecution = execution.prepared.metadata?.executionMode === 'dag';
       const stepKey = isDagExecution ? digest([execution.run.id, stepId, key]) : digest([execution.run.id, stepId]);
       if (store.get('flow_tool_steps', stepKey)) throw new HostError('FLOW_STEP_ALREADY_STARTED', { stepId });
@@ -1607,11 +1798,8 @@ export function createTools(
         intent,
         async (req) => {
           const isDangerous = req.assessment.risk === 'dangerous_blocked' || req.allowNetwork;
-          const shellRiskLevel: 'low' | 'medium' | 'high' = isDangerous || !req.sandboxed
-            ? 'high'
-            : req.assessment.risk === 'safe_readonly'
-              ? 'low'
-              : 'medium';
+          const shellRiskLevel: 'low' | 'medium' | 'high' =
+            isDangerous || !req.sandboxed ? 'high' : req.assessment.risk === 'safe_readonly' ? 'low' : 'medium';
           await approve(
             execution,
             RUN_SHELL_SPEC.name,
@@ -1628,13 +1816,14 @@ export function createTools(
                 : `Workspace Shell (${req.cwd} · Unsandboxed)`,
               destructive: isDangerous,
               riskLevel: shellRiskLevel,
-              sensitiveReason: req.assessment.risk === 'dangerous_blocked'
-                ? 'SHELL_DANGEROUS_COMMAND_REVIEW'
-                : req.allowNetwork
-                  ? 'SHELL_NETWORK_ACCESS_REVIEW'
-                  : !req.sandboxed
-                    ? 'SHELL_UNSANDBOXED_REVIEW'
-                    : 'TOOL_APPROVAL_REQUIRED',
+              sensitiveReason:
+                req.assessment.risk === 'dangerous_blocked'
+                  ? 'SHELL_DANGEROUS_COMMAND_REVIEW'
+                  : req.allowNetwork
+                    ? 'SHELL_NETWORK_ACCESS_REVIEW'
+                    : !req.sandboxed
+                      ? 'SHELL_UNSANDBOXED_REVIEW'
+                      : 'TOOL_APPROVAL_REQUIRED',
               sessionScopeKey: isDangerous ? undefined : req.assessment.prefixKey,
               sessionScopeLabel: isDangerous ? undefined : req.assessment.prefixLabel,
               extraDetails: {
@@ -1686,21 +1875,25 @@ export function createTools(
         nonOwnerRun,
         directApplyAllowed: directApply,
         countConfirmedSettingsWrites: () => {
-          const fromActions = extras?.controlActions?.list({ runId: execution.run.id }).filter(
-            row =>
-              row.kind === 'app_settings_update' ||
-              row.kind === 'app_settings_reset' ||
-              row.kind === 'bot_settings_update' ||
-              row.kind === 'mcp_settings_update' ||
-              row.kind === 'skill_settings_update',
-          ).length;
+          const fromActions = extras?.controlActions
+            ?.list({ runId: execution.run.id })
+            .filter(
+              (row) =>
+                row.kind === 'app_settings_update' ||
+                row.kind === 'app_settings_reset' ||
+                row.kind === 'bot_settings_update' ||
+                row.kind === 'mcp_settings_update' ||
+                row.kind === 'skill_settings_update',
+            ).length;
           if (typeof fromActions === 'number') return fromActions;
-          return store.list<Receipt>(ledger).filter(
-            row =>
-              row.runId === execution.run.id &&
-              (row.toolName === APP_SETTINGS_UPDATE_SPEC.name || row.toolName === APP_SETTINGS_RESET_SPEC.name) &&
-              row.status === 'confirmed',
-          ).length;
+          return store
+            .list<Receipt>(ledger)
+            .filter(
+              (row) =>
+                row.runId === execution.run.id &&
+                (row.toolName === APP_SETTINGS_UPDATE_SPEC.name || row.toolName === APP_SETTINGS_RESET_SPEC.name) &&
+                row.status === 'confirmed',
+            ).length;
         },
         approve: async (toolName, previewPayload, options) => {
           await approve(execution, toolName, previewPayload, undefined, options);
@@ -1714,9 +1907,7 @@ export function createTools(
           bindMcpServer: (bindInput) => handlers['tools.bindServer'](bindInput) as Data,
           unbindMcpServer: (unbindInput) => handlers['tools.unbindServer'](unbindInput) as Data,
         },
-        recordControlAction: extras?.controlActions
-          ? (entry) => extras.controlActions!.record(entry)
-          : undefined,
+        recordControlAction: extras?.controlActions ? (entry) => extras.controlActions!.record(entry) : undefined,
       });
       // When the current BOT updates its own `bot`, `bot_model`, `mcp`, or `skills` settings mid-run,
       // advance `botVersion`, `authorizationStamp`, and `skillBindingDigest` on the active prepared
@@ -1724,24 +1915,33 @@ export function createTools(
       // remainder of the turn finishes cleanly without false-positive context aborts.
       if (
         name === APP_SETTINGS_UPDATE_SPEC.name &&
-        (result.section === 'bot' || result.section === 'bot_model' || result.section === 'mcp' || result.section === 'skills')
+        (result.section === 'bot' ||
+          result.section === 'bot_model' ||
+          result.section === 'mcp' ||
+          result.section === 'skills')
       ) {
-        const entity = store.get<Item & { version?: number; allowShell?: boolean }>('bots', execution.run.request.executor.id);
+        const entity = store.get<Item & { version?: number; allowShell?: boolean }>(
+          'bots',
+          execution.run.request.executor.id,
+        );
         if (entity?.allowShell !== true && Array.isArray(execution.prepared.tools)) {
-          execution.prepared.tools = execution.prepared.tools.filter(tool => tool.name !== RUN_SHELL_SPEC.name);
+          execution.prepared.tools = execution.prepared.tools.filter((tool) => tool.name !== RUN_SHELL_SPEC.name);
         }
         let nextSkillMeta: Data = {};
         if (result.section === 'skills') {
-          const bindings = store.list<Item & { skillId: string; executor: ObjectRef; required: boolean }>('capability_refs')
-            .filter(row => row.executor.kind === 'bot' && row.executor.id === execution.run.request.executor.id);
+          const bindings = store
+            .list<Item & { skillId: string; executor: ObjectRef; required: boolean }>('capability_refs')
+            .filter((row) => row.executor.kind === 'bot' && row.executor.id === execution.run.request.executor.id);
           const activeSkills = Array.isArray(execution.prepared.metadata?.skills)
-            ? (execution.prepared.metadata.skills as Array<{ id: string; version: number; digest: string }>).filter(item => {
-                const row = store.get<Item & { enabled?: boolean; status?: string }>('skills', item.id);
-                return Boolean(row && row.enabled && row.status !== 'removed');
-              })
+            ? (execution.prepared.metadata.skills as Array<{ id: string; version: number; digest: string }>).filter(
+                (item) => {
+                  const row = store.get<Item & { enabled?: boolean; status?: string }>('skills', item.id);
+                  return Boolean(row && row.enabled && row.status !== 'removed');
+                },
+              )
             : undefined;
           nextSkillMeta = {
-            skillBindingDigest: digest(bindings.map(ref => [ref.skillId, ref.required]).sort()),
+            skillBindingDigest: digest(bindings.map((ref) => [ref.skillId, ref.required]).sort()),
             ...(activeSkills ? { skills: activeSkills } : {}),
           };
         }
@@ -1807,14 +2007,15 @@ export function createTools(
         unbindMcpServer: (unbindInput) => handlers['tools.unbindServer'](unbindInput) as Data,
         bridge: extras.getSettingsBridge?.(),
         onScheduleChanged: (scheduleId) => extras.scheduleHooks?.onScheduleChanged?.(scheduleId),
-        recordControlAction: extras.controlActions
-          ? (entry) => extras.controlActions!.record(entry)
-          : undefined,
+        recordControlAction: extras.controlActions ? (entry) => extras.controlActions!.record(entry) : undefined,
       });
       if (result.updatedSelf === true) {
-        const entity = store.get<Item & { version?: number; allowShell?: boolean }>('bots', execution.run.request.executor.id);
+        const entity = store.get<Item & { version?: number; allowShell?: boolean }>(
+          'bots',
+          execution.run.request.executor.id,
+        );
         if (entity?.allowShell !== true && Array.isArray(execution.prepared.tools)) {
-          execution.prepared.tools = execution.prepared.tools.filter(tool => tool.name !== RUN_SHELL_SPEC.name);
+          execution.prepared.tools = execution.prepared.tools.filter((tool) => tool.name !== RUN_SHELL_SPEC.name);
         }
         execution.prepared.metadata = {
           ...execution.prepared.metadata,
@@ -1842,16 +2043,15 @@ export function createTools(
         approve: async (toolName, previewPayload, options) => {
           await approve(execution, toolName, previewPayload, undefined, options);
         },
-        recordControlAction: extras?.controlActions
-          ? (entry) => extras.controlActions!.record(entry)
-          : undefined,
+        recordControlAction: extras?.controlActions ? (entry) => extras.controlActions!.record(entry) : undefined,
       });
       if (result.updatedSelf === true || name === CREATE_SKILL_SPEC.name || name === UPDATE_SKILL_SPEC.name) {
-        const bindings = store.list<Item & { skillId: string; executor: ObjectRef; required: boolean }>('capability_refs')
-          .filter(row => row.executor.kind === 'bot' && row.executor.id === execution.run.request.executor.id);
+        const bindings = store
+          .list<Item & { skillId: string; executor: ObjectRef; required: boolean }>('capability_refs')
+          .filter((row) => row.executor.kind === 'bot' && row.executor.id === execution.run.request.executor.id);
         execution.prepared.metadata = {
           ...execution.prepared.metadata,
-          skillBindingDigest: digest(bindings.map(ref => [ref.skillId, ref.required]).sort()),
+          skillBindingDigest: digest(bindings.map((ref) => [ref.skillId, ref.required]).sort()),
           authorizationStamp: grantStamp(execution.run),
         };
       }
@@ -1891,9 +2091,9 @@ export function createTools(
       }
       const parsed = parseToolArguments(name, flowRequestApprovalSchema, input, FLOW_REQUEST_APPROVAL_SPEC.inputSchema);
       const declaredSteps = Array.isArray(execution.prepared.metadata?.steps)
-        ? execution.prepared.metadata.steps as FlowStep[]
+        ? (execution.prepared.metadata.steps as FlowStep[])
         : [];
-      const step = declaredSteps.find(item => item.id === parsed.stepId && item.kind === 'approval');
+      const step = declaredSteps.find((item) => item.id === parsed.stepId && item.kind === 'approval');
       if (!step) {
         throw new HostError('FLOW_STEP_NOT_FOUND', { stepId: parsed.stepId });
       }
@@ -1927,7 +2127,8 @@ export function createTools(
     if (BOT_COLLAB_TOOL_NAMES.has(name)) {
       if (!extras?.bots) throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
       const ws = resolveExecutorWorkspace(store, execution.run, runPolicy, extras?.dataRoot);
-      const isGroupChannel = execution.run.request.origin?.kind === 'channel' && execution.run.request.origin?.chatType === 'group';
+      const isGroupChannel =
+        execution.run.request.origin?.kind === 'channel' && execution.run.request.origin?.chatType === 'group';
       const trustedAutoApprove = ws.policy === 'trusted' && !nonOwnerRun && !isGroupChannel;
       return executeBotCollabTool({
         store,
@@ -2026,9 +2227,7 @@ export function createTools(
         approve: async (toolName, previewPayload, options) => {
           await approve(execution, toolName, previewPayload, undefined, options);
         },
-        recordControlAction: extras.controlActions
-          ? (entry) => extras.controlActions!.record(entry)
-          : undefined,
+        recordControlAction: extras.controlActions ? (entry) => extras.controlActions!.record(entry) : undefined,
       });
     }
 
@@ -2048,24 +2247,35 @@ export function createTools(
     }
 
     if (name === DELETE_FLOW_SPEC.name) {
-      if (nonOwnerRun || execution.run.request.executor.kind !== 'bot' || execution.run.request.trigger !== 'bot_message' || !extras?.flows) {
+      if (
+        nonOwnerRun ||
+        execution.run.request.executor.kind !== 'bot' ||
+        execution.run.request.trigger !== 'bot_message' ||
+        !extras?.flows
+      ) {
         throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
       }
       const parsed = parseToolArguments(name, deleteFlowSchema, input, DELETE_FLOW_SPEC.inputSchema);
       const flowsApi = extras.flows();
       const existing = flowsApi.active(parsed.flowId);
-      await approve(execution, name, {
-        flowId: existing.id,
-        name: existing.name,
-        goal: existing.goal.slice(0, 200),
-        ...(parsed.reason ? { reason: parsed.reason } : {}),
-        destructive: true,
-      }, { kind: 'flow', id: existing.id }, {
-        destinationOverride: `Flow (${existing.name})`,
-        sensitiveReason: 'FLOW_DELETE_CONFIRMATION',
-        destructive: true,
-        riskLevel: 'high',
-      });
+      await approve(
+        execution,
+        name,
+        {
+          flowId: existing.id,
+          name: existing.name,
+          goal: existing.goal.slice(0, 200),
+          ...(parsed.reason ? { reason: parsed.reason } : {}),
+          destructive: true,
+        },
+        { kind: 'flow', id: existing.id },
+        {
+          destinationOverride: `Flow (${existing.name})`,
+          sensitiveReason: 'FLOW_DELETE_CONFIRMATION',
+          destructive: true,
+          riskLevel: 'high',
+        },
+      );
       const latest = flowsApi.active(parsed.flowId);
       if (latest.version !== existing.version) throw new HostError('TOOL_TARGET_CHANGED');
       intent();
@@ -2083,13 +2293,15 @@ export function createTools(
           definition: nextFlow,
         });
         store.put('flows', nextFlow);
-        for (const rule of store.list<Item & {
-          version: number;
-          mode?: string;
-          targetId?: string;
-          enabled?: boolean;
-          deleted?: boolean;
-        }>('schedules')) {
+        for (const rule of store.list<
+          Item & {
+            version: number;
+            mode?: string;
+            targetId?: string;
+            enabled?: boolean;
+            deleted?: boolean;
+          }
+        >('schedules')) {
           if (rule.mode === 'flow' && rule.targetId === nextFlow.id && rule.enabled === true && !rule.deleted) {
             store.put('schedules', {
               ...rule,
@@ -2109,7 +2321,10 @@ export function createTools(
       const controlAction = extras.controlActions?.record({
         runId: execution.run.id,
         botId: execution.run.request.executor.id,
-        sessionId: typeof execution.run.request.target.sessionId === 'string' ? execution.run.request.target.sessionId : undefined,
+        sessionId:
+          typeof execution.run.request.target.sessionId === 'string'
+            ? execution.run.request.target.sessionId
+            : undefined,
         kind: 'delete_flow',
         targetId: archived.id,
         targetName: archived.name,
@@ -2149,28 +2364,40 @@ export function createTools(
         return extras.memory.listEffectivePage(botId, parsed.cursor, parsed.limit);
       }
       if (name === PROPOSE_MEMORY_SPEC.name) {
-        if (!extras?.memory || execution.run.request.trigger !== 'bot_message' || (runPolicy && !canAccessBotMemory(runPolicy, botId))) {
+        if (
+          !extras?.memory ||
+          execution.run.request.trigger !== 'bot_message' ||
+          (runPolicy && !canAccessBotMemory(runPolicy, botId))
+        ) {
           throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
         }
         const parsed = parseToolArguments(name, proposeMemorySchema, input, PROPOSE_MEMORY_SPEC.inputSchema);
-        const proposedThisRun = store.list<Receipt>(ledger).filter(
-          row => row.runId === execution.run.id && row.toolName === PROPOSE_MEMORY_SPEC.name && row.status === 'confirmed',
-        ).length;
+        const proposedThisRun = store
+          .list<Receipt>(ledger)
+          .filter(
+            (row) =>
+              row.runId === execution.run.id && row.toolName === PROPOSE_MEMORY_SPEC.name && row.status === 'confirmed',
+          ).length;
         if (proposedThisRun >= 5) {
           throw new HostError('REVIEW_CANDIDATE_LIMIT', { limit: 5 });
         }
-        const userMsgId = typeof execution.prepared.metadata?.userMessageId === 'string'
-          ? execution.prepared.metadata.userMessageId
-          : undefined;
+        const userMsgId =
+          typeof execution.prepared.metadata?.userMessageId === 'string'
+            ? execution.prepared.metadata.userMessageId
+            : undefined;
         const historyIds = Array.isArray(execution.prepared.metadata?.historyIds)
-          ? (execution.prepared.metadata.historyIds as string[]).filter(v => typeof v === 'string')
+          ? (execution.prepared.metadata.historyIds as string[]).filter((v) => typeof v === 'string')
           : [];
         const sourceRefs = userMsgId ? [userMsgId] : historyIds.slice(-1);
         intent();
         return extras.memory.proposeDirect(botId, parsed, sourceRefs);
       }
       if (name === FORGET_MEMORY_SPEC.name) {
-        if (!extras?.memory || execution.run.request.trigger !== 'bot_message' || (runPolicy && !canAccessBotMemory(runPolicy, botId))) {
+        if (
+          !extras?.memory ||
+          execution.run.request.trigger !== 'bot_message' ||
+          (runPolicy && !canAccessBotMemory(runPolicy, botId))
+        ) {
           throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
         }
         const parsed = parseToolArguments(name, forgetMemorySchema, input, FORGET_MEMORY_SPEC.inputSchema);
@@ -2178,30 +2405,40 @@ export function createTools(
         const ws = resolveExecutorWorkspace(store, execution.run, runPolicy, extras?.dataRoot);
         const directApply = canDirectApplyControlAction(execution.run, ws.policy, nonOwnerRun);
         if (!directApply) {
-          await approve(execution, name, {
-            memoryId: existing.id,
-            text: existing.text.slice(0, 240),
-            ...(parsed.reason ? { reason: parsed.reason } : {}),
-          }, undefined, {
-            destinationOverride: 'BOT Memory',
-            riskLevel: 'low',
-          });
+          await approve(
+            execution,
+            name,
+            {
+              memoryId: existing.id,
+              text: existing.text.slice(0, 240),
+              ...(parsed.reason ? { reason: parsed.reason } : {}),
+            },
+            undefined,
+            {
+              destinationOverride: 'BOT Memory',
+              riskLevel: 'low',
+            },
+          );
         }
         intent();
         const revoked = extras.memory.revokeEffective(botId, existing.id);
-        const controlAction = directApply && !revoked.alreadyDisabled
-          ? extras.controlActions?.record({
-              runId: execution.run.id,
-              botId,
-              sessionId: typeof execution.run.request.target.sessionId === 'string' ? execution.run.request.target.sessionId : undefined,
-              kind: 'forget_memory',
-              targetId: existing.id,
-              targetName: existing.text.slice(0, 60),
-              summary: `Disabled memory "${existing.text.slice(0, 60)}"`,
-              beforeSnapshot: { enabled: existing.enabled },
-              afterVersion: revoked.version,
-            })
-          : undefined;
+        const controlAction =
+          directApply && !revoked.alreadyDisabled
+            ? extras.controlActions?.record({
+                runId: execution.run.id,
+                botId,
+                sessionId:
+                  typeof execution.run.request.target.sessionId === 'string'
+                    ? execution.run.request.target.sessionId
+                    : undefined,
+                kind: 'forget_memory',
+                targetId: existing.id,
+                targetName: existing.text.slice(0, 60),
+                summary: `Disabled memory "${existing.text.slice(0, 60)}"`,
+                beforeSnapshot: { enabled: existing.enabled },
+                afterVersion: revoked.version,
+              })
+            : undefined;
         return {
           ...revoked,
           ...(controlAction ? { controlActionId: controlAction.id, directApplied: true } : {}),
@@ -2219,8 +2456,14 @@ export function createTools(
         });
       }
       if (!extras?.bots) throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
-      const parsed = parseToolArguments(name, sessionHistorySearchSchema, input, SESSION_HISTORY_SEARCH_SPEC.inputSchema);
-      const excludeSessionId = parsed.excludeCurrentSession === true ? execution.run.request.target.sessionId : undefined;
+      const parsed = parseToolArguments(
+        name,
+        sessionHistorySearchSchema,
+        input,
+        SESSION_HISTORY_SEARCH_SPEC.inputSchema,
+      );
+      const excludeSessionId =
+        parsed.excludeCurrentSession === true ? execution.run.request.target.sessionId : undefined;
       intent();
       return extras.bots().searchSessionHistory(botId, parsed.query, {
         sessionId: parsed.sessionId,
@@ -2243,7 +2486,8 @@ export function createTools(
       const parsed = parseToolArguments(name, renderHtmlPreviewSchema, input, RENDER_HTML_PREVIEW_SPEC.inputSchema);
       if (!parsed.html.trim()) throw new HostError('INVALID_FIELD', { field: 'html' });
       const htmlBytes = Buffer.byteLength(parsed.html, 'utf8');
-      if (htmlBytes > MAX_HTML_PREVIEW_BYTES) throw new HostError('ARTIFACT_TOO_LARGE', { maxBytes: MAX_HTML_PREVIEW_BYTES });
+      if (htmlBytes > MAX_HTML_PREVIEW_BYTES)
+        throw new HostError('ARTIFACT_TOO_LARGE', { maxBytes: MAX_HTML_PREVIEW_BYTES });
       intent();
       execution.recordUiBlock?.({
         id: `html-artifact:${id()}`,
@@ -2289,8 +2533,10 @@ export function createTools(
       const browserProfile = resolveRunBrowserProfile(store, execution.run, nonOwnerRun);
       if (!browserProfile) throw new HostError('TOOL_PERMISSION_REQUIRED');
 
-      const isGroupChannel = execution.run.request.origin?.kind === 'channel' && execution.run.request.origin?.chatType === 'group';
-      const isNativeGroupChat = execution.run.request.trigger === 'group_message' || execution.run.request.origin?.isGroupChat === true;
+      const isGroupChannel =
+        execution.run.request.origin?.kind === 'channel' && execution.run.request.origin?.chatType === 'group';
+      const isNativeGroupChat =
+        execution.run.request.trigger === 'group_message' || execution.run.request.origin?.isGroupChat === true;
       const unattended =
         execution.run.request.executor.kind === 'flow' ||
         execution.run.request.trigger === 'schedule' ||
@@ -2313,7 +2559,10 @@ export function createTools(
         profile: browserProfile,
         executor: execution.run.request.executor,
         runId: execution.run.id,
-        sessionId: typeof execution.run.request.target.sessionId === 'string' ? execution.run.request.target.sessionId : undefined,
+        sessionId:
+          typeof execution.run.request.target.sessionId === 'string'
+            ? execution.run.request.target.sessionId
+            : undefined,
         unattended,
         signal: execution.signal,
         ...(extras?.stageRunAttachment
@@ -2323,15 +2572,10 @@ export function createTools(
             }
           : {}),
         resolveUploadPaths: (paths) =>
-          paths.map((p) =>
-            resolveAuthorizedFileForExport(
-              store,
-              execution,
-              effectiveReadGrants,
-              p,
-              runPolicy,
-              extras?.dataRoot,
-            ).realPath,
+          paths.map(
+            (p) =>
+              resolveAuthorizedFileForExport(store, execution, effectiveReadGrants, p, runPolicy, extras?.dataRoot)
+                .realPath,
           ),
         resolveVaultSecret: async (vaultName) => {
           if (!extras?.vault) return undefined;
@@ -2368,8 +2612,10 @@ export function createTools(
 
       const inspection = await browser.inspectSensitivity(name, validatedInput, ctx);
       const { policy } = resolveExecutorWorkspace(store, execution.run, runPolicy, extras?.dataRoot);
-      const actKind = name === BROWSER_ACT_SPEC.name && typeof validatedInput.action === 'string' ? validatedInput.action : '';
-      const isReadOnlyAct = name === BROWSER_ACT_SPEC.name && (actKind === 'scroll' || actKind === 'wait' || actKind === 'hover');
+      const actKind =
+        name === BROWSER_ACT_SPEC.name && typeof validatedInput.action === 'string' ? validatedInput.action : '';
+      const isReadOnlyAct =
+        name === BROWSER_ACT_SPEC.name && (actKind === 'scroll' || actKind === 'wait' || actKind === 'hover');
       const isMutatingBrowserCall =
         (name === BROWSER_ACT_SPEC.name && !isReadOnlyAct) ||
         name === BROWSER_EVALUATE_SPEC.name ||
@@ -2446,15 +2692,20 @@ export function createTools(
       );
       if (!hasGrant) throw new HostError('TOOL_PERMISSION_REQUIRED');
       const inspection = computer.inspectToolCall(name, input);
-      const isGroupChannel = execution.run.request.origin?.kind === 'channel' && execution.run.request.origin?.chatType === 'group';
+      const isGroupChannel =
+        execution.run.request.origin?.kind === 'channel' && execution.run.request.origin?.chatType === 'group';
       if (nonOwnerRun || isGroupChannel || !inspection.readOnly || inspection.sensitive) {
         await approve(execution, name, input, undefined, {
           sensitiveReason: inspection.reason,
           redactText: inspection.sensitive,
           destructive: inspection.sensitive,
           riskLevel: inspection.sensitive ? 'high' : 'medium',
-          destinationOverride: inspection.targetApp ? `cua-driver (${inspection.targetApp})` : 'cua-driver (macOS Desktop)',
-          sessionScopeKey: inspection.sensitive ? undefined : `cua:${(inspection.targetApp ?? 'desktop').toLowerCase()}`,
+          destinationOverride: inspection.targetApp
+            ? `cua-driver (${inspection.targetApp})`
+            : 'cua-driver (macOS Desktop)',
+          sessionScopeKey: inspection.sensitive
+            ? undefined
+            : `cua:${(inspection.targetApp ?? 'desktop').toLowerCase()}`,
           sessionScopeLabel: inspection.sensitive ? undefined : `Desktop control (${inspection.targetApp ?? 'macOS'})`,
         });
       }
@@ -2469,8 +2720,10 @@ export function createTools(
       const child = calls.target(execution, name, input);
       if (child) calls.lineage(execution, child);
       const ws = resolveExecutorWorkspace(store, execution.run, runPolicy, extras?.dataRoot);
-      const isGroupChannel = execution.run.request.origin?.kind === 'channel' && execution.run.request.origin?.chatType === 'group';
-      const directApplyCreateFlow = name === 'create_flow' && canDirectApplyControlAction(execution.run, ws.policy, nonOwnerRun);
+      const isGroupChannel =
+        execution.run.request.origin?.kind === 'channel' && execution.run.request.origin?.chatType === 'group';
+      const directApplyCreateFlow =
+        name === 'create_flow' && canDirectApplyControlAction(execution.run, ws.policy, nonOwnerRun);
       const trustedObjectCall = Boolean(child && ws.policy === 'trusted' && !nonOwnerRun && !isGroupChannel);
       if (!directApplyCreateFlow && !trustedObjectCall) {
         const subject = child ? store.get(child.kind === 'bot' ? 'bots' : 'flows', child.id) : undefined;
@@ -2503,7 +2756,9 @@ export function createTools(
       const created = calls.create(execution, key, input);
       const boundSkillIds: string[] = [];
       if (extras?.skills && Array.isArray(input.skillIds)) {
-        for (const rawSkillId of new Set(input.skillIds.filter((v): v is string => typeof v === 'string' && v.trim().length > 0).map(v => v.trim()))) {
+        for (const rawSkillId of new Set(
+          input.skillIds.filter((v): v is string => typeof v === 'string' && v.trim().length > 0).map((v) => v.trim()),
+        )) {
           extras.skills.handlers['skills.bind']({
             skillId: rawSkillId,
             executor: { kind: 'flow', id: created.flowId },
@@ -2519,7 +2774,10 @@ export function createTools(
         ? extras?.controlActions?.record({
             runId: execution.run.id,
             botId: execution.run.request.executor.id,
-            sessionId: typeof execution.run.request.target.sessionId === 'string' ? execution.run.request.target.sessionId : undefined,
+            sessionId:
+              typeof execution.run.request.target.sessionId === 'string'
+                ? execution.run.request.target.sessionId
+                : undefined,
             kind: 'create_flow',
             targetId: created.flowId,
             targetName: flowName,
@@ -2542,7 +2800,7 @@ export function createTools(
     if (isMcpServerOptedOut(execution.run.request.executor, found.server.id)) {
       throw new HostError('TOOL_PERMISSION_REQUIRED');
     }
-    const approvedGrants = toolGrants(execution.run, found).map(grant => [grant.id, grant.version]);
+    const approvedGrants = toolGrants(execution.run, found).map((grant) => [grant.id, grant.version]);
     const approvedMcpStamp = [
       found.server.id,
       found.server.version,
@@ -2551,17 +2809,15 @@ export function createTools(
       approvedGrants,
     ];
     const { policy } = resolveExecutorWorkspace(store, execution.run, runPolicy, extras?.dataRoot);
-    const isGroupChannel = execution.run.request.origin?.kind === 'channel' && execution.run.request.origin?.chatType === 'group';
-    const destructive = found.tool.annotations?.destructiveHint === true ||
+    const isGroupChannel =
+      execution.run.request.origin?.kind === 'channel' && execution.run.request.origin?.chatType === 'group';
+    const destructive =
+      found.tool.annotations?.destructiveHint === true ||
       destructiveToolPattern.test(found.tool.name) ||
       destructiveToolPattern.test(name);
     const isReadOnlyMcp = found.tool.annotations?.readOnlyHint === true && !destructive;
     const trustedReadOnlyMcp =
-      policy !== 'ask' &&
-      !nonOwnerRun &&
-      !isGroupChannel &&
-      isReadOnlyMcp &&
-      found.server.trustReadOnlyHint === true;
+      policy !== 'ask' && !nonOwnerRun && !isGroupChannel && isReadOnlyMcp && found.server.trustReadOnlyHint === true;
     // Trusted executor policy may bypass per-call approval only for enabled (non-opted-out), non-destructive MCP tools
     // executed by the Host owner (SEC-03 caps non-owners to 'ask'). Under workspace_auto, explicitly trusted
     // read-only MCP servers may auto-run their readOnlyHint tools while still enforcing schemaDigest pinning.
@@ -2574,25 +2830,33 @@ export function createTools(
       });
     }
     const executorKey = `${execution.run.request.executor.kind}:${execution.run.request.executor.id}`;
-    const result = await mcp.invoke(found, input, execution.signal, () => {
-      enforceLive(execution);
-      if (isMcpServerOptedOut(execution.run.request.executor, found.server.id)) {
-        throw new HostError('TOOL_GRANT_CHANGED');
-      }
-      const latestFound = mcp.find(name);
-      const currentGrants = latestFound ? toolGrants(execution.run, latestFound).map(grant => [grant.id, grant.version]) : [];
-      const currentMcpStamp = latestFound
-        ? [
-            latestFound.server.id,
-            latestFound.server.version,
-            latestFound.server.environmentIdentity,
-            latestFound.tool.schemaDigest,
-            currentGrants,
-          ]
-        : null;
-      if (digest(approvedMcpStamp) !== digest(currentMcpStamp)) throw new HostError('TOOL_GRANT_CHANGED');
-      intent();
-    }, executorKey);
+    const result = await mcp.invoke(
+      found,
+      input,
+      execution.signal,
+      () => {
+        enforceLive(execution);
+        if (isMcpServerOptedOut(execution.run.request.executor, found.server.id)) {
+          throw new HostError('TOOL_GRANT_CHANGED');
+        }
+        const latestFound = mcp.find(name);
+        const currentGrants = latestFound
+          ? toolGrants(execution.run, latestFound).map((grant) => [grant.id, grant.version])
+          : [];
+        const currentMcpStamp = latestFound
+          ? [
+              latestFound.server.id,
+              latestFound.server.version,
+              latestFound.server.environmentIdentity,
+              latestFound.tool.schemaDigest,
+              currentGrants,
+            ]
+          : null;
+        if (digest(approvedMcpStamp) !== digest(currentMcpStamp)) throw new HostError('TOOL_GRANT_CHANGED');
+        intent();
+      },
+      executorKey,
+    );
     if (result.isError === true) throw new HostError('MCP_RESULT_UNKNOWN', { needsVerification: true });
     if (execution.recordUiBlock) {
       const uiBlocks = await extractToolUiBlocks(found, input, result, mcp, execution.signal, executorKey);
@@ -2602,24 +2866,26 @@ export function createTools(
   }
 
   async function callTool(execution: Execution, attemptId: string, callId: string, name: string, input: Data) {
-    const isDirect = execution.prepared.tools?.some(tool => tool.name === name) === true;
+    const isDirect = execution.prepared.tools?.some((tool) => tool.name === name) === true;
     const deferredList = Array.isArray(execution.prepared.metadata?.deferredToolNames)
-      ? execution.prepared.metadata.deferredToolNames as string[]
+      ? (execution.prepared.metadata.deferredToolNames as string[])
       : [];
     const isDeferred = deferredList.includes(name);
     const isLegacyBrowserAlias =
       LEGACY_BROWSER_TOOL_NAMES.has(name) &&
-      execution.prepared.tools?.some(tool => tool.name === BROWSER_OPEN_SPEC.name) === true;
-    if (!isDirect && !isDeferred && !isLegacyBrowserAlias) throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
+      execution.prepared.tools?.some((tool) => tool.name === BROWSER_OPEN_SPEC.name) === true;
+    if (!isDirect && !isDeferred && !isLegacyBrowserAlias)
+      throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
 
     const effectiveName = name === TOOL_CALL_NAME && typeof input.name === 'string' ? input.name : name;
-    const maxInputChars = effectiveName === RENDER_HTML_PREVIEW_SPEC.name
-      ? MAX_HTML_PREVIEW_BYTES + 4096
-      : workspaceWriteTools.has(effectiveName)
-        ? MAX_WRITE_INPUT_CHARS
-        : LARGE_LIFECYCLE_TOOLS.has(effectiveName)
-          ? MAX_LIFECYCLE_INPUT_CHARS
-          : 32_000;
+    const maxInputChars =
+      effectiveName === RENDER_HTML_PREVIEW_SPEC.name
+        ? MAX_HTML_PREVIEW_BYTES + 4096
+        : workspaceWriteTools.has(effectiveName)
+          ? MAX_WRITE_INPUT_CHARS
+          : LARGE_LIFECYCLE_TOOLS.has(effectiveName)
+            ? MAX_LIFECYCLE_INPUT_CHARS
+            : 32_000;
     if (callId.length > 200 || JSON.stringify(input).length > maxInputChars) throw new HostError('INVALID_TOOL_INPUT');
     const key = digest([attemptId, callId]);
     const fingerprint = digest([name, input]);
@@ -2632,7 +2898,8 @@ export function createTools(
       throw replay.error;
     }
     if (previous) {
-      if (previous.status === 'unknown' || previous.status === 'intent') throw new HostError('TOOL_RESULT_UNKNOWN', { needsVerification: true });
+      if (previous.status === 'unknown' || previous.status === 'intent')
+        throw new HostError('TOOL_RESULT_UNKNOWN', { needsVerification: true });
       throw new HostError(previous.error ?? 'TOOL_RESULT_UNAVAILABLE');
     }
     const row: Receipt = {
@@ -2705,11 +2972,15 @@ export function createTools(
   function settle(run: Run) {
     toolResultCache.clearRun(run.id);
     if (store.get('flow_no_update_stage', run.id)) store.remove('flow_no_update_stage', run.id);
-    const stage = store.get<Item & { scheduleId: string; sessionId: string; text: string }>('schedule_open_item_stage', run.id);
+    const stage = store.get<Item & { scheduleId: string; sessionId: string; text: string }>(
+      'schedule_open_item_stage',
+      run.id,
+    );
     if (!stage) return;
     if (run.status === 'succeeded') {
       const key = stage.sessionId + ':' + stage.scheduleId;
-      if (stage.text) store.put('schedule_open_items', { id: key, runId: run.id, text: stage.text, sessionId: stage.sessionId });
+      if (stage.text)
+        store.put('schedule_open_items', { id: key, runId: run.id, text: stage.text, sessionId: stage.sessionId });
       else store.remove('schedule_open_items', key);
     }
     store.remove('schedule_open_item_stage', run.id);

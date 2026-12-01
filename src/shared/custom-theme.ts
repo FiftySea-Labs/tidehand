@@ -34,13 +34,7 @@ export const CUSTOM_THEME_REQUIRED_ANCHORS = [
   'onAction',
 ] as const;
 
-export const CUSTOM_THEME_OPTIONAL_ANCHORS = [
-  'codeBg',
-  'raised',
-  'quiet',
-  'hover',
-  'selected',
-] as const;
+export const CUSTOM_THEME_OPTIONAL_ANCHORS = ['codeBg', 'raised', 'quiet', 'hover', 'selected'] as const;
 
 export type CustomThemeAnchorKey =
   | (typeof CUSTOM_THEME_REQUIRED_ANCHORS)[number]
@@ -128,7 +122,9 @@ export interface CustomThemeParseError {
 export type CustomThemeValidationResult = CustomThemeParseResult | CustomThemeParseError;
 
 export function isCustomThemeId(id: string): boolean {
-  return id.startsWith(CUSTOM_THEME_ID_PREFIX) && CUSTOM_THEME_SLUG_PATTERN.test(id.slice(CUSTOM_THEME_ID_PREFIX.length));
+  return (
+    id.startsWith(CUSTOM_THEME_ID_PREFIX) && CUSTOM_THEME_SLUG_PATTERN.test(id.slice(CUSTOM_THEME_ID_PREFIX.length))
+  );
 }
 
 export function customThemeIdFromSlug(slug: string): string {
@@ -425,7 +421,11 @@ export function parseAndValidateCustomThemeObject(raw: unknown): CustomThemeVali
   }
 
   if (!variants.light && !variants.dark) {
-    return { ok: false, code: 'INVALID_SCHEMA', message: 'Theme must declare at least one of variants.light or variants.dark.' };
+    return {
+      ok: false,
+      code: 'INVALID_SCHEMA',
+      message: 'Theme must declare at least one of variants.light or variants.dark.',
+    };
   }
 
   const document: CustomThemeDocumentV1 = {
@@ -495,7 +495,8 @@ export function deriveCustomThemePalettes(
   anchors: CustomThemeVariantAnchors,
 ): { surface: AppearanceSurfacePalette; accent: AccentPalette } {
   const isDark = scheme === 'dark';
-  const raised = anchors.raised ?? (isDark ? mixHex(anchors.surface, anchors.text, 0.06) : mixHex(anchors.surface, '#ffffff', 0.65));
+  const raised =
+    anchors.raised ?? (isDark ? mixHex(anchors.surface, anchors.text, 0.06) : mixHex(anchors.surface, '#ffffff', 0.65));
   const quiet = anchors.quiet ?? mixHex(anchors.surface, anchors.text, isDark ? 0.08 : 0.05);
   const hover = anchors.hover ?? mixHex(anchors.surface, anchors.text, isDark ? 0.12 : 0.08);
   const selected = anchors.selected ?? mixHex(anchors.surface, anchors.text, isDark ? 0.11 : 0.075);

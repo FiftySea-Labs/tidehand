@@ -47,7 +47,7 @@ export function ImageAnnotator(props: {
   const metrics = createMemo(() => computeAdaptiveStrokeWidth(naturalSize().w, naturalSize().h));
 
   function pushSnapshot(next: ImageAnnotationItem[]) {
-    setUndoStack(prev => [...prev.slice(-39), items()]);
+    setUndoStack((prev) => [...prev.slice(-39), items()]);
     setRedoStack([]);
     setItems(next);
   }
@@ -56,7 +56,7 @@ export function ImageAnnotator(props: {
     const prev = undoStack();
     if (!prev.length) return;
     const last = prev[prev.length - 1]!;
-    setRedoStack(r => [...r, items()]);
+    setRedoStack((r) => [...r, items()]);
     setUndoStack(prev.slice(0, -1));
     setItems(last);
   }
@@ -65,7 +65,7 @@ export function ImageAnnotator(props: {
     const nextStack = redoStack();
     if (!nextStack.length) return;
     const next = nextStack[nextStack.length - 1]!;
-    setUndoStack(u => [...u, items()]);
+    setUndoStack((u) => [...u, items()]);
     setRedoStack(nextStack.slice(0, -1));
     setItems(next);
   }
@@ -88,9 +88,12 @@ export function ImageAnnotator(props: {
   document.addEventListener('keydown', onKeyDown);
   onCleanup(() => document.removeEventListener('keydown', onKeyDown));
 
-  createEffect(() => pendingText(), (pt) => {
-    if (pt) queueMicrotask(() => textInputRef?.focus());
-  });
+  createEffect(
+    () => pendingText(),
+    (pt) => {
+      if (pt) queueMicrotask(() => textInputRef?.focus());
+    },
+  );
 
   function normalizedPoint(event: PointerEvent): AnnotationPoint {
     const rect = imgRef?.getBoundingClientRect();
@@ -105,11 +108,21 @@ export function ImageAnnotator(props: {
     const pt = pendingText();
     setPendingText(undefined);
     if (!pt) return;
-    const clean = pt.value.replace(/[\r\n\t]+/g, ' ').trim().slice(0, 80);
+    const clean = pt.value
+      .replace(/[\r\n\t]+/g, ' ')
+      .trim()
+      .slice(0, 80);
     if (!clean) return;
     pushSnapshot([
       ...items(),
-      { id: `ann-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, kind: 'text', color: color(), x: pt.x, y: pt.y, text: clean },
+      {
+        id: `ann-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        kind: 'text',
+        color: color(),
+        x: pt.x,
+        y: pt.y,
+        text: clean,
+      },
     ]);
   }
 
@@ -159,8 +172,10 @@ export function ImageAnnotator(props: {
     setDraftItem(undefined);
     if (!current) return;
     if (current.kind === 'freehand' && current.points.length < 2) return;
-    if ((current.kind === 'rect' || current.kind === 'arrow')
-      && Math.hypot(current.x1 - current.x0, current.y1 - current.y0) < 0.008) {
+    if (
+      (current.kind === 'rect' || current.kind === 'arrow') &&
+      Math.hypot(current.x1 - current.x0, current.y1 - current.y0) < 0.008
+    ) {
       return;
     }
     pushSnapshot([...items(), current]);
@@ -260,62 +275,81 @@ export function ImageAnnotator(props: {
               <For each={allRenderItems()}>{(item) => renderStrokeShape(item, 'primary')}</For>
             </g>
           </svg>
-          <For each={items().filter((i): i is Extract<ImageAnnotationItem, { kind: 'text' }> => i.kind === 'text')}>{(item) => (
-            <span
-              class={['annotator-text-badge', `is-color-${item.color}`]}
-              style={{ left: `${item.x * 100}%`, top: `${item.y * 100}%` }}
-            >
-              {item.text}
-            </span>
-          )}</For>
-          <Show when={pendingText()}>{(pt) => (
-            <form
-              class="annotator-text-popover"
-              style={{ left: `${Math.min(82, Math.max(8, pt().x * 100))}%`, top: `${Math.min(88, Math.max(8, pt().y * 100))}%` }}
-              onSubmit={(e) => { e.preventDefault(); commitPendingText(); }}
-            >
-              <input
-                ref={textInputRef}
-                type="text"
-                maxlength={80}
-                placeholder={tr('Add short note…', '输入简短说明…')}
-                value={pt().value}
-                onInput={(e) => setPendingText({ ...pt(), value: e.currentTarget.value })}
-                onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); setPendingText(undefined); } }}
-                onBlur={() => commitPendingText()}
-              />
-            </form>
-          )}</Show>
+          <For each={items().filter((i): i is Extract<ImageAnnotationItem, { kind: 'text' }> => i.kind === 'text')}>
+            {(item) => (
+              <span
+                class={['annotator-text-badge', `is-color-${item.color}`]}
+                style={{ left: `${item.x * 100}%`, top: `${item.y * 100}%` }}
+              >
+                {item.text}
+              </span>
+            )}
+          </For>
+          <Show when={pendingText()}>
+            {(pt) => (
+              <form
+                class="annotator-text-popover"
+                style={{
+                  left: `${Math.min(82, Math.max(8, pt().x * 100))}%`,
+                  top: `${Math.min(88, Math.max(8, pt().y * 100))}%`,
+                }}
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  commitPendingText();
+                }}
+              >
+                <input
+                  ref={textInputRef}
+                  type="text"
+                  maxlength={80}
+                  placeholder={tr('Add short note…', '输入简短说明…')}
+                  value={pt().value}
+                  onInput={(e) => setPendingText({ ...pt(), value: e.currentTarget.value })}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape') {
+                      e.preventDefault();
+                      setPendingText(undefined);
+                    }
+                  }}
+                  onBlur={() => commitPendingText()}
+                />
+              </form>
+            )}
+          </Show>
         </div>
       </div>
 
       <div class="annotator-toolbar" role="toolbar" aria-label={tr('Annotation tools', '标注工具条')}>
         <div class="annotator-tool-group" role="group" aria-label={tr('Drawing tool', '绘图工具')}>
-          <For each={toolButtons}>{(btn) => (
-            <button
-              type="button"
-              class={['annotator-tool-btn', { 'is-active': tool() === btn.id }]}
-              aria-pressed={tool() === btn.id ? 'true' : 'false'}
-              onClick={() => setTool(btn.id)}
-            >
-              {btn.label()}
-            </button>
-          )}</For>
+          <For each={toolButtons}>
+            {(btn) => (
+              <button
+                type="button"
+                class={['annotator-tool-btn', { 'is-active': tool() === btn.id }]}
+                aria-pressed={tool() === btn.id ? 'true' : 'false'}
+                onClick={() => setTool(btn.id)}
+              >
+                {btn.label()}
+              </button>
+            )}
+          </For>
         </div>
 
         <span class="annotator-sep" aria-hidden="true" />
 
         <div class="annotator-color-group" role="radiogroup" aria-label={tr('Ink color', '标注颜色')}>
-          <For each={ANNOTATION_COLORS}>{(swatch) => (
-            <button
-              type="button"
-              role="radio"
-              aria-checked={color() === swatch ? 'true' : 'false'}
-              aria-label={swatch}
-              class={['annotator-color-dot', `is-swatch-${swatch}`, { 'is-active': color() === swatch }]}
-              onClick={() => setColor(swatch)}
-            />
-          )}</For>
+          <For each={ANNOTATION_COLORS}>
+            {(swatch) => (
+              <button
+                type="button"
+                role="radio"
+                aria-checked={color() === swatch ? 'true' : 'false'}
+                aria-label={swatch}
+                class={['annotator-color-dot', `is-swatch-${swatch}`, { 'is-active': color() === swatch }]}
+                onClick={() => setColor(swatch)}
+              />
+            )}
+          </For>
         </div>
 
         <span class="annotator-sep" aria-hidden="true" />

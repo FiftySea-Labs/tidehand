@@ -10,15 +10,28 @@ const FETCH_TIMEOUT_MS = 20_000;
 
 export const webFetchSchema = z.strictObject({
   url: z.string().trim().min(1).max(2048).describe('Public HTTP or HTTPS URL to read.'),
-  startIndex: z.number().int().min(0).max(5_000_000).optional().describe('Character offset for paginated reading (default 0).'),
-  maxChars: z.number().int().min(500).max(HARD_MAX_CHARS).optional().describe('Max characters to return in this page (default 16000, max 40000).'),
+  startIndex: z
+    .number()
+    .int()
+    .min(0)
+    .max(5_000_000)
+    .optional()
+    .describe('Character offset for paginated reading (default 0).'),
+  maxChars: z
+    .number()
+    .int()
+    .min(500)
+    .max(HARD_MAX_CHARS)
+    .optional()
+    .describe('Max characters to return in this page (default 16000, max 40000).'),
 });
 
 export const WEB_FETCH_SPEC = defineBuiltinTool({
   name: 'web_fetch',
   domain: 'web',
   description: 'Fetch and read clean text/Markdown from a public HTTP(S) URL with offset pagination.',
-  guidance: 'Use web_fetch to read a specific public URL (e.g. from web_search or the user). Blocks private/loopback/metadata addresses for security.',
+  guidance:
+    'Use web_fetch to read a specific public URL (e.g. from web_search or the user). Blocks private/loopback/metadata addresses for security.',
   schema: webFetchSchema,
   annotations: { readOnlyHint: true, openWorldHint: true },
   approvalTier: 'L0_auto',
@@ -76,19 +89,21 @@ function isReadableContentType(contentType: string, bodySample: string): boolean
     return /^\s*(?:<!doctype\s+html|<html|<head|<body|\{|\[)/iu.test(bodySample);
   }
   if (mime.startsWith('text/')) return true;
-  if ([
-    'application/json',
-    'application/xml',
-    'application/xhtml+xml',
-    'application/javascript',
-    'application/ecmascript',
-    'application/yaml',
-    'application/x-yaml',
-    'application/toml',
-    'application/rss+xml',
-    'application/atom+xml',
-    'application/ld+json',
-  ].includes(mime)) {
+  if (
+    [
+      'application/json',
+      'application/xml',
+      'application/xhtml+xml',
+      'application/javascript',
+      'application/ecmascript',
+      'application/yaml',
+      'application/x-yaml',
+      'application/toml',
+      'application/rss+xml',
+      'application/atom+xml',
+      'application/ld+json',
+    ].includes(mime)
+  ) {
     return true;
   }
   return mime.endsWith('+json') || mime.endsWith('+xml');
@@ -118,20 +133,27 @@ export function htmlToMarkdown(rawHtml: string, baseUrl: string): { title: strin
 
   // Headings h1-h6
   text = text.replace(/<h([1-6])\b[^>]*>([\s\S]*?)<\/h\1>/giu, (_m, level: string, inner: string) => {
-    const content = decodeHtmlEntities(inner.replace(/<[^>]+>/gu, '')).replace(/\s+/gu, ' ').trim();
+    const content = decodeHtmlEntities(inner.replace(/<[^>]+>/gu, ''))
+      .replace(/\s+/gu, ' ')
+      .trim();
     return content ? `\n\n${'#'.repeat(Number(level))} ${content}\n\n` : '\n';
   });
 
   // Links <a href="...">label</a>
-  text = text.replace(/<a\b[^>]*href\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))[^>]*>([\s\S]*?)<\/a>/giu, (_m, q1: string, q2: string, q3: string, inner: string) => {
-    const rawHref = q1 ?? q2 ?? q3 ?? '';
-    const label = decodeHtmlEntities(inner.replace(/<[^>]+>/gu, '')).replace(/\s+/gu, ' ').trim();
-    const safeUrl = resolveSafeHref(rawHref, baseUrl);
-    if (!label && !safeUrl) return '';
-    if (!safeUrl) return label;
-    if (!label || label === safeUrl) return safeUrl;
-    return `[${label}](${safeUrl})`;
-  });
+  text = text.replace(
+    /<a\b[^>]*href\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))[^>]*>([\s\S]*?)<\/a>/giu,
+    (_m, q1: string, q2: string, q3: string, inner: string) => {
+      const rawHref = q1 ?? q2 ?? q3 ?? '';
+      const label = decodeHtmlEntities(inner.replace(/<[^>]+>/gu, ''))
+        .replace(/\s+/gu, ' ')
+        .trim();
+      const safeUrl = resolveSafeHref(rawHref, baseUrl);
+      if (!label && !safeUrl) return '';
+      if (!safeUrl) return label;
+      if (!label || label === safeUrl) return safeUrl;
+      return `[${label}](${safeUrl})`;
+    },
+  );
 
   // Images with alt text
   text = text.replace(/<img\b[^>]*alt\s*=\s*(?:"([^"]*)"|'([^']*)')[^>]*>/giu, (_m, q1: string, q2: string) => {
@@ -168,11 +190,7 @@ export interface WebFetchDeps {
   lookupImpl?: DnsLookupFn;
 }
 
-export async function executeWebFetch(
-  rawArgs: unknown,
-  signal: AbortSignal,
-  deps: WebFetchDeps = {},
-): Promise<Data> {
+export async function executeWebFetch(rawArgs: unknown, signal: AbortSignal, deps: WebFetchDeps = {}): Promise<Data> {
   const args = parseToolArguments(WEB_FETCH_SPEC.name, webFetchSchema, rawArgs, WEB_FETCH_SPEC.inputSchema);
   const startIndex = args.startIndex ?? 0;
   const maxChars = args.maxChars ?? DEFAULT_MAX_CHARS;
@@ -192,7 +210,8 @@ export async function executeWebFetch(
 
   if (!response.ok) {
     void response.body?.cancel().catch(() => {});
-    const needsBrowser = response.status === 401 || response.status === 403 || response.status === 429 || response.status === 503;
+    const needsBrowser =
+      response.status === 401 || response.status === 403 || response.status === 429 || response.status === 503;
     throw new HostError('WEB_FETCH_HTTP_ERROR', {
       status: response.status,
       url: finalUrl,
@@ -217,9 +236,10 @@ export async function executeWebFetch(
   }
 
   const lowerMime = contentType.toLowerCase().split(';', 1)[0]?.trim() ?? '';
-  const looksHtml = lowerMime === 'text/html'
-    || lowerMime === 'application/xhtml+xml'
-    || (!lowerMime && /^\s*(?:<!doctype\s+html|<html)/iu.test(rawText.slice(0, 512)));
+  const looksHtml =
+    lowerMime === 'text/html' ||
+    lowerMime === 'application/xhtml+xml' ||
+    (!lowerMime && /^\s*(?:<!doctype\s+html|<html)/iu.test(rawText.slice(0, 512)));
 
   let title = '';
   let extracted = rawText;
@@ -243,10 +263,12 @@ export async function executeWebFetch(
 
   // Detect sparse JS-rendered SPA shells or anti-bot interstitials so the model
   // smoothly upgrades to `browser_open` in TideHand's built-in browser.
-  const looksLikeJsShell = looksHtml && (
-    (rawText.length >= 1_200 && totalChars < 250 && /<script\b/iu.test(rawText)) ||
-    /enable javascript|javascript is required|javascript is not available|just a moment\.\.\.|checking your browser|id=["'](?:root|app|__next|__nuxt)["']\s*>\s*<\/div>/iu.test(rawText)
-  );
+  const looksLikeJsShell =
+    looksHtml &&
+    ((rawText.length >= 1_200 && totalChars < 250 && /<script\b/iu.test(rawText)) ||
+      /enable javascript|javascript is required|javascript is not available|just a moment\.\.\.|checking your browser|id=["'](?:root|app|__next|__nuxt)["']\s*>\s*<\/div>/iu.test(
+        rawText,
+      ));
 
   return {
     url: args.url,
@@ -263,7 +285,8 @@ export async function executeWebFetch(
     ...(looksLikeJsShell
       ? {
           browserFallbackRecommended: true,
-          browserFallbackHint: 'This page appears to be a JS-rendered SPA, login wall, or challenge shell with minimal static text. Use browser_open and browser_snapshot/browser_read in TideHand’s built-in browser.',
+          browserFallbackHint:
+            'This page appears to be a JS-rendered SPA, login wall, or challenge shell with minimal static text. Use browser_open and browser_snapshot/browser_read in TideHand’s built-in browser.',
         }
       : {}),
   };

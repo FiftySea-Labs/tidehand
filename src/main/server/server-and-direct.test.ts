@@ -13,10 +13,7 @@ import {
 import { nodeCryptoProvider } from '@tidehand/remote-protocol/node';
 import { connectPairedHost, executePairingSubmission } from '@tidehand/remote-client';
 import WebSocket from 'ws';
-import {
-  extractEffectiveClientIp,
-  isTrustedProxyAddress,
-} from '../remote/lan-server';
+import { extractEffectiveClientIp, isTrustedProxyAddress } from '../remote/lan-server';
 import { callControlSocket, startControlSocket } from './control-socket';
 import { createFileSecretBackend, parseMasterKey } from './file-secrets';
 import { startHeadlessServer } from './runtime';
@@ -314,11 +311,11 @@ test('AC-VPS-2/3/4b/5: headless server boots without Electron, pairs via direct 
       delete process.env.TIDEHAND_TEST_OPENAI_KEY;
     }
 
-    const modelsPayload = (await callControlSocket<{ connections?: Array<{ name?: string }> }>(
+    const modelsPayload = await callControlSocket<{ connections?: Array<{ name?: string }> }>(
       server.controlSocketPath,
       'GET',
       '/v1/models',
-    ));
+    );
     assert.ok(
       (modelsPayload.connections ?? []).some((c) => c.name === 'VPS OpenAI'),
       'API key connection should be saved',
@@ -326,13 +323,7 @@ test('AC-VPS-2/3/4b/5: headless server boots without Electron, pairs via direct 
     assert.equal(JSON.stringify(modelsPayload).includes('sk-test-headless-123456'), false);
 
     // Revoke device via CLI.
-    const revokeExit = await runCli([
-      'devices',
-      'revoke',
-      paired.credential.deviceId,
-      '--data-dir',
-      dataDir,
-    ]);
+    const revokeExit = await runCli(['devices', 'revoke', paired.credential.deviceId, '--data-dir', dataDir]);
     assert.equal(revokeExit, 0);
     const devicesAfter = await callControlSocket<Array<{ id: string; status: string }>>(
       server.controlSocketPath,
@@ -384,14 +375,8 @@ test('AC-VPS-5b: control socket refuses pre-existing non-socket file and danglin
 
 test('AC-VPS-CR: trustProxy right-to-left XFF anti-spoofing, Docker CIDR support, CLI parsing, and restart persistence', async () => {
   // 1. Right-to-left XFF extraction blocks client-injected left-side spoofed IPs.
-  assert.equal(
-    extractEffectiveClientIp('127.0.0.1', '1.1.1.1, 203.0.113.9', { trustProxy: true }),
-    '203.0.113.9',
-  );
-  assert.equal(
-    extractEffectiveClientIp('203.0.113.40', '1.1.1.1, 198.51.100.2', { trustProxy: true }),
-    '203.0.113.40',
-  );
+  assert.equal(extractEffectiveClientIp('127.0.0.1', '1.1.1.1, 203.0.113.9', { trustProxy: true }), '203.0.113.9');
+  assert.equal(extractEffectiveClientIp('203.0.113.40', '1.1.1.1, 198.51.100.2', { trustProxy: true }), '203.0.113.40');
   assert.equal(isTrustedProxyAddress('172.18.0.2', ['127.0.0.0/8', '172.16.0.0/12']), true);
   assert.equal(isTrustedProxyAddress('203.0.113.2', ['127.0.0.0/8', '172.16.0.0/12']), false);
   assert.equal(

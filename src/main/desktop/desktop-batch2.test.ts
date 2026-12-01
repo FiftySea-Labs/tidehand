@@ -49,11 +49,7 @@ function buildMinimalFlatePdf(textLine: string): Buffer {
   return Buffer.concat([header, compressed, footer]);
 }
 
-function makeFakeExecution(
-  run: Run,
-  prepared: PreparedRun,
-  ask: Execution['ask'],
-): Execution {
+function makeFakeExecution(run: Run, prepared: PreparedRun, ask: Execution['ask']): Execution {
   return {
     run,
     prepared,
@@ -122,7 +118,11 @@ describe('Desktop Batch 2: Shell AST guard, OS sandbox, session pre-authorizatio
     const runtime = createRuntime(store);
     const aclStore = createRemoteAclStore(store);
     const domains = createDomains(store, runtime.runs, undefined, undefined, { root: dataRoot, aclStore });
-    const attention = createAttention(store, (runId) => runtime.runs.get(runId), () => Date.now());
+    const attention = createAttention(
+      store,
+      (runId) => runtime.runs.get(runId),
+      () => Date.now(),
+    );
 
     try {
       const profile = buildMacosSeatbeltProfile({ workspacePath: ws, dataRoot, allowNetwork: false });
@@ -145,7 +145,9 @@ describe('Desktop Batch 2: Shell AST guard, OS sandbox, session pre-authorizatio
         preset: 'family',
         bots: { grants: { [bot.id]: 'chat_shared' } },
       });
-      const sharedSession = domains.handlers['conversations.create']!({ botId: bot.id, title: 'Shared chat' }) as { id: string };
+      const sharedSession = domains.handlers['conversations.create']!({ botId: bot.id, title: 'Shared chat' }) as {
+        id: string;
+      };
       const guestRun = runtime.runs.start({
         requestId: 'req-guest-shell',
         trigger: 'bot_message',
@@ -154,10 +156,15 @@ describe('Desktop Batch 2: Shell AST guard, OS sandbox, session pre-authorizatio
         origin: { kind: 'remote_mobile', principalId: guestPolicy.id },
       });
       const guestPrepared = await domains.prepare(guestRun);
-      assert.equal(guestPrepared.tools?.some((t) => t.name === RUN_SHELL_SPEC.name), false);
+      assert.equal(
+        guestPrepared.tools?.some((t) => t.name === RUN_SHELL_SPEC.name),
+        false,
+      );
 
       // Owner run gets run_shell.
-      const session = domains.handlers['conversations.create']!({ botId: bot.id, title: 'Shell chat' }) as { id: string };
+      const session = domains.handlers['conversations.create']!({ botId: bot.id, title: 'Shell chat' }) as {
+        id: string;
+      };
       const sent = domains.handlers['conversations.send']!({
         botId: bot.id,
         sessionId: session.id,
@@ -166,7 +173,10 @@ describe('Desktop Batch 2: Shell AST guard, OS sandbox, session pre-authorizatio
       }) as { runId: string };
       const ownerRun = runtime.runs.get(sent.runId)!;
       const ownerPrepared = await domains.prepare(ownerRun);
-      assert.equal(ownerPrepared.tools?.some((t) => t.name === RUN_SHELL_SPEC.name), true);
+      assert.equal(
+        ownerPrepared.tools?.some((t) => t.name === RUN_SHELL_SPEC.name),
+        true,
+      );
 
       const approvalLog: Data[] = [];
       const exec = makeFakeExecution(ownerRun, ownerPrepared, async (_kind, details) => {
@@ -175,19 +185,19 @@ describe('Desktop Batch 2: Shell AST guard, OS sandbox, session pre-authorizatio
       });
 
       // 1. First `cat hello.txt` prompts & remembers for session.
-      const res1 = await domains.callTool(exec, 'att-1', 'call-1', 'run_shell', { command: 'cat hello.txt' }) as Data;
+      const res1 = (await domains.callTool(exec, 'att-1', 'call-1', 'run_shell', { command: 'cat hello.txt' })) as Data;
       assert.equal(res1.ok, true);
       assert.equal(String(res1.stdout).trim(), 'hello tidehand');
       assert.equal(approvalLog.length, 1);
       assert.equal(approvalLog[0]!.sessionApprovalEligible, true);
 
       // 2. Second `cat hello.txt` in same session reuses session pre-authorization (0 extra prompts).
-      const res2 = await domains.callTool(exec, 'att-1', 'call-2', 'run_shell', { command: 'cat hello.txt' }) as Data;
+      const res2 = (await domains.callTool(exec, 'att-1', 'call-2', 'run_shell', { command: 'cat hello.txt' })) as Data;
       assert.equal(res2.ok, true);
       assert.equal(approvalLog.length, 1);
 
       // 3. Dangerous command MUST prompt every single time and MUST NOT be session-rememberable.
-      const res3 = await domains.callTool(exec, 'att-1', 'call-3', 'run_shell', { command: 'echo $(true)' }) as Data;
+      const res3 = (await domains.callTool(exec, 'att-1', 'call-3', 'run_shell', { command: 'echo $(true)' })) as Data;
       assert.equal(res3.ok, true);
       assert.equal(approvalLog.length, 2);
       assert.notEqual(approvalLog[1]!.sessionApprovalEligible, true);
@@ -201,22 +211,22 @@ describe('Desktop Batch 2: Shell AST guard, OS sandbox, session pre-authorizatio
         assert.equal(res1.sandboxed, true);
         assert.equal(res1.sandboxEngine, 'macos-seatbelt');
 
-        const writeIn = await domains.callTool(exec, 'att-1', 'call-5', 'run_shell', {
+        const writeIn = (await domains.callTool(exec, 'att-1', 'call-5', 'run_shell', {
           command: 'touch inside-ok.txt',
-        }) as Data;
+        })) as Data;
         assert.equal(writeIn.ok, true);
         assert.equal(readFileSync(join(ws, 'inside-ok.txt'), 'utf8'), '');
 
         // Writing outside workspace is blocked by Seatbelt kernel even if user approves.
-        const writeOut = await domains.callTool(exec, 'att-1', 'call-6', 'run_shell', {
+        const writeOut = (await domains.callTool(exec, 'att-1', 'call-6', 'run_shell', {
           command: `touch "${join(outside, 'escape.txt')}"`,
-        }) as Data;
+        })) as Data;
         assert.equal(writeOut.ok, false);
 
         // Reading host dataRoot secrets is blocked by Seatbelt kernel.
-        const readData = await domains.callTool(exec, 'att-1', 'call-7', 'run_shell', {
+        const readData = (await domains.callTool(exec, 'att-1', 'call-7', 'run_shell', {
           command: `cat "${join(dataRoot, 'secret.txt')}"`,
-        }) as Data;
+        })) as Data;
         assert.equal(readData.ok, false);
       } else {
         const plan = wrapWithProcessSandbox('/bin/sh', ['-c', 'echo hi'], { workspacePath: ws, platform: 'linux' });
@@ -296,17 +306,23 @@ describe('Desktop Batch 2: Shell AST guard, OS sandbox, session pre-authorizatio
       }) as { runId: string };
       const run = runtime.runs.get(sent.runId)!;
       const prepared = await domains.prepare(run);
-      assert.equal(prepared.tools?.some((t) => t.name === READ_IMAGE_SPEC.name), true);
+      assert.equal(
+        prepared.tools?.some((t) => t.name === READ_IMAGE_SPEC.name),
+        true,
+      );
 
       const exec = makeFakeExecution(run, prepared, async () => ({ decision: 'allow' }));
 
       // 1. Node fallback honors .gitignore and sensitive path blacklist.
       process.env.TIDEHAND_DISABLE_RG = '1';
-      const searchNode = await domains.callTool(exec, 'att-1', 'search-node', 'search_files', {
+      const searchNode = (await domains.callTool(exec, 'att-1', 'search-node', 'search_files', {
         query: 'NeedleInWorkspace',
-      }) as { engine: string; matches: Array<{ path: string }> };
+      })) as { engine: string; matches: Array<{ path: string }> };
       assert.equal(searchNode.engine, 'node');
-      assert.deepEqual(searchNode.matches.map((m) => m.path), ['src/app.ts']);
+      assert.deepEqual(
+        searchNode.matches.map((m) => m.path),
+        ['src/app.ts'],
+      );
 
       // 2. Simulated `rg` binary path verifies JSON parsing + sensitive path post-filtering.
       delete process.env.TIDEHAND_DISABLE_RG;
@@ -317,7 +333,11 @@ describe('Desktop Batch 2: Shell AST guard, OS sandbox, session pre-authorizatio
       });
       const rgLine2 = JSON.stringify({
         type: 'match',
-        data: { path: { text: join(ws, 'src', 'app.ts') }, line_number: 1, lines: { text: 'export const greeting = "NeedleInWorkspace";\n' } },
+        data: {
+          path: { text: join(ws, 'src', 'app.ts') },
+          line_number: 1,
+          lines: { text: 'export const greeting = "NeedleInWorkspace";\n' },
+        },
       });
       writeFileSync(
         fakeRg,
@@ -332,16 +352,19 @@ EOF
       chmodSync(fakeRg, 0o755);
       process.env.TIDEHAND_RG_PATH = fakeRg;
 
-      const searchRg = await domains.callTool(exec, 'att-1', 'search-rg', 'search_files', {
+      const searchRg = (await domains.callTool(exec, 'att-1', 'search-rg', 'search_files', {
         query: 'NeedleInWorkspace',
-      }) as { engine: string; matches: Array<{ path: string }> };
+      })) as { engine: string; matches: Array<{ path: string }> };
       assert.equal(searchRg.engine, 'rg');
-      assert.deepEqual(searchRg.matches.map((m) => m.path), ['src/app.ts']);
+      assert.deepEqual(
+        searchRg.matches.map((m) => m.path),
+        ['src/app.ts'],
+      );
 
       // 3. `read_image` extracts PNG dimensions, sha256, and dataUrl.
-      const img = await domains.callTool(exec, 'att-1', 'img-1', 'read_image', {
+      const img = (await domains.callTool(exec, 'att-1', 'img-1', 'read_image', {
         path: 'diagram.png',
-      }) as { mimeType: string; width: number; height: number; dataUrl: string };
+      })) as { mimeType: string; width: number; height: number; dataUrl: string };
       assert.equal(img.mimeType, 'image/png');
       assert.equal(img.width, 320);
       assert.equal(img.height, 180);
@@ -353,9 +376,9 @@ EOF
       assert.equal(pdfDirect.engine, 'builtin');
       assert.ok(pdfDirect.text.includes('TideHand Batch Two PDF Content'));
 
-      const pdfRes = await domains.callTool(exec, 'att-1', 'pdf-1', 'read_file', {
+      const pdfRes = (await domains.callTool(exec, 'att-1', 'pdf-1', 'read_file', {
         path: 'spec.pdf',
-      }) as { format: string; text: string; pageCount: number };
+      })) as { format: string; text: string; pageCount: number };
       assert.equal(pdfRes.format, 'pdf');
       assert.equal(pdfRes.pageCount, 1);
       assert.ok(pdfRes.text.includes('TideHand Batch Two PDF Content'));
@@ -406,38 +429,52 @@ EOF
     const fakeFetch: typeof fetch = (async (_url, init) => {
       const payload = JSON.parse(String(init?.body ?? '{}')) as { id?: number; method?: string; params?: Data };
       if (payload.method === 'initialize') {
-        return new Response(JSON.stringify({
-          jsonrpc: '2.0',
-          id: payload.id,
-          result: { protocolVersion: '2025-11-25', capabilities: { tools: {} } },
-        }), { status: 200, headers: { 'content-type': 'application/json' } });
+        return new Response(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id: payload.id,
+            result: { protocolVersion: '2025-11-25', capabilities: { tools: {} } },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
       }
       if (payload.method === 'notifications/initialized') {
         return new Response('', { status: 202 });
       }
       if (payload.method === 'tools/list') {
-        return new Response(JSON.stringify({
-          jsonrpc: '2.0',
-          id: payload.id,
-          result: { tools: serverTools },
-        }), { status: 200, headers: { 'content-type': 'application/json' } });
+        return new Response(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id: payload.id,
+            result: { tools: serverTools },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
       }
       if (payload.method === 'tools/call') {
         const callName = String(payload.params?.name ?? '');
         const callArgs = (payload.params?.arguments ?? {}) as Data;
         invokedCalls.push({ name: callName, args: callArgs });
-        return new Response(JSON.stringify({
-          jsonrpc: '2.0',
-          id: payload.id,
-          result: { content: [{ type: 'text', text: `ok:${callName}` }] },
-        }), { status: 200, headers: { 'content-type': 'application/json' } });
+        return new Response(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id: payload.id,
+            result: { content: [{ type: 'text', text: `ok:${callName}` }] },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
       }
       return new Response('not found', { status: 404 });
     }) as typeof fetch;
 
     let bots: ReturnType<typeof createBots>;
     const memory = createMemory(store, () => bots);
-    bots = createBots(store, runtime.runs, (botId) => memory.snapshot(botId), () => []);
+    bots = createBots(
+      store,
+      runtime.runs,
+      (botId) => memory.snapshot(botId),
+      () => [],
+    );
     const tasks = createFlows(store, runtime.runs);
     const calls = createCalls(store, runtime.runs, bots, tasks);
     const reviews = createReviews(store, runtime.runs, bots, memory);
@@ -448,17 +485,17 @@ EOF
     });
 
     try {
-      const saved = await mcp.handlers['tools.save']!({
+      const saved = (await mcp.handlers['tools.save']!({
         name: 'Linear Suite',
         transport: 'http',
         url: 'https://mcp.example.com/rpc',
         authKind: 'none',
-      }) as McpServerRecord;
+      })) as McpServerRecord;
 
-      const tested = await mcp.handlers['tools.testConnection']!({
+      const tested = (await mcp.handlers['tools.testConnection']!({
         serverId: saved.id,
         expectedVersion: saved.version,
-      }) as McpServerRecord;
+      })) as McpServerRecord;
 
       assert.equal(tested.tools.length, 15);
       const listEntry = tested.tools.find((t) => t.name === 'list_issues')!;
@@ -502,9 +539,9 @@ EOF
         return { decision: 'allow' };
       });
 
-      const searched = await tools.callTool(exec, 'att-1', 'mcp-search', TOOL_SEARCH_NAME, {
+      const searched = (await tools.callTool(exec, 'att-1', 'mcp-search', TOOL_SEARCH_NAME, {
         query: 'purge_repository',
-      }) as { tools: Array<{ name: string; approvalTier: string }> };
+      })) as { tools: Array<{ name: string; approvalTier: string }> };
       assert.equal(searched.tools[0]?.name, purgeEntry.qualifiedName);
       assert.equal(searched.tools[0]?.approvalTier, 'L3_destructive');
 
@@ -548,10 +585,11 @@ EOF
 
       const exec2 = makeFakeExecution(run2, prepared2, async () => ({ decision: 'allow' }));
       await assert.rejects(
-        () => tools.callTool(exec2, 'att-2', 'mcp-call-disabled', TOOL_CALL_NAME, {
-          name: purgeEntry.qualifiedName,
-          arguments: { repo: 'tidehand' },
-        }),
+        () =>
+          tools.callTool(exec2, 'att-2', 'mcp-call-disabled', TOOL_CALL_NAME, {
+            name: purgeEntry.qualifiedName,
+            arguments: { repo: 'tidehand' },
+          }),
         (err: unknown) => err instanceof HostError && err.code === 'TOOL_NOT_AVAILABLE',
       );
     } finally {

@@ -8,11 +8,7 @@ import {
 } from '../src/shared/build-info';
 import { resolveMainBuildCommit } from '../src/main/core/build-info';
 import { isValidRemoteMessage } from '@tidehand/remote-protocol';
-import {
-  createViteBuildDefines,
-  resolveBuildInfo,
-  resolveGitCommit,
-} from '../scripts/build-info.mjs';
+import { createViteBuildDefines, resolveBuildInfo, resolveGitCommit } from '../scripts/build-info.mjs';
 
 test('build-info.mjs normalizes full SHA, respects env priority, and falls back safely without git', () => {
   equal(
@@ -82,10 +78,7 @@ test('shared build-info formatters and main build commit resolver handle dev, pa
   );
   equal(formatVersionWithCommit({ appVersion: '0.1.0', gitCommit: 'unknown' }), 'v0.1.0');
 
-  equal(
-    resolveMainBuildCommit({ override: '1697e1a999', isPackaged: true, disableCache: true }),
-    '1697e1a',
-  );
+  equal(resolveMainBuildCommit({ override: '1697e1a999', isPackaged: true, disableCache: true }), '1697e1a');
   equal(
     resolveMainBuildCommit({
       isPackaged: true,

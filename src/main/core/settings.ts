@@ -88,9 +88,12 @@ export function createCoreSettings(
         summarize: stored?.notifications?.summarize ?? DEFAULT_DESKTOP_NOTIFICATIONS.summarize,
       },
       behavior: {
-        keepRunningInBackground: stored?.behavior?.keepRunningInBackground ?? DEFAULT_DESKTOP_BEHAVIOR.keepRunningInBackground,
-        preventSleepDuringRuns: stored?.behavior?.preventSleepDuringRuns ?? DEFAULT_DESKTOP_BEHAVIOR.preventSleepDuringRuns,
-        remoteChatContentEnabled: stored?.behavior?.remoteChatContentEnabled ?? DEFAULT_DESKTOP_BEHAVIOR.remoteChatContentEnabled,
+        keepRunningInBackground:
+          stored?.behavior?.keepRunningInBackground ?? DEFAULT_DESKTOP_BEHAVIOR.keepRunningInBackground,
+        preventSleepDuringRuns:
+          stored?.behavior?.preventSleepDuringRuns ?? DEFAULT_DESKTOP_BEHAVIOR.preventSleepDuringRuns,
+        remoteChatContentEnabled:
+          stored?.behavior?.remoteChatContentEnabled ?? DEFAULT_DESKTOP_BEHAVIOR.remoteChatContentEnabled,
       },
       sidebarPins: Array.isArray(stored?.sidebarPins) ? stored.sidebarPins : [],
       shortcuts: stored?.shortcuts && typeof stored.shortcuts === 'object' ? stored.shortcuts : {},
@@ -179,15 +182,18 @@ export function createCoreSettings(
     }
     const currentBehavior = getBehavior();
     const nextBehavior: DesktopBehavior = {
-      keepRunningInBackground: typeof patch.keepRunningInBackground === 'boolean'
-        ? patch.keepRunningInBackground
-        : currentBehavior.keepRunningInBackground,
-      preventSleepDuringRuns: typeof patch.preventSleepDuringRuns === 'boolean'
-        ? patch.preventSleepDuringRuns
-        : currentBehavior.preventSleepDuringRuns,
-      remoteChatContentEnabled: typeof patch.remoteChatContentEnabled === 'boolean'
-        ? patch.remoteChatContentEnabled
-        : (currentBehavior.remoteChatContentEnabled ?? false),
+      keepRunningInBackground:
+        typeof patch.keepRunningInBackground === 'boolean'
+          ? patch.keepRunningInBackground
+          : currentBehavior.keepRunningInBackground,
+      preventSleepDuringRuns:
+        typeof patch.preventSleepDuringRuns === 'boolean'
+          ? patch.preventSleepDuringRuns
+          : currentBehavior.preventSleepDuringRuns,
+      remoteChatContentEnabled:
+        typeof patch.remoteChatContentEnabled === 'boolean'
+          ? patch.remoteChatContentEnabled
+          : (currentBehavior.remoteChatContentEnabled ?? false),
     };
     store.put<Settings>('settings', {
       ...current,
@@ -207,28 +213,35 @@ export function createCoreSettings(
 
   const handlers: Handlers = {
     'settings.get': snapshot,
-    'settings.setLanguage': input => {
+    'settings.setLanguage': (input) => {
       const next = input.language;
       if (next !== 'en' && next !== 'zh-CN') throw new HostError('INVALID_INPUT');
       return applyLanguage(next, typeof input.expectedVersion === 'number' ? input.expectedVersion : undefined);
     },
-    'settings.updateNotifications': input => {
+    'settings.updateNotifications': (input) => {
       const current = get();
       if (input.expectedVersion !== current.version) throw new HostError('VERSION_CONFLICT');
       const notifications = input.notifications as Data | undefined;
-      if (!notifications || typeof notifications.approval !== 'boolean' ||
-          typeof notifications.completion !== 'boolean' || typeof notifications.failure !== 'boolean') {
+      if (
+        !notifications ||
+        typeof notifications.approval !== 'boolean' ||
+        typeof notifications.completion !== 'boolean' ||
+        typeof notifications.failure !== 'boolean'
+      ) {
         throw new HostError('INVALID_INPUT');
       }
-      return updateNotifications({
-        approval: notifications.approval,
-        completion: notifications.completion,
-        failure: notifications.failure,
-        sound: typeof notifications.sound === 'boolean' ? notifications.sound : undefined,
-        summarize: typeof notifications.summarize === 'boolean' ? notifications.summarize : undefined,
-      }, current.version);
+      return updateNotifications(
+        {
+          approval: notifications.approval,
+          completion: notifications.completion,
+          failure: notifications.failure,
+          sound: typeof notifications.sound === 'boolean' ? notifications.sound : undefined,
+          summarize: typeof notifications.summarize === 'boolean' ? notifications.summarize : undefined,
+        },
+        current.version,
+      );
     },
-    'settings.toggleSidebarPin': input => {
+    'settings.toggleSidebarPin': (input) => {
       const current = get();
       const kind = input.kind;
       const entityId = typeof input.id === 'string' ? input.id.trim() : '';
@@ -246,7 +259,7 @@ export function createCoreSettings(
       store.put<Settings>('settings', { ...current, version: current.version + 1, sidebarPins: pins });
       return snapshot();
     },
-    'settings.updateShortcuts': input => {
+    'settings.updateShortcuts': (input) => {
       const raw = input.shortcuts;
       if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new HostError('INVALID_INPUT');
       return updateShortcuts(
@@ -255,19 +268,22 @@ export function createCoreSettings(
         typeof input.expectedVersion === 'number' ? input.expectedVersion : undefined,
       );
     },
-    'settings.updateBehavior': input => {
+    'settings.updateBehavior': (input) => {
       const raw = input.behavior as Data | undefined;
       if (!raw || typeof raw !== 'object') throw new HostError('INVALID_INPUT');
       return updateBehavior(
         {
-          keepRunningInBackground: typeof raw.keepRunningInBackground === 'boolean' ? raw.keepRunningInBackground : undefined,
-          preventSleepDuringRuns: typeof raw.preventSleepDuringRuns === 'boolean' ? raw.preventSleepDuringRuns : undefined,
-          remoteChatContentEnabled: typeof raw.remoteChatContentEnabled === 'boolean' ? raw.remoteChatContentEnabled : undefined,
+          keepRunningInBackground:
+            typeof raw.keepRunningInBackground === 'boolean' ? raw.keepRunningInBackground : undefined,
+          preventSleepDuringRuns:
+            typeof raw.preventSleepDuringRuns === 'boolean' ? raw.preventSleepDuringRuns : undefined,
+          remoteChatContentEnabled:
+            typeof raw.remoteChatContentEnabled === 'boolean' ? raw.remoteChatContentEnabled : undefined,
         },
         typeof input.expectedVersion === 'number' ? input.expectedVersion : undefined,
       );
     },
-    'settings.setLaunchAtLogin': input => {
+    'settings.setLaunchAtLogin': (input) => {
       if (typeof input.enabled !== 'boolean') throw new HostError('INVALID_INPUT');
       if (!hooks.loginItem) return snapshot();
       hooks.loginItem.setEnabled(input.enabled);
@@ -287,12 +303,12 @@ export function createCoreSettings(
       const title = language === 'en' ? 'TideHand · Test Notification' : '搭把手 · 测试通知';
       const body =
         prefs.summarize !== false
-          ? (language === 'en'
+          ? language === 'en'
             ? 'Desktop notifications and detailed previews are working.'
-            : '桌面通知与详情摘要展示已正常工作。')
-          : (language === 'en'
+            : '桌面通知与详情摘要展示已正常工作。'
+          : language === 'en'
             ? 'Desktop notifications are working (summary previews are off).'
-            : '桌面通知已正常工作（当前已关闭详情摘要）。');
+            : '桌面通知已正常工作（当前已关闭详情摘要）。';
       let dispose: (() => void) | undefined;
       dispose = hooks.notify.show({
         title,
@@ -344,7 +360,10 @@ export function createCoreSettings(
     return 'inbox';
   }
 
-  function buildAttentionNotificationCopy(record: AttentionSummary, language: DesktopLanguage): {
+  function buildAttentionNotificationCopy(
+    record: AttentionSummary,
+    language: DesktopLanguage,
+  ): {
     title: string;
     summaryBody?: string;
     path: string;
@@ -372,20 +391,25 @@ export function createCoreSettings(
               : undefined;
     const isInput = record.kind === 'input';
     const actionTag =
-      language === 'en'
-        ? (isInput ? 'Input needed' : 'Approval needed')
-        : (isInput ? '等待输入' : '需要授权');
+      language === 'en' ? (isInput ? 'Input needed' : 'Approval needed') : isInput ? '等待输入' : '需要授权';
     const title = entityName
       ? `${entityName} · ${actionTag}`
-      : (language === 'en' ? `TideHand · ${actionTag}` : `搭把手 · ${actionTag}`);
+      : language === 'en'
+        ? `TideHand · ${actionTag}`
+        : `搭把手 · ${actionTag}`;
     const parts = [toolLabel, detailText].filter((v): v is string => Boolean(v));
-    const summaryBody = parts.length > 0
-      ? parts.join(': ')
-      : entityName
-        ? (language === 'en'
-          ? (isInput ? `${entityName} is waiting for your reply.` : `${entityName} is waiting for approval.`)
-          : (isInput ? `${entityName} 正在等待你的补充回复。` : `${entityName} 正在等待你的授权确认。`))
-        : undefined;
+    const summaryBody =
+      parts.length > 0
+        ? parts.join(': ')
+        : entityName
+          ? language === 'en'
+            ? isInput
+              ? `${entityName} is waiting for your reply.`
+              : `${entityName} is waiting for approval.`
+            : isInput
+              ? `${entityName} 正在等待你的补充回复。`
+              : `${entityName} 正在等待你的授权确认。`
+          : undefined;
     return { title, summaryBody, path: resolveAttentionPath(run) };
   }
 
@@ -406,12 +430,14 @@ export function createCoreSettings(
     const chinese = { approval: '有待处理事项', completion: '运行已完成', failure: '运行需要检查' };
     const baseBody = (language === 'en' ? english : chinese)[kind];
     const includeSummary = prefs.summarize !== false;
-    const cleanSummary = includeSummary && summaryBody
-      ? redactOutboundText(summaryBody).replace(/\s+/g, ' ').trim().slice(0, 140)
-      : '';
-    const title = includeSummary && customTitle
-      ? redactOutboundText(customTitle).slice(0, 80)
-      : (language === 'en' ? 'TideHand' : '搭把手');
+    const cleanSummary =
+      includeSummary && summaryBody ? redactOutboundText(summaryBody).replace(/\s+/g, ' ').trim().slice(0, 140) : '';
+    const title =
+      includeSummary && customTitle
+        ? redactOutboundText(customTitle).slice(0, 80)
+        : language === 'en'
+          ? 'TideHand'
+          : '搭把手';
     const body = cleanSummary || baseBody;
     let dispose: (() => void) | undefined;
     dispose = hooks.notify.show({
@@ -446,7 +472,10 @@ export function createCoreSettings(
     }
     for (const run of store.list<Run>('runs')) {
       const entityTable = run.request.executor.kind === 'flow' ? 'flows' : 'bots';
-      const entity = store.get<Item & { name?: string; notifyPolicy?: FlowNotifyPolicy }>(entityTable, run.request.executor.id);
+      const entity = store.get<Item & { name?: string; notifyPolicy?: FlowNotifyPolicy }>(
+        entityTable,
+        run.request.executor.id,
+      );
       const flowPolicy = run.request.executor.kind === 'flow' ? entity?.notifyPolicy : undefined;
       const decision = evaluateRunNotification(run, flowPolicy);
       if (!decision.deliver || !decision.kind) continue;
@@ -455,17 +484,22 @@ export function createCoreSettings(
       const errorText = typeof run.error === 'string' && run.error.trim() ? run.error.trim() : undefined;
       const statusLabel =
         decision.kind === 'failure'
-          ? (language === 'en' ? 'Run failed' : '运行失败')
-          : (language === 'en' ? 'Run finished' : '运行完成');
+          ? language === 'en'
+            ? 'Run failed'
+            : '运行失败'
+          : language === 'en'
+            ? 'Run finished'
+            : '运行完成';
       const customTitle = entityName ? `${entityName} · ${statusLabel}` : undefined;
       const summaryBody =
         decision.kind === 'failure'
-          ? (errorText
-            ? (language === 'en' ? `Error: ${errorText}` : `原因：${errorText}`)
-            : snippet || (language === 'en' ? 'Tap to inspect error details.' : '点击查看失败详情。'))
-          : (snippet || (entityName
-            ? (language === 'en' ? `${entityName} finished.` : `${entityName} 已完成运行。`)
-            : undefined));
+          ? errorText
+            ? language === 'en'
+              ? `Error: ${errorText}`
+              : `原因：${errorText}`
+            : snippet || (language === 'en' ? 'Tap to inspect error details.' : '点击查看失败详情。')
+          : snippet ||
+            (entityName ? (language === 'en' ? `${entityName} finished.` : `${entityName} 已完成运行。`) : undefined);
       const targetPath =
         run.request.executor.kind === 'bot' && run.request.target.sessionId
           ? `bots/${run.request.executor.id}/${run.request.target.sessionId}`

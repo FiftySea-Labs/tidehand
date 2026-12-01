@@ -414,12 +414,12 @@ test('AC-M17-4: rejects cleartext public relay URLs and flags older self-hosted 
   });
 
   try {
-    await assert.rejects(
-      async () => {
-        await service.handlers['remote.setRelayMode']!({ relayMode: 'custom', customRelayUrl: 'http://relay.example.com' });
-      },
-      /INVALID_RELAY_URL/,
-    );
+    await assert.rejects(async () => {
+      await service.handlers['remote.setRelayMode']!({
+        relayMode: 'custom',
+        customRelayUrl: 'http://relay.example.com',
+      });
+    }, /INVALID_RELAY_URL/);
     const probe = (await service.handlers['remote.probeRelay']!({ url: legacyRelay.url })) as {
       ok: boolean;
       upgradeRecommended: boolean;

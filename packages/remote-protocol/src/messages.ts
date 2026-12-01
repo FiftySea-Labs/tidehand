@@ -122,7 +122,9 @@ export function isValidPayloadValue(
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value && typeof value === 'object' && !Array.isArray(value) && Object.getPrototypeOf(value) === Object.prototype);
+  return Boolean(
+    value && typeof value === 'object' && !Array.isArray(value) && Object.getPrototypeOf(value) === Object.prototype,
+  );
 }
 
 function isShortId(value: unknown): value is string {
@@ -140,7 +142,8 @@ export function isValidRemoteMessage(raw: unknown): raw is RemoteMessage {
         raw.protocolVersion > 0 &&
         typeof raw.appVersion === 'string' &&
         raw.appVersion.length <= 64 &&
-        (raw.minHostVersion === undefined || (typeof raw.minHostVersion === 'string' && raw.minHostVersion.length <= 64)) &&
+        (raw.minHostVersion === undefined ||
+          (typeof raw.minHostVersion === 'string' && raw.minHostVersion.length <= 64)) &&
         typeof raw.allowlistHash === 'string' &&
         raw.allowlistHash.length <= 32 &&
         Array.isArray(raw.capabilities) &&
@@ -155,7 +158,8 @@ export function isValidRemoteMessage(raw: unknown): raw is RemoteMessage {
         typeof raw.hostName === 'string' &&
         typeof raw.hostVersion === 'string' &&
         (raw.hostCommit === undefined || (typeof raw.hostCommit === 'string' && raw.hostCommit.length <= 64)) &&
-        (raw.minClientVersion === undefined || (typeof raw.minClientVersion === 'string' && raw.minClientVersion.length <= 64)) &&
+        (raw.minClientVersion === undefined ||
+          (typeof raw.minClientVersion === 'string' && raw.minClientVersion.length <= 64)) &&
         typeof raw.allowlistHash === 'string' &&
         typeof raw.allowlistMatched === 'boolean' &&
         Array.isArray(raw.capabilities) &&
@@ -178,7 +182,8 @@ export function isValidRemoteMessage(raw: unknown): raw is RemoteMessage {
         raw.action.length > 0 &&
         raw.action.length <= 128 &&
         (raw.input === undefined || (isPlainRecord(raw.input) && isValidPayloadValue(raw.input))) &&
-        (raw.timeoutMs === undefined || (typeof raw.timeoutMs === 'number' && Number.isFinite(raw.timeoutMs) && raw.timeoutMs > 0))
+        (raw.timeoutMs === undefined ||
+          (typeof raw.timeoutMs === 'number' && Number.isFinite(raw.timeoutMs) && raw.timeoutMs > 0))
       );
     case 'rpc.result':
       if (!isShortId(raw.id) || typeof raw.ok !== 'boolean') return false;

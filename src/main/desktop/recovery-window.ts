@@ -76,9 +76,7 @@ export function buildRecoveryHtml(params: {
       )}</a>`
     : '';
 
-  const noticeBlock = params.notice
-    ? `<p class="notice">${escapeHtml(params.notice)}</p>`
-    : '';
+  const noticeBlock = params.notice ? `<p class="notice">${escapeHtml(params.notice)}</p>` : '';
 
   return `<!doctype html>
 <html lang="${zh ? 'zh-CN' : 'en'}">
@@ -162,10 +160,14 @@ export function buildStartupDiagnosticsZip(options: StartupRecoveryOptions): Uin
 
   if (existsSync(options.logsDir)) {
     const entries = readdirSync(options.logsDir)
-      .filter(name => name.endsWith('.ndjson') || name.endsWith('.log'))
-      .map(name => ({ name, path: join(options.logsDir, name) }))
-      .filter(item => {
-        try { return statSync(item.path).isFile(); } catch { return false; }
+      .filter((name) => name.endsWith('.ndjson') || name.endsWith('.log'))
+      .map((name) => ({ name, path: join(options.logsDir, name) }))
+      .filter((item) => {
+        try {
+          return statSync(item.path).isFile();
+        } catch {
+          return false;
+        }
       })
       .sort((a, b) => statSync(b.path).mtimeMs - statSync(a.path).mtimeMs)
       .slice(0, 4);

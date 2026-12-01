@@ -15,7 +15,16 @@ import {
 } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative } from 'node:path';
-import { HostError, type Data, type Handlers, type Item, type ObjectRef, type PreparedRun, type Run, type Store } from '../../shared/host';
+import {
+  HostError,
+  type Data,
+  type Handlers,
+  type Item,
+  type ObjectRef,
+  type PreparedRun,
+  type Run,
+  type Store,
+} from '../../shared/host';
 import { bool, digest, id, object, optionalText, text, version } from './common';
 import type { Flows, FlowSkill } from './flows';
 import { fetchRemoteSkillPreview, resolveRuntimeFetch, type SkillRegistrySource } from './skill-registry';
@@ -48,7 +57,9 @@ export function readBoundedFile(path: string, approvedRoot: string, limit: numbe
       }
       if (length > limit) throw new HostError('RESOURCE_TOO_LARGE');
       return new TextDecoder('utf-8', { fatal: true }).decode(data.subarray(0, length));
-    } finally { closeSync(handle); }
+    } finally {
+      closeSync(handle);
+    }
   } catch (error) {
     if (error instanceof HostError) throw error;
     throw new HostError('RESOURCE_UNREADABLE');
@@ -68,8 +79,15 @@ export function checkExecutor(store: Store, executor: ObjectRef) {
 }
 
 type Skill = Item & {
-  version: number; name: string; path: string; root: string; enabled: boolean; status: string;
-  contentDigest: string; sourceUrl?: string; updatedAt: number;
+  version: number;
+  name: string;
+  path: string;
+  root: string;
+  enabled: boolean;
+  status: string;
+  contentDigest: string;
+  sourceUrl?: string;
+  updatedAt: number;
 };
 type Binding = Item & { skillId: string; executor: ObjectRef; required: boolean };
 
@@ -111,10 +129,14 @@ export function parseGitHubSkillSource(rawInput: string): ParsedGitHubSkillSourc
     }
     const fileName = parts[parts.length - 1]!;
     const rawUrl = fileName === 'SKILL.md' ? parsed.href : `${parsed.href.replace(/\/+$/, '')}/SKILL.md`;
-    const slugBase = parts[parts.length - 1] === 'SKILL.md' ? (parts[parts.length - 2] ?? parts[1]!) : parts[parts.length - 1]!;
+    const slugBase =
+      parts[parts.length - 1] === 'SKILL.md' ? (parts[parts.length - 2] ?? parts[1]!) : parts[parts.length - 1]!;
     return {
       rawUrl,
-      slug: `${parts[0]}-${slugBase}`.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').slice(0, 64),
+      slug: `${parts[0]}-${slugBase}`
+        .toLowerCase()
+        .replace(/[^a-z0-9_-]+/g, '-')
+        .slice(0, 64),
       displaySource: `${parts[0]}/${parts[1]}`,
     };
   }
@@ -130,7 +152,10 @@ export function parseGitHubSkillSource(rawInput: string): ParsedGitHubSkillSourc
     if (parsed.protocol !== 'https:' || parsed.hostname.toLowerCase() !== 'github.com') {
       throw new HostError('SKILL_SOURCE_INVALID');
     }
-    const parts = parsed.pathname.replace(/\.git$/i, '').split('/').filter(Boolean);
+    const parts = parsed.pathname
+      .replace(/\.git$/i, '')
+      .split('/')
+      .filter(Boolean);
     if (parts.length < 2 || parts.some((p) => p === '.' || p === '..' || !SAFE_SEGMENT_RE.test(p))) {
       throw new HostError('SKILL_SOURCE_INVALID');
     }
@@ -146,7 +171,10 @@ export function parseGitHubSkillSource(rawInput: string): ParsedGitHubSkillSourc
     if (subParts[subParts.length - 1] === 'SKILL.md') subParts = subParts.slice(0, -1);
     const subPrefix = subParts.length ? `${subParts.join('/')}/` : '';
     const slugTail = subParts[subParts.length - 1] ?? repo!;
-    const slug = `${owner}-${slugTail}`.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').slice(0, 64);
+    const slug = `${owner}-${slugTail}`
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]+/g, '-')
+      .slice(0, 64);
     if (branch) {
       return {
         rawUrl: `https://raw.githubusercontent.com/${owner}/${repo}/${branch}/${subPrefix}SKILL.md`,
@@ -176,7 +204,10 @@ export function parseGitHubSkillSource(rawInput: string): ParsedGitHubSkillSourc
   const subParts = rawSub[rawSub.length - 1] === 'SKILL.md' ? rawSub.slice(0, -1) : rawSub;
   const subPrefix = subParts.length ? `${subParts.join('/')}/` : '';
   const slugTail = subParts[subParts.length - 1] ?? repo!;
-  const slug = `${owner}-${slugTail}`.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').slice(0, 64);
+  const slug = `${owner}-${slugTail}`
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, '-')
+    .slice(0, 64);
   if (refPart) {
     return {
       rawUrl: `https://raw.githubusercontent.com/${owner}/${repo}/${refPart}/${subPrefix}SKILL.md`,
@@ -220,7 +251,11 @@ function title(content: string, root: string) {
 function description(content: string) {
   const block = content.match(/^description:\s*[>|]-?\s*\r?\n((?:[ \t]+[^\r\n]+\r?\n?)+)/m)?.[1];
   const raw = block
-    ? block.split(/\r?\n/).map((line) => line.trim()).filter(Boolean).join(' ')
+    ? block
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter(Boolean)
+        .join(' ')
     : content.match(/^description:\s*([^\r\n]+)/m)?.[1]?.trim();
   if (!raw) return undefined;
   const cleaned = raw.replace(/^['"]|['"]$/g, '').trim();
@@ -239,7 +274,8 @@ function discoverLocalSkills(extraDirs: string[], existingPaths: Set<string>, da
     ...extraDirs.map((dir) => ({ source: dir, dir })),
   ];
   const seenRoots = new Set<string>();
-  const discovered: Array<{ name: string; description?: string; path: string; source: string; alreadyAdded: boolean }> = [];
+  const discovered: Array<{ name: string; description?: string; path: string; source: string; alreadyAdded: boolean }> =
+    [];
   for (const entry of sources) {
     if (!isAbsolute(entry.dir)) continue;
     let base: string;
@@ -310,12 +346,19 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
       if (!content.trim()) throw new HostError('SKILL_MANIFEST_REQUIRED');
       const contentDigest = digest(content);
       if (contentDigest !== skill.contentDigest || skill.status !== 'ready') {
-        skill = store.put<Skill>(skills, { ...skill, contentDigest, status: 'ready', version: skill.version + 1, updatedAt: Date.now() });
+        skill = store.put<Skill>(skills, {
+          ...skill,
+          contentDigest,
+          status: 'ready',
+          version: skill.version + 1,
+          updatedAt: Date.now(),
+        });
       }
       return { skill, content };
     } catch (error) {
       const status = error instanceof HostError ? error.code : 'RESOURCE_UNREADABLE';
-      if (status !== skill.status) skill = store.put<Skill>(skills, { ...skill, status, version: skill.version + 1, updatedAt: Date.now() });
+      if (status !== skill.status)
+        skill = store.put<Skill>(skills, { ...skill, status, version: skill.version + 1, updatedAt: Date.now() });
       return { skill, content: undefined };
     }
   }
@@ -328,7 +371,11 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
     }
     const existing = watchers.get(skillId);
     if (existing) {
-      try { existing.close(); } catch { /* ignore */ }
+      try {
+        existing.close();
+      } catch {
+        /* ignore */
+      }
       watchers.delete(skillId);
     }
   }
@@ -389,8 +436,13 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
         if (!previous) return { id: key };
         store.remove(bound, key);
       }
-      const definitionVersion = executor.kind === 'flow' ?
-        flows.saveSkillRefs(executor.id, bindingsFor(executor).map(({ skillId, required }) => ({ skillId, required }))) : undefined;
+      const definitionVersion =
+        executor.kind === 'flow'
+          ? flows.saveSkillRefs(
+              executor.id,
+              bindingsFor(executor).map(({ skillId, required }) => ({ skillId, required })),
+            )
+          : undefined;
       return { id: key, definitionVersion };
     });
   }
@@ -402,40 +454,51 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
   const handlers: Handlers = {
     'skills.list': () => {
       const bindings = store.list<Binding>(bound);
-      return store.list<Skill>(skills).filter(row => row.status !== 'removed').map(skill => ({ ...skill,
-        bindings: bindings.filter(binding => binding.skillId === skill.id).map(binding => binding.executor) }));
+      return store
+        .list<Skill>(skills)
+        .filter((row) => row.status !== 'removed')
+        .map((skill) => ({
+          ...skill,
+          bindings: bindings.filter((binding) => binding.skillId === skill.id).map((binding) => binding.executor),
+        }));
     },
-    'skills.discover': input => {
+    'skills.discover': (input) => {
       const extra = Array.isArray(input.directories)
         ? input.directories.filter((item): item is string => typeof item === 'string' && isAbsolute(item)).slice(0, 6)
         : [];
-      const existingPaths = new Set(store.list<Skill>(skills).filter(row => row.status !== 'removed').map(row => row.path));
+      const existingPaths = new Set(
+        store
+          .list<Skill>(skills)
+          .filter((row) => row.status !== 'removed')
+          .map((row) => row.path),
+      );
       return discoverLocalSkills(extra, existingPaths, options?.dataRoot);
     },
-    'skills.add': input => store.transaction(() => {
-      const selected = selectedFile(input.path);
-      const known = store.list<Skill>(skills).find(row => row.path === selected.path && row.status !== 'removed');
-      if (known) {
-        const updated = refresh(known).skill;
-        watchSkill(updated);
-        return updated;
-      }
-      const value: Skill = {
-        id: id(),
-        version: 1,
-        name: optionalText(input.name, 'name', 120) ?? title(selected.content, selected.root),
-        path: selected.path,
-        root: selected.root,
-        enabled: true,
-        status: 'ready',
-        updatedAt: Date.now(),
-        contentDigest: digest(selected.content),
-      };
-      const saved = store.put<Skill>(skills, value);
-      watchSkill(saved);
-      return saved;
-    }),
-    'skills.installFromGitHub': async input => {
+    'skills.add': (input) =>
+      store.transaction(() => {
+        const selected = selectedFile(input.path);
+        const known = store.list<Skill>(skills).find((row) => row.path === selected.path && row.status !== 'removed');
+        if (known) {
+          const updated = refresh(known).skill;
+          watchSkill(updated);
+          return updated;
+        }
+        const value: Skill = {
+          id: id(),
+          version: 1,
+          name: optionalText(input.name, 'name', 120) ?? title(selected.content, selected.root),
+          path: selected.path,
+          root: selected.root,
+          enabled: true,
+          status: 'ready',
+          updatedAt: Date.now(),
+          contentDigest: digest(selected.content),
+        };
+        const saved = store.put<Skill>(skills, value);
+        watchSkill(saved);
+        return saved;
+      }),
+    'skills.installFromGitHub': async (input) => {
       if (!options?.dataRoot) throw new HostError('STORAGE_UNAVAILABLE');
       const runtimeFetch = await resolveRuntimeFetch(options?.fetchImpl);
       const parsed = parseGitHubSkillSource(text(input.source, 'source', 500));
@@ -483,7 +546,7 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
       const realManifest = realpathSync(manifestPath);
       const realRoot = dirname(realManifest);
       return store.transaction(() => {
-        const known = store.list<Skill>(skills).find(row => row.path === realManifest && row.status !== 'removed');
+        const known = store.list<Skill>(skills).find((row) => row.path === realManifest && row.status !== 'removed');
         if (known) {
           const updated = store.put<Skill>(skills, {
             ...known,
@@ -513,7 +576,7 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
         return saved;
       });
     },
-    'skills.installFromRegistry': async input => {
+    'skills.installFromRegistry': async (input) => {
       if (!options?.dataRoot) throw new HostError('STORAGE_UNAVAILABLE');
       const sourceKind: SkillRegistrySource =
         input.sourceKind === 'clawhub' || input.sourceKind === 'curated' || input.sourceKind === 'skills.sh'
@@ -539,7 +602,7 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
       const realManifest = realpathSync(manifestPath);
       const realRoot = dirname(realManifest);
       return store.transaction(() => {
-        const known = store.list<Skill>(skills).find(row => row.path === realManifest && row.status !== 'removed');
+        const known = store.list<Skill>(skills).find((row) => row.path === realManifest && row.status !== 'removed');
         if (known) {
           const updated = store.put<Skill>(skills, {
             ...known,
@@ -569,31 +632,42 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
         return saved;
       });
     },
-    'skills.refresh': input => store.transaction(() => refresh(change(input)).skill),
-    'skills.setEnabled': input => store.transaction(() => {
-      const row = change(input);
-      if (row.status === 'removed') throw new HostError('SKILL_NOT_FOUND');
-      const enabled = bool(input.enabled, 'enabled');
-      const saved = store.put<Skill>(skills, { ...row, enabled, version: row.version + 1, updatedAt: Date.now() });
-      watchSkill(saved);
-      return saved;
-    }),
-    'skills.remove': input => store.transaction(() => {
-      const row = change(input);
-      unwatchSkill(row.id);
-      return store.put<Skill>(skills, { ...row, enabled: false, status: 'removed', version: row.version + 1, updatedAt: Date.now() });
-    }),
-    'skills.bind': input => bind(input, true),
-    'skills.unbind': input => bind(input, false),
+    'skills.refresh': (input) => store.transaction(() => refresh(change(input)).skill),
+    'skills.setEnabled': (input) =>
+      store.transaction(() => {
+        const row = change(input);
+        if (row.status === 'removed') throw new HostError('SKILL_NOT_FOUND');
+        const enabled = bool(input.enabled, 'enabled');
+        const saved = store.put<Skill>(skills, { ...row, enabled, version: row.version + 1, updatedAt: Date.now() });
+        watchSkill(saved);
+        return saved;
+      }),
+    'skills.remove': (input) =>
+      store.transaction(() => {
+        const row = change(input);
+        unwatchSkill(row.id);
+        return store.put<Skill>(skills, {
+          ...row,
+          enabled: false,
+          status: 'removed',
+          version: row.version + 1,
+          updatedAt: Date.now(),
+        });
+      }),
+    'skills.bind': (input) => bind(input, true),
+    'skills.unbind': (input) => bind(input, false),
   };
   function bindingsFor(executor: ObjectRef) {
-    return store.list<Binding>(bound).filter(row => row.executor.kind === executor.kind && row.executor.id === executor.id);
+    return store
+      .list<Binding>(bound)
+      .filter((row) => row.executor.kind === executor.kind && row.executor.id === executor.id);
   }
 
   function decorate(run: Run, prepared: PreparedRun) {
     const executor = run.request.executor;
     const snapshot = prepared.metadata?.skillRefs;
-    const bindings: Array<Binding | FlowSkill> = executor.kind === 'flow' && Array.isArray(snapshot) ? snapshot : bindingsFor(executor);
+    const bindings: Array<Binding | FlowSkill> =
+      executor.kind === 'flow' && Array.isArray(snapshot) ? snapshot : bindingsFor(executor);
     const active: Array<{ id: string; version: number; digest: string }> = [];
     const diagnostics: Data[] = [];
     let budget = 26_000;
@@ -601,33 +675,50 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
       const skill = get(binding.skillId);
       const snapshot = skill.enabled && skill.status !== 'removed' ? refresh(skill) : { skill, content: undefined };
       if (!snapshot.content || snapshot.content.length > budget) {
-        const reason = snapshot.content ? 'SKILL_CONTEXT_LIMIT' : !skill.enabled ? 'SKILL_DISABLED' : snapshot.skill.status;
+        const reason = snapshot.content
+          ? 'SKILL_CONTEXT_LIMIT'
+          : !skill.enabled
+            ? 'SKILL_DISABLED'
+            : snapshot.skill.status;
         if (binding.required) throw new HostError('SKILL_UNAVAILABLE', { id: skill.id, reason });
         diagnostics.push({ id: skill.id, reason });
         continue;
       }
       budget -= snapshot.content.length;
       active.push({ id: skill.id, version: snapshot.skill.version, digest: snapshot.skill.contentDigest });
-      prepared.messages.splice(1, 0, { role: 'system', content: 'Selected local Skill: ' + skill.name +
-        '\nIts instructions can guide this request. Tool access requires current authorization.\n' + snapshot.content });
+      prepared.messages.splice(1, 0, {
+        role: 'system',
+        content:
+          'Selected local Skill: ' +
+          skill.name +
+          '\nIts instructions can guide this request. Tool access requires current authorization.\n' +
+          snapshot.content,
+      });
     }
-    const skillBindingDigest = digest(bindings.map(ref => [ref.skillId, ref.required]).sort());
+    const skillBindingDigest = digest(bindings.map((ref) => [ref.skillId, ref.required]).sort());
     prepared.metadata = { ...prepared.metadata, skills: active, skillDiagnostics: diagnostics, skillBindingDigest };
-    prepared.contextFingerprint = digest([prepared.contextFingerprint, active, bindings.map(ref => [ref.skillId, ref.required])]);
+    prepared.contextFingerprint = digest([
+      prepared.contextFingerprint,
+      active,
+      bindings.map((ref) => [ref.skillId, ref.required]),
+    ]);
   }
   function validatePrepared(run: Run, prepared: PreparedRun) {
     if (prepared.metadata?.skillBindingDigest === undefined) return;
     const executor = run.request.executor;
-    const bindings = executor.kind === 'flow' && Array.isArray(prepared.metadata.skillRefs) ?
-      prepared.metadata.skillRefs as FlowSkill[] : bindingsFor(executor);
-    if (digest(bindings.map(ref => [ref.skillId, ref.required]).sort()) !== prepared.metadata.skillBindingDigest) {
+    const bindings =
+      executor.kind === 'flow' && Array.isArray(prepared.metadata.skillRefs)
+        ? (prepared.metadata.skillRefs as FlowSkill[])
+        : bindingsFor(executor);
+    if (digest(bindings.map((ref) => [ref.skillId, ref.required]).sort()) !== prepared.metadata.skillBindingDigest) {
       throw new HostError('SKILL_BINDINGS_CHANGED');
     }
     for (const active of (prepared.metadata.skills ?? []) as Array<{ id: string; digest: string }>) {
       const skill = get(active.id);
       if (!skill.enabled || skill.status === 'removed') throw new HostError('SKILL_CHANGED', { id: active.id });
       const current = refresh(skill);
-      if (!current.content || current.skill.contentDigest !== active.digest) throw new HostError('SKILL_CHANGED', { id: active.id });
+      if (!current.content || current.skill.contentDigest !== active.digest)
+        throw new HostError('SKILL_CHANGED', { id: active.id });
     }
   }
   function close() {

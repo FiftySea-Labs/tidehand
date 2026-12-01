@@ -88,12 +88,14 @@ export function MessageItem(props: {
           type="button"
           class="compaction-marker-btn"
           aria-expanded={showCompactionSummary() ? 'true' : 'false'}
-          onClick={() => setShowCompactionSummary(v => !v)}
+          onClick={() => setShowCompactionSummary((v) => !v)}
         >
           <Icon name="layers" />
           <span>
             {comp?.auto ? tr('Auto-compacted context', '已自动压缩上下文') : tr('Context compacted', '已压缩上下文')}
-            <Show when={comp}>{(c) => ` · ${formatCompactTokens(c().beforeTokens)} → ${formatCompactTokens(c().afterTokens)}`}</Show>
+            <Show when={comp}>
+              {(c) => ` · ${formatCompactTokens(c().beforeTokens)} → ${formatCompactTokens(c().afterTokens)}`}
+            </Show>
           </span>
           <Icon name={showCompactionSummary() ? 'up' : 'down'} />
         </button>
@@ -112,79 +114,123 @@ export function MessageItem(props: {
         data-message-id={props.message.id}
         class={['message-user-row', { 'is-search-hit': props.searchHit, 'is-search-active': props.searchActive }]}
       >
-        <Show when={editing()} fallback={
-          <>
-            <div class="message-user">
-              <span class="sr-only">{t('user')}</span>
-              <Show when={props.message.steered}>
-                <span class="message-steered-tag">{tr('Steered', '运行中插话')}</span>
-              </Show>
-              <Show when={props.message.replyPreview}>{(quote) => (
-                <div class="message-quote-ref">
-                  <Icon name="chat" />
-                  <span>{quote()}</span>
-                </div>
-              )}</Show>
-              <p class="live-wrap">{props.message.text}</p>
-              <Show when={props.message.attachments?.length}>
-                <div class="message-attachments">
-                  <For each={props.message.attachments}>{(att) => (
-                    <button type="button" class="attachment-chip" onClick={() => props.onPreviewAttachment(att)}>
-                      <Icon name={att.kind === 'image' ? 'eye' : 'file'} />
-                      <span class="attachment-chip-name">{att.name}</span>
-                      <small class="muted">{formatBytes(att.bytes)}</small>
-                    </button>
-                  )}</For>
-                </div>
-              </Show>
-            </div>
-            <div class="message-actions message-actions-user">
-              <button type="button" class="msg-action-btn" title={tr('Copy', '复制')} onClick={() => void copyMessage()}>
-                <Icon name={copied() ? 'check' : 'copy'} />
-              </button>
-              <button type="button" class="msg-action-btn" title={tr('Reply', '引用回复')} onClick={() => props.onReply(props.message)}>
-                <Icon name="chat" />
-              </button>
-              <Show when={props.onSideQuestion}>
-                <button type="button" class="msg-action-btn" title={tr('Side question about this', '侧问此段')} onClick={() => props.onSideQuestion?.(props.message.text.slice(0, 1200))}>
-                  <Icon name="help" />
-                </button>
-              </Show>
-              <Show when={!props.archived}>
-                <button type="button" class="msg-action-btn" title={tr('Fork from here', '从此处分叉')} onClick={() => props.onFork(props.message)}>
-                  <Icon name="layers" />
-                </button>
-              </Show>
-              <Show when={!props.busy && !props.archived && props.onRewind}>
-                <button type="button" class="msg-action-btn" title={tr('Rewind to here', '回退到此处（Rewind）')} onClick={() => props.onRewind?.(props.message)}>
-                  <Icon name="history" />
-                </button>
-              </Show>
-              <Show when={!props.busy && !props.archived}>
+        <Show
+          when={editing()}
+          fallback={
+            <>
+              <div class="message-user">
+                <span class="sr-only">{t('user')}</span>
+                <Show when={props.message.steered}>
+                  <span class="message-steered-tag">{tr('Steered', '运行中插话')}</span>
+                </Show>
+                <Show when={props.message.replyPreview}>
+                  {(quote) => (
+                    <div class="message-quote-ref">
+                      <Icon name="chat" />
+                      <span>{quote()}</span>
+                    </div>
+                  )}
+                </Show>
+                <p class="live-wrap">{props.message.text}</p>
+                <Show when={props.message.attachments?.length}>
+                  <div class="message-attachments">
+                    <For each={props.message.attachments}>
+                      {(att) => (
+                        <button type="button" class="attachment-chip" onClick={() => props.onPreviewAttachment(att)}>
+                          <Icon name={att.kind === 'image' ? 'eye' : 'file'} />
+                          <span class="attachment-chip-name">{att.name}</span>
+                          <small class="muted">{formatBytes(att.bytes)}</small>
+                        </button>
+                      )}
+                    </For>
+                  </div>
+                </Show>
+              </div>
+              <div class="message-actions message-actions-user">
                 <button
                   type="button"
                   class="msg-action-btn"
-                  title={props.isLastUser ? tr('Edit and resend', '编辑并重发') : tr('Edit earlier message & resend', '编辑此历史消息并重发')}
-                  onClick={startEdit}
+                  title={tr('Copy', '复制')}
+                  onClick={() => void copyMessage()}
                 >
-                  <Icon name="edit" />
+                  <Icon name={copied() ? 'check' : 'copy'} />
                 </button>
-              </Show>
-              <Show when={!props.busy && !props.archived}>
-                <button type="button" class="msg-action-btn danger" title={tr('Delete message', '删除消息')} onClick={() => props.onDelete(props.message)}>
-                  <Icon name="trash" />
+                <button
+                  type="button"
+                  class="msg-action-btn"
+                  title={tr('Reply', '引用回复')}
+                  onClick={() => props.onReply(props.message)}
+                >
+                  <Icon name="chat" />
                 </button>
-              </Show>
-            </div>
-          </>
-        }>
+                <Show when={props.onSideQuestion}>
+                  <button
+                    type="button"
+                    class="msg-action-btn"
+                    title={tr('Side question about this', '侧问此段')}
+                    onClick={() => props.onSideQuestion?.(props.message.text.slice(0, 1200))}
+                  >
+                    <Icon name="help" />
+                  </button>
+                </Show>
+                <Show when={!props.archived}>
+                  <button
+                    type="button"
+                    class="msg-action-btn"
+                    title={tr('Fork from here', '从此处分叉')}
+                    onClick={() => props.onFork(props.message)}
+                  >
+                    <Icon name="layers" />
+                  </button>
+                </Show>
+                <Show when={!props.busy && !props.archived && props.onRewind}>
+                  <button
+                    type="button"
+                    class="msg-action-btn"
+                    title={tr('Rewind to here', '回退到此处（Rewind）')}
+                    onClick={() => props.onRewind?.(props.message)}
+                  >
+                    <Icon name="history" />
+                  </button>
+                </Show>
+                <Show when={!props.busy && !props.archived}>
+                  <button
+                    type="button"
+                    class="msg-action-btn"
+                    title={
+                      props.isLastUser
+                        ? tr('Edit and resend', '编辑并重发')
+                        : tr('Edit earlier message & resend', '编辑此历史消息并重发')
+                    }
+                    onClick={startEdit}
+                  >
+                    <Icon name="edit" />
+                  </button>
+                </Show>
+                <Show when={!props.busy && !props.archived}>
+                  <button
+                    type="button"
+                    class="msg-action-btn danger"
+                    title={tr('Delete message', '删除消息')}
+                    onClick={() => props.onDelete(props.message)}
+                  >
+                    <Icon name="trash" />
+                  </button>
+                </Show>
+              </div>
+            </>
+          }
+        >
           <form class="message-edit-form" onSubmit={submitEdit}>
             <textarea
               rows={3}
               value={editText()}
               onInput={(e) => setEditText(e.currentTarget.value)}
               onKeyDown={(e) => {
-                if (e.key === 'Escape') { e.preventDefault(); setEditing(false); }
+                if (e.key === 'Escape') {
+                  e.preventDefault();
+                  setEditing(false);
+                }
                 if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) submitEdit(e);
               }}
             />
@@ -228,55 +274,53 @@ export function MessageItem(props: {
         </Show>
         <Show when={props.message.attachments?.length}>
           <div class="message-attachments">
-            <For each={props.message.attachments}>{(att) => (
-              <button type="button" class="attachment-chip" onClick={() => props.onPreviewAttachment(att)}>
-                <Icon name={att.kind === 'image' ? 'eye' : 'file'} />
-                <span class="attachment-chip-name">{att.name}</span>
-                <small class="muted">{formatBytes(att.bytes)}</small>
-              </button>
-            )}</For>
+            <For each={props.message.attachments}>
+              {(att) => (
+                <button type="button" class="attachment-chip" onClick={() => props.onPreviewAttachment(att)}>
+                  <Icon name={att.kind === 'image' ? 'eye' : 'file'} />
+                  <span class="attachment-chip-name">{att.name}</span>
+                  <small class="muted">{formatBytes(att.bytes)}</small>
+                </button>
+              )}
+            </For>
           </div>
         </Show>
         <Show when={uiBlocks().length > 0}>
           <div class="message-ui-blocks">
-            <For each={uiBlocks()}>{(block) => (
-              block.kind === 'mcp_app'
-                ? (
+            <For each={uiBlocks()}>
+              {(block) =>
+                block.kind === 'mcp_app' ? (
                   <McpAppFrame
                     botId={props.bot.id}
                     sessionId={props.sessionId}
                     block={block}
                     onUserMessage={props.onMcpAppMessage}
                   />
+                ) : block.kind === 'html_artifact' ? (
+                  <HtmlArtifactFrame
+                    title={block.title}
+                    html={block.html}
+                    initialHeight={block.height}
+                    defaultView="preview"
+                    onSendMessage={props.onMcpAppMessage}
+                    onInsertDraft={props.onInsertDraft}
+                    onNotice={props.onNotice}
+                  />
+                ) : block.kind === 'image_generation' ? (
+                  <ImageGenerationBlock
+                    block={block}
+                    botId={props.bot.id}
+                    onPreviewAttachment={props.onPreviewAttachment}
+                  />
+                ) : (
+                  <A2uiCard
+                    block={block}
+                    disabled={props.archived || props.busy}
+                    onAction={(act, summary, blockId) => props.onA2uiAction?.(props.message.id, act, summary, blockId)}
+                  />
                 )
-                : block.kind === 'html_artifact'
-                  ? (
-                    <HtmlArtifactFrame
-                      title={block.title}
-                      html={block.html}
-                      initialHeight={block.height}
-                      defaultView="preview"
-                      onSendMessage={props.onMcpAppMessage}
-                      onInsertDraft={props.onInsertDraft}
-                      onNotice={props.onNotice}
-                    />
-                  )
-                  : block.kind === 'image_generation'
-                    ? (
-                      <ImageGenerationBlock
-                        block={block}
-                        botId={props.bot.id}
-                        onPreviewAttachment={props.onPreviewAttachment}
-                      />
-                    )
-                    : (
-                      <A2uiCard
-                        block={block}
-                        disabled={props.archived || props.busy}
-                        onAction={(act, summary, blockId) => props.onA2uiAction?.(props.message.id, act, summary, blockId)}
-                      />
-                    )
-            )}</For>
+              }
+            </For>
           </div>
         </Show>
         <Show when={props.turnChangeSet && props.sessionId && props.onInspectDiff}>
@@ -289,10 +333,7 @@ export function MessageItem(props: {
           />
         </Show>
         <Show when={(props.controlActions?.length ?? 0) > 0}>
-          <AppliedActionList
-            actions={props.controlActions ?? []}
-            disabled={props.busy || props.archived}
-          />
+          <AppliedActionList actions={props.controlActions ?? []} disabled={props.busy || props.archived} />
         </Show>
         <div class="message-actions message-actions-bot">
           <button type="button" class="msg-action-btn" title={tr('Copy', '复制')} onClick={() => void copyMessage()}>
@@ -302,36 +343,67 @@ export function MessageItem(props: {
             <button
               type="button"
               class="msg-action-btn"
-              title={useSpeakingMessageId()() === props.message.id ? tr('Stop reading aloud', '停止朗读') : tr('Read aloud', '朗读回复')}
+              title={
+                useSpeakingMessageId()() === props.message.id
+                  ? tr('Stop reading aloud', '停止朗读')
+                  : tr('Read aloud', '朗读回复')
+              }
               aria-pressed={useSpeakingMessageId()() === props.message.id ? 'true' : 'false'}
               onClick={() => toggleSpeakMessage(props.message.id, props.message.text)}
             >
               <Icon name={useSpeakingMessageId()() === props.message.id ? 'close' : 'play'} />
             </button>
           </Show>
-          <button type="button" class="msg-action-btn" title={tr('Reply', '引用回复')} onClick={() => props.onReply(props.message)}>
+          <button
+            type="button"
+            class="msg-action-btn"
+            title={tr('Reply', '引用回复')}
+            onClick={() => props.onReply(props.message)}
+          >
             <Icon name="chat" />
           </button>
           <Show when={props.onSideQuestion}>
-            <button type="button" class="msg-action-btn" title={tr('Side question about this', '侧问此段')} onClick={() => props.onSideQuestion?.(props.message.text.slice(0, 1200))}>
+            <button
+              type="button"
+              class="msg-action-btn"
+              title={tr('Side question about this', '侧问此段')}
+              onClick={() => props.onSideQuestion?.(props.message.text.slice(0, 1200))}
+            >
               <Icon name="help" />
             </button>
           </Show>
           <Show when={!props.archived}>
-            <button type="button" class="msg-action-btn" title={tr('Fork from here', '从此处分叉')} onClick={() => props.onFork(props.message)}>
+            <button
+              type="button"
+              class="msg-action-btn"
+              title={tr('Fork from here', '从此处分叉')}
+              onClick={() => props.onFork(props.message)}
+            >
               <Icon name="layers" />
             </button>
           </Show>
           <Show when={props.message.runId && !props.busy && !props.archived}>
-            <button type="button" class="msg-action-btn" title={tr('Retry', '重试生成')} onClick={() => props.onRetry(props.message.runId!)}>
+            <button
+              type="button"
+              class="msg-action-btn"
+              title={tr('Retry', '重试生成')}
+              onClick={() => props.onRetry(props.message.runId!)}
+            >
               <Icon name="refresh" />
             </button>
           </Show>
           <Show when={props.message.runId}>
-            <a class="message-meta-link" href={href(`runs/${props.message.runId}`)}>{t('runDetails')}</a>
+            <a class="message-meta-link" href={href(`runs/${props.message.runId}`)}>
+              {t('runDetails')}
+            </a>
           </Show>
           <Show when={!props.busy && !props.archived}>
-            <button type="button" class="msg-action-btn danger" title={tr('Delete message', '删除消息')} onClick={() => props.onDelete(props.message)}>
+            <button
+              type="button"
+              class="msg-action-btn danger"
+              title={tr('Delete message', '删除消息')}
+              onClick={() => props.onDelete(props.message)}
+            >
               <Icon name="trash" />
             </button>
           </Show>

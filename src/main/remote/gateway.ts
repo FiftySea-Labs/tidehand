@@ -203,7 +203,7 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
     const ids = new Set<string>();
     if (typeof obj.runId === 'string' && obj.runId.trim()) ids.add(obj.runId.trim());
     if (obj.run && typeof obj.run === 'object' && typeof (obj.run as { id?: unknown }).id === 'string') {
-      const id = ((obj.run as { id: string }).id).trim();
+      const id = (obj.run as { id: string }).id.trim();
       if (id) ids.add(id);
     }
     if ((action === 'flows.start' || action === 'flows.rerun') && typeof obj.id === 'string' && obj.id.trim()) {
@@ -212,7 +212,7 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
     if (Array.isArray(obj.runs)) {
       for (const entry of obj.runs) {
         if (entry && typeof entry === 'object' && typeof (entry as { id?: unknown }).id === 'string') {
-          const id = ((entry as { id: string }).id).trim();
+          const id = (entry as { id: string }).id.trim();
           if (id) ids.add(id);
         }
       }
@@ -245,7 +245,8 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
         typeof input.limit === 'number' && Number.isFinite(input.limit)
           ? Math.max(1, Math.min(200, Math.floor(input.limit)))
           : 50;
-      const requestedSessionId = typeof input.sessionId === 'string' && input.sessionId.trim() ? input.sessionId.trim() : undefined;
+      const requestedSessionId =
+        typeof input.sessionId === 'string' && input.sessionId.trim() ? input.sessionId.trim() : undefined;
 
       const sessionsRes = await deps.invokeHostAction('conversations.list', { botId }).catch(() => ({
         ok: false as const,
@@ -256,15 +257,19 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
       const sessions = Array.isArray(scopedSessions) ? scopedSessions : [];
       const accessibleIds = new Set(
         sessions
-          .map((item) => (item && typeof item === 'object' && typeof (item as { id?: unknown }).id === 'string' ? (item as { id: string }).id : ''))
+          .map((item) =>
+            item && typeof item === 'object' && typeof (item as { id?: unknown }).id === 'string'
+              ? (item as { id: string }).id
+              : '',
+          )
           .filter(Boolean),
       );
       const activeSessionId =
         requestedSessionId && accessibleIds.has(requestedSessionId)
           ? requestedSessionId
-          : (sessions[0] && typeof sessions[0] === 'object' && typeof (sessions[0] as { id?: unknown }).id === 'string'
-              ? (sessions[0] as { id: string }).id
-              : null);
+          : sessions[0] && typeof sessions[0] === 'object' && typeof (sessions[0] as { id?: unknown }).id === 'string'
+            ? (sessions[0] as { id: string }).id
+            : null;
 
       const [pageRes, runsRes, turnChangesRes, controlActionsRes] = await Promise.all([
         activeSessionId
@@ -301,11 +306,21 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
         : [];
       const scopedTurnChanges =
         activeSessionId && turnChangesRes.ok
-          ? aclEnforcer.filterRpcResult(policy, 'turnChanges.list', { botId, sessionId: activeSessionId }, turnChangesRes.value)
+          ? aclEnforcer.filterRpcResult(
+              policy,
+              'turnChanges.list',
+              { botId, sessionId: activeSessionId },
+              turnChangesRes.value,
+            )
           : [];
       const scopedControlActions =
         activeSessionId && controlActionsRes.ok
-          ? aclEnforcer.filterRpcResult(policy, 'controlActions.list', { botId, sessionId: activeSessionId }, controlActionsRes.value)
+          ? aclEnforcer.filterRpcResult(
+              policy,
+              'controlActions.list',
+              { botId, sessionId: activeSessionId },
+              controlActionsRes.value,
+            )
           : [];
       const rawPage = pageRes.ok ? pageRes.value : null;
       const projectedPageForEtag = rawPage ? projectRemoteResult('conversations.page', rawPage) : null;
@@ -354,27 +369,48 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
       const caps = device.capabilities ?? negotiatedCapabilities(device.deviceId);
       const includeBotGroups = caps.has('bot-groups-v1');
       const includeGroupChats = caps.has('group-chat-v1');
-      const [botsRes, flowsRes, schedulesRes, attRes, botGroupsRes, sidebarPrefsRes, groupChatsRes] = await Promise.all([
-        deps.invokeHostAction('bots.list', {}).catch(() => ({ ok: false as const, error: { code: 'APPLICATION_ERROR' } })),
-        deps.invokeHostAction('flows.list', {}).catch(() => ({ ok: false as const, error: { code: 'APPLICATION_ERROR' } })),
-        deps.invokeHostAction('schedules.list', {}).catch(() => ({ ok: false as const, error: { code: 'APPLICATION_ERROR' } })),
-        deps.invokeHostAction('attention.list', {}).catch(() => ({ ok: false as const, error: { code: 'APPLICATION_ERROR' } })),
-        includeBotGroups
-          ? deps.invokeHostAction('botGroups.list', {}).catch(() => ({ ok: false as const, error: { code: 'APPLICATION_ERROR' } }))
-          : Promise.resolve({ ok: false as const, error: { code: 'SKIPPED' } }),
-        includeBotGroups
-          ? deps.invokeHostAction('sidebarPrefs.get', { origin: buildAuthoritativeOrigin(device, policy) }).catch(() => ({ ok: false as const, error: { code: 'APPLICATION_ERROR' } }))
-          : Promise.resolve({ ok: false as const, error: { code: 'SKIPPED' } }),
-        includeGroupChats
-          ? deps.invokeHostAction('groupChats.list', {}).catch(() => ({ ok: false as const, error: { code: 'APPLICATION_ERROR' } }))
-          : Promise.resolve({ ok: false as const, error: { code: 'SKIPPED' } }),
-      ]);
+      const [botsRes, flowsRes, schedulesRes, attRes, botGroupsRes, sidebarPrefsRes, groupChatsRes] = await Promise.all(
+        [
+          deps
+            .invokeHostAction('bots.list', {})
+            .catch(() => ({ ok: false as const, error: { code: 'APPLICATION_ERROR' } })),
+          deps
+            .invokeHostAction('flows.list', {})
+            .catch(() => ({ ok: false as const, error: { code: 'APPLICATION_ERROR' } })),
+          deps
+            .invokeHostAction('schedules.list', {})
+            .catch(() => ({ ok: false as const, error: { code: 'APPLICATION_ERROR' } })),
+          deps
+            .invokeHostAction('attention.list', {})
+            .catch(() => ({ ok: false as const, error: { code: 'APPLICATION_ERROR' } })),
+          includeBotGroups
+            ? deps
+                .invokeHostAction('botGroups.list', {})
+                .catch(() => ({ ok: false as const, error: { code: 'APPLICATION_ERROR' } }))
+            : Promise.resolve({ ok: false as const, error: { code: 'SKIPPED' } }),
+          includeBotGroups
+            ? deps
+                .invokeHostAction('sidebarPrefs.get', { origin: buildAuthoritativeOrigin(device, policy) })
+                .catch(() => ({ ok: false as const, error: { code: 'APPLICATION_ERROR' } }))
+            : Promise.resolve({ ok: false as const, error: { code: 'SKIPPED' } }),
+          includeGroupChats
+            ? deps
+                .invokeHostAction('groupChats.list', {})
+                .catch(() => ({ ok: false as const, error: { code: 'APPLICATION_ERROR' } }))
+            : Promise.resolve({ ok: false as const, error: { code: 'SKIPPED' } }),
+        ],
+      );
       const scopeAndProject = (act: string, res: HostResponse) => {
         if (!res.ok) return [];
         const scoped = aclEnforcer.filterRpcResult(policy, act, {}, res.value);
         const projected = projectRemoteResult(act, scoped);
         if (Array.isArray(projected)) return projected;
-        if (act === 'schedules.list' && projected && typeof projected === 'object' && Array.isArray((projected as { rules?: unknown }).rules)) {
+        if (
+          act === 'schedules.list' &&
+          projected &&
+          typeof projected === 'object' &&
+          Array.isArray((projected as { rules?: unknown }).rules)
+        ) {
           return (projected as { rules: unknown[] }).rules;
         }
         return [];
@@ -390,13 +426,19 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
           flows: scopeAndProject('flows.list', flowsRes),
           schedules: scopeAndProject('schedules.list', schedulesRes),
           attentions: scopeAndProject('attention.list', attRes),
-          ...(includeBotGroups ? {
-            botGroups: scopeAndProject('botGroups.list', botGroupsRes),
-            ...(sidebarPrefsRes.ok ? { sidebarPrefs: projectRemoteResult('sidebarPrefs.get', sidebarPrefsRes.value) } : {}),
-          } : {}),
-          ...(includeGroupChats ? {
-            groupChats: scopeAndProject('groupChats.list', groupChatsRes),
-          } : {}),
+          ...(includeBotGroups
+            ? {
+                botGroups: scopeAndProject('botGroups.list', botGroupsRes),
+                ...(sidebarPrefsRes.ok
+                  ? { sidebarPrefs: projectRemoteResult('sidebarPrefs.get', sidebarPrefsRes.value) }
+                  : {}),
+              }
+            : {}),
+          ...(includeGroupChats
+            ? {
+                groupChats: scopeAndProject('groupChats.list', groupChatsRes),
+              }
+            : {}),
         },
       };
     }
@@ -404,17 +446,19 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
     if (action === 'remote.botSelectModel') {
       const botId = typeof input.botId === 'string' ? input.botId.trim() : '';
       if (!botId) return { ok: false, error: { code: 'INVALID_INPUT' } };
-      const existing = deps.store.get<Item & {
-        name: string;
-        role: string;
-        summary?: string;
-        avatarColor?: string;
-        workspacePath?: string;
-        permissionPolicy?: string;
-        autoCompactThreshold?: number;
-        starterPrompts?: string[];
-        version: number;
-      }>('bots', botId);
+      const existing = deps.store.get<
+        Item & {
+          name: string;
+          role: string;
+          summary?: string;
+          avatarColor?: string;
+          workspacePath?: string;
+          permissionPolicy?: string;
+          autoCompactThreshold?: number;
+          starterPrompts?: string[];
+          version: number;
+        }
+      >('bots', botId);
       if (!existing) return { ok: false, error: { code: 'BOT_NOT_FOUND' } };
       // Only update model selection; preserve existing permissionPolicy and workspacePath.
       return deps.invokeHostAction('bots.save', {
@@ -436,9 +480,7 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
         return { ok: false, error: { code: 'REMOTE_PRIVILEGE_REQUIRED' } };
       }
       const owner = isOwnerPolicy(policy);
-      const safePolicy = owner
-        ? (input.permissionPolicy === 'ask' ? 'ask' : 'workspace_auto')
-        : 'ask';
+      const safePolicy = owner ? (input.permissionPolicy === 'ask' ? 'ask' : 'workspace_auto') : 'ask';
       const payload: Data = {
         name: input.name,
         role: input.role,
@@ -463,7 +505,9 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
       const created = saved.value as { id?: string; version?: number; workspacePath?: string } | undefined;
       let finalBot: unknown = saved.value;
       if (created?.id) {
-        const wsRes = await deps.invokeHostAction('bots.ensureDefaultWorkspace', { botId: created.id }).catch(() => null);
+        const wsRes = await deps
+          .invokeHostAction('bots.ensureDefaultWorkspace', { botId: created.id })
+          .catch(() => null);
         if (wsRes?.ok && wsRes.value) finalBot = wsRes.value;
         if (!owner) {
           let granted = false;
@@ -510,7 +554,8 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
     }
 
     if (action === 'remote.botUpdate') {
-      const botId = typeof input.botId === 'string' ? input.botId.trim() : typeof input.id === 'string' ? input.id.trim() : '';
+      const botId =
+        typeof input.botId === 'string' ? input.botId.trim() : typeof input.id === 'string' ? input.id.trim() : '';
       if (!botId) return { ok: false, error: { code: 'INVALID_INPUT', details: { field: 'botId' } } };
       if (
         Object.hasOwn(input, 'workspacePath') ||
@@ -520,22 +565,24 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
       ) {
         return { ok: false, error: { code: 'REMOTE_PRIVILEGE_REQUIRED' } };
       }
-      const existing = deps.store.get<Item & {
-        name: string;
-        role: string;
-        summary?: string;
-        avatarColor?: string;
-        workspacePath?: string;
-        permissionPolicy?: string;
-        allowShell?: boolean;
-        allowWebSearch?: boolean;
-        autoCompactThreshold?: number;
-        starterPrompts?: string[];
-        selection?: unknown;
-        groupId?: string;
-        dedicatedPrincipalId?: string;
-        version: number;
-      }>('bots', botId);
+      const existing = deps.store.get<
+        Item & {
+          name: string;
+          role: string;
+          summary?: string;
+          avatarColor?: string;
+          workspacePath?: string;
+          permissionPolicy?: string;
+          allowShell?: boolean;
+          allowWebSearch?: boolean;
+          autoCompactThreshold?: number;
+          starterPrompts?: string[];
+          selection?: unknown;
+          groupId?: string;
+          dedicatedPrincipalId?: string;
+          version: number;
+        }
+      >('bots', botId);
       if (!existing) return { ok: false, error: { code: 'BOT_NOT_FOUND' } };
 
       const policyRank = (p?: string): number => (p === 'trusted' ? 2 : p === 'workspace_auto' ? 1 : 0);
@@ -548,9 +595,8 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
         nextPermissionPolicy = requested;
       }
 
-      const nextAllowShell = Object.hasOwn(input, 'allowShell') && input.allowShell === false
-        ? false
-        : (existing.allowShell ?? false);
+      const nextAllowShell =
+        Object.hasOwn(input, 'allowShell') && input.allowShell === false ? false : (existing.allowShell ?? false);
 
       const owner = isOwnerPolicy(policy);
       const saveInput: Data = {
@@ -561,15 +607,18 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
         summary: Object.hasOwn(input, 'summary') ? input.summary : existing.summary,
         avatarColor: Object.hasOwn(input, 'avatarColor') ? input.avatarColor : existing.avatarColor,
         starterPrompts: Object.hasOwn(input, 'starterPrompts') ? input.starterPrompts : existing.starterPrompts,
-        allowWebSearch: Object.hasOwn(input, 'allowWebSearch') ? input.allowWebSearch === true : (existing.allowWebSearch ?? false),
+        allowWebSearch: Object.hasOwn(input, 'allowWebSearch')
+          ? input.allowWebSearch === true
+          : (existing.allowWebSearch ?? false),
         allowShell: nextAllowShell,
         permissionPolicy: nextPermissionPolicy,
         autoCompactThreshold: Object.hasOwn(input, 'autoCompactThreshold')
           ? input.autoCompactThreshold
           : existing.autoCompactThreshold,
-        selection: Object.hasOwn(input, 'selection') && (owner || policy.capabilities.canSelectBotModel)
-          ? input.selection
-          : existing.selection,
+        selection:
+          Object.hasOwn(input, 'selection') && (owner || policy.capabilities.canSelectBotModel)
+            ? input.selection
+            : existing.selection,
         groupId: owner && Object.hasOwn(input, 'groupId') ? input.groupId : existing.groupId,
         ...(existing.workspacePath !== undefined ? { workspacePath: existing.workspacePath } : {}),
         ...(existing.dedicatedPrincipalId !== undefined ? { dedicatedPrincipalId: existing.dedicatedPrincipalId } : {}),
@@ -579,7 +628,8 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
     }
 
     if (action === 'remote.botArchive' || action === 'remote.botRestore') {
-      const botId = typeof input.botId === 'string' ? input.botId.trim() : typeof input.id === 'string' ? input.id.trim() : '';
+      const botId =
+        typeof input.botId === 'string' ? input.botId.trim() : typeof input.id === 'string' ? input.id.trim() : '';
       if (!botId) return { ok: false, error: { code: 'INVALID_INPUT', details: { field: 'botId' } } };
       const hostAct = action === 'remote.botArchive' ? 'bots.archive' : 'bots.restore';
       const res = await deps.invokeHostAction(hostAct, {
@@ -590,13 +640,15 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
     }
 
     if (action === 'remote.botDeletePreview') {
-      const botId = typeof input.botId === 'string' ? input.botId.trim() : typeof input.id === 'string' ? input.id.trim() : '';
+      const botId =
+        typeof input.botId === 'string' ? input.botId.trim() : typeof input.id === 'string' ? input.id.trim() : '';
       if (!botId) return { ok: false, error: { code: 'INVALID_INPUT', details: { field: 'botId' } } };
       return deps.invokeHostAction('bots.deletePreview', { botId });
     }
 
     if (action === 'remote.botDelete') {
-      const botId = typeof input.botId === 'string' ? input.botId.trim() : typeof input.id === 'string' ? input.id.trim() : '';
+      const botId =
+        typeof input.botId === 'string' ? input.botId.trim() : typeof input.id === 'string' ? input.id.trim() : '';
       if (!botId) return { ok: false, error: { code: 'INVALID_INPUT', details: { field: 'botId' } } };
       return deps.invokeHostAction('bots.delete', {
         botId,
@@ -614,23 +666,26 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
       ) {
         return { ok: false, error: { code: 'REMOTE_PRIVILEGE_REQUIRED' } };
       }
-      const existingId = typeof input.id === 'string' && input.id.trim()
-        ? input.id.trim()
-        : typeof input.flowId === 'string' && input.flowId.trim()
-          ? input.flowId.trim()
-          : undefined;
+      const existingId =
+        typeof input.id === 'string' && input.id.trim()
+          ? input.id.trim()
+          : typeof input.flowId === 'string' && input.flowId.trim()
+            ? input.flowId.trim()
+            : undefined;
       const existing = existingId
-        ? deps.store.get<Item & {
-            workspacePath?: string;
-            permissionPolicy?: string;
-            allowShell?: boolean;
-            allowWorkspaceWrite?: boolean;
-            edges?: unknown;
-            layout?: unknown;
-            executionMode?: string;
-            paused?: boolean;
-            version: number;
-          }>('flows', existingId)
+        ? deps.store.get<
+            Item & {
+              workspacePath?: string;
+              permissionPolicy?: string;
+              allowShell?: boolean;
+              allowWorkspaceWrite?: boolean;
+              edges?: unknown;
+              layout?: unknown;
+              executionMode?: string;
+              paused?: boolean;
+              version: number;
+            }
+          >('flows', existingId)
         : undefined;
 
       const policyRank = (p?: string): number => (p === 'trusted' ? 2 : p === 'workspace_auto' ? 1 : 0);
@@ -654,7 +709,9 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
         ...(Object.hasOwn(input, 'outputMode') ? { outputMode: input.outputMode } : {}),
         ...(Object.hasOwn(input, 'inputPresets') ? { inputPresets: input.inputPresets } : {}),
         ...(Object.hasOwn(input, 'notifyPolicy') ? { notifyPolicy: input.notifyPolicy } : {}),
-        ...(Object.hasOwn(input, 'silentWhenNoUpdate') ? { silentWhenNoUpdate: input.silentWhenNoUpdate === true } : {}),
+        ...(Object.hasOwn(input, 'silentWhenNoUpdate')
+          ? { silentWhenNoUpdate: input.silentWhenNoUpdate === true }
+          : {}),
         ...(Object.hasOwn(input, 'allowWebSearch') ? { allowWebSearch: input.allowWebSearch === true } : {}),
         ...(Object.hasOwn(input, 'selection') ? { selection: input.selection } : {}),
         ...(Object.hasOwn(input, 'edges')
@@ -678,9 +735,15 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
             ? { paused: existing.paused }
             : {}),
         permissionPolicy: nextPermissionPolicy,
-        allowShell: existing ? (Object.hasOwn(input, 'allowShell') && input.allowShell === false ? false : (existing.allowShell ?? false)) : false,
+        allowShell: existing
+          ? Object.hasOwn(input, 'allowShell') && input.allowShell === false
+            ? false
+            : (existing.allowShell ?? false)
+          : false,
         allowWorkspaceWrite: existing
-          ? (Object.hasOwn(input, 'allowWorkspaceWrite') && input.allowWorkspaceWrite === false ? false : (existing.allowWorkspaceWrite ?? false))
+          ? Object.hasOwn(input, 'allowWorkspaceWrite') && input.allowWorkspaceWrite === false
+            ? false
+            : (existing.allowWorkspaceWrite ?? false)
           : false,
         ...(existing?.workspacePath !== undefined ? { workspacePath: existing.workspacePath } : {}),
       };
@@ -693,7 +756,8 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
     }
 
     if (action === 'remote.flowArchive' || action === 'remote.flowRestore') {
-      const flowId = typeof input.flowId === 'string' ? input.flowId.trim() : typeof input.id === 'string' ? input.id.trim() : '';
+      const flowId =
+        typeof input.flowId === 'string' ? input.flowId.trim() : typeof input.id === 'string' ? input.id.trim() : '';
       if (!flowId) return { ok: false, error: { code: 'INVALID_INPUT', details: { field: 'flowId' } } };
       const hostAct = action === 'remote.flowArchive' ? 'flows.archive' : 'flows.restore';
       const res = await deps.invokeHostAction(hostAct, {
@@ -714,7 +778,12 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
     }
 
     if (action === 'remote.scheduleDelete') {
-      const id = typeof input.id === 'string' ? input.id.trim() : typeof input.scheduleId === 'string' ? input.scheduleId.trim() : '';
+      const id =
+        typeof input.id === 'string'
+          ? input.id.trim()
+          : typeof input.scheduleId === 'string'
+            ? input.scheduleId.trim()
+            : '';
       if (!id) return { ok: false, error: { code: 'INVALID_INPUT', details: { field: 'id' } } };
       const res = await deps.invokeHostAction('schedules.delete', {
         id,
@@ -728,7 +797,10 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
       if (input.direction === 'download' && input.kind === 'attachment') {
         const caps = device.capabilities ?? negotiatedCapabilities(device.deviceId);
         if (!caps.has('attachment-download-v1')) {
-          return { ok: false, error: { code: 'REMOTE_ACTION_NOT_ALLOWED', details: { capability: 'attachment-download-v1' } } };
+          return {
+            ok: false,
+            error: { code: 'REMOTE_ACTION_NOT_ALLOWED', details: { capability: 'attachment-download-v1' } },
+          };
         }
       }
       try {
@@ -796,7 +868,10 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
     if (action === 'dictation.transcribe' && typeof input.transferId === 'string' && input.transferId.trim()) {
       const consumed = transferManager.consumeRawTransferBytes(device.deviceId, input.transferId);
       if (!consumed.ok) {
-        return { ok: false, error: { code: consumed.code, ...(consumed.details ? { details: consumed.details } : {}) } };
+        return {
+          ok: false,
+          error: { code: consumed.code, ...(consumed.details ? { details: consumed.details } : {}) },
+        };
       }
       const { transferId: _tid, ...rest } = input;
       return deps.invokeHostAction('dictation.transcribe', {
@@ -874,7 +949,9 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
           if (db) {
             try {
               const dayRow = db
-                .prepare('SELECT COALESCE(SUM(total_tokens), 0) AS total FROM usage_ledger WHERE principal_id = ? AND local_day = ?')
+                .prepare(
+                  'SELECT COALESCE(SUM(total_tokens), 0) AS total FROM usage_ledger WHERE principal_id = ? AND local_day = ?',
+                )
                 .get(policy.id, localDay) as { total?: number } | undefined;
               const monthRow = db
                 .prepare(
@@ -914,11 +991,12 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
     }
 
     if (action === 'tools.setEnabled' && input.enabled === true) {
-      const serverId = typeof input.id === 'string' && input.id.trim()
-        ? input.id.trim()
-        : typeof input.serverId === 'string' && input.serverId.trim()
-          ? input.serverId.trim()
-          : '';
+      const serverId =
+        typeof input.id === 'string' && input.id.trim()
+          ? input.id.trim()
+          : typeof input.serverId === 'string' && input.serverId.trim()
+            ? input.serverId.trim()
+            : '';
       const beforeRow = serverId
         ? deps.store.get<Item & { enabled?: boolean; environmentIdentity?: string }>('mcp_servers', serverId)
         : undefined;
@@ -937,10 +1015,9 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
       if (!probeRes.ok) {
         let rolledBack = false;
         if (!wasEnabled && probeRes.error.code !== 'MCP_SERVER_CHANGED') {
-          const latestRow = deps.store.get<Item & { enabled?: boolean; version?: number; environmentIdentity?: string }>(
-            'mcp_servers',
-            resolvedId,
-          );
+          const latestRow = deps.store.get<
+            Item & { enabled?: boolean; version?: number; environmentIdentity?: string }
+          >('mcp_servers', resolvedId);
           if (
             latestRow &&
             latestRow.enabled === true &&
@@ -1086,7 +1163,12 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
             summary: `Attention ${decision}${highRisk ? ' (high-risk confirmed)' : ''}`,
             outcome: response.ok ? 'ok' : 'error',
           });
-        } else if (action === 'conversations.send' || action === 'flows.start' || action === 'flows.rerun' || action === 'schedules.runNow') {
+        } else if (
+          action === 'conversations.send' ||
+          action === 'flows.start' ||
+          action === 'flows.rerun' ||
+          action === 'schedules.runNow'
+        ) {
           // Never log conversation body or user prompt text in audit logs.
           deps.audit?.record({
             deviceId: device.deviceId,
@@ -1127,13 +1209,10 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
           action === 'groupChats.createFromBot'
         ) {
           eventBus.emitSidebarChanged();
-        } else if (
-          action === 'flows.setPaused' ||
-          action === 'flows.applyOps' ||
-          action === 'flows.importFile'
-        ) {
+        } else if (action === 'flows.setPaused' || action === 'flows.applyOps' || action === 'flows.importFile') {
           const val = response.value as { id?: string; flow?: { id?: string } } | undefined;
-          const fid = val?.id ?? val?.flow?.id ?? (typeof sanitizedInput.flowId === 'string' ? sanitizedInput.flowId : undefined);
+          const fid =
+            val?.id ?? val?.flow?.id ?? (typeof sanitizedInput.flowId === 'string' ? sanitizedInput.flowId : undefined);
           eventBus.emitFlowsOverview('flow.run.changed', { ...(fid ? { flowId: fid } : {}) });
         }
         if (
@@ -1173,7 +1252,10 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
       if (encodedBytes > maxPlaintextResultBytes) {
         return {
           ok: false,
-          error: { code: 'PAYLOAD_TOO_LARGE', details: { maxBytes: maxPlaintextResultBytes, actualBytes: encodedBytes } },
+          error: {
+            code: 'PAYLOAD_TOO_LARGE',
+            details: { maxBytes: maxPlaintextResultBytes, actualBytes: encodedBytes },
+          },
         };
       }
       return { ok: true, value: projected };
@@ -1239,10 +1321,14 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
       const hostHash = computeAllowlistHash(agreed);
       const identity = await deps.getHostIdentity();
       const policy = resolvePolicyForDevice(device);
-      const liveLanHints = (deps.getLanHints?.() ?? []).filter((item) => typeof item === 'string' && item.trim().length > 0).slice(0, 8);
+      const liveLanHints = (deps.getLanHints?.() ?? [])
+        .filter((item) => typeof item === 'string' && item.trim().length > 0)
+        .slice(0, 8);
       // Strict M18 privacy gate: never disclose virtual LAN / Tailscale / custom overlay endpoints to non-owner principals.
       const liveOverlayHints = isOwnerPolicy(policy)
-        ? (deps.getOverlayHints?.(policy) ?? []).filter((item) => typeof item === 'string' && item.trim().length > 0).slice(0, 8)
+        ? (deps.getOverlayHints?.(policy) ?? [])
+            .filter((item) => typeof item === 'string' && item.trim().length > 0)
+            .slice(0, 8)
         : [];
       send({
         kind: 'session.ready',

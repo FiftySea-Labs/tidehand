@@ -153,7 +153,10 @@ function readSqliteRows(dbPath: string, sql: string): Data[] {
   let db: DatabaseSync | undefined;
   try {
     db = new DatabaseSync(dbPath, { readOnly: true });
-    return db.prepare(sql).all().map(row => record(row));
+    return db
+      .prepare(sql)
+      .all()
+      .map((row) => record(row));
   } finally {
     db?.close();
   }
@@ -171,7 +174,10 @@ function parseSimpleToml(text: string): Data {
     if (!line) continue;
     const header = line.match(/^\[([^\]]+)\]$/u);
     if (header) {
-      const segments = header[1].split('.').map(part => part.trim().replace(/^["']|["']$/gu, '')).filter(Boolean);
+      const segments = header[1]
+        .split('.')
+        .map((part) => part.trim().replace(/^["']|["']$/gu, ''))
+        .filter(Boolean);
       let cursor: Data = root;
       for (const segment of segments) {
         if (!cursor[segment] || typeof cursor[segment] !== 'object' || Array.isArray(cursor[segment])) {
@@ -184,7 +190,10 @@ function parseSimpleToml(text: string): Data {
     }
     const eq = line.indexOf('=');
     if (eq <= 0) continue;
-    const key = line.slice(0, eq).trim().replace(/^["']|["']$/gu, '');
+    const key = line
+      .slice(0, eq)
+      .trim()
+      .replace(/^["']|["']$/gu, '');
     const rawVal = line.slice(eq + 1).trim();
     if (!key) continue;
     if ((rawVal.startsWith('"') && rawVal.endsWith('"')) || (rawVal.startsWith("'") && rawVal.endsWith("'"))) {
@@ -208,13 +217,15 @@ function maskKeyHint(apiKey: string | undefined): string | undefined {
 function parseModelsList(raw: unknown): Array<{ modelId: string; name: string }> {
   if (!raw) return [];
   if (typeof raw === 'string') {
-    try { return parseModelsList(JSON.parse(raw)); } catch {
+    try {
+      return parseModelsList(JSON.parse(raw));
+    } catch {
       const trimmed = raw.trim();
       return trimmed && !/\s/u.test(trimmed) ? [{ modelId: trimmed, name: trimmed }] : [];
     }
   }
   const pairs: Array<[string, Data]> = Array.isArray(raw)
-    ? raw.map(item => [str(item) ?? str(record(item).id) ?? str(record(item).modelId) ?? '', record(item)])
+    ? raw.map((item) => [str(item) ?? str(record(item).id) ?? str(record(item).modelId) ?? '', record(item)])
     : Object.entries(record(raw)).map(([id, value]) => [id, record(value)]);
   const unique = new Map<string, { modelId: string; name: string }>();
   for (const [id, info] of pairs) {
@@ -261,9 +272,18 @@ function buildRow(
   try {
     const baseUrl = normalizeBase(rawBaseUrl);
     const cleanedKey = rawApiKey && !/\{(?:env|file):/u.test(rawApiKey) ? rawApiKey.trim() : undefined;
-    const headersObj = rawHeaders && typeof rawHeaders === 'string'
-      ? (() => { try { return record(JSON.parse(rawHeaders)); } catch { return undefined; } })()
-      : rawHeaders && typeof rawHeaders === 'object' ? record(rawHeaders) : undefined;
+    const headersObj =
+      rawHeaders && typeof rawHeaders === 'string'
+        ? (() => {
+            try {
+              return record(JSON.parse(rawHeaders));
+            } catch {
+              return undefined;
+            }
+          })()
+        : rawHeaders && typeof rawHeaders === 'object'
+          ? record(rawHeaders)
+          : undefined;
     const { apiKey, headers } = readCredentials({ apiKey: cleanedKey, headers: headersObj });
     return {
       source,
@@ -293,33 +313,56 @@ function buildRow(
   }
 }
 
-async function scanSource(source: LocalImportSourceId, ctx: LocalScanContext): Promise<{
+async function scanSource(
+  source: LocalImportSourceId,
+  ctx: LocalScanContext,
+): Promise<{
   entries: Array<Omit<ScannedRow, 'id' | 'conflict'>>;
   issue?: LocalImportIssue;
 }> {
-  const configRoot = ctx.env.XDG_CONFIG_HOME && isAbsolute(ctx.env.XDG_CONFIG_HOME)
-    ? ctx.env.XDG_CONFIG_HOME : join(ctx.home, '.config');
-  const dataRoot = ctx.env.XDG_DATA_HOME && isAbsolute(ctx.env.XDG_DATA_HOME)
-    ? ctx.env.XDG_DATA_HOME : join(ctx.home, '.local', 'share');
+  const configRoot =
+    ctx.env.XDG_CONFIG_HOME && isAbsolute(ctx.env.XDG_CONFIG_HOME)
+      ? ctx.env.XDG_CONFIG_HOME
+      : join(ctx.home, '.config');
+  const dataRoot =
+    ctx.env.XDG_DATA_HOME && isAbsolute(ctx.env.XDG_DATA_HOME)
+      ? ctx.env.XDG_DATA_HOME
+      : join(ctx.home, '.local', 'share');
 
   try {
     if (source === 'claude-code') {
-      const dir = ctx.env.CLAUDE_CONFIG_DIR && isAbsolute(ctx.env.CLAUDE_CONFIG_DIR)
-        ? ctx.env.CLAUDE_CONFIG_DIR : join(ctx.home, '.claude');
+      const dir =
+        ctx.env.CLAUDE_CONFIG_DIR && isAbsolute(ctx.env.CLAUDE_CONFIG_DIR)
+          ? ctx.env.CLAUDE_CONFIG_DIR
+          : join(ctx.home, '.claude');
       const settings = await readJsonFile(join(dir, 'settings.json'));
       const env = record(settings.env);
-      const baseUrl = str(env.ANTHROPIC_BASE_URL) ?? (str(env.ANTHROPIC_AUTH_TOKEN) || str(env.ANTHROPIC_API_KEY) ? 'https://api.anthropic.com' : '');
+      const baseUrl =
+        str(env.ANTHROPIC_BASE_URL) ??
+        (str(env.ANTHROPIC_AUTH_TOKEN) || str(env.ANTHROPIC_API_KEY) ? 'https://api.anthropic.com' : '');
       const apiKey = str(env.ANTHROPIC_AUTH_TOKEN) ?? str(env.ANTHROPIC_API_KEY);
       if (!baseUrl && !apiKey) return { entries: [] };
-      const models = parseModelsList([
-        str(settings.model),
-        str(env.ANTHROPIC_MODEL),
-        str(env.ANTHROPIC_DEFAULT_SONNET_MODEL),
-        str(env.ANTHROPIC_DEFAULT_OPUS_MODEL),
-        str(env.ANTHROPIC_DEFAULT_HAIKU_MODEL),
-      ].filter(Boolean));
+      const models = parseModelsList(
+        [
+          str(settings.model),
+          str(env.ANTHROPIC_MODEL),
+          str(env.ANTHROPIC_DEFAULT_SONNET_MODEL),
+          str(env.ANTHROPIC_DEFAULT_OPUS_MODEL),
+          str(env.ANTHROPIC_DEFAULT_HAIKU_MODEL),
+        ].filter(Boolean),
+      );
       return {
-        entries: [buildRow('claude-code', 'claude-settings', 'Claude Code (Imported)', baseUrl || 'https://api.anthropic.com', 'anthropic-messages', apiKey, models)],
+        entries: [
+          buildRow(
+            'claude-code',
+            'claude-settings',
+            'Claude Code (Imported)',
+            baseUrl || 'https://api.anthropic.com',
+            'anthropic-messages',
+            apiKey,
+            models,
+          ),
+        ],
       };
     }
 
@@ -341,7 +384,15 @@ async function scanSource(source: LocalImportSourceId, ctx: LocalScanContext): P
         const baseUrl = str(provider.base_url) ?? '';
         const wire = mapWireProtocol(provider.wire_api, 'openai-responses');
         const key = str(provider.api_key) ?? authKey;
-        return buildRow('codex', id, str(provider.name) ?? `Codex · ${id}`, baseUrl, wire, key, parseModelsList(defaultModel ? [defaultModel] : []));
+        return buildRow(
+          'codex',
+          id,
+          str(provider.name) ?? `Codex · ${id}`,
+          baseUrl,
+          wire,
+          key,
+          parseModelsList(defaultModel ? [defaultModel] : []),
+        );
       });
       return { entries };
     }
@@ -354,7 +405,11 @@ async function scanSource(source: LocalImportSourceId, ctx: LocalScanContext): P
         config = await readJsonFile(join(configRoot, 'opencode', 'opencode.jsonc'));
       }
       let auth: Data = {};
-      try { auth = await readJsonFile(join(dataRoot, 'opencode', 'auth.json')); } catch { /* optional */ }
+      try {
+        auth = await readJsonFile(join(dataRoot, 'opencode', 'auth.json'));
+      } catch {
+        /* optional */
+      }
       const providers = record(config.provider ?? config.providers);
       const entries = Object.entries(providers).map(([id, raw]) => {
         const p = record(raw);
@@ -363,7 +418,16 @@ async function scanSource(source: LocalImportSourceId, ctx: LocalScanContext): P
         const baseUrl = str(opts.baseURL) ?? str(opts.baseUrl) ?? known?.[0] ?? '';
         const protocol = mapWireProtocol(p.npm ?? p.package ?? p.protocol, known?.[1] ?? 'openai-chat');
         const key = str(opts.apiKey) ?? str(record(auth[id]).key);
-        return buildRow('opencode', id, str(p.name) ?? id, baseUrl, protocol, key, parseModelsList(p.models), opts.headers);
+        return buildRow(
+          'opencode',
+          id,
+          str(p.name) ?? id,
+          baseUrl,
+          protocol,
+          key,
+          parseModelsList(p.models),
+          opts.headers,
+        );
       });
       return { entries };
     }
@@ -372,8 +436,10 @@ async function scanSource(source: LocalImportSourceId, ctx: LocalScanContext): P
       const dir = join(ctx.home, '.cc-switch');
       let rows: Data[];
       try {
-        rows = readSqliteRows(join(dir, 'cc-switch.db'),
-          `SELECT id, app_type, name, substr(settings_config,1,4194305) AS settings_config FROM providers LIMIT ${ENTRY_LIMIT}`);
+        rows = readSqliteRows(
+          join(dir, 'cc-switch.db'),
+          `SELECT id, app_type, name, substr(settings_config,1,4194305) AS settings_config FROM providers LIMIT ${ENTRY_LIMIT}`,
+        );
       } catch {
         const cfg = await readJsonFile(join(dir, 'config.json'));
         rows = Object.entries(cfg).flatMap(([app, sec]) =>
@@ -382,9 +448,10 @@ async function scanSource(source: LocalImportSourceId, ctx: LocalScanContext): P
             app_type: app,
             name: record(val).name,
             settings_config: JSON.stringify(record(val).settingsConfig ?? record(val)),
-          })));
+          })),
+        );
       }
-      const entries = rows.map(row => {
+      const entries = rows.map((row) => {
         const appType = str(row.app_type) ?? 'custom';
         const ref = `${appType}/${str(row.id) ?? 'entry'}`;
         const name = str(row.name) ?? ref;
@@ -392,8 +459,15 @@ async function scanSource(source: LocalImportSourceId, ctx: LocalScanContext): P
           const settings = record(JSON.parse(stripJsonComments(str(row.settings_config) ?? '{}')));
           const env = record(settings.env);
           const baseUrl = str(env.ANTHROPIC_BASE_URL) ?? str(settings.baseUrl) ?? str(settings.base_url) ?? '';
-          const apiKey = str(env.ANTHROPIC_AUTH_TOKEN) ?? str(env.ANTHROPIC_API_KEY) ?? str(settings.apiKey) ?? str(settings.api_key);
-          const wire = appType === 'claude' || str(env.ANTHROPIC_BASE_URL) ? 'anthropic-messages' : mapWireProtocol(settings.protocol);
+          const apiKey =
+            str(env.ANTHROPIC_AUTH_TOKEN) ??
+            str(env.ANTHROPIC_API_KEY) ??
+            str(settings.apiKey) ??
+            str(settings.api_key);
+          const wire =
+            appType === 'claude' || str(env.ANTHROPIC_BASE_URL)
+              ? 'anthropic-messages'
+              : mapWireProtocol(settings.protocol);
           const models = parseModelsList(settings.models ?? (str(settings.model) ? [settings.model] : []));
           return buildRow('cc-switch', ref, name, baseUrl, wire, apiKey, models);
         } catch {
@@ -408,28 +482,59 @@ async function scanSource(source: LocalImportSourceId, ctx: LocalScanContext): P
       join(configRoot, 'alma', 'chat_threads.db'),
       `SELECT id, name, type, api_key, substr(models,1,4194305) AS models, base_url, enabled, api_format, is_response_api, substr(custom_headers,1,4194305) AS custom_headers FROM providers LIMIT ${ENTRY_LIMIT}`,
     );
-    const unsupportedTypes = new Set(['acp', 'copilot', 'claude-subscription', 'codex-subscription', 'gemini-cli', 'antigravity', 'cursor', 'azure']);
-    const entries = almaRows.map(row => {
+    const unsupportedTypes = new Set([
+      'acp',
+      'copilot',
+      'claude-subscription',
+      'codex-subscription',
+      'gemini-cli',
+      'antigravity',
+      'cursor',
+      'azure',
+    ]);
+    const entries = almaRows.map((row) => {
       const ref = str(row.id) ?? 'alma';
       const type = str(row.type) ?? '';
       const name = str(row.name) ?? (type || 'Alma');
       const disabled = row.enabled === 0;
       if (unsupportedTypes.has(type)) {
-        return { source: 'alma' as const, ref, name, models: [], hasApiKey: !!str(row.api_key), disabled, issue: 'unsupported' as const };
+        return {
+          source: 'alma' as const,
+          ref,
+          name,
+          models: [],
+          hasApiKey: !!str(row.api_key),
+          disabled,
+          issue: 'unsupported' as const,
+        };
       }
       const format = str(row.api_format) ?? '';
       const known = OFFICIAL_URLS[type];
-      const wire: ModelProtocol = format === 'anthropic' || type === 'anthropic' ? 'anthropic-messages'
-        : row.is_response_api || format === 'openai-responses' ? 'openai-responses'
-        : known?.[1] ?? 'openai-chat';
+      const wire: ModelProtocol =
+        format === 'anthropic' || type === 'anthropic'
+          ? 'anthropic-messages'
+          : row.is_response_api || format === 'openai-responses'
+            ? 'openai-responses'
+            : (known?.[1] ?? 'openai-chat');
       const baseUrl = str(row.base_url) || known?.[0] || '';
-      return buildRow('alma', ref, name, baseUrl, wire, str(row.api_key), parseModelsList(row.models), row.custom_headers, disabled);
+      return buildRow(
+        'alma',
+        ref,
+        name,
+        baseUrl,
+        wire,
+        str(row.api_key),
+        parseModelsList(row.models),
+        row.custom_headers,
+        disabled,
+      );
     });
     return { entries };
   } catch (error) {
     if (error instanceof ScanError) return { entries: [], issue: error.issue };
     const code = (error as NodeJS.ErrnoException)?.code;
-    if (code === 'ENOENT' || String(error).includes('unable to open database')) return { entries: [], issue: 'missing' };
+    if (code === 'ENOENT' || String(error).includes('unable to open database'))
+      return { entries: [], issue: 'missing' };
     if (code === 'EACCES' || code === 'EPERM' || code === 'SQLITE_BUSY') return { entries: [], issue: 'readFailed' };
     return { entries: [], issue: 'invalid' };
   }
@@ -454,7 +559,7 @@ export function createLocalProviderImport(
       draft = undefined;
       try {
         const ctx = getContext();
-        const existing = store.list<Connection>(TABLE.connection).filter(item => !item.removed);
+        const existing = store.list<Connection>(TABLE.connection).filter((item) => !item.removed);
         const sources: SourceSummary[] = [];
         const rows: ScannedRow[] = [];
         let nextId = 0;
@@ -465,27 +570,33 @@ export function createLocalProviderImport(
           for (const entry of scanned.entries) {
             if (rows.length >= ENTRY_LIMIT) break;
             const endpointConflict = entry.endpoint
-              ? existing.find(item => item.baseUrl === entry.endpoint && (item.protocol ?? 'openai-chat') === entry.protocol)
+              ? existing.find(
+                  (item) => item.baseUrl === entry.endpoint && (item.protocol ?? 'openai-chat') === entry.protocol,
+                )
               : undefined;
             const nameConflict = !endpointConflict
-              ? existing.find(item => item.name.toLowerCase() === entry.name.toLowerCase())
+              ? existing.find((item) => item.name.toLowerCase() === entry.name.toLowerCase())
               : undefined;
             const matched = endpointConflict ?? nameConflict;
             rows.push({
               ...entry,
               id: nextId++,
-              conflict: matched ? {
-                connectionId: matched.id,
-                connectionName: matched.name,
-                kind: endpointConflict ? 'endpoint' : 'name',
-              } : undefined,
+              conflict: matched
+                ? {
+                    connectionId: matched.id,
+                    connectionName: matched.name,
+                    kind: endpointConflict ? 'endpoint' : 'name',
+                  }
+                : undefined,
             });
           }
         }
 
         const id = randomUUID();
         draft = { id, rows, expire: Date.now() + DRAFT_TTL_MS };
-        setTimeout(() => { if (draft?.id === id) draft = undefined; }, DRAFT_TTL_MS).unref();
+        setTimeout(() => {
+          if (draft?.id === id) draft = undefined;
+        }, DRAFT_TTL_MS).unref();
 
         // Strip secret material before returning preview to renderer.
         return {
@@ -507,7 +618,7 @@ export function createLocalProviderImport(
         throw new HostError('MODEL_IMPORT_EXPIRED');
       }
       const selected = new Set(input.rows);
-      const rows = draft.rows.filter(row => selected.has(row.id) && row.config);
+      const rows = draft.rows.filter((row) => selected.has(row.id) && row.config);
       if (!rows.length || rows.length !== selected.size) throw new HostError('MODEL_IMPORT_INVALID');
       busy = true;
       try {

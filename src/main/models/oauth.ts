@@ -2,7 +2,9 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { HostError, type Data } from '../../shared/host';
 import {
-  providerOAuthDescriptor, type OAuthSessionStatus, type ProviderOAuthDescriptor,
+  providerOAuthDescriptor,
+  type OAuthSessionStatus,
+  type ProviderOAuthDescriptor,
 } from '../../shared/provider-oauth';
 import { record, str, type Credentials, type Secrets } from './types';
 
@@ -86,7 +88,10 @@ export function xaiCallbackCorsHeaders(origin?: string): Record<string, string> 
 }
 
 function resultHtml(ok: boolean, message: string): string {
-  const safe = message.replace(/[<>&"]/g, ch => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;' }[ch] ?? ch));
+  const safe = message.replace(
+    /[<>&"]/g,
+    (ch) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;' })[ch] ?? ch,
+  );
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>TideHand Sign-in</title>
 <style>body{font-family:-apple-system,BlinkMacSystemFont,sans-serif;display:grid;place-items:center;min-height:100vh;margin:0;background:#f5f3f0;color:#181818}
 main{max-width:420px;padding:28px;border-radius:16px;background:#fff;border:1px solid #e6e2dc;text-align:center}
@@ -170,18 +175,21 @@ export function createOAuthService(secrets: Secrets, options: OAuthServiceOption
       const code = url.searchParams.get('code');
       const state = url.searchParams.get('state');
       if (errorParam) {
-        res.writeHead(400, { ...cors, 'content-type': 'text/html; charset=utf-8' })
+        res
+          .writeHead(400, { ...cors, 'content-type': 'text/html; charset=utf-8' })
           .end(resultHtml(false, 'Authorization was declined. You can close this tab and retry in TideHand.'));
         rejectCode(new HostError('MODEL_AUTH_FAILED'));
         return;
       }
       if (!code || (expectedState && state !== expectedState)) {
-        res.writeHead(400, { ...cors, 'content-type': 'text/html; charset=utf-8' })
+        res
+          .writeHead(400, { ...cors, 'content-type': 'text/html; charset=utf-8' })
           .end(resultHtml(false, 'Invalid callback parameters.'));
         rejectCode(new HostError('MODEL_AUTH_FAILED'));
         return;
       }
-      res.writeHead(200, { ...cors, 'content-type': 'text/html; charset=utf-8' })
+      res
+        .writeHead(200, { ...cors, 'content-type': 'text/html; charset=utf-8' })
         .end(resultHtml(true, 'Authorization received. Return to TideHand to finish setup.'));
       resolveCode(code);
     });
@@ -204,11 +212,13 @@ export function createOAuthService(secrets: Secrets, options: OAuthServiceOption
       rejectCode(new HostError('MODEL_LOGIN_CANCELLED'));
     };
     signal.addEventListener('abort', onAbort, { once: true });
-    waitForCode.finally(() => {
-      signal.removeEventListener('abort', onAbort);
-      server.close();
-      server.closeAllConnections?.();
-    }).catch(() => {});
+    waitForCode
+      .finally(() => {
+        signal.removeEventListener('abort', onAbort);
+        server.close();
+        server.closeAllConnections?.();
+      })
+      .catch(() => {});
     return {
       server,
       redirectUri: `http://127.0.0.1:${addr.port}/callback`,
@@ -277,8 +287,10 @@ export function createOAuthService(secrets: Secrets, options: OAuthServiceOption
     const body = record(await res.json());
     const accessToken = str(body.access_token) ?? str(body.key);
     if (!accessToken) throw new HostError('MODEL_AUTH_FAILED');
-    const expiresIn = typeof body.expires_in === 'number' && Number.isFinite(body.expires_in) ? body.expires_in : undefined;
-    const identity = readJwtSub(str(body.id_token)) ?? str(body.email) ?? str(body.user_id) ?? `${descriptor.familyKey}-account`;
+    const expiresIn =
+      typeof body.expires_in === 'number' && Number.isFinite(body.expires_in) ? body.expires_in : undefined;
+    const identity =
+      readJwtSub(str(body.id_token)) ?? str(body.email) ?? str(body.user_id) ?? `${descriptor.familyKey}-account`;
     session.tokenBlob = {
       access_token: accessToken,
       refresh_token: str(body.refresh_token),
@@ -345,8 +357,10 @@ export function createOAuthService(secrets: Secrets, options: OAuthServiceOption
       const body = record(await pollRes.json().catch(() => ({})));
       const accessToken = str(body.access_token);
       if (pollRes.ok && accessToken) {
-        const tokenExpiresIn = typeof body.expires_in === 'number' && Number.isFinite(body.expires_in) ? body.expires_in : undefined;
-        const identity = str(body.email) ?? str(body.login) ?? str(body.user_id) ?? `${descriptor.familyKey}-${userCode.slice(0, 4)}`;
+        const tokenExpiresIn =
+          typeof body.expires_in === 'number' && Number.isFinite(body.expires_in) ? body.expires_in : undefined;
+        const identity =
+          str(body.email) ?? str(body.login) ?? str(body.user_id) ?? `${descriptor.familyKey}-${userCode.slice(0, 4)}`;
         session.tokenBlob = {
           access_token: accessToken,
           refresh_token: str(body.refresh_token),
@@ -414,21 +428,23 @@ export function createOAuthService(secrets: Secrets, options: OAuthServiceOption
     sessions.set(sessionId, session);
 
     const runner = descriptor.flow === 'device-code' ? runDeviceCode(session) : runBrowserPkce(session);
-    void runner.catch(error => {
-      const code = error instanceof HostError ? error.code : 'MODEL_AUTH_FAILED';
-      session.status = {
-        ...session.status,
-        phase: code === 'MODEL_LOGIN_CANCELLED' ? 'cancelled' : 'failed',
-        error: code,
-      };
-    }).finally(() => {
-      clearTimeout(timer);
-    });
+    void runner
+      .catch((error) => {
+        const code = error instanceof HostError ? error.code : 'MODEL_AUTH_FAILED';
+        session.status = {
+          ...session.status,
+          phase: code === 'MODEL_LOGIN_CANCELLED' ? 'cancelled' : 'failed',
+          error: code,
+        };
+      })
+      .finally(() => {
+        clearTimeout(timer);
+      });
 
     // Give the flow a brief tick so initial authUrl / device code is populated before returning.
     const deadline = now() + 2_500;
     while (session.status.phase === 'pending' && !session.status.authUrl && now() < deadline) {
-      await new Promise(resolve => setTimeout(resolve, 25));
+      await new Promise((resolve) => setTimeout(resolve, 25));
     }
     return { ...session.status };
   }
@@ -526,7 +542,7 @@ export function createOAuthService(secrets: Secrets, options: OAuthServiceOption
           clientId,
         };
         // Re-verify secret hasn't been replaced concurrently before persisting.
-        if (await secrets.get(secretId) === raw) {
+        if ((await secrets.get(secretId)) === raw) {
           await secrets.set(secretId, JSON.stringify({ apiKey: nextToken, oauth: nextBlob }));
         }
         return { apiKey: nextToken };

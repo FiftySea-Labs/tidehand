@@ -17,11 +17,7 @@ import type { DomainSecrets } from '../domains/mcp';
 import { CURATED_ACP_REGISTRY, searchMcpRegistry } from '../domains/registry';
 import { createVault } from '../domains/vault';
 import { createInboundWebhooks, signWebhookPayload, verifyWebhookSignature } from '../domains/webhooks';
-import {
-  chromiumBinaryCandidates,
-  createControlledBrowser,
-  parseBrowserElementRef,
-} from '../integrations/browser';
+import { chromiumBinaryCandidates, createControlledBrowser, parseBrowserElementRef } from '../integrations/browser';
 import { resolveManagedRuntimeAssets } from '../models/runtimes/assets';
 import { detectPlatformCapabilities } from './platform-capabilities';
 
@@ -58,9 +54,15 @@ function createMemoryStore(): Store {
 function createMemorySecrets(): DomainSecrets & { dump(): Map<string, string> } {
   const map = new Map<string, string>();
   return {
-    async get(ref) { return map.get(ref); },
-    async set(ref, value) { map.set(ref, value); },
-    async remove(ref) { map.delete(ref); },
+    async get(ref) {
+      return map.get(ref);
+    },
+    async set(ref, value) {
+      map.set(ref, value);
+    },
+    async remove(ref) {
+      map.delete(ref);
+    },
     dump: () => map,
   };
 }
@@ -264,7 +266,12 @@ describe('Desktop Batch 7 — Track 7B: Extended IM Channel Drivers (Slack, Disc
     const slackBody = '{"type":"event_callback"}';
     const slackSig = `v0=${createHmac('sha256', slackSecret).update(`v0:${nowSec}:${slackBody}`).digest('hex')}`;
     assert.equal(
-      verifySlackSignature({ rawBody: slackBody, timestamp: String(nowSec), signature: slackSig, signingSecret: slackSecret }),
+      verifySlackSignature({
+        rawBody: slackBody,
+        timestamp: String(nowSec),
+        signature: slackSig,
+        signingSecret: slackSecret,
+      }),
       true,
     );
 
@@ -310,7 +317,11 @@ describe('Desktop Batch 7 — Track 7B: Extended IM Channel Drivers (Slack, Disc
     assert.equal(discMsg.messageId, 'MSG1');
 
     const dingtalk = new DingTalkChannelDriver('ch-dt', { fetchImpl: mockFetch });
-    await dingtalk.start({ webhookUrl: 'https://oapi.dingtalk.com/robot/send?access_token=abc', secret: 'SEC999' }, {}, noopCb);
+    await dingtalk.start(
+      { webhookUrl: 'https://oapi.dingtalk.com/robot/send?access_token=abc', secret: 'SEC999' },
+      {},
+      noopCb,
+    );
     await dingtalk.sendText('group', 'Hello DingTalk');
     assert.ok(sentUrls.some((u) => u.includes('oapi.dingtalk.com') && u.includes('sign=')));
 

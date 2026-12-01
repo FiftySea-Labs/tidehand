@@ -7,12 +7,7 @@ import type {
 } from '../../../shared/browser';
 import type { ObjectRef } from '../../../shared/host';
 
-export type {
-  BrowserProfileBinding,
-  BrowserProfileColor,
-  BrowserProfileSummary,
-  BrowserSettingsState,
-};
+export type { BrowserProfileBinding, BrowserProfileColor, BrowserProfileSummary, BrowserSettingsState };
 
 export interface Skill {
   id: string;

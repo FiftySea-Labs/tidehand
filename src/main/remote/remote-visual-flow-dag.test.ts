@@ -84,8 +84,24 @@ test('Remote Gateway: Visual Flow DAG RPCs, lossless remote.flowSave, export sec
       output: 'Brief',
       executionMode: 'dag',
       steps: [
-        { id: 'fetch', title: 'Fetch', kind: 'instruction', instruction: 'Fetch info', required: true, answerSpec: 'score: integer', position: { x: 48, y: 80 } },
-        { id: 'gate', title: 'Gate', kind: 'condition', instruction: 'Check score', conditionExpr: 'score >= 80', required: true, position: { x: 400, y: 80 } },
+        {
+          id: 'fetch',
+          title: 'Fetch',
+          kind: 'instruction',
+          instruction: 'Fetch info',
+          required: true,
+          answerSpec: 'score: integer',
+          position: { x: 48, y: 80 },
+        },
+        {
+          id: 'gate',
+          title: 'Gate',
+          kind: 'condition',
+          instruction: 'Check score',
+          conditionExpr: 'score >= 80',
+          required: true,
+          position: { x: 400, y: 80 },
+        },
       ],
       edges: [{ id: 'e1', from: 'fetch', to: 'gate' }],
     }) as { id: string; version: number };
@@ -97,14 +113,32 @@ test('Remote Gateway: Visual Flow DAG RPCs, lossless remote.flowSave, export sec
       name: 'Mobile Synced DAG Renamed',
       goal: 'Analyze and branch v2',
       steps: [
-        { id: 'fetch', title: 'Fetch', kind: 'instruction', instruction: 'Fetch info', required: true, answerSpec: 'score: integer', position: { x: 48, y: 80 } },
-        { id: 'gate', title: 'Gate', kind: 'condition', instruction: 'Check score', conditionExpr: 'score >= 80', required: true, position: { x: 400, y: 80 } },
+        {
+          id: 'fetch',
+          title: 'Fetch',
+          kind: 'instruction',
+          instruction: 'Fetch info',
+          required: true,
+          answerSpec: 'score: integer',
+          position: { x: 48, y: 80 },
+        },
+        {
+          id: 'gate',
+          title: 'Gate',
+          kind: 'condition',
+          instruction: 'Check score',
+          conditionExpr: 'score >= 80',
+          required: true,
+          position: { x: 400, y: 80 },
+        },
       ],
       output: 'Brief',
       completion: 'Done',
     });
     assert.equal(savedRes.ok, true);
-    const savedFlow = savedRes.ok ? (savedRes.value as { version: number; edges?: unknown[]; executionMode?: string }) : null;
+    const savedFlow = savedRes.ok
+      ? (savedRes.value as { version: number; edges?: unknown[]; executionMode?: string })
+      : null;
     assert.equal(savedFlow?.executionMode, 'dag');
     assert.equal(savedFlow?.edges?.length, 1);
 
@@ -130,7 +164,7 @@ test('Remote Gateway: Visual Flow DAG RPCs, lossless remote.flowSave, export sec
       paused: true,
     });
     assert.equal(pauseRes.ok, true);
-    assert.equal((pauseRes.ok ? (pauseRes.value as { paused?: boolean }).paused : false), true);
+    assert.equal(pauseRes.ok ? (pauseRes.value as { paused?: boolean }).paused : false, true);
 
     const exportRes = await ctx.gateway.dispatchInvoke(ctx.ownerDevice, 'flows.exportFile', {
       flowId: created.id,
@@ -144,7 +178,9 @@ test('Remote Gateway: Visual Flow DAG RPCs, lossless remote.flowSave, export sec
       name: 'Imported on Mobile',
     });
     assert.equal(importRes.ok, true);
-    const importedVal = importRes.ok ? (importRes.value as { pausedByDefault: boolean; flow: { paused?: boolean } }) : null;
+    const importedVal = importRes.ok
+      ? (importRes.value as { pausedByDefault: boolean; flow: { paused?: boolean } })
+      : null;
     assert.equal(importedVal?.pausedByDefault, true);
     assert.equal(importedVal?.flow.paused, true);
 
@@ -165,7 +201,7 @@ test('Remote Gateway: Visual Flow DAG RPCs, lossless remote.flowSave, export sec
 
     const memberGet = await ctx.gateway.dispatchInvoke(memberDevice, 'flows.get', { flowId: created.id });
     assert.equal(memberGet.ok, true);
-    assert.equal((memberGet.ok ? (memberGet.value as { edges?: unknown[] }).edges?.length : 0), 2);
+    assert.equal(memberGet.ok ? (memberGet.value as { edges?: unknown[] }).edges?.length : 0, 2);
 
     for (const [action, input] of [
       ['flows.setPaused', { flowId: created.id, expectedVersion: 1, paused: false }],

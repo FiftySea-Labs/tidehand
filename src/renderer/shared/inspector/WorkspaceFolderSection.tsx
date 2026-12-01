@@ -40,12 +40,14 @@ export function WorkspaceFolderSection(props: {
     return tr('No workspace bound', '未绑定工作区');
   };
 
-  const folderGrants = () => (grants.data() ?? []).filter(
-    grant => grant.executor.kind === props.executor.kind
-      && grant.executor.id === props.executor.id
-      && grant.toolName === 'read_file'
-      && !!grant.resourcePath,
-  );
+  const folderGrants = () =>
+    (grants.data() ?? []).filter(
+      (grant) =>
+        grant.executor.kind === props.executor.kind &&
+        grant.executor.id === props.executor.id &&
+        grant.toolName === 'read_file' &&
+        !!grant.resourcePath,
+    );
 
   async function pickWorkspace() {
     const selected = await invoke<string | undefined>('files.select', { kind: 'directory' });
@@ -60,19 +62,27 @@ export function WorkspaceFolderSection(props: {
   async function addAuthorizedFolder() {
     const selected = await invoke<string | undefined>('files.select', { kind: 'directory' });
     if (!selected) return;
-    void action.execute(() => invoke('grants.save', {
-      executor: props.executor,
-      toolName: 'read_file',
-      resourcePath: selected,
-      access: 'read',
-    }), refreshHostViews);
+    void action.execute(
+      () =>
+        invoke('grants.save', {
+          executor: props.executor,
+          toolName: 'read_file',
+          resourcePath: selected,
+          access: 'read',
+        }),
+      refreshHostViews,
+    );
   }
 
   function revokeFolder(grant: Grant) {
-    void action.execute(() => invoke('grants.revoke', {
-      id: grant.id,
-      expectedVersion: grant.version,
-    }), refreshHostViews);
+    void action.execute(
+      () =>
+        invoke('grants.revoke', {
+          id: grant.id,
+          expectedVersion: grant.version,
+        }),
+      refreshHostViews,
+    );
   }
 
   return (
@@ -133,25 +143,29 @@ export function WorkspaceFolderSection(props: {
             </RemoteLockBox>
           </Show>
         </div>
-        <For each={folderGrants()}>{(grant) => (
-          <div class="inspector-group-row">
-            <span class="inspector-group-label inspector-path-label">
-              <Icon name="folder" />
-              <span class="inspector-path-copy" title={grant.resourcePath}>{shortFolderName(grant.resourcePath ?? '')}</span>
-              <span class="inspector-path-tag">{tr('Read-only', '只读')}</span>
-            </span>
-            <Show when={!props.archived}>
-              <button
-                type="button"
-                class="mini-icon-btn danger"
-                title={tr('Revoke folder', '移除授权')}
-                onClick={() => revokeFolder(grant)}
-              >
-                <Icon name="close" />
-              </button>
-            </Show>
-          </div>
-        )}</For>
+        <For each={folderGrants()}>
+          {(grant) => (
+            <div class="inspector-group-row">
+              <span class="inspector-group-label inspector-path-label">
+                <Icon name="folder" />
+                <span class="inspector-path-copy" title={grant.resourcePath}>
+                  {shortFolderName(grant.resourcePath ?? '')}
+                </span>
+                <span class="inspector-path-tag">{tr('Read-only', '只读')}</span>
+              </span>
+              <Show when={!props.archived}>
+                <button
+                  type="button"
+                  class="mini-icon-btn danger"
+                  title={tr('Revoke folder', '移除授权')}
+                  onClick={() => revokeFolder(grant)}
+                >
+                  <Icon name="close" />
+                </button>
+              </Show>
+            </div>
+          )}
+        </For>
       </div>
     </section>
   );

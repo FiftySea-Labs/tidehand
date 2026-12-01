@@ -6,13 +6,7 @@
  * and the renderer (instant zero-flicker styling & live settings preview).
  */
 
-import {
-  APP_ICON_CATALOG,
-  APP_ICON_IDS,
-  DEFAULT_APP_ICON_ID,
-  isAppIconId,
-  type AppIconId,
-} from './app-icons';
+import { APP_ICON_CATALOG, APP_ICON_IDS, DEFAULT_APP_ICON_ID, isAppIconId, type AppIconId } from './app-icons';
 import {
   type CustomThemeDocumentV1,
   customThemeIdFromSlug,
@@ -132,15 +126,18 @@ export interface ThemePresetSummary {
   author?: string;
   defaultAccent: ConcreteAccentId;
   supportedSchemes: ColorScheme[];
-  preview: Record<ColorScheme, {
-    surface: string;
-    sidebar: string;
-    line: string;
-    quiet: string;
-    text: string;
-    accent: string;
-    action: string;
-  }>;
+  preview: Record<
+    ColorScheme,
+    {
+      surface: string;
+      sidebar: string;
+      line: string;
+      quiet: string;
+      text: string;
+      accent: string;
+      action: string;
+    }
+  >;
 }
 
 export interface AppearanceSnapshot {
@@ -194,7 +191,10 @@ export const FONT_SIZE_SCALE: Record<FontSizePreset, { base: number; heading: nu
   xlarge: { base: 16, heading: 20, code: 15, chat: 16.5 },
 };
 
-export const DENSITY_SCALE: Record<DensityPreset, { scale: number; rowMinHeight: number; chatGap: number; pagePadY: number }> = {
+export const DENSITY_SCALE: Record<
+  DensityPreset,
+  { scale: number; rowMinHeight: number; chatGap: number; pagePadY: number }
+> = {
   compact: { scale: 0.875, rowMinHeight: 48, chatGap: 12, pagePadY: 40 },
   comfortable: { scale: 1, rowMinHeight: 60, chatGap: 18, pagePadY: 52 },
   spacious: { scale: 1.125, rowMinHeight: 68, chatGap: 24, pagePadY: 60 },
@@ -803,9 +803,8 @@ export function normalizeAppearancePreference(raw: unknown): AppearancePreferenc
     return { ...DEFAULT_APPEARANCE_PREFERENCE };
   }
   const value = raw as Record<string, unknown>;
-  const version = typeof value.version === 'number' && Number.isInteger(value.version) && value.version >= 0
-    ? value.version
-    : 0;
+  const version =
+    typeof value.version === 'number' && Number.isInteger(value.version) && value.version >= 0 ? value.version : 0;
   return {
     version,
     mode: isAppearanceMode(value.mode) ? value.mode : DEFAULT_APPEARANCE_PREFERENCE.mode,
@@ -998,7 +997,7 @@ export function exportThemeAsDocument(
   const preset = BUILTIN_THEME_PRESETS[builtinId];
   const accentId = resolveConcreteAccent(preference);
   const toHexBorder = (scheme: ColorScheme, raw: string) =>
-    /^#[0-9a-fA-F]{6}$/.test(raw) ? raw : (scheme === 'dark' ? '#323130' : '#dedad4');
+    /^#[0-9a-fA-F]{6}$/.test(raw) ? raw : scheme === 'dark' ? '#323130' : '#dedad4';
 
   const buildVariant = (scheme: ColorScheme) => {
     const v = preset.variants[scheme];
@@ -1054,9 +1053,7 @@ export function resolveAppearanceTokens(
     const anchors = custom.variants[resolvedScheme] ?? custom.variants.dark ?? custom.variants.light!;
     const derived = deriveCustomThemePalettes(resolvedScheme, anchors);
     surface = derived.surface;
-    accent = preference.accent === 'theme'
-      ? derived.accent
-      : ACCENT_PALETTES[preference.accent][resolvedScheme];
+    accent = preference.accent === 'theme' ? derived.accent : ACCENT_PALETTES[preference.accent][resolvedScheme];
   } else {
     const builtinId = isBuiltinThemePresetId(preference.themeId) ? preference.themeId : 'stone';
     const preset = BUILTIN_THEME_PRESETS[builtinId];
@@ -1072,15 +1069,20 @@ export function resolveAppearanceTokens(
   const densityScale = DENSITY_SCALE[preference.density];
   const measurePx = CHAT_WIDTH_MEASURE_PX[preference.chatWidth];
 
-  const boostedLine = resolvedHighContrast && !highContrastNative
-    ? (resolvedScheme === 'dark' ? 'rgba(255, 255, 255, 0.28)' : 'rgba(18, 18, 22, 0.26)')
-    : surface.line;
-  const boostedFieldLine = resolvedHighContrast && !highContrastNative
-    ? (resolvedScheme === 'dark' ? 'rgba(255, 255, 255, 0.44)' : 'rgba(18, 18, 22, 0.44)')
-    : surface.fieldLine;
-  const boostedMuted = resolvedHighContrast && !highContrastNative
-    ? (resolvedScheme === 'dark' ? '#c8c8d2' : '#3d3d44')
-    : surface.muted;
+  const boostedLine =
+    resolvedHighContrast && !highContrastNative
+      ? resolvedScheme === 'dark'
+        ? 'rgba(255, 255, 255, 0.28)'
+        : 'rgba(18, 18, 22, 0.26)'
+      : surface.line;
+  const boostedFieldLine =
+    resolvedHighContrast && !highContrastNative
+      ? resolvedScheme === 'dark'
+        ? 'rgba(255, 255, 255, 0.44)'
+        : 'rgba(18, 18, 22, 0.44)'
+      : surface.fieldLine;
+  const boostedMuted =
+    resolvedHighContrast && !highContrastNative ? (resolvedScheme === 'dark' ? '#c8c8d2' : '#3d3d44') : surface.muted;
 
   const tokens: Record<string, string> = {
     '--surface': surface.surface,

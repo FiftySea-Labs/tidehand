@@ -17,8 +17,17 @@ import {
   type FlowPoint,
 } from '../../shared/flow-graph';
 import {
-  HostError, type Data, type ExecutorPermissionPolicy, type Handlers, type Item,
-  type ModelSelection, type PreparedRun, type PromptPart, type Run, type Runs, type Store,
+  HostError,
+  type Data,
+  type ExecutorPermissionPolicy,
+  type Handlers,
+  type Item,
+  type ModelSelection,
+  type PreparedRun,
+  type PromptPart,
+  type Run,
+  type Runs,
+  type Store,
 } from '../../shared/host';
 import type { Attachments } from './attachments';
 import { queryFlowHistory } from '../storage/indexed-queries';
@@ -34,7 +43,17 @@ import type { TurnChanges } from './turn-changes';
 const PERMISSION_POLICIES = new Set<ExecutorPermissionPolicy>(['ask', 'workspace_auto', 'trusted']);
 const OUTPUT_MODES = new Set<FlowOutputMode>(['markdown', 'json', 'table']);
 const NOTIFY_POLICIES = new Set<FlowNotifyPolicy>(['always', 'on_error_only', 'never']);
-const FIELD_TYPES = new Set<FieldType>(['text', 'textarea', 'select', 'number', 'boolean', 'json', 'file', 'image', 'directory']);
+const FIELD_TYPES = new Set<FieldType>([
+  'text',
+  'textarea',
+  'select',
+  'number',
+  'boolean',
+  'json',
+  'file',
+  'image',
+  'directory',
+]);
 const NO_UPDATE_MARKER = '[[no-update]]';
 const ALLOWED_DEFINITION_KEYS = new Set([
   'name',
@@ -61,7 +80,18 @@ const ALLOWED_DEFINITION_KEYS = new Set([
   'paused',
   'formatVersion',
 ]);
-const SCHEDULE_LIKE_KEYS = new Set(['schedule', 'schedules', 'cron', 'interval', 'frequency', 'trigger', 'triggers', 'timezone', 'runAt', 'cadence']);
+const SCHEDULE_LIKE_KEYS = new Set([
+  'schedule',
+  'schedules',
+  'cron',
+  'interval',
+  'frequency',
+  'trigger',
+  'triggers',
+  'timezone',
+  'runAt',
+  'cadence',
+]);
 
 export type FieldType = 'text' | 'textarea' | 'select' | 'number' | 'boolean' | 'json' | 'file' | 'image' | 'directory';
 export type FlowField = {
@@ -96,12 +126,35 @@ export type FlowStep = {
 };
 export type FlowSkill = { skillId: string; required: boolean };
 export type Flow = Item & {
-  version: number; name: string; goal: string; steps: FlowStep[]; inputFields: FlowField[]; output: string; completion: string;
-  outputMode?: FlowOutputMode; inputPresets?: FlowInputPreset[]; notifyPolicy?: FlowNotifyPolicy; silentWhenNoUpdate?: boolean;
-  selection?: ModelSelection; workspacePath?: string; permissionPolicy?: ExecutorPermissionPolicy;
-  allowWorkspaceWrite?: boolean; allowWebSearch?: boolean; allowShell?: boolean; browserProfile?: BrowserProfileBinding; preRunGuard?: FlowPreRunGuard;
-  edges?: FlowEdge[]; layout?: FlowGraphLayout; executionMode?: FlowExecutionMode; paused?: boolean; formatVersion?: number;
-  archived: boolean; createdAt: number; updatedAt: number; origin?: Data; skillRefs?: FlowSkill[];
+  version: number;
+  name: string;
+  goal: string;
+  steps: FlowStep[];
+  inputFields: FlowField[];
+  output: string;
+  completion: string;
+  outputMode?: FlowOutputMode;
+  inputPresets?: FlowInputPreset[];
+  notifyPolicy?: FlowNotifyPolicy;
+  silentWhenNoUpdate?: boolean;
+  selection?: ModelSelection;
+  workspacePath?: string;
+  permissionPolicy?: ExecutorPermissionPolicy;
+  allowWorkspaceWrite?: boolean;
+  allowWebSearch?: boolean;
+  allowShell?: boolean;
+  browserProfile?: BrowserProfileBinding;
+  preRunGuard?: FlowPreRunGuard;
+  edges?: FlowEdge[];
+  layout?: FlowGraphLayout;
+  executionMode?: FlowExecutionMode;
+  paused?: boolean;
+  formatVersion?: number;
+  archived: boolean;
+  createdAt: number;
+  updatedAt: number;
+  origin?: Data;
+  skillRefs?: FlowSkill[];
 };
 type FlowVersion = Item & { flowId: string; definition: Flow };
 
@@ -135,8 +188,12 @@ function normalizePermissionPolicy(value: unknown): ExecutorPermissionPolicy {
 
 function redactFlowInput(input: Data | undefined): string {
   if (!input || !Object.keys(input).length) return '{}';
-  return JSON.stringify(input, (key, value) =>
-    /token|password|secret|api.?key|authorization|credential|cookie/i.test(key) ? '[REDACTED]' : value, 2);
+  return JSON.stringify(
+    input,
+    (key, value) =>
+      /token|password|secret|api.?key|authorization|credential|cookie/i.test(key) ? '[REDACTED]' : value,
+    2,
+  );
 }
 
 function formatDurationMs(startedAt?: number, endedAt?: number): string {
@@ -202,11 +259,13 @@ function parseValue(field: FlowField, value: unknown) {
   if (field.type === 'textarea' && typeof value === 'string' && value.length <= 64_000) return value;
   if (field.type === 'number' && typeof value === 'number' && Number.isFinite(value)) return value;
   if (field.type === 'boolean' && typeof value === 'boolean') return value;
-  if (field.type === 'json' && typeof value === 'object' && (JSON.stringify(value)?.length ?? Infinity) <= 32_000) return value;
+  if (field.type === 'json' && typeof value === 'object' && (JSON.stringify(value)?.length ?? Infinity) <= 32_000)
+    return value;
   if (field.type === 'select') {
     const allowed = new Set(field.options ?? []);
     if (field.multiple) {
-      if (Array.isArray(value) && value.every(v => typeof v === 'string' && (!allowed.size || allowed.has(v)))) return value;
+      if (Array.isArray(value) && value.every((v) => typeof v === 'string' && (!allowed.size || allowed.has(v))))
+        return value;
     } else if (typeof value === 'string' && (!allowed.size || allowed.has(value))) {
       return value;
     }
@@ -229,10 +288,13 @@ function parseValue(field: FlowField, value: unknown) {
 function readFields(source: unknown): FlowField[] {
   if (source === undefined) return [];
   if (!Array.isArray(source) || source.length > 40) {
-    throw new HostError('INVALID_FIELD', { field: 'inputFields', reason: 'Expected an array of up to 40 input field definitions' });
+    throw new HostError('INVALID_FIELD', {
+      field: 'inputFields',
+      reason: 'Expected an array of up to 40 input field definitions',
+    });
   }
   const used = new Set<string>();
-  return source.map(item => {
+  return source.map((item) => {
     const value = object(item, 'inputFields');
     const name = text(value.name, 'inputFields.name', 100);
     if (used.has(name)) throw new HostError('DUPLICATE_FLOW_INPUT', { field: name });
@@ -245,12 +307,13 @@ function readFields(source: unknown): FlowField[] {
         allowedValues: [...FIELD_TYPES],
       });
     }
-    const options = kind === 'select' && Array.isArray(value.options)
-      ? value.options
-        .filter((opt): opt is string => typeof opt === 'string' && opt.trim().length > 0)
-        .map(opt => opt.trim().slice(0, 120))
-        .slice(0, 40)
-      : undefined;
+    const options =
+      kind === 'select' && Array.isArray(value.options)
+        ? value.options
+            .filter((opt): opt is string => typeof opt === 'string' && opt.trim().length > 0)
+            .map((opt) => opt.trim().slice(0, 120))
+            .slice(0, 40)
+        : undefined;
     if (kind === 'select' && (!options || options.length === 0)) {
       throw new HostError('INVALID_FIELD', {
         field: `inputFields.${name}.options`,
@@ -261,9 +324,13 @@ function readFields(source: unknown): FlowField[] {
       name,
       type: kind as FieldType,
       required: value.required === true,
-      ...(optionalText(value.placeholder, 'placeholder', 200) ? { placeholder: optionalText(value.placeholder, 'placeholder', 200) } : {}),
+      ...(optionalText(value.placeholder, 'placeholder', 200)
+        ? { placeholder: optionalText(value.placeholder, 'placeholder', 200) }
+        : {}),
       ...(options ? { options } : {}),
-      ...(value.multiple === true && (kind === 'select' || kind === 'file' || kind === 'image') ? { multiple: true } : {}),
+      ...(value.multiple === true && (kind === 'select' || kind === 'file' || kind === 'image')
+        ? { multiple: true }
+        : {}),
     };
     if (value.defaultValue !== undefined && value.defaultValue !== '' && kind !== 'file' && kind !== 'image') {
       field.defaultValue = parseValue({ ...field, required: false }, value.defaultValue);
@@ -277,8 +344,8 @@ function readPresets(source: unknown, fields: FlowField[]): FlowInputPreset[] | 
   if (!Array.isArray(source) || source.length > 20) {
     throw new HostError('INVALID_FIELD', { field: 'inputPresets', reason: 'Expected an array of up to 20 presets' });
   }
-  const byName = new Map(fields.map(f => [f.name, f]));
-  return source.map(item => {
+  const byName = new Map(fields.map((f) => [f.name, f]));
+  return source.map((item) => {
     const row = object(item, 'inputPresets');
     const presetId = optionalText(row.id, 'presetId', 120) ?? id();
     const name = text(row.name, 'presetName', 80);
@@ -302,7 +369,14 @@ function readSteps(source: unknown, options?: { allowConditionCycles?: boolean }
     });
   }
   const used = new Set<string>();
-  const validKinds = new Set<FlowStepKind>(['instruction', 'object_call', 'tool', 'condition', 'approval', 'flow_call']);
+  const validKinds = new Set<FlowStepKind>([
+    'instruction',
+    'object_call',
+    'tool',
+    'condition',
+    'approval',
+    'flow_call',
+  ]);
   const parsed = source.map((item, index): FlowStep => {
     const value = typeof item === 'string' ? { instruction: item } : object(item, `steps[${index}]`);
     const stepId = optionalText(value.id, `steps[${index}].id`, 120) ?? String(index + 1);
@@ -318,13 +392,19 @@ function readSteps(source: unknown, options?: { allowConditionCycles?: boolean }
       });
     }
     const title = optionalText(value.title, `steps[${index}].title`, 120);
-    const targetBotId = kind === 'object_call' ? optionalText(value.targetBotId, `steps[${index}].targetBotId`, 200) : undefined;
-    const targetFlowId = kind === 'flow_call' ? optionalText(value.targetFlowId, `steps[${index}].targetFlowId`, 200) : undefined;
+    const targetBotId =
+      kind === 'object_call' ? optionalText(value.targetBotId, `steps[${index}].targetBotId`, 200) : undefined;
+    const targetFlowId =
+      kind === 'flow_call' ? optionalText(value.targetFlowId, `steps[${index}].targetFlowId`, 200) : undefined;
     const toolName = kind === 'tool' ? optionalText(value.toolName, `steps[${index}].toolName`, 200) : undefined;
-    const conditionExpr = kind === 'condition' ? optionalText(value.conditionExpr, `steps[${index}].conditionExpr`, 1000) : undefined;
-    const onTrueStepId = kind === 'condition' ? optionalText(value.onTrueStepId, `steps[${index}].onTrueStepId`, 120) : undefined;
-    const onFalseStepId = kind === 'condition' ? optionalText(value.onFalseStepId, `steps[${index}].onFalseStepId`, 120) : undefined;
-    const approvalPrompt = kind === 'approval' ? optionalText(value.approvalPrompt, `steps[${index}].approvalPrompt`, 1000) : undefined;
+    const conditionExpr =
+      kind === 'condition' ? optionalText(value.conditionExpr, `steps[${index}].conditionExpr`, 1000) : undefined;
+    const onTrueStepId =
+      kind === 'condition' ? optionalText(value.onTrueStepId, `steps[${index}].onTrueStepId`, 120) : undefined;
+    const onFalseStepId =
+      kind === 'condition' ? optionalText(value.onFalseStepId, `steps[${index}].onFalseStepId`, 120) : undefined;
+    const approvalPrompt =
+      kind === 'approval' ? optionalText(value.approvalPrompt, `steps[${index}].approvalPrompt`, 1000) : undefined;
     const answerSpec = optionalText(value.answerSpec, `steps[${index}].answerSpec`, 2000);
     if (answerSpec) {
       const checkedSpec = parseFlowAnswerSpec(answerSpec);
@@ -338,7 +418,12 @@ function readSteps(source: unknown, options?: { allowConditionCycles?: boolean }
     }
     let maxIterations: number | undefined;
     if (value.maxIterations !== undefined && value.maxIterations !== null) {
-      if (typeof value.maxIterations !== 'number' || !Number.isInteger(value.maxIterations) || value.maxIterations < 1 || value.maxIterations > FLOW_MAX_LOOP_ITERATIONS) {
+      if (
+        typeof value.maxIterations !== 'number' ||
+        !Number.isInteger(value.maxIterations) ||
+        value.maxIterations < 1 ||
+        value.maxIterations > FLOW_MAX_LOOP_ITERATIONS
+      ) {
         throw new HostError('INVALID_FLOW_STEP', {
           stepId,
           field: `steps[${index}].maxIterations`,
@@ -350,8 +435,17 @@ function readSteps(source: unknown, options?: { allowConditionCycles?: boolean }
     let position: FlowPoint | undefined;
     if (value.position !== undefined && value.position !== null) {
       const posObj = object(value.position, `steps[${index}].position`);
-      if (typeof posObj.x !== 'number' || !Number.isFinite(posObj.x) || typeof posObj.y !== 'number' || !Number.isFinite(posObj.y)) {
-        throw new HostError('INVALID_FLOW_STEP', { stepId, field: `steps[${index}].position`, reason: 'Position x and y must be finite numbers.' });
+      if (
+        typeof posObj.x !== 'number' ||
+        !Number.isFinite(posObj.x) ||
+        typeof posObj.y !== 'number' ||
+        !Number.isFinite(posObj.y)
+      ) {
+        throw new HostError('INVALID_FLOW_STEP', {
+          stepId,
+          field: `steps[${index}].position`,
+          reason: 'Position x and y must be finite numbers.',
+        });
       }
       position = { x: Math.round(posObj.x), y: Math.round(posObj.y) };
     }
@@ -373,14 +467,22 @@ function readSteps(source: unknown, options?: { allowConditionCycles?: boolean }
       ...(position ? { position } : {}),
     };
   });
-  const stepMap = new Map(parsed.map(step => [step.id, step]));
+  const stepMap = new Map(parsed.map((step) => [step.id, step]));
   for (const step of parsed) {
     if (step.kind === 'condition') {
       if (step.onTrueStepId && (!used.has(step.onTrueStepId) || step.onTrueStepId === step.id)) {
-        throw new HostError('INVALID_FLOW_STEP', { stepId: step.id, field: 'onTrueStepId', reason: 'Branch target step ID must exist and differ from current step.' });
+        throw new HostError('INVALID_FLOW_STEP', {
+          stepId: step.id,
+          field: 'onTrueStepId',
+          reason: 'Branch target step ID must exist and differ from current step.',
+        });
       }
       if (step.onFalseStepId && (!used.has(step.onFalseStepId) || step.onFalseStepId === step.id)) {
-        throw new HostError('INVALID_FLOW_STEP', { stepId: step.id, field: 'onFalseStepId', reason: 'Branch target step ID must exist and differ from current step.' });
+        throw new HostError('INVALID_FLOW_STEP', {
+          stepId: step.id,
+          field: 'onFalseStepId',
+          reason: 'Branch target step ID must exist and differ from current step.',
+        });
       }
     }
   }
@@ -452,9 +554,14 @@ function readLayout(source: unknown): FlowGraphLayout | undefined {
   if (raw.viewport === undefined || raw.viewport === null) return {};
   const vp = object(raw.viewport, 'layout.viewport');
   if (
-    typeof vp.x !== 'number' || !Number.isFinite(vp.x) ||
-    typeof vp.y !== 'number' || !Number.isFinite(vp.y) ||
-    typeof vp.scale !== 'number' || !Number.isFinite(vp.scale) || vp.scale <= 0.1 || vp.scale > 4
+    typeof vp.x !== 'number' ||
+    !Number.isFinite(vp.x) ||
+    typeof vp.y !== 'number' ||
+    !Number.isFinite(vp.y) ||
+    typeof vp.scale !== 'number' ||
+    !Number.isFinite(vp.scale) ||
+    vp.scale <= 0.1 ||
+    vp.scale > 4
   ) {
     throw new HostError('INVALID_FIELD', { field: 'layout.viewport' });
   }
@@ -500,7 +607,7 @@ export function validateFlowDefinition(
 ): ValidatedFlowDefinition {
   const source = object(rawDefinition, 'definition');
   if (options?.strictKeys) {
-    const unknownKey = Object.keys(source).find(key => !ALLOWED_DEFINITION_KEYS.has(key));
+    const unknownKey = Object.keys(source).find((key) => !ALLOWED_DEFINITION_KEYS.has(key));
     if (unknownKey) {
       throw new HostError('INVALID_FIELD', {
         field: `definition.${unknownKey}`,
@@ -520,10 +627,7 @@ export function validateFlowDefinition(
     : fallback && Object.hasOwn(fallback, 'executionMode')
       ? fallback.executionMode
       : previous?.executionMode;
-  const allowConditionCycles = Boolean(
-    Array.isArray(source.edges) ||
-    explicitMode === 'dag',
-  );
+  const allowConditionCycles = Boolean(Array.isArray(source.edges) || explicitMode === 'dag');
   const steps = readSteps(source.steps, { allowConditionCycles });
   const output = text(source.output, 'output', 4000);
   const completion = optionalText(source.completion, 'completion', 4000) ?? 'Produce the specified output';
@@ -569,9 +673,13 @@ export function validateFlowDefinition(
       ? fallback.allowShell === true
       : (previous?.allowShell ?? false);
   const browserProfile = Object.hasOwn(source, 'browserProfile')
-    ? (source.browserProfile === null || source.browserProfile === undefined ? undefined : normalizeBrowserProfileBinding(source.browserProfile))
+    ? source.browserProfile === null || source.browserProfile === undefined
+      ? undefined
+      : normalizeBrowserProfileBinding(source.browserProfile)
     : fallback && Object.hasOwn(fallback, 'browserProfile')
-      ? (fallback.browserProfile === null || fallback.browserProfile === undefined ? undefined : normalizeBrowserProfileBinding(fallback.browserProfile))
+      ? fallback.browserProfile === null || fallback.browserProfile === undefined
+        ? undefined
+        : normalizeBrowserProfileBinding(fallback.browserProfile)
       : previous?.browserProfile;
   const preRunGuard = Object.hasOwn(source, 'preRunGuard')
     ? normalizePreRunGuard(source.preRunGuard)
@@ -588,12 +696,12 @@ export function validateFlowDefinition(
     : fallback && Object.hasOwn(fallback, 'selection')
       ? selection(fallback.selection)
       : previous?.selection;
-  const stepIds = new Set(steps.map(s => s.id));
+  const stepIds = new Set(steps.map((s) => s.id));
   const edges = Object.hasOwn(source, 'edges')
     ? readEdges(source.edges, stepIds)
     : fallback && Object.hasOwn(fallback, 'edges')
       ? readEdges(fallback.edges, stepIds)
-      : previous?.edges?.filter(e => stepIds.has(e.from) && stepIds.has(e.to));
+      : previous?.edges?.filter((e) => stepIds.has(e.from) && stepIds.has(e.to));
   const syncedSteps = edges ? syncConditionTargetsFromEdges(steps, edges) : steps;
   const layout = Object.hasOwn(source, 'layout')
     ? readLayout(source.layout)
@@ -637,23 +745,35 @@ export function validateFlowDefinition(
   };
 }
 
-export function recordFlowStep(prepared: PreparedRun, stepId: string, required: boolean, status: string, error?: string) {
+export function recordFlowStep(
+  prepared: PreparedRun,
+  stepId: string,
+  required: boolean,
+  status: string,
+  error?: string,
+) {
   const metadata = prepared.metadata ?? {};
-  const results = { ...(metadata.stepResults as Record<string, { status: string; required: boolean; error?: string }> | undefined),
-    [stepId]: { status, required, error } };
-  const always = Array.isArray(metadata.requiredEffectSteps) ? metadata.requiredEffectSteps as string[] : [];
+  const results = {
+    ...(metadata.stepResults as Record<string, { status: string; required: boolean; error?: string }> | undefined),
+    [stepId]: { status, required, error },
+  };
+  const always = Array.isArray(metadata.requiredEffectSteps) ? (metadata.requiredEffectSteps as string[]) : [];
   const conditionalGroups = Array.isArray(metadata.conditionalEffectGroups)
-    ? metadata.conditionalEffectGroups as string[][]
+    ? (metadata.conditionalEffectGroups as string[][])
     : [];
-  const failure = Object.values(results).find(result => result.required && result.status !== 'succeeded');
-  const partial = Object.values(results).find(result => !result.required && result.status !== 'succeeded');
-  const missingUnconditional = always.some(id => !Object.hasOwn(results, id));
-  const missingConditionalGroup = conditionalGroups.some(group =>
-    group.length > 0 && !group.some(id => results[id]?.status === 'succeeded'),
+  const failure = Object.values(results).find((result) => result.required && result.status !== 'succeeded');
+  const partial = Object.values(results).find((result) => !result.required && result.status !== 'succeeded');
+  const missingUnconditional = always.some((id) => !Object.hasOwn(results, id));
+  const missingConditionalGroup = conditionalGroups.some(
+    (group) => group.length > 0 && !group.some((id) => results[id]?.status === 'succeeded'),
   );
-  const stepOutcome = failure ? { status: 'failed', error: failure.error ?? 'FLOW_STEP_FAILED' }
-    : (missingUnconditional || missingConditionalGroup) ? { status: 'failed', error: 'FLOW_REQUIRED_STEP_NOT_RUN' }
-    : partial ? { status: 'partial', error: partial.error ?? 'FLOW_STEP_FAILED' } : undefined;
+  const stepOutcome = failure
+    ? { status: 'failed', error: failure.error ?? 'FLOW_STEP_FAILED' }
+    : missingUnconditional || missingConditionalGroup
+      ? { status: 'failed', error: 'FLOW_REQUIRED_STEP_NOT_RUN' }
+      : partial
+        ? { status: 'partial', error: partial.error ?? 'FLOW_STEP_FAILED' }
+        : undefined;
   prepared.metadata = { ...metadata, stepResults: results, stepOutcome };
 }
 
@@ -691,19 +811,27 @@ export function createFlows(
         origin: previous?.origin ?? origin,
         skillRefs: previous?.skillRefs,
       };
-      store.put<FlowVersion>('flow_definition_versions', { id: flow.id + ':' + flow.version, flowId: flow.id, definition: flow });
+      store.put<FlowVersion>('flow_definition_versions', {
+        id: flow.id + ':' + flow.version,
+        flowId: flow.id,
+        definition: flow,
+      });
       return store.put<Flow>('flows', flow);
     });
   }
   function saveSkillRefs(flowId: string, skillRefs: FlowSkill[]) {
     const flow = active(flowId);
     const next = { ...flow, skillRefs, version: flow.version + 1, updatedAt: Date.now() };
-    store.put<FlowVersion>('flow_definition_versions', { id: next.id + ':' + next.version, flowId: next.id, definition: next });
+    store.put<FlowVersion>('flow_definition_versions', {
+      id: next.id + ':' + next.version,
+      flowId: next.id,
+      definition: next,
+    });
     store.put<Flow>('flows', next);
     return next.version;
   }
   function prepareInput(flow: Flow, input: Data) {
-    const names = new Set(flow.inputFields.map(field => field.name));
+    const names = new Set(flow.inputFields.map((field) => field.name));
     if (flow.inputFields.length === 0) {
       if ((JSON.stringify(input)?.length ?? Infinity) > 24_000) {
         throw new HostError('INVALID_FLOW_INPUT', { reason: 'Flow input payload exceeds 24,000 characters' });
@@ -719,10 +847,12 @@ export function createFlows(
         });
       }
     }
-    const entries = flow.inputFields.map(field => {
-      const value = Object.hasOwn(input, field.name) ? input[field.name] : field.defaultValue;
-      return [field.name, parseValue(field, value)] as const;
-    }).filter(([, value]) => value !== undefined);
+    const entries = flow.inputFields
+      .map((field) => {
+        const value = Object.hasOwn(input, field.name) ? input[field.name] : field.defaultValue;
+        return [field.name, parseValue(field, value)] as const;
+      })
+      .filter(([, value]) => value !== undefined);
     return Object.fromEntries(entries);
   }
   function start(input: Data, origin?: Data) {
@@ -735,24 +865,40 @@ export function createFlows(
     if (flow.paused === true && (origin?.kind === 'schedule' || origin?.kind === 'webhook')) {
       throw new HostError('FLOW_PAUSED', { flowId });
     }
-    if (onlyStepId && !flow.steps.some(step => step.id === onlyStepId)) {
-      throw new HostError('INVALID_FLOW_STEP', { stepId: onlyStepId, field: 'onlyStepId', reason: 'Unknown step ID in Flow.' });
+    if (onlyStepId && !flow.steps.some((step) => step.id === onlyStepId)) {
+      throw new HostError('INVALID_FLOW_STEP', {
+        stepId: onlyStepId,
+        field: 'onlyStepId',
+        reason: 'Unknown step ID in Flow.',
+      });
     }
     if (fromStepId) {
-      const startIdx = flow.steps.findIndex(step => step.id === fromStepId);
+      const startIdx = flow.steps.findIndex((step) => step.id === fromStepId);
       if (startIdx < 0) {
-        throw new HostError('INVALID_FLOW_STEP', { stepId: fromStepId, field: 'fromStepId', reason: 'Unknown step ID in Flow.' });
+        throw new HostError('INVALID_FLOW_STEP', {
+          stepId: fromStepId,
+          field: 'fromStepId',
+          reason: 'Unknown step ID in Flow.',
+        });
       }
       if (!shouldUseDagExecution(flow)) {
         const sliced = flow.steps.slice(startIdx);
-        const slicedIds = new Set(sliced.map(step => step.id));
+        const slicedIds = new Set(sliced.map((step) => step.id));
         for (const step of sliced) {
           if (step.kind === 'condition') {
             if (step.onTrueStepId && !slicedIds.has(step.onTrueStepId)) {
-              throw new HostError('INVALID_FLOW_STEP', { stepId: step.id, field: 'fromStepId', reason: `Condition target "${step.onTrueStepId}" precedes fromStepId "${fromStepId}".` });
+              throw new HostError('INVALID_FLOW_STEP', {
+                stepId: step.id,
+                field: 'fromStepId',
+                reason: `Condition target "${step.onTrueStepId}" precedes fromStepId "${fromStepId}".`,
+              });
             }
             if (step.onFalseStepId && !slicedIds.has(step.onFalseStepId)) {
-              throw new HostError('INVALID_FLOW_STEP', { stepId: step.id, field: 'fromStepId', reason: `Condition target "${step.onFalseStepId}" precedes fromStepId "${fromStepId}".` });
+              throw new HostError('INVALID_FLOW_STEP', {
+                stepId: step.id,
+                field: 'fromStepId',
+                reason: `Condition target "${step.onFalseStepId}" precedes fromStepId "${fromStepId}".`,
+              });
             }
           }
         }
@@ -763,10 +909,17 @@ export function createFlows(
       ...(fromStepId ? { fromStepId } : {}),
       ...(onlyStepId ? { onlyStepId } : {}),
     };
-    const mergedOrigin: Data | undefined = Object.keys(extraOrigin).length > 0 ? { ...(origin ?? {}), ...extraOrigin } : origin;
-    const run = runs.start({ requestId: 'flow:' + requestId(input), trigger: 'flow_manual',
-      executor: { kind: 'flow', id: flowId }, target: { flowId }, input: raw,
-      ...(modelOverride ? { modelOverride } : {}), ...(mergedOrigin ? { origin: mergedOrigin } : {}) });
+    const mergedOrigin: Data | undefined =
+      Object.keys(extraOrigin).length > 0 ? { ...(origin ?? {}), ...extraOrigin } : origin;
+    const run = runs.start({
+      requestId: 'flow:' + requestId(input),
+      trigger: 'flow_manual',
+      executor: { kind: 'flow', id: flowId },
+      target: { flowId },
+      input: raw,
+      ...(modelOverride ? { modelOverride } : {}),
+      ...(mergedOrigin ? { origin: mergedOrigin } : {}),
+    });
     return { runId: run.id };
   }
   function changeStatus(input: Data, archived: boolean) {
@@ -774,147 +927,212 @@ export function createFlows(
       const flow = get(text(input.id ?? input.flowId, 'flowId', 200));
       version(flow, input.expectedVersion);
       const next = { ...flow, archived, version: flow.version + 1, updatedAt: Date.now() };
-      store.put<FlowVersion>('flow_definition_versions', { id: next.id + ':' + next.version, flowId: next.id, definition: next });
+      store.put<FlowVersion>('flow_definition_versions', {
+        id: next.id + ':' + next.version,
+        flowId: next.id,
+        definition: next,
+      });
       return store.put<Flow>('flows', next);
     });
   }
 
   const handlers: Handlers = {
     'flows.templates': () => BUILTIN_FLOW_TEMPLATES,
-    'flows.list': input => store.list<Flow>('flows').filter(item => input.includeArchived === true || !item.archived)
-      .sort((a, b) => b.updatedAt - a.updatedAt),
-    'flows.get': input => get(text(input.id ?? input.flowId, 'flowId', 200)),
-    'flows.save': input => save(input),
-    'flows.setAllowWebSearch': input => store.transaction(() => {
-      const flow = active(text(input.id ?? input.flowId, 'flowId', 200));
-      if (input.expectedVersion !== undefined) version(flow, input.expectedVersion);
-      const allowWebSearch = input.allowWebSearch === true;
-      const next: Flow = { ...flow, version: flow.version + 1, updatedAt: Date.now() };
-      if (allowWebSearch) next.allowWebSearch = true;
-      else delete next.allowWebSearch;
-      store.put<FlowVersion>('flow_definition_versions', { id: next.id + ':' + next.version, flowId: next.id, definition: next });
-      return store.put<Flow>('flows', next);
-    }),
-    'flows.setAllowShell': input => store.transaction(() => {
-      const flow = active(text(input.id ?? input.flowId, 'flowId', 200));
-      if (input.expectedVersion !== undefined) version(flow, input.expectedVersion);
-      const allowShell = input.allowShell === true;
-      const next: Flow = { ...flow, version: flow.version + 1, updatedAt: Date.now() };
-      if (allowShell) next.allowShell = true;
-      else delete next.allowShell;
-      store.put<FlowVersion>('flow_definition_versions', { id: next.id + ':' + next.version, flowId: next.id, definition: next });
-      return store.put<Flow>('flows', next);
-    }),
-    'flows.archive': input => changeStatus(input, true),
-    'flows.restore': input => changeStatus(input, false),
-    'flows.setPaused': input => store.transaction(() => {
-      const flow = active(text(input.id ?? input.flowId, 'flowId', 200));
-      if (input.expectedVersion !== undefined) version(flow, input.expectedVersion);
-      const paused = input.paused === true;
-      const next: Flow = { ...flow, version: flow.version + 1, updatedAt: Date.now() };
-      if (paused) next.paused = true;
-      else delete next.paused;
-      store.put<FlowVersion>('flow_definition_versions', { id: next.id + ':' + next.version, flowId: next.id, definition: next });
-      return store.put<Flow>('flows', next);
-    }),
-    'flows.applyOps': input => store.transaction(() => {
-      const flow = active(text(input.id ?? input.flowId, 'flowId', 200));
-      if (input.expectedVersion !== undefined) version(flow, input.expectedVersion);
-      if (!Array.isArray(input.ops) || input.ops.length === 0 || input.ops.length > 60) {
-        throw new HostError('INVALID_FIELD', { field: 'ops', reason: 'Expected 1..60 graph operations.' });
-      }
-      const VALID_OPS = new Set(['add', 'update', 'move', 'remove', 'connect', 'disconnect', 'tidy']);
-      for (let i = 0; i < input.ops.length; i++) {
-        const rawOp = input.ops[i];
-        if (!rawOp || typeof rawOp !== 'object' || Array.isArray(rawOp)) {
-          throw new HostError('INVALID_FIELD', { field: `ops[${i}]`, reason: 'Expected an operation object.' });
+    'flows.list': (input) =>
+      store
+        .list<Flow>('flows')
+        .filter((item) => input.includeArchived === true || !item.archived)
+        .sort((a, b) => b.updatedAt - a.updatedAt),
+    'flows.get': (input) => get(text(input.id ?? input.flowId, 'flowId', 200)),
+    'flows.save': (input) => save(input),
+    'flows.setAllowWebSearch': (input) =>
+      store.transaction(() => {
+        const flow = active(text(input.id ?? input.flowId, 'flowId', 200));
+        if (input.expectedVersion !== undefined) version(flow, input.expectedVersion);
+        const allowWebSearch = input.allowWebSearch === true;
+        const next: Flow = { ...flow, version: flow.version + 1, updatedAt: Date.now() };
+        if (allowWebSearch) next.allowWebSearch = true;
+        else delete next.allowWebSearch;
+        store.put<FlowVersion>('flow_definition_versions', {
+          id: next.id + ':' + next.version,
+          flowId: next.id,
+          definition: next,
+        });
+        return store.put<Flow>('flows', next);
+      }),
+    'flows.setAllowShell': (input) =>
+      store.transaction(() => {
+        const flow = active(text(input.id ?? input.flowId, 'flowId', 200));
+        if (input.expectedVersion !== undefined) version(flow, input.expectedVersion);
+        const allowShell = input.allowShell === true;
+        const next: Flow = { ...flow, version: flow.version + 1, updatedAt: Date.now() };
+        if (allowShell) next.allowShell = true;
+        else delete next.allowShell;
+        store.put<FlowVersion>('flow_definition_versions', {
+          id: next.id + ':' + next.version,
+          flowId: next.id,
+          definition: next,
+        });
+        return store.put<Flow>('flows', next);
+      }),
+    'flows.archive': (input) => changeStatus(input, true),
+    'flows.restore': (input) => changeStatus(input, false),
+    'flows.setPaused': (input) =>
+      store.transaction(() => {
+        const flow = active(text(input.id ?? input.flowId, 'flowId', 200));
+        if (input.expectedVersion !== undefined) version(flow, input.expectedVersion);
+        const paused = input.paused === true;
+        const next: Flow = { ...flow, version: flow.version + 1, updatedAt: Date.now() };
+        if (paused) next.paused = true;
+        else delete next.paused;
+        store.put<FlowVersion>('flow_definition_versions', {
+          id: next.id + ':' + next.version,
+          flowId: next.id,
+          definition: next,
+        });
+        return store.put<Flow>('flows', next);
+      }),
+    'flows.applyOps': (input) =>
+      store.transaction(() => {
+        const flow = active(text(input.id ?? input.flowId, 'flowId', 200));
+        if (input.expectedVersion !== undefined) version(flow, input.expectedVersion);
+        if (!Array.isArray(input.ops) || input.ops.length === 0 || input.ops.length > 60) {
+          throw new HostError('INVALID_FIELD', { field: 'ops', reason: 'Expected 1..60 graph operations.' });
         }
-        const rec = rawOp as Record<string, unknown>;
-        if (typeof rec.op !== 'string' || !VALID_OPS.has(rec.op)) {
-          throw new HostError('INVALID_FIELD', { field: `ops[${i}].op`, reason: 'Unsupported graph operation.' });
-        }
-        if (rec.op === 'add' && (typeof rec.instruction !== 'string' || !rec.instruction.trim())) {
-          throw new HostError('INVALID_FLOW_STEP', { field: `ops[${i}].instruction`, reason: 'Add op requires a non-empty instruction.' });
-        }
-        if (rec.op === 'update') {
-          if (typeof rec.stepId !== 'string' || !rec.stepId.trim() || !rec.patch || typeof rec.patch !== 'object' || Array.isArray(rec.patch)) {
-            throw new HostError('INVALID_FLOW_STEP', { field: `ops[${i}]`, reason: 'Update op requires stepId and patch object.' });
+        const VALID_OPS = new Set(['add', 'update', 'move', 'remove', 'connect', 'disconnect', 'tidy']);
+        for (let i = 0; i < input.ops.length; i++) {
+          const rawOp = input.ops[i];
+          if (!rawOp || typeof rawOp !== 'object' || Array.isArray(rawOp)) {
+            throw new HostError('INVALID_FIELD', { field: `ops[${i}]`, reason: 'Expected an operation object.' });
           }
-          if (Object.hasOwn(rec.patch, 'id')) {
-            throw new HostError('INVALID_FLOW_STEP', { field: `ops[${i}].patch.id`, reason: 'Step ID is immutable.' });
+          const rec = rawOp as Record<string, unknown>;
+          if (typeof rec.op !== 'string' || !VALID_OPS.has(rec.op)) {
+            throw new HostError('INVALID_FIELD', { field: `ops[${i}].op`, reason: 'Unsupported graph operation.' });
           }
-        }
-        if (rec.op === 'move') {
-          const pos = rec.position as Record<string, unknown> | undefined;
+          if (rec.op === 'add' && (typeof rec.instruction !== 'string' || !rec.instruction.trim())) {
+            throw new HostError('INVALID_FLOW_STEP', {
+              field: `ops[${i}].instruction`,
+              reason: 'Add op requires a non-empty instruction.',
+            });
+          }
+          if (rec.op === 'update') {
+            if (
+              typeof rec.stepId !== 'string' ||
+              !rec.stepId.trim() ||
+              !rec.patch ||
+              typeof rec.patch !== 'object' ||
+              Array.isArray(rec.patch)
+            ) {
+              throw new HostError('INVALID_FLOW_STEP', {
+                field: `ops[${i}]`,
+                reason: 'Update op requires stepId and patch object.',
+              });
+            }
+            if (Object.hasOwn(rec.patch, 'id')) {
+              throw new HostError('INVALID_FLOW_STEP', {
+                field: `ops[${i}].patch.id`,
+                reason: 'Step ID is immutable.',
+              });
+            }
+          }
+          if (rec.op === 'move') {
+            const pos = rec.position as Record<string, unknown> | undefined;
+            if (
+              typeof rec.stepId !== 'string' ||
+              !rec.stepId.trim() ||
+              !pos ||
+              typeof pos !== 'object' ||
+              typeof pos.x !== 'number' ||
+              !Number.isFinite(pos.x) ||
+              typeof pos.y !== 'number' ||
+              !Number.isFinite(pos.y)
+            ) {
+              throw new HostError('INVALID_FLOW_STEP', {
+                field: `ops[${i}]`,
+                reason: 'Move op requires stepId and finite position {x, y}.',
+              });
+            }
+          }
+          if (rec.op === 'remove' && (typeof rec.stepId !== 'string' || !rec.stepId.trim())) {
+            throw new HostError('INVALID_FLOW_STEP', {
+              field: `ops[${i}].stepId`,
+              reason: 'Remove op requires stepId.',
+            });
+          }
           if (
-            typeof rec.stepId !== 'string' || !rec.stepId.trim() ||
-            !pos || typeof pos !== 'object' ||
-            typeof pos.x !== 'number' || !Number.isFinite(pos.x) ||
-            typeof pos.y !== 'number' || !Number.isFinite(pos.y)
+            rec.op === 'connect' &&
+            (typeof rec.from !== 'string' || !rec.from.trim() || typeof rec.to !== 'string' || !rec.to.trim())
           ) {
-            throw new HostError('INVALID_FLOW_STEP', { field: `ops[${i}]`, reason: 'Move op requires stepId and finite position {x, y}.' });
+            throw new HostError('INVALID_FLOW_STEP', {
+              field: `ops[${i}]`,
+              reason: 'Connect op requires from and to step IDs.',
+            });
           }
         }
-        if (rec.op === 'remove' && (typeof rec.stepId !== 'string' || !rec.stepId.trim())) {
-          throw new HostError('INVALID_FLOW_STEP', { field: `ops[${i}].stepId`, reason: 'Remove op requires stepId.' });
+        let applied: { steps: FlowStep[]; edges: FlowEdge[] };
+        try {
+          applied = applyFlowGraphOps(flow.steps, flow.edges, input.ops as FlowGraphOp[]);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'INVALID_FLOW_OP';
+          throw new HostError('INVALID_FLOW_STEP', { field: 'ops', reason: msg });
         }
-        if (rec.op === 'connect' && (typeof rec.from !== 'string' || !rec.from.trim() || typeof rec.to !== 'string' || !rec.to.trim())) {
-          throw new HostError('INVALID_FLOW_STEP', { field: `ops[${i}]`, reason: 'Connect op requires from and to step IDs.' });
-        }
-      }
-      let applied: { steps: FlowStep[]; edges: FlowEdge[] };
-      try {
-        applied = applyFlowGraphOps(flow.steps, flow.edges, input.ops as FlowGraphOp[]);
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : 'INVALID_FLOW_OP';
-        throw new HostError('INVALID_FLOW_STEP', { field: 'ops', reason: msg });
-      }
-      const nextLayout = input.layout !== undefined ? readLayout(input.layout) : flow.layout;
-      const nextMode = input.executionMode !== undefined ? normalizeExecutionMode(input.executionMode) : (flow.executionMode ?? 'dag');
-      const validated = validateFlowDefinition({
-        name: flow.name,
-        goal: flow.goal,
-        steps: applied.steps,
-        edges: applied.edges,
-        inputFields: flow.inputFields,
-        output: flow.output,
-        completion: flow.completion,
-        outputMode: flow.outputMode,
-        inputPresets: flow.inputPresets,
-        notifyPolicy: flow.notifyPolicy,
-        silentWhenNoUpdate: flow.silentWhenNoUpdate,
-        allowWorkspaceWrite: flow.allowWorkspaceWrite,
-        allowWebSearch: flow.allowWebSearch,
-        allowShell: flow.allowShell,
-        browserProfile: flow.browserProfile,
-        preRunGuard: flow.preRunGuard,
-        selection: flow.selection,
-        workspacePath: flow.workspacePath,
-        permissionPolicy: flow.permissionPolicy,
-        ...(nextLayout !== undefined ? { layout: nextLayout } : {}),
-        executionMode: nextMode,
-        paused: flow.paused === true,
-      }, { previous: flow });
-      const next: Flow = {
-        ...flow,
-        ...validated,
-        version: flow.version + 1,
-        updatedAt: Date.now(),
-      };
-      store.put<FlowVersion>('flow_definition_versions', { id: next.id + ':' + next.version, flowId: next.id, definition: next });
-      return store.put<Flow>('flows', next);
-    }),
-    'flows.exportFile': input => {
+        const nextLayout = input.layout !== undefined ? readLayout(input.layout) : flow.layout;
+        const nextMode =
+          input.executionMode !== undefined
+            ? normalizeExecutionMode(input.executionMode)
+            : (flow.executionMode ?? 'dag');
+        const validated = validateFlowDefinition(
+          {
+            name: flow.name,
+            goal: flow.goal,
+            steps: applied.steps,
+            edges: applied.edges,
+            inputFields: flow.inputFields,
+            output: flow.output,
+            completion: flow.completion,
+            outputMode: flow.outputMode,
+            inputPresets: flow.inputPresets,
+            notifyPolicy: flow.notifyPolicy,
+            silentWhenNoUpdate: flow.silentWhenNoUpdate,
+            allowWorkspaceWrite: flow.allowWorkspaceWrite,
+            allowWebSearch: flow.allowWebSearch,
+            allowShell: flow.allowShell,
+            browserProfile: flow.browserProfile,
+            preRunGuard: flow.preRunGuard,
+            selection: flow.selection,
+            workspacePath: flow.workspacePath,
+            permissionPolicy: flow.permissionPolicy,
+            ...(nextLayout !== undefined ? { layout: nextLayout } : {}),
+            executionMode: nextMode,
+            paused: flow.paused === true,
+          },
+          { previous: flow },
+        );
+        const next: Flow = {
+          ...flow,
+          ...validated,
+          version: flow.version + 1,
+          updatedAt: Date.now(),
+        };
+        store.put<FlowVersion>('flow_definition_versions', {
+          id: next.id + ':' + next.version,
+          flowId: next.id,
+          definition: next,
+        });
+        return store.put<Flow>('flows', next);
+      }),
+    'flows.exportFile': (input) => {
       const flow = get(text(input.id ?? input.flowId, 'flowId', 200));
-      const secretPattern = /\b(?:sk-[a-zA-Z0-9_-]{16,}|gh[pousr]_[a-zA-Z0-9]{20,}|xox[baprs]-[a-zA-Z0-9-]{10,}|AIza[0-9A-Za-z_-]{20,}|Bearer\s+[a-zA-Z0-9._-]{16,})\b/;
+      const secretPattern =
+        /\b(?:sk-[a-zA-Z0-9_-]{16,}|gh[pousr]_[a-zA-Z0-9]{20,}|xox[baprs]-[a-zA-Z0-9-]{10,}|AIza[0-9A-Za-z_-]{20,}|Bearer\s+[a-zA-Z0-9._-]{16,})\b/;
       // Strip machine-local directory field defaults and presets alongside workspacePath/selection/browserProfile.
-      const dirFieldNames = new Set(flow.inputFields.filter(f => f.type === 'directory').map(f => f.name));
-      const sanitizedFields = flow.inputFields.map(field => {
+      const dirFieldNames = new Set(flow.inputFields.filter((f) => f.type === 'directory').map((f) => f.name));
+      const sanitizedFields = flow.inputFields.map((field) => {
         if (field.type !== 'directory' || field.defaultValue === undefined) return field;
         const { defaultValue: _strippedDir, ...rest } = field;
         return rest;
       });
-      const sanitizedPresets = flow.inputPresets?.map(preset => {
+      const sanitizedPresets = flow.inputPresets?.map((preset) => {
         if (!dirFieldNames.size) return preset;
         const nextValues: Data = {};
         for (const [k, v] of Object.entries(preset.values)) {
@@ -959,11 +1177,17 @@ export function createFlows(
         flow: exportedFlow,
       };
     },
-    'flows.importFile': input => {
+    'flows.importFile': (input) => {
       const bundle = object(input.payload ?? input, 'payload');
       const fmtVer = bundle.formatVersion;
-      if (fmtVer !== undefined && (typeof fmtVer !== 'number' || !Number.isInteger(fmtVer) || fmtVer < 1 || fmtVer > FLOW_FORMAT_VERSION)) {
-        throw new HostError('FLOW_FORMAT_UNSUPPORTED', { formatVersion: fmtVer, supportedVersion: FLOW_FORMAT_VERSION });
+      if (
+        fmtVer !== undefined &&
+        (typeof fmtVer !== 'number' || !Number.isInteger(fmtVer) || fmtVer < 1 || fmtVer > FLOW_FORMAT_VERSION)
+      ) {
+        throw new HostError('FLOW_FORMAT_UNSUPPORTED', {
+          formatVersion: fmtVer,
+          supportedVersion: FLOW_FORMAT_VERSION,
+        });
       }
       const rawFlow = object(bundle.flow, 'flow');
       const overrideName = optionalText(input.name, 'name', 120);
@@ -981,7 +1205,7 @@ export function createFlows(
       validateFlowDefinition(preliminary, { strictKeys: true });
 
       const rawSteps = Array.isArray(preliminary.steps) ? preliminary.steps : [];
-      const cleanedSteps = rawSteps.map(rawStep => {
+      const cleanedSteps = rawSteps.map((rawStep) => {
         if (!rawStep || typeof rawStep !== 'object' || Array.isArray(rawStep)) return rawStep;
         const s = { ...(rawStep as Record<string, unknown>) };
         const stepLabel = typeof s.id === 'string' && s.id.trim() ? s.id.trim() : 'step';
@@ -1027,18 +1251,24 @@ export function createFlows(
         ...(warnings.length ? { warnings } : {}),
       };
     },
-    'flows.start': input => {
-      const origin = input.origin && typeof input.origin === 'object' && !Array.isArray(input.origin)
-        ? input.origin as Data
-        : undefined;
+    'flows.start': (input) => {
+      const origin =
+        input.origin && typeof input.origin === 'object' && !Array.isArray(input.origin)
+          ? (input.origin as Data)
+          : undefined;
       return start(input, origin);
     },
-    'flows.version': input => {
+    'flows.version': (input) => {
       const flowId = text(input.id ?? input.flowId, 'flowId', 200);
       if (typeof input.version !== 'number') throw new HostError('INVALID_FIELD', { field: 'version' });
-      return read<FlowVersion>(store, 'flow_definition_versions', flowId + ':' + input.version, 'FLOW_VERSION_NOT_FOUND').definition;
+      return read<FlowVersion>(
+        store,
+        'flow_definition_versions',
+        flowId + ':' + input.version,
+        'FLOW_VERSION_NOT_FOUND',
+      ).definition;
     },
-    'flows.history': input => {
+    'flows.history': (input) => {
       const flowId = text(input.id ?? input.flowId, 'flowId', 200);
       get(flowId);
       const limit = typeof input.limit === 'number' ? Math.max(1, Math.min(200, input.limit)) : 50;
@@ -1046,22 +1276,26 @@ export function createFlows(
       if (beforeRun && beforeRun.request.executor.id !== flowId) throw new HostError('RUN_NOT_FOUND');
       return queryFlowHistory(store, flowId, beforeRun, limit);
     },
-    'flows.rerun': input => {
+    'flows.rerun': (input) => {
       const previous = runs.get(text(input.runId, 'runId', 200));
       if (!previous || previous.request.executor.kind !== 'flow') throw new HostError('RUN_NOT_FOUND');
-      const callerOrigin = input.origin && typeof input.origin === 'object' && !Array.isArray(input.origin)
-        ? input.origin as Data
-        : undefined;
-      return start({
-        flowId: previous.request.executor.id,
-        requestId: input.requestId,
-        input: input.reuseInput === true ? previous.request.input : input.input,
-        ...(Object.hasOwn(input, 'fromStepId') ? { fromStepId: input.fromStepId } : {}),
-        ...(Object.hasOwn(input, 'onlyStepId') ? { onlyStepId: input.onlyStepId } : {}),
-        ...(Object.hasOwn(input, 'modelOverride') ? { modelOverride: input.modelOverride } : {}),
-      }, { ...(callerOrigin ?? {}), rerunOf: previous.id });
+      const callerOrigin =
+        input.origin && typeof input.origin === 'object' && !Array.isArray(input.origin)
+          ? (input.origin as Data)
+          : undefined;
+      return start(
+        {
+          flowId: previous.request.executor.id,
+          requestId: input.requestId,
+          input: input.reuseInput === true ? previous.request.input : input.input,
+          ...(Object.hasOwn(input, 'fromStepId') ? { fromStepId: input.fromStepId } : {}),
+          ...(Object.hasOwn(input, 'onlyStepId') ? { onlyStepId: input.onlyStepId } : {}),
+          ...(Object.hasOwn(input, 'modelOverride') ? { modelOverride: input.modelOverride } : {}),
+        },
+        { ...(callerOrigin ?? {}), rerunOf: previous.id },
+      );
     },
-    'flows.exportMarkdown': input => {
+    'flows.exportMarkdown': (input) => {
       const runId = text(input.runId, 'runId', 200);
       const run = runs.get(runId);
       if (!run || run.request.executor.kind !== 'flow') throw new HostError('RUN_NOT_FOUND');
@@ -1070,7 +1304,7 @@ export function createFlows(
       const versioned = store.get<FlowVersion>('flow_definition_versions', `${flow.id}:${defVer}`)?.definition ?? flow;
       const includeSteps = input.includeSteps !== false;
       const modelInfo = ['modelId', 'connectionName', 'harness']
-        .map(key => run.actualModel?.[key])
+        .map((key) => run.actualModel?.[key])
         .filter((v): v is string => typeof v === 'string')
         .join(' · ');
       const lines: string[] = [
@@ -1080,7 +1314,11 @@ export function createFlows(
         `- **Trigger**: ${run.request.trigger}`,
         `- **Definition Version**: v${defVer}`,
         `- **Started**: ${new Date(run.startedAt ?? run.createdAt).toISOString()}`,
-        ...(run.endedAt ? [`- **Finished**: ${new Date(run.endedAt).toISOString()} (${formatDurationMs(run.startedAt ?? run.createdAt, run.endedAt)})`] : []),
+        ...(run.endedAt
+          ? [
+              `- **Finished**: ${new Date(run.endedAt).toISOString()} (${formatDurationMs(run.startedAt ?? run.createdAt, run.endedAt)})`,
+            ]
+          : []),
         ...(modelInfo ? [`- **Model**: ${modelInfo}`] : []),
         '',
         '## Goal',
@@ -1103,7 +1341,9 @@ export function createFlows(
           for (const step of run.steps) {
             const stepDur = formatDurationMs(step.startedAt, step.endedAt);
             const errorText = step.error
-              ? (step.errorDetail ? `${step.error} (${step.errorDetail})` : step.error)
+              ? step.errorDetail
+                ? `${step.error} (${step.errorDetail})`
+                : step.error
               : undefined;
             const suffix = errorText ? ` — Error: ${errorText}` : step.summary ? ` — ${step.summary}` : '';
             lines.push(`- [${step.status}] **${step.label}**${stepDur !== '—' ? ` (${stepDur})` : ''}${suffix}`);
@@ -1122,13 +1362,17 @@ export function createFlows(
         lines.push('_No output recorded._');
       }
       lines.push('');
-      const slug = versioned.name.replace(/[^a-zA-Z0-9\u4e00-\u9fff-_]+/g, '-').replace(/^-|-$/g, '').slice(0, 48) || 'flow-run';
+      const slug =
+        versioned.name
+          .replace(/[^a-zA-Z0-9\u4e00-\u9fff-_]+/g, '-')
+          .replace(/^-|-$/g, '')
+          .slice(0, 48) || 'flow-run';
       return {
         fileName: `${slug}-v${defVer}-${run.id.slice(0, 8)}.md`,
         markdown: lines.join('\n'),
       };
     },
-    'flows.handoffToBot': input => {
+    'flows.handoffToBot': (input) => {
       if (!submitToBot) throw new HostError('ACTION_UNSUPPORTED');
       const runId = text(input.runId, 'runId', 200);
       const botId = text(input.botId, 'botId', 200);
@@ -1141,12 +1385,12 @@ export function createFlows(
       const defVer = typeof run.result?.definitionVersion === 'number' ? run.result.definitionVersion : flow.version;
       const versioned = store.get<FlowVersion>('flow_definition_versions', `${flow.id}:${defVer}`)?.definition ?? flow;
       const redactedInput = redactFlowInput(run.request.input);
-      const rawOutput = run.text?.trim()
-        || (run.result ? JSON.stringify(run.result, null, 2) : '')
-        || (run.error ? `Error: ${run.error}` : '(No output)');
-      const clippedOutput = rawOutput.length > 12_000
-        ? `${rawOutput.slice(0, 12_000)}\n\n…(truncated for handoff)`
-        : rawOutput;
+      const rawOutput =
+        run.text?.trim() ||
+        (run.result ? JSON.stringify(run.result, null, 2) : '') ||
+        (run.error ? `Error: ${run.error}` : '(No output)');
+      const clippedOutput =
+        rawOutput.length > 12_000 ? `${rawOutput.slice(0, 12_000)}\n\n…(truncated for handoff)` : rawOutput;
       const sections: string[] = [
         `[Flow Handoff] ${versioned.name} (v${defVer} · ${run.status})`,
         `Goal: ${versioned.goal}`,
@@ -1160,9 +1404,10 @@ export function createFlows(
       } else {
         sections.push('Please review this Flow run result and help me explore next steps.');
       }
-      const callerOrigin = input.origin && typeof input.origin === 'object' && !Array.isArray(input.origin)
-        ? input.origin as Data
-        : undefined;
+      const callerOrigin =
+        input.origin && typeof input.origin === 'object' && !Array.isArray(input.origin)
+          ? (input.origin as Data)
+          : undefined;
       const handoffResult = submitToBot({
         botId,
         ...(sessionId ? { sessionId } : {}),
@@ -1224,18 +1469,15 @@ export function createFlows(
     if (flow.workspacePath && flow.allowWorkspaceWrite === true) {
       turnChanges?.beginFlowRun({ flowId: flow.id, runId: run.id, workspacePath: flow.workspacePath });
     }
-    const runOutputDir = !flow.workspacePath
-      ? allocateFlowRunOutputDir(dataRoot, run.id)
-      : undefined;
+    const runOutputDir = !flow.workspacePath ? allocateFlowRunOutputDir(dataRoot, run.id) : undefined;
 
     const fromStepId = typeof run.request.origin?.fromStepId === 'string' ? run.request.origin.fromStepId : undefined;
     const onlyStepId = typeof run.request.origin?.onlyStepId === 'string' ? run.request.origin.onlyStepId : undefined;
     const executionMode: FlowExecutionMode = shouldUseDagExecution(flow) ? 'dag' : 'single_turn';
-    const startIdx = fromStepId && executionMode === 'single_turn'
-      ? flow.steps.findIndex(step => step.id === fromStepId)
-      : 0;
+    const startIdx =
+      fromStepId && executionMode === 'single_turn' ? flow.steps.findIndex((step) => step.id === fromStepId) : 0;
     const activeSteps = startIdx > 0 ? flow.steps.slice(startIdx) : flow.steps;
-    const activeStepMap = new Map(activeSteps.map(step => [step.id, step]));
+    const activeStepMap = new Map(activeSteps.map((step) => [step.id, step]));
     const conditionalBranchStepIds = new Set<string>();
     const conditionalEffectGroups: string[][] = [];
     for (const step of activeSteps) {
@@ -1245,16 +1487,26 @@ export function createFlows(
       if (step.onTrueStepId && step.onFalseStepId) {
         const trueStep = activeStepMap.get(step.onTrueStepId);
         const falseStep = activeStepMap.get(step.onFalseStepId);
-        const trueIsReqEffect = Boolean(trueStep && trueStep.kind !== 'instruction' && trueStep.kind !== 'condition' && trueStep.required);
-        const falseIsReqEffect = Boolean(falseStep && falseStep.kind !== 'instruction' && falseStep.kind !== 'condition' && falseStep.required);
+        const trueIsReqEffect = Boolean(
+          trueStep && trueStep.kind !== 'instruction' && trueStep.kind !== 'condition' && trueStep.required,
+        );
+        const falseIsReqEffect = Boolean(
+          falseStep && falseStep.kind !== 'instruction' && falseStep.kind !== 'condition' && falseStep.required,
+        );
         if (trueIsReqEffect && falseIsReqEffect) {
           conditionalEffectGroups.push([trueStep!.id, falseStep!.id]);
         }
       }
     }
     const requiredEffectSteps = activeSteps
-      .filter(step => step.kind !== 'instruction' && step.kind !== 'condition' && step.required && !conditionalBranchStepIds.has(step.id))
-      .map(step => step.id);
+      .filter(
+        (step) =>
+          step.kind !== 'instruction' &&
+          step.kind !== 'condition' &&
+          step.required &&
+          !conditionalBranchStepIds.has(step.id),
+      )
+      .map((step) => step.id);
 
     const attachmentIds: string[] = [];
     const runDirectoryPaths: string[] = [];
@@ -1263,14 +1515,16 @@ export function createFlows(
       if (val === undefined) continue;
       if (field.type === 'file' || field.type === 'image') {
         if (typeof val === 'string') attachmentIds.push(val);
-        else if (Array.isArray(val)) attachmentIds.push(...val.filter((item): item is string => typeof item === 'string'));
+        else if (Array.isArray(val))
+          attachmentIds.push(...val.filter((item): item is string => typeof item === 'string'));
       } else if (field.type === 'directory' && typeof val === 'string') {
         runDirectoryPaths.push(val);
       }
     }
-    const resolvedAttachments = attachmentIds.length && attachments
-      ? attachments.resolveForPrompt({ kind: 'flow', id: flow.id }, attachmentIds)
-      : { parts: [] as PromptPart[], hasImages: false, textSummary: '' };
+    const resolvedAttachments =
+      attachmentIds.length && attachments
+        ? attachments.resolveForPrompt({ kind: 'flow', id: flow.id }, attachmentIds)
+        : { parts: [] as PromptPart[], hasImages: false, textSummary: '' };
 
     const userContentParts: string[] = ['Current input:\n' + JSON.stringify(input)];
     if (resolvedAttachments.textSummary) userContentParts.push(resolvedAttachments.textSummary);
@@ -1279,46 +1533,59 @@ export function createFlows(
       ? [{ type: 'text', text: userContent }, ...resolvedAttachments.parts]
       : undefined;
 
-    const outputGuidance = flow.outputMode === 'table'
-      ? 'Output format requirement: return a valid JSON array of flat objects (or an object containing a primary array) so it can be inspected as a table and exported to CSV/JSON.'
-      : flow.outputMode === 'json'
-        ? 'Output format requirement: return a valid JSON object or array matching the specified output contract.'
-        : undefined;
+    const outputGuidance =
+      flow.outputMode === 'table'
+        ? 'Output format requirement: return a valid JSON array of flat objects (or an object containing a primary array) so it can be inspected as a table and exported to CSV/JSON.'
+        : flow.outputMode === 'json'
+          ? 'Output format requirement: return a valid JSON object or array matching the specified output contract.'
+          : undefined;
     const quietGuidance = flow.silentWhenNoUpdate
       ? `Quiet mode: if there are no substantive updates or actionable findings in this run, call flow_report_no_update (or respond solely with ${NO_UPDATE_MARKER}) so the user is not disturbed.`
       : undefined;
 
     return {
       messages: [
-        { role: 'system', content: [
-          'Complete the current Flow using only its definition, explicit inputs and the work produced for this run.',
-          'Flow: ' + flow.name, 'Goal: ' + flow.goal,
-          ...(flow.workspacePath ? ['Bound workspace directory: ' + flow.workspacePath] : []),
-          ...(runOutputDir ? ['Isolated run output directory: ' + runOutputDir + ' (write generated reports/CSV/JSON/ZIP here and call attach_file to deliver them to the user)'] : []),
-          ...(runDirectoryPaths.length ? ['Run-scoped authorized read directories: ' + runDirectoryPaths.join(', ')] : []),
-          ...(fromStepId ? [`Resume from step "${fromStepId}" (skip steps before it).`] : []),
-          ...activeSteps.map((step, index) => {
-            const tag = step.required ? '[Required] ' : '[Optional] ';
-            const suffix =
-              step.kind === 'object_call'
-                ? ` (invoke_bot stepId=${step.id}${step.targetBotId ? `, botId=${step.targetBotId}` : ''})`
-                : step.kind === 'flow_call'
-                  ? ` (invoke_flow stepId=${step.id}${step.targetFlowId ? `, flowId=${step.targetFlowId}` : ''})`
-                  : step.kind === 'tool'
-                    ? ` (invoke_flow_tool stepId=${step.id}${step.toolName ? `, toolName=${step.toolName}` : ''})`
-                    : step.kind === 'approval'
-                      ? ` (flow_request_approval stepId=${step.id}${step.approvalPrompt ? `, prompt=${step.approvalPrompt}` : ''})`
-                      : step.kind === 'condition'
-                        ? ` (condition${step.conditionExpr ? `: ${step.conditionExpr}` : ''}${step.onTrueStepId ? ` -> true:${step.onTrueStepId}` : ''}${step.onFalseStepId ? ` -> false:${step.onFalseStepId}` : ''})`
-                        : '';
-            return `${index + 1}. [id=${step.id}] ${tag}${step.instruction}${suffix}`;
-          }),
-          'Output: ' + flow.output,
-          ...(outputGuidance ? [outputGuidance] : []),
-          ...(quietGuidance ? [quietGuidance] : []),
-          'Completion condition: ' + flow.completion,
-          FLOW_CAPABILITY_PROMPT,
-        ].join('\n') },
+        {
+          role: 'system',
+          content: [
+            'Complete the current Flow using only its definition, explicit inputs and the work produced for this run.',
+            'Flow: ' + flow.name,
+            'Goal: ' + flow.goal,
+            ...(flow.workspacePath ? ['Bound workspace directory: ' + flow.workspacePath] : []),
+            ...(runOutputDir
+              ? [
+                  'Isolated run output directory: ' +
+                    runOutputDir +
+                    ' (write generated reports/CSV/JSON/ZIP here and call attach_file to deliver them to the user)',
+                ]
+              : []),
+            ...(runDirectoryPaths.length
+              ? ['Run-scoped authorized read directories: ' + runDirectoryPaths.join(', ')]
+              : []),
+            ...(fromStepId ? [`Resume from step "${fromStepId}" (skip steps before it).`] : []),
+            ...activeSteps.map((step, index) => {
+              const tag = step.required ? '[Required] ' : '[Optional] ';
+              const suffix =
+                step.kind === 'object_call'
+                  ? ` (invoke_bot stepId=${step.id}${step.targetBotId ? `, botId=${step.targetBotId}` : ''})`
+                  : step.kind === 'flow_call'
+                    ? ` (invoke_flow stepId=${step.id}${step.targetFlowId ? `, flowId=${step.targetFlowId}` : ''})`
+                    : step.kind === 'tool'
+                      ? ` (invoke_flow_tool stepId=${step.id}${step.toolName ? `, toolName=${step.toolName}` : ''})`
+                      : step.kind === 'approval'
+                        ? ` (flow_request_approval stepId=${step.id}${step.approvalPrompt ? `, prompt=${step.approvalPrompt}` : ''})`
+                        : step.kind === 'condition'
+                          ? ` (condition${step.conditionExpr ? `: ${step.conditionExpr}` : ''}${step.onTrueStepId ? ` -> true:${step.onTrueStepId}` : ''}${step.onFalseStepId ? ` -> false:${step.onFalseStepId}` : ''})`
+                          : '';
+              return `${index + 1}. [id=${step.id}] ${tag}${step.instruction}${suffix}`;
+            }),
+            'Output: ' + flow.output,
+            ...(outputGuidance ? [outputGuidance] : []),
+            ...(quietGuidance ? [quietGuidance] : []),
+            'Completion condition: ' + flow.completion,
+            FLOW_CAPABILITY_PROMPT,
+          ].join('\n'),
+        },
         { role: 'user', content: userContent, ...(userParts ? { parts: userParts } : {}) },
       ],
       selection: run.request.modelOverride ?? flow.selection,
@@ -1358,9 +1625,10 @@ export function createFlows(
         hasImages: resolvedAttachments.hasImages,
         ...(runDirectoryPaths.length ? { runDirectoryPaths } : {}),
         ...(runOutputDir ? { runOutputDir } : {}),
-        stepOutcome: executionMode === 'single_turn' && (requiredEffectSteps.length || conditionalEffectGroups.length)
-          ? { status: 'failed', error: 'FLOW_REQUIRED_STEP_NOT_RUN' }
-          : undefined,
+        stepOutcome:
+          executionMode === 'single_turn' && (requiredEffectSteps.length || conditionalEffectGroups.length)
+            ? { status: 'failed', error: 'FLOW_REQUIRED_STEP_NOT_RUN' }
+            : undefined,
       },
     };
   }
@@ -1393,13 +1661,23 @@ export function createFlows(
     const wantsStructured = outputMode === 'json' || outputMode === 'table' || /^\s*(?:```json|[\[{])/i.test(run.text);
     const structured = !noUpdate && wantsStructured ? extractStructuredJson(run.text) : undefined;
 
-    if (run.status === 'succeeded' && typeof prepared?.metadata?.guardFingerprint === 'string' && typeof prepared?.metadata?.flowId === 'string') {
+    if (
+      run.status === 'succeeded' &&
+      typeof prepared?.metadata?.guardFingerprint === 'string' &&
+      typeof prepared?.metadata?.flowId === 'string'
+    ) {
       // Recompute fingerprint after run completion when workspace writes occurred so our own edits do not falsely re-trigger the next cycle.
       const flowId = prepared.metadata.flowId;
       const flowRecord = store.get<Flow>('flows', flowId);
       let nextFingerprint = prepared.metadata.guardFingerprint;
       if (changeSet && flowRecord?.workspacePath) {
-        const refreshed = evaluatePreRunGuard(store, flowId, flowRecord.workspacePath, { mode: 'workspace_changed', applyOnManual: true }, 'schedule');
+        const refreshed = evaluatePreRunGuard(
+          store,
+          flowId,
+          flowRecord.workspacePath,
+          { mode: 'workspace_changed', applyOnManual: true },
+          'schedule',
+        );
         if (refreshed.fingerprint) nextFingerprint = refreshed.fingerprint;
       }
       recordGuardBaseline(store, flowId, nextFingerprint);
@@ -1419,12 +1697,25 @@ export function createFlows(
         ...(structured !== undefined ? { structured } : {}),
         ...(changeSet ? { changeSetId: changeSet.id } : {}),
         ...(stagedAttachments.length ? { attachments: stagedAttachments } : {}),
-        ...(noUpdate ? { noUpdate: true, ...(noUpdateStage?.reason ? { noUpdateReason: noUpdateStage.reason } : {}) } : {}),
+        ...(noUpdate
+          ? { noUpdate: true, ...(noUpdateStage?.reason ? { noUpdateReason: noUpdateStage.reason } : {}) }
+          : {}),
       },
     });
   }
 
-  return { handlers, get, active, validateDefinition: validateFlowDefinition, prepareInput, save, saveSkillRefs, start, prepare, settle };
+  return {
+    handlers,
+    get,
+    active,
+    validateDefinition: validateFlowDefinition,
+    prepareInput,
+    save,
+    saveSkillRefs,
+    start,
+    prepare,
+    settle,
+  };
 }
 
 export type Flows = ReturnType<typeof createFlows>;

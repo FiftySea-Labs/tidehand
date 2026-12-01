@@ -21,11 +21,16 @@ export function BotDetails(props: { bot: ExampleBot; schedules: readonly Example
         <Avatar bot={props.bot} size="large" />
         <h2>{t(props.bot.name)}</h2>
       </div>
-      <ChoiceGroup label={t('details')} items={[
-        { value: 'overview', label: t('overview') },
-        { value: 'memory', label: t('memory') },
-        { value: 'activity', label: t('activity') },
-      ]} value={tab()} onChange={setTab} />
+      <ChoiceGroup
+        label={t('details')}
+        items={[
+          { value: 'overview', label: t('overview') },
+          { value: 'memory', label: t('memory') },
+          { value: 'activity', label: t('activity') },
+        ]}
+        value={tab()}
+        onChange={setTab}
+      />
       <Switch>
         <Match when={tab() === 'overview'}>
           <section class="detail-section">
@@ -35,35 +40,54 @@ export function BotDetails(props: { bot: ExampleBot; schedules: readonly Example
           <section class="detail-section">
             <button type="button" class="detail-row" onClick={() => setDialog('edit')}>
               <Icon name="sparkles" />
-              <span class="entry-copy"><strong>{t('model')}</strong><span>{t('workspaceDefault')}</span></span><Icon name="next" />
+              <span class="entry-copy">
+                <strong>{t('model')}</strong>
+                <span>{t('workspaceDefault')}</span>
+              </span>
+              <Icon name="next" />
             </button>
             <a class="detail-row" href={href('settings/skills')}>
               <Icon name="layers" />
-              <span class="entry-copy"><strong>{t('capabilities')}</strong><span>{t('noCapabilities')}</span></span><Icon name="next" />
+              <span class="entry-copy">
+                <strong>{t('capabilities')}</strong>
+                <span>{t('noCapabilities')}</span>
+              </span>
+              <Icon name="next" />
             </a>
           </section>
         </Match>
         <Match when={tab() === 'memory'}>
           <Empty icon="layers" compact label={t('noMemory')}>
-            <Action icon="plus" onClick={() => setDialog('memory')}>{t('addMemory')}</Action>
+            <Action icon="plus" onClick={() => setDialog('memory')}>
+              {t('addMemory')}
+            </Action>
           </Empty>
           <section class="detail-section">
-            <h3>{t('memoryCandidates')}</h3><p class="muted">{t('noSuggestions')}</p>
+            <h3>{t('memoryCandidates')}</h3>
+            <p class="muted">{t('noSuggestions')}</p>
           </section>
         </Match>
         <Match when={tab() === 'activity'}>
           <Empty icon="clock" compact label={t('noActivity')} />
           <section class="detail-section">
-            <h3>{t('followUps')}</h3><a class="text-link" href={href('inbox')}>{t('inbox')}<Icon name="next" /></a>
+            <h3>{t('followUps')}</h3>
+            <a class="text-link" href={href('inbox')}>
+              {t('inbox')}
+              <Icon name="next" />
+            </a>
           </section>
         </Match>
       </Switch>
       <Show when={dialog() === 'edit'}>
-        <Modal title={t('configure')} onClose={() => setDialog(undefined)}><BotForm bot={props.bot} /></Modal>
+        <Modal title={t('configure')} onClose={() => setDialog(undefined)}>
+          <BotForm bot={props.bot} />
+        </Modal>
       </Show>
       <Show when={dialog() === 'memory'}>
         <Modal title={t('newMemory')} onClose={() => setDialog(undefined)}>
-          <PreviewForm><Field label={t('memory')} multiline /></PreviewForm>
+          <PreviewForm>
+            <Field label={t('memory')} multiline />
+          </PreviewForm>
         </Modal>
       </Show>
     </>

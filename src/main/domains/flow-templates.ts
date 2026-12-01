@@ -38,13 +38,34 @@ export const BUILTIN_FLOW_TEMPLATES: readonly BuiltinFlowTemplate[] = [
     descriptionZh: '检查指定目录或工作区的近期改动，按严重程度输出风险审查清单。',
     goal: 'Inspect target code files and produce an evidence-backed risk review table ordered by severity.',
     steps: [
-      { id: 's1', instruction: 'Read the target files and focus area specified in inputs.', required: true, kind: 'instruction' },
-      { id: 's2', instruction: 'Identify correctness, security, data-loss, and compatibility risks with file/line evidence.', required: true, kind: 'instruction' },
-      { id: 's3', instruction: 'Return a structured JSON array of findings with severity, location, issue, and fix.', required: true, kind: 'instruction' },
+      {
+        id: 's1',
+        instruction: 'Read the target files and focus area specified in inputs.',
+        required: true,
+        kind: 'instruction',
+      },
+      {
+        id: 's2',
+        instruction: 'Identify correctness, security, data-loss, and compatibility risks with file/line evidence.',
+        required: true,
+        kind: 'instruction',
+      },
+      {
+        id: 's3',
+        instruction: 'Return a structured JSON array of findings with severity, location, issue, and fix.',
+        required: true,
+        kind: 'instruction',
+      },
     ],
     inputFields: [
       { name: 'targetDir', type: 'directory', required: false, placeholder: 'Select folder to inspect' },
-      { name: 'focus', type: 'select', required: true, defaultValue: 'all', options: ['all', 'security', 'performance', 'correctness'] },
+      {
+        name: 'focus',
+        type: 'select',
+        required: true,
+        defaultValue: 'all',
+        options: ['all', 'security', 'performance', 'correctness'],
+      },
       { name: 'notes', type: 'textarea', required: false, placeholder: 'Optional PR diff or context' },
     ],
     output: 'JSON array of findings: [{ severity, location, issue, recommendation }]',
@@ -62,11 +83,27 @@ export const BUILTIN_FLOW_TEMPLATES: readonly BuiltinFlowTemplate[] = [
     descriptionZh: '从工作区文档和记录提炼本周完成、进行中、下周计划与待协调事项。',
     goal: 'Summarize concrete progress from workspace documents into a crisp, ready-to-share weekly report.',
     steps: [
-      { id: 's1', instruction: 'Review provided materials or authorized workspace files.', required: true, kind: 'instruction' },
-      { id: 's2', instruction: 'Group real progress into Completed, In Progress, Next Week, and Blockers.', required: true, kind: 'instruction' },
+      {
+        id: 's1',
+        instruction: 'Review provided materials or authorized workspace files.',
+        required: true,
+        kind: 'instruction',
+      },
+      {
+        id: 's2',
+        instruction: 'Group real progress into Completed, In Progress, Next Week, and Blockers.',
+        required: true,
+        kind: 'instruction',
+      },
     ],
     inputFields: [
-      { name: 'audience', type: 'select', required: true, defaultValue: 'team', options: ['team', 'leadership', 'partner'] },
+      {
+        name: 'audience',
+        type: 'select',
+        required: true,
+        defaultValue: 'team',
+        options: ['team', 'leadership', 'partner'],
+      },
       { name: 'highlights', type: 'textarea', required: false, placeholder: 'Optional extra milestones to emphasize' },
       { name: 'includeRisks', type: 'boolean', required: false, defaultValue: true },
     ],
@@ -85,8 +122,18 @@ export const BUILTIN_FLOW_TEMPLATES: readonly BuiltinFlowTemplate[] = [
     descriptionZh: '定期体检工作区文档，识别过期日期、矛盾描述和待归档条目。',
     goal: 'Audit documentation files and flag outdated or contradictory sections with suggested edits.',
     steps: [
-      { id: 's1', instruction: 'Inspect documentation files in the workspace or target directory.', required: true, kind: 'instruction' },
-      { id: 's2', instruction: 'List stale or conflicting entries categorized as Update, Merge, or Archive.', required: true, kind: 'instruction' },
+      {
+        id: 's1',
+        instruction: 'Inspect documentation files in the workspace or target directory.',
+        required: true,
+        kind: 'instruction',
+      },
+      {
+        id: 's2',
+        instruction: 'List stale or conflicting entries categorized as Update, Merge, or Archive.',
+        required: true,
+        kind: 'instruction',
+      },
     ],
     inputFields: [
       { name: 'docsDir', type: 'directory', required: false },
@@ -103,12 +150,23 @@ export const BUILTIN_FLOW_TEMPLATES: readonly BuiltinFlowTemplate[] = [
     category: 'radar',
     name: 'Topic Intelligence Radar',
     nameZh: '主题动态雷达',
-    description: 'Track key updates around a chosen topic and deliver an opinionated digest only when meaningful news appears.',
+    description:
+      'Track key updates around a chosen topic and deliver an opinionated digest only when meaningful news appears.',
     descriptionZh: '追踪关注主题的最新实质进展，输出带观点的结构化摘要，无实质更新时静默跳过。',
     goal: 'Collect substantive recent developments on the configured topic and explain why each matters.',
     steps: [
-      { id: 's1', instruction: 'Gather substantive updates on the given topic from provided sources or authorized tools.', required: true, kind: 'instruction' },
-      { id: 's2', instruction: 'Filter out noise and summarize each update with source and impact.', required: true, kind: 'instruction' },
+      {
+        id: 's1',
+        instruction: 'Gather substantive updates on the given topic from provided sources or authorized tools.',
+        required: true,
+        kind: 'instruction',
+      },
+      {
+        id: 's2',
+        instruction: 'Filter out noise and summarize each update with source and impact.',
+        required: true,
+        kind: 'instruction',
+      },
     ],
     inputFields: [
       { name: 'topic', type: 'text', required: true, placeholder: 'e.g. SolidJS, Electron, AI Agents' },

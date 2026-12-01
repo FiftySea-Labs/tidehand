@@ -19,7 +19,10 @@ import { createScheduler } from '../src/main/schedules';
 
 const prepare: Domains['prepare'] = () => ({ sessionMode: 'new_ephemeral', messages: [] });
 const request = (requestId = 'request'): RunRequest => ({
-  requestId, trigger: 'flow_manual', executor: { kind: 'flow', id: 'flow' }, target: { flowId: 'flow' },
+  requestId,
+  trigger: 'flow_manual',
+  executor: { kind: 'flow', id: 'flow' },
+  target: { flowId: 'flow' },
 });
 
 function fixture(t: TestContext, execute: Models['execute'], now = Date.now, parallelism = 2) {
@@ -27,7 +30,10 @@ function fixture(t: TestContext, execute: Models['execute'], now = Date.now, par
   const store = openWorkspace(directory);
   const runtime = createRuntime(store, now, parallelism);
   const domains: Domains = {
-    handlers: {}, prepare, settle: () => {}, callTool: async () => undefined,
+    handlers: {},
+    prepare,
+    settle: () => {},
+    callTool: async () => undefined,
     ensureSession(botId, purpose, purposeRef) {
       const id = `${botId}:${purpose}:${purposeRef}`;
       store.put('bot_sessions', { id, botId });
@@ -49,21 +55,25 @@ function accept(execution: Execution) {
   execution.phase(attempt, 'accepted');
   return attempt;
 }
-const successful: Models['execute'] = async execution => {
+const successful: Models['execute'] = async (execution) => {
   const attempt = accept(execution);
   execution.delta('result');
   execution.phase(attempt, 'terminal');
   return {};
 };
 
-test('persists rollback, ordered events and checked artifact indexes', async t => {
+test('persists rollback, ordered events and checked artifact indexes', async (t) => {
   const { directory, store, runtime } = fixture(t, successful);
   const artifacts = createArtifacts(directory, store);
-  assert.throws(() => store.transaction(() => {
-    store.put('bots', { id: 'bot' });
-    store.transaction(() => store.put('flows', { id: 'flow' }));
-    throw new Error('rollback');
-  }), /rollback/);
+  assert.throws(
+    () =>
+      store.transaction(() => {
+        store.put('bots', { id: 'bot' });
+        store.transaction(() => store.put('flows', { id: 'flow' }));
+        throw new Error('rollback');
+      }),
+    /rollback/,
+  );
   assert.equal(store.list('bots').length, 0);
   assert.equal(store.list('flows').length, 0);
   const run = runtime.runs.start(request());
@@ -74,7 +84,10 @@ test('persists rollback, ordered events and checked artifact indexes', async t =
   assert.equal(result.status, 'succeeded');
   assert.equal(result.text, 'result');
   const events = runtime.runs.events(run.id, 1);
-  assert.deepEqual(events.map(row => row.seq), Array.from({ length: result.lastSeq - 1 }, (_, i) => i + 2));
+  assert.deepEqual(
+    events.map((row) => row.seq),
+    Array.from({ length: result.lastSeq - 1 }, (_, i) => i + 2),
+  );
   assert.equal(events.at(-1)?.type, 'settled');
   const artifact = artifacts.publish(run.id, 'results.txt', Buffer.from('Example'));
   assert.equal(artifacts.read(artifact.id, run.id).bytes.toString(), 'Example');
@@ -86,12 +99,16 @@ test('persists rollback, ordered events and checked artifact indexes', async t =
   reopened.close();
 });
 
-test('queues atomically and never repeats a potentially dispatched attempt on startup', async t => {
+test('queues atomically and never repeats a potentially dispatched attempt on startup', async (t) => {
   const { store, runtime } = fixture(t, successful);
-  assert.throws(() => store.transaction(() => {
-    runtime.runs.start(request('rollback'));
-    throw new Error('rollback');
-  }), /rollback/);
+  assert.throws(
+    () =>
+      store.transaction(() => {
+        runtime.runs.start(request('rollback'));
+        throw new Error('rollback');
+      }),
+    /rollback/,
+  );
   assert.equal(store.list('runs').length, 0);
   const run = runtime.runs.start(request('unknown'));
   store.put('runs', { ...run, status: 'dispatching' });
@@ -104,10 +121,12 @@ test('queues atomically and never repeats a potentially dispatched attempt on st
   assert.equal(store.list('run_attempts').length, 1);
 });
 
-test('an approval updates exactly once and cancellation freezes outstanding approvals', async t => {
+test('an approval updates exactly once and cancellation freezes outstanding approvals', async (t) => {
   let requestReady!: () => void;
-  let whenReady = new Promise<void>(resolve => { requestReady = resolve; });
-  const { runtime, store } = fixture(t, async execution => {
+  let whenReady = new Promise<void>((resolve) => {
+    requestReady = resolve;
+  });
+  const { runtime, store } = fixture(t, async (execution) => {
     const pending = execution.ask('approval', { type: 'test' });
     requestReady();
     const answer = await pending;
@@ -119,32 +138,54 @@ test('an approval updates exactly once and cancellation freezes outstanding appr
   const first = runtime.runs.start(request('approval'));
   await whenReady;
   const attention = store.list('attention_requests')[0];
-  const input = { attentionId: attention.id, expectedVersion: attention.version, decision: 'allow', requestId: 'answer' };
+  const input = {
+    attentionId: attention.id,
+    expectedVersion: attention.version,
+    decision: 'allow',
+    requestId: 'answer',
+  };
   assert.equal((await invoke('attention.respond', input)).ok, true);
   assert.equal((await invoke('attention.respond', input)).ok, true);
   assert.equal((await runtime.runs.wait(first.id)).status, 'succeeded');
-  whenReady = new Promise<void>(resolve => { requestReady = resolve; });
+  whenReady = new Promise<void>((resolve) => {
+    requestReady = resolve;
+  });
   const second = runtime.runs.start(request('cancel'));
   await whenReady;
   runtime.runs.cancel(second.id);
   assert.equal((await runtime.runs.wait(second.id)).status, 'cancelled');
-  const secondAttention = store.list('attention_requests').find(item => item.runId === second.id)!;
+  const secondAttention = store.list('attention_requests').find((item) => item.runId === second.id)!;
   assert.equal(secondAttention.status, 'cancelled');
-  assert.equal((await invoke('attention.respond', { ...input, requestId: 'stale', attentionId: secondAttention.id, expectedVersion: 1 })).ok, false);
+  assert.equal(
+    (
+      await invoke('attention.respond', {
+        ...input,
+        requestId: 'stale',
+        attentionId: secondAttention.id,
+        expectedVersion: 1,
+      })
+    ).ok,
+    false,
+  );
   assert.equal((await invoke('constructor', {})).ok, false);
   assert.equal((await invoke('runs.list', [])).ok, false);
 });
 
-test('a parent waiting on a child releases the global slot', async t => {
+test('a parent waiting on a child releases the global slot', async (t) => {
   let host: ReturnType<typeof createRuntime>;
-  const { runtime } = fixture(t, async execution => {
-    if (execution.run.request.executor.id === 'parent') {
-      const child = host.runs.start({ ...request('child'), trigger: 'object_call', parentRunId: execution.run.id });
-      const result = await host.runs.wait(child.id, execution.signal);
-      assert.equal(result.status, 'succeeded');
-    }
-    return successful(execution);
-  }, Date.now, 1);
+  const { runtime } = fixture(
+    t,
+    async (execution) => {
+      if (execution.run.request.executor.id === 'parent') {
+        const child = host.runs.start({ ...request('child'), trigger: 'object_call', parentRunId: execution.run.id });
+        const result = await host.runs.wait(child.id, execution.signal);
+        assert.equal(result.status, 'succeeded');
+      }
+      return successful(execution);
+    },
+    Date.now,
+    1,
+  );
   host = runtime;
   runtime.resume();
   const parent = runtime.runs.start({ ...request('parent'), executor: { kind: 'flow', id: 'parent' } });
@@ -163,18 +204,28 @@ test('calendar resolves fractional offsets, DST folds and gaps using the stored 
   assert.equal(nextPoint(quarter, Date.UTC(2026, 2, 3))?.scheduledForUtc, Date.UTC(2026, 2, 3, 3));
 });
 
-test('recognizes each planned rule once and keeps manual trials independent', async t => {
+test('recognizes each planned rule once and keeps manual trials independent', async (t) => {
   let time = Date.UTC(2026, 10, 27, 7, 10);
   const { runtime, store, domains } = fixture(t, successful, () => time);
   const scheduler = createScheduler(store, runtime, domains, () => time);
   const actions = scheduler.handlers;
   store.put('flows', { id: 'flow', name: 'Check' });
   store.put('bots', { id: 'bot', name: 'Review' });
-  const schedule = await actions['schedules.save']({
-    name: 'Daily', owner: { kind: 'bot', id: 'bot' }, mode: 'flow', targetId: 'flow',
-    timeZone: 'UTC', frequency: 'daily', time: '07:11', input: { text: 'marker' },
-  }) as { id: string; version: number };
-  const testRun = await actions['schedules.runNow']({ id: schedule.id, expectedVersion: schedule.version, requestId: 'trial' });
+  const schedule = (await actions['schedules.save']({
+    name: 'Daily',
+    owner: { kind: 'bot', id: 'bot' },
+    mode: 'flow',
+    targetId: 'flow',
+    timeZone: 'UTC',
+    frequency: 'daily',
+    time: '07:11',
+    input: { text: 'marker' },
+  })) as { id: string; version: number };
+  const testRun = await actions['schedules.runNow']({
+    id: schedule.id,
+    expectedVersion: schedule.version,
+    requestId: 'trial',
+  });
   assert.equal(store.list('schedule_occurrences').length, 0);
   runtime.resume();
   time += 60_000;
@@ -187,7 +238,7 @@ test('recognizes each planned rule once and keeps manual trials independent', as
   time += 86_400_000;
   scheduler.reconcile();
   scheduler.reconcile();
-  const claims = store.list('schedule_occurrences').filter(item => item.status === 'claimed');
+  const claims = store.list('schedule_occurrences').filter((item) => item.status === 'claimed');
   assert.equal(claims.length, 1);
   const result = await runtime.runs.wait(String(claims[0].runId));
   assert.equal(result.request.executor.kind, 'flow');
@@ -195,7 +246,7 @@ test('recognizes each planned rule once and keeps manual trials independent', as
   assert.equal(result.request.origin?.scheduleId, schedule.id);
 });
 
-test('scheduled BOTs bind the owned session and reject use of another BOT session', async t => {
+test('scheduled BOTs bind the owned session and reject use of another BOT session', async (t) => {
   const time = Date.UTC(2026, 10, 27);
   const { runtime, store, domains } = fixture(t, successful, () => time);
   const scheduler = createScheduler(store, runtime, domains, () => time);
@@ -204,34 +255,55 @@ test('scheduled BOTs bind the owned session and reject use of another BOT sessio
   store.put('bots', { id: 'other' });
   store.put('bot_sessions', { id: 'external', botId: 'other' });
   const draft = {
-    name: 'Check', owner: { kind: 'bot', id: 'bot' }, mode: 'bot', targetId: 'bot',
-    timeZone: 'UTC', frequency: 'daily', time: '12:00', instruction: 'Check status',
+    name: 'Check',
+    owner: { kind: 'bot', id: 'bot' },
+    mode: 'bot',
+    targetId: 'bot',
+    timeZone: 'UTC',
+    frequency: 'daily',
+    time: '12:00',
+    instruction: 'Check status',
   };
   assert.throws(() => actions['schedules.save']({ ...draft, sessionId: 'external' }), /SCHEDULE_SESSION_UNAVAILABLE/);
-  const rule = await actions['schedules.save'](draft) as { id: string; version: number };
-  const run = await actions['schedules.runNow']({ id: rule.id, expectedVersion: rule.version, requestId: 'trial' }) as { id: string };
+  const rule = (await actions['schedules.save'](draft)) as { id: string; version: number };
+  const run = (await actions['schedules.runNow']({
+    id: rule.id,
+    expectedVersion: rule.version,
+    requestId: 'trial',
+  })) as { id: string };
   runtime.resume();
   const result = await runtime.runs.wait(run.id);
   assert.equal(result.request.target.sessionId, `bot:schedule:${rule.id}`);
   assert.equal(result.request.input?.instruction, 'Check status');
 });
 
-test('indexes Chinese within the requested BOT and retracts deleted or replaced text', t => {
+test('indexes Chinese within the requested BOT and retracts deleted or replaced text', (t) => {
   const { store } = fixture(t, successful);
   store.put('messages', { id: 'm1', botId: 'a', text: '工作区定期归档' });
   store.put('messages', { id: 'm2', botId: 'b', text: '工作区定期归档' });
-  assert.deepEqual(store.search?.('messages', 'a', '定期归档').map(row => row.id), ['m1']);
-  assert.deepEqual(store.search?.('messages', 'a', '归档').map(row => row.id), ['m1']);
+  assert.deepEqual(
+    store.search?.('messages', 'a', '定期归档').map((row) => row.id),
+    ['m1'],
+  );
+  assert.deepEqual(
+    store.search?.('messages', 'a', '归档').map((row) => row.id),
+    ['m1'],
+  );
   store.put('messages', { id: 'm1', botId: 'a', text: '已改内容' });
   assert.deepEqual(store.search?.('messages', 'a', '归档'), []);
-  assert.deepEqual(store.search?.('messages', 'a', '已改内容').map(row => row.id), ['m1']);
+  assert.deepEqual(
+    store.search?.('messages', 'a', '已改内容').map((row) => row.id),
+    ['m1'],
+  );
   store.remove('messages', 'm1');
   assert.deepEqual(store.search?.('messages', 'a', '已改内容'), []);
 });
 
-test('preserves an explicit required or optional step failure when the model sends normal text', async t => {
-  const { runtime } = fixture(t, async execution => {
-    execution.prepared.metadata = { stepOutcome: { status: execution.run.request.input?.required ? 'failed' : 'partial', error: 'STEP_FAILED' } };
+test('preserves an explicit required or optional step failure when the model sends normal text', async (t) => {
+  const { runtime } = fixture(t, async (execution) => {
+    execution.prepared.metadata = {
+      stepOutcome: { status: execution.run.request.input?.required ? 'failed' : 'partial', error: 'STEP_FAILED' },
+    };
     return { text: 'I have finished.' };
   });
   runtime.resume();
@@ -243,49 +315,70 @@ test('preserves an explicit required or optional step failure when the model sen
   }
 });
 
-test('makes one opt-in missed occurrence read-only and leaves unverified destinations missed', async t => {
+test('makes one opt-in missed occurrence read-only and leaves unverified destinations missed', async (t) => {
   let time = Date.UTC(2026, 10, 27, 7, 10);
   const { runtime, store, domains } = fixture(t, successful, () => time);
   store.put('bots', { id: 'bot' });
-  domains.prepare = () => ({ sessionMode: 'new_ephemeral', messages: [], tools: [
-    { name: 'read_file', inputSchema: {} }, { name: 'invoke_flow', inputSchema: {} },
-  ] });
+  domains.prepare = () => ({
+    sessionMode: 'new_ephemeral',
+    messages: [],
+    tools: [
+      { name: 'read_file', inputSchema: {} },
+      { name: 'invoke_flow', inputSchema: {} },
+    ],
+  });
   const seen: string[][] = [];
   let trusted = true;
-  runtime.configure(domains, { handlers: {}, supportsReadOnly: () => trusted, execute: async execution => {
-    seen.push(execution.prepared.tools?.map(tool => tool.name) ?? []);
-    return successful(execution);
-  } });
+  runtime.configure(domains, {
+    handlers: {},
+    supportsReadOnly: () => trusted,
+    execute: async (execution) => {
+      seen.push(execution.prepared.tools?.map((tool) => tool.name) ?? []);
+      return successful(execution);
+    },
+  });
   const scheduler = createScheduler(store, runtime, domains, () => time);
-  const config = { name: 'Missed', owner: { kind: 'bot', id: 'bot' }, mode: 'bot', targetId: 'bot',
-    instruction: 'Check status.', timeZone: 'UTC', frequency: 'once', date: '2026-11-27', time: '07:11', catchUp: true };
-  const first = await scheduler.handlers['schedules.save'](config) as { id: string };
+  const config = {
+    name: 'Missed',
+    owner: { kind: 'bot', id: 'bot' },
+    mode: 'bot',
+    targetId: 'bot',
+    instruction: 'Check status.',
+    timeZone: 'UTC',
+    frequency: 'once',
+    date: '2026-11-27',
+    time: '07:11',
+    catchUp: true,
+  };
+  const first = (await scheduler.handlers['schedules.save'](config)) as { id: string };
   time += 120_000;
   scheduler.reconcile(true);
   scheduler.reconcile(true);
   runtime.resume();
-  const occurrence = store.list('schedule_occurrences').find(item => item.scheduleId === first.id)!;
+  const occurrence = store.list('schedule_occurrences').find((item) => item.scheduleId === first.id)!;
   const result = await runtime.runs.wait(String(occurrence.runId));
   assert.deepEqual(seen, [['read_file']]);
   assert.equal(result.request.origin?.readOnlyCatchUp, true);
   assert.equal(store.list('schedule_occurrences').length, 1);
 
-  const second = await scheduler.handlers['schedules.save']({ ...config, time: '07:13' }) as { id: string };
+  const second = (await scheduler.handlers['schedules.save']({ ...config, time: '07:13' })) as { id: string };
   trusted = false;
   time += 120_000;
   scheduler.reconcile(true);
-  const missed = store.list('schedule_occurrences').find(item => item.scheduleId === second.id);
+  const missed = store.list('schedule_occurrences').find((item) => item.scheduleId === second.id);
   assert.equal(missed?.status, 'missed');
   assert.equal(missed?.reason, 'READ_ONLY_UNVERIFIED');
   assert.deepEqual(seen, [['read_file']]);
 });
 
-test('withholds dispatch recovery while a registered previous process group is alive', async t => {
+test('withholds dispatch recovery while a registered previous process group is alive', async (t) => {
   const { store } = fixture(t, successful);
   const previous = createProcessRegistry(store);
   const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: true });
   await once(child, 'spawn');
-  t.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill(); });
+  t.after(() => {
+    if (child.exitCode === null && child.signalCode === null) child.kill();
+  });
   previous.track('model', child);
   previous.close();
   const next = createProcessRegistry(store);
@@ -297,57 +390,90 @@ test('withholds dispatch recovery while a registered previous process group is a
   assert.deepEqual(store.list('managed_processes'), []);
 });
 
-test('round-trips a BOT-created Task and a BOT child with distinct scopes and rejects a cycle', async t => {
+test('round-trips a BOT-created Task and a BOT child with distinct scopes and rejects a cycle', async (t) => {
   const { runtime, store } = fixture(t, successful, Date.now, 1);
   const domains = createDomains(store, runtime.runs);
-  const a = await domains.handlers['bots.save']({ name: 'BOT A', role: 'A-PRIVATE-CONTEXT' }) as { id: string };
-  const b = await domains.handlers['bots.save']({ name: 'BOT B', role: 'B-PRIVATE-CONTEXT' }) as { id: string };
+  const a = (await domains.handlers['bots.save']({ name: 'BOT A', role: 'A-PRIVATE-CONTEXT' })) as { id: string };
+  const b = (await domains.handlers['bots.save']({ name: 'BOT B', role: 'B-PRIVATE-CONTEXT' })) as { id: string };
   t.after(() => domains.close?.());
   const invocations: string[] = [];
-  runtime.configure(domains, { handlers: {}, async execute(execution) {
-    const attempt = accept(execution);
-    const source = execution.run.request.executor;
-    const context = JSON.stringify(execution.prepared.messages);
-    if (source.kind === 'bot' && source.id === a.id) {
-      assert.match(context, /A-PRIVATE-CONTEXT/);
-      assert.doesNotMatch(context, /B-PRIVATE-CONTEXT/);
-      const { flowId } = await execution.callTool(attempt, 'create', 'create_flow', { definition: {
-        name: 'Child Task', goal: 'Get scoped response', output: 'A result',
-        steps: [{ id: 'call-b', instruction: 'Call BOT B', kind: 'object_call', targetBotId: b.id },
-          { id: 'cycle', instruction: 'Attempt the cycle', kind: 'object_call', targetBotId: a.id, required: false }],
-      } }) as { flowId: string };
-      const value = await execution.callTool(attempt, 'invoke', 'invoke_flow', { flowId, input: { marker: 'TASK-EXPLICIT' } });
-      assert.doesNotMatch(JSON.stringify(value), /B-PRIVATE-CONTEXT/);
-      invocations.push('root-bot');
-    } else if (source.kind === 'flow') {
-      assert.match(context, /TASK-EXPLICIT/);
-      assert.doesNotMatch(context, /A-PRIVATE-CONTEXT|B-PRIVATE-CONTEXT/);
-      const value = await execution.callTool(attempt, 'call-b', 'invoke_bot', {
-        stepId: 'call-b', botId: b.id, request: 'BOT-EXPLICIT',
-      });
-      assert.match(JSON.stringify(value), /scoped response/);
-      await assert.rejects(execution.callTool(attempt, 'cycle', 'invoke_bot', {
-        stepId: 'cycle', botId: a.id, request: 'forbidden cycle',
-      }), (error: unknown) => error instanceof HostError && error.code === 'OBJECT_CALL_CYCLE');
-      invocations.push('flow');
-    } else {
-      assert.equal(source.id, b.id);
-      assert.match(context, /BOT-EXPLICIT|B-PRIVATE-CONTEXT/);
-      assert.doesNotMatch(context, /A-PRIVATE-CONTEXT|TASK-EXPLICIT/);
-      invocations.push('child-bot');
-    }
-    execution.phase(attempt, 'terminal');
-    return { text: 'scoped response' };
-  } });
+  runtime.configure(domains, {
+    handlers: {},
+    async execute(execution) {
+      const attempt = accept(execution);
+      const source = execution.run.request.executor;
+      const context = JSON.stringify(execution.prepared.messages);
+      if (source.kind === 'bot' && source.id === a.id) {
+        assert.match(context, /A-PRIVATE-CONTEXT/);
+        assert.doesNotMatch(context, /B-PRIVATE-CONTEXT/);
+        const { flowId } = (await execution.callTool(attempt, 'create', 'create_flow', {
+          definition: {
+            name: 'Child Task',
+            goal: 'Get scoped response',
+            output: 'A result',
+            steps: [
+              { id: 'call-b', instruction: 'Call BOT B', kind: 'object_call', targetBotId: b.id },
+              {
+                id: 'cycle',
+                instruction: 'Attempt the cycle',
+                kind: 'object_call',
+                targetBotId: a.id,
+                required: false,
+              },
+            ],
+          },
+        })) as { flowId: string };
+        const value = await execution.callTool(attempt, 'invoke', 'invoke_flow', {
+          flowId,
+          input: { marker: 'TASK-EXPLICIT' },
+        });
+        assert.doesNotMatch(JSON.stringify(value), /B-PRIVATE-CONTEXT/);
+        invocations.push('root-bot');
+      } else if (source.kind === 'flow') {
+        assert.match(context, /TASK-EXPLICIT/);
+        assert.doesNotMatch(context, /A-PRIVATE-CONTEXT|B-PRIVATE-CONTEXT/);
+        const value = await execution.callTool(attempt, 'call-b', 'invoke_bot', {
+          stepId: 'call-b',
+          botId: b.id,
+          request: 'BOT-EXPLICIT',
+        });
+        assert.match(JSON.stringify(value), /scoped response/);
+        await assert.rejects(
+          execution.callTool(attempt, 'cycle', 'invoke_bot', {
+            stepId: 'cycle',
+            botId: a.id,
+            request: 'forbidden cycle',
+          }),
+          (error: unknown) => error instanceof HostError && error.code === 'OBJECT_CALL_CYCLE',
+        );
+        invocations.push('flow');
+      } else {
+        assert.equal(source.id, b.id);
+        assert.match(context, /BOT-EXPLICIT|B-PRIVATE-CONTEXT/);
+        assert.doesNotMatch(context, /A-PRIVATE-CONTEXT|TASK-EXPLICIT/);
+        invocations.push('child-bot');
+      }
+      execution.phase(attempt, 'terminal');
+      return { text: 'scoped response' };
+    },
+  });
   runtime.resume();
-  const { runId } = await domains.handlers['conversations.send']({ botId: a.id, text: 'Start the work', requestId: 'parent' }) as { runId: string };
+  const { runId } = (await domains.handlers['conversations.send']({
+    botId: a.id,
+    text: 'Start the work',
+    requestId: 'parent',
+  })) as { runId: string };
   const end = Date.now() + 3000;
   let approvals = 0;
   while (Date.now() < end && !['succeeded', 'failed', 'interrupted'].includes(runtime.runs.get(runId)?.status ?? '')) {
-    const waiting = store.list('attention_requests').filter(item => item.status === 'pending');
+    const waiting = store.list('attention_requests').filter((item) => item.status === 'pending');
     for (const item of waiting) {
-      await runtime.handlers['attention.respond']({ attentionId: item.id, decision: 'allow', expectedVersion: item.version,
-        requestId: 'approve-' + item.id });
+      await runtime.handlers['attention.respond']({
+        attentionId: item.id,
+        decision: 'allow',
+        expectedVersion: item.version,
+        requestId: 'approve-' + item.id,
+      });
       approvals++;
     }
     await sleep(3);
@@ -357,24 +483,33 @@ test('round-trips a BOT-created Task and a BOT child with distinct scopes and re
   // DEC-03 Option A: create_flow direct-applies under default workspace_auto with a control action receipt,
   // while cross-object invoke_flow and invoke_bot still require explicit approval (2 approvals total).
   assert.equal(approvals, 2);
-  assert.equal(store.list('control_actions').filter(item => item.kind === 'create_flow').length, 1);
+  assert.equal(store.list('control_actions').filter((item) => item.kind === 'create_flow').length, 1);
   assert.equal(store.list('object_calls').length, 2);
-  assert(store.list('tool_receipts').some(item => item.error === 'OBJECT_CALL_CYCLE'));
+  assert(store.list('tool_receipts').some((item) => item.error === 'OBJECT_CALL_CYCLE'));
 });
 
-test('backfills a pre-search workspace and retains a matching database and artifact snapshot', t => {
+test('backfills a pre-search workspace and retains a matching database and artifact snapshot', (t) => {
   const directory = mkdtempSync(join(tmpdir(), 'tidehand-migration-'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const initial = openWorkspace(directory);
   initial.put('messages', { id: 'old', botId: 'bot', text: '升级前记录' });
-  const file = createArtifacts(directory, initial).publish('run', 'old-note.txt', Buffer.from('pre-migration artifact'));
+  const file = createArtifacts(directory, initial).publish(
+    'run',
+    'old-note.txt',
+    Buffer.from('pre-migration artifact'),
+  );
   initial.close();
 
   const previous = new DatabaseSync(join(directory, 'workspace.sqlite'));
-  previous.exec('DROP TRIGGER records_search_insert; DROP TRIGGER records_search_update; DROP TRIGGER records_search_delete; DROP TABLE records_fts; PRAGMA user_version=1;');
+  previous.exec(
+    'DROP TRIGGER records_search_insert; DROP TRIGGER records_search_update; DROP TRIGGER records_search_delete; DROP TABLE records_fts; PRAGMA user_version=1;',
+  );
   previous.close();
   const upgraded = openWorkspace(directory);
-  assert.deepEqual(upgraded.search?.('messages', 'bot', '升级前').map(row => row.id), ['old']);
+  assert.deepEqual(
+    upgraded.search?.('messages', 'bot', '升级前').map((row) => row.id),
+    ['old'],
+  );
   upgraded.close();
 
   const [snapshot] = readdirSync(join(directory, 'backups'));
@@ -384,32 +519,45 @@ test('backfills a pre-search workspace and retains a matching database and artif
   try {
     assert.equal(restored.prepare('PRAGMA user_version').get()?.user_version, 1);
     assert.equal(restored.prepare("SELECT count(*) AS n FROM records WHERE scope='messages'").get()?.n, 1);
-  } finally { restored.close(); }
+  } finally {
+    restored.close();
+  }
 });
 
-test('expires a scheduled approval at the next planned time without dispatching the action', async t => {
+test('expires a scheduled approval at the next planned time without dispatching the action', async (t) => {
   let time = 123_000;
   let onRequest!: () => void;
-  const requestReady = new Promise<void>(resolve => { onRequest = resolve; });
+  const requestReady = new Promise<void>((resolve) => {
+    onRequest = resolve;
+  });
   let happened = false;
-  const { store, runtime } = fixture(t, async execution => {
-    const answer = execution.ask('approval', { type: 'test' });
-    onRequest();
-    await answer;
-    happened = true;
-    return {};
-  }, () => time);
+  const { store, runtime } = fixture(
+    t,
+    async (execution) => {
+      const answer = execution.ask('approval', { type: 'test' });
+      onRequest();
+      await answer;
+      happened = true;
+      return {};
+    },
+    () => time,
+  );
   store.put('schedules', { id: 'r', version: 1, enabled: true, nextAt: time + 1000 });
   runtime.resume();
   const run = runtime.runs.start({
-    ...request(), trigger: 'schedule', origin: { scheduleId: 'r', scheduleVersion: 1 },
+    ...request(),
+    trigger: 'schedule',
+    origin: { scheduleId: 'r', scheduleVersion: 1 },
   });
   await requestReady;
   const approval = store.list('attention_requests')[0];
   assert.equal(approval.expiresAt, time + 1000);
   time += 1001;
   const reply = await createActions(runtime.handlers)('attention.respond', {
-    attentionId: approval.id, expectedVersion: approval.version, requestId: 'late', decision: 'allow',
+    attentionId: approval.id,
+    expectedVersion: approval.version,
+    requestId: 'late',
+    decision: 'allow',
   });
   assert.equal(reply.ok, false);
   if (!reply.ok) assert.equal(reply.error.code, 'ATTENTION_EXPIRED');
@@ -417,7 +565,7 @@ test('expires a scheduled approval at the next planned time without dispatching 
   assert.equal(happened, false);
 });
 
-test('preserves underlying timeout code and window in errorDetail when EXECUTION_UNKNOWN interrupts a run', async t => {
+test('preserves underlying timeout code and window in errorDetail when EXECUTION_UNKNOWN interrupts a run', async (t) => {
   const { runtime } = fixture(t, async () => {
     throw new HostError('EXECUTION_UNKNOWN', {
       code: 'MODEL_PROTOCOL_TIMEOUT',

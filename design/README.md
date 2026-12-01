@@ -6,14 +6,14 @@ This directory is the **single source of truth** for TideHand's visual brand ide
 
 ## Directory Layout
 
-| Path | Contents |
-| --- | --- |
-| `brand/` | Master SVGs (`tidehand-icon-master.svg`, dark/tinted variants, light/dark/mono standalone marks, tray template & color icons, Android notification mark, EN/ZH horizontal lockups) and lossless 1024×1024 reference PNG. |
-| `splash/` | Dual-mode minimalist Stone splash screen mark SVGs (`splash-mark-light.svg` for `#F5F3F0`, `splash-mark-dark.svg` for `#1C1B1A`). |
-| `installer/` | macOS DMG drag-to-Applications minimalist background SVG (`dmg-background.svg`, 580×360 base viewport). |
-| `store/` | App Store, Google Play, and GitHub Social Preview (`social-preview.svg` / `social-preview.png`) reference materials and size guidelines. |
-| `manifest.json` | Declarative mapping of master sources to platform derivatives. |
-| `generated.json` | Recorded SHA-256 digests used by `pnpm check:assets` to catch out-of-sync or stray assets. |
+| Path             | Contents                                                                                                                                                                                                                 |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `brand/`         | Master SVGs (`tidehand-icon-master.svg`, dark/tinted variants, light/dark/mono standalone marks, tray template & color icons, Android notification mark, EN/ZH horizontal lockups) and lossless 1024×1024 reference PNG. |
+| `splash/`        | Dual-mode minimalist Stone splash screen mark SVGs (`splash-mark-light.svg` for `#F5F3F0`, `splash-mark-dark.svg` for `#1C1B1A`).                                                                                        |
+| `installer/`     | macOS DMG drag-to-Applications minimalist background SVG (`dmg-background.svg`, 580×360 base viewport).                                                                                                                  |
+| `store/`         | App Store, Google Play, and GitHub Social Preview (`social-preview.svg` / `social-preview.png`) reference materials and size guidelines.                                                                                 |
+| `manifest.json`  | Declarative mapping of master sources to platform derivatives.                                                                                                                                                           |
+| `generated.json` | Recorded SHA-256 digests used by `pnpm check:assets` to catch out-of-sync or stray assets.                                                                                                                               |
 
 ## Brand Mark Rules (Clasp Tide)
 

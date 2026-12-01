@@ -109,12 +109,7 @@ function bearerToken(req: IncomingMessage): string | null {
 export async function startRelayServer(options: RelayServerOptions = {}): Promise<RelayServerHandle> {
   const now = options.now ?? Date.now;
   const store = new RelayPeerStore(options.dataDir);
-  const hub = new RelayHub(
-    store,
-    now,
-    { ...DEFAULT_RELAY_HUB_LIMITS, ...options.limits },
-    options.onForwardAudit,
-  );
+  const hub = new RelayHub(store, now, { ...DEFAULT_RELAY_HUB_LIMITS, ...options.limits }, options.onForwardAudit);
   const pairing = new RelayPairingExchange(store, now, (hostId, view) => {
     hub.notifyHost(hostId, { event: 'pair.submitted', request: view });
   });
@@ -223,7 +218,8 @@ export async function startRelayServer(options: RelayServerOptions = {}): Promis
       const pollMatch = /^\/v1\/pair\/poll\/([A-Za-z0-9_-]+)$/.exec(pathname);
       if (method === 'GET' && pollMatch) {
         const requestId = pollMatch[1]!;
-        const pollToken = typeof req.headers[POLL_TOKEN_HEADER] === 'string' ? req.headers[POLL_TOKEN_HEADER].trim() : '';
+        const pollToken =
+          typeof req.headers[POLL_TOKEN_HEADER] === 'string' ? req.headers[POLL_TOKEN_HEADER].trim() : '';
         const waitParam = Number(url.searchParams.get('waitMs') ?? '0');
         const waitMs = Number.isFinite(waitParam) && waitParam > 0 ? waitParam : 0;
         const result = await pairing.poll(requestId, pollToken, waitMs);
@@ -240,7 +236,13 @@ export async function startRelayServer(options: RelayServerOptions = {}): Promis
           throw new RelayHttpError(400, 'INVALID_INPUT');
         }
         const existing = store.getPeer(deviceId);
-        if (!existing || existing.hostId !== host.hostId || existing.role !== 'device' || existing.tokenHash !== tokenHash || existing.revoked) {
+        if (
+          !existing ||
+          existing.hostId !== host.hostId ||
+          existing.role !== 'device' ||
+          existing.tokenHash !== tokenHash ||
+          existing.revoked
+        ) {
           store.upsertPeer({
             peerId: deviceId,
             hostId: host.hostId,

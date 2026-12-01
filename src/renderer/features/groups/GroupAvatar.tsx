@@ -13,19 +13,14 @@ export function GroupAvatar(props: {
   const countClass = () => `group-avatar-count-${Math.max(1, Math.min(4, tiles().length))}`;
 
   return (
-    <span
-      class={`group-avatar group-avatar-${props.size ?? 'medium'} ${countClass()}`}
-      aria-hidden="true"
-    >
-      <For each={tiles()}>{(member) => {
-        const tone = member.avatarColor ? `avatar-tone-${member.avatarColor}` : `avatar-${member.id}`;
-        const initial = (member.name.trim().slice(0, 1) || 'B').toUpperCase();
-        return (
-          <span class={`group-avatar-tile ${tone}`}>
-            {initial}
-          </span>
-        );
-      }}</For>
+    <span class={`group-avatar group-avatar-${props.size ?? 'medium'} ${countClass()}`} aria-hidden="true">
+      <For each={tiles()}>
+        {(member) => {
+          const tone = member.avatarColor ? `avatar-tone-${member.avatarColor}` : `avatar-${member.id}`;
+          const initial = (member.name.trim().slice(0, 1) || 'B').toUpperCase();
+          return <span class={`group-avatar-tile ${tone}`}>{initial}</span>;
+        }}
+      </For>
     </span>
   );
 }

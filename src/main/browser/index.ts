@@ -1,6 +1,10 @@
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { DEFAULT_BROWSER_PROFILE_ID, type BrowserProfileBinding, type BrowserSettingsState } from '../../shared/browser';
+import {
+  DEFAULT_BROWSER_PROFILE_ID,
+  type BrowserProfileBinding,
+  type BrowserSettingsState,
+} from '../../shared/browser';
 import { HostError, type Data, type Handlers, type Item, type ObjectRef, type Store } from '../../shared/host';
 import { bool, optionalText, text } from '../domains/common';
 import type { TrackProcess } from '../runtime/process-registry';
@@ -68,14 +72,15 @@ export function createBuiltInBrowser(
     },
   });
 
-  controller = options?.windowController !== undefined
-    ? options.windowController
-    : createElectronBrowserController({
-        onTakeoverToggle: (profileKey, active) => {
-          lanes.setTakeover(profileKey, active, { by: 'user' });
-        },
-        onStateChanged: () => options?.onChange?.(),
-      });
+  controller =
+    options?.windowController !== undefined
+      ? options.windowController
+      : createElectronBrowserController({
+          onTakeoverToggle: (profileKey, active) => {
+            lanes.setTakeover(profileKey, active, { by: 'user' });
+          },
+          onStateChanged: () => options?.onChange?.(),
+        });
 
   function readSettings(): BrowserSettingsRecord {
     const stored = store.get<BrowserSettingsRecord>(SETTINGS_TABLE, SETTINGS_ID);
@@ -113,11 +118,12 @@ export function createBuiltInBrowser(
       };
     },
     onActivity: (profileKey) => {
-      const rec = profileKey === DEFAULT_BROWSER_PROFILE_ID
-        ? store.get<Item & { lastUsedAt?: number }>('browser_profiles', DEFAULT_BROWSER_PROFILE_ID)
-        : profileKey.startsWith('named:')
-          ? store.get<Item & { lastUsedAt?: number }>('browser_profiles', profileKey.slice('named:'.length))
-          : undefined;
+      const rec =
+        profileKey === DEFAULT_BROWSER_PROFILE_ID
+          ? store.get<Item & { lastUsedAt?: number }>('browser_profiles', DEFAULT_BROWSER_PROFILE_ID)
+          : profileKey.startsWith('named:')
+            ? store.get<Item & { lastUsedAt?: number }>('browser_profiles', profileKey.slice('named:'.length))
+            : undefined;
       if (rec) {
         store.put('browser_profiles', { ...rec, lastUsedAt: Date.now() });
       }
@@ -193,10 +199,10 @@ export function createBuiltInBrowser(
       const current = readSettings();
       const enabled = input.enabled === undefined ? current.enabled : bool(input.enabled, 'enabled');
       const headless = input.headless === undefined ? current.headless : bool(input.headless, 'headless');
-      const allowLocalhost = input.allowLocalhost === undefined ? current.allowLocalhost : bool(input.allowLocalhost, 'allowLocalhost');
-      const allowedDomains = input.allowedDomains === undefined
-        ? current.allowedDomains
-        : normalizeAllowedDomains(input.allowedDomains);
+      const allowLocalhost =
+        input.allowLocalhost === undefined ? current.allowLocalhost : bool(input.allowLocalhost, 'allowLocalhost');
+      const allowedDomains =
+        input.allowedDomains === undefined ? current.allowedDomains : normalizeAllowedDomains(input.allowedDomains);
 
       store.put<BrowserSettingsRecord>(SETTINGS_TABLE, {
         ...current,

@@ -27,11 +27,7 @@ import type { RuntimeFetch } from '../../models/runtimes/download';
 import { credentialsFor } from '../../models/settings';
 import { id, optionalText } from '../common';
 import { transcribeCloudOpenAi } from './cloud';
-import {
-  createLocalDictationAssets,
-  type FetchDictationBytes,
-  type LocalDictationAssetsOptions,
-} from './local-assets';
+import { createLocalDictationAssets, type FetchDictationBytes, type LocalDictationAssetsOptions } from './local-assets';
 import { joinDecodedPieces, planDecodeSegments } from './local-segments';
 import { createLocalDictationWorker, type LocalRunner } from './local-worker';
 
@@ -75,12 +71,14 @@ function normalizeHotwords(raw: unknown): string[] {
 function isOpenAiCompatibleConnection(conn: Connection): boolean {
   if (!conn.enabled || conn.removed || conn.disconnected) return false;
   if (!conn.baseUrl || !/^https?:\/\//i.test(conn.baseUrl)) return false;
-  return conn.protocol === 'openai-chat'
-    || conn.protocol === 'openai-responses'
-    || conn.presetId === 'openai'
-    || conn.presetId === 'groq'
-    || conn.presetId === 'openrouter'
-    || conn.kind === 'pi';
+  return (
+    conn.protocol === 'openai-chat' ||
+    conn.protocol === 'openai-responses' ||
+    conn.presetId === 'openai' ||
+    conn.presetId === 'groq' ||
+    conn.presetId === 'openrouter' ||
+    conn.kind === 'pi'
+  );
 }
 
 /**
@@ -146,9 +144,14 @@ export function createDictation(
     return {
       mode: isValidMode(row.mode) ? row.mode : 'cloud',
       cloudSource: row.cloudSource === 'custom' ? 'custom' : 'reuse_provider',
-      ...(typeof row.cloudConnectionId === 'string' && row.cloudConnectionId ? { cloudConnectionId: row.cloudConnectionId } : {}),
+      ...(typeof row.cloudConnectionId === 'string' && row.cloudConnectionId
+        ? { cloudConnectionId: row.cloudConnectionId }
+        : {}),
       ...(typeof row.cloudBaseUrl === 'string' && row.cloudBaseUrl ? { cloudBaseUrl: row.cloudBaseUrl } : {}),
-      cloudModel: typeof row.cloudModel === 'string' && row.cloudModel.trim() ? row.cloudModel.trim() : DEFAULT_DICTATION_CONFIG.cloudModel,
+      cloudModel:
+        typeof row.cloudModel === 'string' && row.cloudModel.trim()
+          ? row.cloudModel.trim()
+          : DEFAULT_DICTATION_CONFIG.cloudModel,
       localModelId: isValidLocalModel(row.localModelId) ? row.localModelId : DEFAULT_DICTATION_CONFIG.localModelId,
       language: isValidLanguage(row.language) ? row.language : 'auto',
       polishEnabled: Boolean(row.polishEnabled),
@@ -158,7 +161,8 @@ export function createDictation(
   }
 
   function listReusableConnections(): DictationReusableConnection[] {
-    return store.list<Connection>('connections')
+    return store
+      .list<Connection>('connections')
       .filter(isOpenAiCompatibleConnection)
       .map((c) => ({
         id: c.id,
@@ -181,8 +185,8 @@ export function createDictation(
     const stored = readStoredConfig();
     const reusableConnections = listReusableConnections();
     const hasKey = await hasCustomKey();
-    const resolvedConnId = stored.cloudConnectionId
-      ?? (stored.cloudSource === 'reuse_provider' ? reusableConnections[0]?.id : undefined);
+    const resolvedConnId =
+      stored.cloudConnectionId ?? (stored.cloudSource === 'reuse_provider' ? reusableConnections[0]?.id : undefined);
     return {
       config: {
         ...stored,
@@ -202,7 +206,9 @@ export function createDictation(
       id: CONFIG_ID,
       mode: Object.hasOwn(input, 'mode') && isValidMode(input.mode) ? input.mode : current.mode,
       cloudSource: Object.hasOwn(input, 'cloudSource')
-        ? (input.cloudSource === 'custom' ? 'custom' : 'reuse_provider')
+        ? input.cloudSource === 'custom'
+          ? 'custom'
+          : 'reuse_provider'
         : current.cloudSource,
       cloudConnectionId: Object.hasOwn(input, 'cloudConnectionId')
         ? optionalText(input.cloudConnectionId, 'cloudConnectionId', 200)
@@ -213,22 +219,27 @@ export function createDictation(
       cloudModel: Object.hasOwn(input, 'cloudModel')
         ? (optionalText(input.cloudModel, 'cloudModel', 160) ?? DEFAULT_DICTATION_CONFIG.cloudModel)
         : current.cloudModel,
-      localModelId: Object.hasOwn(input, 'localModelId') && isValidLocalModel(input.localModelId)
-        ? input.localModelId
-        : current.localModelId,
-      language: Object.hasOwn(input, 'language') && isValidLanguage(input.language)
-        ? input.language
-        : current.language,
+      localModelId:
+        Object.hasOwn(input, 'localModelId') && isValidLocalModel(input.localModelId)
+          ? input.localModelId
+          : current.localModelId,
+      language: Object.hasOwn(input, 'language') && isValidLanguage(input.language) ? input.language : current.language,
       polishEnabled: Object.hasOwn(input, 'polishEnabled') ? Boolean(input.polishEnabled) : current.polishEnabled,
       ...(Object.hasOwn(input, 'polishSelection')
-        ? (input.polishSelection && typeof input.polishSelection === 'object' ? { polishSelection: input.polishSelection as ModelSelection } : {})
-        : (current.polishSelection ? { polishSelection: current.polishSelection } : {})),
+        ? input.polishSelection && typeof input.polishSelection === 'object'
+          ? { polishSelection: input.polishSelection as ModelSelection }
+          : {}
+        : current.polishSelection
+          ? { polishSelection: current.polishSelection }
+          : {}),
       ...(Object.hasOwn(input, 'hotwords')
         ? (() => {
             const cleaned = normalizeHotwords(input.hotwords);
             return cleaned.length > 0 ? { hotwords: cleaned } : {};
           })()
-        : (current.hotwords?.length ? { hotwords: current.hotwords } : {})),
+        : current.hotwords?.length
+          ? { hotwords: current.hotwords }
+          : {}),
     };
     store.put<StoredDictationConfig>(CONFIG_TABLE, next);
 
@@ -267,7 +278,8 @@ export function createDictation(
         messages: [
           {
             role: 'system',
-            content: 'Clean up punctuation, spacing, and obvious speech-to-text typos ONLY. Preserve the original language, tone, and meaning. NEVER answer questions, add commentary, or expand content. Output ONLY the cleaned transcript.',
+            content:
+              'Clean up punctuation, spacing, and obvious speech-to-text typos ONLY. Preserve the original language, tone, and meaning. NEVER answer questions, add commentary, or expand content. Output ONLY the cleaned transcript.',
           },
           { role: 'user', content: rawText },
         ],
@@ -277,10 +289,16 @@ export function createDictation(
       },
       signal: new AbortController().signal,
       attempt: () => `attempt:${runId}`,
-      delta: (chunk) => { streamed += chunk; },
+      delta: (chunk) => {
+        streamed += chunk;
+      },
       phase: () => {},
-      callTool: async () => { throw new HostError('DICTATION_POLISH_TOOLS_DISABLED'); },
-      ask: async () => { throw new HostError('DICTATION_POLISH_TOOLS_DISABLED'); },
+      callTool: async () => {
+        throw new HostError('DICTATION_POLISH_TOOLS_DISABLED');
+      },
+      ask: async () => {
+        throw new HostError('DICTATION_POLISH_TOOLS_DISABLED');
+      },
     };
     const res = await models.execute(execution);
     const cleaned = (res.text ?? streamed).trim();
@@ -307,9 +325,10 @@ export function createDictation(
       if (pcm.byteLength === 0 || pcm.byteLength > MAX_DICTATION_PCM_BYTES) {
         throw new HostError('DICTATION_AUDIO_TOO_LARGE');
       }
-      sampleRate = typeof input.sampleRate === 'number' && input.sampleRate >= 8000 && input.sampleRate <= 48000
-        ? Math.round(input.sampleRate)
-        : 16_000;
+      sampleRate =
+        typeof input.sampleRate === 'number' && input.sampleRate >= 8000 && input.sampleRate <= 48000
+          ? Math.round(input.sampleRate)
+          : 16_000;
       rawPcm16 = pcm;
       wavBytes = encodePcm16ToWav(pcm, sampleRate);
     } else {
@@ -415,7 +434,9 @@ export function createDictation(
     'dictation.requestMicPermission': async () => {
       const status = options.requestMicPermission
         ? await options.requestMicPermission()
-        : (options.probeMicPermission ? options.probeMicPermission() : 'unsupported');
+        : options.probeMicPermission
+          ? options.probeMicPermission()
+          : 'unsupported';
       return { micPermission: status };
     },
     'dictation.installLocal': async (input) => {

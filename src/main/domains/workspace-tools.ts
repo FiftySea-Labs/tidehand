@@ -34,7 +34,8 @@ const IGNORED_DIRS = new Set([
   'coverage',
 ]);
 
-const SECRET_TOKEN_PATTERN = /\b(?:sk-[a-zA-Z0-9_-]{16,}|gh[pousr]_[a-zA-Z0-9]{20,}|xox[baprs]-[a-zA-Z0-9-]{10,}|AIza[0-9A-Za-z_-]{20,}|Bearer\s+[a-zA-Z0-9._-]{16,})\b/g;
+const SECRET_TOKEN_PATTERN =
+  /\b(?:sk-[a-zA-Z0-9_-]{16,}|gh[pousr]_[a-zA-Z0-9]{20,}|xox[baprs]-[a-zA-Z0-9-]{10,}|AIza[0-9A-Za-z_-]{20,}|Bearer\s+[a-zA-Z0-9._-]{16,})\b/g;
 
 function redactLine(line: string): string {
   return line.replace(SECRET_TOKEN_PATTERN, '[REDACTED]');
@@ -70,18 +71,19 @@ export function resolveExecutorWorkspace(
 ): WorkspacePolicyInfo {
   const isBot = run.request.executor.kind === 'bot';
   const table = isBot ? 'bots' : 'flows';
-  const entity = store.get<Item & {
-    workspacePath?: string;
-    permissionPolicy?: 'ask' | 'workspace_auto' | 'trusted';
-    allowWorkspaceWrite?: boolean;
-  }>(table, run.request.executor.id);
+  const entity = store.get<
+    Item & {
+      workspacePath?: string;
+      permissionPolicy?: 'ask' | 'workspace_auto' | 'trusted';
+      allowWorkspaceWrite?: boolean;
+    }
+  >(table, run.request.executor.id);
   let policy: WorkspacePolicyInfo['policy'] =
     entity?.permissionPolicy === 'workspace_auto' || entity?.permissionPolicy === 'trusted'
       ? entity.permissionPolicy
       : 'ask';
-  const workspacePath = typeof entity?.workspacePath === 'string' && entity.workspacePath.trim()
-    ? entity.workspacePath
-    : undefined;
+  const workspacePath =
+    typeof entity?.workspacePath === 'string' && entity.workspacePath.trim() ? entity.workspacePath : undefined;
   const isNonOwner = Boolean(principalPolicy && !isOwnerPolicy(principalPolicy));
 
   // SEC-03: Non-owner runs may NEVER inherit `trusted` or `workspace_auto` on shared BOTs/Flows.
@@ -95,7 +97,9 @@ export function resolveExecutorWorkspace(
     policy = dedicatedDefaultSandbox && policy !== 'ask' ? 'workspace_auto' : 'ask';
   }
 
-  const allowWorkspaceWrite = isBot ? Boolean(workspacePath) : Boolean(workspacePath && entity?.allowWorkspaceWrite === true);
+  const allowWorkspaceWrite = isBot
+    ? Boolean(workspacePath)
+    : Boolean(workspacePath && entity?.allowWorkspaceWrite === true);
   // P1: Flows without an explicit writable workspace receive an isolated run-scoped output directory
   // so they can write generated deliverables (reports, CSV, JSON, ZIP) and attach them via attach_file.
   if (!isBot && !allowWorkspaceWrite && runOutputDir && !isNonOwner) {
@@ -277,10 +281,7 @@ export const WORKSPACE_READ_SPECS: readonly BuiltinToolSpec[] = [
   SEARCH_FILES_SPEC,
 ];
 
-export const WORKSPACE_WRITE_SPECS: readonly BuiltinToolSpec[] = [
-  WRITE_FILE_SPEC,
-  EDIT_FILE_SPEC,
-];
+export const WORKSPACE_WRITE_SPECS: readonly BuiltinToolSpec[] = [WRITE_FILE_SPEC, EDIT_FILE_SPEC];
 
 // ---------------------------------------------------------------------------
 // Execution Handlers
@@ -313,7 +314,7 @@ function resolveScopedTarget(
     throw new HostError('RESOURCE_UNREADABLE');
   }
 
-  const matchedRoot = roots.find(entry => within(entry.root, realPath));
+  const matchedRoot = roots.find((entry) => within(entry.root, realPath));
   if (!matchedRoot) {
     if (!isAbsolute(requested)) throw new HostError('RESOURCE_OUT_OF_SCOPE');
     throw new HostError('TOOL_PERMISSION_REQUIRED');
@@ -339,9 +340,7 @@ function sliceBoundedText(
   const hasLineSlice = startLine !== undefined || endLine !== undefined;
   if (!hasLineSlice) {
     const truncated = Buffer.byteLength(fullText, 'utf8') > MAX_READ_BYTES;
-    const text = truncated
-      ? Buffer.from(fullText, 'utf8').subarray(0, MAX_READ_BYTES).toString('utf8')
-      : fullText;
+    const text = truncated ? Buffer.from(fullText, 'utf8').subarray(0, MAX_READ_BYTES).toString('utf8') : fullText;
     return { text, truncated };
   }
   const lines = fullText.split(/\r?\n/);
@@ -418,19 +417,23 @@ export function executeReadFile(
     });
   }
 
-  const runOutputDir = typeof execution.prepared.metadata?.runOutputDir === 'string' ? execution.prepared.metadata.runOutputDir : undefined;
+  const runOutputDir =
+    typeof execution.prepared.metadata?.runOutputDir === 'string'
+      ? execution.prepared.metadata.runOutputDir
+      : undefined;
   const ws = resolveExecutorWorkspace(store, execution.run, principalPolicy, dataRoot, runOutputDir);
   const runDirs = Array.isArray(execution.prepared.metadata?.runDirectoryPaths)
-    ? execution.prepared.metadata.runDirectoryPaths as string[]
+    ? (execution.prepared.metadata.runDirectoryPaths as string[])
     : [];
   const roots = resolveAuthorizedReadRoots(execution.run, ws, activeGrants, runDirs);
   let target: { realPath: string; matchedRoot: { root: string; label: string } };
   try {
     target = resolveScopedTarget(input.path, ws, roots);
   } catch (error) {
-    const codexSkillTarget = error instanceof HostError && error.code === 'TOOL_PERMISSION_REQUIRED'
-      ? resolveCodexSystemSkillTarget(input.path, dataRoot)
-      : undefined;
+    const codexSkillTarget =
+      error instanceof HostError && error.code === 'TOOL_PERMISSION_REQUIRED'
+        ? resolveCodexSystemSkillTarget(input.path, dataRoot)
+        : undefined;
     if (!codexSkillTarget) throw error;
     target = codexSkillTarget;
   }
@@ -466,8 +469,14 @@ function inspectImageHeader(buf: Buffer): { mimeType: string; width?: number; he
   // PNG: 89 50 4E 47 0D 0A 1A 0A, IHDR at bytes 16..24
   if (
     buf.length >= 24 &&
-    buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47 &&
-    buf[4] === 0x0d && buf[5] === 0x0a && buf[6] === 0x1a && buf[7] === 0x0a
+    buf[0] === 0x89 &&
+    buf[1] === 0x50 &&
+    buf[2] === 0x4e &&
+    buf[3] === 0x47 &&
+    buf[4] === 0x0d &&
+    buf[5] === 0x0a &&
+    buf[6] === 0x1a &&
+    buf[7] === 0x0a
   ) {
     return { mimeType: 'image/png', width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
   }
@@ -536,10 +545,13 @@ export function executeReadImage(
   dataRoot?: string,
 ): Data {
   const input = parseToolArguments(READ_IMAGE_SPEC.name, readImageSchema, rawInput, READ_IMAGE_SPEC.inputSchema);
-  const runOutputDir = typeof execution.prepared.metadata?.runOutputDir === 'string' ? execution.prepared.metadata.runOutputDir : undefined;
+  const runOutputDir =
+    typeof execution.prepared.metadata?.runOutputDir === 'string'
+      ? execution.prepared.metadata.runOutputDir
+      : undefined;
   const ws = resolveExecutorWorkspace(store, execution.run, principalPolicy, dataRoot, runOutputDir);
   const runDirs = Array.isArray(execution.prepared.metadata?.runDirectoryPaths)
-    ? execution.prepared.metadata.runDirectoryPaths as string[]
+    ? (execution.prepared.metadata.runDirectoryPaths as string[])
     : [];
   const roots = resolveAuthorizedReadRoots(execution.run, ws, activeGrants, runDirs);
   const { realPath, matchedRoot } = resolveScopedTarget(input.path, ws, roots);
@@ -591,10 +603,13 @@ export function executeListFiles(
   dataRoot?: string,
 ): Data {
   const input = parseToolArguments(LIST_FILES_SPEC.name, listFilesSchema, rawInput, LIST_FILES_SPEC.inputSchema);
-  const runOutputDir = typeof execution.prepared.metadata?.runOutputDir === 'string' ? execution.prepared.metadata.runOutputDir : undefined;
+  const runOutputDir =
+    typeof execution.prepared.metadata?.runOutputDir === 'string'
+      ? execution.prepared.metadata.runOutputDir
+      : undefined;
   const ws = resolveExecutorWorkspace(store, execution.run, principalPolicy, dataRoot, runOutputDir);
   const runDirs = Array.isArray(execution.prepared.metadata?.runDirectoryPaths)
-    ? execution.prepared.metadata.runDirectoryPaths as string[]
+    ? (execution.prepared.metadata.runDirectoryPaths as string[])
     : [];
   const allRoots = resolveAuthorizedReadRoots(execution.run, ws, activeGrants, runDirs);
   if (allRoots.length === 0) {
@@ -649,7 +664,8 @@ export function executeListFiles(
       if (!rel || rel.startsWith('..') || isSensitiveWorkspacePath(rel)) continue;
       scanned++;
       const displayPath = scanRoots.length > 1 ? `${rootLabel}/${rel}` : rel;
-      const matches = !needle || displayPath.toLowerCase().includes(needle) || dirent.name.toLowerCase().includes(needle);
+      const matches =
+        !needle || displayPath.toLowerCase().includes(needle) || dirent.name.toLowerCase().includes(needle);
       if (info.isDirectory()) {
         if (matches && entries.length < limit) {
           entries.push({ path: `${displayPath}/`, kind: 'directory' });
@@ -678,7 +694,7 @@ export function executeListFiles(
   }
 
   return {
-    roots: scanRoots.map(r => r.label),
+    roots: scanRoots.map((r) => r.label),
     entries,
     truncated,
   };
@@ -717,7 +733,9 @@ function resolveRipgrepBinary(dataRoot?: string): string | null {
       encoding: 'utf8',
       timeout: 2000,
       stdio: ['ignore', 'pipe', 'ignore'],
-    }).trim().split(/\r?\n/)[0];
+    })
+      .trim()
+      .split(/\r?\n/)[0];
     if (found && existsSync(found)) return found;
   } catch {
     // rg not found on PATH
@@ -752,9 +770,7 @@ function loadGitignoreMatcher(root: string): (relPath: string, isDir: boolean) =
       .replace(/\*/g, '[^/]*')
       .replace(/\?/g, '[^/]')
       .replace(/__GLOBSTAR__/g, '.*');
-    const expr = anchored || hasSlash
-      ? `^${escaped}(?:/.*)?$`
-      : `(?:^|/)${escaped}(?:/.*)?$`;
+    const expr = anchored || hasSlash ? `^${escaped}(?:/.*)?$` : `(?:^|/)${escaped}(?:/.*)?$`;
     try {
       rules.push({ negated, dirOnly, regex: new RegExp(expr) });
     } catch {
@@ -796,16 +812,19 @@ export function executeSearchFiles(
         reason: 'Invalid regular expression pattern',
       });
     }
-    matcher = line => compiled.test(line);
+    matcher = (line) => compiled.test(line);
   } else {
     const lower = input.query.toLowerCase();
-    matcher = line => line.toLowerCase().includes(lower);
+    matcher = (line) => line.toLowerCase().includes(lower);
   }
 
-  const runOutputDir = typeof execution.prepared.metadata?.runOutputDir === 'string' ? execution.prepared.metadata.runOutputDir : undefined;
+  const runOutputDir =
+    typeof execution.prepared.metadata?.runOutputDir === 'string'
+      ? execution.prepared.metadata.runOutputDir
+      : undefined;
   const ws = resolveExecutorWorkspace(store, execution.run, principalPolicy, dataRoot, runOutputDir);
   const runDirs = Array.isArray(execution.prepared.metadata?.runDirectoryPaths)
-    ? execution.prepared.metadata.runDirectoryPaths as string[]
+    ? (execution.prepared.metadata.runDirectoryPaths as string[])
     : [];
   const allRoots = resolveAuthorizedReadRoots(execution.run, ws, activeGrants, runDirs);
   if (allRoots.length === 0) {
@@ -837,9 +856,11 @@ export function executeSearchFiles(
       const rgArgs = [
         '--json',
         '--no-heading',
-        '--max-filesize', '1M',
+        '--max-filesize',
+        '1M',
         '--ignore-case',
-        '--max-count', String(Math.min(limit + 5, 60)),
+        '--max-count',
+        String(Math.min(limit + 5, 60)),
         ...(input.regex === true ? [] : ['--fixed-strings']),
         '--',
         input.query,
@@ -869,7 +890,10 @@ export function executeSearchFiles(
       }
       for (const rawLine of output.split(/\r?\n/)) {
         if (!rawLine) continue;
-        let parsedEvent: { type?: string; data?: { path?: { text?: string }; line_number?: number; lines?: { text?: string } } };
+        let parsedEvent: {
+          type?: string;
+          data?: { path?: { text?: string }; line_number?: number; lines?: { text?: string } };
+        };
         try {
           parsedEvent = JSON.parse(rawLine) as typeof parsedEvent;
         } catch {
@@ -1030,15 +1054,19 @@ export async function executeWorkspaceWrite(
   principalPolicy?: PrincipalAclPolicy,
   dataRoot?: string,
 ): Promise<Data> {
-  const runOutputDir = typeof execution.prepared.metadata?.runOutputDir === 'string' ? execution.prepared.metadata.runOutputDir : undefined;
+  const runOutputDir =
+    typeof execution.prepared.metadata?.runOutputDir === 'string'
+      ? execution.prepared.metadata.runOutputDir
+      : undefined;
   const ws = resolveExecutorWorkspace(store, execution.run, principalPolicy, dataRoot, runOutputDir);
   if (!ws.allowWorkspaceWrite) throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
   if (!ws.workspacePath) throw new HostError('WORKSPACE_NOT_BOUND');
 
   const spec = name === 'write_file' ? WRITE_FILE_SPEC : EDIT_FILE_SPEC;
-  const parsed = name === 'write_file'
-    ? parseToolArguments(name, writeFileSchema, rawInput, spec.inputSchema)
-    : parseToolArguments(name, editFileSchema, rawInput, spec.inputSchema);
+  const parsed =
+    name === 'write_file'
+      ? parseToolArguments(name, writeFileSchema, rawInput, spec.inputSchema)
+      : parseToolArguments(name, editFileSchema, rawInput, spec.inputSchema);
 
   let realWorkspace: string;
   try {
@@ -1090,9 +1118,10 @@ export async function executeWorkspaceWrite(
   if (!existsSync(candidate)) throw new HostError('RESOURCE_UNREADABLE');
   const current = readFileSync(candidate, 'utf8');
   if (!current.includes(editInput.oldText)) throw new HostError('EDIT_TARGET_NOT_FOUND');
-  const next = editInput.replaceAll === true
-    ? current.split(editInput.oldText).join(editInput.newText)
-    : current.replace(editInput.oldText, () => editInput.newText);
+  const next =
+    editInput.replaceAll === true
+      ? current.split(editInput.oldText).join(editInput.newText)
+      : current.replace(editInput.oldText, () => editInput.newText);
   const bytes = Buffer.byteLength(next, 'utf8');
   if (bytes > MAX_CONTROLLED_WRITE_BYTES) {
     throw new HostError('FILE_TOO_LARGE', { maxBytes: MAX_CONTROLLED_WRITE_BYTES });

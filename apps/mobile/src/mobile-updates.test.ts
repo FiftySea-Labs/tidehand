@@ -9,15 +9,23 @@ import {
   resetForcedUpdateStoreForTest,
 } from './features/updates/forcedUpdateStore';
 import { createMobileUpdateService, type ExpoUpdatesAdapter } from './features/updates/mobileUpdateService';
-import { createOtaReloadGuard, MAX_OTA_RELOAD_ATTEMPTS, type KeyValueStoreLike } from './features/updates/otaReloadGuard';
+import {
+  createOtaReloadGuard,
+  MAX_OTA_RELOAD_ATTEMPTS,
+  type KeyValueStoreLike,
+} from './features/updates/otaReloadGuard';
 
 const require = createRequire(import.meta.url);
 
 function createMemoryKv(): KeyValueStoreLike {
   const map = new Map<string, string>();
   return {
-    async getItem(k) { return map.get(k) ?? null; },
-    async setItem(k, v) { map.set(k, v); },
+    async getItem(k) {
+      return map.get(k) ?? null;
+    },
+    async setItem(k, v) {
+      map.set(k, v);
+    },
   };
 }
 
@@ -92,7 +100,9 @@ test('AC-UPD-3/5/6: MobileUpdateService handles background OTA, emergency recove
   const updates: ExpoUpdatesAdapter = {
     isEnabled: true,
     isEmbeddedLaunch: true,
-    get isEmergencyLaunch() { return emergency; },
+    get isEmergencyLaunch() {
+      return emergency;
+    },
     updateId: null,
     runtimeVersion: 'fp-1',
     channel: 'production',

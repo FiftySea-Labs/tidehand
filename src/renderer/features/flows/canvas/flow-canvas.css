@@ -82,7 +82,9 @@
   stroke: var(--field-line-focus);
   stroke-width: 2;
   stroke-linecap: round;
-  transition: stroke var(--duration-fast), stroke-width var(--duration-fast);
+  transition:
+    stroke var(--duration-fast),
+    stroke-width var(--duration-fast);
 }
 
 .flow-edge-path.is-loop {
@@ -162,7 +164,9 @@
   box-sizing: border-box;
   cursor: pointer;
   will-change: transform;
-  transition: border-color var(--duration-fast), box-shadow var(--duration-fast);
+  transition:
+    border-color var(--duration-fast),
+    box-shadow var(--duration-fast);
 }
 
 .flow-node:hover {
@@ -342,7 +346,10 @@
   border: 2px solid var(--field-line-focus);
   background: var(--raised);
   cursor: crosshair;
-  transition: transform var(--duration-fast), border-color var(--duration-fast), background var(--duration-fast);
+  transition:
+    transform var(--duration-fast),
+    border-color var(--duration-fast),
+    background var(--duration-fast);
 }
 
 .flow-port:hover {

@@ -85,7 +85,7 @@ export function LiveLogViewer(props: { desktop?: boolean; initialRunId?: string 
       if (reset) {
         setRecords(res.records);
       } else if (res.records.length > 0) {
-        setRecords(prev => [...prev, ...res.records].slice(-400));
+        setRecords((prev) => [...prev, ...res.records].slice(-400));
       }
       lastSeq = Math.max(lastSeq, res.seq);
     } catch {
@@ -116,7 +116,11 @@ export function LiveLogViewer(props: { desktop?: boolean; initialRunId?: string 
     if (props.desktop) return [...records()].reverse();
     const q = debouncedQuery().trim().toLowerCase();
     return [...records()]
-      .filter(rec => (stream() === 'all' || rec.stream === stream()) && (!q || `${rec.scope} ${rec.msg} ${rec.ctx?.runId ?? ''} ${rec.ctx?.errRef ?? ''}`.toLowerCase().includes(q)))
+      .filter(
+        (rec) =>
+          (stream() === 'all' || rec.stream === stream()) &&
+          (!q || `${rec.scope} ${rec.msg} ${rec.ctx?.runId ?? ''} ${rec.ctx?.errRef ?? ''}`.toLowerCase().includes(q)),
+      )
       .reverse();
   });
 
@@ -149,13 +153,17 @@ export function LiveLogViewer(props: { desktop?: boolean; initialRunId?: string 
       <div class="diag-section-head">
         <h3>{tr('Live log stream', '实时日志查看器')}</h3>
         <div class="diag-toolbar">
-          <Action onClick={() => setPaused(p => !p)}>
+          <Action onClick={() => setPaused((p) => !p)}>
             {paused() ? tr('Resume', '继续刷新') : tr('Pause', '暂停')}
           </Action>
-          <Action onClick={() => { setRecords([]); }}>
+          <Action
+            onClick={() => {
+              setRecords([]);
+            }}
+          >
             {tr('Clear view', '清屏')}
           </Action>
-          <Action onClick={() => setExpanded(e => !e)}>
+          <Action onClick={() => setExpanded((e) => !e)}>
             {expanded() ? tr('Compact height', '收起高度') : tr('Expand', '展开高度')}
           </Action>
         </div>
@@ -166,7 +174,7 @@ export function LiveLogViewer(props: { desktop?: boolean; initialRunId?: string 
           class="diag-select"
           aria-label={tr('Log stream', '日志流')}
           value={stream()}
-          onChange={e => setStream(e.currentTarget.value as LogStream | 'all')}
+          onChange={(e) => setStream(e.currentTarget.value as LogStream | 'all')}
         >
           <option value="all">{tr('All streams', '全部流')}</option>
           <option value="app">{tr('App & IPC', '应用与 IPC')}</option>
@@ -177,7 +185,7 @@ export function LiveLogViewer(props: { desktop?: boolean; initialRunId?: string 
           class="diag-select"
           aria-label={tr('Minimum level', '最低级别')}
           value={level()}
-          onChange={e => setLevel(e.currentTarget.value as LogLevel)}
+          onChange={(e) => setLevel(e.currentTarget.value as LogLevel)}
         >
           <option value="trace">TRACE+</option>
           <option value="debug">DEBUG+</option>
@@ -191,7 +199,7 @@ export function LiveLogViewer(props: { desktop?: boolean; initialRunId?: string 
           class="diag-search"
           value={query()}
           placeholder={tr('Filter by scope, keyword, runId, or error ref…', '按模块、关键字、runId 或错误参考码筛选…')}
-          onInput={e => setQuery(e.currentTarget.value)}
+          onInput={(e) => setQuery(e.currentTarget.value)}
         />
       </div>
 
@@ -219,42 +227,54 @@ export function LiveLogViewer(props: { desktop?: boolean; initialRunId?: string 
           <Show when={logVirtual.range().topSpacerPx > 0}>
             <div style={{ height: `${logVirtual.range().topSpacerPx}px`, 'flex-shrink': '0' }} aria-hidden="true" />
           </Show>
-          <For each={renderedRecords()} keyed={(rec) => rec.seq}>{(recAccessor) => {
-            const isSelected = () => selectedSeq() === recAccessor().seq;
-            return (
-              <button
-                type="button"
-                class="diag-log-row"
-                onClick={() => setSelectedSeq(isSelected() ? undefined : recAccessor().seq)}
-              >
-                <div class="diag-log-main">
-                  <span class="diag-log-time">{recAccessor().iso.slice(11, 23)}</span>
-                  <span><span class={`diag-badge ${recAccessor().level}`}>{recAccessor().level}</span></span>
-                  <span class="diag-log-scope" title={recAccessor().scope}>{recAccessor().scope}</span>
-                  <span class="diag-log-msg">
-                    {recAccessor().msg}
-                    <Show when={recAccessor().ctx?.errRef || recAccessor().ctx?.runId}>
-                      <span class="diag-log-meta">
-                        <Show when={recAccessor().ctx?.errRef}><span>{recAccessor().ctx!.errRef}</span></Show>
-                        <Show when={recAccessor().ctx?.runId}><span>run:{recAccessor().ctx!.runId!.slice(0, 8)}</span></Show>
-                      </span>
-                    </Show>
-                  </span>
-                </div>
-                <Show when={isSelected()}>
-                  <div onClick={e => e.stopPropagation()}>
-                    <div class="diag-log-detail-head">
-                      <span>{recAccessor().iso} · {recAccessor().stream} · {recAccessor().proc}</span>
-                      <Action icon="copy" onClick={e => copyRecord(recAccessor(), e)}>
-                        {copiedSeq() === recAccessor().seq ? tr('Copied', '已复制') : tr('Copy JSON', '复制 JSON')}
-                      </Action>
-                    </div>
-                    <pre class="diag-log-detail">{JSON.stringify(recAccessor(), null, 2)}</pre>
+          <For each={renderedRecords()} keyed={(rec) => rec.seq}>
+            {(recAccessor) => {
+              const isSelected = () => selectedSeq() === recAccessor().seq;
+              return (
+                <button
+                  type="button"
+                  class="diag-log-row"
+                  onClick={() => setSelectedSeq(isSelected() ? undefined : recAccessor().seq)}
+                >
+                  <div class="diag-log-main">
+                    <span class="diag-log-time">{recAccessor().iso.slice(11, 23)}</span>
+                    <span>
+                      <span class={`diag-badge ${recAccessor().level}`}>{recAccessor().level}</span>
+                    </span>
+                    <span class="diag-log-scope" title={recAccessor().scope}>
+                      {recAccessor().scope}
+                    </span>
+                    <span class="diag-log-msg">
+                      {recAccessor().msg}
+                      <Show when={recAccessor().ctx?.errRef || recAccessor().ctx?.runId}>
+                        <span class="diag-log-meta">
+                          <Show when={recAccessor().ctx?.errRef}>
+                            <span>{recAccessor().ctx!.errRef}</span>
+                          </Show>
+                          <Show when={recAccessor().ctx?.runId}>
+                            <span>run:{recAccessor().ctx!.runId!.slice(0, 8)}</span>
+                          </Show>
+                        </span>
+                      </Show>
+                    </span>
                   </div>
-                </Show>
-              </button>
-            );
-          }}</For>
+                  <Show when={isSelected()}>
+                    <div onClick={(e) => e.stopPropagation()}>
+                      <div class="diag-log-detail-head">
+                        <span>
+                          {recAccessor().iso} · {recAccessor().stream} · {recAccessor().proc}
+                        </span>
+                        <Action icon="copy" onClick={(e) => copyRecord(recAccessor(), e)}>
+                          {copiedSeq() === recAccessor().seq ? tr('Copied', '已复制') : tr('Copy JSON', '复制 JSON')}
+                        </Action>
+                      </div>
+                      <pre class="diag-log-detail">{JSON.stringify(recAccessor(), null, 2)}</pre>
+                    </div>
+                  </Show>
+                </button>
+              );
+            }}
+          </For>
           <Show when={logVirtual.range().bottomSpacerPx > 0}>
             <div style={{ height: `${logVirtual.range().bottomSpacerPx}px`, 'flex-shrink': '0' }} aria-hidden="true" />
           </Show>

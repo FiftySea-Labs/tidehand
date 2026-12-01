@@ -15,11 +15,7 @@ const PLATFORM_MANIFEST_SPECS = {
   'linux-arm64': { extension: '.AppImage', suffix: '-linux-arm64.yml', requiresExternalBlockmap: false },
 };
 
-const NON_WINDOWS_MANIFEST_NAMES = new Set([
-  'app-update.yml',
-  'dev-app-update.yml',
-  'electron-builder.yml',
-]);
+const NON_WINDOWS_MANIFEST_NAMES = new Set(['app-update.yml', 'dev-app-update.yml', 'electron-builder.yml']);
 
 /**
  * Normalizes and validates a SemVer string (strips optional leading `v` and build metadata).

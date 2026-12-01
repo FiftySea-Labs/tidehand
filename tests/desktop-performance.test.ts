@@ -28,7 +28,11 @@ import { computeVirtualRange } from '../src/renderer/ui/createVirtualizer';
 
 const repoRoot = join(import.meta.dirname, '..');
 
-function explainPlan(db: NonNullable<ReturnType<typeof openWorkspace>['db']>, sql: string, ...params: Array<string | number>): string {
+function explainPlan(
+  db: NonNullable<ReturnType<typeof openWorkspace>['db']>,
+  sql: string,
+  ...params: Array<string | number>
+): string {
   const rows = db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...params) as Array<{ detail?: string }>;
   return rows.map((r) => String(r.detail ?? '')).join(' | ');
 }
@@ -320,7 +324,11 @@ test('Desktop Perf-6: Structural performance contracts stay wired across preload
   assert.match(preload, /new Set<ChangeListener>/, 'preload must multiplex over a single ipcRenderer.on listener');
 
   const tray = readFileSync(join(repoRoot, 'src/main/desktop/tray.ts'), 'utf8');
-  assert.match(tray, /next\.activeRunCount === status\.activeRunCount/, 'tray.updateStatus must skip redundant rebuilds');
+  assert.match(
+    tray,
+    /next\.activeRunCount === status\.activeRunCount/,
+    'tray.updateStatus must skip redundant rebuilds',
+  );
 
   const runs = readFileSync(join(repoRoot, 'src/main/runtime/runs.ts'), 'utf8');
   assert.match(runs, /updateStreamingDelta/, 'runs.ts must batch streaming deltas in memory');
@@ -346,7 +354,10 @@ test('Desktop Perf-6: Structural performance contracts stay wired across preload
 test('Desktop Perf-7: inferWatchedScopes matches real main-process table names and isolates all non-run watchers from runs:delta', () => {
   const expectedPairs: Array<[string, string[]]> = [
     ['models.list', ['model_connections', 'model_routes', 'models', 'model_settings', 'model_connection_quota']],
-    ['memory.candidates', ['memories', 'memory_candidates', 'memory_revisions', 'memory_review_settings', 'memory_reviews']],
+    [
+      'memory.candidates',
+      ['memories', 'memory_candidates', 'memory_revisions', 'memory_review_settings', 'memory_reviews'],
+    ],
     ['memory.reviewSettings', ['memory_review_settings']],
     ['remote.getState', ['remote_devices', 'remote_settings', 'remote_principals', 'remote_audit_logs']],
     ['remote.listAuditLogs', ['remote_audit_logs']],
@@ -416,7 +427,11 @@ test('Desktop Perf-8: queryAttentionRecords preserves all pending items beyond l
     const results = queryAttentionRecords<{ id: string; status: string; createdAt: number }>(store, 200);
     assert.equal(results.length, 200);
     const pendingReturned = results.filter((r) => r.status === 'pending');
-    assert.equal(pendingReturned.length, 5, 'all pending attention requests must be preserved regardless of history volume');
+    assert.equal(
+      pendingReturned.length,
+      5,
+      'all pending attention requests must be preserved regardless of history volume',
+    );
 
     // SQL path works when filtering by sessionId or runId alone (without botId).
     const bySession = queryControlActions(store, { sessionId: 'sess-only' });

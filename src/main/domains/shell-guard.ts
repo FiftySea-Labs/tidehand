@@ -27,38 +27,134 @@ export interface ShellRiskAssessment {
 }
 
 const SAFE_READONLY_BINS: ReadonlySet<string> = new Set([
-  'ls', 'pwd', 'echo', 'printf', 'cat', 'head', 'tail', 'wc', 'stat', 'file',
-  'which', 'type', 'date', 'whoami', 'hostname', 'uname', 'basename', 'dirname',
-  'realpath', 'readlink', 'true', 'false', 'test', 'id', 'grep', 'egrep', 'fgrep',
-  'rg', 'ag', 'tree', 'du', 'df', 'ps', 'diff', 'cmp', 'sort', 'uniq', 'cut',
-  'tr', 'column', 'nl', 'tac', 'jq', 'yq', 'md5', 'md5sum', 'sha256sum', 'shasum',
-  'cksum', 'sw_vers',
+  'ls',
+  'pwd',
+  'echo',
+  'printf',
+  'cat',
+  'head',
+  'tail',
+  'wc',
+  'stat',
+  'file',
+  'which',
+  'type',
+  'date',
+  'whoami',
+  'hostname',
+  'uname',
+  'basename',
+  'dirname',
+  'realpath',
+  'readlink',
+  'true',
+  'false',
+  'test',
+  'id',
+  'grep',
+  'egrep',
+  'fgrep',
+  'rg',
+  'ag',
+  'tree',
+  'du',
+  'df',
+  'ps',
+  'diff',
+  'cmp',
+  'sort',
+  'uniq',
+  'cut',
+  'tr',
+  'column',
+  'nl',
+  'tac',
+  'jq',
+  'yq',
+  'md5',
+  'md5sum',
+  'sha256sum',
+  'shasum',
+  'cksum',
+  'sw_vers',
 ]);
 
 const SAFE_GIT_SUBCOMMANDS: ReadonlySet<string> = new Set([
-  'status', 'diff', 'log', 'show', 'rev-parse', 'ls-files', 'blame', 'describe',
-  'shortlog', 'rev-list', 'ls-tree', 'cat-file', 'merge-base', 'name-rev',
+  'status',
+  'diff',
+  'log',
+  'show',
+  'rev-parse',
+  'ls-files',
+  'blame',
+  'describe',
+  'shortlog',
+  'rev-list',
+  'ls-tree',
+  'cat-file',
+  'merge-base',
+  'name-rev',
 ]);
 
 const COMMAND_WRAPPERS: ReadonlySet<string> = new Set([
-  'env', 'nohup', 'nice', 'ionice', 'stdbuf', 'timeout', 'time', 'command',
-  'builtin', 'caffeinate', 'arch',
+  'env',
+  'nohup',
+  'nice',
+  'ionice',
+  'stdbuf',
+  'timeout',
+  'time',
+  'command',
+  'builtin',
+  'caffeinate',
+  'arch',
 ]);
 
 const PRIVILEGED_OR_SYSTEM_BINS: ReadonlySet<string> = new Set([
-  'sudo', 'doas', 'su', 'pkexec', 'launchctl', 'diskutil', 'mkfs', 'fdisk',
-  'parted', 'shutdown', 'reboot', 'halt', 'poweroff', 'dd', 'crontab', 'csrutil',
-  'dscl', 'security', 'osascript', 'killall', 'chroot', 'mount', 'umount',
+  'sudo',
+  'doas',
+  'su',
+  'pkexec',
+  'launchctl',
+  'diskutil',
+  'mkfs',
+  'fdisk',
+  'parted',
+  'shutdown',
+  'reboot',
+  'halt',
+  'poweroff',
+  'dd',
+  'crontab',
+  'csrutil',
+  'dscl',
+  'security',
+  'osascript',
+  'killall',
+  'chroot',
+  'mount',
+  'umount',
 ]);
 
 const SHELL_INTERPRETER_BINS: ReadonlySet<string> = new Set([
-  'sh', 'bash', 'zsh', 'dash', 'ksh', 'fish', 'csh', 'tcsh',
-  'python', 'python3', 'node', 'perl', 'ruby', 'php', 'pwsh',
+  'sh',
+  'bash',
+  'zsh',
+  'dash',
+  'ksh',
+  'fish',
+  'csh',
+  'tcsh',
+  'python',
+  'python3',
+  'node',
+  'perl',
+  'ruby',
+  'php',
+  'pwsh',
 ]);
 
-const NETWORK_FETCH_BINS: ReadonlySet<string> = new Set([
-  'curl', 'wget', 'fetch', 'http', 'httpie',
-]);
+const NETWORK_FETCH_BINS: ReadonlySet<string> = new Set(['curl', 'wget', 'fetch', 'http', 'httpie']);
 
 const SYSTEM_PATH_PATTERNS: readonly RegExp[] = [
   /^\/(?:etc|proc|sys|boot|root)(?:\/|$)/i,
@@ -85,9 +181,7 @@ const SENSITIVE_PATH_PATTERNS: readonly RegExp[] = [
   /\.(?:pem|key|p12|pfx|jks|keystore)$/i,
 ];
 
-type Token =
-  | { kind: 'word'; value: string; hasSubstitution: boolean }
-  | { kind: 'op'; value: string };
+type Token = { kind: 'word'; value: string; hasSubstitution: boolean } | { kind: 'op'; value: string };
 
 function tokenizeShell(command: string): { tokens: Token[]; hasSubstitution: boolean; hasUnclosedQuote: boolean } {
   const tokens: Token[] = [];
@@ -309,7 +403,10 @@ function unwrapCommand(words: string[]): { bin: string; args: string[]; isEnvOnl
         idx += flag === '-n' ? 2 : 1;
         continue;
       }
-      if (base === 'env' && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(flag) || flag === '-u' || flag === '-i' || flag === '-0')) {
+      if (
+        base === 'env' &&
+        (/^[A-Za-z_][A-Za-z0-9_]*=/.test(flag) || flag === '-u' || flag === '-i' || flag === '-0')
+      ) {
         idx += flag === '-u' ? 2 : 1;
         continue;
       }
@@ -366,14 +463,16 @@ function isPathOutsideWorkspace(candidate: string, workspaceRoot?: string): bool
 
 function looksLikePathToken(token: string): boolean {
   if (!token || token.startsWith('-')) return false;
-  return token.includes('/') || token.includes('\\') || token.startsWith('~') || token.startsWith('.') || token.includes('$HOME');
+  return (
+    token.includes('/') ||
+    token.includes('\\') ||
+    token.startsWith('~') ||
+    token.startsWith('.') ||
+    token.includes('$HOME')
+  );
 }
 
-function checkSegmentDanger(
-  seg: ShellSegment,
-  workspaceRoot: string | undefined,
-  reasons: string[],
-): void {
+function checkSegmentDanger(seg: ShellSegment, workspaceRoot: string | undefined, reasons: string[]): void {
   const { bin, args } = seg;
 
   if (seg.hasSubstitution) {
@@ -385,7 +484,10 @@ function checkSegmentDanger(
   if (bin === 'eval' || bin === 'exec' || bin === 'source' || bin === '.') {
     reasons.push(`Dynamic shell evaluation "${bin}" is high risk`);
   }
-  if ((bin === 'sh' || bin === 'bash' || bin === 'zsh' || bin === 'dash') && args.some((a) => a === '-c' || a === '-lc')) {
+  if (
+    (bin === 'sh' || bin === 'bash' || bin === 'zsh' || bin === 'dash') &&
+    args.some((a) => a === '-c' || a === '-lc')
+  ) {
     reasons.push(`Nested shell invocation "${bin} -c" requires explicit review`);
   }
 
@@ -413,7 +515,14 @@ function checkSegmentDanger(
     const operands = args.filter((a) => !a.startsWith('-'));
     for (const op of operands) {
       const trimmed = op.replace(/\/+$/, '') || '/';
-      if (trimmed === '/' || trimmed === '~' || trimmed === '$HOME' || trimmed === '..' || trimmed === '/*' || isProtectedSystemPath(op)) {
+      if (
+        trimmed === '/' ||
+        trimmed === '~' ||
+        trimmed === '$HOME' ||
+        trimmed === '..' ||
+        trimmed === '/*' ||
+        isProtectedSystemPath(op)
+      ) {
         reasons.push(`Destructive deletion target blocked: ${op}`);
       } else if (hasRecursive && isPathOutsideWorkspace(op, workspaceRoot)) {
         reasons.push(`Recursive deletion outside workspace: ${op}`);
@@ -426,7 +535,9 @@ function checkSegmentDanger(
     if (args.some((a) => /(?:^|,)0?777$/.test(a) || a === 'a+rwx')) {
       reasons.push('World-writable chmod 777 is high risk');
     }
-    if (args.some((a) => looksLikePathToken(a) && (isProtectedSystemPath(a) || isPathOutsideWorkspace(a, workspaceRoot)))) {
+    if (
+      args.some((a) => looksLikePathToken(a) && (isProtectedSystemPath(a) || isPathOutsideWorkspace(a, workspaceRoot)))
+    ) {
       reasons.push('chmod outside workspace requires explicit review');
     }
   }
@@ -435,7 +546,15 @@ function checkSegmentDanger(
   }
 
   // File copy/move/write targeting protected system paths or outside workspace.
-  if (bin === 'cp' || bin === 'mv' || bin === 'ln' || bin === 'install' || bin === 'rsync' || bin === 'tee' || bin === 'truncate') {
+  if (
+    bin === 'cp' ||
+    bin === 'mv' ||
+    bin === 'ln' ||
+    bin === 'install' ||
+    bin === 'rsync' ||
+    bin === 'tee' ||
+    bin === 'truncate'
+  ) {
     const operands = args.filter((a) => !a.startsWith('-'));
     const destCandidates = bin === 'tee' || bin === 'truncate' ? operands : operands.slice(-1);
     for (const dest of destCandidates) {
@@ -464,7 +583,11 @@ function checkSegmentDanger(
     if (sub === 'clean' && args.some((a) => /^-[A-Za-z]*f/.test(a))) {
       reasons.push('git clean -f permanently removes untracked files');
     }
-    if (args.some((a) => a === '-c' || a === '--config-env' || a.startsWith('--exec-path') || a.startsWith('--upload-pack'))) {
+    if (
+      args.some(
+        (a) => a === '-c' || a === '--config-env' || a.startsWith('--exec-path') || a.startsWith('--upload-pack'),
+      )
+    ) {
       reasons.push('git config/exec override flag requires explicit review');
     }
   }
@@ -484,7 +607,9 @@ function isSegmentSafeReadonly(seg: ShellSegment, workspaceRoot: string | undefi
   if (SAFE_READONLY_BINS.has(seg.bin)) return true;
 
   if (seg.bin === 'find') {
-    return !seg.args.some((a) => a === '-exec' || a === '-execdir' || a === '-delete' || a === '-ok' || a === '-fprint');
+    return !seg.args.some(
+      (a) => a === '-exec' || a === '-execdir' || a === '-delete' || a === '-ok' || a === '-fprint',
+    );
   }
   if (seg.bin === 'sed') {
     return !seg.args.some((a) => a === '-i' || a.startsWith('-i') || a === '--in-place');
@@ -497,7 +622,9 @@ function isSegmentSafeReadonly(seg: ShellSegment, workspaceRoot: string | undefi
     if (!sub) return false;
     if (SAFE_GIT_SUBCOMMANDS.has(sub)) return true;
     if (sub === 'branch') {
-      return !seg.args.some((a) => a === '-d' || a === '-D' || a === '-m' || a === '-M' || a === '-c' || a === '-C' || a === '-f');
+      return !seg.args.some(
+        (a) => a === '-d' || a === '-D' || a === '-m' || a === '-M' || a === '-c' || a === '-C' || a === '-f',
+      );
     }
     if (sub === 'tag') {
       return seg.args.includes('-l') || seg.args.includes('--list') || seg.args.length === 1;
@@ -511,8 +638,19 @@ function derivePrefix(segments: readonly ShellSegment[]): { key: string; label: 
   const nonEmpty = segments.filter((s) => s.bin);
   if (nonEmpty.length === 0 || nonEmpty.length > 3) return undefined;
   const parts = nonEmpty.map((seg) => {
-    const firstSub = seg.args.find((a) => /^[a-z0-9][a-z0-9:_-]{0,31}$/i.test(a) && !a.includes('/') && !a.includes('.'));
-    if ((seg.bin === 'git' || seg.bin === 'npm' || seg.bin === 'pnpm' || seg.bin === 'yarn' || seg.bin === 'cargo' || seg.bin === 'docker' || seg.bin === 'gh') && firstSub) {
+    const firstSub = seg.args.find(
+      (a) => /^[a-z0-9][a-z0-9:_-]{0,31}$/i.test(a) && !a.includes('/') && !a.includes('.'),
+    );
+    if (
+      (seg.bin === 'git' ||
+        seg.bin === 'npm' ||
+        seg.bin === 'pnpm' ||
+        seg.bin === 'yarn' ||
+        seg.bin === 'cargo' ||
+        seg.bin === 'docker' ||
+        seg.bin === 'gh') &&
+      firstSub
+    ) {
       return `${seg.bin} ${firstSub}`;
     }
     return seg.bin;

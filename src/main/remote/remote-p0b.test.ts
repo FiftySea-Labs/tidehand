@@ -39,7 +39,9 @@ async function openRpc(params: {
   hostPubKey: Uint8Array;
   deviceId: string;
   deviceSeed: Uint8Array;
-  cert: Awaited<ReturnType<Awaited<ReturnType<ReturnType<typeof createHostIdentityService>['ensure']>>['signCertificate']>>;
+  cert: Awaited<
+    ReturnType<Awaited<ReturnType<ReturnType<typeof createHostIdentityService>['ensure']>>['signCertificate']>
+  >;
 }): Promise<RemoteRpcClient> {
   const ws = new WebSocket(params.wsUrl);
   await new Promise<void>((resolve, reject) => {
@@ -116,7 +118,10 @@ test('P0-B E2E (M09/M10/M11/M13): conversations pagination/create, A2UI canonica
         return { ok: true, value: attachments.handlers['attachments.stageFromData'](input) };
       }
       if (action === 'conversations.create') {
-        return { ok: true, value: { id: 'sess-new', botId: input.botId, title: input.title ?? 'New chat', updatedAt: Date.now() } };
+        return {
+          ok: true,
+          value: { id: 'sess-new', botId: input.botId, title: input.title ?? 'New chat', updatedAt: Date.now() },
+        };
       }
       if (action === 'conversations.page') {
         if (input.beforeSeq === 20) {

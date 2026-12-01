@@ -37,10 +37,7 @@ export function uint8ArrayToBase64(bytes: Uint8Array): string {
     } else if (rem === 2) {
       const n = (bytes[i]! << 16) | (bytes[i + 1]! << 8);
       out +=
-        BASE64_ALPHABET[(n >> 18) & 63]! +
-        BASE64_ALPHABET[(n >> 12) & 63]! +
-        BASE64_ALPHABET[(n >> 6) & 63]! +
-        '=';
+        BASE64_ALPHABET[(n >> 18) & 63]! + BASE64_ALPHABET[(n >> 12) & 63]! + BASE64_ALPHABET[(n >> 6) & 63]! + '=';
     }
     parts.push(out);
   }

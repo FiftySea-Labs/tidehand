@@ -32,10 +32,16 @@ try {
   await first.page.setViewportSize({ width: 1280, height: 820 });
 
   // Open General -> switch to Simplified Chinese, verify Appearance row moved out of General
-  await first.page.evaluate(() => { location.hash = '#/settings/general'; });
+  await first.page.evaluate(() => {
+    location.hash = '#/settings/general';
+  });
   await first.page.getByRole('button', { name: '简体中文', exact: true }).click();
   await first.page.waitForTimeout(200);
-  assert.equal(await first.page.locator('.appearance-row').count(), 0, 'General settings should no longer contain old Appearance row');
+  assert.equal(
+    await first.page.locator('.appearance-row').count(),
+    0,
+    'General settings should no longer contain old Appearance row',
+  );
 
   // Navigate to dedicated Appearance tab
   await first.page.locator('.settings-nav a[href="#/settings/appearance"]').click();
@@ -45,7 +51,11 @@ try {
   // Switch explicitly to Light Stone to capture clean Chinese Light baseline
   await first.page.locator('.mode-thumb-btn[data-mode="light"]').click();
   await first.page.waitForTimeout(250);
-  await first.page.screenshot({ path: join(evidenceDir, 'appearance-light-stone-zh.png'), animations: 'disabled', scale: 'css' });
+  await first.page.screenshot({
+    path: join(evidenceDir, 'appearance-light-stone-zh.png'),
+    animations: 'disabled',
+    scale: 'css',
+  });
 
   // Switch to Dark + Slate + Cobalt + 15px + Compact + High Contrast
   await first.page.locator('.mode-thumb-btn[data-mode="dark"]').click();
@@ -80,7 +90,11 @@ try {
   assert.equal(darkState.sidebar, '#161b22');
   assert.equal(darkState.textBase, '15px');
   assert.equal(darkState.overflowX, false, 'No horizontal overflow on wide dark Slate');
-  await first.page.screenshot({ path: join(evidenceDir, 'appearance-dark-slate-zh.png'), animations: 'disabled', scale: 'css' });
+  await first.page.screenshot({
+    path: join(evidenceDir, 'appearance-dark-slate-zh.png'),
+    animations: 'disabled',
+    scale: 'css',
+  });
 
   // Switch to English + Light Sage + Forest accent
   await first.page.locator('.settings-nav a[href="#/settings/general"]').click();
@@ -93,16 +107,26 @@ try {
   await first.page.getByRole('button', { name: 'Standard', exact: true }).first().click();
   await first.page.getByRole('button', { name: 'System', exact: true }).first().click();
   await first.page.waitForTimeout(250);
-  await first.page.screenshot({ path: join(evidenceDir, 'appearance-light-sage-en.png'), animations: 'disabled', scale: 'css' });
+  await first.page.screenshot({
+    path: join(evidenceDir, 'appearance-light-sage-en.png'),
+    animations: 'disabled',
+    scale: 'css',
+  });
 
   // High Contrast Dark at narrow desktop width (520x800)
   await first.page.setViewportSize({ width: 520, height: 800 });
   await first.page.locator('.mode-thumb-btn[data-mode="dark"]').click();
   await first.page.locator('.theme-preset-pill[data-preset-id="high-contrast"]').click();
   await first.page.waitForTimeout(250);
-  const narrowOverflow = await first.page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth);
+  const narrowOverflow = await first.page.evaluate(
+    () => document.documentElement.scrollWidth > document.documentElement.clientWidth,
+  );
   assert.equal(narrowOverflow, false, 'No horizontal overflow at 520px narrow width');
-  await first.page.screenshot({ path: join(evidenceDir, 'appearance-narrow-hc-dark.png'), animations: 'disabled', scale: 'css' });
+  await first.page.screenshot({
+    path: join(evidenceDir, 'appearance-narrow-hc-dark.png'),
+    animations: 'disabled',
+    scale: 'css',
+  });
 
   // Persist Dark Slate + Violet before closing to verify zero-flicker cold relaunch
   await first.page.setViewportSize({ width: 1280, height: 820 });
@@ -122,8 +146,14 @@ try {
 
   // Round 2: Cold relaunch — verify BrowserWindow backgroundColor & first-paint DOM match Dark Slate immediately
   const second = await launch(profileDir);
-  const windowBg = await second.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.getBackgroundColor());
-  assert.equal(windowBg?.toLowerCase(), '#161b22', `Expected zero-flicker BrowserWindow backgroundColor #161b22, got ${windowBg}`);
+  const windowBg = await second.app.evaluate(({ BrowserWindow }) =>
+    BrowserWindow.getAllWindows()[0]?.getBackgroundColor(),
+  );
+  assert.equal(
+    windowBg?.toLowerCase(),
+    '#161b22',
+    `Expected zero-flicker BrowserWindow backgroundColor #161b22, got ${windowBg}`,
+  );
 
   const coldDom = await second.page.evaluate(() => ({
     theme: document.documentElement.dataset.theme,
@@ -137,7 +167,9 @@ try {
   assert.equal(coldDom.sidebar, '#161b22');
 
   // Reset back to defaults via UI
-  await second.page.evaluate(() => { location.hash = '#/settings/appearance'; });
+  await second.page.evaluate(() => {
+    location.hash = '#/settings/appearance';
+  });
   await second.page.getByRole('button', { name: 'Restore defaults', exact: true }).click();
   await second.page.waitForTimeout(250);
   const afterReset = await second.page.evaluate(() => ({

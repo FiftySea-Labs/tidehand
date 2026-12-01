@@ -14,11 +14,7 @@ import { randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { arch, release as osRelease, totalmem, freemem } from 'node:os';
 import { strToU8, zipSync } from 'fflate';
-import {
-  formatAppVersion,
-  normalizeGitCommit,
-  UNKNOWN_GIT_COMMIT,
-} from '../../shared/build-info';
+import { formatAppVersion, normalizeGitCommit, UNKNOWN_GIT_COMMIT } from '../../shared/build-info';
 import {
   DIAGNOSTIC_CODE_ALPHABET,
   formatDiagnosticCode,
@@ -135,7 +131,7 @@ export function trimRecordsByAnchors(
     });
     scored.sort((a, b) => (a.dist !== b.dist ? a.dist - b.dist : a.index - b.index));
     const slice = scored.slice(0, maxRecords).sort((a, b) => a.index - b.index);
-    candidates = slice.map(item => item.record);
+    candidates = slice.map((item) => item.record);
   } else {
     candidates = sorted.slice(-maxRecords);
   }
@@ -198,7 +194,7 @@ function collectStreamRecords(
   if (writer) {
     const files = writer
       .listFiles()
-      .filter(f => f.stream === stream)
+      .filter((f) => f.stream === stream)
       .sort((a, b) => b.mtimeMs - a.mtimeMs)
       .slice(0, 14);
     for (const file of files) {
@@ -213,7 +209,12 @@ function collectStreamRecords(
         if (!trimmed) continue;
         try {
           const parsed = JSON.parse(trimmed) as LogRecord;
-          if (parsed && typeof parsed.ts === 'number' && typeof parsed.scope === 'string' && typeof parsed.msg === 'string') {
+          if (
+            parsed &&
+            typeof parsed.ts === 'number' &&
+            typeof parsed.scope === 'string' &&
+            typeof parsed.msg === 'string'
+          ) {
             ingest(parsed);
           }
         } catch {
@@ -227,19 +228,36 @@ function collectStreamRecords(
   const live = logger.tail({ stream, limit: 2_000 }).records;
   for (const rec of live) ingest(rec);
 
-  const { kept, dropped } = trimRecordsByAnchors([...dedup.values()], anchors, MAX_RECORDS_PER_STREAM, MAX_STREAM_BYTES);
+  const { kept, dropped } = trimRecordsByAnchors(
+    [...dedup.values()],
+    anchors,
+    MAX_RECORDS_PER_STREAM,
+    MAX_STREAM_BYTES,
+  );
   return { kept, scanned, droppedByAllowlist, droppedByCap: dropped };
 }
 
 function buildRuntimeTopology(store: Store, redactOptions: RedactOptions): Data {
   const safeList = <T extends Item>(scope: string): T[] => {
-    try { return store.list<T>(scope); } catch { return []; }
+    try {
+      return store.list<T>(scope);
+    } catch {
+      return [];
+    }
   };
 
-  const connections = safeList<Item & {
-    kind?: string; harness?: string; authMode?: string; enabled?: boolean; status?: string;
-    lastError?: string; modelCount?: number; runtimeVersion?: string;
-  }>('model_connections').map(conn => ({
+  const connections = safeList<
+    Item & {
+      kind?: string;
+      harness?: string;
+      authMode?: string;
+      enabled?: boolean;
+      status?: string;
+      lastError?: string;
+      modelCount?: number;
+      runtimeVersion?: string;
+    }
+  >('model_connections').map((conn) => ({
     id: conn.id.slice(0, 8),
     kind: conn.kind,
     harness: conn.harness,
@@ -250,18 +268,25 @@ function buildRuntimeTopology(store: Store, redactOptions: RedactOptions): Data 
     lastError: typeof conn.lastError === 'string' ? redactText(conn.lastError, redactOptions) : undefined,
   }));
 
-  const routes = safeList<Item & { kind?: string; strategy?: string; enabled?: boolean; candidates?: unknown[] }>('model_routes')
-    .map(route => ({
-      id: route.id.slice(0, 8),
-      kind: route.kind,
-      strategy: route.strategy,
-      enabled: route.enabled !== false,
-      candidateCount: Array.isArray(route.candidates) ? route.candidates.length : 0,
-    }));
+  const routes = safeList<Item & { kind?: string; strategy?: string; enabled?: boolean; candidates?: unknown[] }>(
+    'model_routes',
+  ).map((route) => ({
+    id: route.id.slice(0, 8),
+    kind: route.kind,
+    strategy: route.strategy,
+    enabled: route.enabled !== false,
+    candidateCount: Array.isArray(route.candidates) ? route.candidates.length : 0,
+  }));
 
-  const mcpServers = safeList<Item & {
-    transport?: string; enabled?: boolean; status?: string; lastError?: string; tools?: unknown[];
-  }>('mcp_servers').map(server => ({
+  const mcpServers = safeList<
+    Item & {
+      transport?: string;
+      enabled?: boolean;
+      status?: string;
+      lastError?: string;
+      tools?: unknown[];
+    }
+  >('mcp_servers').map((server) => ({
     id: server.id.slice(0, 8),
     transport: server.transport,
     enabled: server.enabled !== false,
@@ -270,14 +295,15 @@ function buildRuntimeTopology(store: Store, redactOptions: RedactOptions): Data 
     lastError: typeof server.lastError === 'string' ? redactText(server.lastError, redactOptions) : undefined,
   }));
 
-  const channels = safeList<Item & { kind?: string; enabled?: boolean; status?: string; lastError?: string }>('channels')
-    .map(ch => ({
-      id: ch.id.slice(0, 8),
-      kind: ch.kind,
-      enabled: ch.enabled !== false,
-      status: ch.status,
-      lastError: typeof ch.lastError === 'string' ? redactText(ch.lastError, redactOptions) : undefined,
-    }));
+  const channels = safeList<Item & { kind?: string; enabled?: boolean; status?: string; lastError?: string }>(
+    'channels',
+  ).map((ch) => ({
+    id: ch.id.slice(0, 8),
+    kind: ch.kind,
+    enabled: ch.enabled !== false,
+    status: ch.status,
+    lastError: typeof ch.lastError === 'string' ? redactText(ch.lastError, redactOptions) : undefined,
+  }));
 
   const schedules = safeList<Item & { enabled?: boolean; mode?: string }>('schedules');
   const bots = safeList<Item & { archived?: boolean; permissionPolicy?: string }>('bots');
@@ -285,10 +311,10 @@ function buildRuntimeTopology(store: Store, redactOptions: RedactOptions): Data 
 
   return {
     counts: {
-      bots: bots.filter(b => !b.archived).length,
-      archivedBots: bots.filter(b => b.archived).length,
-      flows: flows.filter(f => !f.archived).length,
-      schedulesEnabled: schedules.filter(s => s.enabled !== false).length,
+      bots: bots.filter((b) => !b.archived).length,
+      archivedBots: bots.filter((b) => b.archived).length,
+      flows: flows.filter((f) => !f.archived).length,
+      schedulesEnabled: schedules.filter((s) => s.enabled !== false).length,
       schedulesTotal: schedules.length,
     },
     connections,
@@ -307,7 +333,9 @@ function buildRecentRunsSummary(store: Store, focusRunId: string | undefined, re
   }
   const receipts = (() => {
     try {
-      return store.list<Item & { runId?: string; toolName?: string; status?: string; error?: string; updatedAt?: number }>('tool_receipts');
+      return store.list<
+        Item & { runId?: string; toolName?: string; status?: string; error?: string; updatedAt?: number }
+      >('tool_receipts');
     } catch {
       return [];
     }
@@ -324,9 +352,9 @@ function buildRecentRunsSummary(store: Store, focusRunId: string | undefined, re
   };
 
   if (focusRunId) {
-    const focus = runs.find(r => r.id === focusRunId);
+    const focus = runs.find((r) => r.id === focusRunId);
     pick(focus);
-    if (focus?.request.parentRunId) pick(runs.find(r => r.id === focus.request.parentRunId));
+    if (focus?.request.parentRunId) pick(runs.find((r) => r.id === focus.request.parentRunId));
     for (const child of sorted) {
       if (child.request.parentRunId === focusRunId) pick(child);
     }
@@ -341,22 +369,24 @@ function buildRecentRunsSummary(store: Store, focusRunId: string | undefined, re
     pick(run);
   }
 
-  return selected.map(run => {
+  return selected.map((run) => {
     const runReceipts = receipts
-      .filter(r => r.runId === run.id)
-      .map(r => ({
+      .filter((r) => r.runId === run.id)
+      .map((r) => ({
         toolName: r.toolName,
         status: r.status,
         error: typeof r.error === 'string' ? redactText(r.error, redactOptions) : undefined,
       }));
-    const actualModel = run.actualModel ? {
-      harness: run.actualModel.harness,
-      modelId: run.actualModel.modelId,
-      decision: run.actualModel.decision,
-      routingReason: run.actualModel.routingReason,
-      fallbackReason: run.actualModel.fallbackReason,
-      exposedToolCount: run.actualModel.exposedToolCount,
-    } : undefined;
+    const actualModel = run.actualModel
+      ? {
+          harness: run.actualModel.harness,
+          modelId: run.actualModel.modelId,
+          decision: run.actualModel.decision,
+          routingReason: run.actualModel.routingReason,
+          fallbackReason: run.actualModel.fallbackReason,
+          exposedToolCount: run.actualModel.exposedToolCount,
+        }
+      : undefined;
     return {
       runId: run.id,
       parentRunId: run.request.parentRunId,
@@ -388,9 +418,16 @@ export function buildDiagnosticBundle(
 ): BuiltBundleArtifact {
   const nowMs = (context.now ?? Date.now)();
   const code = options.code ?? generateDiagnosticCode();
-  const focusRun = options.mode === 'run' && options.runId
-    ? (() => { try { return context.store.get<Run>('runs', options.runId); } catch { return undefined; } })()
-    : undefined;
+  const focusRun =
+    options.mode === 'run' && options.runId
+      ? (() => {
+          try {
+            return context.store.get<Run>('runs', options.runId);
+          } catch {
+            return undefined;
+          }
+        })()
+      : undefined;
 
   const anchors: number[] = [];
   if (focusRun) anchors.push(focusRun.endedAt ?? focusRun.startedAt ?? focusRun.createdAt);
@@ -414,7 +451,14 @@ export function buildDiagnosticBundle(
   };
 
   const appStream = collectStreamRecords(context.logger, 'app', windowStartMs, anchors, redactOptions, options.runId);
-  const runtimeStream = collectStreamRecords(context.logger, 'runtime', windowStartMs, anchors, redactOptions, options.runId);
+  const runtimeStream = collectStreamRecords(
+    context.logger,
+    'runtime',
+    windowStartMs,
+    anchors,
+    redactOptions,
+    options.runId,
+  );
 
   const gitCommit = normalizeGitCommit(context.gitCommit) ?? UNKNOWN_GIT_COMMIT;
   const systemSummary = {
@@ -436,12 +480,12 @@ export function buildDiagnosticBundle(
       chrome: process.versions.chrome ?? null,
       uptimeSeconds: Math.round(process.uptime()),
       memoryRssMb: Math.round(process.memoryUsage().rss / (1024 * 1024)),
-      systemTotalMemGb: Math.round((totalmem() / (1024 ** 3)) * 10) / 10,
-      systemFreeMemGb: Math.round((freemem() / (1024 ** 3)) * 10) / 10,
+      systemTotalMemGb: Math.round((totalmem() / 1024 ** 3) * 10) / 10,
+      systemFreeMemGb: Math.round((freemem() / 1024 ** 3) * 10) / 10,
       ...(context.eventLoopDelayMs ? { eventLoopDelayMs: context.eventLoopDelayMs } : {}),
     },
     lastExitReport: context.lastExitReport ?? null,
-    recentCrashDumps: context.crashDumps.map(d => ({
+    recentCrashDumps: context.crashDumps.map((d) => ({
       name: d.name,
       modifiedAt: new Date(d.mtimeMs).toISOString(),
       bytes: d.bytes,
@@ -458,14 +502,15 @@ export function buildDiagnosticBundle(
       path,
       data,
       summary,
-      previewText: content.length > MAX_PREVIEW_CHARS
-        ? `${content.slice(0, MAX_PREVIEW_CHARS)}\n… [preview truncated, total ${content.length} chars]`
-        : content,
+      previewText:
+        content.length > MAX_PREVIEW_CHARS
+          ? `${content.slice(0, MAX_PREVIEW_CHARS)}\n… [preview truncated, total ${content.length} chars]`
+          : content,
     });
   };
 
-  const appNdjson = appStream.kept.map(rec => JSON.stringify(rec)).join('\n');
-  const runtimeNdjson = runtimeStream.kept.map(rec => JSON.stringify(rec)).join('\n');
+  const appNdjson = appStream.kept.map((rec) => JSON.stringify(rec)).join('\n');
+  const runtimeNdjson = runtimeStream.kept.map((rec) => JSON.stringify(rec)).join('\n');
 
   const manifest = {
     schemaVersion: 1,
@@ -478,8 +523,18 @@ export function buildDiagnosticBundle(
       'Sanitized diagnostic bundle. Excludes conversation text, workspace source files, BOT memories, API keys, OAuth tokens, and raw SQLite databases.',
     excluded: [...EXPORT_EXCLUDED_SUMMARY],
     stats: {
-      appLogs: { kept: appStream.kept.length, scanned: appStream.scanned, droppedByAllowlist: appStream.droppedByAllowlist, droppedByCap: appStream.droppedByCap },
-      runtimeLogs: { kept: runtimeStream.kept.length, scanned: runtimeStream.scanned, droppedByAllowlist: runtimeStream.droppedByAllowlist, droppedByCap: runtimeStream.droppedByCap },
+      appLogs: {
+        kept: appStream.kept.length,
+        scanned: appStream.scanned,
+        droppedByAllowlist: appStream.droppedByAllowlist,
+        droppedByCap: appStream.droppedByCap,
+      },
+      runtimeLogs: {
+        kept: runtimeStream.kept.length,
+        scanned: runtimeStream.scanned,
+        droppedByAllowlist: runtimeStream.droppedByAllowlist,
+        droppedByCap: runtimeStream.droppedByCap,
+      },
       recentRunsCount: recentRuns.length,
       crashDumpsIncluded: 0,
     },
@@ -500,12 +555,36 @@ export function buildDiagnosticBundle(
   }
   manifest.stats.crashDumpsIncluded = includedDumps.length;
 
-  addTextFile('manifest.json', `${JSON.stringify(manifest, null, 2)}\n`, 'Diagnostic metadata, privacy scope, and collection counts');
-  addTextFile('system-summary.json', `${JSON.stringify(systemSummary, null, 2)}\n`, 'App/OS/Electron versions, memory, exit autopsy, and crash dump index');
-  addTextFile('runtime-topology.json', `${JSON.stringify(topology, null, 2)}\n`, 'Sanitized model providers, routes, MCP servers, and channels status');
-  addTextFile('recent-runs.json', `${JSON.stringify(recentRuns, null, 2)}\n`, `Recent ${recentRuns.length} run metadata & tool receipt summaries (no message text)`);
-  addTextFile('logs/app.ndjson', appNdjson ? `${appNdjson}\n` : '', `${appStream.kept.length} allowlisted app/IPC/lifecycle log records`);
-  addTextFile('logs/runtime.ndjson', runtimeNdjson ? `${runtimeNdjson}\n` : '', `${runtimeStream.kept.length} allowlisted model/MCP/tool/stderr log records`);
+  addTextFile(
+    'manifest.json',
+    `${JSON.stringify(manifest, null, 2)}\n`,
+    'Diagnostic metadata, privacy scope, and collection counts',
+  );
+  addTextFile(
+    'system-summary.json',
+    `${JSON.stringify(systemSummary, null, 2)}\n`,
+    'App/OS/Electron versions, memory, exit autopsy, and crash dump index',
+  );
+  addTextFile(
+    'runtime-topology.json',
+    `${JSON.stringify(topology, null, 2)}\n`,
+    'Sanitized model providers, routes, MCP servers, and channels status',
+  );
+  addTextFile(
+    'recent-runs.json',
+    `${JSON.stringify(recentRuns, null, 2)}\n`,
+    `Recent ${recentRuns.length} run metadata & tool receipt summaries (no message text)`,
+  );
+  addTextFile(
+    'logs/app.ndjson',
+    appNdjson ? `${appNdjson}\n` : '',
+    `${appStream.kept.length} allowlisted app/IPC/lifecycle log records`,
+  );
+  addTextFile(
+    'logs/runtime.ndjson',
+    runtimeNdjson ? `${runtimeNdjson}\n` : '',
+    `${runtimeStream.kept.length} allowlisted model/MCP/tool/stderr log records`,
+  );
   if (context.traceSummary && context.traceSummary.entries.length > 0) {
     addTextFile(
       'logs/trace-summary.json',
@@ -523,7 +602,7 @@ export function buildDiagnosticBundle(
     });
   }
 
-  const files: BundleFilePreview[] = entries.map(entry => ({
+  const files: BundleFilePreview[] = entries.map((entry) => ({
     path: entry.path,
     bytes: entry.data.byteLength,
     summary: entry.summary,
@@ -579,10 +658,12 @@ export function buildDiagnosticSummaryText(
   };
   const recentErrors = context.logger
     .tail({ level: 'warn', limit: 30 })
-    .records
-    .filter(r => !r.localOnly && isScopeExportAllowed(r.scope))
+    .records.filter((r) => !r.localOnly && isScopeExportAllowed(r.scope))
     .slice(-12)
-    .map(r => `- ${r.iso} [${r.level.toUpperCase()}] [${r.scope}]${r.ctx?.errRef ? ` (${r.ctx.errRef})` : ''} ${redactText(r.msg, redactOptions)}`);
+    .map(
+      (r) =>
+        `- ${r.iso} [${r.level.toUpperCase()}] [${r.scope}]${r.ctx?.errRef ? ` (${r.ctx.errRef})` : ''} ${redactText(r.msg, redactOptions)}`,
+    );
 
   const gitCommit = normalizeGitCommit(context.gitCommit) ?? UNKNOWN_GIT_COMMIT;
   const lines = [
@@ -595,7 +676,9 @@ export function buildDiagnosticSummaryText(
   if (options.runId) lines.push(`- **Run ID**: \`${options.runId}\``);
   if (options.errorRef) lines.push(`- **Error Ref**: \`${options.errorRef}\``);
   if (context.lastExitReport && context.lastExitReport.kind !== 'clean') {
-    lines.push(`- **Previous Exit**: \`${context.lastExitReport.kind}\` (heartbeat ${context.lastExitReport.heartbeatAt})`);
+    lines.push(
+      `- **Previous Exit**: \`${context.lastExitReport.kind}\` (heartbeat ${context.lastExitReport.heartbeatAt})`,
+    );
   }
   if (options.note?.trim()) {
     lines.push('', '### Description', redactText(options.note.trim(), redactOptions));

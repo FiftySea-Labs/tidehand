@@ -30,7 +30,8 @@ const ACCOUNT_LEVEL_ERRORS = new Set([
  * source fails without executing. Never mutates store or advances route cursors.
  */
 export function computeSwitchOffer(store: Store, input: SwitchOfferInput): SwitchOffer | undefined {
-  const { selection, snapshot, failedCandidate, failedConnection, failureCode, previous, needsTools, hasImages } = input;
+  const { selection, snapshot, failedCandidate, failedConnection, failureCode, previous, needsTools, hasImages } =
+    input;
   if (selection.kind === 'direct' || snapshot.autoFallback || !snapshot.route || !snapshot.effective) {
     return undefined;
   }
@@ -55,19 +56,20 @@ export function computeSwitchOffer(store: Store, input: SwitchOfferInput): Switc
 
   const anchor = previous ? `${previous.connectionId}:${previous.identityEpoch}` : destination(failedConnection);
 
-  const usable = next.candidates.filter(candidate =>
-    candidate.connection
-    && candidate.model
-    && !excluded.has(candidate.key)
-    && !rejectedConnections.has(candidate.connectionId)
-    && (candidate.status === 'eligible' || candidate.status === 'needs_handoff')
-    && !candidate.retryAt,
+  const usable = next.candidates.filter(
+    (candidate) =>
+      candidate.connection &&
+      candidate.model &&
+      !excluded.has(candidate.key) &&
+      !rejectedConnections.has(candidate.connectionId) &&
+      (candidate.status === 'eligible' || candidate.status === 'needs_handoff') &&
+      !candidate.retryAt,
   );
 
   if (!usable.length) return undefined;
 
-  const pickedFirst = usable.find(candidate => candidate.key === next.picked) ?? usable[0];
-  const ordered = [pickedFirst, ...usable.filter(candidate => candidate.key !== pickedFirst.key)].slice(0, 4);
+  const pickedFirst = usable.find((candidate) => candidate.key === next.picked) ?? usable[0];
+  const ordered = [pickedFirst, ...usable.filter((candidate) => candidate.key !== pickedFirst.key)].slice(0, 4);
 
   const toOfferCandidate = (candidate: Candidate): SwitchOfferCandidate => {
     const conn = candidate.connection!;
@@ -94,7 +96,8 @@ export function computeSwitchOffer(store: Store, input: SwitchOfferInput): Switc
   };
 
   const candidates = ordered.map(toOfferCandidate);
-  const fromModel = failedCandidate.model?.overrides?.name ?? failedCandidate.model?.name ?? failedCandidate.modelId ?? '';
+  const fromModel =
+    failedCandidate.model?.overrides?.name ?? failedCandidate.model?.name ?? failedCandidate.modelId ?? '';
   const fromLabel = [fromModel, failedConnection.name].filter(Boolean).join(' · ');
 
   return {

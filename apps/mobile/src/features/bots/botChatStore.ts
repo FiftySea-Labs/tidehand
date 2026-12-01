@@ -329,9 +329,9 @@ export function normalizeConversationSearchHits(raw: unknown): MobileConversatio
   const list = Array.isArray(raw)
     ? raw
     : Array.isArray((raw as { items?: unknown } | null)?.items)
-      ? ((raw as { items: unknown[] }).items)
+      ? (raw as { items: unknown[] }).items
       : Array.isArray((raw as { results?: unknown } | null)?.results)
-        ? ((raw as { results: unknown[] }).results)
+        ? (raw as { results: unknown[] }).results
         : [];
 
   const hits: MobileConversationSearchHit[] = [];
@@ -339,13 +339,9 @@ export function normalizeConversationSearchHits(raw: unknown): MobileConversatio
     if (!entry || typeof entry !== 'object') continue;
     const item = entry as Record<string, unknown>;
     const nestedSession =
-      item.session && typeof item.session === 'object'
-        ? (item.session as Record<string, unknown>)
-        : undefined;
+      item.session && typeof item.session === 'object' ? (item.session as Record<string, unknown>) : undefined;
     const nestedMessage =
-      item.message && typeof item.message === 'object'
-        ? (item.message as Record<string, unknown>)
-        : undefined;
+      item.message && typeof item.message === 'object' ? (item.message as Record<string, unknown>) : undefined;
 
     const sessionId =
       typeof item.sessionId === 'string' && item.sessionId
@@ -372,7 +368,7 @@ export function normalizeConversationSearchHits(raw: unknown): MobileConversatio
         ? item.snippet.trim()
         : typeof nestedMessage?.text === 'string' && nestedMessage.text.trim()
           ? nestedMessage.text.trim()
-          : title ?? '';
+          : (title ?? '');
 
     hits.push({
       sessionId,
@@ -394,8 +390,14 @@ export function normalizeConversationSearchHits(raw: unknown): MobileConversatio
  *   with explicit `steered` vs `queued` feedback, and 60s `lockQueuedEdit` lock;
  * - Sends `runs.cancel` over the high-priority `control` lane.
  */
-export function createBotChatController(client: RemoteRpcClient, makeId: () => string = () => `req-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`) {
-  const outbox = new Map<string, { botId: string; sessionId: string; text: string; attachmentIds?: string[]; requestId: string }>();
+export function createBotChatController(
+  client: RemoteRpcClient,
+  makeId: () => string = () => `req-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+) {
+  const outbox = new Map<
+    string,
+    { botId: string; sessionId: string; text: string; attachmentIds?: string[]; requestId: string }
+  >();
   const activeRuns = new Map<string, MobileActiveRunStream>();
   const listeners = new Set<() => void>();
 
@@ -418,11 +420,12 @@ export function createBotChatController(client: RemoteRpcClient, makeId: () => s
     current.lastSeq = Math.max(current.lastSeq, ev.seq);
 
     if (ev.type === 'delta' || ev.type === 'run.delta') {
-      const chunk = typeof ev.payload.text === 'string'
-        ? ev.payload.text
-        : typeof ev.payload.delta === 'string'
-          ? ev.payload.delta
-          : '';
+      const chunk =
+        typeof ev.payload.text === 'string'
+          ? ev.payload.text
+          : typeof ev.payload.delta === 'string'
+            ? ev.payload.delta
+            : '';
       if (chunk) current.text += chunk;
       const reasoning = typeof ev.payload.reasoning === 'string' ? ev.payload.reasoning : '';
       if (reasoning) current.reasoningText += reasoning;
@@ -447,10 +450,10 @@ export function createBotChatController(client: RemoteRpcClient, makeId: () => s
       if (block && typeof block === 'object') {
         const blockId = typeof block.id === 'string' ? block.id : undefined;
         const existing = current.uiBlocks ?? [];
-        const idx = blockId ? existing.findIndex((item) => item && typeof item === 'object' && item.id === blockId) : -1;
-        current.uiBlocks = idx >= 0
-          ? existing.map((item, i) => (i === idx ? block : item))
-          : [...existing, block];
+        const idx = blockId
+          ? existing.findIndex((item) => item && typeof item === 'object' && item.id === blockId)
+          : -1;
+        current.uiBlocks = idx >= 0 ? existing.map((item, i) => (i === idx ? block : item)) : [...existing, block];
       }
     } else if (ev.type === 'settled' || ev.type === 'run.settled') {
       current.status = typeof ev.payload.status === 'string' ? ev.payload.status : 'succeeded';
@@ -495,9 +498,10 @@ export function createBotChatController(client: RemoteRpcClient, makeId: () => s
         lastSeq: 0,
       };
       await client.subscribe([`run:${runId}`]).catch(() => {});
-      const events = await client.invoke<
-        Array<{ seq?: number; type?: string; payload?: Record<string, unknown> }>
-      >('runs.events', { runId, afterSeq: current.lastSeq, limit: 200 });
+      const events = await client.invoke<Array<{ seq?: number; type?: string; payload?: Record<string, unknown> }>>(
+        'runs.events',
+        { runId, afterSeq: current.lastSeq, limit: 200 },
+      );
 
       if (Array.isArray(events)) {
         for (const item of events) {
@@ -507,11 +511,8 @@ export function createBotChatController(client: RemoteRpcClient, makeId: () => s
           const payload = item.payload ?? {};
           const type = item.type ?? '';
           if (type === 'delta' || type === 'run.delta') {
-            const chunk = typeof payload.text === 'string'
-              ? payload.text
-              : typeof payload.delta === 'string'
-                ? payload.delta
-                : '';
+            const chunk =
+              typeof payload.text === 'string' ? payload.text : typeof payload.delta === 'string' ? payload.delta : '';
             if (chunk) current.text += chunk;
           } else if (type === 'reasoning_delta' || type === 'run.reasoning') {
             const reasoning = typeof payload.text === 'string' ? payload.text : '';
@@ -607,11 +608,7 @@ export function createBotChatController(client: RemoteRpcClient, makeId: () => s
           unchanged: true,
         };
       }
-      const messages = Array.isArray(raw?.items)
-        ? raw.items
-        : Array.isArray(raw?.messages)
-          ? raw.messages
-          : [];
+      const messages = Array.isArray(raw?.items) ? raw.items : Array.isArray(raw?.messages) ? raw.messages : [];
       const nextBeforeSeq = typeof raw?.nextBeforeSeq === 'number' ? raw.nextBeforeSeq : undefined;
       return {
         messages,
@@ -657,7 +654,8 @@ export function createBotChatController(client: RemoteRpcClient, makeId: () => s
             limit,
           });
           const sessions = Array.isArray(raw?.sessions) ? raw.sessions : [];
-          const activeSessionId = typeof raw?.activeSessionId === 'string' && raw.activeSessionId ? raw.activeSessionId : undefined;
+          const activeSessionId =
+            typeof raw?.activeSessionId === 'string' && raw.activeSessionId ? raw.activeSessionId : undefined;
           const rawPage = raw?.page;
           if (!activeSessionId || !rawPage) {
             return { sessions, activeSessionId };
@@ -781,7 +779,10 @@ export function createBotChatController(client: RemoteRpcClient, makeId: () => s
       });
     },
 
-    async searchConversations(botId: string, query: string): Promise<Array<{ sessionId: string; messageId?: string; snippet: string; title?: string }>> {
+    async searchConversations(
+      botId: string,
+      query: string,
+    ): Promise<Array<{ sessionId: string; messageId?: string; snippet: string; title?: string }>> {
       const raw = await client.invoke<unknown>('conversations.search', { botId, query });
       return normalizeConversationSearchHits(raw);
     },
@@ -799,7 +800,12 @@ export function createBotChatController(client: RemoteRpcClient, makeId: () => s
       return res ?? {};
     },
 
-    async editAndResend(botId: string, sessionId: string, messageId: string, text: string): Promise<{ runId?: string }> {
+    async editAndResend(
+      botId: string,
+      sessionId: string,
+      messageId: string,
+      text: string,
+    ): Promise<{ runId?: string }> {
       const res = await client.invoke<{ runId?: string }>('conversations.editAndResend', {
         botId,
         sessionId,

@@ -1,9 +1,6 @@
 import type { ConnectionState, EffectiveAclView, TransportMode } from '@tidehand/remote-protocol';
 
-export type RemoteStartupTarget =
-  | { mode: 'local' }
-  | { mode: 'last_used' }
-  | { mode: 'host'; hostId: string };
+export type RemoteStartupTarget = { mode: 'local' } | { mode: 'last_used' } | { mode: 'host'; hostId: string };
 
 export interface RemoteHostPublicEntry {
   hostId: string;

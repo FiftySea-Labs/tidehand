@@ -168,19 +168,14 @@ export function deriveRunIndexes(
   }
 
   const nextBySession =
-    previous && shallowEqualRecord(previous.activeRunsBySession, bySession)
-      ? previous.activeRunsBySession
-      : bySession;
+    previous && shallowEqualRecord(previous.activeRunsBySession, bySession) ? previous.activeRunsBySession : bySession;
   const nextByGroupSession =
     previous && shallowEqualRecord(previous.activeRunsByGroupSession, byGroupSession)
       ? previous.activeRunsByGroupSession
       : byGroupSession;
   const nextByFlow =
-    previous && shallowEqualRecord(previous.activeRunByFlow, byFlow)
-      ? previous.activeRunByFlow
-      : byFlow;
-  const nextBotIds =
-    previous && areSetsEqual(previous.activeBotIds, botIds) ? previous.activeBotIds : botIds;
+    previous && shallowEqualRecord(previous.activeRunByFlow, byFlow) ? previous.activeRunByFlow : byFlow;
+  const nextBotIds = previous && areSetsEqual(previous.activeBotIds, botIds) ? previous.activeBotIds : botIds;
 
   return {
     activeRunsBySession: nextBySession,
@@ -204,10 +199,7 @@ function isTerminalRunStatus(status: string | undefined): boolean {
  * Guards against stale batched deltas overwriting a newer `catchUpRun` snapshot
  * or regressing an already-settled terminal run state.
  */
-export function shouldApplyRunSnapshot(
-  prev: MobileActiveRunStream | undefined,
-  next: MobileActiveRunStream,
-): boolean {
+export function shouldApplyRunSnapshot(prev: MobileActiveRunStream | undefined, next: MobileActiveRunStream): boolean {
   if (!prev) return true;
   if (prev === next) return false;
   const prevSeq = prev.lastSeq ?? 0;
@@ -232,10 +224,7 @@ export function shouldApplyRunSnapshot(
  * Coalesces high-frequency streaming deltas into bounded flush frames (default 36ms)
  * while allowing immediate flushes on terminal events (`settled` / `error`).
  */
-export function createStreamBatcher<T>(
-  onFlush: (batch: ReadonlyMap<string, T>) => void,
-  intervalMs = 36,
-) {
+export function createStreamBatcher<T>(onFlush: (batch: ReadonlyMap<string, T>) => void, intervalMs = 36) {
   let pending = new Map<string, T>();
   let timer: ReturnType<typeof setTimeout> | null = null;
 
@@ -367,10 +356,7 @@ export const useChatStore = create<ChatStoreState>((set) => ({
 export interface RunStreamStoreState extends DerivedRunIndexes {
   activeRuns: Record<string, MobileActiveRunStream>;
   runTargets: Record<string, RemoteRunTarget>;
-  syncRuns: (
-    activeRuns: Record<string, MobileActiveRunStream>,
-    runTargets: Record<string, RemoteRunTarget>,
-  ) => void;
+  syncRuns: (activeRuns: Record<string, MobileActiveRunStream>, runTargets: Record<string, RemoteRunTarget>) => void;
 }
 
 export const useRunStreamStore = create<RunStreamStoreState>((set) => ({
@@ -408,10 +394,7 @@ export interface AttentionStoreState {
   attentions: MobileAttentionItem[];
   allPendingAttentions: RemoteCrossHostAttentionItem[];
   pendingAttentionCount: number;
-  syncAttentions: (
-    attentions: MobileAttentionItem[],
-    allPendingAttentions: RemoteCrossHostAttentionItem[],
-  ) => void;
+  syncAttentions: (attentions: MobileAttentionItem[], allPendingAttentions: RemoteCrossHostAttentionItem[]) => void;
 }
 
 export const useAttentionStore = create<AttentionStoreState>((set) => ({
@@ -451,9 +434,13 @@ export const useSessionStream = (sessionId: string | undefined): MobileActiveRun
 export const useGroupSessions = (groupChatId: string): readonly MobileGroupSession[] =>
   useChatStore((s) => s.groupSessionsByChat[groupChatId] ?? EMPTY_GROUP_SESSIONS);
 export const useGroupMessages = (sessionId: string | undefined): readonly MobileGroupMessage[] =>
-  useChatStore((s) => (sessionId ? (s.groupMessagesBySession[sessionId] ?? EMPTY_GROUP_MESSAGES) : EMPTY_GROUP_MESSAGES));
+  useChatStore((s) =>
+    sessionId ? (s.groupMessagesBySession[sessionId] ?? EMPTY_GROUP_MESSAGES) : EMPTY_GROUP_MESSAGES,
+  );
 export const useGroupSessionStreams = (sessionId: string | undefined): readonly RemoteActiveGroupRunEntry[] =>
-  useRunStreamStore((s) => (sessionId ? (s.activeRunsByGroupSession[sessionId] ?? EMPTY_GROUP_RUNS) : EMPTY_GROUP_RUNS));
+  useRunStreamStore((s) =>
+    sessionId ? (s.activeRunsByGroupSession[sessionId] ?? EMPTY_GROUP_RUNS) : EMPTY_GROUP_RUNS,
+  );
 export const useFlowLiveRun = (flowId: string | undefined): MobileActiveRunStream | undefined =>
   useRunStreamStore((s) => (flowId ? s.activeRunByFlow[flowId] : undefined));
 

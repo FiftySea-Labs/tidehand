@@ -116,7 +116,9 @@ export function createDesktopAppIconController(deps: DesktopAppIconDeps) {
 
 export type DesktopAppIconController = ReturnType<typeof createDesktopAppIconController>;
 
-export function createElectronAppIconController(onError?: (error: unknown, iconId: AppIconId) => void): DesktopAppIconController {
+export function createElectronAppIconController(
+  onError?: (error: unknown, iconId: AppIconId) => void,
+): DesktopAppIconController {
   return createDesktopAppIconController({
     platform: process.platform,
     isPackaged: app.isPackaged,

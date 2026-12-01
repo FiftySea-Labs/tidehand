@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import { useState } from 'react';
 import { Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import type { HostPoolEntryState } from '../features/hosts/hostPool';
@@ -76,120 +76,120 @@ export function HostSwitcherModal(props: {
       </View>
 
       <ScrollView style={{ maxHeight: 360 }} keyboardShouldPersistTaps="handled">
-            {props.entries.map((entry, idx) => {
-              const active = entry.profile.hostId === props.activeHostId;
-              const isEditing = editingHostId === entry.profile.hostId;
-              const isArmedRemove = confirmRemoveId === entry.profile.hostId;
+        {props.entries.map((entry, idx) => {
+          const active = entry.profile.hostId === props.activeHostId;
+          const isEditing = editingHostId === entry.profile.hostId;
+          const isArmedRemove = confirmRemoveId === entry.profile.hostId;
 
-              return (
-                <View
-                  key={entry.profile.hostId}
-                  style={[
-                    styles.rowWrap,
-                    {
-                      backgroundColor: active ? theme.colors.selected : 'transparent',
-                      borderTopWidth: idx === 0 ? 0 : StyleSheet.hairlineWidth,
-                      borderTopColor: theme.colors.border,
-                    },
-                  ]}
-                >
-                  {isEditing ? (
-                    <View style={styles.renameRow}>
-                      <TextInput
-                        value={aliasDraft}
-                        onChangeText={setAliasDraft}
-                        placeholder={translateMobile(props.language, 'hostRenamePlaceholder')}
-                        placeholderTextColor={theme.colors.muted}
-                        autoFocus
-                        style={[
-                          styles.renameInput,
-                          {
-                            backgroundColor: theme.colors.background,
-                            borderColor: theme.colors.fieldBorder,
-                            color: theme.colors.text,
-                          },
-                        ]}
-                      />
-                      <Pressable
-                        onPress={() => void saveAlias(entry.profile.hostId)}
-                        style={[styles.smallPill, { backgroundColor: theme.colors.action }]}
-                      >
-                        <Text style={{ color: theme.colors.onAction, fontSize: 12.5, fontWeight: '600' }}>
-                          {translateMobile(props.language, 'hostRenameSave')}
-                        </Text>
-                      </Pressable>
-                    </View>
-                  ) : (
-                    <Pressable
-                      onPress={() => {
-                        if (Platform.OS === 'ios') {
-                          void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-                        }
-                        setConfirmRemoveId(null);
-                        props.onSwitch(entry.profile.hostId);
-                      }}
-                      onLongPress={() => {
-                        setEditingHostId(entry.profile.hostId);
-                        setAliasDraft(entry.profile.alias);
-                      }}
-                      style={styles.rowMain}
-                    >
-                      <View style={[styles.dot, { backgroundColor: statusDotColor(entry) }]} />
-                      <View style={{ flex: 1, minWidth: 0 }}>
-                        <Text
-                          style={{ color: theme.colors.text, fontSize: 15, fontWeight: active ? '600' : '500' }}
-                          numberOfLines={1}
-                        >
-                          {entry.profile.alias}
-                        </Text>
-                        <Text style={{ color: theme.colors.muted, fontSize: 12, marginTop: 2 }} numberOfLines={1}>
-                          {statusLabel(entry)}
-                        </Text>
-                      </View>
-
-                      {entry.pendingAttentionCount > 0 ? (
-                        <View style={[styles.badge, { backgroundColor: theme.colors.action }]}>
-                          <Text style={{ color: theme.colors.onAction, fontSize: 11, fontWeight: '700' }}>
-                            {entry.pendingAttentionCount}
-                          </Text>
-                        </View>
-                      ) : null}
-
-                      {active ? <Reicon name="check" color={theme.colors.accent} size={16} boxSize={18} /> : null}
-
-                      <Pressable
-                        onPress={() => {
-                          if (!isArmedRemove) {
-                            setConfirmRemoveId(entry.profile.hostId);
-                            return;
-                          }
-                          setConfirmRemoveId(null);
-                          void props.onRemove(entry.profile.hostId);
-                        }}
-                        hitSlop={6}
-                        style={[
-                          styles.removePill,
-                          {
-                            backgroundColor: isArmedRemove ? theme.colors.dangerBg : theme.colors.quiet,
-                          },
-                        ]}
-                      >
-                        <Text
-                          style={{
-                            color: isArmedRemove ? theme.colors.dangerFg : theme.colors.muted,
-                            fontSize: 11.5,
-                            fontWeight: '600',
-                          }}
-                        >
-                          {translateMobile(props.language, 'hostRemove')}
-                        </Text>
-                      </Pressable>
-                    </Pressable>
-                  )}
+          return (
+            <View
+              key={entry.profile.hostId}
+              style={[
+                styles.rowWrap,
+                {
+                  backgroundColor: active ? theme.colors.selected : 'transparent',
+                  borderTopWidth: idx === 0 ? 0 : StyleSheet.hairlineWidth,
+                  borderTopColor: theme.colors.border,
+                },
+              ]}
+            >
+              {isEditing ? (
+                <View style={styles.renameRow}>
+                  <TextInput
+                    value={aliasDraft}
+                    onChangeText={setAliasDraft}
+                    placeholder={translateMobile(props.language, 'hostRenamePlaceholder')}
+                    placeholderTextColor={theme.colors.muted}
+                    autoFocus
+                    style={[
+                      styles.renameInput,
+                      {
+                        backgroundColor: theme.colors.background,
+                        borderColor: theme.colors.fieldBorder,
+                        color: theme.colors.text,
+                      },
+                    ]}
+                  />
+                  <Pressable
+                    onPress={() => void saveAlias(entry.profile.hostId)}
+                    style={[styles.smallPill, { backgroundColor: theme.colors.action }]}
+                  >
+                    <Text style={{ color: theme.colors.onAction, fontSize: 12.5, fontWeight: '600' }}>
+                      {translateMobile(props.language, 'hostRenameSave')}
+                    </Text>
+                  </Pressable>
                 </View>
-              );
-            })}
-          </ScrollView>
+              ) : (
+                <Pressable
+                  onPress={() => {
+                    if (Platform.OS === 'ios') {
+                      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+                    }
+                    setConfirmRemoveId(null);
+                    props.onSwitch(entry.profile.hostId);
+                  }}
+                  onLongPress={() => {
+                    setEditingHostId(entry.profile.hostId);
+                    setAliasDraft(entry.profile.alias);
+                  }}
+                  style={styles.rowMain}
+                >
+                  <View style={[styles.dot, { backgroundColor: statusDotColor(entry) }]} />
+                  <View style={{ flex: 1, minWidth: 0 }}>
+                    <Text
+                      style={{ color: theme.colors.text, fontSize: 15, fontWeight: active ? '600' : '500' }}
+                      numberOfLines={1}
+                    >
+                      {entry.profile.alias}
+                    </Text>
+                    <Text style={{ color: theme.colors.muted, fontSize: 12, marginTop: 2 }} numberOfLines={1}>
+                      {statusLabel(entry)}
+                    </Text>
+                  </View>
+
+                  {entry.pendingAttentionCount > 0 ? (
+                    <View style={[styles.badge, { backgroundColor: theme.colors.action }]}>
+                      <Text style={{ color: theme.colors.onAction, fontSize: 11, fontWeight: '700' }}>
+                        {entry.pendingAttentionCount}
+                      </Text>
+                    </View>
+                  ) : null}
+
+                  {active ? <Reicon name="check" color={theme.colors.accent} size={16} boxSize={18} /> : null}
+
+                  <Pressable
+                    onPress={() => {
+                      if (!isArmedRemove) {
+                        setConfirmRemoveId(entry.profile.hostId);
+                        return;
+                      }
+                      setConfirmRemoveId(null);
+                      void props.onRemove(entry.profile.hostId);
+                    }}
+                    hitSlop={6}
+                    style={[
+                      styles.removePill,
+                      {
+                        backgroundColor: isArmedRemove ? theme.colors.dangerBg : theme.colors.quiet,
+                      },
+                    ]}
+                  >
+                    <Text
+                      style={{
+                        color: isArmedRemove ? theme.colors.dangerFg : theme.colors.muted,
+                        fontSize: 11.5,
+                        fontWeight: '600',
+                      }}
+                    >
+                      {translateMobile(props.language, 'hostRemove')}
+                    </Text>
+                  </Pressable>
+                </Pressable>
+              )}
+            </View>
+          );
+        })}
+      </ScrollView>
 
       <View style={[styles.footer, { borderTopColor: theme.colors.border }]}>
         <Pressable

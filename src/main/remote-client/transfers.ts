@@ -138,7 +138,9 @@ export async function uploadBufferToRemoteHost(
                 inflight.delete(ack.receivedIndex);
               }
               if (!ack.ok) {
-                fail(new HostError(ack.errorCode ?? 'TRANSFER_CHUNK_REJECTED', { transferId, index: ack.receivedIndex }));
+                fail(
+                  new HostError(ack.errorCode ?? 'TRANSFER_CHUNK_REJECTED', { transferId, index: ack.receivedIndex }),
+                );
                 return;
               }
               ackedCount++;

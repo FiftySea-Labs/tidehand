@@ -63,14 +63,22 @@ function matches(rec, opts) {
   if (opts.stream !== 'all' && rec.stream !== opts.stream) return false;
   const minRank = LEVEL_RANK[opts.level] ?? 10;
   if ((LEVEL_RANK[rec.level] ?? 30) < minRank) return false;
-  if (opts.scope && !String(rec.scope ?? '').toLowerCase().includes(opts.scope)) return false;
+  if (
+    opts.scope &&
+    !String(rec.scope ?? '')
+      .toLowerCase()
+      .includes(opts.scope)
+  )
+    return false;
   if (opts.runId && rec.ctx?.runId !== opts.runId) return false;
   return true;
 }
 
 function formatRecord(rec) {
   const time = String(rec.iso ?? '').slice(11, 23);
-  const lvl = `${levelColor(rec.level)}${String(rec.level ?? 'info').toUpperCase().padEnd(5, ' ')}${COLORS.reset}`;
+  const lvl = `${levelColor(rec.level)}${String(rec.level ?? 'info')
+    .toUpperCase()
+    .padEnd(5, ' ')}${COLORS.reset}`;
   const scope = `${COLORS.magenta}${rec.scope}${COLORS.reset}`;
   const runPart = rec.ctx?.runId ? ` ${COLORS.dim}run=${String(rec.ctx.runId).slice(0, 8)}${COLORS.reset}` : '';
   const refPart = rec.ctx?.errRef ? ` ${COLORS.yellow}ref=${rec.ctx.errRef}${COLORS.reset}` : '';
@@ -81,8 +89,8 @@ function formatRecord(rec) {
 function listTargetFiles(dir, stream) {
   if (!existsSync(dir)) return [];
   return readdirSync(dir)
-    .filter(name => name.endsWith('.ndjson') && (stream === 'all' || name.startsWith(`${stream}-`)))
-    .map(name => ({ name, path: join(dir, name), mtimeMs: statSync(join(dir, name)).mtimeMs }))
+    .filter((name) => name.endsWith('.ndjson') && (stream === 'all' || name.startsWith(`${stream}-`)))
+    .map((name) => ({ name, path: join(dir, name), mtimeMs: statSync(join(dir, name)).mtimeMs }))
     .sort((a, b) => a.mtimeMs - b.mtimeMs);
 }
 
@@ -103,7 +111,9 @@ for (const file of files) {
     try {
       const rec = JSON.parse(line);
       if (matches(rec, opts)) initial.push(rec);
-    } catch { /* ignore */ }
+    } catch {
+      /* ignore */
+    }
   }
 }
 
@@ -130,7 +140,9 @@ if (opts.follow) {
       try {
         const rec = JSON.parse(line);
         if (matches(rec, opts)) console.log(formatRecord(rec));
-      } catch { /* ignore */ }
+      } catch {
+        /* ignore */
+      }
     }
   });
 }

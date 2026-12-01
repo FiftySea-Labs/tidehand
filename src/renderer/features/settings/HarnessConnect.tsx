@@ -35,7 +35,8 @@ export function OpenCodeConnect(props: { onClose: () => void }) {
   const [modelId, setModelId] = createSignal('gpt-5.5');
 
   const localReady = () => local.data()?.available === true;
-  const advancedReady = () => !!name().trim() && !!modelId().trim() && (mode() === 'direct' ? !!apiKey().trim() : !!baseUrl().trim());
+  const advancedReady = () =>
+    !!name().trim() && !!modelId().trim() && (mode() === 'direct' ? !!apiKey().trim() : !!baseUrl().trim());
 
   function connectFree() {
     void action.execute(async () => {
@@ -55,7 +56,9 @@ export function OpenCodeConnect(props: { onClose: () => void }) {
               disabled={action.pending() || runtime.pending()}
               onClick={connectFree}
             >
-              <span class="item-mark"><Icon name="sparkles" /></span>
+              <span class="item-mark">
+                <Icon name="sparkles" />
+              </span>
               <span class="connect-option-copy">
                 <strong>
                   {tr('Use free models (no account needed)', '免账号使用免费模型')}
@@ -85,7 +88,9 @@ export function OpenCodeConnect(props: { onClose: () => void }) {
               disabled={action.pending() || runtime.pending()}
               onClick={() => setView('api-key')}
             >
-              <span class="item-mark"><Icon name="key" /></span>
+              <span class="item-mark">
+                <Icon name="key" />
+              </span>
               <span class="connect-option-copy">
                 <strong>{tr('Use an OpenCode API key', '使用 OpenCode API Key')}</strong>
                 <span class="muted">
@@ -104,7 +109,9 @@ export function OpenCodeConnect(props: { onClose: () => void }) {
               disabled={action.pending() || runtime.pending()}
               onClick={() => setView('advanced')}
             >
-              <span class="item-mark"><Icon name="terminal" /></span>
+              <span class="item-mark">
+                <Icon name="terminal" />
+              </span>
               <span class="connect-option-copy">
                 <strong>{tr('Custom endpoint or provider profile', '自定义兼容端点或内置供应商')}</strong>
                 <span class="muted">
@@ -128,7 +135,9 @@ export function OpenCodeConnect(props: { onClose: () => void }) {
             </p>
           </div>
 
-          <Show when={runtime.pending()}><RuntimeProgress status={runtime.status()} onCancel={runtime.cancel} /></Show>
+          <Show when={runtime.pending()}>
+            <RuntimeProgress status={runtime.status()} onCancel={runtime.cancel} />
+          </Show>
           <ErrorNotice error={action.error()} showCode={false} />
         </div>
       </Match>
@@ -172,9 +181,13 @@ export function OpenCodeConnect(props: { onClose: () => void }) {
               onInput={setOpenCodeKey}
             />
           </LiveForm>
-          <Show when={runtime.pending()}><RuntimeProgress status={runtime.status()} onCancel={runtime.cancel} /></Show>
+          <Show when={runtime.pending()}>
+            <RuntimeProgress status={runtime.status()} onCancel={runtime.cancel} />
+          </Show>
           <div class="actions">
-            <Action onClick={() => setView('picker')}>{tr('Other OpenCode options', '返回其他 OpenCode 接入方式')}</Action>
+            <Action onClick={() => setView('picker')}>
+              {tr('Other OpenCode options', '返回其他 OpenCode 接入方式')}
+            </Action>
           </div>
         </div>
       </Match>
@@ -198,11 +211,15 @@ export function OpenCodeConnect(props: { onClose: () => void }) {
           >
             <div class="guidance-note">
               <span class={`status-chip ${localReady() ? 'passed' : 'muted'}`}>
-                {localReady() ? tr('OpenCode CLI detected', '已检测到本机 OpenCode CLI') : tr('OpenCode CLI prepared on demand', '按需自动准备 OpenCode CLI')}
+                {localReady()
+                  ? tr('OpenCode CLI detected', '已检测到本机 OpenCode CLI')
+                  : tr('OpenCode CLI prepared on demand', '按需自动准备 OpenCode CLI')}
               </span>
               <p class="muted">
-                {tr('TideHand isolates OpenCode workspaces, disables project plugins/skills, and bridges only authorized tools.',
-                  '搭把手会隔离 OpenCode 工作区、禁用项目插件与规则，并仅桥接当前运行获准的工具。')}
+                {tr(
+                  'TideHand isolates OpenCode workspaces, disables project plugins/skills, and bridges only authorized tools.',
+                  '搭把手会隔离 OpenCode 工作区、禁用项目插件与规则，并仅桥接当前运行获准的工具。',
+                )}
               </p>
             </div>
             <Field label={t('name')} required value={name()} onInput={setName} />
@@ -211,17 +228,33 @@ export function OpenCodeConnect(props: { onClose: () => void }) {
               value={mode()}
               items={[
                 { value: 'compatible', label: tr('TideHand-managed compatible endpoint', 'TideHand 托管兼容端点') },
-                { value: 'direct', label: tr('OpenCode built-in provider (provider/model)', 'OpenCode 内置供应商（provider/model）') },
+                {
+                  value: 'direct',
+                  label: tr('OpenCode built-in provider (provider/model)', 'OpenCode 内置供应商（provider/model）'),
+                },
               ]}
-              onChange={value => {
+              onChange={(value) => {
                 setMode(value as 'compatible' | 'direct');
                 if (value === 'direct' && !modelId().includes('/')) setModelId('openai/gpt-5.5');
               }}
             />
             <Show when={mode() === 'compatible'}>
-              <Field label={t('endpoint')} type="url" required value={baseUrl()} placeholder="https://api.openai.com/v1" onInput={setBaseUrl} />
+              <Field
+                label={t('endpoint')}
+                type="url"
+                required
+                value={baseUrl()}
+                placeholder="https://api.openai.com/v1"
+                onInput={setBaseUrl}
+              />
             </Show>
-            <Field label="API Key" type="password" required={mode() === 'direct'} value={apiKey()} onInput={setApiKey} />
+            <Field
+              label="API Key"
+              type="password"
+              required={mode() === 'direct'}
+              value={apiKey()}
+              onInput={setApiKey}
+            />
             <Field
               label={t('modelId')}
               required
@@ -230,9 +263,13 @@ export function OpenCodeConnect(props: { onClose: () => void }) {
               onInput={setModelId}
             />
           </LiveForm>
-          <Show when={runtime.pending()}><RuntimeProgress status={runtime.status()} onCancel={runtime.cancel} /></Show>
+          <Show when={runtime.pending()}>
+            <RuntimeProgress status={runtime.status()} onCancel={runtime.cancel} />
+          </Show>
           <div class="actions">
-            <Action onClick={() => setView('picker')}>{tr('Other OpenCode options', '返回其他 OpenCode 接入方式')}</Action>
+            <Action onClick={() => setView('picker')}>
+              {tr('Other OpenCode options', '返回其他 OpenCode 接入方式')}
+            </Action>
           </div>
         </div>
       </Match>
@@ -265,9 +302,9 @@ export function AcpPluginConnect(props: { onClose: () => void }) {
         const args = argsText().trim() ? argsText().trim().split(/\s+/u) : [];
         const models = modelsText()
           .split(/[,\n]+/u)
-          .map(item => item.trim())
+          .map((item) => item.trim())
           .filter(Boolean)
-          .map(id => ({ id, name: id }));
+          .map((id) => ({ id, name: id }));
         return invoke('models.registerAcpPlugin', {
           protocol: 'acp',
           name: name().trim(),
@@ -284,22 +321,70 @@ export function AcpPluginConnect(props: { onClose: () => void }) {
       <div class="guidance-note">
         <span class="status-chip">{tr('Standalone local ACP only', '仅单机本地 ACP 引擎')}</span>
         <p class="muted">
-          {tr('Undeclared capabilities fail closed and never silently fall back to Claude Code or Pi.',
-            '未声明的能力会显式 fail-closed 拒绝，绝不静默回落到其他引擎。')}
+          {tr(
+            'Undeclared capabilities fail closed and never silently fall back to Claude Code or Pi.',
+            '未声明的能力会显式 fail-closed 拒绝，绝不静默回落到其他引擎。',
+          )}
         </p>
       </div>
-      <Field label={t('name')} required value={name()} placeholder={tr('e.g. Local ACP Harness', '例如：本机 ACP 引擎')} onInput={setName} />
+      <Field
+        label={t('name')}
+        required
+        value={name()}
+        placeholder={tr('e.g. Local ACP Harness', '例如：本机 ACP 引擎')}
+        onInput={setName}
+      />
       <div class="provider-headers">
-        <Field label={tr('Plugin ID', '插件 ID')} required value={pluginId()} placeholder="my-plugin" onInput={setPluginId} />
-        <Field label={tr('Engine ID', '引擎 ID')} required value={engineId()} placeholder="default" onInput={setEngineId} />
+        <Field
+          label={tr('Plugin ID', '插件 ID')}
+          required
+          value={pluginId()}
+          placeholder="my-plugin"
+          onInput={setPluginId}
+        />
+        <Field
+          label={tr('Engine ID', '引擎 ID')}
+          required
+          value={engineId()}
+          placeholder="default"
+          onInput={setEngineId}
+        />
       </div>
-      <Field label={tr('Local executable path', '本机插件入口路径')} required value={command()} placeholder="/usr/local/bin/my-acp-agent" onInput={setCommand} />
-      <Field label={tr('Arguments (optional)', '启动参数（可选）')} value={argsText()} placeholder="--acp" onInput={setArgsText} />
-      <Field label={tr('Initial model IDs (comma-separated, optional)', '初始模型 ID（逗号分隔，可选）')} value={modelsText()} placeholder="agent-default" onInput={setModelsText} />
+      <Field
+        label={tr('Local executable path', '本机插件入口路径')}
+        required
+        value={command()}
+        placeholder="/usr/local/bin/my-acp-agent"
+        onInput={setCommand}
+      />
+      <Field
+        label={tr('Arguments (optional)', '启动参数（可选）')}
+        value={argsText()}
+        placeholder="--acp"
+        onInput={setArgsText}
+      />
+      <Field
+        label={tr('Initial model IDs (comma-separated, optional)', '初始模型 ID（逗号分隔，可选）')}
+        value={modelsText()}
+        placeholder="agent-default"
+        onInput={setModelsText}
+      />
       <div class="acp-cap-checks">
-        <CheckField label={tr('Declares controlled tools (MCP)', '声明支持受控工具调用（MCP）')} checked={capTools()} onChange={setCapTools} />
-        <CheckField label={tr('Declares per-turn permission gate', '声明支持每轮权限闸')} checked={capGate()} onChange={setCapGate} />
-        <CheckField label={tr('Declares reasoning efforts', '声明支持推理强度')} checked={capEfforts()} onChange={setCapEfforts} />
+        <CheckField
+          label={tr('Declares controlled tools (MCP)', '声明支持受控工具调用（MCP）')}
+          checked={capTools()}
+          onChange={setCapTools}
+        />
+        <CheckField
+          label={tr('Declares per-turn permission gate', '声明支持每轮权限闸')}
+          checked={capGate()}
+          onChange={setCapGate}
+        />
+        <CheckField
+          label={tr('Declares reasoning efforts', '声明支持推理强度')}
+          checked={capEfforts()}
+          onChange={setCapEfforts}
+        />
       </div>
     </LiveForm>
   );

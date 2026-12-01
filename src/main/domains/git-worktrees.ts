@@ -17,8 +17,13 @@ export async function withRepoWorktreeQueue<T>(workspacePath: string, task: () =
   const key = root ? realpathSync(root) : resolve(workspacePath);
   const prev = repoWorktreeQueues.get(key) ?? Promise.resolve();
   let release!: () => void;
-  const gate = new Promise<void>((res) => { release = res; });
-  const tail = prev.then(() => gate, () => gate);
+  const gate = new Promise<void>((res) => {
+    release = res;
+  });
+  const tail = prev.then(
+    () => gate,
+    () => gate,
+  );
   repoWorktreeQueues.set(key, tail);
   await prev.catch(() => {});
   try {
@@ -172,7 +177,11 @@ export function listSessionWorktrees(workspacePath: string): SessionWorktreeInfo
     }
     if (line.startsWith('worktree ')) current.path = line.slice('worktree '.length).trim();
     else if (line.startsWith('HEAD ')) current.head = line.slice('HEAD '.length).trim();
-    else if (line.startsWith('branch ')) current.branch = line.slice('branch '.length).trim().replace(/^refs\/heads\//, '');
+    else if (line.startsWith('branch '))
+      current.branch = line
+        .slice('branch '.length)
+        .trim()
+        .replace(/^refs\/heads\//, '');
   }
   flush();
 
@@ -321,7 +330,9 @@ export function createGitWorktreeHandlers(): Handlers {
       const localBranch = text(input.localBranch, 'localBranch', 200);
       const targetRef = text(input.targetRef, 'targetRef', 200);
       const strategy = input.strategy === 'rebase' ? 'rebase' : 'fast_forward';
-      return withRepoWorktreeQueue(workspacePath, () => syncBranchZeroToken(workspacePath, { localBranch, targetRef, strategy }));
+      return withRepoWorktreeQueue(workspacePath, () =>
+        syncBranchZeroToken(workspacePath, { localBranch, targetRef, strategy }),
+      );
     },
     'worktrees.remove': (input) => {
       const workspacePath = text(input.workspacePath ?? input.cwd, 'workspacePath', 4096);

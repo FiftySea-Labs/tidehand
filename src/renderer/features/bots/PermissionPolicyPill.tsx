@@ -13,11 +13,7 @@ type SessionScopeItem = { key: string; label: string };
  * Minimalist composer-bar permission policy pill for quick switching and session
  * approval inspection without opening the right-hand Inspector.
  */
-export function PermissionPolicyPill(props: {
-  bot: Bot;
-  sessionId?: string;
-  disabled?: boolean;
-}) {
+export function PermissionPolicyPill(props: { bot: Bot; sessionId?: string; disabled?: boolean }) {
   const { t, tr } = usePreferences();
   const remote = useRemoteContext();
   const [open, setOpen] = createSignal(false);
@@ -51,22 +47,29 @@ export function PermissionPolicyPill(props: {
 
   const shortLabel = () => {
     switch (currentPolicy()) {
-      case 'ask': return tr('Ask', '谨慎询问');
-      case 'trusted': return tr('Trusted', '高信任');
-      default: return tr('Workspace', '工作区自动');
+      case 'ask':
+        return tr('Ask', '谨慎询问');
+      case 'trusted':
+        return tr('Trusted', '高信任');
+      default:
+        return tr('Workspace', '工作区自动');
     }
   };
 
   function commitPolicy(next: ExecutorPermissionPolicy) {
     setOpen(false);
     if (props.disabled || next === currentPolicy()) return;
-    void action.execute(() => invoke('bots.save', {
-      id: props.bot.id,
-      expectedVersion: props.bot.version,
-      name: props.bot.name,
-      role: props.bot.role,
-      permissionPolicy: next,
-    }), () => refreshHostViews());
+    void action.execute(
+      () =>
+        invoke('bots.save', {
+          id: props.bot.id,
+          expectedVersion: props.bot.version,
+          name: props.bot.name,
+          role: props.bot.role,
+          permissionPolicy: next,
+        }),
+      () => refreshHostViews(),
+    );
   }
 
   function handleSelect(next: ExecutorPermissionPolicy) {
@@ -130,30 +133,27 @@ export function PermissionPolicyPill(props: {
 
         <Show when={open()}>
           <div role="menu" class="action-popover composer-policy-menu">
-            <For each={options}>{(opt) => (
-              <button
-                type="button"
-                role="menuitemradio"
-                aria-checked={currentPolicy() === opt.value ? 'true' : 'false'}
-                class={['nav-link', { 'is-active': currentPolicy() === opt.value }]}
-                onClick={() => handleSelect(opt.value)}
-              >
-                <Icon name={currentPolicy() === opt.value ? 'check' : 'shield'} />
-                <span>{opt.label()}</span>
-              </button>
-            )}</For>
+            <For each={options}>
+              {(opt) => (
+                <button
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={currentPolicy() === opt.value ? 'true' : 'false'}
+                  class={['nav-link', { 'is-active': currentPolicy() === opt.value }]}
+                  onClick={() => handleSelect(opt.value)}
+                >
+                  <Icon name={currentPolicy() === opt.value ? 'check' : 'shield'} />
+                  <span>{opt.label()}</span>
+                </button>
+              )}
+            </For>
             <Show when={scopeList().length > 0 && props.sessionId}>
               <div class="composer-policy-divider" />
               <div class="composer-policy-session-row">
                 <span class="muted">
                   {tr(`Session grants (${scopeList().length})`, `本会话临时许可 (${scopeList().length})`)}
                 </span>
-                <button
-                  type="button"
-                  class="text-link"
-                  disabled={action.pending()}
-                  onClick={clearSessionApprovals}
-                >
+                <button type="button" class="text-link" disabled={action.pending()} onClick={clearSessionApprovals}>
                   {tr('Clear', '清空')}
                 </button>
               </div>
@@ -173,7 +173,13 @@ export function PermissionPolicyPill(props: {
             </p>
             <div class="dialog-footer-actions">
               <Action onClick={() => setConfirmTrusted(false)}>{t('cancel')}</Action>
-              <Action primary onClick={() => { setConfirmTrusted(false); commitPolicy('trusted'); }}>
+              <Action
+                primary
+                onClick={() => {
+                  setConfirmTrusted(false);
+                  commitPolicy('trusted');
+                }}
+              >
                 {tr('Enable trusted', '确认启用')}
               </Action>
             </div>

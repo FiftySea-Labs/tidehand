@@ -20,10 +20,7 @@ import * as Haptics from 'expo-haptics';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { AttentionCard } from '../../../src/components/AttentionCard';
-import {
-  ArtifactPreviewModal,
-  type MobileArtifactPreviewPayload,
-} from '../../../src/components/ArtifactPreviewModal';
+import { ArtifactPreviewModal, type MobileArtifactPreviewPayload } from '../../../src/components/ArtifactPreviewModal';
 import { FlowDagCanvas } from '../../../src/components/FlowDagCanvas';
 import { FlowEditorModal } from '../../../src/components/FlowEditorModal';
 import { FlowNodeSheetModal } from '../../../src/components/FlowNodeSheetModal';
@@ -202,9 +199,7 @@ const FlowHistoryRow = React.memo(function FlowHistoryRow(props: {
                   >
                     <Text style={{ color: theme.colors.text, fontSize: 12.5 }}>
                       {art.name}
-                      {artifactDownloadProgress?.artifactId === art.id
-                        ? ` (${artifactDownloadProgress.percent}%)`
-                        : ''}
+                      {artifactDownloadProgress?.artifactId === art.id ? ` (${artifactDownloadProgress.percent}%)` : ''}
                     </Text>
                   </Pressable>
                 ))}
@@ -291,7 +286,9 @@ export default function FlowDetailScreen() {
   const [seededFlowKey, setSeededFlowKey] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [uploadingFieldName, setUploadingFieldName] = useState<string | null>(null);
-  const [uploadedNamesByField, setUploadedNamesByField] = useState<Record<string, Array<{ id: string; name: string }>>>({});
+  const [uploadedNamesByField, setUploadedNamesByField] = useState<Record<string, Array<{ id: string; name: string }>>>(
+    {},
+  );
   const [expandedRunId, setExpandedRunId] = useState<string | null>(linkedRunId ?? null);
   const [handoffRunId, setHandoffRunId] = useState<string | null>(null);
   const [artifactsByRun, setArtifactsByRun] = useState<Record<string, MobileArtifactRecord[]>>({});
@@ -332,8 +329,7 @@ export default function FlowDetailScreen() {
 
   const isLiveRunning =
     liveRun?.status === 'running' || liveRun?.status === 'queued' || liveRun?.status === 'preparing';
-  const isLiveActive =
-    isLiveRunning || liveRun?.status === 'waiting_approval' || liveRun?.status === 'waiting_input';
+  const isLiveActive = isLiveRunning || liveRun?.status === 'waiting_approval' || liveRun?.status === 'waiting_input';
 
   const loadDetail = useCallback(async () => {
     if (!flowId) return;
@@ -551,7 +547,7 @@ export default function FlowDetailScreen() {
   }, [history, isLiveActive, liveRun?.stepResults]);
 
   const selectedStep = useMemo(
-    () => (selectedStepId ? (flow?.steps ?? []).find((s) => s.id === selectedStepId) ?? null : null),
+    () => (selectedStepId ? ((flow?.steps ?? []).find((s) => s.id === selectedStepId) ?? null) : null),
     [flow?.steps, selectedStepId],
   );
 
@@ -652,10 +648,7 @@ export default function FlowDetailScreen() {
         run,
         createdAtLabel: new Date(run.createdAt).toLocaleString(),
         statusLabel: formatRunStatusLabel(run.status, language),
-        outputText:
-          run.text ??
-          (typeof run.result?.text === 'string' ? run.result.text : undefined) ??
-          run.error,
+        outputText: run.text ?? (typeof run.result?.text === 'string' ? run.result.text : undefined) ?? run.error,
         isFirst: idx === 0,
         isLast: idx === history.length - 1,
       })),
@@ -709,22 +702,14 @@ export default function FlowDetailScreen() {
 
       {/* Segmented Canvas / Runs switcher + Paused badge */}
       <View style={styles.rowBetween}>
-        <View
-          style={[
-            styles.segmentedWrap,
-            { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border },
-          ]}
-        >
+        <View style={[styles.segmentedWrap, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]}>
           {(['canvas', 'runs'] as const).map((tab) => {
             const active = viewMode === tab;
             return (
               <Pressable
                 key={tab}
                 onPress={() => setViewMode(tab)}
-                style={[
-                  styles.segmentedBtn,
-                  active ? { backgroundColor: theme.colors.raised } : null,
-                ]}
+                style={[styles.segmentedBtn, active ? { backgroundColor: theme.colors.raised } : null]}
               >
                 <Text
                   style={{
@@ -734,8 +719,12 @@ export default function FlowDetailScreen() {
                   }}
                 >
                   {tab === 'canvas'
-                    ? language === 'zh-CN' ? '画布' : 'Canvas'
-                    : language === 'zh-CN' ? '运行记录' : 'Runs'}
+                    ? language === 'zh-CN'
+                      ? '画布'
+                      : 'Canvas'
+                    : language === 'zh-CN'
+                      ? '运行记录'
+                      : 'Runs'}
                 </Text>
               </Pressable>
             );
@@ -767,317 +756,308 @@ export default function FlowDetailScreen() {
         />
       ) : null}
 
-        {/* Dynamic inputFields + inputPresets form (BUG-1 fixed) */}
-        {inputFields.length > 0 ? (
-          <View style={[styles.card, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
-            <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '600' }}>
-              {translateMobile(language, 'flowInputsTitle')}
-            </Text>
+      {/* Dynamic inputFields + inputPresets form (BUG-1 fixed) */}
+      {inputFields.length > 0 ? (
+        <View style={[styles.card, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
+          <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '600' }}>
+            {translateMobile(language, 'flowInputsTitle')}
+          </Text>
 
-            {inputPresets.length > 0 ? (
-              <View style={{ gap: 6 }}>
-                <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-                  {language === 'zh-CN' ? '预设参数' : 'Presets'}
-                </Text>
-                <View style={styles.optionRow}>
-                  {inputPresets.map((preset) => (
+          {inputPresets.length > 0 ? (
+            <View style={{ gap: 6 }}>
+              <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
+                {language === 'zh-CN' ? '预设参数' : 'Presets'}
+              </Text>
+              <View style={styles.optionRow}>
+                {inputPresets.map((preset) => (
+                  <Pressable
+                    key={preset.id}
+                    onPress={() => {
+                      setFormValues((prev) => ({ ...prev, ...preset.values }));
+                      setFieldErrors({});
+                    }}
+                    style={[
+                      styles.optionChip,
+                      { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border },
+                    ]}
+                  >
+                    <Text style={{ color: theme.colors.text, fontSize: 12.5, fontWeight: '500' }}>{preset.name}</Text>
+                  </Pressable>
+                ))}
+              </View>
+            </View>
+          ) : null}
+
+          {inputFields.map((field) => {
+            const err = fieldErrors[field.name];
+            const value = formValues[field.name];
+            const uploadedItems = uploadedNamesByField[field.name] ?? [];
+
+            return (
+              <View key={field.name} style={{ gap: 6 }}>
+                <View style={styles.rowBetween}>
+                  <Text style={{ color: theme.colors.textSecondary, fontSize: 13, fontWeight: '500', flex: 1 }}>
+                    {field.label}
+                    {field.required ? ' *' : ''}
+                  </Text>
+                  {field.type === 'json' ? (
+                    <Text style={{ color: theme.colors.muted, fontSize: 11, fontWeight: '600' }}>JSON</Text>
+                  ) : null}
+                </View>
+
+                {field.description ? (
+                  <Text style={{ color: theme.colors.muted, fontSize: 12, lineHeight: 17 }}>{field.description}</Text>
+                ) : null}
+
+                {field.type === 'boolean' ? (
+                  <Switch
+                    value={Boolean(value)}
+                    onValueChange={(v) => setFormValues((prev) => ({ ...prev, [field.name]: v }))}
+                    trackColor={{ false: theme.colors.quiet, true: theme.colors.action }}
+                  />
+                ) : field.type === 'select' && field.options?.length ? (
+                  <View style={styles.optionRow}>
+                    {field.options.map((opt) => {
+                      const selectedList = Array.isArray(value) ? value.map(String) : [];
+                      const active = field.multiple ? selectedList.includes(opt) : value === opt;
+                      return (
+                        <Pressable
+                          key={opt}
+                          onPress={() => {
+                            setFormValues((prev) => {
+                              if (field.multiple) {
+                                const cur = Array.isArray(prev[field.name]) ? (prev[field.name] as string[]) : [];
+                                const next = cur.includes(opt) ? cur.filter((x) => x !== opt) : [...cur, opt];
+                                return { ...prev, [field.name]: next };
+                              }
+                              return { ...prev, [field.name]: opt };
+                            });
+                          }}
+                          style={[
+                            styles.optionChip,
+                            {
+                              backgroundColor: active ? theme.colors.selected : theme.colors.quiet,
+                              borderColor: active ? theme.colors.accent : theme.colors.border,
+                            },
+                          ]}
+                        >
+                          <Text style={{ color: active ? theme.colors.accent : theme.colors.text, fontSize: 13 }}>
+                            {opt}
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+                ) : field.type === 'file' || field.type === 'image' ? (
+                  <View style={{ gap: 8 }}>
                     <Pressable
-                      key={preset.id}
-                      onPress={() => {
-                        setFormValues((prev) => ({ ...prev, ...preset.values }));
-                        setFieldErrors({});
-                      }}
+                      disabled={uploadingFieldName === field.name}
+                      onPress={() => void handlePickFieldFile(field)}
                       style={[
-                        styles.optionChip,
-                        { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border },
+                        styles.secondaryBtn,
+                        {
+                          alignSelf: 'flex-start',
+                          backgroundColor: theme.colors.quiet,
+                          borderRadius: theme.radius.pill,
+                          borderWidth: StyleSheet.hairlineWidth,
+                          borderColor: err ? theme.colors.danger : theme.colors.border,
+                        },
                       ]}
                     >
-                      <Text style={{ color: theme.colors.text, fontSize: 12.5, fontWeight: '500' }}>
-                        {preset.name}
+                      <Text style={{ color: theme.colors.text, fontSize: 13, fontWeight: '600' }}>
+                        {uploadingFieldName === field.name
+                          ? language === 'zh-CN'
+                            ? '上传中…'
+                            : 'Uploading…'
+                          : field.type === 'image'
+                            ? language === 'zh-CN'
+                              ? '+ 选择图片'
+                              : '+ Pick image'
+                            : language === 'zh-CN'
+                              ? '+ 选择文件'
+                              : '+ Pick file'}
                       </Text>
                     </Pressable>
-                  ))}
-                </View>
-              </View>
-            ) : null}
-
-            {inputFields.map((field) => {
-              const err = fieldErrors[field.name];
-              const value = formValues[field.name];
-              const uploadedItems = uploadedNamesByField[field.name] ?? [];
-
-              return (
-                <View key={field.name} style={{ gap: 6 }}>
-                  <View style={styles.rowBetween}>
-                    <Text style={{ color: theme.colors.textSecondary, fontSize: 13, fontWeight: '500', flex: 1 }}>
-                      {field.label}
-                      {field.required ? ' *' : ''}
-                    </Text>
-                    {field.type === 'json' ? (
-                      <Text style={{ color: theme.colors.muted, fontSize: 11, fontWeight: '600' }}>JSON</Text>
-                    ) : null}
-                  </View>
-
-                  {field.description ? (
-                    <Text style={{ color: theme.colors.muted, fontSize: 12, lineHeight: 17 }}>
-                      {field.description}
-                    </Text>
-                  ) : null}
-
-                  {field.type === 'boolean' ? (
-                    <Switch
-                      value={Boolean(value)}
-                      onValueChange={(v) => setFormValues((prev) => ({ ...prev, [field.name]: v }))}
-                      trackColor={{ false: theme.colors.quiet, true: theme.colors.action }}
-                    />
-                  ) : field.type === 'select' && field.options?.length ? (
-                    <View style={styles.optionRow}>
-                      {field.options.map((opt) => {
-                        const selectedList = Array.isArray(value) ? value.map(String) : [];
-                        const active = field.multiple ? selectedList.includes(opt) : value === opt;
-                        return (
-                          <Pressable
-                            key={opt}
-                            onPress={() => {
-                              setFormValues((prev) => {
-                                if (field.multiple) {
-                                  const cur = Array.isArray(prev[field.name]) ? (prev[field.name] as string[]) : [];
-                                  const next = cur.includes(opt) ? cur.filter((x) => x !== opt) : [...cur, opt];
-                                  return { ...prev, [field.name]: next };
-                                }
-                                return { ...prev, [field.name]: opt };
-                              });
-                            }}
+                    {uploadedItems.length > 0 ? (
+                      <View style={styles.optionRow}>
+                        {uploadedItems.map((item) => (
+                          <View
+                            key={item.id}
                             style={[
                               styles.optionChip,
                               {
-                                backgroundColor: active ? theme.colors.selected : theme.colors.quiet,
-                                borderColor: active ? theme.colors.accent : theme.colors.border,
+                                flexDirection: 'row',
+                                alignItems: 'center',
+                                gap: 6,
+                                backgroundColor: theme.colors.selected,
+                                borderColor: theme.colors.border,
                               },
                             ]}
                           >
-                            <Text style={{ color: active ? theme.colors.accent : theme.colors.text, fontSize: 13 }}>
-                              {opt}
+                            <Text style={{ color: theme.colors.text, fontSize: 12.5 }} numberOfLines={1}>
+                              {item.name}
                             </Text>
-                          </Pressable>
-                        );
-                      })}
-                    </View>
-                  ) : field.type === 'file' || field.type === 'image' ? (
-                    <View style={{ gap: 8 }}>
-                      <Pressable
-                        disabled={uploadingFieldName === field.name}
-                        onPress={() => void handlePickFieldFile(field)}
-                        style={[
-                          styles.secondaryBtn,
-                          {
-                            alignSelf: 'flex-start',
-                            backgroundColor: theme.colors.quiet,
-                            borderRadius: theme.radius.pill,
-                            borderWidth: StyleSheet.hairlineWidth,
-                            borderColor: err ? theme.colors.danger : theme.colors.border,
-                          },
-                        ]}
-                      >
-                        <Text style={{ color: theme.colors.text, fontSize: 13, fontWeight: '600' }}>
-                          {uploadingFieldName === field.name
-                            ? language === 'zh-CN'
-                              ? '上传中…'
-                              : 'Uploading…'
-                            : field.type === 'image'
-                              ? language === 'zh-CN'
-                                ? '+ 选择图片'
-                                : '+ Pick image'
-                              : language === 'zh-CN'
-                                ? '+ 选择文件'
-                                : '+ Pick file'}
-                        </Text>
-                      </Pressable>
-                      {uploadedItems.length > 0 ? (
-                        <View style={styles.optionRow}>
-                          {uploadedItems.map((item) => (
-                            <View
-                              key={item.id}
-                              style={[
-                                styles.optionChip,
-                                {
-                                  flexDirection: 'row',
-                                  alignItems: 'center',
-                                  gap: 6,
-                                  backgroundColor: theme.colors.selected,
-                                  borderColor: theme.colors.border,
-                                },
-                              ]}
-                            >
-                              <Text style={{ color: theme.colors.text, fontSize: 12.5 }} numberOfLines={1}>
-                                {item.name}
-                              </Text>
-                              <Pressable onPress={() => removeUploadedFieldFile(field, item.id)} hitSlop={6}>
-                                <Reicon name="x" color={theme.colors.muted} size={13} boxSize={16} />
-                              </Pressable>
-                            </View>
-                          ))}
-                        </View>
-                      ) : null}
-                    </View>
-                  ) : (
-                    <TextInput
-                      value={
-                        value === undefined || value === null
-                          ? ''
-                          : typeof value === 'object'
-                            ? JSON.stringify(value, null, 2)
-                            : String(value)
-                      }
-                      onChangeText={(t) => setFormValues((prev) => ({ ...prev, [field.name]: t }))}
-                      keyboardType={field.type === 'number' ? 'numeric' : 'default'}
-                      multiline={field.type === 'textarea' || field.type === 'json'}
-                      autoCapitalize={field.type === 'json' || field.type === 'directory' ? 'none' : 'sentences'}
-                      autoCorrect={field.type !== 'json' && field.type !== 'directory'}
-                      placeholder={
-                        field.placeholder ??
-                        (field.type === 'directory'
-                          ? language === 'zh-CN'
-                            ? '输入主机上的目录路径（如 ~/Projects/app）'
-                            : 'Host directory path (e.g. ~/Projects/app)'
-                          : field.type === 'json'
-                            ? '{ }'
-                            : undefined)
-                      }
-                      placeholderTextColor={theme.colors.muted}
-                      style={[
-                        styles.inputBox,
-                        {
-                          backgroundColor: theme.colors.background,
-                          borderColor: err ? theme.colors.danger : theme.colors.fieldBorder,
-                          color: theme.colors.text,
-                          minHeight: field.type === 'textarea' || field.type === 'json' ? 92 : 42,
-                          fontFamily:
-                            field.type === 'json' || field.type === 'directory'
-                              ? theme.typography.fontMono
-                              : undefined,
-                          textAlignVertical: field.type === 'textarea' || field.type === 'json' ? 'top' : 'center',
-                        },
-                      ]}
-                    />
-                  )}
+                            <Pressable onPress={() => removeUploadedFieldFile(field, item.id)} hitSlop={6}>
+                              <Reicon name="x" color={theme.colors.muted} size={13} boxSize={16} />
+                            </Pressable>
+                          </View>
+                        ))}
+                      </View>
+                    ) : null}
+                  </View>
+                ) : (
+                  <TextInput
+                    value={
+                      value === undefined || value === null
+                        ? ''
+                        : typeof value === 'object'
+                          ? JSON.stringify(value, null, 2)
+                          : String(value)
+                    }
+                    onChangeText={(t) => setFormValues((prev) => ({ ...prev, [field.name]: t }))}
+                    keyboardType={field.type === 'number' ? 'numeric' : 'default'}
+                    multiline={field.type === 'textarea' || field.type === 'json'}
+                    autoCapitalize={field.type === 'json' || field.type === 'directory' ? 'none' : 'sentences'}
+                    autoCorrect={field.type !== 'json' && field.type !== 'directory'}
+                    placeholder={
+                      field.placeholder ??
+                      (field.type === 'directory'
+                        ? language === 'zh-CN'
+                          ? '输入主机上的目录路径（如 ~/Projects/app）'
+                          : 'Host directory path (e.g. ~/Projects/app)'
+                        : field.type === 'json'
+                          ? '{ }'
+                          : undefined)
+                    }
+                    placeholderTextColor={theme.colors.muted}
+                    style={[
+                      styles.inputBox,
+                      {
+                        backgroundColor: theme.colors.background,
+                        borderColor: err ? theme.colors.danger : theme.colors.fieldBorder,
+                        color: theme.colors.text,
+                        minHeight: field.type === 'textarea' || field.type === 'json' ? 92 : 42,
+                        fontFamily:
+                          field.type === 'json' || field.type === 'directory' ? theme.typography.fontMono : undefined,
+                        textAlignVertical: field.type === 'textarea' || field.type === 'json' ? 'top' : 'center',
+                      },
+                    ]}
+                  />
+                )}
 
-                  {err ? (
-                    <Text style={{ color: theme.colors.dangerFg, fontSize: 12 }}>
-                      {formatFieldErrorText(err, language)}
-                    </Text>
-                  ) : null}
-                </View>
-              );
-            })}
-          </View>
-        ) : null}
-
-        {/* Primary execution controls */}
-        {submitError ? (
-          <View style={[styles.card, { backgroundColor: theme.colors.dangerBg, borderColor: theme.colors.danger }]}>
-            <Text style={{ color: theme.colors.dangerFg, fontSize: 13 }}>{submitError}</Text>
-          </View>
-        ) : null}
-        <View style={styles.actionsRow}>
-          {isLiveActive && liveRun ? (
-            <Pressable
-              onPress={() => void cancelRun(liveRun.runId)}
-              style={[styles.primaryBtn, { backgroundColor: theme.colors.text, borderRadius: theme.radius.pill }]}
-            >
-              <Reicon name="stop" color={theme.colors.background} size={14} boxSize={18} />
-              <Text style={{ color: theme.colors.background, fontSize: 14.5, fontWeight: '600' }}>
-                {translateMobile(language, 'chatStop')}
-              </Text>
-            </Pressable>
-          ) : canExecuteFlow ? (
-            <Pressable
-              disabled={submitting || Boolean(uploadingFieldName)}
-              onPress={() => {
-                setSubmitError(null);
-                void handleStart().catch((err) => setSubmitError(formatRemoteErrorMessage(err, language)));
-              }}
-              style={[
-                styles.primaryBtn,
-                {
-                  backgroundColor: theme.colors.action,
-                  borderRadius: theme.radius.pill,
-                  opacity: submitting || uploadingFieldName ? 0.6 : 1,
-                },
-              ]}
-            >
-              <Reicon name="play" color={theme.colors.onAction} size={14} boxSize={18} />
-              <Text style={{ color: theme.colors.onAction, fontSize: 14.5, fontWeight: '600' }}>
-                {translateMobile(language, 'flowRunNow')}
-              </Text>
-            </Pressable>
-          ) : (
-            <View style={[styles.secondaryBtn, { backgroundColor: theme.colors.quiet, borderRadius: theme.radius.pill }]}>
-              <Text style={{ color: theme.colors.muted, fontSize: 13, fontWeight: '500' }}>
-                {language === 'zh-CN' ? '当前共享权限仅支持查看此流程' : 'View-only access to this flow'}
-              </Text>
-            </View>
-          )}
-        </View>
-
-        {/* Live run monitor */}
-        {liveRun ? (
-          <View style={[styles.card, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
-            <View style={styles.rowBetween}>
-              <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '600' }}>
-                {translateMobile(language, 'flowLiveRunTitle')}
-              </Text>
-              <Text style={{ color: theme.colors.accent, fontSize: 12, fontWeight: '600' }}>
-                {liveRun.status}
-              </Text>
-            </View>
-            <RunActivityPanel
-              language={language}
-              reasoningText={liveRun.reasoningText}
-              steps={liveRun.steps}
-            />
-            {liveRun.text ? (
-              <FlowStructuredResultView text={liveRun.text} outputMode={flow?.outputMode} language={language} />
-            ) : null}
-            {!isLiveActive ? (
-              <View style={styles.actionsRow}>
-                <Pressable
-                  onPress={() => flowId && void rerunFlow(liveRun.runId, flowId)}
-                  style={[styles.secondaryBtn, { backgroundColor: theme.colors.quiet, borderRadius: theme.radius.pill }]}
-                >
-                  <Text style={{ color: theme.colors.text, fontSize: 13, fontWeight: '600' }}>
-                    {translateMobile(language, 'flowRerun')}
+                {err ? (
+                  <Text style={{ color: theme.colors.dangerFg, fontSize: 12 }}>
+                    {formatFieldErrorText(err, language)}
                   </Text>
-                </Pressable>
-                {bots.length > 0 ? (
-                  <Pressable
-                    onPress={() => setHandoffRunId(liveRun.runId)}
-                    style={[styles.secondaryBtn, { backgroundColor: theme.colors.quiet, borderRadius: theme.radius.pill }]}
-                  >
-                    <Text style={{ color: theme.colors.text, fontSize: 13, fontWeight: '600' }}>
-                      {translateMobile(language, 'flowHandoffBot')}
-                    </Text>
-                  </Pressable>
                 ) : null}
               </View>
-            ) : null}
+            );
+          })}
+        </View>
+      ) : null}
+
+      {/* Primary execution controls */}
+      {submitError ? (
+        <View style={[styles.card, { backgroundColor: theme.colors.dangerBg, borderColor: theme.colors.danger }]}>
+          <Text style={{ color: theme.colors.dangerFg, fontSize: 13 }}>{submitError}</Text>
+        </View>
+      ) : null}
+      <View style={styles.actionsRow}>
+        {isLiveActive && liveRun ? (
+          <Pressable
+            onPress={() => void cancelRun(liveRun.runId)}
+            style={[styles.primaryBtn, { backgroundColor: theme.colors.text, borderRadius: theme.radius.pill }]}
+          >
+            <Reicon name="stop" color={theme.colors.background} size={14} boxSize={18} />
+            <Text style={{ color: theme.colors.background, fontSize: 14.5, fontWeight: '600' }}>
+              {translateMobile(language, 'chatStop')}
+            </Text>
+          </Pressable>
+        ) : canExecuteFlow ? (
+          <Pressable
+            disabled={submitting || Boolean(uploadingFieldName)}
+            onPress={() => {
+              setSubmitError(null);
+              void handleStart().catch((err) => setSubmitError(formatRemoteErrorMessage(err, language)));
+            }}
+            style={[
+              styles.primaryBtn,
+              {
+                backgroundColor: theme.colors.action,
+                borderRadius: theme.radius.pill,
+                opacity: submitting || uploadingFieldName ? 0.6 : 1,
+              },
+            ]}
+          >
+            <Reicon name="play" color={theme.colors.onAction} size={14} boxSize={18} />
+            <Text style={{ color: theme.colors.onAction, fontSize: 14.5, fontWeight: '600' }}>
+              {translateMobile(language, 'flowRunNow')}
+            </Text>
+          </Pressable>
+        ) : (
+          <View style={[styles.secondaryBtn, { backgroundColor: theme.colors.quiet, borderRadius: theme.radius.pill }]}>
+            <Text style={{ color: theme.colors.muted, fontSize: 13, fontWeight: '500' }}>
+              {language === 'zh-CN' ? '当前共享权限仅支持查看此流程' : 'View-only access to this flow'}
+            </Text>
           </View>
-        ) : null}
+        )}
+      </View>
 
-        {pendingFlowAttentions.map((item) => (
-          <AttentionCard
-            key={item.id}
-            item={item}
-            language={language}
-            compact
-            onRespond={respondAttention}
-            onRespondSwitchOffer={respondSwitchOffer}
-          />
-        ))}
+      {/* Live run monitor */}
+      {liveRun ? (
+        <View style={[styles.card, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
+          <View style={styles.rowBetween}>
+            <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '600' }}>
+              {translateMobile(language, 'flowLiveRunTitle')}
+            </Text>
+            <Text style={{ color: theme.colors.accent, fontSize: 12, fontWeight: '600' }}>{liveRun.status}</Text>
+          </View>
+          <RunActivityPanel language={language} reasoningText={liveRun.reasoningText} steps={liveRun.steps} />
+          {liveRun.text ? (
+            <FlowStructuredResultView text={liveRun.text} outputMode={flow?.outputMode} language={language} />
+          ) : null}
+          {!isLiveActive ? (
+            <View style={styles.actionsRow}>
+              <Pressable
+                onPress={() => flowId && void rerunFlow(liveRun.runId, flowId)}
+                style={[styles.secondaryBtn, { backgroundColor: theme.colors.quiet, borderRadius: theme.radius.pill }]}
+              >
+                <Text style={{ color: theme.colors.text, fontSize: 13, fontWeight: '600' }}>
+                  {translateMobile(language, 'flowRerun')}
+                </Text>
+              </Pressable>
+              {bots.length > 0 ? (
+                <Pressable
+                  onPress={() => setHandoffRunId(liveRun.runId)}
+                  style={[
+                    styles.secondaryBtn,
+                    { backgroundColor: theme.colors.quiet, borderRadius: theme.radius.pill },
+                  ]}
+                >
+                  <Text style={{ color: theme.colors.text, fontSize: 13, fontWeight: '600' }}>
+                    {translateMobile(language, 'flowHandoffBot')}
+                  </Text>
+                </Pressable>
+              ) : null}
+            </View>
+          ) : null}
+        </View>
+      ) : null}
 
-        <Text style={{ color: theme.colors.muted, fontSize: 12.5, fontWeight: '600', paddingHorizontal: 4 }}>
-          {translateMobile(language, 'flowHistoryTitle')}
-        </Text>
+      {pendingFlowAttentions.map((item) => (
+        <AttentionCard
+          key={item.id}
+          item={item}
+          language={language}
+          compact
+          onRespond={respondAttention}
+          onRespondSwitchOffer={respondSwitchOffer}
+        />
+      ))}
+
+      <Text style={{ color: theme.colors.muted, fontSize: 12.5, fontWeight: '600', paddingHorizontal: 4 }}>
+        {translateMobile(language, 'flowHistoryTitle')}
+      </Text>
     </View>
   );
 
@@ -1207,12 +1187,19 @@ export default function FlowDetailScreen() {
                       setShowMoreMenu(false);
                       void handleTogglePaused();
                     }}
-                    style={[styles.sheetRow, { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border }]}
+                    style={[
+                      styles.sheetRow,
+                      { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border },
+                    ]}
                   >
                     <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
                       {flow?.paused
-                        ? language === 'zh-CN' ? '恢复此流程' : 'Resume Flow'
-                        : language === 'zh-CN' ? '暂停此流程' : 'Pause Flow'}
+                        ? language === 'zh-CN'
+                          ? '恢复此流程'
+                          : 'Resume Flow'
+                        : language === 'zh-CN'
+                          ? '暂停此流程'
+                          : 'Pause Flow'}
                     </Text>
                     <Reicon name="chevronRight" color={theme.colors.muted} size={15} boxSize={18} />
                   </Pressable>
@@ -1221,7 +1208,10 @@ export default function FlowDetailScreen() {
                       setShowMoreMenu(false);
                       void handleExportFlow();
                     }}
-                    style={[styles.sheetRow, { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border }]}
+                    style={[
+                      styles.sheetRow,
+                      { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border },
+                    ]}
                   >
                     <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
                       {language === 'zh-CN' ? '导出 .flow.json' : 'Export .flow.json'}
@@ -1233,7 +1223,10 @@ export default function FlowDetailScreen() {
                       setShowMoreMenu(false);
                       scheduleNextModal(() => setShowEditFlow(true));
                     }}
-                    style={[styles.sheetRow, { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border }]}
+                    style={[
+                      styles.sheetRow,
+                      { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border },
+                    ]}
                   >
                     <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
                       {language === 'zh-CN' ? '编辑或归档此流程' : 'Edit or archive Flow'}
@@ -1248,7 +1241,10 @@ export default function FlowDetailScreen() {
                     setShowMoreMenu(false);
                     scheduleNextModal(() => setShowAddSchedule(true));
                   }}
-                  style={[styles.sheetRow, { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border }]}
+                  style={[
+                    styles.sheetRow,
+                    { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border },
+                  ]}
                 >
                   <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
                     {language === 'zh-CN' ? '为此流程添加定时' : 'Add schedule for this Flow'}
@@ -1319,11 +1315,7 @@ export default function FlowDetailScreen() {
       ) : null}
 
       {artifactPreview ? (
-        <ArtifactPreviewModal
-          payload={artifactPreview}
-          language={language}
-          onClose={() => setArtifactPreview(null)}
-        />
+        <ArtifactPreviewModal payload={artifactPreview} language={language} onClose={() => setArtifactPreview(null)} />
       ) : null}
     </SafeAreaView>
   );

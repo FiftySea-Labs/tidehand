@@ -80,8 +80,7 @@ export function normalizeFlowInputField(raw: unknown): NormalizedFlowInputField 
           : '';
   if (!rawName) return null;
 
-  const label =
-    typeof obj.label === 'string' && obj.label.trim() ? obj.label.trim() : rawName;
+  const label = typeof obj.label === 'string' && obj.label.trim() ? obj.label.trim() : rawName;
   const type = normalizeFlowFieldType(obj.type);
   const options =
     type === 'select' && Array.isArray(obj.options)
@@ -90,17 +89,11 @@ export function normalizeFlowInputField(raw: unknown): NormalizedFlowInputField 
           .map((item) => item.trim())
       : undefined;
   const multiple =
-    obj.multiple === true && (type === 'select' || type === 'file' || type === 'image')
-      ? true
-      : undefined;
+    obj.multiple === true && (type === 'select' || type === 'file' || type === 'image') ? true : undefined;
   const placeholder =
-    typeof obj.placeholder === 'string' && obj.placeholder.trim()
-      ? obj.placeholder.trim()
-      : undefined;
+    typeof obj.placeholder === 'string' && obj.placeholder.trim() ? obj.placeholder.trim() : undefined;
   const description =
-    typeof obj.description === 'string' && obj.description.trim()
-      ? obj.description.trim()
-      : undefined;
+    typeof obj.description === 'string' && obj.description.trim() ? obj.description.trim() : undefined;
 
   return {
     name: rawName,
@@ -149,9 +142,7 @@ export function normalizeFlowInputPresets(raw: unknown): FlowInputPresetItem[] {
  * Seeds default form values from normalized `inputFields` (for booleans, numbers,
  * selects, JSON objects, and text defaults).
  */
-export function buildInitialFlowInputValues(
-  fields: readonly NormalizedFlowInputField[],
-): Record<string, unknown> {
+export function buildInitialFlowInputValues(fields: readonly NormalizedFlowInputField[]): Record<string, unknown> {
   const values: Record<string, unknown> = {};
   for (const field of fields) {
     if (field.defaultValue !== undefined) {
@@ -195,10 +186,7 @@ export function prepareFlowInputPayload(
   const errors: Record<string, FlowInputValidationError> = {};
 
   for (const field of fields) {
-    const raw =
-      rawValues[field.name] !== undefined
-        ? rawValues[field.name]
-        : field.defaultValue;
+    const raw = rawValues[field.name] !== undefined ? rawValues[field.name] : field.defaultValue;
 
     if (field.type === 'boolean') {
       if (typeof raw === 'boolean') {
@@ -322,9 +310,9 @@ export function parseStructuredFlowOutput(
         const list = Array.isArray(parsed)
           ? parsed
           : Array.isArray((parsed as { items?: unknown }).items)
-            ? ((parsed as { items: unknown[] }).items)
+            ? (parsed as { items: unknown[] }).items
             : Array.isArray((parsed as { rows?: unknown }).rows)
-              ? ((parsed as { rows: unknown[] }).rows)
+              ? (parsed as { rows: unknown[] }).rows
               : null;
         if (list && list.length > 0 && list.every((row) => row && typeof row === 'object' && !Array.isArray(row))) {
           const rows = list as Record<string, unknown>[];

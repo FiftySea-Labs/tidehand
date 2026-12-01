@@ -212,7 +212,10 @@ export const DIAGNOSTIC_CODE_ALPHABET = '23456789ABCDEFGHJKMNPQRSTVWXYZ';
 
 /** Format a Crockford-style human-readable code (no 0/O/1/I/L confusion), e.g. TH-7K4M-9P2Q. */
 export function formatDiagnosticCode(raw: string): string {
-  const clean = raw.toUpperCase().replace(/[^2-9A-HJ-NP-Z]/g, '').slice(0, 8);
+  const clean = raw
+    .toUpperCase()
+    .replace(/[^2-9A-HJ-NP-Z]/g, '')
+    .slice(0, 8);
   const left = clean.slice(0, 4).padEnd(4, '2');
   const right = clean.slice(4, 8).padEnd(4, '2');
   return `TH-${left}-${right}`;

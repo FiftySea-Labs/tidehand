@@ -93,7 +93,10 @@ export function parseDnsSdLookupOutput(output: string): MdnsLookupResult | null 
  * Used to bypass HTTP/SOCKS system proxies for local LAN WebSockets.
  */
 export function isPrivateOrLoopbackHost(hostname: string): boolean {
-  const lower = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '');
+  const lower = hostname
+    .trim()
+    .toLowerCase()
+    .replace(/^\[|\]$/g, '');
   if (!lower) return false;
   if (lower === 'localhost' || lower === '::1' || lower.endsWith('.local')) return true;
   const parts = lower.split('.').map((p) => Number.parseInt(p, 10));

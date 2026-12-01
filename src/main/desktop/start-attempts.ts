@@ -39,27 +39,39 @@ function readRecord(path: string): StartAttemptsRecord | null {
   try {
     const parsed = JSON.parse(readFileSync(path, 'utf8')) as Partial<StartAttemptsRecord>;
     if (parsed.version !== 1 || typeof parsed.appVersion !== 'string') return null;
-    if (typeof parsed.consecutiveFailures !== 'number' || !Number.isInteger(parsed.consecutiveFailures) || parsed.consecutiveFailures < 0) {
+    if (
+      typeof parsed.consecutiveFailures !== 'number' ||
+      !Number.isInteger(parsed.consecutiveFailures) ||
+      parsed.consecutiveFailures < 0
+    ) {
       return null;
     }
     return {
       version: 1,
       appVersion: parsed.appVersion,
       consecutiveFailures: parsed.consecutiveFailures,
-      lastFailure: parsed.lastFailure === 'error' || parsed.lastFailure === 'exception' || parsed.lastFailure === 'crash'
-        ? parsed.lastFailure
-        : null,
+      lastFailure:
+        parsed.lastFailure === 'error' || parsed.lastFailure === 'exception' || parsed.lastFailure === 'crash'
+          ? parsed.lastFailure
+          : null,
       lastErrorCode: typeof parsed.lastErrorCode === 'string' ? parsed.lastErrorCode : null,
       lastGoodVersion: typeof parsed.lastGoodVersion === 'string' ? parsed.lastGoodVersion : null,
-      attempt: parsed.attempt && typeof parsed.attempt === 'object'
-        ? {
-            startedAt: typeof parsed.attempt.startedAt === 'number' ? parsed.attempt.startedAt : 0,
-            state: parsed.attempt.state === 'failed' || parsed.attempt.state === 'quitting' ? parsed.attempt.state : 'starting',
-            failure: parsed.attempt.failure === 'error' || parsed.attempt.failure === 'exception' || parsed.attempt.failure === 'crash'
-              ? parsed.attempt.failure
-              : null,
-          }
-        : null,
+      attempt:
+        parsed.attempt && typeof parsed.attempt === 'object'
+          ? {
+              startedAt: typeof parsed.attempt.startedAt === 'number' ? parsed.attempt.startedAt : 0,
+              state:
+                parsed.attempt.state === 'failed' || parsed.attempt.state === 'quitting'
+                  ? parsed.attempt.state
+                  : 'starting',
+              failure:
+                parsed.attempt.failure === 'error' ||
+                parsed.attempt.failure === 'exception' ||
+                parsed.attempt.failure === 'crash'
+                  ? parsed.attempt.failure
+                  : null,
+            }
+          : null,
     };
   } catch {
     return null;

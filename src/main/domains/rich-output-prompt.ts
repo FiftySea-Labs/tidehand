@@ -34,12 +34,12 @@ export function applyNoUiToolsFallback(
   preparedTools: ToolDefinition[] | undefined,
   activeTools: ToolDefinition[],
 ): PromptMessage[] {
-  if (!preparedTools?.some(tool => BUILTIN_UI_TOOL_NAMES.has(tool.name))) return messages;
-  const activeNames = new Set(activeTools.map(tool => tool.name));
-  const stripped = preparedTools.some(tool => BUILTIN_UI_TOOL_NAMES.has(tool.name) && !activeNames.has(tool.name));
+  if (!preparedTools?.some((tool) => BUILTIN_UI_TOOL_NAMES.has(tool.name))) return messages;
+  const activeNames = new Set(activeTools.map((tool) => tool.name));
+  const stripped = preparedTools.some((tool) => BUILTIN_UI_TOOL_NAMES.has(tool.name) && !activeNames.has(tool.name));
   if (!stripped) return messages;
 
-  const firstSystemIndex = messages.findIndex(message => message.role === 'system');
+  const firstSystemIndex = messages.findIndex((message) => message.role === 'system');
   if (firstSystemIndex === -1) {
     return [{ role: 'system', content: HARNESS_NO_UI_TOOLS_FALLBACK_NOTE }, ...messages];
   }

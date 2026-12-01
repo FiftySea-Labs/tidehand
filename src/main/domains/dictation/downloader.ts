@@ -39,11 +39,10 @@ export function createDictationLogger(logPath: string) {
       if (existsSync(logPath) && statSync(logPath).size > MAX_LOG_BYTES) {
         truncateSync(logPath, 0);
       }
-      appendFileSync(
-        logPath,
-        `${JSON.stringify({ ts: new Date().toISOString(), ...entry })}\n`,
-        { encoding: 'utf8', mode: 0o600 },
-      );
+      appendFileSync(logPath, `${JSON.stringify({ ts: new Date().toISOString(), ...entry })}\n`, {
+        encoding: 'utf8',
+        mode: 0o600,
+      });
     } catch {
       // Never fail downloads due to diagnostic logging I/O.
     }
@@ -61,7 +60,11 @@ export async function sha256FileStream(filePath: string): Promise<string> {
   return hash.digest('hex');
 }
 
-export async function verifyExistingFile(filePath: string, expectedBytes: number, expectedSha256?: string): Promise<boolean> {
+export async function verifyExistingFile(
+  filePath: string,
+  expectedBytes: number,
+  expectedSha256?: string,
+): Promise<boolean> {
   if (!existsSync(filePath)) return false;
   try {
     const info = await stat(filePath);
@@ -77,7 +80,11 @@ export async function verifyExistingFile(filePath: string, expectedBytes: number
   }
 }
 
-export async function ensureSufficientDiskSpace(directory: string, requiredBytes: number, stage: DictationDownloadStage): Promise<void> {
+export async function ensureSufficientDiskSpace(
+  directory: string,
+  requiredBytes: number,
+  stage: DictationDownloadStage,
+): Promise<void> {
   if (requiredBytes <= 0) return;
   try {
     await mkdir(directory, { recursive: true, mode: 0o700 });
@@ -123,11 +130,11 @@ function validateDownloadUrl(rawUrl: string, allowCustomHosts: boolean): URL {
     return parsed;
   }
   if (
-    parsed.protocol !== 'https:'
-    || parsed.port
-    || parsed.username
-    || parsed.password
-    || !isAllowedDictationDownloadHost(parsed.hostname)
+    parsed.protocol !== 'https:' ||
+    parsed.port ||
+    parsed.username ||
+    parsed.password ||
+    !isAllowedDictationDownloadHost(parsed.hostname)
   ) {
     throw new HostError('DICTATION_DOWNLOAD_SOURCE', { host: parsed.hostname });
   }
@@ -213,7 +220,9 @@ export type StreamDownloadOptions = {
  * per-chunk stall detection, HTTPS redirect host allowlisting, automatic retry, and
  * multi-mirror fallback before atomically renaming to `<destination>`.
  */
-export async function streamDownloadFile(options: StreamDownloadOptions): Promise<{ sha256: string; bytes: number; sourceHost: string }> {
+export async function streamDownloadFile(
+  options: StreamDownloadOptions,
+): Promise<{ sha256: string; bytes: number; sourceHost: string }> {
   const {
     urls,
     destination,
@@ -239,7 +248,11 @@ export async function streamDownloadFile(options: StreamDownloadOptions): Promis
   for (let urlIndex = 0; urlIndex < urls.length; urlIndex++) {
     const candidateUrl = urls[urlIndex]!;
     const sourceHost = (() => {
-      try { return new URL(candidateUrl).hostname; } catch { return 'unknown'; }
+      try {
+        return new URL(candidateUrl).hostname;
+      } catch {
+        return 'unknown';
+      }
     })();
 
     for (let attempt = 1; attempt <= maxAttemptsPerUrl; attempt++) {
@@ -253,7 +266,12 @@ export async function streamDownloadFile(options: StreamDownloadOptions): Promis
 
       try {
         await rm(partialPath, { force: true }).catch(() => {});
-        const { response } = await fetchFollowingSafeRedirects(candidateUrl, fetchRuntime, guard.signal, allowCustomHosts);
+        const { response } = await fetchFollowingSafeRedirects(
+          candidateUrl,
+          fetchRuntime,
+          guard.signal,
+          allowCustomHosts,
+        );
         if (!response.ok || !response.body) {
           await response.body?.cancel().catch(() => {});
           const status = response.status;
@@ -270,9 +288,8 @@ export async function streamDownloadFile(options: StreamDownloadOptions): Promis
         }
 
         const contentLengthHeader = response.headers.get('content-length');
-        const declaredBytes = contentLengthHeader && /^\d+$/.test(contentLengthHeader.trim())
-          ? Number(contentLengthHeader.trim())
-          : 0;
+        const declaredBytes =
+          contentLengthHeader && /^\d+$/.test(contentLengthHeader.trim()) ? Number(contentLengthHeader.trim()) : 0;
         if (expectedBytes > 0 && declaredBytes > 0 && declaredBytes !== expectedBytes) {
           await response.body.cancel().catch(() => {});
           throw new HostError('DICTATION_ASSET_CORRUPT', {
@@ -445,7 +462,10 @@ export async function extractVerifiedTarBz2(params: {
     throw new HostError('DICTATION_EXTRACT_FAILED', { stage: 'extracting', detail: 'archive-list-failed' });
   }
 
-  const lines = verboseListing.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  const lines = verboseListing
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
   if (lines.length === 0 || lines.length > MAX_TAR_ENTRIES) {
     throw new HostError('DICTATION_EXTRACT_FAILED', { stage: 'extracting', detail: 'archive-entry-limit' });
   }
@@ -457,7 +477,10 @@ export async function extractVerifiedTarBz2(params: {
     const modeChar = line[0];
     // Allow only regular files ('-') and directories ('d'). Reject symlinks, hardlinks, FIFOs, devices.
     if (modeChar !== '-' && modeChar !== 'd') {
-      throw new HostError('DICTATION_EXTRACT_FAILED', { stage: 'extracting', detail: `disallowed-entry-type:${modeChar}` });
+      throw new HostError('DICTATION_EXTRACT_FAILED', {
+        stage: 'extracting',
+        detail: `disallowed-entry-type:${modeChar}`,
+      });
     }
     // BSD tar `-tvjf` format: mode links user group size mon day time/year path...
     const match = /^[-d]\S+\s+\d+\s+\S+\s+\S+\s+(\d+)\s+\S+\s+\S+\s+\S+\s+(.+)$/.exec(line);
@@ -474,7 +497,10 @@ export async function extractVerifiedTarBz2(params: {
       throw new HostError('DICTATION_EXTRACT_FAILED', { stage: 'extracting', detail: 'path-traversal' });
     }
     if (asset.rootPrefix && segments[0] !== asset.rootPrefix) {
-      throw new HostError('DICTATION_EXTRACT_FAILED', { stage: 'extracting', detail: `unexpected-root:${segments[0]}` });
+      throw new HostError('DICTATION_EXTRACT_FAILED', {
+        stage: 'extracting',
+        detail: `unexpected-root:${segments[0]}`,
+      });
     }
     totalBytes += Number.isFinite(entrySize) ? entrySize : 0;
     if (totalBytes > asset.expandedLimit) {
@@ -544,7 +570,11 @@ export async function extractVerifiedTarBz2(params: {
 /**
  * Verifies that the extracted `sherpa-onnx-offline` binary launches cleanly and resolves its `@rpath` dylibs.
  */
-export async function verifyRuntimeExecutable(runtimeBin: string, runtimeLibDir: string, signal?: AbortSignal): Promise<void> {
+export async function verifyRuntimeExecutable(
+  runtimeBin: string,
+  runtimeLibDir: string,
+  signal?: AbortSignal,
+): Promise<void> {
   if (!existsSync(runtimeBin)) {
     throw new HostError('DICTATION_EXTRACT_FAILED', { stage: 'verifying', detail: 'binary-missing' });
   }

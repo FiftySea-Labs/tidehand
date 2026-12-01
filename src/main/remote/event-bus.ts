@@ -126,11 +126,7 @@ export function createRemoteEventBus(options?: RemoteEventBusOptions) {
     });
   }
 
-  function registerSink(
-    deviceId: string,
-    sink: RemoteEventSink,
-    transportMode?: 'lan' | 'overlay' | 'relay',
-  ): void {
+  function registerSink(deviceId: string, sink: RemoteEventSink, transportMode?: 'lan' | 'overlay' | 'relay'): void {
     getOrCreate(deviceId, sink, transportMode);
   }
 
@@ -318,7 +314,10 @@ export function createRemoteEventBus(options?: RemoteEventBusOptions) {
     const topic = `bot:${botId}:sessions` as RemoteTopic;
     const session =
       sessionId && options?.store
-        ? options.store.get<Item & { ownerPrincipalId?: string; visibility?: 'private' | 'shared' }>('bot_sessions', sessionId)
+        ? options.store.get<Item & { ownerPrincipalId?: string; visibility?: 'private' | 'shared' }>(
+            'bot_sessions',
+            sessionId,
+          )
         : undefined;
 
     for (const [deviceId, state] of devices.entries()) {
@@ -358,7 +357,10 @@ export function createRemoteEventBus(options?: RemoteEventBusOptions) {
     const groupChat = options?.store?.get<Item & { memberBotIds?: string[] }>('group_chats', groupChatId);
     const session =
       groupSessionId && options?.store
-        ? options.store.get<Item & { ownerPrincipalId?: string; visibility?: 'private' | 'shared' }>('group_sessions', groupSessionId)
+        ? options.store.get<Item & { ownerPrincipalId?: string; visibility?: 'private' | 'shared' }>(
+            'group_sessions',
+            groupSessionId,
+          )
         : undefined;
 
     for (const [deviceId, state] of devices.entries()) {
@@ -367,7 +369,8 @@ export function createRemoteEventBus(options?: RemoteEventBusOptions) {
       if (policy && !isOwnerPolicy(policy)) {
         const groupMode = getGroupGrantMode(policy, groupChatId);
         if (!isGroupReadable(groupMode)) continue;
-        if (groupChat && filterAuthorizedGroupMembers(policy, groupChat.memberBotIds ?? [], false).length === 0) continue;
+        if (groupChat && filterAuthorizedGroupMembers(policy, groupChat.memberBotIds ?? [], false).length === 0)
+          continue;
         if (session && !canAccessGroupSession(policy, groupMode, session)) continue;
       }
       let bucket = state.sessionCoalesce.get(topic);

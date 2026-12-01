@@ -25,29 +25,51 @@ function assetFor(bytes: Uint8Array): RuntimeAsset {
   };
 }
 
-test('runtime loading checks each redirect and discards bytes that do not match the lock', async t => {
+test('runtime loading checks each redirect and discards bytes that do not match the lock', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'tidehand-download-test-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const file = join(dir, 'runtime.tar.gz');
   const asset = assetFor(new Uint8Array([1, 2, 3]));
   const signal = new AbortController().signal;
-  await assert.rejects(downloadRuntime(asset, file, async () => Response.redirect('https://localhost/asset'),
-    signal, () => {}), { code: 'MODEL_RUNTIME_DOWNLOAD_SOURCE' });
-  await assert.rejects(downloadRuntime(asset, file, async () => new Response(new Uint8Array([3, 2, 1])),
-    signal, () => {}), { code: 'MODEL_RUNTIME_VERIFICATION_FAILED' });
+  await assert.rejects(
+    downloadRuntime(
+      asset,
+      file,
+      async () => Response.redirect('https://localhost/asset'),
+      signal,
+      () => {},
+    ),
+    { code: 'MODEL_RUNTIME_DOWNLOAD_SOURCE' },
+  );
+  await assert.rejects(
+    downloadRuntime(
+      asset,
+      file,
+      async () => new Response(new Uint8Array([3, 2, 1])),
+      signal,
+      () => {},
+    ),
+    { code: 'MODEL_RUNTIME_VERIFICATION_FAILED' },
+  );
   await assert.rejects(readFile(file), { code: 'ENOENT' });
   const attempts: string[] = [];
-  await downloadRuntime(asset, file, async url => {
-    attempts.push(url);
-    if (attempts.length === 1) return new Response(null, { status: 503 });
-    if (attempts.length === 2) return Response.redirect('https://release-assets.githubusercontent.com/asset');
-    return new Response(new Uint8Array([1, 2, 3]));
-  }, signal, () => {});
+  await downloadRuntime(
+    asset,
+    file,
+    async (url) => {
+      attempts.push(url);
+      if (attempts.length === 1) return new Response(null, { status: 503 });
+      if (attempts.length === 2) return Response.redirect('https://release-assets.githubusercontent.com/asset');
+      return new Response(new Uint8Array([1, 2, 3]));
+    },
+    signal,
+    () => {},
+  );
   assert.equal(attempts.length, 3);
   assert.deepEqual(await readFile(file), Buffer.from([1, 2, 3]));
 });
 
-test('opencode managed runtime asset is pinned to official npm registry with SHA-256 and team ID', async t => {
+test('opencode managed runtime asset is pinned to official npm registry with SHA-256 and team ID', async (t) => {
   assert.equal(isManagedRuntime('opencode'), true);
   const spec = darwinArm64Assets.opencode;
   assert.equal(new URL(spec.url).hostname, 'registry.npmjs.org');
@@ -64,11 +86,17 @@ test('opencode managed runtime asset is pinned to official npm registry with SHA
     ...assetFor(bytes),
     url: 'https://registry.npmjs.org/@opencode/cli-darwin-arm64/-/cli-darwin-arm64-2.2.5.tgz',
   };
-  await downloadRuntime(npmAsset, file, async () => new Response(bytes), new AbortController().signal, () => {});
+  await downloadRuntime(
+    npmAsset,
+    file,
+    async () => new Response(bytes),
+    new AbortController().signal,
+    () => {},
+  );
   assert.deepEqual(await readFile(file), Buffer.from(bytes));
 });
 
-test('runtime extraction rejects archives with links before writing anything', async t => {
+test('runtime extraction rejects archives with links before writing anything', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'tidehand-archive-test-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   await mkdir(join(dir, 'pi'));
@@ -79,12 +107,13 @@ test('runtime extraction rejects archives with links before writing anything', a
   const bytes = await readFile(file);
   const destination = join(dir, 'out');
   await mkdir(destination);
-  await assert.rejects(unpackRuntime(file, destination, assetFor(bytes), new AbortController().signal),
-    { code: 'MODEL_RUNTIME_VERIFICATION_FAILED' });
+  await assert.rejects(unpackRuntime(file, destination, assetFor(bytes), new AbortController().signal), {
+    code: 'MODEL_RUNTIME_VERIFICATION_FAILED',
+  });
   await assert.rejects(readFile(join(destination, 'pi', 'pi')), { code: 'ENOENT' });
 });
 
-test('runtime installation serializes callers and leaves the previous version usable after failed activation', async t => {
+test('runtime installation serializes callers and leaves the previous version usable after failed activation', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'tidehand-install-test-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   await mkdir(join(dir, 'pi'));
@@ -98,14 +127,25 @@ test('runtime installation serializes callers and leaves the previous version us
   const fetchAsset = async () => new Response(bytes);
   let downloads = 0;
   let entered!: () => void;
-  const ready = new Promise<void>(resolve => { entered = resolve; });
+  const ready = new Promise<void>((resolve) => {
+    entered = resolve;
+  });
   const first = withInstallLock(root, signal, async () => {
     entered();
-    const installed = await installRuntime(root, asset, async () => { downloads++; return fetchAsset(); },
-      signal, () => {}, async file => {
+    const installed = await installRuntime(
+      root,
+      asset,
+      async () => {
+        downloads++;
+        return fetchAsset();
+      },
+      signal,
+      () => {},
+      async (file) => {
         await delay(50);
         assert.equal(await readFile(file, 'utf8'), 'fixture');
-      });
+      },
+    );
     assert.equal(await readFile(installed, 'utf8'), 'fixture');
   });
   await ready;
@@ -115,8 +155,21 @@ test('runtime installation serializes callers and leaves the previous version us
   await Promise.all([first, next]);
   assert.equal(downloads, 1);
   const upgrade = { ...asset, version: '1.1.0' };
-  await assert.rejects(withInstallLock(root, signal, () => installRuntime(root, upgrade, fetchAsset, signal,
-    () => {}, async () => { throw new Error('incompatible handshake'); })), /incompatible handshake/u);
+  await assert.rejects(
+    withInstallLock(root, signal, () =>
+      installRuntime(
+        root,
+        upgrade,
+        fetchAsset,
+        signal,
+        () => {},
+        async () => {
+          throw new Error('incompatible handshake');
+        },
+      ),
+    ),
+    /incompatible handshake/u,
+  );
   await assert.rejects(readFile(join(runtimeDirectory(root, upgrade), asset.entry)), { code: 'ENOENT' });
   assert.equal(await readFile(join(runtimeDirectory(root, asset), asset.entry), 'utf8'), 'fixture');
 });

@@ -59,9 +59,7 @@ export interface ConnectPairedHostOptions {
 /**
  * Mobile thin wrapper over `@tidehand/remote-client` Happy Eyeballs + M05 E2EE handshake (M02 / M05 / M19).
  */
-export async function connectPairedHost(
-  options: ConnectPairedHostOptions,
-): Promise<ConnectedHostSession> {
+export async function connectPairedHost(options: ConnectPairedHostOptions): Promise<ConnectedHostSession> {
   return connectSharedPairedHost({
     crypto: mobileCryptoProvider,
     compression: portableCompressionProvider,

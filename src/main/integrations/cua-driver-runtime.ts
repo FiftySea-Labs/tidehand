@@ -61,7 +61,10 @@ const READY_POLL_MS = 120;
 const MCP_FRAME_LIMIT_BYTES = 16 * 1024 * 1024;
 const MCP_SUPPORTED_VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
 
-export function resolveCuaSocketPath(profileRoot: string, socketParentDir = tmpdir()): { directory: string; socketPath: string } {
+export function resolveCuaSocketPath(
+  profileRoot: string,
+  socketParentDir = tmpdir(),
+): { directory: string; socketPath: string } {
   const hash = createHash('sha256').update(profileRoot).digest('hex').slice(0, 12);
   const directory = join(socketParentDir, `th-cua-${hash}`);
   const socketPath = join(directory, 'driver.sock');
@@ -76,7 +79,11 @@ function sha256File(filePath: string): string {
   return createHash('sha256').update(readFileSync(filePath)).digest('hex');
 }
 
-async function unpackCuaDriverArchive(archivePath: string, destinationDir: string, expandedLimit: number): Promise<string> {
+async function unpackCuaDriverArchive(
+  archivePath: string,
+  destinationDir: string,
+  expandedLimit: number,
+): Promise<string> {
   let total = 0;
   let invalid = false;
   let driverEntry: string | undefined;
@@ -89,12 +96,12 @@ async function unpackCuaDriverArchive(archivePath: string, destinationDir: strin
       const segments = normalized.split('/');
       total += entry.size;
       if (
-        !normalized
-        || normalized.length > 480
-        || /[\u0000-\u001f\u007f\\]/u.test(normalized)
-        || segments.some((part) => !part || part === '.' || part === '..')
-        || (entry.type !== 'File' && entry.type !== 'Directory')
-        || total > expandedLimit
+        !normalized ||
+        normalized.length > 480 ||
+        /[\u0000-\u001f\u007f\\]/u.test(normalized) ||
+        segments.some((part) => !part || part === '.' || part === '..') ||
+        (entry.type !== 'File' && entry.type !== 'Directory') ||
+        total > expandedLimit
       ) {
         invalid = true;
         return;
@@ -126,7 +133,11 @@ function probeSocket(socketPath: string): Promise<boolean> {
   });
 }
 
-async function waitForSocketReady(socketPath: string, isAlive: () => boolean, timeoutMs = READY_TIMEOUT_MS): Promise<void> {
+async function waitForSocketReady(
+  socketPath: string,
+  isAlive: () => boolean,
+  timeoutMs = READY_TIMEOUT_MS,
+): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     if (!isAlive()) throw new HostError('COMPUTER_DRIVER_START_FAILED');
@@ -137,9 +148,10 @@ async function waitForSocketReady(socketPath: string, isAlive: () => boolean, ti
 }
 
 function parseDriverPermissionResult(result: Data): CuaPermissionsState | undefined {
-  const structured = (result.structuredContent && typeof result.structuredContent === 'object' && !Array.isArray(result.structuredContent))
-    ? result.structuredContent as Data
-    : undefined;
+  const structured =
+    result.structuredContent && typeof result.structuredContent === 'object' && !Array.isArray(result.structuredContent)
+      ? (result.structuredContent as Data)
+      : undefined;
   let source: Data | undefined = structured;
   if (!source && Array.isArray(result.content)) {
     for (const part of result.content) {
@@ -231,15 +243,16 @@ export class CuaDriverRuntime {
 
   snapshot(): CuaDriverSnapshot {
     const resolved = this.resolveBinary();
-    const effectiveStatus: CuaDriverStatus = this.status === 'downloading'
-      ? 'downloading'
-      : this.daemon && this.daemon.exitCode === null && this.mcp
-        ? 'running'
-        : this.status === 'starting' || this.status === 'error'
-          ? this.status
-          : resolved
-            ? 'installed'
-            : 'not_installed';
+    const effectiveStatus: CuaDriverStatus =
+      this.status === 'downloading'
+        ? 'downloading'
+        : this.daemon && this.daemon.exitCode === null && this.mcp
+          ? 'running'
+          : this.status === 'starting' || this.status === 'error'
+            ? this.status
+            : resolved
+              ? 'installed'
+              : 'not_installed';
     return {
       status: effectiveStatus,
       repository: this.pinned?.repository ?? 'https://github.com/trycua/cua',
@@ -444,11 +457,15 @@ export class CuaDriverRuntime {
       );
       this.mcp = conn;
 
-      const hello = await conn.request('initialize', {
-        protocolVersion: MCP_SUPPORTED_VERSIONS[0],
-        clientInfo: { name: 'tidehand-computer-use', version: '0.1' },
-        capabilities: {},
-      }, 10_000);
+      const hello = await conn.request(
+        'initialize',
+        {
+          protocolVersion: MCP_SUPPORTED_VERSIONS[0],
+          clientInfo: { name: 'tidehand-computer-use', version: '0.1' },
+          capabilities: {},
+        },
+        10_000,
+      );
       if (typeof hello.protocolVersion !== 'string') {
         throw new HostError('COMPUTER_DRIVER_START_FAILED');
       }
@@ -464,12 +481,16 @@ export class CuaDriverRuntime {
           const entry = item as Data;
           const rawName = typeof entry.name === 'string' ? entry.name.trim() : '';
           if (!rawName) continue;
-          const safe = rawName.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+          const safe = rawName
+            .toLowerCase()
+            .replace(/[^a-z0-9]+/g, '_')
+            .replace(/^_+|_+$/g, '');
           if (!safe) continue;
           const qualifiedName = `cua_${safe}`;
-          const inputSchema = entry.inputSchema && typeof entry.inputSchema === 'object' && !Array.isArray(entry.inputSchema)
-            ? entry.inputSchema as Data
-            : { type: 'object', properties: {} };
+          const inputSchema =
+            entry.inputSchema && typeof entry.inputSchema === 'object' && !Array.isArray(entry.inputSchema)
+              ? (entry.inputSchema as Data)
+              : { type: 'object', properties: {} };
           discovered.push({
             rawName,
             qualifiedName,
@@ -542,19 +563,32 @@ export class CuaDriverRuntime {
         try {
           process.kill(-proc.pid, 'SIGTERM');
         } catch {
-          try { proc.kill('SIGTERM'); } catch { /* ignore */ }
+          try {
+            proc.kill('SIGTERM');
+          } catch {
+            /* ignore */
+          }
         }
         await new Promise<void>((resolve) => {
           const timer = setTimeout(() => {
             if (proc.exitCode === null && proc.pid) {
-              try { process.kill(-proc.pid, 'SIGKILL'); } catch {
-                try { proc.kill('SIGKILL'); } catch { /* ignore */ }
+              try {
+                process.kill(-proc.pid, 'SIGKILL');
+              } catch {
+                try {
+                  proc.kill('SIGKILL');
+                } catch {
+                  /* ignore */
+                }
               }
             }
             resolve();
           }, 1_000);
           timer.unref();
-          proc.once('exit', () => { clearTimeout(timer); resolve(); });
+          proc.once('exit', () => {
+            clearTimeout(timer);
+            resolve();
+          });
         });
       }
       proc.unref();

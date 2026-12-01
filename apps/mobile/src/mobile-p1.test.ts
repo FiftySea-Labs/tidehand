@@ -2,10 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { WorkspaceFrameCache } from '@tidehand/remote-protocol';
 import { createMobileHostManager } from './features/security/hostManager';
-import {
-  consumePendingHostSwitchId,
-  interceptIncomingDeepLink,
-} from './transport/pairIntentStore';
+import { consumePendingHostSwitchId, interceptIncomingDeepLink } from './transport/pairIntentStore';
 
 function createMemorySecrets() {
   const map = new Map<string, string>();

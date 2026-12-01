@@ -143,7 +143,11 @@ export class RemoteRpcClient {
     // Only send wire-level ACKs to legacy peers or when explicitly requested on a frame.
     if (!this.peerNoRedundantAck || packet.ackRequired === true) {
       const ackPacket: WirePacket = { kind: 'ack', ackSeq: decrypted.seq, lane: decrypted.lane };
-      this.scheduler.enqueue({ id: `ack:${decrypted.lane}:${decrypted.seq}`, lane: 'control', data: JSON.stringify(ackPacket) });
+      this.scheduler.enqueue({
+        id: `ack:${decrypted.lane}:${decrypted.seq}`,
+        lane: 'control',
+        data: JSON.stringify(ackPacket),
+      });
     }
 
     if (msg.kind === 'session.ready') {
@@ -260,7 +264,11 @@ export class RemoteRpcClient {
     });
   }
 
-  async invoke<T = unknown>(action: string, input: Record<string, unknown> = {}, timeoutOverrideMs?: number): Promise<T> {
+  async invoke<T = unknown>(
+    action: string,
+    input: Record<string, unknown> = {},
+    timeoutOverrideMs?: number,
+  ): Promise<T> {
     if (this.closed) throw new RemoteProtocolError('TRANSPORT_CLOSED');
     const id = `rpc-${this.nextId++}`;
     const timeoutMs = timeoutOverrideMs ?? getRemoteActionTimeoutMs(action);

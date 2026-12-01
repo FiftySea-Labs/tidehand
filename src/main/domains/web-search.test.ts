@@ -22,9 +22,15 @@ function makeTempDir(prefix: string): string {
 function memorySecrets() {
   const map = new Map<string, string>();
   return {
-    async get(id: string) { return map.get(id); },
-    async set(id: string, value: string) { map.set(id, value); },
-    async remove(id: string) { map.delete(id); },
+    async get(id: string) {
+      return map.get(id);
+    },
+    async set(id: string, value: string) {
+      map.set(id, value);
+    },
+    async remove(id: string) {
+      map.delete(id);
+    },
   };
 }
 
@@ -55,16 +61,18 @@ describe('Net Guard & SSRF Defense', () => {
     ]) {
       await assert.rejects(
         () => assertPublicUrl(blocked, { lookupImpl: publicLookup }),
-        (err: unknown) => err instanceof HostError && (err.code === 'WEB_SSRF_BLOCKED' || err.code === 'WEB_URL_BLOCKED'),
+        (err: unknown) =>
+          err instanceof HostError && (err.code === 'WEB_SSRF_BLOCKED' || err.code === 'WEB_URL_BLOCKED'),
         `Expected ${blocked} to be blocked`,
       );
     }
 
     // DNS rebinding to private IP must be blocked.
     await assert.rejects(
-      () => assertPublicUrl('https://rebind.example.com/', {
-        lookupImpl: async () => [{ address: '127.0.0.1', family: 4 }],
-      }),
+      () =>
+        assertPublicUrl('https://rebind.example.com/', {
+          lookupImpl: async () => [{ address: '127.0.0.1', family: 4 }],
+        }),
       { code: 'WEB_SSRF_BLOCKED' },
     );
 
@@ -105,10 +113,11 @@ describe('Web Fetch Tool', () => {
       new AbortController().signal,
       {
         lookupImpl: publicLookup,
-        fetchImpl: async () => new Response(html, {
-          status: 200,
-          headers: { 'content-type': 'text/html; charset=utf-8' },
-        }),
+        fetchImpl: async () =>
+          new Response(html, {
+            status: 200,
+            headers: { 'content-type': 'text/html; charset=utf-8' },
+          }),
       },
     );
     assert.equal(res.title, 'TideHand & Docs');
@@ -117,17 +126,15 @@ describe('Web Fetch Tool', () => {
 
     // Cross-hop redirect to private IP must be blocked.
     await assert.rejects(
-      () => executeWebFetch(
-        { url: 'https://example.com/redirect' },
-        new AbortController().signal,
-        {
+      () =>
+        executeWebFetch({ url: 'https://example.com/redirect' }, new AbortController().signal, {
           lookupImpl: publicLookup,
-          fetchImpl: async () => new Response(null, {
-            status: 302,
-            headers: { location: 'http://169.254.169.254/latest/meta-data/' },
-          }),
-        },
-      ),
+          fetchImpl: async () =>
+            new Response(null, {
+              status: 302,
+              headers: { location: 'http://169.254.169.254/latest/meta-data/' },
+            }),
+        }),
       { code: 'WEB_SSRF_BLOCKED' },
     );
   });
@@ -168,9 +175,12 @@ describe('Unified Web Search Service', () => {
           seenUrls.push(url);
           if (url.startsWith('https://api.deepseek.com/v1/tools/search')) {
             if (deepSeekStatus !== 200) return new Response('not enabled', { status: deepSeekStatus });
-            return new Response(JSON.stringify({
-              results: [{ title: 'DeepSeek News', url: 'https://deepseek.com/news', snippet: 'Latest release info' }],
-            }), { status: 200, headers: { 'content-type': 'application/json' } });
+            return new Response(
+              JSON.stringify({
+                results: [{ title: 'DeepSeek News', url: 'https://deepseek.com/news', snippet: 'Latest release info' }],
+              }),
+              { status: 200, headers: { 'content-type': 'application/json' } },
+            );
           }
           if (url === 'https://mcp.exa.ai/mcp') {
             if (exaStatus !== 200) return new Response('rate limited', { status: exaStatus });
@@ -179,7 +189,12 @@ describe('Unified Web Search Service', () => {
                 jsonrpc: '2.0',
                 id: 1,
                 result: {
-                  content: [{ type: 'text', text: 'Title: Exa Hit\nURL: https://exa.ai/blog\nPublished: 2026-11-29\nHighlights:\nFresh search snippet' }],
+                  content: [
+                    {
+                      type: 'text',
+                      text: 'Title: Exa Hit\nURL: https://exa.ai/blog\nPublished: 2026-11-29\nHighlights:\nFresh search snippet',
+                    },
+                  ],
                 },
               })}\n\n`,
               { status: 200, headers: { 'content-type': 'text/event-stream' } },
@@ -250,19 +265,22 @@ describe('Unified Web Search Service', () => {
             if (tavilyStatus !== 200) return new Response('bad key', { status: tavilyStatus });
             const parsed = JSON.parse(String(init?.body ?? '{}')) as Data;
             assert.equal(parsed.api_key, 'tvly-secret-123');
-            return new Response(JSON.stringify({
-              answer: 'Sunny 24C',
-              results: [{ title: 'Weather', url: 'https://weather.example.com', content: 'Clear skies' }],
-            }), { status: 200, headers: { 'content-type': 'application/json' } });
+            return new Response(
+              JSON.stringify({
+                answer: 'Sunny 24C',
+                results: [{ title: 'Weather', url: 'https://weather.example.com', content: 'Clear skies' }],
+              }),
+              { status: 200, headers: { 'content-type': 'application/json' } },
+            );
           }
           throw new Error(`Unexpected fallback fetch to ${url}`);
         },
       });
 
-      const saved = await ws.handlers['webSearch.saveSettings']({
+      const saved = (await ws.handlers['webSearch.saveSettings']({
         provider: 'tavily',
         apiKey: 'tvly-secret-123',
-      }) as Data;
+      })) as Data;
       assert.equal(saved.provider, 'tavily');
       assert.equal(saved.hasApiKey, true);
       assert.equal(JSON.stringify(saved).includes('tvly-secret-123'), false);
@@ -273,10 +291,9 @@ describe('Unified Web Search Service', () => {
 
       // Explicit BYO failure must throw WEB_SEARCH_AUTH_FAILED and NOT fall back to Exa/Codex.
       tavilyStatus = 401;
-      await assert.rejects(
-        () => ws.executeTool({ query: 'weather today' }, new AbortController().signal),
-        { code: 'WEB_SEARCH_AUTH_FAILED' },
-      );
+      await assert.rejects(() => ws.executeTool({ query: 'weather today' }, new AbortController().signal), {
+        code: 'WEB_SEARCH_AUTH_FAILED',
+      });
     } finally {
       store.close();
       rmSync(dir, { recursive: true, force: true });
@@ -308,8 +325,8 @@ describe('Foundational Web Search Integration Across Runtimes & Pi DeepSeek', ()
       const botRun = runtime.runs.get(sent.runId)!;
       const botPrepared = await domains.prepare(botRun);
       assert.equal(botPrepared.metadata?.allowWebSearch, true);
-      assert.ok((botPrepared.tools ?? []).some(t => t.name === 'web_search'));
-      assert.ok((botPrepared.metadata?.deferredToolNames as string[] ?? []).includes('web_fetch'));
+      assert.ok((botPrepared.tools ?? []).some((t) => t.name === 'web_search'));
+      assert.ok(((botPrepared.metadata?.deferredToolNames as string[]) ?? []).includes('web_fetch'));
 
       // 2. DeepSeek Pi connection supports tools even when legacy catalog row has tools: false.
       const dsConn: Connection = {
@@ -385,12 +402,17 @@ describe('Foundational Web Search Integration Across Runtimes & Pi DeepSeek', ()
         callTool: async () => ({}),
       });
 
-      await dispatch(store, secrets, runtimes, makeExec({ kind: 'direct', connectionId: dsConn.id, modelId: dsModel.modelId }));
+      await dispatch(
+        store,
+        secrets,
+        runtimes,
+        makeExec({ kind: 'direct', connectionId: dsConn.id, modelId: dsModel.modelId }),
+      );
       const piCall = capturedInputs.at(-1)!;
       assert.equal(piCall.kind, 'pi');
       assert.equal(piCall.input.allowWebSearch, true);
-      assert.ok(piCall.input.tools.some(t => t.name === 'web_search'));
-      assert.ok(piCall.input.tools.some(t => t.name === 'tool_call'));
+      assert.ok(piCall.input.tools.some((t) => t.name === 'web_search'));
+      assert.ok(piCall.input.tools.some((t) => t.name === 'tool_call'));
 
       // 4. Dispatch to Codex (native search runtime) in auto mode strips duplicate web_search but keeps web_fetch.
       const codexConn: Connection = {
@@ -422,20 +444,34 @@ describe('Foundational Web Search Integration Across Runtimes & Pi DeepSeek', ()
       store.put(TABLE.connection, codexConn);
       store.put(TABLE.model, codexModel);
 
-      await dispatch(store, secrets, runtimes, makeExec({ kind: 'direct', connectionId: codexConn.id, modelId: codexModel.modelId }));
+      await dispatch(
+        store,
+        secrets,
+        runtimes,
+        makeExec({ kind: 'direct', connectionId: codexConn.id, modelId: codexModel.modelId }),
+      );
       const codexCall = capturedInputs.at(-1)!;
       assert.equal(codexCall.kind, 'codex');
       assert.equal(codexCall.input.allowWebSearch, true);
-      assert.equal(codexCall.input.tools.some(t => t.name === 'web_search'), false);
-      assert.ok(codexCall.input.tools.some(t => t.name === 'tool_call'));
+      assert.equal(
+        codexCall.input.tools.some((t) => t.name === 'web_search'),
+        false,
+      );
+      assert.ok(codexCall.input.tools.some((t) => t.name === 'tool_call'));
 
       // 5. Native API tool descriptors resolve for official OpenAI Responses and Anthropic Messages.
       assert.deepEqual(
-        resolveNativeApiWebSearchTool({ ...dsConn, presetId: 'openai-api', baseUrl: 'https://api.openai.com/v1' }, 'openai-responses'),
+        resolveNativeApiWebSearchTool(
+          { ...dsConn, presetId: 'openai-api', baseUrl: 'https://api.openai.com/v1' },
+          'openai-responses',
+        ),
         { type: 'web_search' },
       );
       assert.deepEqual(
-        resolveNativeApiWebSearchTool({ ...dsConn, presetId: 'anthropic-api', baseUrl: 'https://api.anthropic.com' }, 'anthropic-messages'),
+        resolveNativeApiWebSearchTool(
+          { ...dsConn, presetId: 'anthropic-api', baseUrl: 'https://api.anthropic.com' },
+          'anthropic-messages',
+        ),
         { type: 'web_search_20250305', name: 'web_search', max_uses: 5 },
       );
     } finally {

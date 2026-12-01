@@ -28,7 +28,8 @@ export function hasExternalSideEffectQuestion(text: string): boolean {
   const trimmed = text.trim();
   if (!trimmed) return false;
   const tail = trimmed.slice(-600);
-  const asksUser = /[?？]/.test(tail) || /(请确认|需要您|请提供|please confirm|please provide|do you want)/iu.test(tail);
+  const asksUser =
+    /[?？]/.test(tail) || /(请确认|需要您|请提供|please confirm|please provide|do you want)/iu.test(tail);
   return asksUser && EXTERNAL_SIDE_EFFECT_RE.test(tail);
 }
 
@@ -122,7 +123,8 @@ export class PlanContinuationTracker {
         action: 'continue',
         kind: 'open_plan',
         continuationCount: this.continuations,
-        prompt: 'Continue executing the remaining unfinished steps of your plan directly until the request is complete. Only stop early if you hit a destructive action, external side effect, or missing user-only input.',
+        prompt:
+          'Continue executing the remaining unfinished steps of your plan directly until the request is complete. Only stop early if you hit a destructive action, external side effect, or missing user-only input.',
       };
     }
 
@@ -130,7 +132,8 @@ export class PlanContinuationTracker {
       action: 'continue',
       kind: 'premature_stop',
       continuationCount: this.continuations,
-      prompt: 'Do not pause to ask whether to proceed for routine steps. Continue directly until the full request is finished, and keep the final reply concise.',
+      prompt:
+        'Do not pause to ask whether to proceed for routine steps. Continue directly until the full request is finished, and keep the final reply concise.',
     };
   }
 }

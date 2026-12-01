@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 import type { MobileBotSummary } from '../features/bots/botChatStore';
 import type { MobileBotGroup, MobileGroupChat, MobileGroupSession } from '../features/groups/groupChatStore';
@@ -65,15 +65,15 @@ export function GroupCreateModal(props: {
   }, [props.visible, props.sourceBotId, props.sourceSessionId, props.bots]);
 
   const selectedBots = useMemo(
-    () =>
-      selectedIds
-        .map((id) => props.bots.find((b) => b.id === id))
-        .filter((b): b is MobileBotSummary => Boolean(b)),
+    () => selectedIds.map((id) => props.bots.find((b) => b.id === id)).filter((b): b is MobileBotSummary => Boolean(b)),
     [selectedIds, props.bots],
   );
 
   const effectiveLeadId = leadBotId && selectedIds.includes(leadBotId) ? leadBotId : (selectedIds[0] ?? '');
-  const suggestedName = selectedBots.slice(0, 3).map((b) => b.name).join(' · ');
+  const suggestedName = selectedBots
+    .slice(0, 3)
+    .map((b) => b.name)
+    .join(' · ');
   const minRequired = props.sourceBotId ? 2 : 1;
   const canSubmit = selectedIds.length >= minRequired && !submitting;
 
@@ -128,267 +128,261 @@ export function GroupCreateModal(props: {
 
   return (
     <KeyboardAwareBottomSheet visible={props.visible} onClose={props.onClose} maxHeightRatio={0.9}>
-          <View style={[styles.sheetHead, { borderBottomColor: theme.colors.border }]}>
-            <Text style={{ color: theme.colors.text, fontSize: 16, fontWeight: '700', flex: 1 }}>
-              {props.sourceBotId
-                ? props.language === 'zh-CN'
-                  ? '拉入其他 BOT 发起群聊'
-                  : 'Start group chat with this BOT'
-                : props.language === 'zh-CN'
-                  ? '新建多 BOT 群聊'
-                  : 'New multi-BOT group chat'}
-            </Text>
-            <Pressable onPress={props.onClose} hitSlop={8}>
-              <Reicon name="x" color={theme.colors.muted} size={17} />
-            </Pressable>
-          </View>
+      <View style={[styles.sheetHead, { borderBottomColor: theme.colors.border }]}>
+        <Text style={{ color: theme.colors.text, fontSize: 16, fontWeight: '700', flex: 1 }}>
+          {props.sourceBotId
+            ? props.language === 'zh-CN'
+              ? '拉入其他 BOT 发起群聊'
+              : 'Start group chat with this BOT'
+            : props.language === 'zh-CN'
+              ? '新建多 BOT 群聊'
+              : 'New multi-BOT group chat'}
+        </Text>
+        <Pressable onPress={props.onClose} hitSlop={8}>
+          <Reicon name="x" color={theme.colors.muted} size={17} />
+        </Pressable>
+      </View>
 
-          {errorText ? (
-            <View style={[styles.errorBar, { backgroundColor: theme.colors.dangerBg }]}>
-              <Text style={{ color: theme.colors.dangerFg, fontSize: 12.5 }}>{errorText}</Text>
-            </View>
-          ) : null}
+      {errorText ? (
+        <View style={[styles.errorBar, { backgroundColor: theme.colors.dangerBg }]}>
+          <Text style={{ color: theme.colors.dangerFg, fontSize: 12.5 }}>{errorText}</Text>
+        </View>
+      ) : null}
 
-          <ScrollView contentContainerStyle={{ padding: 16, gap: 16 }} style={{ maxHeight: 520 }}>
-            <View style={{ gap: 6 }}>
-              <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-                {props.language === 'zh-CN' ? '群聊名称' : 'Group name'}
-              </Text>
-              <TextInput
-                maxLength={80}
-                value={name}
-                onChangeText={setName}
-                placeholder={
-                  suggestedName ||
-                  (props.language === 'zh-CN' ? '例如：架构评审群（留空自动命名）' : 'e.g. Architecture Review')
-                }
-                placeholderTextColor={theme.colors.muted}
-                style={[
-                  styles.input,
-                  { backgroundColor: theme.colors.background, borderColor: theme.colors.border, color: theme.colors.text },
-                ]}
-              />
-            </View>
+      <ScrollView contentContainerStyle={{ padding: 16, gap: 16 }} style={{ maxHeight: 520 }}>
+        <View style={{ gap: 6 }}>
+          <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
+            {props.language === 'zh-CN' ? '群聊名称' : 'Group name'}
+          </Text>
+          <TextInput
+            maxLength={80}
+            value={name}
+            onChangeText={setName}
+            placeholder={
+              suggestedName ||
+              (props.language === 'zh-CN' ? '例如：架构评审群（留空自动命名）' : 'e.g. Architecture Review')
+            }
+            placeholderTextColor={theme.colors.muted}
+            style={[
+              styles.input,
+              { backgroundColor: theme.colors.background, borderColor: theme.colors.border, color: theme.colors.text },
+            ]}
+          />
+        </View>
 
-            <View style={{ gap: 8 }}>
-              <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-                {props.language === 'zh-CN'
-                  ? `选择群成员（${selectedIds.length}/8）`
-                  : `Members (${selectedIds.length}/8)`}
-              </Text>
-              <View style={[styles.pickerList, { borderColor: theme.colors.border, backgroundColor: theme.colors.background }]}>
-                {props.bots.map((bot, idx) => {
-                  const checked = selectedIds.includes(bot.id);
-                  const locked = Boolean(props.sourceBotId && bot.id === props.sourceBotId);
-                  return (
-                    <Pressable
-                      key={bot.id}
-                      disabled={locked || (!checked && selectedIds.length >= 8)}
-                      onPress={() => toggleMember(bot.id)}
-                      style={[
-                        styles.memberRow,
-                        {
-                          backgroundColor: checked ? theme.colors.selected : 'transparent',
-                          borderTopWidth: idx === 0 ? 0 : StyleSheet.hairlineWidth,
-                          borderTopColor: theme.colors.border,
-                        },
-                      ]}
-                    >
-                      <View style={{ flex: 1 }}>
-                        <Text style={{ color: theme.colors.text, fontSize: 14.5, fontWeight: checked ? '600' : '500' }}>
-                          {bot.name}
-                        </Text>
-                        {bot.summary || bot.role ? (
-                          <Text style={{ color: theme.colors.muted, fontSize: 12 }} numberOfLines={1}>
-                            {bot.summary ?? bot.role}
-                          </Text>
-                        ) : null}
-                      </View>
-                      {checked ? (
-                        <Reicon name="check" color={theme.colors.accent} size={16} boxSize={20} />
-                      ) : null}
-                    </Pressable>
-                  );
-                })}
-              </View>
-            </View>
-
-            {selectedBots.length > 1 ? (
-              <View style={{ gap: 8 }}>
-                <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-                  {props.language === 'zh-CN' ? '主持 BOT' : 'Lead BOT'}
-                </Text>
-                <View style={styles.chipRow}>
-                  {selectedBots.map((bot) => {
-                    const active = effectiveLeadId === bot.id;
-                    return (
-                      <Pressable
-                        key={bot.id}
-                        onPress={() => setLeadBotId(bot.id)}
-                        style={[
-                          styles.chip,
-                          {
-                            backgroundColor: active ? theme.colors.selected : theme.colors.quiet,
-                            borderColor: active ? theme.colors.accent : 'transparent',
-                          },
-                        ]}
-                      >
-                        <Text
-                          style={{
-                            color: active ? theme.colors.accent : theme.colors.textSecondary,
-                            fontSize: 12.5,
-                            fontWeight: active ? '600' : '500',
-                          }}
-                        >
-                          {bot.name}
-                        </Text>
-                      </Pressable>
-                    );
-                  })}
-                </View>
-              </View>
-            ) : null}
-
-            <View style={{ gap: 8 }}>
-              <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-                {props.language === 'zh-CN' ? '未 @ 成员时的响应规则' : 'When nobody is @mentioned'}
-              </Text>
-              <View style={[styles.segTrack, { backgroundColor: theme.colors.quiet }]}>
-                {(
-                  [
-                    ['lead', props.language === 'zh-CN' ? '主持优先' : 'Lead responds'],
-                    ['mentions_only', props.language === 'zh-CN' ? '仅 @ 触发' : 'Mentions only'],
-                  ] as const
-                ).map(([mode, label]) => {
-                  const active = defaultResponder === mode;
-                  return (
-                    <Pressable
-                      key={mode}
-                      onPress={() => setDefaultResponder(mode)}
-                      style={[styles.segBtn, { backgroundColor: active ? theme.colors.surface : 'transparent' }]}
-                    >
-                      <Text
-                        style={{
-                          color: active ? theme.colors.text : theme.colors.muted,
-                          fontSize: 13,
-                          fontWeight: active ? '600' : '500',
-                        }}
-                      >
-                        {label}
+        <View style={{ gap: 8 }}>
+          <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
+            {props.language === 'zh-CN' ? `选择群成员（${selectedIds.length}/8）` : `Members (${selectedIds.length}/8)`}
+          </Text>
+          <View
+            style={[styles.pickerList, { borderColor: theme.colors.border, backgroundColor: theme.colors.background }]}
+          >
+            {props.bots.map((bot, idx) => {
+              const checked = selectedIds.includes(bot.id);
+              const locked = Boolean(props.sourceBotId && bot.id === props.sourceBotId);
+              return (
+                <Pressable
+                  key={bot.id}
+                  disabled={locked || (!checked && selectedIds.length >= 8)}
+                  onPress={() => toggleMember(bot.id)}
+                  style={[
+                    styles.memberRow,
+                    {
+                      backgroundColor: checked ? theme.colors.selected : 'transparent',
+                      borderTopWidth: idx === 0 ? 0 : StyleSheet.hairlineWidth,
+                      borderTopColor: theme.colors.border,
+                    },
+                  ]}
+                >
+                  <View style={{ flex: 1 }}>
+                    <Text style={{ color: theme.colors.text, fontSize: 14.5, fontWeight: checked ? '600' : '500' }}>
+                      {bot.name}
+                    </Text>
+                    {bot.summary || bot.role ? (
+                      <Text style={{ color: theme.colors.muted, fontSize: 12 }} numberOfLines={1}>
+                        {bot.summary ?? bot.role}
                       </Text>
-                    </Pressable>
-                  );
-                })}
-              </View>
-            </View>
+                    ) : null}
+                  </View>
+                  {checked ? <Reicon name="check" color={theme.colors.accent} size={16} boxSize={20} /> : null}
+                </Pressable>
+              );
+            })}
+          </View>
+        </View>
 
-            {props.botGroups.length > 0 ? (
-              <View style={{ gap: 8 }}>
-                <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-                  {props.language === 'zh-CN' ? '所属分组' : 'Sidebar group'}
-                </Text>
-                <View style={styles.chipRow}>
+        {selectedBots.length > 1 ? (
+          <View style={{ gap: 8 }}>
+            <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
+              {props.language === 'zh-CN' ? '主持 BOT' : 'Lead BOT'}
+            </Text>
+            <View style={styles.chipRow}>
+              {selectedBots.map((bot) => {
+                const active = effectiveLeadId === bot.id;
+                return (
                   <Pressable
-                    onPress={() => setGroupId('')}
+                    key={bot.id}
+                    onPress={() => setLeadBotId(bot.id)}
                     style={[
                       styles.chip,
                       {
-                        backgroundColor: !groupId ? theme.colors.selected : theme.colors.quiet,
-                        borderColor: !groupId ? theme.colors.accent : 'transparent',
+                        backgroundColor: active ? theme.colors.selected : theme.colors.quiet,
+                        borderColor: active ? theme.colors.accent : 'transparent',
                       },
                     ]}
                   >
-                    <Text style={{ color: !groupId ? theme.colors.accent : theme.colors.textSecondary, fontSize: 12.5 }}>
-                      {props.language === 'zh-CN' ? '未分组' : 'Ungrouped'}
+                    <Text
+                      style={{
+                        color: active ? theme.colors.accent : theme.colors.textSecondary,
+                        fontSize: 12.5,
+                        fontWeight: active ? '600' : '500',
+                      }}
+                    >
+                      {bot.name}
                     </Text>
                   </Pressable>
-                  {props.botGroups.map((grp) => {
-                    const active = groupId === grp.id;
-                    return (
-                      <Pressable
-                        key={grp.id}
-                        onPress={() => setGroupId(grp.id)}
-                        style={[
-                          styles.chip,
-                          {
-                            backgroundColor: active ? theme.colors.selected : theme.colors.quiet,
-                            borderColor: active ? theme.colors.accent : 'transparent',
-                          },
-                        ]}
-                      >
-                        <Text style={{ color: active ? theme.colors.accent : theme.colors.textSecondary, fontSize: 12.5 }}>
-                          {grp.name}
-                        </Text>
-                      </Pressable>
-                    );
-                  })}
-                </View>
-              </View>
-            ) : null}
+                );
+              })}
+            </View>
+          </View>
+        ) : null}
 
-            <View style={{ gap: 6 }}>
-              <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-                {props.language === 'zh-CN' ? '群共享说明（对 BOT 只读）' : 'Shared group notes (read-only)'}
-              </Text>
-              <TextInput
-                multiline
-                maxLength={4000}
-                value={instructions}
-                onChangeText={setInstructions}
-                placeholder={
-                  props.language === 'zh-CN'
-                    ? '可选：群目标、背景约定或输出格式…'
-                    : 'Optional shared context, goals, or output format…'
-                }
-                placeholderTextColor={theme.colors.muted}
+        <View style={{ gap: 8 }}>
+          <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
+            {props.language === 'zh-CN' ? '未 @ 成员时的响应规则' : 'When nobody is @mentioned'}
+          </Text>
+          <View style={[styles.segTrack, { backgroundColor: theme.colors.quiet }]}>
+            {(
+              [
+                ['lead', props.language === 'zh-CN' ? '主持优先' : 'Lead responds'],
+                ['mentions_only', props.language === 'zh-CN' ? '仅 @ 触发' : 'Mentions only'],
+              ] as const
+            ).map(([mode, label]) => {
+              const active = defaultResponder === mode;
+              return (
+                <Pressable
+                  key={mode}
+                  onPress={() => setDefaultResponder(mode)}
+                  style={[styles.segBtn, { backgroundColor: active ? theme.colors.surface : 'transparent' }]}
+                >
+                  <Text
+                    style={{
+                      color: active ? theme.colors.text : theme.colors.muted,
+                      fontSize: 13,
+                      fontWeight: active ? '600' : '500',
+                    }}
+                  >
+                    {label}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+        </View>
+
+        {props.botGroups.length > 0 ? (
+          <View style={{ gap: 8 }}>
+            <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
+              {props.language === 'zh-CN' ? '所属分组' : 'Sidebar group'}
+            </Text>
+            <View style={styles.chipRow}>
+              <Pressable
+                onPress={() => setGroupId('')}
                 style={[
-                  styles.input,
+                  styles.chip,
                   {
-                    minHeight: 74,
-                    textAlignVertical: 'top',
-                    backgroundColor: theme.colors.background,
-                    borderColor: theme.colors.border,
-                    color: theme.colors.text,
+                    backgroundColor: !groupId ? theme.colors.selected : theme.colors.quiet,
+                    borderColor: !groupId ? theme.colors.accent : 'transparent',
                   },
                 ]}
-              />
-            </View>
-
-            {props.sourceSessionId ? (
-              <View style={styles.switchRow}>
-                <Text style={{ color: theme.colors.textSecondary, fontSize: 13, flex: 1, lineHeight: 18 }}>
-                  {props.language === 'zh-CN'
-                    ? '带入最近 10 条对话摘要作为背景（不修改原单聊）'
-                    : 'Include summary of recent 10 messages (original chat untouched)'}
+              >
+                <Text style={{ color: !groupId ? theme.colors.accent : theme.colors.textSecondary, fontSize: 12.5 }}>
+                  {props.language === 'zh-CN' ? '未分组' : 'Ungrouped'}
                 </Text>
-                <Switch
-                  value={includeRecentSummary}
-                  onValueChange={setIncludeRecentSummary}
-                  trackColor={{ false: theme.colors.quiet, true: theme.colors.action }}
-                />
-              </View>
-            ) : null}
+              </Pressable>
+              {props.botGroups.map((grp) => {
+                const active = groupId === grp.id;
+                return (
+                  <Pressable
+                    key={grp.id}
+                    onPress={() => setGroupId(grp.id)}
+                    style={[
+                      styles.chip,
+                      {
+                        backgroundColor: active ? theme.colors.selected : theme.colors.quiet,
+                        borderColor: active ? theme.colors.accent : 'transparent',
+                      },
+                    ]}
+                  >
+                    <Text style={{ color: active ? theme.colors.accent : theme.colors.textSecondary, fontSize: 12.5 }}>
+                      {grp.name}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+          </View>
+        ) : null}
 
-            <Pressable
-              disabled={!canSubmit}
-              onPress={() => void handleSubmit()}
-              style={[
-                styles.primaryBtn,
-                {
-                  backgroundColor: theme.colors.action,
-                  opacity: canSubmit ? 1 : 0.45,
-                },
-              ]}
-            >
-              <Text style={{ color: theme.colors.onAction, fontSize: 14.5, fontWeight: '600' }}>
-                {submitting
-                  ? '…'
-                  : props.language === 'zh-CN'
-                    ? '开始群聊'
-                    : 'Start group chat'}
-              </Text>
-            </Pressable>
-          </ScrollView>
+        <View style={{ gap: 6 }}>
+          <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
+            {props.language === 'zh-CN' ? '群共享说明（对 BOT 只读）' : 'Shared group notes (read-only)'}
+          </Text>
+          <TextInput
+            multiline
+            maxLength={4000}
+            value={instructions}
+            onChangeText={setInstructions}
+            placeholder={
+              props.language === 'zh-CN'
+                ? '可选：群目标、背景约定或输出格式…'
+                : 'Optional shared context, goals, or output format…'
+            }
+            placeholderTextColor={theme.colors.muted}
+            style={[
+              styles.input,
+              {
+                minHeight: 74,
+                textAlignVertical: 'top',
+                backgroundColor: theme.colors.background,
+                borderColor: theme.colors.border,
+                color: theme.colors.text,
+              },
+            ]}
+          />
+        </View>
+
+        {props.sourceSessionId ? (
+          <View style={styles.switchRow}>
+            <Text style={{ color: theme.colors.textSecondary, fontSize: 13, flex: 1, lineHeight: 18 }}>
+              {props.language === 'zh-CN'
+                ? '带入最近 10 条对话摘要作为背景（不修改原单聊）'
+                : 'Include summary of recent 10 messages (original chat untouched)'}
+            </Text>
+            <Switch
+              value={includeRecentSummary}
+              onValueChange={setIncludeRecentSummary}
+              trackColor={{ false: theme.colors.quiet, true: theme.colors.action }}
+            />
+          </View>
+        ) : null}
+
+        <Pressable
+          disabled={!canSubmit}
+          onPress={() => void handleSubmit()}
+          style={[
+            styles.primaryBtn,
+            {
+              backgroundColor: theme.colors.action,
+              opacity: canSubmit ? 1 : 0.45,
+            },
+          ]}
+        >
+          <Text style={{ color: theme.colors.onAction, fontSize: 14.5, fontWeight: '600' }}>
+            {submitting ? '…' : props.language === 'zh-CN' ? '开始群聊' : 'Start group chat'}
+          </Text>
+        </Pressable>
+      </ScrollView>
     </KeyboardAwareBottomSheet>
   );
 }
@@ -415,11 +409,7 @@ export function GroupInspectorModal(props: {
     defaultResponder?: 'lead' | 'mentions_only';
     groupId?: string | null;
   }) => Promise<void>;
-  onUpdateMembers: (patch: {
-    addBotIds?: string[];
-    removeBotIds?: string[];
-    leadBotId?: string;
-  }) => Promise<void>;
+  onUpdateMembers: (patch: { addBotIds?: string[]; removeBotIds?: string[]; leadBotId?: string }) => Promise<void>;
   onToggleArchive: () => Promise<void>;
   onSelectSession: (sessionId: string) => void;
   onCreateSession: () => Promise<void>;
@@ -442,10 +432,7 @@ export function GroupInspectorModal(props: {
   const gc = props.groupChat;
   const botsById = useMemo(() => new Map(props.allBots.map((b) => [b.id, b])), [props.allBots]);
   const memberBots = useMemo(
-    () =>
-      (gc?.memberBotIds ?? [])
-        .map((id) => botsById.get(id))
-        .filter((b): b is MobileBotSummary => Boolean(b)),
+    () => (gc?.memberBotIds ?? []).map((id) => botsById.get(id)).filter((b): b is MobileBotSummary => Boolean(b)),
     [gc, botsById],
   );
   const availableToAdd = useMemo(
@@ -468,368 +455,384 @@ export function GroupInspectorModal(props: {
 
   return (
     <KeyboardAwareBottomSheet visible={props.visible && Boolean(gc)} onClose={props.onClose} maxHeightRatio={0.9}>
-          <View style={[styles.sheetHead, { borderBottomColor: theme.colors.border }]}>
-            <Text style={{ color: theme.colors.text, fontSize: 16, fontWeight: '700', flex: 1 }} numberOfLines={1}>
-              {gc?.name ?? ''}
-            </Text>
-            <Pressable onPress={props.onClose} hitSlop={8}>
-              <Reicon name="x" color={theme.colors.muted} size={17} />
-            </Pressable>
-          </View>
+      <View style={[styles.sheetHead, { borderBottomColor: theme.colors.border }]}>
+        <Text style={{ color: theme.colors.text, fontSize: 16, fontWeight: '700', flex: 1 }} numberOfLines={1}>
+          {gc?.name ?? ''}
+        </Text>
+        <Pressable onPress={props.onClose} hitSlop={8}>
+          <Reicon name="x" color={theme.colors.muted} size={17} />
+        </Pressable>
+      </View>
 
-          <View style={{ paddingHorizontal: 16, paddingTop: 12 }}>
-            <View style={[styles.segTrack, { backgroundColor: theme.colors.quiet }]}>
-              {(
-                [
-                  ['overview', props.language === 'zh-CN' ? '概览' : 'Overview'],
-                  ['members', props.language === 'zh-CN' ? `成员 (${memberBots.length})` : `Members (${memberBots.length})`],
-                  ['sessions', props.language === 'zh-CN' ? '会话' : 'Sessions'],
-                ] as const
-              ).map(([key, label]) => {
-                const active = tab === key;
-                return (
+      <View style={{ paddingHorizontal: 16, paddingTop: 12 }}>
+        <View style={[styles.segTrack, { backgroundColor: theme.colors.quiet }]}>
+          {(
+            [
+              ['overview', props.language === 'zh-CN' ? '概览' : 'Overview'],
+              [
+                'members',
+                props.language === 'zh-CN' ? `成员 (${memberBots.length})` : `Members (${memberBots.length})`,
+              ],
+              ['sessions', props.language === 'zh-CN' ? '会话' : 'Sessions'],
+            ] as const
+          ).map(([key, label]) => {
+            const active = tab === key;
+            return (
+              <Pressable
+                key={key}
+                onPress={() => setTab(key)}
+                style={[styles.segBtn, { backgroundColor: active ? theme.colors.surface : 'transparent' }]}
+              >
+                <Text
+                  style={{
+                    color: active ? theme.colors.text : theme.colors.muted,
+                    fontSize: 12.5,
+                    fontWeight: active ? '600' : '500',
+                  }}
+                >
+                  {label}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+      </View>
+
+      {errorText ? (
+        <View style={[styles.errorBar, { backgroundColor: theme.colors.dangerBg, marginTop: 10 }]}>
+          <Text style={{ color: theme.colors.dangerFg, fontSize: 12.5 }}>{errorText}</Text>
+        </View>
+      ) : null}
+
+      <ScrollView contentContainerStyle={{ padding: 16, gap: 14 }} style={{ maxHeight: 460 }}>
+        {gc && tab === 'overview' ? (
+          <>
+            <View style={{ gap: 6 }}>
+              <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
+                {props.language === 'zh-CN' ? '群聊名称' : 'Group name'}
+              </Text>
+              <View style={{ flexDirection: 'row', gap: 8 }}>
+                <TextInput
+                  editable={props.canManage && !gc.archived}
+                  maxLength={80}
+                  value={nameDraft}
+                  onChangeText={setNameDraft}
+                  style={[
+                    styles.input,
+                    {
+                      flex: 1,
+                      backgroundColor: theme.colors.background,
+                      borderColor: theme.colors.border,
+                      color: theme.colors.text,
+                    },
+                  ]}
+                />
+                {props.canManage && nameDraft.trim() && nameDraft.trim() !== gc.name ? (
                   <Pressable
-                    key={key}
-                    onPress={() => setTab(key)}
-                    style={[styles.segBtn, { backgroundColor: active ? theme.colors.surface : 'transparent' }]}
+                    disabled={busy}
+                    onPress={() => void run(() => props.onSavePatch({ name: nameDraft.trim() }))}
+                    style={[styles.savePill, { backgroundColor: theme.colors.action }]}
                   >
-                    <Text
-                      style={{
-                        color: active ? theme.colors.text : theme.colors.muted,
-                        fontSize: 12.5,
-                        fontWeight: active ? '600' : '500',
-                      }}
-                    >
-                      {label}
+                    <Text style={{ color: theme.colors.onAction, fontSize: 12.5, fontWeight: '600' }}>
+                      {props.language === 'zh-CN' ? '保存' : 'Save'}
                     </Text>
                   </Pressable>
-                );
-              })}
+                ) : null}
+              </View>
             </View>
-          </View>
 
-          {errorText ? (
-            <View style={[styles.errorBar, { backgroundColor: theme.colors.dangerBg, marginTop: 10 }]}>
-              <Text style={{ color: theme.colors.dangerFg, fontSize: 12.5 }}>{errorText}</Text>
-            </View>
-          ) : null}
-
-          <ScrollView contentContainerStyle={{ padding: 16, gap: 14 }} style={{ maxHeight: 460 }}>
-            {gc && tab === 'overview' ? (
-              <>
-                <View style={{ gap: 6 }}>
-                  <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-                    {props.language === 'zh-CN' ? '群聊名称' : 'Group name'}
-                  </Text>
-                  <View style={{ flexDirection: 'row', gap: 8 }}>
-                    <TextInput
-                      editable={props.canManage && !gc.archived}
-                      maxLength={80}
-                      value={nameDraft}
-                      onChangeText={setNameDraft}
-                      style={[
-                        styles.input,
-                        {
-                          flex: 1,
-                          backgroundColor: theme.colors.background,
-                          borderColor: theme.colors.border,
-                          color: theme.colors.text,
-                        },
-                      ]}
-                    />
-                    {props.canManage && nameDraft.trim() && nameDraft.trim() !== gc.name ? (
-                      <Pressable
-                        disabled={busy}
-                        onPress={() => void run(() => props.onSavePatch({ name: nameDraft.trim() }))}
-                        style={[styles.savePill, { backgroundColor: theme.colors.action }]}
+            <View style={{ gap: 6 }}>
+              <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
+                {props.language === 'zh-CN' ? '未 @ 成员时的响应' : 'Default responder'}
+              </Text>
+              <View style={[styles.segTrack, { backgroundColor: theme.colors.quiet }]}>
+                {(
+                  [
+                    ['lead', props.language === 'zh-CN' ? '主持优先' : 'Lead'],
+                    ['mentions_only', props.language === 'zh-CN' ? '仅 @ 触发' : 'Mentions only'],
+                  ] as const
+                ).map(([mode, label]) => {
+                  const active = (gc.defaultResponder === 'mentions_only' ? 'mentions_only' : 'lead') === mode;
+                  return (
+                    <Pressable
+                      key={mode}
+                      disabled={!props.canManage || gc.archived || busy}
+                      onPress={() => void run(() => props.onSavePatch({ defaultResponder: mode }))}
+                      style={[styles.segBtn, { backgroundColor: active ? theme.colors.surface : 'transparent' }]}
+                    >
+                      <Text
+                        style={{
+                          color: active ? theme.colors.text : theme.colors.muted,
+                          fontSize: 12.5,
+                          fontWeight: active ? '600' : '500',
+                        }}
                       >
-                        <Text style={{ color: theme.colors.onAction, fontSize: 12.5, fontWeight: '600' }}>
-                          {props.language === 'zh-CN' ? '保存' : 'Save'}
-                        </Text>
-                      </Pressable>
-                    ) : null}
-                  </View>
-                </View>
+                        {label}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            </View>
 
-                <View style={{ gap: 6 }}>
-                  <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-                    {props.language === 'zh-CN' ? '未 @ 成员时的响应' : 'Default responder'}
-                  </Text>
-                  <View style={[styles.segTrack, { backgroundColor: theme.colors.quiet }]}>
-                    {(
-                      [
-                        ['lead', props.language === 'zh-CN' ? '主持优先' : 'Lead'],
-                        ['mentions_only', props.language === 'zh-CN' ? '仅 @ 触发' : 'Mentions only'],
-                      ] as const
-                    ).map(([mode, label]) => {
-                      const active = (gc.defaultResponder === 'mentions_only' ? 'mentions_only' : 'lead') === mode;
-                      return (
-                        <Pressable
-                          key={mode}
-                          disabled={!props.canManage || gc.archived || busy}
-                          onPress={() => void run(() => props.onSavePatch({ defaultResponder: mode }))}
-                          style={[styles.segBtn, { backgroundColor: active ? theme.colors.surface : 'transparent' }]}
-                        >
-                          <Text
-                            style={{
-                              color: active ? theme.colors.text : theme.colors.muted,
-                              fontSize: 12.5,
-                              fontWeight: active ? '600' : '500',
-                            }}
-                          >
-                            {label}
-                          </Text>
-                        </Pressable>
-                      );
-                    })}
-                  </View>
-                </View>
-
-                {props.canManage && props.botGroups.length > 0 ? (
-                  <View style={{ gap: 6 }}>
-                    <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-                      {props.language === 'zh-CN' ? '所属分组' : 'Sidebar group'}
+            {props.canManage && props.botGroups.length > 0 ? (
+              <View style={{ gap: 6 }}>
+                <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
+                  {props.language === 'zh-CN' ? '所属分组' : 'Sidebar group'}
+                </Text>
+                <View style={styles.chipRow}>
+                  <Pressable
+                    disabled={busy || gc.archived}
+                    onPress={() => void run(() => props.onSavePatch({ groupId: null }))}
+                    style={[
+                      styles.chip,
+                      {
+                        backgroundColor: !gc.groupId ? theme.colors.selected : theme.colors.quiet,
+                        borderColor: !gc.groupId ? theme.colors.accent : 'transparent',
+                      },
+                    ]}
+                  >
+                    <Text
+                      style={{ color: !gc.groupId ? theme.colors.accent : theme.colors.textSecondary, fontSize: 12.5 }}
+                    >
+                      {props.language === 'zh-CN' ? '未分组' : 'Ungrouped'}
                     </Text>
-                    <View style={styles.chipRow}>
+                  </Pressable>
+                  {props.botGroups.map((grp) => {
+                    const active = gc.groupId === grp.id;
+                    return (
                       <Pressable
+                        key={grp.id}
                         disabled={busy || gc.archived}
-                        onPress={() => void run(() => props.onSavePatch({ groupId: null }))}
+                        onPress={() => void run(() => props.onSavePatch({ groupId: grp.id }))}
                         style={[
                           styles.chip,
                           {
-                            backgroundColor: !gc.groupId ? theme.colors.selected : theme.colors.quiet,
-                            borderColor: !gc.groupId ? theme.colors.accent : 'transparent',
-                          },
-                        ]}
-                      >
-                        <Text style={{ color: !gc.groupId ? theme.colors.accent : theme.colors.textSecondary, fontSize: 12.5 }}>
-                          {props.language === 'zh-CN' ? '未分组' : 'Ungrouped'}
-                        </Text>
-                      </Pressable>
-                      {props.botGroups.map((grp) => {
-                        const active = gc.groupId === grp.id;
-                        return (
-                          <Pressable
-                            key={grp.id}
-                            disabled={busy || gc.archived}
-                            onPress={() => void run(() => props.onSavePatch({ groupId: grp.id }))}
-                            style={[
-                              styles.chip,
-                              {
-                                backgroundColor: active ? theme.colors.selected : theme.colors.quiet,
-                                borderColor: active ? theme.colors.accent : 'transparent',
-                              },
-                            ]}
-                          >
-                            <Text style={{ color: active ? theme.colors.accent : theme.colors.textSecondary, fontSize: 12.5 }}>
-                              {grp.name}
-                            </Text>
-                          </Pressable>
-                        );
-                      })}
-                    </View>
-                  </View>
-                ) : null}
-
-                <View style={{ gap: 6 }}>
-                  <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-                    {props.language === 'zh-CN' ? '群共享说明（对 BOT 只读）' : 'Shared group notes (read-only)'}
-                  </Text>
-                  <TextInput
-                    editable={props.canManage && !gc.archived}
-                    multiline
-                    maxLength={4000}
-                    value={instructionsDraft}
-                    onChangeText={setInstructionsDraft}
-                    placeholder={props.language === 'zh-CN' ? '可选共享背景或规范…' : 'Optional shared notes…'}
-                    placeholderTextColor={theme.colors.muted}
-                    style={[
-                      styles.input,
-                      {
-                        minHeight: 74,
-                        textAlignVertical: 'top',
-                        backgroundColor: theme.colors.background,
-                        borderColor: theme.colors.border,
-                        color: theme.colors.text,
-                      },
-                    ]}
-                  />
-                  {props.canManage && !gc.archived && instructionsDraft.trim() !== (gc.instructions ?? '') ? (
-                    <Pressable
-                      disabled={busy}
-                      onPress={() => void run(() => props.onSavePatch({ instructions: instructionsDraft.trim() }))}
-                      style={[styles.primaryBtn, { backgroundColor: theme.colors.action }]}
-                    >
-                      <Text style={{ color: theme.colors.onAction, fontSize: 13.5, fontWeight: '600' }}>
-                        {props.language === 'zh-CN' ? '保存群共享说明' : 'Save shared notes'}
-                      </Text>
-                    </Pressable>
-                  ) : null}
-                </View>
-
-                {props.canManage ? (
-                  <Pressable
-                    disabled={busy}
-                    onPress={() => void run(props.onToggleArchive)}
-                    style={[styles.secondaryBtn, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]}
-                  >
-                    <Text style={{ color: gc.archived ? theme.colors.accent : theme.colors.dangerFg, fontSize: 13.5, fontWeight: '600' }}>
-                      {gc.archived
-                        ? props.language === 'zh-CN'
-                          ? '恢复群聊'
-                          : 'Restore group chat'
-                        : props.language === 'zh-CN'
-                          ? '归档群聊'
-                          : 'Archive group chat'}
-                    </Text>
-                  </Pressable>
-                ) : null}
-              </>
-            ) : null}
-
-            {gc && tab === 'members' ? (
-              <>
-                <View style={[styles.pickerList, { borderColor: theme.colors.border, backgroundColor: theme.colors.background }]}>
-                  {memberBots.map((bot, idx) => {
-                    const isLead = bot.id === gc.leadBotId;
-                    return (
-                      <View
-                        key={bot.id}
-                        style={[
-                          styles.memberRow,
-                          {
-                            borderTopWidth: idx === 0 ? 0 : StyleSheet.hairlineWidth,
-                            borderTopColor: theme.colors.border,
-                          },
-                        ]}
-                      >
-                        <View style={{ flex: 1 }}>
-                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                            <Text style={{ color: theme.colors.text, fontSize: 14.5, fontWeight: '600' }}>
-                              {bot.name}
-                            </Text>
-                            {isLead ? (
-                              <Text style={{ color: theme.colors.accent, fontSize: 11.5, fontWeight: '600' }}>
-                                {props.language === 'zh-CN' ? '主持' : 'Lead'}
-                              </Text>
-                            ) : null}
-                          </View>
-                        </View>
-                        {props.canManage && !gc.archived ? (
-                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
-                            {!isLead ? (
-                              <Pressable
-                                disabled={busy}
-                                onPress={() => void run(() => props.onUpdateMembers({ leadBotId: bot.id }))}
-                                hitSlop={6}
-                              >
-                                <Text style={{ color: theme.colors.accent, fontSize: 12, fontWeight: '600' }}>
-                                  {props.language === 'zh-CN' ? '设为主持' : 'Make lead'}
-                                </Text>
-                              </Pressable>
-                            ) : null}
-                            {memberBots.length > 1 ? (
-                              <Pressable
-                                disabled={busy}
-                                onPress={() => void run(() => props.onUpdateMembers({ removeBotIds: [bot.id] }))}
-                                hitSlop={6}
-                              >
-                                <Text style={{ color: theme.colors.dangerFg, fontSize: 12, fontWeight: '500' }}>
-                                  {props.language === 'zh-CN' ? '移除' : 'Remove'}
-                                </Text>
-                              </Pressable>
-                            ) : null}
-                          </View>
-                        ) : null}
-                      </View>
-                    );
-                  })}
-                </View>
-
-                {props.canManage && !gc.archived && availableToAdd.length > 0 && memberBots.length < 8 ? (
-                  <View style={{ gap: 8 }}>
-                    <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-                      {props.language === 'zh-CN' ? '添加 BOT 成员' : 'Add BOT member'}
-                    </Text>
-                    <View style={styles.chipRow}>
-                      {availableToAdd.map((bot) => (
-                        <Pressable
-                          key={bot.id}
-                          disabled={busy}
-                          onPress={() => void run(() => props.onUpdateMembers({ addBotIds: [bot.id] }))}
-                          style={[
-                            styles.chip,
-                            { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border },
-                          ]}
-                        >
-                          <Text style={{ color: theme.colors.text, fontSize: 12.5, fontWeight: '500' }}>
-                            + {bot.name}
-                          </Text>
-                        </Pressable>
-                      ))}
-                    </View>
-                  </View>
-                ) : null}
-              </>
-            ) : null}
-
-            {gc && tab === 'sessions' ? (
-              <>
-                {props.canCreateSession && !gc.archived ? (
-                  <Pressable
-                    disabled={busy}
-                    onPress={() =>
-                      void run(async () => {
-                        await props.onCreateSession();
-                        props.onClose();
-                      })
-                    }
-                    style={[styles.primaryBtn, { backgroundColor: theme.colors.action }]}
-                  >
-                    <Text style={{ color: theme.colors.onAction, fontSize: 14, fontWeight: '600' }}>
-                      {props.language === 'zh-CN' ? '+ 新建群聊话题' : '+ New group topic'}
-                    </Text>
-                  </Pressable>
-                ) : null}
-
-                <View style={[styles.pickerList, { borderColor: theme.colors.border, backgroundColor: theme.colors.background }]}>
-                  {props.sessions.map((sess, idx) => {
-                    const active = sess.id === props.activeSessionId;
-                    return (
-                      <Pressable
-                        key={sess.id}
-                        onPress={() => {
-                          props.onSelectSession(sess.id);
-                          props.onClose();
-                        }}
-                        style={[
-                          styles.memberRow,
-                          {
-                            backgroundColor: active ? theme.colors.selected : 'transparent',
-                            borderTopWidth: idx === 0 ? 0 : StyleSheet.hairlineWidth,
-                            borderTopColor: theme.colors.border,
+                            backgroundColor: active ? theme.colors.selected : theme.colors.quiet,
+                            borderColor: active ? theme.colors.accent : 'transparent',
                           },
                         ]}
                       >
                         <Text
-                          style={{
-                            color: theme.colors.text,
-                            fontSize: 14,
-                            fontWeight: active ? '600' : '400',
-                            flex: 1,
-                          }}
-                          numberOfLines={1}
+                          style={{ color: active ? theme.colors.accent : theme.colors.textSecondary, fontSize: 12.5 }}
                         >
-                          {sess.title || sess.id}
+                          {grp.name}
                         </Text>
-                        {active ? <Reicon name="check" color={theme.colors.accent} size={15} boxSize={18} /> : null}
                       </Pressable>
                     );
                   })}
                 </View>
-              </>
+              </View>
             ) : null}
-          </ScrollView>
+
+            <View style={{ gap: 6 }}>
+              <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
+                {props.language === 'zh-CN' ? '群共享说明（对 BOT 只读）' : 'Shared group notes (read-only)'}
+              </Text>
+              <TextInput
+                editable={props.canManage && !gc.archived}
+                multiline
+                maxLength={4000}
+                value={instructionsDraft}
+                onChangeText={setInstructionsDraft}
+                placeholder={props.language === 'zh-CN' ? '可选共享背景或规范…' : 'Optional shared notes…'}
+                placeholderTextColor={theme.colors.muted}
+                style={[
+                  styles.input,
+                  {
+                    minHeight: 74,
+                    textAlignVertical: 'top',
+                    backgroundColor: theme.colors.background,
+                    borderColor: theme.colors.border,
+                    color: theme.colors.text,
+                  },
+                ]}
+              />
+              {props.canManage && !gc.archived && instructionsDraft.trim() !== (gc.instructions ?? '') ? (
+                <Pressable
+                  disabled={busy}
+                  onPress={() => void run(() => props.onSavePatch({ instructions: instructionsDraft.trim() }))}
+                  style={[styles.primaryBtn, { backgroundColor: theme.colors.action }]}
+                >
+                  <Text style={{ color: theme.colors.onAction, fontSize: 13.5, fontWeight: '600' }}>
+                    {props.language === 'zh-CN' ? '保存群共享说明' : 'Save shared notes'}
+                  </Text>
+                </Pressable>
+              ) : null}
+            </View>
+
+            {props.canManage ? (
+              <Pressable
+                disabled={busy}
+                onPress={() => void run(props.onToggleArchive)}
+                style={[styles.secondaryBtn, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]}
+              >
+                <Text
+                  style={{
+                    color: gc.archived ? theme.colors.accent : theme.colors.dangerFg,
+                    fontSize: 13.5,
+                    fontWeight: '600',
+                  }}
+                >
+                  {gc.archived
+                    ? props.language === 'zh-CN'
+                      ? '恢复群聊'
+                      : 'Restore group chat'
+                    : props.language === 'zh-CN'
+                      ? '归档群聊'
+                      : 'Archive group chat'}
+                </Text>
+              </Pressable>
+            ) : null}
+          </>
+        ) : null}
+
+        {gc && tab === 'members' ? (
+          <>
+            <View
+              style={[
+                styles.pickerList,
+                { borderColor: theme.colors.border, backgroundColor: theme.colors.background },
+              ]}
+            >
+              {memberBots.map((bot, idx) => {
+                const isLead = bot.id === gc.leadBotId;
+                return (
+                  <View
+                    key={bot.id}
+                    style={[
+                      styles.memberRow,
+                      {
+                        borderTopWidth: idx === 0 ? 0 : StyleSheet.hairlineWidth,
+                        borderTopColor: theme.colors.border,
+                      },
+                    ]}
+                  >
+                    <View style={{ flex: 1 }}>
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                        <Text style={{ color: theme.colors.text, fontSize: 14.5, fontWeight: '600' }}>{bot.name}</Text>
+                        {isLead ? (
+                          <Text style={{ color: theme.colors.accent, fontSize: 11.5, fontWeight: '600' }}>
+                            {props.language === 'zh-CN' ? '主持' : 'Lead'}
+                          </Text>
+                        ) : null}
+                      </View>
+                    </View>
+                    {props.canManage && !gc.archived ? (
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+                        {!isLead ? (
+                          <Pressable
+                            disabled={busy}
+                            onPress={() => void run(() => props.onUpdateMembers({ leadBotId: bot.id }))}
+                            hitSlop={6}
+                          >
+                            <Text style={{ color: theme.colors.accent, fontSize: 12, fontWeight: '600' }}>
+                              {props.language === 'zh-CN' ? '设为主持' : 'Make lead'}
+                            </Text>
+                          </Pressable>
+                        ) : null}
+                        {memberBots.length > 1 ? (
+                          <Pressable
+                            disabled={busy}
+                            onPress={() => void run(() => props.onUpdateMembers({ removeBotIds: [bot.id] }))}
+                            hitSlop={6}
+                          >
+                            <Text style={{ color: theme.colors.dangerFg, fontSize: 12, fontWeight: '500' }}>
+                              {props.language === 'zh-CN' ? '移除' : 'Remove'}
+                            </Text>
+                          </Pressable>
+                        ) : null}
+                      </View>
+                    ) : null}
+                  </View>
+                );
+              })}
+            </View>
+
+            {props.canManage && !gc.archived && availableToAdd.length > 0 && memberBots.length < 8 ? (
+              <View style={{ gap: 8 }}>
+                <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
+                  {props.language === 'zh-CN' ? '添加 BOT 成员' : 'Add BOT member'}
+                </Text>
+                <View style={styles.chipRow}>
+                  {availableToAdd.map((bot) => (
+                    <Pressable
+                      key={bot.id}
+                      disabled={busy}
+                      onPress={() => void run(() => props.onUpdateMembers({ addBotIds: [bot.id] }))}
+                      style={[styles.chip, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]}
+                    >
+                      <Text style={{ color: theme.colors.text, fontSize: 12.5, fontWeight: '500' }}>+ {bot.name}</Text>
+                    </Pressable>
+                  ))}
+                </View>
+              </View>
+            ) : null}
+          </>
+        ) : null}
+
+        {gc && tab === 'sessions' ? (
+          <>
+            {props.canCreateSession && !gc.archived ? (
+              <Pressable
+                disabled={busy}
+                onPress={() =>
+                  void run(async () => {
+                    await props.onCreateSession();
+                    props.onClose();
+                  })
+                }
+                style={[styles.primaryBtn, { backgroundColor: theme.colors.action }]}
+              >
+                <Text style={{ color: theme.colors.onAction, fontSize: 14, fontWeight: '600' }}>
+                  {props.language === 'zh-CN' ? '+ 新建群聊话题' : '+ New group topic'}
+                </Text>
+              </Pressable>
+            ) : null}
+
+            <View
+              style={[
+                styles.pickerList,
+                { borderColor: theme.colors.border, backgroundColor: theme.colors.background },
+              ]}
+            >
+              {props.sessions.map((sess, idx) => {
+                const active = sess.id === props.activeSessionId;
+                return (
+                  <Pressable
+                    key={sess.id}
+                    onPress={() => {
+                      props.onSelectSession(sess.id);
+                      props.onClose();
+                    }}
+                    style={[
+                      styles.memberRow,
+                      {
+                        backgroundColor: active ? theme.colors.selected : 'transparent',
+                        borderTopWidth: idx === 0 ? 0 : StyleSheet.hairlineWidth,
+                        borderTopColor: theme.colors.border,
+                      },
+                    ]}
+                  >
+                    <Text
+                      style={{
+                        color: theme.colors.text,
+                        fontSize: 14,
+                        fontWeight: active ? '600' : '400',
+                        flex: 1,
+                      }}
+                      numberOfLines={1}
+                    >
+                      {sess.title || sess.id}
+                    </Text>
+                    {active ? <Reicon name="check" color={theme.colors.accent} size={15} boxSize={18} /> : null}
+                  </Pressable>
+                );
+              })}
+            </View>
+          </>
+        ) : null}
+      </ScrollView>
     </KeyboardAwareBottomSheet>
   );
 }

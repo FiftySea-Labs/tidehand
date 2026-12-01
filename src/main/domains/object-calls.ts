@@ -1,5 +1,14 @@
 import { z } from 'zod';
-import { HostError, type Data, type Execution, type Item, type ObjectRef, type Runs, type Store, type ToolDefinition } from '../../shared/host';
+import {
+  HostError,
+  type Data,
+  type Execution,
+  type Item,
+  type ObjectRef,
+  type Runs,
+  type Store,
+  type ToolDefinition,
+} from '../../shared/host';
 import {
   getBotGrantMode,
   getFlowGrantMode,
@@ -16,8 +25,17 @@ import type { Bot, Bots } from './bots';
 import { recordFlowStep, type Flow, type Flows } from './flows';
 import { defineBuiltinTool, parseToolArguments, type BuiltinToolSpec } from './tool-registry';
 
-type Call = Item & { rootRunId: string; parentRunId: string; childRunId: string; executor: ObjectRef; target: ObjectRef;
-  required: boolean; stepId?: string; status: string; createdAt: number };
+type Call = Item & {
+  rootRunId: string;
+  parentRunId: string;
+  childRunId: string;
+  executor: ObjectRef;
+  target: ObjectRef;
+  required: boolean;
+  stepId?: string;
+  status: string;
+  createdAt: number;
+};
 const table = 'object_calls';
 
 // Complete JSON Schema mirroring `flows.save` / `validateFlowDefinition` so strict-schema
@@ -194,7 +212,8 @@ export const flowRequestApprovalSchema = z.strictObject({
 export const FLOW_REQUEST_APPROVAL_SPEC: BuiltinToolSpec = defineBuiltinTool({
   name: 'flow_request_approval',
   domain: 'flow_bot',
-  description: 'Pause the current Flow at a declared kind="approval" checkpoint step to wait for human approval or rejection before continuing.',
+  description:
+    'Pause the current Flow at a declared kind="approval" checkpoint step to wait for human approval or rejection before continuing.',
   schema: flowRequestApprovalSchema,
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   approvalTier: 'L2_confirm',
@@ -203,14 +222,21 @@ export const FLOW_REQUEST_APPROVAL_SPEC: BuiltinToolSpec = defineBuiltinTool({
 
 export const delegateToBotSchema = z.strictObject({
   botId: z.string().trim().min(1).max(200).describe('Target active BOT ID from list_bots (cannot be your own BOT ID).'),
-  request: z.string().trim().min(1).max(24_000).describe('Clear, self-contained task or question delegated to the target BOT.'),
+  request: z
+    .string()
+    .trim()
+    .min(1)
+    .max(24_000)
+    .describe('Clear, self-contained task or question delegated to the target BOT.'),
 });
 
 export const DELEGATE_TO_BOT_SPEC: BuiltinToolSpec = defineBuiltinTool({
   name: 'delegate_to_bot',
   domain: 'flow_bot',
-  description: 'Delegate a focused task or question to another active specialist BOT and return its result (runs in an isolated call session with cycle and depth <= 3 protection).',
-  guidance: 'Call list_bots first to pick the best specialist BOT by its summary. Provide all necessary context in request; never delegate to yourself.',
+  description:
+    'Delegate a focused task or question to another active specialist BOT and return its result (runs in an isolated call session with cycle and depth <= 3 protection).',
+  guidance:
+    'Call list_bots first to pick the best specialist BOT by its summary. Provide all necessary context in request; never delegate to yourself.',
   searchAlias: 'delegate_to_bot call_bot invoke_bot ask_bot send_message teammate 委托 交给其他bot 协作 调用助手',
   schema: delegateToBotSchema,
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
@@ -245,20 +271,40 @@ export const getFlowSchema = z.strictObject({
 
 export const deleteFlowSchema = z.strictObject({
   flowId: z.string().trim().min(1).max(180).describe('Active Flow ID returned by list_flows.'),
-  reason: z.string().trim().min(1).max(240).optional().describe('Optional brief reason for deleting/archiving this Flow.'),
+  reason: z
+    .string()
+    .trim()
+    .min(1)
+    .max(240)
+    .optional()
+    .describe('Optional brief reason for deleting/archiving this Flow.'),
 });
 
 export const listBotsSchema = z.strictObject({
-  query: z.string().trim().min(1).max(160).optional().describe('Optional keyword filter matching BOT name, group name, or responsibilities.'),
-  groupId: z.string().trim().min(1).max(180).optional().describe('Optional BOT group ID filter (or "ungrouped" for ungrouped BOTs).'),
+  query: z
+    .string()
+    .trim()
+    .min(1)
+    .max(160)
+    .optional()
+    .describe('Optional keyword filter matching BOT name, group name, or responsibilities.'),
+  groupId: z
+    .string()
+    .trim()
+    .min(1)
+    .max(180)
+    .optional()
+    .describe('Optional BOT group ID filter (or "ungrouped" for ungrouped BOTs).'),
   limit: z.number().int().min(1).max(50).optional().describe('Max active BOTs returned (default 30, max 50).'),
 });
 
 export const LIST_FLOWS_SPEC: BuiltinToolSpec = defineBuiltinTool({
   name: 'list_flows',
   domain: 'flow_bot',
-  description: 'List active reusable Flows (id, name, goal, inputFields summary, outputMode) so you can invoke, inspect, delete, or schedule an existing Flow without guessing IDs (read-only).',
-  guidance: 'Use list_flows before invoke_flow, delete_flow, or schedule_create(mode="flow") when you do not already know the exact flowId.',
+  description:
+    'List active reusable Flows (id, name, goal, inputFields summary, outputMode) so you can invoke, inspect, delete, or schedule an existing Flow without guessing IDs (read-only).',
+  guidance:
+    'Use list_flows before invoke_flow, delete_flow, or schedule_create(mode="flow") when you do not already know the exact flowId.',
   schema: listFlowsSchema,
   annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   approvalTier: 'L0_auto',
@@ -268,7 +314,8 @@ export const LIST_FLOWS_SPEC: BuiltinToolSpec = defineBuiltinTool({
 export const GET_FLOW_SPEC: BuiltinToolSpec = defineBuiltinTool({
   name: 'get_flow',
   domain: 'flow_bot',
-  description: 'Read the full definition of an active Flow including its ordered steps, inputFields, presets, and output contract (read-only).',
+  description:
+    'Read the full definition of an active Flow including its ordered steps, inputFields, presets, and output contract (read-only).',
   schema: getFlowSchema,
   annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   approvalTier: 'L0_auto',
@@ -278,8 +325,10 @@ export const GET_FLOW_SPEC: BuiltinToolSpec = defineBuiltinTool({
 export const DELETE_FLOW_SPEC: BuiltinToolSpec = defineBuiltinTool({
   name: 'delete_flow',
   domain: 'flow_bot',
-  description: 'Delete (archive) an active Flow by flowId and pause any schedules attached to it. Requires user confirmation and can be undone (owner-only).',
-  guidance: 'Use list_flows first to find the exact flowId, then call delete_flow when the user asks to remove/delete a Flow (formerly Task).',
+  description:
+    'Delete (archive) an active Flow by flowId and pause any schedules attached to it. Requires user confirmation and can be undone (owner-only).',
+  guidance:
+    'Use list_flows first to find the exact flowId, then call delete_flow when the user asks to remove/delete a Flow (formerly Task).',
   searchAlias: 'delete_flow remove archive task flow 删除 移除 归档 任务 流程',
   schema: deleteFlowSchema,
   annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
@@ -290,7 +339,8 @@ export const DELETE_FLOW_SPEC: BuiltinToolSpec = defineBuiltinTool({
 export const LIST_BOTS_SPEC: BuiltinToolSpec = defineBuiltinTool({
   name: 'list_bots',
   domain: 'flow_bot',
-  description: 'List active BOTs and BOT groups (id, name, groupId, groupName, and brief responsibility summary — never private prompts or memories) so you understand workspace groups and what other BOTs do (read-only).',
+  description:
+    'List active BOTs and BOT groups (id, name, groupId, groupName, and brief responsibility summary — never private prompts or memories) so you understand workspace groups and what other BOTs do (read-only).',
   searchAlias: 'list_bots bot_groups groups peers team roster 分组 其他bot 协作',
   schema: listBotsSchema,
   annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
@@ -299,12 +349,15 @@ export const LIST_BOTS_SPEC: BuiltinToolSpec = defineBuiltinTool({
 });
 
 export const OBJECT_DISCOVERY_SPECS: readonly BuiltinToolSpec[] = [LIST_FLOWS_SPEC, GET_FLOW_SPEC, LIST_BOTS_SPEC];
-export const OBJECT_DISCOVERY_TOOL_NAMES = new Set(OBJECT_DISCOVERY_SPECS.map(spec => spec.name));
+export const OBJECT_DISCOVERY_TOOL_NAMES = new Set(OBJECT_DISCOVERY_SPECS.map((spec) => spec.name));
 
 function sanitizeRosterExcerpt(raw?: string, maxLength = 160): string | undefined {
   if (!raw) return undefined;
   const compact = raw
-    .replace(/\b(?:sk-[a-zA-Z0-9_-]{16,}|ghp_[a-zA-Z0-9]{20,}|xox[baprs]-[a-zA-Z0-9-]{10,}|Bearer\s+[a-zA-Z0-9._-]{16,})\b/g, '[REDACTED]')
+    .replace(
+      /\b(?:sk-[a-zA-Z0-9_-]{16,}|ghp_[a-zA-Z0-9]{20,}|xox[baprs]-[a-zA-Z0-9-]{10,}|Bearer\s+[a-zA-Z0-9._-]{16,})\b/g,
+      '[REDACTED]',
+    )
     .replace(/\s+/g, ' ')
     .trim();
   if (!compact) return undefined;
@@ -337,13 +390,15 @@ export function buildVisibleWorkspaceRoster(
 } {
   const { selfBotId, principalPolicy } = options;
   const isRestricted = Boolean(principalPolicy && !isOwnerPolicy(principalPolicy));
-  const rawGroups = store.list<BotGroup>(BOT_GROUPS_TABLE)
+  const rawGroups = store
+    .list<BotGroup>(BOT_GROUPS_TABLE)
     .sort((a, b) => (a.order ?? 0) - (b.order ?? 0) || a.createdAt - b.createdAt || a.id.localeCompare(b.id));
-  const groupById = new Map(rawGroups.map(g => [g.id, g]));
+  const groupById = new Map(rawGroups.map((g) => [g.id, g]));
 
-  const visibleBots = store.list<Bot>('bots')
-    .filter(bot => !bot.archived && !bot.deleted)
-    .filter(bot => !isRestricted || isBotReadable(getBotGrantMode(principalPolicy!, bot.id)))
+  const visibleBots = store
+    .list<Bot>('bots')
+    .filter((bot) => !bot.archived && !bot.deleted)
+    .filter((bot) => !isRestricted || isBotReadable(getBotGrantMode(principalPolicy!, bot.id)))
     .sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
 
   const memberIdsByGroup = new Map<string, string[]>();
@@ -357,16 +412,16 @@ export function buildVisibleWorkspaceRoster(
 
   // M18 zero-existence-leakage: non-owners only see groups that contain >= 1 readable BOT.
   const groups: WorkspaceRosterGroupView[] = rawGroups
-    .filter(group => !isRestricted || (memberIdsByGroup.get(group.id)?.length ?? 0) > 0)
-    .map(group => ({
+    .filter((group) => !isRestricted || (memberIdsByGroup.get(group.id)?.length ?? 0) > 0)
+    .map((group) => ({
       id: group.id,
       name: group.name,
       memberBotIds: memberIdsByGroup.get(group.id) ?? [],
     }));
-  const visibleGroupIds = new Set(groups.map(g => g.id));
+  const visibleGroupIds = new Set(groups.map((g) => g.id));
 
   let selfGroup: { id: string; name: string } | undefined;
-  const bots: WorkspaceRosterBotView[] = visibleBots.map(bot => {
+  const bots: WorkspaceRosterBotView[] = visibleBots.map((bot) => {
     const group = bot.groupId && visibleGroupIds.has(bot.groupId) ? groupById.get(bot.groupId) : undefined;
     const isSelf = Boolean(selfBotId && bot.id === selfBotId);
     if (isSelf && group) {
@@ -393,19 +448,17 @@ export function formatWorkspaceRosterPrompt(
   maxBots = 25,
 ): { text?: string; fingerprint: string } {
   const roster = buildVisibleWorkspaceRoster(store, { selfBotId, principalPolicy });
-  const peerCount = roster.bots.filter(b => b.id !== selfBotId).length;
+  const peerCount = roster.bots.filter((b) => b.id !== selfBotId).length;
   if (peerCount === 0 && roster.groups.length === 0) {
     return { fingerprint: 'solo' };
   }
 
   const lines: string[] = [
     'Workspace BOTs & groups (read-only overview; call list_bots for full list):',
-    roster.selfGroup
-      ? `- Your current group: ${roster.selfGroup.name}`
-      : '- Your current group: Ungrouped',
+    roster.selfGroup ? `- Your current group: ${roster.selfGroup.name}` : '- Your current group: Ungrouped',
   ];
 
-  const byId = new Map(roster.bots.map(b => [b.id, b]));
+  const byId = new Map(roster.bots.map((b) => [b.id, b]));
   let rendered = 0;
   let truncated = false;
 
@@ -416,7 +469,7 @@ export function formatWorkspaceRosterPrompt(
   };
 
   for (const group of roster.groups) {
-    const members = group.memberBotIds.map(id => byId.get(id)).filter((b): b is WorkspaceRosterBotView => Boolean(b));
+    const members = group.memberBotIds.map((id) => byId.get(id)).filter((b): b is WorkspaceRosterBotView => Boolean(b));
     if (members.length === 0) {
       lines.push(`- [Group: ${group.name}] (empty)`);
       continue;
@@ -434,7 +487,7 @@ export function formatWorkspaceRosterPrompt(
   }
 
   if (!truncated) {
-    const ungrouped = roster.bots.filter(b => !b.groupId);
+    const ungrouped = roster.bots.filter((b) => !b.groupId);
     if (ungrouped.length > 0) {
       lines.push(roster.groups.length > 0 ? '- [Ungrouped]' : '- [Workspace BOTs]');
       for (const bot of ungrouped) {
@@ -457,8 +510,8 @@ export function formatWorkspaceRosterPrompt(
     text: textBlock,
     fingerprint: digest({
       selfGroup: roster.selfGroup?.id ?? null,
-      groups: roster.groups.map(g => [g.id, g.name]),
-      bots: roster.bots.map(b => [b.id, b.name, b.groupId ?? null, b.description ?? null]),
+      groups: roster.groups.map((g) => [g.id, g.name]),
+      bots: roster.bots.map((b) => [b.id, b.name, b.groupId ?? null, b.description ?? null]),
     }),
   };
 }
@@ -475,7 +528,7 @@ export function executeListBots(
   const limit = input.limit ?? 30;
   const roster = buildVisibleWorkspaceRoster(store, { selfBotId, principalPolicy });
 
-  const filtered = roster.bots.filter(bot => {
+  const filtered = roster.bots.filter((bot) => {
     if (groupFilter) {
       if (groupFilter.toLowerCase() === 'ungrouped') {
         if (bot.groupId) return false;
@@ -501,30 +554,30 @@ export function executeListBots(
   };
 }
 
-export function executeListFlows(
-  store: Store,
-  rawInput: Data,
-  principalPolicy?: PrincipalAclPolicy,
-): Data {
+export function executeListFlows(store: Store, rawInput: Data, principalPolicy?: PrincipalAclPolicy): Data {
   const input = parseToolArguments(LIST_FLOWS_SPEC.name, listFlowsSchema, rawInput, LIST_FLOWS_SPEC.inputSchema);
   const needle = input.query?.toLowerCase();
   const limit = input.limit ?? 20;
-  const activeFlows = store.list<Flow>('flows')
-    .filter(flow => !flow.archived && !flow.deleted)
-    .filter(flow => !principalPolicy || isOwnerPolicy(principalPolicy) || getFlowGrantMode(principalPolicy, flow.id) !== 'none')
-    .filter(flow => !needle || flow.name.toLowerCase().includes(needle) || flow.goal.toLowerCase().includes(needle))
+  const activeFlows = store
+    .list<Flow>('flows')
+    .filter((flow) => !flow.archived && !flow.deleted)
+    .filter(
+      (flow) =>
+        !principalPolicy || isOwnerPolicy(principalPolicy) || getFlowGrantMode(principalPolicy, flow.id) !== 'none',
+    )
+    .filter((flow) => !needle || flow.name.toLowerCase().includes(needle) || flow.goal.toLowerCase().includes(needle))
     .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))
     .slice(0, limit);
 
   return {
-    flows: activeFlows.map(flow => ({
+    flows: activeFlows.map((flow) => ({
       id: flow.id,
       version: flow.version,
       name: flow.name,
       goal: flow.goal.slice(0, 240),
       stepCount: flow.steps.length,
       outputMode: flow.outputMode ?? 'markdown',
-      inputFields: (flow.inputFields ?? []).map(field => ({
+      inputFields: (flow.inputFields ?? []).map((field) => ({
         name: field.name,
         type: field.type,
         required: field.required === true,
@@ -534,13 +587,13 @@ export function executeListFlows(
   };
 }
 
-export function executeGetFlow(
-  flows: Flows,
-  rawInput: Data,
-  principalPolicy?: PrincipalAclPolicy,
-): Data {
+export function executeGetFlow(flows: Flows, rawInput: Data, principalPolicy?: PrincipalAclPolicy): Data {
   const input = parseToolArguments(GET_FLOW_SPEC.name, getFlowSchema, rawInput, GET_FLOW_SPEC.inputSchema);
-  if (principalPolicy && !isOwnerPolicy(principalPolicy) && getFlowGrantMode(principalPolicy, input.flowId) === 'none') {
+  if (
+    principalPolicy &&
+    !isOwnerPolicy(principalPolicy) &&
+    getFlowGrantMode(principalPolicy, input.flowId) === 'none'
+  ) {
     throw new HostError('FLOW_NOT_FOUND');
   }
   const flow = flows.active(input.flowId);
@@ -564,13 +617,7 @@ export function executeGetFlow(
   };
 }
 
-export function createCalls(
-  store: Store,
-  runs: Runs,
-  bots: Bots,
-  flows: Flows,
-  aclStore?: RemoteAclStore,
-) {
+export function createCalls(store: Store, runs: Runs, bots: Bots, flows: Flows, aclStore?: RemoteAclStore) {
   function resolvePolicy(execution: Execution): PrincipalAclPolicy | undefined {
     if (!aclStore) return undefined;
     return aclStore.resolvePolicy(resolveRunPrincipalId(execution.run));
@@ -585,10 +632,14 @@ export function createCalls(
       // Validate the full Flow definition before prompting user approval so invalid proposals fail fast.
       flows.validateDefinition(input.definition, { strictKeys: true });
       if (input.skillIds !== undefined) {
-        if (!Array.isArray(input.skillIds) || input.skillIds.length > 20 || !input.skillIds.every(item => typeof item === 'string' && item.trim().length > 0)) {
+        if (
+          !Array.isArray(input.skillIds) ||
+          input.skillIds.length > 20 ||
+          !input.skillIds.every((item) => typeof item === 'string' && item.trim().length > 0)
+        ) {
           throw new HostError('INVALID_FIELD', { field: 'skillIds', reason: 'Expected array of up to 20 Skill IDs.' });
         }
-        for (const skillId of new Set(input.skillIds.map(s => s.trim()))) {
+        for (const skillId of new Set(input.skillIds.map((s) => s.trim()))) {
           const row = store.get<Item & { enabled?: boolean; status?: string }>('skills', skillId);
           if (!row || row.status === 'removed') throw new HostError('SKILL_NOT_FOUND', { skillId });
           if (row.enabled !== true) throw new HostError('SKILL_DISABLED', { skillId });
@@ -597,7 +648,12 @@ export function createCalls(
       return;
     }
     if (name === 'delegate_to_bot' && parent.kind === 'bot') {
-      const parsed = parseToolArguments(DELEGATE_TO_BOT_SPEC.name, delegateToBotSchema, input, DELEGATE_TO_BOT_SPEC.inputSchema);
+      const parsed = parseToolArguments(
+        DELEGATE_TO_BOT_SPEC.name,
+        delegateToBotSchema,
+        input,
+        DELEGATE_TO_BOT_SPEC.inputSchema,
+      );
       if (parsed.botId === parent.id) {
         throw new HostError('OBJECT_CALL_CYCLE', { botId: parsed.botId });
       }
@@ -617,7 +673,7 @@ export function createCalls(
       }
       const item = flows.active(flowId);
       const fromStepId = optionalText(input.fromStepId, 'fromStepId', 120);
-      if (fromStepId && !item.steps.some(s => s.id === fromStepId)) {
+      if (fromStepId && !item.steps.some((s) => s.id === fromStepId)) {
         throw new HostError('INVALID_FLOW_STEP', { stepId: fromStepId, field: 'fromStepId' });
       }
       if (parent.kind === 'flow') {
@@ -650,8 +706,9 @@ export function createCalls(
   function stepOfKind(execution: Execution, stepId: string, kind: 'object_call' | 'flow_call') {
     const steps = execution.prepared.metadata?.steps;
     return Array.isArray(steps)
-      ? (steps.find(item => item && item.id === stepId && item.kind === kind) as
-        { id: string; required: boolean; targetBotId?: string; targetFlowId?: string } | undefined)
+      ? (steps.find((item) => item && item.id === stepId && item.kind === kind) as
+          | { id: string; required: boolean; targetBotId?: string; targetFlowId?: string }
+          | undefined)
       : undefined;
   }
   function step(execution: Execution, stepId: string) {
@@ -661,7 +718,8 @@ export function createCalls(
     let current = runs.get(execution.run.id);
     let depth = 0;
     const seen = new Set<string>();
-    if (!current || terminal.has(current.status) || current.status === 'cancelling') throw new HostError('RUN_CANCELLED');
+    if (!current || terminal.has(current.status) || current.status === 'cancelling')
+      throw new HostError('RUN_CANCELLED');
     let root = current.id;
     while (current) {
       if (seen.has(current.id)) throw new HostError('OBJECT_CALL_CYCLE');
@@ -680,11 +738,14 @@ export function createCalls(
       const existing = store.get<Item & { flowId: string; version: number }>('flow_creation_receipts', key);
       if (existing) return { flowId: existing.flowId, version: existing.version };
       const activeRun = runs.get(execution.run.id);
-      if (!activeRun || terminal.has(activeRun.status) || activeRun.status === 'cancelling') throw new HostError('RUN_CANCELLED');
+      if (!activeRun || terminal.has(activeRun.status) || activeRun.status === 'cancelling')
+        throw new HostError('RUN_CANCELLED');
       const definition = object(input.definition, 'definition');
       flows.validateDefinition(definition, { strictKeys: true });
-      const flow = flows.save({ definition },
-        { kind: 'bot', id: execution.run.request.executor.id, runId: execution.run.id });
+      const flow = flows.save(
+        { definition },
+        { kind: 'bot', id: execution.run.request.executor.id, runId: execution.run.id },
+      );
       store.put('flow_creation_receipts', { id: key, flowId: flow.id, version: flow.version });
       return { flowId: flow.id, version: flow.version };
     });
@@ -699,7 +760,7 @@ export function createCalls(
       const isDagExecution = execution.prepared.metadata?.executionMode === 'dag';
       if (
         stepId &&
-        store.list<Call>(table).some(row => {
+        store.list<Call>(table).some((row) => {
           if (row.parentRunId !== execution.run.id || row.stepId !== stepId) return false;
           if (!isDagExecution) return true;
           const childStatus = runs.get(row.childRunId)?.status ?? row.status;
@@ -720,29 +781,64 @@ export function createCalls(
         ...(typeof parentOrigin.platform === 'string' ? { platform: parentOrigin.platform } : {}),
         ...(typeof parentOrigin.aclVersion === 'number' ? { aclVersion: parentOrigin.aclVersion } : {}),
       };
-      const run = runs.start({ requestId: 'call:' + digest(key), trigger: 'object_call', executor: child,
-        target: child.kind === 'flow' ? { flowId: child.id } : { sessionId: bots.ensureSession(child.id, 'call', execution.run.request.executor.id) },
+      const run = runs.start({
+        requestId: 'call:' + digest(key),
+        trigger: 'object_call',
+        executor: child,
+        target:
+          child.kind === 'flow'
+            ? { flowId: child.id }
+            : { sessionId: bots.ensureSession(child.id, 'call', execution.run.request.executor.id) },
         input: child.kind === 'flow' ? object(input.input, 'input') : { text: text(input.request, 'request') },
-        parentRunId: execution.run.id, origin: propagatedOrigin });
-      return store.put<Call>(table, { id: key, rootRunId, parentRunId: execution.run.id, childRunId: run.id,
-        executor: execution.run.request.executor, target: child, required: stepId ? step(execution, stepId)?.required !== false : true,
-        stepId, status: run.status, createdAt: Date.now() });
+        parentRunId: execution.run.id,
+        origin: propagatedOrigin,
+      });
+      return store.put<Call>(table, {
+        id: key,
+        rootRunId,
+        parentRunId: execution.run.id,
+        childRunId: run.id,
+        executor: execution.run.request.executor,
+        target: child,
+        required: stepId ? step(execution, stepId)?.required !== false : true,
+        stepId,
+        status: run.status,
+        createdAt: Date.now(),
+      });
     });
     const childRun = await runs.wait(childRunId, execution.signal);
     const row = store.get<Call>(table, key);
-    if (row) store.put<Call>(table, { ...row, status: childRun.status, needsVerification: childRun.needsVerification === true });
-    if (childRun.needsVerification) throw new HostError('CHILD_RESULT_UNKNOWN', { childRunId, needsVerification: true });
-    if (execution.run.request.executor.kind === 'flow' && row?.stepId && execution.prepared.metadata?.executionMode !== 'dag') {
+    if (row)
+      store.put<Call>(table, {
+        ...row,
+        status: childRun.status,
+        needsVerification: childRun.needsVerification === true,
+      });
+    if (childRun.needsVerification)
+      throw new HostError('CHILD_RESULT_UNKNOWN', { childRunId, needsVerification: true });
+    if (
+      execution.run.request.executor.kind === 'flow' &&
+      row?.stepId &&
+      execution.prepared.metadata?.executionMode !== 'dag'
+    ) {
       recordFlowStep(execution.prepared, row.stepId, row.required, childRun.status, childRun.error);
     }
     return { status: childRun.status, result: childRun.text.slice(0, 24_000), error: childRun.error };
   }
-  return { target, lineage, create, invoke, handlers: {
-    'runs.children': (input: Data) => {
-      const runId = text(input.runId, 'runId', 200);
-      if (!runs.get(runId)) throw new HostError('RUN_NOT_FOUND');
-      return store.list<Call>(table).filter(row => row.parentRunId === runId)
-        .map(row => ({ ...row, status: runs.get(row.childRunId)?.status ?? row.status }));
+  return {
+    target,
+    lineage,
+    create,
+    invoke,
+    handlers: {
+      'runs.children': (input: Data) => {
+        const runId = text(input.runId, 'runId', 200);
+        if (!runs.get(runId)) throw new HostError('RUN_NOT_FOUND');
+        return store
+          .list<Call>(table)
+          .filter((row) => row.parentRunId === runId)
+          .map((row) => ({ ...row, status: runs.get(row.childRunId)?.status ?? row.status }));
+      },
     },
-  } };
+  };
 }

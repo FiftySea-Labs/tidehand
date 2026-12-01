@@ -99,7 +99,9 @@ if (import.meta.url === `file://${process.argv[1]}` || process.argv[1]?.endsWith
     const args = process.argv.slice(2);
     const apkIdx = args.indexOf('--apk');
     if (apkIdx === -1 || !args[apkIdx + 1]) {
-      throw new Error('Usage: tsx scripts/android-apk-release.ts --apk <file.apk> [--cert-sha256 <hex>] [--version-code <n>]');
+      throw new Error(
+        'Usage: tsx scripts/android-apk-release.ts --apk <file.apk> [--cert-sha256 <hex>] [--version-code <n>]',
+      );
     }
     const certIdx = args.indexOf('--cert-sha256');
     const vcIdx = args.indexOf('--version-code');

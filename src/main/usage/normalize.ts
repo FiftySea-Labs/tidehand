@@ -17,7 +17,7 @@ function nonNegFloat(value: unknown): number | undefined {
 }
 
 function asObj(value: unknown): Data {
-  return typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Data : {};
+  return typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as Data) : {};
 }
 
 function finalizeUsage(parts: {
@@ -40,17 +40,22 @@ function finalizeUsage(parts: {
     contextTokens,
     reportedCostUsd,
   } = parts;
-  const hasAny = inputTokens !== undefined || outputTokens !== undefined
-    || cacheReadTokens !== undefined || cacheWriteTokens !== undefined
-    || reasoningTokens !== undefined || parts.totalTokens !== undefined
-    || reportedCostUsd !== undefined;
+  const hasAny =
+    inputTokens !== undefined ||
+    outputTokens !== undefined ||
+    cacheReadTokens !== undefined ||
+    cacheWriteTokens !== undefined ||
+    reasoningTokens !== undefined ||
+    parts.totalTokens !== undefined ||
+    reportedCostUsd !== undefined;
   if (!hasAny) return undefined;
 
-  const computedTotal = (inputTokens ?? 0)
-    + (outputTokens ?? 0)
-    + (cacheReadTokens ?? 0)
-    + (cacheWriteTokens ?? 0)
-    + (reasoningTokens ?? 0);
+  const computedTotal =
+    (inputTokens ?? 0) +
+    (outputTokens ?? 0) +
+    (cacheReadTokens ?? 0) +
+    (cacheWriteTokens ?? 0) +
+    (reasoningTokens ?? 0);
   const totalTokens = computedTotal > 0 ? computedTotal : (parts.totalTokens ?? 0);
   const incomplete = parts.incomplete === true || inputTokens === undefined || outputTokens === undefined;
 
@@ -75,22 +80,26 @@ function finalizeUsage(parts: {
 export function normalizeOpenAiUsage(raw: unknown): RunUsage | undefined {
   const obj = asObj(raw);
   const promptTotal = nonNegInt(obj.prompt_tokens) ?? nonNegInt(obj.input_tokens) ?? nonNegInt(obj.inputTokens);
-  const completionTotal = nonNegInt(obj.completion_tokens) ?? nonNegInt(obj.output_tokens) ?? nonNegInt(obj.outputTokens);
+  const completionTotal =
+    nonNegInt(obj.completion_tokens) ?? nonNegInt(obj.output_tokens) ?? nonNegInt(obj.outputTokens);
   const promptDetails = asObj(obj.prompt_tokens_details ?? obj.input_tokens_details);
   const completionDetails = asObj(obj.completion_tokens_details ?? obj.output_tokens_details);
-  const cacheRead = nonNegInt(promptDetails.cached_tokens)
-    ?? nonNegInt(obj.prompt_cache_hit_tokens)
-    ?? nonNegInt(obj.cached_tokens)
-    ?? nonNegInt(obj.cachedInputTokens)
-    ?? 0;
-  const cacheWrite = nonNegInt(promptDetails.cache_creation_tokens)
-    ?? nonNegInt(obj.cache_creation_input_tokens)
-    ?? nonNegInt(obj.cacheWriteInputTokens)
-    ?? 0;
-  const reasoning = nonNegInt(completionDetails.reasoning_tokens)
-    ?? nonNegInt(obj.reasoning_tokens)
-    ?? nonNegInt(obj.reasoningOutputTokens)
-    ?? 0;
+  const cacheRead =
+    nonNegInt(promptDetails.cached_tokens) ??
+    nonNegInt(obj.prompt_cache_hit_tokens) ??
+    nonNegInt(obj.cached_tokens) ??
+    nonNegInt(obj.cachedInputTokens) ??
+    0;
+  const cacheWrite =
+    nonNegInt(promptDetails.cache_creation_tokens) ??
+    nonNegInt(obj.cache_creation_input_tokens) ??
+    nonNegInt(obj.cacheWriteInputTokens) ??
+    0;
+  const reasoning =
+    nonNegInt(completionDetails.reasoning_tokens) ??
+    nonNegInt(obj.reasoning_tokens) ??
+    nonNegInt(obj.reasoningOutputTokens) ??
+    0;
 
   const inputTokens = promptTotal !== undefined ? Math.max(0, promptTotal - cacheRead - cacheWrite) : undefined;
   const outputTokens = completionTotal !== undefined ? Math.max(0, completionTotal - reasoning) : undefined;
@@ -169,8 +178,9 @@ export function computeCodexTurnDelta(params: {
   const { total, last, previous, resumedWithoutCheckpoint } = params;
   if (!total && !last) return {};
 
-  const baseline: TokenCounterSnapshot | undefined = previous
-    ?? (resumedWithoutCheckpoint && total && last
+  const baseline: TokenCounterSnapshot | undefined =
+    previous ??
+    (resumedWithoutCheckpoint && total && last
       ? {
           inputTokens: Math.max(0, total.inputTokens - last.inputTokens),
           outputTokens: Math.max(0, total.outputTokens - last.outputTokens),
@@ -225,14 +235,25 @@ export function normalizeGenericUsage(raw: unknown): RunUsage | undefined {
     return normalizeAnthropicUsage(obj);
   }
   // Detect OpenAI-shaped payloads.
-  if ('prompt_tokens' in obj || 'completion_tokens' in obj || 'prompt_tokens_details' in obj || 'input_tokens_details' in obj) {
+  if (
+    'prompt_tokens' in obj ||
+    'completion_tokens' in obj ||
+    'prompt_tokens_details' in obj ||
+    'input_tokens_details' in obj
+  ) {
     return normalizeOpenAiUsage(obj);
   }
 
   // Already normalized or ACP/Pi generic usage shape.
-  const cacheRead = nonNegInt(obj.cacheReadTokens) ?? nonNegInt(obj.cachedReadTokens) ?? nonNegInt(obj.cachedTokens) ?? nonNegInt(obj.cacheRead) ?? nonNegInt(obj.cachedInputTokens);
+  const cacheRead =
+    nonNegInt(obj.cacheReadTokens) ??
+    nonNegInt(obj.cachedReadTokens) ??
+    nonNegInt(obj.cachedTokens) ??
+    nonNegInt(obj.cacheRead) ??
+    nonNegInt(obj.cachedInputTokens);
   const cacheWrite = nonNegInt(obj.cacheWriteTokens) ?? nonNegInt(obj.cachedWriteTokens) ?? nonNegInt(obj.cacheWrite);
-  const reasoning = nonNegInt(obj.reasoningTokens) ?? nonNegInt(obj.thoughtTokens) ?? nonNegInt(obj.reasoningOutputTokens);
+  const reasoning =
+    nonNegInt(obj.reasoningTokens) ?? nonNegInt(obj.thoughtTokens) ?? nonNegInt(obj.reasoningOutputTokens);
   const rawInput = nonNegInt(obj.inputTokens) ?? nonNegInt(obj.input_tokens) ?? nonNegInt(obj.input);
   const rawOutput = nonNegInt(obj.outputTokens) ?? nonNegInt(obj.output_tokens) ?? nonNegInt(obj.output);
   const totalTokens = nonNegInt(obj.totalTokens) ?? nonNegInt(obj.total_tokens);
@@ -240,15 +261,19 @@ export function normalizeGenericUsage(raw: unknown): RunUsage | undefined {
 
   // If inputTokens already came from a normalized RunUsage object, keep it as-is.
   const alreadyNormalized = 'cacheReadTokens' in obj || 'cacheWriteTokens' in obj || 'incomplete' in obj;
-  const inputTokens = rawInput !== undefined
-    ? (alreadyNormalized ? rawInput : Math.max(0, rawInput - (cacheRead ?? 0) - (cacheWrite ?? 0)))
-    : undefined;
+  const inputTokens =
+    rawInput !== undefined
+      ? alreadyNormalized
+        ? rawInput
+        : Math.max(0, rawInput - (cacheRead ?? 0) - (cacheWrite ?? 0))
+      : undefined;
 
   const costObj = asObj(obj.cost);
-  const reportedCostUsd = nonNegFloat(obj.reportedCostUsd)
-    ?? nonNegFloat(obj.costUsd)
-    ?? nonNegFloat(obj.cost_usd)
-    ?? nonNegFloat(costObj.total);
+  const reportedCostUsd =
+    nonNegFloat(obj.reportedCostUsd) ??
+    nonNegFloat(obj.costUsd) ??
+    nonNegFloat(obj.cost_usd) ??
+    nonNegFloat(costObj.total);
 
   return finalizeUsage({
     inputTokens,

@@ -168,14 +168,8 @@ export const ChatAttachmentGallery = React.memo(function ChatAttachmentGallery(p
   onOpenAttachment: (att: MobileChatAttachment, resolvedUri?: string) => void;
 }) {
   const { theme } = useMobileTheme();
-  const images = useMemo(
-    () => props.attachments.filter((att) => isImageAttachment(att)),
-    [props.attachments],
-  );
-  const files = useMemo(
-    () => props.attachments.filter((att) => !isImageAttachment(att)),
-    [props.attachments],
-  );
+  const images = useMemo(() => props.attachments.filter((att) => isImageAttachment(att)), [props.attachments]);
+  const files = useMemo(() => props.attachments.filter((att) => !isImageAttachment(att)), [props.attachments]);
 
   return (
     <View style={styles.container}>

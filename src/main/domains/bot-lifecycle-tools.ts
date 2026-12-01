@@ -14,7 +14,7 @@
  */
 
 import { existsSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { resolve } from 'node:path';
 import { z } from 'zod';
 import {
   HostError,
@@ -29,12 +29,7 @@ import {
   type Run,
   type Store,
 } from '../../shared/host';
-import {
-  getBotGrantMode,
-  isBotReadable,
-  isOwnerPolicy,
-  type PrincipalAclPolicy,
-} from '../remote/acl';
+import { getBotGrantMode, isBotReadable, type PrincipalAclPolicy } from '../remote/acl';
 import { nextPoint, type Timing } from '../schedules/calendar';
 import { BOT_GROUPS_TABLE, type BotGroup, type createBotGroups } from './bot-groups';
 import type { Bot, Bots } from './bots';
@@ -78,37 +73,106 @@ const modelSelectionSchema = z.strictObject({
 
 export const createBotSchema = z.strictObject({
   name: z.string().trim().min(1).max(120).describe('Display name of the new BOT.'),
-  role: z.string().trim().min(1).max(MAX_ROLE_CHARS).describe('System instructions / persona defining what this BOT does and its rules.'),
-  summary: z.string().trim().max(240).optional().describe('Concise one-line public responsibility summary shown in workspace rosters.'),
+  role: z
+    .string()
+    .trim()
+    .min(1)
+    .max(MAX_ROLE_CHARS)
+    .describe('System instructions / persona defining what this BOT does and its rules.'),
+  summary: z
+    .string()
+    .trim()
+    .max(240)
+    .optional()
+    .describe('Concise one-line public responsibility summary shown in workspace rosters.'),
   avatarColor: avatarColorSchema.optional().describe('Avatar color accent (coral, slate, sage, amber, ink).'),
   groupId: z.string().trim().min(1).max(200).optional().describe('Optional existing BOT group ID from list_bots.'),
-  selection: modelSelectionSchema.nullable().optional().describe('Optional model/route selection (validated against configured models; null inherits workspace default).'),
-  permissionPolicy: permissionPolicySchema.optional().describe('Permission tier (default "workspace_auto"; "trusted" is flagged high-risk in confirmation).'),
-  allowShell: z.boolean().optional().describe('Whether to enable workspace shell commands (default false; true is flagged high-risk in confirmation).'),
-  browserProfile: browserProfileSchema.optional().describe('Built-in browser profile binding (default inherits workspace default profile).'),
-  starterPrompts: z.array(z.string().trim().min(1).max(120)).max(4).optional().describe('Up to 4 quick starter prompts shown in empty chats.'),
-  workspaceAgentsMd: z.string().max(MAX_AGENTS_MD_BYTES).optional().describe('Optional AGENTS.md instruction file written into the new BOT sandbox workspace.'),
-  skillIds: z.array(z.string().trim().min(1).max(200)).max(20).optional().describe('Optional list of existing enabled Skill IDs to bind immediately.'),
-  optOutMcpServerIds: z.array(z.string().trim().min(1).max(200)).max(20).optional().describe('Optional MCP server IDs to opt out for this BOT.'),
+  selection: modelSelectionSchema
+    .nullable()
+    .optional()
+    .describe('Optional model/route selection (validated against configured models; null inherits workspace default).'),
+  permissionPolicy: permissionPolicySchema
+    .optional()
+    .describe('Permission tier (default "workspace_auto"; "trusted" is flagged high-risk in confirmation).'),
+  allowShell: z
+    .boolean()
+    .optional()
+    .describe('Whether to enable workspace shell commands (default false; true is flagged high-risk in confirmation).'),
+  browserProfile: browserProfileSchema
+    .optional()
+    .describe('Built-in browser profile binding (default inherits workspace default profile).'),
+  starterPrompts: z
+    .array(z.string().trim().min(1).max(120))
+    .max(4)
+    .optional()
+    .describe('Up to 4 quick starter prompts shown in empty chats.'),
+  workspaceAgentsMd: z
+    .string()
+    .max(MAX_AGENTS_MD_BYTES)
+    .optional()
+    .describe('Optional AGENTS.md instruction file written into the new BOT sandbox workspace.'),
+  skillIds: z
+    .array(z.string().trim().min(1).max(200))
+    .max(20)
+    .optional()
+    .describe('Optional list of existing enabled Skill IDs to bind immediately.'),
+  optOutMcpServerIds: z
+    .array(z.string().trim().min(1).max(200))
+    .max(20)
+    .optional()
+    .describe('Optional MCP server IDs to opt out for this BOT.'),
 });
 
 export const getBotSchema = z.strictObject({
-  botId: z.string().trim().min(1).max(200).optional().describe('Target BOT ID from list_bots; omit to inspect the current BOT.'),
+  botId: z
+    .string()
+    .trim()
+    .min(1)
+    .max(200)
+    .optional()
+    .describe('Target BOT ID from list_bots; omit to inspect the current BOT.'),
 });
 
 export const updateBotSchema = z.strictObject({
-  botId: z.string().trim().min(1).max(200).optional().describe('Target BOT ID from list_bots; omit to update the current BOT.'),
+  botId: z
+    .string()
+    .trim()
+    .min(1)
+    .max(200)
+    .optional()
+    .describe('Target BOT ID from list_bots; omit to update the current BOT.'),
   name: z.string().trim().min(1).max(120).optional(),
   role: z.string().trim().min(1).max(MAX_ROLE_CHARS).optional().describe('Updated full system instructions / persona.'),
-  summary: z.string().trim().max(240).nullable().optional().describe('Updated one-line public summary, or null to clear.'),
+  summary: z
+    .string()
+    .trim()
+    .max(240)
+    .nullable()
+    .optional()
+    .describe('Updated one-line public summary, or null to clear.'),
   avatarColor: avatarColorSchema.optional(),
-  groupId: z.string().trim().min(1).max(200).nullable().optional().describe('Assign to an existing group ID, or null to ungroup.'),
-  selection: modelSelectionSchema.nullable().optional().describe('Updated model/route selection, or null to inherit workspace default.'),
+  groupId: z
+    .string()
+    .trim()
+    .min(1)
+    .max(200)
+    .nullable()
+    .optional()
+    .describe('Assign to an existing group ID, or null to ungroup.'),
+  selection: modelSelectionSchema
+    .nullable()
+    .optional()
+    .describe('Updated model/route selection, or null to inherit workspace default.'),
   permissionPolicy: permissionPolicySchema.optional(),
   allowShell: z.boolean().optional(),
   browserProfile: browserProfileSchema.nullable().optional(),
   starterPrompts: z.array(z.string().trim().min(1).max(120)).max(4).nullable().optional(),
-  workspaceAgentsMd: z.string().max(MAX_AGENTS_MD_BYTES).nullable().optional().describe('Overwrite the BOT workspace AGENTS.md file (null removes AGENTS.md).'),
+  workspaceAgentsMd: z
+    .string()
+    .max(MAX_AGENTS_MD_BYTES)
+    .nullable()
+    .optional()
+    .describe('Overwrite the BOT workspace AGENTS.md file (null removes AGENTS.md).'),
 });
 
 export const archiveBotSchema = z.strictObject({
@@ -119,16 +183,31 @@ export const archiveBotSchema = z.strictObject({
 export const manageBotGroupSchema = z.strictObject({
   action: z.enum(['create', 'rename', 'assign', 'delete']).describe('Group operation to perform.'),
   name: z.string().trim().min(1).max(40).optional().describe('Group name (required for create and rename).'),
-  groupId: z.string().trim().min(1).max(200).nullable().optional().describe('Target group ID (required for rename/delete; optional or null for assign to ungroup).'),
+  groupId: z
+    .string()
+    .trim()
+    .min(1)
+    .max(200)
+    .nullable()
+    .optional()
+    .describe('Target group ID (required for rename/delete; optional or null for assign to ungroup).'),
   botId: z.string().trim().min(1).max(200).optional().describe('BOT ID to assign or ungroup (for action="assign").'),
-  groupChatId: z.string().trim().min(1).max(200).optional().describe('Group chat ID to assign or ungroup (for action="assign").'),
+  groupChatId: z
+    .string()
+    .trim()
+    .min(1)
+    .max(200)
+    .optional()
+    .describe('Group chat ID to assign or ungroup (for action="assign").'),
 });
 
 export const CREATE_BOT_SPEC: BuiltinToolSpec = defineBuiltinTool({
   name: 'create_bot',
   domain: 'flow_bot',
-  description: 'Create a new persistent TideHand BOT with its persona/role, optional AGENTS.md workspace instructions, model selection, Skill bindings, and group assignment (owner 1:1 with user confirmation + Undo).',
-  guidance: 'Use create_bot directly when the user asks to create or migrate a BOT instead of telling them to create it manually. Call list_bots first to avoid duplicates and inspect existing groupIds; call create_skill + bind_skill (or pass existing skillIds) when the reference includes custom skills.',
+  description:
+    'Create a new persistent TideHand BOT with its persona/role, optional AGENTS.md workspace instructions, model selection, Skill bindings, and group assignment (owner 1:1 with user confirmation + Undo).',
+  guidance:
+    'Use create_bot directly when the user asks to create or migrate a BOT instead of telling them to create it manually. Call list_bots first to avoid duplicates and inspect existing groupIds; call create_skill + bind_skill (or pass existing skillIds) when the reference includes custom skills.',
   searchAlias: 'create_bot new bot create agent assistant profile AGENTS.md 新建 bot 创建助手 迁移 建一个bot',
   schema: createBotSchema,
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
@@ -139,7 +218,8 @@ export const CREATE_BOT_SPEC: BuiltinToolSpec = defineBuiltinTool({
 export const GET_BOT_SPEC: BuiltinToolSpec = defineBuiltinTool({
   name: 'get_bot',
   domain: 'flow_bot',
-  description: 'Inspect detailed configuration of a BOT (role/profile, summary, model, permissions, workspace AGENTS.md presence, bound Skills, opted-out MCP servers, and schedule count; read-only).',
+  description:
+    'Inspect detailed configuration of a BOT (role/profile, summary, model, permissions, workspace AGENTS.md presence, bound Skills, opted-out MCP servers, and schedule count; read-only).',
   guidance: 'Call get_bot before update_bot or archive_bot so you see the exact current persona, model, and bindings.',
   searchAlias: 'get_bot read_bot inspect_bot bot profile config 查看bot 助手配置 详情',
   schema: getBotSchema,
@@ -151,8 +231,10 @@ export const GET_BOT_SPEC: BuiltinToolSpec = defineBuiltinTool({
 export const UPDATE_BOT_SPEC: BuiltinToolSpec = defineBuiltinTool({
   name: 'update_bot',
   domain: 'flow_bot',
-  description: 'Update an existing BOT (self or another BOT): name, role/persona, summary, model selection, group, browser profile, starter prompts, permissions, or workspace AGENTS.md (owner 1:1 with confirmation + Undo).',
-  guidance: 'Call get_bot first to inspect current values and only pass fields that should change. Widening permissions is highlighted as high-risk in user confirmation.',
+  description:
+    'Update an existing BOT (self or another BOT): name, role/persona, summary, model selection, group, browser profile, starter prompts, permissions, or workspace AGENTS.md (owner 1:1 with confirmation + Undo).',
+  guidance:
+    'Call get_bot first to inspect current values and only pass fields that should change. Widening permissions is highlighted as high-risk in user confirmation.',
   searchAlias: 'update_bot edit_bot modify bot profile role AGENTS.md 修改bot 更新助手 人设 提示词',
   schema: updateBotSchema,
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
@@ -163,7 +245,8 @@ export const UPDATE_BOT_SPEC: BuiltinToolSpec = defineBuiltinTool({
 export const ARCHIVE_BOT_SPEC: BuiltinToolSpec = defineBuiltinTool({
   name: 'archive_bot',
   domain: 'flow_bot',
-  description: 'Archive (soft-delete) another active BOT and pause its attached schedules with mandatory confirmation and one-click Undo (owner 1:1 only; cannot archive self or a busy BOT).',
+  description:
+    'Archive (soft-delete) another active BOT and pause its attached schedules with mandatory confirmation and one-click Undo (owner 1:1 only; cannot archive self or a busy BOT).',
   guidance: 'Call list_bots or get_bot first to verify the exact botId before archiving.',
   searchAlias: 'archive_bot delete_bot remove_bot 归档bot 删除助手 移除bot',
   schema: archiveBotSchema,
@@ -175,7 +258,8 @@ export const ARCHIVE_BOT_SPEC: BuiltinToolSpec = defineBuiltinTool({
 export const MANAGE_BOT_GROUP_SPEC: BuiltinToolSpec = defineBuiltinTool({
   name: 'manage_bot_group',
   domain: 'flow_bot',
-  description: 'Create, rename, or delete a sidebar BOT group, or assign/ungroup a BOT or group chat (deleting a group never deletes its members).',
+  description:
+    'Create, rename, or delete a sidebar BOT group, or assign/ungroup a BOT or group chat (deleting a group never deletes its members).',
   guidance: 'Call list_bots first to see existing groups and IDs before creating a duplicate group.',
   searchAlias: 'manage_bot_group create_group assign_group rename_group delete_group 分组 管理分组 归类',
   schema: manageBotGroupSchema,
@@ -192,7 +276,7 @@ export const BOT_LIFECYCLE_TOOL_SPECS: readonly BuiltinToolSpec[] = [
   MANAGE_BOT_GROUP_SPEC,
 ];
 
-export const BOT_LIFECYCLE_TOOL_NAMES = new Set(BOT_LIFECYCLE_TOOL_SPECS.map(spec => spec.name));
+export const BOT_LIFECYCLE_TOOL_NAMES = new Set(BOT_LIFECYCLE_TOOL_SPECS.map((spec) => spec.name));
 
 type SkillRecord = Item & {
   version: number;
@@ -235,7 +319,7 @@ function validateOptionalSelection(
       });
     }
     if (models) {
-      const conn = models.connections.find(c => c.id === raw.connectionId);
+      const conn = models.connections.find((c) => c.id === raw.connectionId);
       if (!conn) throw new HostError('MODEL_CONNECTION_NOT_FOUND', { connectionId: raw.connectionId });
       if (!conn.enabled) throw new HostError('MODEL_CONNECTION_DISABLED', { connectionId: raw.connectionId });
     }
@@ -245,7 +329,7 @@ function validateOptionalSelection(
     if (!raw.routeId) {
       throw new HostError('INVALID_FIELD', { field: 'selection', reason: 'modelRoute selection requires routeId.' });
     }
-    if (models && !models.routes.some(r => r.id === raw.routeId)) {
+    if (models && !models.routes.some((r) => r.id === raw.routeId)) {
       throw new HostError('MODEL_ROUTE_NOT_FOUND', { routeId: raw.routeId });
     }
     return { kind: 'modelRoute', routeId: raw.routeId, ...common };
@@ -256,7 +340,7 @@ function validateOptionalSelection(
       reason: 'providerRoute selection requires routeId and modelKey.',
     });
   }
-  if (models && !models.routes.some(r => r.id === raw.routeId)) {
+  if (models && !models.routes.some((r) => r.id === raw.routeId)) {
     throw new HostError('MODEL_ROUTE_NOT_FOUND', { routeId: raw.routeId });
   }
   return { kind: 'providerRoute', routeId: raw.routeId, modelKey: raw.modelKey, ...common };
@@ -295,9 +379,11 @@ function writeWorkspaceAgentsMd(workspacePath: string, content: string | null): 
 }
 
 function isBotBusy(store: Store, botId: string): boolean {
-  return store.list<Run>('runs').some(
-    row => row.request.executor.kind === 'bot' && row.request.executor.id === botId && !terminal.has(row.status),
-  );
+  return store
+    .list<Run>('runs')
+    .some(
+      (row) => row.request.executor.kind === 'bot' && row.request.executor.id === botId && !terminal.has(row.status),
+    );
 }
 
 export interface ExecuteBotLifecycleDeps {
@@ -400,8 +486,8 @@ export async function executeBotLifecycleTool(deps: ExecuteBotLifecycleDeps): Pr
     const agentsDoc = readWorkspaceAgentsMd(bot.workspacePath);
     const boundSkills = store
       .list<SkillBindingRecord>('capability_refs')
-      .filter(ref => ref.executor.kind === 'bot' && ref.executor.id === bot.id)
-      .map(ref => {
+      .filter((ref) => ref.executor.kind === 'bot' && ref.executor.id === bot.id)
+      .map((ref) => {
         const row = store.get<SkillRecord>('skills', ref.skillId);
         return row && row.status !== 'removed'
           ? { id: row.id, name: row.name, enabled: row.enabled, status: row.status, required: ref.required }
@@ -410,12 +496,11 @@ export async function executeBotLifecycleTool(deps: ExecuteBotLifecycleDeps): Pr
       .filter((item): item is NonNullable<typeof item> => Boolean(item));
     const optedOutMcpServerIds = store
       .list<Item & { executor?: ObjectRef; serverId?: string }>('mcp_server_optouts')
-      .filter(row => row.executor?.kind === 'bot' && row.executor?.id === bot.id && typeof row.serverId === 'string')
-      .map(row => row.serverId!);
+      .filter((row) => row.executor?.kind === 'bot' && row.executor?.id === bot.id && typeof row.serverId === 'string')
+      .map((row) => row.serverId!);
     const scheduleCount = store
       .list<ScheduleRuleLike>('schedules')
-      .filter(row => !row.deleted && row.mode === 'bot' && row.targetId === bot.id)
-      .length;
+      .filter((row) => !row.deleted && row.mode === 'bot' && row.targetId === bot.id).length;
 
     intent();
     return {
@@ -435,7 +520,12 @@ export async function executeBotLifecycleTool(deps: ExecuteBotLifecycleDeps): Pr
         selection: bot.selection ?? null,
         starterPrompts: bot.starterPrompts ?? [],
         hasAgentsMd: agentsDoc.exists,
-        ...(agentsDoc.content ? { agentsMdExcerpt: agentsDoc.content.slice(0, 1200), agentsMdBytes: Buffer.byteLength(agentsDoc.content, 'utf8') } : {}),
+        ...(agentsDoc.content
+          ? {
+              agentsMdExcerpt: agentsDoc.content.slice(0, 1200),
+              agentsMdBytes: Buffer.byteLength(agentsDoc.content, 'utf8'),
+            }
+          : {}),
         boundSkills,
         optedOutMcpServerIds,
         scheduleCount,
@@ -486,7 +576,9 @@ export async function executeBotLifecycleTool(deps: ExecuteBotLifecycleDeps): Pr
         allowShell,
         ...(parsed.groupId ? { groupId: parsed.groupId } : {}),
         ...(validatedSelection ? { selection: validatedSelection } : {}),
-        ...(parsed.workspaceAgentsMd !== undefined ? { writesAgentsMd: true, agentsMdChars: parsed.workspaceAgentsMd.length } : {}),
+        ...(parsed.workspaceAgentsMd !== undefined
+          ? { writesAgentsMd: true, agentsMdChars: parsed.workspaceAgentsMd.length }
+          : {}),
         ...(uniqueSkillIds.length > 0 ? { skillCount: uniqueSkillIds.length } : {}),
         ...(highRisk ? { warning: 'High-privilege configuration requested (trusted policy or shell access).' } : {}),
       },
@@ -517,7 +609,11 @@ export async function executeBotLifecycleTool(deps: ExecuteBotLifecycleDeps): Pr
     const boundSkillIds: string[] = [];
     const optedOutMcpIds: string[] = [];
     try {
-      if (parsed.workspaceAgentsMd !== undefined && parsed.workspaceAgentsMd.trim().length > 0 && created.workspacePath) {
+      if (
+        parsed.workspaceAgentsMd !== undefined &&
+        parsed.workspaceAgentsMd.trim().length > 0 &&
+        created.workspacePath
+      ) {
         writeWorkspaceAgentsMd(created.workspacePath, parsed.workspaceAgentsMd);
         wroteAgentsMd = true;
       }
@@ -631,8 +727,7 @@ export async function executeBotLifecycleTool(deps: ExecuteBotLifecycleDeps): Pr
     const nextPolicy: ExecutorPermissionPolicy = parsed.permissionPolicy ?? currentPolicy;
     const nextAllowShell = parsed.allowShell !== undefined ? parsed.allowShell : existing.allowShell === true;
     const permissionWidened =
-      POLICY_RANK[nextPolicy] > POLICY_RANK[currentPolicy] ||
-      (nextAllowShell === true && existing.allowShell !== true);
+      POLICY_RANK[nextPolicy] > POLICY_RANK[currentPolicy] || (nextAllowShell === true && existing.allowShell !== true);
 
     await approve(
       name,
@@ -660,7 +755,8 @@ export async function executeBotLifecycleTool(deps: ExecuteBotLifecycleDeps): Pr
       throw new HostError('TOOL_TARGET_CHANGED', { botId: latest.id });
     }
 
-    const priorAgents = parsed.workspaceAgentsMd !== undefined ? readWorkspaceAgentsMd(latest.workspacePath) : undefined;
+    const priorAgents =
+      parsed.workspaceAgentsMd !== undefined ? readWorkspaceAgentsMd(latest.workspacePath) : undefined;
     const beforeSnapshot: Data = {
       name: latest.name,
       role: latest.role,
@@ -853,11 +949,15 @@ export async function executeBotLifecycleTool(deps: ExecuteBotLifecycleDeps): Pr
   if (parsed.action === 'create') {
     if (!parsed.name) throw new HostError('INVALID_FIELD', { field: 'name', reason: 'Required for create.' });
     if (!directApplyAllowed) {
-      await approve(name, { action: 'create', name: parsed.name }, {
-        destinationOverride: `BOT Group · ${parsed.name}`,
-        riskLevel: 'low',
-        approvalType: 'bot_lifecycle',
-      });
+      await approve(
+        name,
+        { action: 'create', name: parsed.name },
+        {
+          destinationOverride: `BOT Group · ${parsed.name}`,
+          riskLevel: 'low',
+          approvalType: 'bot_lifecycle',
+        },
+      );
     }
     intent();
     const created = botGroups.handlers['botGroups.create']({ name: parsed.name }) as BotGroup;
@@ -886,11 +986,15 @@ export async function executeBotLifecycleTool(deps: ExecuteBotLifecycleDeps): Pr
     const existing = store.get<BotGroup>(BOT_GROUPS_TABLE, parsed.groupId);
     if (!existing) throw new HostError('BOT_GROUP_NOT_FOUND', { groupId: parsed.groupId });
     if (!directApplyAllowed) {
-      await approve(name, { action: 'rename', groupId: existing.id, from: existing.name, to: parsed.name }, {
-        destinationOverride: `BOT Group · ${existing.name}`,
-        riskLevel: 'low',
-        approvalType: 'bot_lifecycle',
-      });
+      await approve(
+        name,
+        { action: 'rename', groupId: existing.id, from: existing.name, to: parsed.name },
+        {
+          destinationOverride: `BOT Group · ${existing.name}`,
+          riskLevel: 'low',
+          approvalType: 'bot_lifecycle',
+        },
+      );
     }
     intent();
     const updated = botGroups.handlers['botGroups.rename']({
@@ -935,11 +1039,15 @@ export async function executeBotLifecycleTool(deps: ExecuteBotLifecycleDeps): Pr
     const previousGroupId = memberRow.groupId ?? null;
 
     if (!directApplyAllowed) {
-      await approve(name, { action: 'assign', kind: refKind, entityId, groupId: targetGroupId }, {
-        destinationOverride: `Assign to Group`,
-        riskLevel: 'low',
-        approvalType: 'bot_lifecycle',
-      });
+      await approve(
+        name,
+        { action: 'assign', kind: refKind, entityId, groupId: targetGroupId },
+        {
+          destinationOverride: `Assign to Group`,
+          riskLevel: 'low',
+          approvalType: 'bot_lifecycle',
+        },
+      );
     }
     intent();
     botGroups.handlers['botGroups.assign']({
@@ -994,12 +1102,12 @@ export async function executeBotLifecycleTool(deps: ExecuteBotLifecycleDeps): Pr
   }
   const memberBotIds = store
     .list<Bot>('bots')
-    .filter(b => b.groupId === latest.id)
-    .map(b => b.id);
+    .filter((b) => b.groupId === latest.id)
+    .map((b) => b.id);
   const memberGroupChatIds = store
     .list<Item & { groupId?: string }>('group_chats')
-    .filter(c => c.groupId === latest.id)
-    .map(c => c.id);
+    .filter((c) => c.groupId === latest.id)
+    .map((c) => c.id);
 
   intent();
   botGroups.handlers['botGroups.delete']({ groupId: latest.id, expectedVersion: latest.version });
@@ -1113,9 +1221,10 @@ export function restoreBotLifecycleControlAction(deps: {
     for (const sid of disabledIds) {
       const rule = store.get<ScheduleRuleLike & Partial<Timing>>('schedules', sid);
       if (!rule || rule.deleted || rule.enabled) continue;
-      const point = typeof rule.kind === 'string' && typeof rule.timezone === 'string'
-        ? nextPoint(rule as ScheduleRuleLike & Timing, Date.now())
-        : undefined;
+      const point =
+        typeof rule.kind === 'string' && typeof rule.timezone === 'string'
+          ? nextPoint(rule as ScheduleRuleLike & Timing, Date.now())
+          : undefined;
       store.put<ScheduleRuleLike>('schedules', {
         ...rule,
         enabled: true,
@@ -1180,7 +1289,9 @@ export function restoreBotLifecycleControlAction(deps: {
     }
     store.put<BotGroup>(BOT_GROUPS_TABLE, { ...savedGroup, updatedAt: Date.now() });
     const memberBotIds = Array.isArray(beforeSnapshot.memberBotIds) ? (beforeSnapshot.memberBotIds as string[]) : [];
-    const memberChatIds = Array.isArray(beforeSnapshot.memberGroupChatIds) ? (beforeSnapshot.memberGroupChatIds as string[]) : [];
+    const memberChatIds = Array.isArray(beforeSnapshot.memberGroupChatIds)
+      ? (beforeSnapshot.memberGroupChatIds as string[])
+      : [];
     for (const id of memberBotIds) {
       const bot = store.get<Bot>('bots', id);
       if (bot && !bot.groupId) {

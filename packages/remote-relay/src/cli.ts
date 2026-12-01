@@ -70,13 +70,13 @@ export function loadOrInitRelayConfig(
       stored.port ??
       8443,
     ...(dataDir ? { dataDir } : {}),
-    ...(overrides.publicUrl ?? env.TIDEHAND_RELAY_PUBLIC_URL ?? stored.publicUrl
+    ...((overrides.publicUrl ?? env.TIDEHAND_RELAY_PUBLIC_URL ?? stored.publicUrl)
       ? { publicUrl: overrides.publicUrl ?? env.TIDEHAND_RELAY_PUBLIC_URL ?? stored.publicUrl }
       : {}),
-    ...(overrides.tlsCertPath ?? env.TIDEHAND_RELAY_TLS_CERT ?? stored.tlsCertPath
+    ...((overrides.tlsCertPath ?? env.TIDEHAND_RELAY_TLS_CERT ?? stored.tlsCertPath)
       ? { tlsCertPath: overrides.tlsCertPath ?? env.TIDEHAND_RELAY_TLS_CERT ?? stored.tlsCertPath }
       : {}),
-    ...(overrides.tlsKeyPath ?? env.TIDEHAND_RELAY_TLS_KEY ?? stored.tlsKeyPath
+    ...((overrides.tlsKeyPath ?? env.TIDEHAND_RELAY_TLS_KEY ?? stored.tlsKeyPath)
       ? { tlsKeyPath: overrides.tlsKeyPath ?? env.TIDEHAND_RELAY_TLS_KEY ?? stored.tlsKeyPath }
       : {}),
   };

@@ -1,10 +1,6 @@
 const fs = require('node:fs');
 const path = require('node:path');
-const {
-  withAppDelegate,
-  withDangerousMod,
-  withInfoPlist,
-} = require('expo/config-plugins');
+const { withAppDelegate, withDangerousMod, withInfoPlist } = require('expo/config-plugins');
 
 const SCENE_APP_DELEGATE_SWIFT = `import Expo
 import React

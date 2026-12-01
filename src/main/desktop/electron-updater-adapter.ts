@@ -142,7 +142,12 @@ export function classifyDesktopUpdateError(error: unknown): {
   if (lower.includes('timeout') || lower.includes('etimedout') || lower.includes('aborted')) {
     return { code: 'UPDATE_CHECK_TIMEOUT', treatAsNoRelease: false };
   }
-  if (lower.includes('signature') || lower.includes('sha512') || lower.includes('checksum') || lower.includes('code sign')) {
+  if (
+    lower.includes('signature') ||
+    lower.includes('sha512') ||
+    lower.includes('checksum') ||
+    lower.includes('code sign')
+  ) {
     return { code: 'UPDATE_SIGNATURE_INVALID', treatAsNoRelease: false };
   }
   if (
@@ -183,13 +188,15 @@ function splitGithubRepo(githubRepo: string): { owner: string; repo: string } {
  * - Configures feed provider per `sourceMode` (`official` -> GitHub Releases or R2 generic mirror;
  *   `custom` -> strict HTTPS generic feed; `disabled` -> zero network requests).
  */
-export async function createElectronUpdaterBackend(options: {
-  platform?: NodeJS.Platform;
-  env?: NodeJS.ProcessEnv;
-  execPath?: string;
-  allowLoopbackHttp?: boolean;
-  loadUpdater?: () => Promise<ElectronUpdaterLike | null>;
-} = {}): Promise<UpdateBackend | null> {
+export async function createElectronUpdaterBackend(
+  options: {
+    platform?: NodeJS.Platform;
+    env?: NodeJS.ProcessEnv;
+    execPath?: string;
+    allowLoopbackHttp?: boolean;
+    loadUpdater?: () => Promise<ElectronUpdaterLike | null>;
+  } = {},
+): Promise<UpdateBackend | null> {
   if (!supportsNativeDesktopUpdater(options.platform, options.env, options.execPath)) {
     return null;
   }
@@ -376,10 +383,9 @@ export function isDesktopReleaseTagForChannel(tag: string, channel: UpdateChanne
  * Linux package formats. Strictly respects `sourceMode === 'disabled'` (zero network calls)
  * and `sourceMode === 'custom'` (queries `<customFeedUrl>/policy.json`, never GitHub).
  */
-export function createReadonlyReleaseBackend(options: {
-  fetchImpl?: typeof fetch;
-  allowLoopbackHttp?: boolean;
-} = {}): UpdateBackend {
+export function createReadonlyReleaseBackend(
+  options: { fetchImpl?: typeof fetch; allowLoopbackHttp?: boolean } = {},
+): UpdateBackend {
   const fetchImpl = options.fetchImpl ?? fetch;
 
   return {
@@ -403,7 +409,9 @@ export function createReadonlyReleaseBackend(options: {
         });
         if (res.status === 404) return { available: false };
         if (!res.ok) throw new Error(`UPDATE_HTTP_${res.status}`);
-        const data = (await res.json()) as { surfaces?: { desktop?: { latestVersion?: string; releaseUrl?: string; notes?: string } } };
+        const data = (await res.json()) as {
+          surfaces?: { desktop?: { latestVersion?: string; releaseUrl?: string; notes?: string } };
+        };
         const latest = data.surfaces?.desktop?.latestVersion?.trim();
         if (!latest || compareSemver(latest, currentVersion) <= 0) return { available: false };
         return {

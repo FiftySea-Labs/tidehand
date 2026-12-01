@@ -214,11 +214,7 @@ export class RelayHostStorage {
   }
 
   insertJoinCode(codeHash: string, expiresAt: number): void {
-    this.sql.exec(
-      'INSERT OR REPLACE INTO join_codes (code_hash, expires_at) VALUES (?, ?)',
-      codeHash,
-      expiresAt,
-    );
+    this.sql.exec('INSERT OR REPLACE INTO join_codes (code_hash, expires_at) VALUES (?, ?)', codeHash, expiresAt);
   }
 
   consumeJoinCode(codeHash: string, now: number): 'ok' | 'invalid' | 'expired' {

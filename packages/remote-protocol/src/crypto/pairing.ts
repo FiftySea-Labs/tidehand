@@ -124,8 +124,7 @@ export function deriveVerifyCode(
   const digest = crypto.sha256(
     utf8Encode(JSON.stringify([VERIFY_CODE_DOMAIN, encodeBase64Url(pairSecret), hostPubKey, devicePubKey])),
   );
-  const num =
-    (((digest[0]! << 24) | (digest[1]! << 16) | (digest[2]! << 8) | digest[3]!) >>> 0) % 1_000_000;
+  const num = (((digest[0]! << 24) | (digest[1]! << 16) | (digest[2]! << 8) | digest[3]!) >>> 0) % 1_000_000;
   return String(num).padStart(6, '0');
 }
 
@@ -206,7 +205,10 @@ export function parsePairUri(raw: string): PairUriPayload | null {
   if (relayUrl) {
     try {
       const parsedRelay = new URL(relayUrl);
-      const hostname = parsedRelay.hostname.trim().toLowerCase().replace(/^\[|\]$/g, '');
+      const hostname = parsedRelay.hostname
+        .trim()
+        .toLowerCase()
+        .replace(/^\[|\]$/g, '');
       const isLoopback = hostname === '127.0.0.1' || hostname === 'localhost' || hostname === '::1';
       if (parsedRelay.protocol !== 'https:' && !(parsedRelay.protocol === 'http:' && isLoopback)) return null;
       if (parsedRelay.username || parsedRelay.password) return null;

@@ -49,7 +49,7 @@ export function ActivityHeatmap(props: {
   const grid = createMemo(() => {
     const rows = props.mode === 'year' ? 7 : 4;
     const days = props.days;
-    const values = days.map(d => (props.metric === 'cost' ? d.apiCostUsd : d.tokens));
+    const values = days.map((d) => (props.metric === 'cost' ? d.apiCostUsd : d.tokens));
     const max = values.reduce((m, v) => (v > m ? v : m), 0);
     const cols: Array<Array<UsageHeatmapDay | null>> = [];
 
@@ -88,7 +88,7 @@ export function ActivityHeatmap(props: {
       }
     });
 
-    const activeCount = days.filter(d => d.tokens > 0 || d.runs > 0).length;
+    const activeCount = days.filter((d) => d.tokens > 0 || d.runs > 0).length;
     return { rows, cols, months, max, activeCount };
   });
 

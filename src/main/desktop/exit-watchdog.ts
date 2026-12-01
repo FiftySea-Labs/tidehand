@@ -55,16 +55,14 @@ export async function runBoundedShutdown(
  * start timestamp (`ps -o lstart=`) before sending `SIGKILL` if the process remains stuck
  * in native teardown after Node's exit event.
  */
-export function armPosixExitWatchdog(
-  logsDir: string,
-  limitSeconds = DEFAULT_POSIX_WATCHDOG_SECONDS,
-): void {
+export function armPosixExitWatchdog(logsDir: string, limitSeconds = DEFAULT_POSIX_WATCHDOG_SECONDS): void {
   if (process.platform === 'win32') return;
   process.once('exit', () => {
     let fileRequests = 0;
     try {
-      const resources = (process as unknown as { getActiveResourcesInfo?: () => string[] }).getActiveResourcesInfo?.() ?? [];
-      fileRequests = resources.filter(name => FILE_REQUEST_RESOURCES.has(name)).length;
+      const resources =
+        (process as unknown as { getActiveResourcesInfo?: () => string[] }).getActiveResourcesInfo?.() ?? [];
+      fileRequests = resources.filter((name) => FILE_REQUEST_RESOURCES.has(name)).length;
     } catch {
       fileRequests = 0;
     }

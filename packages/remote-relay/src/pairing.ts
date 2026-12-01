@@ -100,10 +100,7 @@ export class RelayPairingExchange {
     if (entry && entry.hostId === hostId) this.joinCodes.delete(joinCodeHash);
   }
 
-  submit(
-    body: Record<string, unknown>,
-    sourceIp: string,
-  ): { requestId: string; pollToken: string; expiresAt: number } {
+  submit(body: Record<string, unknown>, sourceIp: string): { requestId: string; pollToken: string; expiresAt: number } {
     this.expire();
     this.enforceSourceRateLimit(sourceIp);
 
@@ -171,13 +168,7 @@ export class RelayPairingExchange {
       .map((req) => this.toPublicView(req));
   }
 
-  decide(
-    hostId: string,
-    requestId: string,
-    approve: boolean,
-    cert?: DeviceCert,
-    relayToken?: string,
-  ): void {
+  decide(hostId: string, requestId: string, approve: boolean, cert?: DeviceCert, relayToken?: string): void {
     this.expire();
     const entry = this.requests.get(requestId);
     if (!entry || entry.hostId !== hostId || entry.status !== 'pending') {

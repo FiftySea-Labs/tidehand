@@ -2,7 +2,14 @@ import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, rmSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import type { RemoteMessage } from '@tidehand/remote-protocol';
-import { HostError, type AttachmentMeta, type Data, type HostResponse, type ObjectRef, type Store } from '../../shared/host';
+import {
+  HostError,
+  type AttachmentMeta,
+  type Data,
+  type HostResponse,
+  type ObjectRef,
+  type Store,
+} from '../../shared/host';
 
 export const MAX_REMOTE_UPLOAD_BYTES = 20 * 1024 * 1024;
 export const DEFAULT_REMOTE_CHUNK_SIZE = 256 * 1024;
@@ -46,7 +53,12 @@ export interface RemoteTransferManagerOptions {
   stagingRoot?: string;
   invokeHostAction: (action: string, input?: Data) => Promise<HostResponse>;
   /** Direct raw-buffer attachment staging callback bypassing IPC base64 serialization limits. */
-  stageBuffer?: (params: { owner: ObjectRef; name: string; mimeType: string; bytes: Buffer }) => AttachmentMeta | Promise<AttachmentMeta>;
+  stageBuffer?: (params: {
+    owner: ObjectRef;
+    name: string;
+    mimeType: string;
+    bytes: Buffer;
+  }) => AttachmentMeta | Promise<AttachmentMeta>;
   readArtifactBytes?: (runId: string, artifactId: string) => { name: string; mimeType?: string; bytes: Buffer };
   readAttachmentBytes?: (
     attachmentId: string,
@@ -237,7 +249,8 @@ export function createRemoteTransferManager(options: RemoteTransferManagerOption
       throw new HostError('INVALID_INPUT', { field: 'sha256' });
     }
     const sha256 = input.sha256.trim().toLowerCase();
-    const mimeType = typeof input.mimeType === 'string' ? input.mimeType.trim().slice(0, 120) : 'application/octet-stream';
+    const mimeType =
+      typeof input.mimeType === 'string' ? input.mimeType.trim().slice(0, 120) : 'application/octet-stream';
 
     // Instant deduplication if this owner already has an identical attachment blob.
     const existingAttachment = options.store

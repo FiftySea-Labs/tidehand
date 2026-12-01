@@ -45,10 +45,7 @@ export async function loadMobileTestRelayEnv(
   return isRelayEnvironment(raw) ? raw : 'production';
 }
 
-export async function saveMobileTestRelayEnv(
-  storage: SimpleKvStorage,
-  env: RelayEnvironment,
-): Promise<void> {
+export async function saveMobileTestRelayEnv(storage: SimpleKvStorage, env: RelayEnvironment): Promise<void> {
   await Promise.resolve(storage.setItem(MOBILE_TEST_RELAY_ENV_STORAGE_KEY, env));
 }
 

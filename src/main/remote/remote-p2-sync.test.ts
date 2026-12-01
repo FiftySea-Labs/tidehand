@@ -14,9 +14,7 @@ test('P2-2 & P2-3: gateway supports sync-v1 revision short-circuiting, write-tri
       items.delete(`${collection}:${id}`);
     },
     list: <T>(collection: string) =>
-      [...items.entries()]
-        .filter(([k]) => k.startsWith(`${collection}:`))
-        .map(([, v]) => v as T),
+      [...items.entries()].filter(([k]) => k.startsWith(`${collection}:`)).map(([, v]) => v as T),
   };
 
   store.put('bots', { id: 'bot-1', name: 'Researcher', workspacePath: '/Users/secret/private-repo', version: 1 });

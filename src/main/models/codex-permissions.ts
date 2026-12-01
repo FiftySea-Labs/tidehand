@@ -18,8 +18,10 @@ export function codexThreadPermissions(cwd: string) {
 }
 
 export function assertCodexThreadPermissions(response: Data) {
-  if (record(response.activePermissionProfile).id !== profile
-    || (Array.isArray(response.instructionSources) && response.instructionSources.length > 0)) {
+  if (
+    record(response.activePermissionProfile).id !== profile ||
+    (Array.isArray(response.instructionSources) && response.instructionSources.length > 0)
+  ) {
     throw new HostError('MODEL_SESSION_ISOLATION_UNVERIFIED');
   }
 }

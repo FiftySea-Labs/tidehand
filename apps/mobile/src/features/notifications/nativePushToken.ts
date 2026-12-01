@@ -4,7 +4,9 @@ import type { NativePushSealSyncAdapter } from './pushRegistration';
 
 interface OptionalNotificationsModule {
   getPermissionsAsync?: () => Promise<{ status?: string; granted?: boolean; ios?: { status?: number } }>;
-  requestPermissionsAsync?: (opts?: unknown) => Promise<{ status?: string; granted?: boolean; ios?: { status?: number } }>;
+  requestPermissionsAsync?: (
+    opts?: unknown,
+  ) => Promise<{ status?: string; granted?: boolean; ios?: { status?: number } }>;
   getDevicePushTokenAsync?: () => Promise<{ type?: string; data?: string }>;
   addPushTokenListener?: (listener: (event: { type?: string; data?: string }) => void) => { remove: () => void };
 }

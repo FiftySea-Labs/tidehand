@@ -101,11 +101,7 @@ export async function registerHostSealedPush(params: {
     apnsEnvironment ??= resolved.apnsEnvironment;
   }
 
-  const { secretB64u } = await ensureHostPushSealSecret(
-    params.secrets,
-    params.hostId,
-    params.nativeSealSync,
-  );
+  const { secretB64u } = await ensureHostPushSealSecret(params.secrets, params.hostId, params.nativeSealSync);
   try {
     await params.rpc.invoke('remote.pushRegister', {
       platform: params.platform,

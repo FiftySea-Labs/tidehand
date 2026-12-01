@@ -36,12 +36,16 @@ export function claudeProfiles(root: string, localHome?: string) {
 
   async function detectExecutable(override?: string): Promise<string | undefined> {
     const home = homedir();
-    return discoverLocalCli('claude', [
-      join(home, '.claude', 'local', 'claude'),
-      join(home, '.local', 'bin', 'claude'),
-      '/opt/homebrew/bin/claude',
-      '/usr/local/bin/claude',
-    ], override);
+    return discoverLocalCli(
+      'claude',
+      [
+        join(home, '.claude', 'local', 'claude'),
+        join(home, '.local', 'bin', 'claude'),
+        '/opt/homebrew/bin/claude',
+        '/usr/local/bin/claude',
+      ],
+      override,
+    );
   }
 
   async function readCliStatus(binary: string, configDir: string, signal?: AbortSignal): Promise<ClaudeLoginStatus> {
@@ -70,19 +74,29 @@ export function claudeProfiles(root: string, localHome?: string) {
     }
   }
 
-  async function inspectLocal(override?: string): Promise<{ available: boolean; executable?: string; label?: string; detail?: string }> {
+  async function inspectLocal(
+    override?: string,
+  ): Promise<{ available: boolean; executable?: string; label?: string; detail?: string }> {
     const configDir = localConfigDir();
     const binary = await detectExecutable(override);
     if (!binary) {
-      const hasDir = await access(configDir).then(() => true, () => false);
+      const hasDir = await access(configDir).then(
+        () => true,
+        () => false,
+      );
       return { available: false, detail: hasDir ? 'CLI_MISSING' : 'NOT_FOUND' };
     }
     const status = await readCliStatus(binary, configDir);
     if (status.loggedIn) {
-      const label = [status.email, status.planDisplayName ?? status.subscriptionType].filter(Boolean).join(' · ') || 'Claude Code';
+      const label =
+        [status.email, status.planDisplayName ?? status.subscriptionType].filter(Boolean).join(' · ') || 'Claude Code';
       return { available: true, executable: binary, label };
     }
-    return { available: false, executable: binary, detail: status.notSubscription ? 'NOT_SUBSCRIPTION' : 'NOT_SIGNED_IN' };
+    return {
+      available: false,
+      executable: binary,
+      detail: status.notSubscription ? 'NOT_SUBSCRIPTION' : 'NOT_SIGNED_IN',
+    };
   }
 
   async function prepare(connection: Connection): Promise<string> {
@@ -112,11 +126,18 @@ export function claudeProfiles(root: string, localHome?: string) {
     signal: AbortSignal,
   ): Promise<{ ok: boolean; authUrl?: string; reason?: string }> {
     const configDir = await prepare(connection);
-    const child = processes.start(binary, ['auth', 'login'], configDir, processEnv(configDir, binary, {
-      CLAUDE_CONFIG_DIR: configDir,
-    }));
+    const child = processes.start(
+      binary,
+      ['auth', 'login'],
+      configDir,
+      processEnv(configDir, binary, {
+        CLAUDE_CONFIG_DIR: configDir,
+      }),
+    );
     let authUrl: string | undefined;
-    const abort = () => { child.kill('SIGTERM'); };
+    const abort = () => {
+      child.kill('SIGTERM');
+    };
     signal.addEventListener('abort', abort, { once: true });
     try {
       const code = await new Promise<number | null>((resolve, reject) => {
@@ -127,7 +148,7 @@ export function claudeProfiles(root: string, localHome?: string) {
         child.stdout?.on('data', scan);
         child.stderr?.on('data', scan);
         child.once('error', reject);
-        child.once('close', exitCode => resolve(exitCode));
+        child.once('close', (exitCode) => resolve(exitCode));
       });
       if (signal.aborted) return { ok: false, reason: 'MODEL_LOGIN_CANCELLED' };
       return code === 0 ? { ok: true, authUrl } : { ok: false, authUrl, reason: 'MODEL_AUTH_FAILED' };

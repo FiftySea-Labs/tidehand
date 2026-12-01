@@ -3,11 +3,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import {
-  WorkspaceFrameCache,
-  type EffectiveAclView,
-  type RemoteRpcClient,
-} from '@tidehand/remote-protocol';
+import { WorkspaceFrameCache, type EffectiveAclView, type RemoteRpcClient } from '@tidehand/remote-protocol';
 import { createMultiHostPool, type HostPoolProfile } from '@tidehand/remote-client';
 import { runBackgroundQuickApproval } from './features/notifications/quickApprovalRunner';
 import {

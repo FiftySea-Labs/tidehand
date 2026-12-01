@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -54,11 +54,19 @@ export function CapabilitiesOverviewModal(props: {
   canManage: boolean;
   onListMcpServers: () => Promise<MobileMcpServerSummary[]>;
   onListMcpOptOuts: (botId?: string) => Promise<MobileMcpOptOut[]>;
-  onSetMcpEnabled: (serverId: string, enabled: boolean, expectedVersion: number) => Promise<MobileMcpServerSummary | undefined>;
+  onSetMcpEnabled: (
+    serverId: string,
+    enabled: boolean,
+    expectedVersion: number,
+  ) => Promise<MobileMcpServerSummary | undefined>;
   onBindMcpToBot?: (botId: string, serverId: string) => Promise<void>;
   onUnbindMcpFromBot?: (botId: string, serverId: string) => Promise<void>;
   onListSkills: () => Promise<MobileSkillSummary[]>;
-  onSetSkillEnabled: (skillId: string, enabled: boolean, expectedVersion: number) => Promise<MobileSkillSummary | undefined>;
+  onSetSkillEnabled: (
+    skillId: string,
+    enabled: boolean,
+    expectedVersion: number,
+  ) => Promise<MobileSkillSummary | undefined>;
   onBindSkillToBot?: (botId: string, skillId: string) => Promise<void>;
   onUnbindSkillFromBot?: (botId: string, skillId: string) => Promise<void>;
   onClose: () => void;
@@ -332,8 +340,8 @@ export function CapabilitiesOverviewModal(props: {
                           ) : null}
                         </View>
                         <Text style={{ color: theme.colors.muted, fontSize: 12 }} numberOfLines={1}>
-                          {srv.transport.toUpperCase()} · {formatCapabilityStatus(srv.status, props.language)} · {srv.tools.length}{' '}
-                          {props.language === 'zh-CN' ? '工具' : 'tools'}
+                          {srv.transport.toUpperCase()} · {formatCapabilityStatus(srv.status, props.language)} ·{' '}
+                          {srv.tools.length} {props.language === 'zh-CN' ? '工具' : 'tools'}
                         </Text>
                       </View>
 
@@ -410,8 +418,7 @@ export function CapabilitiesOverviewModal(props: {
                         {skill.name}
                       </Text>
                       <Text style={{ color: theme.colors.muted, fontSize: 12 }} numberOfLines={1}>
-                        {skill.status} · {skill.bindings.length}{' '}
-                        {props.language === 'zh-CN' ? '个绑定' : 'bindings'}
+                        {skill.status} · {skill.bindings.length} {props.language === 'zh-CN' ? '个绑定' : 'bindings'}
                       </Text>
                     </View>
 

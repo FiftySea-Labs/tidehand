@@ -27,9 +27,7 @@ function defaultRandomBytes(size: number): Uint8Array {
     const out = new Uint8Array(size);
     // WebCrypto getRandomValues caps each call at 65,536 bytes.
     for (let offset = 0; offset < size; offset += MAX_WEBCRYPTO_RANDOM_CHUNK_BYTES) {
-      webCrypto.getRandomValues(
-        out.subarray(offset, Math.min(offset + MAX_WEBCRYPTO_RANDOM_CHUNK_BYTES, size)),
-      );
+      webCrypto.getRandomValues(out.subarray(offset, Math.min(offset + MAX_WEBCRYPTO_RANDOM_CHUNK_BYTES, size)));
     }
     return out;
   }

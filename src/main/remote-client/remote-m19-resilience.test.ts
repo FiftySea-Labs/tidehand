@@ -3,11 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import {
-  ConnectionRecoveryController,
-  selectBestTransport,
-  type TransportLink,
-} from '@tidehand/remote-protocol';
+import { ConnectionRecoveryController, selectBestTransport, type TransportLink } from '@tidehand/remote-protocol';
 import { startRelayServer } from '@tidehand/remote-relay';
 import type { WebSocketFactory, WebSocketLike } from '@tidehand/remote-client';
 import { HostError, type Data, type HostResponse } from '../../shared/host';
@@ -258,8 +254,14 @@ test('AC-M19-8: First pair after clientPool.start() auto-connects over Relay, fi
     ]);
     assert.equal(botsRes.ok, true);
     assert.equal(flowsRes.ok, true);
-    assert.equal((botsRes.value as Array<{ id: string }>).some((b) => b.id === host.bot.id), true);
-    assert.equal((flowsRes.value as Array<{ id: string }>).some((f) => f.id === host.flow.id), true);
+    assert.equal(
+      (botsRes.value as Array<{ id: string }>).some((b) => b.id === host.bot.id),
+      true,
+    );
+    assert.equal(
+      (flowsRes.value as Array<{ id: string }>).some((f) => f.id === host.flow.id),
+      true,
+    );
   } finally {
     clientPool.stop();
     await host.close();
@@ -447,7 +449,11 @@ test('AC-M19-9a: Startup auto-connect hanging in connecting state is immediately
     assert.equal(escaped.ok, true);
     assert.ok(elapsedMs < 150, `Switch to This Mac must be instantaneous, took ${elapsedMs}ms`);
     assert.equal(clientPool.activeHostId, 'local');
-    assert.equal(closedHangingSockets, openedHangingSockets, 'Every in-flight hanging socket must be aborted on local escape');
+    assert.equal(
+      closedHangingSockets,
+      openedHangingSockets,
+      'Every in-flight hanging socket must be aborted on local escape',
+    );
 
     // Local operations work immediately with zero residual remote blocking.
     const localBots = await router.invoke('bots.list');
@@ -569,10 +575,7 @@ test('AC-M19-7b: RPC_TIMEOUT on half-open Relay triggers responsiveness probe, t
 
     // Blackhole outbound `forward` frames on the current relay socket, then trigger an RPC_TIMEOUT.
     controllable.setDropForwards(true);
-    await assert.rejects(
-      () => firstSession.rpc.invoke('bots.list', {}, 150),
-      /RPC_TIMEOUT/,
-    );
+    await assert.rejects(() => firstSession.rpc.invoke('bots.list', {}, 150), /RPC_TIMEOUT/);
 
     // The single-flight responsiveness probe (`remote.hostSummary`) times out after 200ms and tears down `firstSession`.
     await waitFor(() => clientPool.getSession(host.identity.hostId) !== firstSession, 2_000);

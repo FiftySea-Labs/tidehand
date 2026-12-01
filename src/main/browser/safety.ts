@@ -26,7 +26,10 @@ function hostMatchesAllowlist(host: string, allowedDomains: readonly string[]): 
 }
 
 function isLocalOrPrivateHost(host: string): boolean {
-  const bare = host.trim().toLowerCase().replace(/^\[|\]$/gu, '');
+  const bare = host
+    .trim()
+    .toLowerCase()
+    .replace(/^\[|\]$/gu, '');
   if (!bare) return true;
   if (isIP(bare)) return isPrivateOrReservedIp(bare);
   return isLocalHostname(bare);
@@ -102,7 +105,8 @@ export function inspectNavigationUrl(
   return { url, sensitive: false, requiresApproval: false };
 }
 
-const PAYMENT_LABEL_RE = /\b(?:pay|buy|checkout|purchase|order|donate|transfer|place order)\b|支付|付款|下单|结算|购买|转账|打赏/iu;
+const PAYMENT_LABEL_RE =
+  /\b(?:pay|buy|checkout|purchase|order|donate|transfer|place order)\b|支付|付款|下单|结算|购买|转账|打赏/iu;
 const DELETE_LABEL_RE = /\b(?:delete|remove|destroy|purge|erase|deactivate)\b|删除|移除|销毁|注销|清空/iu;
 
 export interface ElementSensitivityProbe {
@@ -131,16 +135,36 @@ export function classifyElementSensitivity(
   const label = (probe.label ?? '').trim();
 
   if (type === 'password' || ac.includes('password') || /\bpassword\b|密码/iu.test(name)) {
-    return { sensitive: true, requiresApproval: true, reason: 'PASSWORD_FIELD', targetDescription: label || name || 'password field' };
+    return {
+      sensitive: true,
+      requiresApproval: true,
+      reason: 'PASSWORD_FIELD',
+      targetDescription: label || name || 'password field',
+    };
   }
   if (ac.startsWith('cc-') || /\b(?:card|cvv|cvc|pan|expir)/iu.test(name)) {
-    return { sensitive: true, requiresApproval: true, reason: 'PAYMENT_FIELD', targetDescription: label || name || 'payment field' };
+    return {
+      sensitive: true,
+      requiresApproval: true,
+      reason: 'PAYMENT_FIELD',
+      targetDescription: label || name || 'payment field',
+    };
   }
   if (probe.pageUrl && isOAuthNavigationUrl(probe.pageUrl) && (action === 'click' || action === 'press')) {
-    return { sensitive: true, requiresApproval: true, reason: 'OAUTH_AUTHORIZE_PAGE', targetDescription: label || 'OAuth authorization' };
+    return {
+      sensitive: true,
+      requiresApproval: true,
+      reason: 'OAUTH_AUTHORIZE_PAGE',
+      targetDescription: label || 'OAuth authorization',
+    };
   }
   if (tag === 'a' && (probe.hasDownload || /oauth|authorize/i.test(probe.href ?? ''))) {
-    return { sensitive: true, requiresApproval: true, reason: 'SENSITIVE_LINK', targetDescription: label || probe.href };
+    return {
+      sensitive: true,
+      requiresApproval: true,
+      reason: 'SENSITIVE_LINK',
+      targetDescription: label || probe.href,
+    };
   }
   if ((action === 'click' || action === 'press') && label) {
     if (PAYMENT_LABEL_RE.test(label)) {

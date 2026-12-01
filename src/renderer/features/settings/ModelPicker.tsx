@@ -7,8 +7,19 @@ import { Icon } from '../../ui/icons';
 import { ErrorNotice, Loading, SwitchField } from '../../ui/live';
 import type { ModelChoice, ModelDirectory, ModelRoute } from './model-types';
 
-type Choice = { selection: ModelSelection; label: string; subtitle?: string; models: ModelChoice[]; sourceName?: string };
-type SourceItem = { key: string; name: string; count: number; kind: 'favorites' | 'recent' | 'routes' | 'provider' | 'connection' };
+type Choice = {
+  selection: ModelSelection;
+  label: string;
+  subtitle?: string;
+  models: ModelChoice[];
+  sourceName?: string;
+};
+type SourceItem = {
+  key: string;
+  name: string;
+  count: number;
+  kind: 'favorites' | 'recent' | 'routes' | 'provider' | 'connection';
+};
 const routingKey = 'routes';
 const favoritesKey = 'favorites';
 const recentKey = 'recent';
@@ -33,21 +44,32 @@ function selectionId(selection?: ModelSelection): string {
 }
 
 function members(directory: ModelDirectory, route: ModelRoute, modelKey?: string): ModelChoice[] {
-  return route.candidates.flatMap(candidate => {
-    if (candidate.enabled === false || !directory.connections.some(connection => connection.id === candidate.connectionId && connection.enabled)) return [];
-    return directory.models.filter(model => model.connectionId === candidate.connectionId && model.available !== false && !model.disabled
-      && (route.kind === 'providerRoute' ? !modelKey || model.modelKey === modelKey : model.id === candidate.modelId));
+  return route.candidates.flatMap((candidate) => {
+    if (
+      candidate.enabled === false ||
+      !directory.connections.some((connection) => connection.id === candidate.connectionId && connection.enabled)
+    )
+      return [];
+    return directory.models.filter(
+      (model) =>
+        model.connectionId === candidate.connectionId &&
+        model.available !== false &&
+        !model.disabled &&
+        (route.kind === 'providerRoute' ? !modelKey || model.modelKey === modelKey : model.id === candidate.modelId),
+    );
   });
 }
 
 export function modelLabel(directory: ModelDirectory | undefined, selection?: ModelSelection): string {
   if (!selection) return '';
   if (selection.kind === 'direct') {
-    const model = directory?.models.find(item => item.connectionId === selection.connectionId && item.id === selection.modelId);
-    const connection = directory?.connections.find(item => item.id === selection.connectionId);
+    const model = directory?.models.find(
+      (item) => item.connectionId === selection.connectionId && item.id === selection.modelId,
+    );
+    const connection = directory?.connections.find((item) => item.id === selection.connectionId);
     return connection ? `${model?.name || selection.modelId} · ${connection.name}` : selection.modelId;
   }
-  const route = directory?.routes.find(item => item.id === selection.routeId);
+  const route = directory?.routes.find((item) => item.id === selection.routeId);
   if (selection.kind === 'modelRoute') return route?.name ?? selection.routeId;
   const model = route && directory ? members(directory, route, selection.modelKey)[0] : undefined;
   return `${model?.name ?? (selection.modelKey.split('/').slice(1).join('/') || selection.modelKey)} · ${route?.name ?? selection.routeId}`;
@@ -81,8 +103,19 @@ export function ModelPicker(props: {
 
   function resolveSavedChoice(directory: ModelDirectory, sel: ModelSelection): Choice | undefined {
     if (sel.kind === 'direct') {
-      const conn = directory.connections.find(item => item.id === sel.connectionId && item.enabled && !item.disconnected && !item.removed);
-      const model = conn && directory.models.find(item => item.connectionId === conn.id && item.id === sel.modelId && item.available !== false && !item.disabled && compatible(item));
+      const conn = directory.connections.find(
+        (item) => item.id === sel.connectionId && item.enabled && !item.disconnected && !item.removed,
+      );
+      const model =
+        conn &&
+        directory.models.find(
+          (item) =>
+            item.connectionId === conn.id &&
+            item.id === sel.modelId &&
+            item.available !== false &&
+            !item.disabled &&
+            compatible(item),
+        );
       if (!conn || !model) return undefined;
       return {
         selection: { kind: 'direct', connectionId: conn.id, modelId: model.id },
@@ -92,7 +125,7 @@ export function ModelPicker(props: {
         sourceName: conn.name,
       };
     }
-    const route = directory.routes.find(item => item.id === sel.routeId && item.enabled && !item.removed);
+    const route = directory.routes.find((item) => item.id === sel.routeId && item.enabled && !item.removed);
     if (!route) return undefined;
     if (sel.kind === 'modelRoute') {
       const list = members(directory, route).filter(compatible);
@@ -120,7 +153,7 @@ export function ModelPicker(props: {
     const directory = catalog.data();
     if (!directory) return [];
     return (directory.pickerPrefs?.favorites ?? [])
-      .map(sel => resolveSavedChoice(directory, sel))
+      .map((sel) => resolveSavedChoice(directory, sel))
       .filter((item): item is Choice => !!item);
   };
 
@@ -128,30 +161,77 @@ export function ModelPicker(props: {
     const directory = catalog.data();
     if (!directory) return [];
     return (directory.pickerPrefs?.recent ?? [])
-      .map(sel => resolveSavedChoice(directory, sel))
+      .map((sel) => resolveSavedChoice(directory, sel))
       .filter((item): item is Choice => !!item);
   };
 
   const sources = (): SourceItem[] => {
     const directory = catalog.data();
     if (!directory) return [];
-    const pools = directory.routes.filter(route => route.kind === 'providerRoute' && route.enabled && !route.accountPool && !route.removed && members(directory, route).some(compatible));
-    const folded = new Set(pools.filter(route => route.automatic).flatMap(route => route.candidates
-      .filter(candidate => candidate.enabled !== false).map(candidate => candidate.connectionId)));
+    const pools = directory.routes.filter(
+      (route) =>
+        route.kind === 'providerRoute' &&
+        route.enabled &&
+        !route.accountPool &&
+        !route.removed &&
+        members(directory, route).some(compatible),
+    );
+    const folded = new Set(
+      pools
+        .filter((route) => route.automatic)
+        .flatMap((route) =>
+          route.candidates
+            .filter((candidate) => candidate.enabled !== false)
+            .map((candidate) => candidate.connectionId),
+        ),
+    );
     const values: SourceItem[] = [
-      ...pools.map(route => ({ key: 'provider:' + route.id, name: route.name, count: route.candidates.length, kind: 'provider' as const })),
-      ...directory.connections.filter(connection => connection.enabled && !connection.disconnected && !connection.removed && (direct() || !folded.has(connection.id))
-        && directory.models.some(model => model.connectionId === connection.id && model.available !== false && !model.disabled && compatible(model)))
-        .map(connection => ({ key: 'connection:' + connection.id, name: connection.name, count: 0, kind: 'connection' as const })),
+      ...pools.map((route) => ({
+        key: 'provider:' + route.id,
+        name: route.name,
+        count: route.candidates.length,
+        kind: 'provider' as const,
+      })),
+      ...directory.connections
+        .filter(
+          (connection) =>
+            connection.enabled &&
+            !connection.disconnected &&
+            !connection.removed &&
+            (direct() || !folded.has(connection.id)) &&
+            directory.models.some(
+              (model) =>
+                model.connectionId === connection.id &&
+                model.available !== false &&
+                !model.disabled &&
+                compatible(model),
+            ),
+        )
+        .map((connection) => ({
+          key: 'connection:' + connection.id,
+          name: connection.name,
+          count: 0,
+          kind: 'connection' as const,
+        })),
     ];
-    if (directory.routes.some(route => route.kind === 'modelRoute' && route.enabled && !route.removed && members(directory, route).some(compatible))) {
+    if (
+      directory.routes.some(
+        (route) =>
+          route.kind === 'modelRoute' && route.enabled && !route.removed && members(directory, route).some(compatible),
+      )
+    ) {
       values.unshift({ key: routingKey, name: t('routes'), count: 0, kind: 'routes' });
     }
     if (recentChoices().length > 0) {
       values.unshift({ key: recentKey, name: tr('Recent', '最近使用'), count: recentChoices().length, kind: 'recent' });
     }
     if (favoriteChoices().length > 0) {
-      values.unshift({ key: favoritesKey, name: tr('Favorites', '收藏'), count: favoriteChoices().length, kind: 'favorites' });
+      values.unshift({
+        key: favoritesKey,
+        name: tr('Favorites', '收藏'),
+        count: favoriteChoices().length,
+        kind: 'favorites',
+      });
     }
     return values;
   };
@@ -159,7 +239,7 @@ export function ModelPicker(props: {
   const source = () => {
     const list = sources();
     const preferred = browsed() ?? sourceKey(props.selection);
-    if (preferred && list.some(item => item.key === preferred)) return preferred;
+    if (preferred && list.some((item) => item.key === preferred)) return preferred;
     return list[0]?.key ?? '';
   };
 
@@ -169,16 +249,24 @@ export function ModelPicker(props: {
     if (key === favoritesKey) return favoriteChoices();
     if (key === recentKey) return recentChoices();
     if (key === routingKey) {
-      return directory.routes.filter(route => route.kind === 'modelRoute' && route.enabled && !route.removed && members(directory, route).some(compatible)).map(route => ({
-        selection: { kind: 'modelRoute', routeId: route.id },
-        label: route.name,
-        subtitle: `${route.candidates.length} ${tr('sources', '个来源')}`,
-        models: members(directory, route).filter(compatible),
-        sourceName: t('routes'),
-      }));
+      return directory.routes
+        .filter(
+          (route) =>
+            route.kind === 'modelRoute' &&
+            route.enabled &&
+            !route.removed &&
+            members(directory, route).some(compatible),
+        )
+        .map((route) => ({
+          selection: { kind: 'modelRoute', routeId: route.id },
+          label: route.name,
+          subtitle: `${route.candidates.length} ${tr('sources', '个来源')}`,
+          models: members(directory, route).filter(compatible),
+          sourceName: t('routes'),
+        }));
     }
     if (key.startsWith('provider:')) {
-      const route = directory.routes.find(item => item.id === key.slice('provider:'.length));
+      const route = directory.routes.find((item) => item.id === key.slice('provider:'.length));
       if (!route?.enabled) return [];
       const groups = new Map<string, ModelChoice[]>();
       for (const model of members(directory, route).filter(compatible)) {
@@ -194,15 +282,17 @@ export function ModelPicker(props: {
       }));
     }
     const id = key.slice('connection:'.length);
-    const connection = directory.connections.find(item => item.id === id && item.enabled);
+    const connection = directory.connections.find((item) => item.id === id && item.enabled);
     if (!connection) return [];
-    return directory.models.filter(model => model.connectionId === id && model.available !== false && !model.disabled && compatible(model)).map(model => ({
-      selection: { kind: 'direct', connectionId: id, modelId: model.id },
-      label: model.name,
-      subtitle: model.name !== model.id ? model.id : undefined,
-      models: [model],
-      sourceName: connection.name,
-    }));
+    return directory.models
+      .filter((model) => model.connectionId === id && model.available !== false && !model.disabled && compatible(model))
+      .map((model) => ({
+        selection: { kind: 'direct', connectionId: id, modelId: model.id },
+        label: model.name,
+        subtitle: model.name !== model.id ? model.id : undefined,
+        models: [model],
+        sourceName: connection.name,
+      }));
   };
 
   const searching = () => search().trim().length > 0;
@@ -211,12 +301,17 @@ export function ModelPicker(props: {
     const term = search().trim().toLocaleLowerCase();
     const list = term
       ? sources()
-        .filter(item => item.kind !== 'favorites' && item.kind !== 'recent')
-        .flatMap(item => choicesForSource(item.key))
+          .filter((item) => item.kind !== 'favorites' && item.kind !== 'recent')
+          .flatMap((item) => choicesForSource(item.key))
       : choicesForSource(source());
-    return list.filter(choice => (hidden() || choice.models.some(model => !model.hidden))
-      && (!term || [choice.label, choice.sourceName ?? '', ...choice.models.map(model => model.id)]
-        .some(label => label.toLocaleLowerCase().includes(term))));
+    return list.filter(
+      (choice) =>
+        (hidden() || choice.models.some((model) => !model.hidden)) &&
+        (!term ||
+          [choice.label, choice.sourceName ?? '', ...choice.models.map((model) => model.id)].some((label) =>
+            label.toLocaleLowerCase().includes(term),
+          )),
+    );
   };
 
   const selectedModels = () => {
@@ -224,9 +319,11 @@ export function ModelPicker(props: {
     const selected = props.selection;
     if (!directory || !selected) return [];
     if (selected.kind === 'direct') {
-      return directory.models.filter(model => model.id === selected.modelId && model.connectionId === selected.connectionId);
+      return directory.models.filter(
+        (model) => model.id === selected.modelId && model.connectionId === selected.connectionId,
+      );
     }
-    const route = directory.routes.find(item => item.id === selected.routeId);
+    const route = directory.routes.find((item) => item.id === selected.routeId);
     return route ? members(directory, route, selected.kind === 'providerRoute' ? selected.modelKey : undefined) : [];
   };
 
@@ -235,36 +332,51 @@ export function ModelPicker(props: {
     const chosen = props.selection;
     if (!directory || !chosen) return;
     if (chosen.kind === 'direct') {
-      const connection = directory.connections.find(item => item.id === chosen.connectionId);
-      if (!connection || connection.removed || !connection.enabled || connection.disconnected) return 'MODEL_CONNECTION_DISABLED';
+      const connection = directory.connections.find((item) => item.id === chosen.connectionId);
+      if (!connection || connection.removed || !connection.enabled || connection.disconnected)
+        return 'MODEL_CONNECTION_DISABLED';
       const model = selectedModels()[0];
       if (!model || model.available === false || model.disabled) return 'MODEL_DISABLED';
     } else {
-      const route = directory.routes.find(item => item.id === chosen.routeId);
-      if (!route || route.removed || (!route.enabled && !route.automatic) || !selectedModels().length) return 'MODEL_ROUTE_UNAVAILABLE';
+      const route = directory.routes.find((item) => item.id === chosen.routeId);
+      if (!route || route.removed || (!route.enabled && !route.automatic) || !selectedModels().length)
+        return 'MODEL_ROUTE_UNAVAILABLE';
     }
   };
 
-  const efforts = () => [...new Set([...selectedModels().flatMap(model => model.efforts ?? []), props.selection?.effort]
-    .filter((effort): effort is string => !!effort))];
+  const efforts = () => [
+    ...new Set(
+      [...selectedModels().flatMap((model) => model.efforts ?? []), props.selection?.effort].filter(
+        (effort): effort is string => !!effort,
+      ),
+    ),
+  ];
 
   const quota = (choice: Choice) => {
     const first = choice.models[0];
-    const value = catalog.data()?.connections.find(connection => connection.id === first?.connectionId)?.quota;
-    const active = value?.windows.filter(window => !window.resetsAt || window.resetsAt > Date.now()) ?? [];
-    return active.length ? Math.min(...active.map(window => Math.round(window.remaining))) : undefined;
+    const value = catalog.data()?.connections.find((connection) => connection.id === first?.connectionId)?.quota;
+    const active = value?.windows.filter((window) => !window.resetsAt || window.resetsAt > Date.now()) ?? [];
+    return active.length ? Math.min(...active.map((window) => Math.round(window.remaining))) : undefined;
   };
 
   const isSelected = (choice: Choice) =>
-    sourceKey(props.selection) === sourceKey(choice.selection) && choiceKey(props.selection) === choiceKey(choice.selection);
+    sourceKey(props.selection) === sourceKey(choice.selection) &&
+    choiceKey(props.selection) === choiceKey(choice.selection);
 
-  const hasAutoMerged = () => catalog.data()?.routes.some(route => route.kind === 'providerRoute' && route.automatic && route.enabled && !route.removed) ?? false;
+  const hasAutoMerged = () =>
+    catalog
+      .data()
+      ?.routes.some((route) => route.kind === 'providerRoute' && route.automatic && route.enabled && !route.removed) ??
+    false;
 
   const isQuickGroup = () => source() === favoritesKey || source() === recentKey;
 
   function pickChoice(choice: Choice) {
     if (!isSelected(choice)) props.onChange(choice.selection);
-    void invoke('models.recordRecent', { selection: choice.selection }).then(() => catalog.refresh(), () => {});
+    void invoke('models.recordRecent', { selection: choice.selection }).then(
+      () => catalog.refresh(),
+      () => {},
+    );
     if (!props.autoOpen) {
       setOpen(false);
       trigger?.focus();
@@ -273,7 +385,10 @@ export function ModelPicker(props: {
 
   function toggleFavorite(event: MouseEvent, choice: Choice) {
     event.stopPropagation();
-    void invoke('models.toggleFavorite', { selection: choice.selection }).then(() => catalog.refresh(), () => {});
+    void invoke('models.toggleFavorite', { selection: choice.selection }).then(
+      () => catalog.refresh(),
+      () => {},
+    );
   }
 
   return (
@@ -282,7 +397,9 @@ export function ModelPicker(props: {
         <div class="model-picker-control">
           <span>{props.label}</span>
           <button
-            ref={element => { trigger = element; }}
+            ref={(element) => {
+              trigger = element;
+            }}
             type="button"
             class="model-picker-trigger"
             aria-label={props.label}
@@ -306,7 +423,7 @@ export function ModelPicker(props: {
       <Show when={open()}>
         <div
           class="model-picker-panel"
-          onKeyDown={event => {
+          onKeyDown={(event) => {
             if (!props.autoOpen && event.key === 'Escape') {
               event.preventDefault();
               event.stopPropagation();
@@ -323,7 +440,7 @@ export function ModelPicker(props: {
                 aria-label={tr('Search models', '搜索模型')}
                 placeholder={tr('Search models across all sources…', '搜索全部来源中的模型…')}
                 value={search()}
-                onInput={event => setSearch(event.currentTarget.value)}
+                onInput={(event) => setSearch(event.currentTarget.value)}
               />
             </label>
           </div>
@@ -331,27 +448,48 @@ export function ModelPicker(props: {
           <div class="model-picker-body">
             <div class="model-picker-rail">
               <div class="model-picker-sources" role="group" aria-label={tr('Sources', '来源')}>
-                <For each={sources()}>{item => (
-                  <button
-                    type="button"
-                    class={['picker-source-btn', { 'is-route-tab': item.kind === 'routes' || item.kind === 'favorites' || item.kind === 'recent' }]}
-                    aria-pressed={!searching() && source() === item.key ? 'true' : 'false'}
-                    onClick={() => { setSearch(''); setBrowsed(item.key); }}
-                  >
-                    <span class="picker-source-name">
-                      <Show when={item.kind === 'favorites'}><Icon name="star" /></Show>
-                      <Show when={item.kind === 'recent'}><Icon name="history" /></Show>
-                      <Show when={item.kind === 'routes'}><Icon name="layers" /></Show>
-                      <span>{item.name}</span>
-                    </span>
-                    <Show when={item.count > 0}>
-                      <span class="model-source-badge" title={item.kind === 'provider' ? tr('Routing sources', '路由来源') : undefined}>
-                        <Show when={item.kind === 'provider'}><Icon name="layers" /></Show>
-                        {item.count}
+                <For each={sources()}>
+                  {(item) => (
+                    <button
+                      type="button"
+                      class={[
+                        'picker-source-btn',
+                        {
+                          'is-route-tab': item.kind === 'routes' || item.kind === 'favorites' || item.kind === 'recent',
+                        },
+                      ]}
+                      aria-pressed={!searching() && source() === item.key ? 'true' : 'false'}
+                      onClick={() => {
+                        setSearch('');
+                        setBrowsed(item.key);
+                      }}
+                    >
+                      <span class="picker-source-name">
+                        <Show when={item.kind === 'favorites'}>
+                          <Icon name="star" />
+                        </Show>
+                        <Show when={item.kind === 'recent'}>
+                          <Icon name="history" />
+                        </Show>
+                        <Show when={item.kind === 'routes'}>
+                          <Icon name="layers" />
+                        </Show>
+                        <span>{item.name}</span>
                       </span>
-                    </Show>
-                  </button>
-                )}</For>
+                      <Show when={item.count > 0}>
+                        <span
+                          class="model-source-badge"
+                          title={item.kind === 'provider' ? tr('Routing sources', '路由来源') : undefined}
+                        >
+                          <Show when={item.kind === 'provider'}>
+                            <Icon name="layers" />
+                          </Show>
+                          {item.count}
+                        </span>
+                      </Show>
+                    </button>
+                  )}
+                </For>
               </div>
 
               <div class="model-picker-toggles">
@@ -362,7 +500,7 @@ export function ModelPicker(props: {
                     aria-pressed={direct() ? 'true' : 'false'}
                     onClick={() => {
                       setDirect(!direct());
-                      if (!sources().some(item => item.key === source())) setBrowsed(sources()[0]?.key);
+                      if (!sources().some((item) => item.key === source())) setBrowsed(sources()[0]?.key);
                     }}
                   >
                     {tr('Specify source', '指定来源')}
@@ -380,51 +518,60 @@ export function ModelPicker(props: {
             </div>
 
             <ul class="model-picker-options" aria-label={t('model')}>
-              <For each={visibleChoices()} fallback={<li class="muted picker-empty">{t('noModel')}</li>}>{choice => {
-                const q = quota(choice);
-                const selected = isSelected(choice);
-                const starred = () => favoriteIds().has(selectionId(choice.selection));
-                return (
-                  <li class="picker-option-row">
-                    <button
-                      type="button"
-                      class="picker-option-btn"
-                      aria-pressed={selected ? 'true' : 'false'}
-                      onClick={() => pickChoice(choice)}
-                    >
-                      <span class="picker-option-copy">
-                        <strong>{choice.label}</strong>
-                        <Show when={searching() || isQuickGroup() ? choice.sourceName : choice.subtitle}>
-                          <small class="muted">
-                            {searching() || isQuickGroup()
-                              ? [choice.sourceName, choice.subtitle].filter(Boolean).join(' · ')
-                              : choice.subtitle}
-                          </small>
-                        </Show>
-                      </span>
-                      <span class="picker-option-end">
-                        <Show when={q !== undefined}>
-                          <small class={q! <= 15 ? 'quota-low' : 'muted'} title={tr('Remaining quota on the first source', '列表第一项的剩余额度')}>
-                            {q}%
-                          </small>
-                        </Show>
-                        <Show when={selected}><Icon name="check" /></Show>
-                      </span>
-                    </button>
-                    <button
-                      type="button"
-                      class={['picker-star-btn', { 'is-starred': starred(), 'row-secondary': !starred() }]}
-                      aria-label={starred()
-                        ? tr('Remove from favorites', '取消收藏') + ' · ' + choice.label
-                        : tr('Add to favorites', '收藏模型') + ' · ' + choice.label}
-                      aria-pressed={starred() ? 'true' : 'false'}
-                      onClick={event => toggleFavorite(event, choice)}
-                    >
-                      <Icon name="star" />
-                    </button>
-                  </li>
-                );
-              }}</For>
+              <For each={visibleChoices()} fallback={<li class="muted picker-empty">{t('noModel')}</li>}>
+                {(choice) => {
+                  const q = quota(choice);
+                  const selected = isSelected(choice);
+                  const starred = () => favoriteIds().has(selectionId(choice.selection));
+                  return (
+                    <li class="picker-option-row">
+                      <button
+                        type="button"
+                        class="picker-option-btn"
+                        aria-pressed={selected ? 'true' : 'false'}
+                        onClick={() => pickChoice(choice)}
+                      >
+                        <span class="picker-option-copy">
+                          <strong>{choice.label}</strong>
+                          <Show when={searching() || isQuickGroup() ? choice.sourceName : choice.subtitle}>
+                            <small class="muted">
+                              {searching() || isQuickGroup()
+                                ? [choice.sourceName, choice.subtitle].filter(Boolean).join(' · ')
+                                : choice.subtitle}
+                            </small>
+                          </Show>
+                        </span>
+                        <span class="picker-option-end">
+                          <Show when={q !== undefined}>
+                            <small
+                              class={q! <= 15 ? 'quota-low' : 'muted'}
+                              title={tr('Remaining quota on the first source', '列表第一项的剩余额度')}
+                            >
+                              {q}%
+                            </small>
+                          </Show>
+                          <Show when={selected}>
+                            <Icon name="check" />
+                          </Show>
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        class={['picker-star-btn', { 'is-starred': starred(), 'row-secondary': !starred() }]}
+                        aria-label={
+                          starred()
+                            ? tr('Remove from favorites', '取消收藏') + ' · ' + choice.label
+                            : tr('Add to favorites', '收藏模型') + ' · ' + choice.label
+                        }
+                        aria-pressed={starred() ? 'true' : 'false'}
+                        onClick={(event) => toggleFavorite(event, choice)}
+                      >
+                        <Icon name="star" />
+                      </button>
+                    </li>
+                  );
+                }}
+              </For>
             </ul>
           </div>
 
@@ -436,7 +583,10 @@ export function ModelPicker(props: {
                 class="text-link"
                 onClick={() => {
                   props.onChange(undefined);
-                  if (!props.autoOpen) { setOpen(false); trigger?.focus(); }
+                  if (!props.autoOpen) {
+                    setOpen(false);
+                    trigger?.focus();
+                  }
                 }}
               >
                 {props.emptyLabel}
@@ -454,18 +604,22 @@ export function ModelPicker(props: {
             value={props.selection?.effort ?? ''}
             items={[
               { value: '', label: tr('Model default', '模型默认') },
-              ...efforts().map(value => ({ value, label: value })),
+              ...efforts().map((value) => ({ value, label: value })),
             ]}
-            onChange={effort => { if (props.selection) props.onChange({ ...props.selection, effort: effort || undefined }); }}
+            onChange={(effort) => {
+              if (props.selection) props.onChange({ ...props.selection, effort: effort || undefined });
+            }}
           />
         </div>
       </Show>
 
-      <Show when={props.selection && (selectedModels().some(model => model.fast) || props.selection.fast)}>
+      <Show when={props.selection && (selectedModels().some((model) => model.fast) || props.selection.fast)}>
         <SwitchField
           label="Fast"
           checked={props.selection?.fast === true}
-          onChange={fast => { if (props.selection) props.onChange({ ...props.selection, fast: fast || undefined }); }}
+          onChange={(fast) => {
+            if (props.selection) props.onChange({ ...props.selection, fast: fast || undefined });
+          }}
         />
       </Show>
 

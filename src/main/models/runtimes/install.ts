@@ -33,8 +33,12 @@ export async function withInstallLock<T>(root: string, signal: AbortSignal, work
 }
 
 export async function installRuntime(
-  root: string, asset: RuntimeAsset, fetchAsset: RuntimeFetch, signal: AbortSignal,
-  progress: (update: Partial<RuntimeStatus>) => void, verify: (executable: string) => Promise<void>,
+  root: string,
+  asset: RuntimeAsset,
+  fetchAsset: RuntimeFetch,
+  signal: AbortSignal,
+  progress: (update: Partial<RuntimeStatus>) => void,
+  verify: (executable: string) => Promise<void>,
 ) {
   for (const entry of await readdir(root)) {
     if (/^\.staging-[a-zA-Z0-9]{6}$/u.test(entry)) {
@@ -50,8 +54,9 @@ export async function installRuntime(
     const archive = join(staging, 'runtime.tar.gz');
     const unpacked = join(staging, 'runtime');
     await mkdir(unpacked, { mode: 0o700 });
-    await downloadRuntime(asset, archive, fetchAsset, signal, received =>
-      progress({ phase: 'downloading', received, total: asset.downloadBytes }));
+    await downloadRuntime(asset, archive, fetchAsset, signal, (received) =>
+      progress({ phase: 'downloading', received, total: asset.downloadBytes }),
+    );
     progress({ phase: 'verifying' });
     await unpackRuntime(archive, unpacked, asset, signal);
     await verify(join(unpacked, asset.entry));

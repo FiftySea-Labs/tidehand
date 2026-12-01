@@ -35,9 +35,14 @@ export function providerFamily(connection: Connection): { key: string; name: str
 
 export function isSubscriptionConnection(connection: Connection): boolean {
   if (connection.kind === 'codex') return true;
-  if (connection.kind === 'claude' && (connection.authMode === 'local' || connection.authMode === 'subscription')) return true;
-  if (connection.kind === 'antigravity' && (connection.authMode === 'local' || connection.authMode === 'subscription')) return true;
-  if (connection.authMode === 'oauth' || (connection.presetId && providerOAuthDescriptor(connection.presetId) && connection.authMode === 'subscription')) {
+  if (connection.kind === 'claude' && (connection.authMode === 'local' || connection.authMode === 'subscription'))
+    return true;
+  if (connection.kind === 'antigravity' && (connection.authMode === 'local' || connection.authMode === 'subscription'))
+    return true;
+  if (
+    connection.authMode === 'oauth' ||
+    (connection.presetId && providerOAuthDescriptor(connection.presetId) && connection.authMode === 'subscription')
+  ) {
     return true;
   }
   return false;
@@ -78,40 +83,61 @@ export function automaticPools(connections: Connection[], overrides: Route[]): R
   }
   return [...families].flatMap(([key, group]) => {
     // Only subscription accounts not explicitly marked standalone participate in the vendor account pool.
-    const accounts = group.connections.filter(connection =>
-      isSubscriptionConnection(connection)
-      && connection.poolMode !== 'standalone'
-      && (connection.accountFingerprint || connection.authMode === 'oauth' || connection.authMode === 'subscription'),
+    const accounts = group.connections.filter(
+      (connection) =>
+        isSubscriptionConnection(connection) &&
+        connection.poolMode !== 'standalone' &&
+        (connection.accountFingerprint || connection.authMode === 'oauth' || connection.authMode === 'subscription'),
     );
     const accountId = 'accounts-' + createHash('sha256').update(key).digest('hex').slice(0, 32);
-    const accountOverride = overrides.find(route => route.id === accountId);
-    const accountPool = accounts.length > 1 || accountOverride
-      ? [automaticRoute(accountId, group.name, accounts, accountOverride, true)] : [];
+    const accountOverride = overrides.find((route) => route.id === accountId);
+    const accountPool =
+      accounts.length > 1 || accountOverride
+        ? [automaticRoute(accountId, group.name, accounts, accountOverride, true)]
+        : [];
     const id = 'pool-' + createHash('sha256').update(key).digest('hex').slice(0, 32);
-    const override = overrides.find(route => route.id === id);
-    const poolMembers = group.connections.filter(connection => !(isSubscriptionConnection(connection) && connection.poolMode === 'standalone'));
+    const override = overrides.find((route) => route.id === id);
+    const poolMembers = group.connections.filter(
+      (connection) => !(isSubscriptionConnection(connection) && connection.poolMode === 'standalone'),
+    );
     if (poolMembers.length < 2 && !override) return accountPool;
     return [automaticRoute(id, group.name, poolMembers, override), ...accountPool];
   });
 }
 
-function automaticRoute(id: string, name: string, connections: Connection[], override?: Route, accountPool?: boolean): Route {
-  const pending = new Set(connections.map(connection => connection.id));
-  const saved = (override?.candidates ?? []).filter(entry => pending.delete(entry.connectionId));
+function automaticRoute(
+  id: string,
+  name: string,
+  connections: Connection[],
+  override?: Route,
+  accountPool?: boolean,
+): Route {
+  const pending = new Set(connections.map((connection) => connection.id));
+  const saved = (override?.candidates ?? []).filter((entry) => pending.delete(entry.connectionId));
   return {
-    id, version: override?.version ?? 0, name, kind: 'providerRoute', automatic: true, accountPool,
-    strategy: override?.strategy ?? 'expiring', enabled: override?.enabled ?? true,
+    id,
+    version: override?.version ?? 0,
+    name,
+    kind: 'providerRoute',
+    automatic: true,
+    accountPool,
+    strategy: override?.strategy ?? 'expiring',
+    enabled: override?.enabled ?? true,
     autoFallback: override?.autoFallback ?? true,
-    candidates: [...saved, ...[...pending].map(connectionId => ({ connectionId, enabled: true }))],
+    candidates: [...saved, ...[...pending].map((connectionId) => ({ connectionId, enabled: true }))],
   };
 }
 
 export function modelRoutes(store: Store): Route[] {
   const saved = store.list<Route>('model_routes');
   const generated = automaticPools(store.list<Connection>('model_connections'), saved);
-  return [...saved.filter(route => !route.automatic), ...generated,
-    ...saved.filter(route => route.automatic && !generated.some(pool => pool.id === route.id))
-      .map(route => ({ ...route, candidates: [] }))];
+  return [
+    ...saved.filter((route) => !route.automatic),
+    ...generated,
+    ...saved
+      .filter((route) => route.automatic && !generated.some((pool) => pool.id === route.id))
+      .map((route) => ({ ...route, candidates: [] })),
+  ];
 }
 
 export function catalogIdentity(connection: Connection, model: Model): string {

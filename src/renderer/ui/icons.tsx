@@ -57,16 +57,62 @@ import User from 'reicon/icons/User';
 import X from 'reicon/icons/X';
 
 export const icons = {
-  back: ArrowLeft, send: ArrowUp, calendar: Calendar, chart: ChartBar, chat: ChatRound, check: Check,
-  checklist: Checklist, down: ChevronDown, next: ChevronRight, up: ChevronUp, clock: Clock,
-  cloud: Cloud, compass: Compass, copy: Copy, cpu: Cpu, devices: Devices, edit: Edit, eye: Eye, eyeOff: EyeOff,
-  feather: Feather, file: FileText, folder: FolderOpen, globe: Globe, help: HelpCircle, history: History,
-  home: Home, inbox: Inbox, key: Key, layers: Layers, split: Layout, link: Link, menu: Menu, mic: Microphone, monitor: Monitor,
-  moon: Moon, more: MoreH, palette: Palette, attachment: Paperclip, play: Play, plug: Plug, plus: Plus,
-  refresh: Refresh, search: Search, settings: Settings, shield: Shield,
-  sidebarLeft: SidebarLeft, sidebarRight: SidebarRight, sliders: Sliders,
-  sparkles: Sparkles, star: Star, sun: Sun, terminal: TerminalSquare, trash: Trash, upload: Upload,
-  user: User, close: X,
+  back: ArrowLeft,
+  send: ArrowUp,
+  calendar: Calendar,
+  chart: ChartBar,
+  chat: ChatRound,
+  check: Check,
+  checklist: Checklist,
+  down: ChevronDown,
+  next: ChevronRight,
+  up: ChevronUp,
+  clock: Clock,
+  cloud: Cloud,
+  compass: Compass,
+  copy: Copy,
+  cpu: Cpu,
+  devices: Devices,
+  edit: Edit,
+  eye: Eye,
+  eyeOff: EyeOff,
+  feather: Feather,
+  file: FileText,
+  folder: FolderOpen,
+  globe: Globe,
+  help: HelpCircle,
+  history: History,
+  home: Home,
+  inbox: Inbox,
+  key: Key,
+  layers: Layers,
+  split: Layout,
+  link: Link,
+  menu: Menu,
+  mic: Microphone,
+  monitor: Monitor,
+  moon: Moon,
+  more: MoreH,
+  palette: Palette,
+  attachment: Paperclip,
+  play: Play,
+  plug: Plug,
+  plus: Plus,
+  refresh: Refresh,
+  search: Search,
+  settings: Settings,
+  shield: Shield,
+  sidebarLeft: SidebarLeft,
+  sidebarRight: SidebarRight,
+  sliders: Sliders,
+  sparkles: Sparkles,
+  star: Star,
+  sun: Sun,
+  terminal: TerminalSquare,
+  trash: Trash,
+  upload: Upload,
+  user: User,
+  close: X,
 } satisfies Record<string, IconFunction>;
 
 export type IconName = keyof typeof icons;
@@ -87,5 +133,11 @@ export function Icon(props: { name: IconName }) {
 }
 
 export function TideMark() {
-  return <span class="tide-mark" aria-hidden="true"><i /><i /><i /></span>;
+  return (
+    <span class="tide-mark" aria-hidden="true">
+      <i />
+      <i />
+      <i />
+    </span>
+  );
 }

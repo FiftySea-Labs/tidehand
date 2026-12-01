@@ -1,5 +1,10 @@
 import { createEffect, createSignal, For, onCleanup, Show } from 'solid-js';
-import type { AttachmentMeta, ImageGenerationAspectRatio, ImageGenerationUiBlock, ObjectRef } from '../../../shared/host';
+import type {
+  AttachmentMeta,
+  ImageGenerationAspectRatio,
+  ImageGenerationUiBlock,
+  ObjectRef,
+} from '../../../shared/host';
 import { createHostQuery, invoke } from '../../app/host';
 import { useRemoteContext } from '../../app/remote-context';
 import { usePreferences } from '../../i18n/preferences';
@@ -60,14 +65,13 @@ export function ImageGenerationBlock(props: {
   const [elapsedSeconds, setElapsedSeconds] = createSignal(0);
 
   const resolvedOwner = (): ObjectRef | undefined =>
-    props.owner
-    ?? props.block.attachment?.owner
-    ?? (props.botId ? { kind: 'bot', id: props.botId } : undefined)
-    ?? (props.block.attachment?.botId ? { kind: 'bot', id: props.block.attachment.botId } : undefined);
+    props.owner ??
+    props.block.attachment?.owner ??
+    (props.botId ? { kind: 'bot', id: props.botId } : undefined) ??
+    (props.block.attachment?.botId ? { kind: 'bot', id: props.block.attachment.botId } : undefined);
 
-  const attachmentPayload = createHostQuery<AttachmentPayload>(
-    'attachments.read',
-    () => props.block.status === 'completed' && props.block.attachment && resolvedOwner()
+  const attachmentPayload = createHostQuery<AttachmentPayload>('attachments.read', () =>
+    props.block.status === 'completed' && props.block.attachment && resolvedOwner()
       ? { owner: resolvedOwner(), attachmentId: props.block.attachment.id }
       : undefined,
   );
@@ -96,13 +100,14 @@ export function ImageGenerationBlock(props: {
 
   const dataUrl = () => attachmentPayload.data()?.dataUrl;
   const isGenerating = () => props.block.status === 'generating';
-  const isCompletedLoading = () => props.block.status === 'completed' && Boolean(props.block.attachment) && !dataUrl() && attachmentPayload.loading();
+  const isCompletedLoading = () =>
+    props.block.status === 'completed' && Boolean(props.block.attachment) && !dataUrl() && attachmentPayload.loading();
   const hasImage = () => props.block.status === 'completed' && Boolean(dataUrl()) && !imageError();
   const isFailed = () =>
-    props.block.status === 'failed'
-    || props.block.status === 'interrupted'
-    || imageError()
-    || (props.block.status === 'completed' && !isCompletedLoading() && !dataUrl());
+    props.block.status === 'failed' ||
+    props.block.status === 'interrupted' ||
+    imageError() ||
+    (props.block.status === 'completed' && !isCompletedLoading() && !dataUrl());
 
   const dimensions = () => {
     const nat = naturalSize();
@@ -170,12 +175,14 @@ export function ImageGenerationBlock(props: {
           <Show when={isGenerating() || isCompletedLoading()}>
             <div class="img-gen-placeholder" role="status" aria-label={tr('Generating image', '正在生成图片')}>
               <div class="img-gen-dot-grid" aria-hidden="true">
-                <For each={MATRIX_DOTS}>{(dot) => (
-                  <span
-                    class={['img-gen-dot', { 'is-accent': dot.isAccent }]}
-                    style={{ 'animation-delay': `${dot.delayMs}ms` }}
-                  />
-                )}</For>
+                <For each={MATRIX_DOTS}>
+                  {(dot) => (
+                    <span
+                      class={['img-gen-dot', { 'is-accent': dot.isAccent }]}
+                      style={{ 'animation-delay': `${dot.delayMs}ms` }}
+                    />
+                  )}
+                </For>
               </div>
               <div class="img-gen-pill">
                 <span class="img-gen-pulse-dot" aria-hidden="true" />
@@ -225,7 +232,9 @@ export function ImageGenerationBlock(props: {
                 type="button"
                 class="img-gen-action-btn"
                 title={remote.isRemote() ? tr('Save to this Mac', '保存到本机') : tr('Show in Finder', '在访达中显示')}
-                aria-label={remote.isRemote() ? tr('Save to this Mac', '保存到本机') : tr('Show in Finder', '在访达中显示')}
+                aria-label={
+                  remote.isRemote() ? tr('Save to this Mac', '保存到本机') : tr('Show in Finder', '在访达中显示')
+                }
                 onClick={revealInFinder}
               >
                 <Icon name={remote.isRemote() ? 'upload' : 'folder'} />
@@ -243,12 +252,16 @@ export function ImageGenerationBlock(props: {
 
         <Show when={hasImage() && (dimensions() || props.block.attachment?.bytes)}>
           <figcaption class="img-gen-meta">
-            <Show when={dimensions()}>{(dims) => (
-              <span class="img-gen-meta-item">{dims().width} × {dims().height}</span>
-            )}</Show>
-            <Show when={props.block.attachment?.bytes}>{(bytes) => (
-              <span class="img-gen-meta-item">{formatBytes(bytes())}</span>
-            )}</Show>
+            <Show when={dimensions()}>
+              {(dims) => (
+                <span class="img-gen-meta-item">
+                  {dims().width} × {dims().height}
+                </span>
+              )}
+            </Show>
+            <Show when={props.block.attachment?.bytes}>
+              {(bytes) => <span class="img-gen-meta-item">{formatBytes(bytes())}</span>}
+            </Show>
           </figcaption>
         </Show>
       </figure>

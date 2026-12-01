@@ -1,10 +1,6 @@
 const fs = require('node:fs');
 const path = require('node:path');
-const {
-  withDangerousMod,
-  withEntitlementsPlist,
-  withXcodeProject,
-} = require('expo/config-plugins');
+const { withDangerousMod, withEntitlementsPlist, withXcodeProject } = require('expo/config-plugins');
 
 const SOURCE_FILE = 'NotificationService.swift';
 
@@ -146,14 +142,8 @@ function withNotificationServiceFiles(config, props) {
     (mod) => {
       const targetDir = path.join(mod.modRequest.platformProjectRoot, props.targetName);
       fs.mkdirSync(targetDir, { recursive: true });
-      fs.copyFileSync(
-        path.join(__dirname, 'notification-service', SOURCE_FILE),
-        path.join(targetDir, SOURCE_FILE),
-      );
-      fs.writeFileSync(
-        path.join(targetDir, `${props.targetName}-Info.plist`),
-        buildExtensionInfoPlist(props),
-      );
+      fs.copyFileSync(path.join(__dirname, 'notification-service', SOURCE_FILE), path.join(targetDir, SOURCE_FILE));
+      fs.writeFileSync(path.join(targetDir, `${props.targetName}-Info.plist`), buildExtensionInfoPlist(props));
       fs.writeFileSync(
         path.join(targetDir, `${props.targetName}.entitlements`),
         buildExtensionEntitlements(props.groupIdentifier),

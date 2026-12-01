@@ -31,7 +31,13 @@ const setup = {
   permissions: { title: 'addFolder', empty: 'noFolders', icon: 'folder' },
 } as const;
 
-export function Settings(props: { page: SettingsPage; subTab?: string; botId?: string; routeId?: string; desktop?: boolean }) {
+export function Settings(props: {
+  page: SettingsPage;
+  subTab?: string;
+  botId?: string;
+  routeId?: string;
+  desktop?: boolean;
+}) {
   const { t } = usePreferences();
 
   return (
@@ -39,41 +45,103 @@ export function Settings(props: { page: SettingsPage; subTab?: string; botId?: s
       <PageHead title={t('settings')} />
       <div class="settings-layout">
         <nav class="settings-nav" aria-label={t('settings')}>
-          <For each={settingsItems}>{(item) => (
-            <a class="nav-link" href={href(`settings/${item.key}`)} aria-current={(props.page === item.key || (props.page === 'routes' && item.key === 'models')) ? 'page' : undefined}>
-              <Icon name={item.icon} /><span>{t(item.key)}</span>
-            </a>
-          )}</For>
+          <For each={settingsItems}>
+            {(item) => (
+              <a
+                class="nav-link"
+                href={href(`settings/${item.key}`)}
+                aria-current={
+                  props.page === item.key || (props.page === 'routes' && item.key === 'models') ? 'page' : undefined
+                }
+              >
+                <Icon name={item.icon} />
+                <span>{t(item.key)}</span>
+              </a>
+            )}
+          </For>
         </nav>
         <div class="settings-content">
           <Switch>
-            <Match when={props.page === 'general'}><GeneralSettings /><Show when={props.desktop}><DataSettings /></Show></Match>
-            <Match when={props.page === 'appearance'}><AppearanceSettings /></Match>
-            <Match when={props.page === 'notifications'}><Show when={props.desktop} fallback={<NotificationSettings />}><DesktopNotifications /></Show></Match>
-            <Match when={props.page === 'diagnostics'}><DiagnosticsSettings desktop={props.desktop} /></Match>
+            <Match when={props.page === 'general'}>
+              <GeneralSettings />
+              <Show when={props.desktop}>
+                <DataSettings />
+              </Show>
+            </Match>
+            <Match when={props.page === 'appearance'}>
+              <AppearanceSettings />
+            </Match>
+            <Match when={props.page === 'notifications'}>
+              <Show when={props.desktop} fallback={<NotificationSettings />}>
+                <DesktopNotifications />
+              </Show>
+            </Match>
+            <Match when={props.page === 'diagnostics'}>
+              <DiagnosticsSettings desktop={props.desktop} />
+            </Match>
             <Match when={props.page === 'models' || props.page === 'routes'}>
-              <Show when={props.desktop} fallback={<>
-                <div class="model-settings-bar">
-                  <nav class="model-settings-tabs" aria-label={t('models')}>
-                    <a href={href('settings/models')} aria-current={props.page === 'models' ? 'page' : undefined}>{t('providers')}</a>
-                    <a href={href('settings/models/routes')} aria-current={props.page === 'routes' ? 'page' : undefined}>{t('routes')}</a>
-                  </nav>
-                </div>
-                <SetupSettings kind={props.page as 'models' | 'routes'} />
-              </>}>
+              <Show
+                when={props.desktop}
+                fallback={
+                  <>
+                    <div class="model-settings-bar">
+                      <nav class="model-settings-tabs" aria-label={t('models')}>
+                        <a href={href('settings/models')} aria-current={props.page === 'models' ? 'page' : undefined}>
+                          {t('providers')}
+                        </a>
+                        <a
+                          href={href('settings/models/routes')}
+                          aria-current={props.page === 'routes' ? 'page' : undefined}
+                        >
+                          {t('routes')}
+                        </a>
+                      </nav>
+                    </div>
+                    <SetupSettings kind={props.page as 'models' | 'routes'} />
+                  </>
+                }
+              >
                 <Show when={props.page === 'routes'} fallback={<ModelConnections page={props.page} />}>
                   <ModelRoutes botId={props.botId} routeId={props.routeId} />
                 </Show>
               </Show>
             </Match>
-            <Match when={props.page === 'voice'}><DictationSettings /></Match>
-            <Match when={props.page === 'usage'}><UsageSettings desktop={props.desktop} /></Match>
-            <Match when={props.desktop && props.page === 'skills'}><SkillSettings /></Match>
-            <Match when={props.desktop && props.page === 'mcp'}><McpSettings initialTab={props.subTab === 'local' ? 'local' : props.subTab === 'connected' ? 'connected' : undefined} /></Match>
-            <Match when={props.desktop && props.page === 'channels'}><ChannelSettings /></Match>
-            <Match when={props.page === 'remote'}><RemoteSettings desktop={props.desktop} /></Match>
-            <Match when={props.desktop && props.page === 'permissions'}><PermissionSettings /></Match>
-            <Match when={props.page !== 'general' && props.page !== 'appearance' && props.page !== 'notifications' && props.page !== 'diagnostics' && props.page !== 'usage' && props.page !== 'voice' && props.page !== 'remote' && props.page} keyed>
+            <Match when={props.page === 'voice'}>
+              <DictationSettings />
+            </Match>
+            <Match when={props.page === 'usage'}>
+              <UsageSettings desktop={props.desktop} />
+            </Match>
+            <Match when={props.desktop && props.page === 'skills'}>
+              <SkillSettings />
+            </Match>
+            <Match when={props.desktop && props.page === 'mcp'}>
+              <McpSettings
+                initialTab={props.subTab === 'local' ? 'local' : props.subTab === 'connected' ? 'connected' : undefined}
+              />
+            </Match>
+            <Match when={props.desktop && props.page === 'channels'}>
+              <ChannelSettings />
+            </Match>
+            <Match when={props.page === 'remote'}>
+              <RemoteSettings desktop={props.desktop} />
+            </Match>
+            <Match when={props.desktop && props.page === 'permissions'}>
+              <PermissionSettings />
+            </Match>
+            <Match
+              when={
+                props.page !== 'general' &&
+                props.page !== 'appearance' &&
+                props.page !== 'notifications' &&
+                props.page !== 'diagnostics' &&
+                props.page !== 'usage' &&
+                props.page !== 'voice' &&
+                props.page !== 'remote' &&
+                props.page
+              }
+              keyed
+            >
               {(page) => <SetupSettings kind={page} />}
             </Match>
           </Switch>
@@ -89,7 +157,8 @@ function GeneralSettings() {
     <>
       <h2>{t('general')}</h2>
       <div class="settings-rows">
-        <div class="setting-row"><span>{t('language')}</span>
+        <div class="setting-row">
+          <span>{t('language')}</span>
           <ChoiceGroup label={t('language')} items={languages} value={language()} onChange={setLanguage} />
         </div>
       </div>
@@ -103,11 +172,14 @@ function NotificationSettings() {
     <>
       <h2>{t('notifications')}</h2>
       <div class="settings-rows">
-        <For each={['desktopNotifications', 'resultPreviews'] as const}>{(item) => (
-          <div class="setting-row">
-            <span>{t(item)}</span><button type="button" class="toggle" role="switch" aria-label={t(item)} aria-checked="false" disabled />
-          </div>
-        )}</For>
+        <For each={['desktopNotifications', 'resultPreviews'] as const}>
+          {(item) => (
+            <div class="setting-row">
+              <span>{t(item)}</span>
+              <button type="button" class="toggle" role="switch" aria-label={t(item)} aria-checked="false" disabled />
+            </div>
+          )}
+        </For>
       </div>
       <p class="muted">{t('unavailable')}</p>
     </>
@@ -122,7 +194,9 @@ function SetupSettings(props: { kind: SetupKind }) {
     <>
       <header class="settings-section-head">
         <h2>{t(props.kind)}</h2>
-        <Action icon="plus" onClick={() => setOpened(true)}>{t(data().title)}</Action>
+        <Action icon="plus" onClick={() => setOpened(true)}>
+          {t(data().title)}
+        </Action>
       </header>
       <Show when={props.kind === 'permissions'}>
         <div class="settings-rows">
@@ -133,13 +207,20 @@ function SetupSettings(props: { kind: SetupKind }) {
       </Show>
       <Empty icon={data().icon} compact label={t(data().empty)} />
       <Show when={props.kind === 'models'}>
-        <div class="settings-rows"><div class="setting-row">
-          <span>{t('defaultModel')}</span>
-          <button type="button" class="action" disabled>{t('noModel')}<Icon name="down" /></button>
-        </div></div>
+        <div class="settings-rows">
+          <div class="setting-row">
+            <span>{t('defaultModel')}</span>
+            <button type="button" class="action" disabled>
+              {t('noModel')}
+              <Icon name="down" />
+            </button>
+          </div>
+        </div>
       </Show>
       <Show when={opened()}>
-        <Modal title={t(data().title)} onClose={() => setOpened(false)}><SetupForm kind={props.kind} /></Modal>
+        <Modal title={t(data().title)} onClose={() => setOpened(false)}>
+          <SetupForm kind={props.kind} />
+        </Modal>
       </Show>
     </>
   );

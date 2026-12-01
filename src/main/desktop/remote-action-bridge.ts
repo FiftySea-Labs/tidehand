@@ -2,10 +2,7 @@ import { writeFile } from 'node:fs/promises';
 import { basename } from 'node:path';
 import type { Data, HostResponse, ObjectRef } from '../../shared/host';
 import { classifyAttachment } from '../domains/attachments';
-import {
-  downloadAttachmentFromRemoteHost,
-  type DesktopRemoteClientPool,
-} from '../remote-client';
+import { downloadAttachmentFromRemoteHost, type DesktopRemoteClientPool } from '../remote-client';
 
 /**
  * Full capability set advertised by the Desktop Remote Client during E2EE session
@@ -256,7 +253,12 @@ export async function tryHandleDesktopRemoteBridgeAction(
           displayPath: resolvedPath,
           name: basename(resolvedPath.replace(/\\/g, '/')) || resolvedPath,
           text,
-          bytes: typeof res?.bytes === 'number' ? res.bytes : typeof res?.size === 'number' ? res.size : Buffer.byteLength(text, 'utf8'),
+          bytes:
+            typeof res?.bytes === 'number'
+              ? res.bytes
+              : typeof res?.size === 'number'
+                ? res.size
+                : Buffer.byteLength(text, 'utf8'),
           writable: false,
         },
       };

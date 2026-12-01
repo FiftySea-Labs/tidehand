@@ -27,7 +27,7 @@ export function createCachedSecrets(store: Store, backend: SecretBackend, hooks?
   const inflight = new Map<string, Promise<string | undefined>>();
 
   async function ensureAvailable() {
-    if (!await backend.isAvailable()) throw new HostError('KEYCHAIN_UNAVAILABLE');
+    if (!(await backend.isAvailable())) throw new HostError('KEYCHAIN_UNAVAILABLE');
   }
 
   return {

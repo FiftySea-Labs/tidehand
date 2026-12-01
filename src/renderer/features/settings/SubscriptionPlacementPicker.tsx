@@ -22,10 +22,11 @@ export function SubscriptionPlacementPicker(props: {
 }) {
   const { tr } = usePreferences();
 
-  const question = () => tr(
-    `How should this account work with your existing ${props.vendor} account?`,
-    `新账号如何与已有 ${props.vendor} 账号配合？`,
-  );
+  const question = () =>
+    tr(
+      `How should this account work with your existing ${props.vendor} account?`,
+      `新账号如何与已有 ${props.vendor} 账号配合？`,
+    );
 
   return (
     <div class="placement-picker" data-testid="subscription-placement-picker">
@@ -42,7 +43,9 @@ export function SubscriptionPlacementPicker(props: {
           disabled={props.pending}
           onClick={() => props.onChange('pooled')}
         >
-          <span class="item-mark"><Icon name="layers" /></span>
+          <span class="item-mark">
+            <Icon name="layers" />
+          </span>
           <span class="connect-option-copy">
             <strong>
               {tr(`Join ${props.vendor} account pool`, `加入 ${props.vendor} 账号池（自动轮换额度）`)}
@@ -56,7 +59,9 @@ export function SubscriptionPlacementPicker(props: {
             </span>
           </span>
           <span class={['placement-check', { 'is-active': props.value === 'pooled' }]} aria-hidden="true">
-            <Show when={props.value === 'pooled'}><Icon name="check" /></Show>
+            <Show when={props.value === 'pooled'}>
+              <Icon name="check" />
+            </Show>
           </span>
         </button>
 
@@ -68,11 +73,11 @@ export function SubscriptionPlacementPicker(props: {
           disabled={props.pending}
           onClick={() => props.onChange('standalone')}
         >
-          <span class="item-mark"><Icon name="user" /></span>
+          <span class="item-mark">
+            <Icon name="user" />
+          </span>
           <span class="connect-option-copy">
-            <strong>
-              {tr('Keep as standalone connection (manual pick)', '保留为独立连接（手动单独选用）')}
-            </strong>
+            <strong>{tr('Keep as standalone connection (manual pick)', '保留为独立连接（手动单独选用）')}</strong>
             <span class="muted">
               {tr(
                 'Appears as its own connection in the model picker so you can pin it to specific BOTs or flows without auto-rotation.',
@@ -81,16 +86,15 @@ export function SubscriptionPlacementPicker(props: {
             </span>
           </span>
           <span class={['placement-check', { 'is-active': props.value === 'standalone' }]} aria-hidden="true">
-            <Show when={props.value === 'standalone'}><Icon name="check" /></Show>
+            <Show when={props.value === 'standalone'}>
+              <Icon name="check" />
+            </Show>
           </span>
         </button>
       </div>
 
       <p class="placement-hint muted">
-        {tr(
-          'You can merge or split accounts anytime in provider details.',
-          '后续随时可在供应商详情页中合并或拆出。',
-        )}
+        {tr('You can merge or split accounts anytime in provider details.', '后续随时可在供应商详情页中合并或拆出。')}
       </p>
 
       <div class="dialog-footer-actions">

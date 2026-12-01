@@ -23,44 +23,72 @@ export function isStructuredInputAttention(item: AttentionItem): boolean {
   return kind === 'ask_user' || kind === 'secret_handoff' || kind === 'mcp_setup';
 }
 
-export function formatAttentionToolLabel(
-  value: unknown,
-  tr: (en: string, zh: string) => string,
-): string | undefined {
+export function formatAttentionToolLabel(value: unknown, tr: (en: string, zh: string) => string): string | undefined {
   if (typeof value !== 'string' || !value) return undefined;
   switch (value) {
-    case 'create_flow': return tr('Create a flow definition', '创建流程定义');
-    case 'update_flow': return tr('Update a flow definition', '更新流程定义');
-    case 'delete_flow': return tr('Delete a flow definition', '删除流程定义');
-    case 'invoke_flow': return tr('Run another flow', '运行其他流程');
-    case 'flow_request_approval': return tr('Flow approval checkpoint', '流程审批检查点');
-    case 'invoke_bot': return tr('Call another BOT', '调用其他 BOT');
-    case 'delegate_to_bot': return tr('Delegate task to BOT', '委托任务给其他 BOT');
-    case 'start_bot_task': return tr('Start background BOT task', '启动后台 BOT 任务');
-    case 'manage_group_chat': return tr('Manage BOT group chat', '管理多 BOT 群聊');
-    case 'create_bot': return tr('Create a BOT', '创建 BOT');
-    case 'update_bot': return tr('Update a BOT', '更新 BOT');
-    case 'archive_bot': return tr('Archive a BOT', '归档 BOT');
-    case 'manage_bot_group': return tr('Manage BOT group', '管理 BOT 分组');
-    case 'create_skill': return tr('Create a local skill', '创建本地 Skill');
-    case 'update_skill': return tr('Update a local skill', '更新本地 Skill');
-    case 'bind_skill': return tr('Bind or unbind skill', '绑定 / 解绑 Skill');
-    case 'channel_send_message': return tr('Send external IM message', '向外部 IM 发送消息');
-    case 'ask_user': return tr('Clarification questions', '澄清问题');
-    case 'request_secret_handoff': return tr('Save credential to Vault', '保存凭据到保险库');
-    case 'request_mcp_setup': return tr('Connect MCP server', '连接 MCP 服务');
-    case 'ssh_manage_host': return tr('Manage SSH host', '管理 SSH 主机');
-    case 'ssh_exec': return tr('Run SSH command', '执行远程 SSH 命令');
-    case 'android_act': return tr('Control Android device', '操作 Android 设备');
-    case 'run_shell': return tr('Controlled shell command', '受控 Shell 命令');
+    case 'create_flow':
+      return tr('Create a flow definition', '创建流程定义');
+    case 'update_flow':
+      return tr('Update a flow definition', '更新流程定义');
+    case 'delete_flow':
+      return tr('Delete a flow definition', '删除流程定义');
+    case 'invoke_flow':
+      return tr('Run another flow', '运行其他流程');
+    case 'flow_request_approval':
+      return tr('Flow approval checkpoint', '流程审批检查点');
+    case 'invoke_bot':
+      return tr('Call another BOT', '调用其他 BOT');
+    case 'delegate_to_bot':
+      return tr('Delegate task to BOT', '委托任务给其他 BOT');
+    case 'start_bot_task':
+      return tr('Start background BOT task', '启动后台 BOT 任务');
+    case 'manage_group_chat':
+      return tr('Manage BOT group chat', '管理多 BOT 群聊');
+    case 'create_bot':
+      return tr('Create a BOT', '创建 BOT');
+    case 'update_bot':
+      return tr('Update a BOT', '更新 BOT');
+    case 'archive_bot':
+      return tr('Archive a BOT', '归档 BOT');
+    case 'manage_bot_group':
+      return tr('Manage BOT group', '管理 BOT 分组');
+    case 'create_skill':
+      return tr('Create a local skill', '创建本地 Skill');
+    case 'update_skill':
+      return tr('Update a local skill', '更新本地 Skill');
+    case 'bind_skill':
+      return tr('Bind or unbind skill', '绑定 / 解绑 Skill');
+    case 'channel_send_message':
+      return tr('Send external IM message', '向外部 IM 发送消息');
+    case 'ask_user':
+      return tr('Clarification questions', '澄清问题');
+    case 'request_secret_handoff':
+      return tr('Save credential to Vault', '保存凭据到保险库');
+    case 'request_mcp_setup':
+      return tr('Connect MCP server', '连接 MCP 服务');
+    case 'ssh_manage_host':
+      return tr('Manage SSH host', '管理 SSH 主机');
+    case 'ssh_exec':
+      return tr('Run SSH command', '执行远程 SSH 命令');
+    case 'android_act':
+      return tr('Control Android device', '操作 Android 设备');
+    case 'run_shell':
+      return tr('Controlled shell command', '受控 Shell 命令');
     case 'write_file':
-    case 'edit_file': return tr('Edit workspace file', '编辑工作区文件');
-    case 'browser_upload': return tr('Upload local file in browser', '在浏览器中上传本地文件');
-    case 'browser_fill_secret': return tr('Fill Vault credential in browser', '在浏览器中注入保险库凭据');
-    case 'browser_run_script': return tr('Run sandboxed browser script', '运行受限浏览器脚本');
-    case 'browser_export_pdf': return tr('Export browser page to PDF', '导出网页为 PDF');
-    case 'browser_handoff': return tr('Continue after browser action', '浏览器人工接管');
-    default: return value;
+    case 'edit_file':
+      return tr('Edit workspace file', '编辑工作区文件');
+    case 'browser_upload':
+      return tr('Upload local file in browser', '在浏览器中上传本地文件');
+    case 'browser_fill_secret':
+      return tr('Fill Vault credential in browser', '在浏览器中注入保险库凭据');
+    case 'browser_run_script':
+      return tr('Run sandboxed browser script', '运行受限浏览器脚本');
+    case 'browser_export_pdf':
+      return tr('Export browser page to PDF', '导出网页为 PDF');
+    case 'browser_handoff':
+      return tr('Continue after browser action', '浏览器人工接管');
+    default:
+      return value;
   }
 }
 
@@ -76,12 +104,12 @@ function parseQuestions(raw: unknown): AskUserQuestion[] {
     const rawOptions = Array.isArray(rec.options)
       ? rec.options
           .filter((o): o is Record<string, unknown> => Boolean(o && typeof o === 'object' && !Array.isArray(o)))
-          .map(o => ({
+          .map((o) => ({
             value: typeof o.value === 'string' ? o.value : '',
             label: typeof o.label === 'string' ? o.label : '',
             ...(typeof o.description === 'string' && o.description ? { description: o.description } : {}),
           }))
-          .filter(o => o.value && o.label)
+          .filter((o) => o.value && o.label)
       : undefined;
     const type: AskUserQuestion['type'] =
       rec.type === 'multi_select'
@@ -128,14 +156,17 @@ export function AttentionStructuredInput(props: {
   // secret_handoff / mcp_setup password state (never persisted in DOM history)
   const [secretValue, setSecretValue] = createSignal('');
 
-  createEffect(() => props.item.id, () => {
-    // Reset local state whenever the attention item changes.
-    setSingleValues({});
-    setMultiValues({});
-    setOtherText({});
-    setTextValues({});
-    setSecretValue('');
-  });
+  createEffect(
+    () => props.item.id,
+    () => {
+      // Reset local state whenever the attention item changes.
+      setSingleValues({});
+      setMultiValues({});
+      setOtherText({});
+      setTextValues({});
+      setSecretValue('');
+    },
+  );
 
   createEffect(
     () => {
@@ -164,7 +195,7 @@ export function AttentionStructuredInput(props: {
           } else if (q.type === 'multi_select') {
             const picked = [...(multiValues()[q.id] ?? [])];
             const extra = (otherText()[q.id] ?? '').trim();
-            const finalList = picked.filter(v => v !== '__other__');
+            const finalList = picked.filter((v) => v !== '__other__');
             if (picked.includes('__other__') && extra) finalList.push(extra);
             if (finalList.length > 0) answers[q.id] = finalList;
             else if (q.required) valid = false;
@@ -187,12 +218,12 @@ export function AttentionStructuredInput(props: {
   );
 
   const toggleMulti = (qId: string, optionValue: string) => {
-    setMultiValues(prev => {
+    setMultiValues((prev) => {
       const current = prev[qId] ?? [];
       const exists = current.includes(optionValue);
       return {
         ...prev,
-        [qId]: exists ? current.filter(v => v !== optionValue) : [...current, optionValue],
+        [qId]: exists ? current.filter((v) => v !== optionValue) : [...current, optionValue],
       };
     });
   };
@@ -201,97 +232,110 @@ export function AttentionStructuredInput(props: {
     <div class="attention-structured">
       <Show when={type() === 'ask_user'}>
         <div class="attention-question-list">
-          <For each={questions()}>{(q) => (
-            <div class="attention-question-item">
-              <div class="attention-question-head">
-                <Show when={q.header}>{(h) => <span class="attention-question-tag">{h()}</span>}</Show>
-                <span class="attention-question-text">{q.question}</span>
+          <For each={questions()}>
+            {(q) => (
+              <div class="attention-question-item">
+                <div class="attention-question-head">
+                  <Show when={q.header}>{(h) => <span class="attention-question-tag">{h()}</span>}</Show>
+                  <span class="attention-question-text">{q.question}</span>
+                </div>
+                <Show when={q.type === 'single_select'}>
+                  <div class="attention-choice-group" role="radiogroup" aria-label={q.question}>
+                    <For each={q.options ?? []}>
+                      {(opt) => {
+                        const selected = () => singleValues()[q.id] === opt.value;
+                        return (
+                          <button
+                            type="button"
+                            class={['attention-choice-pill', { 'is-selected': selected() }]}
+                            aria-pressed={selected() ? 'true' : 'false'}
+                            onClick={() => setSingleValues((prev) => ({ ...prev, [q.id]: opt.value }))}
+                          >
+                            <span class="attention-choice-label">{opt.label}</span>
+                            <Show when={opt.description}>
+                              {(desc) => <span class="attention-choice-desc">{desc()}</span>}
+                            </Show>
+                          </button>
+                        );
+                      }}
+                    </For>
+                    <Show when={q.allowOther}>
+                      <button
+                        type="button"
+                        class={['attention-choice-pill', { 'is-selected': singleValues()[q.id] === '__other__' }]}
+                        aria-pressed={singleValues()[q.id] === '__other__' ? 'true' : 'false'}
+                        onClick={() => setSingleValues((prev) => ({ ...prev, [q.id]: '__other__' }))}
+                      >
+                        <span class="attention-choice-label">{tr('Other', '其他')}</span>
+                      </button>
+                    </Show>
+                  </div>
+                  <Show when={q.allowOther && singleValues()[q.id] === '__other__'}>
+                    <input
+                      class="attention-text-input"
+                      type="text"
+                      placeholder={tr('Enter your preference…', '输入你的自定义内容…')}
+                      value={otherText()[q.id] ?? ''}
+                      onInput={(e) => setOtherText((prev) => ({ ...prev, [q.id]: e.currentTarget.value }))}
+                    />
+                  </Show>
+                </Show>
+                <Show when={q.type === 'multi_select'}>
+                  <div class="attention-choice-group" role="group" aria-label={q.question}>
+                    <For each={q.options ?? []}>
+                      {(opt) => {
+                        const selected = () => (multiValues()[q.id] ?? []).includes(opt.value);
+                        return (
+                          <button
+                            type="button"
+                            class={['attention-choice-pill', { 'is-selected': selected() }]}
+                            aria-pressed={selected() ? 'true' : 'false'}
+                            onClick={() => toggleMulti(q.id, opt.value)}
+                          >
+                            <span class="attention-choice-label">{opt.label}</span>
+                            <Show when={opt.description}>
+                              {(desc) => <span class="attention-choice-desc">{desc()}</span>}
+                            </Show>
+                          </button>
+                        );
+                      }}
+                    </For>
+                    <Show when={q.allowOther}>
+                      <button
+                        type="button"
+                        class={[
+                          'attention-choice-pill',
+                          { 'is-selected': (multiValues()[q.id] ?? []).includes('__other__') },
+                        ]}
+                        aria-pressed={(multiValues()[q.id] ?? []).includes('__other__') ? 'true' : 'false'}
+                        onClick={() => toggleMulti(q.id, '__other__')}
+                      >
+                        <span class="attention-choice-label">{tr('Other', '其他')}</span>
+                      </button>
+                    </Show>
+                  </div>
+                  <Show when={q.allowOther && (multiValues()[q.id] ?? []).includes('__other__')}>
+                    <input
+                      class="attention-text-input"
+                      type="text"
+                      placeholder={tr('Enter additional option…', '补充其他选项…')}
+                      value={otherText()[q.id] ?? ''}
+                      onInput={(e) => setOtherText((prev) => ({ ...prev, [q.id]: e.currentTarget.value }))}
+                    />
+                  </Show>
+                </Show>
+                <Show when={q.type === 'text'}>
+                  <input
+                    class="attention-text-input"
+                    type="text"
+                    placeholder={tr('Type your answer…', '输入回答…')}
+                    value={textValues()[q.id] ?? ''}
+                    onInput={(e) => setTextValues((prev) => ({ ...prev, [q.id]: e.currentTarget.value }))}
+                  />
+                </Show>
               </div>
-              <Show when={q.type === 'single_select'}>
-                <div class="attention-choice-group" role="radiogroup" aria-label={q.question}>
-                  <For each={q.options ?? []}>{(opt) => {
-                    const selected = () => singleValues()[q.id] === opt.value;
-                    return (
-                      <button
-                        type="button"
-                        class={['attention-choice-pill', { 'is-selected': selected() }]}
-                        aria-pressed={selected() ? 'true' : 'false'}
-                        onClick={() => setSingleValues(prev => ({ ...prev, [q.id]: opt.value }))}
-                      >
-                        <span class="attention-choice-label">{opt.label}</span>
-                        <Show when={opt.description}>{(desc) => <span class="attention-choice-desc">{desc()}</span>}</Show>
-                      </button>
-                    );
-                  }}</For>
-                  <Show when={q.allowOther}>
-                    <button
-                      type="button"
-                      class={['attention-choice-pill', { 'is-selected': singleValues()[q.id] === '__other__' }]}
-                      aria-pressed={singleValues()[q.id] === '__other__' ? 'true' : 'false'}
-                      onClick={() => setSingleValues(prev => ({ ...prev, [q.id]: '__other__' }))}
-                    >
-                      <span class="attention-choice-label">{tr('Other', '其他')}</span>
-                    </button>
-                  </Show>
-                </div>
-                <Show when={q.allowOther && singleValues()[q.id] === '__other__'}>
-                  <input
-                    class="attention-text-input"
-                    type="text"
-                    placeholder={tr('Enter your preference…', '输入你的自定义内容…')}
-                    value={otherText()[q.id] ?? ''}
-                    onInput={(e) => setOtherText(prev => ({ ...prev, [q.id]: e.currentTarget.value }))}
-                  />
-                </Show>
-              </Show>
-              <Show when={q.type === 'multi_select'}>
-                <div class="attention-choice-group" role="group" aria-label={q.question}>
-                  <For each={q.options ?? []}>{(opt) => {
-                    const selected = () => (multiValues()[q.id] ?? []).includes(opt.value);
-                    return (
-                      <button
-                        type="button"
-                        class={['attention-choice-pill', { 'is-selected': selected() }]}
-                        aria-pressed={selected() ? 'true' : 'false'}
-                        onClick={() => toggleMulti(q.id, opt.value)}
-                      >
-                        <span class="attention-choice-label">{opt.label}</span>
-                        <Show when={opt.description}>{(desc) => <span class="attention-choice-desc">{desc()}</span>}</Show>
-                      </button>
-                    );
-                  }}</For>
-                  <Show when={q.allowOther}>
-                    <button
-                      type="button"
-                      class={['attention-choice-pill', { 'is-selected': (multiValues()[q.id] ?? []).includes('__other__') }]}
-                      aria-pressed={(multiValues()[q.id] ?? []).includes('__other__') ? 'true' : 'false'}
-                      onClick={() => toggleMulti(q.id, '__other__')}
-                    >
-                      <span class="attention-choice-label">{tr('Other', '其他')}</span>
-                    </button>
-                  </Show>
-                </div>
-                <Show when={q.allowOther && (multiValues()[q.id] ?? []).includes('__other__')}>
-                  <input
-                    class="attention-text-input"
-                    type="text"
-                    placeholder={tr('Enter additional option…', '补充其他选项…')}
-                    value={otherText()[q.id] ?? ''}
-                    onInput={(e) => setOtherText(prev => ({ ...prev, [q.id]: e.currentTarget.value }))}
-                  />
-                </Show>
-              </Show>
-              <Show when={q.type === 'text'}>
-                <input
-                  class="attention-text-input"
-                  type="text"
-                  placeholder={tr('Type your answer…', '输入回答…')}
-                  value={textValues()[q.id] ?? ''}
-                  onInput={(e) => setTextValues(prev => ({ ...prev, [q.id]: e.currentTarget.value }))}
-                />
-              </Show>
-            </div>
-          )}</For>
+            )}
+          </For>
         </div>
       </Show>
 
@@ -330,8 +374,12 @@ export function AttentionStructuredInput(props: {
       <Show when={type() === 'mcp_setup'}>
         <div class="attention-secret-block">
           <div class="attention-mcp-preview">
-            <strong>{typeof props.item.details.mcpName === 'string' ? props.item.details.mcpName : 'MCP Server'}</strong>
-            <span class="attention-mcp-url">{typeof props.item.details.url === 'string' ? props.item.details.url : ''}</span>
+            <strong>
+              {typeof props.item.details.mcpName === 'string' ? props.item.details.mcpName : 'MCP Server'}
+            </strong>
+            <span class="attention-mcp-url">
+              {typeof props.item.details.url === 'string' ? props.item.details.url : ''}
+            </span>
           </div>
           <input
             class="attention-text-input"

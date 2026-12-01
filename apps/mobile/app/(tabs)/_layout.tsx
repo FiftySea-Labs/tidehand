@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo } from 'react';
+import { useCallback, useEffect, useMemo } from 'react';
 import type { BottomTabBarProps } from '@react-navigation/bottom-tabs';
 import { Tabs, useGlobalSearchParams } from 'expo-router';
 import { FloatingGlassTabBar } from '../../src/components/FloatingGlassTabBar';

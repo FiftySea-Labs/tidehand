@@ -9,7 +9,7 @@ const useDevElectron = process.env.TIDEHAND_APP_EXECUTABLE === 'dev';
 const executable = useDevElectron
   ? undefined
   : resolve(process.env.TIDEHAND_APP_EXECUTABLE ?? 'out/TideHand-darwin-arm64/TideHand.app/Contents/MacOS/TideHand');
-const evidence = process.env.TIDEHAND_EVIDENCE ?? await mkdtemp(join(tmpdir(), 'tidehand-opencode-evidence-'));
+const evidence = process.env.TIDEHAND_EVIDENCE ?? (await mkdtemp(join(tmpdir(), 'tidehand-opencode-evidence-')));
 const profile = await mkdtemp(join(tmpdir(), 'tidehand-opencode-profile-'));
 await mkdir(evidence, { recursive: true });
 
@@ -25,7 +25,7 @@ try {
   });
   const page = await desktop.firstWindow();
   page.setDefaultTimeout(15_000);
-  page.on('pageerror', err => errors.push(err.message));
+  page.on('pageerror', (err) => errors.push(err.message));
   await page.waitForFunction(() => !!window.tidehand?.invoke);
 
   const invoke = async (action, input = {}) => {
@@ -33,13 +33,17 @@ try {
     assert.equal(res.ok, true, `${action}: ${JSON.stringify(res)}`);
     return res.value;
   };
-  const go = async (path) => page.evaluate((p) => { location.hash = '/' + p; }, path);
-  const setLanguage = async (language) => page.evaluate((lang) => {
-    const existing = JSON.parse(localStorage.getItem('tidehand.preferences') || '{}');
-    localStorage.setItem('tidehand.preferences', JSON.stringify({ ...existing, language: lang }));
-    document.documentElement.lang = lang;
-    window.tidehand.setPresentation(lang, existing.theme || 'light');
-  }, language);
+  const go = async (path) =>
+    page.evaluate((p) => {
+      location.hash = '/' + p;
+    }, path);
+  const setLanguage = async (language) =>
+    page.evaluate((lang) => {
+      const existing = JSON.parse(localStorage.getItem('tidehand.preferences') || '{}');
+      localStorage.setItem('tidehand.preferences', JSON.stringify({ ...existing, language: lang }));
+      document.documentElement.lang = lang;
+      window.tidehand.setPresentation(lang, existing.theme || 'light');
+    }, language);
   const setThemeMode = async (mode) => {
     await invoke('appearance.update', { mode });
     const target = mode === 'dark' ? 'dark' : 'light';
@@ -59,7 +63,11 @@ try {
   // Seed a realistic OpenCode · Free connection + Zen free models
   const db = new DatabaseSync(join(profile, 'workspace', 'workspace.sqlite'));
   const putRecord = (scope, id, body) => {
-    db.prepare('INSERT OR REPLACE INTO records (scope, id, body) VALUES (?, ?, ?)').run(scope, id, JSON.stringify(body));
+    db.prepare('INSERT OR REPLACE INTO records (scope, id, body) VALUES (?, ?, ?)').run(
+      scope,
+      id,
+      JSON.stringify(body),
+    );
   };
   const connId = '22222222-2222-4222-8222-222222222288';
   putRecord('model_connections', connId, {
@@ -83,7 +91,12 @@ try {
     { id: 'oc-m1', modelId: 'opencode/beam-free', name: 'Zen · Beam Free', efforts: ['low', 'medium', 'high'] },
     { id: 'oc-m2', modelId: 'opencode/big-pickle', name: 'Zen · Big Pickle', efforts: [] },
     { id: 'oc-m3', modelId: 'opencode/glm-5.3-flash-free', name: 'Zen · GLM-5.3-Flash Free', efforts: ['low', 'high'] },
-    { id: 'oc-m4', modelId: 'opencode/deepseek-v4.1-flash-free', name: 'Zen · DeepSeek V4.1 Flash Free', efforts: ['low', 'high'] },
+    {
+      id: 'oc-m4',
+      modelId: 'opencode/deepseek-v4.1-flash-free',
+      name: 'Zen · DeepSeek V4.1 Flash Free',
+      efforts: ['low', 'high'],
+    },
   ];
   for (const m of seededModels) {
     putRecord('models', m.id, {
@@ -116,10 +129,17 @@ try {
   await page.waitForFunction(() => !!window.tidehand?.invoke && document.documentElement.lang === 'zh-CN');
   await page.waitForSelector('.provider-management-detail', { timeout: 10_000 });
 
-  await page.locator('.model-settings-header button.primary, .section-head button.primary, button.primary').first().click();
+  await page
+    .locator('.model-settings-header button.primary, .section-head button.primary, button.primary')
+    .first()
+    .click();
   await page.waitForSelector('.provider-wizard', { timeout: 8_000 });
   const ocCard = page.locator('.provider-wizard .provider-card-entry', { hasText: '免费模型 · 免账号' });
-  assert.equal(await ocCard.count(), 1, 'OpenCode (Free models · No account) should appear exactly once in Official providers');
+  assert.equal(
+    await ocCard.count(),
+    1,
+    'OpenCode (Free models · No account) should appear exactly once in Official providers',
+  );
   // Searching "opencode" must not show a duplicate "OpenCode Zen" HTTP card under API & Subscription providers.
   const searchInput = page.locator('.provider-wizard input[type="search"]');
   await searchInput.fill('opencode');
@@ -148,7 +168,7 @@ try {
 
   // 4. Dark mode (zh-CN): Connected OpenCode · Free detail (Models tab with Free chips + Free tier header chip)
   const sidebarEntry = page.locator('.provider-list-item', { hasText: 'OpenCode' }).first();
-  if (await sidebarEntry.count() > 0) await sidebarEntry.click();
+  if ((await sidebarEntry.count()) > 0) await sidebarEntry.click();
   await page.waitForTimeout(250);
   const modelsTab = page.locator('button, [role="tab"]', { hasText: '模型目录' }).first();
   await modelsTab.click();

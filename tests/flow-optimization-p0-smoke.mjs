@@ -5,8 +5,10 @@ import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { _electron as electron } from 'playwright';
 
-const executable = resolve(process.env.TIDEHAND_APP_EXECUTABLE ?? 'out/TideHand-darwin-arm64/TideHand.app/Contents/MacOS/TideHand');
-const evidence = process.env.TIDEHAND_EVIDENCE ?? await mkdtemp(join(tmpdir(), 'tidehand-task-p0-'));
+const executable = resolve(
+  process.env.TIDEHAND_APP_EXECUTABLE ?? 'out/TideHand-darwin-arm64/TideHand.app/Contents/MacOS/TideHand',
+);
+const evidence = process.env.TIDEHAND_EVIDENCE ?? (await mkdtemp(join(tmpdir(), 'tidehand-task-p0-')));
 const profile = await mkdtemp(join(tmpdir(), 'tidehand-task-p0-profile-'));
 const workspaceDir = await mkdtemp(join(tmpdir(), 'tidehand-task-p0-ws-'));
 await mkdir(evidence, { recursive: true });
@@ -25,7 +27,7 @@ try {
   });
   const page = await desktop.firstWindow();
   page.setDefaultTimeout(15_000);
-  page.on('pageerror', err => errors.push(err.message));
+  page.on('pageerror', (err) => errors.push(err.message));
   await page.waitForFunction(() => !!window.tidehand?.invoke);
 
   const invoke = async (action, input = {}) => {
@@ -33,18 +35,24 @@ try {
     assert.equal(res.ok, true, `${action}: ${JSON.stringify(res)}`);
     return res.value;
   };
-  const go = async (path) => page.evaluate((p) => { location.hash = '/' + p; }, path);
+  const go = async (path) =>
+    page.evaluate((p) => {
+      location.hash = '/' + p;
+    }, path);
   const setPrefs = async (language, theme) => {
     const current = await invoke('appearance.get');
     await invoke('appearance.update', {
       expectedVersion: current.version,
       patch: { mode: theme },
     });
-    await page.evaluate(([lang, th]) => {
-      localStorage.setItem('tidehand.preferences', JSON.stringify({ language: lang, theme: th }));
-      document.documentElement.lang = lang;
-      window.tidehand.setPresentation(lang, th);
-    }, [language, theme]);
+    await page.evaluate(
+      ([lang, th]) => {
+        localStorage.setItem('tidehand.preferences', JSON.stringify({ language: lang, theme: th }));
+        document.documentElement.lang = lang;
+        window.tidehand.setPresentation(lang, th);
+      },
+      [language, theme],
+    );
   };
 
   const shot = async (name, size) => {
@@ -164,7 +172,11 @@ try {
   // Seed deterministic Task runs + pending F10 approval in SQLite for visual inspection
   const db = new DatabaseSync(join(profile, 'workspace', 'workspace.sqlite'));
   const putRecord = (scope, id, body) => {
-    db.prepare('INSERT OR REPLACE INTO records (scope, id, body) VALUES (?, ?, ?)').run(scope, id, JSON.stringify(body));
+    db.prepare('INSERT OR REPLACE INTO records (scope, id, body) VALUES (?, ?, ?)').run(
+      scope,
+      id,
+      JSON.stringify(body),
+    );
   };
 
   const now = Date.now();
@@ -252,7 +264,13 @@ try {
                 { id: 'root', component: 'Column', children: ['msg', 'row'] },
                 { id: 'msg', component: 'Text', text: 'All SLO checks are green. Record your release sign-off below.' },
                 { id: 'row', component: 'Row', children: ['ackBtn'] },
-                { id: 'ackBtn', component: 'Button', primary: true, label: 'Acknowledge Report', action: { name: 'ack_report' } },
+                {
+                  id: 'ackBtn',
+                  component: 'Button',
+                  primary: true,
+                  label: 'Acknowledge Report',
+                  action: { name: 'ack_report' },
+                },
               ],
             },
           },
@@ -370,7 +388,10 @@ try {
   await page.locator('.inline-attention-card').waitFor();
   await page.locator('.inline-attention-card').scrollIntoViewIfNeeded();
   const approvalText = await page.locator('.inline-attention-card').textContent();
-  assert.ok(approvalText?.includes('Slack · post_message'), 'Inline F10 approval card should display pending Task tool');
+  assert.ok(
+    approvalText?.includes('Slack · post_message'),
+    'Inline F10 approval card should display pending Task tool',
+  );
   await shot('03-task-p0-inline-approval-zh-light.png');
 
   // 4. Switch back to rich run -> open "转给 BOT 继续聊" modal -> verify clean handoff dialog

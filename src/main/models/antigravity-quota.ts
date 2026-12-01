@@ -24,14 +24,7 @@ import { processEnv, terminate, type ChildProcesses } from './process';
 import { record, str, type Connection } from './types';
 
 export const ANTIGRAVITY_WSL_ENV_VALUE = 'TideHand';
-export const ANTIGRAVITY_QUOTA_ARGS = [
-  '-p',
-  '/usage',
-  '--output-format',
-  'json',
-  '--print-timeout',
-  '15s',
-] as const;
+export const ANTIGRAVITY_QUOTA_ARGS = ['-p', '/usage', '--output-format', 'json', '--print-timeout', '15s'] as const;
 
 export const ANTIGRAVITY_QUOTA_TIMEOUT_MS = 18_000;
 export const ANTIGRAVITY_QUOTA_CACHE_TTL_MS = 15 * 60_000;
@@ -40,7 +33,8 @@ export const ANTIGRAVITY_MIN_MANUAL_REFRESH_MS = 60_000;
 
 const MAX_STDOUT_BYTES = 512 * 1024;
 const MAX_STDERR_BYTES = 64 * 1024;
-const AUTH_REQUIRED_RE = /\b(?:authentication required|please visit the url to log in|you are not logged into antigravity|not signed in|unauthenticated)\b/iu;
+const AUTH_REQUIRED_RE =
+  /\b(?:authentication required|please visit the url to log in|you are not logged into antigravity|not signed in|unauthenticated)\b/iu;
 const RATE_LIMIT_RE = /\b(?:resource_exhausted|429|rate[ _-]?limit|too many requests)\b/iu;
 // Strip ANSI CSI and OSC escape sequences from plain-text CLI outputs.
 const ANSI_ESCAPE_RE = /\x1B(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1B]*(?:\x07|\x1B\\))/gu;
@@ -143,11 +137,13 @@ type ParsedBucket = {
 
 function finalizeBuckets(buckets: ParsedBucket[], observedAt: number): RouteQuota | null {
   if (buckets.length === 0) return null;
-  const distinctGroups = new Set(buckets.map(b => b.groupPrefix).filter(Boolean));
+  const distinctGroups = new Set(buckets.map((b) => b.groupPrefix).filter(Boolean));
   const includePrefix = distinctGroups.size > 1;
-  buckets.sort((a, b) =>
-    a.groupOrder - b.groupOrder
-    || (a.window.minutes ?? Number.MAX_SAFE_INTEGER) - (b.window.minutes ?? Number.MAX_SAFE_INTEGER));
+  buckets.sort(
+    (a, b) =>
+      a.groupOrder - b.groupOrder ||
+      (a.window.minutes ?? Number.MAX_SAFE_INTEGER) - (b.window.minutes ?? Number.MAX_SAFE_INTEGER),
+  );
 
   const windows: RateWindow[] = buckets.map(({ groupPrefix, window }) => {
     const duration = shortWindowLabel(window.minutes);
@@ -162,7 +158,7 @@ function finalizeBuckets(buckets: ParsedBucket[], observedAt: number): RouteQuot
     windows,
     observedAt,
     credits: false,
-    blocked: windows.some(w => w.remaining <= 0),
+    blocked: windows.some((w) => w.remaining <= 0),
   };
 }
 
@@ -172,20 +168,29 @@ function finalizeBuckets(buckets: ParsedBucket[], observedAt: number): RouteQuot
  */
 export function parseAntigravityUsageText(rawText: string, observedAt = Date.now()): RouteQuota | null {
   const cleaned = stripAnsi(rawText).replace(/\r\n/gu, '\n');
-  const lines = cleaned.split('\n').map(line => line.trim()).filter(Boolean);
+  const lines = cleaned
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean);
   if (lines.length === 0) return null;
 
   const groupIndex = new Map<string, number>();
   const buckets: ParsedBucket[] = [];
 
   for (const line of lines) {
-    let cols = line.split('\t').map(part => part.trim()).filter(Boolean);
+    let cols = line
+      .split('\t')
+      .map((part) => part.trim())
+      .filter(Boolean);
     if (cols.length < 2) {
-      cols = line.split(/\s{2,}/u).map(part => part.trim()).filter(Boolean);
+      cols = line
+        .split(/\s{2,}/u)
+        .map((part) => part.trim())
+        .filter(Boolean);
     }
     if (cols.length < 2) continue;
 
-    const pctIdx = cols.findIndex(col => /\b\d+(?:\.\d+)?%/u.test(col) || /^\d+(?:\.\d+)?%$/u.test(col));
+    const pctIdx = cols.findIndex((col) => /\b\d+(?:\.\d+)?%/u.test(col) || /^\d+(?:\.\d+)?%$/u.test(col));
     if (pctIdx < 0) continue;
     const pctMatch = cols[pctIdx]!.match(/(\d+(?:\.\d+)?)%/u);
     if (!pctMatch) continue;
@@ -205,7 +210,10 @@ export function parseAntigravityUsageText(rawText: string, observedAt = Date.now
     const isUsedOnly = /\bused\b/u.test(hintLower) && !/\bremaining\b/u.test(hintLower);
     const remaining = clampPct(isUsedOnly ? 100 - rawPct : rawPct);
     const minutes = inferWindowMinutes(bucketHint);
-    const resetsAt = cols.slice(pctIdx + 1).map(parseResetTimeMs).find(v => v !== undefined);
+    const resetsAt = cols
+      .slice(pctIdx + 1)
+      .map(parseResetTimeMs)
+      .find((v) => v !== undefined);
 
     const groupPrefix = normalizeGroupPrefix(groupName);
     const groupKey = groupPrefix ?? '__default__';
@@ -236,7 +244,10 @@ function tryParseJsonPayload(raw: string): Record<string, unknown> | null {
   } catch {
     // Fall through to scan for a trailing JSON line if stdout included warnings.
   }
-  const lines = trimmed.split(/\r?\n/u).map(l => l.trim()).filter(Boolean);
+  const lines = trimmed
+    .split(/\r?\n/u)
+    .map((l) => l.trim())
+    .filter(Boolean);
   for (let i = lines.length - 1; i >= 0; i--) {
     const line = lines[i]!;
     if (!line.startsWith('{') || !line.endsWith('}')) continue;
@@ -368,7 +379,7 @@ export async function resolveAntigravityQuotaTarget(
   const state = await profiles.prepare(connection);
   const sourceDir = join(state.geminiDir, state.appDataDir);
   const tokenFile = join(sourceDir, ANTIGRAVITY_TOKEN_FILE);
-  if (!await fileExists(tokenFile)) {
+  if (!(await fileExists(tokenFile))) {
     throw new HostError('MODEL_QUOTA_UNAVAILABLE');
   }
   return {

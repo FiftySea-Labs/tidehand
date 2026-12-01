@@ -23,10 +23,7 @@ import { useLocalSearchParams, useRouter } from 'expo-router';
 import { KeyboardStickyView } from 'react-native-keyboard-controller';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useShallow } from 'zustand/react/shallow';
-import {
-  ArtifactPreviewModal,
-  type MobileArtifactPreviewPayload,
-} from '../../../src/components/ArtifactPreviewModal';
+import { ArtifactPreviewModal, type MobileArtifactPreviewPayload } from '../../../src/components/ArtifactPreviewModal';
 import { BotChatMessageList } from '../../../src/components/BotChatStreamView';
 import { BotEditorModal } from '../../../src/components/BotEditorModal';
 import {
@@ -48,10 +45,7 @@ import { LiquidGlassSurface } from '../../../src/components/LiquidGlassSurface';
 import { Reicon } from '../../../src/components/Reicon';
 import { RichMessageContent } from '../../../src/components/RichMessageContent';
 import { ScheduleEditorModal } from '../../../src/components/ScheduleEditorModal';
-import {
-  UnifiedDiffModal,
-  WorkspaceFilesModal,
-} from '../../../src/components/TurnChangesAndDiff';
+import { UnifiedDiffModal, WorkspaceFilesModal } from '../../../src/components/TurnChangesAndDiff';
 import { useRemoteActions } from '../../../src/context/RemoteAppContext';
 import {
   useAttentionStore,
@@ -80,10 +74,7 @@ import {
   formatEffortLabel,
   resolveEffectiveModelSelection,
 } from '../../../src/features/bots/modelSelection';
-import {
-  createSessionSwitchGuard,
-  type SessionSwitchGuard,
-} from '../../../src/features/bots/sessionSwitchGuard';
+import { createSessionSwitchGuard, type SessionSwitchGuard } from '../../../src/features/bots/sessionSwitchGuard';
 import type {
   MobileArtifactRecord,
   MobileTurnChangeSetDetail,
@@ -153,7 +144,12 @@ interface ComposerAttachmentItem {
 }
 
 export default function BotChatScreen() {
-  const { botId, sessionId: initialSessionParam, send: initialSend, mode: devMode } = useLocalSearchParams<{
+  const {
+    botId,
+    sessionId: initialSessionParam,
+    send: initialSend,
+    mode: devMode,
+  } = useLocalSearchParams<{
     botId: string;
     sessionId?: string;
     send?: string;
@@ -296,9 +292,14 @@ export default function BotChatScreen() {
   const [actionMenuMsg, setActionMenuMsg] = useState<MobileChatMessage | null>(null);
   const [showSearchModal, setShowSearchModal] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
-  const [searchResults, setSearchResults] = useState<Array<{ sessionId: string; messageId?: string; snippet: string; title?: string }>>([]);
+  const [searchResults, setSearchResults] = useState<
+    Array<{ sessionId: string; messageId?: string; snippet: string; title?: string }>
+  >([]);
   const [artifactsByRun, setArtifactsByRun] = useState<Record<string, MobileArtifactRecord[]>>({});
-  const [artifactDownloadProgress, setArtifactDownloadProgress] = useState<{ artifactId: string; percent: number } | null>(null);
+  const [artifactDownloadProgress, setArtifactDownloadProgress] = useState<{
+    artifactId: string;
+    percent: number;
+  } | null>(null);
   const [artifactPreview, setArtifactPreview] = useState<MobileArtifactPreviewPayload | null>(null);
 
   const sentInitialRef = useRef<string | null>(null);
@@ -385,10 +386,7 @@ export default function BotChatScreen() {
   const activeStreamMeta = useRunStreamStore(
     useShallow((s) => {
       const stream = resolvedSessionId ? s.activeRunsBySession[resolvedSessionId] : undefined;
-      const streaming =
-        stream?.status === 'running' ||
-        stream?.status === 'queued' ||
-        stream?.status === 'preparing';
+      const streaming = stream?.status === 'running' || stream?.status === 'queued' || stream?.status === 'preparing';
       return {
         runId: stream?.runId,
         isStreaming: streaming,
@@ -412,9 +410,7 @@ export default function BotChatScreen() {
       if (msg.runId) knownRunIds.add(msg.runId);
     }
     return attentions.filter(
-      (item) =>
-        item.status === 'pending' &&
-        (knownRunIds.has(item.runId) || item.details?.botId === botId),
+      (item) => item.status === 'pending' && (knownRunIds.has(item.runId) || item.details?.botId === botId),
     );
   }, [activeStreamRunId, attentions, botId, messages]);
 
@@ -902,7 +898,9 @@ export default function BotChatScreen() {
       const bytes = await readPickedFileBytes(asset.uri);
       if (abort.signal.aborted) return;
       setAttachments((prev) =>
-        prev.map((item) => (item.localId === localId ? { ...item, status: 'uploading', percent: 0, errorMessage: undefined } : item)),
+        prev.map((item) =>
+          item.localId === localId ? { ...item, status: 'uploading', percent: 0, errorMessage: undefined } : item,
+        ),
       );
       const uploaded = await uploadAttachment(
         { kind: 'bot', id: botId },
@@ -926,7 +924,14 @@ export default function BotChatScreen() {
       setAttachments((prev) =>
         prev.map((item) =>
           item.localId === localId
-            ? { ...item, status: 'ready', percent: 100, attachmentId: uploaded.id, errorMessage: undefined, abort: undefined }
+            ? {
+                ...item,
+                status: 'ready',
+                percent: 100,
+                attachmentId: uploaded.id,
+                errorMessage: undefined,
+                abort: undefined,
+              }
             : item,
         ),
       );
@@ -935,9 +940,7 @@ export default function BotChatScreen() {
       const reason = err instanceof Error && err.message ? err.message : translateMobile(language, 'chatUploadFailed');
       setAttachments((prev) =>
         prev.map((item) =>
-          item.localId === localId
-            ? { ...item, status: 'error', errorMessage: reason, abort: undefined }
-            : item,
+          item.localId === localId ? { ...item, status: 'error', errorMessage: reason, abort: undefined } : item,
         ),
       );
       flashNotice(`${translateMobile(language, 'chatUploadFailed')}: ${reason}`);
@@ -1033,9 +1036,7 @@ export default function BotChatScreen() {
     const abort = new AbortController();
     setAttachments((prev) =>
       prev.map((item) =>
-        item.localId === localId
-          ? { ...item, status: 'preparing', percent: 0, errorMessage: undefined, abort }
-          : item,
+        item.localId === localId ? { ...item, status: 'preparing', percent: 0, errorMessage: undefined, abort } : item,
       ),
     );
     void uploadAssetForItem(localId, target.sourceAsset, abort);
@@ -1144,9 +1145,7 @@ export default function BotChatScreen() {
 
       if (isStreaming && attachmentIds.length === 0 && text.trim()) {
         const res = await steerOrQueueBotMessage(botId, targetSessionId, activeStreamRunId, text);
-        flashNotice(
-          translateMobile(language, res.delivery === 'steered' ? 'chatSteeredHint' : 'chatQueuedHint'),
-        );
+        flashNotice(translateMobile(language, res.delivery === 'steered' ? 'chatSteeredHint' : 'chatQueuedHint'));
         return;
       }
 
@@ -1164,9 +1163,7 @@ export default function BotChatScreen() {
 
   const topChromeHeight = insets.top + 56;
   const showComposerStatusStrip =
-    canChat &&
-    !anyModalOpen &&
-    (chatKeyboardHeight > 0 || (Platform.OS === 'web' && composerFocused));
+    canChat && !anyModalOpen && (chatKeyboardHeight > 0 || (Platform.OS === 'web' && composerFocused));
   const composerExtraHeight =
     (attachments.length > 0 ? 44 : 0) +
     (quotedMessage || editingMessageId ? 40 : 0) +
@@ -1174,8 +1171,7 @@ export default function BotChatScreen() {
   // The list container shrinks by `chatKeyboardHeight`, so `bottomComposerClearance`
   // only needs to clear the floating composer capsule + active status strip above the keyboard.
   const bottomComposerClearance =
-    (chatKeyboardHeight > 0 ? 86 : Math.max(insets.bottom, 12) + 94) +
-    composerExtraHeight;
+    (chatKeyboardHeight > 0 ? 86 : Math.max(insets.bottom, 12) + 94) + composerExtraHeight;
   const isOnline = connectionState.kind === 'online';
 
   return (
@@ -1221,10 +1217,7 @@ export default function BotChatScreen() {
         </View>
 
         {/* Lightweight top scrim (GPU-native CAGradientLayer on iOS, solid fade fallback elsewhere) */}
-        <View
-          pointerEvents="none"
-          style={[styles.topHeaderScrim, { height: topChromeHeight + 18 }]}
-        >
+        <View pointerEvents="none" style={[styles.topHeaderScrim, { height: topChromeHeight + 18 }]}>
           {NativeProgressiveBlurView ? (
             <NativeProgressiveBlurView
               colorScheme={theme.scheme}
@@ -1232,12 +1225,7 @@ export default function BotChatScreen() {
               style={StyleSheet.absoluteFill}
             />
           ) : (
-            <View
-              style={[
-                StyleSheet.absoluteFill,
-                { backgroundColor: theme.colors.background, opacity: 0.92 },
-              ]}
-            />
+            <View style={[StyleSheet.absoluteFill, { backgroundColor: theme.colors.background, opacity: 0.92 }]} />
           )}
         </View>
 
@@ -1263,13 +1251,7 @@ export default function BotChatScreen() {
             </LiquidGlassSurface>
           </Pressable>
 
-          <View
-            pointerEvents="box-none"
-            style={[
-              styles.titlePillCenterLayer,
-              { paddingHorizontal: 56 },
-            ]}
-          >
+          <View pointerEvents="box-none" style={[styles.titlePillCenterLayer, { paddingHorizontal: 56 }]}>
             <Pressable onPress={() => setShowSessions(true)} style={styles.titlePillWrap}>
               <LiquidGlassSurface
                 cornerRadius={999}
@@ -1278,15 +1260,15 @@ export default function BotChatScreen() {
                 contentStyle={styles.titlePillContent}
               >
                 <View
-                  style={[
-                    styles.titleDot,
-                    { backgroundColor: isOnline ? theme.colors.success : theme.colors.muted },
-                  ]}
+                  style={[styles.titleDot, { backgroundColor: isOnline ? theme.colors.success : theme.colors.muted }]}
                 />
-                <Text style={{ color: theme.colors.text, fontSize: 14, fontWeight: '600', flexShrink: 1 }} numberOfLines={1}>
+                <Text
+                  style={{ color: theme.colors.text, fontSize: 14, fontWeight: '600', flexShrink: 1 }}
+                  numberOfLines={1}
+                >
                   {activeConversation?.title && conversations.length > 1
                     ? `${bot?.name ?? 'BOT'} · ${activeConversation.title}`
-                    : bot?.name ?? botId ?? 'BOT'}
+                    : (bot?.name ?? botId ?? 'BOT')}
                 </Text>
                 <Reicon name="chevronDown" color={theme.colors.muted} size={13} boxSize={15} />
               </LiquidGlassSurface>
@@ -1351,7 +1333,12 @@ export default function BotChatScreen() {
                   ]}
                 >
                   {!editingMessageId && quotedMessage?.imageUri ? (
-                    <ExpoImage source={{ uri: quotedMessage.imageUri }} style={styles.quoteThumb} contentFit="cover" cachePolicy="memory-disk" />
+                    <ExpoImage
+                      source={{ uri: quotedMessage.imageUri }}
+                      style={styles.quoteThumb}
+                      contentFit="cover"
+                      cachePolicy="memory-disk"
+                    />
                   ) : null}
                   <Text style={{ color: theme.colors.textSecondary, fontSize: 12, flex: 1 }} numberOfLines={1}>
                     {editingMessageId
@@ -1361,7 +1348,7 @@ export default function BotChatScreen() {
                       : `${language === 'zh-CN' ? '引用：' : 'Quoting: '}${
                           quotedMessage?.text.trim()
                             ? quotedMessage.text
-                            : quotedMessage?.imageName ?? (language === 'zh-CN' ? '[图片]' : '[Image]')
+                            : (quotedMessage?.imageName ?? (language === 'zh-CN' ? '[图片]' : '[Image]'))
                         }`}
                   </Text>
                   <Pressable
@@ -1377,7 +1364,12 @@ export default function BotChatScreen() {
               ) : null}
 
               {feedbackNotice ? (
-                <View style={[styles.noticePill, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
+                <View
+                  style={[
+                    styles.noticePill,
+                    { backgroundColor: theme.colors.surface, borderColor: theme.colors.border },
+                  ]}
+                >
                   <Text style={{ color: theme.colors.textSecondary, fontSize: 12, fontWeight: '500' }}>
                     {feedbackNotice}
                   </Text>
@@ -1398,7 +1390,12 @@ export default function BotChatScreen() {
                       ]}
                     >
                       {att.isImage && att.uri ? (
-                        <ExpoImage source={{ uri: att.uri }} style={styles.attachThumb} contentFit="cover" cachePolicy="memory-disk" />
+                        <ExpoImage
+                          source={{ uri: att.uri }}
+                          style={styles.attachThumb}
+                          contentFit="cover"
+                          cachePolicy="memory-disk"
+                        />
                       ) : null}
                       <Text
                         style={{
@@ -1428,7 +1425,12 @@ export default function BotChatScreen() {
                         </Pressable>
                       )}
                       <Pressable onPress={() => removeAttachment(att.localId)} hitSlop={6}>
-                        <Reicon name="x" color={att.status === 'error' ? theme.colors.dangerFg : theme.colors.muted} size={13} boxSize={16} />
+                        <Reicon
+                          name="x"
+                          color={att.status === 'error' ? theme.colors.dangerFg : theme.colors.muted}
+                          size={13}
+                          boxSize={16}
+                        />
                       </Pressable>
                     </View>
                   ))}
@@ -1514,7 +1516,17 @@ export default function BotChatScreen() {
               ) : null}
 
               {!canChat ? (
-                <LiquidGlassSurface cornerRadius={24} glassStyle="regular" contentStyle={{ paddingHorizontal: 18, paddingVertical: 14, flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                <LiquidGlassSurface
+                  cornerRadius={24}
+                  glassStyle="regular"
+                  contentStyle={{
+                    paddingHorizontal: 18,
+                    paddingVertical: 14,
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 8,
+                  }}
+                >
                   <Reicon name="lock" color={theme.colors.muted} size={15} boxSize={18} />
                   <Text style={{ color: theme.colors.textSecondary, fontSize: 13.5, flex: 1 }}>
                     {language === 'zh-CN'
@@ -1523,92 +1535,97 @@ export default function BotChatScreen() {
                   </Text>
                 </LiquidGlassSurface>
               ) : (
-              <LiquidGlassSurface cornerRadius={28} glassStyle="regular" interactive contentStyle={styles.composerInner}>
-                {canUploadAttach ? (
-                  <Pressable
-                    testID="bot.attachButton"
-                    accessibilityLabel={translateMobile(language, 'chatAttach')}
-                    onPress={() => {
-                      if (Platform.OS === 'ios') {
-                        void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-                      }
-                      setShowAttachSheet(true);
-                    }}
-                    style={[styles.attachBtn, { backgroundColor: theme.colors.quiet }]}
-                  >
-                    <Reicon name="plus" color={theme.colors.textSecondary} size={17} boxSize={22} />
-                  </Pressable>
-                ) : null}
-
-                <TextInput
-                  testID="bot.composerInput"
-                  ref={inputRef}
-                  value={draft}
-                  onChangeText={setDraft}
-                  onFocus={() => setComposerFocused(true)}
-                  onBlur={() => setComposerFocused(false)}
-                  multiline
-                  placeholder={
-                    voiceListening
-                      ? translateMobile(language, 'chatVoiceListening')
-                      : translateMobile(language, 'chatPlaceholder')
-                  }
-                  placeholderTextColor={voiceListening ? theme.colors.accent : theme.colors.muted}
-                  style={[styles.input, { color: theme.colors.text, fontSize: theme.typography.base + 1 }]}
-                />
-
-                <Pressable
-                  testID="bot.voiceButton"
-                  accessibilityLabel={translateMobile(language, 'chatVoice')}
-                  onPress={() => void handleVoiceToggle()}
-                  style={[
-                    styles.attachBtn,
-                    { backgroundColor: voiceListening ? theme.colors.selected : 'transparent' },
-                  ]}
+                <LiquidGlassSurface
+                  cornerRadius={28}
+                  glassStyle="regular"
+                  interactive
+                  contentStyle={styles.composerInner}
                 >
-                  <Reicon
-                    name="mic"
-                    color={voiceListening ? theme.colors.accent : theme.colors.textSecondary}
-                    size={17}
-                    boxSize={22}
-                  />
-                </Pressable>
+                  {canUploadAttach ? (
+                    <Pressable
+                      testID="bot.attachButton"
+                      accessibilityLabel={translateMobile(language, 'chatAttach')}
+                      onPress={() => {
+                        if (Platform.OS === 'ios') {
+                          void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+                        }
+                        setShowAttachSheet(true);
+                      }}
+                      style={[styles.attachBtn, { backgroundColor: theme.colors.quiet }]}
+                    >
+                      <Reicon name="plus" color={theme.colors.textSecondary} size={17} boxSize={22} />
+                    </Pressable>
+                  ) : null}
 
-                <Pressable
-                  accessibilityLabel={
-                    isStreaming && !canSend
-                      ? translateMobile(language, 'chatStop')
-                      : isStreaming && canSend
-                        ? translateMobile(language, 'chatSteer')
-                        : translateMobile(language, 'chatSend')
-                  }
-                  onPress={() => void handleSend()}
-                  style={[
-                    styles.sendCircle,
-                    {
-                      backgroundColor:
-                        isStreaming && !canSend
-                          ? theme.colors.text
-                          : canSend
-                            ? theme.colors.action
-                            : theme.colors.quiet,
-                    },
-                  ]}
-                >
-                  <Reicon
-                    name={isStreaming && !canSend ? 'stop' : 'arrowUp'}
-                    color={
-                      isStreaming && !canSend
-                        ? theme.colors.background
-                        : canSend
-                          ? theme.colors.onAction
-                          : theme.colors.muted
+                  <TextInput
+                    testID="bot.composerInput"
+                    ref={inputRef}
+                    value={draft}
+                    onChangeText={setDraft}
+                    onFocus={() => setComposerFocused(true)}
+                    onBlur={() => setComposerFocused(false)}
+                    multiline
+                    placeholder={
+                      voiceListening
+                        ? translateMobile(language, 'chatVoiceListening')
+                        : translateMobile(language, 'chatPlaceholder')
                     }
-                    size={16}
-                    boxSize={20}
+                    placeholderTextColor={voiceListening ? theme.colors.accent : theme.colors.muted}
+                    style={[styles.input, { color: theme.colors.text, fontSize: theme.typography.base + 1 }]}
                   />
-                </Pressable>
-              </LiquidGlassSurface>
+
+                  <Pressable
+                    testID="bot.voiceButton"
+                    accessibilityLabel={translateMobile(language, 'chatVoice')}
+                    onPress={() => void handleVoiceToggle()}
+                    style={[
+                      styles.attachBtn,
+                      { backgroundColor: voiceListening ? theme.colors.selected : 'transparent' },
+                    ]}
+                  >
+                    <Reicon
+                      name="mic"
+                      color={voiceListening ? theme.colors.accent : theme.colors.textSecondary}
+                      size={17}
+                      boxSize={22}
+                    />
+                  </Pressable>
+
+                  <Pressable
+                    accessibilityLabel={
+                      isStreaming && !canSend
+                        ? translateMobile(language, 'chatStop')
+                        : isStreaming && canSend
+                          ? translateMobile(language, 'chatSteer')
+                          : translateMobile(language, 'chatSend')
+                    }
+                    onPress={() => void handleSend()}
+                    style={[
+                      styles.sendCircle,
+                      {
+                        backgroundColor:
+                          isStreaming && !canSend
+                            ? theme.colors.text
+                            : canSend
+                              ? theme.colors.action
+                              : theme.colors.quiet,
+                      },
+                    ]}
+                  >
+                    <Reicon
+                      name={isStreaming && !canSend ? 'stop' : 'arrowUp'}
+                      color={
+                        isStreaming && !canSend
+                          ? theme.colors.background
+                          : canSend
+                            ? theme.colors.onAction
+                            : theme.colors.muted
+                      }
+                      size={16}
+                      boxSize={20}
+                    />
+                  </Pressable>
+                </LiquidGlassSurface>
               )}
             </ComposerContainer>
           );
@@ -1658,7 +1675,9 @@ export default function BotChatScreen() {
                 : `route:${String(selection.routeId)}`;
             setSelectedModelKey(key);
             if (botId) {
-              void selectBotModel(botId, selection).catch((err) => flashNotice(formatRemoteErrorMessage(err, language)));
+              void selectBotModel(botId, selection).catch((err) =>
+                flashNotice(formatRemoteErrorMessage(err, language)),
+              );
             }
           }}
           onClose={() => setShowModels(false)}
@@ -1678,206 +1697,226 @@ export default function BotChatScreen() {
       ) : null}
 
       {artifactPreview ? (
-        <ArtifactPreviewModal
-          payload={artifactPreview}
-          language={language}
-          onClose={() => setArtifactPreview(null)}
-        />
+        <ArtifactPreviewModal payload={artifactPreview} language={language} onClose={() => setArtifactPreview(null)} />
       ) : null}
 
       {/* Message long-press action menu (M09 / P1-3) */}
       {actionMenuMsg ? (
-      <Modal visible transparent animationType="fade" onRequestClose={() => setActionMenuMsg(null)}>
-        <Pressable style={styles.sheetBackdrop} onPress={() => setActionMenuMsg(null)}>
-          <Pressable
-            onPress={() => {}}
-            style={[styles.attachSheet, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
-          >
+        <Modal visible transparent animationType="fade" onRequestClose={() => setActionMenuMsg(null)}>
+          <Pressable style={styles.sheetBackdrop} onPress={() => setActionMenuMsg(null)}>
             <Pressable
-              onPress={async () => {
-                if (actionMenuMsg?.text) {
-                  await Clipboard.setStringAsync(actionMenuMsg.text).catch(() => {});
-                  flashNotice(language === 'zh-CN' ? '已复制消息全文' : 'Message copied');
-                }
-                setActionMenuMsg(null);
-              }}
-              style={styles.sheetRow}
+              onPress={() => {}}
+              style={[styles.attachSheet, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
             >
-              <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
-                {language === 'zh-CN' ? '复制全文' : 'Copy text'}
-              </Text>
-            </Pressable>
-            {canChat && (actionMenuMsg?.text || actionMenuMsg?.attachments?.length) ? (
               <Pressable
-                onPress={() => {
-                  const firstImg = actionMenuMsg.attachments?.find((a) => isImageAttachment(a));
-                  const cachedImgUri = firstImg
-                    ? firstImg.localUri ?? getCachedAttachmentThumbnailUri(firstImg.id)
-                    : undefined;
-                  setQuotedMessage({
-                    id: actionMenuMsg.id,
-                    text: actionMenuMsg.text,
-                    ...(cachedImgUri ? { imageUri: cachedImgUri } : {}),
-                    ...(firstImg ? { imageName: firstImg.name } : {}),
-                  });
+                onPress={async () => {
+                  if (actionMenuMsg?.text) {
+                    await Clipboard.setStringAsync(actionMenuMsg.text).catch(() => {});
+                    flashNotice(language === 'zh-CN' ? '已复制消息全文' : 'Message copied');
+                  }
                   setActionMenuMsg(null);
-                  scheduleNextModal(() => inputRef.current?.focus());
                 }}
-                style={[styles.sheetRow, { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border }]}
+                style={styles.sheetRow}
               >
                 <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
-                  {language === 'zh-CN' ? '引用回复' : 'Quote reply'}
+                  {language === 'zh-CN' ? '复制全文' : 'Copy text'}
                 </Text>
               </Pressable>
-            ) : null}
-            {canChat && actionMenuMsg?.role === 'user' && resolvedSessionId ? (
-              <Pressable
-                onPress={() => {
-                  setEditingMessageId(actionMenuMsg.id);
-                  setDraft(actionMenuMsg.text);
-                  setActionMenuMsg(null);
-                  inputRef.current?.focus();
-                }}
-                style={[styles.sheetRow, { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border }]}
-              >
-                <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
-                  {language === 'zh-CN' ? '编辑并重发' : 'Edit & resend'}
-                </Text>
-              </Pressable>
-            ) : null}
-            {canChat && actionMenuMsg?.role === 'assistant' && botId && resolvedSessionId ? (
-              <Pressable
-                onPress={() => {
-                  const mid = actionMenuMsg.id;
-                  setActionMenuMsg(null);
-                  void retryBotMessage(botId, resolvedSessionId, mid).catch((err) =>
-                    flashNotice(formatRemoteErrorMessage(err, language)),
-                  );
-                }}
-                style={[styles.sheetRow, { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border }]}
-              >
-                <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
-                  {language === 'zh-CN' ? '重新生成' : 'Regenerate'}
-                </Text>
-              </Pressable>
-            ) : null}
-            {actionMenuMsg?.role === 'assistant' && actionMenuMsg.runId ? (
-              <Pressable
-                onPress={() => {
-                  const rid = actionMenuMsg.runId!;
-                  setActionMenuMsg(null);
-                  void handleInspectRun(rid);
-                }}
-                style={[styles.sheetRow, { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border }]}
-              >
-                <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
-                  {language === 'zh-CN' ? '查看推理与工具明细' : 'Inspect reasoning & tool steps'}
-                </Text>
-              </Pressable>
-            ) : null}
-            {canCreateSession && actionMenuMsg && botId && resolvedSessionId ? (
-              <Pressable
-                onPress={() => {
-                  const mid = actionMenuMsg.id;
-                  setActionMenuMsg(null);
-                  const guard = sessionGuardRef.current!;
-                  const seq = guard.beginManualSwitch();
-                  void forkConversation(botId, resolvedSessionId, mid)
-                    .then((created) => {
-                      if (!guard.isCurrent(seq)) return;
-                      if (created) {
-                        setSessionId(created.id);
-                        nearBottomRef.current = true;
-                        void loadBotConversation(botId, created.id)
-                          .then((resolved) => {
-                            if (!guard.isCurrent(seq)) return;
-                            if (resolved && resolved !== created.id) {
-                              setSessionId(resolved);
-                            }
-                          })
-                          .catch(() => {});
-                        flashNotice(language === 'zh-CN' ? '已从此消息分支出新会话' : 'Forked into new conversation');
-                      }
-                    })
-                    .catch((err) => {
-                      if (!guard.isCurrent(seq)) return;
-                      flashNotice(formatRemoteErrorMessage(err, language));
+              {canChat && (actionMenuMsg?.text || actionMenuMsg?.attachments?.length) ? (
+                <Pressable
+                  onPress={() => {
+                    const firstImg = actionMenuMsg.attachments?.find((a) => isImageAttachment(a));
+                    const cachedImgUri = firstImg
+                      ? (firstImg.localUri ?? getCachedAttachmentThumbnailUri(firstImg.id))
+                      : undefined;
+                    setQuotedMessage({
+                      id: actionMenuMsg.id,
+                      text: actionMenuMsg.text,
+                      ...(cachedImgUri ? { imageUri: cachedImgUri } : {}),
+                      ...(firstImg ? { imageName: firstImg.name } : {}),
                     });
-                }}
-                style={[styles.sheetRow, { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border }]}
-              >
-                <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
-                  {language === 'zh-CN' ? '从此处分支新会话' : 'Fork conversation here'}
-                </Text>
-              </Pressable>
-            ) : null}
-            {canChat && allowManageV1 && actionMenuMsg && botId && resolvedSessionId ? (
-              <Pressable
-                onPress={() => {
-                  setSideQuestionAnchor(actionMenuMsg);
-                  setSideQuestionInput('');
-                  setSideQuestionAnswer(null);
-                  setActionMenuMsg(null);
-                }}
-                style={[styles.sheetRow, { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border }]}
-              >
-                <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
-                  {language === 'zh-CN' ? '侧边快问（不污染上下文）' : 'Ask side question'}
-                </Text>
-              </Pressable>
-            ) : null}
-            {canChat && !isStreaming && actionMenuMsg?.role === 'user' && botId && resolvedSessionId ? (
-              <Pressable
-                onPress={() => {
-                  const mid = actionMenuMsg.id;
-                  setActionMenuMsg(null);
-                  void previewRewind(botId, resolvedSessionId, mid)
-                    .then((preview) => {
-                      if (preview) setRewindPreview(preview);
-                    })
-                    .catch((err) => flashNotice(formatRemoteErrorMessage(err, language)));
-                }}
-                style={[styles.sheetRow, { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border }]}
-              >
-                <Text style={{ color: theme.colors.dangerFg, fontSize: 15, fontWeight: '500' }}>
-                  {language === 'zh-CN' ? '时光回溯到此消息' : 'Rewind to this message'}
-                </Text>
-              </Pressable>
-            ) : null}
-            {canChat && allowManageV1 && !isStreaming && actionMenuMsg && botId && resolvedSessionId ? (
-              <Pressable
-                onPress={() => {
-                  const mid = actionMenuMsg.id;
-                  setActionMenuMsg(null);
-                  void deleteConversationMessage(botId, resolvedSessionId, mid)
-                    .then(() => flashNotice(language === 'zh-CN' ? '已删除该消息' : 'Message deleted'))
-                    .catch((err) => flashNotice(formatRemoteErrorMessage(err, language)));
-                }}
-                style={[styles.sheetRow, { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border }]}
-              >
-                <Text style={{ color: theme.colors.dangerFg, fontSize: 15, fontWeight: '500' }}>
-                  {language === 'zh-CN' ? '删除此条消息' : 'Delete message'}
-                </Text>
-              </Pressable>
-            ) : null}
+                    setActionMenuMsg(null);
+                    scheduleNextModal(() => inputRef.current?.focus());
+                  }}
+                  style={[
+                    styles.sheetRow,
+                    { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border },
+                  ]}
+                >
+                  <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
+                    {language === 'zh-CN' ? '引用回复' : 'Quote reply'}
+                  </Text>
+                </Pressable>
+              ) : null}
+              {canChat && actionMenuMsg?.role === 'user' && resolvedSessionId ? (
+                <Pressable
+                  onPress={() => {
+                    setEditingMessageId(actionMenuMsg.id);
+                    setDraft(actionMenuMsg.text);
+                    setActionMenuMsg(null);
+                    inputRef.current?.focus();
+                  }}
+                  style={[
+                    styles.sheetRow,
+                    { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border },
+                  ]}
+                >
+                  <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
+                    {language === 'zh-CN' ? '编辑并重发' : 'Edit & resend'}
+                  </Text>
+                </Pressable>
+              ) : null}
+              {canChat && actionMenuMsg?.role === 'assistant' && botId && resolvedSessionId ? (
+                <Pressable
+                  onPress={() => {
+                    const mid = actionMenuMsg.id;
+                    setActionMenuMsg(null);
+                    void retryBotMessage(botId, resolvedSessionId, mid).catch((err) =>
+                      flashNotice(formatRemoteErrorMessage(err, language)),
+                    );
+                  }}
+                  style={[
+                    styles.sheetRow,
+                    { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border },
+                  ]}
+                >
+                  <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
+                    {language === 'zh-CN' ? '重新生成' : 'Regenerate'}
+                  </Text>
+                </Pressable>
+              ) : null}
+              {actionMenuMsg?.role === 'assistant' && actionMenuMsg.runId ? (
+                <Pressable
+                  onPress={() => {
+                    const rid = actionMenuMsg.runId!;
+                    setActionMenuMsg(null);
+                    void handleInspectRun(rid);
+                  }}
+                  style={[
+                    styles.sheetRow,
+                    { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border },
+                  ]}
+                >
+                  <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
+                    {language === 'zh-CN' ? '查看推理与工具明细' : 'Inspect reasoning & tool steps'}
+                  </Text>
+                </Pressable>
+              ) : null}
+              {canCreateSession && actionMenuMsg && botId && resolvedSessionId ? (
+                <Pressable
+                  onPress={() => {
+                    const mid = actionMenuMsg.id;
+                    setActionMenuMsg(null);
+                    const guard = sessionGuardRef.current!;
+                    const seq = guard.beginManualSwitch();
+                    void forkConversation(botId, resolvedSessionId, mid)
+                      .then((created) => {
+                        if (!guard.isCurrent(seq)) return;
+                        if (created) {
+                          setSessionId(created.id);
+                          nearBottomRef.current = true;
+                          void loadBotConversation(botId, created.id)
+                            .then((resolved) => {
+                              if (!guard.isCurrent(seq)) return;
+                              if (resolved && resolved !== created.id) {
+                                setSessionId(resolved);
+                              }
+                            })
+                            .catch(() => {});
+                          flashNotice(language === 'zh-CN' ? '已从此消息分支出新会话' : 'Forked into new conversation');
+                        }
+                      })
+                      .catch((err) => {
+                        if (!guard.isCurrent(seq)) return;
+                        flashNotice(formatRemoteErrorMessage(err, language));
+                      });
+                  }}
+                  style={[
+                    styles.sheetRow,
+                    { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border },
+                  ]}
+                >
+                  <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
+                    {language === 'zh-CN' ? '从此处分支新会话' : 'Fork conversation here'}
+                  </Text>
+                </Pressable>
+              ) : null}
+              {canChat && allowManageV1 && actionMenuMsg && botId && resolvedSessionId ? (
+                <Pressable
+                  onPress={() => {
+                    setSideQuestionAnchor(actionMenuMsg);
+                    setSideQuestionInput('');
+                    setSideQuestionAnswer(null);
+                    setActionMenuMsg(null);
+                  }}
+                  style={[
+                    styles.sheetRow,
+                    { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border },
+                  ]}
+                >
+                  <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
+                    {language === 'zh-CN' ? '侧边快问（不污染上下文）' : 'Ask side question'}
+                  </Text>
+                </Pressable>
+              ) : null}
+              {canChat && !isStreaming && actionMenuMsg?.role === 'user' && botId && resolvedSessionId ? (
+                <Pressable
+                  onPress={() => {
+                    const mid = actionMenuMsg.id;
+                    setActionMenuMsg(null);
+                    void previewRewind(botId, resolvedSessionId, mid)
+                      .then((preview) => {
+                        if (preview) setRewindPreview(preview);
+                      })
+                      .catch((err) => flashNotice(formatRemoteErrorMessage(err, language)));
+                  }}
+                  style={[
+                    styles.sheetRow,
+                    { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border },
+                  ]}
+                >
+                  <Text style={{ color: theme.colors.dangerFg, fontSize: 15, fontWeight: '500' }}>
+                    {language === 'zh-CN' ? '时光回溯到此消息' : 'Rewind to this message'}
+                  </Text>
+                </Pressable>
+              ) : null}
+              {canChat && allowManageV1 && !isStreaming && actionMenuMsg && botId && resolvedSessionId ? (
+                <Pressable
+                  onPress={() => {
+                    const mid = actionMenuMsg.id;
+                    setActionMenuMsg(null);
+                    void deleteConversationMessage(botId, resolvedSessionId, mid)
+                      .then(() => flashNotice(language === 'zh-CN' ? '已删除该消息' : 'Message deleted'))
+                      .catch((err) => flashNotice(formatRemoteErrorMessage(err, language)));
+                  }}
+                  style={[
+                    styles.sheetRow,
+                    { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border },
+                  ]}
+                >
+                  <Text style={{ color: theme.colors.dangerFg, fontSize: 15, fontWeight: '500' }}>
+                    {language === 'zh-CN' ? '删除此条消息' : 'Delete message'}
+                  </Text>
+                </Pressable>
+              ) : null}
+            </Pressable>
           </Pressable>
-        </Pressable>
-      </Modal>
+        </Modal>
       ) : null}
 
       {/* Top-anchored conversation search modal (pageSheet on iOS so keyboard never hides input) */}
       {showSearchModal ? (
-      <Modal
-        visible
-        animationType="slide"
-        presentationStyle={Platform.OS === 'ios' ? 'pageSheet' : 'fullScreen'}
-        onRequestClose={() => setShowSearchModal(false)}
-      >
-        <SafeAreaView
-          style={[styles.searchSheet, { backgroundColor: theme.colors.background }]}
-          edges={Platform.OS === 'ios' ? ['bottom'] : ['top', 'bottom']}
-          testID="chat.searchModal"
+        <Modal
+          visible
+          animationType="slide"
+          presentationStyle={Platform.OS === 'ios' ? 'pageSheet' : 'fullScreen'}
+          onRequestClose={() => setShowSearchModal(false)}
         >
+          <SafeAreaView
+            style={[styles.searchSheet, { backgroundColor: theme.colors.background }]}
+            edges={Platform.OS === 'ios' ? ['bottom'] : ['top', 'bottom']}
+            testID="chat.searchModal"
+          >
             <View style={[styles.searchSheetHead, { borderBottomColor: theme.colors.border }]}>
               <View
                 style={[
@@ -1897,10 +1936,7 @@ export default function BotChatScreen() {
                   style={[styles.searchInputField, { color: theme.colors.text }]}
                 />
                 {searchQuery.length > 0 ? (
-                  <Pressable
-                    onPress={() => handleSearchQueryChange('')}
-                    hitSlop={8}
-                  >
+                  <Pressable onPress={() => handleSearchQueryChange('')} hitSlop={8}>
                     <Reicon name="x" color={theme.colors.muted} size={14} boxSize={18} />
                   </Pressable>
                 ) : null}
@@ -1914,7 +1950,9 @@ export default function BotChatScreen() {
 
             {searchQuery.trim().length === 0 ? (
               <Text style={{ color: theme.colors.muted, fontSize: 13.5, textAlign: 'center', marginTop: 32 }}>
-                {language === 'zh-CN' ? '输入关键词搜索会话标题与历史消息' : 'Type a keyword to search sessions and messages'}
+                {language === 'zh-CN'
+                  ? '输入关键词搜索会话标题与历史消息'
+                  : 'Type a keyword to search sessions and messages'}
               </Text>
             ) : searchResults.length === 0 ? (
               <Text style={{ color: theme.colors.muted, fontSize: 13.5, textAlign: 'center', marginTop: 32 }}>
@@ -1944,7 +1982,8 @@ export default function BotChatScreen() {
                         borderLeftWidth: StyleSheet.hairlineWidth,
                         borderRightWidth: StyleSheet.hairlineWidth,
                         borderTopWidth: StyleSheet.hairlineWidth,
-                        borderBottomWidth: idx === Math.min(searchResults.length, 50) - 1 ? StyleSheet.hairlineWidth : 0,
+                        borderBottomWidth:
+                          idx === Math.min(searchResults.length, 50) - 1 ? StyleSheet.hairlineWidth : 0,
                         borderTopLeftRadius: idx === 0 ? 18 : 0,
                         borderTopRightRadius: idx === 0 ? 18 : 0,
                         borderBottomLeftRadius: idx === Math.min(searchResults.length, 50) - 1 ? 18 : 0,
@@ -1954,7 +1993,10 @@ export default function BotChatScreen() {
                   >
                     <View style={{ flex: 1, gap: 3 }}>
                       {hit.title ? (
-                        <Text style={{ color: theme.colors.muted, fontSize: 11.5, fontWeight: '600' }} numberOfLines={1}>
+                        <Text
+                          style={{ color: theme.colors.muted, fontSize: 11.5, fontWeight: '600' }}
+                          numberOfLines={1}
+                        >
                           {hit.title}
                         </Text>
                       ) : null}
@@ -1967,8 +2009,8 @@ export default function BotChatScreen() {
                 )}
               />
             )}
-        </SafeAreaView>
-      </Modal>
+          </SafeAreaView>
+        </Modal>
       ) : null}
 
       {showWorkspaceFiles ? (
@@ -1982,22 +2024,21 @@ export default function BotChatScreen() {
       ) : null}
 
       {showHeaderMenu ? (
-      <Modal visible transparent animationType="fade" onRequestClose={() => setShowHeaderMenu(false)}>
-        <Pressable style={styles.headerMenuBackdrop} onPress={() => setShowHeaderMenu(false)}>
-          <Pressable
-            onPress={() => {}}
-            style={[
-              styles.headerMenuPopover,
-              {
-                top: insets.top + 56,
-                backgroundColor: theme.colors.surface,
-                borderColor: theme.colors.border,
-              },
-            ]}
-            testID="chat.headerMoreMenu"
-          >
-            {(
-              [
+        <Modal visible transparent animationType="fade" onRequestClose={() => setShowHeaderMenu(false)}>
+          <Pressable style={styles.headerMenuBackdrop} onPress={() => setShowHeaderMenu(false)}>
+            <Pressable
+              onPress={() => {}}
+              style={[
+                styles.headerMenuPopover,
+                {
+                  top: insets.top + 56,
+                  backgroundColor: theme.colors.surface,
+                  borderColor: theme.colors.border,
+                },
+              ]}
+              testID="chat.headerMoreMenu"
+            >
+              {[
                 {
                   key: 'inspector',
                   icon: 'bots' as const,
@@ -2040,30 +2081,31 @@ export default function BotChatScreen() {
                     scheduleNextModal(() => void handleOpenModelPicker());
                   },
                 },
-              ].filter((item) => item.visible)
-            ).map((item, idx) => (
-              <Pressable
-                key={item.key}
-                onPress={item.onPress}
-                style={({ pressed }) => [
-                  styles.headerMenuRow,
-                  {
-                    backgroundColor: pressed ? theme.colors.selected : 'transparent',
-                    borderTopWidth: idx === 0 ? 0 : StyleSheet.hairlineWidth,
-                    borderTopColor: theme.colors.border,
-                  },
-                ]}
-                testID={`chat.headerMenu.${item.key}`}
-              >
-                <Reicon name={item.icon} color={theme.colors.text} size={16} boxSize={20} />
-                <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500', flex: 1 }}>
-                  {item.label}
-                </Text>
-              </Pressable>
-            ))}
+              ]
+                .filter((item) => item.visible)
+                .map((item, idx) => (
+                  <Pressable
+                    key={item.key}
+                    onPress={item.onPress}
+                    style={({ pressed }) => [
+                      styles.headerMenuRow,
+                      {
+                        backgroundColor: pressed ? theme.colors.selected : 'transparent',
+                        borderTopWidth: idx === 0 ? 0 : StyleSheet.hairlineWidth,
+                        borderTopColor: theme.colors.border,
+                      },
+                    ]}
+                    testID={`chat.headerMenu.${item.key}`}
+                  >
+                    <Reicon name={item.icon} color={theme.colors.text} size={16} boxSize={20} />
+                    <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500', flex: 1 }}>
+                      {item.label}
+                    </Text>
+                  </Pressable>
+                ))}
+            </Pressable>
           </Pressable>
-        </Pressable>
-      </Modal>
+        </Modal>
       ) : null}
 
       {showInspector ? (
@@ -2163,80 +2205,80 @@ export default function BotChatScreen() {
       ) : null}
 
       {sideQuestionAnchor ? (
-      <KeyboardAwareBottomSheet
-        visible
-        onClose={() => setSideQuestionAnchor(null)}
-        sheetStyle={{ padding: 16, gap: 12 }}
-        testID="chat.sideQuestionSheet"
-      >
-        <View style={{ gap: 12 }}>
-          <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
-            <Text style={{ color: theme.colors.text, fontSize: 15.5, fontWeight: '700' }}>
-              {language === 'zh-CN' ? '侧边快问' : 'Side question'}
-            </Text>
-            <Pressable onPress={() => setSideQuestionAnchor(null)} hitSlop={8}>
-              <Reicon name="x" color={theme.colors.muted} size={16} />
-            </Pressable>
-          </View>
-          <View style={{ flexDirection: 'row', gap: 8 }}>
-            <TextInput
-              autoFocus
-              value={sideQuestionInput}
-              onChangeText={setSideQuestionInput}
-              placeholder={language === 'zh-CN' ? '问一个临时小问题（不写入主对话）…' : 'Ask a quick side question…'}
-              placeholderTextColor={theme.colors.muted}
-              style={{
-                flex: 1,
-                backgroundColor: theme.colors.background,
-                borderColor: theme.colors.border,
-                borderWidth: StyleSheet.hairlineWidth,
-                borderRadius: 12,
-                paddingHorizontal: 12,
-                paddingVertical: 9,
-                color: theme.colors.text,
-                fontSize: 14,
-              }}
-            />
-            <Pressable
-              disabled={sideQuestionBusy || !sideQuestionInput.trim()}
-              onPress={async () => {
-                if (!botId || !resolvedSessionId || !sideQuestionInput.trim()) return;
-                setSideQuestionBusy(true);
-                try {
-                  const res = await askSideQuestion(
-                    botId,
-                    resolvedSessionId,
-                    sideQuestionInput.trim(),
-                    sideQuestionAnchor?.id,
-                  );
-                  setSideQuestionAnswer(res?.answer ?? '');
-                } catch (err) {
-                  setSideQuestionAnswer(formatRemoteErrorMessage(err, language));
-                } finally {
-                  setSideQuestionBusy(false);
-                }
-              }}
-              style={{
-                backgroundColor: theme.colors.action,
-                borderRadius: 999,
-                paddingHorizontal: 14,
-                alignItems: 'center',
-                justifyContent: 'center',
-                opacity: sideQuestionBusy || !sideQuestionInput.trim() ? 0.45 : 1,
-              }}
-            >
-              <Text style={{ color: theme.colors.onAction, fontSize: 13, fontWeight: '600' }}>
-                {sideQuestionBusy ? '…' : language === 'zh-CN' ? '提问' : 'Ask'}
+        <KeyboardAwareBottomSheet
+          visible
+          onClose={() => setSideQuestionAnchor(null)}
+          sheetStyle={{ padding: 16, gap: 12 }}
+          testID="chat.sideQuestionSheet"
+        >
+          <View style={{ gap: 12 }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+              <Text style={{ color: theme.colors.text, fontSize: 15.5, fontWeight: '700' }}>
+                {language === 'zh-CN' ? '侧边快问' : 'Side question'}
               </Text>
-            </Pressable>
+              <Pressable onPress={() => setSideQuestionAnchor(null)} hitSlop={8}>
+                <Reicon name="x" color={theme.colors.muted} size={16} />
+              </Pressable>
+            </View>
+            <View style={{ flexDirection: 'row', gap: 8 }}>
+              <TextInput
+                autoFocus
+                value={sideQuestionInput}
+                onChangeText={setSideQuestionInput}
+                placeholder={language === 'zh-CN' ? '问一个临时小问题（不写入主对话）…' : 'Ask a quick side question…'}
+                placeholderTextColor={theme.colors.muted}
+                style={{
+                  flex: 1,
+                  backgroundColor: theme.colors.background,
+                  borderColor: theme.colors.border,
+                  borderWidth: StyleSheet.hairlineWidth,
+                  borderRadius: 12,
+                  paddingHorizontal: 12,
+                  paddingVertical: 9,
+                  color: theme.colors.text,
+                  fontSize: 14,
+                }}
+              />
+              <Pressable
+                disabled={sideQuestionBusy || !sideQuestionInput.trim()}
+                onPress={async () => {
+                  if (!botId || !resolvedSessionId || !sideQuestionInput.trim()) return;
+                  setSideQuestionBusy(true);
+                  try {
+                    const res = await askSideQuestion(
+                      botId,
+                      resolvedSessionId,
+                      sideQuestionInput.trim(),
+                      sideQuestionAnchor?.id,
+                    );
+                    setSideQuestionAnswer(res?.answer ?? '');
+                  } catch (err) {
+                    setSideQuestionAnswer(formatRemoteErrorMessage(err, language));
+                  } finally {
+                    setSideQuestionBusy(false);
+                  }
+                }}
+                style={{
+                  backgroundColor: theme.colors.action,
+                  borderRadius: 999,
+                  paddingHorizontal: 14,
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  opacity: sideQuestionBusy || !sideQuestionInput.trim() ? 0.45 : 1,
+                }}
+              >
+                <Text style={{ color: theme.colors.onAction, fontSize: 13, fontWeight: '600' }}>
+                  {sideQuestionBusy ? '…' : language === 'zh-CN' ? '提问' : 'Ask'}
+                </Text>
+              </Pressable>
+            </View>
+            {sideQuestionAnswer !== null ? (
+              <ScrollView style={{ maxHeight: 220 }} keyboardShouldPersistTaps="handled">
+                <RichMessageContent text={sideQuestionAnswer} language={language} />
+              </ScrollView>
+            ) : null}
           </View>
-          {sideQuestionAnswer !== null ? (
-            <ScrollView style={{ maxHeight: 220 }} keyboardShouldPersistTaps="handled">
-              <RichMessageContent text={sideQuestionAnswer} language={language} />
-            </ScrollView>
-          ) : null}
-        </View>
-      </KeyboardAwareBottomSheet>
+        </KeyboardAwareBottomSheet>
       ) : null}
 
       {showCreateGroupFromBot ? (
@@ -2263,11 +2305,7 @@ export default function BotChatScreen() {
             if (!rewindPreview) return;
             setCommittingRewind(true);
             try {
-              await commitRewind(
-                rewindPreview.botId,
-                rewindPreview.sessionId,
-                rewindPreview.targetMessageId,
-              );
+              await commitRewind(rewindPreview.botId, rewindPreview.sessionId, rewindPreview.targetMessageId);
               setRewindPreview(null);
               flashNotice(language === 'zh-CN' ? '已回溯对话与工作区改动' : 'Rewound conversation & workspace changes');
             } catch (err) {
@@ -2291,38 +2329,38 @@ export default function BotChatScreen() {
       ) : null}
 
       {showAttachSheet ? (
-      <Modal visible transparent animationType="fade" onRequestClose={() => setShowAttachSheet(false)}>
-        <Pressable style={styles.sheetBackdrop} onPress={() => setShowAttachSheet(false)}>
-          <Pressable
-            onPress={() => {}}
-            style={[styles.attachSheet, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
-          >
-            {(
-              [
-                ['camera', translateMobile(language, 'chatAttachCamera')],
-                ['library', translateMobile(language, 'chatAttachLibrary')],
-                ['clipboard', language === 'zh-CN' ? '粘贴剪贴板图片' : 'Paste image from clipboard'],
-                ['file', translateMobile(language, 'chatAttachFile')],
-              ] as const
-            ).map(([kind, label], idx) => (
-              <Pressable
-                key={kind}
-                onPress={() => void handlePickAndUpload(kind)}
-                style={[
-                  styles.sheetRow,
-                  {
-                    borderTopWidth: idx === 0 ? 0 : StyleSheet.hairlineWidth,
-                    borderTopColor: theme.colors.border,
-                  },
-                ]}
-              >
-                <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>{label}</Text>
-                <Reicon name="chevronRight" color={theme.colors.muted} size={15} boxSize={18} />
-              </Pressable>
-            ))}
+        <Modal visible transparent animationType="fade" onRequestClose={() => setShowAttachSheet(false)}>
+          <Pressable style={styles.sheetBackdrop} onPress={() => setShowAttachSheet(false)}>
+            <Pressable
+              onPress={() => {}}
+              style={[styles.attachSheet, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
+            >
+              {(
+                [
+                  ['camera', translateMobile(language, 'chatAttachCamera')],
+                  ['library', translateMobile(language, 'chatAttachLibrary')],
+                  ['clipboard', language === 'zh-CN' ? '粘贴剪贴板图片' : 'Paste image from clipboard'],
+                  ['file', translateMobile(language, 'chatAttachFile')],
+                ] as const
+              ).map(([kind, label], idx) => (
+                <Pressable
+                  key={kind}
+                  onPress={() => void handlePickAndUpload(kind)}
+                  style={[
+                    styles.sheetRow,
+                    {
+                      borderTopWidth: idx === 0 ? 0 : StyleSheet.hairlineWidth,
+                      borderTopColor: theme.colors.border,
+                    },
+                  ]}
+                >
+                  <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>{label}</Text>
+                  <Reicon name="chevronRight" color={theme.colors.muted} size={15} boxSize={18} />
+                </Pressable>
+              ))}
+            </Pressable>
           </Pressable>
-        </Pressable>
-      </Modal>
+        </Modal>
       ) : null}
     </View>
   );

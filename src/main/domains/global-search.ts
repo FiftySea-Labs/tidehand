@@ -82,7 +82,9 @@ export function createGlobalSearch(store: Store, aclStore?: RemoteAclStore) {
       const lowerQuery = query.toLowerCase();
 
       // Include authorized multi-BOT group chats whose name or instructions match the query.
-      for (const gc of store.list<Item & { name?: string; instructions?: string; memberBotIds?: string[]; archived?: boolean; updatedAt?: number }>('group_chats')) {
+      for (const gc of store.list<
+        Item & { name?: string; instructions?: string; memberBotIds?: string[]; archived?: boolean; updatedAt?: number }
+      >('group_chats')) {
         if (hits.length >= limit) break;
         if (gc.archived === true) continue;
         if (nonOwner && policy) {

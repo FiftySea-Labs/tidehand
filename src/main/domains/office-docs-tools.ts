@@ -18,17 +18,14 @@ import { extractPdfText } from './pdf-extract';
 import { within } from './skills';
 import { defineBuiltinTool, parseToolArguments, type BuiltinToolSpec } from './tool-registry';
 import { isSensitiveWorkspacePath, type TurnChanges } from './turn-changes';
-import {
-  resolveAuthorizedReadRoots,
-  resolveExecutorWorkspace,
-  type ReadGrantRow,
-} from './workspace-tools';
+import { resolveAuthorizedReadRoots, resolveExecutorWorkspace, type ReadGrantRow } from './workspace-tools';
 
 const MAX_READ_DOC_BYTES = 16 * 1024 * 1024;
 const MAX_SHEET_ROWS_RETURNED = 200;
 const MAX_SHEET_COLS_RETURNED = 50;
 
-const SECRET_TOKEN_RE = /\b(?:sk-[a-zA-Z0-9_-]{16,}|gh[pousr]_[a-zA-Z0-9]{20,}|xox[baprs]-[a-zA-Z0-9-]{10,}|AIza[0-9A-Za-z_-]{20,}|Bearer\s+[a-zA-Z0-9._-]{16,})\b/g;
+const SECRET_TOKEN_RE =
+  /\b(?:sk-[a-zA-Z0-9_-]{16,}|gh[pousr]_[a-zA-Z0-9]{20,}|xox[baprs]-[a-zA-Z0-9-]{10,}|AIza[0-9A-Za-z_-]{20,}|Bearer\s+[a-zA-Z0-9._-]{16,})\b/g;
 
 function redact(text: string): string {
   return text.replace(SECRET_TOKEN_RE, '[REDACTED]');
@@ -99,7 +96,7 @@ function parseCsvRows(text: string): string[][] {
     } else if (ch === '\n' || ch === '\r') {
       if (ch === '\r' && text[i + 1] === '\n') i++;
       row.push(cell);
-      if (row.some(v => v.length > 0)) rows.push(row);
+      if (row.some((v) => v.length > 0)) rows.push(row);
       row = [];
       cell = '';
     } else {
@@ -126,7 +123,10 @@ function isRelevantXlsxEntry(name: string): boolean {
   );
 }
 
-function readXlsxWorkbook(buffer: Uint8Array, requestedSheet?: string): {
+function readXlsxWorkbook(
+  buffer: Uint8Array,
+  requestedSheet?: string,
+): {
   sheets: string[];
   activeSheet: string;
   rows: string[][];
@@ -196,14 +196,15 @@ function readXlsxWorkbook(buffer: Uint8Array, requestedSheet?: string): {
       const nameMatch = /\bname="([^"]+)"/.exec(attrs);
       if (!nameMatch?.[1]) continue;
       const ridMatch = /\br:id="([^"]+)"/.exec(attrs);
-      const resolvedTarget = (ridMatch?.[1] ? relTargets.get(ridMatch[1]) : undefined) ?? `xl/worksheets/sheet${idx}.xml`;
+      const resolvedTarget =
+        (ridMatch?.[1] ? relTargets.get(ridMatch[1]) : undefined) ?? `xl/worksheets/sheet${idx}.xml`;
       sheetEntries.push({ name: unescapeXml(nameMatch[1]), target: resolvedTarget });
       idx++;
     }
   }
   if (sheetEntries.length === 0) {
     const fallbackTargets = Object.keys(files)
-      .filter(k => /^xl\/worksheets\/sheet\d+\.xml$/i.test(k))
+      .filter((k) => /^xl\/worksheets\/sheet\d+\.xml$/i.test(k))
       .sort();
     fallbackTargets.forEach((t, idx) => sheetEntries.push({ name: `Sheet${idx + 1}`, target: t }));
   }
@@ -212,7 +213,7 @@ function readXlsxWorkbook(buffer: Uint8Array, requestedSheet?: string): {
   }
 
   const chosen = requestedSheet
-    ? sheetEntries.find(s => s.name.toLowerCase() === requestedSheet.toLowerCase()) ?? sheetEntries[0]!
+    ? (sheetEntries.find((s) => s.name.toLowerCase() === requestedSheet.toLowerCase()) ?? sheetEntries[0]!)
     : sheetEntries[0]!;
   const sheetBuf = files[chosen.target];
   if (!sheetBuf) {
@@ -258,13 +259,15 @@ function readXlsxWorkbook(buffer: Uint8Array, requestedSheet?: string): {
   }
 
   return {
-    sheets: sheetEntries.map(s => s.name),
+    sheets: sheetEntries.map((s) => s.name),
     activeSheet: chosen.name,
     rows,
   };
 }
 
-function buildXlsxBytes(sheets: Array<{ name: string; rows: Array<Array<string | number | boolean | null>> }>): Uint8Array {
+function buildXlsxBytes(
+  sheets: Array<{ name: string; rows: Array<Array<string | number | boolean | null>> }>,
+): Uint8Array {
   const entries: Record<string, Uint8Array> = {};
   const sheetOverrides: string[] = [];
   const wbSheets: string[] = [];
@@ -272,55 +275,68 @@ function buildXlsxBytes(sheets: Array<{ name: string; rows: Array<Array<string |
 
   sheets.forEach((sheet, idx) => {
     const n = idx + 1;
-    const safeName = escapeXml(sheet.name.replace(/[:\\/?*[\]]/g, '').trim().slice(0, 31) || `Sheet${n}`);
-    sheetOverrides.push(`<Override PartName="/xl/worksheets/sheet${n}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`);
+    const safeName = escapeXml(
+      sheet.name
+        .replace(/[:\\/?*[\]]/g, '')
+        .trim()
+        .slice(0, 31) || `Sheet${n}`,
+    );
+    sheetOverrides.push(
+      `<Override PartName="/xl/worksheets/sheet${n}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`,
+    );
     wbSheets.push(`<sheet name="${safeName}" sheetId="${n}" r:id="rId${n}"/>`);
-    wbRels.push(`<Relationship Id="rId${n}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${n}.xml"/>`);
+    wbRels.push(
+      `<Relationship Id="rId${n}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${n}.xml"/>`,
+    );
 
-    const rowXml = sheet.rows.map((row, rIdx) => {
-      const rNum = rIdx + 1;
-      const cellsXml = row.map((val, cIdx) => {
-        if (val === null || val === undefined) return '';
-        const ref = `${colIndexToLetters(cIdx)}${rNum}`;
-        if (typeof val === 'number' && Number.isFinite(val)) {
-          return `<c r="${ref}"><v>${val}</v></c>`;
-        }
-        if (typeof val === 'boolean') {
-          return `<c r="${ref}" t="b"><v>${val ? 1 : 0}</v></c>`;
-        }
-        return `<c r="${ref}" t="inlineStr"><is><t>${escapeXml(String(val))}</t></is></c>`;
-      }).join('');
-      return `<row r="${rNum}">${cellsXml}</row>`;
-    }).join('');
+    const rowXml = sheet.rows
+      .map((row, rIdx) => {
+        const rNum = rIdx + 1;
+        const cellsXml = row
+          .map((val, cIdx) => {
+            if (val === null || val === undefined) return '';
+            const ref = `${colIndexToLetters(cIdx)}${rNum}`;
+            if (typeof val === 'number' && Number.isFinite(val)) {
+              return `<c r="${ref}"><v>${val}</v></c>`;
+            }
+            if (typeof val === 'boolean') {
+              return `<c r="${ref}" t="b"><v>${val ? 1 : 0}</v></c>`;
+            }
+            return `<c r="${ref}" t="inlineStr"><is><t>${escapeXml(String(val))}</t></is></c>`;
+          })
+          .join('');
+        return `<row r="${rNum}">${cellsXml}</row>`;
+      })
+      .join('');
 
     entries[`xl/worksheets/sheet${n}.xml`] = strToU8(
       `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
-      `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>${rowXml}</sheetData></worksheet>`,
+        `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>${rowXml}</sheetData></worksheet>`,
     );
   });
 
   entries['[Content_Types].xml'] = strToU8(
     `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
-    `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">` +
-    `<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>` +
-    `<Default Extension="xml" ContentType="application/xml"/>` +
-    `<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>` +
-    `${sheetOverrides.join('')}</Types>`,
+      `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">` +
+      `<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>` +
+      `<Default Extension="xml" ContentType="application/xml"/>` +
+      `<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>` +
+      `${sheetOverrides.join('')}</Types>`,
   );
   entries['_rels/.rels'] = strToU8(
     `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
-    `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` +
-    `<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>` +
-    `</Relationships>`,
+      `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` +
+      `<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>` +
+      `</Relationships>`,
   );
   entries['xl/workbook.xml'] = strToU8(
     `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
-    `<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">` +
-    `<sheets>${wbSheets.join('')}</sheets></workbook>`,
+      `<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">` +
+      `<sheets>${wbSheets.join('')}</sheets></workbook>`,
   );
   entries['xl/_rels/workbook.xml.rels'] = strToU8(
     `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
-    `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${wbRels.join('')}</Relationships>`,
+      `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${wbRels.join('')}</Relationships>`,
   );
 
   return zipSync(entries, { level: 6 });
@@ -332,10 +348,7 @@ function buildDocxBytes(doc: {
 }): Uint8Array {
   const blocks: string[] = [];
   const addPara = (text: string, bold = false, sizeHalfPt?: number) => {
-    const rPr = [
-      bold ? '<w:b/>' : '',
-      sizeHalfPt ? `<w:sz w:val="${sizeHalfPt}"/>` : '',
-    ].join('');
+    const rPr = [bold ? '<w:b/>' : '', sizeHalfPt ? `<w:sz w:val="${sizeHalfPt}"/>` : ''].join('');
     blocks.push(
       `<w:p><w:r>${rPr ? `<w:rPr>${rPr}</w:rPr>` : ''}<w:t xml:space="preserve">${escapeXml(text)}</w:t></w:r></w:p>`,
     );
@@ -350,7 +363,10 @@ function buildDocxBytes(doc: {
       const trXml = sec.table
         .map((row, rIdx) => {
           const tcXml = row
-            .map(cell => `<w:tc><w:p><w:r>${rIdx === 0 ? '<w:rPr><w:b/></w:rPr>' : ''}<w:t xml:space="preserve">${escapeXml(cell)}</w:t></w:r></w:p></w:tc>`)
+            .map(
+              (cell) =>
+                `<w:tc><w:p><w:r>${rIdx === 0 ? '<w:rPr><w:b/></w:rPr>' : ''}<w:t xml:space="preserve">${escapeXml(cell)}</w:t></w:r></w:p></w:tc>`,
+            )
             .join('');
           return `<w:tr>${tcXml}</w:tr>`;
         })
@@ -362,21 +378,21 @@ function buildDocxBytes(doc: {
   const entries: Record<string, Uint8Array> = {
     '[Content_Types].xml': strToU8(
       `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
-      `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">` +
-      `<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>` +
-      `<Default Extension="xml" ContentType="application/xml"/>` +
-      `<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>` +
-      `</Types>`,
+        `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">` +
+        `<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>` +
+        `<Default Extension="xml" ContentType="application/xml"/>` +
+        `<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>` +
+        `</Types>`,
     ),
     '_rels/.rels': strToU8(
       `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
-      `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` +
-      `<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>` +
-      `</Relationships>`,
+        `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` +
+        `<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>` +
+        `</Relationships>`,
     ),
     'word/document.xml': strToU8(
       `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
-      `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>${blocks.join('')}<w:sectPr/></w:body></w:document>`,
+        `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>${blocks.join('')}<w:sectPr/></w:body></w:document>`,
     ),
   };
   return zipSync(entries, { level: 6 });
@@ -393,50 +409,55 @@ function buildPptxBytes(deck: {
 
   deck.slides.forEach((slide, idx) => {
     const n = idx + 1;
-    overrides.push(`<Override PartName="/ppt/slides/slide${n}.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>`);
+    overrides.push(
+      `<Override PartName="/ppt/slides/slide${n}.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>`,
+    );
     sldIds.push(`<p:sldId id="${255 + n}" r:id="rId${n}"/>`);
-    presRels.push(`<Relationship Id="rId${n}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide${n}.xml"/>`);
+    presRels.push(
+      `<Relationship Id="rId${n}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide${n}.xml"/>`,
+    );
 
-    const bulletParas = (slide.bullets ?? [])
-      .map(b => `<a:p><a:r><a:rPr lang="en-US" sz="2000"/><a:t>• ${escapeXml(b)}</a:t></a:r></a:p>`)
-      .join('') || '<a:p><a:endParaRPr lang="en-US"/></a:p>';
+    const bulletParas =
+      (slide.bullets ?? [])
+        .map((b) => `<a:p><a:r><a:rPr lang="en-US" sz="2000"/><a:t>• ${escapeXml(b)}</a:t></a:r></a:p>`)
+        .join('') || '<a:p><a:endParaRPr lang="en-US"/></a:p>';
 
     entries[`ppt/slides/slide${n}.xml`] = strToU8(
       `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
-      `<p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">` +
-      `<p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>` +
-      `<p:sp><p:nvSpPr><p:cNvPr id="2" name="Title"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>` +
-      `<p:spPr><a:xfrm><a:off x="685800" y="457200"/><a:ext cx="7772400" cy="1143000"/></a:xfrm></p:spPr>` +
-      `<p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang="en-US" sz="3200" b="1"/><a:t>${escapeXml(slide.title)}</a:t></a:r></a:p></p:txBody></p:sp>` +
-      `<p:sp><p:nvSpPr><p:cNvPr id="3" name="Content"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>` +
-      `<p:spPr><a:xfrm><a:off x="685800" y="1752600"/><a:ext cx="7772400" cy="4572000"/></a:xfrm></p:spPr>` +
-      `<p:txBody><a:bodyPr/><a:lstStyle/>${bulletParas}</p:txBody></p:sp>` +
-      `</p:spTree></p:cSld></p:sld>`,
+        `<p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">` +
+        `<p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>` +
+        `<p:sp><p:nvSpPr><p:cNvPr id="2" name="Title"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>` +
+        `<p:spPr><a:xfrm><a:off x="685800" y="457200"/><a:ext cx="7772400" cy="1143000"/></a:xfrm></p:spPr>` +
+        `<p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang="en-US" sz="3200" b="1"/><a:t>${escapeXml(slide.title)}</a:t></a:r></a:p></p:txBody></p:sp>` +
+        `<p:sp><p:nvSpPr><p:cNvPr id="3" name="Content"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>` +
+        `<p:spPr><a:xfrm><a:off x="685800" y="1752600"/><a:ext cx="7772400" cy="4572000"/></a:xfrm></p:spPr>` +
+        `<p:txBody><a:bodyPr/><a:lstStyle/>${bulletParas}</p:txBody></p:sp>` +
+        `</p:spTree></p:cSld></p:sld>`,
     );
   });
 
   entries['[Content_Types].xml'] = strToU8(
     `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
-    `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">` +
-    `<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>` +
-    `<Default Extension="xml" ContentType="application/xml"/>` +
-    `<Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/>` +
-    `${overrides.join('')}</Types>`,
+      `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">` +
+      `<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>` +
+      `<Default Extension="xml" ContentType="application/xml"/>` +
+      `<Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/>` +
+      `${overrides.join('')}</Types>`,
   );
   entries['_rels/.rels'] = strToU8(
     `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
-    `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` +
-    `<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="ppt/presentation.xml"/>` +
-    `</Relationships>`,
+      `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` +
+      `<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="ppt/presentation.xml"/>` +
+      `</Relationships>`,
   );
   entries['ppt/presentation.xml'] = strToU8(
     `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
-    `<p:presentation xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">` +
-    `<p:sldIdLst>${sldIds.join('')}</p:sldIdLst><p:sldSz cx="9144000" cy="6858000" type="screen4x3"/></p:presentation>`,
+      `<p:presentation xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">` +
+      `<p:sldIdLst>${sldIds.join('')}</p:sldIdLst><p:sldSz cx="9144000" cy="6858000" type="screen4x3"/></p:presentation>`,
   );
   entries['ppt/_rels/presentation.xml.rels'] = strToU8(
     `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
-    `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${presRels.join('')}</Relationships>`,
+      `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${presRels.join('')}</Relationships>`,
   );
   return zipSync(entries, { level: 6 });
 }
@@ -447,51 +468,94 @@ function buildPptxBytes(deck: {
 
 export const docsInspectPdfSchema = z.strictObject({
   path: z.string().trim().min(1).max(4096).describe('Workspace-relative or authorized absolute path to a .pdf file.'),
-  maxChars: z.number().int().min(500).max(48_000).optional().describe('Max characters of extracted text to return (default 16000).'),
+  maxChars: z
+    .number()
+    .int()
+    .min(500)
+    .max(48_000)
+    .optional()
+    .describe('Max characters of extracted text to return (default 16000).'),
 });
 
 export const docsReadSheetSchema = z.strictObject({
-  path: z.string().trim().min(1).max(4096).describe('Workspace-relative or authorized absolute path to a .xlsx or .csv file.'),
-  sheet: z.string().trim().min(1).max(80).optional().describe('Optional worksheet name (for .xlsx; defaults to first sheet).'),
+  path: z
+    .string()
+    .trim()
+    .min(1)
+    .max(4096)
+    .describe('Workspace-relative or authorized absolute path to a .xlsx or .csv file.'),
+  sheet: z
+    .string()
+    .trim()
+    .min(1)
+    .max(80)
+    .optional()
+    .describe('Optional worksheet name (for .xlsx; defaults to first sheet).'),
   offsetRow: z.number().int().min(0).max(100_000).optional().describe('0-based starting row index (default 0).'),
-  limitRows: z.number().int().min(1).max(MAX_SHEET_ROWS_RETURNED).optional().describe('Max rows to return (default 50, max 200).'),
+  limitRows: z
+    .number()
+    .int()
+    .min(1)
+    .max(MAX_SHEET_ROWS_RETURNED)
+    .optional()
+    .describe('Max rows to return (default 50, max 200).'),
 });
 
 const cellValueSchema = z.union([z.string(), z.number(), z.boolean(), z.null()]);
 
 export const docsMakeXlsxSchema = z.strictObject({
   path: z.string().trim().min(1).max(4096).describe('Workspace-relative output path ending with .xlsx.'),
-  sheets: z.array(z.strictObject({
-    name: z.string().trim().min(1).max(31),
-    rows: z.array(z.array(cellValueSchema).max(100)).max(2000),
-  })).min(1).max(12).describe('1 to 12 worksheets with row arrays.'),
+  sheets: z
+    .array(
+      z.strictObject({
+        name: z.string().trim().min(1).max(31),
+        rows: z.array(z.array(cellValueSchema).max(100)).max(2000),
+      }),
+    )
+    .min(1)
+    .max(12)
+    .describe('1 to 12 worksheets with row arrays.'),
 });
 
 export const docsMakeDocxSchema = z.strictObject({
   path: z.string().trim().min(1).max(4096).describe('Workspace-relative output path ending with .docx.'),
   title: z.string().trim().min(1).max(200).optional(),
-  sections: z.array(z.strictObject({
-    heading: z.string().trim().min(1).max(200).optional(),
-    paragraphs: z.array(z.string().max(8000)).max(50).optional(),
-    bullets: z.array(z.string().max(1000)).max(50).optional(),
-    table: z.array(z.array(z.string().max(1000)).max(20)).max(200).optional(),
-  })).min(1).max(40),
+  sections: z
+    .array(
+      z.strictObject({
+        heading: z.string().trim().min(1).max(200).optional(),
+        paragraphs: z.array(z.string().max(8000)).max(50).optional(),
+        bullets: z.array(z.string().max(1000)).max(50).optional(),
+        table: z
+          .array(z.array(z.string().max(1000)).max(20))
+          .max(200)
+          .optional(),
+      }),
+    )
+    .min(1)
+    .max(40),
 });
 
 export const docsMakePptxSchema = z.strictObject({
   path: z.string().trim().min(1).max(4096).describe('Workspace-relative output path ending with .pptx.'),
   title: z.string().trim().min(1).max(200).optional(),
-  slides: z.array(z.strictObject({
-    title: z.string().trim().min(1).max(200),
-    bullets: z.array(z.string().max(1000)).max(20).optional(),
-    notes: z.string().max(2000).optional(),
-  })).min(1).max(50),
+  slides: z
+    .array(
+      z.strictObject({
+        title: z.string().trim().min(1).max(200),
+        bullets: z.array(z.string().max(1000)).max(20).optional(),
+        notes: z.string().max(2000).optional(),
+      }),
+    )
+    .min(1)
+    .max(50),
 });
 
 export const DOCS_INSPECT_PDF_SPEC: BuiltinToolSpec = defineBuiltinTool({
   name: 'docs_inspect_pdf',
   domain: 'docs',
-  description: 'Inspect a local PDF file (size, extracted text, and metadata) within authorized workspace roots (read-only).',
+  description:
+    'Inspect a local PDF file (size, extracted text, and metadata) within authorized workspace roots (read-only).',
   searchAlias: 'docs_inspect_pdf pdf read extract 查看pdf 解析pdf',
   schema: docsInspectPdfSchema,
   annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
@@ -502,7 +566,8 @@ export const DOCS_INSPECT_PDF_SPEC: BuiltinToolSpec = defineBuiltinTool({
 export const DOCS_READ_SHEET_SPEC: BuiltinToolSpec = defineBuiltinTool({
   name: 'docs_read_sheet',
   domain: 'docs',
-  description: 'Read structured rows and sheet names from a local .xlsx or .csv spreadsheet within authorized workspace roots (read-only).',
+  description:
+    'Read structured rows and sheet names from a local .xlsx or .csv spreadsheet within authorized workspace roots (read-only).',
   searchAlias: 'docs_read_sheet read excel xlsx csv spreadsheet 读取表格 解析excel',
   schema: docsReadSheetSchema,
   annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
@@ -513,7 +578,8 @@ export const DOCS_READ_SHEET_SPEC: BuiltinToolSpec = defineBuiltinTool({
 export const DOCS_MAKE_XLSX_SPEC: BuiltinToolSpec = defineBuiltinTool({
   name: 'docs_make_xlsx',
   domain: 'docs',
-  description: 'Generate a standard Excel .xlsx workbook in the workspace or Flow output directory (can then be delivered via attach_file).',
+  description:
+    'Generate a standard Excel .xlsx workbook in the workspace or Flow output directory (can then be delivered via attach_file).',
   searchAlias: 'docs_make_xlsx create excel xlsx spreadsheet 生成excel 导出表格',
   schema: docsMakeXlsxSchema,
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
@@ -524,7 +590,8 @@ export const DOCS_MAKE_XLSX_SPEC: BuiltinToolSpec = defineBuiltinTool({
 export const DOCS_MAKE_DOCX_SPEC: BuiltinToolSpec = defineBuiltinTool({
   name: 'docs_make_docx',
   domain: 'docs',
-  description: 'Generate a formatted Word .docx document with headings, paragraphs, bullets, and tables in the workspace or Flow output directory.',
+  description:
+    'Generate a formatted Word .docx document with headings, paragraphs, bullets, and tables in the workspace or Flow output directory.',
   searchAlias: 'docs_make_docx create word docx document 生成word 文档报告',
   schema: docsMakeDocxSchema,
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
@@ -535,7 +602,8 @@ export const DOCS_MAKE_DOCX_SPEC: BuiltinToolSpec = defineBuiltinTool({
 export const DOCS_MAKE_PPTX_SPEC: BuiltinToolSpec = defineBuiltinTool({
   name: 'docs_make_pptx',
   domain: 'docs',
-  description: 'Generate a PowerPoint .pptx presentation deck with slides and bullet points in the workspace or Flow output directory.',
+  description:
+    'Generate a PowerPoint .pptx presentation deck with slides and bullet points in the workspace or Flow output directory.',
   searchAlias: 'docs_make_pptx create pptx slides powerpoint presentation 生成ppt 演示文稿',
   schema: docsMakePptxSchema,
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
@@ -551,7 +619,7 @@ export const OFFICE_DOCS_TOOL_SPECS: readonly BuiltinToolSpec[] = [
   DOCS_MAKE_PPTX_SPEC,
 ];
 
-export const OFFICE_DOCS_TOOL_NAMES = new Set(OFFICE_DOCS_TOOL_SPECS.map(spec => spec.name));
+export const OFFICE_DOCS_TOOL_NAMES = new Set(OFFICE_DOCS_TOOL_SPECS.map((spec) => spec.name));
 
 function resolveReadableDocPath(
   store: Store,
@@ -561,12 +629,13 @@ function resolveReadableDocPath(
   principalPolicy?: PrincipalAclPolicy,
   dataRoot?: string,
 ): { realPath: string; relPath: string; size: number } {
-  const runOutputDir = typeof execution.prepared.metadata?.runOutputDir === 'string'
-    ? execution.prepared.metadata.runOutputDir
-    : undefined;
+  const runOutputDir =
+    typeof execution.prepared.metadata?.runOutputDir === 'string'
+      ? execution.prepared.metadata.runOutputDir
+      : undefined;
   const ws = resolveExecutorWorkspace(store, execution.run, principalPolicy, dataRoot, runOutputDir);
   const runDirs = Array.isArray(execution.prepared.metadata?.runDirectoryPaths)
-    ? execution.prepared.metadata.runDirectoryPaths as string[]
+    ? (execution.prepared.metadata.runDirectoryPaths as string[])
     : [];
   const roots = resolveAuthorizedReadRoots(execution.run, ws, activeGrants, runDirs);
 
@@ -587,7 +656,7 @@ function resolveReadableDocPath(
   } catch {
     throw new HostError('RESOURCE_UNREADABLE');
   }
-  const matchedRoot = roots.find(r => within(r.root, realPath));
+  const matchedRoot = roots.find((r) => within(r.root, realPath));
   if (!matchedRoot) {
     throw new HostError(isAbsolute(rawPath) ? 'TOOL_PERMISSION_REQUIRED' : 'RESOURCE_OUT_OF_SCOPE');
   }
@@ -616,10 +685,23 @@ async function writeScopedDocument(deps: {
   principalPolicy?: PrincipalAclPolicy;
   dataRoot?: string;
 }): Promise<{ path: string; bytes: number }> {
-  const { store, execution, toolName, rawPath, expectedExt, bytes, intent, approveWrite, turnChanges, principalPolicy, dataRoot } = deps;
-  const runOutputDir = typeof execution.prepared.metadata?.runOutputDir === 'string'
-    ? execution.prepared.metadata.runOutputDir
-    : undefined;
+  const {
+    store,
+    execution,
+    toolName,
+    rawPath,
+    expectedExt,
+    bytes,
+    intent,
+    approveWrite,
+    turnChanges,
+    principalPolicy,
+    dataRoot,
+  } = deps;
+  const runOutputDir =
+    typeof execution.prepared.metadata?.runOutputDir === 'string'
+      ? execution.prepared.metadata.runOutputDir
+      : undefined;
   const ws = resolveExecutorWorkspace(store, execution.run, principalPolicy, dataRoot, runOutputDir);
   if (!ws.allowWorkspaceWrite) throw new HostError('TOOL_NOT_AVAILABLE', { toolName });
   if (!ws.workspacePath) throw new HostError('WORKSPACE_NOT_BOUND');
@@ -639,7 +721,8 @@ async function writeScopedDocument(deps: {
   const relPath = relative(realWs, candidate).replace(/\\/g, '/');
   if (!relPath || isSensitiveWorkspacePath(relPath)) throw new HostError('SENSITIVE_PATH_BLOCKED');
 
-  const isGroupChannel = execution.run.request.origin?.kind === 'channel' && execution.run.request.origin?.chatType === 'group';
+  const isGroupChannel =
+    execution.run.request.origin?.kind === 'channel' && execution.run.request.origin?.chatType === 'group';
   if (ws.policy === 'ask' || isGroupChannel) {
     await approveWrite(relPath);
   }
@@ -663,11 +746,19 @@ export async function executeOfficeDocsTool(deps: {
   principalPolicy?: PrincipalAclPolicy;
   dataRoot?: string;
 }): Promise<Data> {
-  const { store, execution, activeGrants, name, input, intent, approveWrite, turnChanges, principalPolicy, dataRoot } = deps;
+  const { store, execution, activeGrants, name, input, intent, approveWrite, turnChanges, principalPolicy, dataRoot } =
+    deps;
 
   if (name === DOCS_INSPECT_PDF_SPEC.name) {
     const parsed = parseToolArguments(name, docsInspectPdfSchema, input, DOCS_INSPECT_PDF_SPEC.inputSchema);
-    const { realPath, relPath, size } = resolveReadableDocPath(store, execution, activeGrants, parsed.path, principalPolicy, dataRoot);
+    const { realPath, relPath, size } = resolveReadableDocPath(
+      store,
+      execution,
+      activeGrants,
+      parsed.path,
+      principalPolicy,
+      dataRoot,
+    );
     if (extname(realPath).toLowerCase() !== '.pdf') {
       throw new HostError('INVALID_FIELD', { field: 'path', reason: 'Expected a .pdf file.' });
     }
@@ -685,7 +776,14 @@ export async function executeOfficeDocsTool(deps: {
 
   if (name === DOCS_READ_SHEET_SPEC.name) {
     const parsed = parseToolArguments(name, docsReadSheetSchema, input, DOCS_READ_SHEET_SPEC.inputSchema);
-    const { realPath, relPath, size } = resolveReadableDocPath(store, execution, activeGrants, parsed.path, principalPolicy, dataRoot);
+    const { realPath, relPath, size } = resolveReadableDocPath(
+      store,
+      execution,
+      activeGrants,
+      parsed.path,
+      principalPolicy,
+      dataRoot,
+    );
     const ext = extname(realPath).toLowerCase();
     if (ext !== '.xlsx' && ext !== '.csv') {
       throw new HostError('INVALID_FIELD', { field: 'path', reason: 'Expected a .xlsx or .csv file.' });

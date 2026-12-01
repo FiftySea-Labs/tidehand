@@ -35,12 +35,18 @@ interface GraphSnapshot {
 
 function kindIcon(kind?: FlowStepKindShared): IconName {
   switch (kind) {
-    case 'object_call': return 'chat';
-    case 'tool': return 'plug';
-    case 'condition': return 'compass';
-    case 'approval': return 'shield';
-    case 'flow_call': return 'layers';
-    default: return 'sparkles';
+    case 'object_call':
+      return 'chat';
+    case 'tool':
+      return 'plug';
+    case 'condition':
+      return 'compass';
+    case 'approval':
+      return 'shield';
+    case 'flow_call':
+      return 'layers';
+    default:
+      return 'sparkles';
   }
 }
 
@@ -49,13 +55,20 @@ function statusLabel(
   tr: (en: string, zh: string) => string,
 ): string | undefined {
   switch (status) {
-    case 'running': return tr('Running', '运行中');
-    case 'waiting_approval': return tr('Approval', '待审批');
-    case 'succeeded': return tr('Done', '完成');
-    case 'cached': return tr('Cached', '缓存');
-    case 'failed': return tr('Failed', '失败');
-    case 'skipped': return tr('Skipped', '跳过');
-    default: return undefined;
+    case 'running':
+      return tr('Running', '运行中');
+    case 'waiting_approval':
+      return tr('Approval', '待审批');
+    case 'succeeded':
+      return tr('Done', '完成');
+    case 'cached':
+      return tr('Cached', '缓存');
+    case 'failed':
+      return tr('Failed', '失败');
+    case 'skipped':
+      return tr('Skipped', '跳过');
+    default:
+      return undefined;
   }
 }
 
@@ -88,14 +101,12 @@ export function FlowCanvas(props: {
   let hostRef: HTMLDivElement | undefined;
 
   const initialResolved = resolveFlowGraph(
-    props.flow.steps.map(s => ({ ...s, kind: s.kind ?? 'instruction' })),
+    props.flow.steps.map((s) => ({ ...s, kind: s.kind ?? 'instruction' })),
     props.flow.edges,
   );
   const [steps, setSteps] = createSignal<FlowStep[]>(initialResolved.steps);
   const [edges, setEdges] = createSignal<FlowEdge[]>(initialResolved.edges);
-  const [viewport, setViewport] = createSignal<FlowViewport>(
-    props.flow.layout?.viewport ?? { x: 48, y: 48, scale: 1 },
-  );
+  const [viewport, setViewport] = createSignal<FlowViewport>(props.flow.layout?.viewport ?? { x: 48, y: 48, scale: 1 });
   const [selectedEdgeId, setSelectedEdgeId] = createSignal<string | undefined>();
   const [addMenuOpen, setAddMenuOpen] = createSignal(false);
   const [isPanning, setIsPanning] = createSignal(false);
@@ -123,7 +134,7 @@ export function FlowCanvas(props: {
     () => ({ id: props.flow.id, version: props.flow.version }),
     (next, prev) => {
       const resolved = resolveFlowGraph(
-        props.flow.steps.map(s => ({ ...s, kind: s.kind ?? 'instruction' })),
+        props.flow.steps.map((s) => ({ ...s, kind: s.kind ?? 'instruction' })),
         props.flow.edges,
       );
       setSteps(resolved.steps);
@@ -143,20 +154,20 @@ export function FlowCanvas(props: {
 
   const loopEdgeIds = createMemo(() =>
     detectLoopEdges(
-      steps().map(s => ({ id: s.id, position: s.position })),
+      steps().map((s) => ({ id: s.id, position: s.position })),
       edges(),
     ),
   );
 
-  const stepMap = createMemo(() => new Map(steps().map(s => [s.id, s])));
+  const stepMap = createMemo(() => new Map(steps().map((s) => [s.id, s])));
 
   function commit(nextSteps: FlowStep[], nextEdges: FlowEdge[], recordUndo = true) {
     if (recordUndo) {
-      setUndoStack(prev => [...prev.slice(-24), { steps: steps(), edges: edges() }]);
+      setUndoStack((prev) => [...prev.slice(-24), { steps: steps(), edges: edges() }]);
       setRedoStack([]);
     }
     const synced = syncConditionTargetsFromEdges(
-      nextSteps.map(s => ({ ...s, kind: s.kind ?? 'instruction' })),
+      nextSteps.map((s) => ({ ...s, kind: s.kind ?? 'instruction' })),
       nextEdges,
     );
     setSteps(synced);
@@ -172,7 +183,7 @@ export function FlowCanvas(props: {
     const stack = undoStack();
     if (stack.length === 0 || props.readOnly) return;
     const prev = stack[stack.length - 1]!;
-    setRedoStack(r => [...r.slice(-24), { steps: steps(), edges: edges() }]);
+    setRedoStack((r) => [...r.slice(-24), { steps: steps(), edges: edges() }]);
     setUndoStack(stack.slice(0, -1));
     commit(prev.steps, prev.edges, false);
   }
@@ -181,7 +192,7 @@ export function FlowCanvas(props: {
     const stack = redoStack();
     if (stack.length === 0 || props.readOnly) return;
     const next = stack[stack.length - 1]!;
-    setUndoStack(u => [...u.slice(-24), { steps: steps(), edges: edges() }]);
+    setUndoStack((u) => [...u.slice(-24), { steps: steps(), edges: edges() }]);
     setRedoStack(stack.slice(0, -1));
     commit(next.steps, next.edges, false);
   }
@@ -189,14 +200,14 @@ export function FlowCanvas(props: {
   function fitToView(targetSteps = steps()) {
     if (!hostRef) return;
     const rect = hostRef.getBoundingClientRect();
-    const positions = targetSteps.map(s => s.position ?? { x: 64, y: 64 });
+    const positions = targetSteps.map((s) => s.position ?? { x: 64, y: 64 });
     setViewport(computeFitViewport(positions, rect.width, rect.height));
   }
 
   function handleTidy() {
     if (props.readOnly) return;
     const layout = computeAutoLayout(steps(), edges());
-    const nextSteps = steps().map(s => ({ ...s, position: layout.get(s.id) ?? s.position }));
+    const nextSteps = steps().map((s) => ({ ...s, position: layout.get(s.id) ?? s.position }));
     commit(nextSteps, edges());
     queueMicrotask(() => fitToView(nextSteps));
   }
@@ -204,7 +215,7 @@ export function FlowCanvas(props: {
   function handleAddNode(kind: FlowStepKindShared) {
     if (props.readOnly) return;
     setAddMenuOpen(false);
-    const existingIds = new Set(steps().map(s => s.id));
+    const existingIds = new Set(steps().map((s) => s.id));
     let n = steps().length + 1;
     while (existingIds.has(`step_${n}`)) n++;
     const newId = `step_${n}`;
@@ -259,16 +270,19 @@ export function FlowCanvas(props: {
     const eid = selectedEdgeId();
     if (!eid || props.readOnly) return;
     setSelectedEdgeId(undefined);
-    commit(steps(), edges().filter(e => e.id !== eid));
+    commit(
+      steps(),
+      edges().filter((e) => e.id !== eid),
+    );
   }
 
   function connectNodes(fromId: string, toId: string, branch?: FlowBranch) {
     if (props.readOnly || fromId === toId) return;
     let nextEdges = [...edges()];
     if (branch) {
-      nextEdges = nextEdges.filter(e => !(e.from === fromId && e.branch === branch));
+      nextEdges = nextEdges.filter((e) => !(e.from === fromId && e.branch === branch));
     }
-    if (!nextEdges.some(e => e.from === fromId && e.to === toId && e.branch === branch)) {
+    if (!nextEdges.some((e) => e.from === fromId && e.to === toId && e.branch === branch)) {
       nextEdges.push({
         id: makeEdgeId(fromId, toId, branch),
         from: fromId,
@@ -280,22 +294,25 @@ export function FlowCanvas(props: {
   }
 
   // Keyboard shortcuts for canvas (Undo/Redo, Delete edge)
-  createEffect(() => props.flow.id, () => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement | null;
-      if (target?.closest('input, textarea, select')) return;
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
-        e.preventDefault();
-        if (e.shiftKey) handleRedo();
-        else handleUndo();
-      } else if ((e.key === 'Delete' || e.key === 'Backspace') && selectedEdgeId()) {
-        e.preventDefault();
-        deleteSelectedEdge();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    onCleanup(() => window.removeEventListener('keydown', onKeyDown));
-  });
+  createEffect(
+    () => props.flow.id,
+    () => {
+      const onKeyDown = (e: KeyboardEvent) => {
+        const target = e.target as HTMLElement | null;
+        if (target?.closest('input, textarea, select')) return;
+        if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
+          e.preventDefault();
+          if (e.shiftKey) handleRedo();
+          else handleUndo();
+        } else if ((e.key === 'Delete' || e.key === 'Backspace') && selectedEdgeId()) {
+          e.preventDefault();
+          deleteSelectedEdge();
+        }
+      };
+      window.addEventListener('keydown', onKeyDown);
+      onCleanup(() => window.removeEventListener('keydown', onKeyDown));
+    },
+  );
 
   // Wheel zoom / trackpad pan
   function onWheel(e: WheelEvent) {
@@ -392,7 +409,7 @@ export function FlowCanvas(props: {
       if (drag && !drag.moved) {
         setDraggingNode({ ...drag, moved: true });
       }
-      setSteps(prev => prev.map(s => (s.id === step.id ? { ...s, position: { x: pendingX, y: pendingY } } : s)));
+      setSteps((prev) => prev.map((s) => (s.id === step.id ? { ...s, position: { x: pendingX, y: pendingY } } : s)));
     };
 
     const onMove = (ev: PointerEvent) => {
@@ -439,7 +456,7 @@ export function FlowCanvas(props: {
     const onMove = (ev: PointerEvent) => {
       if (!hostRef) return;
       const world = screenToWorld(ev.clientX, ev.clientY, hostRef.getBoundingClientRect(), viewport());
-      setDraftWire(prev => (prev ? { ...prev, toPoint: world } : null));
+      setDraftWire((prev) => (prev ? { ...prev, toPoint: world } : null));
     };
     const onUp = (ev: PointerEvent) => {
       const wire = draftWire();
@@ -479,231 +496,258 @@ export function FlowCanvas(props: {
       >
         <svg class="flow-canvas-svg" aria-hidden="true">
           <defs>
-            <marker id="flow-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <marker
+              id="flow-arrow"
+              viewBox="0 0 10 10"
+              refX="8"
+              refY="5"
+              markerWidth="6"
+              markerHeight="6"
+              orient="auto-start-reverse"
+            >
               <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="currentColor" />
             </marker>
           </defs>
-          <For each={edges()}>{(edge) => {
-            const fromStep = () => stepMap().get(edge.from);
-            const toStep = () => stepMap().get(edge.to);
-            const geom = () => {
-              const f = fromStep()?.position ?? { x: 64, y: 64 };
-              const t = toStep()?.position ?? { x: 400, y: 64 };
-              return buildEdgePath(outputPortPoint(f, edge.branch), inputPortPoint(t), loopEdgeIds().has(edge.id));
-            };
-            const isActive = () => {
-              const srcState = props.stepResults?.[edge.from];
-              if (!srcState || (srcState.status !== 'succeeded' && srcState.status !== 'cached')) return false;
-              return !edge.branch || srcState.branch === edge.branch;
-            };
-            return (
-              <g>
-                <path
-                  class="flow-edge-hit"
-                  d={geom().d}
-                  onClick={(ev) => {
-                    ev.stopPropagation();
-                    setSelectedEdgeId(edge.id);
-                    props.onSelectStep(undefined);
-                  }}
-                />
-                <path
-                  class={[
-                    'flow-edge-path',
-                    {
-                      'is-loop': loopEdgeIds().has(edge.id),
-                      'is-yes': edge.branch === 'yes',
-                      'is-no': edge.branch === 'no',
-                      'is-active': isActive(),
-                      'is-selected': selectedEdgeId() === edge.id,
-                    },
-                  ]}
-                  d={geom().d}
-                  marker-end="url(#flow-arrow)"
-                />
-              </g>
-            );
-          }}</For>
-          <Show when={draftWire()}>{(wire) => (
-            <path
-              class="flow-edge-draft"
-              d={buildEdgePath(wire().fromPoint, wire().toPoint, false).d}
-            />
-          )}</Show>
+          <For each={edges()}>
+            {(edge) => {
+              const fromStep = () => stepMap().get(edge.from);
+              const toStep = () => stepMap().get(edge.to);
+              const geom = () => {
+                const f = fromStep()?.position ?? { x: 64, y: 64 };
+                const t = toStep()?.position ?? { x: 400, y: 64 };
+                return buildEdgePath(outputPortPoint(f, edge.branch), inputPortPoint(t), loopEdgeIds().has(edge.id));
+              };
+              const isActive = () => {
+                const srcState = props.stepResults?.[edge.from];
+                if (!srcState || (srcState.status !== 'succeeded' && srcState.status !== 'cached')) return false;
+                return !edge.branch || srcState.branch === edge.branch;
+              };
+              return (
+                <g>
+                  <path
+                    class="flow-edge-hit"
+                    d={geom().d}
+                    onClick={(ev) => {
+                      ev.stopPropagation();
+                      setSelectedEdgeId(edge.id);
+                      props.onSelectStep(undefined);
+                    }}
+                  />
+                  <path
+                    class={[
+                      'flow-edge-path',
+                      {
+                        'is-loop': loopEdgeIds().has(edge.id),
+                        'is-yes': edge.branch === 'yes',
+                        'is-no': edge.branch === 'no',
+                        'is-active': isActive(),
+                        'is-selected': selectedEdgeId() === edge.id,
+                      },
+                    ]}
+                    d={geom().d}
+                    marker-end="url(#flow-arrow)"
+                  />
+                </g>
+              );
+            }}
+          </For>
+          <Show when={draftWire()}>
+            {(wire) => <path class="flow-edge-draft" d={buildEdgePath(wire().fromPoint, wire().toPoint, false).d} />}
+          </Show>
         </svg>
 
         {/* Edge Branch / Loop Badges */}
-        <For each={edges()}>{(edge) => {
-          const isLoop = () => loopEdgeIds().has(edge.id);
-          const showLabel = () => Boolean(edge.branch || isLoop() || selectedEdgeId() === edge.id);
-          const pos = () => {
-            const f = stepMap().get(edge.from)?.position ?? { x: 64, y: 64 };
-            const t = stepMap().get(edge.to)?.position ?? { x: 400, y: 64 };
-            return buildEdgePath(outputPortPoint(f, edge.branch), inputPortPoint(t), isLoop()).labelPos;
-          };
-          return (
-            <Show when={showLabel()}>
-              <button
-                type="button"
-                class={[
-                  'flow-edge-label',
-                  {
-                    'is-yes': edge.branch === 'yes',
-                    'is-no': edge.branch === 'no',
-                    'is-selected': selectedEdgeId() === edge.id,
-                  },
-                ]}
-                style={{ left: `${pos().x}px`, top: `${pos().y}px` }}
-                onClick={(ev) => {
-                  ev.stopPropagation();
-                  if (selectedEdgeId() === edge.id && !props.readOnly) {
-                    deleteSelectedEdge();
-                  } else {
-                    setSelectedEdgeId(edge.id);
-                    props.onSelectStep(undefined);
+        <For each={edges()}>
+          {(edge) => {
+            const isLoop = () => loopEdgeIds().has(edge.id);
+            const showLabel = () => Boolean(edge.branch || isLoop() || selectedEdgeId() === edge.id);
+            const pos = () => {
+              const f = stepMap().get(edge.from)?.position ?? { x: 64, y: 64 };
+              const t = stepMap().get(edge.to)?.position ?? { x: 400, y: 64 };
+              return buildEdgePath(outputPortPoint(f, edge.branch), inputPortPoint(t), isLoop()).labelPos;
+            };
+            return (
+              <Show when={showLabel()}>
+                <button
+                  type="button"
+                  class={[
+                    'flow-edge-label',
+                    {
+                      'is-yes': edge.branch === 'yes',
+                      'is-no': edge.branch === 'no',
+                      'is-selected': selectedEdgeId() === edge.id,
+                    },
+                  ]}
+                  style={{ left: `${pos().x}px`, top: `${pos().y}px` }}
+                  onClick={(ev) => {
+                    ev.stopPropagation();
+                    if (selectedEdgeId() === edge.id && !props.readOnly) {
+                      deleteSelectedEdge();
+                    } else {
+                      setSelectedEdgeId(edge.id);
+                      props.onSelectStep(undefined);
+                    }
+                  }}
+                  title={
+                    selectedEdgeId() === edge.id
+                      ? tr('Click again or press Delete to remove edge', '再次点击或按 Delete 删除连线')
+                      : undefined
                   }
-                }}
-                title={selectedEdgeId() === edge.id ? tr('Click again or press Delete to remove edge', '再次点击或按 Delete 删除连线') : undefined}
-              >
-                {selectedEdgeId() === edge.id
-                  ? tr('Remove ×', '删除 ×')
-                  : edge.branch === 'yes'
-                    ? (isLoop() ? 'Yes ↻' : 'Yes')
-                    : edge.branch === 'no'
-                      ? (isLoop() ? 'No ↻' : 'No')
-                      : 'Loop ↻'}
-              </button>
-            </Show>
-          );
-        }}</For>
+                >
+                  {selectedEdgeId() === edge.id
+                    ? tr('Remove ×', '删除 ×')
+                    : edge.branch === 'yes'
+                      ? isLoop()
+                        ? 'Yes ↻'
+                        : 'Yes'
+                      : edge.branch === 'no'
+                        ? isLoop()
+                          ? 'No ↻'
+                          : 'No'
+                        : 'Loop ↻'}
+                </button>
+              </Show>
+            );
+          }}
+        </For>
 
         {/* Node Cards */}
-        <For each={steps()} keyed={(s) => s.id}>{(step) => {
-          const state = () => props.stepResults?.[step().id];
-          const status = () => state()?.status;
-          const badge = () => statusLabel(status(), tr);
-          const dualPorts = () => hasDualBranchPorts(step().kind);
-          const fieldCount = () => parseFlowAnswerSpec(step().answerSpec).fields.length;
-          const isDeterministic = () => step().kind === 'condition' && parseFlowCheck(step().conditionExpr) !== null;
-          const pos = () => step().position ?? { x: 64, y: 64 };
+        <For each={steps()} keyed={(s) => s.id}>
+          {(step) => {
+            const state = () => props.stepResults?.[step().id];
+            const status = () => state()?.status;
+            const badge = () => statusLabel(status(), tr);
+            const dualPorts = () => hasDualBranchPorts(step().kind);
+            const fieldCount = () => parseFlowAnswerSpec(step().answerSpec).fields.length;
+            const isDeterministic = () => step().kind === 'condition' && parseFlowCheck(step().conditionExpr) !== null;
+            const pos = () => step().position ?? { x: 64, y: 64 };
 
-          return (
-            <div
-              data-flow-node-id={step().id}
-              class={[
-                'flow-node',
-                status() ? `is-${status()}` : '',
-                { 'is-selected': props.selectedStepId === step().id },
-              ]}
-              style={{ transform: `translate3d(${pos().x}px, ${pos().y}px, 0)` }}
-              onPointerDown={(e) => onNodePointerDown(step(), e)}
-            >
-              {/* Hover Quick Actions */}
-              <div class="flow-node-hover-actions">
-                <button
-                  type="button"
-                  class="flow-node-mini-btn"
-                  disabled={props.flow.archived}
-                  onClick={(ev) => { ev.stopPropagation(); props.onRunFromStep(step().id); }}
-                >
-                  <Icon name="play" />
-                  <span>{tr('From here', '从这跑')}</span>
-                </button>
-                <button
-                  type="button"
-                  class="flow-node-mini-btn"
-                  disabled={props.flow.archived}
-                  onClick={(ev) => { ev.stopPropagation(); props.onRunSoloStep(step().id); }}
-                >
-                  <span>{tr('Solo', '单步')}</span>
-                </button>
-              </div>
-
-              {/* Input Port */}
-              <div class="flow-port flow-port-in" title={tr('Input', '输入端口')} />
-
-              <div class="flow-node-head">
-                <span class="flow-node-icon"><Icon name={kindIcon(step().kind)} /></span>
-                <span class="flow-node-title">{step().title || step().id}</span>
-                <Show when={badge()}>
-                  {(label) => (
-                    <span class={['flow-node-status', status() ? `is-${status()}` : '']}>
-                      {label()}
-                      {state()?.iteration && state()!.iteration! > 1 ? ` ×${state()!.iteration}` : ''}
-                    </span>
-                  )}
-                </Show>
-              </div>
-
-              <p class="flow-node-body">
-                {step().kind === 'condition' && step().conditionExpr
-                  ? step().conditionExpr
-                  : step().kind === 'approval' && step().approvalPrompt
-                    ? step().approvalPrompt
-                    : step().instruction}
-              </p>
-
-              <div class="flow-node-meta">
-                <Show when={isDeterministic()}>
-                  <span class="flow-node-tag">{tr('0-token check', '零成本判定')}</span>
-                </Show>
-                <Show when={fieldCount() > 0}>
-                  <span class="flow-node-tag">{fieldCount()} {tr('fields', '字段')}</span>
-                </Show>
-                <Show when={!step().required}>
-                  <span class="flow-node-tag">{tr('optional', '可选')}</span>
-                </Show>
-              </div>
-
-              {/* Output Port(s) */}
-              <Show
-                when={dualPorts()}
-                fallback={
-                  <div
-                    class="flow-port flow-port-out"
-                    title={tr('Drag to connect', '拖拽连线')}
-                    onPointerDown={(e) => onPortPointerDown(step(), undefined, e)}
-                  />
-                }
+            return (
+              <div
+                data-flow-node-id={step().id}
+                class={[
+                  'flow-node',
+                  status() ? `is-${status()}` : '',
+                  { 'is-selected': props.selectedStepId === step().id },
+                ]}
+                style={{ transform: `translate3d(${pos().x}px, ${pos().y}px, 0)` }}
+                onPointerDown={(e) => onNodePointerDown(step(), e)}
               >
-                <span class="flow-port-badge is-yes">Yes</span>
-                <div
-                  class="flow-port flow-port-out is-yes"
-                  title={tr('Drag Yes branch', '拖拽 Yes 分支')}
-                  onPointerDown={(e) => onPortPointerDown(step(), 'yes', e)}
-                />
-                <span class="flow-port-badge is-no">No</span>
-                <div
-                  class="flow-port flow-port-out is-no"
-                  title={tr('Drag No branch', '拖拽 No 分支')}
-                  onPointerDown={(e) => onPortPointerDown(step(), 'no', e)}
-                />
-              </Show>
-            </div>
-          );
-        }}</For>
+                {/* Hover Quick Actions */}
+                <div class="flow-node-hover-actions">
+                  <button
+                    type="button"
+                    class="flow-node-mini-btn"
+                    disabled={props.flow.archived}
+                    onClick={(ev) => {
+                      ev.stopPropagation();
+                      props.onRunFromStep(step().id);
+                    }}
+                  >
+                    <Icon name="play" />
+                    <span>{tr('From here', '从这跑')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="flow-node-mini-btn"
+                    disabled={props.flow.archived}
+                    onClick={(ev) => {
+                      ev.stopPropagation();
+                      props.onRunSoloStep(step().id);
+                    }}
+                  >
+                    <span>{tr('Solo', '单步')}</span>
+                  </button>
+                </div>
+
+                {/* Input Port */}
+                <div class="flow-port flow-port-in" title={tr('Input', '输入端口')} />
+
+                <div class="flow-node-head">
+                  <span class="flow-node-icon">
+                    <Icon name={kindIcon(step().kind)} />
+                  </span>
+                  <span class="flow-node-title">{step().title || step().id}</span>
+                  <Show when={badge()}>
+                    {(label) => (
+                      <span class={['flow-node-status', status() ? `is-${status()}` : '']}>
+                        {label()}
+                        {state()?.iteration && state()!.iteration! > 1 ? ` ×${state()!.iteration}` : ''}
+                      </span>
+                    )}
+                  </Show>
+                </div>
+
+                <p class="flow-node-body">
+                  {step().kind === 'condition' && step().conditionExpr
+                    ? step().conditionExpr
+                    : step().kind === 'approval' && step().approvalPrompt
+                      ? step().approvalPrompt
+                      : step().instruction}
+                </p>
+
+                <div class="flow-node-meta">
+                  <Show when={isDeterministic()}>
+                    <span class="flow-node-tag">{tr('0-token check', '零成本判定')}</span>
+                  </Show>
+                  <Show when={fieldCount() > 0}>
+                    <span class="flow-node-tag">
+                      {fieldCount()} {tr('fields', '字段')}
+                    </span>
+                  </Show>
+                  <Show when={!step().required}>
+                    <span class="flow-node-tag">{tr('optional', '可选')}</span>
+                  </Show>
+                </div>
+
+                {/* Output Port(s) */}
+                <Show
+                  when={dualPorts()}
+                  fallback={
+                    <div
+                      class="flow-port flow-port-out"
+                      title={tr('Drag to connect', '拖拽连线')}
+                      onPointerDown={(e) => onPortPointerDown(step(), undefined, e)}
+                    />
+                  }
+                >
+                  <span class="flow-port-badge is-yes">Yes</span>
+                  <div
+                    class="flow-port flow-port-out is-yes"
+                    title={tr('Drag Yes branch', '拖拽 Yes 分支')}
+                    onPointerDown={(e) => onPortPointerDown(step(), 'yes', e)}
+                  />
+                  <span class="flow-port-badge is-no">No</span>
+                  <div
+                    class="flow-port flow-port-out is-no"
+                    title={tr('Drag No branch', '拖拽 No 分支')}
+                    onPointerDown={(e) => onPortPointerDown(step(), 'no', e)}
+                  />
+                </Show>
+              </div>
+            );
+          }}
+        </For>
       </div>
 
       {/* Bottom Floating Pill Toolbar */}
       <div class="flow-canvas-toolbar" role="toolbar" aria-label={tr('Flow canvas tools', '流程画布工具')}>
         <Show when={!props.readOnly}>
           <div style={{ position: 'relative' }}>
-            <button
-              type="button"
-              class="flow-toolbar-btn is-primary"
-              onClick={() => setAddMenuOpen(v => !v)}
-            >
+            <button type="button" class="flow-toolbar-btn is-primary" onClick={() => setAddMenuOpen((v) => !v)}>
               <Icon name="plus" />
               <span>{tr('Add step', '添加节点')}</span>
             </button>
             <Show when={addMenuOpen()}>
               <div class="flow-add-menu">
-                <For each={addMenuKinds}>{(item) => (
-                  <button type="button" class="flow-add-option" onClick={() => handleAddNode(item.kind)}>
-                    <Icon name={kindIcon(item.kind)} />
-                    <span>{item.label}</span>
-                  </button>
-                )}</For>
+                <For each={addMenuKinds}>
+                  {(item) => (
+                    <button type="button" class="flow-add-option" onClick={() => handleAddNode(item.kind)}>
+                      <Icon name={kindIcon(item.kind)} />
+                      <span>{item.label}</span>
+                    </button>
+                  )}
+                </For>
               </div>
             </Show>
           </div>
@@ -711,10 +755,22 @@ export function FlowCanvas(props: {
             <Icon name="split" />
             <span>{tr('Tidy', '整理')}</span>
           </button>
-          <button type="button" class="flow-toolbar-btn" disabled={undoStack().length === 0} onClick={handleUndo} title="⌘Z">
+          <button
+            type="button"
+            class="flow-toolbar-btn"
+            disabled={undoStack().length === 0}
+            onClick={handleUndo}
+            title="⌘Z"
+          >
             {tr('Undo', '撤销')}
           </button>
-          <button type="button" class="flow-toolbar-btn" disabled={redoStack().length === 0} onClick={handleRedo} title="⇧⌘Z">
+          <button
+            type="button"
+            class="flow-toolbar-btn"
+            disabled={redoStack().length === 0}
+            onClick={handleRedo}
+            title="⇧⌘Z"
+          >
             {tr('Redo', '重做')}
           </button>
           <span class="flow-toolbar-sep" />
@@ -723,7 +779,7 @@ export function FlowCanvas(props: {
         <button
           type="button"
           class="flow-toolbar-btn"
-          onClick={() => setViewport(vp => ({ ...vp, scale: clampZoom(vp.scale - 0.15) }))}
+          onClick={() => setViewport((vp) => ({ ...vp, scale: clampZoom(vp.scale - 0.15) }))}
           aria-label={tr('Zoom out', '缩小')}
         >
           −
@@ -732,12 +788,17 @@ export function FlowCanvas(props: {
         <button
           type="button"
           class="flow-toolbar-btn"
-          onClick={() => setViewport(vp => ({ ...vp, scale: clampZoom(vp.scale + 0.15) }))}
+          onClick={() => setViewport((vp) => ({ ...vp, scale: clampZoom(vp.scale + 0.15) }))}
           aria-label={tr('Zoom in', '放大')}
         >
           +
         </button>
-        <button type="button" class="flow-toolbar-btn" onClick={() => fitToView()} title={tr('Fit to view', '适配全图')}>
+        <button
+          type="button"
+          class="flow-toolbar-btn"
+          onClick={() => fitToView()}
+          title={tr('Fit to view', '适配全图')}
+        >
           {tr('Fit', '居中')}
         </button>
 
@@ -746,11 +807,21 @@ export function FlowCanvas(props: {
         <button type="button" class="flow-toolbar-btn" onClick={props.onTogglePaused}>
           {props.flow.paused ? tr('Resume', '恢复调度') : tr('Pause', '暂停调度')}
         </button>
-        <button type="button" class="flow-toolbar-btn" onClick={props.onExportFlow} title={tr('Export .flow.json', '导出流程 JSON')}>
+        <button
+          type="button"
+          class="flow-toolbar-btn"
+          onClick={props.onExportFlow}
+          title={tr('Export .flow.json', '导出流程 JSON')}
+        >
           <Icon name="copy" />
           <span>{tr('Export', '导出')}</span>
         </button>
-        <button type="button" class="flow-toolbar-btn" onClick={props.onImportFlow} title={tr('Import .flow.json', '导入流程 JSON')}>
+        <button
+          type="button"
+          class="flow-toolbar-btn"
+          onClick={props.onImportFlow}
+          title={tr('Import .flow.json', '导入流程 JSON')}
+        >
           <Icon name="upload" />
           <span>{tr('Import', '导入')}</span>
         </button>

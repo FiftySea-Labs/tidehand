@@ -50,15 +50,18 @@ export function SideQuestionView(props: {
     setDraft('');
     props.onClearQuote();
     try {
-      const earlier = props.entries.map(item => ({ question: item.question, answer: item.answer }));
-      const res = await invoke<{ answer: string; modelId?: string; durationMs: number }>('conversations.askSideQuestion', {
-        botId: props.bot.id,
-        ...(props.sessionId ? { sessionId: props.sessionId } : {}),
-        question: clean,
-        ...(activeQuote ? { quote: activeQuote } : {}),
-        ...(earlier.length ? { earlier } : {}),
-      });
-      props.setEntries(prev => [
+      const earlier = props.entries.map((item) => ({ question: item.question, answer: item.answer }));
+      const res = await invoke<{ answer: string; modelId?: string; durationMs: number }>(
+        'conversations.askSideQuestion',
+        {
+          botId: props.bot.id,
+          ...(props.sessionId ? { sessionId: props.sessionId } : {}),
+          question: clean,
+          ...(activeQuote ? { quote: activeQuote } : {}),
+          ...(earlier.length ? { earlier } : {}),
+        },
+      );
+      props.setEntries((prev) => [
         ...prev,
         {
           id: `sq-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -81,21 +84,29 @@ export function SideQuestionView(props: {
   }
 
   // Handle `/side <question>` command handoff from main composer.
-  createEffect(() => props.pendingQuestion, (pending) => {
-    if (!pending?.trim()) return;
-    props.onConsumePendingQuestion();
-    void submitQuestion(pending);
-  });
+  createEffect(
+    () => props.pendingQuestion,
+    (pending) => {
+      if (!pending?.trim()) return;
+      props.onConsumePendingQuestion();
+      void submitQuestion(pending);
+    },
+  );
 
-  createEffect(() => props.quote, (q) => {
-    if (q) queueMicrotask(() => inputRef?.focus());
-  });
+  createEffect(
+    () => props.quote,
+    (q) => {
+      if (q) queueMicrotask(() => inputRef?.focus());
+    },
+  );
 
   async function copyAnswer(entry: SideQuestionEntry) {
     try {
       await navigator.clipboard.writeText(entry.answer);
       setCopiedId(entry.id);
-      setTimeout(() => { if (copiedId() === entry.id) setCopiedId(undefined); }, 1500);
+      setTimeout(() => {
+        if (copiedId() === entry.id) setCopiedId(undefined);
+      }, 1500);
     } catch {
       // Ignore clipboard failures.
     }
@@ -114,7 +125,10 @@ export function SideQuestionView(props: {
             <button
               type="button"
               class="side-q-text-btn"
-              onClick={() => { props.setEntries(() => []); setError(undefined); }}
+              onClick={() => {
+                props.setEntries(() => []);
+                setError(undefined);
+              }}
             >
               {tr('Clear', '清空')}
             </button>
@@ -126,39 +140,44 @@ export function SideQuestionView(props: {
       </div>
 
       <div ref={listRef} class="side-q-list">
-        <Show when={props.entries.length > 0 || asking()} fallback={
-          <div class="side-q-empty">
-            <p class="muted">
-              {tr(
-                'Ask quick questions about this conversation without adding to main context or invoking tools.',
-                '针对当前对话随时旁问，不写入主历史、不消耗主上下文、不调用工具；关闭即清空。',
-              )}
-            </p>
-          </div>
-        }>
-          <For each={props.entries}>{(entry) => (
-            <div class="side-q-turn">
-              <div class="side-q-user">
-                <Show when={entry.quote}>{(q) => (
-                  <blockquote class="side-q-quote">{q().slice(0, 180)}</blockquote>
-                )}</Show>
-                <p class="live-wrap">{entry.question}</p>
-              </div>
-              <div class="side-q-answer">
-                <MarkdownContent text={entry.answer} />
-                <div class="side-q-answer-actions">
-                  <button type="button" class="side-q-action-btn" onClick={() => void copyAnswer(entry)}>
-                    <Icon name={copiedId() === entry.id ? 'check' : 'copy'} />
-                    <span>{copiedId() === entry.id ? tr('Copied', '已复制') : tr('Copy', '复制')}</span>
-                  </button>
-                  <button type="button" class="side-q-action-btn" onClick={() => props.onQuoteToMain(entry.answer)}>
-                    <Icon name="chat" />
-                    <span>{tr('Quote to main chat', '引用到主对话')}</span>
-                  </button>
+        <Show
+          when={props.entries.length > 0 || asking()}
+          fallback={
+            <div class="side-q-empty">
+              <p class="muted">
+                {tr(
+                  'Ask quick questions about this conversation without adding to main context or invoking tools.',
+                  '针对当前对话随时旁问，不写入主历史、不消耗主上下文、不调用工具；关闭即清空。',
+                )}
+              </p>
+            </div>
+          }
+        >
+          <For each={props.entries}>
+            {(entry) => (
+              <div class="side-q-turn">
+                <div class="side-q-user">
+                  <Show when={entry.quote}>
+                    {(q) => <blockquote class="side-q-quote">{q().slice(0, 180)}</blockquote>}
+                  </Show>
+                  <p class="live-wrap">{entry.question}</p>
+                </div>
+                <div class="side-q-answer">
+                  <MarkdownContent text={entry.answer} />
+                  <div class="side-q-answer-actions">
+                    <button type="button" class="side-q-action-btn" onClick={() => void copyAnswer(entry)}>
+                      <Icon name={copiedId() === entry.id ? 'check' : 'copy'} />
+                      <span>{copiedId() === entry.id ? tr('Copied', '已复制') : tr('Copy', '复制')}</span>
+                    </button>
+                    <button type="button" class="side-q-action-btn" onClick={() => props.onQuoteToMain(entry.answer)}>
+                      <Icon name="chat" />
+                      <span>{tr('Quote to main chat', '引用到主对话')}</span>
+                    </button>
+                  </div>
                 </div>
               </div>
-            </div>
-          )}</For>
+            )}
+          </For>
           <Show when={asking()}>
             <div class="side-q-loading muted">
               <span class="streaming-dots">…</span>
@@ -170,16 +189,21 @@ export function SideQuestionView(props: {
 
       <ErrorNotice error={error()} />
 
-      <Show when={props.quote}>{(q) => (
-        <div class="side-q-staged-quote">
-          <span class="side-q-staged-quote-text">{q().slice(0, 140)}</span>
-          <IconButton icon="close" label={tr('Remove quote', '移除引文')} onClick={props.onClearQuote} />
-        </div>
-      )}</Show>
+      <Show when={props.quote}>
+        {(q) => (
+          <div class="side-q-staged-quote">
+            <span class="side-q-staged-quote-text">{q().slice(0, 140)}</span>
+            <IconButton icon="close" label={tr('Remove quote', '移除引文')} onClick={props.onClearQuote} />
+          </div>
+        )}
+      </Show>
 
       <form
         class="side-q-form"
-        onSubmit={(e) => { e.preventDefault(); void submitQuestion(draft()); }}
+        onSubmit={(e) => {
+          e.preventDefault();
+          void submitQuestion(draft());
+        }}
       >
         <textarea
           ref={inputRef}

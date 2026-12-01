@@ -87,7 +87,11 @@ function parseResourceMetadataFromChallenge(header: string | null): string | und
   return match?.[1];
 }
 
-async function fetchJson(url: string, init: RequestInit = {}, fetchImpl: typeof fetch = fetch): Promise<{ ok: boolean; status: number; data?: Data }> {
+async function fetchJson(
+  url: string,
+  init: RequestInit = {},
+  fetchImpl: typeof fetch = fetch,
+): Promise<{ ok: boolean; status: number; data?: Data }> {
   const response = await fetchSameOriginSafe(url, init, fetchImpl);
   const raw = await readBoundedText(response, MAX_OAUTH_BODY);
   if (!raw.trim()) return { ok: response.ok, status: response.status };
@@ -103,7 +107,10 @@ async function fetchJson(url: string, init: RequestInit = {}, fetchImpl: typeof 
 }
 
 function renderResultHtml(ok: boolean, message: string): string {
-  const safe = message.replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch] ?? ch));
+  const safe = message.replace(
+    /[&<>"]/g,
+    (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[ch] ?? ch,
+  );
   return `<!doctype html><html><head><meta charset="utf-8"><title>TideHand</title>
 <style>body{font-family:-apple-system,BlinkMacSystemFont,sans-serif;background:#f7f5f2;color:#181818;display:grid;place-items:center;min-height:100vh;margin:0}
 main{background:#fff;border:1px solid #e7e2dc;border-radius:20px;padding:28px 32px;max-width:420px;text-align:center}
@@ -148,10 +155,7 @@ export interface OAuthDiscoveryResult {
   scopesSupported?: string[];
 }
 
-export async function discoverMcpOAuth(
-  mcpUrl: string,
-  fetchImpl: typeof fetch = fetch,
-): Promise<OAuthDiscoveryResult> {
+export async function discoverMcpOAuth(mcpUrl: string, fetchImpl: typeof fetch = fetch): Promise<OAuthDiscoveryResult> {
   const { upstreamUrl } = normalizeRemoteMcpUrl(mcpUrl);
   const parsedMcp = new URL(upstreamUrl);
   let resourceMetadataUrl: string | undefined;
@@ -190,8 +194,17 @@ export async function discoverMcpOAuth(
   for (const candidate of prmCandidates) {
     try {
       const validCandidate = validateOAuthEndpoint(candidate);
-      const res = await fetchJson(validCandidate, { method: 'GET', headers: { accept: 'application/json' } }, fetchImpl);
-      if (res.ok && res.data && Array.isArray(res.data.authorization_servers) && typeof res.data.authorization_servers[0] === 'string') {
+      const res = await fetchJson(
+        validCandidate,
+        { method: 'GET', headers: { accept: 'application/json' } },
+        fetchImpl,
+      );
+      if (
+        res.ok &&
+        res.data &&
+        Array.isArray(res.data.authorization_servers) &&
+        typeof res.data.authorization_servers[0] === 'string'
+      ) {
         authServerBase = validateOAuthEndpoint(res.data.authorization_servers[0]);
         if (Array.isArray(res.data.scopes_supported)) {
           resourceScopes = res.data.scopes_supported.filter((s): s is string => typeof s === 'string');
@@ -217,16 +230,22 @@ export async function discoverMcpOAuth(
       if (!res.ok || !res.data) continue;
       const authorizationEndpoint = validateOAuthEndpoint(res.data.authorization_endpoint);
       const tokenEndpoint = validateOAuthEndpoint(res.data.token_endpoint);
-      if (Array.isArray(res.data.code_challenge_methods_supported) && !res.data.code_challenge_methods_supported.includes('S256')) {
+      if (
+        Array.isArray(res.data.code_challenge_methods_supported) &&
+        !res.data.code_challenge_methods_supported.includes('S256')
+      ) {
         throw new HostError('MCP_OAUTH_PKCE_UNSUPPORTED');
       }
-      const registrationEndpoint = typeof res.data.registration_endpoint === 'string'
-        ? validateOAuthEndpoint(res.data.registration_endpoint)
-        : undefined;
+      const registrationEndpoint =
+        typeof res.data.registration_endpoint === 'string'
+          ? validateOAuthEndpoint(res.data.registration_endpoint)
+          : undefined;
       const issuer = typeof res.data.issuer === 'string' ? res.data.issuer : authServerBase;
-      const scopesSupported = resourceScopes ?? (Array.isArray(res.data.scopes_supported)
-        ? res.data.scopes_supported.filter((s): s is string => typeof s === 'string')
-        : undefined);
+      const scopesSupported =
+        resourceScopes ??
+        (Array.isArray(res.data.scopes_supported)
+          ? res.data.scopes_supported.filter((s): s is string => typeof s === 'string')
+          : undefined);
       return { issuer, authorizationEndpoint, tokenEndpoint, registrationEndpoint, scopesSupported };
     } catch (error) {
       if (error instanceof HostError && error.code === 'MCP_OAUTH_PKCE_UNSUPPORTED') throw error;
@@ -241,7 +260,10 @@ export class McpOAuthManager {
 
   constructor(
     private readonly secrets: OAuthSecrets | undefined,
-    private readonly onStateChange?: (serverId: string, patch: { oauthStatus: string; oauthExpiresAt?: number; oauthLastError?: string; oauthRef?: string }) => void,
+    private readonly onStateChange?: (
+      serverId: string,
+      patch: { oauthStatus: string; oauthExpiresAt?: number; oauthLastError?: string; oauthRef?: string },
+    ) => void,
     private readonly fetchImpl: typeof fetch = fetch,
     private readonly preferredPort = DEFAULT_CALLBACK_PORT,
   ) {}
@@ -276,7 +298,9 @@ export class McpOAuthManager {
     const discovered = await discoverMcpOAuth(upstreamUrl, this.fetchImpl);
 
     let resolveDone!: () => void;
-    const done = new Promise<void>((resolve) => { resolveDone = resolve; });
+    const done = new Promise<void>((resolve) => {
+      resolveDone = resolve;
+    });
     const oauthState = base64url(randomBytes(32));
     const verifier = base64url(randomBytes(48));
     const challenge = sha256Base64url(verifier);
@@ -365,7 +389,11 @@ export class McpOAuthManager {
         done,
       };
       this.flows.set(params.serverId, activeFlow);
-      this.onStateChange?.(params.serverId, { oauthStatus: 'pending', oauthLastError: undefined, oauthRef: params.oauthRef });
+      this.onStateChange?.(params.serverId, {
+        oauthStatus: 'pending',
+        oauthLastError: undefined,
+        oauthRef: params.oauthRef,
+      });
       return { ...flowState };
     } catch (error) {
       listener.close();
@@ -396,7 +424,9 @@ export class McpOAuthManager {
     }
     const returnedState = url.searchParams.get('state') ?? '';
     if (!returnedState || !safeEqual(returnedState, flow.oauthState)) {
-      res.writeHead(400, { 'content-type': 'text/html; charset=utf-8' }).end(renderResultHtml(false, 'State mismatch. Please retry from TideHand.'));
+      res
+        .writeHead(400, { 'content-type': 'text/html; charset=utf-8' })
+        .end(renderResultHtml(false, 'State mismatch. Please retry from TideHand.'));
       return;
     }
 
@@ -408,7 +438,9 @@ export class McpOAuthManager {
       flow.state.status = 'error';
       flow.state.error = 'MCP_OAUTH_DENIED';
       this.onStateChange?.(flow.state.serverId, { oauthStatus: 'error', oauthLastError: 'MCP_OAUTH_DENIED' });
-      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(renderResultHtml(false, 'Authorization was cancelled or denied.'));
+      res
+        .writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+        .end(renderResultHtml(false, 'Authorization was cancelled or denied.'));
       this.flows.delete(flow.state.serverId);
       resolveDone();
       return;
@@ -436,9 +468,10 @@ export class McpOAuthManager {
       if (!tokenRes.ok || typeof tokenRes.data?.access_token !== 'string') {
         throw new HostError('MCP_OAUTH_TOKEN_FAILED');
       }
-      const expiresIn = typeof tokenRes.data.expires_in === 'number' && Number.isFinite(tokenRes.data.expires_in)
-        ? tokenRes.data.expires_in
-        : undefined;
+      const expiresIn =
+        typeof tokenRes.data.expires_in === 'number' && Number.isFinite(tokenRes.data.expires_in)
+          ? tokenRes.data.expires_in
+          : undefined;
       const grant: StoredOAuthGrant = {
         accessToken: tokenRes.data.access_token,
         refreshToken: typeof tokenRes.data.refresh_token === 'string' ? tokenRes.data.refresh_token : undefined,
@@ -457,16 +490,16 @@ export class McpOAuthManager {
         oauthLastError: undefined,
         oauthRef: flow.oauthRef,
       });
-      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(
-        renderResultHtml(true, 'Authorization succeeded. You can return to TideHand.'),
-      );
+      res
+        .writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+        .end(renderResultHtml(true, 'Authorization succeeded. You can return to TideHand.'));
     } catch {
       flow.state.status = 'error';
       flow.state.error = 'MCP_OAUTH_TOKEN_FAILED';
       this.onStateChange?.(flow.state.serverId, { oauthStatus: 'error', oauthLastError: 'MCP_OAUTH_TOKEN_FAILED' });
-      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(
-        renderResultHtml(false, 'Could not complete token exchange. Please retry from TideHand.'),
-      );
+      res
+        .writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+        .end(renderResultHtml(false, 'Could not complete token exchange. Please retry from TideHand.'));
     } finally {
       this.flows.delete(flow.state.serverId);
       resolveDone();
@@ -489,7 +522,11 @@ export class McpOAuthManager {
     }
     if (!grant.refreshToken) {
       await this.secrets.remove(oauthRef).catch(() => {});
-      this.onStateChange?.(serverId, { oauthStatus: 'expired', oauthExpiresAt: undefined, oauthLastError: 'MCP_AUTH_EXPIRED' });
+      this.onStateChange?.(serverId, {
+        oauthStatus: 'expired',
+        oauthExpiresAt: undefined,
+        oauthLastError: 'MCP_AUTH_EXPIRED',
+      });
       throw new HostError('MCP_AUTH_EXPIRED');
     }
 
@@ -516,14 +553,19 @@ export class McpOAuthManager {
         const errCode = typeof res.data?.error === 'string' ? res.data.error : '';
         if (errCode === 'invalid_grant' || res.status === 400 || res.status === 401) {
           await this.secrets!.remove(oauthRef).catch(() => {});
-          this.onStateChange?.(serverId, { oauthStatus: 'expired', oauthExpiresAt: undefined, oauthLastError: 'MCP_AUTH_EXPIRED' });
+          this.onStateChange?.(serverId, {
+            oauthStatus: 'expired',
+            oauthExpiresAt: undefined,
+            oauthLastError: 'MCP_AUTH_EXPIRED',
+          });
           throw new HostError('MCP_AUTH_EXPIRED');
         }
         throw new HostError('MCP_OAUTH_REFRESH_FAILED');
       }
-      const expiresIn = typeof res.data.expires_in === 'number' && Number.isFinite(res.data.expires_in)
-        ? res.data.expires_in
-        : undefined;
+      const expiresIn =
+        typeof res.data.expires_in === 'number' && Number.isFinite(res.data.expires_in)
+          ? res.data.expires_in
+          : undefined;
       const updated: StoredOAuthGrant = {
         ...grant,
         accessToken: res.data.access_token,
@@ -594,7 +636,11 @@ export class McpOAuthProxy {
     return createHmac('sha256', this.secret).update(`${routeKey}\0${executorKey}`).digest('base64url');
   }
 
-  async endpointFor(serverId: string, accountKey: string, executorKey = 'host'): Promise<{ url: string; bearer: string }> {
+  async endpointFor(
+    serverId: string,
+    accountKey: string,
+    executorKey = 'host',
+  ): Promise<{ url: string; bearer: string }> {
     const port = await this.ensureStarted();
     const routeKey = this.routeKeyFor(serverId, accountKey);
     const execHash = createHash('sha256').update(executorKey).digest('hex').slice(0, 16);
@@ -707,9 +753,9 @@ export class McpOAuthProxy {
           upstream = await forwardOnce(true);
         } catch (refreshError) {
           if (refreshError instanceof HostError) {
-            res.writeHead(200, { 'content-type': 'application/json' }).end(
-              JSON.stringify({ jsonrpc: '2.0', id: rpcId, error: { code: -32001, message: refreshError.code } }),
-            );
+            res
+              .writeHead(200, { 'content-type': 'application/json' })
+              .end(JSON.stringify({ jsonrpc: '2.0', id: rpcId, error: { code: -32001, message: refreshError.code } }));
             return;
           }
           throw refreshError;
@@ -717,9 +763,9 @@ export class McpOAuthProxy {
       }
       if (upstream.status === 401) {
         await upstream.body?.cancel().catch(() => {});
-        res.writeHead(200, { 'content-type': 'application/json' }).end(
-          JSON.stringify({ jsonrpc: '2.0', id: rpcId, error: { code: -32001, message: 'MCP_AUTH_REQUIRED' } }),
-        );
+        res
+          .writeHead(200, { 'content-type': 'application/json' })
+          .end(JSON.stringify({ jsonrpc: '2.0', id: rpcId, error: { code: -32001, message: 'MCP_AUTH_REQUIRED' } }));
         return;
       }
       const outHeaders: Record<string, string> = {};
@@ -776,14 +822,16 @@ export class McpOAuthProxy {
         return;
       }
       if (error instanceof HostError && (error.code === 'MCP_AUTH_REQUIRED' || error.code === 'MCP_AUTH_EXPIRED')) {
-        res.writeHead(200, { 'content-type': 'application/json' }).end(
-          JSON.stringify({ jsonrpc: '2.0', id: rpcId, error: { code: -32001, message: error.code } }),
-        );
+        res
+          .writeHead(200, { 'content-type': 'application/json' })
+          .end(JSON.stringify({ jsonrpc: '2.0', id: rpcId, error: { code: -32001, message: error.code } }));
         return;
       }
-      res.writeHead(502, { 'content-type': 'application/json' }).end(
-        JSON.stringify({ jsonrpc: '2.0', id: rpcId, error: { code: -32603, message: 'MCP_UPSTREAM_UNAVAILABLE' } }),
-      );
+      res
+        .writeHead(502, { 'content-type': 'application/json' })
+        .end(
+          JSON.stringify({ jsonrpc: '2.0', id: rpcId, error: { code: -32603, message: 'MCP_UPSTREAM_UNAVAILABLE' } }),
+        );
     }
   }
 

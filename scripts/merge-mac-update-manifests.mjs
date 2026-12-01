@@ -9,9 +9,7 @@ import { normalizeReleaseVersion, parseBuilderManifestYaml } from './verify-upda
  */
 export function mergeMacManifests(manifestTexts, options = {}) {
   if (manifestTexts.length === 0) throw new Error('At least one macOS manifest is required.');
-  const expectedVersion = options.expectedVersion
-    ? normalizeReleaseVersion(options.expectedVersion)
-    : null;
+  const expectedVersion = options.expectedVersion ? normalizeReleaseVersion(options.expectedVersion) : null;
   let version = null;
   let releaseDate = null;
   const filesByUrl = new Map();
@@ -24,9 +22,7 @@ export function mergeMacManifests(manifestTexts, options = {}) {
       throw new Error(`Version mismatch across manifests: ${version} vs ${normalizedVersion}`);
     }
     if (expectedVersion && normalizedVersion !== expectedVersion) {
-      throw new Error(
-        `Manifest version "${normalizedVersion}" does not match expected version "${expectedVersion}".`,
-      );
+      throw new Error(`Manifest version "${normalizedVersion}" does not match expected version "${expectedVersion}".`);
     }
     version = normalizedVersion;
     const dateMatch = /^releaseDate:\s*['"]?([^'"\r\n]+)['"]?/m.exec(text);

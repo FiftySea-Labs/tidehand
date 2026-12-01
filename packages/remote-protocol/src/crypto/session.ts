@@ -337,7 +337,14 @@ export function createClientHandshake(params: {
         const ephPubH = decodeBase64Url(accept.ephPubH);
         const nonceH = decodeBase64Url(accept.nonceH);
         const sigH = decodeBase64Url(accept.sigH);
-        if (!ephPubH || ephPubH.byteLength !== 32 || !nonceH || nonceH.byteLength !== 32 || !sigH || sigH.byteLength !== 64) {
+        if (
+          !ephPubH ||
+          ephPubH.byteLength !== 32 ||
+          !nonceH ||
+          nonceH.byteLength !== 32 ||
+          !sigH ||
+          sigH.byteLength !== 64
+        ) {
           throw new RemoteProtocolError('E2EE_HANDSHAKE_FAILED', { reason: 'malformed_accept' });
         }
         const transcriptHash = computeTranscriptHash(

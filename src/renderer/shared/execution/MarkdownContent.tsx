@@ -21,27 +21,82 @@ const LONG_MESSAGE_COLLAPSE_CHARS = 20_000;
 const LONG_MESSAGE_PREVIEW_CHARS = 3_000;
 
 const SUPPORTED_HIGHLIGHT_LANGS = new Set<string>([
-  'bash', 'c', 'css', 'diff', 'docker', 'go', 'html', 'http', 'ini', 'java', 'js', 'json',
-  'md', 'py', 'regex', 'rs', 'sql', 'toml', 'ts', 'xml', 'yaml',
+  'bash',
+  'c',
+  'css',
+  'diff',
+  'docker',
+  'go',
+  'html',
+  'http',
+  'ini',
+  'java',
+  'js',
+  'json',
+  'md',
+  'py',
+  'regex',
+  'rs',
+  'sql',
+  'toml',
+  'ts',
+  'xml',
+  'yaml',
 ]);
 
 const LANG_ALIASES: Record<string, string> = {
-  javascript: 'js', jsx: 'js', mjs: 'js', cjs: 'js',
-  typescript: 'ts', tsx: 'ts', mts: 'ts', cts: 'ts',
-  python: 'py', py3: 'py',
-  sh: 'bash', shell: 'bash', zsh: 'bash', fish: 'bash', powershell: 'bash', ps1: 'bash',
+  javascript: 'js',
+  jsx: 'js',
+  mjs: 'js',
+  cjs: 'js',
+  typescript: 'ts',
+  tsx: 'ts',
+  mts: 'ts',
+  cts: 'ts',
+  python: 'py',
+  py3: 'py',
+  sh: 'bash',
+  shell: 'bash',
+  zsh: 'bash',
+  fish: 'bash',
+  powershell: 'bash',
+  ps1: 'bash',
   rust: 'rs',
-  markdown: 'md', mdx: 'md',
+  markdown: 'md',
+  mdx: 'md',
   yml: 'yaml',
   dockerfile: 'docker',
   patch: 'diff',
-  cpp: 'c', 'c++': 'c', cc: 'c', cxx: 'c', h: 'c', hpp: 'c', objc: 'c',
-  csharp: 'java', cs: 'java', kotlin: 'java', kt: 'java', swift: 'ts', scala: 'java',
-  jsonc: 'json', json5: 'json',
-  scss: 'css', sass: 'css', less: 'css',
-  vue: 'html', svelte: 'html', astro: 'html', svg: 'xml',
-  env: 'ini', dotenv: 'ini', conf: 'ini', properties: 'ini',
-  sqlite: 'sql', postgres: 'sql', postgresql: 'sql', mysql: 'sql',
+  cpp: 'c',
+  'c++': 'c',
+  cc: 'c',
+  cxx: 'c',
+  h: 'c',
+  hpp: 'c',
+  objc: 'c',
+  csharp: 'java',
+  cs: 'java',
+  kotlin: 'java',
+  kt: 'java',
+  swift: 'ts',
+  scala: 'java',
+  jsonc: 'json',
+  json5: 'json',
+  scss: 'css',
+  sass: 'css',
+  less: 'css',
+  vue: 'html',
+  svelte: 'html',
+  astro: 'html',
+  svg: 'xml',
+  env: 'ini',
+  dotenv: 'ini',
+  conf: 'ini',
+  properties: 'ini',
+  sqlite: 'sql',
+  postgres: 'sql',
+  postgresql: 'sql',
+  mysql: 'sql',
 };
 
 function escapeHtml(raw: string): string {
@@ -85,7 +140,7 @@ function renderMathPlaceholders(source: string): { text: string; tokens: Map<str
 
   // Preserve inline code spans verbatim so `$var` inside code is untouched.
   const codeSpans: string[] = [];
-  let text = source.replace(/`+[^`\n]+`+/g, match => {
+  let text = source.replace(/`+[^`\n]+`+/g, (match) => {
     const idx = codeSpans.push(match) - 1;
     return `TIDEHANDCODE${idx}END`;
   });
@@ -118,7 +173,8 @@ function createMarkdownParser(allowRemoteImages: boolean): Marked {
           const label = altText.trim() || host;
           return `<span class="remote-img-inline-gate" data-remote-img-src="${escapeHtml(safe)}" data-remote-img-alt="${escapeHtml(altText)}"><span class="remote-image-gate-title">${escapeHtml(label)}</span><span class="remote-image-gate-host">${escapeHtml(host)}</span><button type="button" class="md-code-copy remote-image-gate-btn" data-remote-img-load="1">Load image</button></span>`;
         }
-        const safe = safeHref(rawHref) ?? (rawHref.startsWith('data:image/') || rawHref.startsWith('blob:') ? rawHref : undefined);
+        const safe =
+          safeHref(rawHref) ?? (rawHref.startsWith('data:image/') || rawHref.startsWith('blob:') ? rawHref : undefined);
         if (!safe) return `<span>${escapeHtml(altText)}</span>`;
         const title = token.title ? ` title="${escapeHtml(token.title)}"` : '';
         return `<img src="${escapeHtml(safe)}" alt="${escapeHtml(altText)}" loading="lazy"${title} />`;
@@ -131,14 +187,23 @@ function createMarkdownParser(allowRemoteImages: boolean): Marked {
         return `<a href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer"${title}>${label}</a>`;
       },
       table(token: Tokens.Table) {
-        const header = token.header.map((cell, i) => {
-          const align = token.align[i] ? ` style="text-align:${token.align[i]}"` : '';
-          return `<th${align}>${this.parser.parseInline(cell.tokens)}</th>`;
-        }).join('');
-        const rows = token.rows.map(row => `<tr>${row.map((cell, i) => {
-          const align = token.align[i] ? ` style="text-align:${token.align[i]}"` : '';
-          return `<td${align}>${this.parser.parseInline(cell.tokens)}</td>`;
-        }).join('')}</tr>`).join('');
+        const header = token.header
+          .map((cell, i) => {
+            const align = token.align[i] ? ` style="text-align:${token.align[i]}"` : '';
+            return `<th${align}>${this.parser.parseInline(cell.tokens)}</th>`;
+          })
+          .join('');
+        const rows = token.rows
+          .map(
+            (row) =>
+              `<tr>${row
+                .map((cell, i) => {
+                  const align = token.align[i] ? ` style="text-align:${token.align[i]}"` : '';
+                  return `<td${align}>${this.parser.parseInline(cell.tokens)}</td>`;
+                })
+                .join('')}</tr>`,
+          )
+          .join('');
         return `<div class="md-table-wrap"><table class="md-table"><thead><tr>${header}</tr></thead><tbody>${rows}</tbody></table></div>`;
       },
     },
@@ -155,7 +220,14 @@ type ContentSegment =
   | { key: string; kind: 'mermaid'; code: string }
   | { key: string; kind: 'chart'; code: string }
   | { key: string; kind: 'a2ui'; code: string; index: number }
-  | { key: string; kind: 'html_artifact'; lang: 'html' | 'svg'; code: string; defaultView: 'preview' | 'code'; index: number };
+  | {
+      key: string;
+      kind: 'html_artifact';
+      lang: 'html' | 'svg';
+      code: string;
+      defaultView: 'preview' | 'code';
+      index: number;
+    };
 
 const PROSE_CACHE_LIMIT = 256;
 const HIGHLIGHT_CACHE_LIMIT = 512;
@@ -253,7 +325,13 @@ function splitSegments(raw: string): ContentSegment[] {
     } else if (lang === 'a2ui') {
       const idx = a2uiCount++;
       segments.push({ key: `${segments.length}:a2ui:${idx}`, kind: 'a2ui', code, index: idx });
-    } else if (lang === 'html' || lang === 'htm' || lang === 'html-preview' || lang === 'svg' || lang === 'svg-preview') {
+    } else if (
+      lang === 'html' ||
+      lang === 'htm' ||
+      lang === 'html-preview' ||
+      lang === 'svg' ||
+      lang === 'svg-preview'
+    ) {
       const artifactLang = lang.startsWith('svg') ? 'svg' : 'html';
       const defaultView = lang.endsWith('-preview') ? 'preview' : 'code';
       const idx = htmlCount++;
@@ -303,27 +381,34 @@ function CodeBlockView(props: { lang: string; code: string }) {
   const [copied, setCopied] = createSignal(false);
   const [highlighted, setHighlighted] = createSignal<string>();
 
-  createEffect(() => ({ code: props.code, lang: props.lang }), ({ code, lang }) => {
-    const mapped = LANG_ALIASES[lang] ?? lang;
-    if (!mapped || !SUPPORTED_HIGHLIGHT_LANGS.has(mapped) || code.length > 60_000) {
-      setHighlighted(undefined);
-      return;
-    }
-    const cacheKey = `${mapped}\u0000${code}`;
-    const cached = lruGet(codeHighlightCache, cacheKey);
-    if (cached !== undefined) {
-      setHighlighted(cached);
-      return;
-    }
-    let cancelled = false;
-    void highlightHTML(code, mapped as ShjLanguage).then((html: string) => {
-      lruSet(codeHighlightCache, cacheKey, html, HIGHLIGHT_CACHE_LIMIT);
-      if (!cancelled) setHighlighted(html);
-    }).catch(() => {
-      if (!cancelled) setHighlighted(undefined);
-    });
-    onCleanup(() => { cancelled = true; });
-  });
+  createEffect(
+    () => ({ code: props.code, lang: props.lang }),
+    ({ code, lang }) => {
+      const mapped = LANG_ALIASES[lang] ?? lang;
+      if (!mapped || !SUPPORTED_HIGHLIGHT_LANGS.has(mapped) || code.length > 60_000) {
+        setHighlighted(undefined);
+        return;
+      }
+      const cacheKey = `${mapped}\u0000${code}`;
+      const cached = lruGet(codeHighlightCache, cacheKey);
+      if (cached !== undefined) {
+        setHighlighted(cached);
+        return;
+      }
+      let cancelled = false;
+      void highlightHTML(code, mapped as ShjLanguage)
+        .then((html: string) => {
+          lruSet(codeHighlightCache, cacheKey, html, HIGHLIGHT_CACHE_LIMIT);
+          if (!cancelled) setHighlighted(html);
+        })
+        .catch(() => {
+          if (!cancelled) setHighlighted(undefined);
+        });
+      onCleanup(() => {
+        cancelled = true;
+      });
+    },
+  );
 
   async function copyCode() {
     try {
@@ -343,7 +428,10 @@ function CodeBlockView(props: { lang: string; code: string }) {
         <span class="md-code-lang">
           {props.lang || 'text'}
           <Show when={lineCount() > 1}>
-            <span class="md-code-lines"> · {lineCount()} {tr('lines', '行')}</span>
+            <span class="md-code-lines">
+              {' '}
+              · {lineCount()} {tr('lines', '行')}
+            </span>
           </Show>
         </span>
         <button type="button" class="md-code-copy" onClick={() => void copyCode()}>
@@ -387,49 +475,53 @@ function MermaidBlockView(props: { code: string; streaming?: boolean }) {
       let cancelled = false;
       const currentTokens = tokens();
       const isDark = scheme() === 'dark';
-      void import('mermaid').then(async ({ default: mermaid }) => {
-        mermaid.initialize({
-          startOnLoad: false,
-          securityLevel: 'strict',
-          theme: 'base',
-          themeVariables: {
-            darkMode: isDark,
-            background: currentTokens['--surface'],
-            mainBkg: currentTokens['--quiet'],
-            primaryColor: currentTokens['--quiet'],
-            primaryTextColor: currentTokens['--text'],
-            primaryBorderColor: currentTokens['--field-line'],
-            secondaryColor: currentTokens['--sidebar'],
-            secondaryTextColor: currentTokens['--text'],
-            tertiaryColor: currentTokens['--inspector'],
-            lineColor: currentTokens['--muted'],
-            textColor: currentTokens['--text'],
-            nodeBorder: currentTokens['--field-line'],
-            clusterBkg: currentTokens['--sidebar'],
-            clusterBorder: currentTokens['--field-line'],
-            edgeLabelBackground: currentTokens['--surface'],
+      void import('mermaid')
+        .then(async ({ default: mermaid }) => {
+          mermaid.initialize({
+            startOnLoad: false,
+            securityLevel: 'strict',
+            theme: 'base',
+            themeVariables: {
+              darkMode: isDark,
+              background: currentTokens['--surface'],
+              mainBkg: currentTokens['--quiet'],
+              primaryColor: currentTokens['--quiet'],
+              primaryTextColor: currentTokens['--text'],
+              primaryBorderColor: currentTokens['--field-line'],
+              secondaryColor: currentTokens['--sidebar'],
+              secondaryTextColor: currentTokens['--text'],
+              tertiaryColor: currentTokens['--inspector'],
+              lineColor: currentTokens['--muted'],
+              textColor: currentTokens['--text'],
+              nodeBorder: currentTokens['--field-line'],
+              clusterBkg: currentTokens['--sidebar'],
+              clusterBorder: currentTokens['--field-line'],
+              edgeLabelBackground: currentTokens['--surface'],
+              fontFamily: currentTokens['--font-sans'],
+            },
             fontFamily: currentTokens['--font-sans'],
-          },
-          fontFamily: currentTokens['--font-sans'],
+          });
+          const id = `tidehand-mmd-${++mermaidSeq}`;
+          const result = await mermaid.render(id, code);
+          if (mermaidCache.size >= MERMAID_CACHE_LIMIT) {
+            const oldest = mermaidCache.keys().next();
+            if (!oldest.done) mermaidCache.delete(oldest.value);
+          }
+          mermaidCache.set(cacheKey, result.svg);
+          if (!cancelled) {
+            setSvg(result.svg);
+            setError(undefined);
+          }
+        })
+        .catch((err) => {
+          if (!cancelled) {
+            setSvg(undefined);
+            setError(err instanceof Error ? err.message : 'Diagram render failed');
+          }
         });
-        const id = `tidehand-mmd-${++mermaidSeq}`;
-        const result = await mermaid.render(id, code);
-        if (mermaidCache.size >= MERMAID_CACHE_LIMIT) {
-          const oldest = mermaidCache.keys().next();
-          if (!oldest.done) mermaidCache.delete(oldest.value);
-        }
-        mermaidCache.set(cacheKey, result.svg);
-        if (!cancelled) {
-          setSvg(result.svg);
-          setError(undefined);
-        }
-      }).catch(err => {
-        if (!cancelled) {
-          setSvg(undefined);
-          setError(err instanceof Error ? err.message : 'Diagram render failed');
-        }
+      onCleanup(() => {
+        cancelled = true;
       });
-      onCleanup(() => { cancelled = true; });
     },
   );
 
@@ -448,12 +540,20 @@ function MermaidBlockView(props: { code: string; streaming?: boolean }) {
       <div class="md-code-head">
         <span class="md-code-lang">mermaid</span>
         <div class="md-mermaid-actions">
-          <button type="button" class="md-code-copy" aria-pressed={mode() === 'preview' ? 'true' : 'false'}
-            onClick={() => setMode('preview')}>
+          <button
+            type="button"
+            class="md-code-copy"
+            aria-pressed={mode() === 'preview' ? 'true' : 'false'}
+            onClick={() => setMode('preview')}
+          >
             <span>{tr('Preview', '预览')}</span>
           </button>
-          <button type="button" class="md-code-copy" aria-pressed={mode() === 'code' ? 'true' : 'false'}
-            onClick={() => setMode('code')}>
+          <button
+            type="button"
+            class="md-code-copy"
+            aria-pressed={mode() === 'code' ? 'true' : 'false'}
+            onClick={() => setMode('code')}
+          >
             <span>{tr('Code', '源码')}</span>
           </button>
           <Show when={svg() && mode() === 'preview'}>
@@ -465,21 +565,42 @@ function MermaidBlockView(props: { code: string; streaming?: boolean }) {
           </button>
         </div>
       </div>
-      <Show when={mode() === 'preview' && !props.streaming} fallback={<pre class="md-code-pre"><code>{props.code}</code></pre>}>
-        <Show when={svg()} fallback={
-          <div class="md-mermaid-fallback">
-            <Show when={error()} fallback={<span class="muted">{tr('Rendering diagram…', '正在渲染图表…')}</span>}>
-              {(msg) => <span class="muted">{msg()}</span>}
-            </Show>
-            <pre class="md-code-pre"><code>{props.code}</code></pre>
-          </div>
-        }>
+      <Show
+        when={mode() === 'preview' && !props.streaming}
+        fallback={
+          <pre class="md-code-pre">
+            <code>{props.code}</code>
+          </pre>
+        }
+      >
+        <Show
+          when={svg()}
+          fallback={
+            <div class="md-mermaid-fallback">
+              <Show when={error()} fallback={<span class="muted">{tr('Rendering diagram…', '正在渲染图表…')}</span>}>
+                {(msg) => <span class="muted">{msg()}</span>}
+              </Show>
+              <pre class="md-code-pre">
+                <code>{props.code}</code>
+              </pre>
+            </div>
+          }
+        >
           {(diagram) => (
-            <div class="md-mermaid-canvas" role="button" tabindex={0}
+            <div
+              class="md-mermaid-canvas"
+              role="button"
+              tabindex={0}
               aria-label={tr('Zoom diagram', '放大图表')}
               onClick={() => setZoomOpen(true)}
-              onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setZoomOpen(true); } }}
-              innerHTML={diagram()} />
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  setZoomOpen(true);
+                }
+              }}
+              innerHTML={diagram()}
+            />
           )}
         </Show>
       </Show>
@@ -508,10 +629,8 @@ export function MarkdownContent(props: {
   const { tr, remoteChatContentEnabled } = usePreferences();
   const [expandedLong, setExpandedLong] = createSignal(false);
   const isVeryLong = () => !props.streaming && props.text.length > LONG_MESSAGE_COLLAPSE_CHARS && !expandedLong();
-  const visibleText = () => isVeryLong() ? props.text.slice(0, LONG_MESSAGE_PREVIEW_CHARS) + '\n\n…' : props.text;
-  const segments = createMemo<ContentSegment[]>(
-    (prev) => reconcileSegments(prev, splitSegments(visibleText())),
-  );
+  const visibleText = () => (isVeryLong() ? props.text.slice(0, LONG_MESSAGE_PREVIEW_CHARS) + '\n\n…' : props.text);
+  const segments = createMemo<ContentSegment[]>((prev) => reconcileSegments(prev, splitSegments(visibleText())));
 
   function handleProseClick(event: MouseEvent) {
     const target = event.target as HTMLElement | null;
@@ -542,37 +661,40 @@ export function MarkdownContent(props: {
 
   return (
     <div class="md-content">
-      <For each={segments()} keyed={(seg) => seg.key}>{(segAccessor) => (
-        <Show when={segAccessor().kind === 'markdown'} fallback={
-          (() => {
-            const segment = segAccessor();
-            if (segment.kind === 'mermaid') {
-              return <MermaidBlockView code={segment.code} streaming={props.streaming} />;
-            }
-            if (segment.kind === 'chart') {
-              const parsed = props.streaming ? null : parseInlineChartSpec(segment.code);
-              return parsed
-                ? <InlineChartBlock spec={parsed} raw={segment.code} />
-                : <CodeBlockView lang="json" code={segment.code} />;
-            }
-            if (segment.kind === 'html_artifact') {
-              return (
-                <HtmlArtifactFrame
-                  title={segment.lang === 'svg' ? tr('SVG Preview', 'SVG 预览') : tr('HTML Preview', 'HTML 预览')}
-                  html={segment.code}
-                  lang={segment.lang}
-                  defaultView={segment.defaultView}
-                  streaming={props.streaming}
-                  onSendMessage={props.onArtifactMessage}
-                  onInsertDraft={props.onArtifactDraft}
-                  onNotice={props.onNotice}
-                />
-              );
-            }
-            if (segment.kind === 'a2ui') {
-              const parsed = parseA2uiText(segment.code);
-              return parsed.length > 0
-                ? (
+      <For each={segments()} keyed={(seg) => seg.key}>
+        {(segAccessor) => (
+          <Show
+            when={segAccessor().kind === 'markdown'}
+            fallback={(() => {
+              const segment = segAccessor();
+              if (segment.kind === 'mermaid') {
+                return <MermaidBlockView code={segment.code} streaming={props.streaming} />;
+              }
+              if (segment.kind === 'chart') {
+                const parsed = props.streaming ? null : parseInlineChartSpec(segment.code);
+                return parsed ? (
+                  <InlineChartBlock spec={parsed} raw={segment.code} />
+                ) : (
+                  <CodeBlockView lang="json" code={segment.code} />
+                );
+              }
+              if (segment.kind === 'html_artifact') {
+                return (
+                  <HtmlArtifactFrame
+                    title={segment.lang === 'svg' ? tr('SVG Preview', 'SVG 预览') : tr('HTML Preview', 'HTML 预览')}
+                    html={segment.code}
+                    lang={segment.lang}
+                    defaultView={segment.defaultView}
+                    streaming={props.streaming}
+                    onSendMessage={props.onArtifactMessage}
+                    onInsertDraft={props.onArtifactDraft}
+                    onNotice={props.onNotice}
+                  />
+                );
+              }
+              if (segment.kind === 'a2ui') {
+                const parsed = parseA2uiText(segment.code);
+                return parsed.length > 0 ? (
                   <A2uiCard
                     block={{
                       id: `md-a2ui-${segment.index}`,
@@ -583,22 +705,38 @@ export function MarkdownContent(props: {
                     disabled={props.disabled || props.streaming}
                     onAction={props.onA2uiAction}
                   />
-                )
-                : <CodeBlockView lang="json" code={segment.code} />;
-            }
-            return <CodeBlockView lang={segment.kind === 'code' ? segment.lang : ''} code={segment.kind === 'code' ? segment.code : ''} />;
-          })()
-        }>
-          <div
-            class="md-prose"
-            onClick={handleProseClick}
-            innerHTML={renderProseHtml((() => { const s = segAccessor(); return s.kind === 'markdown' ? s.text : ''; })(), remoteChatContentEnabled())}
-          />
-        </Show>
-      )}</For>
+                ) : (
+                  <CodeBlockView lang="json" code={segment.code} />
+                );
+              }
+              return (
+                <CodeBlockView
+                  lang={segment.kind === 'code' ? segment.lang : ''}
+                  code={segment.kind === 'code' ? segment.code : ''}
+                />
+              );
+            })()}
+          >
+            <div
+              class="md-prose"
+              onClick={handleProseClick}
+              innerHTML={renderProseHtml(
+                (() => {
+                  const s = segAccessor();
+                  return s.kind === 'markdown' ? s.text : '';
+                })(),
+                remoteChatContentEnabled(),
+              )}
+            />
+          </Show>
+        )}
+      </For>
       <Show when={isVeryLong()}>
         <button type="button" class="text-link md-expand-btn" onClick={() => setExpandedLong(true)}>
-          {tr(`Show full message (${Math.round(props.text.length / 1000)}K chars)`, `展开全文（约 ${Math.round(props.text.length / 1000)}K 字）`)}
+          {tr(
+            `Show full message (${Math.round(props.text.length / 1000)}K chars)`,
+            `展开全文（约 ${Math.round(props.text.length / 1000)}K 字）`,
+          )}
         </button>
       </Show>
     </div>

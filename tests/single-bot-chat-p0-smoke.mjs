@@ -4,8 +4,10 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { _electron as electron } from 'playwright';
 
-const executable = resolve(process.env.TIDEHAND_APP_EXECUTABLE ?? 'out/TideHand-darwin-arm64/TideHand.app/Contents/MacOS/TideHand');
-const evidence = process.env.TIDEHAND_EVIDENCE ?? await mkdtemp(join(tmpdir(), 'tidehand-single-bot-p0-'));
+const executable = resolve(
+  process.env.TIDEHAND_APP_EXECUTABLE ?? 'out/TideHand-darwin-arm64/TideHand.app/Contents/MacOS/TideHand',
+);
+const evidence = process.env.TIDEHAND_EVIDENCE ?? (await mkdtemp(join(tmpdir(), 'tidehand-single-bot-p0-')));
 const profile = await mkdtemp(join(tmpdir(), 'tidehand-single-bot-profile-'));
 const workspaceDir = await mkdtemp(join(tmpdir(), 'tidehand-single-bot-ws-'));
 await mkdir(evidence, { recursive: true });
@@ -23,7 +25,7 @@ try {
   });
   const page = await desktop.firstWindow();
   page.setDefaultTimeout(15_000);
-  page.on('pageerror', err => errors.push(err.message));
+  page.on('pageerror', (err) => errors.push(err.message));
   await page.waitForFunction(() => !!window.tidehand?.invoke);
 
   const invoke = async (action, input = {}) => {
@@ -31,13 +33,20 @@ try {
     assert.equal(res.ok, true, `${action}: ${JSON.stringify(res)}`);
     return res.value;
   };
-  const go = async (path) => page.evaluate((p) => { location.hash = '/' + p; }, path);
-  const setPrefs = async (language, theme) => page.evaluate(([lang, th]) => {
-    localStorage.setItem('tidehand.preferences', JSON.stringify({ language: lang, theme: th }));
-    document.documentElement.lang = lang;
-    document.documentElement.dataset.theme = th === 'dark' ? 'dark' : 'light';
-    window.tidehand.setPresentation(lang, th);
-  }, [language, theme]);
+  const go = async (path) =>
+    page.evaluate((p) => {
+      location.hash = '/' + p;
+    }, path);
+  const setPrefs = async (language, theme) =>
+    page.evaluate(
+      ([lang, th]) => {
+        localStorage.setItem('tidehand.preferences', JSON.stringify({ language: lang, theme: th }));
+        document.documentElement.lang = lang;
+        document.documentElement.dataset.theme = th === 'dark' ? 'dark' : 'light';
+        window.tidehand.setPresentation(lang, th);
+      },
+      [language, theme],
+    );
 
   const shot = async (name, size) => {
     if (size) {
@@ -84,7 +93,11 @@ try {
   const db = new DatabaseSync(dbPath);
   const now = Date.now();
   const putRecord = (scope, id, body) => {
-    db.prepare('INSERT OR REPLACE INTO records (scope, id, body) VALUES (?, ?, ?)').run(scope, id, JSON.stringify(body));
+    db.prepare('INSERT OR REPLACE INTO records (scope, id, body) VALUES (?, ?, ?)').run(
+      scope,
+      id,
+      JSON.stringify(body),
+    );
   };
   const runId = 'smoke-rich-run-1';
   putRecord('runs', runId, {
@@ -102,10 +115,29 @@ try {
     startedAt: now - 3800,
     endedAt: now - 500,
     text: 'done',
-    reasoning: '1. Checked workspace AGENTS.md rules.\n2. Parsed q4-metrics.md latency figures.\n3. Summarized comparison table and release flow diagram.',
+    reasoning:
+      '1. Checked workspace AGENTS.md rules.\n2. Parsed q4-metrics.md latency figures.\n3. Summarized comparison table and release flow diagram.',
     steps: [
-      { id: 's1', kind: 'tool', name: 'read_file', label: 'Read q4-metrics.md', status: 'confirmed', startedAt: now - 3500, endedAt: now - 3100, summary: '{"path":"q4-metrics.md"}' },
-      { id: 's2', kind: 'tool', name: 'mcp_linear_list', label: 'Linear · list_issues', status: 'confirmed', startedAt: now - 3000, endedAt: now - 2200, summary: '{"team":"Core"}' },
+      {
+        id: 's1',
+        kind: 'tool',
+        name: 'read_file',
+        label: 'Read q4-metrics.md',
+        status: 'confirmed',
+        startedAt: now - 3500,
+        endedAt: now - 3100,
+        summary: '{"path":"q4-metrics.md"}',
+      },
+      {
+        id: 's2',
+        kind: 'tool',
+        name: 'mcp_linear_list',
+        label: 'Linear · list_issues',
+        status: 'confirmed',
+        startedAt: now - 3000,
+        endedAt: now - 2200,
+        summary: '{"team":"Core"}',
+      },
     ],
     usage: { inputTokens: 14200, outputTokens: 640, contextTokens: 14840 },
   });
@@ -223,8 +255,14 @@ try {
   await page.locator('.context-popover-body').waitFor();
   const gaugeBox = await page.locator('.context-gauge-trigger').boundingBox();
   const ctxPopBox = await page.locator('.context-popover').boundingBox();
-  assert.ok(gaugeBox && ctxPopBox && ctxPopBox.y + ctxPopBox.height <= gaugeBox.y + 4, `context popover must anchor above trigger: gauge=${JSON.stringify(gaugeBox)} pop=${JSON.stringify(ctxPopBox)}`);
-  assert.ok(ctxPopBox.x > 400, `context popover must anchor near right edge of composer: pop=${JSON.stringify(ctxPopBox)}`);
+  assert.ok(
+    gaugeBox && ctxPopBox && ctxPopBox.y + ctxPopBox.height <= gaugeBox.y + 4,
+    `context popover must anchor above trigger: gauge=${JSON.stringify(gaugeBox)} pop=${JSON.stringify(ctxPopBox)}`,
+  );
+  assert.ok(
+    ctxPopBox.x > 400,
+    `context popover must anchor near right edge of composer: pop=${JSON.stringify(ctxPopBox)}`,
+  );
   await shot('02-context-gauge-popover.png');
   await page.keyboard.press('Escape');
   assert.equal(await page.locator('.context-popover').count(), 0, 'Escape must close context popover');
@@ -234,7 +272,10 @@ try {
   await page.locator('.session-popover-list').waitFor();
   const sessBtnBox = await page.locator('.session-popover-wrap > button').boundingBox();
   const sessPopBox = await page.locator('.session-popover').boundingBox();
-  assert.ok(sessBtnBox && sessPopBox && sessPopBox.y >= sessBtnBox.y + sessBtnBox.height - 2, `session popover must anchor below header button: btn=${JSON.stringify(sessBtnBox)} pop=${JSON.stringify(sessPopBox)}`);
+  assert.ok(
+    sessBtnBox && sessPopBox && sessPopBox.y >= sessBtnBox.y + sessBtnBox.height - 2,
+    `session popover must anchor below header button: btn=${JSON.stringify(sessBtnBox)} pop=${JSON.stringify(sessPopBox)}`,
+  );
   assert.ok(sessPopBox.x > 400, `session popover must anchor near header button: pop=${JSON.stringify(sessPopBox)}`);
   await shot('03-session-popover.png');
   await page.keyboard.press('Escape');

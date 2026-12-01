@@ -131,12 +131,7 @@ test('partitionMobileRoster respects recent/manual sort modes, pin order, and no
     ['b3', 'b1', 'b2'],
   );
 
-  const moved = moveRosterItemInOrder(
-    manual.regularEntries,
-    manualPrefs,
-    { kind: 'bot', id: 'b2' },
-    'up',
-  );
+  const moved = moveRosterItemInOrder(manual.regularEntries, manualPrefs, { kind: 'bot', id: 'b2' }, 'up');
   assert.deepEqual(
     moved.map((r) => r.id),
     ['b3', 'b2', 'b1'],
@@ -227,7 +222,13 @@ test('botChatController accumulates concurrent group member run streams independ
 
   mock.emit({ kind: 'topic.event', topic: 'run:grp_r1', type: 'delta', seq: 1, payload: { text: 'Hello from A' } });
   mock.emit({ kind: 'topic.event', topic: 'run:grp_r2', type: 'delta', seq: 1, payload: { text: 'Hello from B' } });
-  mock.emit({ kind: 'topic.event', topic: 'run:grp_r1', type: 'step', seq: 2, payload: { id: 'st1', title: 'Read file', status: 'done' } });
+  mock.emit({
+    kind: 'topic.event',
+    topic: 'run:grp_r1',
+    type: 'step',
+    seq: 2,
+    payload: { id: 'st1', title: 'Read file', status: 'done' },
+  });
   mock.emit({ kind: 'topic.event', topic: 'run:grp_r2', type: 'settled', seq: 2, payload: { status: 'succeeded' } });
 
   assert.equal(ctrl.getActiveRun('grp_r1')?.text, 'Hello from A');

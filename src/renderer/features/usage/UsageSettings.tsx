@@ -60,15 +60,18 @@ export function UsageSettings(props: { desktop?: boolean }) {
 
   const dashboard = createHostQuery<UsageDashboardDto>(
     'usage.dashboard',
-    () => (props.desktop ? {
-      range: range(),
-      metric: metric(),
-      groupBy: groupBy(),
-      executorKind: executorKind(),
-      ...(harness() ? { harness: harness() } : {}),
-      limit: runLimit(),
-      offset: 0,
-    } : undefined),
+    () =>
+      props.desktop
+        ? {
+            range: range(),
+            metric: metric(),
+            groupBy: groupBy(),
+            executorKind: executorKind(),
+            ...(harness() ? { harness: harness() } : {}),
+            limit: runLimit(),
+            offset: 0,
+          }
+        : undefined,
     true,
     { scopes: ['usage', 'runs'], debounceMs: 2_500 },
   );
@@ -140,17 +143,27 @@ export function UsageSettings(props: { desktop?: boolean }) {
     if (!props.desktop || pricingSyncing()) return;
     setPricingSyncing(true);
     try {
-      const res = await invoke<{ updated: boolean; notModified: boolean; repricedRuns: number; error?: string }>('usage.refreshPricing', {});
+      const res = await invoke<{ updated: boolean; notModified: boolean; repricedRuns: number; error?: string }>(
+        'usage.refreshPricing',
+        {},
+      );
       dashboard.refresh();
       if (res.error) {
-        flashMessage(tr(`Pricing sync unavailable (${res.error}); using offline catalog.`, `价目同步不可用（${res.error}），继续使用离线参考价。`));
+        flashMessage(
+          tr(
+            `Pricing sync unavailable (${res.error}); using offline catalog.`,
+            `价目同步不可用（${res.error}），继续使用离线参考价。`,
+          ),
+        );
       } else if (res.notModified) {
         flashMessage(tr('Pricing catalog is already up to date.', '开源价目表已是最新。'));
       } else {
-        flashMessage(tr(
-          `Pricing catalog synced${res.repricedRuns > 0 ? ` · repriced ${res.repricedRuns} runs` : ''}.`,
-          `开源价目表已同步${res.repricedRuns > 0 ? ` · 已补算 ${res.repricedRuns} 条未定价记录` : ''}。`,
-        ));
+        flashMessage(
+          tr(
+            `Pricing catalog synced${res.repricedRuns > 0 ? ` · repriced ${res.repricedRuns} runs` : ''}.`,
+            `开源价目表已同步${res.repricedRuns > 0 ? ` · 已补算 ${res.repricedRuns} 条未定价记录` : ''}。`,
+          ),
+        );
       }
     } finally {
       setPricingSyncing(false);
@@ -168,7 +181,12 @@ export function UsageSettings(props: { desktop?: boolean }) {
         ...(harness() ? { harness: harness() } : {}),
       });
       if (res.saved) {
-        flashMessage(tr(`Exported ${res.rows} rows to ${format.toUpperCase()}.`, `已导出 ${res.rows} 条脱敏记录（${format.toUpperCase()}）。`));
+        flashMessage(
+          tr(
+            `Exported ${res.rows} rows to ${format.toUpperCase()}.`,
+            `已导出 ${res.rows} 条脱敏记录（${format.toUpperCase()}）。`,
+          ),
+        );
       }
     } finally {
       setExporting(false);
@@ -230,7 +248,10 @@ export function UsageSettings(props: { desktop?: boolean }) {
           <ChoiceGroup
             label={tr('Time range', '时间范围')}
             value={presetValue()}
-            onChange={(next) => { setRange(next); setRunLimit(20); }}
+            onChange={(next) => {
+              setRange(next);
+              setRunLimit(20);
+            }}
             items={[
               { value: 'today', label: tr('Today', '今天') },
               { value: '7d', label: tr('7d', '7 天') },
@@ -260,7 +281,10 @@ export function UsageSettings(props: { desktop?: boolean }) {
           <ChoiceGroup
             label={tr('Executor scope', '对象范围')}
             value={executorKind()}
-            onChange={(next) => { setExecutorKind(next); setRunLimit(20); }}
+            onChange={(next) => {
+              setExecutorKind(next);
+              setRunLimit(20);
+            }}
             items={[
               { value: 'all', label: tr('All', '全部') },
               { value: 'bot', label: 'BOT' },
@@ -285,7 +309,13 @@ export function UsageSettings(props: { desktop?: boolean }) {
 
       <Show
         when={props.desktop}
-        fallback={<Empty icon="chart" compact label={tr('Connect the desktop host to inspect local usage.', '连接桌面宿主后可查看本机用量与分析。')} />}
+        fallback={
+          <Empty
+            icon="chart"
+            compact
+            label={tr('Connect the desktop host to inspect local usage.', '连接桌面宿主后可查看本机用量与分析。')}
+          />
+        }
       >
         <Loading active={dashboard.loading() && !dashboard.data()} />
         <ErrorNotice error={dashboard.error()} onRetry={dashboard.refresh} />
@@ -308,16 +338,15 @@ export function UsageSettings(props: { desktop?: boolean }) {
                   <span>
                     {data().budgetStatus.dailyState !== 'ok' && data().budgetStatus.dailyBudgetUsd
                       ? tr(
-                        `Daily API spend ${formatUsd(data().budgetStatus.dailySpentUsd, false, currency())} / ${formatUsd(data().budgetStatus.dailyBudgetUsd, false, currency())}.`,
-                        `今日 API 估算支出 ${formatUsd(data().budgetStatus.dailySpentUsd, false, currency())} / 预算 ${formatUsd(data().budgetStatus.dailyBudgetUsd, false, currency())}。`,
-                      )
-                      : ''}
-                    {' '}
+                          `Daily API spend ${formatUsd(data().budgetStatus.dailySpentUsd, false, currency())} / ${formatUsd(data().budgetStatus.dailyBudgetUsd, false, currency())}.`,
+                          `今日 API 估算支出 ${formatUsd(data().budgetStatus.dailySpentUsd, false, currency())} / 预算 ${formatUsd(data().budgetStatus.dailyBudgetUsd, false, currency())}。`,
+                        )
+                      : ''}{' '}
                     {data().budgetStatus.monthlyState !== 'ok' && data().budgetStatus.monthlyBudgetUsd
                       ? tr(
-                        `Monthly API spend ${formatUsd(data().budgetStatus.monthlySpentUsd, false, currency())} / ${formatUsd(data().budgetStatus.monthlyBudgetUsd, false, currency())}.`,
-                        `本月 API 估算支出 ${formatUsd(data().budgetStatus.monthlySpentUsd, false, currency())} / 预算 ${formatUsd(data().budgetStatus.monthlyBudgetUsd, false, currency())}。`,
-                      )
+                          `Monthly API spend ${formatUsd(data().budgetStatus.monthlySpentUsd, false, currency())} / ${formatUsd(data().budgetStatus.monthlyBudgetUsd, false, currency())}.`,
+                          `本月 API 估算支出 ${formatUsd(data().budgetStatus.monthlySpentUsd, false, currency())} / 预算 ${formatUsd(data().budgetStatus.monthlyBudgetUsd, false, currency())}。`,
+                        )
                       : ''}
                   </span>
                 </div>
@@ -380,18 +409,23 @@ export function UsageSettings(props: { desktop?: boolean }) {
                     {[
                       data().totals.p95TtftMs !== null ? `P95 ${formatDurationMs(data().totals.p95TtftMs)}` : undefined,
                       data().totals.p50TokensPerSec !== null ? `${data().totals.p50TokensPerSec} tok/s` : undefined,
-                    ].filter(Boolean).join(' · ') || formatDurationMs(data().totals.avgDurationMs)}
+                    ]
+                      .filter(Boolean)
+                      .join(' · ') || formatDurationMs(data().totals.avgDurationMs)}
                   </span>
                 </div>
               </section>
 
               <Show
-                when={data().totals.runCount > 0 || data().heatmap.days.some(d => d.runs > 0)}
+                when={data().totals.runCount > 0 || data().heatmap.days.some((d) => d.runs > 0)}
                 fallback={
                   <Empty
                     icon="chart"
                     compact
-                    label={tr('No completed runs yet. Usage appears here automatically after your first BOT or Flow run.', '尚无已完成的运行记录。首次运行 BOT 或流程后，用量与分析将自动出现在这里。')}
+                    label={tr(
+                      'No completed runs yet. Usage appears here automatically after your first BOT or Flow run.',
+                      '尚无已完成的运行记录。首次运行 BOT 或流程后，用量与分析将自动出现在这里。',
+                    )}
                   />
                 }
               >
@@ -436,7 +470,11 @@ export function UsageSettings(props: { desktop?: boolean }) {
 
                   <Show
                     when={activeRows().length > 0}
-                    fallback={<p class="muted usage-empty-inline">{tr('No matching records in this range.', '该时间范围内暂无匹配记录。')}</p>}
+                    fallback={
+                      <p class="muted usage-empty-inline">
+                        {tr('No matching records in this range.', '该时间范围内暂无匹配记录。')}
+                      </p>
+                    }
                   >
                     <div class="usage-proportion-bar" aria-hidden="true">
                       <For each={activeRows()}>
@@ -458,14 +496,24 @@ export function UsageSettings(props: { desktop?: boolean }) {
                           <tr>
                             <th class="col-name">{tr('Name', '名称')}</th>
                             <th>{breakdownTab() === 'tools' ? tr('Calls', '调用') : tr('Runs', '运行')}</th>
-                            <th>{breakdownTab() === 'tools' ? tr('Success', '成功率') : metric() === 'cost' ? tr('API cost', 'API 费用') : tr('Tokens', '总 Token')}</th>
+                            <th>
+                              {breakdownTab() === 'tools'
+                                ? tr('Success', '成功率')
+                                : metric() === 'cost'
+                                  ? tr('API cost', 'API 费用')
+                                  : tr('Tokens', '总 Token')}
+                            </th>
                             <th>{tr('Share', '占比')}</th>
                             <th>{tr('Input', '输入')}</th>
                             <th>{tr('Output', '输出')}</th>
                             <th>{tr('Reasoning', '推理')}</th>
                             <th>{tr('Cache', '缓存读/写')}</th>
                             <th>{metric() === 'cost' ? tr('Tokens', '总 Token') : tr('Est. cost', '估算费用')}</th>
-                            <th>{breakdownTab() === 'tools' ? tr('P50 / P95', 'P50 / P95 耗时') : tr('TTFT P50/P95', 'TTFT P50/P95')}</th>
+                            <th>
+                              {breakdownTab() === 'tools'
+                                ? tr('P50 / P95', 'P50 / P95 耗时')
+                                : tr('TTFT P50/P95', 'TTFT P50/P95')}
+                            </th>
                           </tr>
                         </thead>
                         <tbody>
@@ -476,14 +524,31 @@ export function UsageSettings(props: { desktop?: boolean }) {
                                 <tr>
                                   <td class="col-name">
                                     <span class="usage-name-cell">
-                                      <span class="usage-swatch" style={{ 'background-color': chartColorVar(row.colorIndex) }} />
+                                      <span
+                                        class="usage-swatch"
+                                        style={{ 'background-color': chartColorVar(row.colorIndex) }}
+                                      />
                                       <span class="usage-name-copy">
-                                        <Show when={link} fallback={<strong title={rowPrimaryLabel(row)}>{rowPrimaryLabel(row)}</strong>}>
-                                          <a class="usage-row-link" href={link!}>{rowPrimaryLabel(row)}</a>
+                                        <Show
+                                          when={link}
+                                          fallback={
+                                            <strong title={rowPrimaryLabel(row)}>{rowPrimaryLabel(row)}</strong>
+                                          }
+                                        >
+                                          <a class="usage-row-link" href={link!}>
+                                            {rowPrimaryLabel(row)}
+                                          </a>
                                         </Show>
                                         <Show when={row.secondary || row.harness}>
                                           <span class="muted usage-name-sub">
-                                            {[row.secondary, row.harness && row.harness !== row.secondary ? harnessLabel(row.harness, tr) : undefined].filter(Boolean).join(' · ')}
+                                            {[
+                                              row.secondary,
+                                              row.harness && row.harness !== row.secondary
+                                                ? harnessLabel(row.harness, tr)
+                                                : undefined,
+                                            ]
+                                              .filter(Boolean)
+                                              .join(' · ')}
                                           </span>
                                         </Show>
                                       </span>
@@ -494,26 +559,46 @@ export function UsageSettings(props: { desktop?: boolean }) {
                                     {breakdownTab() === 'tools'
                                       ? formatPercent(row.successRate)
                                       : metric() === 'cost'
-                                        ? (row.apiCostUsd > 0 ? formatUsd(row.apiCostUsd, false, currency()) : (row.subscriptionValueUsd > 0 ? `≈${formatUsd(row.subscriptionValueUsd, false, currency())}` : '—'))
+                                        ? row.apiCostUsd > 0
+                                          ? formatUsd(row.apiCostUsd, false, currency())
+                                          : row.subscriptionValueUsd > 0
+                                            ? `≈${formatUsd(row.subscriptionValueUsd, false, currency())}`
+                                            : '—'
                                         : formatCompactTokens(row.totalTokens)}
                                   </td>
                                   <td class="usage-num muted">{formatPercent(row.share)}</td>
-                                  <td class="usage-num">{breakdownTab() === 'tools' ? '—' : formatCompactTokens(row.inputTokens)}</td>
-                                  <td class="usage-num">{breakdownTab() === 'tools' ? '—' : formatCompactTokens(row.outputTokens)}</td>
-                                  <td class="usage-num muted">{breakdownTab() === 'tools' || row.reasoningTokens === 0 ? '—' : formatCompactTokens(row.reasoningTokens)}</td>
-                                  <td class="usage-num muted">
-                                    {breakdownTab() === 'tools' ? '—' : `${formatCompactTokens(row.cacheReadTokens)} / ${formatCompactTokens(row.cacheWriteTokens)}`}
+                                  <td class="usage-num">
+                                    {breakdownTab() === 'tools' ? '—' : formatCompactTokens(row.inputTokens)}
                                   </td>
                                   <td class="usage-num">
+                                    {breakdownTab() === 'tools' ? '—' : formatCompactTokens(row.outputTokens)}
+                                  </td>
+                                  <td class="usage-num muted">
+                                    {breakdownTab() === 'tools' || row.reasoningTokens === 0
+                                      ? '—'
+                                      : formatCompactTokens(row.reasoningTokens)}
+                                  </td>
+                                  <td class="usage-num muted">
                                     {breakdownTab() === 'tools'
-                                      ? (row.errorCount ? `${row.errorCount} err` : '0 err')
-                                      : metric() === 'cost'
-                                        ? formatCompactTokens(row.totalTokens)
-                                        : (row.apiCostUsd > 0
-                                            ? formatUsd(row.apiCostUsd, false, currency())
-                                            : row.subscriptionValueUsd > 0
-                                              ? <span class="muted">{`≈${formatUsd(row.subscriptionValueUsd, false, currency())}`}</span>
-                                              : <span class="muted">—</span>)}
+                                      ? '—'
+                                      : `${formatCompactTokens(row.cacheReadTokens)} / ${formatCompactTokens(row.cacheWriteTokens)}`}
+                                  </td>
+                                  <td class="usage-num">
+                                    {breakdownTab() === 'tools' ? (
+                                      row.errorCount ? (
+                                        `${row.errorCount} err`
+                                      ) : (
+                                        '0 err'
+                                      )
+                                    ) : metric() === 'cost' ? (
+                                      formatCompactTokens(row.totalTokens)
+                                    ) : row.apiCostUsd > 0 ? (
+                                      formatUsd(row.apiCostUsd, false, currency())
+                                    ) : row.subscriptionValueUsd > 0 ? (
+                                      <span class="muted">{`≈${formatUsd(row.subscriptionValueUsd, false, currency())}`}</span>
+                                    ) : (
+                                      <span class="muted">—</span>
+                                    )}
                                   </td>
                                   <td class="usage-num muted">
                                     {row.p50TtftMs !== null
@@ -546,7 +631,9 @@ export function UsageSettings(props: { desktop?: boolean }) {
 
                   <Show
                     when={data().runs.items.length > 0}
-                    fallback={<p class="muted usage-empty-inline">{tr('No runs in this range.', '该范围内暂无运行记录。')}</p>}
+                    fallback={
+                      <p class="muted usage-empty-inline">{tr('No runs in this range.', '该范围内暂无运行记录。')}</p>
+                    }
                   >
                     <div class="usage-table-wrap">
                       <table class="usage-table usage-runs-table">
@@ -578,22 +665,41 @@ export function UsageSettings(props: { desktop?: boolean }) {
                                         {[
                                           run.modelId ?? '—',
                                           run.connectionName,
-                                          run.routeName ? (run.dispatchDecision === 'fallback' ? `${run.routeName} · ${tr('Fallback', '已回退')}` : run.routeName) : undefined,
+                                          run.routeName
+                                            ? run.dispatchDecision === 'fallback'
+                                              ? `${run.routeName} · ${tr('Fallback', '已回退')}`
+                                              : run.routeName
+                                            : undefined,
                                           timestamp(run.occurredAt, language()),
-                                        ].filter(Boolean).join(' · ')}
+                                        ]
+                                          .filter(Boolean)
+                                          .join(' · ')}
                                       </span>
                                     </div>
                                   </td>
                                   <td class="muted">{triggerLabel(run.triggerKind, tr)}</td>
-                                  <td><Status value={run.status} /></td>
+                                  <td>
+                                    <Status value={run.status} />
+                                  </td>
                                   <td class="usage-num">
                                     <div>{formatCompactTokens(run.totalTokens)}</div>
-                                    <Show when={(run.reasoningTokens && run.reasoningTokens > 0) || (run.cacheReadTokens && run.cacheReadTokens > 0)}>
+                                    <Show
+                                      when={
+                                        (run.reasoningTokens && run.reasoningTokens > 0) ||
+                                        (run.cacheReadTokens && run.cacheReadTokens > 0)
+                                      }
+                                    >
                                       <span class="muted usage-cell-sub">
                                         {[
-                                          run.reasoningTokens && run.reasoningTokens > 0 ? `${tr('Reason', '推理')} ${formatCompactTokens(run.reasoningTokens)}` : undefined,
-                                          run.cacheReadTokens && run.cacheReadTokens > 0 ? `${tr('Cache', '缓存')} ${formatCompactTokens(run.cacheReadTokens)}` : undefined,
-                                        ].filter(Boolean).join(' · ')}
+                                          run.reasoningTokens && run.reasoningTokens > 0
+                                            ? `${tr('Reason', '推理')} ${formatCompactTokens(run.reasoningTokens)}`
+                                            : undefined,
+                                          run.cacheReadTokens && run.cacheReadTokens > 0
+                                            ? `${tr('Cache', '缓存')} ${formatCompactTokens(run.cacheReadTokens)}`
+                                            : undefined,
+                                        ]
+                                          .filter(Boolean)
+                                          .join(' · ')}
                                       </span>
                                     </Show>
                                   </td>
@@ -604,7 +710,9 @@ export function UsageSettings(props: { desktop?: boolean }) {
                                     </Show>
                                   </td>
                                   <td class="usage-num muted">
-                                    <div>{formatDurationMs(run.ttftMs)} / {formatDurationMs(run.durationMs)}</div>
+                                    <div>
+                                      {formatDurationMs(run.ttftMs)} / {formatDurationMs(run.durationMs)}
+                                    </div>
                                     <Show when={run.tokensPerSec !== null}>
                                       <span class="usage-cell-sub">{run.tokensPerSec} tok/s</span>
                                     </Show>
@@ -628,7 +736,7 @@ export function UsageSettings(props: { desktop?: boolean }) {
                     </div>
                     <Show when={data().runs.total > data().runs.items.length}>
                       <div class="usage-load-more">
-                        <button type="button" class="action" onClick={() => setRunLimit(n => n + 25)}>
+                        <button type="button" class="action" onClick={() => setRunLimit((n) => n + 25)}>
                           {tr('Load more runs', '加载更多运行')}
                         </button>
                       </div>
@@ -638,102 +746,106 @@ export function UsageSettings(props: { desktop?: boolean }) {
 
                 {/* Pricing, budget & data governance */}
                 <RemoteLockBox>
-                <section class="usage-section">
-                  <header class="usage-section-head">
-                    <h3>{tr('Pricing, budgets & data', '价目表、预算与数据治理')}</h3>
-                    <Show when={actionMessage()}>
-                      <span class="muted">{actionMessage()}</span>
-                    </Show>
-                  </header>
-                  <div class="settings-rows">
-                    <div class="setting-row">
-                      <span>
-                        {data().pricingStatus.source === 'cached'
-                          ? tr(
-                            `models.dev catalog (${data().pricingStatus.modelCount} models)`,
-                            `models.dev 开源价目缓存（${data().pricingStatus.modelCount} 个模型）`,
-                          )
-                          : tr('Bundled offline pricing baseline', '内置离线参考价目基线')}
-                      </span>
-                      <Action disabled={pricingSyncing()} onClick={() => void syncPricingCatalog()}>
-                        {pricingSyncing() ? tr('Syncing…', '同步中…') : tr('Sync models.dev', '同步 models.dev')}
-                      </Action>
-                    </div>
-                    <div class="setting-row">
-                      <span>{tr('Retention period', '账本保留周期')}</span>
-                      <ChoiceGroup
-                        label={tr('Retention period', '账本保留周期')}
-                        value={String(data().preferences.retentionDays)}
-                        onChange={(val) => void updateUsagePreferences(
-                          { retentionDays: Number(val) as UsageRetentionDays },
-                          tr('Usage retention updated.', '用量保留策略已更新。'),
-                        )}
-                        items={[
-                          { value: '30', label: tr('30d', '30 天') },
-                          { value: '90', label: tr('90d', '90 天') },
-                          { value: '365', label: tr('1y', '1 年') },
-                          { value: '0', label: tr('Forever', '永久') },
-                        ]}
-                      />
-                    </div>
-                    <div class="setting-row">
-                      <span>{tr('Soft API budget alerts (USD)', 'API 估算费用软预算提醒（USD）')}</span>
-                      <div class="usage-budget-inputs">
-                        <input
-                          type="number"
-                          min="0"
-                          step="1"
-                          placeholder={tr('Daily $', '日预算 $')}
-                          value={dailyBudgetInput()}
-                          onInput={(e) => setDailyBudgetInput(e.currentTarget.value)}
-                        />
-                        <input
-                          type="number"
-                          min="0"
-                          step="5"
-                          placeholder={tr('Monthly $', '月预算 $')}
-                          value={monthlyBudgetInput()}
-                          onInput={(e) => setMonthlyBudgetInput(e.currentTarget.value)}
-                        />
-                        <Action
-                          onClick={() => void updateUsagePreferences(
-                            {
-                              dailyBudgetUsd: dailyBudgetInput().trim() ? Number(dailyBudgetInput()) : null,
-                              monthlyBudgetUsd: monthlyBudgetInput().trim() ? Number(monthlyBudgetInput()) : null,
-                            },
-                            tr('Budget alerts saved.', '预算提醒已保存。'),
-                          )}
-                        >
-                          {tr('Save', '保存')}
+                  <section class="usage-section">
+                    <header class="usage-section-head">
+                      <h3>{tr('Pricing, budgets & data', '价目表、预算与数据治理')}</h3>
+                      <Show when={actionMessage()}>
+                        <span class="muted">{actionMessage()}</span>
+                      </Show>
+                    </header>
+                    <div class="settings-rows">
+                      <div class="setting-row">
+                        <span>
+                          {data().pricingStatus.source === 'cached'
+                            ? tr(
+                                `models.dev catalog (${data().pricingStatus.modelCount} models)`,
+                                `models.dev 开源价目缓存（${data().pricingStatus.modelCount} 个模型）`,
+                              )
+                            : tr('Bundled offline pricing baseline', '内置离线参考价目基线')}
+                        </span>
+                        <Action disabled={pricingSyncing()} onClick={() => void syncPricingCatalog()}>
+                          {pricingSyncing() ? tr('Syncing…', '同步中…') : tr('Sync models.dev', '同步 models.dev')}
                         </Action>
                       </div>
-                    </div>
-                    <div class="setting-row">
-                      <span>{tr('Export & reset local ledger', '脱敏导出与清空本地账本')}</span>
-                      <div class="usage-gov-actions">
-                        <Action disabled={exporting()} onClick={() => void exportUsage('csv')}>
-                          {tr('Export CSV', '导出 CSV')}
-                        </Action>
-                        <Action disabled={exporting()} onClick={() => void exportUsage('json')}>
-                          {tr('Export JSON', '导出 JSON')}
-                        </Action>
-                        <CommandButton
-                          action="usage.clear"
-                          label={tr('Clear ledger', '清空用量')}
-                          confirm={tr(
-                            'Clear local usage statistics? Your BOTs, Flows, conversations, and run history will NOT be affected.',
-                            '确认清空本机用量统计账本？此操作不会删除任何 BOT、流程、聊天记录或运行历史。',
-                          )}
-                          onSuccess={() => {
-                            dashboard.refresh();
-                            flashMessage(tr('Local usage ledger cleared.', '本机用量账本已清空。'));
-                          }}
-                          input={() => ({})}
+                      <div class="setting-row">
+                        <span>{tr('Retention period', '账本保留周期')}</span>
+                        <ChoiceGroup
+                          label={tr('Retention period', '账本保留周期')}
+                          value={String(data().preferences.retentionDays)}
+                          onChange={(val) =>
+                            void updateUsagePreferences(
+                              { retentionDays: Number(val) as UsageRetentionDays },
+                              tr('Usage retention updated.', '用量保留策略已更新。'),
+                            )
+                          }
+                          items={[
+                            { value: '30', label: tr('30d', '30 天') },
+                            { value: '90', label: tr('90d', '90 天') },
+                            { value: '365', label: tr('1y', '1 年') },
+                            { value: '0', label: tr('Forever', '永久') },
+                          ]}
                         />
                       </div>
+                      <div class="setting-row">
+                        <span>{tr('Soft API budget alerts (USD)', 'API 估算费用软预算提醒（USD）')}</span>
+                        <div class="usage-budget-inputs">
+                          <input
+                            type="number"
+                            min="0"
+                            step="1"
+                            placeholder={tr('Daily $', '日预算 $')}
+                            value={dailyBudgetInput()}
+                            onInput={(e) => setDailyBudgetInput(e.currentTarget.value)}
+                          />
+                          <input
+                            type="number"
+                            min="0"
+                            step="5"
+                            placeholder={tr('Monthly $', '月预算 $')}
+                            value={monthlyBudgetInput()}
+                            onInput={(e) => setMonthlyBudgetInput(e.currentTarget.value)}
+                          />
+                          <Action
+                            onClick={() =>
+                              void updateUsagePreferences(
+                                {
+                                  dailyBudgetUsd: dailyBudgetInput().trim() ? Number(dailyBudgetInput()) : null,
+                                  monthlyBudgetUsd: monthlyBudgetInput().trim() ? Number(monthlyBudgetInput()) : null,
+                                },
+                                tr('Budget alerts saved.', '预算提醒已保存。'),
+                              )
+                            }
+                          >
+                            {tr('Save', '保存')}
+                          </Action>
+                        </div>
+                      </div>
+                      <div class="setting-row">
+                        <span>{tr('Export & reset local ledger', '脱敏导出与清空本地账本')}</span>
+                        <div class="usage-gov-actions">
+                          <Action disabled={exporting()} onClick={() => void exportUsage('csv')}>
+                            {tr('Export CSV', '导出 CSV')}
+                          </Action>
+                          <Action disabled={exporting()} onClick={() => void exportUsage('json')}>
+                            {tr('Export JSON', '导出 JSON')}
+                          </Action>
+                          <CommandButton
+                            action="usage.clear"
+                            label={tr('Clear ledger', '清空用量')}
+                            confirm={tr(
+                              'Clear local usage statistics? Your BOTs, Flows, conversations, and run history will NOT be affected.',
+                              '确认清空本机用量统计账本？此操作不会删除任何 BOT、流程、聊天记录或运行历史。',
+                            )}
+                            onSuccess={() => {
+                              dashboard.refresh();
+                              flashMessage(tr('Local usage ledger cleared.', '本机用量账本已清空。'));
+                            }}
+                            input={() => ({})}
+                          />
+                        </div>
+                      </div>
                     </div>
-                  </div>
-                </section>
+                  </section>
                 </RemoteLockBox>
 
                 {/* Data integrity footer */}
@@ -741,7 +853,10 @@ export function UsageSettings(props: { desktop?: boolean }) {
                   <span>
                     {data().integrity.pricingSourceLabel}
                     {data().integrity.overrideCount > 0
-                      ? tr(` (${data().integrity.overrideCount} custom overrides)`, `（含 ${data().integrity.overrideCount} 项自定义单价）`)
+                      ? tr(
+                          ` (${data().integrity.overrideCount} custom overrides)`,
+                          `（含 ${data().integrity.overrideCount} 项自定义单价）`,
+                        )
                       : ''}
                   </span>
                   <Show when={data().integrity.unpricedCount > 0}>

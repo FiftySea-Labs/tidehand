@@ -36,7 +36,7 @@ export class StdioConnection {
     this.externalSignal = signal;
     this.maxFrameBytes = maxFrameBytes;
     this.stderrStream = createDiagnosticStream({
-      emit: line => {
+      emit: (line) => {
         if (STDERR_WARN_RE.test(line)) mcpStderrLog.warn(line, { command: command.split('/').at(-1) });
         else mcpStderrLog.debug(line, { command: command.split('/').at(-1) });
       },
@@ -46,15 +46,23 @@ export class StdioConnection {
     this.child.stdout.on('data', (data: Buffer) => this.ingest(data));
     this.child.stderr.on('data', (chunk: Buffer) => this.stderrStream.push(chunk));
     this.child.stderr.once('end', () => this.stderrStream.flush());
-    this.child.once('error', err => {
-      mcpStdioLog.error('MCP stdio process failed to start', { command: command.split('/').at(-1), error: err }, { errRef: 'mcp/START_FAILED' });
+    this.child.once('error', (err) => {
+      mcpStdioLog.error(
+        'MCP stdio process failed to start',
+        { command: command.split('/').at(-1), error: err },
+        { errRef: 'mcp/START_FAILED' },
+      );
       this.stop('MCP_START_FAILED');
     });
     this.child.once('exit', (code, exitSignal) => {
       this.stderrStream.flush();
       const stderrTail = this.stderrStream.recentLines(5);
       if (code !== 0 && code !== null) {
-        mcpStdioLog.warn('MCP stdio process exited abnormally', { command: command.split('/').at(-1), exitCode: code, signal: exitSignal, stderrTail }, { errRef: `mcp/STDIO_EXIT_${code}` });
+        mcpStdioLog.warn(
+          'MCP stdio process exited abnormally',
+          { command: command.split('/').at(-1), exitCode: code, signal: exitSignal, stderrTail },
+          { errRef: `mcp/STDIO_EXIT_${code}` },
+        );
       }
       this.stop('MCP_DISCONNECTED');
     });
@@ -62,7 +70,9 @@ export class StdioConnection {
     signal?.addEventListener('abort', this.abort, { once: true });
   }
 
-  private abort = () => { this.stop('RUN_CANCELLED'); };
+  private abort = () => {
+    this.stop('RUN_CANCELLED');
+  };
 
   private ingest(data: Buffer) {
     this.buffer = Buffer.concat([this.buffer, data]);
@@ -72,14 +82,20 @@ export class StdioConnection {
         if (this.buffer.length > this.maxFrameBytes) this.stop('MCP_INVALID_FRAME');
         break;
       }
-      if (end > this.maxFrameBytes) { this.stop('MCP_INVALID_FRAME'); break; }
+      if (end > this.maxFrameBytes) {
+        this.stop('MCP_INVALID_FRAME');
+        break;
+      }
       const frame = this.buffer.subarray(0, end);
       this.buffer = this.buffer.subarray(end + 1);
       try {
         const body: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(frame));
         if (!body || typeof body !== 'object' || Array.isArray(body)) throw new HostError('MCP_INVALID_FRAME');
         this.receive(body as Data);
-      } catch { this.stop('MCP_INVALID_FRAME'); break; }
+      } catch {
+        this.stop('MCP_INVALID_FRAME');
+        break;
+      }
     }
   }
 
@@ -98,35 +114,45 @@ export class StdioConnection {
     clearTimeout(pending.timer);
     this.pending.delete(frame.id);
     if (frame.error) {
-      const errRec = frame.error && typeof frame.error === 'object' && !Array.isArray(frame.error)
-        ? frame.error as Record<string, unknown>
-        : undefined;
+      const errRec =
+        frame.error && typeof frame.error === 'object' && !Array.isArray(frame.error)
+          ? (frame.error as Record<string, unknown>)
+          : undefined;
       const jsonrpcCode = typeof errRec?.code === 'number' ? errRec.code : undefined;
-      const protocolMessage = typeof errRec?.message === 'string'
-        ? redactText(errRec.message, { maxLength: 512 })
-        : undefined;
+      const protocolMessage =
+        typeof errRec?.message === 'string' ? redactText(errRec.message, { maxLength: 512 }) : undefined;
       const stderrTail = this.stderrStream.recentLines(5);
-      mcpStdioLog.warn('MCP JSON-RPC error response', {
-        method: pending.method,
-        jsonrpcCode,
-        protocolMessage,
-        stderrTail,
-      }, { errRef: jsonrpcCode !== undefined ? `mcp/JSONRPC_${jsonrpcCode}` : 'mcp/PROTOCOL_ERROR' });
+      mcpStdioLog.warn(
+        'MCP JSON-RPC error response',
+        {
+          method: pending.method,
+          jsonrpcCode,
+          protocolMessage,
+          stderrTail,
+        },
+        { errRef: jsonrpcCode !== undefined ? `mcp/JSONRPC_${jsonrpcCode}` : 'mcp/PROTOCOL_ERROR' },
+      );
       const details: Data = {
         ...(pending.method === 'tools/call' ? { needsVerification: true } : {}),
         ...(jsonrpcCode !== undefined ? { jsonrpcCode } : {}),
         ...(protocolMessage ? { protocolMessage } : {}),
         ...(stderrTail.length ? { stderrTail } : {}),
       };
-      pending.reject(new HostError(
-        pending.method === 'tools/call' ? 'MCP_RESULT_UNKNOWN' : 'MCP_PROTOCOL_ERROR',
-        Object.keys(details).length ? details : undefined,
-      ));
+      pending.reject(
+        new HostError(
+          pending.method === 'tools/call' ? 'MCP_RESULT_UNKNOWN' : 'MCP_PROTOCOL_ERROR',
+          Object.keys(details).length ? details : undefined,
+        ),
+      );
       return;
     }
     if (!frame.result || typeof frame.result !== 'object' || Array.isArray(frame.result)) {
-      pending.reject(new HostError(pending.method === 'tools/call' ? 'MCP_RESULT_UNKNOWN' : 'MCP_INVALID_FRAME',
-        pending.method === 'tools/call' ? { needsVerification: true } : undefined));
+      pending.reject(
+        new HostError(
+          pending.method === 'tools/call' ? 'MCP_RESULT_UNKNOWN' : 'MCP_INVALID_FRAME',
+          pending.method === 'tools/call' ? { needsVerification: true } : undefined,
+        ),
+      );
       return;
     }
     pending.resolve(frame.result as Data);
@@ -149,16 +175,24 @@ export class StdioConnection {
       const timer = setTimeout(() => {
         this.pending.delete(id);
         if (method !== 'initialize') {
-          try { this.notify('notifications/cancelled', { requestId: id, reason: 'Request deadline' }); }
-          catch { /* Shutdown already closes the transport. */ }
+          try {
+            this.notify('notifications/cancelled', { requestId: id, reason: 'Request deadline' });
+          } catch {
+            /* Shutdown already closes the transport. */
+          }
         }
-        reject(new HostError(method === 'tools/call' ? 'MCP_RESULT_UNKNOWN' : 'MCP_TIMEOUT',
-          method === 'tools/call' ? { needsVerification: true } : undefined));
+        reject(
+          new HostError(
+            method === 'tools/call' ? 'MCP_RESULT_UNKNOWN' : 'MCP_TIMEOUT',
+            method === 'tools/call' ? { needsVerification: true } : undefined,
+          ),
+        );
         this.stop('MCP_TIMEOUT');
       }, timeout);
       this.pending.set(id, { method, resolve, reject, timer });
-      try { this.write({ jsonrpc: '2.0', id, method, params }); }
-      catch (error) {
+      try {
+        this.write({ jsonrpc: '2.0', id, method, params });
+      } catch (error) {
         clearTimeout(timer);
         this.pending.delete(id);
         reject(error);
@@ -172,20 +206,30 @@ export class StdioConnection {
     this.externalSignal?.removeEventListener('abort', this.abort);
     for (const pending of this.pending.values()) {
       clearTimeout(pending.timer);
-      pending.reject(new HostError(pending.method === 'tools/call' ? 'MCP_RESULT_UNKNOWN' : reason,
-        pending.method === 'tools/call' ? { needsVerification: true } : undefined));
+      pending.reject(
+        new HostError(
+          pending.method === 'tools/call' ? 'MCP_RESULT_UNKNOWN' : reason,
+          pending.method === 'tools/call' ? { needsVerification: true } : undefined,
+        ),
+      );
     }
     this.pending.clear();
     this.buffer = Buffer.alloc(0);
     this.child.stdin.end();
     const pid = this.child.pid;
     if (pid && this.child.exitCode === null && this.child.signalCode === null) {
-      try { process.kill(-pid, 'SIGTERM'); }
-      catch { this.child.kill('SIGTERM'); }
+      try {
+        process.kill(-pid, 'SIGTERM');
+      } catch {
+        this.child.kill('SIGTERM');
+      }
       const timer = setTimeout(() => {
         if (this.child.exitCode !== null || this.child.signalCode !== null) return;
-        try { process.kill(-pid, 'SIGKILL'); }
-        catch { this.child.kill('SIGKILL'); }
+        try {
+          process.kill(-pid, 'SIGKILL');
+        } catch {
+          this.child.kill('SIGKILL');
+        }
       }, 500);
       timer.unref();
     }

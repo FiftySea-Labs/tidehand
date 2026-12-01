@@ -19,7 +19,11 @@ export function stripMarkdownForSpeech(markdown: string): string {
 }
 
 export function isSpeechTtsSupported(): boolean {
-  return typeof window !== 'undefined' && typeof window.speechSynthesis !== 'undefined' && typeof SpeechSynthesisUtterance !== 'undefined';
+  return (
+    typeof window !== 'undefined' &&
+    typeof window.speechSynthesis !== 'undefined' &&
+    typeof SpeechSynthesisUtterance !== 'undefined'
+  );
 }
 
 export function stopSpeechTts(): void {

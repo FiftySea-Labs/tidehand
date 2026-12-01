@@ -63,7 +63,10 @@ export function readPricingCatalogMeta(root?: string): PricingCatalogMeta {
  * Extracts only compact provider -> model -> cost entries from a raw `models.dev/api.json`
  * response so the on-disk cache stays small and fast to parse.
  */
-export function compactModelsDevCatalog(raw: unknown): { catalog: Record<string, { models: Record<string, { cost: Record<string, number> }> }>; modelCount: number } {
+export function compactModelsDevCatalog(raw: unknown): {
+  catalog: Record<string, { models: Record<string, { cost: Record<string, number> }> }>;
+  modelCount: number;
+} {
   const catalog: Record<string, { models: Record<string, { cost: Record<string, number> }> }> = {};
   let modelCount = 0;
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { catalog, modelCount };
@@ -82,7 +85,8 @@ export function compactModelsDevCatalog(raw: unknown): { catalog: Record<string,
         output: cost.output,
       };
       if (typeof cost.cache_read === 'number' && Number.isFinite(cost.cache_read)) entry.cache_read = cost.cache_read;
-      if (typeof cost.cache_write === 'number' && Number.isFinite(cost.cache_write)) entry.cache_write = cost.cache_write;
+      if (typeof cost.cache_write === 'number' && Number.isFinite(cost.cache_write))
+        entry.cache_write = cost.cache_write;
       compactModels[modelId] = { cost: entry };
       modelCount += 1;
     }

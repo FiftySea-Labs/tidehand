@@ -47,7 +47,10 @@ export function GroupCreateForm(props: {
   const suggestedName = () => {
     const list = selectedBots();
     if (list.length === 0) return '';
-    return list.slice(0, 3).map((b) => b.name).join(' · ');
+    return list
+      .slice(0, 3)
+      .map((b) => b.name)
+      .join(' · ');
   };
 
   function toggleMember(botId: string) {
@@ -124,25 +127,27 @@ export function GroupCreateForm(props: {
           {tr(`Members (${selectedIds().length}/8)`, `群成员（${selectedIds().length}/8）`)}
         </div>
         <div class="group-picker-list">
-          <For each={activeBots()}>{(bot) => {
-            const checked = () => selectedIds().includes(bot.id);
-            const locked = () => Boolean(props.sourceBotId && bot.id === props.sourceBotId);
-            return (
-              <label class={['group-picker-row', { 'is-selected': checked(), 'is-locked': locked() }]}>
-                <input
-                  type="checkbox"
-                  checked={checked()}
-                  disabled={locked() || (!checked() && selectedIds().length >= 8)}
-                  onChange={() => toggleMember(bot.id)}
-                />
-                <Avatar bot={bot} size="small" />
-                <span class="group-picker-copy">
-                  <strong>{bot.name}</strong>
-                  <span>{bot.summary || bot.role}</span>
-                </span>
-              </label>
-            );
-          }}</For>
+          <For each={activeBots()}>
+            {(bot) => {
+              const checked = () => selectedIds().includes(bot.id);
+              const locked = () => Boolean(props.sourceBotId && bot.id === props.sourceBotId);
+              return (
+                <label class={['group-picker-row', { 'is-selected': checked(), 'is-locked': locked() }]}>
+                  <input
+                    type="checkbox"
+                    checked={checked()}
+                    disabled={locked() || (!checked() && selectedIds().length >= 8)}
+                    onChange={() => toggleMember(bot.id)}
+                  />
+                  <Avatar bot={bot} size="small" />
+                  <span class="group-picker-copy">
+                    <strong>{bot.name}</strong>
+                    <span>{bot.summary || bot.role}</span>
+                  </span>
+                </label>
+              );
+            }}
+          </For>
         </div>
       </div>
 
@@ -150,9 +155,7 @@ export function GroupCreateForm(props: {
         <label class="field">
           <span>{tr('Lead BOT', '主持 BOT')}</span>
           <select value={effectiveLeadId()} onChange={(e) => setLeadBotId(e.currentTarget.value)}>
-            <For each={selectedBots()}>{(bot) => (
-              <option value={bot.id}>{bot.name}</option>
-            )}</For>
+            <For each={selectedBots()}>{(bot) => <option value={bot.id}>{bot.name}</option>}</For>
           </select>
         </label>
       </Show>
@@ -175,9 +178,7 @@ export function GroupCreateForm(props: {
           <span>{tr('Sidebar group', '所属分组')}</span>
           <select value={groupId()} onChange={(e) => setGroupId(e.currentTarget.value)}>
             <option value="">{tr('Ungrouped', '未分组')}</option>
-            <For each={props.botGroups ?? []}>{(group) => (
-              <option value={group.id}>{group.name}</option>
-            )}</For>
+            <For each={props.botGroups ?? []}>{(group) => <option value={group.id}>{group.name}</option>}</For>
           </select>
         </label>
       </Show>
@@ -200,7 +201,12 @@ export function GroupCreateForm(props: {
             checked={includeRecentSummary()}
             onChange={(e) => setIncludeRecentSummary(e.currentTarget.checked)}
           />
-          <span>{tr('Include summary of recent 10 messages (original 1:1 chat stays untouched)', '带入最近 10 条对话摘要作为背景（不修改原单聊）')}</span>
+          <span>
+            {tr(
+              'Include summary of recent 10 messages (original 1:1 chat stays untouched)',
+              '带入最近 10 条对话摘要作为背景（不修改原单聊）',
+            )}
+          </span>
         </label>
       </Show>
 

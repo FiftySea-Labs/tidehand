@@ -35,7 +35,11 @@ export interface ChannelRuntimeHooks {
     origin: Data;
   }): { runId: string; sessionId: string; messageId: string };
   respondAttention(input: Data): unknown;
-  getAttention(attentionId: string): (Item & { version: number; runId: string; kind: string; status: string; details: Data; expiresAt?: number }) | undefined;
+  getAttention(
+    attentionId: string,
+  ):
+    | (Item & { version: number; runId: string; kind: string; status: string; details: Data; expiresAt?: number })
+    | undefined;
 }
 
 interface ApprovalCardBinding extends Item {
@@ -72,18 +76,22 @@ function parseGroupOverrides(value: unknown): Record<string, string> {
   return out;
 }
 
-const SUPPORTED_PLATFORMS = new Set<ChannelPlatform>([
-  'feishu', 'telegram', 'slack', 'discord', 'dingtalk', 'wecom',
-]);
+const SUPPORTED_PLATFORMS = new Set<ChannelPlatform>(['feishu', 'telegram', 'slack', 'discord', 'dingtalk', 'wecom']);
 
 function defaultDriverFactory(channel: ChannelRecord): ChannelDriver {
   switch (channel.platform) {
-    case 'feishu': return new FeishuChannelDriver(channel.id);
-    case 'telegram': return new TelegramChannelDriver(channel.id);
-    case 'slack': return new SlackChannelDriver(channel.id);
-    case 'discord': return new DiscordChannelDriver(channel.id);
-    case 'dingtalk': return new DingTalkChannelDriver(channel.id);
-    case 'wecom': return new WeComChannelDriver(channel.id);
+    case 'feishu':
+      return new FeishuChannelDriver(channel.id);
+    case 'telegram':
+      return new TelegramChannelDriver(channel.id);
+    case 'slack':
+      return new SlackChannelDriver(channel.id);
+    case 'discord':
+      return new DiscordChannelDriver(channel.id);
+    case 'dingtalk':
+      return new DingTalkChannelDriver(channel.id);
+    case 'wecom':
+      return new WeComChannelDriver(channel.id);
   }
 }
 
@@ -109,7 +117,7 @@ export function createChannels(
 
   function get(channelId: string): ChannelRecord {
     const row = store.get<ChannelRecord>(table, channelId);
-    if (!row || row.status === 'idle' && row.name === '__removed__') throw new HostError('CHANNEL_NOT_FOUND');
+    if (!row || (row.status === 'idle' && row.name === '__removed__')) throw new HostError('CHANNEL_NOT_FOUND');
     return row;
   }
 
@@ -118,7 +126,12 @@ export function createChannels(
     return rest;
   }
 
-  function updateStatus(channelId: string, status: ChannelStatus, errorCode?: string, extra: Partial<ChannelRecord> = {}) {
+  function updateStatus(
+    channelId: string,
+    status: ChannelStatus,
+    errorCode?: string,
+    extra: Partial<ChannelRecord> = {},
+  ) {
     const current = store.get<ChannelRecord>(table, channelId);
     if (!current) return;
     if (current.status === status && current.errorCode === errorCode && !Object.keys(extra).length) return;
@@ -168,7 +181,10 @@ export function createChannels(
       throw new HostError('CHANNEL_CREDENTIAL_REQUIRED');
     }
     const credentials = JSON.parse(rawSecret) as Record<string, string>;
-    secretCache.set(channel.id, Object.values(credentials).filter((v) => typeof v === 'string' && v.length >= 8));
+    secretCache.set(
+      channel.id,
+      Object.values(credentials).filter((v) => typeof v === 'string' && v.length >= 8),
+    );
 
     const driver = driverFactory(channel);
     liveDrivers.set(channel.id, driver);
@@ -238,13 +254,16 @@ export function createChannels(
     }
 
     const latest = store.get<ChannelRecord>(table, channel.id)!;
-    const botId = (message.chatType === 'group' ? latest.groupBotOverrides?.[message.chatId] : undefined) ?? latest.defaultBotId;
+    const botId =
+      (message.chatType === 'group' ? latest.groupBotOverrides?.[message.chatId] : undefined) ?? latest.defaultBotId;
     if (!botId) {
-      await driver.sendText(
-        message.chatId,
-        'No BOT is bound to this channel yet. Choose a default BOT in TideHand Settings -> Channels.',
-        message.chatType === 'group' ? message.messageId : undefined,
-      ).catch(() => {});
+      await driver
+        .sendText(
+          message.chatId,
+          'No BOT is bound to this channel yet. Choose a default BOT in TideHand Settings -> Channels.',
+          message.chatType === 'group' ? message.messageId : undefined,
+        )
+        .catch(() => {});
       return;
     }
 
@@ -274,29 +293,37 @@ export function createChannels(
         origin,
       });
     } catch {
-      await driver.sendText(
-        message.chatId,
-        'Could not start this request. Check the bound BOT in TideHand.',
-        message.chatType === 'group' ? message.messageId : undefined,
-      ).catch(() => {});
+      await driver
+        .sendText(
+          message.chatId,
+          'Could not start this request. Check the bound BOT in TideHand.',
+          message.chatType === 'group' ? message.messageId : undefined,
+        )
+        .catch(() => {});
       return;
     }
 
     // Await run completion asynchronously without blocking inbound polling.
-    void runs.wait(submitted.runId).then(async (settledRun) => {
-      const activeDriver = liveDrivers.get(channel.id);
-      if (!activeDriver) return;
-      const replyText = settledRun.status === 'succeeded' || settledRun.status === 'partial'
-        ? (settledRun.text.trim() || 'Done.')
-        : settledRun.status === 'cancelled'
-          ? 'Stopped.'
-          : `Could not finish this request (${settledRun.error ?? settledRun.status}).`;
-      await activeDriver.sendText(
-        message.chatId,
-        redactForChannel(channel.id, replyText),
-        message.chatType === 'group' ? message.messageId : undefined,
-      ).catch(() => {});
-    }).catch(() => {});
+    void runs
+      .wait(submitted.runId)
+      .then(async (settledRun) => {
+        const activeDriver = liveDrivers.get(channel.id);
+        if (!activeDriver) return;
+        const replyText =
+          settledRun.status === 'succeeded' || settledRun.status === 'partial'
+            ? settledRun.text.trim() || 'Done.'
+            : settledRun.status === 'cancelled'
+              ? 'Stopped.'
+              : `Could not finish this request (${settledRun.error ?? settledRun.status}).`;
+        await activeDriver
+          .sendText(
+            message.chatId,
+            redactForChannel(channel.id, replyText),
+            message.chatType === 'group' ? message.messageId : undefined,
+          )
+          .catch(() => {});
+      })
+      .catch(() => {});
   }
 
   async function handleInboundAction(action: InboundChannelAction): Promise<void> {
@@ -340,14 +367,16 @@ export function createChannels(
     const run = runs.get(record.runId);
     if (!run) return;
 
-    const toolLabel = typeof record.details.toolLabel === 'string'
-      ? record.details.toolLabel
-      : typeof record.details.toolName === 'string'
-        ? record.details.toolName
-        : 'Tool action';
-    const rawSummary = typeof record.details.argumentSummary === 'string'
-      ? record.details.argumentSummary
-      : 'Approval required before execution.';
+    const toolLabel =
+      typeof record.details.toolLabel === 'string'
+        ? record.details.toolLabel
+        : typeof record.details.toolName === 'string'
+          ? record.details.toolName
+          : 'Tool action';
+    const rawSummary =
+      typeof record.details.argumentSummary === 'string'
+        ? record.details.argumentSummary
+        : 'Approval required before execution.';
 
     if (run.request.origin?.kind !== 'channel') {
       if (run.request.trigger !== 'schedule') return;
@@ -357,24 +386,27 @@ export function createChannels(
         if (!channel.enabled || channel.pushScheduleApprovals !== true || !channel.ownerDmChatId) continue;
         const driver = liveDrivers.get(channel.id);
         if (!driver) continue;
-        void driver.sendApprovalCard(channel.ownerDmChatId, {
-          attentionId: record.id,
-          title: toolLabel,
-          executorName,
-          sourceLabel: `${channel.name} (Scheduled)`,
-          summary: redactForChannel(channel.id, rawSummary),
-          expiresAt: record.expiresAt,
-        }).then((sent) => {
-          store.put<ApprovalCardBinding>(cardsTable, {
-            id: `${record.id}:${channel.id}`,
+        void driver
+          .sendApprovalCard(channel.ownerDmChatId, {
             attentionId: record.id,
-            channelId: channel.id,
-            chatId: channel.ownerDmChatId!,
-            messageId: sent.messageId,
-            runId: run.id,
-            groupOrigin: true, // Restrict approval strictly to channel owner.
-          });
-        }).catch(() => {});
+            title: toolLabel,
+            executorName,
+            sourceLabel: `${channel.name} (Scheduled)`,
+            summary: redactForChannel(channel.id, rawSummary),
+            expiresAt: record.expiresAt,
+          })
+          .then((sent) => {
+            store.put<ApprovalCardBinding>(cardsTable, {
+              id: `${record.id}:${channel.id}`,
+              attentionId: record.id,
+              channelId: channel.id,
+              chatId: channel.ownerDmChatId!,
+              messageId: sent.messageId,
+              runId: run.id,
+              groupOrigin: true, // Restrict approval strictly to channel owner.
+            });
+          })
+          .catch(() => {});
       }
       return;
     }
@@ -389,41 +421,45 @@ export function createChannels(
     // Group approvals are strictly routed to owner DM only (never posted into the group chat).
     const targetChatId = isGroup
       ? channel.ownerDmChatId
-      : (typeof run.request.origin.chatId === 'string' ? run.request.origin.chatId : channel.ownerDmChatId);
+      : typeof run.request.origin.chatId === 'string'
+        ? run.request.origin.chatId
+        : channel.ownerDmChatId;
     if (!targetChatId) return;
 
     const bot = store.get('bots', run.request.executor.id);
     const executorName = typeof bot?.name === 'string' ? bot.name : run.request.executor.id;
     const canRememberForSession = Boolean(
-      isOwnerDm &&
-      record.details.sessionApprovalEligible === true &&
-      record.details.destructive !== true,
+      isOwnerDm && record.details.sessionApprovalEligible === true && record.details.destructive !== true,
     );
 
-    void driver.sendApprovalCard(targetChatId, {
-      attentionId: record.id,
-      title: toolLabel,
-      executorName,
-      sourceLabel: isGroup ? `${channel.name} (Group)` : channel.name,
-      summary: redactForChannel(channel.id, rawSummary),
-      ...(canRememberForSession
-        ? {
-            sessionApprovalEligible: true,
-            sessionScopeLabel: typeof record.details.sessionScopeLabel === 'string' ? record.details.sessionScopeLabel : undefined,
-          }
-        : {}),
-      expiresAt: record.expiresAt,
-    }).then((sent) => {
-      store.put<ApprovalCardBinding>(cardsTable, {
-        id: record.id,
+    void driver
+      .sendApprovalCard(targetChatId, {
         attentionId: record.id,
-        channelId: channel.id,
-        chatId: targetChatId,
-        messageId: sent.messageId,
-        runId: run.id,
-        groupOrigin: isGroup,
-      });
-    }).catch(() => {});
+        title: toolLabel,
+        executorName,
+        sourceLabel: isGroup ? `${channel.name} (Group)` : channel.name,
+        summary: redactForChannel(channel.id, rawSummary),
+        ...(canRememberForSession
+          ? {
+              sessionApprovalEligible: true,
+              sessionScopeLabel:
+                typeof record.details.sessionScopeLabel === 'string' ? record.details.sessionScopeLabel : undefined,
+            }
+          : {}),
+        expiresAt: record.expiresAt,
+      })
+      .then((sent) => {
+        store.put<ApprovalCardBinding>(cardsTable, {
+          id: record.id,
+          attentionId: record.id,
+          channelId: channel.id,
+          chatId: targetChatId,
+          messageId: sent.messageId,
+          runId: run.id,
+          groupOrigin: isGroup,
+        });
+      })
+      .catch(() => {});
   }
 
   /**
@@ -481,9 +517,11 @@ export function createChannels(
   };
 
   const handlers: Handlers = {
-    'channels.list': () => store.list<ChannelRecord>(table)
-      .sort((a, b) => b.updatedAt - a.updatedAt)
-      .map(publicView),
+    'channels.list': () =>
+      store
+        .list<ChannelRecord>(table)
+        .sort((a, b) => b.updatedAt - a.updatedAt)
+        .map(publicView),
 
     'channels.save': async (input) => {
       const existingId = optionalText(input.id ?? input.channelId, 'channelId', 200);
@@ -491,10 +529,11 @@ export function createChannels(
       const platform = (input.platform ?? previous?.platform) as ChannelPlatform;
       if (!SUPPORTED_PLATFORMS.has(platform)) throw new HostError('INVALID_FIELD', { field: 'platform' });
       const name = text(input.name, 'name', 120);
-      const enabled = input.enabled === undefined ? previous?.enabled ?? true : bool(input.enabled, 'enabled');
-      const defaultBotId = input.defaultBotId === ''
-        ? undefined
-        : optionalText(input.defaultBotId, 'defaultBotId', 200) ?? previous?.defaultBotId;
+      const enabled = input.enabled === undefined ? (previous?.enabled ?? true) : bool(input.enabled, 'enabled');
+      const defaultBotId =
+        input.defaultBotId === ''
+          ? undefined
+          : (optionalText(input.defaultBotId, 'defaultBotId', 200) ?? previous?.defaultBotId);
       if (defaultBotId) {
         const bot = store.get('bots', defaultBotId);
         if (!bot || bot.archived === true) throw new HostError('BOT_NOT_FOUND');
@@ -503,29 +542,41 @@ export function createChannels(
       if (groupPolicy !== 'mention_only' && groupPolicy !== 'disabled') {
         throw new HostError('INVALID_FIELD', { field: 'groupPolicy' });
       }
-      const feishuDomain = platform === 'feishu'
-        ? ((input.feishuDomain ?? previous?.feishuDomain ?? 'feishu') as FeishuDomainKind)
-        : undefined;
+      const feishuDomain =
+        platform === 'feishu'
+          ? ((input.feishuDomain ?? previous?.feishuDomain ?? 'feishu') as FeishuDomainKind)
+          : undefined;
       if (feishuDomain && feishuDomain !== 'feishu' && feishuDomain !== 'lark') {
         throw new HostError('INVALID_FIELD', { field: 'feishuDomain' });
       }
-      const ownerUserId = input.ownerUserId === ''
-        ? undefined
-        : optionalText(input.ownerUserId, 'ownerUserId', 200) ?? previous?.ownerUserId;
-      const ownerDmChatId = input.ownerDmChatId === ''
-        ? undefined
-        : optionalText(input.ownerDmChatId, 'ownerDmChatId', 200) ?? previous?.ownerDmChatId;
-      const allowedUsers = input.allowedUsers === undefined
-        ? (previous?.allowedUsers ?? [])
-        : parseStringList(input.allowedUsers, 'allowedUsers');
-      const groupBotOverrides = input.groupBotOverrides === undefined
-        ? (previous?.groupBotOverrides ?? {})
-        : parseGroupOverrides(input.groupBotOverrides);
-      const pushSchedules = input.pushSchedules === undefined ? (previous?.pushSchedules ?? true) : bool(input.pushSchedules, 'pushSchedules');
-      const pushScheduleApprovals = input.pushScheduleApprovals === undefined
-        ? (previous?.pushScheduleApprovals ?? false)
-        : bool(input.pushScheduleApprovals, 'pushScheduleApprovals');
-      const pushFollowUps = input.pushFollowUps === undefined ? (previous?.pushFollowUps ?? true) : bool(input.pushFollowUps, 'pushFollowUps');
+      const ownerUserId =
+        input.ownerUserId === ''
+          ? undefined
+          : (optionalText(input.ownerUserId, 'ownerUserId', 200) ?? previous?.ownerUserId);
+      const ownerDmChatId =
+        input.ownerDmChatId === ''
+          ? undefined
+          : (optionalText(input.ownerDmChatId, 'ownerDmChatId', 200) ?? previous?.ownerDmChatId);
+      const allowedUsers =
+        input.allowedUsers === undefined
+          ? (previous?.allowedUsers ?? [])
+          : parseStringList(input.allowedUsers, 'allowedUsers');
+      const groupBotOverrides =
+        input.groupBotOverrides === undefined
+          ? (previous?.groupBotOverrides ?? {})
+          : parseGroupOverrides(input.groupBotOverrides);
+      const pushSchedules =
+        input.pushSchedules === undefined
+          ? (previous?.pushSchedules ?? true)
+          : bool(input.pushSchedules, 'pushSchedules');
+      const pushScheduleApprovals =
+        input.pushScheduleApprovals === undefined
+          ? (previous?.pushScheduleApprovals ?? false)
+          : bool(input.pushScheduleApprovals, 'pushScheduleApprovals');
+      const pushFollowUps =
+        input.pushFollowUps === undefined
+          ? (previous?.pushFollowUps ?? true)
+          : bool(input.pushFollowUps, 'pushFollowUps');
 
       const replacingCredentials = Object.hasOwn(input, 'credentials') && input.credentials !== undefined;
       let secretRef = previous?.secretRef;
@@ -627,13 +678,15 @@ export function createChannels(
 
     'channels.clearOwner': (input) => {
       const channel = requested(input);
-      return publicView(store.put<ChannelRecord>(table, {
-        ...channel,
-        ownerUserId: undefined,
-        ownerDmChatId: undefined,
-        version: channel.version + 1,
-        updatedAt: Date.now(),
-      }));
+      return publicView(
+        store.put<ChannelRecord>(table, {
+          ...channel,
+          ownerUserId: undefined,
+          ownerDmChatId: undefined,
+          version: channel.version + 1,
+          updatedAt: Date.now(),
+        }),
+      );
     },
 
     'channels.delete': async (input) => {
@@ -666,7 +719,10 @@ export function createChannels(
         defaultBotId,
         groupPolicy,
         pushSchedules: input.pushSchedules === undefined ? true : bool(input.pushSchedules, 'pushSchedules'),
-        pushScheduleApprovals: input.pushScheduleApprovals === undefined ? false : bool(input.pushScheduleApprovals, 'pushScheduleApprovals'),
+        pushScheduleApprovals:
+          input.pushScheduleApprovals === undefined
+            ? false
+            : bool(input.pushScheduleApprovals, 'pushScheduleApprovals'),
         pushFollowUps: input.pushFollowUps === undefined ? true : bool(input.pushFollowUps, 'pushFollowUps'),
         domain,
       });
@@ -686,7 +742,7 @@ export function createChannels(
   const feishuQr = new FeishuQrRegistrationManager({
     commitCredentials: async (commit) => {
       const existing = commit.channelId ? store.get<ChannelRecord>(table, commit.channelId) : undefined;
-      const saved = await handlers['channels.save']({
+      const saved = (await handlers['channels.save']({
         ...(existing ? { id: existing.id, expectedVersion: existing.version } : {}),
         platform: 'feishu',
         name: commit.name,
@@ -702,7 +758,7 @@ export function createChannels(
           appId: commit.clientId,
           appSecret: commit.clientSecret,
         },
-      }) as { id: string };
+      })) as { id: string };
       return { id: saved.id };
     },
     rollbackChannel: async (channelId) => {
@@ -765,9 +821,10 @@ export function createChannels(
       if (!driver || ch.status !== 'connected') throw new HostError('CHANNEL_NOT_CONNECTED');
       const safeText = redactForChannel(ch.id, params.text);
       const sent = await driver.sendText(params.chatId, safeText);
-      const messageId = sent && typeof sent === 'object' && 'messageId' in sent && typeof sent.messageId === 'string'
-        ? sent.messageId
-        : undefined;
+      const messageId =
+        sent && typeof sent === 'object' && 'messageId' in sent && typeof sent.messageId === 'string'
+          ? sent.messageId
+          : undefined;
       store.put(deliveriesTable, {
         id: id(),
         channelId: ch.id,

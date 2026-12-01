@@ -12,20 +12,21 @@ import { createToolResultCache, READ_TOOL_RESULT_SPEC, TOOL_RESULT_OVERFLOW_BYTE
 import { executeWebFetch } from '../domains/web-fetch';
 import { createRuntime } from '../runtime/runs';
 import { openWorkspace } from '../storage/sqlite';
-import {
-  detectLocalChromiumBinary,
-  importSingleSiteCookies,
-  normalizeImportSite,
-  parseCookiePayload,
-} from './index';
+import { detectLocalChromiumBinary, importSingleSiteCookies, normalizeImportSite, parseCookiePayload } from './index';
 import { runSandboxedBrowserScript } from './script-runner';
 
 function createMemorySecrets(): DomainSecrets {
   const secretBox = new Map<string, string>();
   return {
-    async get(key) { return secretBox.get(key); },
-    async set(key, value) { secretBox.set(key, value); },
-    async remove(key) { secretBox.delete(key); },
+    async get(key) {
+      return secretBox.get(key);
+    },
+    async set(key, value) {
+      secretBox.set(key, value);
+    },
+    async remove(key) {
+      secretBox.delete(key);
+    },
   };
 }
 
@@ -239,7 +240,10 @@ test('attach_file attaches workspace deliverables to BOT messages & Flow results
       items: Array<{ role: string; attachments?: AttachmentMeta[] }>;
     };
     const assistantMsg = page.items.find((m) => m.role === 'assistant');
-    ok(assistantMsg?.attachments && assistantMsg.attachments.length === 1, 'Expected 1 safe attachment on assistant reply');
+    ok(
+      assistantMsg?.attachments && assistantMsg.attachments.length === 1,
+      'Expected 1 safe attachment on assistant reply',
+    );
     equal(assistantMsg.attachments[0]!.name, 'report.csv');
     equal(envErrCode, 'SENSITIVE_PATH_BLOCKED');
     equal(symErrCode, 'RESOURCE_OUT_OF_SCOPE');
@@ -354,9 +358,25 @@ test('Single-site Cookie import validates domains, refuses Google, filters CHIPS
 
   const nowSec = Math.floor(Date.now() / 1000);
   const jsonPayload = JSON.stringify([
-    { name: 'auth_token', value: 'SUPER_SECRET_COOKIE_VALUE_12345', domain: '.x.com', path: '/', secure: true, httpOnly: true, sameSite: 'None', expirationDate: nowSec + 3600 },
+    {
+      name: 'auth_token',
+      value: 'SUPER_SECRET_COOKIE_VALUE_12345',
+      domain: '.x.com',
+      path: '/',
+      secure: true,
+      httpOnly: true,
+      sameSite: 'None',
+      expirationDate: nowSec + 3600,
+    },
     { name: 'expired_tok', value: 'OLD', domain: '.x.com', path: '/', secure: true, expirationDate: nowSec - 60 },
-    { name: 'chips_tok', value: 'CHIPS', domain: '.x.com', path: '/', secure: true, partitionKey: { topLevelSite: 'https://x.com' } },
+    {
+      name: 'chips_tok',
+      value: 'CHIPS',
+      domain: '.x.com',
+      path: '/',
+      secure: true,
+      partitionKey: { topLevelSite: 'https://x.com' },
+    },
     { name: 'other_site', value: 'OTHER', domain: '.github.com', path: '/', secure: true },
   ]);
   const parsedJson = parseCookiePayload(jsonPayload);
@@ -469,12 +489,14 @@ test('Real Playwright P1 & P1.5 e2e through full Tools & F10 stack: upload, Vaul
 
     // Auto-approve F10 attention items generated during the run while inspecting their details.
     const approvalWatcher = setInterval(() => {
-      const pending = (runtime.handlers['attention.list']!({}) as Array<{
-        id: string;
-        version: number;
-        status: string;
-        details: Data;
-      }>).filter((item) => item.status === 'pending' || item.status === 'waiting');
+      const pending = (
+        runtime.handlers['attention.list']!({}) as Array<{
+          id: string;
+          version: number;
+          status: string;
+          details: Data;
+        }>
+      ).filter((item) => item.status === 'pending' || item.status === 'waiting');
       for (const item of pending) {
         approvalReasons.push(String(item.details.reason ?? item.details.type ?? 'unknown'));
         if (item.details.type === 'browser_handoff') {
@@ -508,25 +530,25 @@ test('Real Playwright P1 & P1.5 e2e through full Tools & F10 stack: upload, Vaul
 
         // 1. browser_upload (triggers F10 BROWSER_FILE_UPLOAD approval)
         await execution.callTool(attemptId, 'open-up', 'browser_open', { url: `${baseUrl}/upload` });
-        uploadRes = await execution.callTool(attemptId, 'do-up', 'tool_call', {
+        uploadRes = (await execution.callTool(attemptId, 'do-up', 'tool_call', {
           name: 'browser_upload',
           arguments: { selector: '#file-in', paths: ['brief.txt'] },
-        }) as Data;
-        const readUp = await execution.callTool(attemptId, 'read-up', 'tool_call', {
+        })) as Data;
+        const readUp = (await execution.callTool(attemptId, 'read-up', 'tool_call', {
           name: 'browser_read',
           arguments: {},
-        }) as Data;
+        })) as Data;
         afterUploadText = String(readUp.content ?? '');
 
         // 2. browser_export_pdf (stages deliverable PDF onto assistant message!)
         await execution.callTool(attemptId, 'open-rep', 'browser_open', { url: `${baseUrl}/report` });
-        pdfRes = await execution.callTool(attemptId, 'do-pdf', 'tool_call', {
+        pdfRes = (await execution.callTool(attemptId, 'do-pdf', 'tool_call', {
           name: 'browser_export_pdf',
           arguments: { fileName: 'quarterly-report.pdf', format: 'A4' },
-        }) as Data;
+        })) as Data;
 
         // 3. browser_run_script (multi-step success + sensitive Delete button blocked!)
-        scriptRes = await execution.callTool(attemptId, 'do-script', 'tool_call', {
+        scriptRes = (await execution.callTool(attemptId, 'do-script', 'tool_call', {
           name: 'browser_run_script',
           arguments: {
             script: `
@@ -535,7 +557,7 @@ test('Real Playwright P1 & P1.5 e2e through full Tools & F10 stack: upload, Vaul
               return { content: txt.content };
             `,
           },
-        }) as Data;
+        })) as Data;
 
         try {
           await execution.callTool(attemptId, 'do-script-del', 'tool_call', {
@@ -548,14 +570,14 @@ test('Real Playwright P1 & P1.5 e2e through full Tools & F10 stack: upload, Vaul
 
         // 4. browser_fill_secret (triggers L3 VAULT_SECRET_FILL approval, zero plaintext, activates SecretTaintTracker!)
         await execution.callTool(attemptId, 'open-sec', 'browser_open', { url: `${baseUrl}/secret` });
-        fillRes = await execution.callTool(attemptId, 'do-fill', 'tool_call', {
+        fillRes = (await execution.callTool(attemptId, 'do-fill', 'tool_call', {
           name: 'browser_fill_secret',
           arguments: { selector: '#pwd', vaultName: 'demo_api_password' },
-        }) as Data;
-        const readSec = await execution.callTool(attemptId, 'read-sec', 'tool_call', {
+        })) as Data;
+        const readSec = (await execution.callTool(attemptId, 'read-sec', 'tool_call', {
           name: 'browser_read',
           arguments: {},
-        }) as Data;
+        })) as Data;
         secretLenText = String(readSec.content ?? '');
 
         try {
@@ -576,10 +598,10 @@ test('Real Playwright P1 & P1.5 e2e through full Tools & F10 stack: upload, Vaul
         }
 
         // 5. Interactive browser_handoff wait-and-resume via F10 approval!
-        handoffRes = await execution.callTool(attemptId, 'do-handoff', 'tool_call', {
+        handoffRes = (await execution.callTool(attemptId, 'do-handoff', 'tool_call', {
           name: 'browser_handoff',
           arguments: { reason: 'captcha', note: 'Complete check and click Continue.' },
-        }) as Data;
+        })) as Data;
 
         return { text: 'All P1 & P1.5 browser tasks completed.' };
       },
@@ -614,7 +636,10 @@ test('Real Playwright P1 & P1.5 e2e through full Tools & F10 stack: upload, Vaul
       items: Array<{ role: string; attachments?: AttachmentMeta[] }>;
     };
     const assistantMsg = page.items.find((m) => m.role === 'assistant');
-    ok(assistantMsg?.attachments?.some((a) => a.name === 'quarterly-report.pdf'), 'Exported PDF should attach to assistant reply');
+    ok(
+      assistantMsg?.attachments?.some((a) => a.name === 'quarterly-report.pdf'),
+      'Exported PDF should attach to assistant reply',
+    );
 
     match(String((scriptRes.result as Data).content), /updated/);
     equal(scriptDeleteBlocked, 'BROWSER_SCRIPT_SENSITIVE_ACTION_BLOCKED');

@@ -137,11 +137,12 @@ export function WorkspaceFilesPanel(props: {
     if (!file || !file.writable || props.archived) return;
     setSavedFlag(false);
     void saveAction.execute(
-      () => invoke('workspace.writeFile', {
-        botId: props.botId,
-        path: file.path,
-        content: draft(),
-      }),
+      () =>
+        invoke('workspace.writeFile', {
+          botId: props.botId,
+          path: file.path,
+          content: draft(),
+        }),
       () => {
         setOpened({ ...file, text: draft(), bytes: new TextEncoder().encode(draft()).byteLength });
         setSavedFlag(true);
@@ -172,26 +173,32 @@ export function WorkspaceFilesPanel(props: {
       <ErrorNotice error={tree.error() ?? openError()} showCode={false} onRetry={tree.refresh} />
       <Show
         when={(tree.data()?.items.length ?? 0) > 0}
-        fallback={<Show when={!tree.loading()}><Empty icon="folder" compact label={tr('No files in workspace', '工作区暂无文件')} /></Show>}
+        fallback={
+          <Show when={!tree.loading()}>
+            <Empty icon="folder" compact label={tr('No files in workspace', '工作区暂无文件')} />
+          </Show>
+        }
       >
         <ul class="workspace-tree-list">
-          <For each={tree.data()?.items}>{(item) => (
-            <li>
-              <button
-                type="button"
-                class={`workspace-tree-row ${item.kind === 'directory' ? 'is-dir' : ''}`}
-                style={{ 'padding-left': `${8 + (item.depth ?? 0) * 14}px` }}
-                disabled={item.kind === 'directory'}
-                onClick={() => void openFile(item)}
-              >
-                <Icon name={item.kind === 'directory' ? 'folder' : 'file'} />
-                <span class="workspace-tree-name">{item.name}</span>
-                <Show when={item.kind === 'file'}>
-                  <span class="workspace-tree-size muted">{formatFileSize(item.size)}</span>
-                </Show>
-              </button>
-            </li>
-          )}</For>
+          <For each={tree.data()?.items}>
+            {(item) => (
+              <li>
+                <button
+                  type="button"
+                  class={`workspace-tree-row ${item.kind === 'directory' ? 'is-dir' : ''}`}
+                  style={{ 'padding-left': `${8 + (item.depth ?? 0) * 14}px` }}
+                  disabled={item.kind === 'directory'}
+                  onClick={() => void openFile(item)}
+                >
+                  <Icon name={item.kind === 'directory' ? 'folder' : 'file'} />
+                  <span class="workspace-tree-name">{item.name}</span>
+                  <Show when={item.kind === 'file'}>
+                    <span class="workspace-tree-size muted">{formatFileSize(item.size)}</span>
+                  </Show>
+                </button>
+              </li>
+            )}
+          </For>
         </ul>
       </Show>
 
@@ -212,60 +219,66 @@ export function WorkspaceFilesPanel(props: {
             fallback={<p class="muted worktree-empty">{tr('No active session worktrees', '暂无隔离工作树')}</p>}
           >
             <ul class="worktree-list">
-              <For each={worktrees.data() ?? []}>{(item) => (
-                <li class="worktree-row">
-                  <span class="worktree-branch" title={item.path}>
-                    {item.branch ?? item.path}
-                    <Show when={item.dirtyCount > 0}>
-                      <span class="muted"> · {item.dirtyCount}*</span>
-                    </Show>
-                  </span>
-                  <button
-                    type="button"
-                    class="text-link"
-                    disabled={wtBusy()}
-                    onClick={() => void removeWorktree(item)}
-                  >
-                    {tr('Remove', '移除')}
-                  </button>
-                </li>
-              )}</For>
+              <For each={worktrees.data() ?? []}>
+                {(item) => (
+                  <li class="worktree-row">
+                    <span class="worktree-branch" title={item.path}>
+                      {item.branch ?? item.path}
+                      <Show when={item.dirtyCount > 0}>
+                        <span class="muted"> · {item.dirtyCount}*</span>
+                      </Show>
+                    </span>
+                    <button
+                      type="button"
+                      class="text-link"
+                      disabled={wtBusy()}
+                      onClick={() => void removeWorktree(item)}
+                    >
+                      {tr('Remove', '移除')}
+                    </button>
+                  </li>
+                )}
+              </For>
             </ul>
           </Show>
         </div>
       </Show>
 
-      <Show when={opened()} keyed>{(file) => (
-        <Modal title={file.displayPath} onClose={() => setOpened(undefined)}>
-          <div class="workspace-editor-meta">
-            <span class="status-chip">{file.writable && !props.archived ? tr('Editable', '可编辑') : tr('Read-only', '只读')}</span>
-            <span class="muted">{formatFileSize(file.bytes)}</span>
-            <Show when={savedFlag()}>
-              <span class="status-chip passed">{tr('Saved', '已保存')}</span>
-            </Show>
-          </div>
-          <ErrorNotice error={saveAction.error()} showCode={false} />
-          <textarea
-            class="workspace-light-editor"
-            rows={18}
-            spellcheck={false}
-            readonly={!file.writable || props.archived}
-            value={draft()}
-            onInput={(e) => {
-              setDraft(e.currentTarget.value);
-              setSavedFlag(false);
-            }}
-          />
-          <div class="dialog-footer-actions">
-            <Action onClick={() => setOpened(undefined)}>{t('close')}</Action>
-            <Show when={file.writable && !props.archived}>
-              <Action primary disabled={saveAction.pending() || draft() === file.text} onClick={saveOpenedFile}>
-                {saveAction.pending() ? tr('Saving…', '保存中…') : t('save')}
-              </Action>
-            </Show>
-          </div>
-        </Modal>
-      )}</Show>
+      <Show when={opened()} keyed>
+        {(file) => (
+          <Modal title={file.displayPath} onClose={() => setOpened(undefined)}>
+            <div class="workspace-editor-meta">
+              <span class="status-chip">
+                {file.writable && !props.archived ? tr('Editable', '可编辑') : tr('Read-only', '只读')}
+              </span>
+              <span class="muted">{formatFileSize(file.bytes)}</span>
+              <Show when={savedFlag()}>
+                <span class="status-chip passed">{tr('Saved', '已保存')}</span>
+              </Show>
+            </div>
+            <ErrorNotice error={saveAction.error()} showCode={false} />
+            <textarea
+              class="workspace-light-editor"
+              rows={18}
+              spellcheck={false}
+              readonly={!file.writable || props.archived}
+              value={draft()}
+              onInput={(e) => {
+                setDraft(e.currentTarget.value);
+                setSavedFlag(false);
+              }}
+            />
+            <div class="dialog-footer-actions">
+              <Action onClick={() => setOpened(undefined)}>{t('close')}</Action>
+              <Show when={file.writable && !props.archived}>
+                <Action primary disabled={saveAction.pending() || draft() === file.text} onClick={saveOpenedFile}>
+                  {saveAction.pending() ? tr('Saving…', '保存中…') : t('save')}
+                </Action>
+              </Show>
+            </div>
+          </Modal>
+        )}
+      </Show>
     </section>
   );
 }

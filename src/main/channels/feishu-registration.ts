@@ -45,14 +45,16 @@ function registrationEndpoint(domain: FeishuDomainKind): string {
 }
 
 function parseBrand(payload: Record<string, unknown>, fallback: FeishuDomainKind): FeishuDomainKind {
-  const userInfo = payload.user_info && typeof payload.user_info === 'object'
-    ? payload.user_info as Record<string, unknown>
-    : undefined;
-  const raw = typeof userInfo?.tenant_brand === 'string'
-    ? userInfo.tenant_brand.toLowerCase()
-    : typeof payload.tenant_brand === 'string'
-      ? payload.tenant_brand.toLowerCase()
-      : '';
+  const userInfo =
+    payload.user_info && typeof payload.user_info === 'object'
+      ? (payload.user_info as Record<string, unknown>)
+      : undefined;
+  const raw =
+    typeof userInfo?.tenant_brand === 'string'
+      ? userInfo.tenant_brand.toLowerCase()
+      : typeof payload.tenant_brand === 'string'
+        ? payload.tenant_brand.toLowerCase()
+        : '';
   if (raw === 'lark') return 'lark';
   if (raw === 'feishu') return 'feishu';
   return fallback;
@@ -87,39 +89,52 @@ async function postForm(
 /**
  * Initiates Feishu / Lark PersonalAgent device-code app registration (no public server required).
  */
-export async function beginFeishuQrRegistration(options: {
-  domain?: FeishuDomainKind;
-  fetchImpl?: FeishuRegistrationFetch;
-  now?: () => number;
-  signal?: AbortSignal;
-} = {}): Promise<FeishuQrBeginResult> {
+export async function beginFeishuQrRegistration(
+  options: {
+    domain?: FeishuDomainKind;
+    fetchImpl?: FeishuRegistrationFetch;
+    now?: () => number;
+    signal?: AbortSignal;
+  } = {},
+): Promise<FeishuQrBeginResult> {
   const fetchImpl = options.fetchImpl ?? (globalThis.fetch as unknown as FeishuRegistrationFetch);
   const now = options.now ?? Date.now;
   const domain: FeishuDomainKind = options.domain === 'lark' ? 'lark' : 'feishu';
-  const payload = await postForm(fetchImpl, registrationEndpoint(domain), {
-    action: 'begin',
-    archetype: 'PersonalAgent',
-    auth_method: 'client_secret',
-    request_user_info: 'open_id tenant_brand',
-  }, options.signal);
+  const payload = await postForm(
+    fetchImpl,
+    registrationEndpoint(domain),
+    {
+      action: 'begin',
+      archetype: 'PersonalAgent',
+      auth_method: 'client_secret',
+      request_user_info: 'open_id tenant_brand',
+    },
+    options.signal,
+  );
 
   const deviceCode = typeof payload.device_code === 'string' ? payload.device_code.trim() : '';
   const userCode = typeof payload.user_code === 'string' ? payload.user_code.trim() : '';
   if (!deviceCode || !userCode) {
     throw new HostError('FEISHU_QR_REGISTER_FAILED', {
-      reason: typeof payload.error_description === 'string' ? payload.error_description : String(payload.error ?? 'missing_device_code'),
+      reason:
+        typeof payload.error_description === 'string'
+          ? payload.error_description
+          : String(payload.error ?? 'missing_device_code'),
     });
   }
 
-  const expiresIn = typeof payload.expires_in === 'number' && payload.expires_in > 0
-    ? Math.floor(payload.expires_in)
-    : DEFAULT_EXPIRES_IN_SECONDS;
-  const intervalSeconds = typeof payload.interval === 'number' && payload.interval > 0
-    ? Math.min(MAX_POLL_INTERVAL_SECONDS, Math.floor(payload.interval))
-    : DEFAULT_POLL_INTERVAL_SECONDS;
-  const verificationUrl = typeof payload.verification_uri_complete === 'string' && payload.verification_uri_complete.startsWith('https://')
-    ? payload.verification_uri_complete
-    : buildFeishuVerificationUrl(domain, userCode);
+  const expiresIn =
+    typeof payload.expires_in === 'number' && payload.expires_in > 0
+      ? Math.floor(payload.expires_in)
+      : DEFAULT_EXPIRES_IN_SECONDS;
+  const intervalSeconds =
+    typeof payload.interval === 'number' && payload.interval > 0
+      ? Math.min(MAX_POLL_INTERVAL_SECONDS, Math.floor(payload.interval))
+      : DEFAULT_POLL_INTERVAL_SECONDS;
+  const verificationUrl =
+    typeof payload.verification_uri_complete === 'string' && payload.verification_uri_complete.startsWith('https://')
+      ? payload.verification_uri_complete
+      : buildFeishuVerificationUrl(domain, userCode);
   const qrDataUrl = await QRCode.toDataURL(verificationUrl, {
     width: 240,
     margin: 2,
@@ -149,22 +164,27 @@ export async function pollFeishuQrRegistration(options: {
   signal?: AbortSignal;
 }): Promise<FeishuQrPollResult> {
   const fetchImpl = options.fetchImpl ?? (globalThis.fetch as unknown as FeishuRegistrationFetch);
-  const payload = await postForm(fetchImpl, registrationEndpoint(options.domain), {
-    action: 'poll',
-    device_code: options.deviceCode,
-  }, options.signal);
+  const payload = await postForm(
+    fetchImpl,
+    registrationEndpoint(options.domain),
+    {
+      action: 'poll',
+      device_code: options.deviceCode,
+    },
+    options.signal,
+  );
 
   const nextDomain = parseBrand(payload, options.domain);
   const switchedDomain = nextDomain !== options.domain;
   const clientId = typeof payload.client_id === 'string' ? payload.client_id.trim() : '';
   const clientSecret = typeof payload.client_secret === 'string' ? payload.client_secret.trim() : '';
   if (clientId && clientSecret) {
-    const userInfo = payload.user_info && typeof payload.user_info === 'object'
-      ? payload.user_info as Record<string, unknown>
-      : undefined;
-    const ownerOpenId = typeof userInfo?.open_id === 'string' && userInfo.open_id.trim()
-      ? userInfo.open_id.trim()
-      : undefined;
+    const userInfo =
+      payload.user_info && typeof payload.user_info === 'object'
+        ? (payload.user_info as Record<string, unknown>)
+        : undefined;
+    const ownerOpenId =
+      typeof userInfo?.open_id === 'string' && userInfo.open_id.trim() ? userInfo.open_id.trim() : undefined;
     return {
       status: 'approved',
       clientId,
@@ -180,7 +200,10 @@ export async function pollFeishuQrRegistration(options: {
   if (errCode === 'slow_down') {
     return {
       status: 'pending',
-      intervalSeconds: Math.min(MAX_POLL_INTERVAL_SECONDS, Math.max(options.intervalSeconds, DEFAULT_POLL_INTERVAL_SECONDS) + 5),
+      intervalSeconds: Math.min(
+        MAX_POLL_INTERVAL_SECONDS,
+        Math.max(options.intervalSeconds, DEFAULT_POLL_INTERVAL_SECONDS) + 5,
+      ),
       domain: nextDomain,
       switchedDomain,
     };
@@ -340,9 +363,12 @@ export class FeishuQrRegistrationManager {
   private schedulePoll(runId: number, delayMs: number) {
     const current = this.active;
     if (!current || current.runId !== runId || current.status !== 'pending') return;
-    current.timer = setTimeout(() => {
-      void this.pollOnce(runId);
-    }, Math.max(250, delayMs));
+    current.timer = setTimeout(
+      () => {
+        void this.pollOnce(runId);
+      },
+      Math.max(250, delayMs),
+    );
   }
 
   /**

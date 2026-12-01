@@ -1,10 +1,6 @@
 import { clipboard, dialog, powerSaveBlocker, screen, shell, systemPreferences } from 'electron';
 import type { HostChangeDetail } from '../../shared/host';
-import {
-  createCoreHost,
-  type CoreHostAdapters,
-  type CoreHostPlatformHooks,
-} from '../core/host';
+import { createCoreHost, type CoreHostAdapters, type CoreHostPlatformHooks } from '../core/host';
 import type { MacPermissionsSnapshot } from '../integrations/computer-use';
 import { fetchRuntimeAsset } from '../models/runtimes/electron-download';
 import { electronSecretBackend } from './secrets';

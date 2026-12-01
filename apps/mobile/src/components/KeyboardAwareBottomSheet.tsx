@@ -63,10 +63,7 @@ export function useKeyboardHeight(enabled = true): number {
             Keyboard.addListener('keyboardWillChangeFrame', handleShow),
             Keyboard.addListener('keyboardWillHide', handleHide),
           ]
-        : [
-            Keyboard.addListener('keyboardDidShow', handleShow),
-            Keyboard.addListener('keyboardDidHide', handleHide),
-          ];
+        : [Keyboard.addListener('keyboardDidShow', handleShow), Keyboard.addListener('keyboardDidHide', handleHide)];
 
     return () => {
       for (const sub of subs) sub.remove();
@@ -95,12 +92,7 @@ function KeyboardAwareBottomSheetContent(props: {
   const maxHeight = Math.min(availableHeight, ratioCap);
 
   return (
-    <Modal
-      visible
-      transparent
-      animationType="fade"
-      onRequestClose={props.onClose}
-    >
+    <Modal visible transparent animationType="fade" onRequestClose={props.onClose}>
       {/* Keep the scrim Pressable as a sibling behind a box-none sheet host so scrollable
           lists and interactive rows inside the sheet never sit inside nested Pressables. */}
       <View style={styles.modalRoot}>

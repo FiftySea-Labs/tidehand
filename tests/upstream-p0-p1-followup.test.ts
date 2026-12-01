@@ -16,10 +16,7 @@ import { buildSandboxedArtifactDocument, stripResourceHints } from '../src/main/
 import { isExternalRemoteImageUrl, extractRemoteImageHost } from '../src/shared/remote-content-gate';
 import { createMemory } from '../src/main/domains/memory';
 import { createReviews } from '../src/main/domains/memory-reviews';
-import {
-  buildFeishuVerificationUrl,
-  FeishuQrRegistrationManager,
-} from '../src/main/channels/feishu-registration';
+import { buildFeishuVerificationUrl, FeishuQrRegistrationManager } from '../src/main/channels/feishu-registration';
 import { computeHandoffCharBudget } from '../src/main/models/dispatch';
 import {
   clearCandidateFailure,
@@ -72,7 +69,12 @@ test('P0-1: SQLite retention pruner prunes old terminal run_events while preserv
     assert.equal(store.search('messages', 'b1', 'needle phrase').length, 1);
 
     // 2. Active run + 3 old terminal runs with minRunsPerExecutor = 2 -> only oldest 1 pruned.
-    store.put('runs', { id: 'r_active', status: 'running', request: { executor: { kind: 'bot', id: 'b1' } }, createdAt: oldTs });
+    store.put('runs', {
+      id: 'r_active',
+      status: 'running',
+      request: { executor: { kind: 'bot', id: 'b1' } },
+      createdAt: oldTs,
+    });
     store.append({ runId: 'r_active', seq: 1, type: 'delta', payload: { text: 'alive' } });
 
     for (let i = 1; i <= 3; i++) {
@@ -110,10 +112,14 @@ test('P0-2: Background browser focus emulation is on-demand, cached per page, no
   } as unknown as import('playwright-core').Page;
 
   const ok1 = await ensureBackgroundFocusEmulation(fakePage, emulated, async () => ({
-    send: async (method, params) => { calls.push({ method, params }); },
+    send: async (method, params) => {
+      calls.push({ method, params });
+    },
   }));
   const ok2 = await ensureBackgroundFocusEmulation(fakePage, emulated, async () => ({
-    send: async (method, params) => { calls.push({ method, params }); },
+    send: async (method, params) => {
+      calls.push({ method, params });
+    },
   }));
   assert.equal(ok1, true);
   assert.equal(ok2, true);
@@ -122,12 +128,18 @@ test('P0-2: Background browser focus emulation is on-demand, cached per page, no
 
   assert.equal(normalizeBrowserKey('f12'), 'F12');
   assert.equal(normalizeBrowserKey('ctrl+shift+insert'), 'Control+Shift+Insert');
-  const diag = describeBrowserActionError('click', new Error('locator.click: Timeout 15000ms exceeded. waiting for locator("#submit")'));
+  const diag = describeBrowserActionError(
+    'click',
+    new Error('locator.click: Timeout 15000ms exceeded. waiting for locator("#submit")'),
+  );
   assert.match(diag, /browser_snapshot/);
 
-  const pos = await waitTwoAnimationFrames({
-    evaluate: async () => ({ scrollX: 12, scrollY: 480 }),
-  } as unknown as import('playwright-core').Page, 200);
+  const pos = await waitTwoAnimationFrames(
+    {
+      evaluate: async () => ({ scrollX: 12, scrollY: 480 }),
+    } as unknown as import('playwright-core').Page,
+    200,
+  );
   assert.deepEqual(pos, { scrollX: 12, scrollY: 480 });
 });
 
@@ -138,7 +150,8 @@ test('P0-3: Remote chat image gate blocks http(s), allows data/blob, and strips 
   assert.equal(isExternalRemoteImageUrl('blob:https://local/123'), false);
   assert.equal(extractRemoteImageHost('https://cdn.example.org/img/a.png'), 'cdn.example.org');
 
-  const dirtyHtml = '<link rel="dns-prefetch" href="//evil.example"><link rel="preconnect" href="https://evil.example"><p>Hello</p>';
+  const dirtyHtml =
+    '<link rel="dns-prefetch" href="//evil.example"><link rel="preconnect" href="https://evil.example"><p>Hello</p>';
   assert.equal(stripResourceHints(dirtyHtml), '<p>Hello</p>');
   const doc = buildSandboxedArtifactDocument(dirtyHtml);
   assert.match(doc, /x-dns-prefetch-control/);
@@ -148,8 +161,14 @@ test('P0-3: Remote chat image gate blocks http(s), allows data/blob, and strips 
 });
 
 test('P0-4: Feishu QR registration handles brand switch to Lark, keeps clientSecret host-side, and respects cancel', async () => {
-  assert.equal(buildFeishuVerificationUrl('feishu', 'ABCD'), 'https://open.feishu.cn/page/cli?user_code=ABCD&from=tidehand');
-  assert.equal(buildFeishuVerificationUrl('lark', 'ABCD'), 'https://open.larksuite.com/page/cli?user_code=ABCD&from=tidehand');
+  assert.equal(
+    buildFeishuVerificationUrl('feishu', 'ABCD'),
+    'https://open.feishu.cn/page/cli?user_code=ABCD&from=tidehand',
+  );
+  assert.equal(
+    buildFeishuVerificationUrl('lark', 'ABCD'),
+    'https://open.larksuite.com/page/cli?user_code=ABCD&from=tidehand',
+  );
 
   const seenUrls: string[] = [];
   let pollStep = 0;
@@ -256,7 +275,10 @@ test('P0-6: Local ASR pause-based segmentation splits at quiet pause and joins C
   const cutSec = slices[0]!.endSample / sr;
   assert.ok(cutSec >= 21.9 && cutSec <= 22.7, `expected cut near 22.3s pause, got ${cutSec}s`);
 
-  assert.equal(joinDecodedPieces(['今天讨论了', 'TideHand', 'routing', '升级方案']), '今天讨论了TideHand routing升级方案');
+  assert.equal(
+    joinDecodedPieces(['今天讨论了', 'TideHand', 'routing', '升级方案']),
+    '今天讨论了TideHand routing升级方案',
+  );
 });
 
 test('P1-1: Memory review deterministic zero-LLM backlog gate skips below threshold and queues urgent bots up to cap', () => {
@@ -266,10 +288,26 @@ test('P1-1: Memory review deterministic zero-LLM backlog gate skips below thresh
     store.put('bots', { id: 'b1', name: 'Bot 1', archived: false });
     store.put('bot_sessions', { id: 's1', botId: 'b1', archived: false, ownerPrincipalId: 'owner' });
 
-    const msgs: Array<{ id: string; role: string; text: string; completedSeq?: number; userMessageId?: string; createdAt: number; sessionId: string }> = [];
+    const msgs: Array<{
+      id: string;
+      role: string;
+      text: string;
+      completedSeq?: number;
+      userMessageId?: string;
+      createdAt: number;
+      sessionId: string;
+    }> = [];
     for (let i = 1; i <= 5; i++) {
       msgs.push({ id: `u${i}`, role: 'user', text: `msg ${i}`, createdAt: i * 10, sessionId: 's1' });
-      msgs.push({ id: `a${i}`, role: 'assistant', text: `reply ${i}`, userMessageId: `u${i}`, completedSeq: i, createdAt: i * 10 + 1, sessionId: 's1' });
+      msgs.push({
+        id: `a${i}`,
+        role: 'assistant',
+        text: `reply ${i}`,
+        userMessageId: `u${i}`,
+        completedSeq: i,
+        createdAt: i * 10 + 1,
+        sessionId: 's1',
+      });
     }
 
     const fakeBots = {
@@ -316,7 +354,10 @@ test('P1-1: Memory review deterministic zero-LLM backlog gate skips below thresh
 
     reviews.tick(now);
     assert.equal(startedRuns.length, 0);
-    const history = reviews.handlers['memory.reviewHistory']({ botId: 'b1' }) as Array<{ status: string; skipReason?: string }>;
+    const history = reviews.handlers['memory.reviewHistory']({ botId: 'b1' }) as Array<{
+      status: string;
+      skipReason?: string;
+    }>;
     assert.equal(history[0]?.status, 'skipped');
     assert.equal(history[0]?.skipReason, 'no_backlog');
 
@@ -340,7 +381,11 @@ test('P1-2: PlanContinuationTracker auto-continues on premature stops, halts on 
   const c1 = tracker.evaluate({ answerText: 'Step 1 done. Shall I continue?', worked: true, openPlanSteps: 3 });
   assert.equal(c1.action, 'continue');
 
-  const safeStop = tracker.evaluate({ answerText: '请确认是否删除旧数据并推送到线上？', worked: true, openPlanSteps: 2 });
+  const safeStop = tracker.evaluate({
+    answerText: '请确认是否删除旧数据并推送到线上？',
+    worked: true,
+    openPlanSteps: 2,
+  });
   assert.equal(safeStop.action, 'stop');
   assert.equal(safeStop.reason, 'user_confirmation_required');
 
@@ -392,7 +437,10 @@ test('P1-3: AcpDirectoryGuard blocks symlink escape, detects TOCTOU revocation r
     // 90m warm policy & <=60m schedule exemption.
     assert.equal(shouldKeepAcpRuntimeWarm({ idleMs: 45 * 60_000 }), true);
     assert.equal(shouldKeepAcpRuntimeWarm({ idleMs: 95 * 60_000 }), false);
-    assert.equal(shouldKeepAcpRuntimeWarm({ idleMs: 120 * 60_000, shortestActiveScheduleIntervalMs: 30 * 60_000 }), true);
+    assert.equal(
+      shouldKeepAcpRuntimeWarm({ idleMs: 120 * 60_000, shortestActiveScheduleIntervalMs: 30 * 60_000 }),
+      true,
+    );
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -410,8 +458,12 @@ test('P1-4: Image dimensions header parser, dual-file workspace cache, O(1) proj
   const mem = new Map<string, string>();
   const kv: KeyValueStorage = {
     getItem: (k) => mem.get(k) ?? null,
-    setItem: (k, v) => { mem.set(k, v); },
-    removeItem: (k) => { mem.delete(k); },
+    setItem: (k, v) => {
+      mem.set(k, v);
+    },
+    removeItem: (k) => {
+      mem.delete(k);
+    },
   };
   const cache = new WorkspaceFrameCache(kv, () => 1_000_000);
   await cache.saveSkeleton('host-1', { bots: [{ id: 'b1', name: 'Helper' }], flows: [] });
@@ -455,22 +507,37 @@ test('P1-4: Image dimensions header parser, dual-file workspace cache, O(1) proj
   assert.equal(mq.consumeWhenIdle(false), 'gpt-5');
 
   assert.equal(resolveAutoDictationLanguage(['zh_CN', 'en-US'], ['en-US', 'zh-CN']), 'zh-CN');
-  assert.equal(shouldResumeAndroidDictation({ platform: 'android', userStopped: false, hasFatalError: false, silentTooLong: false }), true);
-  assert.equal(shouldResumeAndroidDictation({ platform: 'ios', userStopped: false, hasFatalError: false, silentTooLong: false }), false);
+  assert.equal(
+    shouldResumeAndroidDictation({
+      platform: 'android',
+      userStopped: false,
+      hasFatalError: false,
+      silentTooLong: false,
+    }),
+    true,
+  );
+  assert.equal(
+    shouldResumeAndroidDictation({ platform: 'ios', userStopped: false, hasFatalError: false, silentTooLong: false }),
+    false,
+  );
 
   const abortedSend = await settleAndSendDictation({
     draftText: 'keep me',
     stopAndFinalize: async () => ({ ok: false, reason: 'error' }),
-    onSend: () => { throw new Error('must not send'); },
+    onSend: () => {
+      throw new Error('must not send');
+    },
   });
   assert.equal(abortedSend.sent, false);
   assert.equal(abortedSend.text, 'keep me');
 
   let leaseReleased = false;
-  const leased = await runWithBoundedBackgroundLease(
-    async () => 42,
-    { maxMs: 1000, acquireNativeLease: () => () => { leaseReleased = true; } },
-  );
+  const leased = await runWithBoundedBackgroundLease(async () => 42, {
+    maxMs: 1000,
+    acquireNativeLease: () => () => {
+      leaseReleased = true;
+    },
+  });
   assert.equal(leased, 42);
   assert.equal(leaseReleased, true);
 });
@@ -495,7 +562,11 @@ test('P1-5: Zero-token branch sync preflights conflicts without mutation, fast-f
     assert.equal(pre.canCleanMerge, true);
     assert.equal(pre.behind, 1);
 
-    const synced = syncBranchZeroToken(repo, { localBranch: 'main', targetRef: 'refs/heads/feat', strategy: 'fast_forward' });
+    const synced = syncBranchZeroToken(repo, {
+      localBranch: 'main',
+      targetRef: 'refs/heads/feat',
+      strategy: 'fast_forward',
+    });
     assert.equal(synced.strategy, 'fast_forward');
     assert.notEqual(synced.previousHead, synced.newHead);
 
@@ -519,17 +590,31 @@ test('P1-6: RemoteRevisionGate, REMOTE_RESULT_UNKNOWN boundary, jittered backoff
   assert.equal(gate.shouldAccept('bot:b1', 5), true);
 
   await assert.rejects(
-    () => invokeRemoteMutationSafe(
-      { invoke: async () => { throw new RemoteProtocolError('TRANSPORT_CLOSED'); } } as unknown as import('../packages/remote-protocol/src/index').RemoteRpcClient,
-      'bots.sendMessage',
-      { text: 'hi' },
-    ),
+    () =>
+      invokeRemoteMutationSafe(
+        {
+          invoke: async () => {
+            throw new RemoteProtocolError('TRANSPORT_CLOSED');
+          },
+        } as unknown as import('../packages/remote-protocol/src/index').RemoteRpcClient,
+        'bots.sendMessage',
+        { text: 'hi' },
+      ),
     (err: unknown) => err instanceof RemoteProtocolError && err.code === REMOTE_RESULT_UNKNOWN_CODE,
   );
 
-  assert.equal(computeJitteredBackoffMs(1000, 0, 30_000, () => 0), 800);
-  assert.equal(computeJitteredBackoffMs(1000, 0, 30_000, () => 1), 1200);
-  assert.equal(computeJitteredBackoffMs(1000, 2, 30_000, () => 0.5), 4000);
+  assert.equal(
+    computeJitteredBackoffMs(1000, 0, 30_000, () => 0),
+    800,
+  );
+  assert.equal(
+    computeJitteredBackoffMs(1000, 0, 30_000, () => 1),
+    1200,
+  );
+  assert.equal(
+    computeJitteredBackoffMs(1000, 2, 30_000, () => 0.5),
+    4000,
+  );
 
   const now = 1_000_000;
   assert.equal(computeQuotaPaceRemainingPercent(now + 150 * 60_000, 300, now), 50);

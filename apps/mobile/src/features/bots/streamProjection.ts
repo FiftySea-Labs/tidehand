@@ -266,7 +266,10 @@ export async function runWithBoundedBackgroundLease<T>(
     acquireNativeLease?: (durationMs: number) => Promise<() => void> | (() => void);
   },
 ): Promise<T> {
-  const maxMs = Math.min(ANDROID_BACKGROUND_LEASE_MAX_MS, Math.max(500, options?.maxMs ?? ANDROID_BACKGROUND_LEASE_MAX_MS));
+  const maxMs = Math.min(
+    ANDROID_BACKGROUND_LEASE_MAX_MS,
+    Math.max(500, options?.maxMs ?? ANDROID_BACKGROUND_LEASE_MAX_MS),
+  );
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), maxMs);
   let releaseNative: (() => void) | undefined;

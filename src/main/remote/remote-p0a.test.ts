@@ -100,13 +100,19 @@ test('P0-A E2E: host persisted default relay token, LAN-paired phone roaming ont
         const id = await identitySvc.ensure();
         return { hostId: id.hostId, hostName: 'Studio Mac' };
       },
-      isEnabled: () => store.get<{ id: string; enabled?: boolean }>('remote_settings', 'remote-mobile')?.enabled === true,
+      isEnabled: () =>
+        store.get<{ id: string; enabled?: boolean }>('remote_settings', 'remote-mobile')?.enabled === true,
       invokeHostAction: async (action, input) => {
         if (action === 'runs.events') {
           const afterSeq = typeof input?.afterSeq === 'number' ? input.afterSeq : 0;
           return { ok: true, value: missedEvents.filter((e) => e.seq > afterSeq) };
         }
-        if (action === 'bots.list' || action === 'flows.list' || action === 'schedules.list' || action === 'attention.list') {
+        if (
+          action === 'bots.list' ||
+          action === 'flows.list' ||
+          action === 'schedules.list' ||
+          action === 'attention.list'
+        ) {
           return { ok: true, value: [] };
         }
         return { ok: true, value: { ok: true } };

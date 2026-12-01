@@ -47,7 +47,8 @@ export function McpAppFrame(props: {
   onUserMessage?: (text: string) => void;
 }) {
   const { tr, language } = usePreferences();
-  const resolvedExecutor = (): ObjectRef | undefined => props.executor ?? (props.botId ? { kind: 'bot', id: props.botId } : undefined);
+  const resolvedExecutor = (): ObjectRef | undefined =>
+    props.executor ?? (props.botId ? { kind: 'bot', id: props.botId } : undefined);
   const { resolved: appearanceResolved, themeSignature } = useResolvedTheme();
   const [height, setHeight] = createSignal(DEFAULT_HEIGHT);
   const [expanded, setExpanded] = createSignal(false);
@@ -60,16 +61,23 @@ export function McpAppFrame(props: {
   const activeIframe = () => (expanded() ? modalIframeRef : inlineIframeRef);
   const displayMode = (): 'inline' | 'fullscreen' => (expanded() ? 'fullscreen' : 'inline');
 
-  createEffect(() => props.block.html, (html) => {
-    let cancelled = false;
-    setInitialized(false);
-    void invoke<{ url: string }>('mcpApps.registerView', { html }).then((res) => {
-      if (!cancelled) setSandboxUrl(res.url);
-    }).catch(() => {
-      if (!cancelled) setSandboxUrl(undefined);
-    });
-    onCleanup(() => { cancelled = true; });
-  });
+  createEffect(
+    () => props.block.html,
+    (html) => {
+      let cancelled = false;
+      setInitialized(false);
+      void invoke<{ url: string }>('mcpApps.registerView', { html })
+        .then((res) => {
+          if (!cancelled) setSandboxUrl(res.url);
+        })
+        .catch(() => {
+          if (!cancelled) setSandboxUrl(undefined);
+        });
+      onCleanup(() => {
+        cancelled = true;
+      });
+    },
+  );
 
   function postToFrame(target: Window | null | undefined, message: Data) {
     if (!target) return;
@@ -98,7 +106,7 @@ export function McpAppFrame(props: {
 
     const method = typeof msg.method === 'string' ? msg.method : '';
     const rpcId = msg.id;
-    const params = msg.params && typeof msg.params === 'object' ? msg.params as Data : {};
+    const params = msg.params && typeof msg.params === 'object' ? (msg.params as Data) : {};
 
     const replyResult = (result: Data) => {
       if (rpcId !== undefined) postToFrame(frameWindow, { jsonrpc: '2.0', id: rpcId, result });
@@ -137,9 +145,10 @@ export function McpAppFrame(props: {
     }
 
     if (method === 'ui/notifications/size-changed') {
-      const nextHeight = typeof params.height === 'number' && Number.isFinite(params.height)
-        ? Math.max(MIN_HEIGHT, Math.min(MAX_HEIGHT, Math.round(params.height)))
-        : undefined;
+      const nextHeight =
+        typeof params.height === 'number' && Number.isFinite(params.height)
+          ? Math.max(MIN_HEIGHT, Math.min(MAX_HEIGHT, Math.round(params.height)))
+          : undefined;
       if (nextHeight) setHeight(nextHeight);
       return;
     }
@@ -164,7 +173,9 @@ export function McpAppFrame(props: {
 
     if (method === 'ui/message') {
       const content = Array.isArray(params.content) ? params.content : [];
-      const firstText = content.find(c => c && typeof c === 'object' && (c as Data).type === 'text' && typeof (c as Data).text === 'string') as Data | undefined;
+      const firstText = content.find(
+        (c) => c && typeof c === 'object' && (c as Data).type === 'text' && typeof (c as Data).text === 'string',
+      ) as Data | undefined;
       const textValue = typeof params.text === 'string' ? params.text : (firstText?.text as string | undefined);
       if (textValue?.trim()) {
         props.onUserMessage?.(textValue.trim());
@@ -177,7 +188,7 @@ export function McpAppFrame(props: {
 
     if (method === 'tools/call') {
       const toolName = typeof params.name === 'string' ? params.name : '';
-      const toolArgs = params.arguments && typeof params.arguments === 'object' ? params.arguments as Data : {};
+      const toolArgs = params.arguments && typeof params.arguments === 'object' ? (params.arguments as Data) : {};
       try {
         const exec = resolvedExecutor();
         const result = await invoke<Data>('mcpApps.callTool', {
@@ -195,15 +206,17 @@ export function McpAppFrame(props: {
         const code = err instanceof Error ? err.message : 'TOOL_FAILED';
         if (code.includes('APPROVAL_REQUIRED')) {
           const isFlow = resolvedExecutor()?.kind === 'flow';
-          setStatusNote(isFlow
-            ? tr(
-              'This app action requires explicit approval. Switch the Flow permission policy or trigger a new run with F10 confirmation.',
-              '该应用操作需要显式授权确认，请调整流程权限策略或通过新运行经 F10 审批卡确认。',
-            )
-            : tr(
-              'This app action requires explicit approval. Ask the BOT in chat to run it with F10 confirmation.',
-              '该应用操作需要显式授权确认，请通过对话让 BOT 发起并经 F10 审批卡确认。',
-            ));
+          setStatusNote(
+            isFlow
+              ? tr(
+                  'This app action requires explicit approval. Switch the Flow permission policy or trigger a new run with F10 confirmation.',
+                  '该应用操作需要显式授权确认，请调整流程权限策略或通过新运行经 F10 审批卡确认。',
+                )
+              : tr(
+                  'This app action requires explicit approval. Ask the BOT in chat to run it with F10 confirmation.',
+                  '该应用操作需要显式授权确认，请通过对话让 BOT 发起并经 F10 审批卡确认。',
+                ),
+          );
           replyError(-32001, 'APPROVAL_REQUIRED');
         } else {
           replyError(-32000, code);
@@ -225,46 +238,44 @@ export function McpAppFrame(props: {
         </span>
         <div class="mcp-app-actions">
           <span class="mcp-app-badge">MCP App</span>
-          <IconButton
-            icon="eye"
-            label={tr('Expand app view', '放大查看应用视图')}
-            onClick={() => setExpanded(true)}
-          />
+          <IconButton icon="eye" label={tr('Expand app view', '放大查看应用视图')} onClick={() => setExpanded(true)} />
         </div>
       </div>
 
-      <Show when={statusNote()}>{(note) => (
-        <p class="mcp-app-notice">{note()}</p>
-      )}</Show>
+      <Show when={statusNote()}>{(note) => <p class="mcp-app-notice">{note()}</p>}</Show>
 
-      <Show when={!expanded() && sandboxUrl()}>{(url) => (
-        <iframe
-          ref={inlineIframeRef}
-          class="mcp-app-iframe"
-          title={`${props.block.serverName} · ${props.block.toolLabel}`}
-          sandbox="allow-scripts"
-          referrerpolicy="no-referrer"
-          style={{ height: `${height()}px` }}
-          src={url()}
-        />
-      )}</Show>
-
-      <Show when={expanded() && sandboxUrl()}>{(url) => (
-        <Modal
-          title={`${props.block.serverName} · ${props.block.toolLabel}`}
-          class="modal-wide"
-          onClose={() => setExpanded(false)}
-        >
+      <Show when={!expanded() && sandboxUrl()}>
+        {(url) => (
           <iframe
-            ref={modalIframeRef}
-            class="mcp-app-iframe mcp-app-iframe-modal"
+            ref={inlineIframeRef}
+            class="mcp-app-iframe"
             title={`${props.block.serverName} · ${props.block.toolLabel}`}
             sandbox="allow-scripts"
             referrerpolicy="no-referrer"
+            style={{ height: `${height()}px` }}
             src={url()}
           />
-        </Modal>
-      )}</Show>
+        )}
+      </Show>
+
+      <Show when={expanded() && sandboxUrl()}>
+        {(url) => (
+          <Modal
+            title={`${props.block.serverName} · ${props.block.toolLabel}`}
+            class="modal-wide"
+            onClose={() => setExpanded(false)}
+          >
+            <iframe
+              ref={modalIframeRef}
+              class="mcp-app-iframe mcp-app-iframe-modal"
+              title={`${props.block.serverName} · ${props.block.toolLabel}`}
+              sandbox="allow-scripts"
+              referrerpolicy="no-referrer"
+              src={url()}
+            />
+          </Modal>
+        )}
+      </Show>
     </section>
   );
 }

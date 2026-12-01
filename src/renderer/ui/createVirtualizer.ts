@@ -86,11 +86,12 @@ export function createVirtualWindow(options: {
       };
       el.addEventListener('scroll', onScroll, { passive: true });
 
-      const ro = typeof ResizeObserver !== 'undefined'
-        ? new ResizeObserver(() => {
-            if (el.clientHeight > 0) setViewportHeight(el.clientHeight);
-          })
-        : undefined;
+      const ro =
+        typeof ResizeObserver !== 'undefined'
+          ? new ResizeObserver(() => {
+              if (el.clientHeight > 0) setViewportHeight(el.clientHeight);
+            })
+          : undefined;
       ro?.observe(el);
 
       onCleanup(() => {

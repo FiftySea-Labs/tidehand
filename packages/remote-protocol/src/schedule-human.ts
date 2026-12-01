@@ -1,4 +1,12 @@
-export type RemoteScheduleFrequency = 'once' | 'hourly' | 'daily' | 'weekdays' | 'weekly' | 'monthly' | 'interval' | 'cron';
+export type RemoteScheduleFrequency =
+  | 'once'
+  | 'hourly'
+  | 'daily'
+  | 'weekdays'
+  | 'weekly'
+  | 'monthly'
+  | 'interval'
+  | 'cron';
 
 export interface RemoteScheduleSummaryInput {
   frequency: RemoteScheduleFrequency;
@@ -22,7 +30,10 @@ function pad2(n: number): string {
  * Shared bilingual human-readable formatter for TideHand schedules and cron
  * expressions, usable identically across Desktop and Expo RN Mobile (M11).
  */
-export function formatRemoteScheduleHuman(input: RemoteScheduleSummaryInput | null | undefined, lang: 'en' | 'zh-CN'): string {
+export function formatRemoteScheduleHuman(
+  input: RemoteScheduleSummaryInput | null | undefined,
+  lang: 'en' | 'zh-CN',
+): string {
   const zh = lang === 'zh-CN';
   if (!input || typeof input !== 'object') return '—';
   const time = input.time ?? '09:00';

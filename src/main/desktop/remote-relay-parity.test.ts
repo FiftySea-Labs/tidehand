@@ -27,8 +27,12 @@ import { createHostRouter } from './host-router';
 function makeVault(): SecretVault {
   const m = new Map<string, string>();
   return {
-    async get(k) { return m.get(k); },
-    async set(k, v) { m.set(k, v); },
+    async get(k) {
+      return m.get(k);
+    },
+    async set(k, v) {
+      m.set(k, v);
+    },
   };
 }
 
@@ -68,7 +72,13 @@ test('AC-M19-12/13/14: Desktop-to-Desktop over Relay bridges attachments.read/ex
       breakdowns: { model: [], bot: [], flow: [], harness: [] },
       preferences: { currency: 'USD', retentionDays: 90 },
       pricingStatus: { source: 'bundled', modelCount: 10 },
-      integrity: { pricingSourceLabel: 'bundled', overrideCount: 0, unpricedCount: 0, incompleteCount: 0, backfilledCount: 0 },
+      integrity: {
+        pricingSourceLabel: 'bundled',
+        overrideCount: 0,
+        unpricedCount: 0,
+        incompleteCount: 0,
+        backfilledCount: 0,
+      },
     }),
     'schedules.save': (input) => ({
       id: 'sched-remote-1',

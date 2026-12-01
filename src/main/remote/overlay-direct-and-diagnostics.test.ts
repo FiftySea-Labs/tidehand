@@ -1,10 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import {
-  encodeBase64Url,
-  isIosAtsSafeDirectEndpoint,
-  signDeviceCert,
-} from '@tidehand/remote-protocol';
+import { encodeBase64Url, isIosAtsSafeDirectEndpoint, signDeviceCert } from '@tidehand/remote-protocol';
 import { nodeCryptoProvider } from '@tidehand/remote-protocol/node';
 import { connectPairedHost, type PairedHostCredential } from '@tidehand/remote-client';
 import WebSocket from 'ws';
@@ -105,17 +101,62 @@ function createNodeSocketFactory() {
 describe('overlay-network discovery & classification (M02 §11.3)', () => {
   it('selects Tailscale / WireGuard / ZeroTier addresses while excluding Fake-IP and link-local', () => {
     const addrs = selectOverlayDirectAddresses({
-      en0: [{ address: '192.168.1.24', netmask: '255.255.255.0', family: 'IPv4', mac: '00:00:00:00:00:00', internal: false, cidr: '192.168.1.24/24' }],
+      en0: [
+        {
+          address: '192.168.1.24',
+          netmask: '255.255.255.0',
+          family: 'IPv4',
+          mac: '00:00:00:00:00:00',
+          internal: false,
+          cidr: '192.168.1.24/24',
+        },
+      ],
       utun4: [
-        { address: '198.18.0.1', netmask: '255.254.0.0', family: 'IPv4', mac: '00:00:00:00:00:00', internal: false, cidr: '198.18.0.1/15' },
-        { address: '169.254.10.20', netmask: '255.255.0.0', family: 'IPv4', mac: '00:00:00:00:00:00', internal: false, cidr: '169.254.10.20/16' },
+        {
+          address: '198.18.0.1',
+          netmask: '255.254.0.0',
+          family: 'IPv4',
+          mac: '00:00:00:00:00:00',
+          internal: false,
+          cidr: '198.18.0.1/15',
+        },
+        {
+          address: '169.254.10.20',
+          netmask: '255.255.0.0',
+          family: 'IPv4',
+          mac: '00:00:00:00:00:00',
+          internal: false,
+          cidr: '169.254.10.20/16',
+        },
       ],
       utun6: [
-        { address: '100.101.102.103', netmask: '255.192.0.0', family: 'IPv4', mac: '00:00:00:00:00:00', internal: false, cidr: '100.101.102.103/10' },
-        { address: 'fd7a:115c:a1e0::1234:abcd', netmask: 'ffff:ffff:ffff::', family: 'IPv6', mac: '00:00:00:00:00:00', internal: false, cidr: 'fd7a:115c:a1e0::1234:abcd/48', scopeid: 0 },
+        {
+          address: '100.101.102.103',
+          netmask: '255.192.0.0',
+          family: 'IPv4',
+          mac: '00:00:00:00:00:00',
+          internal: false,
+          cidr: '100.101.102.103/10',
+        },
+        {
+          address: 'fd7a:115c:a1e0::1234:abcd',
+          netmask: 'ffff:ffff:ffff::',
+          family: 'IPv6',
+          mac: '00:00:00:00:00:00',
+          internal: false,
+          cidr: 'fd7a:115c:a1e0::1234:abcd/48',
+          scopeid: 0,
+        },
       ],
       wg0: [
-        { address: '10.66.66.2', netmask: '255.255.255.0', family: 'IPv4', mac: '00:00:00:00:00:00', internal: false, cidr: '10.66.66.2/24' },
+        {
+          address: '10.66.66.2',
+          netmask: '255.255.255.0',
+          family: 'IPv4',
+          mac: '00:00:00:00:00:00',
+          internal: false,
+          cidr: '10.66.66.2/24',
+        },
       ],
     });
 
@@ -186,7 +227,14 @@ describe('relay proxy 300s periodic disconnect diagnostics (AC-M02-11)', () => {
         {},
         {
           utun3: [
-            { address: '198.18.0.1', netmask: '255.254.0.0', family: 'IPv4', mac: '00:00:00:00:00:00', internal: false, cidr: '198.18.0.1/15' },
+            {
+              address: '198.18.0.1',
+              netmask: '255.254.0.0',
+              family: 'IPv4',
+              mac: '00:00:00:00:00:00',
+              internal: false,
+              cidr: '198.18.0.1/15',
+            },
           ],
         },
       ),
@@ -334,21 +382,15 @@ describe('M18 overlay privacy gate & cellular overlay direct E2EE connection (AC
         relay: { diagnostics: { suspectedProxyCut: boolean; periodicCutIntervalSec?: number } };
       };
       assert.equal(updated.overlay.enabled, true);
-      assert.deepEqual(updated.overlay.customEndpoints, [
-        'wss://macmini.tail1234.ts.net/v1/lan',
-        '10.66.66.2:49218',
-      ]);
+      assert.deepEqual(updated.overlay.customEndpoints, ['wss://macmini.tail1234.ts.net/v1/lan', '10.66.66.2:49218']);
       assert.equal(updated.relay.diagnostics.suspectedProxyCut, true);
       assert.equal(updated.relay.diagnostics.periodicCutIntervalSec, 300);
 
-      await assert.rejects(
-        async () => {
-          await service.handlers['remote.setDirectAccess']!({
-            customDirectEndpoints: ['not a valid endpoint'],
-          });
-        },
-        /INVALID_DIRECT_ENDPOINT/,
-      );
+      await assert.rejects(async () => {
+        await service.handlers['remote.setDirectAccess']!({
+          customDirectEndpoints: ['not a valid endpoint'],
+        });
+      }, /INVALID_DIRECT_ENDPOINT/);
 
       await service.close();
     } finally {

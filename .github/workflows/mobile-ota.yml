@@ -34,12 +34,12 @@ on:
       rollout:
         description: Rollout percentage (1-100)
         required: false
-        default: '100'
+        default: "100"
         type: string
       message:
         description: Release note summary
         required: false
-        default: 'Mobile OTA update'
+        default: "Mobile OTA update"
         type: string
 
 permissions:

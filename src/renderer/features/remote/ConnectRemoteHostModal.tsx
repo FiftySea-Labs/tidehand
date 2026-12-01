@@ -114,10 +114,7 @@ export function ConnectRemoteHostModal(props: {
             onChange={(e) => setSetStartup(e.currentTarget.checked)}
           />
           <span>
-            {tr(
-              'Open this computer automatically when TideHand launches',
-              '启动搭把手时自动默认进入这台电脑',
-            )}
+            {tr('Open this computer automatically when TideHand launches', '启动搭把手时自动默认进入这台电脑')}
           </span>
         </label>
 
@@ -128,13 +125,15 @@ export function ConnectRemoteHostModal(props: {
               <span>{tr('Nearby on this network', '同一局域网发现的搭把手电脑')}</span>
             </div>
             <ul class="remote-nearby-rows">
-              <For each={unpairedNearby()}>{(item) => (
-                <li class="remote-nearby-row">
-                  <span class="status-dot active" />
-                  <span class="remote-nearby-hint">{item.lanHint}</span>
-                  <span class="muted">#{item.fingerprint}</span>
-                </li>
-              )}</For>
+              <For each={unpairedNearby()}>
+                {(item) => (
+                  <li class="remote-nearby-row">
+                    <span class="status-dot active" />
+                    <span class="remote-nearby-hint">{item.lanHint}</span>
+                    <span class="muted">#{item.fingerprint}</span>
+                  </li>
+                )}
+              </For>
             </ul>
           </div>
         </Show>
@@ -155,9 +154,7 @@ export function ConnectRemoteHostModal(props: {
         <ErrorNotice error={error()} />
 
         <div class="remote-connect-actions">
-          <Action onClick={() => void handleClose()}>
-            {t('cancel')}
-          </Action>
+          <Action onClick={() => void handleClose()}>{t('cancel')}</Action>
           <button type="submit" class="action primary" disabled={submitting() || !pairUri().trim()}>
             {submitting() ? tr('Waiting for approval…', '等待对方确认…') : tr('Connect', '连接')}
           </button>

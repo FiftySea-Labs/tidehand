@@ -34,7 +34,8 @@ export interface RemoteAuditRecord extends Item {
   outcome: 'ok' | 'denied' | 'error';
 }
 
-const HOST_ABS_PATH_RE = /(?:\/(?:Users|private|var|Volumes|Applications|opt|etc|home|tmp)\/[^\s"'`<>|)\]]+|[A-Za-z]:\\[^\s"'`<>|)\]]+)/g;
+const HOST_ABS_PATH_RE =
+  /(?:\/(?:Users|private|var|Volumes|Applications|opt|etc|home|tmp)\/[^\s"'`<>|)\]]+|[A-Za-z]:\\[^\s"'`<>|)\]]+)/g;
 
 function sanitizeAuditSummary(raw: string): string {
   const redacted = redactOutboundText(raw).replace(HOST_ABS_PATH_RE, (match) => {
@@ -55,9 +56,7 @@ function sanitizeAuditSummary(raw: string): string {
 export function createRemoteAuditStore(store: Store, now: () => number = Date.now) {
   function prune(): number {
     const cutoff = now() - REMOTE_AUDIT_TTL_MS;
-    const rows = store
-      .list<RemoteAuditRecord>(REMOTE_AUDIT_TABLE)
-      .sort((a, b) => b.ts - a.ts);
+    const rows = store.list<RemoteAuditRecord>(REMOTE_AUDIT_TABLE).sort((a, b) => b.ts - a.ts);
 
     let removed = 0;
     for (let i = 0; i < rows.length; i++) {

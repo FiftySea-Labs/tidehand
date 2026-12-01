@@ -49,21 +49,21 @@ export function GroupInspector(props: {
 
   const botsById = createMemo(() => new Map(props.allBots.map((b) => [b.id, b])));
   const memberBots = createMemo(() =>
-    props.groupChat.memberBotIds
-      .map((id) => botsById().get(id))
-      .filter((b): b is Bot => Boolean(b)),
+    props.groupChat.memberBotIds.map((id) => botsById().get(id)).filter((b): b is Bot => Boolean(b)),
   );
   const availableToAdd = createMemo(() =>
     props.allBots.filter((b) => !b.archived && !props.groupChat.memberBotIds.includes(b.id)),
   );
 
-  function savePatch(patch: Partial<{
-    name: string;
-    instructions: string;
-    defaultResponder: GroupDefaultResponder;
-    groupId: string | null;
-    leadBotId: string;
-  }>) {
+  function savePatch(
+    patch: Partial<{
+      name: string;
+      instructions: string;
+      defaultResponder: GroupDefaultResponder;
+      groupId: string | null;
+      leadBotId: string;
+    }>,
+  ) {
     if (!props.canManage) return;
     void action.execute(
       () =>
@@ -165,15 +165,15 @@ export function GroupInspector(props: {
               onChange={(e) => savePatch({ groupId: e.currentTarget.value || null })}
             >
               <option value="">{tr('Ungrouped', '未分组')}</option>
-              <For each={props.botGroups}>{(grp) => (
-                <option value={grp.id}>{grp.name}</option>
-              )}</For>
+              <For each={props.botGroups}>{(grp) => <option value={grp.id}>{grp.name}</option>}</For>
             </select>
           </div>
         </Show>
 
         <div class="group-inspector-section">
-          <label class="group-inspector-label">{tr('Shared group notes (read-only for BOTs)', '群共享说明（对 BOT 只读）')}</label>
+          <label class="group-inspector-label">
+            {tr('Shared group notes (read-only for BOTs)', '群共享说明（对 BOT 只读）')}
+          </label>
           <textarea
             rows={4}
             maxlength={4000}
@@ -182,7 +182,13 @@ export function GroupInspector(props: {
             placeholder={tr('Shared project context or format rules…', '可选：共享背景、分工或输出格式…')}
             onInput={(e) => setInstructionsDraft(e.currentTarget.value)}
           />
-          <Show when={props.canManage && !props.groupChat.archived && instructionsDraft().trim() !== (props.groupChat.instructions ?? '')}>
+          <Show
+            when={
+              props.canManage &&
+              !props.groupChat.archived &&
+              instructionsDraft().trim() !== (props.groupChat.instructions ?? '')
+            }
+          >
             <Action primary onClick={() => savePatch({ instructions: instructionsDraft().trim() })}>
               {t('save')}
             </Action>
@@ -195,9 +201,7 @@ export function GroupInspector(props: {
               <Action onClick={toggleArchive}>
                 {props.groupChat.archived ? tr('Restore group chat', '恢复群聊') : tr('Archive group chat', '归档群聊')}
               </Action>
-              <Action onClick={() => setDeleteOpen(true)}>
-                {tr('Delete group chat', '永久删除群聊')}
-              </Action>
+              <Action onClick={() => setDeleteOpen(true)}>{tr('Delete group chat', '永久删除群聊')}</Action>
             </div>
           </div>
         </Show>
@@ -205,49 +209,55 @@ export function GroupInspector(props: {
 
       <Show when={tab() === 'members'}>
         <div class="group-inspector-section">
-          <For each={memberBots()}>{(bot) => {
-            const isLead = () => bot.id === props.groupChat.leadBotId;
-            return (
-              <div class="group-member-row">
-                <Avatar bot={bot} size="small" />
-                <div class="group-member-copy">
-                  <strong>{bot.name}</strong>
-                  <span>{bot.summary || bot.role}</span>
-                </div>
-                <div class="group-member-actions">
-                  <Show
-                    when={isLead()}
-                    fallback={
-                      <Show when={props.canManage && !props.groupChat.archived}>
-                        <button
-                          type="button"
-                          class="sidebar-folder-action-btn"
-                          title={tr('Set as lead', '设为主持')}
-                          onClick={() => updateMembers({ leadBotId: bot.id })}
-                        >
-                          <Icon name="star" />
-                        </button>
-                      </Show>
-                    }
-                  >
-                    <span class="group-lead-pill">{tr('Lead', '主持')}</span>
-                  </Show>
-                  <Show when={props.canManage && !props.groupChat.archived && memberBots().length > 1}>
-                    <button
-                      type="button"
-                      class="sidebar-folder-action-btn danger"
-                      title={tr('Remove from group', '移出群聊')}
-                      onClick={() => updateMembers({ removeBotIds: [bot.id] })}
+          <For each={memberBots()}>
+            {(bot) => {
+              const isLead = () => bot.id === props.groupChat.leadBotId;
+              return (
+                <div class="group-member-row">
+                  <Avatar bot={bot} size="small" />
+                  <div class="group-member-copy">
+                    <strong>{bot.name}</strong>
+                    <span>{bot.summary || bot.role}</span>
+                  </div>
+                  <div class="group-member-actions">
+                    <Show
+                      when={isLead()}
+                      fallback={
+                        <Show when={props.canManage && !props.groupChat.archived}>
+                          <button
+                            type="button"
+                            class="sidebar-folder-action-btn"
+                            title={tr('Set as lead', '设为主持')}
+                            onClick={() => updateMembers({ leadBotId: bot.id })}
+                          >
+                            <Icon name="star" />
+                          </button>
+                        </Show>
+                      }
                     >
-                      <Icon name="close" />
-                    </button>
-                  </Show>
+                      <span class="group-lead-pill">{tr('Lead', '主持')}</span>
+                    </Show>
+                    <Show when={props.canManage && !props.groupChat.archived && memberBots().length > 1}>
+                      <button
+                        type="button"
+                        class="sidebar-folder-action-btn danger"
+                        title={tr('Remove from group', '移出群聊')}
+                        onClick={() => updateMembers({ removeBotIds: [bot.id] })}
+                      >
+                        <Icon name="close" />
+                      </button>
+                    </Show>
+                  </div>
                 </div>
-              </div>
-            );
-          }}</For>
+              );
+            }}
+          </For>
 
-          <Show when={props.canManage && !props.groupChat.archived && availableToAdd().length > 0 && memberBots().length < 8}>
+          <Show
+            when={
+              props.canManage && !props.groupChat.archived && availableToAdd().length > 0 && memberBots().length < 8
+            }
+          >
             <div style={{ display: 'flex', gap: '6px', 'margin-top': '8px' }}>
               <select
                 style={{ flex: 1 }}
@@ -255,13 +265,13 @@ export function GroupInspector(props: {
                 onChange={(e) => setAddingMemberId(e.currentTarget.value)}
               >
                 <option value="">{tr('Add a BOT…', '添加 BOT 成员…')}</option>
-                <For each={availableToAdd()}>{(bot) => (
-                  <option value={bot.id}>{bot.name}</option>
-                )}</For>
+                <For each={availableToAdd()}>{(bot) => <option value={bot.id}>{bot.name}</option>}</For>
               </select>
               <Action
                 disabled={!addingMemberId() || action.pending()}
-                onClick={() => { if (addingMemberId()) updateMembers({ addBotIds: [addingMemberId()] }); }}
+                onClick={() => {
+                  if (addingMemberId()) updateMembers({ addBotIds: [addingMemberId()] });
+                }}
               >
                 {tr('Add', '加入')}
               </Action>
@@ -277,20 +287,22 @@ export function GroupInspector(props: {
               {tr('New topic session', '新建群话题')}
             </Action>
           </Show>
-          <For each={props.sessions}>{(sess) => (
-            <button
-              type="button"
-              class="nav-link"
-              aria-current={props.activeSessionId === sess.id ? 'page' : undefined}
-              onClick={() => props.onSelectSession(sess.id)}
-            >
-              <Icon name="chat" />
-              <span class="entry-copy">
-                <strong>{sess.title}</strong>
-                <span>{timestamp(sess.updatedAt, language())}</span>
-              </span>
-            </button>
-          )}</For>
+          <For each={props.sessions}>
+            {(sess) => (
+              <button
+                type="button"
+                class="nav-link"
+                aria-current={props.activeSessionId === sess.id ? 'page' : undefined}
+                onClick={() => props.onSelectSession(sess.id)}
+              >
+                <Icon name="chat" />
+                <span class="entry-copy">
+                  <strong>{sess.title}</strong>
+                  <span>{timestamp(sess.updatedAt, language())}</span>
+                </span>
+              </button>
+            )}
+          </For>
         </div>
       </Show>
       <Show when={deleteOpen()}>
@@ -303,24 +315,26 @@ export function GroupInspector(props: {
               )}
             </p>
             <Loading active={deletePreview.loading()} />
-            <Show when={deletePreview.data()}>{(info) => (
-              <>
-                <p class="muted">
-                  {tr(
-                    `Will remove ${info().sessionCount} group topic(s) and ${info().messageCount} message(s).`,
-                    `将清理 ${info().sessionCount} 个群话题与 ${info().messageCount} 条群消息。`,
-                  )}
-                </p>
-                <Show when={info().activeRunCount > 0}>
-                  <p class="danger-link">
+            <Show when={deletePreview.data()}>
+              {(info) => (
+                <>
+                  <p class="muted">
                     {tr(
-                      `${info().activeRunCount} active run(s) are still running. Stop them first.`,
-                      `当前仍有 ${info().activeRunCount} 项进行中的群回复，请先停止后再删除。`,
+                      `Will remove ${info().sessionCount} group topic(s) and ${info().messageCount} message(s).`,
+                      `将清理 ${info().sessionCount} 个群话题与 ${info().messageCount} 条群消息。`,
                     )}
                   </p>
-                </Show>
-              </>
-            )}</Show>
+                  <Show when={info().activeRunCount > 0}>
+                    <p class="danger-link">
+                      {tr(
+                        `${info().activeRunCount} active run(s) are still running. Stop them first.`,
+                        `当前仍有 ${info().activeRunCount} 项进行中的群回复，请先停止后再删除。`,
+                      )}
+                    </p>
+                  </Show>
+                </>
+              )}
+            </Show>
             <ErrorNotice error={deletePreview.error() ?? action.error()} />
             <div class="dialog-footer-actions">
               <Action onClick={() => setDeleteOpen(false)}>{t('cancel')}</Action>
@@ -329,7 +343,11 @@ export function GroupInspector(props: {
                 disabled={action.pending() || (deletePreview.data()?.activeRunCount ?? 0) > 0}
                 onClick={() => {
                   void action.execute(
-                    () => invoke('groupChats.delete', { groupChatId: props.groupChat.id, expectedVersion: props.groupChat.version }),
+                    () =>
+                      invoke('groupChats.delete', {
+                        groupChatId: props.groupChat.id,
+                        expectedVersion: props.groupChat.version,
+                      }),
                     () => {
                       setDeleteOpen(false);
                       refreshHostViews();

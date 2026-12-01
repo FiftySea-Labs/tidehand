@@ -1,9 +1,4 @@
-import {
-  parseInlineSpans,
-  parseRichBlocks,
-  type InlineMarkdownSpan,
-  type RichContentBlock,
-} from './botChatStore';
+import { parseInlineSpans, parseRichBlocks, type InlineMarkdownSpan, type RichContentBlock } from './botChatStore';
 import { tokenizeCodeLine, type CodeToken } from './codeHighlight';
 
 const RICH_BLOCKS_CACHE_MAX = 160;

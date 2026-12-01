@@ -116,9 +116,13 @@ export function sanitizeAnnotationItems(raw: unknown): ImageAnnotationItem[] {
       if (points.length >= 2) {
         items.push({ id, kind: 'freehand', color, points });
       }
-    } else if ((obj.kind === 'rect' || obj.kind === 'arrow')
-      && typeof obj.x0 === 'number' && typeof obj.y0 === 'number'
-      && typeof obj.x1 === 'number' && typeof obj.y1 === 'number') {
+    } else if (
+      (obj.kind === 'rect' || obj.kind === 'arrow') &&
+      typeof obj.x0 === 'number' &&
+      typeof obj.y0 === 'number' &&
+      typeof obj.x1 === 'number' &&
+      typeof obj.y1 === 'number'
+    ) {
       items.push({
         id,
         kind: obj.kind,
@@ -128,10 +132,16 @@ export function sanitizeAnnotationItems(raw: unknown): ImageAnnotationItem[] {
         x1: round4(obj.x1),
         y1: round4(obj.y1),
       });
-    } else if (obj.kind === 'text'
-      && typeof obj.x === 'number' && typeof obj.y === 'number'
-      && typeof obj.text === 'string') {
-      const cleanText = obj.text.replace(/[\r\n\t]+/g, ' ').trim().slice(0, MAX_TEXT_LENGTH);
+    } else if (
+      obj.kind === 'text' &&
+      typeof obj.x === 'number' &&
+      typeof obj.y === 'number' &&
+      typeof obj.text === 'string'
+    ) {
+      const cleanText = obj.text
+        .replace(/[\r\n\t]+/g, ' ')
+        .trim()
+        .slice(0, MAX_TEXT_LENGTH);
       if (cleanText) {
         items.push({
           id,
@@ -233,12 +243,14 @@ export function summarizeAnnotationRegions(items: ImageAnnotationItem[]): ImageA
   }
 
   // Keep the 6 largest regions (prioritizing annotated regions with notes on ties), then sort reading-order.
-  const ranked = [...boxes].sort((a, b) => {
-    const areaA = Math.max(0.0001, (a.x1 - a.x0) * (a.y1 - a.y0));
-    const areaB = Math.max(0.0001, (b.x1 - b.x0) * (b.y1 - b.y0));
-    if (areaB !== areaA) return areaB - areaA;
-    return b.notes.length - a.notes.length;
-  }).slice(0, MAX_SUMMARY_REGIONS);
+  const ranked = [...boxes]
+    .sort((a, b) => {
+      const areaA = Math.max(0.0001, (a.x1 - a.x0) * (a.y1 - a.y0));
+      const areaB = Math.max(0.0001, (b.x1 - b.x0) * (b.y1 - b.y0));
+      if (areaB !== areaA) return areaB - areaA;
+      return b.notes.length - a.notes.length;
+    })
+    .slice(0, MAX_SUMMARY_REGIONS);
 
   ranked.sort((a, b) => {
     if (Math.abs(a.y0 - b.y0) > 0.03) return a.y0 - b.y0;
@@ -247,7 +259,7 @@ export function summarizeAnnotationRegions(items: ImageAnnotationItem[]): ImageA
 
   return {
     count: items.length,
-    regions: ranked.map(box => ({
+    regions: ranked.map((box) => ({
       x0: box.x0,
       y0: box.y0,
       x1: box.x1,
@@ -263,9 +275,10 @@ export function summarizeAnnotationRegions(items: ImageAnnotationItem[]): ImageA
 export function sanitizeAnnotationSummary(raw: unknown): ImageAnnotationSummary | undefined {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
   const obj = raw as Record<string, unknown>;
-  const count = typeof obj.count === 'number' && Number.isInteger(obj.count) && obj.count > 0
-    ? Math.min(MAX_ANNOTATION_ITEMS, obj.count)
-    : undefined;
+  const count =
+    typeof obj.count === 'number' && Number.isInteger(obj.count) && obj.count > 0
+      ? Math.min(MAX_ANNOTATION_ITEMS, obj.count)
+      : undefined;
   if (!count || !Array.isArray(obj.regions)) return undefined;
   const regions: ImageAnnotationRegion[] = [];
   for (const entry of obj.regions) {
@@ -277,9 +290,14 @@ export function sanitizeAnnotationSummary(raw: unknown): ImageAnnotationSummary 
     }
     const notes = Array.isArray(r.notes)
       ? r.notes
-        .filter((n): n is string => typeof n === 'string' && n.trim().length > 0)
-        .map(n => n.replace(/[\r\n\t]+/g, ' ').trim().slice(0, MAX_TEXT_LENGTH))
-        .slice(0, 4)
+          .filter((n): n is string => typeof n === 'string' && n.trim().length > 0)
+          .map((n) =>
+            n
+              .replace(/[\r\n\t]+/g, ' ')
+              .trim()
+              .slice(0, MAX_TEXT_LENGTH),
+          )
+          .slice(0, 4)
       : undefined;
     regions.push({
       x0: round4(Math.min(r.x0, r.x1)),
@@ -299,11 +317,15 @@ export function sanitizeAnnotationSummary(raw: unknown): ImageAnnotationSummary 
  */
 export function formatAnnotationPromptHint(fileName: string, summary: ImageAnnotationSummary): string {
   if (!summary.regions.length) return '';
-  const safeName = fileName.replace(/[\r\n"]/g, ' ').trim().slice(0, 120) || 'image';
+  const safeName =
+    fileName
+      .replace(/[\r\n"]/g, ' ')
+      .trim()
+      .slice(0, 120) || 'image';
   const regionDescriptions = summary.regions.map((region, idx) => {
     const coords = `x ${region.x0.toFixed(2)}-${region.x1.toFixed(2)}, y ${region.y0.toFixed(2)}-${region.y1.toFixed(2)}`;
     const noteText = region.notes?.length
-      ? `, note: ${region.notes.map(n => `"${n.replace(/"/g, "'")}"`).join('; ')}`
+      ? `, note: ${region.notes.map((n) => `"${n.replace(/"/g, "'")}"`).join('; ')}`
       : '';
     return `#${idx + 1} (${coords}${noteText})`;
   });

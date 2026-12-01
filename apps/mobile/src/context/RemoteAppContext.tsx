@@ -145,11 +145,7 @@ import {
   saveMobileTestRelayEnv,
   type MobileRelayProbeResult,
 } from '../features/testing/testEnvironment';
-import {
-  connectPairedHost,
-  MOBILE_REMOTE_CAPABILITIES,
-  type ConnectedHostSession,
-} from '../transport/connectHost';
+import { connectPairedHost, MOBILE_REMOTE_CAPABILITIES, type ConnectedHostSession } from '../transport/connectHost';
 import { resolveMobileDeviceIdentity } from '../transport/deviceInfo';
 import { executePairingSubmission } from '../transport/pairingClient';
 import {
@@ -313,7 +309,12 @@ interface RemoteAppContextValue {
   setSidebarSortMode: (mode: 'recent' | 'manual') => Promise<void>;
   reorderSidebarItems: (itemOrder: MobileSidebarItemRef[]) => Promise<void>;
   loadGroupConversation: (groupChatId: string, sessionId?: string) => Promise<string | undefined>;
-  sendGroupMessage: (groupChatId: string, sessionId: string | undefined, text: string, replyToMessageId?: string) => Promise<void>;
+  sendGroupMessage: (
+    groupChatId: string,
+    sessionId: string | undefined,
+    text: string,
+    replyToMessageId?: string,
+  ) => Promise<void>;
   cancelGroupRound: (roundId: string) => Promise<void>;
   cancelGroupMemberRun: (runId: string) => Promise<void>;
   createGroupChat: (input: {
@@ -362,7 +363,10 @@ interface RemoteAppContextValue {
     runId?: string;
   }) => Promise<MobileControlActionRecord[]>;
   undoControlAction: (actionId: string) => Promise<void>;
-  listBotMemory: (botId: string, query?: string) => Promise<{ items: MobileMemoryItem[]; budget: MobileMemoryBudget | null }>;
+  listBotMemory: (
+    botId: string,
+    query?: string,
+  ) => Promise<{ items: MobileMemoryItem[]; budget: MobileMemoryBudget | null }>;
   listBotFollowUps: (botId: string) => Promise<MobileFollowUpRecord[]>;
   respondFollowUp: (botId: string, followUp: MobileFollowUpRecord, text: string) => Promise<void>;
   ignoreFollowUp: (botId: string, followUp: MobileFollowUpRecord) => Promise<void>;
@@ -493,13 +497,23 @@ interface RemoteAppContextValue {
   listArchivedBots: () => Promise<MobileBotSummary[]>;
   listArchivedGroupChats: () => Promise<MobileGroupChat[]>;
   deleteGroupChat: (groupChatId: string, expectedVersion: number) => Promise<void>;
-  getPushPreferences: () => Promise<{ pushNotificationLevel: 'needs_me' | 'all' | 'off'; pushDeliveryMode: string } | null>;
+  getPushPreferences: () => Promise<{
+    pushNotificationLevel: 'needs_me' | 'all' | 'off';
+    pushDeliveryMode: string;
+  } | null>;
   setPushNotificationLevel: (level: 'needs_me' | 'all' | 'off') => Promise<void>;
   sendTestPush: () => Promise<{
     attempted: number;
     sent: number;
     forwarded: number;
-    results: Array<{ deviceId: string; platform: string; ok: boolean; forwarded: boolean; outcome?: string; error?: string }>;
+    results: Array<{
+      deviceId: string;
+      platform: string;
+      ok: boolean;
+      forwarded: boolean;
+      outcome?: string;
+      error?: string;
+    }>;
   }>;
   listFlowTemplates: () => Promise<MobileFlowTemplate[]>;
   saveFlow: (input: Record<string, unknown>) => Promise<MobileFlowSummary | undefined>;
@@ -517,7 +531,12 @@ interface RemoteAppContextValue {
   }) => Promise<MobileMemoryItem | undefined>;
   deleteBotMemory: (botId: string, id: string, expectedVersion: number) => Promise<void>;
   listMemoryCandidates: (botId: string) => Promise<MobileMemoryCandidate[]>;
-  applyMemoryCandidate: (botId: string, candidateId: string, expectedVersion: number, editedText?: string) => Promise<void>;
+  applyMemoryCandidate: (
+    botId: string,
+    candidateId: string,
+    expectedVersion: number,
+    editedText?: string,
+  ) => Promise<void>;
   rejectMemoryCandidate: (botId: string, candidateId: string, expectedVersion: number) => Promise<void>;
   askSideQuestion: (
     botId: string,
@@ -534,11 +553,19 @@ interface RemoteAppContextValue {
   getUsageQuotas: (forceRefresh?: boolean) => Promise<MobileUsageQuotasResult | null>;
   listMcpServers: () => Promise<MobileMcpServerSummary[]>;
   listMcpOptOuts: (botId?: string) => Promise<MobileMcpOptOut[]>;
-  setMcpServerEnabled: (serverId: string, enabled: boolean, expectedVersion: number) => Promise<MobileMcpServerSummary | undefined>;
+  setMcpServerEnabled: (
+    serverId: string,
+    enabled: boolean,
+    expectedVersion: number,
+  ) => Promise<MobileMcpServerSummary | undefined>;
   bindMcpServerToBot: (botId: string, serverId: string) => Promise<void>;
   unbindMcpServerFromBot: (botId: string, serverId: string) => Promise<void>;
   listSkills: () => Promise<MobileSkillSummary[]>;
-  setSkillEnabled: (skillId: string, enabled: boolean, expectedVersion: number) => Promise<MobileSkillSummary | undefined>;
+  setSkillEnabled: (
+    skillId: string,
+    enabled: boolean,
+    expectedVersion: number,
+  ) => Promise<MobileSkillSummary | undefined>;
   bindSkillToBot: (botId: string, skillId: string) => Promise<void>;
   unbindSkillFromBot: (botId: string, skillId: string) => Promise<void>;
   listWorkspaceTree: (
@@ -794,80 +821,68 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
   }, []);
 
   /** Preserves untouched message row object references via O(1) projection. */
-  const setProjectedSessionMessages = useCallback(
-    (sessionId: string, incoming: readonly MobileChatMessage[]) => {
-      setMessagesBySession((prev) => {
-        const existing = prev[sessionId];
-        const projected = existing ? projectStreamMessages(existing, incoming) : [...incoming];
-        if (existing === projected) return prev;
-        return { ...prev, [sessionId]: projected };
-      });
-    },
-    [],
-  );
+  const setProjectedSessionMessages = useCallback((sessionId: string, incoming: readonly MobileChatMessage[]) => {
+    setMessagesBySession((prev) => {
+      const existing = prev[sessionId];
+      const projected = existing ? projectStreamMessages(existing, incoming) : [...incoming];
+      if (existing === projected) return prev;
+      return { ...prev, [sessionId]: projected };
+    });
+  }, []);
 
   /** Preserves untouched BOT conversation lists so identical reloads never trigger re-renders. */
-  const setProjectedBotConversations = useCallback(
-    (botId: string, incoming: MobileConversationItem[]) => {
-      setConversationsByBot((prev) => {
-        const existing = prev[botId];
-        if (
-          existing &&
-          existing.length === incoming.length &&
-          existing.every(
-            (row, idx) =>
-              row.id === incoming[idx]?.id &&
-              row.botId === incoming[idx]?.botId &&
-              row.title === incoming[idx]?.title &&
-              row.updatedAt === incoming[idx]?.updatedAt &&
-              row.version === incoming[idx]?.version &&
-              row.archived === incoming[idx]?.archived,
-          )
-        ) {
-          return prev;
-        }
-        return { ...prev, [botId]: incoming };
-      });
-    },
-    [],
-  );
+  const setProjectedBotConversations = useCallback((botId: string, incoming: MobileConversationItem[]) => {
+    setConversationsByBot((prev) => {
+      const existing = prev[botId];
+      if (
+        existing &&
+        existing.length === incoming.length &&
+        existing.every(
+          (row, idx) =>
+            row.id === incoming[idx]?.id &&
+            row.botId === incoming[idx]?.botId &&
+            row.title === incoming[idx]?.title &&
+            row.updatedAt === incoming[idx]?.updatedAt &&
+            row.version === incoming[idx]?.version &&
+            row.archived === incoming[idx]?.archived,
+        )
+      ) {
+        return prev;
+      }
+      return { ...prev, [botId]: incoming };
+    });
+  }, []);
 
   /** Preserves untouched group session lists so identical reloads never trigger re-renders. */
-  const setProjectedGroupSessions = useCallback(
-    (groupChatId: string, incoming: MobileGroupSession[]) => {
-      setGroupSessionsByChat((prev) => {
-        const existing = prev[groupChatId];
-        if (
-          existing &&
-          existing.length === incoming.length &&
-          existing.every(
-            (row, idx) =>
-              row.id === incoming[idx]?.id &&
-              row.groupChatId === incoming[idx]?.groupChatId &&
-              row.title === incoming[idx]?.title &&
-              row.updatedAt === incoming[idx]?.updatedAt,
-          )
-        ) {
-          return prev;
-        }
-        return { ...prev, [groupChatId]: incoming };
-      });
-    },
-    [],
-  );
+  const setProjectedGroupSessions = useCallback((groupChatId: string, incoming: MobileGroupSession[]) => {
+    setGroupSessionsByChat((prev) => {
+      const existing = prev[groupChatId];
+      if (
+        existing &&
+        existing.length === incoming.length &&
+        existing.every(
+          (row, idx) =>
+            row.id === incoming[idx]?.id &&
+            row.groupChatId === incoming[idx]?.groupChatId &&
+            row.title === incoming[idx]?.title &&
+            row.updatedAt === incoming[idx]?.updatedAt,
+        )
+      ) {
+        return prev;
+      }
+      return { ...prev, [groupChatId]: incoming };
+    });
+  }, []);
 
   /** Preserves untouched group message row object references via O(1) projection. */
-  const setProjectedGroupMessages = useCallback(
-    (sessionId: string, incoming: readonly MobileGroupMessage[]) => {
-      setGroupMessagesBySession((prev) => {
-        const existing = prev[sessionId];
-        const projected = existing ? projectGroupMessages(existing, incoming) : [...incoming];
-        if (existing === projected) return prev;
-        return { ...prev, [sessionId]: projected };
-      });
-    },
-    [],
-  );
+  const setProjectedGroupMessages = useCallback((sessionId: string, incoming: readonly MobileGroupMessage[]) => {
+    setGroupMessagesBySession((prev) => {
+      const existing = prev[sessionId];
+      const projected = existing ? projectGroupMessages(existing, incoming) : [...incoming];
+      if (existing === projected) return prev;
+      return { ...prev, [sessionId]: projected };
+    });
+  }, []);
 
   useEffect(() => {
     let mounted = true;
@@ -1100,7 +1115,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
           const payloadGroupId =
             typeof ev.payload.groupChatId === 'string' && ev.payload.groupChatId
               ? ev.payload.groupChatId
-              : ev.topic.split(':')[1] ?? '';
+              : (ev.topic.split(':')[1] ?? '');
           if (!payloadGroupId) return;
           const payloadSessionIds = Array.isArray(ev.payload.sessionIds)
             ? ev.payload.sessionIds.filter((s): s is string => typeof s === 'string' && s.length > 0)
@@ -1111,7 +1126,9 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
 
           void Promise.all([
             rpc.invoke<MobileGroupChat[]>('groupChats.list', {}).catch(() => null),
-            rpc.invoke<MobileGroupSession[]>('groupChats.sessions.list', { groupChatId: payloadGroupId }).catch(() => null),
+            rpc
+              .invoke<MobileGroupSession[]>('groupChats.sessions.list', { groupChatId: payloadGroupId })
+              .catch(() => null),
           ]).then(([nextGroupChats, nextSessions]) => {
             if (activeHostRef.current?.hostId !== hostId) return;
             if (Array.isArray(nextGroupChats)) setGroupChats(nextGroupChats);
@@ -1252,10 +1269,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
             .catch(() => null)
         : Promise.resolve(null);
 
-      const [, snapshot] = await Promise.all([
-        rpc.subscribe(initialTopics).catch(() => {}),
-        syncPromise,
-      ]);
+      const [, snapshot] = await Promise.all([rpc.subscribe(initialTopics).catch(() => {}), syncPromise]);
 
       if (snapshot && snapshot.unchanged !== true && typeof snapshot.revision === 'number') {
         syncCursorByHostRef.current.set(hostId, {
@@ -1276,18 +1290,20 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
         }
       } else {
         // Legacy host fallback without `sync-v1`: run lists in parallel in a single round.
-        const [reconciled, legacyBots, legacyOverview, legacyGroups, legacyPrefs, legacyGroupChats] = await Promise.all([
-          reconcileReconnectedHost({
-            rpc,
-            activeRunCursors,
-            onRunEvents: () => {},
-          }).catch(() => null),
-          chatCtrl.listBots().catch(() => null),
-          flowCtrl.listOverview().catch(() => null),
-          rpc.invoke<MobileBotGroup[]>('botGroups.list', {}).catch(() => null),
-          rpc.invoke<MobileSidebarPrefs>('sidebarPrefs.get', {}).catch(() => null),
-          rpc.invoke<MobileGroupChat[]>('groupChats.list', {}).catch(() => null),
-        ]);
+        const [reconciled, legacyBots, legacyOverview, legacyGroups, legacyPrefs, legacyGroupChats] = await Promise.all(
+          [
+            reconcileReconnectedHost({
+              rpc,
+              activeRunCursors,
+              onRunEvents: () => {},
+            }).catch(() => null),
+            chatCtrl.listBots().catch(() => null),
+            flowCtrl.listOverview().catch(() => null),
+            rpc.invoke<MobileBotGroup[]>('botGroups.list', {}).catch(() => null),
+            rpc.invoke<MobileSidebarPrefs>('sidebarPrefs.get', {}).catch(() => null),
+            rpc.invoke<MobileGroupChat[]>('groupChats.list', {}).catch(() => null),
+          ],
+        );
         summary = (reconciled?.hostSummary as HostSummarySnapshot | null) ?? null;
         botList = legacyBots;
         overview = legacyOverview;
@@ -1465,9 +1481,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
 
       const storedActive = await hostManager.getActiveHost().catch(() => null);
       const targetCred =
-        (preferredHostId ? credsByHostRef.current.get(preferredHostId) : undefined) ??
-        storedActive ??
-        hosts[0]!;
+        (preferredHostId ? credsByHostRef.current.get(preferredHostId) : undefined) ?? storedActive ?? hosts[0]!;
 
       await hostManager.switchActiveHost(targetCred.hostId).catch(() => {});
       setActiveHost(targetCred);
@@ -1486,11 +1500,8 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
         connectionsByHostRef.current.set(profile.hostId, conn);
 
         // Sync fresh LAN endpoints advertised inside encrypted `session.ready` (P7).
-        const freshLanHints = (conn.ready.lanHints?.length
-          ? conn.ready.lanHints
-          : conn.ready.lanHint
-            ? [conn.ready.lanHint]
-            : []
+        const freshLanHints = (
+          conn.ready.lanHints?.length ? conn.ready.lanHints : conn.ready.lanHint ? [conn.ready.lanHint] : []
         ).filter((h) => typeof h === 'string' && h.trim().length > 0);
         if (freshLanHints.length > 0) {
           lanHintsByHostRef.current.set(profile.hostId, freshLanHints);
@@ -1675,10 +1686,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
         }
       };
 
-      const tryUpgradeRelayToOverlay = async (
-        poolInstance: ReturnType<typeof createMultiHostPool>,
-        hostId: string,
-      ) => {
+      const tryUpgradeRelayToOverlay = async (poolInstance: ReturnType<typeof createMultiHostPool>, hostId: string) => {
         if (poolRef.current !== poolInstance) return;
         if (networkKindRef.current === 'none') return;
         if (overlayUpgradeInFlightRef.current.has(hostId)) return;
@@ -1809,7 +1817,11 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
           const handle = await attachConnectedSession(pool, profile, conn, mode);
 
           // If we connected over relay while on Wi-Fi and learned a fresh LAN address, silently upgrade to LAN (P7).
-          if (conn.route === 'relay' && networkKindRef.current === 'wifi' && (conn.ready.lanHint || conn.ready.lanHints?.length)) {
+          if (
+            conn.route === 'relay' &&
+            networkKindRef.current === 'wifi' &&
+            (conn.ready.lanHint || conn.ready.lanHints?.length)
+          ) {
             setTimeout(() => {
               void tryUpgradeRelayToLan(pool, profile.hostId);
             }, 150);
@@ -2447,9 +2459,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
         ...(attachmentPreviews?.length ? { attachments: attachmentPreviews } : {}),
       };
       const localUriById = new Map(
-        (attachmentPreviews ?? [])
-          .filter((a) => Boolean(a.id && a.localUri))
-          .map((a) => [a.id, a.localUri!]),
+        (attachmentPreviews ?? []).filter((a) => Boolean(a.id && a.localUri)).map((a) => [a.id, a.localUri!]),
       );
       setMessagesBySession((prev) => ({
         ...prev,
@@ -2561,18 +2571,15 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     });
   }, []);
 
-  const promoteQueuedToSteer = useCallback(
-    async (sessionId: string, runId: string) => {
-      const ctrl = chatCtrlRef.current;
-      if (!ctrl) return;
-      await ctrl.promoteQueuedToSteer(runId);
-      setQueuedBySession((prev) => ({
-        ...prev,
-        [sessionId]: (prev[sessionId] ?? []).filter((item) => item.runId !== runId),
-      }));
-    },
-    [],
-  );
+  const promoteQueuedToSteer = useCallback(async (sessionId: string, runId: string) => {
+    const ctrl = chatCtrlRef.current;
+    if (!ctrl) return;
+    await ctrl.promoteQueuedToSteer(runId);
+    setQueuedBySession((prev) => ({
+      ...prev,
+      [sessionId]: (prev[sessionId] ?? []).filter((item) => item.runId !== runId),
+    }));
+  }, []);
 
   const listModels = useCallback(async (): Promise<MobileModelCatalog> => {
     if (!chatCtrlRef.current) return { connections: [], models: [], routes: [] };
@@ -2636,13 +2643,16 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     await attCtrl.submitA2uiAction(input);
   }, []);
 
-  const respondSwitchOffer = useCallback(async (params: { runId: string; accept: boolean; candidateIndex?: number }) => {
-    const hostId = activeHostRef.current?.hostId;
-    const attCtrl = hostId ? attentionCtrlsByHostRef.current.get(hostId) : undefined;
-    if (!attCtrl) return;
-    await attCtrl.respondSwitchOffer(params);
-    await attCtrl.sync().catch(() => {});
-  }, []);
+  const respondSwitchOffer = useCallback(
+    async (params: { runId: string; accept: boolean; candidateIndex?: number }) => {
+      const hostId = activeHostRef.current?.hostId;
+      const attCtrl = hostId ? attentionCtrlsByHostRef.current.get(hostId) : undefined;
+      if (!attCtrl) return;
+      await attCtrl.respondSwitchOffer(params);
+      await attCtrl.sync().catch(() => {});
+    },
+    [],
+  );
 
   const getFlowDetail = useCallback(async (flowId: string) => {
     if (!flowCtrlRef.current) return null;
@@ -2794,7 +2804,12 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
       file: { name: string; mimeType: string; bytes: Uint8Array },
       options?: {
         signal?: AbortSignal;
-        onProgress?: (progress: { sentChunks: number; totalChunks: number; percent: number; transferId: string }) => void;
+        onProgress?: (progress: {
+          sentChunks: number;
+          totalChunks: number;
+          percent: number;
+          transferId: string;
+        }) => void;
       },
     ): Promise<UploadedMobileAttachment> => {
       const rpc = getActiveRpc();
@@ -3070,7 +3085,14 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
       attempted: number;
       sent: number;
       forwarded: number;
-      results: Array<{ deviceId: string; platform: string; ok: boolean; forwarded: boolean; outcome?: string; error?: string }>;
+      results: Array<{
+        deviceId: string;
+        platform: string;
+        ok: boolean;
+        forwarded: boolean;
+        outcome?: string;
+        error?: string;
+      }>;
     }>('remote.testPush', {});
   }, [getActiveRpc]);
 
@@ -3468,20 +3490,12 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
   );
 
   const registerGroupRunStreams = useCallback(
-    async (
-      rpc: RemoteRpcClient,
-      groupChatId: string,
-      groupSessionId: string,
-      runIds: string[],
-      roundId?: string,
-    ) => {
+    async (rpc: RemoteRpcClient, groupChatId: string, groupSessionId: string, runIds: string[], roundId?: string) => {
       if (runIds.length === 0) return;
       activeGroupSessionRef.current.set(groupChatId, groupSessionId);
       let botIdByRunId = new Map<string, string>();
       if (roundId) {
-        const round = await rpc
-          .invoke<MobileGroupRound>('groupChats.rounds.get', { roundId })
-          .catch(() => null);
+        const round = await rpc.invoke<MobileGroupRound>('groupChats.rounds.get', { roundId }).catch(() => null);
         if (round && Array.isArray(round.targetBotIds) && Array.isArray(round.activeRunIds)) {
           round.activeRunIds.forEach((rid, idx) => {
             const bid = round.targetBotIds[idx];
@@ -3705,11 +3719,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
   );
 
   const listControlActions = useCallback(
-    async (params: {
-      botId?: string;
-      sessionId?: string;
-      runId?: string;
-    }): Promise<MobileControlActionRecord[]> => {
+    async (params: { botId?: string; sessionId?: string; runId?: string }): Promise<MobileControlActionRecord[]> => {
       const rpc = getActiveRpc();
       if (!rpc) return [];
       const res = await rpc.invoke<MobileControlActionRecord[]>('controlActions.list', params).catch(() => []);
@@ -3729,7 +3739,10 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
   );
 
   const listBotMemory = useCallback(
-    async (botId: string, query?: string): Promise<{ items: MobileMemoryItem[]; budget: MobileMemoryBudget | null }> => {
+    async (
+      botId: string,
+      query?: string,
+    ): Promise<{ items: MobileMemoryItem[]; budget: MobileMemoryBudget | null }> => {
       const rpc = getActiveRpc();
       if (!rpc) return { items: [], budget: null };
       const [items, budget] = await Promise.all([
@@ -4003,17 +4016,18 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     async (botId?: string): Promise<MobileMcpOptOut[]> => {
       const rpc = getActiveRpc();
       if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
-      const res = await rpc.invoke<unknown>(
-        'tools.listOptOuts',
-        botId ? { executor: { kind: 'bot', id: botId } } : {},
-      );
+      const res = await rpc.invoke<unknown>('tools.listOptOuts', botId ? { executor: { kind: 'bot', id: botId } } : {});
       return Array.isArray(res) ? (res as MobileMcpOptOut[]) : [];
     },
     [getActiveRpc],
   );
 
   const setMcpServerEnabled = useCallback(
-    async (serverId: string, enabled: boolean, expectedVersion: number): Promise<MobileMcpServerSummary | undefined> => {
+    async (
+      serverId: string,
+      enabled: boolean,
+      expectedVersion: number,
+    ): Promise<MobileMcpServerSummary | undefined> => {
       const rpc = getActiveRpc();
       if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
       return rpc.invoke<MobileMcpServerSummary>('tools.setEnabled', {

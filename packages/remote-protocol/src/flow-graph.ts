@@ -12,13 +12,7 @@ export const FLOW_ANSWER_MAX_FIELDS = 20;
 export const FLOW_MAX_LOOP_ITERATIONS = 10;
 export const FLOW_DEFAULT_LOOP_ITERATIONS = 5;
 
-export type FlowStepKindShared =
-  | 'instruction'
-  | 'object_call'
-  | 'tool'
-  | 'condition'
-  | 'approval'
-  | 'flow_call';
+export type FlowStepKindShared = 'instruction' | 'object_call' | 'tool' | 'condition' | 'approval' | 'flow_call';
 
 export type FlowBranch = 'yes' | 'no';
 export type FlowExecutionMode = 'single_turn' | 'dag';
@@ -140,7 +134,7 @@ function parseAnswerType(raw: string): { type: FlowAnswerType; choices: readonly
     ...new Set(
       stripped
         .split(sep)
-        .map(item => item.trim().replace(/^["']|["']$/g, ''))
+        .map((item) => item.trim().replace(/^["']|["']$/g, ''))
         .filter(Boolean),
     ),
   ];
@@ -159,7 +153,7 @@ export function parseFlowAnswerSpec(specText: string | undefined): ParsedFlowAns
   const problems: FlowAnswerSpecProblem[] = [];
   const lines = specText
     .split(/[\n;]/)
-    .map(line => line.trim())
+    .map((line) => line.trim())
     .filter(Boolean);
 
   for (const line of lines) {
@@ -171,7 +165,7 @@ export function parseFlowAnswerSpec(specText: string | undefined): ParsedFlowAns
       problems.push({ code: 'name', message: `Invalid field name "${rawName}".` });
       continue;
     }
-    if (fields.some(f => f.name === name)) {
+    if (fields.some((f) => f.name === name)) {
       problems.push({ code: 'duplicate', field: name, message: `Duplicate field "${name}".` });
       continue;
     }
@@ -196,7 +190,7 @@ export function parseFlowAnswerSpec(specText: string | undefined): ParsedFlowAns
 
 export function formatFlowAnswerInstructions(fields: readonly FlowAnswerField[]): string {
   return fields
-    .map(f => {
+    .map((f) => {
       const typeDesc = f.type === 'choice' ? `one of [${f.choices.join(' | ')}]` : f.type;
       return `- ${f.name} (${typeDesc}${f.optional ? ', optional' : ', required'})`;
     })
@@ -212,7 +206,7 @@ export function validateFlowAnswer(
   }
   const obj = raw as Record<string, unknown>;
   const errors: string[] = [];
-  const allowed = new Set(spec.fields.map(f => f.name));
+  const allowed = new Set(spec.fields.map((f) => f.name));
   for (const key of Object.keys(obj)) {
     if (!allowed.has(key)) {
       errors.push(`Unknown field "${key}". Allowed fields: ${[...allowed].join(', ')}.`);
@@ -236,22 +230,26 @@ export function validateFlowAnswer(
         out[field.name] = val;
       }
     } else if (field.type === 'number') {
-      const num = typeof val === 'number'
-        ? val
-        : typeof val === 'string' && STRICT_DECIMAL_RE.test(val.trim())
-          ? Number(val.trim())
-          : NaN;
+      const num =
+        typeof val === 'number'
+          ? val
+          : typeof val === 'string' && STRICT_DECIMAL_RE.test(val.trim())
+            ? Number(val.trim())
+            : NaN;
       if (!Number.isFinite(num)) {
         errors.push(`Field "${field.name}" must be a finite decimal number.`);
       } else {
         out[field.name] = num;
       }
     } else if (field.type === 'integer') {
-      const num = typeof val === 'number'
-        ? (Number.isSafeInteger(val) ? val : NaN)
-        : typeof val === 'string' && STRICT_INT_RE.test(val.trim())
-          ? Number(val.trim())
-          : NaN;
+      const num =
+        typeof val === 'number'
+          ? Number.isSafeInteger(val)
+            ? val
+            : NaN
+          : typeof val === 'string' && STRICT_INT_RE.test(val.trim())
+            ? Number(val.trim())
+            : NaN;
       if (!Number.isSafeInteger(num)) {
         errors.push(`Field "${field.name}" must be a safe integer.`);
       } else {
@@ -269,7 +267,7 @@ export function validateFlowAnswer(
         errors.push(`Field "${field.name}" must be a boolean.`);
       }
     } else if (field.type === 'list') {
-      if (!Array.isArray(val) || !val.every(item => typeof item === 'string')) {
+      if (!Array.isArray(val) || !val.every((item) => typeof item === 'string')) {
         errors.push(`Field "${field.name}" must be an array of strings.`);
       } else {
         out[field.name] = val;
@@ -278,7 +276,7 @@ export function validateFlowAnswer(
       if (typeof val !== 'string') {
         errors.push(`Field "${field.name}" must be one of: ${field.choices.join(', ')}.`);
       } else {
-        const matched = field.choices.find(c => c.toLowerCase() === val.trim().toLowerCase());
+        const matched = field.choices.find((c) => c.toLowerCase() === val.trim().toLowerCase());
         if (!matched) {
           errors.push(`Field "${field.name}" must be one of: ${field.choices.join(', ')}.`);
         } else {
@@ -420,7 +418,7 @@ function parseSingleClause(raw: string): FlowCheckClause | null {
   }
   const cmp = COMPARISON_RE.exec(raw);
   if (cmp?.[1] && cmp[2] && cmp[3]) {
-    const op = cmp[2] === '==' ? '=' : (FLOW_CHECK_OPERATORS.find(k => k === cmp[2]) ?? null);
+    const op = cmp[2] === '==' ? '=' : (FLOW_CHECK_OPERATORS.find((k) => k === cmp[2]) ?? null);
     if (!op) return null;
     return { name: cmp[1], operator: op, value: unquote(cmp[3]) };
   }
@@ -486,9 +484,9 @@ function evaluateClause(clause: FlowCheckClause, values: Readonly<Record<string,
 
   const target = clause.value.trim();
   if (Array.isArray(raw)) {
-    const items = raw.map(v => String(v).toLowerCase());
+    const items = raw.map((v) => String(v).toLowerCase());
     const wanted = target.toLowerCase();
-    if (clause.operator === 'contains') return items.some(item => item.includes(wanted));
+    if (clause.operator === 'contains') return items.some((item) => item.includes(wanted));
     if (clause.operator === '=') return items.includes(wanted);
     if (clause.operator === '!=') return !items.includes(wanted);
     return compareNumbers(clause.operator, raw.length, Number(target));
@@ -515,11 +513,8 @@ function evaluateClause(clause: FlowCheckClause, values: Readonly<Record<string,
   return false;
 }
 
-export function evaluateFlowCheck(
-  check: FlowCheckExpression,
-  values: Readonly<Record<string, unknown>>,
-): boolean {
-  return check.some(andGroup => andGroup.every(clause => evaluateClause(clause, values)));
+export function evaluateFlowCheck(check: FlowCheckExpression, values: Readonly<Record<string, unknown>>): boolean {
+  return check.some((andGroup) => andGroup.every((clause) => evaluateClause(clause, values)));
 }
 
 // ---------------------------------------------------------------------------
@@ -542,7 +537,7 @@ export function makeEdgeId(from: string, to: string, branch?: FlowBranch): strin
  * (and optional condition `onTrueStepId` / `onFalseStepId`).
  */
 export function deriveEdgesFromSteps(steps: readonly FlowGraphStep[]): FlowEdge[] {
-  const stepIds = new Set(steps.map(s => s.id));
+  const stepIds = new Set(steps.map((s) => s.id));
   const edges: FlowEdge[] = [];
   const seen = new Set<string>();
   const push = (from: string, to: string, branch?: FlowBranch) => {
@@ -585,10 +580,10 @@ export function syncConditionTargetsFromEdges<T extends FlowGraphStep>(
   steps: readonly T[],
   edges: readonly FlowEdge[],
 ): T[] {
-  return steps.map(step => {
+  return steps.map((step) => {
     if (step.kind !== 'condition') return step;
-    const yesEdge = edges.find(e => e.from === step.id && e.branch === 'yes');
-    const noEdge = edges.find(e => e.from === step.id && e.branch === 'no');
+    const yesEdge = edges.find((e) => e.from === step.id && e.branch === 'yes');
+    const noEdge = edges.find((e) => e.from === step.id && e.branch === 'no');
     const next: T = { ...step };
     if (yesEdge) next.onTrueStepId = yesEdge.to;
     else delete next.onTrueStepId;
@@ -607,7 +602,7 @@ export function detectLoopEdges(
   steps: readonly Pick<FlowGraphStep, 'id' | 'position'>[],
   edges: readonly FlowEdge[],
 ): Set<string> {
-  const stepIds = new Set(steps.map(s => s.id));
+  const stepIds = new Set(steps.map((s) => s.id));
   const out = new Map<string, FlowEdge[]>();
   const inDegree = new Map<string, number>();
   for (const s of steps) {
@@ -668,8 +663,8 @@ export function computeAutoLayout(
   if (steps.length === 0) return result;
 
   const loops = detectLoopEdges(steps, edges);
-  const forward = edges.filter(e => !loops.has(e.id));
-  const stepIds = new Set(steps.map(s => s.id));
+  const forward = edges.filter((e) => !loops.has(e.id));
+  const stepIds = new Set(steps.map((s) => s.id));
   const incoming = new Map<string, string[]>();
   const outgoing = new Map<string, string[]>();
   for (const s of steps) {
@@ -686,7 +681,7 @@ export function computeAutoLayout(
   const layer = new Map<string, number>();
   const inCount = new Map<string, number>();
   for (const s of steps) inCount.set(s.id, incoming.get(s.id)!.length);
-  const queue = steps.filter(s => (inCount.get(s.id) ?? 0) === 0).map(s => s.id);
+  const queue = steps.filter((s) => (inCount.get(s.id) ?? 0) === 0).map((s) => s.id);
   for (const id of queue) layer.set(id, 0);
 
   while (queue.length > 0) {
@@ -732,7 +727,7 @@ export function computeAutoLayout(
     }
   }
 
-  const maxRows = Math.max(...[...columns.values()].map(c => c.length));
+  const maxRows = Math.max(...[...columns.values()].map((c) => c.length));
   const totalHeight = maxRows * FLOW_NODE_HEIGHT + Math.max(0, maxRows - 1) * LAYOUT_ROW_GAP;
   const snap16 = (v: number) => Math.round(v / 16) * 16;
 
@@ -754,9 +749,11 @@ export function resolveFlowGraph<T extends FlowGraphStep>(
   explicitEdges?: readonly FlowEdge[],
 ): { steps: T[]; edges: FlowEdge[]; loopEdgeIds: Set<string> } {
   const edges = explicitEdges !== undefined ? [...explicitEdges] : deriveEdgesFromSteps(steps);
-  const needsLayout = steps.some(s => !s.position || !Number.isFinite(s.position.x) || !Number.isFinite(s.position.y));
+  const needsLayout = steps.some(
+    (s) => !s.position || !Number.isFinite(s.position.x) || !Number.isFinite(s.position.y),
+  );
   const autoPositions = needsLayout ? computeAutoLayout(steps, edges) : null;
-  const positioned = steps.map(s => {
+  const positioned = steps.map((s) => {
     if (s.position && Number.isFinite(s.position.x) && Number.isFinite(s.position.y)) return s;
     const pos = autoPositions?.get(s.id) ?? { x: LAYOUT_ORIGIN_X, y: LAYOUT_ORIGIN_Y };
     return { ...s, position: pos };
@@ -780,7 +777,7 @@ export function shouldUseDagExecution(flow: {
   if (flow.executionMode === 'dag') return true;
   if (flow.executionMode === 'single_turn') return false;
   if (Array.isArray(flow.edges) && flow.edges.length > 0) return true;
-  if (flow.steps.some(s => Boolean(s.answerSpec && s.answerSpec.trim()))) return true;
+  if (flow.steps.some((s) => Boolean(s.answerSpec && s.answerSpec.trim()))) return true;
   return false;
 }
 
@@ -842,22 +839,23 @@ export function applyFlowGraphOps<T extends FlowGraphStep>(
   currentEdges: readonly FlowEdge[] | undefined,
   ops: readonly FlowGraphOp[],
 ): { steps: T[]; edges: FlowEdge[] } {
-  let steps: T[] = currentSteps.map(s => ({ ...s }));
-  let edges: FlowEdge[] = currentEdges !== undefined ? currentEdges.map(e => ({ ...e })) : deriveEdgesFromSteps(steps);
+  let steps: T[] = currentSteps.map((s) => ({ ...s }));
+  let edges: FlowEdge[] =
+    currentEdges !== undefined ? currentEdges.map((e) => ({ ...e })) : deriveEdgesFromSteps(steps);
   const refs = new Map<string, string>();
   const resolveRef = (idOrRef: string): string => refs.get(idOrRef) ?? idOrRef;
 
   let seq = steps.length + 1;
   const nextStepId = () => {
-    const used = new Set(steps.map(s => s.id));
+    const used = new Set(steps.map((s) => s.id));
     while (used.has(`step_${seq}`)) seq++;
     return `step_${seq++}`;
   };
 
   for (const op of ops) {
     if (op.op === 'add') {
-      const id = (op.id?.trim() || nextStepId());
-      if (steps.some(s => s.id === id)) {
+      const id = op.id?.trim() || nextStepId();
+      if (steps.some((s) => s.id === id)) {
         throw new Error(`DUPLICATE_FLOW_STEP:${id}`);
       }
       if (op.ref) refs.set(op.ref, id);
@@ -879,7 +877,7 @@ export function applyFlowGraphOps<T extends FlowGraphStep>(
       steps.push(added);
     } else if (op.op === 'update') {
       const targetId = resolveRef(op.stepId);
-      const idx = steps.findIndex(s => s.id === targetId);
+      const idx = steps.findIndex((s) => s.id === targetId);
       if (idx < 0) throw new Error(`FLOW_STEP_NOT_FOUND:${targetId}`);
       const ALLOWED_STEP_PATCH_KEYS = new Set([
         'title',
@@ -913,7 +911,7 @@ export function applyFlowGraphOps<T extends FlowGraphStep>(
       steps[idx] = next;
     } else if (op.op === 'move') {
       const targetId = resolveRef(op.stepId);
-      const idx = steps.findIndex(s => s.id === targetId);
+      const idx = steps.findIndex((s) => s.id === targetId);
       if (idx < 0) throw new Error(`FLOW_STEP_NOT_FOUND:${targetId}`);
       steps[idx] = {
         ...steps[idx]!,
@@ -922,41 +920,45 @@ export function applyFlowGraphOps<T extends FlowGraphStep>(
     } else if (op.op === 'remove') {
       const targetId = resolveRef(op.stepId);
       if (steps.length <= 1) throw new Error('FLOW_REQUIRES_AT_LEAST_ONE_STEP');
-      steps = steps.filter(s => s.id !== targetId);
-      edges = edges.filter(e => e.from !== targetId && e.to !== targetId);
+      steps = steps.filter((s) => s.id !== targetId);
+      edges = edges.filter((e) => e.from !== targetId && e.to !== targetId);
     } else if (op.op === 'connect') {
       const from = resolveRef(op.from);
       const to = resolveRef(op.to);
       if (from === to) throw new Error(`FLOW_SELF_EDGE:${from}`);
-      if (!steps.some(s => s.id === from)) throw new Error(`FLOW_STEP_NOT_FOUND:${from}`);
-      if (!steps.some(s => s.id === to)) throw new Error(`FLOW_STEP_NOT_FOUND:${to}`);
+      if (!steps.some((s) => s.id === from)) throw new Error(`FLOW_STEP_NOT_FOUND:${from}`);
+      if (!steps.some((s) => s.id === to)) throw new Error(`FLOW_STEP_NOT_FOUND:${to}`);
       const branch = op.branch;
       // Avoid duplicate identical edge
-      const exists = edges.some(e => e.from === from && e.to === to && (e.branch ?? undefined) === (branch ?? undefined));
+      const exists = edges.some(
+        (e) => e.from === from && e.to === to && (e.branch ?? undefined) === (branch ?? undefined),
+      );
       if (!exists) {
         // For condition/approval branches, replace any existing edge on the same (from, branch) port
         if (branch) {
-          edges = edges.filter(e => !(e.from === from && e.branch === branch));
+          edges = edges.filter((e) => !(e.from === from && e.branch === branch));
         }
         edges.push({ id: makeEdgeId(from, to, branch), from, to, ...(branch ? { branch } : {}) });
       }
     } else if (op.op === 'disconnect') {
       if (op.edgeId) {
-        edges = edges.filter(e => e.id !== op.edgeId);
+        edges = edges.filter((e) => e.id !== op.edgeId);
       } else if (op.from && op.to) {
         const from = resolveRef(op.from);
         const to = resolveRef(op.to);
-        edges = edges.filter(e => !(e.from === from && e.to === to && (!op.branch || e.branch === op.branch)));
+        edges = edges.filter((e) => !(e.from === from && e.to === to && (!op.branch || e.branch === op.branch)));
       }
     } else if (op.op === 'tidy') {
       const layout = computeAutoLayout(steps, edges);
-      steps = steps.map(s => ({ ...s, position: layout.get(s.id) ?? s.position }));
+      steps = steps.map((s) => ({ ...s, position: layout.get(s.id) ?? s.position }));
     }
   }
 
   // Ensure every node has coordinates and condition branch fields stay synchronized.
   const layout = computeAutoLayout(steps, edges);
-  steps = steps.map(s => (s.position ? s : { ...s, position: layout.get(s.id) ?? { x: LAYOUT_ORIGIN_X, y: LAYOUT_ORIGIN_Y } }));
+  steps = steps.map((s) =>
+    s.position ? s : { ...s, position: layout.get(s.id) ?? { x: LAYOUT_ORIGIN_X, y: LAYOUT_ORIGIN_Y } },
+  );
   steps = syncConditionTargetsFromEdges(steps, edges);
   return { steps, edges };
 }

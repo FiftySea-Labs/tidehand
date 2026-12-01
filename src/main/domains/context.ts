@@ -65,7 +65,11 @@ export function estimateTokens(value: string): number {
   let cjk = 0;
   for (let i = 0; i < value.length; i++) {
     const code = value.charCodeAt(i);
-    if ((code >= 0x4e00 && code <= 0x9fff) || (code >= 0x3040 && code <= 0x30ff) || (code >= 0xac00 && code <= 0xd7af)) {
+    if (
+      (code >= 0x4e00 && code <= 0x9fff) ||
+      (code >= 0x3040 && code <= 0x30ff) ||
+      (code >= 0xac00 && code <= 0xd7af)
+    ) {
       cjk++;
     }
   }
@@ -101,26 +105,35 @@ export function readWorkspaceInstructions(workspacePath?: string): { fileName: s
  * Resolves the effective context window size for a BOT's active model selection from the model catalog.
  */
 export function resolveContextWindow(store: Store, selection?: ModelSelection): number {
-  const models = store.list<Item & {
-    connectionId?: string; modelId?: string; modelKey?: string;
-    contextWindow?: number; overrides?: { contextWindow?: number };
-  }>('models');
+  const models = store.list<
+    Item & {
+      connectionId?: string;
+      modelId?: string;
+      modelKey?: string;
+      contextWindow?: number;
+      overrides?: { contextWindow?: number };
+    }
+  >('models');
   const windowOf = (row?: { contextWindow?: number; overrides?: { contextWindow?: number } }) =>
     row?.overrides?.contextWindow ?? row?.contextWindow;
 
   if (selection?.kind === 'direct') {
-    const hit = models.find(m => m.connectionId === selection.connectionId && m.modelId === selection.modelId);
+    const hit = models.find((m) => m.connectionId === selection.connectionId && m.modelId === selection.modelId);
     const size = windowOf(hit);
     if (typeof size === 'number' && size >= 4096) return size;
   } else if (selection?.kind === 'providerRoute') {
-    const hit = models.find(m => m.modelKey === selection.modelKey);
+    const hit = models.find((m) => m.modelKey === selection.modelKey);
     const size = windowOf(hit);
     if (typeof size === 'number' && size >= 4096) return size;
   } else if (selection?.kind === 'modelRoute') {
-    const route = store.get<Item & { candidates?: Array<{ connectionId: string; modelId?: string; enabled?: boolean }> }>('routes', selection.routeId);
-    const first = route?.candidates?.find(c => c.enabled !== false);
+    const route = store.get<
+      Item & { candidates?: Array<{ connectionId: string; modelId?: string; enabled?: boolean }> }
+    >('routes', selection.routeId);
+    const first = route?.candidates?.find((c) => c.enabled !== false);
     if (first) {
-      const hit = models.find(m => m.connectionId === first.connectionId && (!first.modelId || m.modelId === first.modelId));
+      const hit = models.find(
+        (m) => m.connectionId === first.connectionId && (!first.modelId || m.modelId === first.modelId),
+      );
       const size = windowOf(hit);
       if (typeof size === 'number' && size >= 4096) return size;
     }
@@ -131,7 +144,9 @@ export function resolveContextWindow(store: Store, selection?: ModelSelection): 
 /**
  * Selects active memories under an explicit byte budget (8 KB) so system instructions stay predictable.
  */
-export function selectMemoriesForBudget(items: Array<{ id: string; text: string }>): Array<{ id: string; text: string }> {
+export function selectMemoriesForBudget(
+  items: Array<{ id: string; text: string }>,
+): Array<{ id: string; text: string }> {
   const chosen: Array<{ id: string; text: string }> = [];
   let bytes = 0;
   for (const item of items) {
@@ -148,8 +163,9 @@ export function selectMemoriesForBudget(items: Array<{ id: string; text: string 
  * Returns the latest valid (non-invalidated) compaction record for a BOT session.
  */
 export function latestCompaction(store: Store, botId: string, sessionId: string): SessionCompaction | undefined {
-  return store.list<SessionCompaction>('session_compactions')
-    .filter(row => row.botId === botId && row.sessionId === sessionId && !row.invalidated)
+  return store
+    .list<SessionCompaction>('session_compactions')
+    .filter((row) => row.botId === botId && row.sessionId === sessionId && !row.invalidated)
     .sort((a, b) => b.coveredUntilSeq - a.coveredUntilSeq || b.createdAt - a.createdAt)[0];
 }
 
@@ -162,7 +178,7 @@ export function invalidateCompactions(store: Store, botId: string, sourceIds: st
   let count = 0;
   for (const row of store.list<SessionCompaction>('session_compactions')) {
     if (row.botId !== botId || row.invalidated) continue;
-    if (row.sourceIds.some(ref => removed.has(ref))) {
+    if (row.sourceIds.some((ref) => removed.has(ref))) {
       store.put<SessionCompaction>('session_compactions', { ...row, invalidated: true });
       count++;
     }
@@ -180,11 +196,12 @@ export function selectHistoryWithinBudget<T extends ContextMessage>(
   fixedTokens: number,
   maxMessages?: number,
 ): { history: T[]; compactedCount: number; summary?: string } {
-  const afterBoundary = compaction ? prior.filter(msg => msg.seq > compaction.coveredUntilSeq) : prior;
+  const afterBoundary = compaction ? prior.filter((msg) => msg.seq > compaction.coveredUntilSeq) : prior;
   const compactedCount = prior.length - afterBoundary.length;
-  const scoped = typeof maxMessages === 'number'
-    ? afterBoundary.slice(Math.max(0, afterBoundary.length - maxMessages))
-    : afterBoundary;
+  const scoped =
+    typeof maxMessages === 'number'
+      ? afterBoundary.slice(Math.max(0, afterBoundary.length - maxMessages))
+      : afterBoundary;
   const usable = Math.max(MIN_HISTORY_TOKENS, Math.floor(windowTokens * (1 - OUTPUT_HEADROOM_RATIO)) - fixedTokens);
   let remaining = usable;
   const history: T[] = [];
@@ -210,7 +227,7 @@ export function buildCompactionSummary(messages: ContextMessage[], instructions?
     : 'Compacted conversation summary:';
   const lines: string[] = [header];
   let budget = MAX_COMPACTION_SUMMARY_CHARS - header.length - 32;
-  const pairs = messages.filter(m => m.role === 'user' || m.role === 'assistant');
+  const pairs = messages.filter((m) => m.role === 'user' || m.role === 'assistant');
   const head = pairs.slice(0, 4);
   const tail = pairs.length > 10 ? pairs.slice(-6) : pairs.slice(4);
   const middleCount = Math.max(0, pairs.length - head.length - tail.length);
@@ -257,33 +274,42 @@ export function inspectSessionContext(
 ): ContextBreakdown {
   const windowTokens = resolveContextWindow(store, params.selection);
   const workspaceDoc = readWorkspaceInstructions(params.workspacePath);
-  const systemText = [`You are ${params.botName}.`, params.botRole, BOT_CAPABILITY_PROMPT, workspaceDoc?.content ?? ''].join('\n');
+  const systemText = [
+    `You are ${params.botName}.`,
+    params.botRole,
+    BOT_CAPABILITY_PROMPT,
+    workspaceDoc?.content ?? '',
+  ].join('\n');
   const systemTokens = estimateTokens(systemText);
   const selectedMemories = selectMemoriesForBudget(params.memories);
   const memoryTokens = selectedMemories.reduce((sum, item) => sum + estimateTokens(item.text), 0);
 
   // Estimate bound skills and MCP tools footprint for this BOT.
-  const skillBindings = store.list<Item & { skillId: string; executor: { kind: string; id: string } }>('capability_refs')
-    .filter(ref => ref.executor?.kind === 'bot' && ref.executor?.id === params.botId);
+  const skillBindings = store
+    .list<Item & { skillId: string; executor: { kind: string; id: string } }>('capability_refs')
+    .filter((ref) => ref.executor?.kind === 'bot' && ref.executor?.id === params.botId);
   const skillsTokens = skillBindings.length * 450;
 
-  const toolGrants = store.list<Item & { revoked?: boolean; executor: { kind: string; id: string } }>('grants')
-    .filter(g => !g.revoked && g.executor?.kind === 'bot' && g.executor?.id === params.botId);
+  const toolGrants = store
+    .list<Item & { revoked?: boolean; executor: { kind: string; id: string } }>('grants')
+    .filter((g) => !g.revoked && g.executor?.kind === 'bot' && g.executor?.id === params.botId);
   const toolsTokens = toolGrants.length * 160;
 
   const compaction = params.sessionId ? latestCompaction(store, params.botId, params.sessionId) : undefined;
-  const conversational = params.messages.filter(m => m.role === 'user' || m.role === 'assistant');
-  const activeMessages = compaction ? conversational.filter(m => m.seq > compaction.coveredUntilSeq) : conversational;
+  const conversational = params.messages.filter((m) => m.role === 'user' || m.role === 'assistant');
+  const activeMessages = compaction ? conversational.filter((m) => m.seq > compaction.coveredUntilSeq) : conversational;
   const compactedCount = conversational.length - activeMessages.length;
 
   const summaryTokens = compaction ? estimateTokens(compaction.summary) : 0;
-  const messageTokens = summaryTokens + activeMessages.reduce(
-    (sum, msg) => sum + estimateTokens(msg.text) + (msg.attachments?.length ?? 0) * 180,
-    0,
-  );
+  const messageTokens =
+    summaryTokens +
+    activeMessages.reduce((sum, msg) => sum + estimateTokens(msg.text) + (msg.attachments?.length ?? 0) * 180, 0);
 
   const estimatedTotal = systemTokens + memoryTokens + skillsTokens + toolsTokens + messageTokens;
-  const hasReal = typeof params.lastReportedContextTokens === 'number' && params.lastReportedContextTokens > 0 && activeMessages.length > 0;
+  const hasReal =
+    typeof params.lastReportedContextTokens === 'number' &&
+    params.lastReportedContextTokens > 0 &&
+    activeMessages.length > 0;
   const usedTokens = hasReal ? params.lastReportedContextTokens! : estimatedTotal;
 
   return {
@@ -299,15 +325,17 @@ export function inspectSessionContext(
     },
     messageCount: activeMessages.length,
     compactedCount,
-    ...(compaction ? {
-      lastCompaction: {
-        beforeTokens: compaction.beforeTokens,
-        afterTokens: compaction.afterTokens,
-        coveredUntilSeq: compaction.coveredUntilSeq,
-        createdAt: compaction.createdAt,
-        summary: compaction.summary,
-      },
-    } : {}),
+    ...(compaction
+      ? {
+          lastCompaction: {
+            beforeTokens: compaction.beforeTokens,
+            afterTokens: compaction.afterTokens,
+            coveredUntilSeq: compaction.coveredUntilSeq,
+            createdAt: compaction.createdAt,
+            summary: compaction.summary,
+          },
+        }
+      : {}),
   };
 }
 
@@ -327,20 +355,23 @@ export function persistCompaction(
     minReductionRatio?: number;
   },
 ): SessionCompaction {
-  const allEligible = params.messages.filter(m => m.role === 'user' || m.role === 'assistant');
+  const allEligible = params.messages.filter((m) => m.role === 'user' || m.role === 'assistant');
   const keep = Math.max(0, params.keepRecent ?? 0);
   const eligible = keep > 0 ? allEligible.slice(0, Math.max(0, allEligible.length - keep)) : allEligible;
   if (eligible.length < 2) throw new HostError('NOTHING_TO_COMPACT');
   const coveredUntilSeq = eligible[eligible.length - 1]!.seq;
   const summary = buildCompactionSummary(eligible, params.instructions);
-  const coveredTokens = eligible.reduce((sum, m) => sum + estimateTokens(m.text) + (m.attachments?.length ?? 0) * 180, 0);
+  const coveredTokens = eligible.reduce(
+    (sum, m) => sum + estimateTokens(m.text) + (m.attachments?.length ?? 0) * 180,
+    0,
+  );
   const summaryTokens = estimateTokens(summary);
   if (typeof params.minReductionRatio === 'number' && params.minReductionRatio > 0 && coveredTokens > 0) {
     const reduction = (coveredTokens - summaryTokens) / coveredTokens;
     if (reduction < params.minReductionRatio) throw new HostError('COMPACTION_LOW_YIELD');
   }
   const afterTokens = Math.max(summaryTokens, params.beforeTokens - Math.max(0, coveredTokens - summaryTokens));
-  const sourceIds = [params.sessionId, ...eligible.map(m => m.id)];
+  const sourceIds = [params.sessionId, ...eligible.map((m) => m.id)];
   return store.put<SessionCompaction>('session_compactions', {
     id: id(),
     botId: params.botId,

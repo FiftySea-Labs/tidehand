@@ -97,9 +97,8 @@ export function createLocalDictationAssets(
   rootDir: string,
   fetchOrOptions?: FetchDictationBytes | LocalDictationAssetsOptions,
 ) {
-  const opts: LocalDictationAssetsOptions = typeof fetchOrOptions === 'function'
-    ? { fetchBytes: fetchOrOptions }
-    : (fetchOrOptions ?? {});
+  const opts: LocalDictationAssetsOptions =
+    typeof fetchOrOptions === 'function' ? { fetchBytes: fetchOrOptions } : (fetchOrOptions ?? {});
 
   const baseDir = join(rootDir, 'dictation-runtimes');
   const runtimeDir = join(baseDir, 'sherpa-onnx');
@@ -107,9 +106,8 @@ export function createLocalDictationAssets(
   const logPath = join(baseDir, 'install.log');
   const log = createDictationLogger(logPath);
 
-  const runtimeAsset = opts.runtimeAssetOverride !== undefined
-    ? opts.runtimeAssetOverride
-    : resolveRuntimeArchiveAsset();
+  const runtimeAsset =
+    opts.runtimeAssetOverride !== undefined ? opts.runtimeAssetOverride : resolveRuntimeArchiveAsset();
   const extractArchive = opts.archiveExtractor ?? extractVerifiedTarBz2;
 
   let downloading: DictationDownloadProgress | undefined;
@@ -187,9 +185,7 @@ export function createLocalDictationAssets(
   }
 
   function installedModels(): DictationLocalModelId[] {
-    return DICTATION_LOCAL_MODELS
-      .map((m) => m.id)
-      .filter((id) => isModelInstalled(id));
+    return DICTATION_LOCAL_MODELS.map((m) => m.id).filter((id) => isModelInstalled(id));
   }
 
   function getStatus(workerRunning: boolean): DictationRuntimeStatus {
@@ -275,9 +271,7 @@ export function createLocalDictationAssets(
 
     const controller = new AbortController();
     activeController = controller;
-    const signal = options?.signal
-      ? AbortSignal.any([options.signal, controller.signal])
-      : controller.signal;
+    const signal = options?.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal;
 
     const fetchRuntime = resolveRuntimeFetch();
     const allowCustomHosts = Boolean(opts.allowCustomHosts || opts.fetchBytes);
@@ -320,15 +314,18 @@ export function createLocalDictationAssets(
           const archivePath = join(stagingDir, 'runtime.tar.bz2');
           const unpackDir = join(stagingDir, 'unpacked');
 
-          emitProgress({
-            target: modelId,
-            assetId: runtimeAsset.id,
-            stage: 'runtime',
-            fileName: `sherpa-onnx v${runtimeAsset.version}`,
-            receivedBytes: 0,
-            totalBytes: totalExpectedBytes || runtimeAsset.bytes,
-            progress: 0.01,
-          }, true);
+          emitProgress(
+            {
+              target: modelId,
+              assetId: runtimeAsset.id,
+              stage: 'runtime',
+              fileName: `sherpa-onnx v${runtimeAsset.version}`,
+              receivedBytes: 0,
+              totalBytes: totalExpectedBytes || runtimeAsset.bytes,
+              progress: 0.01,
+            },
+            true,
+          );
 
           const downloaded = await streamDownloadFile({
             urls: runtimeAsset.urls,
@@ -358,16 +355,19 @@ export function createLocalDictationAssets(
           });
 
           currentStage = 'extracting';
-          emitProgress({
-            target: modelId,
-            assetId: runtimeAsset.id,
-            stage: 'extracting',
-            fileName: `sherpa-onnx v${runtimeAsset.version}`,
-            receivedBytes: runtimeAsset.bytes,
-            totalBytes: Math.max(1, totalExpectedBytes || runtimeAsset.bytes),
-            progress: Math.min(0.95, runtimeAsset.bytes / Math.max(1, totalExpectedBytes || runtimeAsset.bytes)),
-            sourceHost: downloaded.sourceHost,
-          }, true);
+          emitProgress(
+            {
+              target: modelId,
+              assetId: runtimeAsset.id,
+              stage: 'extracting',
+              fileName: `sherpa-onnx v${runtimeAsset.version}`,
+              receivedBytes: runtimeAsset.bytes,
+              totalBytes: Math.max(1, totalExpectedBytes || runtimeAsset.bytes),
+              progress: Math.min(0.95, runtimeAsset.bytes / Math.max(1, totalExpectedBytes || runtimeAsset.bytes)),
+              sourceHost: downloaded.sourceHost,
+            },
+            true,
+          );
 
           const { rootDir: extractedRoot, entryPath } = await extractArchive({
             archivePath,
@@ -427,9 +427,7 @@ export function createLocalDictationAssets(
         for (let i = 0; i < manifest.files.length; i++) {
           const file = manifest.files[i]!;
           const destPath = join(targetDir, file.name);
-          const expectedFileSha = i === 0 && options?.expectedModelSha256
-            ? options.expectedModelSha256
-            : file.sha256;
+          const expectedFileSha = i === 0 && options?.expectedModelSha256 ? options.expectedModelSha256 : file.sha256;
 
           const alreadyValid = await verifyExistingFile(destPath, file.bytes, expectedFileSha);
           if (alreadyValid) {
@@ -437,15 +435,18 @@ export function createLocalDictationAssets(
             verifiedFiles.push({ name: file.name, sha256: expectedFileSha, bytes: file.bytes });
             const overallReceived = baseCompleted + completedModelBytes;
             const denom = Math.max(1, totalExpectedBytes || manifest.totalBytes);
-            emitProgress({
-              target: modelId,
-              assetId: modelId,
-              stage: 'model',
-              fileName: file.name,
-              receivedBytes: overallReceived,
-              totalBytes: denom,
-              progress: Math.min(0.99, overallReceived / denom),
-            }, true);
+            emitProgress(
+              {
+                target: modelId,
+                assetId: modelId,
+                stage: 'model',
+                fileName: file.name,
+                receivedBytes: overallReceived,
+                totalBytes: denom,
+                progress: Math.min(0.99, overallReceived / denom),
+              },
+              true,
+            );
             continue;
           }
 
@@ -496,19 +497,17 @@ export function createLocalDictationAssets(
       log({ event: 'install_complete', assetId: modelId, bytes: totalExpectedBytes });
       return getStatus(false);
     } catch (err) {
-      const hostErr = err instanceof HostError
-        ? err
-        : new HostError('DICTATION_DOWNLOAD_FAILED', { stage: currentStage });
+      const hostErr =
+        err instanceof HostError ? err : new HostError('DICTATION_DOWNLOAD_FAILED', { stage: currentStage });
       lastError = hostErr.code;
-      lastErrorStage = (typeof hostErr.details?.stage === 'string'
-        ? hostErr.details.stage as DictationDownloadStage
-        : currentStage);
+      lastErrorStage =
+        typeof hostErr.details?.stage === 'string' ? (hostErr.details.stage as DictationDownloadStage) : currentStage;
       log({
         event: 'install_error',
         stage: lastErrorStage,
         assetId: modelId,
         errorCode: hostErr.code,
-        detail: hostErr.details ? JSON.stringify(hostErr.details) : (err instanceof Error ? err.message : undefined),
+        detail: hostErr.details ? JSON.stringify(hostErr.details) : err instanceof Error ? err.message : undefined,
       });
       throw hostErr;
     } finally {

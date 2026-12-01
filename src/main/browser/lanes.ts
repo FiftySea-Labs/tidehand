@@ -102,7 +102,10 @@ export class BrowserLaneManager {
     const current = new Promise<void>((resolve) => {
       release = resolve;
     });
-    const nextTail = previous.then(() => current, () => current);
+    const nextTail = previous.then(
+      () => current,
+      () => current,
+    );
     this.tails.set(laneKey, nextTail);
 
     try {

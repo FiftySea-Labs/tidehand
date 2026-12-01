@@ -20,7 +20,17 @@ type GuardBaseline = Item & {
 };
 
 const VALID_MODES = new Set<FlowPreRunGuardMode>(['none', 'workspace_changed', 'git_dirty', 'file_exists']);
-const IGNORED_DIRS = new Set(['.git', 'node_modules', '.worktree', 'dist', 'out', '.next', '.vite', '.turbo', 'coverage']);
+const IGNORED_DIRS = new Set([
+  '.git',
+  'node_modules',
+  '.worktree',
+  'dist',
+  'out',
+  '.next',
+  '.vite',
+  '.turbo',
+  'coverage',
+]);
 const MAX_SCAN_FILES = 400;
 const MAX_SCAN_DEPTH = 5;
 
@@ -33,9 +43,10 @@ export function normalizePreRunGuard(value: unknown): FlowPreRunGuard | undefine
     throw new HostError('INVALID_FIELD', { field: 'preRunGuard' });
   }
   const raw = value as Record<string, unknown>;
-  const mode = typeof raw.mode === 'string' && VALID_MODES.has(raw.mode as FlowPreRunGuardMode)
-    ? (raw.mode as FlowPreRunGuardMode)
-    : undefined;
+  const mode =
+    typeof raw.mode === 'string' && VALID_MODES.has(raw.mode as FlowPreRunGuardMode)
+      ? (raw.mode as FlowPreRunGuardMode)
+      : undefined;
   if (!mode) throw new HostError('INVALID_FIELD', { field: 'preRunGuard.mode' });
   if (mode === 'none') return { mode: 'none' };
 

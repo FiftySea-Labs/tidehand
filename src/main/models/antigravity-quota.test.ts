@@ -20,10 +20,10 @@ const REAL_1_5_18_JSON_SAMPLE = JSON.stringify({
   conversation_id: '',
   status: 'SUCCESS',
   response:
-    'Gemini Models\tWeekly Limit Remaining\t86%\t2026-12-07T02:27:50Z\n'
-    + 'Gemini Models\tFive Hour Limit Remaining\t97%\t2026-12-01T09:39:58Z\n'
-    + 'Claude and GPT models\tWeekly Limit Remaining\t100%\t1970-01-01T00:00:00Z\n'
-    + 'Claude and GPT models\tFive Hour Limit Remaining\t100%\t1970-01-01T00:00:00Z\n',
+    'Gemini Models\tWeekly Limit Remaining\t86%\t2026-12-07T02:27:50Z\n' +
+    'Gemini Models\tFive Hour Limit Remaining\t97%\t2026-12-01T09:39:58Z\n' +
+    'Claude and GPT models\tWeekly Limit Remaining\t100%\t1970-01-01T00:00:00Z\n' +
+    'Claude and GPT models\tFive Hour Limit Remaining\t100%\t1970-01-01T00:00:00Z\n',
   duration_seconds: 0,
   num_turns: 0,
   usage: {
@@ -99,7 +99,7 @@ test('parseAntigravityUsageOutput parses real 1.5.18 JSON output with group labe
 
   // Within each group, shorter 5h window is ordered before 7d weekly window.
   assert.deepEqual(
-    quota.windows.map(w => ({ label: w.label, remaining: w.remaining, minutes: w.minutes, resetsAt: w.resetsAt })),
+    quota.windows.map((w) => ({ label: w.label, remaining: w.remaining, minutes: w.minutes, resetsAt: w.resetsAt })),
     [
       { label: 'Gemini 5h', remaining: 96.7, minutes: 300, resetsAt: Date.parse('2026-12-01T09:39:58Z') },
       { label: 'Gemini 7d', remaining: 85.9, minutes: 10_080, resetsAt: Date.parse('2026-12-07T02:27:50Z') },
@@ -121,7 +121,7 @@ test('parseAntigravityUsageOutput falls back to ANSI-stripped TSV text and handl
   assert.ok(parsed);
   assert.equal(parsed.blocked, true);
   assert.deepEqual(
-    parsed.windows.map(w => ({ label: w.label, remaining: w.remaining, minutes: w.minutes, resetsAt: w.resetsAt })),
+    parsed.windows.map((w) => ({ label: w.label, remaining: w.remaining, minutes: w.minutes, resetsAt: w.resetsAt })),
     [
       { label: 'Gemini 5h', remaining: 0, minutes: 300, resetsAt: Date.parse('2026-12-01T11:00:00Z') },
       { label: 'Gemini 7d', remaining: 74.5, minutes: 10_080, resetsAt: Date.parse('2026-12-07T00:00:00Z') },
@@ -130,16 +130,21 @@ test('parseAntigravityUsageOutput falls back to ANSI-stripped TSV text and handl
   );
 
   // Single-group text omits redundant prefix.
-  const singleGroup = parseAntigravityUsageText('Five Hour Limit Remaining\t62%\t2026-12-01T12:00:00Z', 1_700_000_000_000);
+  const singleGroup = parseAntigravityUsageText(
+    'Five Hour Limit Remaining\t62%\t2026-12-01T12:00:00Z',
+    1_700_000_000_000,
+  );
   assert.ok(singleGroup);
   assert.equal(singleGroup.windows[0]?.label, '5h');
   assert.equal(singleGroup.windows[0]?.remaining, 62);
 
   // JSON envelope with response text fallback + non-success status rejection.
-  const jsonTextFallback = parseAntigravityUsageOutput(JSON.stringify({
-    status: 'SUCCESS',
-    response: 'Gemini Models\t5h\t88%\t2026-12-01T12:00:00Z\n',
-  }));
+  const jsonTextFallback = parseAntigravityUsageOutput(
+    JSON.stringify({
+      status: 'SUCCESS',
+      response: 'Gemini Models\t5h\t88%\t2026-12-01T12:00:00Z\n',
+    }),
+  );
   assert.equal(jsonTextFallback?.windows[0]?.remaining, 88);
   assert.equal(parseAntigravityUsageOutput(JSON.stringify({ status: 'ERROR', response: 'failed' })), null);
   assert.equal(parseAntigravityUsageOutput(''), null);
@@ -192,11 +197,17 @@ test('createAntigravityQuotaReader enforces multi-account isolation, fail-closed
     const dirB = join(profileRoot, subB.profileId!, ANTIGRAVITY_APP_DATA);
     await mkdir(dirA, { recursive: true, mode: 0o700 });
     await mkdir(dirB, { recursive: true, mode: 0o700 });
-    await writeFile(join(dirA, ANTIGRAVITY_TOKEN_FILE), JSON.stringify({ id_token_email: 'alpha@example.com' }), { mode: 0o600 });
-    await writeFile(join(dirB, ANTIGRAVITY_TOKEN_FILE), JSON.stringify({ id_token_email: 'beta@example.com' }), { mode: 0o600 });
+    await writeFile(join(dirA, ANTIGRAVITY_TOKEN_FILE), JSON.stringify({ id_token_email: 'alpha@example.com' }), {
+      mode: 0o600,
+    });
+    await writeFile(join(dirB, ANTIGRAVITY_TOKEN_FILE), JSON.stringify({ id_token_email: 'beta@example.com' }), {
+      mode: 0o600,
+    });
 
     // Fake CLI reads `<HOME>/.gemini/antigravity-cli/antigravity-oauth-token` and returns account-specific quota.
-    const fakeCli = await createFakeUsageCli(dir, `
+    const fakeCli = await createFakeUsageCli(
+      dir,
+      `
       import { appendFileSync, readFileSync } from 'node:fs';
       import { join } from 'node:path';
       const args = process.argv.slice(2);
@@ -224,7 +235,8 @@ test('createAntigravityQuotaReader enforces multi-account isolation, fail-closed
           },
         }));
       }, 120);
-    `);
+    `,
+    );
 
     const reader = createAntigravityQuotaReader({
       processes,
@@ -246,7 +258,10 @@ test('createAntigravityQuotaReader enforces multi-account isolation, fail-closed
     assert.equal(qA3.windows[0]?.remaining, 91);
     assert.equal(qB.windows[0]?.remaining, 42);
 
-    const logLines = (await readFile(callsLog, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+    const logLines = (await readFile(callsLog, 'utf8'))
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line));
     assert.equal(logLines.length, 2, 'Single-flight must coalesce 3 concurrent subA reads into 1 subprocess');
     for (const entry of logLines) {
       assert.deepEqual(entry.args, [...ANTIGRAVITY_QUOTA_ARGS]);
@@ -273,15 +288,21 @@ test('createAntigravityQuotaReader enforces multi-account isolation, fail-closed
     assert.equal(logLinesAfter.length, 2, 'Fail-closed rejections must spawn 0 CLI processes');
 
     // 3. Early abort when stderr prints "Authentication required" (no hanging until timeout).
-    const authHangCli = await createFakeUsageCli(join(dir, 'auth'), `
+    const authHangCli = await createFakeUsageCli(
+      join(dir, 'auth'),
+      `
       process.stderr.write('Authentication required. Please visit the URL to log in:\\n  https://accounts.google.com/o/oauth2/auth\\n');
       setInterval(() => {}, 1000);
-    `).catch(async () => {
+    `,
+    ).catch(async () => {
       await mkdir(join(dir, 'auth'), { recursive: true });
-      return createFakeUsageCli(join(dir, 'auth'), `
+      return createFakeUsageCli(
+        join(dir, 'auth'),
+        `
         process.stderr.write('Authentication required. Please visit the URL to log in:\\n  https://accounts.google.com/o/oauth2/auth\\n');
         setInterval(() => {}, 1000);
-      `);
+      `,
+      );
     });
     const authReader = createAntigravityQuotaReader({
       processes,

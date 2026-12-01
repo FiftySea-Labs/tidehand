@@ -41,9 +41,7 @@ function readSocketText(data: unknown): string {
  * detection automatically once the host acknowledges with `{"kind":"pong"}` (100% compatible
  * with older hosts that ignore unknown packet kinds).
  */
-export async function createLanTransportLink(
-  options: CreateLanTransportLinkOptions,
-): Promise<DirectTransportLink> {
+export async function createLanTransportLink(options: CreateLanTransportLinkOptions): Promise<DirectTransportLink> {
   if (options.signal?.aborted) {
     throw new RemoteProtocolError('TRANSPORT_ABORTED');
   }
@@ -58,8 +56,7 @@ export async function createLanTransportLink(
   } catch {
     throw new RemoteProtocolError('LAN_CONNECT_ERROR', { endpoint: options.lanHint });
   }
-  const factory: WebSocketFactory =
-    options.createSocket ?? ((url) => new WebSocket(url) as unknown as WebSocketLike);
+  const factory: WebSocketFactory = options.createSocket ?? ((url) => new WebSocket(url) as unknown as WebSocketLike);
   const ws = factory(wsUrl);
 
   const openListeners = new Set<() => void>();

@@ -6,7 +6,11 @@ import { useMobileTheme } from '../theme/ThemeProvider';
  * Minimalist radial SVG progress ring for session context usage.
  * Renders an empty neutral track at 0% (no colored dot artifact) and shifts to warning/danger thresholds.
  */
-export const ContextRing = React.memo(function ContextRing(props: { percent: number; size?: number; strokeWidth?: number }) {
+export const ContextRing = React.memo(function ContextRing(props: {
+  percent: number;
+  size?: number;
+  strokeWidth?: number;
+}) {
   const { theme } = useMobileTheme();
   const size = props.size ?? 14;
   const strokeWidth = props.strokeWidth ?? 2;
@@ -15,12 +19,7 @@ export const ContextRing = React.memo(function ContextRing(props: { percent: num
   const circumference = 2 * Math.PI * radius;
   const dashOffset = circumference * (1 - clamped / 100);
 
-  const ringColor =
-    clamped >= 90
-      ? theme.colors.danger
-      : clamped >= 75
-        ? theme.colors.warning
-        : theme.colors.accent;
+  const ringColor = clamped >= 90 ? theme.colors.danger : clamped >= 75 ? theme.colors.warning : theme.colors.accent;
 
   return (
     <Svg width={size} height={size} viewBox={`0 0 ${size} ${size}`}>

@@ -6,8 +6,10 @@ import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { _electron as electron } from 'playwright';
 
-const executable = resolve(process.env.TIDEHAND_APP_EXECUTABLE ?? 'out/TideHand-darwin-arm64/TideHand.app/Contents/MacOS/TideHand');
-const evidence = process.env.TIDEHAND_EVIDENCE ?? await mkdtemp(join(tmpdir(), 'tidehand-task-p2-'));
+const executable = resolve(
+  process.env.TIDEHAND_APP_EXECUTABLE ?? 'out/TideHand-darwin-arm64/TideHand.app/Contents/MacOS/TideHand',
+);
+const evidence = process.env.TIDEHAND_EVIDENCE ?? (await mkdtemp(join(tmpdir(), 'tidehand-task-p2-')));
 const profile = await mkdtemp(join(tmpdir(), 'tidehand-task-p2-profile-'));
 const workspaceDir = await mkdtemp(join(tmpdir(), 'tidehand-task-p2-ws-'));
 await mkdir(evidence, { recursive: true });
@@ -42,7 +44,7 @@ try {
   });
   const page = await desktop.firstWindow();
   page.setDefaultTimeout(15_000);
-  page.on('pageerror', err => errors.push(err.message));
+  page.on('pageerror', (err) => errors.push(err.message));
   await page.waitForFunction(() => !!window.tidehand?.invoke);
 
   const invoke = async (action, input = {}) => {
@@ -50,18 +52,24 @@ try {
     assert.equal(res.ok, true, `${action}: ${JSON.stringify(res)}`);
     return res.value;
   };
-  const go = async (path) => page.evaluate((p) => { location.hash = '/' + p; }, path);
+  const go = async (path) =>
+    page.evaluate((p) => {
+      location.hash = '/' + p;
+    }, path);
   const setPrefs = async (language, theme) => {
     const current = await invoke('appearance.get');
     await invoke('appearance.update', {
       expectedVersion: current.version,
       patch: { mode: theme },
     });
-    await page.evaluate(([lang, th]) => {
-      localStorage.setItem('tidehand.preferences', JSON.stringify({ language: lang, theme: th }));
-      document.documentElement.lang = lang;
-      window.tidehand.setPresentation(lang, th);
-    }, [language, theme]);
+    await page.evaluate(
+      ([lang, th]) => {
+        localStorage.setItem('tidehand.preferences', JSON.stringify({ language: lang, theme: th }));
+        document.documentElement.lang = lang;
+        window.tidehand.setPresentation(lang, th);
+      },
+      [language, theme],
+    );
   };
   const shot = async (name, size) => {
     if (size) {
@@ -93,7 +101,11 @@ try {
   // Seed 3 runs + real turn_change_sets summary + detail file
   const db = new DatabaseSync(join(profile, 'workspace', 'workspace.sqlite'));
   const putRecord = (scope, id, body) => {
-    db.prepare('INSERT OR REPLACE INTO records (scope, id, body) VALUES (?, ?, ?)').run(scope, id, JSON.stringify(body));
+    db.prepare('INSERT OR REPLACE INTO records (scope, id, body) VALUES (?, ?, ?)').run(
+      scope,
+      id,
+      JSON.stringify(body),
+    );
   };
 
   const now = Date.now();
@@ -175,7 +187,8 @@ try {
   });
 
   const changelogBefore = '# Changelog\n\n## v0.2.0\n- Initial release\n';
-  const changelogAfter = '# Changelog\n\n## v0.2.1\n- Added P2 Task Diff/Undo, Trace Waterfall, and 0-token Guard\n\n## v0.2.0\n- Initial release\n';
+  const changelogAfter =
+    '# Changelog\n\n## v0.2.1\n- Added P2 Task Diff/Undo, Trace Waterfall, and 0-token Guard\n\n## v0.2.0\n- Initial release\n';
   const auditAfter = '# Audit\nAll 4 services green.\n';
   const changelogPatch = [
     '===================================================================',
@@ -228,44 +241,48 @@ try {
   await mkdir(detailDir, { recursive: true });
   const crypto = await import('node:crypto');
   const sha = (s) => crypto.createHash('sha256').update(s, 'utf8').digest('hex');
-  await writeFile(join(detailDir, `${changeSetId}.json`), JSON.stringify({
-    version: 1,
-    reversibleFormat: 'exact-text-v1',
-    id: changeSetId,
-    botId: `flow:${task.id}`,
-    sessionId: syntheticSessionId,
-    runId: diffRunId,
-    anchorMessageId: diffRunId,
-    cwd: workspaceDir,
-    unifiedDiff: `${changelogPatch}\n${auditPatch}`,
-    files: [
-      {
-        path: 'CHANGELOG.md',
-        status: 'modified',
-        beforeExists: true,
-        beforeText: changelogBefore,
-        beforeSha256: sha(changelogBefore),
-        afterExists: true,
-        afterText: changelogAfter,
-        afterSha256: sha(changelogAfter),
-        additions: 3,
-        deletions: 0,
-        unifiedDiff: changelogPatch,
-      },
-      {
-        path: 'reports/audit-2026-11-27.md',
-        status: 'added',
-        beforeExists: false,
-        beforeText: '',
-        afterExists: true,
-        afterText: auditAfter,
-        afterSha256: sha(auditAfter),
-        additions: 2,
-        deletions: 0,
-        unifiedDiff: auditPatch,
-      },
-    ],
-  }), 'utf8');
+  await writeFile(
+    join(detailDir, `${changeSetId}.json`),
+    JSON.stringify({
+      version: 1,
+      reversibleFormat: 'exact-text-v1',
+      id: changeSetId,
+      botId: `flow:${task.id}`,
+      sessionId: syntheticSessionId,
+      runId: diffRunId,
+      anchorMessageId: diffRunId,
+      cwd: workspaceDir,
+      unifiedDiff: `${changelogPatch}\n${auditPatch}`,
+      files: [
+        {
+          path: 'CHANGELOG.md',
+          status: 'modified',
+          beforeExists: true,
+          beforeText: changelogBefore,
+          beforeSha256: sha(changelogBefore),
+          afterExists: true,
+          afterText: changelogAfter,
+          afterSha256: sha(changelogAfter),
+          additions: 3,
+          deletions: 0,
+          unifiedDiff: changelogPatch,
+        },
+        {
+          path: 'reports/audit-2026-11-27.md',
+          status: 'added',
+          beforeExists: false,
+          beforeText: '',
+          afterExists: true,
+          afterText: auditAfter,
+          afterSha256: sha(auditAfter),
+          additions: 2,
+          deletions: 0,
+          unifiedDiff: auditPatch,
+        },
+      ],
+    }),
+    'utf8',
+  );
 
   // 2. Large-dataset 1,200-row virtualized table run
   const bigRows = Array.from({ length: 1200 }, (_, i) => ({
@@ -356,7 +373,9 @@ try {
   const renderedRows = await page.locator('.structured-table tbody tr.structured-virtual-row').count();
   assert.ok(renderedRows > 10 && renderedRows < 50, `Expected windowed virtual rows (10..50), got ${renderedRows}`);
   // Scroll mid-table and confirm range updates
-  await scrollBox.evaluate((el) => { el.scrollTop = 19_000; });
+  await scrollBox.evaluate((el) => {
+    el.scrollTop = 19_000;
+  });
   await page.waitForTimeout(200);
   const rangeText = await page.locator('.structured-row-range').textContent();
   assert.ok(rangeText && !rangeText.startsWith('1–'), `Expected scrolled virtual range, got: ${rangeText}`);

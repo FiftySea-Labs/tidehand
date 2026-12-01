@@ -45,10 +45,14 @@ export function ContextGauge(props: {
     document.removeEventListener('keydown', onKeyDown);
   });
 
-  const context = createHostQuery<ContextBreakdown>('conversations.context', () => ({
-    botId: props.botId,
-    ...(props.sessionId ? { sessionId: props.sessionId } : {}),
-  }), true);
+  const context = createHostQuery<ContextBreakdown>(
+    'conversations.context',
+    () => ({
+      botId: props.botId,
+      ...(props.sessionId ? { sessionId: props.sessionId } : {}),
+    }),
+    true,
+  );
 
   const share = () => {
     const data = context.data();
@@ -72,13 +76,17 @@ export function ContextGauge(props: {
   function compact() {
     if (!props.sessionId || props.busy || props.disabled) return;
     setCompactedNote(undefined);
-    void compactAction.execute(() => invoke<{ beforeTokens: number; afterTokens: number }>('conversations.compact', {
-      botId: props.botId,
-      sessionId: props.sessionId,
-    }), (result) => {
-      setCompactedNote(`${formatCompactTokens(result.beforeTokens)} → ${formatCompactTokens(result.afterTokens)}`);
-      refreshHostViews();
-    });
+    void compactAction.execute(
+      () =>
+        invoke<{ beforeTokens: number; afterTokens: number }>('conversations.compact', {
+          botId: props.botId,
+          sessionId: props.sessionId,
+        }),
+      (result) => {
+        setCompactedNote(`${formatCompactTokens(result.beforeTokens)} → ${formatCompactTokens(result.afterTokens)}`);
+        refreshHostViews();
+      },
+    );
   }
 
   return (
@@ -89,10 +97,12 @@ export function ContextGauge(props: {
         aria-expanded={open() ? 'true' : 'false'}
         aria-haspopup="dialog"
         aria-label={tr(`Context usage ${percent()}%`, `上下文占用 ${percent()}%`)}
-        title={context.data()
-          ? `${tr('Context', '上下文')}: ${formatCompactTokens(context.data()!.usedTokens)} / ${formatCompactTokens(context.data()!.windowTokens)} (${percent()}%)`
-          : tr('Context usage', '上下文占用')}
-        onClick={() => setOpen(v => !v)}
+        title={
+          context.data()
+            ? `${tr('Context', '上下文')}: ${formatCompactTokens(context.data()!.usedTokens)} / ${formatCompactTokens(context.data()!.windowTokens)} (${percent()}%)`
+            : tr('Context usage', '上下文占用')
+        }
+        onClick={() => setOpen((v) => !v)}
       >
         <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true">
           <circle class="gauge-track" cx="10" cy="10" r={radius} fill="none" stroke-width="2" />
@@ -136,23 +146,60 @@ export function ContextGauge(props: {
                     <span class="ctx-seg ctx-messages" style={{ width: segPct(cat().messages) }} />
                   </div>
                   <dl class="context-legend">
-                    <div><dt><i class="ctx-dot ctx-system" />{tr('System & rules', '身份与规则')}</dt><dd>{formatCompactTokens(cat().system)}</dd></div>
-                    <div><dt><i class="ctx-dot ctx-memory" />{tr('Memory', '生效记忆')}</dt><dd>{formatCompactTokens(cat().memory)}</dd></div>
-                    <div><dt><i class="ctx-dot ctx-tools" />{tr('Tools & skills', '工具与技能')}</dt><dd>{formatCompactTokens(cat().tools + cat().skills)}</dd></div>
-                    <div><dt><i class="ctx-dot ctx-messages" />{tr('Messages', '对话消息')}</dt><dd>{formatCompactTokens(cat().messages)}</dd></div>
+                    <div>
+                      <dt>
+                        <i class="ctx-dot ctx-system" />
+                        {tr('System & rules', '身份与规则')}
+                      </dt>
+                      <dd>{formatCompactTokens(cat().system)}</dd>
+                    </div>
+                    <div>
+                      <dt>
+                        <i class="ctx-dot ctx-memory" />
+                        {tr('Memory', '生效记忆')}
+                      </dt>
+                      <dd>{formatCompactTokens(cat().memory)}</dd>
+                    </div>
+                    <div>
+                      <dt>
+                        <i class="ctx-dot ctx-tools" />
+                        {tr('Tools & skills', '工具与技能')}
+                      </dt>
+                      <dd>{formatCompactTokens(cat().tools + cat().skills)}</dd>
+                    </div>
+                    <div>
+                      <dt>
+                        <i class="ctx-dot ctx-messages" />
+                        {tr('Messages', '对话消息')}
+                      </dt>
+                      <dd>{formatCompactTokens(cat().messages)}</dd>
+                    </div>
                   </dl>
-                  <Show when={info().lastCompaction}>{(last) => (
-                    <p class="muted context-compaction-note">
-                      {tr('Last compacted:', '上次压缩：')} {formatCompactTokens(last().beforeTokens)} → {formatCompactTokens(last().afterTokens)}
-                    </p>
-                  )}</Show>
-                  <Show when={compactedNote()}>{(note) => (
-                    <p class="context-compaction-ok">{tr('Compacted:', '已压缩：')} {note()}</p>
-                  )}</Show>
+                  <Show when={info().lastCompaction}>
+                    {(last) => (
+                      <p class="muted context-compaction-note">
+                        {tr('Last compacted:', '上次压缩：')} {formatCompactTokens(last().beforeTokens)} →{' '}
+                        {formatCompactTokens(last().afterTokens)}
+                      </p>
+                    )}
+                  </Show>
+                  <Show when={compactedNote()}>
+                    {(note) => (
+                      <p class="context-compaction-ok">
+                        {tr('Compacted:', '已压缩：')} {note()}
+                      </p>
+                    )}
+                  </Show>
                   <ErrorNotice error={compactAction.error()} />
                   <div class="context-popover-actions">
                     <Action
-                      disabled={!props.sessionId || props.busy || props.disabled || compactAction.pending() || info().messageCount < 2}
+                      disabled={
+                        !props.sessionId ||
+                        props.busy ||
+                        props.disabled ||
+                        compactAction.pending() ||
+                        info().messageCount < 2
+                      }
                       onClick={compact}
                     >
                       {compactAction.pending() ? tr('Compacting…', '压缩中…') : tr('Compact', '压缩上下文')}

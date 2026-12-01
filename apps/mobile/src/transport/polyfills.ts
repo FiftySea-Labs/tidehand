@@ -67,9 +67,7 @@ function fillViewWithRandomValues<T extends ArrayBufferView>(
   return arr;
 }
 
-function formatUuidV4FromRandomValues(
-  getRandomValues: <T extends ArrayBufferView>(arr: T) => T,
-): string {
+function formatUuidV4FromRandomValues(getRandomValues: <T extends ArrayBufferView>(arr: T) => T): string {
   const bytes = new Uint8Array(16);
   getRandomValues(bytes);
   bytes[6] = (bytes[6]! & 0x0f) | 0x40;
@@ -103,9 +101,7 @@ function ensureCryptoObject(target: MobilePolyfillGlobalTarget): NonNullable<Mob
  * Installs Hermes runtime polyfills for WebCrypto (`getRandomValues`, `randomUUID`) and
  * UTF-8 `TextEncoder`/`TextDecoder` required by `@noble/*` and `@tidehand/remote-protocol`.
  */
-export function installMobileCryptoPolyfills(
-  options: InstallMobileCryptoPolyfillsOptions = {},
-): void {
+export function installMobileCryptoPolyfills(options: InstallMobileCryptoPolyfillsOptions = {}): void {
   const g = options.target ?? (globalThis as unknown as MobilePolyfillGlobalTarget);
   const expoCrypto = options.expoCrypto === undefined ? resolveExpoCrypto() : options.expoCrypto;
 
@@ -141,11 +137,12 @@ export function installMobileCryptoPolyfills(
     g.TextDecoder = class SimpleTextDecoder {
       decode(bytes?: BufferSource): string {
         if (!bytes) return '';
-        const view = bytes instanceof Uint8Array
-          ? bytes
-          : ArrayBuffer.isView(bytes)
-            ? new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength)
-            : new Uint8Array(bytes);
+        const view =
+          bytes instanceof Uint8Array
+            ? bytes
+            : ArrayBuffer.isView(bytes)
+              ? new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+              : new Uint8Array(bytes);
         let raw = '';
         for (let i = 0; i < view.length; i++) raw += String.fromCharCode(view[i]!);
         return decodeURIComponent(escape(raw));
