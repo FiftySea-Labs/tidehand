@@ -29,7 +29,7 @@ export function HtmlArtifactFrame(props: {
   onInsertDraft?: (text: string) => void;
   onNotice?: (text: string) => void;
 }) {
-  const { i18nT } = usePreferences();
+  const { t } = usePreferences();
   const { resolved: appearanceResolved, themeSignature } = useResolvedTheme();
   const [viewMode, setViewMode] = createSignal<'preview' | 'code'>(props.defaultView ?? 'preview');
   const [height, setHeight] = createSignal(
@@ -167,7 +167,7 @@ export function HtmlArtifactFrame(props: {
         content: props.html,
       });
       if (saved.saved) {
-        props.onNotice?.(i18nT('desktop.execution.exported', { stem, ext }));
+        props.onNotice?.(t('desktop.execution.exported', { stem, ext }));
       }
     } catch {
       // Ignore user cancel or write failure.
@@ -181,7 +181,7 @@ export function HtmlArtifactFrame(props: {
     try {
       await invoke('artifactSandbox.openLink', { url });
     } catch {
-      props.onNotice?.(i18nT('desktop.execution.unableToOpenExternalLink'));
+      props.onNotice?.(t('desktop.execution.unableToOpenExternalLink'));
     }
   }
 
@@ -204,10 +204,10 @@ export function HtmlArtifactFrame(props: {
         <span class="artifact-title">
           <Icon name="sparkles" />
           <strong>{props.title}</strong>
-          <span class="artifact-badge">{props.lang === 'svg' ? 'SVG' : i18nT('desktop.execution.htmlSandbox')}</span>
+          <span class="artifact-badge">{props.lang === 'svg' ? 'SVG' : t('desktop.execution.htmlSandbox')}</span>
         </span>
         <div class="artifact-actions">
-          <div class="artifact-mode-group" role="group" aria-label={i18nT('desktop.execution.viewMode')}>
+          <div class="artifact-mode-group" role="group" aria-label={t('desktop.execution.viewMode')}>
             <button
               type="button"
               class="md-code-copy"
@@ -215,7 +215,7 @@ export function HtmlArtifactFrame(props: {
               disabled={props.streaming}
               onClick={() => setViewMode('preview')}
             >
-              <span>{i18nT('common.action.preview')}</span>
+              <span>{t('common.action.preview')}</span>
             </button>
             <button
               type="button"
@@ -223,30 +223,30 @@ export function HtmlArtifactFrame(props: {
               aria-pressed={viewMode() === 'code' ? 'true' : 'false'}
               onClick={() => setViewMode('code')}
             >
-              <span>{i18nT('desktop.execution.code')}</span>
+              <span>{t('desktop.execution.code')}</span>
             </button>
           </div>
           <Show when={viewMode() === 'preview' && sandboxUrl()}>
-            <IconButton icon="eye" label={i18nT('desktop.execution.expandPreview')} onClick={() => setExpanded(true)} />
+            <IconButton icon="eye" label={t('desktop.execution.expandPreview')} onClick={() => setExpanded(true)} />
           </Show>
-          <IconButton icon="upload" label={i18nT('desktop.execution.exportFile')} onClick={() => void exportHtml()} />
+          <IconButton icon="upload" label={t('desktop.execution.exportFile')} onClick={() => void exportHtml()} />
           <button type="button" class="md-code-copy" onClick={() => void copySource()}>
             <Icon name={copied() ? 'check' : 'copy'} />
-            <span>{copied() ? i18nT('common.action.copied') : i18nT('common.action.copy')}</span>
+            <span>{copied() ? t('common.action.copied') : t('common.action.copy')}</span>
           </button>
         </div>
       </div>
 
       <Show when={pendingLink()}>
         {(url) => (
-          <div class="artifact-confirm-bar" role="region" aria-label={i18nT('desktop.execution.confirmExternalLink')}>
+          <div class="artifact-confirm-bar" role="region" aria-label={t('desktop.execution.confirmExternalLink')}>
             <span class="artifact-confirm-text">
-              {i18nT('desktop.execution.openExternalLink')} <code>{url()}</code>
+              {t('desktop.execution.openExternalLink')} <code>{url()}</code>
             </span>
             <div class="artifact-confirm-actions">
-              <Action onClick={() => setPendingLink(undefined)}>{i18nT('common.action.cancel')}</Action>
+              <Action onClick={() => setPendingLink(undefined)}>{t('common.action.cancel')}</Action>
               <Action primary onClick={() => void confirmOpenLink()}>
-                {i18nT('common.action.open')}
+                {t('common.action.open')}
               </Action>
             </div>
           </div>
@@ -255,18 +255,18 @@ export function HtmlArtifactFrame(props: {
 
       <Show when={pendingMessage()}>
         {(msg) => (
-          <div class="artifact-confirm-bar" role="region" aria-label={i18nT('desktop.execution.messageFromPreview')}>
+          <div class="artifact-confirm-bar" role="region" aria-label={t('desktop.execution.messageFromPreview')}>
             <span class="artifact-confirm-text">
-              {i18nT('desktop.execution.previewWantsToSend')} “{msg().slice(0, 120)}”
+              {t('desktop.execution.previewWantsToSend')} “{msg().slice(0, 120)}”
             </span>
             <div class="artifact-confirm-actions">
-              <Action onClick={() => setPendingMessage(undefined)}>{i18nT('desktop.execution.dismiss')}</Action>
+              <Action onClick={() => setPendingMessage(undefined)}>{t('desktop.execution.dismiss')}</Action>
               <Show when={props.onInsertDraft}>
-                <Action onClick={() => confirmPendingMessage(false)}>{i18nT('desktop.execution.insertDraft')}</Action>
+                <Action onClick={() => confirmPendingMessage(false)}>{t('desktop.execution.insertDraft')}</Action>
               </Show>
               <Show when={props.onSendMessage}>
                 <Action primary onClick={() => confirmPendingMessage(true)}>
-                  {i18nT('common.action.send')}
+                  {t('common.action.send')}
                 </Action>
               </Show>
             </div>
@@ -286,9 +286,7 @@ export function HtmlArtifactFrame(props: {
           when={!loadError()}
           fallback={
             <div class="artifact-fallback">
-              <p class="muted">
-                {i18nT('desktop.execution.previewUnavailableContentMayExceed')}
-              </p>
+              <p class="muted">{t('desktop.execution.previewUnavailableContentMayExceed')}</p>
               <pre class="md-code-pre">
                 <code>{props.html.slice(0, 4000)}</code>
               </pre>

@@ -43,52 +43,48 @@ function declaredStepIcon(status?: string): 'check' | 'close' | 'clock' | 'check
   return 'checklist';
 }
 
-function formatStepError(
-  error: string | undefined,
-  errorDetail: string | undefined,
-  i18nT: DesktopTranslate,
-): string {
+function formatStepError(error: string | undefined, errorDetail: string | undefined, t: DesktopTranslate): string {
   if (!error) return '';
   let label = error;
   switch (error) {
     case 'INVALID_FIELD':
-      label = i18nT('desktop.execution.invalidParameter');
+      label = t('desktop.execution.invalidParameter');
       break;
     case 'FLOW_INPUT_REQUIRED':
-      label = i18nT('desktop.execution.missingRequiredInput');
+      label = t('desktop.execution.missingRequiredInput');
       break;
     case 'INVALID_FLOW_INPUT':
-      label = i18nT('desktop.execution.invalidFlowInput');
+      label = t('desktop.execution.invalidFlowInput');
       break;
     case 'MCP_INVALID_TOOL_INPUT':
-      label = i18nT('domain.status.MCP_INVALID_TOOL_INPUT');
+      label = t('domain.status.MCP_INVALID_TOOL_INPUT');
       break;
     case 'TOOL_APPROVAL_DENIED':
-      label = i18nT('desktop.execution.approvalDeclined');
+      label = t('desktop.execution.approvalDeclined');
       break;
     case 'TOOL_PERMISSION_REQUIRED':
-      label = i18nT('desktop.execution.permissionRequired');
+      label = t('desktop.execution.permissionRequired');
       break;
     case 'RESOURCE_OUT_OF_SCOPE':
-      label = i18nT('desktop.execution.pathOutsideAllowedScope');
+      label = t('desktop.execution.pathOutsideAllowedScope');
       break;
     case 'SENSITIVE_PATH_BLOCKED':
-      label = i18nT('desktop.execution.protectedPathBlocked');
+      label = t('desktop.execution.protectedPathBlocked');
       break;
     case 'WORKSPACE_NOT_BOUND':
-      label = i18nT('desktop.execution.workspaceNotBound');
+      label = t('desktop.execution.workspaceNotBound');
       break;
     case 'EDIT_TARGET_NOT_FOUND':
-      label = i18nT('desktop.execution.targetTextNotFound');
+      label = t('desktop.execution.targetTextNotFound');
       break;
     case 'INVALID_DIRECTORY':
-      label = i18nT('desktop.execution.invalidDirectory');
+      label = t('desktop.execution.invalidDirectory');
       break;
     case 'OBJECT_CALL_CYCLE':
-      label = i18nT('desktop.execution.callCycleBlocked');
+      label = t('desktop.execution.callCycleBlocked');
       break;
     case 'OBJECT_CALL_DEPTH':
-      label = i18nT('desktop.execution.maxCallDepthExceeded');
+      label = t('desktop.execution.maxCallDepthExceeded');
       break;
     default:
       break;
@@ -107,7 +103,7 @@ export function MessageSteps(props: {
   stepResults?: Record<string, StepOutcomeRecord>;
   defaultOpen?: boolean;
 }) {
-  const { t, tr, i18nT } = usePreferences();
+  const { t } = usePreferences();
   const [open, setOpen] = createSignal(props.defaultOpen ?? false);
 
   const reasoning = () => props.run?.reasoning?.trim() ?? '';
@@ -121,10 +117,10 @@ export function MessageSteps(props: {
     if (reasoning()) {
       parts.push(
         props.active
-          ? i18nT('desktop.execution.thinking')
+          ? t('desktop.execution.thinking')
           : duration()
-            ? i18nT('desktop.execution.thoughtFor', { duration: duration() })
-            : i18nT('desktop.execution.thought'),
+            ? t('desktop.execution.thoughtFor', { duration: duration() })
+            : t('desktop.execution.thought'),
       );
     }
     if (steps().length > 0) {
@@ -132,10 +128,10 @@ export function MessageSteps(props: {
       if (props.active && running) {
         parts.push(running.label);
       } else {
-        parts.push(i18nT('desktop.execution.stepsCount', { count: steps().length }));
+        parts.push(t('desktop.execution.stepsCount', { count: steps().length }));
       }
     } else if (declared().length > 0) {
-      parts.push(i18nT('desktop.execution.plannedStepsCount', { count: declared().length }));
+      parts.push(t('desktop.execution.plannedStepsCount', { count: declared().length }));
     }
     if (!reasoning() && !props.active && duration()) {
       parts.push(duration());
@@ -178,7 +174,7 @@ export function MessageSteps(props: {
                           <strong>
                             {index() + 1}. {item.instruction}
                             <Show when={!item.required}>
-                              <span class="muted"> · {i18nT('common.state.optional')}</span>
+                              <span class="muted"> · {t('common.state.optional')}</span>
                             </Show>
                           </strong>
                           <Show when={outcome()?.error}>
@@ -213,7 +209,7 @@ export function MessageSteps(props: {
                           <small class="muted">{step.summary}</small>
                         </Show>
                         <Show when={step.error}>
-                          <small class="step-error">{formatStepError(step.error, step.errorDetail, i18nT)}</small>
+                          <small class="step-error">{formatStepError(step.error, step.errorDetail, t)}</small>
                         </Show>
                       </span>
                     </li>
@@ -223,7 +219,7 @@ export function MessageSteps(props: {
             </Show>
             <Show when={props.run?.id}>
               <a class="message-meta-link" href={href(`runs/${props.run!.id}`)}>
-                {t('runDetails')}
+                {t('desktop.base.runDetails')}
               </a>
             </Show>
           </div>

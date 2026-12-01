@@ -42,7 +42,7 @@ export function FlowRunList(props: {
   selectedId?: string;
   onCancelQueued?: (runId: string) => void;
 }) {
-  const { t, language, i18nT } = usePreferences();
+  const { t, language } = usePreferences();
   const [statusFilter, setStatusFilter] = createSignal<StatusFilter>('all');
   const [triggerFilter, setTriggerFilter] = createSignal<TriggerFilter>('all');
   const [showAll, setShowAll] = createSignal(false);
@@ -79,10 +79,10 @@ export function FlowRunList(props: {
   const visible = createMemo(() => (showAll() ? filtered() : filtered().slice(0, COLLAPSED_LIMIT)));
 
   function triggerLabel(trigger: Run['request']['trigger']): string {
-    if (trigger === 'flow_manual') return t('manual');
-    if (trigger === 'schedule') return t('scheduled');
-    if (trigger === 'schedule_trial') return i18nT('desktop.flows.trial');
-    if (trigger === 'object_call') return i18nT('desktop.flows.botCall2');
+    if (trigger === 'flow_manual') return t('desktop.base.manual');
+    if (trigger === 'schedule') return t('desktop.base.scheduled');
+    if (trigger === 'schedule_trial') return t('desktop.flows.trial');
+    if (trigger === 'object_call') return t('desktop.flows.botCall2');
     return trigger;
   }
 
@@ -91,13 +91,13 @@ export function FlowRunList(props: {
       <Show when={queuedRuns().length > 0}>
         <div class="flow-queue-strip" role="status">
           <span class="muted">
-            <Icon name="clock" /> {i18nT('desktop.flows.queued', { count: queuedRuns().length })}
+            <Icon name="clock" /> {t('desktop.flows.queued', { count: queuedRuns().length })}
           </span>
           <div class="flow-queue-actions">
             <For each={queuedRuns().slice(0, 2)}>
               {(queued) => (
                 <button type="button" class="text-link" onClick={() => props.onCancelQueued?.(queued.id)}>
-                  {i18nT('desktop.flows.cancelQueued')}
+                  {t('desktop.flows.cancelQueued')}
                 </button>
               )}
             </For>
@@ -108,13 +108,13 @@ export function FlowRunList(props: {
       <Show when={props.runs.length > 0}>
         <div class="flow-run-filters">
           <ChoiceGroup<StatusFilter>
-            label={i18nT('desktop.flows.filterRunsByStatus')}
+            label={t('desktop.flows.filterRunsByStatus')}
             value={statusFilter()}
             items={[
-              { value: 'all', label: t('all') },
-              { value: 'live', label: i18nT('desktop.flows.inProgress') },
-              { value: 'succeeded', label: i18nT('domain.status.succeeded') },
-              { value: 'attention', label: i18nT('desktop.flows.attention') },
+              { value: 'all', label: t('desktop.base.all') },
+              { value: 'live', label: t('desktop.flows.inProgress') },
+              { value: 'succeeded', label: t('domain.status.succeeded') },
+              { value: 'attention', label: t('desktop.flows.attention') },
             ]}
             onChange={(value) => {
               setStatusFilter(value);
@@ -123,13 +123,13 @@ export function FlowRunList(props: {
           />
           <Show when={hasMultipleTriggers()}>
             <ChoiceGroup<TriggerFilter>
-              label={i18nT('desktop.flows.filterRunsByTrigger')}
+              label={t('desktop.flows.filterRunsByTrigger')}
               value={triggerFilter()}
               items={[
-                { value: 'all', label: i18nT('desktop.flows.anyTrigger') },
-                { value: 'flow_manual', label: t('manual') },
-                { value: 'schedule', label: t('scheduled') },
-                { value: 'object_call', label: i18nT('desktop.flows.botCall3') },
+                { value: 'all', label: t('desktop.flows.anyTrigger') },
+                { value: 'flow_manual', label: t('desktop.base.manual') },
+                { value: 'schedule', label: t('desktop.base.scheduled') },
+                { value: 'object_call', label: t('desktop.flows.botCall3') },
               ]}
               onChange={(value) => {
                 setTriggerFilter(value);
@@ -145,7 +145,7 @@ export function FlowRunList(props: {
         fallback={
           <Empty
             icon="clock"
-            label={props.runs.length ? i18nT('desktop.flows.noMatchingRuns') : t('noRuns')}
+            label={props.runs.length ? t('desktop.flows.noMatchingRuns') : t('desktop.base.noRuns')}
           />
         }
       >
@@ -172,11 +172,11 @@ export function FlowRunList(props: {
                         when={item.result?.preRunSkipped === true}
                         fallback={
                           <Show when={item.result?.noUpdate === true}>
-                            <span class="flow-meta-pill">{i18nT('desktop.flows.noUpdate')}</span>
+                            <span class="flow-meta-pill">{t('desktop.flows.noUpdate')}</span>
                           </Show>
                         }
                       >
-                        <span class="flow-meta-pill">{i18nT('desktop.flows.0TokenSkip')}</span>
+                        <span class="flow-meta-pill">{t('desktop.flows.0TokenSkip')}</span>
                       </Show>
                       <span class="flow-meta-pill">{triggerLabel(item.request.trigger)}</span>
                       <Show when={defVer()}>{(v) => <span class="flow-meta-pill">{v()}</span>}</Show>
@@ -198,8 +198,8 @@ export function FlowRunList(props: {
         <Show when={filtered().length > COLLAPSED_LIMIT}>
           <button type="button" class="text-link flow-show-more" onClick={() => setShowAll((v) => !v)}>
             {showAll()
-              ? i18nT('desktop.flows.showFewerRuns')
-              : i18nT('desktop.flows.showAllRuns', { count: filtered().length })}
+              ? t('desktop.flows.showFewerRuns')
+              : t('desktop.flows.showAllRuns', { count: filtered().length })}
           </button>
         </Show>
       </Show>

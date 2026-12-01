@@ -58,7 +58,7 @@ export function WorkspaceLayout(
               type="button"
               aria-expanded={props.panel.open ? 'true' : 'false'}
               aria-controls={inspectorId}
-              title={t(props.panel.open ? 'hideDetails' : 'showDetails')}
+              title={t(props.panel.open ? 'desktop.base.hideDetails' : 'desktop.base.showDetails')}
               onClick={props.panel.toggle}
             >
               {props.mark}
@@ -68,7 +68,12 @@ export function WorkspaceLayout(
           <div class="entity-actions">
             {props.actions}
             <Show when={!props.panel.open}>
-              <IconButton class="outlined" icon="sidebarRight" label={t('showDetails')} onClick={props.panel.toggle} />
+              <IconButton
+                class="outlined"
+                icon="sidebarRight"
+                label={t('desktop.base.showDetails')}
+                onClick={props.panel.toggle}
+              />
             </Show>
           </div>
         </header>
@@ -89,7 +94,7 @@ export function WorkspaceLayout(
           type="button"
           class="inspector-scrim"
           tabindex={-1}
-          aria-label={t('hideDetails')}
+          aria-label={t('desktop.base.hideDetails')}
           onClick={closeInspector}
         />
       </Show>
@@ -114,7 +119,7 @@ export function WorkspaceLayout(
                 closeButton = button;
               }}
               icon="close"
-              label={t('close')}
+              label={t('desktop.base.close')}
               onClick={closeInspector}
             />
           </div>

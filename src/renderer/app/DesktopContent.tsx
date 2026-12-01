@@ -37,7 +37,7 @@ export function DesktopContent(props: {
   canManage?: boolean;
   setting: SettingsPage;
 }) {
-  const { t, i18nT } = usePreferences();
+  const { t } = usePreferences();
   const bot = () =>
     props.page === 'home'
       ? props.bots.find((value) => !value.archived)
@@ -113,19 +113,19 @@ export function DesktopContent(props: {
                 <Loading active={props.loadingBots} />
                 <ErrorNotice error={props.botsError} onRetry={props.refreshBots} />
                 <Show when={!props.loadingBots}>
-                  <Empty icon="chat" label={t('noBots')}>
+                  <Empty icon="chat" label={t('desktop.base.noBots')}>
                     <div class="actions">
                       <Show when={!props.remoteActive}>
                         <Action icon="plus" primary onClick={() => props.onNew('newBot')}>
-                          {t('newBot')}
+                          {t('desktop.base.newBot')}
                         </Action>
-                        <Action onClick={() => props.onNew('newFlow')}>{t('newFlow')}</Action>
+                        <Action onClick={() => props.onNew('newFlow')}>{t('desktop.base.newFlow')}</Action>
                         <a class="action" href={href('settings/models')}>
-                          {t('models')}
+                          {t('desktop.base.models')}
                         </a>
                         <Show when={props.onConnectRemoteHost}>
                           <Action icon="monitor" onClick={() => props.onConnectRemoteHost?.()}>
-                            {i18nT('desktop.nav.connectToAnExistingTidehand')}
+                            {t('desktop.nav.connectToAnExistingTidehand')}
                           </Action>
                         </Show>
                       </Show>

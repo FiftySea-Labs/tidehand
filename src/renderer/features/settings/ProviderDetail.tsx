@@ -21,24 +21,20 @@ import type { ModelConnection, ModelDirectory } from './model-types';
 
 type LifecycleAction = 'pause' | 'disconnect' | 'remove';
 
-function providerName(
-  kind: ModelConnection['kind'],
-  t: ReturnType<typeof usePreferences>['t'],
-  i18nT: DesktopTranslate,
-) {
+function providerName(kind: ModelConnection['kind'], t: DesktopTranslate) {
   switch (kind) {
     case 'codex':
-      return t('codex');
+      return t('desktop.base.codex');
     case 'pi':
-      return t('pi');
+      return t('desktop.base.pi');
     case 'opencode':
-      return i18nT('desktop.settingsModels.opencodeAcp');
+      return t('desktop.settingsModels.opencodeAcp');
     case 'claude':
-      return i18nT('desktop.settingsModels.claudeCode');
+      return t('desktop.settingsModels.claudeCode');
     case 'antigravity':
-      return i18nT('desktop.settingsModels.antigravity');
+      return t('desktop.settingsModels.antigravity');
     case 'acp-plugin':
-      return i18nT('desktop.settingsModels.acpPluginEngine');
+      return t('desktop.settingsModels.acpPluginEngine');
   }
 }
 
@@ -53,7 +49,7 @@ export function ProviderDetail(props: {
   onEdit: () => void;
   onAddModel: () => void;
 }) {
-  const { t, language, i18nT } = usePreferences();
+  const { t, language } = usePreferences();
   const [tab, setTab] = createSignal<'account' | 'catalogue'>('account');
   const [feedback, setFeedback] = createSignal('');
   const [loginUrl, setLoginUrl] = createSignal<string>();
@@ -109,31 +105,31 @@ export function ProviderDetail(props: {
       ? presetLabel(preset, language())
       : props.connection.kind === 'codex'
         ? 'OpenAI'
-        : providerName(props.connection.kind, t, i18nT);
+        : providerName(props.connection.kind, t);
     return [vendor, props.connection.accountLabel, props.connection.protocol].filter(Boolean).join(' · ');
   };
 
   const statusText = () =>
     props.connection.disconnected
-      ? i18nT('desktop.settingsModels.disconnected')
+      ? t('desktop.settingsModels.disconnected')
       : props.connection.enabled
-        ? t('enabled')
-        : t('paused');
+        ? t('desktop.base.enabled')
+        : t('desktop.base.paused');
 
   const statusTone = () => (props.connection.disconnected ? 'warn' : props.connection.enabled ? 'passed' : 'muted');
 
   const checkMeta = (value?: string) =>
     value === 'passed'
-      ? { label: i18nT('desktop.settingsModels.verified'), tone: 'passed' }
+      ? { label: t('desktop.settingsModels.verified'), tone: 'passed' }
       : value === 'failed'
-        ? { label: t('failed'), tone: 'warn' }
-        : { label: i18nT('desktop.settingsModels.notYetVerified'), tone: 'muted' };
+        ? { label: t('desktop.base.failed'), tone: 'warn' }
+        : { label: t('desktop.settingsModels.notYetVerified'), tone: 'muted' };
 
   function run(command: string, input: Record<string, unknown> = {}) {
     setFeedback('');
     void action.execute(
       () => invoke(command, { connectionId: props.connection.id, ...input }),
-      () => setFeedback(i18nT('desktop.settingsModels.completed')),
+      () => setFeedback(t('desktop.settingsModels.completed')),
     );
   }
 
@@ -150,7 +146,7 @@ export function ProviderDetail(props: {
             <span class={`status-chip ${statusTone()}`}>{statusText()}</span>
             <Show when={isSubscription()}>
               <span class="status-chip">
-                {isStandalone() ? i18nT('desktop.settingsModels.standalone') : i18nT('desktop.settingsModels.accountPool')}
+                {isStandalone() ? t('desktop.settingsModels.standalone') : t('desktop.settingsModels.accountPool')}
               </span>
             </Show>
             <Show
@@ -160,22 +156,22 @@ export function ProviderDetail(props: {
                 !props.connection.hasCredential
               }
             >
-              <span class="status-chip picked">{i18nT('desktop.settingsModels.freeTier')}</span>
+              <span class="status-chip picked">{t('desktop.settingsModels.freeTier')}</span>
             </Show>
           </div>
           <span class="muted">{subtitle()}</span>
         </div>
         <RemoteLockBox inline class="actions">
           <Action icon="edit" onClick={props.onEdit}>
-            {t('edit')}
+            {t('desktop.base.edit')}
           </Action>
           <div class="provider-more-wrap">
             <button
               type="button"
               class="icon-button outlined provider-more-trigger"
               popovertarget={menuId}
-              aria-label={i18nT('common.action.moreActions')}
-              title={i18nT('common.action.moreActions')}
+              aria-label={t('common.action.moreActions')}
+              title={t('common.action.moreActions')}
             >
               <Icon name="more" />
             </button>
@@ -191,7 +187,7 @@ export function ProviderDetail(props: {
                   }}
                 >
                   <Icon name="up" />
-                  <span>{i18nT('desktop.settingsModels.moveConnectionUp')}</span>
+                  <span>{t('desktop.settingsModels.moveConnectionUp')}</span>
                 </button>
                 <button
                   type="button"
@@ -203,7 +199,7 @@ export function ProviderDetail(props: {
                   }}
                 >
                   <Icon name="down" />
-                  <span>{i18nT('desktop.settingsModels.moveConnectionDown')}</span>
+                  <span>{t('desktop.settingsModels.moveConnectionDown')}</span>
                 </button>
               </Show>
               <Show when={!props.connection.disconnected}>
@@ -224,7 +220,7 @@ export function ProviderDetail(props: {
                       }}
                     >
                       <Icon name="play" />
-                      <span>{i18nT('common.action.enable')}</span>
+                      <span>{t('common.action.enable')}</span>
                     </button>
                   }
                 >
@@ -237,7 +233,7 @@ export function ProviderDetail(props: {
                     }}
                   >
                     <Icon name="eyeOff" />
-                    <span>{i18nT('desktop.bots.pause')}</span>
+                    <span>{t('desktop.bots.pause')}</span>
                   </button>
                 </Show>
                 <Show when={isSubscription()}>
@@ -250,7 +246,7 @@ export function ProviderDetail(props: {
                     }}
                   >
                     <Icon name="plug" />
-                    <span>{i18nT('desktop.settingsModels.signOutDisconnect')}</span>
+                    <span>{t('desktop.settingsModels.signOutDisconnect')}</span>
                   </button>
                 </Show>
               </Show>
@@ -263,7 +259,7 @@ export function ProviderDetail(props: {
                 }}
               >
                 <Icon name="trash" />
-                <span>{i18nT('desktop.settingsModels.removeConnection')}</span>
+                <span>{t('desktop.settingsModels.removeConnection')}</span>
               </button>
             </div>
           </div>
@@ -277,7 +273,7 @@ export function ProviderDetail(props: {
           aria-selected={tab() === 'account' ? 'true' : 'false'}
           onClick={() => setTab('account')}
         >
-          {i18nT('desktop.settingsModels.connectionAndAccount')}
+          {t('desktop.settingsModels.connectionAndAccount')}
         </button>
         <button
           type="button"
@@ -285,7 +281,7 @@ export function ProviderDetail(props: {
           aria-selected={tab() === 'catalogue' ? 'true' : 'false'}
           onClick={() => setTab('catalogue')}
         >
-          {i18nT('desktop.settingsModels.modelCatalogue')}
+          {t('desktop.settingsModels.modelCatalogue')}
           <span class="tab-count">{models().length}</span>
         </button>
       </div>
@@ -303,19 +299,19 @@ export function ProviderDetail(props: {
 
           <div class="verification-strip">
             <div class="verification-cell">
-              <span class="muted">{t('configure')}</span>
+              <span class="muted">{t('desktop.base.configure')}</span>
               <span class={`status-chip ${checkMeta(props.connection.configStatus).tone}`}>
                 {checkMeta(props.connection.configStatus).label}
               </span>
             </div>
             <div class="verification-cell">
-              <span class="muted">{i18nT('desktop.settingsModels.modelCatalogue')}</span>
+              <span class="muted">{t('desktop.settingsModels.modelCatalogue')}</span>
               <span class={`status-chip ${checkMeta(props.connection.catalogStatus).tone}`}>
                 {checkMeta(props.connection.catalogStatus).label}
               </span>
             </div>
             <div class="verification-cell">
-              <span class="muted">{i18nT('desktop.settingsModels.authentication')}</span>
+              <span class="muted">{t('desktop.settingsModels.authentication')}</span>
               <span class={`status-chip ${checkMeta(props.connection.authStatus).tone}`}>
                 {checkMeta(props.connection.authStatus).label}
               </span>
@@ -324,7 +320,7 @@ export function ProviderDetail(props: {
 
           <Show when={props.connection.baseUrl}>
             <div class="provider-info-row">
-              <span class="muted">{t('endpoint')}</span>
+              <span class="muted">{t('desktop.base.endpoint')}</span>
               <span class="live-wrap">{props.connection.baseUrl}</span>
             </div>
           </Show>
@@ -337,47 +333,41 @@ export function ProviderDetail(props: {
             }
           >
             <div class="guidance-note">
-              <span class="status-chip warn">
-                {i18nT('desktop.settingsModels.freeTierDataMayBe')}
-              </span>
-              <p class="muted">
-                {i18nT('desktop.settingsModels.opencodeZenFreeModelsHave')}
-              </p>
+              <span class="status-chip warn">{t('desktop.settingsModels.freeTierDataMayBe')}</span>
+              <p class="muted">{t('desktop.settingsModels.opencodeZenFreeModelsHave')}</p>
               <Action icon="key" onClick={props.onEdit}>
-                {i18nT('desktop.settingsModels.addOpencodeApiKey')}
+                {t('desktop.settingsModels.addOpencodeApiKey')}
               </Action>
             </div>
           </Show>
 
           <Show when={props.connection.kind === 'acp-plugin'}>
             <div class="provider-section">
-              <h4>{i18nT('desktop.settingsModels.standaloneAcpEngineBoundaries')}</h4>
+              <h4>{t('desktop.settingsModels.standaloneAcpEngineBoundaries')}</h4>
               <Show when={props.connection.pluginEngineId}>
                 <div class="provider-info-row">
-                  <span class="muted">{i18nT('desktop.settingsModels.engineId2')}</span>
+                  <span class="muted">{t('desktop.settingsModels.engineId2')}</span>
                   <code>{props.connection.pluginEngineId}</code>
                 </div>
               </Show>
               <div class="import-source-pills">
                 <span class={`status-chip ${props.connection.pluginCapabilities?.tools ? 'passed' : 'muted'}`}>
                   {props.connection.pluginCapabilities?.tools
-                    ? i18nT('desktop.settingsModels.toolsDeclared')
-                    : i18nT('desktop.settingsModels.toolsFailClosed')}
+                    ? t('desktop.settingsModels.toolsDeclared')
+                    : t('desktop.settingsModels.toolsFailClosed')}
                 </span>
                 <span class={`status-chip ${props.connection.pluginCapabilities?.permissionGate ? 'passed' : 'muted'}`}>
                   {props.connection.pluginCapabilities?.permissionGate
-                    ? i18nT('desktop.settingsModels.permissionGateDeclared')
-                    : i18nT('desktop.settingsModels.permissionGateFailClosed')}
+                    ? t('desktop.settingsModels.permissionGateDeclared')
+                    : t('desktop.settingsModels.permissionGateFailClosed')}
                 </span>
                 <span class={`status-chip ${props.connection.pluginCapabilities?.efforts ? 'passed' : 'muted'}`}>
                   {props.connection.pluginCapabilities?.efforts
-                    ? i18nT('desktop.settingsModels.effortsDeclared')
-                    : i18nT('desktop.settingsModels.effortsNone')}
+                    ? t('desktop.settingsModels.effortsDeclared')
+                    : t('desktop.settingsModels.effortsNone')}
                 </span>
               </div>
-              <p class="muted">
-                {i18nT('desktop.settingsModels.localStandaloneAcpOnlyUnsupported')}
-              </p>
+              <p class="muted">{t('desktop.settingsModels.localStandaloneAcpOnlyUnsupported')}</p>
             </div>
           </Show>
 
@@ -388,20 +378,20 @@ export function ProviderDetail(props: {
           >
             <div class="provider-section">
               <div class="provider-section-head">
-                <h4>{i18nT('desktop.settingsModels.remainingQuota')}</h4>
+                <h4>{t('desktop.settingsModels.remainingQuota')}</h4>
                 <Show when={props.connection.reportsQuota && props.connection.authStatus === 'passed'}>
                   <Action
                     icon="refresh"
                     disabled={action.pending() || !props.connection.enabled}
                     onClick={() => run('models.refreshQuota')}
                   >
-                    {i18nT('desktop.settingsModels.refreshQuota')}
+                    {t('desktop.settingsModels.refreshQuota')}
                   </Action>
                 </Show>
               </div>
               <Show
                 when={quotaWindows().length > 0}
-                fallback={<p class="muted">{i18nT('desktop.settingsModels.noRecentQuotaSnapshotYet')}</p>}
+                fallback={<p class="muted">{t('desktop.settingsModels.noRecentQuotaSnapshotYet')}</p>}
               >
                 <div class="quota-meters">
                   <For each={quotaWindows()}>
@@ -419,7 +409,7 @@ export function ProviderDetail(props: {
                             </span>
                             <Show when={win.resetsAt}>
                               <span class="muted">
-                                {i18nT('desktop.settingsModels.resets')} · {timestamp(win.resetsAt, language())}
+                                {t('desktop.settingsModels.resets')} · {timestamp(win.resetsAt, language())}
                               </span>
                             </Show>
                           </div>
@@ -429,7 +419,7 @@ export function ProviderDetail(props: {
                               <span
                                 class="quota-bar-pace"
                                 style={{ left: `${pacePct}%` }}
-                                title={i18nT('desktop.settingsModels.windowTimeLeft', { p0: Math.round(pacePct!) })}
+                                title={t('desktop.settingsModels.windowTimeLeft', { p0: Math.round(pacePct!) })}
                               />
                             </Show>
                           </div>
@@ -445,7 +435,7 @@ export function ProviderDetail(props: {
           <Show when={isSubscription()}>
             <div class="provider-section">
               <div class="provider-section-head">
-                <h4>{i18nT('desktop.settingsModels.accountPoolPolicy')}</h4>
+                <h4>{t('desktop.settingsModels.accountPoolPolicy')}</h4>
                 <div class="actions">
                   <Show when={props.connection.kind === 'codex' && props.connection.authMode !== 'local'}>
                     <Action
@@ -457,7 +447,7 @@ export function ProviderDetail(props: {
                         )
                       }
                     >
-                      {i18nT('desktop.settingsModels.renewSignIn')}
+                      {t('desktop.settingsModels.renewSignIn')}
                     </Action>
                   </Show>
                   <Show
@@ -474,7 +464,7 @@ export function ProviderDetail(props: {
                         run('models.connectLocalCodex', { poolMode: isStandalone() ? 'standalone' : 'pooled' })
                       }
                     >
-                      {i18nT('desktop.settingsModels.reconnectLocalCodex')}
+                      {t('desktop.settingsModels.reconnectLocalCodex')}
                     </Action>
                   </Show>
                   <Show when={props.connection.kind === 'claude' && props.connection.authMode === 'subscription'}>
@@ -487,7 +477,7 @@ export function ProviderDetail(props: {
                         )
                       }
                     >
-                      {i18nT('desktop.settingsModels.renewSignIn')}
+                      {t('desktop.settingsModels.renewSignIn')}
                     </Action>
                   </Show>
                   <Show
@@ -504,7 +494,7 @@ export function ProviderDetail(props: {
                         run('models.connectLocalClaude', { poolMode: isStandalone() ? 'standalone' : 'pooled' })
                       }
                     >
-                      {i18nT('desktop.settingsModels.reconnectLocalClaudeCode')}
+                      {t('desktop.settingsModels.reconnectLocalClaudeCode')}
                     </Action>
                   </Show>
                   <Show when={props.connection.kind === 'antigravity' && props.connection.authMode === 'subscription'}>
@@ -519,7 +509,7 @@ export function ProviderDetail(props: {
                         )
                       }
                     >
-                      {i18nT('desktop.settingsModels.renewSignIn')}
+                      {t('desktop.settingsModels.renewSignIn')}
                     </Action>
                   </Show>
                   <Show
@@ -536,12 +526,12 @@ export function ProviderDetail(props: {
                         run('models.connectLocalAntigravity', { poolMode: isStandalone() ? 'standalone' : 'pooled' })
                       }
                     >
-                      {i18nT('desktop.settingsModels.reconnectLocalAntigravity')}
+                      {t('desktop.settingsModels.reconnectLocalAntigravity')}
                     </Action>
                   </Show>
                   <Show when={props.connection.authMode === 'oauth' && oauthDescriptor()}>
                     <Action disabled={action.pending()} onClick={() => setRenewOAuth(true)}>
-                      {i18nT('desktop.settingsModels.renewSignIn')}
+                      {t('desktop.settingsModels.renewSignIn')}
                     </Action>
                   </Show>
                   <Show
@@ -553,7 +543,7 @@ export function ProviderDetail(props: {
                           run('models.setPoolMembership', { expectedVersion: props.connection.version, pooled: false })
                         }
                       >
-                        {i18nT('desktop.settingsModels.splitOutOfPool')}
+                        {t('desktop.settingsModels.splitOutOfPool')}
                       </Action>
                     }
                   >
@@ -563,7 +553,7 @@ export function ProviderDetail(props: {
                         run('models.setPoolMembership', { expectedVersion: props.connection.version, pooled: true })
                       }
                     >
-                      {i18nT('desktop.settingsModels.mergeIntoAccountPool')}
+                      {t('desktop.settingsModels.mergeIntoAccountPool')}
                     </Action>
                   </Show>
                 </div>
@@ -574,7 +564,7 @@ export function ProviderDetail(props: {
                   <div class="provider-login-bar">
                     <CommandButton
                       action="links.open"
-                      label={i18nT('desktop.settingsModels.openOfficialLogin')}
+                      label={t('desktop.settingsModels.openOfficialLogin')}
                       input={() => ({ url: url() })}
                     />
                     <Action
@@ -582,11 +572,11 @@ export function ProviderDetail(props: {
                       onClick={() =>
                         void action.execute(
                           () => navigator.clipboard.writeText(url()),
-                          () => setFeedback(i18nT('desktop.settingsModels.linkCopied')),
+                          () => setFeedback(t('desktop.settingsModels.linkCopied')),
                         )
                       }
                     >
-                      {i18nT('desktop.settingsModels.copyLoginLink')}
+                      {t('desktop.settingsModels.copyLoginLink')}
                     </Action>
                     <Action
                       onClick={() =>
@@ -603,13 +593,13 @@ export function ProviderDetail(props: {
                           (result) =>
                             setFeedback(
                               result.ready
-                                ? i18nT('domain.status.connected')
-                                : i18nT('desktop.settingsModels.finishSigningInInYour2'),
+                                ? t('domain.status.connected')
+                                : t('desktop.settingsModels.finishSigningInInYour2'),
                             ),
                         )
                       }
                     >
-                      {i18nT('desktop.settingsModels.checkSignedInAccount')}
+                      {t('desktop.settingsModels.checkSignedInAccount')}
                     </Action>
                   </div>
                 )}
@@ -618,8 +608,8 @@ export function ProviderDetail(props: {
               <div class="settings-rows compact-rows">
                 <div class="setting-row">
                   <SwitchField
-                    label={i18nT('desktop.settingsModels.acceptNewTasks')}
-                    description={i18nT('desktop.settingsModels.whenOffNewRunsSkip')}
+                    label={t('desktop.settingsModels.acceptNewTasks')}
+                    description={t('desktop.settingsModels.whenOffNewRunsSkip')}
                     checked={props.connection.acceptTasks !== false}
                     disabled={action.pending()}
                     onChange={(value) =>
@@ -628,12 +618,12 @@ export function ProviderDetail(props: {
                   />
                 </div>
                 <div class="setting-row">
-                  <span>{i18nT('desktop.settingsModels.concurrentRuns')}</span>
+                  <span>{t('desktop.settingsModels.concurrentRuns')}</span>
                   <SelectField
                     label=""
                     value={String(props.connection.concurrency ?? '')}
                     items={[
-                      { value: '', label: i18nT('desktop.settingsRemote.unlimited') },
+                      { value: '', label: t('desktop.settingsRemote.unlimited') },
                       ...[...new Set([1, 2, 3, 4, 5, 10, props.connection.concurrency ?? 1])]
                         .sort((a, b) => a - b)
                         .map((value) => ({ value: String(value), label: String(value) })),
@@ -649,7 +639,7 @@ export function ProviderDetail(props: {
                 <Show when={props.connection.kind === 'codex'}>
                   <div class="setting-row">
                     <SwitchField
-                      label={i18nT('desktop.settingsModels.usePaidCreditsAfterIncluded')}
+                      label={t('desktop.settingsModels.usePaidCreditsAfterIncluded')}
                       checked={props.connection.allowCredits === true}
                       disabled={action.pending()}
                       onChange={(value) =>
@@ -667,17 +657,19 @@ export function ProviderDetail(props: {
 
           <Show when={pools().length > 0}>
             <div class="provider-section">
-              <h4>{i18nT('desktop.settingsModels.smartRouting')}</h4>
+              <h4>{t('desktop.settingsModels.smartRouting')}</h4>
               <div class="provider-route-links">
                 <For each={pools()}>
                   {(route) => (
                     <div class="provider-route-link-row">
                       <span>
-                        <strong>{route.accountPool ? i18nT('desktop.settingsModels.accountAllocation') : route.name}</strong>
-                        <small class="muted"> · {strategyLabel(route.strategy, i18nT)}</small>
+                        <strong>
+                          {route.accountPool ? t('desktop.settingsModels.accountAllocation') : route.name}
+                        </strong>
+                        <small class="muted"> · {strategyLabel(route.strategy, t)}</small>
                       </span>
                       <a class="text-link" href={href('settings/models/routes/route/' + route.id)}>
-                        {i18nT('desktop.settingsModels.adjustRouting')}
+                        {t('desktop.settingsModels.adjustRouting')}
                       </a>
                     </div>
                   )}
@@ -702,7 +694,10 @@ export function ProviderDetail(props: {
       </Show>
 
       <Show when={renewOAuth() && oauthPreset() && oauthDescriptor()}>
-        <Modal title={i18nT('desktop.settingsModels.renewSignIn') + ' · ' + props.connection.name} onClose={() => setRenewOAuth(false)}>
+        <Modal
+          title={t('desktop.settingsModels.renewSignIn') + ' · ' + props.connection.name}
+          onClose={() => setRenewOAuth(false)}
+        >
           <OAuthConnect
             preset={oauthPreset()!}
             descriptor={oauthDescriptor()!}
@@ -722,7 +717,7 @@ export function ProviderDetail(props: {
 }
 
 function LifecycleConfirmModal(props: { connection: ModelConnection; mode: LifecycleAction; onClose: () => void }) {
-  const { t, i18nT } = usePreferences();
+  const { t } = usePreferences();
   const action = createHostAction();
   const affected = createHostQuery<Array<{ type: string; id?: string; name?: string }>>('models.previewImpact', () => ({
     id: props.connection.id,
@@ -731,22 +726,22 @@ function LifecycleConfirmModal(props: { connection: ModelConnection; mode: Lifec
   const copy = () => {
     if (props.mode === 'pause') {
       return {
-        title: i18nT('desktop.settingsModels.pauseConnection'),
-        body: i18nT('desktop.settingsModels.pauseThisConnectionForFuture'),
-        confirm: i18nT('desktop.bots.pause'),
+        title: t('desktop.settingsModels.pauseConnection'),
+        body: t('desktop.settingsModels.pauseThisConnectionForFuture'),
+        confirm: t('desktop.bots.pause'),
       };
     }
     if (props.mode === 'disconnect') {
       return {
-        title: i18nT('desktop.settingsModels.disconnectAuthorization'),
-        body: i18nT('desktop.settingsModels.stopUsingThisAuthorizationIn'),
-        confirm: i18nT('desktop.settingsModels.disconnect'),
+        title: t('desktop.settingsModels.disconnectAuthorization'),
+        body: t('desktop.settingsModels.stopUsingThisAuthorizationIn'),
+        confirm: t('desktop.settingsModels.disconnect'),
       };
     }
     return {
-      title: i18nT('desktop.settingsModels.removeConnection'),
-      body: i18nT('desktop.settingsModels.removeThisConnectionAndIts'),
-      confirm: i18nT('desktop.settingsModels.removeConnection'),
+      title: t('desktop.settingsModels.removeConnection'),
+      body: t('desktop.settingsModels.removeThisConnectionAndIts'),
+      confirm: t('desktop.settingsModels.removeConnection'),
     };
   };
 
@@ -780,16 +775,16 @@ function LifecycleConfirmModal(props: { connection: ModelConnection; mode: Lifec
       <div class="live-stack">
         <p>{copy().body}</p>
         <div class="provider-impact-box">
-          <h3>{i18nT('desktop.settingsModels.usedBy')}</h3>
+          <h3>{t('desktop.settingsModels.usedBy')}</h3>
           <Loading active={affected.loading()} />
           <Show when={affected.data()}>{(rows) => <ImpactRows rows={rows()} />}</Show>
           <ErrorNotice error={affected.error()} onRetry={affected.refresh} />
         </div>
         <ErrorNotice error={action.error()} />
         <div class="dialog-footer-actions">
-          <Action onClick={props.onClose}>{t('cancel')}</Action>
+          <Action onClick={props.onClose}>{t('desktop.base.cancel')}</Action>
           <Action primary disabled={action.pending()} onClick={confirm}>
-            {action.pending() ? i18nT('desktop.settingsCapabilities.working') : copy().confirm}
+            {action.pending() ? t('desktop.settingsCapabilities.working') : copy().confirm}
           </Action>
         </div>
       </div>
@@ -798,7 +793,7 @@ function LifecycleConfirmModal(props: { connection: ModelConnection; mode: Lifec
 }
 
 function ConnectionRuntime(props: { kind: ManagedRuntime; connection: ModelConnection }) {
-  const { i18nT } = usePreferences();
+  const { t } = usePreferences();
   const runtime = createRuntimePreparation(props.kind);
   const action = createHostAction();
   const working = () => ['locating', 'downloading', 'verifying', 'installing'].includes(runtime.status().phase);
@@ -819,9 +814,9 @@ function ConnectionRuntime(props: { kind: ManagedRuntime; connection: ModelConne
       </Show>
       <Show when={props.connection.executable}>
         <div class="provider-info-row">
-          <span class="muted">{i18nT('desktop.settingsModels.runtimeOverride')}</span>
+          <span class="muted">{t('desktop.settingsModels.runtimeOverride')}</span>
           <Action disabled={action.pending()} onClick={() => prepare(true)}>
-            {i18nT('desktop.settingsModels.useTheAppManagedVersion')}
+            {t('desktop.settingsModels.useTheAppManagedVersion')}
           </Action>
         </div>
       </Show>

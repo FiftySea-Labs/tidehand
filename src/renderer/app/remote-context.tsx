@@ -30,7 +30,7 @@ export function RemoteContextProvider(
     onSwitchToLocal: () => Promise<void>;
   }>,
 ) {
-  const { i18nT } = usePreferences();
+  const { t } = usePreferences();
   const [toastMessage, setToastMessage] = createSignal<string>();
   let toastTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -39,9 +39,7 @@ export function RemoteContextProvider(
   });
 
   function notifyRemoteReadOnly(reason?: string) {
-    const text =
-      reason?.trim() ||
-      i18nT('desktop.nav.notEditableOverRelayRemote');
+    const text = reason?.trim() || t('desktop.nav.notEditableOverRelayRemote');
     setToastMessage(text);
     if (toastTimer) clearTimeout(toastTimer);
     toastTimer = setTimeout(() => {

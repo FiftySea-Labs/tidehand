@@ -46,7 +46,7 @@ export function InspectorCapabilities(props: {
   hasWorkspace?: boolean;
   onToggleShell?: (checked: boolean) => void;
 }) {
-  const { i18nT } = usePreferences();
+  const { t } = usePreferences();
   const remote = useRemoteContext();
   const localOnly = () => (remote.isRemote() ? undefined : {});
   const servers = createHostQuery<McpServer[]>('tools.list', () => ({}), true);
@@ -177,9 +177,9 @@ export function InspectorCapabilities(props: {
   return (
     <section class="detail-section">
       <div class="inspector-section-head">
-        <h3>{i18nT('desktop.execution.appsSkills')}</h3>
+        <h3>{t('desktop.execution.appsSkills')}</h3>
         <a class="text-link" href={href('settings/mcp')}>
-          {i18nT('desktop.execution.manage')}
+          {t('desktop.execution.manage')}
         </a>
       </div>
       <ErrorNotice error={error()} />
@@ -189,10 +189,10 @@ export function InspectorCapabilities(props: {
             <div class="inspector-group-row">
               <span class="inspector-group-label">
                 <Icon name="terminal" />
-                <span>{i18nT('desktop.execution.controlledShell')}</span>
+                <span>{t('desktop.execution.controlledShell')}</span>
               </span>
               <SwitchControl
-                label={i18nT('desktop.execution.controlledShell')}
+                label={t('desktop.execution.controlledShell')}
                 checked={props.allowShell === true}
                 disabled={props.archived || props.hasWorkspace === false}
                 onChange={(checked) => props.onToggleShell?.(checked)}
@@ -206,29 +206,29 @@ export function InspectorCapabilities(props: {
           <div class="inspector-group-row inspector-browser-row">
             <span class="inspector-group-label">
               <Icon name="globe" />
-              <span>{i18nT('desktop.execution.browser')}</span>
+              <span>{t('desktop.execution.browser')}</span>
             </span>
             <Show
               when={browserEnabledGlobally()}
               fallback={
                 <a class="text-link inspector-browser-off-link" href={href('settings/mcp/local')}>
-                  {i18nT('desktop.execution.enable')}
+                  {t('desktop.execution.enable')}
                 </a>
               }
             >
               <div class="inspector-browser-controls">
                 <select
                   class="inspector-browser-select"
-                  aria-label={i18nT('desktop.execution.browserProfile')}
+                  aria-label={t('desktop.execution.browserProfile')}
                   value={namedProfiles().length >= 0 ? currentBindingValue() : 'default'}
                   disabled={props.archived || busyKey() === 'browser'}
                   onChange={(event) => void changeBrowserProfile(event.currentTarget.value)}
                 >
                   <option value="default" selected={currentBindingValue() === 'default'}>
-                    {i18nT('desktop.execution.defaultProfile')}
+                    {t('desktop.execution.defaultProfile')}
                   </option>
                   <option value="own" selected={currentBindingValue() === 'own'}>
-                    {i18nT('desktop.execution.ownProfile')}
+                    {t('desktop.execution.ownProfile')}
                   </option>
                   <For each={namedProfiles()}>
                     {(profile) => (
@@ -238,15 +238,15 @@ export function InspectorCapabilities(props: {
                     )}
                   </For>
                   <option value="disabled" selected={currentBindingValue() === 'disabled'}>
-                    {i18nT('common.state.off')}
+                    {t('common.state.off')}
                   </option>
                 </select>
                 <Show when={browserActiveForExecutor()}>
                   <button
                     type="button"
                     class="icon-button inspector-browser-open"
-                    title={i18nT('desktop.execution.openBrowserWindow')}
-                    aria-label={i18nT('desktop.execution.openBrowserWindow')}
+                    title={t('desktop.execution.openBrowserWindow')}
+                    aria-label={t('desktop.execution.openBrowserWindow')}
                     disabled={busyKey() === 'browser-open'}
                     onClick={() => void openBrowserWindow()}
                   >
@@ -262,10 +262,10 @@ export function InspectorCapabilities(props: {
           <div class="inspector-group-row">
             <span class="inspector-group-label">
               <Icon name="monitor" />
-              <span>{i18nT('desktop.execution.computerUse')}</span>
+              <span>{t('desktop.execution.computerUse')}</span>
             </span>
             <SwitchControl
-              label={i18nT('desktop.execution.computerUse')}
+              label={t('desktop.execution.computerUse')}
               checked={isComputerBound()}
               disabled={props.archived || busyKey() === 'computer'}
               onChange={(checked) => void toggleComputer(checked)}
@@ -315,7 +315,7 @@ export function InspectorCapabilities(props: {
                 <span class="live-wrap">{channel.name}</span>
               </span>
               <span class="muted">
-                {channel.status === 'connected' ? i18nT('domain.status.connected') : i18nT('desktop.bots.channel')}
+                {channel.status === 'connected' ? t('domain.status.connected') : t('desktop.bots.channel')}
               </span>
             </a>
           )}
@@ -325,7 +325,7 @@ export function InspectorCapabilities(props: {
           <a class="inspector-group-row" href={href('settings/mcp')}>
             <span class="inspector-group-label">
               <Icon name="plug" />
-              {i18nT('desktop.execution.connectAnApp')}
+              {t('desktop.execution.connectAnApp')}
             </span>
             <Icon name="next" />
           </a>

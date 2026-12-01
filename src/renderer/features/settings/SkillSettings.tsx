@@ -37,7 +37,7 @@ interface RemoteSkillPreviewData {
 }
 
 export function SkillSettings() {
-  const { t, i18nT } = usePreferences();
+  const { t } = usePreferences();
   const skills = createHostQuery<Skill[]>('skills.list');
   const executors = createExecutorDirectory();
   const [adding, setAdding] = createSignal(false);
@@ -48,19 +48,19 @@ export function SkillSettings() {
   return (
     <>
       <header class="settings-section-head">
-        <h2>{t('skills')}</h2>
+        <h2>{t('desktop.base.skills')}</h2>
         <RemoteLockBox inline class="live-actions">
           <Action icon="compass" onClick={() => setRegistryOpen(true)}>
-            {i18nT('desktop.settingsCapabilities.onlineRegistry')}
+            {t('desktop.settingsCapabilities.onlineRegistry')}
           </Action>
           <Action icon="search" onClick={() => setDiscovering(true)}>
-            {i18nT('desktop.settingsCapabilities.discoverLocal')}
+            {t('desktop.settingsCapabilities.discoverLocal')}
           </Action>
           <Action icon="cloud" onClick={() => setInstallingGh(true)}>
-            {i18nT('desktop.settingsCapabilities.installFromGithub')}
+            {t('desktop.settingsCapabilities.installFromGithub')}
           </Action>
           <Action primary icon="plus" onClick={() => setAdding(true)}>
-            {t('addSkill')}
+            {t('desktop.base.addSkill')}
           </Action>
         </RemoteLockBox>
       </header>
@@ -70,7 +70,7 @@ export function SkillSettings() {
         when={skills.data()?.length}
         fallback={
           <Show when={!skills.loading()}>
-            <Empty icon="sparkles" compact label={t('noSkills')} />
+            <Empty icon="sparkles" compact label={t('desktop.base.noSkills')} />
           </Show>
         }
       >
@@ -80,29 +80,29 @@ export function SkillSettings() {
               <li class="live-row">
                 <div class="live-step-head">
                   <strong>{skill.name}</strong>
-                  <span class="muted">{t(skill.enabled ? 'enabled' : 'paused')}</span>
+                  <span class="muted">{t(skill.enabled ? 'desktop.base.enabled' : 'desktop.base.paused')}</span>
                 </div>
                 <p class="muted">{skill.path}</p>
                 <p class="muted">{skill.status}</p>
                 <div class="live-actions row-secondary">
-                  <Action onClick={() => setBinding(skill)}>{i18nT('desktop.settingsCapabilities.bindToAnObject')}</Action>
+                  <Action onClick={() => setBinding(skill)}>{t('desktop.settingsCapabilities.bindToAnObject')}</Action>
                   <RemoteLockBox inline>
                     <CommandButton
                       action="skills.refresh"
-                      label={i18nT('common.action.refresh')}
+                      label={t('common.action.refresh')}
                       input={() => ({ id: skill.id, expectedVersion: skill.version })}
                     />
                   </RemoteLockBox>
                   <CommandButton
                     action="skills.setEnabled"
-                    label={skill.enabled ? i18nT('desktop.bots.pause') : i18nT('common.action.enable')}
+                    label={skill.enabled ? t('desktop.bots.pause') : t('common.action.enable')}
                     input={() => ({ id: skill.id, expectedVersion: skill.version, enabled: !skill.enabled })}
                   />
                   <RemoteLockBox inline>
                     <CommandButton
                       action="skills.remove"
-                      label={i18nT('common.action.remove')}
-                      confirm={i18nT('desktop.settingsCapabilities.removeThisSkillFromThe')}
+                      label={t('common.action.remove')}
+                      confirm={t('desktop.settingsCapabilities.removeThisSkillFromThe')}
                       input={() => ({ id: skill.id, expectedVersion: skill.version })}
                     />
                   </RemoteLockBox>
@@ -116,7 +116,7 @@ export function SkillSettings() {
                             <span>{executors.label(target)}</span>
                             <CommandButton
                               action="skills.unbind"
-                              label={i18nT('desktop.settingsCapabilities.unbind')}
+                              label={t('desktop.settingsCapabilities.unbind')}
                               input={() => ({ skillId: skill.id, executor: target })}
                             />
                           </div>
@@ -172,7 +172,7 @@ function formatInstalls(count?: number): string | undefined {
 }
 
 function SkillRegistryModal(props: { onInstalled: () => void; onClose: () => void }) {
-  const { i18nT } = usePreferences();
+  const { t } = usePreferences();
   const [search, setSearch] = createSignal('');
   const [sourceFilter, setSourceFilter] = createSignal<SkillSearchSourceFilter>('all');
   const [busyId, setBusyId] = createSignal('');
@@ -217,9 +217,7 @@ function SkillRegistryModal(props: { onInstalled: () => void; onClose: () => voi
         slug: entry.slug,
       });
       setPreviewItem(undefined);
-      setInstalledNotice(
-        i18nT('desktop.settingsCapabilities.installedBindItToA', { name: entry.name }),
-      );
+      setInstalledNotice(t('desktop.settingsCapabilities.installedBindItToA', { name: entry.name }));
       props.onInstalled();
     } catch (err) {
       setError(err);
@@ -229,23 +227,23 @@ function SkillRegistryModal(props: { onInstalled: () => void; onClose: () => voi
   }
 
   return (
-    <Modal title={i18nT('desktop.settingsCapabilities.skillOnlineRegistry')} class="modal-wide" onClose={props.onClose}>
+    <Modal title={t('desktop.settingsCapabilities.skillOnlineRegistry')} class="modal-wide" onClose={props.onClose}>
       <div class="live-stack">
         <div class="registry-search-bar">
           <label class="search-field compact-search">
             <Icon name="search" />
             <input
               type="search"
-              placeholder={i18nT('desktop.settingsCapabilities.searchSkillsByKeywordE')}
+              placeholder={t('desktop.settingsCapabilities.searchSkillsByKeywordE')}
               value={search()}
               onInput={(e) => setSearch(e.currentTarget.value)}
             />
           </label>
           <ChoiceGroup
-            label={i18nT('desktop.settingsCapabilities.registrySource')}
+            label={t('desktop.settingsCapabilities.registrySource')}
             value={sourceFilter()}
             items={[
-              { value: 'all' as SkillSearchSourceFilter, label: i18nT('desktop.settingsRemote.all') },
+              { value: 'all' as SkillSearchSourceFilter, label: t('desktop.settingsRemote.all') },
               { value: 'skills.sh' as SkillSearchSourceFilter, label: 'Skills.sh' },
               { value: 'clawhub' as SkillSearchSourceFilter, label: 'ClawHub' },
             ]}
@@ -253,7 +251,7 @@ function SkillRegistryModal(props: { onInstalled: () => void; onClose: () => voi
           />
         </div>
         <Show when={results.data()?.source === 'fallback'}>
-          <span class="status-chip">{i18nT('desktop.settingsCapabilities.curatedOfflineCatalog')}</span>
+          <span class="status-chip">{t('desktop.settingsCapabilities.curatedOfflineCatalog')}</span>
         </Show>
         <Show when={installedNotice()}>
           {(msg) => (
@@ -270,16 +268,20 @@ function SkillRegistryModal(props: { onInstalled: () => void; onClose: () => voi
             <div class="guidance-note" data-testid="skill-preview-panel">
               <div class="live-step-head">
                 <strong>
-                  {i18nT('desktop.settingsCapabilities.skillMdPreview')} · {current.data.name}
+                  {t('desktop.settingsCapabilities.skillMdPreview')} · {current.data.name}
                 </strong>
                 <div class="live-actions">
-                  <Action onClick={() => setPreviewItem(undefined)}>{i18nT('desktop.settingsCapabilities.closePreview')}</Action>
+                  <Action onClick={() => setPreviewItem(undefined)}>
+                    {t('desktop.settingsCapabilities.closePreview')}
+                  </Action>
                   <Action
                     primary
                     disabled={busyId() === current.entry.id}
                     onClick={() => void installEntry(current.entry)}
                   >
-                    {busyId() === current.entry.id ? i18nT('desktop.settingsCapabilities.installing') : i18nT('desktop.settingsCapabilities.confirmInstall')}
+                    {busyId() === current.entry.id
+                      ? t('desktop.settingsCapabilities.installing')
+                      : t('desktop.settingsCapabilities.confirmInstall')}
                   </Action>
                 </div>
               </div>
@@ -295,7 +297,7 @@ function SkillRegistryModal(props: { onInstalled: () => void; onClose: () => voi
           when={(results.data()?.entries ?? []).length > 0}
           fallback={
             <Show when={!results.loading()}>
-              <Empty icon="sparkles" compact label={i18nT('desktop.settingsCapabilities.noMatchingSkillsFound')} />
+              <Empty icon="sparkles" compact label={t('desktop.settingsCapabilities.noMatchingSkillsFound')} />
             </Show>
           }
         >
@@ -313,13 +315,13 @@ function SkillRegistryModal(props: { onInstalled: () => void; onClose: () => voi
                             ? 'Skills.sh'
                             : entry.sourceKind === 'clawhub'
                               ? 'ClawHub'
-                              : i18nT('desktop.settingsCapabilities.curated')}
+                              : t('desktop.settingsCapabilities.curated')}
                         </span>
                         <Show when={countLabel}>
                           <span class="status-chip">{countLabel}</span>
                         </Show>
                         <Show when={entry.verified}>
-                          <span class="status-chip passed">{i18nT('desktop.settingsCapabilities.featured')}</span>
+                          <span class="status-chip passed">{t('desktop.settingsCapabilities.featured')}</span>
                         </Show>
                       </div>
                       <small class="muted">{entry.source}</small>
@@ -327,10 +329,14 @@ function SkillRegistryModal(props: { onInstalled: () => void; onClose: () => voi
                     </div>
                     <div class="live-actions local-server-action">
                       <Action disabled={previewBusyId() === entry.id} onClick={() => void openPreview(entry)}>
-                        {previewBusyId() === entry.id ? i18nT('desktop.settingsCapabilities.loading') : i18nT('common.action.preview')}
+                        {previewBusyId() === entry.id
+                          ? t('desktop.settingsCapabilities.loading')
+                          : t('common.action.preview')}
                       </Action>
                       <Action primary disabled={busyId() === entry.id} onClick={() => void installEntry(entry)}>
-                        {busyId() === entry.id ? i18nT('desktop.settingsCapabilities.installing') : i18nT('desktop.settingsCapabilities.install')}
+                        {busyId() === entry.id
+                          ? t('desktop.settingsCapabilities.installing')
+                          : t('desktop.settingsCapabilities.install')}
                       </Action>
                     </div>
                   </li>
@@ -345,13 +351,13 @@ function SkillRegistryModal(props: { onInstalled: () => void; onClose: () => voi
 }
 
 function InstallGitHubSkillModal(props: { onClose: () => void }) {
-  const { i18nT } = usePreferences();
+  const { t } = usePreferences();
   const [source, setSource] = createSignal('');
   const [name, setName] = createSignal('');
   return (
-    <Modal title={i18nT('desktop.settingsCapabilities.installSkillFromGithub')} onClose={props.onClose}>
+    <Modal title={t('desktop.settingsCapabilities.installSkillFromGithub')} onClose={props.onClose}>
       <LiveForm
-        label={i18nT('desktop.settingsCapabilities.install')}
+        label={t('desktop.settingsCapabilities.install')}
         disabled={!source().trim()}
         onSubmit={() =>
           invoke('skills.installFromGitHub', {
@@ -365,20 +371,20 @@ function InstallGitHubSkillModal(props: { onClose: () => void }) {
         }}
       >
         <Field
-          label={i18nT('desktop.settingsCapabilities.githubRepositoryOrUrl')}
+          label={t('desktop.settingsCapabilities.githubRepositoryOrUrl')}
           required
           placeholder="owner/repo/skills/my-skill"
           value={source()}
           onInput={setSource}
         />
-        <Field label={i18nT('desktop.settingsCapabilities.displayNameOptional')} value={name()} onInput={setName} />
+        <Field label={t('desktop.settingsCapabilities.displayNameOptional')} value={name()} onInput={setName} />
       </LiveForm>
     </Modal>
   );
 }
 
 function DiscoverSkillsModal(props: { onImported: () => void; onClose: () => void }) {
-  const { i18nT } = usePreferences();
+  const { t } = usePreferences();
   const discovered = createHostQuery<DiscoveredSkill[]>('skills.discover');
   const [importingPath, setImportingPath] = createSignal('');
   const [error, setError] = createSignal<unknown>();
@@ -399,18 +405,16 @@ function DiscoverSkillsModal(props: { onImported: () => void; onClose: () => voi
   }
 
   return (
-    <Modal title={i18nT('desktop.settingsCapabilities.discoverLocalSkills')} onClose={props.onClose}>
+    <Modal title={t('desktop.settingsCapabilities.discoverLocalSkills')} onClose={props.onClose}>
       <div class="app-connect-body">
-        <p class="muted">
-          {i18nT('desktop.settingsCapabilities.readOnlyScanOfAgents')}
-        </p>
+        <p class="muted">{t('desktop.settingsCapabilities.readOnlyScanOfAgents')}</p>
         <Loading active={discovered.loading()} />
         <ErrorNotice error={discovered.error() ?? error()} onRetry={discovered.refresh} />
         <Show
           when={discovered.data()?.length}
           fallback={
             <Show when={!discovered.loading()}>
-              <Empty icon="sparkles" compact label={i18nT('desktop.settingsCapabilities.noLocalSkillsFound')} />
+              <Empty icon="sparkles" compact label={t('desktop.settingsCapabilities.noLocalSkillsFound')} />
             </Show>
           }
         >
@@ -425,10 +429,12 @@ function DiscoverSkillsModal(props: { onImported: () => void; onClose: () => voi
                     </div>
                     <Show
                       when={!item.alreadyAdded}
-                      fallback={<span class="status-chip passed">{i18nT('desktop.settingsModels.imported')}</span>}
+                      fallback={<span class="status-chip passed">{t('desktop.settingsModels.imported')}</span>}
                     >
                       <Action disabled={importingPath() === item.path} onClick={() => void importSkill(item)}>
-                        {importingPath() === item.path ? i18nT('desktop.settingsCapabilities.importing') : i18nT('common.action.import')}
+                        {importingPath() === item.path
+                          ? t('desktop.settingsCapabilities.importing')
+                          : t('common.action.import')}
                       </Action>
                     </Show>
                   </div>
@@ -446,11 +452,11 @@ function DiscoverSkillsModal(props: { onImported: () => void; onClose: () => voi
 }
 
 function AddSkill(props: { onClose: () => void }) {
-  const { t, i18nT } = usePreferences();
+  const { t } = usePreferences();
   const [path, setPath] = createSignal('');
   const [name, setName] = createSignal('');
   return (
-    <Modal title={t('addSkill')} onClose={props.onClose}>
+    <Modal title={t('desktop.base.addSkill')} onClose={props.onClose}>
       <LiveForm
         disabled={!path().trim()}
         onSubmit={() =>
@@ -463,14 +469,14 @@ function AddSkill(props: { onClose: () => void }) {
         onSuccess={props.onClose}
       >
         <LocalPathField
-          label={t('path')}
+          label={t('desktop.base.path')}
           required
-          placeholder={i18nT('desktop.settingsCapabilities.absoluteFolderOrSkillMd')}
+          placeholder={t('desktop.settingsCapabilities.absoluteFolderOrSkillMd')}
           value={path()}
           onChange={setPath}
           choices={['directory', 'file']}
         />
-        <Field label={t('name')} value={name()} onInput={setName} />
+        <Field label={t('desktop.base.name')} value={name()} onInput={setName} />
       </LiveForm>
     </Modal>
   );
@@ -481,11 +487,11 @@ function BindSkill(props: {
   executors: ReturnType<typeof createExecutorDirectory>;
   onClose: () => void;
 }) {
-  const { i18nT } = usePreferences();
+  const { t } = usePreferences();
   const [target, setTarget] = createSignal('');
   const [required, setRequired] = createSignal(false);
   return (
-    <Modal title={i18nT('desktop.settingsCapabilities.bindSkill')} onClose={props.onClose}>
+    <Modal title={t('desktop.settingsCapabilities.bindSkill')} onClose={props.onClose}>
       <LiveForm
         disabled={!parseRef(target())}
         onSubmit={() =>
@@ -499,7 +505,7 @@ function BindSkill(props: {
       >
         <CapabilityTarget chosen={target()} onChange={setTarget} directory={props.executors} />
         <CheckField
-          label={i18nT('desktop.settingsCapabilities.requireSkillForThisObject')}
+          label={t('desktop.settingsCapabilities.requireSkillForThisObject')}
           checked={required()}
           onChange={setRequired}
         />

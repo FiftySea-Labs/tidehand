@@ -41,11 +41,6 @@ const EXEMPT_CODE_FILES = new Set([
   'src/main/i18n.ts',
   'apps/mobile/src/i18n/index.ts',
   'apps/mobile/src/i18n/context.tsx',
-  // Legacy dictionaries (removed in Phase 4)
-  'src/renderer/i18n/en.ts',
-  'src/renderer/i18n/zh.ts',
-  'apps/mobile/src/i18n/en.ts',
-  'apps/mobile/src/i18n/zh-CN.ts',
   // Intentional bilingual AI tool searchAlias metadata
   'src/main/domains/engineering-tools.ts',
   'src/main/domains/office-docs-tools.ts',

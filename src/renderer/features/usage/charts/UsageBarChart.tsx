@@ -27,7 +27,7 @@ export function UsageBarChart(props: {
   onGroupByChange: (next: UsageGroupBy) => void;
   onSelectDay: (day: string) => void;
 }) {
-  const { i18nT } = usePreferences();
+  const { t } = usePreferences();
 
   const legendMap = createMemo(() => {
     const map = new Map<string, UsageSeriesLegendItem>();
@@ -59,8 +59,8 @@ export function UsageBarChart(props: {
   );
 
   const displayName = (item: UsageSeriesLegendItem) => {
-    if (item.key === '__other__') return i18nT('desktop.usage.other');
-    if (props.groupBy === 'trigger') return triggerLabel(item.label, i18nT);
+    if (item.key === '__other__') return t('desktop.usage.other');
+    if (props.groupBy === 'trigger') return triggerLabel(item.label, t);
     return item.label;
   };
 
@@ -74,18 +74,12 @@ export function UsageBarChart(props: {
 
   const bucketTitle = () => {
     if (props.bucketKind === 'month') {
-      return props.metric === 'cost'
-        ? i18nT('desktop.usage.monthlyApiEstimate')
-        : i18nT('desktop.usage.monthlyTokens');
+      return props.metric === 'cost' ? t('desktop.usage.monthlyApiEstimate') : t('desktop.usage.monthlyTokens');
     }
     if (props.bucketKind === 'week') {
-      return props.metric === 'cost'
-        ? i18nT('desktop.usage.weeklyApiEstimate')
-        : i18nT('desktop.usage.weeklyTokens');
+      return props.metric === 'cost' ? t('desktop.usage.weeklyApiEstimate') : t('desktop.usage.weeklyTokens');
     }
-    return props.metric === 'cost'
-      ? i18nT('desktop.usage.dailyApiEstimate30d')
-      : i18nT('desktop.usage.dailyTokens30d');
+    return props.metric === 'cost' ? t('desktop.usage.dailyApiEstimate30d') : t('desktop.usage.dailyTokens30d');
   };
 
   return (
@@ -94,18 +88,18 @@ export function UsageBarChart(props: {
         <div class="usage-section-title">
           <h3>{bucketTitle()}</h3>
           <Show when={props.selectedDay}>
-            <span class="muted">{i18nT('desktop.usage.focused', { selectedDay: props.selectedDay ?? '' })}</span>
+            <span class="muted">{t('desktop.usage.focused', { selectedDay: props.selectedDay ?? '' })}</span>
           </Show>
         </div>
         <ChoiceGroup
-          label={i18nT('desktop.usage.stackBy')}
+          label={t('desktop.usage.stackBy')}
           value={props.groupBy}
           onChange={props.onGroupByChange}
           items={[
-            { value: 'model', label: i18nT('desktop.usage.model2') },
-            { value: 'provider', label: i18nT('desktop.usage.provider2') },
-            { value: 'harness', label: i18nT('desktop.usage.engine2') },
-            { value: 'trigger', label: i18nT('desktop.usage.source') },
+            { value: 'model', label: t('desktop.usage.model2') },
+            { value: 'provider', label: t('desktop.usage.provider2') },
+            { value: 'harness', label: t('desktop.usage.engine2') },
+            { value: 'trigger', label: t('desktop.usage.source') },
           ]}
         />
       </header>
@@ -115,9 +109,7 @@ export function UsageBarChart(props: {
         fallback={
           <div class="usage-chart-empty" role="status">
             <span class="muted">
-              {props.metric === 'cost'
-                ? i18nT('desktop.usage.noPayAsYouGo')
-                : i18nT('desktop.usage.noTokenUsageRecordedIn')}
+              {props.metric === 'cost' ? t('desktop.usage.noPayAsYouGo') : t('desktop.usage.noTokenUsageRecordedIn')}
             </span>
           </div>
         }
@@ -192,7 +184,7 @@ export function UsageBarChart(props: {
                         </For>
                         <Show when={entries().length > 1}>
                           <div class="usage-chart-tooltip-row usage-chart-tooltip-total">
-                            <span>{i18nT('desktop.usage.total')}</span>
+                            <span>{t('desktop.usage.total')}</span>
                             <span class="usage-num">{formatVal(total())}</span>
                           </div>
                         </Show>

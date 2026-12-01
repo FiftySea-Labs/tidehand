@@ -28,7 +28,7 @@ const DEFAULT_API_KEY_MODELS = [
  * Google account via ACP browser OAuth, or connecting with a Gemini API key.
  */
 export function AntigravityConnect(props: { onClose: () => void }) {
-  const { t, i18nT } = usePreferences();
+  const { t } = usePreferences();
   const local = createHostQuery<LocalAntigravityInfo>('models.localAntigravity');
   const action = createHostAction();
   const runtime = createRuntimePreparation('antigravity');
@@ -75,15 +75,13 @@ export function AntigravityConnect(props: { onClose: () => void }) {
           retry = setTimeout(() => pollLogin(id, attempt, remaining - 1), 2_000);
         } else {
           setWaiting(undefined);
-          setStatus(
-            i18nT('desktop.settingsModels.signInHasNotFinished'),
-          );
+          setStatus(t('desktop.settingsModels.signInHasNotFinished'));
         }
       })
       .catch(() => {
         if (generation === attempt) {
           setWaiting(undefined);
-          setStatus(i18nT('desktop.settingsModels.couldNotVerifyAntigravitySign'));
+          setStatus(t('desktop.settingsModels.couldNotVerifyAntigravitySign'));
         }
       });
   }
@@ -134,12 +132,8 @@ export function AntigravityConnect(props: { onClose: () => void }) {
       fallback={
         <div class="provider-connect">
           <div class="guidance-note">
-            <span class="status-chip">
-              {i18nT('desktop.settingsModels.geminiApiKeyAntigravityAcp')}
-            </span>
-            <p class="muted">
-              {i18nT('desktop.settingsModels.yourGeminiApiKeyIs')}
-            </p>
+            <span class="status-chip">{t('desktop.settingsModels.geminiApiKeyAntigravityAcp')}</span>
+            <p class="muted">{t('desktop.settingsModels.yourGeminiApiKeyIs')}</p>
           </div>
           <LiveForm
             disabled={!apiName().trim() || !apiKey().trim()}
@@ -157,7 +151,7 @@ export function AntigravityConnect(props: { onClose: () => void }) {
             }}
             onSuccess={props.onClose}
           >
-            <Field label={t('name')} required value={apiName()} onInput={setApiName} />
+            <Field label={t('desktop.base.name')} required value={apiName()} onInput={setApiName} />
             <Field
               label="Gemini API Key"
               type="password"
@@ -172,7 +166,7 @@ export function AntigravityConnect(props: { onClose: () => void }) {
           </Show>
           <div class="actions">
             <Action onClick={() => setApiKeyMode(false)}>
-              {i18nT('desktop.settingsModels.otherAntigravitySignInOptions')}
+              {t('desktop.settingsModels.otherAntigravitySignInOptions')}
             </Action>
           </div>
         </div>
@@ -182,17 +176,15 @@ export function AntigravityConnect(props: { onClose: () => void }) {
         <Show when={local.data()?.hasExistingPoolPeers}>
           <div class="pool-placement-bar">
             <div class="setting-label">
-              <span>{i18nT('desktop.settingsModels.accountPlacement')}</span>
-              <small class="muted">
-                {i18nT('desktop.settingsModels.chooseWhetherThisAccountJoins')}
-              </small>
+              <span>{t('desktop.settingsModels.accountPlacement')}</span>
+              <small class="muted">{t('desktop.settingsModels.chooseWhetherThisAccountJoins')}</small>
             </div>
             <ChoiceGroup
-              label={i18nT('desktop.settingsModels.accountPlacement')}
+              label={t('desktop.settingsModels.accountPlacement')}
               value={poolMode()}
               items={[
-                { value: 'pooled', label: i18nT('desktop.settingsModels.joinAccountPool') },
-                { value: 'standalone', label: i18nT('desktop.settingsModels.standaloneConnection') },
+                { value: 'pooled', label: t('desktop.settingsModels.joinAccountPool') },
+                { value: 'standalone', label: t('desktop.settingsModels.standaloneConnection') },
               ]}
               onChange={setPoolMode}
             />
@@ -211,17 +203,17 @@ export function AntigravityConnect(props: { onClose: () => void }) {
             </span>
             <span class="connect-option-copy">
               <strong>
-                {i18nT('desktop.settingsModels.useExistingAntigravitySignIn')}
+                {t('desktop.settingsModels.useExistingAntigravitySignIn')}
                 <Show when={localReady()}>
-                  <span class="status-chip picked">{i18nT('desktop.settingsModels.detected')}</span>
+                  <span class="status-chip picked">{t('desktop.settingsModels.detected')}</span>
                 </Show>
               </strong>
               <span class="muted">
                 {localReady()
                   ? local.data()?.label
-                    ? `${i18nT('desktop.settingsModels.reuse')} · ${local.data()?.label}`
-                    : i18nT('desktop.settingsModels.reuseTheAntigravityGoogleLogin')
-                  : i18nT('desktop.settingsModels.autoDetectLocalAntigravityCli')}
+                    ? `${t('desktop.settingsModels.reuse')} · ${local.data()?.label}`
+                    : t('desktop.settingsModels.reuseTheAntigravityGoogleLogin')
+                  : t('desktop.settingsModels.autoDetectLocalAntigravityCli')}
               </span>
             </span>
             <Icon name="next" />
@@ -239,12 +231,10 @@ export function AntigravityConnect(props: { onClose: () => void }) {
             <span class="connect-option-copy">
               <strong>
                 {waiting()
-                  ? i18nT('desktop.settingsModels.restartGoogleSignIn')
-                  : i18nT('desktop.settingsModels.signInWithGoogle')}
+                  ? t('desktop.settingsModels.restartGoogleSignIn')
+                  : t('desktop.settingsModels.signInWithGoogle')}
               </strong>
-              <span class="muted">
-                {i18nT('desktop.settingsModels.signInWithGoogleIn')}
-              </span>
+              <span class="muted">{t('desktop.settingsModels.signInWithGoogleIn')}</span>
             </span>
             <Icon name="next" />
           </button>
@@ -254,10 +244,8 @@ export function AntigravityConnect(props: { onClose: () => void }) {
               <Icon name="key" />
             </span>
             <span class="connect-option-copy">
-              <strong>{i18nT('desktop.settingsModels.useAGeminiApiKey')}</strong>
-              <span class="muted">
-                {i18nT('desktop.settingsModels.connectAntigravityAcpWithYour')}
-              </span>
+              <strong>{t('desktop.settingsModels.useAGeminiApiKey')}</strong>
+              <span class="muted">{t('desktop.settingsModels.connectAntigravityAcpWithYour')}</span>
             </span>
             <Icon name="next" />
           </button>
@@ -266,12 +254,12 @@ export function AntigravityConnect(props: { onClose: () => void }) {
         <Show when={waiting()}>
           {(url) => (
             <div class="provider-login" role="status">
-              <p>{i18nT('desktop.settingsModels.finishGoogleAuthorizationInYour')}</p>
+              <p>{t('desktop.settingsModels.finishGoogleAuthorizationInYour')}</p>
               <div class="actions">
                 <Action onClick={() => void action.execute(() => invoke('links.open', { url: url() }))}>
-                  {i18nT('desktop.settingsModels.openSignInPage')}
+                  {t('desktop.settingsModels.openSignInPage')}
                 </Action>
-                <Action onClick={cancelLogin}>{i18nT('common.action.cancel')}</Action>
+                <Action onClick={cancelLogin}>{t('common.action.cancel')}</Action>
               </div>
             </div>
           )}

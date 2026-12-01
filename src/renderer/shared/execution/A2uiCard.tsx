@@ -60,7 +60,7 @@ export function A2uiCard(props: {
   disabled?: boolean;
   onAction?: (action: A2uiUserAction, summary: string, blockId: string) => void;
 }) {
-  const { i18nT, format } = usePreferences();
+  const { t, format } = usePreferences();
   const surface = createMemo(() => buildA2uiSurface(props.block.messages, props.block.surfaceId));
   const [model, setModel] = createSignal<Record<string, unknown>>({});
   const [submitted, setSubmitted] = createSignal(props.block.submittedAction);
@@ -127,9 +127,7 @@ export function A2uiCard(props: {
     if (node.props.validates === true) {
       const missing = findMissingRequiredLabels();
       if (missing.length > 0) {
-        setValidationError(
-          i18nT('desktop.execution.completeRequiredFields', { fields: format().list(missing) }),
-        );
+        setValidationError(t('desktop.execution.completeRequiredFields', { fields: format().list(missing) }));
         return;
       }
     }
@@ -428,28 +426,25 @@ export function A2uiCard(props: {
   }
 
   return (
-    <section class="a2ui-card" aria-label={surface().title ?? i18nT('desktop.execution.interactiveCard')}>
+    <section class="a2ui-card" aria-label={surface().title ?? t('desktop.execution.interactiveCard')}>
       <div class="a2ui-card-head">
         <span class="a2ui-card-tag">
           <Icon name="sparkles" />
-          <span>{surface().title ?? i18nT('desktop.execution.interactiveCard')}</span>
+          <span>{surface().title ?? t('desktop.execution.interactiveCard')}</span>
         </span>
         <Show when={submitted()}>
           {(done) => (
             <span class="a2ui-submitted-pill">
               <Icon name="check" />
               <span>
-                {i18nT('desktop.execution.submitted')} · {done().name}
+                {t('desktop.execution.submitted')} · {done().name}
               </span>
             </span>
           )}
         </Show>
       </div>
       <div class="a2ui-card-body">
-        <Show
-          when={surface().rootId}
-          fallback={<p class="muted">{i18nT('desktop.execution.waitingForCardLayout')}</p>}
-        >
+        <Show when={surface().rootId} fallback={<p class="muted">{t('desktop.execution.waitingForCardLayout')}</p>}>
           {(rootId) => renderNode(rootId())}
         </Show>
         <Show when={validationError()}>

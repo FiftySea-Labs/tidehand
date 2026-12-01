@@ -20,7 +20,10 @@ const WEB_SEARCH_PROVIDERS = [
   { value: 'tavily' as WebSearchProviderOption, labelKey: 'desktop.settingsCapabilities.webSearch.tavily' as const },
   { value: 'brave' as WebSearchProviderOption, labelKey: 'desktop.settingsCapabilities.webSearch.brave' as const },
   { value: 'exa' as WebSearchProviderOption, labelKey: 'desktop.settingsCapabilities.webSearch.exa' as const },
-  { value: 'firecrawl' as WebSearchProviderOption, labelKey: 'desktop.settingsCapabilities.webSearch.firecrawl' as const },
+  {
+    value: 'firecrawl' as WebSearchProviderOption,
+    labelKey: 'desktop.settingsCapabilities.webSearch.firecrawl' as const,
+  },
   { value: 'searxng' as WebSearchProviderOption, labelKey: 'desktop.settingsCapabilities.webSearch.searxng' as const },
 ] as const;
 
@@ -44,7 +47,7 @@ const ALL_SCOPES = [
  * and macOS Computer Use (F27).
  */
 export function LocalCapabilitiesSettings() {
-  const { t, tr, i18nT } = usePreferences();
+  const { t } = usePreferences();
   const remote = useRemoteContext();
   const localOnlyParams = () => (remote.isRemote() ? undefined : {});
   const webSearch = createHostQuery<WebSearchSettingsState>('webSearch.settings', localOnlyParams, true);
@@ -109,12 +112,12 @@ export function LocalCapabilitiesSettings() {
         <div class="settings-rows">
           <div class="setting-row">
             <div class="setting-label">
-              <span>{i18nT('desktop.settingsCapabilities.webSearchEngine')}</span>
+              <span>{t('desktop.settingsCapabilities.webSearchEngine')}</span>
             </div>
             <div class="setting-inline-control">
               <select
                 class="setting-input"
-                aria-label={i18nT('desktop.settingsCapabilities.webSearchEngine')}
+                aria-label={t('desktop.settingsCapabilities.webSearchEngine')}
                 value={currentSearchProvider()}
                 disabled={busyKey() === 'web-search'}
                 onChange={(event) => {
@@ -123,7 +126,7 @@ export function LocalCapabilitiesSettings() {
                 }}
               >
                 <For each={WEB_SEARCH_PROVIDERS}>
-                  {(item) => <option value={item.value}>{i18nT(item.labelKey)}</option>}
+                  {(item) => <option value={item.value}>{t(item.labelKey)}</option>}
                 </For>
               </select>
             </div>
@@ -132,7 +135,7 @@ export function LocalCapabilitiesSettings() {
           <Show when={currentSearchProvider() === 'searxng'}>
             <div class="setting-row">
               <div class="setting-label">
-                <span>{i18nT('desktop.settingsCapabilities.searxngUrl')}</span>
+                <span>{t('desktop.settingsCapabilities.searxngUrl')}</span>
               </div>
               <div class="setting-inline-control">
                 <input
@@ -151,7 +154,7 @@ export function LocalCapabilitiesSettings() {
                     })
                   }
                 >
-                  {t('save')}
+                  {t('desktop.base.save')}
                 </Action>
               </div>
             </div>
@@ -160,7 +163,7 @@ export function LocalCapabilitiesSettings() {
           <Show when={currentSearchProvider() !== 'auto' && currentSearchProvider() !== 'searxng'}>
             <div class="setting-row">
               <div class="setting-label">
-                <span>{i18nT('desktop.settingsCapabilities.apiKey')}</span>
+                <span>{t('desktop.settingsCapabilities.apiKey')}</span>
               </div>
               <div class="setting-inline-control">
                 <input
@@ -168,9 +171,7 @@ export function LocalCapabilitiesSettings() {
                   type="password"
                   value={searchKeyDraft()}
                   placeholder={
-                    webSearch.data()?.hasApiKey
-                      ? i18nT('desktop.settingsCapabilities.configuredEnterNewKeyTo')
-                      : 'sk-...'
+                    webSearch.data()?.hasApiKey ? t('desktop.settingsCapabilities.configuredEnterNewKeyTo') : 'sk-...'
                   }
                   onInput={(event) => setSearchKeyDraft(event.currentTarget.value)}
                 />
@@ -186,7 +187,7 @@ export function LocalCapabilitiesSettings() {
                     })
                   }
                 >
-                  {t('save')}
+                  {t('desktop.base.save')}
                 </Action>
                 <Show when={webSearch.data()?.hasApiKey}>
                   <Action
@@ -195,7 +196,7 @@ export function LocalCapabilitiesSettings() {
                       void runBusy('web-search-clear', () => invoke('webSearch.saveSettings', { clearApiKey: true }))
                     }
                   >
-                    {i18nT('desktop.flows.clear')}
+                    {t('desktop.flows.clear')}
                   </Action>
                 </Show>
               </div>
@@ -209,15 +210,15 @@ export function LocalCapabilitiesSettings() {
         <div class="settings-rows">
           <div class="setting-row">
             <SwitchField
-              label={i18nT('desktop.settingsCapabilities.builtInBrowser')}
+              label={t('desktop.settingsCapabilities.builtInBrowser')}
               description={
                 browser.data()?.engine === 'electron'
-                  ? i18nT('desktop.settingsCapabilities.builtInChromiumIsolatedProfiles')
+                  ? t('desktop.settingsCapabilities.builtInChromiumIsolatedProfiles')
                   : browser.data()?.detectedBinary
-                    ? i18nT('desktop.settingsCapabilities.localChromium', {
+                    ? t('desktop.settingsCapabilities.localChromium', {
                         detectedBinary: browser.data()?.detectedBinary ?? '',
                       })
-                    : i18nT('desktop.settingsCapabilities.builtInChromiumReady')
+                    : t('desktop.settingsCapabilities.builtInChromiumReady')
               }
               checked={browser.data()?.enabled !== false}
               disabled={busyKey() === 'browser'}
@@ -231,9 +232,9 @@ export function LocalCapabilitiesSettings() {
             {/* Profiles list */}
             <div class="browser-profiles-block">
               <div class="provider-section-head">
-                <h4>{i18nT('desktop.settingsCapabilities.browserProfiles')}</h4>
+                <h4>{t('desktop.settingsCapabilities.browserProfiles')}</h4>
                 <Action icon="plus" onClick={() => setProfileModalOpen(true)}>
-                  {i18nT('desktop.settingsCapabilities.newProfile')}
+                  {t('desktop.settingsCapabilities.newProfile')}
                 </Action>
               </div>
               <ul class="live-rows browser-profile-list">
@@ -244,17 +245,21 @@ export function LocalCapabilitiesSettings() {
                       <li class="live-row browser-profile-row">
                         <div class="browser-profile-main">
                           <span class={`browser-profile-dot profile-color-${profile.color}`} aria-hidden="true" />
-                          <strong>{profile.isDefault ? i18nT('desktop.settingsCapabilities.default') : profile.name}</strong>
+                          <strong>
+                            {profile.isDefault ? t('desktop.settingsCapabilities.default') : profile.name}
+                          </strong>
                           <Show when={profile.boundExecutorCount > 0}>
                             <span class="status-chip">
-                              {i18nT('desktop.settingsCapabilities.bound', { boundExecutorCount: profile.boundExecutorCount })}
+                              {t('desktop.settingsCapabilities.bound', {
+                                boundExecutorCount: profile.boundExecutorCount,
+                              })}
                             </span>
                           </Show>
                           <Show when={profile.running}>
-                            <span class="status-chip passed">{i18nT('desktop.settingsCapabilities.active')}</span>
+                            <span class="status-chip passed">{t('desktop.settingsCapabilities.active')}</span>
                           </Show>
                           <Show when={profile.humanTakeover}>
-                            <span class="status-chip warn">{i18nT('desktop.settingsCapabilities.takeover')}</span>
+                            <span class="status-chip warn">{t('desktop.settingsCapabilities.takeover')}</span>
                           </Show>
                         </div>
                         <div class="live-actions row-secondary">
@@ -264,17 +269,19 @@ export function LocalCapabilitiesSettings() {
                               void runBusy(`open:${key()}`, () => invoke('browser.openWindow', { profileKey: key() }))
                             }
                           >
-                            {i18nT('desktop.settingsCapabilities.openWindow')}
+                            {t('desktop.settingsCapabilities.openWindow')}
                           </Action>
                           <Action
                             onClick={() =>
                               setCookieImportTarget({
                                 profileKey: key(),
-                                profileName: profile.isDefault ? i18nT('desktop.settingsCapabilities.default') : profile.name,
+                                profileName: profile.isDefault
+                                  ? t('desktop.settingsCapabilities.default')
+                                  : profile.name,
                               })
                             }
                           >
-                            {i18nT('desktop.settingsCapabilities.importCookies')}
+                            {t('desktop.settingsCapabilities.importCookies')}
                           </Action>
                           <Action
                             disabled={busyKey() === `clear:${key()}`}
@@ -284,7 +291,7 @@ export function LocalCapabilitiesSettings() {
                               )
                             }
                           >
-                            {i18nT('desktop.settingsCapabilities.clearData')}
+                            {t('desktop.settingsCapabilities.clearData')}
                           </Action>
                           <Show when={!profile.isDefault}>
                             <Action
@@ -295,7 +302,7 @@ export function LocalCapabilitiesSettings() {
                                 )
                               }
                             >
-                              {i18nT('common.action.delete')}
+                              {t('common.action.delete')}
                             </Action>
                           </Show>
                         </div>
@@ -308,8 +315,8 @@ export function LocalCapabilitiesSettings() {
 
             <div class="setting-row">
               <SwitchField
-                label={i18nT('desktop.settingsCapabilities.allowLocalhost12700')}
-                description={i18nT('desktop.settingsCapabilities.whenOffLocalDevelopmentUrls')}
+                label={t('desktop.settingsCapabilities.allowLocalhost12700')}
+                description={t('desktop.settingsCapabilities.whenOffLocalDevelopmentUrls')}
                 checked={Boolean(browser.data()?.allowLocalhost)}
                 disabled={busyKey() === 'browser-localhost'}
                 onChange={(checked) =>
@@ -320,8 +327,8 @@ export function LocalCapabilitiesSettings() {
 
             <div class="setting-row">
               <SwitchField
-                label={i18nT('desktop.settingsCapabilities.humanTakeoverPauseAutomation')}
-                description={i18nT('desktop.settingsCapabilities.pauseAutomatedInteractionsWhileSigning')}
+                label={t('desktop.settingsCapabilities.humanTakeoverPauseAutomation')}
+                description={t('desktop.settingsCapabilities.pauseAutomatedInteractionsWhileSigning')}
                 checked={Boolean(browser.data()?.humanTakeover)}
                 disabled={busyKey() === 'browser-takeover'}
                 onChange={(checked) =>
@@ -332,7 +339,7 @@ export function LocalCapabilitiesSettings() {
 
             <div class="setting-row">
               <div class="setting-label">
-                <span>{i18nT('desktop.settingsCapabilities.allowedDomainsOptional')}</span>
+                <span>{t('desktop.settingsCapabilities.allowedDomainsOptional')}</span>
               </div>
               <div class="setting-inline-control">
                 <input
@@ -355,7 +362,7 @@ export function LocalCapabilitiesSettings() {
                     })
                   }
                 >
-                  {t('save')}
+                  {t('desktop.base.save')}
                 </Action>
               </div>
             </div>
@@ -368,13 +375,13 @@ export function LocalCapabilitiesSettings() {
         <div class="settings-rows">
           <div class="setting-row">
             <SwitchField
-              label={i18nT('desktop.settingsCapabilities.localAgentApi1270')}
+              label={t('desktop.settingsCapabilities.localAgentApi1270')}
               description={
                 localApi.data()?.running && localApi.data()?.baseUrl
-                  ? i18nT('desktop.settingsCapabilities.listeningOnLoopbackOnly', {
+                  ? t('desktop.settingsCapabilities.listeningOnLoopbackOnly', {
                       baseUrl: localApi.data()?.baseUrl ?? '',
                     })
-                  : i18nT('desktop.settingsCapabilities.allowLocalCliScriptsRaycast')
+                  : t('desktop.settingsCapabilities.allowLocalCliScriptsRaycast')
               }
               checked={Boolean(localApi.data()?.enabled)}
               disabled={busyKey() === 'local-api'}
@@ -388,16 +395,18 @@ export function LocalCapabilitiesSettings() {
             <Show when={localApi.data()?.baseUrl}>
               <div class="setting-row">
                 <div class="setting-label">
-                  <span>{i18nT('desktop.settingsCapabilities.endpointDiscoveryFile')}</span>
+                  <span>{t('desktop.settingsCapabilities.endpointDiscoveryFile')}</span>
                   <small class="muted runtime-resolved">{localApi.data()!.discoveryPath}</small>
                 </div>
                 <div class="setting-inline-control">
                   <span class="status-chip passed">{localApi.data()!.baseUrl}</span>
                   <Action onClick={() => copyText('discovery', localApi.data()!.discoveryPath)}>
-                    {copiedId() === 'discovery' ? i18nT('common.action.copied') : i18nT('desktop.settingsCapabilities.copyPath')}
+                    {copiedId() === 'discovery'
+                      ? t('common.action.copied')
+                      : t('desktop.settingsCapabilities.copyPath')}
                   </Action>
                   <Action primary icon="plus" onClick={() => setTokenModalOpen(true)}>
-                    {i18nT('desktop.settingsCapabilities.newCliToken')}
+                    {t('desktop.settingsCapabilities.newCliToken')}
                   </Action>
                 </div>
               </div>
@@ -405,7 +414,7 @@ export function LocalCapabilitiesSettings() {
 
             <Show when={(localApi.data()?.pendingRequests.length ?? 0) > 0}>
               <div class="local-api-subsection">
-                <h4>{i18nT('desktop.settingsCapabilities.pendingAuthorizationRequests')}</h4>
+                <h4>{t('desktop.settingsCapabilities.pendingAuthorizationRequests')}</h4>
                 <ul class="live-rows">
                   <For each={localApi.data()?.pendingRequests ?? []}>
                     {(req) => (
@@ -425,7 +434,7 @@ export function LocalCapabilitiesSettings() {
                                 )
                               }
                             >
-                              {i18nT('desktop.settingsCapabilities.decline')}
+                              {t('desktop.settingsCapabilities.decline')}
                             </Action>
                             <Action
                               primary
@@ -436,7 +445,7 @@ export function LocalCapabilitiesSettings() {
                                 )
                               }
                             >
-                              {i18nT('desktop.settingsCapabilities.approve')}
+                              {t('desktop.settingsCapabilities.approve')}
                             </Action>
                           </div>
                         </div>
@@ -450,12 +459,12 @@ export function LocalCapabilitiesSettings() {
             <Show when={(localApi.data()?.clients.length ?? 0) > 0}>
               <div class="local-api-subsection">
                 <div class="provider-section-head">
-                  <h4>{i18nT('desktop.settingsCapabilities.authorizedLocalApps')}</h4>
+                  <h4>{t('desktop.settingsCapabilities.authorizedLocalApps')}</h4>
                   <Action
                     disabled={busyKey() === 'revoke-all'}
                     onClick={() => void runBusy('revoke-all', () => invoke('localApi.revokeAll'))}
                   >
-                    {i18nT('desktop.settingsCapabilities.revokeAll')}
+                    {t('desktop.settingsCapabilities.revokeAll')}
                   </Action>
                 </div>
                 <ul class="live-rows">
@@ -480,7 +489,7 @@ export function LocalCapabilitiesSettings() {
                               )
                             }
                           >
-                            {i18nT('desktop.settingsCapabilities.revoke')}
+                            {t('desktop.settingsCapabilities.revoke')}
                           </Action>
                         </div>
                       </li>
@@ -498,8 +507,8 @@ export function LocalCapabilitiesSettings() {
         <div class="settings-rows">
           <div class="setting-row">
             <SwitchField
-              label={i18nT('desktop.settingsCapabilities.macosComputerUse')}
-              description={i18nT('desktop.settingsCapabilities.poweredByOpenSourceTrycua')}
+              label={t('desktop.settingsCapabilities.macosComputerUse')}
+              description={t('desktop.settingsCapabilities.poweredByOpenSourceTrycua')}
               checked={Boolean(computer.data()?.enabled)}
               disabled={busyKey() === 'computer' || driver()?.status === 'downloading'}
               onChange={(checked) =>
@@ -511,34 +520,30 @@ export function LocalCapabilitiesSettings() {
           <div class="setting-row">
             <div class="setting-label">
               <div class="apps-catalog-title">
-                <span>{i18nT('desktop.settingsCapabilities.cuaDriverRuntime')}</span>
+                <span>{t('desktop.settingsCapabilities.cuaDriverRuntime')}</span>
                 <span class="status-chip">trycua/cua · {driver()?.version ?? '0.52.9'} · MIT</span>
                 <Show when={driver()?.status === 'running'}>
                   <span class="status-chip passed">
-                    {i18nT('desktop.settingsCapabilities.runningTools', { toolsCount: driver()!.toolsCount })}
+                    {t('desktop.settingsCapabilities.runningTools', { toolsCount: driver()!.toolsCount })}
                   </span>
                 </Show>
                 <Show when={computer.data()?.displayWakeLocked}>
-                  <span class="status-chip">
-                    {i18nT('desktop.settingsCapabilities.displayAwakeUserYieldActive')}
-                  </span>
+                  <span class="status-chip">{t('desktop.settingsCapabilities.displayAwakeUserYieldActive')}</span>
                 </Show>
                 <Show when={driver()?.status === 'installed'}>
-                  <span class="status-chip passed">{i18nT('desktop.settingsCapabilities.installed')}</span>
+                  <span class="status-chip passed">{t('desktop.settingsCapabilities.installed')}</span>
                 </Show>
                 <Show when={driver()?.status === 'downloading'}>
                   <span class="status-chip">
-                    {i18nT('desktop.settingsCapabilities.downloading', { p0: downloadPercent() })}
+                    {t('desktop.settingsCapabilities.downloading', { p0: downloadPercent() })}
                   </span>
                 </Show>
                 <Show when={driver()?.status === 'not_installed'}>
-                  <span class="status-chip">{i18nT('desktop.settingsCapabilities.notInstalled')}</span>
+                  <span class="status-chip">{t('desktop.settingsCapabilities.notInstalled')}</span>
                 </Show>
               </div>
               <small class="muted">
-                {driver()?.binaryPath
-                  ? driver()!.binaryPath
-                  : i18nT('desktop.settingsCapabilities.downloadedOnDemand43Mb')}
+                {driver()?.binaryPath ? driver()!.binaryPath : t('desktop.settingsCapabilities.downloadedOnDemand43Mb')}
               </small>
             </div>
             <div class="setting-inline-control">
@@ -550,7 +555,7 @@ export function LocalCapabilitiesSettings() {
                       disabled={busyKey() === 'computer-refresh' || driver()?.status === 'downloading'}
                       onClick={() => void runBusy('computer-refresh', () => invoke('computer.refresh'))}
                     >
-                      {i18nT('desktop.settingsCapabilities.refresh')}
+                      {t('desktop.settingsCapabilities.refresh')}
                     </Action>
                   </Show>
                 }
@@ -560,7 +565,9 @@ export function LocalCapabilitiesSettings() {
                   disabled={busyKey() === 'computer-install' || driver()?.status === 'downloading'}
                   onClick={() => void runBusy('computer-install', () => invoke('computer.installDriver'))}
                 >
-                  {driver()?.status === 'downloading' ? i18nT('desktop.settingsCapabilities.installing') : i18nT('desktop.settingsCapabilities.installDriver')}
+                  {driver()?.status === 'downloading'
+                    ? t('desktop.settingsCapabilities.installing')
+                    : t('desktop.settingsCapabilities.installDriver')}
                 </Action>
               </Show>
             </div>
@@ -572,33 +579,33 @@ export function LocalCapabilitiesSettings() {
           <Show when={computer.data()?.enabled}>
             <div class="setting-row">
               <div class="setting-label">
-                <span>{i18nT('desktop.settingsCapabilities.screenRecordingPermission')}</span>
-                <small class="muted">
-                  {i18nT('desktop.settingsCapabilities.requiredForDesktopCaptureTools')}
-                </small>
+                <span>{t('desktop.settingsCapabilities.screenRecordingPermission')}</span>
+                <small class="muted">{t('desktop.settingsCapabilities.requiredForDesktopCaptureTools')}</small>
               </div>
               <div class="setting-inline-control">
                 <span class={`status-chip ${screenGranted() ? 'passed' : ''}`}>
-                  {screenGranted() ? i18nT('desktop.settingsCapabilities.granted') : i18nT('desktop.settingsCapabilities.notGranted')}
+                  {screenGranted()
+                    ? t('desktop.settingsCapabilities.granted')
+                    : t('desktop.settingsCapabilities.notGranted')}
                 </span>
                 <Action onClick={() => void invoke('apps.openMacPrivacy', { area: 'screen' })}>
-                  {i18nT('desktop.settingsCapabilities.openSettings')}
+                  {t('desktop.settingsCapabilities.openSettings')}
                 </Action>
               </div>
             </div>
             <div class="setting-row">
               <div class="setting-label">
-                <span>{i18nT('desktop.settingsCapabilities.accessibilityPermission')}</span>
-                <small class="muted">
-                  {i18nT('desktop.settingsCapabilities.requiredForAccessibilityTreeReads')}
-                </small>
+                <span>{t('desktop.settingsCapabilities.accessibilityPermission')}</span>
+                <small class="muted">{t('desktop.settingsCapabilities.requiredForAccessibilityTreeReads')}</small>
               </div>
               <div class="setting-inline-control">
                 <span class={`status-chip ${accessGranted() ? 'passed' : ''}`}>
-                  {accessGranted() ? i18nT('desktop.settingsCapabilities.granted') : i18nT('desktop.settingsCapabilities.notGranted')}
+                  {accessGranted()
+                    ? t('desktop.settingsCapabilities.granted')
+                    : t('desktop.settingsCapabilities.notGranted')}
                 </span>
                 <Action onClick={() => void invoke('apps.openMacPrivacy', { area: 'accessibility' })}>
-                  {i18nT('desktop.settingsCapabilities.openSettings')}
+                  {t('desktop.settingsCapabilities.openSettings')}
                 </Action>
               </div>
             </div>
@@ -606,13 +613,11 @@ export function LocalCapabilitiesSettings() {
 
           <div class="setting-row">
             <div class="setting-label">
-              <span>{i18nT('desktop.settingsCapabilities.macosAutomation')}</span>
-              <small class="muted">
-                {i18nT('desktop.settingsCapabilities.grantMailCalendarNotesAnd')}
-              </small>
+              <span>{t('desktop.settingsCapabilities.macosAutomation')}</span>
+              <small class="muted">{t('desktop.settingsCapabilities.grantMailCalendarNotesAnd')}</small>
             </div>
             <Action onClick={() => void invoke('apps.openMacPrivacy', { area: 'automation' })}>
-              {i18nT('desktop.settingsCapabilities.openSystemSettings')}
+              {t('desktop.settingsCapabilities.openSystemSettings')}
             </Action>
           </div>
         </div>
@@ -657,7 +662,7 @@ export function LocalCapabilitiesSettings() {
 }
 
 function CreateBrowserProfileModal(props: { onCreated: () => void; onClose: () => void }) {
-  const { tr, i18nT } = usePreferences();
+  const { t } = usePreferences();
   const [name, setName] = createSignal('');
   const [color, setColor] = createSignal<BrowserProfileColor>('coral');
   const [proxyUrl, setProxyUrl] = createSignal('');
@@ -683,19 +688,19 @@ function CreateBrowserProfileModal(props: { onCreated: () => void; onClose: () =
   }
 
   return (
-    <Modal title={i18nT('desktop.settingsCapabilities.newBrowserProfile')} onClose={props.onClose}>
+    <Modal title={t('desktop.settingsCapabilities.newBrowserProfile')} onClose={props.onClose}>
       <div class="app-connect-body">
         <ErrorNotice error={error()} />
         <Field
-          label={i18nT('desktop.settingsCapabilities.profileName')}
+          label={t('desktop.settingsCapabilities.profileName')}
           required
           value={name()}
           onInput={setName}
-          placeholder={i18nT('desktop.settingsCapabilities.workXResearchPersonal')}
+          placeholder={t('desktop.settingsCapabilities.workXResearchPersonal')}
         />
         <div class="field">
-          <span>{i18nT('desktop.settingsCapabilities.color')}</span>
-          <div class="browser-color-picker" role="radiogroup" aria-label={i18nT('desktop.settingsCapabilities.color')}>
+          <span>{t('desktop.settingsCapabilities.color')}</span>
+          <div class="browser-color-picker" role="radiogroup" aria-label={t('desktop.settingsCapabilities.color')}>
             <For each={PROFILE_COLORS}>
               {(item) => (
                 <button
@@ -703,8 +708,8 @@ function CreateBrowserProfileModal(props: { onCreated: () => void; onClose: () =
                   role="radio"
                   class={`browser-color-swatch profile-color-${item.value}`}
                   aria-checked={color() === item.value ? 'true' : 'false'}
-                  aria-label={i18nT(item.labelKey)}
-                  title={i18nT(item.labelKey)}
+                  aria-label={t(item.labelKey)}
+                  title={t(item.labelKey)}
                   onClick={() => setColor(item.value)}
                 />
               )}
@@ -712,15 +717,15 @@ function CreateBrowserProfileModal(props: { onCreated: () => void; onClose: () =
           </div>
         </div>
         <Field
-          label={i18nT('desktop.settingsCapabilities.proxyUrlOptional')}
+          label={t('desktop.settingsCapabilities.proxyUrlOptional')}
           value={proxyUrl()}
           onInput={setProxyUrl}
           placeholder="http://127.0.0.1:7890"
         />
         <div class="dialog-footer-actions">
-          <Action onClick={props.onClose}>{i18nT('common.action.cancel')}</Action>
+          <Action onClick={props.onClose}>{t('common.action.cancel')}</Action>
           <Action primary disabled={busy() || !name().trim()} onClick={() => void submit()}>
-            {i18nT('common.action.create')}
+            {t('common.action.create')}
           </Action>
         </div>
       </div>
@@ -749,7 +754,7 @@ function ImportBrowserCookiesModal(props: {
   onImported: () => void;
   onClose: () => void;
 }) {
-  const { tr, i18nT } = usePreferences();
+  const { t } = usePreferences();
   const sourcesQuery = createHostQuery<{ sources: HostCookieSourceOption[] }>(
     'browser.cookies.sources',
     () => ({}),
@@ -804,7 +809,7 @@ function ImportBrowserCookiesModal(props: {
 
   return (
     <Modal
-      title={i18nT('desktop.settingsCapabilities.importCookies2', { profileName: props.profileName })}
+      title={t('desktop.settingsCapabilities.importCookies2', { profileName: props.profileName })}
       onClose={props.onClose}
     >
       <div class="app-connect-body">
@@ -814,17 +819,17 @@ function ImportBrowserCookiesModal(props: {
           fallback={
             <>
               <Field
-                label={i18nT('desktop.settingsCapabilities.siteDomain')}
+                label={t('desktop.settingsCapabilities.siteDomain')}
                 required
                 value={site()}
                 onInput={setSite}
                 placeholder="x.com"
               />
               <ChoiceGroup
-                label={i18nT('desktop.settingsCapabilities.source')}
+                label={t('desktop.settingsCapabilities.source')}
                 items={[
-                  { value: 'browser', label: i18nT('desktop.settingsCapabilities.localBrowser') },
-                  { value: 'paste', label: i18nT('desktop.settingsCapabilities.pasteJsonCookiesTxt') },
+                  { value: 'browser', label: t('desktop.settingsCapabilities.localBrowser') },
+                  { value: 'paste', label: t('desktop.settingsCapabilities.pasteJsonCookiesTxt') },
                 ]}
                 value={mode()}
                 onChange={setMode}
@@ -833,7 +838,7 @@ function ImportBrowserCookiesModal(props: {
                 when={mode() === 'browser'}
                 fallback={
                   <Field
-                    label={i18nT('desktop.settingsCapabilities.cookiePayload')}
+                    label={t('desktop.settingsCapabilities.cookiePayload')}
                     required
                     multiline
                     value={payload()}
@@ -843,18 +848,14 @@ function ImportBrowserCookiesModal(props: {
                 }
               >
                 <div class="field">
-                  <span>{i18nT('desktop.settingsCapabilities.browserProfile')}</span>
+                  <span>{t('desktop.settingsCapabilities.browserProfile')}</span>
                   <Show
                     when={sources().length > 0}
-                    fallback={
-                      <p class="muted">
-                        {i18nT('desktop.settingsCapabilities.noLocalChromiumProfileDetected')}
-                      </p>
-                    }
+                    fallback={<p class="muted">{t('desktop.settingsCapabilities.noLocalChromiumProfileDetected')}</p>}
                   >
                     <select
                       class="setting-input"
-                      aria-label={i18nT('desktop.settingsCapabilities.browserProfile')}
+                      aria-label={t('desktop.settingsCapabilities.browserProfile')}
                       value={sourceId()}
                       onChange={(event) => setSourceId(event.currentTarget.value)}
                     >
@@ -870,9 +871,9 @@ function ImportBrowserCookiesModal(props: {
                 </div>
               </Show>
               <div class="dialog-footer-actions">
-                <Action onClick={props.onClose}>{i18nT('common.action.cancel')}</Action>
+                <Action onClick={props.onClose}>{t('common.action.cancel')}</Action>
                 <Action primary disabled={!canSubmit()} onClick={() => void submit()}>
-                  {i18nT('common.action.import')}
+                  {t('common.action.import')}
                 </Action>
               </div>
             </>
@@ -882,11 +883,17 @@ function ImportBrowserCookiesModal(props: {
             <>
               <div class="app-connect-note">
                 <strong>
-                  {i18nT('desktop.settingsCapabilities.importedCookiesFor', { imported: summary().imported, site: summary().site })}
+                  {t('desktop.settingsCapabilities.importedCookiesFor', {
+                    imported: summary().imported,
+                    site: summary().site,
+                  })}
                 </strong>
                 <Show when={summary().skipped > 0 || summary().refused > 0}>
                   <p class="muted">
-                    {i18nT('desktop.settingsCapabilities.skippedRefused', { skipped: summary().skipped, refused: summary().refused })}
+                    {t('desktop.settingsCapabilities.skippedRefused', {
+                      skipped: summary().skipped,
+                      refused: summary().refused,
+                    })}
                   </p>
                 </Show>
               </div>
@@ -897,10 +904,10 @@ function ImportBrowserCookiesModal(props: {
                     setSite('');
                   }}
                 >
-                  {i18nT('desktop.settingsCapabilities.importAnother')}
+                  {t('desktop.settingsCapabilities.importAnother')}
                 </Action>
                 <Action primary onClick={props.onClose}>
-                  {i18nT('common.action.done')}
+                  {t('common.action.done')}
                 </Action>
               </div>
             </>
@@ -912,7 +919,7 @@ function ImportBrowserCookiesModal(props: {
 }
 
 function CreateLocalTokenModal(props: { baseUrl?: string; onCreated: () => void; onClose: () => void }) {
-  const { tr, i18nT } = usePreferences();
+  const { t } = usePreferences();
   const [appName, setAppName] = createSignal('Local CLI');
   const [scopes, setScopes] = createSignal<LocalApiScope[]>(['bots:read', 'flows:read', 'runs:write']);
   const [createdToken, setCreatedToken] = createSignal('');
@@ -946,7 +953,7 @@ function CreateLocalTokenModal(props: { baseUrl?: string; onCreated: () => void;
     `curl -H "Authorization: Bearer ${createdToken()}" "${props.baseUrl ?? 'http://127.0.0.1:<port>'}/v1/bots"`;
 
   return (
-    <Modal title={i18nT('desktop.settingsCapabilities.newLocalCliToken')} onClose={props.onClose}>
+    <Modal title={t('desktop.settingsCapabilities.newLocalCliToken')} onClose={props.onClose}>
       <div class="app-connect-body">
         <ErrorNotice error={error()} />
         <Show
@@ -954,14 +961,14 @@ function CreateLocalTokenModal(props: { baseUrl?: string; onCreated: () => void;
           fallback={
             <>
               <Field
-                label={i18nT('desktop.settingsCapabilities.applicationOrScriptName')}
+                label={t('desktop.settingsCapabilities.applicationOrScriptName')}
                 required
                 value={appName()}
                 onInput={setAppName}
                 placeholder="Raycast / Shell CLI"
               />
               <div class="field">
-                <span>{i18nT('desktop.settingsCapabilities.allowedScopes')}</span>
+                <span>{t('desktop.settingsCapabilities.allowedScopes')}</span>
                 <div class="route-day-pills">
                   <For each={ALL_SCOPES}>
                     {(item) => (
@@ -971,28 +978,26 @@ function CreateLocalTokenModal(props: { baseUrl?: string; onCreated: () => void;
                         aria-pressed={scopes().includes(item.value) ? 'true' : 'false'}
                         onClick={() => toggleScope(item.value)}
                       >
-                        {i18nT(item.labelKey)}
+                        {t(item.labelKey)}
                       </button>
                     )}
                   </For>
                 </div>
               </div>
               <div class="dialog-footer-actions">
-                <Action onClick={props.onClose}>{i18nT('common.action.cancel')}</Action>
+                <Action onClick={props.onClose}>{t('common.action.cancel')}</Action>
                 <Action
                   primary
                   disabled={busy() || !appName().trim() || scopes().length === 0}
                   onClick={() => void submit()}
                 >
-                  {i18nT('desktop.settingsCapabilities.createToken')}
+                  {t('desktop.settingsCapabilities.createToken')}
                 </Action>
               </div>
             </>
           }
         >
-          <p class="muted">
-            {i18nT('desktop.settingsCapabilities.copyThisTokenNowTidehand')}
-          </p>
+          <p class="muted">{t('desktop.settingsCapabilities.copyThisTokenNowTidehand')}</p>
           <div class="app-connect-note">
             <p class="runtime-resolved">{createdToken()}</p>
             <p class="muted runtime-resolved">{curlSnippet()}</p>
@@ -1004,9 +1009,9 @@ function CreateLocalTokenModal(props: { baseUrl?: string; onCreated: () => void;
                   setCopied(true);
                 }}
               >
-                {copied() ? i18nT('desktop.settingsCapabilities.copiedToken') : i18nT('desktop.settingsCapabilities.copyToken')}
+                {copied() ? t('desktop.settingsCapabilities.copiedToken') : t('desktop.settingsCapabilities.copyToken')}
               </Action>
-              <Action onClick={props.onClose}>{i18nT('common.action.done')}</Action>
+              <Action onClick={props.onClose}>{t('common.action.done')}</Action>
             </div>
           </div>
         </Show>

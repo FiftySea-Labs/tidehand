@@ -30,7 +30,7 @@ export function ImageAnnotator(props: {
   onCommit: (items: ImageAnnotationItem[]) => void;
   onCancel: () => void;
 }) {
-  const { i18nT } = usePreferences();
+  const { t } = usePreferences();
   const [tool, setTool] = createSignal<AnnotationTool>('freehand');
   const [color, setColor] = createSignal<AnnotationColor>('red');
   const [items, setItems] = createSignal<ImageAnnotationItem[]>(props.initialItems ? [...props.initialItems] : []);
@@ -236,10 +236,10 @@ export function ImageAnnotator(props: {
   }
 
   const toolButtons: Array<{ id: AnnotationTool; label: () => string }> = [
-    { id: 'freehand', label: () => i18nT('desktop.execution.pen') },
-    { id: 'rect', label: () => i18nT('desktop.execution.box') },
-    { id: 'arrow', label: () => i18nT('desktop.execution.arrow') },
-    { id: 'text', label: () => i18nT('desktop.execution.text') },
+    { id: 'freehand', label: () => t('desktop.execution.pen') },
+    { id: 'rect', label: () => t('desktop.execution.box') },
+    { id: 'arrow', label: () => t('desktop.execution.arrow') },
+    { id: 'text', label: () => t('desktop.execution.text') },
   ];
 
   return (
@@ -302,7 +302,7 @@ export function ImageAnnotator(props: {
                   ref={textInputRef}
                   type="text"
                   maxlength={80}
-                  placeholder={i18nT('desktop.execution.addShortNote')}
+                  placeholder={t('desktop.execution.addShortNote')}
                   value={pt().value}
                   onInput={(e) => setPendingText({ ...pt(), value: e.currentTarget.value })}
                   onKeyDown={(e) => {
@@ -319,8 +319,8 @@ export function ImageAnnotator(props: {
         </div>
       </div>
 
-      <div class="annotator-toolbar" role="toolbar" aria-label={i18nT('desktop.execution.annotationTools')}>
-        <div class="annotator-tool-group" role="group" aria-label={i18nT('desktop.execution.drawingTool')}>
+      <div class="annotator-toolbar" role="toolbar" aria-label={t('desktop.execution.annotationTools')}>
+        <div class="annotator-tool-group" role="group" aria-label={t('desktop.execution.drawingTool')}>
           <For each={toolButtons}>
             {(btn) => (
               <button
@@ -337,7 +337,7 @@ export function ImageAnnotator(props: {
 
         <span class="annotator-sep" aria-hidden="true" />
 
-        <div class="annotator-color-group" role="radiogroup" aria-label={i18nT('desktop.execution.inkColor')}>
+        <div class="annotator-color-group" role="radiogroup" aria-label={t('desktop.execution.inkColor')}>
           <For each={ANNOTATION_COLORS}>
             {(swatch) => (
               <button
@@ -356,18 +356,18 @@ export function ImageAnnotator(props: {
 
         <div class="annotator-history-group">
           <button type="button" class="annotator-tool-btn" disabled={!undoStack().length} onClick={undo}>
-            {i18nT('desktop.flows.undo')}
+            {t('desktop.flows.undo')}
           </button>
           <button type="button" class="annotator-tool-btn" disabled={!redoStack().length} onClick={redo}>
-            {i18nT('desktop.flows.redo')}
+            {t('desktop.flows.redo')}
           </button>
           <button type="button" class="annotator-tool-btn" disabled={!items().length} onClick={clearAll}>
-            {i18nT('common.action.clear')}
+            {t('common.action.clear')}
           </button>
         </div>
 
         <div class="annotator-commit-group">
-          <Action onClick={props.onCancel}>{i18nT('common.action.cancel')}</Action>
+          <Action onClick={props.onCancel}>{t('common.action.cancel')}</Action>
           <Action primary disabled={props.committing} onClick={() => props.onCommit(items())}>
             {props.commitLabel}
           </Action>

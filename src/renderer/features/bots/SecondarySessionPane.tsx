@@ -55,7 +55,7 @@ export function SecondarySessionPane(props: {
   onSideQuestion: (quote?: string) => void;
   onNotice: (text: string) => void;
 }) {
-  const { t, i18nT } = usePreferences();
+  const { t } = usePreferences();
   const [draft, setDraft] = createSignal('');
   const [stagedAttachments, setStagedAttachments] = createSignal<AttachmentMeta[]>([]);
   const [stagedAnnotations, setStagedAnnotations] = createSignal<Record<string, ImageAnnotationItem[]>>({});
@@ -232,9 +232,7 @@ export function SecondarySessionPane(props: {
         setReplyTo(undefined);
         refreshHostViews();
         props.onNotice(
-          res.delivery === 'steered'
-            ? i18nT('desktop.bots.steeredActiveTurn2')
-            : i18nT('desktop.bots.queuedFirstForNextTurn'),
+          res.delivery === 'steered' ? t('desktop.bots.steeredActiveTurn2') : t('desktop.bots.queuedFirstForNextTurn'),
         );
       },
     );
@@ -262,7 +260,7 @@ export function SecondarySessionPane(props: {
   return (
     <section
       class={['bot-split-pane bot-split-secondary', { 'is-focused': props.focused }]}
-      aria-label={i18nT('desktop.bots.comparisonConversationPane')}
+      aria-label={t('desktop.bots.comparisonConversationPane')}
       onPointerDown={props.onFocus}
       onFocusIn={props.onFocus}
     >
@@ -271,7 +269,7 @@ export function SecondarySessionPane(props: {
           <Icon name="split" />
           <select
             class="split-pane-select"
-            aria-label={i18nT('desktop.bots.selectComparisonConversation')}
+            aria-label={t('desktop.bots.selectComparisonConversation')}
             value={props.sessionId}
             onChange={(e) => props.onSelectSession(e.currentTarget.value)}
           >
@@ -279,8 +277,8 @@ export function SecondarySessionPane(props: {
           </select>
         </div>
         <div class="split-pane-actions">
-          <IconButton icon="refresh" label={i18nT('desktop.bots.swapPanes')} onClick={props.onSwapWithPrimary} />
-          <IconButton icon="close" label={i18nT('desktop.bots.closeSplitView')} onClick={props.onClose} />
+          <IconButton icon="refresh" label={t('desktop.bots.swapPanes')} onClick={props.onSwapWithPrimary} />
+          <IconButton icon="close" label={t('desktop.bots.closeSplitView')} onClick={props.onClose} />
         </div>
       </div>
 
@@ -292,7 +290,7 @@ export function SecondarySessionPane(props: {
             when={transcript().length || interim() || inProgress()}
             fallback={
               <Show when={!messages.loading()}>
-                <Empty icon="chat" compact label={t('noConversation')} />
+                <Empty icon="chat" compact label={t('desktop.base.noConversation')} />
               </Show>
             }
           >
@@ -329,7 +327,7 @@ export function SecondarySessionPane(props: {
                       (forked) => {
                         refreshHostViews();
                         props.onSelectSession(forked.id);
-                        props.onNotice(i18nT('desktop.bots.forkedInto2', { title: forked.title }));
+                        props.onNotice(t('desktop.bots.forkedInto2', { title: forked.title }));
                       },
                     );
                   }}

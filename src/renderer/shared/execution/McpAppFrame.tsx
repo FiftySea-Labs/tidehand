@@ -46,7 +46,7 @@ export function McpAppFrame(props: {
   block: McpAppUiBlock;
   onUserMessage?: (text: string) => void;
 }) {
-  const { language, i18nT } = usePreferences();
+  const { language, t } = usePreferences();
   const resolvedExecutor = (): ObjectRef | undefined =>
     props.executor ?? (props.botId ? { kind: 'bot', id: props.botId } : undefined);
   const { resolved: appearanceResolved, themeSignature } = useResolvedTheme();
@@ -208,8 +208,8 @@ export function McpAppFrame(props: {
           const isFlow = resolvedExecutor()?.kind === 'flow';
           setStatusNote(
             isFlow
-              ? i18nT('desktop.execution.thisAppActionRequiresExplicit')
-              : i18nT('desktop.execution.thisAppActionRequiresExplicit2'),
+              ? t('desktop.execution.thisAppActionRequiresExplicit')
+              : t('desktop.execution.thisAppActionRequiresExplicit2'),
           );
           replyError(-32001, 'APPROVAL_REQUIRED');
         } else {
@@ -232,7 +232,7 @@ export function McpAppFrame(props: {
         </span>
         <div class="mcp-app-actions">
           <span class="mcp-app-badge">MCP App</span>
-          <IconButton icon="eye" label={i18nT('desktop.execution.expandAppView')} onClick={() => setExpanded(true)} />
+          <IconButton icon="eye" label={t('desktop.execution.expandAppView')} onClick={() => setExpanded(true)} />
         </div>
       </div>
 

@@ -73,7 +73,7 @@ export function FlowInputFields(props: {
   values: Record<string, string>;
   onChange: (key: string, value: string) => void;
 }) {
-  const { i18nT } = usePreferences();
+  const { t } = usePreferences();
   const [attachedNames, setAttachedNames] = createSignal<Record<string, string>>({});
 
   async function pickFiles(field: FlowInput) {
@@ -186,7 +186,7 @@ export function FlowInputFields(props: {
                   </span>
                   <Show when={props.flowId}>
                     <Action icon="attachment" onClick={() => void pickFiles(field)}>
-                      {field.type === 'image' ? i18nT('desktop.flows.chooseImage') : i18nT('desktop.flows.chooseFile')}
+                      {field.type === 'image' ? t('desktop.flows.chooseImage') : t('desktop.flows.chooseFile')}
                     </Action>
                   </Show>
                 </div>
@@ -200,7 +200,7 @@ export function FlowInputFields(props: {
                           <button
                             type="button"
                             class="mini-icon-btn"
-                            title={i18nT('common.action.remove')}
+                            title={t('common.action.remove')}
                             onClick={() => {
                               const next = parseListValue(currentVal()).filter((id) => id !== attId);
                               props.onChange(field.name, field.multiple ? JSON.stringify(next) : (next[0] ?? ''));
@@ -222,12 +222,9 @@ export function FlowInputFields(props: {
                     {field.name}
                     {field.required ? ' *' : ''}
                   </span>
-                  <RemoteLockBox
-                    inline
-                    reason={i18nT('desktop.flows.selectingAHostDirectoryIs')}
-                  >
+                  <RemoteLockBox inline reason={t('desktop.flows.selectingAHostDirectoryIs')}>
                     <Action icon="folder" onClick={() => void pickDirectory(field)}>
-                      {currentVal() ? i18nT('desktop.flows.changeFolder') : i18nT('desktop.flows.chooseFolder')}
+                      {currentVal() ? t('desktop.flows.changeFolder') : t('desktop.flows.chooseFolder')}
                     </Action>
                   </RemoteLockBox>
                 </div>
@@ -238,7 +235,7 @@ export function FlowInputFields(props: {
                     <button
                       type="button"
                       class="mini-icon-btn"
-                      title={i18nT('desktop.flows.clear')}
+                      title={t('desktop.flows.clear')}
                       onClick={() => props.onChange(field.name, '')}
                     >
                       <Icon name="close" />
@@ -269,7 +266,7 @@ export function gatherInputs(fields: FlowInput[], values: Record<string, string>
 }
 
 export function FlowEditor(props: { flow?: Flow; onSave: (flow: Flow) => void }) {
-  const { t, i18nT } = usePreferences();
+  const { t } = usePreferences();
   const { t: ti } = useI18n();
   const newStep = (): FlowStep => ({ id: requestId(), instruction: '', required: true, kind: 'instruction' });
   const newInput = () => ({
@@ -401,7 +398,7 @@ export function FlowEditor(props: { flow?: Flow; onSave: (flow: Flow) => void })
     >
       <Show when={!props.flow && (templates.data()?.length ?? 0) > 0}>
         <div class="flow-template-strip">
-          <span class="field-label">{i18nT('desktop.flows.startFromATemplate')}</span>
+          <span class="field-label">{t('desktop.flows.startFromATemplate')}</span>
           <div class="flow-template-grid">
             <For each={templates.data()}>
               {(tpl) => (
@@ -415,26 +412,26 @@ export function FlowEditor(props: { flow?: Flow; onSave: (flow: Flow) => void })
         </div>
       </Show>
 
-      <Field label={t('name')} value={name()} onInput={setName} required />
-      <Field label={t('goal')} value={goal()} onInput={setGoal} required multiline />
+      <Field label={t('desktop.base.name')} value={name()} onInput={setName} required />
+      <Field label={t('desktop.base.goal')} value={goal()} onInput={setGoal} required multiline />
       <div class="flow-output-mode-row">
-        <span class="field-label">{i18nT('desktop.flows.outputFormat')}</span>
+        <span class="field-label">{t('desktop.flows.outputFormat')}</span>
         <ChoiceGroup<FlowOutputMode>
-          label={i18nT('desktop.flows.outputFormat')}
+          label={t('desktop.flows.outputFormat')}
           value={outputMode()}
           items={[
             { value: 'markdown', label: 'Markdown' },
             { value: 'json', label: 'JSON' },
-            { value: 'table', label: i18nT('desktop.flows.table') },
+            { value: 'table', label: t('desktop.flows.table') },
           ]}
           onChange={setOutputMode}
         />
       </div>
-      <Field label={t('output')} required value={output()} onInput={setOutput} multiline />
-      <Field label={i18nT('desktop.flows.completionCriteria')} value={completion()} onInput={setCompletion} multiline />
+      <Field label={t('desktop.base.output')} required value={output()} onInput={setOutput} multiline />
+      <Field label={t('desktop.flows.completionCriteria')} value={completion()} onInput={setCompletion} multiline />
 
       <fieldset class="live-fieldset">
-        <legend>{t('steps')}</legend>
+        <legend>{t('desktop.base.steps')}</legend>
         <For each={steps().map((step) => step.id)}>
           {(id, index) => {
             const item = () => steps().find((step) => step.id === id)!;
@@ -444,22 +441,22 @@ export function FlowEditor(props: { flow?: Flow; onSave: (flow: Flow) => void })
               <div class="live-row">
                 <div class="live-step-head">
                   <strong>
-                    {i18nT('desktop.flows.step')} {index() + 1}
+                    {t('desktop.flows.step')} {index() + 1}
                   </strong>
                   <IconButton
                     icon="close"
-                    label={i18nT('desktop.flows.removeStep')}
+                    label={t('desktop.flows.removeStep')}
                     disabled={steps().length <= 1}
                     onClick={() => setSteps((all) => all.filter((step) => step.id !== id))}
                   />
                 </div>
                 <SelectField
-                  label={i18nT('desktop.flows.stepType')}
+                  label={t('desktop.flows.stepType')}
                   value={item().kind ?? 'instruction'}
                   items={[
-                    { value: 'instruction', label: i18nT('desktop.flows.instruction') },
-                    { value: 'object_call', label: i18nT('desktop.flows.callABot') },
-                    { value: 'tool', label: i18nT('desktop.flows.useATool') },
+                    { value: 'instruction', label: t('desktop.flows.instruction') },
+                    { value: 'object_call', label: t('desktop.flows.callABot') },
+                    { value: 'tool', label: t('desktop.flows.useATool') },
                   ]}
                   onChange={(kind) =>
                     update({ kind: kind as FlowStep['kind'], targetBotId: undefined, toolName: undefined })
@@ -467,13 +464,13 @@ export function FlowEditor(props: { flow?: Flow; onSave: (flow: Flow) => void })
                 />
                 <Show when={item().kind === 'object_call'}>
                   <SelectField
-                    label={i18nT('desktop.flows.targetBot')}
+                    label={t('desktop.flows.targetBot')}
                     value={item().targetBotId ?? ''}
                     items={[
-                      { value: '', label: i18nT('desktop.flows.chooseAtRunTime') },
+                      { value: '', label: t('desktop.flows.chooseAtRunTime') },
                       ...(bots.data() ?? []).map((bot) => ({ value: bot.id, label: bot.name })),
                       ...(item().targetBotId && !(bots.data() ?? []).some((bot) => bot.id === item().targetBotId)
-                        ? [{ value: item().targetBotId!, label: i18nT('desktop.flows.unavailableBot') }]
+                        ? [{ value: item().targetBotId!, label: t('desktop.flows.unavailableBot') }]
                         : []),
                     ]}
                     onChange={(value) => update({ targetBotId: value || undefined })}
@@ -481,11 +478,11 @@ export function FlowEditor(props: { flow?: Flow; onSave: (flow: Flow) => void })
                 </Show>
                 <Show when={item().kind === 'tool'}>
                   <SelectField
-                    label={i18nT('desktop.flows.tool')}
+                    label={t('desktop.flows.tool')}
                     value={item().toolName ?? ''}
                     items={[
-                      { value: '', label: i18nT('desktop.flows.chooseAtRunTime') },
-                      { value: 'read_file', label: i18nT('desktop.flows.readLocalFile') },
+                      { value: '', label: t('desktop.flows.chooseAtRunTime') },
+                      { value: 'read_file', label: t('desktop.flows.readLocalFile') },
                       ...(servers.data() ?? [])
                         .filter((server) => server.enabled)
                         .flatMap((server) =>
@@ -500,21 +497,21 @@ export function FlowEditor(props: { flow?: Flow; onSave: (flow: Flow) => void })
                         (server) =>
                           server.enabled && server.tools.some((tool) => tool.qualifiedName === item().toolName),
                       )
-                        ? [{ value: item().toolName!, label: i18nT('desktop.flows.unavailableTool') }]
+                        ? [{ value: item().toolName!, label: t('desktop.flows.unavailableTool') }]
                         : []),
                     ]}
                     onChange={(value) => update({ toolName: value || undefined })}
                   />
                 </Show>
                 <Field
-                  label={t('instructions')}
+                  label={t('desktop.base.instructions')}
                   value={item().instruction}
                   onInput={(instruction) => update({ instruction })}
                   required
                   multiline
                 />
                 <CheckField
-                  label={i18nT('desktop.flows.required')}
+                  label={t('desktop.flows.required')}
                   checked={item().required}
                   onChange={(required) => update({ required })}
                 />
@@ -523,12 +520,12 @@ export function FlowEditor(props: { flow?: Flow; onSave: (flow: Flow) => void })
           }}
         </For>
         <Action icon="plus" onClick={() => setSteps((all) => [...all, newStep()])}>
-          {i18nT('desktop.flows.addStep')}
+          {t('desktop.flows.addStep')}
         </Action>
       </fieldset>
 
       <fieldset class="live-fieldset">
-        <legend>{t('inputs')}</legend>
+        <legend>{t('desktop.base.inputs')}</legend>
         <For each={fields().map((field) => field.id)}>
           {(id) => {
             const item = () => fields().find((field) => field.id === id)!;
@@ -537,38 +534,38 @@ export function FlowEditor(props: { flow?: Flow; onSave: (flow: Flow) => void })
             return (
               <div class="live-row">
                 <div class="live-step-head">
-                  <strong>{item().name || i18nT('desktop.flows.inputField')}</strong>
+                  <strong>{item().name || t('desktop.flows.inputField')}</strong>
                   <IconButton
                     icon="close"
-                    label={i18nT('desktop.flows.removeField')}
+                    label={t('desktop.flows.removeField')}
                     onClick={() => setFields((all) => all.filter((field) => field.id !== id))}
                   />
                 </div>
                 <Field
-                  label={t('name')}
+                  label={t('desktop.base.name')}
                   required
                   value={item().name}
                   onInput={(fieldName) => update({ name: fieldName })}
                 />
                 <SelectField
-                  label={i18nT('desktop.flows.type')}
+                  label={t('desktop.flows.type')}
                   value={item().type}
                   items={[
-                    { value: 'text', label: i18nT('desktop.flows.text') },
-                    { value: 'textarea', label: i18nT('desktop.flows.longText') },
-                    { value: 'select', label: i18nT('desktop.flows.choice') },
-                    { value: 'number', label: i18nT('desktop.flows.number') },
-                    { value: 'boolean', label: i18nT('desktop.flows.toggleYesNo') },
-                    { value: 'json', label: i18nT('desktop.flows.jsonValue') },
-                    { value: 'file', label: i18nT('desktop.flows.fileAttachment') },
-                    { value: 'image', label: i18nT('desktop.flows.imageAttachment') },
-                    { value: 'directory', label: i18nT('desktop.flows.localFolder') },
+                    { value: 'text', label: t('desktop.flows.text') },
+                    { value: 'textarea', label: t('desktop.flows.longText') },
+                    { value: 'select', label: t('desktop.flows.choice') },
+                    { value: 'number', label: t('desktop.flows.number') },
+                    { value: 'boolean', label: t('desktop.flows.toggleYesNo') },
+                    { value: 'json', label: t('desktop.flows.jsonValue') },
+                    { value: 'file', label: t('desktop.flows.fileAttachment') },
+                    { value: 'image', label: t('desktop.flows.imageAttachment') },
+                    { value: 'directory', label: t('desktop.flows.localFolder') },
                   ]}
                   onChange={(type) => update({ type: type as InputType, value: '', multiple: false })}
                 />
                 <Show when={item().type === 'select'}>
                   <Field
-                    label={i18nT('desktop.flows.optionsCommaSeparated')}
+                    label={t('desktop.flows.optionsCommaSeparated')}
                     required
                     value={item().optionsText}
                     onInput={(optionsText) => update({ optionsText })}
@@ -576,19 +573,19 @@ export function FlowEditor(props: { flow?: Flow; onSave: (flow: Flow) => void })
                 </Show>
                 <Show when={item().type === 'select' || item().type === 'file' || item().type === 'image'}>
                   <CheckField
-                    label={i18nT('desktop.flows.allowMultiple')}
+                    label={t('desktop.flows.allowMultiple')}
                     checked={item().multiple}
                     onChange={(multiple) => update({ multiple })}
                   />
                 </Show>
                 <CheckField
-                  label={i18nT('common.state.required')}
+                  label={t('common.state.required')}
                   checked={item().required}
                   onChange={(required) => update({ required })}
                 />
                 <Show when={item().type !== 'file' && item().type !== 'image'}>
                   <Field
-                    label={i18nT('desktop.flows.defaultValue')}
+                    label={t('desktop.flows.defaultValue')}
                     value={item().value}
                     onInput={(value) => update({ value })}
                   />
@@ -598,26 +595,26 @@ export function FlowEditor(props: { flow?: Flow; onSave: (flow: Flow) => void })
           }}
         </For>
         <Action icon="plus" onClick={() => setFields((all) => [...all, newInput()])}>
-          {i18nT('desktop.flows.addInput')}
+          {t('desktop.flows.addInput')}
         </Action>
       </fieldset>
 
       <Show when={fields().some((f) => f.name.trim() && f.type !== 'file' && f.type !== 'image')}>
         <fieldset class="live-fieldset">
-          <legend>{i18nT('desktop.flows.inputPresets')}</legend>
+          <legend>{t('desktop.flows.inputPresets')}</legend>
           <For each={presets()}>
             {(preset) => (
               <div class="live-row">
                 <div class="live-step-head">
-                  <strong>{preset.name || i18nT('desktop.flows.preset')}</strong>
+                  <strong>{preset.name || t('desktop.flows.preset')}</strong>
                   <IconButton
                     icon="close"
-                    label={i18nT('desktop.flows.removePreset')}
+                    label={t('desktop.flows.removePreset')}
                     onClick={() => setPresets((all) => all.filter((p) => p.id !== preset.id))}
                   />
                 </div>
                 <Field
-                  label={i18nT('desktop.flows.presetName')}
+                  label={t('desktop.flows.presetName')}
                   required
                   value={preset.name}
                   onInput={(presetName) =>
@@ -643,14 +640,14 @@ export function FlowEditor(props: { flow?: Flow; onSave: (flow: Flow) => void })
             )}
           </For>
           <Action icon="plus" onClick={() => setPresets((all) => [...all, { id: requestId(), name: '', values: {} }])}>
-            {i18nT('desktop.flows.addPreset')}
+            {t('desktop.flows.addPreset')}
           </Action>
         </fieldset>
       </Show>
 
       <ModelPicker
-        label={t('model')}
-        emptyLabel={t('inheritDefault')}
+        label={t('desktop.base.model')}
+        emptyLabel={t('desktop.base.inheritDefault')}
         selection={selection()}
         onChange={setSelection}
       />

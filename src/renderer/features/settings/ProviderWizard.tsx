@@ -37,7 +37,7 @@ type ActiveChoice = ProviderPreset | 'custom' | 'antigravity' | 'opencode' | 'ac
  * cloud/local guidance flows.
  */
 export function ProviderWizard(props: { onClose: () => void }) {
-  const { t, language, i18nT } = usePreferences();
+  const { t, language } = usePreferences();
   const { t: ti } = useI18n();
   const [query, setQuery] = createSignal('');
   const [active, setActive] = createSignal<ActiveChoice>();
@@ -45,8 +45,10 @@ export function ProviderWizard(props: { onClose: () => void }) {
   const guidance = createHostQuery<CloudGuidanceInfo>('models.cloudGuidance');
   const term = () => query().trim().toLocaleLowerCase();
   const official = (item: ProviderPreset) => Object.hasOwn(subscriptions, item.id);
-  const antigravitySearchIndex = `${translateForDesktop('en')('desktop.settingsModels.antigravitySearchKeywords')} ${translateForDesktop('zh-CN')('desktop.settingsModels.antigravitySearchKeywords')}`.toLocaleLowerCase();
-  const opencodeSearchIndex = `${translateForDesktop('en')('desktop.settingsModels.opencodeSearchKeywords')} ${translateForDesktop('zh-CN')('desktop.settingsModels.opencodeSearchKeywords')}`.toLocaleLowerCase();
+  const antigravitySearchIndex =
+    `${translateForDesktop('en')('desktop.settingsModels.antigravitySearchKeywords')} ${translateForDesktop('zh-CN')('desktop.settingsModels.antigravitySearchKeywords')}`.toLocaleLowerCase();
+  const opencodeSearchIndex =
+    `${translateForDesktop('en')('desktop.settingsModels.opencodeSearchKeywords')} ${translateForDesktop('zh-CN')('desktop.settingsModels.opencodeSearchKeywords')}`.toLocaleLowerCase();
   const shown = createMemo(() =>
     providerPresets.filter((item) =>
       [item.id, item.name, item.englishName, subscriptions[item.id]].join(' ').toLocaleLowerCase().includes(term()),
@@ -69,8 +71,8 @@ export function ProviderWizard(props: { onClose: () => void }) {
     const items: Array<{ id: 'acp-plugin'; name: string; subtitle: string; icon: IconName }> = [
       {
         id: 'acp-plugin',
-        name: i18nT('desktop.settingsModels.acpPluginEngine'),
-        subtitle: i18nT('desktop.settingsModels.standaloneLocalAcpExplicitCapabilities'),
+        name: t('desktop.settingsModels.acpPluginEngine'),
+        subtitle: t('desktop.settingsModels.standaloneLocalAcpExplicitCapabilities'),
         icon: 'plug',
       },
     ];
@@ -81,28 +83,28 @@ export function ProviderWizard(props: { onClose: () => void }) {
 
   const name = () => {
     const item = active();
-    if (item === 'custom') return i18nT('desktop.settingsModels.customProvider');
+    if (item === 'custom') return t('desktop.settingsModels.customProvider');
     if (item === 'antigravity') return 'Antigravity';
     if (item === 'opencode') return 'OpenCode';
-    if (item === 'acp-plugin') return i18nT('desktop.settingsModels.standaloneAcpPluginEngine');
-    return item ? presetLabel(item, language()) : t('addConnection');
+    if (item === 'acp-plugin') return t('desktop.settingsModels.standaloneAcpPluginEngine');
+    return item ? presetLabel(item, language()) : t('desktop.base.addConnection');
   };
 
   const categoryIcon = (item: ProviderPreset): IconName => (item.local ? 'cpu' : official(item) ? 'user' : 'cloud');
 
   const capabilityBadge = (item: ProviderPreset) => {
-    if (!item.available) return i18nT('desktop.settingsModels.guidance');
-    if (item.id === 'openai-api') return i18nT('desktop.settingsModels.codexApiKey');
-    if (item.id === 'anthropic-api') return i18nT('desktop.settingsModels.claudeCodeApiKey');
-    if (item.id === 'xai-api') return i18nT('desktop.settingsModels.supergrokOauthApiKey');
+    if (!item.available) return t('desktop.settingsModels.guidance');
+    if (item.id === 'openai-api') return t('desktop.settingsModels.codexApiKey');
+    if (item.id === 'anthropic-api') return t('desktop.settingsModels.claudeCodeApiKey');
+    if (item.id === 'xai-api') return t('desktop.settingsModels.supergrokOauthApiKey');
     const oauth = providerOAuthDescriptor(item.id);
-    if (oauth?.flow === 'pkce') return i18nT('desktop.settingsModels.oauthApiKey');
+    if (oauth?.flow === 'pkce') return t('desktop.settingsModels.oauthApiKey');
     if (oauth?.flow === 'device-code') {
       return item.id === 'github-copilot'
-        ? i18nT('desktop.settingsModels.deviceCode')
-        : i18nT('desktop.settingsModels.deviceCodeApiKey');
+        ? t('desktop.settingsModels.deviceCode')
+        : t('desktop.settingsModels.deviceCodeApiKey');
     }
-    if (item.local) return i18nT('desktop.settingsModels.local');
+    if (item.local) return t('desktop.settingsModels.local');
     return 'API key';
   };
 
@@ -130,20 +132,20 @@ export function ProviderWizard(props: { onClose: () => void }) {
               <Icon name="search" />
               <input
                 type="search"
-                aria-label={i18nT('desktop.settingsModels.searchProviders')}
-                placeholder={i18nT('desktop.settingsModels.searchProviders2')}
+                aria-label={t('desktop.settingsModels.searchProviders')}
+                placeholder={t('desktop.settingsModels.searchProviders2')}
                 value={query()}
                 onInput={(event) => setQuery(event.currentTarget.value)}
               />
             </label>
             <Action icon="plug" onClick={() => setActive('custom')}>
-              {i18nT('desktop.settingsModels.customProvider')}
+              {t('desktop.settingsModels.customProvider')}
             </Action>
           </div>
           <div class="provider-list">
             <Show when={shown().filter(official).length > 0 || showAntigravityOfficial() || showOpenCodeOfficial()}>
               <section>
-                <h3>{i18nT('desktop.settingsModels.officialProviders')}</h3>
+                <h3>{t('desktop.settingsModels.officialProviders')}</h3>
                 <div class="provider-grid">
                   <For each={shown().filter(official)}>
                     {(item) => (
@@ -170,7 +172,7 @@ export function ProviderWizard(props: { onClose: () => void }) {
                       </span>
                       <span class="entry-copy">
                         <strong>Antigravity</strong>
-                        <span>{i18nT('desktop.settingsModels.googleApiKey')}</span>
+                        <span>{t('desktop.settingsModels.googleApiKey')}</span>
                       </span>
                       <Icon name="next" />
                     </button>
@@ -182,7 +184,7 @@ export function ProviderWizard(props: { onClose: () => void }) {
                       </span>
                       <span class="entry-copy">
                         <strong>OpenCode</strong>
-                        <span>{i18nT('desktop.settingsModels.freeModelsNoAccount')}</span>
+                        <span>{t('desktop.settingsModels.freeModelsNoAccount')}</span>
                       </span>
                       <Icon name="next" />
                     </button>
@@ -194,10 +196,10 @@ export function ProviderWizard(props: { onClose: () => void }) {
             <For
               each={[
                 {
-                  label: i18nT('desktop.settingsModels.apiSubscriptionProviders'),
+                  label: t('desktop.settingsModels.apiSubscriptionProviders'),
                   items: shown().filter((item) => !official(item) && !item.local && item.id !== 'opencode'),
                 },
-                { label: i18nT('desktop.settingsModels.localServices'), items: shown().filter((item) => item.local) },
+                { label: t('desktop.settingsModels.localServices'), items: shown().filter((item) => item.local) },
               ]}
             >
               {(group) => (
@@ -231,7 +233,7 @@ export function ProviderWizard(props: { onClose: () => void }) {
 
             <Show when={harnessEntries().length > 0}>
               <section>
-                <h3>{i18nT('desktop.settingsModels.localHarnessesAcpEngines')}</h3>
+                <h3>{t('desktop.settingsModels.localHarnessesAcpEngines')}</h3>
                 <div class="provider-grid harness-grid">
                   <For each={harnessEntries()}>
                     {(entry) => (
@@ -259,7 +261,7 @@ export function ProviderWizard(props: { onClose: () => void }) {
                 harnessEntries().length === 0
               }
             >
-              <Empty icon="search" compact label={t('noMatches')} />
+              <Empty icon="search" compact label={t('desktop.base.noMatches')} />
             </Show>
           </div>
         </Match>
@@ -267,7 +269,7 @@ export function ProviderWizard(props: { onClose: () => void }) {
         <Match when={active() === 'antigravity'}>
           <button type="button" class="breadcrumb" onClick={back}>
             <Icon name="back" />
-            {t('back')}
+            {t('desktop.base.back')}
           </button>
           <AntigravityConnect onClose={props.onClose} />
         </Match>
@@ -275,7 +277,7 @@ export function ProviderWizard(props: { onClose: () => void }) {
         <Match when={active() === 'opencode'}>
           <button type="button" class="breadcrumb" onClick={back}>
             <Icon name="back" />
-            {t('back')}
+            {t('desktop.base.back')}
           </button>
           <OpenCodeConnect onClose={props.onClose} />
         </Match>
@@ -283,7 +285,7 @@ export function ProviderWizard(props: { onClose: () => void }) {
         <Match when={active() === 'acp-plugin'}>
           <button type="button" class="breadcrumb" onClick={back}>
             <Icon name="back" />
-            {t('back')}
+            {t('desktop.base.back')}
           </button>
           <AcpPluginConnect onClose={props.onClose} />
         </Match>
@@ -291,25 +293,25 @@ export function ProviderWizard(props: { onClose: () => void }) {
         <Match when={active()}>
           <button type="button" class="breadcrumb" onClick={back}>
             <Icon name="back" />
-            {t('back')}
+            {t('desktop.base.back')}
           </button>
           <Switch>
             <Match when={activePreset() && !activePreset()!.available}>
               <div class="cloud-guidance-card">
                 <div class="cloud-guidance-head">
-                  <span class="status-chip warn">{i18nT('desktop.settingsModels.requiresCompatibleGateway')}</span>
+                  <span class="status-chip warn">{t('desktop.settingsModels.requiresCompatibleGateway')}</span>
                   <Show when={activePreset()?.guidance?.kind === 'aws-bedrock'}>
                     <span class={`status-chip ${guidance.data()?.awsCredentialsDetected ? 'passed' : 'muted'}`}>
                       {guidance.data()?.awsCredentialsDetected
-                        ? i18nT('desktop.settingsModels.localAwsCredentialsDetected')
-                        : i18nT('desktop.settingsModels.noLocalAwsCredentialsDetected')}
+                        ? t('desktop.settingsModels.localAwsCredentialsDetected')
+                        : t('desktop.settingsModels.noLocalAwsCredentialsDetected')}
                     </span>
                   </Show>
                   <Show when={activePreset()?.guidance?.kind === 'google-vertex'}>
                     <span class={`status-chip ${guidance.data()?.gcpAdcDetected ? 'passed' : 'muted'}`}>
                       {guidance.data()?.gcpAdcDetected
-                        ? i18nT('desktop.settingsModels.localGcpAdcDetected')
-                        : i18nT('desktop.settingsModels.noLocalGcpAdcDetected')}
+                        ? t('desktop.settingsModels.localGcpAdcDetected')
+                        : t('desktop.settingsModels.noLocalGcpAdcDetected')}
                     </span>
                   </Show>
                 </div>
@@ -317,11 +319,11 @@ export function ProviderWizard(props: { onClose: () => void }) {
                 <Show when={activePreset()?.guidance}>{(g) => <p class="muted">{ti(g().credentialNoteKey)}</p>}</Show>
                 <div class="actions">
                   <Action primary icon="plug" onClick={() => setActive('custom')}>
-                    {i18nT('desktop.settingsModels.connectCompatibleGateway')}
+                    {t('desktop.settingsModels.connectCompatibleGateway')}
                   </Action>
                   <Show when={activePreset()?.docsUrl}>
                     <Action onClick={() => void invoke('models.openProviderDocs', { id: activePreset()?.id })}>
-                      {i18nT('desktop.settingsModels.providerDocumentation')}
+                      {t('desktop.settingsModels.providerDocumentation')}
                     </Action>
                   </Show>
                 </div>

@@ -14,7 +14,7 @@ import type { Flow } from './live-types';
  * or multi-BOT group chat for open-ended follow-up discussion while preserving Flow's stateless boundary.
  */
 export function FlowHandoffModal(props: { flow: Flow; run: Run; onClose: () => void }) {
-  const { i18nT } = usePreferences();
+  const { t } = usePreferences();
   const bots = createHostQuery<Bot[]>('bots.list', () => ({}));
   const groupChats = createHostQuery<GroupChat[]>('groupChats.list', () => ({}));
   const activeBots = () => (bots.data() ?? []).filter((bot) => !bot.archived);
@@ -41,21 +41,19 @@ export function FlowHandoffModal(props: { flow: Flow; run: Run; onClose: () => v
   const hasTarget = () => (targetKind() === 'group' ? Boolean(groupChatId()) : Boolean(botId()));
 
   return (
-    <Modal title={i18nT('desktop.flows.continueInConversation')} onClose={props.onClose}>
+    <Modal title={t('desktop.flows.continueInConversation')} onClose={props.onClose}>
       <Loading active={bots.loading()} />
       <ErrorNotice error={bots.error() ?? groupChats.error()} onRetry={bots.refresh} />
       <Show
         when={activeBots().length > 0 || activeGroups().length > 0}
         fallback={
           <Show when={!bots.loading()}>
-            <p class="muted">
-              {i18nT('desktop.flows.createAnActiveBotFirst')}
-            </p>
+            <p class="muted">{t('desktop.flows.createAnActiveBotFirst')}</p>
           </Show>
         }
       >
         <LiveForm
-          label={i18nT('desktop.flows.handoffOpen')}
+          label={t('desktop.flows.handoffOpen')}
           disabled={!hasTarget()}
           onSubmit={() =>
             invoke<{ targetKind?: 'bot' | 'group'; botId?: string; groupChatId?: string; sessionId: string }>(
@@ -88,16 +86,14 @@ export function FlowHandoffModal(props: { flow: Flow; run: Run; onClose: () => v
             }
           }}
         >
-          <p class="muted">
-            {i18nT('desktop.flows.bringsThisRunsGoalRedacted')}
-          </p>
+          <p class="muted">{t('desktop.flows.bringsThisRunsGoalRedacted')}</p>
           <Show when={activeGroups().length > 0 && activeBots().length > 0}>
             <ChoiceGroup<'bot' | 'group'>
-              label={i18nT('desktop.flows.destination')}
+              label={t('desktop.flows.destination')}
               value={targetKind()}
               items={[
-                { value: 'bot', label: i18nT('domain.nav.bot') },
-                { value: 'group', label: i18nT('desktop.bots.groupChat') },
+                { value: 'bot', label: t('domain.nav.bot') },
+                { value: 'group', label: t('desktop.bots.groupChat') },
               ]}
               onChange={setTargetKind}
             />
@@ -106,7 +102,7 @@ export function FlowHandoffModal(props: { flow: Flow; run: Run; onClose: () => v
             when={targetKind() === 'group'}
             fallback={
               <SelectField
-                label={i18nT('desktop.flows.targetBot')}
+                label={t('desktop.flows.targetBot')}
                 required
                 value={botId()}
                 items={activeBots().map((bot) => ({ value: bot.id, label: bot.name }))}
@@ -115,7 +111,7 @@ export function FlowHandoffModal(props: { flow: Flow; run: Run; onClose: () => v
             }
           >
             <SelectField
-              label={i18nT('desktop.flows.targetGroupChat')}
+              label={t('desktop.flows.targetGroupChat')}
               required
               value={groupChatId()}
               items={activeGroups().map((gc) => ({ value: gc.id, label: gc.name }))}
@@ -123,20 +119,15 @@ export function FlowHandoffModal(props: { flow: Flow; run: Run; onClose: () => v
             />
           </Show>
           <ChoiceGroup<'new' | 'latest'>
-            label={i18nT('desktop.flows.conversation')}
+            label={t('desktop.flows.conversation')}
             value={sessionMode()}
             items={[
-              { value: 'new', label: i18nT('desktop.flows.newConversation') },
-              { value: 'latest', label: i18nT('desktop.flows.latestConversation') },
+              { value: 'new', label: t('desktop.flows.newConversation') },
+              { value: 'latest', label: t('desktop.flows.latestConversation') },
             ]}
             onChange={setSessionMode}
           />
-          <Field
-            label={i18nT('desktop.flows.followUpQuestionOptional')}
-            multiline
-            value={note()}
-            onInput={setNote}
-          />
+          <Field label={t('desktop.flows.followUpQuestionOptional')} multiline value={note()} onInput={setNote} />
         </LiveForm>
       </Show>
     </Modal>

@@ -39,7 +39,7 @@ export function ProviderEndpointForm(props: {
   localGuidance?: LocalGuidanceInfo;
   onClose: () => void;
 }) {
-  const { t, language, i18nT } = usePreferences();
+  const { t, language } = usePreferences();
   const { t: ti } = useI18n();
   const runtime = createRuntimePreparation('pi');
   const localServiceState = () => {
@@ -153,10 +153,12 @@ export function ProviderEndpointForm(props: {
     <>
       <div class="wizard-steps" aria-hidden="true">
         <span class={['wizard-step', { 'is-active': step() === 'connection', 'is-done': step() === 'models' }]}>
-          1 · {i18nT('desktop.settingsModels.connection')}
+          1 · {t('desktop.settingsModels.connection')}
         </span>
         <Icon name="next" />
-        <span class={['wizard-step', { 'is-active': step() === 'models' }]}>2 · {i18nT('desktop.settingsModels.selectModels')}</span>
+        <span class={['wizard-step', { 'is-active': step() === 'models' }]}>
+          2 · {t('desktop.settingsModels.selectModels')}
+        </span>
       </div>
 
       <Show
@@ -168,8 +170,8 @@ export function ProviderEndpointForm(props: {
                 <Show when={localServiceState()}>
                   <span class={`status-chip ${localServiceState()?.reachable ? 'passed' : 'muted'}`}>
                     {localServiceState()?.reachable
-                      ? i18nT('desktop.settingsModels.localServerReachable')
-                      : i18nT('desktop.settingsModels.startLocalServerBeforeTesting')}
+                      ? t('desktop.settingsModels.localServerReachable')
+                      : t('desktop.settingsModels.startLocalServerBeforeTesting')}
                   </span>
                 </Show>
                 <p class="muted">{props.preset?.guidance ? ti(props.preset.guidance.summaryKey) : ''}</p>
@@ -177,7 +179,7 @@ export function ProviderEndpointForm(props: {
             </Show>
             <Show when={!props.preset || props.preset.editable}>
               <Field
-                label={t('endpoint')}
+                label={t('desktop.base.endpoint')}
                 type="url"
                 required
                 value={baseUrl()}
@@ -191,14 +193,14 @@ export function ProviderEndpointForm(props: {
             </Show>
             <Show when={!props.preset}>
               <Field
-                label={t('name')}
+                label={t('desktop.base.name')}
                 required
                 value={name()}
-                placeholder={i18nT('desktop.settingsModels.myAiProvider')}
+                placeholder={t('desktop.settingsModels.myAiProvider')}
                 onInput={setName}
               />
               <SelectField
-                label={i18nT('desktop.settingsModels.apiFormat2')}
+                label={t('desktop.settingsModels.apiFormat2')}
                 value={protocol()}
                 onChange={(value) => setProtocol(value as ModelProtocol)}
                 items={modelProtocols.map((value, index) => ({
@@ -219,7 +221,7 @@ export function ProviderEndpointForm(props: {
                         void links.execute(() => invoke('models.openProviderDocs', { id: props.preset?.id }))
                       }
                     >
-                      {i18nT('desktop.settingsModels.getAnApiKey')}
+                      {t('desktop.settingsModels.getAnApiKey')}
                     </button>
                   </Show>
                 </div>
@@ -238,32 +240,32 @@ export function ProviderEndpointForm(props: {
             </Show>
             <Show when={!props.preset}>
               <details class="live-disclosure">
-                <summary>{i18nT('desktop.settingsModels.advanced')}</summary>
+                <summary>{t('desktop.settingsModels.advanced')}</summary>
                 <For each={headers().map((item) => item.id)}>
                   {(id) => {
                     const header = () => headers().find((item) => item.id === id);
                     return (
                       <div class="provider-headers">
                         <Field
-                          label={i18nT('desktop.settingsModels.headerName')}
+                          label={t('desktop.settingsModels.headerName')}
                           value={header()?.name ?? ''}
                           onInput={(name) => updateHeader(id, { name })}
                         />
                         <Field
-                          label={i18nT('desktop.settingsCapabilities.headerValue')}
+                          label={t('desktop.settingsCapabilities.headerValue')}
                           type="password"
                           value={header()?.value ?? ''}
                           onInput={(value) => updateHeader(id, { value })}
                         />
                         <Action onClick={() => setHeaders((items) => items.filter((item) => item.id !== id))}>
-                          {i18nT('common.action.remove')}
+                          {t('common.action.remove')}
                         </Action>
                       </div>
                     );
                   }}
                 </For>
                 <Action onClick={() => setHeaders((items) => [...items, { id: nextHeader++, name: '', value: '' }])}>
-                  {i18nT('desktop.settingsModels.addRequestHeader')}
+                  {t('desktop.settingsModels.addRequestHeader')}
                 </Action>
               </details>
             </Show>
@@ -277,7 +279,7 @@ export function ProviderEndpointForm(props: {
                   discover();
                 }}
               >
-                {i18nT('common.action.continue')}
+                {t('common.action.continue')}
               </Action>
             </footer>
           </div>
@@ -308,10 +310,12 @@ export function ProviderEndpointForm(props: {
                 verify.clearError();
               }}
             >
-              {i18nT('desktop.settingsModels.editConnection')}
+              {t('desktop.settingsModels.editConnection')}
             </Action>
             <Action icon="refresh" disabled={!ready() || verify.pending()} onClick={discover}>
-              {verify.pending() ? i18nT('desktop.settingsModels.findingModels') : i18nT('desktop.settingsModels.findAvailableModels')}
+              {verify.pending()
+                ? t('desktop.settingsModels.findingModels')
+                : t('desktop.settingsModels.findAvailableModels')}
             </Action>
           </div>
           <Show when={runtime.pending()}>
@@ -322,15 +326,15 @@ export function ProviderEndpointForm(props: {
             <fieldset class="provider-model-list">
               <div class="provider-model-list-head">
                 <legend>
-                  {i18nT('desktop.settingsModels.modelsToAdd')} ({picked().length}/{catalogue().length})
+                  {t('desktop.settingsModels.modelsToAdd')} ({picked().length}/{catalogue().length})
                 </legend>
                 <Show when={visible().length > 1}>
                   <div class="live-actions">
                     <button type="button" class="text-link" onClick={() => selectAllVisible(true)}>
-                      {i18nT('common.action.selectAll')}
+                      {t('common.action.selectAll')}
                     </button>
                     <button type="button" class="text-link" onClick={() => selectAllVisible(false)}>
-                      {i18nT('common.action.clear')}
+                      {t('common.action.clear')}
                     </button>
                   </div>
                 </Show>
@@ -340,8 +344,8 @@ export function ProviderEndpointForm(props: {
                   <Icon name="search" />
                   <input
                     type="search"
-                    aria-label={i18nT('desktop.settingsModels.searchModels')}
-                    placeholder={i18nT('desktop.settingsModels.searchModels')}
+                    aria-label={t('desktop.settingsModels.searchModels')}
+                    placeholder={t('desktop.settingsModels.searchModels')}
                     value={query()}
                     onInput={(event) => setQuery(event.currentTarget.value)}
                   />
@@ -362,13 +366,13 @@ export function ProviderEndpointForm(props: {
           </Show>
           <div class="provider-manual-model">
             <Field
-              label={t('modelId')}
+              label={t('desktop.base.modelId')}
               value={manualId()}
-              placeholder={i18nT('desktop.settingsModels.enterExactModelId')}
+              placeholder={t('desktop.settingsModels.enterExactModelId')}
               onInput={setManualId}
             />
             <Action disabled={!manualId().trim()} onClick={addManual}>
-              {i18nT('desktop.settingsModels.addModel')}
+              {t('desktop.settingsModels.addModel')}
             </Action>
           </div>
         </LiveForm>

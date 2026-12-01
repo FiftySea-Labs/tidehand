@@ -26,7 +26,7 @@ export function FeedbackBundleModal(props: {
   desktop?: boolean;
   onClose: () => void;
 }) {
-  const { i18nT } = usePreferences();
+  const { t } = usePreferences();
   const [category, setCategory] = createSignal<FeedbackCategory>(props.mode === 'run' ? 'model_or_tool' : 'bug');
   const [note, setNote] = createSignal('');
   const [includeCrashDumps, setIncludeCrashDumps] = createSignal(false);
@@ -38,10 +38,10 @@ export function FeedbackBundleModal(props: {
   const [statusMessage, setStatusMessage] = createSignal('');
 
   const categories = () => [
-    { value: 'bug' as const, label: i18nT('desktop.usage.bug') },
-    { value: 'model_or_tool' as const, label: i18nT('desktop.usage.modelTool') },
-    { value: 'crash_or_freeze' as const, label: i18nT('desktop.usage.crashFreeze') },
-    { value: 'suggestion' as const, label: i18nT('desktop.usage.suggestion') },
+    { value: 'bug' as const, label: t('desktop.usage.bug') },
+    { value: 'model_or_tool' as const, label: t('desktop.usage.modelTool') },
+    { value: 'crash_or_freeze' as const, label: t('desktop.usage.crashFreeze') },
+    { value: 'suggestion' as const, label: t('desktop.usage.suggestion') },
   ];
 
   async function loadPreview() {
@@ -130,7 +130,7 @@ export function FeedbackBundleModal(props: {
 
   async function handleExportZip() {
     if (!props.desktop) {
-      setStatusMessage(i18nT('desktop.usage.availableInTheDesktopApp'));
+      setStatusMessage(t('desktop.usage.availableInTheDesktopApp'));
       return;
     }
     setWorking('export');
@@ -146,7 +146,10 @@ export function FeedbackBundleModal(props: {
       });
       if (res.saved) {
         setStatusMessage(
-          i18nT('desktop.usage.savedBundleAndRevealedIn', { code: res.code ?? '', totalBytes0: formatBytes(res.totalBytes ?? 0) }),
+          t('desktop.usage.savedBundleAndRevealedIn', {
+            code: res.code ?? '',
+            totalBytes0: formatBytes(res.totalBytes ?? 0),
+          }),
         );
       }
     } catch (err) {
@@ -158,7 +161,7 @@ export function FeedbackBundleModal(props: {
 
   async function handleCopySummary() {
     if (!props.desktop) {
-      setStatusMessage(i18nT('desktop.usage.previewSummaryCopied'));
+      setStatusMessage(t('desktop.usage.previewSummaryCopied'));
       return;
     }
     setWorking('copy');
@@ -173,7 +176,7 @@ export function FeedbackBundleModal(props: {
         ...(preview()?.code ? { bundleCode: preview()!.code } : {}),
       });
       if (res.copied) {
-        setStatusMessage(i18nT('desktop.usage.copiedSanitizedDiagnosticSummaryTo'));
+        setStatusMessage(t('desktop.usage.copiedSanitizedDiagnosticSummaryTo'));
       }
     } catch (err) {
       setError(err);
@@ -195,9 +198,7 @@ export function FeedbackBundleModal(props: {
         ...(props.errorRef ? { errorRef: props.errorRef } : {}),
         ...(preview()?.code ? { bundleCode: preview()!.code } : {}),
       });
-      setStatusMessage(
-        i18nT('desktop.usage.openedPrefilledGithubIssueIn'),
-      );
+      setStatusMessage(t('desktop.usage.openedPrefilledGithubIssueIn'));
     } catch (err) {
       setError(err);
     } finally {
@@ -208,9 +209,7 @@ export function FeedbackBundleModal(props: {
   return (
     <Modal
       title={
-        props.mode === 'run'
-          ? i18nT('desktop.usage.exportRunDiagnostics')
-          : i18nT('desktop.usage.reportIssueExportDiagnostics')
+        props.mode === 'run' ? t('desktop.usage.exportRunDiagnostics') : t('desktop.usage.reportIssueExportDiagnostics')
       }
       class="diag-modal"
       onClose={props.onClose}
@@ -218,7 +217,7 @@ export function FeedbackBundleModal(props: {
       <div class="diag-modal-stack">
         <div class="diag-toolbar">
           <ChoiceGroup
-            label={i18nT('desktop.usage.issueCategory')}
+            label={t('desktop.usage.issueCategory')}
             items={categories()}
             value={category()}
             onChange={setCategory}
@@ -233,11 +232,11 @@ export function FeedbackBundleModal(props: {
         </div>
 
         <Field
-          label={i18nT('desktop.usage.optionalNoteRedactedBeforeExport')}
+          label={t('desktop.usage.optionalNoteRedactedBeforeExport')}
           multiline
           rows={2}
           value={note()}
-          placeholder={i18nT('desktop.usage.whatHappenedAndWhatDid')}
+          placeholder={t('desktop.usage.whatHappenedAndWhatDid')}
           onInput={setNote}
         />
 
@@ -248,7 +247,7 @@ export function FeedbackBundleModal(props: {
           {(item) => (
             <>
               <div class="diag-preview-grid">
-                <div class="diag-file-list" role="listbox" aria-label={i18nT('desktop.usage.bundleContents')}>
+                <div class="diag-file-list" role="listbox" aria-label={t('desktop.usage.bundleContents')}>
                   <For each={item().files}>
                     {(file) => (
                       <button
@@ -277,13 +276,9 @@ export function FeedbackBundleModal(props: {
                         </div>
                         <Show
                           when={!file().binary}
-                          fallback={
-                            <p class="muted">
-                              {i18nT('desktop.usage.binaryCrashpadMinidumpDmpInspecting')}
-                            </p>
-                          }
+                          fallback={<p class="muted">{t('desktop.usage.binaryCrashpadMinidumpDmpInspecting')}</p>}
                         >
-                          <pre class="diag-preview-code">{file().previewText || i18nT('desktop.usage.empty')}</pre>
+                          <pre class="diag-preview-code">{file().previewText || t('desktop.usage.empty')}</pre>
                         </Show>
                       </>
                     )}
@@ -293,7 +288,9 @@ export function FeedbackBundleModal(props: {
 
               <Show when={item().crashDumpsAvailable > 0}>
                 <CheckField
-                  label={i18nT('desktop.usage.includeNativeCrashDumpsAvailable', { crashDumpsAvailable: item().crashDumpsAvailable })}
+                  label={t('desktop.usage.includeNativeCrashDumpsAvailable', {
+                    crashDumpsAvailable: item().crashDumpsAvailable,
+                  })}
                   checked={includeCrashDumps()}
                   onChange={setIncludeCrashDumps}
                 />
@@ -301,18 +298,12 @@ export function FeedbackBundleModal(props: {
 
               <div>
                 <p class="muted" style={{ margin: '0 0 4px', 'font-size': '12.5px' }}>
-                  {i18nT('desktop.usage.automaticallyExcludedForYourPrivacy')}
+                  {t('desktop.usage.automaticallyExcludedForYourPrivacy')}
                 </p>
                 <ul class="diag-exclusions">
-                  <li>
-                    {i18nT('desktop.usage.conversationMessagesAssistantRepliesAnd')}
-                  </li>
-                  <li>
-                    {i18nT('desktop.usage.workspaceSourceFilesAttachmentsAnd')}
-                  </li>
-                  <li>
-                    {i18nT('desktop.usage.apiKeysOauthTokensChannel')}
-                  </li>
+                  <li>{t('desktop.usage.conversationMessagesAssistantRepliesAnd')}</li>
+                  <li>{t('desktop.usage.workspaceSourceFilesAttachmentsAnd')}</li>
+                  <li>{t('desktop.usage.apiKeysOauthTokensChannel')}</li>
                 </ul>
               </div>
             </>
@@ -325,13 +316,13 @@ export function FeedbackBundleModal(props: {
           </div>
           <div class="diag-modal-actions">
             <Action icon="copy" disabled={Boolean(working())} onClick={() => void handleCopySummary()}>
-              {working() === 'copy' ? i18nT('desktop.usage.copying') : i18nT('desktop.usage.copySummary')}
+              {working() === 'copy' ? t('desktop.usage.copying') : t('desktop.usage.copySummary')}
             </Action>
             <Action icon="globe" disabled={Boolean(working()) || !props.desktop} onClick={() => void handleOpenIssue()}>
-              {working() === 'issue' ? i18nT('desktop.usage.opening') : i18nT('desktop.usage.reportOnGithub')}
+              {working() === 'issue' ? t('desktop.usage.opening') : t('desktop.usage.reportOnGithub')}
             </Action>
             <Action icon="upload" primary disabled={Boolean(working())} onClick={() => void handleExportZip()}>
-              {working() === 'export' ? i18nT('desktop.bots.saving') : i18nT('desktop.usage.saveDiagnosticZip')}
+              {working() === 'export' ? t('desktop.bots.saving') : t('desktop.usage.saveDiagnosticZip')}
             </Action>
           </div>
         </div>

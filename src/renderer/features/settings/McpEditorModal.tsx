@@ -48,7 +48,7 @@ function parseArgLines(raw: string): string[] {
  * servers and local stdio commands with automatic runtime resolution.
  */
 export function McpEditorModal(props: { server?: McpServer; onClose: () => void }) {
-  const { t, i18nT } = usePreferences();
+  const { t } = usePreferences();
   const [transport, setTransport] = createSignal<McpTransportKind>(props.server?.transport ?? 'http');
   const [name, setName] = createSignal(props.server?.name ?? '');
   const [accountLabel, setAccountLabel] = createSignal(props.server?.accountLabel ?? '');
@@ -95,7 +95,9 @@ export function McpEditorModal(props: { server?: McpServer; onClose: () => void 
 
   return (
     <Modal
-      title={props.server ? i18nT('desktop.settingsCapabilities.editMcpServer') : i18nT('desktop.settingsCapabilities.addCustomMcp')}
+      title={
+        props.server ? t('desktop.settingsCapabilities.editMcpServer') : t('desktop.settingsCapabilities.addCustomMcp')
+      }
       onClose={props.onClose}
     >
       <LiveForm
@@ -141,25 +143,25 @@ export function McpEditorModal(props: { server?: McpServer; onClose: () => void 
       >
         <Show when={!props.server}>
           <div class="field">
-            <span>{i18nT('desktop.settingsCapabilities.connectionType')}</span>
+            <span>{t('desktop.settingsCapabilities.connectionType')}</span>
             <ChoiceGroup
-              label={i18nT('desktop.settingsCapabilities.connectionType')}
+              label={t('desktop.settingsCapabilities.connectionType')}
               value={transport()}
               onChange={setTransport}
               items={[
-                { value: 'http', label: i18nT('desktop.settingsCapabilities.remoteHttp') },
-                { value: 'stdio', label: i18nT('desktop.settingsCapabilities.localCommand') },
+                { value: 'http', label: t('desktop.settingsCapabilities.remoteHttp') },
+                { value: 'stdio', label: t('desktop.settingsCapabilities.localCommand') },
               ]}
             />
           </div>
         </Show>
 
         <Field
-          label={t('name')}
+          label={t('desktop.base.name')}
           required
           value={name()}
           onInput={setName}
-          placeholder={i18nT('desktop.settingsCapabilities.eGNotionWorkspace')}
+          placeholder={t('desktop.settingsCapabilities.eGNotionWorkspace')}
         />
 
         <Show
@@ -168,9 +170,9 @@ export function McpEditorModal(props: { server?: McpServer; onClose: () => void 
             <>
               <div class="runtime-command-field">
                 <LocalPathField
-                  label={t('command')}
+                  label={t('desktop.base.command')}
                   required
-                  placeholder={i18nT('desktop.settingsCapabilities.commandNameNpxUvxOr')}
+                  placeholder={t('desktop.settingsCapabilities.commandNameNpxUvxOr')}
                   value={command()}
                   onChange={(value) => {
                     setCommand(value);
@@ -179,27 +181,27 @@ export function McpEditorModal(props: { server?: McpServer; onClose: () => void 
                   }}
                   choices={['file']}
                 />
-                <Action onClick={() => void resolveRuntime()}>{i18nT('desktop.settingsCapabilities.locate')}</Action>
+                <Action onClick={() => void resolveRuntime()}>{t('desktop.settingsCapabilities.locate')}</Action>
               </div>
               <Show when={resolvedPath()}>
                 <p class="muted runtime-resolved">{resolvedPath()}</p>
               </Show>
               <ErrorNotice error={resolveError()} />
               <Field
-                label={i18nT('desktop.settingsCapabilities.argumentsOnePerLine')}
+                label={t('desktop.settingsCapabilities.argumentsOnePerLine')}
                 multiline
                 value={argsText()}
                 onInput={setArgsText}
                 placeholder={'-y\nmcp-icloud@2.1.4'}
               />
               <LocalPathField
-                label={i18nT('desktop.settingsCapabilities.workingDirectory')}
+                label={t('desktop.settingsCapabilities.workingDirectory')}
                 value={cwd()}
                 onChange={setCwd}
                 choices={['directory']}
               />
               <details class="live-disclosure">
-                <summary>{i18nT('desktop.settingsCapabilities.environmentVariables')}</summary>
+                <summary>{t('desktop.settingsCapabilities.environmentVariables')}</summary>
                 <div class="kv-editor">
                   <For each={envRows()}>
                     {(row, index) => (
@@ -214,7 +216,11 @@ export function McpEditorModal(props: { server?: McpServer; onClose: () => void 
                           class="setting-input"
                           type={row.secret ? 'password' : 'text'}
                           value={row.value}
-                          placeholder={row.secret ? i18nT('desktop.settingsCapabilities.secretValue') : i18nT('desktop.settingsCapabilities.value')}
+                          placeholder={
+                            row.secret
+                              ? t('desktop.settingsCapabilities.secretValue')
+                              : t('desktop.settingsCapabilities.value')
+                          }
                           onInput={(e) => updateRow(envRows, setEnvRows, index(), { value: e.currentTarget.value })}
                         />
                         <label class="kv-secret-check">
@@ -225,19 +231,21 @@ export function McpEditorModal(props: { server?: McpServer; onClose: () => void 
                               updateRow(envRows, setEnvRows, index(), { secret: e.currentTarget.checked })
                             }
                           />
-                          <span>{i18nT('desktop.settingsCapabilities.secret')}</span>
+                          <span>{t('desktop.settingsCapabilities.secret')}</span>
                         </label>
-                        <Action onClick={() => removeRow(envRows, setEnvRows, index())}>{i18nT('desktop.settingsGeneral.remove2')}</Action>
+                        <Action onClick={() => removeRow(envRows, setEnvRows, index())}>
+                          {t('desktop.settingsGeneral.remove2')}
+                        </Action>
                       </div>
                     )}
                   </For>
                   <Action icon="plus" onClick={() => setEnvRows([...envRows(), { key: '', value: '', secret: false }])}>
-                    {i18nT('desktop.settingsCapabilities.addVariable')}
+                    {t('desktop.settingsCapabilities.addVariable')}
                   </Action>
                 </div>
                 <Show when={props.server?.secretNames?.length}>
                   <CheckField
-                    label={i18nT('desktop.settingsCapabilities.clearSavedSecretVariables')}
+                    label={t('desktop.settingsCapabilities.clearSavedSecretVariables')}
                     checked={clearSecretEnv()}
                     onChange={setClearSecretEnv}
                   />
@@ -247,44 +255,42 @@ export function McpEditorModal(props: { server?: McpServer; onClose: () => void 
           }
         >
           <Field
-            label={t('endpoint')}
+            label={t('desktop.base.endpoint')}
             required
             value={url()}
             onInput={setUrl}
             placeholder="https://mcp.example.com/mcp"
           />
           <Field
-            label={i18nT('desktop.settingsCapabilities.accountLabelOptional')}
+            label={t('desktop.settingsCapabilities.accountLabelOptional')}
             value={accountLabel()}
             onInput={setAccountLabel}
-            placeholder={i18nT('desktop.settingsCapabilities.eGWorkOrPersonal')}
+            placeholder={t('desktop.settingsCapabilities.eGWorkOrPersonal')}
           />
           <div class="field">
-            <span>{i18nT('desktop.settingsCapabilities.authentication')}</span>
+            <span>{t('desktop.settingsCapabilities.authentication')}</span>
             <ChoiceGroup
-              label={i18nT('desktop.settingsCapabilities.authentication')}
+              label={t('desktop.settingsCapabilities.authentication')}
               value={authKind()}
               onChange={setAuthKind}
               items={[
-                { value: 'oauth', label: i18nT('desktop.settingsCapabilities.browserOauth') },
-                { value: 'headers', label: i18nT('desktop.settingsCapabilities.apiKeyHeader') },
-                { value: 'none', label: i18nT('desktop.settingsCapabilities.none') },
+                { value: 'oauth', label: t('desktop.settingsCapabilities.browserOauth') },
+                { value: 'headers', label: t('desktop.settingsCapabilities.apiKeyHeader') },
+                { value: 'none', label: t('desktop.settingsCapabilities.none') },
               ]}
             />
           </div>
 
           <Show when={authKind() === 'oauth'}>
             <details class="live-disclosure">
-              <summary>{i18nT('desktop.settingsCapabilities.customOauthAppOptional2')}</summary>
+              <summary>{t('desktop.settingsCapabilities.customOauthAppOptional2')}</summary>
               <Field
-                label={i18nT('desktop.settingsCapabilities.clientId2')}
+                label={t('desktop.settingsCapabilities.clientId2')}
                 value={oauthClientId()}
                 onInput={setOauthClientId}
-                placeholder={i18nT('desktop.settingsCapabilities.onlyNeededIfServerDoes')}
+                placeholder={t('desktop.settingsCapabilities.onlyNeededIfServerDoes')}
               />
-              <p class="muted">
-                {i18nT('desktop.settingsCapabilities.callbackUrlHttp1270')}
-              </p>
+              <p class="muted">{t('desktop.settingsCapabilities.callbackUrlHttp1270')}</p>
             </details>
           </Show>
 
@@ -304,7 +310,9 @@ export function McpEditorModal(props: { server?: McpServer; onClose: () => void 
                       type={row.secret ? 'password' : 'text'}
                       value={row.value}
                       placeholder={
-                        row.secret ? i18nT('desktop.settingsCapabilities.bearer') : i18nT('desktop.settingsCapabilities.headerValue')
+                        row.secret
+                          ? t('desktop.settingsCapabilities.bearer')
+                          : t('desktop.settingsCapabilities.headerValue')
                       }
                       onInput={(e) => updateRow(headerRows, setHeaderRows, index(), { value: e.currentTarget.value })}
                     />
@@ -316,10 +324,10 @@ export function McpEditorModal(props: { server?: McpServer; onClose: () => void 
                           updateRow(headerRows, setHeaderRows, index(), { secret: e.currentTarget.checked })
                         }
                       />
-                      <span>{i18nT('desktop.settingsCapabilities.secret')}</span>
+                      <span>{t('desktop.settingsCapabilities.secret')}</span>
                     </label>
                     <Action onClick={() => removeRow(headerRows, setHeaderRows, index())}>
-                      {i18nT('desktop.settingsGeneral.remove2')}
+                      {t('desktop.settingsGeneral.remove2')}
                     </Action>
                   </div>
                 )}
@@ -328,12 +336,12 @@ export function McpEditorModal(props: { server?: McpServer; onClose: () => void 
                 icon="plus"
                 onClick={() => setHeaderRows([...headerRows(), { key: '', value: '', secret: true }])}
               >
-                {i18nT('desktop.settingsCapabilities.addHeader')}
+                {t('desktop.settingsCapabilities.addHeader')}
               </Action>
             </div>
             <Show when={props.server?.secretHeaderNames?.length}>
               <CheckField
-                label={i18nT('desktop.settingsCapabilities.clearSavedSecretHeaders')}
+                label={t('desktop.settingsCapabilities.clearSavedSecretHeaders')}
                 checked={clearSecretHeaders()}
                 onChange={setClearSecretHeaders}
               />

@@ -52,7 +52,7 @@ function donutSlicePath(
  * Adapts automatically to Light, Dark, High Contrast, and custom TideHand themes.
  */
 export function InlineChartBlock(props: { spec: InlineChartSpec; raw: string }) {
-  const { i18nT } = usePreferences();
+  const { t } = usePreferences();
   const [mode, setMode] = createSignal<'preview' | 'code'>('preview');
   const [copied, setCopied] = createSignal(false);
 
@@ -126,7 +126,7 @@ export function InlineChartBlock(props: { spec: InlineChartSpec; raw: string }) 
             aria-pressed={mode() === 'preview' ? 'true' : 'false'}
             onClick={() => setMode('preview')}
           >
-            <span>{i18nT('desktop.execution.chart')}</span>
+            <span>{t('desktop.execution.chart')}</span>
           </button>
           <button
             type="button"
@@ -134,11 +134,11 @@ export function InlineChartBlock(props: { spec: InlineChartSpec; raw: string }) 
             aria-pressed={mode() === 'code' ? 'true' : 'false'}
             onClick={() => setMode('code')}
           >
-            <span>{i18nT('desktop.execution.data')}</span>
+            <span>{t('desktop.execution.data')}</span>
           </button>
           <button type="button" class="md-code-copy" onClick={() => void copySource()}>
             <Icon name={copied() ? 'check' : 'copy'} />
-            <span>{copied() ? i18nT('common.action.copied') : i18nT('common.action.copy')}</span>
+            <span>{copied() ? t('common.action.copied') : t('common.action.copy')}</span>
           </button>
         </div>
       </div>

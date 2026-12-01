@@ -20,7 +20,7 @@ export function TurnChangesCard(props: {
   disabled?: boolean;
   onInspectDiff: (changeSet: TurnChangeSetSummary, initialFile?: string) => void;
 }) {
-  const { tr, i18nT } = usePreferences();
+  const { t } = usePreferences();
   const [expanded, setExpanded] = createSignal(false);
   const action = createHostAction();
 
@@ -43,13 +43,13 @@ export function TurnChangesCard(props: {
   return (
     <section
       class={['turn-changes-card', { 'is-undone': isUndone() }]}
-      aria-label={i18nT('desktop.execution.workspaceFileChanges')}
+      aria-label={t('desktop.execution.workspaceFileChanges')}
     >
       <div class="turn-changes-head">
         <div class="turn-changes-meta">
           <Icon name="file" />
           <span class="turn-changes-title">
-            {i18nT('desktop.execution.filesChanged', { count: props.changeSet.fileCount })}
+            {t('desktop.execution.filesChanged', { count: props.changeSet.fileCount })}
           </span>
           <span class="turn-changes-stats">
             <Show when={props.changeSet.additions > 0}>
@@ -60,11 +60,11 @@ export function TurnChangesCard(props: {
             </Show>
           </span>
           <Show when={isUndone()}>
-            <span class="turn-changes-badge">{i18nT('desktop.execution.undone')}</span>
+            <span class="turn-changes-badge">{t('desktop.execution.undone')}</span>
           </Show>
           <Show when={props.changeSet.state === 'partial'}>
             <span class="turn-changes-badge is-warning" title={props.changeSet.incompleteReasons.join(', ')}>
-              {i18nT('desktop.execution.partial')}
+              {t('desktop.execution.partial')}
             </span>
           </Show>
         </div>
@@ -72,10 +72,10 @@ export function TurnChangesCard(props: {
         <div class="turn-changes-actions">
           <Show when={props.changeSet.isReversible && !props.disabled}>
             <Action disabled={action.pending()} onClick={toggleUndoReapply}>
-              {isUndone() ? i18nT('desktop.execution.reapply') : i18nT('desktop.execution.undo')}
+              {isUndone() ? t('desktop.execution.reapply') : t('desktop.execution.undo')}
             </Action>
           </Show>
-          <Action onClick={() => props.onInspectDiff(props.changeSet)}>{i18nT('desktop.execution.diff')}</Action>
+          <Action onClick={() => props.onInspectDiff(props.changeSet)}>{t('desktop.execution.diff')}</Action>
         </div>
       </div>
 
@@ -112,7 +112,7 @@ export function TurnChangesCard(props: {
 
       <Show when={hiddenCount() > 0}>
         <button type="button" class="turn-changes-more" onClick={() => setExpanded((v) => !v)}>
-          {expanded() ? i18nT('desktop.bots.showLess') : i18nT('desktop.execution.showMore', { p0: hiddenCount() })}
+          {expanded() ? t('desktop.bots.showLess') : t('desktop.execution.showMore', { p0: hiddenCount() })}
           <Icon name={expanded() ? 'up' : 'down'} />
         </button>
       </Show>

@@ -24,70 +24,70 @@ export function isStructuredInputAttention(item: AttentionItem): boolean {
   return kind === 'ask_user' || kind === 'secret_handoff' || kind === 'mcp_setup';
 }
 
-export function formatAttentionToolLabel(value: unknown, i18nT: DesktopTranslate): string | undefined {
+export function formatAttentionToolLabel(value: unknown, t: DesktopTranslate): string | undefined {
   if (typeof value !== 'string' || !value) return undefined;
   switch (value) {
     case 'create_flow':
-      return i18nT('desktop.execution.createAFlowDefinition');
+      return t('desktop.execution.createAFlowDefinition');
     case 'update_flow':
-      return i18nT('desktop.execution.updateAFlowDefinition');
+      return t('desktop.execution.updateAFlowDefinition');
     case 'delete_flow':
-      return i18nT('desktop.execution.deleteAFlowDefinition');
+      return t('desktop.execution.deleteAFlowDefinition');
     case 'invoke_flow':
-      return i18nT('desktop.execution.runAnotherFlow');
+      return t('desktop.execution.runAnotherFlow');
     case 'flow_request_approval':
-      return i18nT('desktop.execution.flowApprovalCheckpoint');
+      return t('desktop.execution.flowApprovalCheckpoint');
     case 'invoke_bot':
-      return i18nT('desktop.execution.callAnotherBot');
+      return t('desktop.execution.callAnotherBot');
     case 'delegate_to_bot':
-      return i18nT('desktop.execution.delegateTaskToBot');
+      return t('desktop.execution.delegateTaskToBot');
     case 'start_bot_task':
-      return i18nT('desktop.execution.startBackgroundBotTask');
+      return t('desktop.execution.startBackgroundBotTask');
     case 'manage_group_chat':
-      return i18nT('desktop.execution.manageBotGroupChat');
+      return t('desktop.execution.manageBotGroupChat');
     case 'create_bot':
-      return i18nT('desktop.execution.createABot');
+      return t('desktop.execution.createABot');
     case 'update_bot':
-      return i18nT('desktop.execution.updateABot');
+      return t('desktop.execution.updateABot');
     case 'archive_bot':
-      return i18nT('desktop.execution.archiveABot');
+      return t('desktop.execution.archiveABot');
     case 'manage_bot_group':
-      return i18nT('desktop.execution.manageBotGroup');
+      return t('desktop.execution.manageBotGroup');
     case 'create_skill':
-      return i18nT('desktop.execution.createALocalSkill');
+      return t('desktop.execution.createALocalSkill');
     case 'update_skill':
-      return i18nT('desktop.execution.updateALocalSkill');
+      return t('desktop.execution.updateALocalSkill');
     case 'bind_skill':
-      return i18nT('desktop.execution.bindOrUnbindSkill');
+      return t('desktop.execution.bindOrUnbindSkill');
     case 'channel_send_message':
-      return i18nT('desktop.execution.sendExternalImMessage');
+      return t('desktop.execution.sendExternalImMessage');
     case 'ask_user':
-      return i18nT('desktop.execution.clarificationQuestions');
+      return t('desktop.execution.clarificationQuestions');
     case 'request_secret_handoff':
-      return i18nT('desktop.execution.saveCredentialToVault');
+      return t('desktop.execution.saveCredentialToVault');
     case 'request_mcp_setup':
-      return i18nT('desktop.execution.connectMcpServer');
+      return t('desktop.execution.connectMcpServer');
     case 'ssh_manage_host':
-      return i18nT('desktop.execution.manageSshHost');
+      return t('desktop.execution.manageSshHost');
     case 'ssh_exec':
-      return i18nT('desktop.execution.runSshCommand');
+      return t('desktop.execution.runSshCommand');
     case 'android_act':
-      return i18nT('desktop.execution.controlAndroidDevice');
+      return t('desktop.execution.controlAndroidDevice');
     case 'run_shell':
-      return i18nT('desktop.execution.controlledShellCommand');
+      return t('desktop.execution.controlledShellCommand');
     case 'write_file':
     case 'edit_file':
-      return i18nT('desktop.execution.editWorkspaceFile');
+      return t('desktop.execution.editWorkspaceFile');
     case 'browser_upload':
-      return i18nT('desktop.execution.uploadLocalFileInBrowser');
+      return t('desktop.execution.uploadLocalFileInBrowser');
     case 'browser_fill_secret':
-      return i18nT('desktop.execution.fillVaultCredentialInBrowser');
+      return t('desktop.execution.fillVaultCredentialInBrowser');
     case 'browser_run_script':
-      return i18nT('desktop.execution.runSandboxedBrowserScript');
+      return t('desktop.execution.runSandboxedBrowserScript');
     case 'browser_export_pdf':
-      return i18nT('desktop.execution.exportBrowserPageToPdf');
+      return t('desktop.execution.exportBrowserPageToPdf');
     case 'browser_handoff':
-      return i18nT('desktop.execution.continueAfterBrowserAction');
+      return t('desktop.execution.continueAfterBrowserAction');
     default:
       return value;
   }
@@ -144,7 +144,7 @@ export function AttentionStructuredInput(props: {
   item: AttentionItem;
   onChange: (payload: { answer: string; canSubmit: boolean }) => void;
 }) {
-  const { i18nT } = usePreferences();
+  const { t } = usePreferences();
   const type = () => props.item.details.type;
 
   // ask_user state
@@ -267,7 +267,7 @@ export function AttentionStructuredInput(props: {
                         aria-pressed={singleValues()[q.id] === '__other__' ? 'true' : 'false'}
                         onClick={() => setSingleValues((prev) => ({ ...prev, [q.id]: '__other__' }))}
                       >
-                        <span class="attention-choice-label">{i18nT('desktop.usage.other')}</span>
+                        <span class="attention-choice-label">{t('desktop.usage.other')}</span>
                       </button>
                     </Show>
                   </div>
@@ -275,7 +275,7 @@ export function AttentionStructuredInput(props: {
                     <input
                       class="attention-text-input"
                       type="text"
-                      placeholder={i18nT('desktop.execution.enterYourPreference')}
+                      placeholder={t('desktop.execution.enterYourPreference')}
                       value={otherText()[q.id] ?? ''}
                       onInput={(e) => setOtherText((prev) => ({ ...prev, [q.id]: e.currentTarget.value }))}
                     />
@@ -311,7 +311,7 @@ export function AttentionStructuredInput(props: {
                         aria-pressed={(multiValues()[q.id] ?? []).includes('__other__') ? 'true' : 'false'}
                         onClick={() => toggleMulti(q.id, '__other__')}
                       >
-                        <span class="attention-choice-label">{i18nT('desktop.usage.other')}</span>
+                        <span class="attention-choice-label">{t('desktop.usage.other')}</span>
                       </button>
                     </Show>
                   </div>
@@ -319,7 +319,7 @@ export function AttentionStructuredInput(props: {
                     <input
                       class="attention-text-input"
                       type="text"
-                      placeholder={i18nT('desktop.execution.enterAdditionalOption')}
+                      placeholder={t('desktop.execution.enterAdditionalOption')}
                       value={otherText()[q.id] ?? ''}
                       onInput={(e) => setOtherText((prev) => ({ ...prev, [q.id]: e.currentTarget.value }))}
                     />
@@ -329,7 +329,7 @@ export function AttentionStructuredInput(props: {
                   <input
                     class="attention-text-input"
                     type="text"
-                    placeholder={i18nT('desktop.execution.typeYourAnswer')}
+                    placeholder={t('desktop.execution.typeYourAnswer')}
                     value={textValues()[q.id] ?? ''}
                     onInput={(e) => setTextValues((prev) => ({ ...prev, [q.id]: e.currentTarget.value }))}
                   />
@@ -358,14 +358,12 @@ export function AttentionStructuredInput(props: {
             placeholder={
               typeof props.item.details.placeholder === 'string' && props.item.details.placeholder
                 ? props.item.details.placeholder
-                : i18nT('desktop.execution.pasteSecretValue')
+                : t('desktop.execution.pasteSecretValue')
             }
             value={secretValue()}
             onInput={(e) => setSecretValue(e.currentTarget.value)}
           />
-          <p class="attention-privacy-note">
-            {i18nT('desktop.execution.savedDirectlyToTheEncrypted')}
-          </p>
+          <p class="attention-privacy-note">{t('desktop.execution.savedDirectlyToTheEncrypted')}</p>
         </div>
       </Show>
 
@@ -384,13 +382,13 @@ export function AttentionStructuredInput(props: {
             type="password"
             autocomplete="off"
             spellcheck={false}
-            placeholder={i18nT('desktop.execution.optionalTokenLeaveEmptyIf', { p0: typeof props.item.details.headerName === 'string' ? props.item.details.headerName : 'Authorization' })}
+            placeholder={t('desktop.execution.optionalTokenLeaveEmptyIf', {
+              p0: typeof props.item.details.headerName === 'string' ? props.item.details.headerName : 'Authorization',
+            })}
             value={secretValue()}
             onInput={(e) => setSecretValue(e.currentTarget.value)}
           />
-          <p class="attention-privacy-note">
-            {i18nT('desktop.execution.tokenIsStoredInThe')}
-          </p>
+          <p class="attention-privacy-note">{t('desktop.execution.tokenIsStoredInThe')}</p>
         </div>
       </Show>
     </div>

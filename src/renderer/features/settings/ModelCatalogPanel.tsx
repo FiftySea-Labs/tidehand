@@ -25,7 +25,7 @@ export function ModelCatalogPanel(props: {
   models: ModelChoice[];
   onAddModel: () => void;
 }) {
-  const { t, i18nT } = usePreferences();
+  const { t } = usePreferences();
   const [query, setQuery] = createSignal('');
   const [editing, setEditing] = createSignal<string>();
   const [feedback, setFeedback] = createSignal('');
@@ -44,7 +44,7 @@ export function ModelCatalogPanel(props: {
     setFeedback('');
     void action.execute(
       () => invoke(command, { connectionId: props.connection.id, ...input }),
-      () => setFeedback(i18nT('desktop.settingsModels.completed')),
+      () => setFeedback(t('desktop.settingsModels.completed')),
     );
   }
 
@@ -57,13 +57,13 @@ export function ModelCatalogPanel(props: {
             <strong>{model.name}</strong>
             <span class="catalogue-row-chips">
               <Show when={props.connection.kind === 'opencode' && isFreeOpenCodeModel(model.id)}>
-                <span class="status-chip">{i18nT('desktop.settingsModels.free')}</span>
+                <span class="status-chip">{t('desktop.settingsModels.free')}</span>
               </Show>
               <Show when={model.disabled}>
-                <span class="status-chip">{t('paused')}</span>
+                <span class="status-chip">{t('desktop.base.paused')}</span>
               </Show>
               <Show when={model.verified && !model.disabled}>
-                <span class="status-chip passed">{i18nT('desktop.settingsModels.verified')}</span>
+                <span class="status-chip passed">{t('desktop.settingsModels.verified')}</span>
               </Show>
             </span>
           </div>
@@ -75,7 +75,7 @@ export function ModelCatalogPanel(props: {
               <span>{tokens}</span>
             </Show>
             <Show when={model.images}>
-              <span>{i18nT('desktop.settingsModels.images')}</span>
+              <span>{t('desktop.settingsModels.images')}</span>
             </Show>
             <Show when={model.price && (model.price.input > 0 || model.price.output > 0)}>
               <span>
@@ -86,10 +86,14 @@ export function ModelCatalogPanel(props: {
         </button>
         <div class="catalogue-row-controls">
           <div class="row-secondary">
-            <IconButton icon="sliders" label={i18nT('desktop.settingsModels.modelDetails')} onClick={() => setEditing(model.id)} />
+            <IconButton
+              icon="sliders"
+              label={t('desktop.settingsModels.modelDetails')}
+              onClick={() => setEditing(model.id)}
+            />
           </div>
           <SwitchControl
-            label={i18nT('desktop.settingsModels.showInModelPicker') + ' · ' + model.name}
+            label={t('desktop.settingsModels.showInModelPicker') + ' · ' + model.name}
             checked={!model.hidden}
             disabled={action.pending()}
             onChange={(visible) => run('models.editModel', { modelId: model.id, hidden: !visible })}
@@ -106,8 +110,8 @@ export function ModelCatalogPanel(props: {
           <Icon name="search" />
           <input
             type="search"
-            aria-label={i18nT('desktop.settingsModels.searchModels')}
-            placeholder={i18nT('desktop.settingsModels.searchModels')}
+            aria-label={t('desktop.settingsModels.searchModels')}
+            placeholder={t('desktop.settingsModels.searchModels')}
             value={query()}
             onInput={(event) => setQuery(event.currentTarget.value)}
           />
@@ -118,11 +122,11 @@ export function ModelCatalogPanel(props: {
             disabled={action.pending() || !props.connection.enabled}
             onClick={() => run('models.refreshCatalog')}
           >
-            {i18nT('desktop.settingsModels.refreshCatalogue')}
+            {t('desktop.settingsModels.refreshCatalogue')}
           </Action>
           <Show when={props.connection.kind !== 'codex'}>
             <Action icon="plus" onClick={props.onAddModel}>
-              {i18nT('desktop.settingsModels.addModelId')}
+              {t('desktop.settingsModels.addModelId')}
             </Action>
           </Show>
         </div>
@@ -137,17 +141,20 @@ export function ModelCatalogPanel(props: {
 
       <Show
         when={props.models.length > 0}
-        fallback={<Empty icon="cpu" compact label={i18nT('desktop.settingsModels.noModelsInCatalogueYet')} />}
+        fallback={<Empty icon="cpu" compact label={t('desktop.settingsModels.noModelsInCatalogueYet')} />}
       >
-        <Show when={filtered().length > 0} fallback={<p class="muted">{i18nT('desktop.settingsModels.noMatchingModels')}</p>}>
+        <Show
+          when={filtered().length > 0}
+          fallback={<p class="muted">{t('desktop.settingsModels.noMatchingModels')}</p>}
+        >
           <Show when={shownModels().length > 0}>
             <div class="catalogue-group">
               <div class="catalogue-group-head">
                 <span>
-                  {i18nT('desktop.settingsModels.shownInPicker')} · {shownModels().length}
+                  {t('desktop.settingsModels.shownInPicker')} · {shownModels().length}
                 </span>
               </div>
-              <ul class="catalogue-list" aria-label={t('model')}>
+              <ul class="catalogue-list" aria-label={t('desktop.base.model')}>
                 <For each={shownModels()}>{renderRow}</For>
               </ul>
             </div>
@@ -157,10 +164,10 @@ export function ModelCatalogPanel(props: {
             <div class="catalogue-group">
               <div class="catalogue-group-head">
                 <span>
-                  {i18nT('desktop.settingsModels.hidden')} · {hiddenModels().length}
+                  {t('desktop.settingsModels.hidden')} · {hiddenModels().length}
                 </span>
               </div>
-              <ul class="catalogue-list" aria-label={i18nT('desktop.settingsModels.hiddenModels')}>
+              <ul class="catalogue-list" aria-label={t('desktop.settingsModels.hiddenModels')}>
                 <For each={hiddenModels()}>{renderRow}</For>
               </ul>
             </div>

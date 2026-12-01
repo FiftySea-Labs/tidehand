@@ -51,23 +51,20 @@ function kindIcon(kind?: FlowStepKindShared): IconName {
   }
 }
 
-function statusLabel(
-  status: FlowStepExecutionState['status'] | undefined,
-  i18nT: DesktopTranslate,
-): string | undefined {
+function statusLabel(status: FlowStepExecutionState['status'] | undefined, t: DesktopTranslate): string | undefined {
   switch (status) {
     case 'running':
-      return i18nT('domain.status.running');
+      return t('domain.status.running');
     case 'waiting_approval':
-      return i18nT('desktop.flows.approval');
+      return t('desktop.flows.approval');
     case 'succeeded':
-      return i18nT('common.action.done');
+      return t('common.action.done');
     case 'cached':
-      return i18nT('desktop.flows.cached');
+      return t('desktop.flows.cached');
     case 'failed':
-      return i18nT('domain.status.failed');
+      return t('domain.status.failed');
     case 'skipped':
-      return i18nT('desktop.flows.skipped');
+      return t('desktop.flows.skipped');
     default:
       return undefined;
   }
@@ -98,7 +95,7 @@ export function FlowCanvas(props: {
   onExportFlow: () => void;
   onImportFlow: () => void;
 }) {
-  const { i18nT } = usePreferences();
+  const { t } = usePreferences();
   let hostRef: HTMLDivElement | undefined;
 
   const initialResolved = resolveFlowGraph(
@@ -227,20 +224,20 @@ export function FlowCanvas(props: {
       : { x: 80, y: 80 };
 
     const defaultTitles: Record<FlowStepKindShared, string> = {
-      instruction: i18nT('desktop.flows.instructionStep'),
-      object_call: i18nT('desktop.flows.callBot'),
-      tool: i18nT('desktop.flows.toolStep'),
-      condition: i18nT('desktop.flows.condition'),
-      approval: i18nT('desktop.flows.humanApproval'),
-      flow_call: i18nT('desktop.flows.subFlow'),
+      instruction: t('desktop.flows.instructionStep'),
+      object_call: t('desktop.flows.callBot'),
+      tool: t('desktop.flows.toolStep'),
+      condition: t('desktop.flows.condition'),
+      approval: t('desktop.flows.humanApproval'),
+      flow_call: t('desktop.flows.subFlow'),
     };
     const defaultInstructions: Record<FlowStepKindShared, string> = {
-      instruction: i18nT('desktop.flows.processTheInputAndProduce'),
-      object_call: i18nT('desktop.flows.delegateThisSubTaskTo'),
-      tool: i18nT('desktop.flows.runTheRequiredToolAnd'),
-      condition: i18nT('desktop.flows.evaluateConditionAndRouteYes'),
-      approval: i18nT('desktop.flows.waitForHumanApprovalBefore'),
-      flow_call: i18nT('desktop.flows.runTheLinkedSubFlow'),
+      instruction: t('desktop.flows.processTheInputAndProduce'),
+      object_call: t('desktop.flows.delegateThisSubTaskTo'),
+      tool: t('desktop.flows.runTheRequiredToolAnd'),
+      condition: t('desktop.flows.evaluateConditionAndRouteYes'),
+      approval: t('desktop.flows.waitForHumanApprovalBefore'),
+      flow_call: t('desktop.flows.runTheLinkedSubFlow'),
     };
 
     const newStep: FlowStep = {
@@ -250,7 +247,7 @@ export function FlowCanvas(props: {
       instruction: defaultInstructions[kind],
       required: true,
       ...(kind === 'condition' ? { conditionExpr: 'score >= 80' } : {}),
-      ...(kind === 'approval' ? { approvalPrompt: i18nT('desktop.flows.approveContinuingThisFlow') } : {}),
+      ...(kind === 'approval' ? { approvalPrompt: t('desktop.flows.approveContinuingThisFlow') } : {}),
       position: basePos,
     };
     const nextSteps = [...steps(), newStep];
@@ -476,12 +473,12 @@ export function FlowCanvas(props: {
   }
 
   const addMenuKinds: Array<{ kind: FlowStepKindShared; label: string }> = [
-    { kind: 'instruction', label: i18nT('desktop.flows.instructionLlm') },
-    { kind: 'object_call', label: i18nT('desktop.flows.callBot') },
-    { kind: 'tool', label: i18nT('desktop.flows.toolStep') },
-    { kind: 'condition', label: i18nT('desktop.flows.conditionBranch') },
-    { kind: 'approval', label: i18nT('desktop.flows.humanApproval2') },
-    { kind: 'flow_call', label: i18nT('desktop.flows.subFlow2') },
+    { kind: 'instruction', label: t('desktop.flows.instructionLlm') },
+    { kind: 'object_call', label: t('desktop.flows.callBot') },
+    { kind: 'tool', label: t('desktop.flows.toolStep') },
+    { kind: 'condition', label: t('desktop.flows.conditionBranch') },
+    { kind: 'approval', label: t('desktop.flows.humanApproval2') },
+    { kind: 'flow_call', label: t('desktop.flows.subFlow2') },
   ];
 
   return (
@@ -589,14 +586,10 @@ export function FlowCanvas(props: {
                       props.onSelectStep(undefined);
                     }
                   }}
-                  title={
-                    selectedEdgeId() === edge.id
-                      ? i18nT('desktop.flows.clickAgainOrPressDelete')
-                      : undefined
-                  }
+                  title={selectedEdgeId() === edge.id ? t('desktop.flows.clickAgainOrPressDelete') : undefined}
                 >
                   {selectedEdgeId() === edge.id
-                    ? i18nT('desktop.flows.remove')
+                    ? t('desktop.flows.remove')
                     : edge.branch === 'yes'
                       ? isLoop()
                         ? 'Yes ↻'
@@ -617,7 +610,7 @@ export function FlowCanvas(props: {
           {(step) => {
             const state = () => props.stepResults?.[step().id];
             const status = () => state()?.status;
-            const badge = () => statusLabel(status(), i18nT);
+            const badge = () => statusLabel(status(), t);
             const dualPorts = () => hasDualBranchPorts(step().kind);
             const fieldCount = () => parseFlowAnswerSpec(step().answerSpec).fields.length;
             const isDeterministic = () => step().kind === 'condition' && parseFlowCheck(step().conditionExpr) !== null;
@@ -646,7 +639,7 @@ export function FlowCanvas(props: {
                     }}
                   >
                     <Icon name="play" />
-                    <span>{i18nT('desktop.flows.fromHere')}</span>
+                    <span>{t('desktop.flows.fromHere')}</span>
                   </button>
                   <button
                     type="button"
@@ -657,12 +650,12 @@ export function FlowCanvas(props: {
                       props.onRunSoloStep(step().id);
                     }}
                   >
-                    <span>{i18nT('desktop.flows.solo')}</span>
+                    <span>{t('desktop.flows.solo')}</span>
                   </button>
                 </div>
 
                 {/* Input Port */}
-                <div class="flow-port flow-port-in" title={i18nT('desktop.flows.input')} />
+                <div class="flow-port flow-port-in" title={t('desktop.flows.input')} />
 
                 <div class="flow-node-head">
                   <span class="flow-node-icon">
@@ -689,15 +682,15 @@ export function FlowCanvas(props: {
 
                 <div class="flow-node-meta">
                   <Show when={isDeterministic()}>
-                    <span class="flow-node-tag">{i18nT('desktop.flows.0TokenCheck')}</span>
+                    <span class="flow-node-tag">{t('desktop.flows.0TokenCheck')}</span>
                   </Show>
                   <Show when={fieldCount() > 0}>
                     <span class="flow-node-tag">
-                      {fieldCount()} {i18nT('desktop.flows.fields')}
+                      {fieldCount()} {t('desktop.flows.fields')}
                     </span>
                   </Show>
                   <Show when={!step().required}>
-                    <span class="flow-node-tag">{i18nT('desktop.flows.optional')}</span>
+                    <span class="flow-node-tag">{t('desktop.flows.optional')}</span>
                   </Show>
                 </div>
 
@@ -707,21 +700,21 @@ export function FlowCanvas(props: {
                   fallback={
                     <div
                       class="flow-port flow-port-out"
-                      title={i18nT('desktop.flows.dragToConnect')}
+                      title={t('desktop.flows.dragToConnect')}
                       onPointerDown={(e) => onPortPointerDown(step(), undefined, e)}
                     />
                   }
                 >
-                  <span class="flow-port-badge is-yes">{i18nT('common.state.yes')}</span>
+                  <span class="flow-port-badge is-yes">{t('common.state.yes')}</span>
                   <div
                     class="flow-port flow-port-out is-yes"
-                    title={i18nT('desktop.flows.dragYesBranch')}
+                    title={t('desktop.flows.dragYesBranch')}
                     onPointerDown={(e) => onPortPointerDown(step(), 'yes', e)}
                   />
-                  <span class="flow-port-badge is-no">{i18nT('common.state.no')}</span>
+                  <span class="flow-port-badge is-no">{t('common.state.no')}</span>
                   <div
                     class="flow-port flow-port-out is-no"
-                    title={i18nT('desktop.flows.dragNoBranch')}
+                    title={t('desktop.flows.dragNoBranch')}
                     onPointerDown={(e) => onPortPointerDown(step(), 'no', e)}
                   />
                 </Show>
@@ -732,12 +725,12 @@ export function FlowCanvas(props: {
       </div>
 
       {/* Bottom Floating Pill Toolbar */}
-      <div class="flow-canvas-toolbar" role="toolbar" aria-label={i18nT('desktop.flows.flowCanvasTools')}>
+      <div class="flow-canvas-toolbar" role="toolbar" aria-label={t('desktop.flows.flowCanvasTools')}>
         <Show when={!props.readOnly}>
           <div style={{ position: 'relative' }}>
             <button type="button" class="flow-toolbar-btn is-primary" onClick={() => setAddMenuOpen((v) => !v)}>
               <Icon name="plus" />
-              <span>{i18nT('desktop.flows.addStep2')}</span>
+              <span>{t('desktop.flows.addStep2')}</span>
             </button>
             <Show when={addMenuOpen()}>
               <div class="flow-add-menu">
@@ -752,9 +745,9 @@ export function FlowCanvas(props: {
               </div>
             </Show>
           </div>
-          <button type="button" class="flow-toolbar-btn" onClick={handleTidy} title={i18nT('desktop.flows.autoLayout')}>
+          <button type="button" class="flow-toolbar-btn" onClick={handleTidy} title={t('desktop.flows.autoLayout')}>
             <Icon name="split" />
-            <span>{i18nT('desktop.flows.tidy')}</span>
+            <span>{t('desktop.flows.tidy')}</span>
           </button>
           <button
             type="button"
@@ -763,7 +756,7 @@ export function FlowCanvas(props: {
             onClick={handleUndo}
             title="⌘Z"
           >
-            {i18nT('desktop.flows.undo')}
+            {t('desktop.flows.undo')}
           </button>
           <button
             type="button"
@@ -772,7 +765,7 @@ export function FlowCanvas(props: {
             onClick={handleRedo}
             title="⇧⌘Z"
           >
-            {i18nT('desktop.flows.redo')}
+            {t('desktop.flows.redo')}
           </button>
           <span class="flow-toolbar-sep" />
         </Show>
@@ -781,7 +774,7 @@ export function FlowCanvas(props: {
           type="button"
           class="flow-toolbar-btn"
           onClick={() => setViewport((vp) => ({ ...vp, scale: clampZoom(vp.scale - 0.15) }))}
-          aria-label={i18nT('desktop.flows.zoomOut')}
+          aria-label={t('desktop.flows.zoomOut')}
         >
           −
         </button>
@@ -790,41 +783,36 @@ export function FlowCanvas(props: {
           type="button"
           class="flow-toolbar-btn"
           onClick={() => setViewport((vp) => ({ ...vp, scale: clampZoom(vp.scale + 0.15) }))}
-          aria-label={i18nT('desktop.flows.zoomIn')}
+          aria-label={t('desktop.flows.zoomIn')}
         >
           +
         </button>
-        <button
-          type="button"
-          class="flow-toolbar-btn"
-          onClick={() => fitToView()}
-          title={i18nT('desktop.flows.fitToView')}
-        >
-          {i18nT('desktop.flows.fit')}
+        <button type="button" class="flow-toolbar-btn" onClick={() => fitToView()} title={t('desktop.flows.fitToView')}>
+          {t('desktop.flows.fit')}
         </button>
 
         <span class="flow-toolbar-sep" />
 
         <button type="button" class="flow-toolbar-btn" onClick={props.onTogglePaused}>
-          {props.flow.paused ? i18nT('desktop.flows.resume') : i18nT('desktop.flows.pause')}
+          {props.flow.paused ? t('desktop.flows.resume') : t('desktop.flows.pause')}
         </button>
         <button
           type="button"
           class="flow-toolbar-btn"
           onClick={props.onExportFlow}
-          title={i18nT('desktop.flows.exportFlowJson')}
+          title={t('desktop.flows.exportFlowJson')}
         >
           <Icon name="copy" />
-          <span>{i18nT('common.action.export')}</span>
+          <span>{t('common.action.export')}</span>
         </button>
         <button
           type="button"
           class="flow-toolbar-btn"
           onClick={props.onImportFlow}
-          title={i18nT('desktop.flows.importFlowJson')}
+          title={t('desktop.flows.importFlowJson')}
         >
           <Icon name="upload" />
-          <span>{i18nT('common.action.import')}</span>
+          <span>{t('common.action.import')}</span>
         </button>
       </div>
     </div>

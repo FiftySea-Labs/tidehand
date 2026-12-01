@@ -28,7 +28,7 @@ export function GroupComposer(props: {
   onCancelMemberRun: (runId: string) => void;
   onCancelRound: () => void;
 }) {
-  const { i18nT } = usePreferences();
+  const { t } = usePreferences();
   const [draft, setDraft] = createSignal('');
   const [pickedMentions, setPickedMentions] = createSignal<Array<{ label: string; botId: string }>>([]);
   const [paletteIndex, setPaletteIndex] = createSignal(0);
@@ -59,7 +59,7 @@ export function GroupComposer(props: {
         kind: 'all',
         id: '__all__',
         label: '@all',
-        subtitle: i18nT('desktop.nav.askAllMembersInParallel', { count: props.members.length }),
+        subtitle: t('desktop.nav.askAllMembersInParallel', { count: props.members.length }),
       });
     }
     for (const bot of props.members) {
@@ -164,15 +164,13 @@ export function GroupComposer(props: {
   const routingHint = createMemo(() => {
     if (props.replyTo?.sender.kind === 'bot' && props.replyTo.sender.botId) {
       const target = botsById().get(props.replyTo.sender.botId);
-      if (target) return i18nT('desktop.nav.willReplyTo', { name: target.name });
+      if (target) return t('desktop.nav.willReplyTo', { name: target.name });
     }
     if (props.groupChat.defaultResponder === 'mentions_only') {
-      return i18nT('desktop.nav.typeToPickBotsMessages');
+      return t('desktop.nav.typeToPickBotsMessages');
     }
     const lead = leadBot();
-    return lead
-      ? i18nT('desktop.nav.typeToMentionLeadResponds', { name: lead.name })
-      : i18nT('desktop.nav.typeToMentionABot');
+    return lead ? t('desktop.nav.typeToMentionLeadResponds', { name: lead.name }) : t('desktop.nav.typeToMentionABot');
   });
 
   return (
@@ -186,9 +184,9 @@ export function GroupComposer(props: {
                 <span class="group-activity-member">
                   <span class="group-activity-dot" aria-hidden="true" />
                   <strong>{member?.name ?? run.request.executor.id}</strong>
-                  <span>{i18nT('desktop.nav.thinking')}</span>
+                  <span>{t('desktop.nav.thinking')}</span>
                   <button type="button" class="group-activity-skip" onClick={() => props.onCancelMemberRun(run.id)}>
-                    {i18nT('desktop.nav.skip')}
+                    {t('desktop.nav.skip')}
                   </button>
                 </span>
               );
@@ -196,14 +194,14 @@ export function GroupComposer(props: {
           </For>
           <button type="button" class="group-activity-stop-all" onClick={props.onCancelRound}>
             <Icon name="close" />
-            <span>{i18nT('desktop.nav.stopAll')}</span>
+            <span>{t('desktop.nav.stopAll')}</span>
           </button>
         </div>
       </Show>
 
       <div class="group-composer-wrap">
         <Show when={mentionChoices().length > 0}>
-          <div class="group-mention-palette" role="listbox" aria-label={i18nT('desktop.nav.mentionABot')}>
+          <div class="group-mention-palette" role="listbox" aria-label={t('desktop.nav.mentionABot')}>
             <For each={mentionChoices()}>
               {(choice, idx) => (
                 <button
@@ -241,13 +239,13 @@ export function GroupComposer(props: {
             <div class="group-reply-bar">
               <Icon name="chat" />
               <span>
-                {i18nT('desktop.nav.replyingTo')} <strong>{reply().sender.displayName}</strong>:{' '}
+                {t('desktop.nav.replyingTo')} <strong>{reply().sender.displayName}</strong>:{' '}
                 {renderMentionDisplayText(reply().text).slice(0, 100)}
               </span>
               <button
                 type="button"
                 class="icon-button"
-                aria-label={i18nT('desktop.nav.clearReply')}
+                aria-label={t('desktop.nav.clearReply')}
                 onClick={props.onClearReply}
               >
                 <Icon name="close" />
@@ -266,11 +264,7 @@ export function GroupComposer(props: {
             rows={1}
             disabled={props.readOnly || props.groupChat.archived || props.members.length === 0}
             value={draft()}
-            placeholder={
-              props.readOnly
-                ? i18nT('desktop.nav.readOnlyAccess')
-                : i18nT('desktop.nav.messageTheGroupTypeTo')
-            }
+            placeholder={props.readOnly ? t('desktop.nav.readOnlyAccess') : t('desktop.nav.messageTheGroupTypeTo')}
             onInput={(e) => {
               setDraft(e.currentTarget.value);
               setCaretPos(e.currentTarget.selectionStart ?? e.currentTarget.value.length);
@@ -283,7 +277,7 @@ export function GroupComposer(props: {
             type="button"
             class="icon-button send-button"
             disabled={props.readOnly || props.sending || !draft().trim() || props.members.length === 0}
-            aria-label={i18nT('desktop.nav.sendMessage')}
+            aria-label={t('desktop.nav.sendMessage')}
             onClick={submit}
           >
             <Icon name="send" />

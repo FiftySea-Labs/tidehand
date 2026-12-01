@@ -10,9 +10,7 @@ import { ErrorNotice } from '../../ui/live';
 
 const ENTITY_ROUTE_RE = /^(?:bots|flows)\/[A-Za-z0-9._-]+$/;
 
-function resolveActionNavigation(
-  item: ControlActionRecord,
-): { path: string; labelKey: DesktopStaticKey } | undefined {
+function resolveActionNavigation(item: ControlActionRecord): { path: string; labelKey: DesktopStaticKey } | undefined {
   const candidate = item.targetRoute ?? item.settingsPath;
   if (!candidate) return undefined;
   if (isValidSettingsRoutePath(candidate)) {
@@ -37,7 +35,7 @@ function resolveActionNavigation(
  * clickable deep-link rows for Settings or newly created/updated entities.
  */
 export function AppliedActionList(props: { actions: ControlActionRecord[]; disabled?: boolean }) {
-  const { tr, i18nT } = usePreferences();
+  const { t } = usePreferences();
   const undoAction = createHostAction();
 
   function handleUndo(item: ControlActionRecord) {
@@ -56,7 +54,7 @@ export function AppliedActionList(props: { actions: ControlActionRecord[]; disab
 
   return (
     <Show when={props.actions.length > 0}>
-      <div class="applied-action-list" role="region" aria-label={i18nT('desktop.execution.appliedActions')}>
+      <div class="applied-action-list" role="region" aria-label={t('desktop.execution.appliedActions')}>
         <For each={props.actions}>
           {(item) => {
             const isLinkOnly = () => item.kind === 'settings_link';
@@ -77,14 +75,14 @@ export function AppliedActionList(props: { actions: ControlActionRecord[]; disab
                         class={isLinkOnly() ? 'applied-action-link-btn is-primary' : 'applied-action-link-btn'}
                         onClick={() => handleNavigate(target().path)}
                       >
-                        {i18nT(target().labelKey)}
+                        {t(target().labelKey)}
                       </button>
                     )}
                   </Show>
                   <Show when={!isLinkOnly()}>
                     <Show
                       when={!item.undone}
-                      fallback={<span class="applied-action-badge">{i18nT('desktop.execution.undone')}</span>}
+                      fallback={<span class="applied-action-badge">{t('desktop.execution.undone')}</span>}
                     >
                       <Show when={!props.disabled}>
                         <button
@@ -93,7 +91,7 @@ export function AppliedActionList(props: { actions: ControlActionRecord[]; disab
                           disabled={undoAction.pending()}
                           onClick={() => handleUndo(item)}
                         >
-                          {i18nT('desktop.flows.undo')}
+                          {t('desktop.flows.undo')}
                         </button>
                       </Show>
                     </Show>

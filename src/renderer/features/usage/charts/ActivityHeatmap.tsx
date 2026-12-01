@@ -31,10 +31,10 @@ export function ActivityHeatmap(props: {
   selectedDay?: string | null;
   onSelectDay: (day: string) => void;
 }) {
-  const { tr, language, i18nT } = usePreferences();
+  const { language, t } = usePreferences();
   const [hovered, setHovered] = createSignal<UsageHeatmapDay | null>(null);
   let scrollRef: HTMLDivElement | undefined;
-  const locale = () => (i18nT('desktop.operations.enUs'));
+  const locale = () => t('desktop.operations.enUs');
 
   // Always align the heatmap viewport to the latest dates on the right edge.
   createEffect(
@@ -98,11 +98,11 @@ export function ActivityHeatmap(props: {
     <section class="usage-section">
       <header class="usage-section-head">
         <div class="usage-section-title">
-          <h3>{i18nT('desktop.usage.activity')}</h3>
+          <h3>{t('desktop.usage.activity')}</h3>
           <span class="muted">
-            {i18nT('desktop.usage.activeDaysRange', {
+            {t('desktop.usage.activeDaysRange', {
               count: grid().activeCount,
-              range: i18nT(props.mode === 'year' ? 'desktop.usage.range52Weeks' : 'desktop.usage.rangeRecent7Months'),
+              range: t(props.mode === 'year' ? 'desktop.usage.range52Weeks' : 'desktop.usage.rangeRecent7Months'),
             })}
           </span>
         </div>
@@ -110,11 +110,11 @@ export function ActivityHeatmap(props: {
           when={hovered()}
           fallback={
             <div class="usage-heatmap-legend" aria-hidden="true">
-              <span class="muted">{i18nT('desktop.usage.less')}</span>
+              <span class="muted">{t('desktop.usage.less')}</span>
               <For each={[0, 1, 2, 3, 4] as const}>
                 {(level) => <span class="usage-heat-swatch" data-level={level} />}
               </For>
-              <span class="muted">{i18nT('desktop.usage.more')}</span>
+              <span class="muted">{t('desktop.usage.more')}</span>
             </div>
           }
         >
@@ -125,7 +125,7 @@ export function ActivityHeatmap(props: {
               <Show when={day().apiCostUsd > 0}>
                 <span>{formatUsd(day().apiCostUsd)}</span>
               </Show>
-              <span class="muted">{i18nT('desktop.usage.runs2', { runs: day().runs })}</span>
+              <span class="muted">{t('desktop.usage.runs2', { runs: day().runs })}</span>
             </div>
           )}
         </Show>

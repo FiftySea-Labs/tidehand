@@ -67,7 +67,7 @@ function fileToBase64(file: File): Promise<string> {
 }
 
 export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspacePanel }) {
-  const { t, i18nT } = usePreferences();
+  const { t } = usePreferences();
   const remote = useRemoteContext();
   const sessions = createHostQuery<Conversation[]>(
     'conversations.list',
@@ -576,9 +576,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
           finalIds = await resolveAttachmentsWithBurnIn(attachmentIds);
         } catch {
           setStarterSending(false);
-          showNotice(
-            i18nT('desktop.bots.failedToRenderImageAnnotations'),
-          );
+          showNotice(t('desktop.bots.failedToRenderImageAnnotations'));
           throw new Error('ANNOTATION_BURN_FAILED');
         }
         return invoke<{ sessionId: string; runId: string }>('conversations.send', {
@@ -611,9 +609,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
         try {
           finalIds = await resolveAttachmentsWithBurnIn(attachmentIds);
         } catch {
-          showNotice(
-            i18nT('desktop.bots.failedToRenderImageAnnotations2'),
-          );
+          showNotice(t('desktop.bots.failedToRenderImageAnnotations2'));
           throw new Error('ANNOTATION_BURN_FAILED');
         }
         return invoke<SteerDeliveryResult>('runs.steerActive', {
@@ -630,11 +626,9 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
         setReplyTo(undefined);
         refreshHostViews();
         if (result.delivery === 'steered') {
-          showNotice(i18nT('desktop.bots.steeredActiveTurn2'));
+          showNotice(t('desktop.bots.steeredActiveTurn2'));
         } else {
-          showNotice(
-            i18nT('desktop.bots.engineDoesNotSupportMid'),
-          );
+          showNotice(t('desktop.bots.engineDoesNotSupportMid'));
         }
       },
     );
@@ -703,10 +697,8 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
         refreshHostViews();
         selectSession(forked.id);
         showNotice(
-          i18nT('desktop.bots.forkedInto', { title: forked.title }),
-          canSplit()
-            ? { label: i18nT('desktop.bots.compareSideBySide'), onClick: () => openSplitSession(sid) }
-            : undefined,
+          t('desktop.bots.forkedInto', { title: forked.title }),
+          canSplit() ? { label: t('desktop.bots.compareSideBySide'), onClick: () => openSplitSession(sid) } : undefined,
         );
       },
     );
@@ -724,7 +716,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
         }),
       () => {
         refreshHostViews();
-        showNotice(i18nT('desktop.bots.contextCompacted'));
+        showNotice(t('desktop.bots.contextCompacted'));
       },
     );
   }
@@ -743,10 +735,10 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
         content: data.markdown,
       }).catch(() => ({ saved: false }));
       if (saved.saved) {
-        showNotice(i18nT('desktop.bots.exported', { fileName: data.fileName }));
+        showNotice(t('desktop.bots.exported', { fileName: data.fileName }));
       } else {
         await navigator.clipboard?.writeText(data.markdown).catch(() => {});
-        showNotice(i18nT('desktop.bots.copiedMarkdownTranscriptToClipboard'));
+        showNotice(t('desktop.bots.copiedMarkdownTranscriptToClipboard'));
       }
     });
   }
@@ -847,9 +839,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
             onClick={() => setDelegationsOpen((open) => !open)}
           >
             <span class="delegations-dot" aria-hidden="true" />
-            <span>
-              {i18nT('desktop.bots.delegationsRunning', { length0: activeDelegations.data()?.length ?? 0 })}
-            </span>
+            <span>{t('desktop.bots.delegationsRunning', { length0: activeDelegations.data()?.length ?? 0 })}</span>
             <Icon name={delegationsOpen() ? 'up' : 'down'} />
           </button>
           <Show when={delegationsOpen()}>
@@ -864,7 +854,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
                       <a
                         class="mini-icon-btn"
                         href={href(`runs/${task.childRunId}`)}
-                        title={i18nT('desktop.bots.viewDetails')}
+                        title={t('desktop.bots.viewDetails')}
                       >
                         <Icon name="next" />
                       </a>
@@ -872,7 +862,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
                         type="button"
                         class="mini-icon-btn danger"
                         disabled={action.pending()}
-                        title={i18nT('desktop.bots.stopDelegation')}
+                        title={t('desktop.bots.stopDelegation')}
                         onClick={() =>
                           void action.execute(
                             () => invoke('botTasks.cancel', { taskId: task.id }),
@@ -936,22 +926,20 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
         <div class="cold-start-banner" role="status">
           <span class="cold-start-copy">
             <Icon name="cpu" />
-            <span>
-              {i18nT('desktop.bots.connectAnAiModelProvider')}
-            </span>
+            <span>{t('desktop.bots.connectAnAiModelProvider')}</span>
           </span>
           <a class="action primary" href={href('settings/models')}>
-            {i18nT('desktop.bots.configureModel')}
+            {t('desktop.bots.configureModel')}
           </a>
         </div>
       </Show>
       <Show when={findOpen()}>
-        <div class="chat-find-bar" role="search" aria-label={i18nT('desktop.bots.findInConversation')}>
+        <div class="chat-find-bar" role="search" aria-label={t('desktop.bots.findInConversation')}>
           <Icon name="search" />
           <input
             ref={findInput}
             type="search"
-            placeholder={i18nT('desktop.bots.findInConversation2')}
+            placeholder={t('desktop.bots.findInConversation2')}
             value={findQuery()}
             onInput={(e) => setFindQuery(e.currentTarget.value)}
             onKeyDown={(e) => {
@@ -974,7 +962,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
             type="button"
             class="mini-icon-btn"
             disabled={!findMatches().length}
-            title={i18nT('desktop.bots.previousMatch')}
+            title={t('desktop.bots.previousMatch')}
             onClick={() => setFindIndex((i) => (i - 1 + findMatches().length) % findMatches().length)}
           >
             <Icon name="up" />
@@ -983,7 +971,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
             type="button"
             class="mini-icon-btn"
             disabled={!findMatches().length}
-            title={i18nT('desktop.bots.nextMatch')}
+            title={t('desktop.bots.nextMatch')}
             onClick={() => setFindIndex((i) => (i + 1) % findMatches().length)}
           >
             <Icon name="down" />
@@ -991,7 +979,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
           <button
             type="button"
             class="mini-icon-btn"
-            title={t('close')}
+            title={t('desktop.base.close')}
             onClick={() => {
               setFindOpen(false);
               setFindQuery('');
@@ -1014,7 +1002,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
         <Loading active={messages.loading() || sessions.loading()} />
         <Show when={cursor() !== undefined}>
           <Action disabled={loadOlder.pending()} onClick={showOlder}>
-            {i18nT('desktop.bots.loadOlderMessages')}
+            {t('desktop.bots.loadOlderMessages')}
           </Action>
         </Show>
         <ErrorNotice error={loadOlder.error()} />
@@ -1025,12 +1013,12 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
             <Show when={!messages.loading() && !sessions.loading()}>
               <Show
                 when={(props.bot.starterPrompts?.length ?? 0) > 0 && !props.bot.archived}
-                fallback={<Empty icon="chat" label={t('noConversation')} />}
+                fallback={<Empty icon="chat" label={t('desktop.base.noConversation')} />}
               >
                 <div class="starter-empty">
                   <Avatar bot={props.bot} size="large" />
                   <h2>{props.bot.name}</h2>
-                  <div class="starter-prompts" role="group" aria-label={i18nT('desktop.bots.starterPrompts')}>
+                  <div class="starter-prompts" role="group" aria-label={t('desktop.bots.starterPrompts')}>
                     <For each={props.bot.starterPrompts}>
                       {(prompt) => (
                         <button
@@ -1153,7 +1141,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
                 <Show when={activeRun()}>
                   {(value) => (
                     <a class="message-meta-link" href={href(`runs/${value().id}`)}>
-                      {t('runDetails')}
+                      {t('desktop.base.runDetails')}
                     </a>
                   )}
                 </Show>
@@ -1171,7 +1159,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
             <Show when={latestRun()?.id}>
               {(runId) => (
                 <Action icon="refresh" onClick={() => retryRun(runId())}>
-                  {i18nT('common.action.retry')}
+                  {t('common.action.retry')}
                 </Action>
               )}
             </Show>
@@ -1184,7 +1172,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
                 }
               }}
             >
-              {i18nT('desktop.bots.reuseLastMessage')}
+              {t('desktop.bots.reuseLastMessage')}
             </Action>
           </div>
         </Show>
@@ -1213,7 +1201,9 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
           splitBody={splitActive()}
           mainRef={bindMainHost}
           name={props.bot.name}
-          inspectorLabel={rightRailMode() === 'side_question' ? i18nT('desktop.bots.sideQuestion') : t('details')}
+          inspectorLabel={
+            rightRailMode() === 'side_question' ? t('desktop.bots.sideQuestion') : t('desktop.base.details')
+          }
           mark={<Avatar bot={props.bot} size="small" />}
           actions={
             <>
@@ -1222,7 +1212,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
                   .filter(Boolean)
                   .join(' ')}
                 icon="help"
-                label={i18nT('desktop.bots.sideQuestion')}
+                label={t('desktop.bots.sideQuestion')}
                 onClick={() => {
                   if (props.panel.open && rightRailMode() === 'side_question') {
                     props.panel.toggle();
@@ -1241,9 +1231,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
                 onOpenSplit={openSplitSession}
                 onExport={(sid) => exportSession(sid)}
                 onPromoteToFlow={() => {
-                  setDraft(
-                    i18nT('desktop.bots.pleaseDistillTheWorkflowWe'),
-                  );
+                  setDraft(t('desktop.bots.pleaseDistillTheWorkflowWe'));
                   queueMicrotask(() => input?.focus());
                 }}
               />
@@ -1251,14 +1239,19 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
           }
           inspectorActions={
             <Show when={rightRailMode() === 'inspector'}>
-              <IconButton class="outlined" icon="edit" label={t('edit')} onClick={() => setEditing(true)} />
+              <IconButton
+                class="outlined"
+                icon="edit"
+                label={t('desktop.base.edit')}
+                onClick={() => setEditing(true)}
+              />
               <div class="inspector-more-wrap">
                 <button
                   type="button"
                   class="icon-button outlined"
                   popovertarget={moreMenuId}
-                  aria-label={i18nT('common.action.moreActions')}
-                  title={i18nT('common.action.moreActions')}
+                  aria-label={t('common.action.moreActions')}
+                  title={t('common.action.moreActions')}
                 >
                   <Icon name="more" />
                 </button>
@@ -1272,7 +1265,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
                     }}
                   >
                     <Icon name="edit" />
-                    <span>{t('edit')}</span>
+                    <span>{t('desktop.base.edit')}</span>
                   </button>
                   <button
                     type="button"
@@ -1283,7 +1276,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
                     }}
                   >
                     <Icon name="history" />
-                    <span>{props.bot.archived ? i18nT('desktop.bots.restoreBot') : i18nT('desktop.bots.archiveBot')}</span>
+                    <span>{props.bot.archived ? t('desktop.bots.restoreBot') : t('desktop.bots.archiveBot')}</span>
                   </button>
                   <button
                     type="button"
@@ -1294,7 +1287,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
                     }}
                   >
                     <Icon name="trash" />
-                    <span>{i18nT('desktop.bots.deleteBotPermanently')}</span>
+                    <span>{t('desktop.bots.deleteBotPermanently')}</span>
                   </button>
                 </div>
               </div>
@@ -1341,14 +1334,14 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
               <section
                 class={['bot-split-pane bot-split-primary', { 'is-focused': focusedPane() === 'primary' }]}
                 style={{ width: `${splitRatio()}%` }}
-                aria-label={i18nT('desktop.bots.primaryConversationPane')}
+                aria-label={t('desktop.bots.primaryConversationPane')}
                 onPointerDown={() => setFocusedPane('primary')}
                 onFocusIn={() => setFocusedPane('primary')}
               >
                 <div class="split-pane-head">
                   <div class="split-pane-title-wrap">
                     <Icon name="chat" />
-                    <strong>{session()?.title ?? t('draftConversation')}</strong>
+                    <strong>{session()?.title ?? t('desktop.base.draftConversation')}</strong>
                   </div>
                 </div>
                 <div
@@ -1364,7 +1357,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
               <button
                 type="button"
                 class={['bot-split-divider', { 'is-dragging': draggingSplit() }]}
-                aria-label={i18nT('desktop.bots.resizeSplitPanes')}
+                aria-label={t('desktop.bots.resizeSplitPanes')}
                 onPointerDown={startSplitResize}
               />
               <SecondarySessionPane
@@ -1398,7 +1391,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
           <div class="drop-overlay" aria-hidden="true">
             <div class="drop-overlay-card">
               <Icon name="attachment" />
-              <strong>{i18nT('desktop.bots.dropFilesToAttach')}</strong>
+              <strong>{t('desktop.bots.dropFilesToAttach')}</strong>
             </div>
           </div>
         </Show>
@@ -1416,12 +1409,11 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
               initialAnnotations={isDraft ? stagedAnnotations()[target.attachment.id] : undefined}
               onSaveDraftAnnotations={(attId, items) => {
                 saveDraftAnnotations(attId, items);
-                if (items.length)
-                  showNotice(i18nT('desktop.bots.savedAnnotationMarks', { count: items.length }));
+                if (items.length) showNotice(t('desktop.bots.savedAnnotationMarks', { count: items.length }));
               }}
               onQuoteAnnotatedAttachment={(annotatedMeta) => {
                 setStagedAttachments((list) => [...list, annotatedMeta]);
-                showNotice(i18nT('desktop.bots.annotatedCopyAttachedToComposer'));
+                showNotice(t('desktop.bots.annotatedCopyAttachedToComposer'));
                 queueMicrotask(() => input?.focus());
               }}
               onClose={() => setPreviewTarget(undefined)}
@@ -1455,8 +1447,11 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
               queueMicrotask(() => input?.focus());
               showNotice(
                 result.revertedFileCount > 0
-                  ? i18nT('desktop.bots.rewoundMessageSAndReverted', { removedMessageCount: result.removedMessageCount, revertedFileCount: result.revertedFileCount })
-                  : i18nT('desktop.bots.rewoundMessageS', { removedMessageCount: result.removedMessageCount }),
+                  ? t('desktop.bots.rewoundMessageSAndReverted', {
+                      removedMessageCount: result.removedMessageCount,
+                      revertedFileCount: result.revertedFileCount,
+                    })
+                  : t('desktop.bots.rewoundMessageS', { removedMessageCount: result.removedMessageCount }),
               );
             }}
           />
@@ -1464,7 +1459,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
       </Show>
 
       <Show when={editing()}>
-        <Modal title={t('configure')} onClose={() => setEditing(false)}>
+        <Modal title={t('desktop.base.configure')} onClose={() => setEditing(false)}>
           <BotEditor
             bot={props.bot}
             onSave={() => {
@@ -1477,21 +1472,19 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
 
       <Show when={archiveConfirm()}>
         <Modal
-          title={props.bot.archived ? i18nT('desktop.bots.restoreBot') : i18nT('desktop.bots.archiveBot')}
+          title={props.bot.archived ? t('desktop.bots.restoreBot') : t('desktop.bots.archiveBot')}
           onClose={() => setArchiveConfirm(false)}
         >
           <div class="live-stack">
             <p>
-              {props.bot.archived
-                ? i18nT('desktop.bots.restoreThisBotToActive')
-                : i18nT('desktop.bots.archiveThisBotAndStop')}
+              {props.bot.archived ? t('desktop.bots.restoreThisBotToActive') : t('desktop.bots.archiveThisBotAndStop')}
             </p>
             <div class="dialog-footer-actions">
-              <Action onClick={() => setArchiveConfirm(false)}>{t('cancel')}</Action>
+              <Action onClick={() => setArchiveConfirm(false)}>{t('desktop.base.cancel')}</Action>
               <CommandButton
                 primary
                 action={props.bot.archived ? 'bots.restore' : 'bots.archive'}
-                label={props.bot.archived ? i18nT('desktop.bots.restoreBot') : i18nT('desktop.bots.archiveBot')}
+                label={props.bot.archived ? t('desktop.bots.restoreBot') : t('desktop.bots.archiveBot')}
                 input={() => ({ id: props.bot.id, expectedVersion: props.bot.version })}
                 onSuccess={() => {
                   setArchiveConfirm(false);

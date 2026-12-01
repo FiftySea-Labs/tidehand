@@ -50,7 +50,7 @@ export function WorkspaceFilesPanel(props: {
   sessionId?: string;
   archived?: boolean;
 }) {
-  const { t, i18nT } = usePreferences();
+  const { t } = usePreferences();
   const remote = useRemoteContext();
   const [query, setQuery] = createSignal('');
   const [debouncedQuery, setDebouncedQuery] = createSignal('');
@@ -154,9 +154,9 @@ export function WorkspaceFilesPanel(props: {
   return (
     <section class="detail-section workspace-files-panel">
       <div class="inspector-section-head">
-        <h3>{i18nT('desktop.bots.workspaceFiles')}</h3>
+        <h3>{t('desktop.bots.workspaceFiles')}</h3>
         <button type="button" class="text-link" onClick={() => tree.refresh()}>
-          {i18nT('common.action.refresh')}
+          {t('common.action.refresh')}
         </button>
       </div>
       <div class="search-field compact-search">
@@ -164,8 +164,8 @@ export function WorkspaceFilesPanel(props: {
         <input
           type="search"
           value={query()}
-          placeholder={i18nT('desktop.bots.filterFiles')}
-          aria-label={i18nT('desktop.bots.filterWorkspaceFiles')}
+          placeholder={t('desktop.bots.filterFiles')}
+          aria-label={t('desktop.bots.filterWorkspaceFiles')}
           onInput={(e) => setQuery(e.currentTarget.value)}
         />
       </div>
@@ -175,7 +175,7 @@ export function WorkspaceFilesPanel(props: {
         when={(tree.data()?.items.length ?? 0) > 0}
         fallback={
           <Show when={!tree.loading()}>
-            <Empty icon="folder" compact label={i18nT('desktop.bots.noFilesInWorkspace')} />
+            <Empty icon="folder" compact label={t('desktop.bots.noFilesInWorkspace')} />
           </Show>
         }
       >
@@ -206,17 +206,17 @@ export function WorkspaceFilesPanel(props: {
       <Show when={props.workspacePath && !worktrees.error()}>
         <div class="worktree-strip">
           <div class="inspector-section-head">
-            <h3>{i18nT('desktop.bots.gitWorktrees')}</h3>
+            <h3>{t('desktop.bots.gitWorktrees')}</h3>
             <Show when={!props.archived}>
               <button type="button" class="text-link" disabled={wtBusy()} onClick={() => void createWorktree()}>
-                {wtBusy() ? i18nT('desktop.bots.working') : i18nT('common.action.new')}
+                {wtBusy() ? t('desktop.bots.working') : t('common.action.new')}
               </button>
             </Show>
           </div>
           <ErrorNotice error={wtError()} showCode={false} />
           <Show
             when={(worktrees.data()?.length ?? 0) > 0}
-            fallback={<p class="muted worktree-empty">{i18nT('desktop.bots.noActiveSessionWorktrees')}</p>}
+            fallback={<p class="muted worktree-empty">{t('desktop.bots.noActiveSessionWorktrees')}</p>}
           >
             <ul class="worktree-list">
               <For each={worktrees.data() ?? []}>
@@ -234,7 +234,7 @@ export function WorkspaceFilesPanel(props: {
                       disabled={wtBusy()}
                       onClick={() => void removeWorktree(item)}
                     >
-                      {i18nT('common.action.remove')}
+                      {t('common.action.remove')}
                     </button>
                   </li>
                 )}
@@ -249,11 +249,11 @@ export function WorkspaceFilesPanel(props: {
           <Modal title={file.displayPath} onClose={() => setOpened(undefined)}>
             <div class="workspace-editor-meta">
               <span class="status-chip">
-                {file.writable && !props.archived ? i18nT('desktop.bots.editable') : i18nT('common.state.readOnly')}
+                {file.writable && !props.archived ? t('desktop.bots.editable') : t('common.state.readOnly')}
               </span>
               <span class="muted">{formatFileSize(file.bytes)}</span>
               <Show when={savedFlag()}>
-                <span class="status-chip passed">{i18nT('desktop.bots.saved')}</span>
+                <span class="status-chip passed">{t('desktop.bots.saved')}</span>
               </Show>
             </div>
             <ErrorNotice error={saveAction.error()} showCode={false} />
@@ -269,10 +269,10 @@ export function WorkspaceFilesPanel(props: {
               }}
             />
             <div class="dialog-footer-actions">
-              <Action onClick={() => setOpened(undefined)}>{t('close')}</Action>
+              <Action onClick={() => setOpened(undefined)}>{t('desktop.base.close')}</Action>
               <Show when={file.writable && !props.archived}>
                 <Action primary disabled={saveAction.pending() || draft() === file.text} onClick={saveOpenedFile}>
-                  {saveAction.pending() ? i18nT('desktop.bots.saving') : t('save')}
+                  {saveAction.pending() ? t('desktop.bots.saving') : t('desktop.base.save')}
                 </Action>
               </Show>
             </div>

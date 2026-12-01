@@ -14,7 +14,7 @@ type SessionScopeItem = { key: string; label: string };
  * approval inspection without opening the right-hand Inspector.
  */
 export function PermissionPolicyPill(props: { bot: Bot; sessionId?: string; disabled?: boolean }) {
-  const { t, i18nT } = usePreferences();
+  const { t } = usePreferences();
   const remote = useRemoteContext();
   const [open, setOpen] = createSignal(false);
   const [confirmTrusted, setConfirmTrusted] = createSignal(false);
@@ -48,11 +48,11 @@ export function PermissionPolicyPill(props: { bot: Bot; sessionId?: string; disa
   const shortLabel = () => {
     switch (currentPolicy()) {
       case 'ask':
-        return i18nT('desktop.bots.ask');
+        return t('desktop.bots.ask');
       case 'trusted':
-        return i18nT('desktop.bots.trusted');
+        return t('desktop.bots.trusted');
       default:
-        return i18nT('desktop.bots.workspace');
+        return t('desktop.bots.workspace');
     }
   };
 
@@ -80,9 +80,7 @@ export function PermissionPolicyPill(props: { bot: Bot; sessionId?: string; disa
     if (next === 'trusted') {
       if (remote.isRemote()) {
         setOpen(false);
-        remote.notifyRemoteReadOnly(
-          i18nT('desktop.bots.trustedPermissionModeCanOnly'),
-        );
+        remote.notifyRemoteReadOnly(t('desktop.bots.trustedPermissionModeCanOnly'));
         return;
       }
       setOpen(false);
@@ -104,9 +102,9 @@ export function PermissionPolicyPill(props: { bot: Bot; sessionId?: string; disa
   }
 
   const options: Array<{ value: ExecutorPermissionPolicy; label: () => string }> = [
-    { value: 'ask', label: () => i18nT('desktop.bots.ask') },
-    { value: 'workspace_auto', label: () => i18nT('desktop.bots.workspaceAuto') },
-    { value: 'trusted', label: () => i18nT('desktop.bots.trusted') },
+    { value: 'ask', label: () => t('desktop.bots.ask') },
+    { value: 'workspace_auto', label: () => t('desktop.bots.workspaceAuto') },
+    { value: 'trusted', label: () => t('desktop.bots.trusted') },
   ];
 
   return (
@@ -118,7 +116,7 @@ export function PermissionPolicyPill(props: { bot: Bot; sessionId?: string; disa
           disabled={props.disabled || action.pending()}
           aria-expanded={open() ? 'true' : 'false'}
           aria-haspopup="menu"
-          title={i18nT('desktop.bots.permissionPolicy')}
+          title={t('desktop.bots.permissionPolicy')}
           onClick={() => setOpen((v) => !v)}
         >
           <Icon name="shield" />
@@ -147,11 +145,9 @@ export function PermissionPolicyPill(props: { bot: Bot; sessionId?: string; disa
             <Show when={scopeList().length > 0 && props.sessionId}>
               <div class="composer-policy-divider" />
               <div class="composer-policy-session-row">
-                <span class="muted">
-                  {i18nT('desktop.bots.sessionGrants', { count: scopeList().length })}
-                </span>
+                <span class="muted">{t('desktop.bots.sessionGrants', { count: scopeList().length })}</span>
                 <button type="button" class="text-link" disabled={action.pending()} onClick={clearSessionApprovals}>
-                  {i18nT('common.action.clear')}
+                  {t('common.action.clear')}
                 </button>
               </div>
             </Show>
@@ -160,13 +156,11 @@ export function PermissionPolicyPill(props: { bot: Bot; sessionId?: string; disa
       </div>
 
       <Show when={confirmTrusted()}>
-        <Modal title={i18nT('desktop.bots.enableTrustedPolicy')} onClose={() => setConfirmTrusted(false)}>
+        <Modal title={t('desktop.bots.enableTrustedPolicy')} onClose={() => setConfirmTrusted(false)}>
           <div class="live-stack">
-            <p>
-              {i18nT('desktop.bots.trustedModeAllowsThisBot')}
-            </p>
+            <p>{t('desktop.bots.trustedModeAllowsThisBot')}</p>
             <div class="dialog-footer-actions">
-              <Action onClick={() => setConfirmTrusted(false)}>{t('cancel')}</Action>
+              <Action onClick={() => setConfirmTrusted(false)}>{t('desktop.base.cancel')}</Action>
               <Action
                 primary
                 onClick={() => {
@@ -174,7 +168,7 @@ export function PermissionPolicyPill(props: { bot: Bot; sessionId?: string; disa
                   commitPolicy('trusted');
                 }}
               >
-                {i18nT('desktop.bots.enableTrusted')}
+                {t('desktop.bots.enableTrusted')}
               </Action>
             </div>
           </div>

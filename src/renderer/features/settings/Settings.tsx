@@ -23,12 +23,12 @@ const LANGUAGE_OPTIONS = [
   { value: 'zh-CN' as Language, labelKey: 'common.language.zhCN' as const },
 ] as const;
 const setup = {
-  models: { title: 'addConnection', empty: 'noConnections', icon: 'link' },
-  routes: { title: 'newRoute', empty: 'noRoutes', icon: 'layers' },
-  skills: { title: 'addSkill', empty: 'noSkills', icon: 'sparkles' },
-  mcp: { title: 'addServer', empty: 'noServers', icon: 'plug' },
-  channels: { title: 'addChannel', empty: 'noChannels', icon: 'chat' },
-  permissions: { title: 'addFolder', empty: 'noFolders', icon: 'folder' },
+  models: { title: 'desktop.base.addConnection', empty: 'desktop.base.noConnections', icon: 'link' },
+  routes: { title: 'desktop.base.newRoute', empty: 'desktop.base.noRoutes', icon: 'layers' },
+  skills: { title: 'desktop.base.addSkill', empty: 'desktop.base.noSkills', icon: 'sparkles' },
+  mcp: { title: 'desktop.base.addServer', empty: 'desktop.base.noServers', icon: 'plug' },
+  channels: { title: 'desktop.base.addChannel', empty: 'desktop.base.noChannels', icon: 'chat' },
+  permissions: { title: 'desktop.base.addFolder', empty: 'desktop.base.noFolders', icon: 'folder' },
 } as const;
 
 export function Settings(props: {
@@ -42,9 +42,9 @@ export function Settings(props: {
 
   return (
     <section class="page settings-page">
-      <PageHead title={t('settings')} />
+      <PageHead title={t('desktop.base.settings')} />
       <div class="settings-layout">
-        <nav class="settings-nav" aria-label={t('settings')}>
+        <nav class="settings-nav" aria-label={t('desktop.base.settings')}>
           <For each={settingsItems}>
             {(item) => (
               <a
@@ -55,7 +55,7 @@ export function Settings(props: {
                 }
               >
                 <Icon name={item.icon} />
-                <span>{t(item.key)}</span>
+                <span>{t(`desktop.base.${item.key}`)}</span>
               </a>
             )}
           </For>
@@ -85,15 +85,15 @@ export function Settings(props: {
                 fallback={
                   <>
                     <div class="model-settings-bar">
-                      <nav class="model-settings-tabs" aria-label={t('models')}>
+                      <nav class="model-settings-tabs" aria-label={t('desktop.base.models')}>
                         <a href={href('settings/models')} aria-current={props.page === 'models' ? 'page' : undefined}>
-                          {t('providers')}
+                          {t('desktop.base.providers')}
                         </a>
                         <a
                           href={href('settings/models/routes')}
                           aria-current={props.page === 'routes' ? 'page' : undefined}
                         >
-                          {t('routes')}
+                          {t('desktop.base.routes')}
                         </a>
                       </nav>
                     </div>
@@ -152,16 +152,16 @@ export function Settings(props: {
 }
 
 function GeneralSettings() {
-  const { t, i18nT, language, setLanguage } = usePreferences();
+  const { t, language, setLanguage } = usePreferences();
   return (
     <>
-      <h2>{t('general')}</h2>
+      <h2>{t('desktop.base.general')}</h2>
       <div class="settings-rows">
         <div class="setting-row">
-          <span>{t('language')}</span>
+          <span>{t('desktop.base.language')}</span>
           <ChoiceGroup
-            label={t('language')}
-            items={LANGUAGE_OPTIONS.map((item) => ({ value: item.value, label: i18nT(item.labelKey) }))}
+            label={t('desktop.base.language')}
+            items={LANGUAGE_OPTIONS.map((item) => ({ value: item.value, label: t(item.labelKey) }))}
             value={language()}
             onChange={setLanguage}
           />
@@ -175,9 +175,9 @@ function NotificationSettings() {
   const { t } = usePreferences();
   return (
     <>
-      <h2>{t('notifications')}</h2>
+      <h2>{t('desktop.base.notifications')}</h2>
       <div class="settings-rows">
-        <For each={['desktopNotifications', 'resultPreviews'] as const}>
+        <For each={['desktop.base.desktopNotifications', 'desktop.base.resultPreviews'] as const}>
           {(item) => (
             <div class="setting-row">
               <span>{t(item)}</span>
@@ -186,7 +186,7 @@ function NotificationSettings() {
           )}
         </For>
       </div>
-      <p class="muted">{t('unavailable')}</p>
+      <p class="muted">{t('desktop.base.unavailable')}</p>
     </>
   );
 }
@@ -198,25 +198,25 @@ function SetupSettings(props: { kind: SetupKind }) {
   return (
     <>
       <header class="settings-section-head">
-        <h2>{t(props.kind)}</h2>
+        <h2>{t(`desktop.base.${props.kind}`)}</h2>
         <Action icon="plus" onClick={() => setOpened(true)}>
           {t(data().title)}
         </Action>
       </header>
       <Show when={props.kind === 'permissions'}>
         <div class="settings-rows">
-          <h3>{t('localData')}</h3>
-          <KeyValues items={[[t('dataLocation'), '~/Library/Application Support/TideHand']]} />
-          <h3>{t('authorizedFolders')}</h3>
+          <h3>{t('desktop.base.localData')}</h3>
+          <KeyValues items={[[t('desktop.base.dataLocation'), '~/Library/Application Support/TideHand']]} />
+          <h3>{t('desktop.base.authorizedFolders')}</h3>
         </div>
       </Show>
       <Empty icon={data().icon} compact label={t(data().empty)} />
       <Show when={props.kind === 'models'}>
         <div class="settings-rows">
           <div class="setting-row">
-            <span>{t('defaultModel')}</span>
+            <span>{t('desktop.base.defaultModel')}</span>
             <button type="button" class="action" disabled>
-              {t('noModel')}
+              {t('desktop.base.noModel')}
               <Icon name="down" />
             </button>
           </div>

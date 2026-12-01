@@ -22,7 +22,7 @@ export function ContextGauge(props: {
   busy?: boolean;
   onNewConversation: () => void;
 }) {
-  const { i18nT } = usePreferences();
+  const { t } = usePreferences();
   let wrapRef: HTMLDivElement | undefined;
   const [open, setOpen] = createSignal(false);
   const compactAction = createHostAction();
@@ -96,11 +96,11 @@ export function ContextGauge(props: {
         class={`context-gauge-trigger tone-${tone()}`}
         aria-expanded={open() ? 'true' : 'false'}
         aria-haspopup="dialog"
-        aria-label={i18nT('desktop.bots.contextUsage', { p0: percent() })}
+        aria-label={t('desktop.bots.contextUsage', { p0: percent() })}
         title={
           context.data()
-            ? `${i18nT('desktop.bots.context')}: ${formatCompactTokens(context.data()!.usedTokens)} / ${formatCompactTokens(context.data()!.windowTokens)} (${percent()}%)`
-            : i18nT('desktop.bots.contextUsage2')
+            ? `${t('desktop.bots.context')}: ${formatCompactTokens(context.data()!.usedTokens)} / ${formatCompactTokens(context.data()!.windowTokens)} (${percent()}%)`
+            : t('desktop.bots.contextUsage2')
         }
         onClick={() => setOpen((v) => !v)}
       >
@@ -122,8 +122,8 @@ export function ContextGauge(props: {
       </button>
 
       <Show when={open()}>
-        <div role="dialog" aria-label={i18nT('desktop.bots.contextWindow')} class="action-popover context-popover">
-          <Show when={context.data()} fallback={<p class="muted">{i18nT('desktop.bots.calculatingContext')}</p>}>
+        <div role="dialog" aria-label={t('desktop.bots.contextWindow')} class="action-popover context-popover">
+          <Show when={context.data()} fallback={<p class="muted">{t('desktop.bots.calculatingContext')}</p>}>
             {(info) => {
               const total = () => Math.max(1, info().windowTokens);
               const cat = () => info().categories;
@@ -131,13 +131,13 @@ export function ContextGauge(props: {
               return (
                 <div class="context-popover-body">
                   <div class="context-popover-head">
-                    <strong>{i18nT('desktop.bots.contextWindow')}</strong>
+                    <strong>{t('desktop.bots.contextWindow')}</strong>
                     <span class={`context-pct tone-${tone()}`}>{percent()}%</span>
                   </div>
                   <p class="muted context-tokens-line">
                     {formatCompactTokens(info().usedTokens)} / {formatCompactTokens(info().windowTokens)}
                     {' · '}
-                    {info().estimated ? i18nT('desktop.bots.estimated') : i18nT('desktop.bots.reported')}
+                    {info().estimated ? t('desktop.bots.estimated') : t('desktop.bots.reported')}
                   </p>
                   <div class="context-bar" aria-hidden="true">
                     <span class="ctx-seg ctx-system" style={{ width: segPct(cat().system) }} />
@@ -149,28 +149,28 @@ export function ContextGauge(props: {
                     <div>
                       <dt>
                         <i class="ctx-dot ctx-system" />
-                        {i18nT('desktop.bots.systemRules')}
+                        {t('desktop.bots.systemRules')}
                       </dt>
                       <dd>{formatCompactTokens(cat().system)}</dd>
                     </div>
                     <div>
                       <dt>
                         <i class="ctx-dot ctx-memory" />
-                        {i18nT('desktop.bots.memory')}
+                        {t('desktop.bots.memory')}
                       </dt>
                       <dd>{formatCompactTokens(cat().memory)}</dd>
                     </div>
                     <div>
                       <dt>
                         <i class="ctx-dot ctx-tools" />
-                        {i18nT('desktop.bots.toolsSkills')}
+                        {t('desktop.bots.toolsSkills')}
                       </dt>
                       <dd>{formatCompactTokens(cat().tools + cat().skills)}</dd>
                     </div>
                     <div>
                       <dt>
                         <i class="ctx-dot ctx-messages" />
-                        {i18nT('desktop.bots.messages')}
+                        {t('desktop.bots.messages')}
                       </dt>
                       <dd>{formatCompactTokens(cat().messages)}</dd>
                     </div>
@@ -178,7 +178,7 @@ export function ContextGauge(props: {
                   <Show when={info().lastCompaction}>
                     {(last) => (
                       <p class="muted context-compaction-note">
-                        {i18nT('desktop.bots.lastCompacted')} {formatCompactTokens(last().beforeTokens)} →{' '}
+                        {t('desktop.bots.lastCompacted')} {formatCompactTokens(last().beforeTokens)} →{' '}
                         {formatCompactTokens(last().afterTokens)}
                       </p>
                     )}
@@ -186,7 +186,7 @@ export function ContextGauge(props: {
                   <Show when={compactedNote()}>
                     {(note) => (
                       <p class="context-compaction-ok">
-                        {i18nT('desktop.bots.compacted')} {note()}
+                        {t('desktop.bots.compacted')} {note()}
                       </p>
                     )}
                   </Show>
@@ -202,7 +202,7 @@ export function ContextGauge(props: {
                       }
                       onClick={compact}
                     >
-                      {compactAction.pending() ? i18nT('desktop.bots.compacting') : i18nT('desktop.bots.compact')}
+                      {compactAction.pending() ? t('desktop.bots.compacting') : t('desktop.bots.compact')}
                     </Action>
                     <Action
                       disabled={props.disabled}
@@ -211,7 +211,7 @@ export function ContextGauge(props: {
                         props.onNewConversation();
                       }}
                     >
-                      {i18nT('desktop.bots.newChat')}
+                      {t('desktop.bots.newChat')}
                     </Action>
                   </div>
                 </div>

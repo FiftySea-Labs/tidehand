@@ -17,7 +17,7 @@ type Target = 'bot' | 'flow' | Bot | { modelRole: 'subagent' | 'auxiliary'; slot
  * subagents, and the ordered three-slot auxiliary chain.
  */
 export function ModelDefaults(props: { directory?: ModelDirectory; botId?: string }) {
-  const { t, i18nT } = usePreferences();
+  const { t } = usePreferences();
   const remote = useRemoteContext();
   const bots = createHostQuery<Bot[]>('bots.list');
   const handoffPolicy = createHostQuery<{ policy: CrossProviderHandoffPolicy }>(
@@ -37,11 +37,15 @@ export function ModelDefaults(props: { directory?: ModelDirectory; botId?: strin
   }
 
   const defaultLabel = (scope: 'bot' | 'flow') =>
-    scope === 'bot' ? i18nT('desktop.settingsModels.defaultCompanionModel') : i18nT('desktop.settingsModels.defaultFlowModel');
+    scope === 'bot' ? t('desktop.settingsModels.defaultCompanionModel') : t('desktop.settingsModels.defaultFlowModel');
 
   const auxSlots = [0, 1, 2].map((slot) => ({ modelRole: 'auxiliary' as const, slot }));
   const auxLabel = (slot: number) =>
-    [i18nT('desktop.settingsModels.preferred'), i18nT('desktop.settingsModels.firstBackup'), i18nT('desktop.settingsModels.secondBackup')][slot];
+    [
+      t('desktop.settingsModels.preferred'),
+      t('desktop.settingsModels.firstBackup'),
+      t('desktop.settingsModels.secondBackup'),
+    ][slot];
 
   const orderedBots = () =>
     (bots.data() ?? [])
@@ -64,7 +68,7 @@ export function ModelDefaults(props: { directory?: ModelDirectory; botId?: strin
     <>
       <RemoteLockBox>
         <section class="model-defaults">
-          <h3>{i18nT('desktop.settingsModels.defaultModels')}</h3>
+          <h3>{t('desktop.settingsModels.defaultModels')}</h3>
           <div class="settings-rows compact-rows">
             <For each={['flow', 'bot'] as const}>
               {(scope) => {
@@ -76,7 +80,7 @@ export function ModelDefaults(props: { directory?: ModelDirectory; botId?: strin
                     <div class="setting-label">
                       <span>{defaultLabel(scope)}</span>
                       <Show when={inherited()}>
-                        <small class="muted">{i18nT('desktop.settingsModels.inheritsFlowDefault')}</small>
+                        <small class="muted">{t('desktop.settingsModels.inheritsFlowDefault')}</small>
                       </Show>
                     </div>
                     <button
@@ -84,7 +88,7 @@ export function ModelDefaults(props: { directory?: ModelDirectory; botId?: strin
                       class={['model-value-button', { 'is-placeholder': !label() }]}
                       onClick={() => setTarget(scope)}
                     >
-                      <span>{label() || t('noModel')}</span>
+                      <span>{label() || t('desktop.base.noModel')}</span>
                       <Icon name="down" />
                     </button>
                   </div>
@@ -93,23 +97,21 @@ export function ModelDefaults(props: { directory?: ModelDirectory; botId?: strin
             </For>
             <div class="setting-row">
               <div class="setting-label">
-                <span>{i18nT('desktop.settingsModels.crossProviderHandoff')}</span>
+                <span>{t('desktop.settingsModels.crossProviderHandoff')}</span>
               </div>
               <select
                 class="setting-select"
-                aria-label={i18nT('desktop.settingsModels.crossProviderHandoffPolicy')}
+                aria-label={t('desktop.settingsModels.crossProviderHandoffPolicy')}
                 value={handoffPolicy.data()?.policy ?? 'ask_on_cross_provider'}
                 disabled={handoffAction.pending()}
                 onChange={(e) => updateHandoffPolicy(e.currentTarget.value as CrossProviderHandoffPolicy)}
               >
-                <option value="ask_on_cross_provider">
-                  {i18nT('desktop.settingsModels.askOnlyOnAutomaticCross')}
-                </option>
+                <option value="ask_on_cross_provider">{t('desktop.settingsModels.askOnlyOnAutomaticCross')}</option>
                 <option value="trust_configured_routes">
-                  {i18nT('desktop.settingsModels.trustConfiguredRoutesAutomatically')}
+                  {t('desktop.settingsModels.trustConfiguredRoutesAutomatically')}
                 </option>
                 <option value="strict_always_ask">
-                  {i18nT('desktop.settingsModels.alwaysAskWhenSwitchingConnections')}
+                  {t('desktop.settingsModels.alwaysAskWhenSwitchingConnections')}
                 </option>
               </select>
             </div>
@@ -119,7 +121,7 @@ export function ModelDefaults(props: { directory?: ModelDirectory; botId?: strin
 
       <Show when={orderedBots().length > 0 || bots.error()}>
         <section class="model-defaults">
-          <h3>{i18nT('desktop.settingsModels.companionModels')}</h3>
+          <h3>{t('desktop.settingsModels.companionModels')}</h3>
           <ErrorNotice error={bots.error()} onRetry={bots.refresh} />
           <ErrorNotice error={resetAction.error()} />
           <div class="settings-rows compact-rows">
@@ -141,7 +143,7 @@ export function ModelDefaults(props: { directory?: ModelDirectory; botId?: strin
                             disabled={resetAction.pending()}
                             onClick={() => resetBotOverride(bot)}
                           >
-                            {i18nT('desktop.settingsGeneral.reset')}
+                            {t('desktop.settingsGeneral.reset')}
                           </button>
                         </div>
                       </Show>
@@ -150,7 +152,7 @@ export function ModelDefaults(props: { directory?: ModelDirectory; botId?: strin
                         class={['model-value-button', { 'is-placeholder': !label() }]}
                         onClick={() => setTarget(bot)}
                       >
-                        <span>{label() || t('inheritDefault')}</span>
+                        <span>{label() || t('desktop.base.inheritDefault')}</span>
                         <Icon name="down" />
                       </button>
                     </div>
@@ -163,14 +165,12 @@ export function ModelDefaults(props: { directory?: ModelDirectory; botId?: strin
       </Show>
 
       <section class="model-defaults">
-        <h3>{i18nT('desktop.settingsModels.subagentAndAuxiliaryModels')}</h3>
+        <h3>{t('desktop.settingsModels.subagentAndAuxiliaryModels')}</h3>
         <div class="settings-rows compact-rows">
           <div class="setting-row">
             <div class="setting-label">
-              <span>{i18nT('desktop.settingsModels.subagent')}</span>
-              <small class="muted">
-                {i18nT('desktop.settingsModels.usedForChildRunsOn')}
-              </small>
+              <span>{t('desktop.settingsModels.subagent')}</span>
+              <small class="muted">{t('desktop.settingsModels.usedForChildRunsOn')}</small>
             </div>
             <button
               type="button"
@@ -179,7 +179,7 @@ export function ModelDefaults(props: { directory?: ModelDirectory; botId?: strin
             >
               <span>
                 {modelLabel(props.directory, props.directory?.roleDefaults?.subagent ?? undefined) ||
-                  i18nT('desktop.settingsModels.followTheOriginalModel')}
+                  t('desktop.settingsModels.followTheOriginalModel')}
               </span>
               <Icon name="down" />
             </button>
@@ -187,10 +187,8 @@ export function ModelDefaults(props: { directory?: ModelDirectory; botId?: strin
 
           <div class="setting-row auxiliary-chain-row">
             <div class="setting-label">
-              <span>{i18nT('desktop.settingsModels.auxiliaryModels')}</span>
-              <small class="muted">
-                {i18nT('desktop.settingsModels.orderedFallbackSlotsForBackground')}
-              </small>
+              <span>{t('desktop.settingsModels.auxiliaryModels')}</span>
+              <small class="muted">{t('desktop.settingsModels.orderedFallbackSlotsForBackground')}</small>
             </div>
             <div class="auxiliary-slots">
               <For each={auxSlots}>
@@ -205,7 +203,7 @@ export function ModelDefaults(props: { directory?: ModelDirectory; botId?: strin
                         class={['model-value-button', { 'is-placeholder': !label() }]}
                         onClick={() => setTarget(item)}
                       >
-                        <span>{label() || i18nT('desktop.settingsModels.followTheOriginalModel')}</span>
+                        <span>{label() || t('desktop.settingsModels.followTheOriginalModel')}</span>
                         <Icon name="down" />
                       </button>
                     </div>
@@ -225,8 +223,8 @@ export function ModelDefaults(props: { directory?: ModelDirectory; botId?: strin
                 ? defaultLabel(item)
                 : 'modelRole' in item
                   ? item.modelRole === 'subagent'
-                    ? i18nT('desktop.settingsModels.subagent')
-                    : `${i18nT('desktop.settingsModels.auxiliary')} · ${auxLabel(item.slot ?? 0)}`
+                    ? t('desktop.settingsModels.subagent')
+                    : `${t('desktop.settingsModels.auxiliary')} · ${auxLabel(item.slot ?? 0)}`
                   : item.name
             }
             target={item}
@@ -240,7 +238,7 @@ export function ModelDefaults(props: { directory?: ModelDirectory; botId?: strin
 }
 
 function SelectionEditor(props: { title: string; target: Target; directory?: ModelDirectory; onClose: () => void }) {
-  const { t, i18nT } = usePreferences();
+  const { t } = usePreferences();
   const role = typeof props.target === 'object' && 'modelRole' in props.target ? props.target : undefined;
   const roleVersion = props.directory?.roleDefaults?.version ?? 0;
   const initial =
@@ -285,20 +283,20 @@ function SelectionEditor(props: { title: string; target: Target; directory?: Mod
       <LiveForm onSubmit={save} onSuccess={props.onClose}>
         <Show when={props.target === 'bot'}>
           <SwitchField
-            label={i18nT('desktop.settingsModels.useTheDefaultFlowModel')}
+            label={t('desktop.settingsModels.useTheDefaultFlowModel')}
             checked={inheritFlow()}
             onChange={setInheritFlow}
           />
         </Show>
         <Show when={!inheritFlow()}>
           <ModelPicker
-            label={t('model')}
+            label={t('desktop.base.model')}
             emptyLabel={
               role
-                ? i18nT('desktop.settingsModels.followTheOriginalModel')
+                ? t('desktop.settingsModels.followTheOriginalModel')
                 : typeof props.target === 'object'
-                  ? t('inheritDefault')
-                  : t('noModel')
+                  ? t('desktop.base.inheritDefault')
+                  : t('desktop.base.noModel')
             }
             requireTools={role?.modelRole === 'auxiliary'}
             selection={selection()}
@@ -308,8 +306,8 @@ function SelectionEditor(props: { title: string; target: Target; directory?: Mod
           <Show when={role}>
             <p class="muted">
               {role?.modelRole === 'subagent'
-                ? i18nT('desktop.settingsModels.appliesToTidehandChildRuns')
-                : i18nT('desktop.settingsModels.usedForMemoryReviewsOn')}
+                ? t('desktop.settingsModels.appliesToTidehandChildRuns')
+                : t('desktop.settingsModels.usedForMemoryReviewsOn')}
             </p>
           </Show>
         </Show>

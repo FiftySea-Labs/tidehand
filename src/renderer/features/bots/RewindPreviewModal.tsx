@@ -16,7 +16,7 @@ export function RewindPreviewModal(props: {
   onClose: () => void;
   onCompleted: (result: RewindCommitResult) => void;
 }) {
-  const { t, tr, i18nT } = usePreferences();
+  const { t } = usePreferences();
   const preview = createHostQuery<RewindPreview>('conversations.rewindPreview', () => ({
     botId: props.botId,
     sessionId: props.sessionId,
@@ -51,7 +51,7 @@ export function RewindPreviewModal(props: {
   }
 
   return (
-    <Modal title={i18nT('desktop.bots.rewindConversation')} onClose={props.onClose}>
+    <Modal title={t('desktop.bots.rewindConversation')} onClose={props.onClose}>
       <div class="live-stack rewind-modal">
         <Loading active={preview.loading()} />
         <ErrorNotice error={preview.error() ?? commit.error()} onRetry={preview.refresh} />
@@ -60,7 +60,7 @@ export function RewindPreviewModal(props: {
           {(data) => (
             <>
               <p class="rewind-summary">
-                {i18nT('desktop.bots.rewindSummary', {
+                {t('desktop.bots.rewindSummary', {
                   count: data().removedMessageCount,
                   turns: data().removedUserTurns,
                 })}
@@ -68,9 +68,7 @@ export function RewindPreviewModal(props: {
 
               <Show when={data().filesToRevert.length > 0}>
                 <div class="rewind-section">
-                  <strong>
-                    {i18nT('desktop.bots.workspaceFiles3', { count: data().filesToRevert.length })}
-                  </strong>
+                  <strong>{t('desktop.bots.workspaceFiles3', { count: data().filesToRevert.length })}</strong>
                   <ul class="rewind-file-list">
                     <For each={data().filesToRevert}>
                       {(file) => (
@@ -81,7 +79,7 @@ export function RewindPreviewModal(props: {
                           <span class="turn-file-path">{file.path}</span>
                           <Show when={file.conflict}>
                             <span class="turn-changes-badge is-warning" title={file.conflictReason}>
-                              {i18nT('desktop.bots.conflict')}
+                              {t('desktop.bots.conflict')}
                             </span>
                           </Show>
                         </li>
@@ -89,14 +87,12 @@ export function RewindPreviewModal(props: {
                     </For>
                   </ul>
                   <CheckField
-                    label={i18nT('desktop.bots.alsoRevertWorkspaceFileChanges')}
+                    label={t('desktop.bots.alsoRevertWorkspaceFileChanges')}
                     checked={restoreFiles()}
                     onChange={setRestoreFiles}
                   />
                   <Show when={data().hasConflicts && restoreFiles()}>
-                    <p class="rewind-warning">
-                      {i18nT('desktop.bots.someFilesWereModifiedOutside')}
-                    </p>
+                    <p class="rewind-warning">{t('desktop.bots.someFilesWereModifiedOutside')}</p>
                   </Show>
                 </div>
               </Show>
@@ -104,15 +100,18 @@ export function RewindPreviewModal(props: {
               <Show when={data().affectedMemoryIds.length > 0 || data().affectedCandidateIds.length > 0}>
                 <div class="rewind-section">
                   <p class="rewind-warning">
-                    {i18nT('desktop.bots.f17SourceSafetyActiveMemory', { count: data().affectedMemoryIds.length, count2: data().affectedCandidateIds.length })}
+                    {t('desktop.bots.f17SourceSafetyActiveMemory', {
+                      count: data().affectedMemoryIds.length,
+                      count2: data().affectedCandidateIds.length,
+                    })}
                   </p>
                 </div>
               </Show>
 
               <div class="dialog-footer-actions">
-                <Action onClick={props.onClose}>{t('cancel')}</Action>
+                <Action onClick={props.onClose}>{t('desktop.base.cancel')}</Action>
                 <Action primary disabled={commit.pending()} onClick={confirmRewind}>
-                  {i18nT('desktop.bots.confirmRewind')}
+                  {t('desktop.bots.confirmRewind')}
                 </Action>
               </div>
             </>

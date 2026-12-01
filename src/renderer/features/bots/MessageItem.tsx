@@ -51,7 +51,7 @@ export function MessageItem(props: {
   onInsertDraft?: (text: string) => void;
   onNotice?: (text: string) => void;
 }) {
-  const { t, language, i18nT } = usePreferences();
+  const { t, language } = usePreferences();
   const [copied, setCopied] = createSignal(false);
   const [editing, setEditing] = createSignal(false);
   const [editText, setEditText] = createSignal('');
@@ -101,7 +101,7 @@ export function MessageItem(props: {
             <Show when={durationLabel}>{(dur) => <span class="muted">{dur()}</span>}</Show>
           </div>
           <a class="delegation-result-link" href={href(`runs/${d.childRunId}`)}>
-            {i18nT('desktop.bots.details')}
+            {t('desktop.bots.details')}
           </a>
         </div>
         <Show when={summaryText}>
@@ -111,7 +111,7 @@ export function MessageItem(props: {
         </Show>
         <Show when={isLong}>
           <button type="button" class="delegation-result-toggle" onClick={() => setDelegationExpanded((v) => !v)}>
-            {delegationExpanded() ? i18nT('desktop.bots.showLess') : i18nT('desktop.bots.showMore')}
+            {delegationExpanded() ? t('desktop.bots.showLess') : t('desktop.bots.showMore')}
           </button>
         </Show>
       </div>
@@ -130,7 +130,7 @@ export function MessageItem(props: {
         >
           <Icon name="layers" />
           <span>
-            {comp?.auto ? i18nT('desktop.bots.autoCompactedContext') : i18nT('desktop.bots.contextCompacted2')}
+            {comp?.auto ? t('desktop.bots.autoCompactedContext') : t('desktop.bots.contextCompacted2')}
             <Show when={comp}>
               {(c) => ` · ${formatCompactTokens(c().beforeTokens)} → ${formatCompactTokens(c().afterTokens)}`}
             </Show>
@@ -157,9 +157,9 @@ export function MessageItem(props: {
           fallback={
             <>
               <div class="message-user">
-                <span class="sr-only">{t('user')}</span>
+                <span class="sr-only">{t('desktop.base.user')}</span>
                 <Show when={props.message.steered}>
-                  <span class="message-steered-tag">{i18nT('desktop.bots.steered')}</span>
+                  <span class="message-steered-tag">{t('desktop.bots.steered')}</span>
                 </Show>
                 <Show when={props.message.replyPreview}>
                   {(quote) => (
@@ -188,7 +188,7 @@ export function MessageItem(props: {
                 <button
                   type="button"
                   class="msg-action-btn"
-                  title={i18nT('common.action.copy')}
+                  title={t('common.action.copy')}
                   onClick={() => void copyMessage()}
                 >
                   <Icon name={copied() ? 'check' : 'copy'} />
@@ -196,7 +196,7 @@ export function MessageItem(props: {
                 <button
                   type="button"
                   class="msg-action-btn"
-                  title={i18nT('desktop.bots.reply')}
+                  title={t('desktop.bots.reply')}
                   onClick={() => props.onReply(props.message)}
                 >
                   <Icon name="chat" />
@@ -205,7 +205,7 @@ export function MessageItem(props: {
                   <button
                     type="button"
                     class="msg-action-btn"
-                    title={i18nT('desktop.bots.sideQuestionAboutThis')}
+                    title={t('desktop.bots.sideQuestionAboutThis')}
                     onClick={() => props.onSideQuestion?.(props.message.text.slice(0, 1200))}
                   >
                     <Icon name="help" />
@@ -215,7 +215,7 @@ export function MessageItem(props: {
                   <button
                     type="button"
                     class="msg-action-btn"
-                    title={i18nT('desktop.bots.forkFromHere')}
+                    title={t('desktop.bots.forkFromHere')}
                     onClick={() => props.onFork(props.message)}
                   >
                     <Icon name="layers" />
@@ -225,7 +225,7 @@ export function MessageItem(props: {
                   <button
                     type="button"
                     class="msg-action-btn"
-                    title={i18nT('desktop.bots.rewindToHere')}
+                    title={t('desktop.bots.rewindToHere')}
                     onClick={() => props.onRewind?.(props.message)}
                   >
                     <Icon name="history" />
@@ -236,9 +236,7 @@ export function MessageItem(props: {
                     type="button"
                     class="msg-action-btn"
                     title={
-                      props.isLastUser
-                        ? i18nT('desktop.bots.editAndResend')
-                        : i18nT('desktop.bots.editEarlierMessageResend')
+                      props.isLastUser ? t('desktop.bots.editAndResend') : t('desktop.bots.editEarlierMessageResend')
                     }
                     onClick={startEdit}
                   >
@@ -249,7 +247,7 @@ export function MessageItem(props: {
                   <button
                     type="button"
                     class="msg-action-btn danger"
-                    title={i18nT('desktop.bots.deleteMessage')}
+                    title={t('desktop.bots.deleteMessage')}
                     onClick={() => props.onDelete(props.message)}
                   >
                     <Icon name="trash" />
@@ -273,9 +271,9 @@ export function MessageItem(props: {
               }}
             />
             <div class="message-edit-actions">
-              <Action onClick={() => setEditing(false)}>{t('cancel')}</Action>
+              <Action onClick={() => setEditing(false)}>{t('desktop.base.cancel')}</Action>
               <Action primary disabled={!editText().trim()} onClick={submitEdit}>
-                {props.isLastUser ? i18nT('desktop.bots.saveResend') : i18nT('desktop.bots.truncateResend')}
+                {props.isLastUser ? t('desktop.bots.saveResend') : t('desktop.bots.truncateResend')}
               </Action>
             </div>
           </form>
@@ -374,7 +372,12 @@ export function MessageItem(props: {
           <AppliedActionList actions={props.controlActions ?? []} disabled={props.busy || props.archived} />
         </Show>
         <div class="message-actions message-actions-bot">
-          <button type="button" class="msg-action-btn" title={i18nT('common.action.copy')} onClick={() => void copyMessage()}>
+          <button
+            type="button"
+            class="msg-action-btn"
+            title={t('common.action.copy')}
+            onClick={() => void copyMessage()}
+          >
             <Icon name={copied() ? 'check' : 'copy'} />
           </button>
           <Show when={isSpeechTtsSupported() && props.message.text.trim()}>
@@ -383,8 +386,8 @@ export function MessageItem(props: {
               class="msg-action-btn"
               title={
                 useSpeakingMessageId()() === props.message.id
-                  ? i18nT('desktop.bots.stopReadingAloud')
-                  : i18nT('desktop.bots.readAloud')
+                  ? t('desktop.bots.stopReadingAloud')
+                  : t('desktop.bots.readAloud')
               }
               aria-pressed={useSpeakingMessageId()() === props.message.id ? 'true' : 'false'}
               onClick={() => toggleSpeakMessage(props.message.id, props.message.text)}
@@ -395,7 +398,7 @@ export function MessageItem(props: {
           <button
             type="button"
             class="msg-action-btn"
-            title={i18nT('desktop.bots.reply')}
+            title={t('desktop.bots.reply')}
             onClick={() => props.onReply(props.message)}
           >
             <Icon name="chat" />
@@ -404,7 +407,7 @@ export function MessageItem(props: {
             <button
               type="button"
               class="msg-action-btn"
-              title={i18nT('desktop.bots.sideQuestionAboutThis')}
+              title={t('desktop.bots.sideQuestionAboutThis')}
               onClick={() => props.onSideQuestion?.(props.message.text.slice(0, 1200))}
             >
               <Icon name="help" />
@@ -414,7 +417,7 @@ export function MessageItem(props: {
             <button
               type="button"
               class="msg-action-btn"
-              title={i18nT('desktop.bots.forkFromHere')}
+              title={t('desktop.bots.forkFromHere')}
               onClick={() => props.onFork(props.message)}
             >
               <Icon name="layers" />
@@ -424,7 +427,7 @@ export function MessageItem(props: {
             <button
               type="button"
               class="msg-action-btn"
-              title={i18nT('desktop.bots.retry')}
+              title={t('desktop.bots.retry')}
               onClick={() => props.onRetry(props.message.runId!)}
             >
               <Icon name="refresh" />
@@ -432,14 +435,14 @@ export function MessageItem(props: {
           </Show>
           <Show when={props.message.runId}>
             <a class="message-meta-link" href={href(`runs/${props.message.runId}`)}>
-              {t('runDetails')}
+              {t('desktop.base.runDetails')}
             </a>
           </Show>
           <Show when={!props.busy && !props.archived}>
             <button
               type="button"
               class="msg-action-btn danger"
-              title={i18nT('desktop.bots.deleteMessage')}
+              title={t('desktop.bots.deleteMessage')}
               onClick={() => props.onDelete(props.message)}
             >
               <Icon name="trash" />

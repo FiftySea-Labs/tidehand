@@ -18,7 +18,7 @@ export function GroupCreateForm(props: {
   onCreated: (groupChat: GroupChat) => void;
   onCancel?: () => void;
 }) {
-  const { t, i18nT } = usePreferences();
+  const { t } = usePreferences();
   const activeBots = createMemo(() => props.bots.filter((b) => !b.archived));
   const initialSelected = props.sourceBotId ? [props.sourceBotId] : [];
   const [selectedIds, setSelectedIds] = createSignal<string[]>(initialSelected);
@@ -112,20 +112,18 @@ export function GroupCreateForm(props: {
       <ErrorNotice error={action.error()} />
 
       <label class="field">
-        <span>{i18nT('desktop.nav.groupName')}</span>
+        <span>{t('desktop.nav.groupName')}</span>
         <input
           type="text"
           maxlength={80}
           value={name()}
-          placeholder={suggestedName() || i18nT('desktop.nav.eGArchitectureReview')}
+          placeholder={suggestedName() || t('desktop.nav.eGArchitectureReview')}
           onInput={(e) => setName(e.currentTarget.value)}
         />
       </label>
 
       <div class="group-picker-block">
-        <div class="group-picker-label">
-          {i18nT('desktop.nav.members8', { count: selectedIds().length })}
-        </div>
+        <div class="group-picker-label">{t('desktop.nav.members8', { count: selectedIds().length })}</div>
         <div class="group-picker-list">
           <For each={activeBots()}>
             {(bot) => {
@@ -153,7 +151,7 @@ export function GroupCreateForm(props: {
 
       <Show when={selectedBots().length > 1}>
         <label class="field">
-          <span>{i18nT('desktop.nav.leadBot')}</span>
+          <span>{t('desktop.nav.leadBot')}</span>
           <select value={effectiveLeadId()} onChange={(e) => setLeadBotId(e.currentTarget.value)}>
             <For each={selectedBots()}>{(bot) => <option value={bot.id}>{bot.name}</option>}</For>
           </select>
@@ -161,12 +159,12 @@ export function GroupCreateForm(props: {
       </Show>
 
       <div class="field">
-        <span>{i18nT('desktop.nav.whenNobodyIsMentioned')}</span>
+        <span>{t('desktop.nav.whenNobodyIsMentioned')}</span>
         <ChoiceGroup
-          label={i18nT('desktop.nav.defaultResponder')}
+          label={t('desktop.nav.defaultResponder')}
           items={[
-            { value: 'lead' as const, label: i18nT('desktop.nav.leadResponds') },
-            { value: 'mentions_only' as const, label: i18nT('desktop.nav.mentionsOnly') },
+            { value: 'lead' as const, label: t('desktop.nav.leadResponds') },
+            { value: 'mentions_only' as const, label: t('desktop.nav.mentionsOnly') },
           ]}
           value={defaultResponder() === 'mentions_only' ? 'mentions_only' : 'lead'}
           onChange={(next) => setDefaultResponder(next)}
@@ -175,21 +173,21 @@ export function GroupCreateForm(props: {
 
       <Show when={(props.botGroups ?? []).length > 0}>
         <label class="field">
-          <span>{i18nT('desktop.nav.sidebarGroup')}</span>
+          <span>{t('desktop.nav.sidebarGroup')}</span>
           <select value={groupId()} onChange={(e) => setGroupId(e.currentTarget.value)}>
-            <option value="">{i18nT('desktop.nav.ungrouped')}</option>
+            <option value="">{t('desktop.nav.ungrouped')}</option>
             <For each={props.botGroups ?? []}>{(group) => <option value={group.id}>{group.name}</option>}</For>
           </select>
         </label>
       </Show>
 
       <label class="field">
-        <span>{i18nT('desktop.nav.sharedGroupNotesReadOnly')}</span>
+        <span>{t('desktop.nav.sharedGroupNotesReadOnly')}</span>
         <textarea
           rows={3}
           maxlength={4000}
           value={instructions()}
-          placeholder={i18nT('desktop.nav.optionalSharedContextGoalsOr')}
+          placeholder={t('desktop.nav.optionalSharedContextGoalsOr')}
           onInput={(e) => setInstructions(e.currentTarget.value)}
         />
       </label>
@@ -201,22 +199,20 @@ export function GroupCreateForm(props: {
             checked={includeRecentSummary()}
             onChange={(e) => setIncludeRecentSummary(e.currentTarget.checked)}
           />
-          <span>
-            {i18nT('desktop.nav.includeSummaryOfRecent10')}
-          </span>
+          <span>{t('desktop.nav.includeSummaryOfRecent10')}</span>
         </label>
       </Show>
 
       <div class="form-actions">
         <Show when={props.onCancel}>
-          <Action onClick={() => props.onCancel?.()}>{t('cancel')}</Action>
+          <Action onClick={() => props.onCancel?.()}>{t('desktop.base.cancel')}</Action>
         </Show>
         <Action
           primary
           disabled={selectedIds().length < (props.sourceBotId ? 2 : 1) || action.pending()}
           onClick={submit}
         >
-          {i18nT('desktop.nav.startGroupChat')}
+          {t('desktop.nav.startGroupChat')}
         </Action>
       </div>
     </form>

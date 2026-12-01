@@ -14,10 +14,10 @@ export function RunEntry(props: { run: ExampleRun; inFlow?: boolean; selected?: 
       <span class="entry-copy">
         <strong>{t(props.run.name)}</strong>
         <span>
-          {t(props.run.origin)} · {t('runDate')}
+          {t(`desktop.base.${props.run.origin}`)} · {t('desktop.base.runDate')}
         </span>
       </span>
-      <span class="entry-trailing">{t(props.run.status)}</span>
+      <span class="entry-trailing">{t(`desktop.base.${props.run.status}`)}</span>
       <Icon name="next" />
     </a>
   );

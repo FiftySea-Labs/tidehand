@@ -105,7 +105,7 @@ export function Sidebar(props: {
   onToggleExamples: () => void;
   onNavigate: () => void;
 }) {
-  const { t, i18nT } = usePreferences();
+  const { t } = usePreferences();
   const attention = () => props.attentionCount;
   const remoteHosts = () => props.remoteHosts ?? [];
   const activeHostId = () => props.activeHostId ?? 'local';
@@ -206,7 +206,7 @@ export function Sidebar(props: {
               .slice(0, 3)
               .map((m) => m.name)
               .join(' · ')
-          : i18nT('desktop.nav.groupChat');
+          : t('desktop.nav.groupChat');
       return {
         kind: 'group',
         id: gc.id,
@@ -288,26 +288,26 @@ export function Sidebar(props: {
 
   function roleTag(entry: RemoteHostPublicEntry): string {
     const preset = entry.effectiveAcl?.preset;
-    if (preset === 'family') return i18nT('desktop.nav.family');
-    if (preset === 'viewer') return i18nT('common.state.readOnly');
-    return i18nT('desktop.nav.owner');
+    if (preset === 'family') return t('desktop.nav.family');
+    if (preset === 'viewer') return t('common.state.readOnly');
+    return t('desktop.nav.owner');
   }
 
   function routeTag(entry: RemoteHostPublicEntry): string {
     if (entry.connectionState.kind === 'online') {
       return entry.route === 'lan'
-        ? i18nT('desktop.nav.lan')
+        ? t('desktop.nav.lan')
         : entry.route === 'overlay'
-          ? i18nT('desktop.nav.virtualLan')
-          : i18nT('desktop.nav.relay');
+          ? t('desktop.nav.virtualLan')
+          : t('desktop.nav.relay');
     }
     if (entry.connectionState.kind === 'connecting') {
-      return i18nT('domain.status.connecting');
+      return t('domain.status.connecting');
     }
     if (entry.connectionState.kind === 'reconnecting') {
-      return i18nT('desktop.nav.reconnecting');
+      return t('desktop.nav.reconnecting');
     }
-    return i18nT('desktop.nav.offline');
+    return t('desktop.nav.offline');
   }
 
   function openRowMenu(event: MouseEvent, item: UnifiedRosterItem) {
@@ -396,7 +396,7 @@ export function Sidebar(props: {
             'is-drop-before': dropBeforeKey() === key,
           },
         ]}
-        draggable={canManageGroups() || Boolean(props.onReorderItems) ? 'true' : 'false'}
+        draggable={canManageGroups() || props.onReorderItems ? 'true' : 'false'}
         onDragStart={(e) => {
           setDraggingItem({ kind: item.kind, id: item.id });
           e.dataTransfer?.setData('text/plain', key);
@@ -438,8 +438,8 @@ export function Sidebar(props: {
               <Show when={isWaiting(item.kind, item.id)}>
                 <span
                   class="sidebar-waiting-dot"
-                  title={i18nT('desktop.nav.waitingForYou')}
-                  aria-label={i18nT('desktop.nav.waitingForYou')}
+                  title={t('desktop.nav.waitingForYou')}
+                  aria-label={t('desktop.nav.waitingForYou')}
                 />
               </Show>
               <Show when={item.kind === 'group'}>
@@ -457,8 +457,8 @@ export function Sidebar(props: {
             <button
               type="button"
               class="sidebar-row-menu-btn"
-              aria-label={i18nT('common.action.moreActions')}
-              title={i18nT('desktop.nav.organize')}
+              aria-label={t('common.action.moreActions')}
+              title={t('desktop.nav.organize')}
               onClick={(e) => openRowMenu(e, item)}
             >
               <Icon name="more" />
@@ -468,8 +468,8 @@ export function Sidebar(props: {
             <button
               type="button"
               class={['sidebar-pin-btn', pinnedSection ? 'is-pinned' : 'row-secondary']}
-              aria-label={pinnedSection ? i18nT('common.action.unpin') : i18nT('desktop.nav.pinToTop')}
-              title={pinnedSection ? i18nT('common.action.unpin') : i18nT('desktop.nav.pinToTop')}
+              aria-label={pinnedSection ? t('common.action.unpin') : t('desktop.nav.pinToTop')}
+              title={pinnedSection ? t('common.action.unpin') : t('desktop.nav.pinToTop')}
               onClick={(e) => {
                 e.stopPropagation();
                 props.onTogglePin?.(item.kind, item.id);
@@ -487,7 +487,13 @@ export function Sidebar(props: {
     <aside class="sidebar" id="workspace-navigation">
       <div class="sidebar-drag-zone" aria-hidden="true" />
       <div class="sidebar-tools">
-        <a class="brand-emblem" href={href('')} aria-label={t('app')} title={t('app')} onClick={props.onNavigate}>
+        <a
+          class="brand-emblem"
+          href={href('')}
+          aria-label={t('desktop.base.app')}
+          title={t('desktop.base.app')}
+          onClick={props.onNavigate}
+        >
           <svg class="brand-emblem-mark" viewBox="220 220 584 584" fill="none" aria-hidden="true">
             <path
               class="brand-emblem-arm-accent"
@@ -510,9 +516,9 @@ export function Sidebar(props: {
             id="workspace-search"
             class="icon-button outlined"
             type="button"
-            aria-label={t('search')}
+            aria-label={t('desktop.base.search')}
             aria-keyshortcuts="Meta+K Control+K"
-            title={t('search')}
+            title={t('desktop.base.search')}
             onClick={props.onSearch}
           >
             <Icon name="search" />
@@ -521,8 +527,8 @@ export function Sidebar(props: {
             <button
               class="icon-button outlined sidebar-new"
               type="button"
-              aria-label={t('new')}
-              title={t('new')}
+              aria-label={t('desktop.base.new')}
+              title={t('desktop.base.new')}
               onClick={props.onNew}
             >
               <Icon name="plus" />
@@ -531,10 +537,10 @@ export function Sidebar(props: {
         </div>
       </div>
       <ChoiceGroup
-        label={t('navigation')}
+        label={t('desktop.base.navigation')}
         items={[
-          { value: 'bots', label: t('bots') },
-          { value: 'flows', label: t('flows') },
+          { value: 'bots', label: t('desktop.base.bots') },
+          { value: 'flows', label: t('desktop.base.flows') },
         ]}
         value={props.kind}
         onChange={props.onKindChange}
@@ -545,23 +551,23 @@ export function Sidebar(props: {
           <button
             type="button"
             class="sidebar-sort-btn"
-            title={i18nT('desktop.nav.toggleSortOrder')}
+            title={t('desktop.nav.toggleSortOrder')}
             onClick={() => props.onSetSortMode?.(sortMode() === 'recent' ? 'manual' : 'recent')}
           >
             <Icon name="sliders" />
-            <span>{sortMode() === 'manual' ? i18nT('desktop.nav.manual') : i18nT('desktop.nav.recent')}</span>
+            <span>{sortMode() === 'manual' ? t('desktop.nav.manual') : t('desktop.nav.recent')}</span>
           </button>
         </div>
       </Show>
 
-      <nav class="sidebar-scroll" aria-label={t(props.kind)}>
+      <nav class="sidebar-scroll" aria-label={t(`desktop.base.${props.kind}`)}>
         <Show
           when={props.kind === 'bots'}
           fallback={
-            <Show when={props.flows.length} fallback={<p class="sidebar-empty">{t('noFlows')}</p>}>
+            <Show when={props.flows.length} fallback={<p class="sidebar-empty">{t('desktop.base.noFlows')}</p>}>
               <Show when={waitingFlows().length > 0}>
                 <div class="sidebar-group-label sidebar-group-label-waiting">
-                  {i18nT('desktop.nav.waitingForYou2', { count: waitingFlows().length })}
+                  {t('desktop.nav.waitingForYou2', { count: waitingFlows().length })}
                 </div>
                 <For each={waitingFlows()}>
                   {(flow) => (
@@ -580,8 +586,8 @@ export function Sidebar(props: {
                             <strong>{flow.name}</strong>
                             <span
                               class="sidebar-waiting-dot"
-                              title={i18nT('desktop.nav.waitingForYou')}
-                              aria-label={i18nT('desktop.nav.waitingForYou')}
+                              title={t('desktop.nav.waitingForYou')}
+                              aria-label={t('desktop.nav.waitingForYou')}
                             />
                           </span>
                           <span>{flow.title}</span>
@@ -592,7 +598,7 @@ export function Sidebar(props: {
                 </For>
               </Show>
               <Show when={pinnedFlows().length > 0}>
-                <div class="sidebar-group-label">{i18nT('desktop.nav.pinned')}</div>
+                <div class="sidebar-group-label">{t('desktop.nav.pinned')}</div>
                 <For each={pinnedFlows()}>
                   {(flow) => (
                     <div class="sidebar-row-wrap">
@@ -614,8 +620,8 @@ export function Sidebar(props: {
                         <button
                           type="button"
                           class="sidebar-pin-btn is-pinned"
-                          aria-label={i18nT('common.action.unpin')}
-                          title={i18nT('common.action.unpin')}
+                          aria-label={t('common.action.unpin')}
+                          title={t('common.action.unpin')}
                           onClick={(e) => {
                             e.stopPropagation();
                             props.onTogglePin?.('flow', flow.id);
@@ -628,7 +634,7 @@ export function Sidebar(props: {
                   )}
                 </For>
                 <Show when={regularFlows().length > 0}>
-                  <div class="sidebar-group-label">{i18nT('desktop.nav.allFlows')}</div>
+                  <div class="sidebar-group-label">{t('desktop.nav.allFlows')}</div>
                 </Show>
               </Show>
               <For each={regularFlows()}>
@@ -652,8 +658,8 @@ export function Sidebar(props: {
                       <button
                         type="button"
                         class="sidebar-pin-btn row-secondary"
-                        aria-label={i18nT('desktop.nav.pinToTop')}
-                        title={i18nT('desktop.nav.pinToTop')}
+                        aria-label={t('desktop.nav.pinToTop')}
+                        title={t('desktop.nav.pinToTop')}
                         onClick={(e) => {
                           e.stopPropagation();
                           props.onTogglePin?.('flow', flow.id);
@@ -668,24 +674,27 @@ export function Sidebar(props: {
             </Show>
           }
         >
-          <Show when={allRosterItems().length > 0 || hasGroups()} fallback={<p class="sidebar-empty">{t('noBots')}</p>}>
+          <Show
+            when={allRosterItems().length > 0 || hasGroups()}
+            fallback={<p class="sidebar-empty">{t('desktop.base.noBots')}</p>}
+          >
             {/* Waiting for user section */}
             <Show when={waitingRoster().length > 0}>
               <div class="sidebar-group-label sidebar-group-label-waiting">
-                {i18nT('desktop.nav.waitingForYou2', { count: waitingRoster().length })}
+                {t('desktop.nav.waitingForYou2', { count: waitingRoster().length })}
               </div>
               <For each={waitingRoster()}>{(item) => renderRosterRow(item, isPinned(item.kind, item.id))}</For>
               <Show when={pinnedRoster().length === 0 && !hasGroups() && regularRoster().length > 0}>
-                <div class="sidebar-group-label">{i18nT('desktop.nav.allBots')}</div>
+                <div class="sidebar-group-label">{t('desktop.nav.allBots')}</div>
               </Show>
             </Show>
 
             {/* Pinned Section */}
             <Show when={pinnedRoster().length > 0}>
-              <div class="sidebar-group-label">{i18nT('desktop.nav.pinned')}</div>
+              <div class="sidebar-group-label">{t('desktop.nav.pinned')}</div>
               <For each={pinnedRoster()}>{(item) => renderRosterRow(item, true)}</For>
               <Show when={!hasGroups() && regularRoster().length > 0}>
-                <div class="sidebar-group-label">{i18nT('desktop.nav.allBots')}</div>
+                <div class="sidebar-group-label">{t('desktop.nav.allBots')}</div>
               </Show>
             </Show>
 
@@ -704,7 +713,7 @@ export function Sidebar(props: {
                           'sidebar-folder-header',
                           { 'is-drop-target': dropTargetGroupId() === section.group.id },
                         ]}
-                        draggable={canManageGroups() && Boolean(props.onReorderGroups) ? 'true' : 'false'}
+                        draggable={canManageGroups() && props.onReorderGroups ? 'true' : 'false'}
                         onDragStart={(e) => {
                           setDraggingGroupId(section.group.id);
                           e.dataTransfer?.setData('text/plain', `folder:${section.group.id}`);
@@ -748,7 +757,7 @@ export function Sidebar(props: {
                             <button
                               type="button"
                               class="sidebar-folder-action-btn"
-                              title={i18nT('desktop.nav.renameGroup')}
+                              title={t('desktop.nav.renameGroup')}
                               onClick={() => props.onRenameGroup?.(section.group)}
                             >
                               <Icon name="edit" />
@@ -756,7 +765,7 @@ export function Sidebar(props: {
                             <button
                               type="button"
                               class="sidebar-folder-action-btn danger"
-                              title={i18nT('desktop.nav.deleteGroup')}
+                              title={t('desktop.nav.deleteGroup')}
                               onClick={() => props.onDeleteGroup?.(section.group)}
                             >
                               <Icon name="trash" />
@@ -797,7 +806,7 @@ export function Sidebar(props: {
                       onClick={() => toggleCollapsed('__ungrouped__')}
                     >
                       <Icon name={collapsedIds().has('__ungrouped__') ? 'next' : 'down'} />
-                      <span class="sidebar-folder-name">{i18nT('desktop.nav.ungrouped')}</span>
+                      <span class="sidebar-folder-name">{t('desktop.nav.ungrouped')}</span>
                       <span class="sidebar-folder-count">{ungroupedItems().length}</span>
                     </button>
                   </div>
@@ -817,7 +826,7 @@ export function Sidebar(props: {
                 onClick={props.onNavigate}
               >
                 <Icon name="history" />
-                <span>{i18nT('common.state.archived')}</span>
+                <span>{t('common.state.archived')}</span>
                 <span class="sidebar-folder-count">{props.archivedRosterCount}</span>
               </a>
             </div>
@@ -844,13 +853,13 @@ export function Sidebar(props: {
               >
                 <Icon name="star" />
                 <span>
-                  {isPinned(ctx().item.kind, ctx().item.id) ? i18nT('common.action.unpin') : i18nT('desktop.nav.pinToTop')}
+                  {isPinned(ctx().item.kind, ctx().item.id) ? t('common.action.unpin') : t('desktop.nav.pinToTop')}
                 </span>
               </button>
             </Show>
             <Show when={canManageGroups()}>
               <div class="sidebar-context-divider" role="separator" />
-              <div class="sidebar-context-section">{i18nT('desktop.nav.moveToGroup')}</div>
+              <div class="sidebar-context-section">{t('desktop.nav.moveToGroup')}</div>
               <For each={botGroups()}>
                 {(grp) => (
                   <button
@@ -880,7 +889,7 @@ export function Sidebar(props: {
                   }}
                 >
                   <Icon name="close" />
-                  <span>{i18nT('desktop.nav.moveToUngrouped')}</span>
+                  <span>{t('desktop.nav.moveToUngrouped')}</span>
                 </button>
               </Show>
               <Show when={props.onCreateGroup}>
@@ -893,7 +902,7 @@ export function Sidebar(props: {
                   }}
                 >
                   <Icon name="plus" />
-                  <span>{i18nT('desktop.nav.newGroup')}</span>
+                  <span>{t('desktop.nav.newGroup')}</span>
                 </button>
               </Show>
             </Show>
@@ -911,10 +920,10 @@ export function Sidebar(props: {
             type="button"
             popovertarget="host-switcher-popover"
             aria-keyshortcuts="Meta+Shift+H Control+Shift+H"
-            title={i18nT('desktop.nav.switchComputerH')}
+            title={t('desktop.nav.switchComputerH')}
           >
             <span class={hostDotClass(activeRemoteHost())} aria-hidden="true" />
-            <span class="host-switcher-label">{activeRemoteHost()?.alias ?? i18nT('desktop.nav.thisMac')}</span>
+            <span class="host-switcher-label">{activeRemoteHost()?.alias ?? t('desktop.nav.thisMac')}</span>
             <Show when={activeRemoteHost() && activeRemoteHost()!.connectionState.kind !== 'online'}>
               <span class="host-switcher-state">{routeTag(activeRemoteHost()!)}</span>
             </Show>
@@ -933,8 +942,8 @@ export function Sidebar(props: {
             >
               <span class="host-dot host-dot-local" aria-hidden="true" />
               <span class="host-option-copy">
-                <strong>{i18nT('desktop.nav.thisMac')}</strong>
-                <span>{i18nT('desktop.nav.localWorkspace')}</span>
+                <strong>{t('desktop.nav.thisMac')}</strong>
+                <span>{t('desktop.nav.localWorkspace')}</span>
               </span>
               <Show when={activeHostId() === 'local'}>
                 <Icon name="check" />
@@ -974,7 +983,7 @@ export function Sidebar(props: {
               }}
             >
               <Icon name="plus" />
-              <span>{i18nT('desktop.nav.connectRemoteComputer')}</span>
+              <span>{t('desktop.nav.connectRemoteComputer')}</span>
             </button>
           </div>
         </div>
@@ -984,8 +993,8 @@ export function Sidebar(props: {
         <a
           class="icon-button outlined"
           href={href('settings/general')}
-          aria-label={t('settings')}
-          title={t('settings')}
+          aria-label={t('desktop.base.settings')}
+          title={t('desktop.base.settings')}
           aria-current={props.page === 'settings' ? 'page' : undefined}
           onClick={props.onNavigate}
         >
@@ -993,9 +1002,9 @@ export function Sidebar(props: {
         </a>
         <button class="sidebar-menu-trigger" type="button" popovertarget="workspace-actions">
           <Icon name="layers" />
-          <span>{t('workspaceMenu')}</span>
+          <span>{t('desktop.base.workspaceMenu')}</span>
           <Show when={attention()}>
-            <span class="nav-count" aria-label={`${t('inbox')} ${attention()}`}>
+            <span class="nav-count" aria-label={`${t('desktop.base.inbox')} ${attention()}`}>
               {attention()}
             </span>
           </Show>
@@ -1011,7 +1020,7 @@ export function Sidebar(props: {
                 onClick={navigate}
               >
                 <Icon name={item.icon} />
-                <span>{t(item.key)}</span>
+                <span>{t(`desktop.base.${item.key}`)}</span>
                 <Show when={item.key === 'inbox' && attention()}>
                   <span class="nav-count">{attention()}</span>
                 </Show>
@@ -1020,7 +1029,7 @@ export function Sidebar(props: {
           </For>
           <a class="nav-link" href={href(props.kind)} onClick={navigate}>
             <Icon name={props.kind === 'bots' ? 'chat' : 'checklist'} />
-            <span>{t(props.kind === 'bots' ? 'allBots' : 'allFlows')}</span>
+            <span>{t(props.kind === 'bots' ? 'desktop.base.allBots' : 'desktop.base.allFlows')}</span>
           </a>
           <Show when={props.desktop && props.onNewWindow}>
             <button
@@ -1032,7 +1041,7 @@ export function Sidebar(props: {
               }}
             >
               <Icon name="split" />
-              <span>{i18nT('desktop.nav.newWindow')}</span>
+              <span>{t('desktop.nav.newWindow')}</span>
             </button>
           </Show>
           <Show when={!props.desktop}>
@@ -1047,7 +1056,7 @@ export function Sidebar(props: {
               <span class="icon">
                 <span class={['indicator', { 'indicator-on': props.examples }]} />
               </span>
-              <span>{t(props.examples ? 'hideExamples' : 'showExamples')}</span>
+              <span>{t(props.examples ? 'desktop.base.hideExamples' : 'desktop.base.showExamples')}</span>
             </button>
           </Show>
         </div>

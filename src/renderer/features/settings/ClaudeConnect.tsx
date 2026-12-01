@@ -25,7 +25,7 @@ type PendingSubscriptionAction = 'local' | 'browser';
  * Mirrors CodexConnect's two-step multi-account placement flow for consistency.
  */
 export function ClaudeConnect(props: { onClose: () => void; onApi: () => void }) {
-  const { i18nT } = usePreferences();
+  const { t } = usePreferences();
   const local = createHostQuery<LocalClaudeInfo>('models.localClaude');
   const action = createHostAction();
   const [connection, setConnection] = createSignal<ModelConnection>();
@@ -69,17 +69,13 @@ export function ClaudeConnect(props: { onClose: () => void; onApi: () => void })
           retry = setTimeout(() => pollLogin(id, attempt, remaining - 1), 2_000);
         } else {
           setWaiting(undefined);
-          setStatus(
-            i18nT('desktop.settingsModels.signInHasNotFinished2'),
-          );
+          setStatus(t('desktop.settingsModels.signInHasNotFinished2'));
         }
       })
       .catch(() => {
         if (generation === attempt) {
           setWaiting(undefined);
-          setStatus(
-            i18nT('desktop.settingsModels.couldNotVerifyClaudeCode'),
-          );
+          setStatus(t('desktop.settingsModels.couldNotVerifyClaudeCode'));
         }
       });
   }
@@ -139,25 +135,23 @@ export function ClaudeConnect(props: { onClose: () => void; onApi: () => void })
           {(url) => (
             <div class="provider-login-panel" role="status">
               <div class="provider-login-head">
-                <strong>{i18nT('desktop.settingsModels.waitingForBrowserSignIn')}</strong>
-                <span class="status-chip picked">{i18nT('desktop.flows.inProgress')}</span>
+                <strong>{t('desktop.settingsModels.waitingForBrowserSignIn')}</strong>
+                <span class="status-chip picked">{t('desktop.flows.inProgress')}</span>
               </div>
-              <p class="muted">
-                {i18nT('desktop.settingsModels.openedTheOfficialClaudeCode')}
-              </p>
+              <p class="muted">{t('desktop.settingsModels.openedTheOfficialClaudeCode')}</p>
               <div class="actions">
                 <Action
                   primary
                   disabled={action.pending()}
                   onClick={() => void action.execute(() => invoke('links.open', { url: url() }))}
                 >
-                  {i18nT('desktop.settingsModels.reopenSignInPage')}
+                  {t('desktop.settingsModels.reopenSignInPage')}
                 </Action>
                 <Action disabled={action.pending()} onClick={signIn}>
-                  {i18nT('desktop.settingsModels.startANewSignIn')}
+                  {t('desktop.settingsModels.startANewSignIn')}
                 </Action>
                 <Action disabled={action.pending()} onClick={cancelLogin}>
-                  {i18nT('common.action.cancel')}
+                  {t('common.action.cancel')}
                 </Action>
               </div>
             </div>
@@ -173,8 +167,8 @@ export function ClaudeConnect(props: { onClose: () => void; onApi: () => void })
               pending={action.pending()}
               confirmLabel={
                 kind() === 'local'
-                  ? i18nT('desktop.settingsModels.connectLocalAccount')
-                  : i18nT('desktop.settingsModels.continueToBrowserSignIn')
+                  ? t('desktop.settingsModels.connectLocalAccount')
+                  : t('desktop.settingsModels.continueToBrowserSignIn')
               }
               onBack={() => {
                 setPendingAction(undefined);
@@ -198,17 +192,19 @@ export function ClaudeConnect(props: { onClose: () => void; onApi: () => void })
               </span>
               <span class="connect-option-copy">
                 <strong>
-                  {i18nT('desktop.settingsModels.reuseLocalClaudeCodeAccount')}
+                  {t('desktop.settingsModels.reuseLocalClaudeCodeAccount')}
                   <Show when={localReady()}>
-                    <span class="status-chip picked">{i18nT('desktop.settingsModels.detected')}</span>
+                    <span class="status-chip picked">{t('desktop.settingsModels.detected')}</span>
                   </Show>
                 </strong>
                 <span class="muted">
                   {localReady()
                     ? local.data()?.label
-                      ? i18nT('desktop.settingsModels.useTheClaudeSubscriptionAlready', { label: local.data()?.label ?? '' })
-                      : i18nT('desktop.settingsModels.useTheClaudeSubscriptionAlready2')
-                    : i18nT('desktop.settingsModels.noLocalClaudeCodeSign')}
+                      ? t('desktop.settingsModels.useTheClaudeSubscriptionAlready', {
+                          label: local.data()?.label ?? '',
+                        })
+                      : t('desktop.settingsModels.useTheClaudeSubscriptionAlready2')
+                    : t('desktop.settingsModels.noLocalClaudeCodeSign')}
                 </span>
               </span>
               <Icon name="next" />
@@ -226,12 +222,10 @@ export function ClaudeConnect(props: { onClose: () => void; onApi: () => void })
               <span class="connect-option-copy">
                 <strong>
                   {hasPeers()
-                    ? i18nT('desktop.settingsModels.signInWithAnotherClaude')
-                    : i18nT('desktop.settingsModels.signInWithClaudeSubscription')}
+                    ? t('desktop.settingsModels.signInWithAnotherClaude')
+                    : t('desktop.settingsModels.signInWithClaudeSubscription')}
                 </strong>
-                <span class="muted">
-                  {i18nT('desktop.settingsModels.useYourClaudeProOr')}
-                </span>
+                <span class="muted">{t('desktop.settingsModels.useYourClaudeProOr')}</span>
               </span>
               <Icon name="next" />
             </button>
@@ -241,10 +235,8 @@ export function ClaudeConnect(props: { onClose: () => void; onApi: () => void })
                 <Icon name="key" />
               </span>
               <span class="connect-option-copy">
-                <strong>{i18nT('desktop.settingsModels.useAnAnthropicApiKey')}</strong>
-                <span class="muted">
-                  {i18nT('desktop.settingsModels.connectWithAnAnthropicConsole')}
-                </span>
+                <strong>{t('desktop.settingsModels.useAnAnthropicApiKey')}</strong>
+                <span class="muted">{t('desktop.settingsModels.connectWithAnAnthropicConsole')}</span>
               </span>
               <Icon name="next" />
             </button>

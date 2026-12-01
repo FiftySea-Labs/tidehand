@@ -10,19 +10,24 @@ export function Attention(props: { examples: boolean }) {
   const [dialog, setDialog] = createSignal(false);
   return (
     <section class="page">
-      <PageHead title={t('inbox')} />
+      <PageHead title={t('desktop.base.inbox')} />
       <ChoiceGroup
-        label={t('inbox')}
+        label={t('desktop.base.inbox')}
         items={[
-          { value: 'pending', label: t('pending') },
-          { value: 'resolved', label: t('resolved') },
+          { value: 'pending', label: t('desktop.base.pending') },
+          { value: 'resolved', label: t('desktop.base.resolved') },
         ]}
         value={tab()}
         onChange={setTab}
       />
       <Show
         when={props.examples && tab() === 'pending'}
-        fallback={<Empty icon="inbox" label={t(tab() === 'resolved' ? 'noResolved' : 'noAttention')} />}
+        fallback={
+          <Empty
+            icon="inbox"
+            label={t(tab() === 'resolved' ? 'desktop.base.noResolved' : 'desktop.base.noAttention')}
+          />
+        }
       >
         <div class="entry-list">
           <button type="button" class="entry" onClick={() => setDialog(true)}>
@@ -30,32 +35,32 @@ export function Attention(props: { examples: boolean }) {
               <Icon name="shield" />
             </span>
             <span class="entry-copy">
-              <strong>{t('approvalTitle')}</strong>
-              <span>{t('request')}</span>
+              <strong>{t('desktop.base.approvalTitle')}</strong>
+              <span>{t('desktop.base.request')}</span>
             </span>
             <Icon name="next" />
           </button>
         </div>
       </Show>
       <Show when={dialog()}>
-        <Modal title={t('approvalTitle')} onClose={() => setDialog(false)}>
+        <Modal title={t('desktop.base.approvalTitle')} onClose={() => setDialog(false)}>
           <KeyValues
             items={[
-              [t('request'), t('approvalScope')],
-              [t('destination'), t('approvalTarget')],
+              [t('desktop.base.request'), t('desktop.base.approvalScope')],
+              [t('desktop.base.destination'), t('desktop.base.approvalTarget')],
             ]}
           />
           <a class="text-link" href={href('runs/review-01')}>
-            {t('runDetails')}
+            {t('desktop.base.runDetails')}
             <Icon name="next" />
           </a>
           <div class="preview-form">
             <footer>
-              <span>{t('unavailable')}</span>
+              <span>{t('desktop.base.unavailable')}</span>
               <div class="actions">
-                <Action disabled>{t('deny')}</Action>
+                <Action disabled>{t('desktop.base.deny')}</Action>
                 <Action primary disabled>
-                  {t('allow')}
+                  {t('desktop.base.allow')}
                 </Action>
               </div>
             </footer>

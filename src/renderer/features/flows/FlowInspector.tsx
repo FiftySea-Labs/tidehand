@@ -30,7 +30,7 @@ export function FlowInspector(props: {
   onRunFromStep?: (stepId: string) => void;
   onRunSoloStep?: (stepId: string) => void;
 }) {
-  const { t, i18nT } = usePreferences();
+  const { t } = usePreferences();
   const [tab, setTab] = createSignal<'definition' | 'settings'>('definition');
   const [inspectVersion, setInspectVersion] = createSignal<number | undefined>();
   const [guardPathDraft, setGuardPathDraft] = createSignal(props.flow.preRunGuard?.path ?? '');
@@ -113,10 +113,10 @@ export function FlowInspector(props: {
           </div>
 
           <ChoiceGroup
-            label={t('flowDetails')}
+            label={t('desktop.base.flowDetails')}
             items={[
-              { value: 'definition', label: t('definition') },
-              { value: 'settings', label: i18nT('desktop.flows.configure') },
+              { value: 'definition', label: t('desktop.base.definition') },
+              { value: 'settings', label: t('desktop.flows.configure') },
             ]}
             value={tab()}
             onChange={setTab}
@@ -127,14 +127,14 @@ export function FlowInspector(props: {
           <Show when={tab() === 'definition'}>
             <section class="detail-section">
               <div class="inspector-section-head">
-                <h3>{t('definition')}</h3>
+                <h3>{t('desktop.base.definition')}</h3>
                 <Show
                   when={props.flow.version > 1}
                   fallback={<span class="flow-meta-pill">v{props.flow.version}</span>}
                 >
                   <select
                     class="flow-version-select"
-                    aria-label={i18nT('desktop.flows.definitionVersion')}
+                    aria-label={t('desktop.flows.definitionVersion')}
                     value={String(inspectVersion() ?? props.flow.version)}
                     onChange={(e) => {
                       const next = Number(e.currentTarget.value);
@@ -145,7 +145,7 @@ export function FlowInspector(props: {
                       {(v) => (
                         <option value={String(v)}>
                           v{v}
-                          {v === props.flow.version ? i18nT('desktop.flows.current') : ''}
+                          {v === props.flow.version ? t('desktop.flows.current') : ''}
                         </option>
                       )}
                     </For>
@@ -154,25 +154,25 @@ export function FlowInspector(props: {
               </div>
               <div class="inspector-group">
                 <div class="flow-def-block">
-                  <h4>{t('goal')}</h4>
+                  <h4>{t('desktop.base.goal')}</h4>
                   <p class="live-wrap">{displayed().goal}</p>
                 </div>
                 <Show when={displayed().steps.length}>
                   <div class="flow-def-block">
-                    <h4>{t('steps')}</h4>
+                    <h4>{t('desktop.base.steps')}</h4>
                     <ol>
                       <For each={displayed().steps}>
                         {(step) => (
                           <li>
                             <span class="live-wrap">{step.instruction}</span>
                             <Show when={step.kind === 'object_call'}>
-                              <span class="muted"> · {i18nT('desktop.flows.botCall')}</span>
+                              <span class="muted"> · {t('desktop.flows.botCall')}</span>
                             </Show>
                             <Show when={step.kind === 'tool'}>
-                              <span class="muted"> · {i18nT('desktop.flows.tool')}</span>
+                              <span class="muted"> · {t('desktop.flows.tool')}</span>
                             </Show>
                             <Show when={!step.required}>
-                              <span class="muted"> · {i18nT('common.state.optional')}</span>
+                              <span class="muted"> · {t('common.state.optional')}</span>
                             </Show>
                           </li>
                         )}
@@ -182,14 +182,14 @@ export function FlowInspector(props: {
                 </Show>
                 <Show when={displayed().inputFields.length}>
                   <div class="flow-def-block">
-                    <h4>{t('inputs')}</h4>
+                    <h4>{t('desktop.base.inputs')}</h4>
                     <ul class="flow-def-list">
                       <For each={displayed().inputFields}>
                         {(field) => (
                           <li>
                             <strong class="live-wrap">{field.name}</strong>
                             <span class="muted">
-                              {field.type} · {field.required ? i18nT('common.state.required') : i18nT('common.state.optional')}
+                              {field.type} · {field.required ? t('common.state.required') : t('common.state.optional')}
                             </span>
                           </li>
                         )}
@@ -200,10 +200,10 @@ export function FlowInspector(props: {
                 <Show when={displayed().output}>
                   <div class="flow-def-block">
                     <div class="flow-def-row-head">
-                      <h4>{t('output')}</h4>
+                      <h4>{t('desktop.base.output')}</h4>
                       <Show when={displayed().outputMode && displayed().outputMode !== 'markdown'}>
                         <span class="flow-meta-pill">
-                          {displayed().outputMode === 'table' ? i18nT('desktop.flows.table') : 'JSON'}
+                          {displayed().outputMode === 'table' ? t('desktop.flows.table') : 'JSON'}
                         </span>
                       </Show>
                     </div>
@@ -212,7 +212,7 @@ export function FlowInspector(props: {
                 </Show>
                 <Show when={displayed().completion}>
                   <div class="flow-def-block">
-                    <h4>{i18nT('desktop.flows.completionCriteria')}</h4>
+                    <h4>{t('desktop.flows.completionCriteria')}</h4>
                     <p class="live-wrap">{displayed().completion}</p>
                   </div>
                 </Show>
@@ -240,10 +240,10 @@ export function FlowInspector(props: {
                 <div class="inspector-group-row">
                   <span class="inspector-group-label">
                     <Icon name="edit" />
-                    <span>{i18nT('desktop.flows.allowWorkspaceWrites')}</span>
+                    <span>{t('desktop.flows.allowWorkspaceWrites')}</span>
                   </span>
                   <SwitchControl
-                    label={i18nT('desktop.flows.allowWorkspaceWrites')}
+                    label={t('desktop.flows.allowWorkspaceWrites')}
                     checked={props.flow.allowWorkspaceWrite === true}
                     disabled={props.flow.archived}
                     onChange={(allowWorkspaceWrite) => saveFlowPatch({ allowWorkspaceWrite })}
@@ -268,14 +268,14 @@ export function FlowInspector(props: {
             <EntitySchedules owner={executor()} archived={props.flow.archived} />
             <EntityWebhooks target={executor()} archived={props.flow.archived} />
             <section class="detail-section">
-              <h3>{i18nT('desktop.flows.notificationsQuietMode')}</h3>
+              <h3>{t('desktop.flows.notificationsQuietMode')}</h3>
               <ChoiceGroup<FlowNotifyPolicy>
-                label={i18nT('desktop.flows.completionNotifications')}
+                label={t('desktop.flows.completionNotifications')}
                 value={props.flow.notifyPolicy ?? 'always'}
                 items={[
-                  { value: 'always', label: i18nT('desktop.flows.always') },
-                  { value: 'on_error_only', label: i18nT('desktop.flows.errors') },
-                  { value: 'never', label: i18nT('common.state.off') },
+                  { value: 'always', label: t('desktop.flows.always') },
+                  { value: 'on_error_only', label: t('desktop.flows.errors') },
+                  { value: 'never', label: t('common.state.off') },
                 ]}
                 onChange={(notifyPolicy) => {
                   if (!props.flow.archived) saveFlowPatch({ notifyPolicy });
@@ -285,10 +285,10 @@ export function FlowInspector(props: {
                 <div class="inspector-group-row">
                   <span class="inspector-group-label">
                     <Icon name="eyeOff" />
-                    <span>{i18nT('desktop.flows.quietWhenNoUpdate')}</span>
+                    <span>{t('desktop.flows.quietWhenNoUpdate')}</span>
                   </span>
                   <SwitchControl
-                    label={i18nT('desktop.flows.quietWhenNoUpdate')}
+                    label={t('desktop.flows.quietWhenNoUpdate')}
                     checked={props.flow.silentWhenNoUpdate === true}
                     disabled={props.flow.archived}
                     onChange={(silentWhenNoUpdate) => saveFlowPatch({ silentWhenNoUpdate })}
@@ -298,15 +298,15 @@ export function FlowInspector(props: {
             </section>
             <Show when={props.flow.workspacePath}>
               <section class="detail-section">
-                <h3>{i18nT('desktop.flows.preRunGuard0Token')}</h3>
+                <h3>{t('desktop.flows.preRunGuard0Token')}</h3>
                 <SelectField
-                  label={i18nT('desktop.flows.skipCondition')}
+                  label={t('desktop.flows.skipCondition')}
                   value={guardMode()}
                   items={[
-                    { value: 'none', label: i18nT('common.state.off') },
-                    { value: 'workspace_changed', label: i18nT('desktop.flows.onlyWhenWorkspaceChanged') },
-                    { value: 'git_dirty', label: i18nT('desktop.flows.onlyWhenGitHasChanges') },
-                    { value: 'file_exists', label: i18nT('desktop.flows.onlyWhenTargetFileExists') },
+                    { value: 'none', label: t('common.state.off') },
+                    { value: 'workspace_changed', label: t('desktop.flows.onlyWhenWorkspaceChanged') },
+                    { value: 'git_dirty', label: t('desktop.flows.onlyWhenGitHasChanges') },
+                    { value: 'file_exists', label: t('desktop.flows.onlyWhenTargetFileExists') },
                   ]}
                   onChange={(next) => {
                     const mode = next as FlowPreRunGuardMode;
@@ -357,7 +357,7 @@ export function FlowInspector(props: {
                         })
                       }
                     >
-                      {t('save')}
+                      {t('desktop.base.save')}
                     </Action>
                   </div>
                 </Show>
@@ -366,10 +366,10 @@ export function FlowInspector(props: {
                     <div class="inspector-group-row">
                       <span class="inspector-group-label">
                         <Icon name="clock" />
-                        <span>{i18nT('desktop.flows.applyOnManualRuns')}</span>
+                        <span>{t('desktop.flows.applyOnManualRuns')}</span>
                       </span>
                       <SwitchControl
-                        label={i18nT('desktop.flows.applyOnManualRuns')}
+                        label={t('desktop.flows.applyOnManualRuns')}
                         checked={props.flow.preRunGuard?.applyOnManual === true}
                         disabled={props.flow.archived}
                         onChange={(applyOnManual) =>

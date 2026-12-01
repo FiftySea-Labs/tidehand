@@ -33,7 +33,7 @@ export function SideQuestionView(props: {
   onQuoteToMain: (answerText: string) => void;
   onBackToInspector: () => void;
 }) {
-  const { i18nT } = usePreferences();
+  const { t } = usePreferences();
   const [draft, setDraft] = createSignal('');
   const [asking, setAsking] = createSignal(false);
   const [error, setError] = createSignal<unknown>();
@@ -113,12 +113,12 @@ export function SideQuestionView(props: {
   }
 
   return (
-    <div class="side-q-root" aria-label={i18nT('desktop.bots.sideQuestion')}>
+    <div class="side-q-root" aria-label={t('desktop.bots.sideQuestion')}>
       <div class="side-q-head">
         <div class="side-q-title">
           <Icon name="help" />
-          <strong>{i18nT('desktop.bots.sideQuestion')}</strong>
-          <span class="side-q-pill">{i18nT('desktop.bots.ephemeralNoTools')}</span>
+          <strong>{t('desktop.bots.sideQuestion')}</strong>
+          <span class="side-q-pill">{t('desktop.bots.ephemeralNoTools')}</span>
         </div>
         <div class="side-q-head-actions">
           <Show when={props.entries.length > 0}>
@@ -130,11 +130,11 @@ export function SideQuestionView(props: {
                 setError(undefined);
               }}
             >
-              {i18nT('common.action.clear')}
+              {t('common.action.clear')}
             </button>
           </Show>
           <button type="button" class="side-q-text-btn" onClick={props.onBackToInspector}>
-            {i18nT('desktop.bots.details2')}
+            {t('desktop.bots.details2')}
           </button>
         </div>
       </div>
@@ -144,9 +144,7 @@ export function SideQuestionView(props: {
           when={props.entries.length > 0 || asking()}
           fallback={
             <div class="side-q-empty">
-              <p class="muted">
-                {i18nT('desktop.bots.askQuickQuestionsAboutThis')}
-              </p>
+              <p class="muted">{t('desktop.bots.askQuickQuestionsAboutThis')}</p>
             </div>
           }
         >
@@ -164,11 +162,11 @@ export function SideQuestionView(props: {
                   <div class="side-q-answer-actions">
                     <button type="button" class="side-q-action-btn" onClick={() => void copyAnswer(entry)}>
                       <Icon name={copiedId() === entry.id ? 'check' : 'copy'} />
-                      <span>{copiedId() === entry.id ? i18nT('common.action.copied') : i18nT('common.action.copy')}</span>
+                      <span>{copiedId() === entry.id ? t('common.action.copied') : t('common.action.copy')}</span>
                     </button>
                     <button type="button" class="side-q-action-btn" onClick={() => props.onQuoteToMain(entry.answer)}>
                       <Icon name="chat" />
-                      <span>{i18nT('desktop.bots.quoteToMainChat')}</span>
+                      <span>{t('desktop.bots.quoteToMainChat')}</span>
                     </button>
                   </div>
                 </div>
@@ -178,7 +176,7 @@ export function SideQuestionView(props: {
           <Show when={asking()}>
             <div class="side-q-loading muted">
               <span class="streaming-dots">…</span>
-              <span>{i18nT('desktop.bots.thinkingPrivately')}</span>
+              <span>{t('desktop.bots.thinkingPrivately')}</span>
             </div>
           </Show>
         </Show>
@@ -190,7 +188,7 @@ export function SideQuestionView(props: {
         {(q) => (
           <div class="side-q-staged-quote">
             <span class="side-q-staged-quote-text">{q().slice(0, 140)}</span>
-            <IconButton icon="close" label={i18nT('desktop.bots.removeQuote')} onClick={props.onClearQuote} />
+            <IconButton icon="close" label={t('desktop.bots.removeQuote')} onClick={props.onClearQuote} />
           </div>
         )}
       </Show>
@@ -206,7 +204,7 @@ export function SideQuestionView(props: {
           ref={inputRef}
           rows={2}
           disabled={asking() || props.bot.archived}
-          placeholder={i18nT('desktop.bots.askASideQuestion')}
+          placeholder={t('desktop.bots.askASideQuestion')}
           value={draft()}
           onInput={(e) => setDraft(e.currentTarget.value)}
           onKeyDown={(e) => {
@@ -219,7 +217,7 @@ export function SideQuestionView(props: {
         <button
           type="submit"
           class="icon-button send-button side-q-send"
-          aria-label={i18nT('desktop.bots.askSideQuestion')}
+          aria-label={t('desktop.bots.askSideQuestion')}
           disabled={!draft().trim() || asking() || props.bot.archived}
         >
           <Icon name="send" />

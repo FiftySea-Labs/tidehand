@@ -30,7 +30,7 @@ export function DesktopSchedules(props: {
   flows: Flow[];
   onNew: () => void;
 }) {
-  const { t, language, i18nT } = usePreferences();
+  const { t, language } = usePreferences();
   const list = createHostQuery<ScheduleListResult>('schedules.list', () => ({}), true);
   const rules = () => {
     const listRules = list.data()?.rules;
@@ -67,7 +67,7 @@ export function DesktopSchedules(props: {
 
   const monthHeading = () => {
     const d = new Date(cursor().year, cursor().month, 1);
-    return new Intl.DateTimeFormat(i18nT('desktop.operations.enUs'), {
+    return new Intl.DateTimeFormat(t('desktop.operations.enUs'), {
       year: 'numeric',
       month: 'long',
     }).format(d);
@@ -82,25 +82,25 @@ export function DesktopSchedules(props: {
         fallback={
           <>
             <PageHead
-              title={t('schedules')}
+              title={t('desktop.base.schedules')}
               actions={
                 <>
                   <ChoiceGroup
-                    label={i18nT('desktop.operations.scheduleView')}
+                    label={t('desktop.operations.scheduleView')}
                     value={viewMode()}
                     onChange={setViewMode}
                     items={[
-                      { value: 'list', label: i18nT('desktop.operations.list') },
-                      { value: 'calendar', label: i18nT('desktop.operations.calendar') },
+                      { value: 'list', label: t('desktop.operations.list') },
+                      { value: 'calendar', label: t('desktop.operations.calendar') },
                     ]}
                   />
                   <Show when={rules().length > 0}>
                     <Action icon="calendar" onClick={exportIcs}>
-                      {i18nT('desktop.operations.exportIcs')}
+                      {t('desktop.operations.exportIcs')}
                     </Action>
                   </Show>
                   <Action primary icon="plus" onClick={props.onNew}>
-                    {t('newSchedule')}
+                    {t('desktop.base.newSchedule')}
                   </Action>
                 </>
               }
@@ -109,7 +109,7 @@ export function DesktopSchedules(props: {
               when={rules().length}
               fallback={
                 <Show when={!list.loading()}>
-                  <Empty icon="calendar" label={t('noSchedules')} />
+                  <Empty icon="calendar" label={t('desktop.base.noSchedules')} />
                 </Show>
               }
             >
@@ -120,16 +120,16 @@ export function DesktopSchedules(props: {
                     <div class="schedule-cal-bar">
                       <strong class="schedule-cal-month">{monthHeading()}</strong>
                       <div class="schedule-cal-nav">
-                        <Action onClick={() => stepMonth(-1)}>{i18nT('desktop.operations.prev')}</Action>
-                        <Action onClick={resetToday}>{i18nT('desktop.operations.today')}</Action>
-                        <Action onClick={() => stepMonth(1)}>{i18nT('desktop.operations.next')}</Action>
+                        <Action onClick={() => stepMonth(-1)}>{t('desktop.operations.prev')}</Action>
+                        <Action onClick={resetToday}>{t('desktop.operations.today')}</Action>
+                        <Action onClick={() => stepMonth(1)}>{t('desktop.operations.next')}</Action>
                       </div>
                     </div>
                     <div class="schedule-cal-grid" role="grid" aria-label={monthHeading()}>
                       <For each={WEEKDAY_HEADER_KEYS}>
                         {(key) => (
                           <div class="schedule-cal-weekday" role="columnheader">
-                            {i18nT(key)}
+                            {t(key)}
                           </div>
                         )}
                       </For>
@@ -177,7 +177,9 @@ export function DesktopSchedules(props: {
                             {timestamp(item.nextAt, language(), item.timeZone)} · {item.timeZone}
                           </span>
                         </span>
-                        <span class="live-status">{t(item.enabled ? 'enabled' : 'paused')}</span>
+                        <span class="live-status">
+                          {t(item.enabled ? 'desktop.base.enabled' : 'desktop.base.paused')}
+                        </span>
                         <Icon name="next" />
                       </a>
                     )}
@@ -198,7 +200,7 @@ export function DesktopSchedules(props: {
         )}
       </Show>
       <Show when={props.id === 'new'}>
-        <Modal title={t('newSchedule')} onClose={() => go('schedules')}>
+        <Modal title={t('desktop.base.newSchedule')} onClose={() => go('schedules')}>
           <ScheduleEditor
             bots={props.bots}
             flows={props.flows}
@@ -212,7 +214,7 @@ export function DesktopSchedules(props: {
 }
 
 function ScheduleDetail(props: { rule: Schedule; items: ScheduleListResult; bots: Bot[]; flows: Flow[] }) {
-  const { t, language, i18nT } = usePreferences();
+  const { t, language } = usePreferences();
   const [editing, setEditing] = createSignal(false);
   const runs = createHostQuery<Run[]>('runs.list', () => ({}), true);
   const name = (kind: 'bot' | 'flow', id: string) =>
@@ -229,7 +231,7 @@ function ScheduleDetail(props: { rule: Schedule; items: ScheduleListResult; bots
     <>
       <a class="breadcrumb" href={href('schedules')}>
         <Icon name="back" />
-        {t('schedules')}
+        {t('desktop.base.schedules')}
       </a>
       <PageHead
         title={props.rule.name}
@@ -238,59 +240,59 @@ function ScheduleDetail(props: { rule: Schedule; items: ScheduleListResult; bots
             <CommandButton
               primary
               action="schedules.runNow"
-              label={i18nT('desktop.operations.runNow')}
+              label={t('desktop.operations.runNow')}
               input={() => ({ ...input(), requestId: requestId() })}
               onSuccess={(result) => {
                 const runId = (result as { runId?: string; id?: string })?.runId ?? (result as { id?: string })?.id;
                 if (runId) go(`runs/${runId}`);
               }}
             />
-            <Action onClick={() => setEditing(true)}>{t('edit')}</Action>
+            <Action onClick={() => setEditing(true)}>{t('desktop.base.edit')}</Action>
           </>
         }
       />
       <KeyValues
         items={[
-          [t('status'), t(props.rule.enabled ? 'enabled' : 'paused')],
-          [i18nT('desktop.operations.createdFor'), name(props.rule.owner.kind, props.rule.owner.id)],
-          [t('mode'), t(props.rule.mode === 'bot' ? 'botMode' : 'flowMode')],
+          [t('desktop.base.status'), t(props.rule.enabled ? 'desktop.base.enabled' : 'desktop.base.paused')],
+          [t('desktop.operations.createdFor'), name(props.rule.owner.kind, props.rule.owner.id)],
+          [t('desktop.base.mode'), t(props.rule.mode === 'bot' ? 'desktop.base.botMode' : 'desktop.base.flowMode')],
           [
-            t('executor'),
+            t('desktop.base.executor'),
             <a class="text-link" href={href(`${props.rule.mode === 'bot' ? 'bots' : 'flows'}/${props.rule.targetId}`)}>
               {name(props.rule.mode, props.rule.targetId)}
             </a>,
           ],
           [
-            t('session'),
+            t('desktop.base.session'),
             props.rule.mode === 'bot' ? (
               props.rule.sessionId ? (
                 <a class="text-link" href={href(`bots/${props.rule.targetId}/${props.rule.sessionId}`)}>
-                  {t('existingSession')}
+                  {t('desktop.base.existingSession')}
                 </a>
               ) : (
-                t('dedicatedSession')
+                t('desktop.base.dedicatedSession')
               )
             ) : (
               '—'
             ),
           ],
-          [t('frequency'), formatScheduleHuman(props.rule, language())],
-          [t('time'), `${props.rule.time || '—'} · ${props.rule.timeZone}`],
-          [t('nextRun'), timestamp(props.rule.nextAt, language(), props.rule.timeZone)],
+          [t('desktop.base.frequency'), formatScheduleHuman(props.rule, language())],
+          [t('desktop.base.time'), `${props.rule.time || '—'} · ${props.rule.timeZone}`],
+          [t('desktop.base.nextRun'), timestamp(props.rule.nextAt, language(), props.rule.timeZone)],
         ]}
       />
       <div class="page-sections">
         <Show when={props.rule.instruction}>
           <section>
-            <h2>{t('instructions')}</h2>
+            <h2>{t('desktop.base.instructions')}</h2>
             <p class="live-wrap">{props.rule.instruction}</p>
           </section>
         </Show>
         <section>
-          <h2>{t('runHistory')}</h2>
+          <h2>{t('desktop.base.runHistory')}</h2>
           <Show
             when={history().length || trials().length}
-            fallback={<Empty icon="clock" compact label={t('noRecentRun')} />}
+            fallback={<Empty icon="clock" compact label={t('desktop.base.noRecentRun')} />}
           >
             <ul class="live-rows">
               <For each={history()}>
@@ -303,7 +305,7 @@ function ScheduleDetail(props: { rule: Schedule; items: ScheduleListResult; bots
                     <Status value={item.status} />
                     <Show when={item.actualStartedAt}>
                       <p class="muted">
-                        {t('started')} {timestamp(item.actualStartedAt, language(), props.rule.timeZone)}
+                        {t('desktop.base.started')} {timestamp(item.actualStartedAt, language(), props.rule.timeZone)}
                       </p>
                     </Show>
                     <Show when={item.reason}>
@@ -311,7 +313,7 @@ function ScheduleDetail(props: { rule: Schedule; items: ScheduleListResult; bots
                     </Show>
                     <Show when={item.runId}>
                       <a class="text-link" href={href(`runs/${item.runId}`)}>
-                        {t('runDetails')}
+                        {t('desktop.base.runDetails')}
                       </a>
                     </Show>
                   </li>
@@ -321,7 +323,7 @@ function ScheduleDetail(props: { rule: Schedule; items: ScheduleListResult; bots
                 {(run) => (
                   <li class="live-row">
                     <a class="text-link" href={href(`runs/${run.id}`)}>
-                      {i18nT('desktop.flows.trial')} · {timestamp(run.createdAt, language())}
+                      {t('desktop.flows.trial')} · {timestamp(run.createdAt, language())}
                     </a>
                     <Status value={run.status} />
                   </li>
@@ -334,20 +336,20 @@ function ScheduleDetail(props: { rule: Schedule; items: ScheduleListResult; bots
         <div class="live-actions">
           <CommandButton
             action="schedules.setEnabled"
-            label={props.rule.enabled ? i18nT('common.action.pause') : i18nT('desktop.operations.resume')}
+            label={props.rule.enabled ? t('common.action.pause') : t('desktop.operations.resume')}
             input={() => ({ ...input(), enabled: !props.rule.enabled })}
           />
           <CommandButton
             action="schedules.delete"
-            label={i18nT('common.action.delete')}
-            confirm={i18nT('desktop.operations.deleteThisSchedule')}
+            label={t('common.action.delete')}
+            confirm={t('desktop.operations.deleteThisSchedule')}
             input={input}
             onSuccess={() => go('schedules')}
           />
         </div>
       </div>
       <Show when={editing()}>
-        <Modal title={t('edit')} onClose={() => setEditing(false)}>
+        <Modal title={t('desktop.base.edit')} onClose={() => setEditing(false)}>
           <ScheduleEditor
             existing={props.rule}
             bots={props.bots}

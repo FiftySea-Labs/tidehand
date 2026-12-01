@@ -45,7 +45,7 @@ const PREVIEW_LOGS: readonly LogRecord[] = [
 ];
 
 export function LiveLogViewer(props: { desktop?: boolean; initialRunId?: string }) {
-  const { i18nT } = usePreferences();
+  const { t } = usePreferences();
   const [records, setRecords] = createSignal<LogRecord[]>(props.desktop ? [] : [...PREVIEW_LOGS]);
   const [stream, setStream] = createSignal<LogStream | 'all'>('all');
   const [level, setLevel] = createSignal<LogLevel>('debug');
@@ -151,20 +151,20 @@ export function LiveLogViewer(props: { desktop?: boolean; initialRunId?: string 
   return (
     <div class="diag-section">
       <div class="diag-section-head">
-        <h3>{i18nT('desktop.usage.liveLogStream')}</h3>
+        <h3>{t('desktop.usage.liveLogStream')}</h3>
         <div class="diag-toolbar">
           <Action onClick={() => setPaused((p) => !p)}>
-            {paused() ? i18nT('desktop.usage.resume') : i18nT('common.action.pause')}
+            {paused() ? t('desktop.usage.resume') : t('common.action.pause')}
           </Action>
           <Action
             onClick={() => {
               setRecords([]);
             }}
           >
-            {i18nT('desktop.usage.clearView')}
+            {t('desktop.usage.clearView')}
           </Action>
           <Action onClick={() => setExpanded((e) => !e)}>
-            {expanded() ? i18nT('desktop.usage.compactHeight') : i18nT('desktop.usage.expand')}
+            {expanded() ? t('desktop.usage.compactHeight') : t('desktop.usage.expand')}
           </Action>
         </div>
       </div>
@@ -172,18 +172,18 @@ export function LiveLogViewer(props: { desktop?: boolean; initialRunId?: string 
       <div class="diag-toolbar">
         <select
           class="diag-select"
-          aria-label={i18nT('desktop.usage.logStream')}
+          aria-label={t('desktop.usage.logStream')}
           value={stream()}
           onChange={(e) => setStream(e.currentTarget.value as LogStream | 'all')}
         >
-          <option value="all">{i18nT('desktop.usage.allStreams')}</option>
-          <option value="app">{i18nT('desktop.usage.appIpc')}</option>
-          <option value="runtime">{i18nT('desktop.usage.modelsMcpTools')}</option>
+          <option value="all">{t('desktop.usage.allStreams')}</option>
+          <option value="app">{t('desktop.usage.appIpc')}</option>
+          <option value="runtime">{t('desktop.usage.modelsMcpTools')}</option>
         </select>
 
         <select
           class="diag-select"
-          aria-label={i18nT('desktop.usage.minimumLevel')}
+          aria-label={t('desktop.usage.minimumLevel')}
           value={level()}
           onChange={(e) => setLevel(e.currentTarget.value as LogLevel)}
         >
@@ -198,22 +198,20 @@ export function LiveLogViewer(props: { desktop?: boolean; initialRunId?: string 
           type="search"
           class="diag-search"
           value={query()}
-          placeholder={i18nT('desktop.usage.filterByScopeKeywordRunid')}
+          placeholder={t('desktop.usage.filterByScopeKeywordRunid')}
           onInput={(e) => setQuery(e.currentTarget.value)}
         />
       </div>
 
       <Show when={droppedCount() > 0}>
         <div class="diag-banner" role="status">
-          <span>
-            {i18nT('desktop.usage.logLinesWereDroppedUnder', { p0: droppedCount() })}
-          </span>
+          <span>{t('desktop.usage.logLinesWereDroppedUnder', { p0: droppedCount() })}</span>
         </div>
       </Show>
 
       <Show
         when={visibleRecords().length > 0}
-        fallback={<Empty icon="terminal" compact label={i18nT('desktop.usage.noMatchingLogRecordsYet')} />}
+        fallback={<Empty icon="terminal" compact label={t('desktop.usage.noMatchingLogRecordsYet')} />}
       >
         <div
           class={expanded() ? 'diag-log-list expanded' : 'diag-log-list'}
@@ -262,7 +260,7 @@ export function LiveLogViewer(props: { desktop?: boolean; initialRunId?: string 
                           {recAccessor().iso} · {recAccessor().stream} · {recAccessor().proc}
                         </span>
                         <Action icon="copy" onClick={(e) => copyRecord(recAccessor(), e)}>
-                          {copiedSeq() === recAccessor().seq ? i18nT('common.action.copied') : i18nT('desktop.usage.copyJson')}
+                          {copiedSeq() === recAccessor().seq ? t('common.action.copied') : t('desktop.usage.copyJson')}
                         </Action>
                       </div>
                       <pre class="diag-log-detail">{JSON.stringify(recAccessor(), null, 2)}</pre>

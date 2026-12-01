@@ -15,7 +15,7 @@ export function PermissionPolicySection(props: {
   archived?: boolean;
   onChange: (next: ExecutorPermissionPolicy) => void;
 }) {
-  const { t, i18nT } = usePreferences();
+  const { t } = usePreferences();
   const remote = useRemoteContext();
   const [confirmTrusted, setConfirmTrusted] = createSignal(false);
 
@@ -24,9 +24,7 @@ export function PermissionPolicySection(props: {
   function selectPolicy(next: ExecutorPermissionPolicy) {
     if (props.archived || next === props.policy) return;
     if (remote.isRemote() && (next === 'trusted' || policyRank(next) > policyRank(props.policy))) {
-      remote.notifyRemoteReadOnly(
-        i18nT('desktop.execution.elevatingPermissionPolicyCanOnly'),
-      );
+      remote.notifyRemoteReadOnly(t('desktop.execution.elevatingPermissionPolicyCanOnly'));
       return;
     }
     if (next === 'trusted') {
@@ -39,29 +37,29 @@ export function PermissionPolicySection(props: {
   return (
     <>
       <section class="detail-section">
-        <h3>{i18nT('desktop.bots.permissionPolicy')}</h3>
+        <h3>{t('desktop.bots.permissionPolicy')}</h3>
         <ChoiceGroup<ExecutorPermissionPolicy>
-          label={i18nT('desktop.bots.permissionPolicy')}
+          label={t('desktop.bots.permissionPolicy')}
           value={props.policy}
           items={[
-            { value: 'ask', label: i18nT('desktop.bots.ask') },
-            { value: 'workspace_auto', label: i18nT('desktop.bots.workspace') },
-            { value: 'trusted', label: i18nT('desktop.bots.trusted') },
+            { value: 'ask', label: t('desktop.bots.ask') },
+            { value: 'workspace_auto', label: t('desktop.bots.workspace') },
+            { value: 'trusted', label: t('desktop.bots.trusted') },
           ]}
           onChange={selectPolicy}
         />
       </section>
 
       <Show when={confirmTrusted()}>
-        <Modal title={i18nT('desktop.bots.enableTrustedPolicy')} onClose={() => setConfirmTrusted(false)}>
+        <Modal title={t('desktop.bots.enableTrustedPolicy')} onClose={() => setConfirmTrusted(false)}>
           <div class="live-stack">
             <p>
               {props.executorKind === 'flow'
-                ? i18nT('desktop.execution.trustedModeAllowsThisFlow')
-                : i18nT('desktop.execution.trustedModeAllowsThisBot')}
+                ? t('desktop.execution.trustedModeAllowsThisFlow')
+                : t('desktop.execution.trustedModeAllowsThisBot')}
             </p>
             <div class="dialog-footer-actions">
-              <Action onClick={() => setConfirmTrusted(false)}>{t('cancel')}</Action>
+              <Action onClick={() => setConfirmTrusted(false)}>{t('desktop.base.cancel')}</Action>
               <Action
                 primary
                 onClick={() => {
@@ -69,7 +67,7 @@ export function PermissionPolicySection(props: {
                   props.onChange('trusted');
                 }}
               >
-                {i18nT('desktop.bots.enableTrusted')}
+                {t('desktop.bots.enableTrusted')}
               </Action>
             </div>
           </div>

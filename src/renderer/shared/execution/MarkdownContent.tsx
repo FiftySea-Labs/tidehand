@@ -382,7 +382,7 @@ function renderProseHtml(text: string, allowRemoteImages: boolean, loadImageLabe
 }
 
 function CodeBlockView(props: { lang: string; code: string }) {
-  const { i18nT } = usePreferences();
+  const { t } = usePreferences();
   const [copied, setCopied] = createSignal(false);
   const [highlighted, setHighlighted] = createSignal<string>();
 
@@ -435,13 +435,13 @@ function CodeBlockView(props: { lang: string; code: string }) {
           <Show when={lineCount() > 1}>
             <span class="md-code-lines">
               {' '}
-              · {lineCount()} {i18nT('desktop.execution.lines')}
+              · {lineCount()} {t('desktop.execution.lines')}
             </span>
           </Show>
         </span>
         <button type="button" class="md-code-copy" onClick={() => void copyCode()}>
           <Icon name={copied() ? 'check' : 'copy'} />
-          <span>{copied() ? i18nT('common.action.copied') : i18nT('common.action.copy')}</span>
+          <span>{copied() ? t('common.action.copied') : t('common.action.copy')}</span>
         </button>
       </div>
       <pre class="md-code-pre">
@@ -458,7 +458,7 @@ const mermaidCache = new Map<string, string>();
 const MERMAID_CACHE_LIMIT = 80;
 
 function MermaidBlockView(props: { code: string; streaming?: boolean }) {
-  const { i18nT } = usePreferences();
+  const { t } = usePreferences();
   const { scheme, tokens, themeSignature } = useResolvedTheme();
   const [mode, setMode] = createSignal<'preview' | 'code'>('preview');
   const [svg, setSvg] = createSignal<string>();
@@ -551,7 +551,7 @@ function MermaidBlockView(props: { code: string; streaming?: boolean }) {
             aria-pressed={mode() === 'preview' ? 'true' : 'false'}
             onClick={() => setMode('preview')}
           >
-            <span>{i18nT('common.action.preview')}</span>
+            <span>{t('common.action.preview')}</span>
           </button>
           <button
             type="button"
@@ -559,14 +559,14 @@ function MermaidBlockView(props: { code: string; streaming?: boolean }) {
             aria-pressed={mode() === 'code' ? 'true' : 'false'}
             onClick={() => setMode('code')}
           >
-            <span>{i18nT('desktop.execution.code')}</span>
+            <span>{t('desktop.execution.code')}</span>
           </button>
           <Show when={svg() && mode() === 'preview'}>
-            <IconButton icon="eye" label={i18nT('desktop.execution.zoomDiagram')} onClick={() => setZoomOpen(true)} />
+            <IconButton icon="eye" label={t('desktop.execution.zoomDiagram')} onClick={() => setZoomOpen(true)} />
           </Show>
           <button type="button" class="md-code-copy" onClick={() => void copySource()}>
             <Icon name={copied() ? 'check' : 'copy'} />
-            <span>{copied() ? i18nT('common.action.copied') : i18nT('common.action.copy')}</span>
+            <span>{copied() ? t('common.action.copied') : t('common.action.copy')}</span>
           </button>
         </div>
       </div>
@@ -582,7 +582,7 @@ function MermaidBlockView(props: { code: string; streaming?: boolean }) {
           when={svg()}
           fallback={
             <div class="md-mermaid-fallback">
-              <Show when={error()} fallback={<span class="muted">{i18nT('desktop.execution.renderingDiagram')}</span>}>
+              <Show when={error()} fallback={<span class="muted">{t('desktop.execution.renderingDiagram')}</span>}>
                 {(msg) => <span class="muted">{msg()}</span>}
               </Show>
               <pre class="md-code-pre">
@@ -596,7 +596,7 @@ function MermaidBlockView(props: { code: string; streaming?: boolean }) {
               class="md-mermaid-canvas"
               role="button"
               tabindex={0}
-              aria-label={i18nT('desktop.execution.zoomDiagram')}
+              aria-label={t('desktop.execution.zoomDiagram')}
               onClick={() => setZoomOpen(true)}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' || e.key === ' ') {
@@ -631,7 +631,7 @@ export function MarkdownContent(props: {
   onArtifactDraft?: (text: string) => void;
   onNotice?: (text: string) => void;
 }) {
-  const { remoteChatContentEnabled, i18nT } = usePreferences();
+  const { remoteChatContentEnabled, t } = usePreferences();
   const [expandedLong, setExpandedLong] = createSignal(false);
   const isVeryLong = () => !props.streaming && props.text.length > LONG_MESSAGE_COLLAPSE_CHARS && !expandedLong();
   const visibleText = () => (isVeryLong() ? props.text.slice(0, LONG_MESSAGE_PREVIEW_CHARS) + '\n\n…' : props.text);
@@ -686,7 +686,9 @@ export function MarkdownContent(props: {
               if (segment.kind === 'html_artifact') {
                 return (
                   <HtmlArtifactFrame
-                    title={segment.lang === 'svg' ? i18nT('desktop.execution.svgPreview') : i18nT('desktop.execution.htmlPreview')}
+                    title={
+                      segment.lang === 'svg' ? t('desktop.execution.svgPreview') : t('desktop.execution.htmlPreview')
+                    }
                     html={segment.code}
                     lang={segment.lang}
                     defaultView={segment.defaultView}
@@ -731,7 +733,7 @@ export function MarkdownContent(props: {
                   return s.kind === 'markdown' ? s.text : '';
                 })(),
                 remoteChatContentEnabled(),
-                i18nT('desktop.execution.loadImage'),
+                t('desktop.execution.loadImage'),
               )}
             />
           </Show>
@@ -739,7 +741,7 @@ export function MarkdownContent(props: {
       </For>
       <Show when={isVeryLong()}>
         <button type="button" class="text-link md-expand-btn" onClick={() => setExpandedLong(true)}>
-          {i18nT('desktop.execution.showFullMessageKChars', { length1000: Math.round(props.text.length / 1000) })}
+          {t('desktop.execution.showFullMessageKChars', { length1000: Math.round(props.text.length / 1000) })}
         </button>
       </Show>
     </div>

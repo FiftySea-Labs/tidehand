@@ -24,7 +24,7 @@ import type { Bot, Conversation } from './live-types';
  * centered identity, neutral segmented tabs, shared Model/Workspace/Permission/Capabilities, and Schedules.
  */
 export function BotInspector(props: { bot: Bot; session?: Conversation }) {
-  const { t, i18nT } = usePreferences();
+  const { t } = usePreferences();
   const [tab, setTab] = createSignal<'overview' | 'files' | 'memory' | 'activity'>('overview');
   const [inviteOpen, setInviteOpen] = createSignal(false);
   const allBots = createHostQuery<Bot[]>('bots.list', () => ({ includeArchived: false }));
@@ -79,12 +79,12 @@ export function BotInspector(props: { bot: Bot; session?: Conversation }) {
       </div>
 
       <ChoiceGroup
-        label={t('details')}
+        label={t('desktop.base.details')}
         items={[
-          { value: 'overview', label: t('overview') },
-          ...(botHasWorkspace() ? [{ value: 'files' as const, label: i18nT('desktop.bots.files') }] : []),
-          { value: 'memory', label: t('memory') },
-          { value: 'activity', label: t('activity') },
+          { value: 'overview', label: t('desktop.base.overview') },
+          ...(botHasWorkspace() ? [{ value: 'files' as const, label: t('desktop.bots.files') }] : []),
+          { value: 'memory', label: t('desktop.base.memory') },
+          { value: 'activity', label: t('desktop.base.activity') },
         ]}
         value={tab()}
         onChange={setTab}
@@ -133,14 +133,14 @@ export function BotInspector(props: { bot: Bot; session?: Conversation }) {
         <Show when={!props.bot.archived && (allBots.data() ?? []).length >= 2}>
           <div class="group-inspector-section">
             <Action icon="plus" onClick={() => setInviteOpen(true)}>
-              {i18nT('desktop.bots.startGroupChatWithThis')}
+              {t('desktop.bots.startGroupChatWithThis')}
             </Action>
           </div>
         </Show>
       </Show>
 
       <Show when={inviteOpen()}>
-        <Modal title={i18nT('desktop.bots.startGroupChat')} onClose={() => setInviteOpen(false)}>
+        <Modal title={t('desktop.bots.startGroupChat')} onClose={() => setInviteOpen(false)}>
           <GroupCreateForm
             bots={allBots.data() ?? []}
             botGroups={botGroups.data() ?? []}

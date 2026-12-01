@@ -39,11 +39,11 @@ export type RouteInspectionData = {
 };
 
 export function PreviewRows(props: { data: RoutePreviewData }) {
-  const { language, i18nT } = usePreferences();
+  const { language, t } = usePreferences();
   return (
     <div class="route-preview-results">
       <p class="muted route-preview-summary">
-        {[props.data.effective, strategyLabel(props.data.ranking ?? '', i18nT)].filter(Boolean).join(' · ')}
+        {[props.data.effective, strategyLabel(props.data.ranking ?? '', t)].filter(Boolean).join(' · ')}
       </p>
       <ul class="route-preview-list">
         <For each={props.data.candidates}>
@@ -56,7 +56,11 @@ export function PreviewRows(props: { data: RoutePreviewData }) {
                 <div class="route-preview-item-head">
                   <strong>{title}</strong>
                   <span class={`status-chip ${picked ? 'picked' : skipped ? 'muted' : 'backup'}`}>
-                    {picked ? i18nT('desktop.settingsModels.selected') : skipped ? i18nT('desktop.flows.skipped') : i18nT('desktop.settingsModels.backup')}
+                    {picked
+                      ? t('desktop.settingsModels.selected')
+                      : skipped
+                        ? t('desktop.flows.skipped')
+                        : t('desktop.settingsModels.backup')}
                   </span>
                 </div>
                 <ErrorNotice error={item.reason} showCode={false} />
@@ -64,12 +68,12 @@ export function PreviewRows(props: { data: RoutePreviewData }) {
                   <div class="route-preview-meta muted">
                     <Show when={item.retryAt}>
                       <span>
-                        {i18nT('desktop.settingsModels.resets2')} · {timestamp(item.retryAt, language())}
+                        {t('desktop.settingsModels.resets2')} · {timestamp(item.retryAt, language())}
                       </span>
                     </Show>
                     <Show when={item.quotaObservedAt}>
                       <span>
-                        {i18nT('desktop.settingsModels.quotaChecked')} · {timestamp(item.quotaObservedAt, language())}
+                        {t('desktop.settingsModels.quotaChecked')} · {timestamp(item.quotaObservedAt, language())}
                       </span>
                     </Show>
                   </div>
@@ -84,21 +88,21 @@ export function PreviewRows(props: { data: RoutePreviewData }) {
 }
 
 export function ImpactRows(props: { rows: RouteInspectionData['affected'] }) {
-  const { i18nT } = usePreferences();
+  const { t } = usePreferences();
   const label = (type: string) =>
     ({
-      default: i18nT('desktop.settingsModels.flowDefault'),
-      'bot-default': i18nT('desktop.settingsModels.companionDefault'),
-      routes: i18nT('desktop.settingsModels.route'),
-      bots: i18nT('desktop.settingsModels.companion'),
-      flows: i18nT('desktop.nav.flow'),
-      schedules: i18nT('desktop.nav.schedule'),
-      subagent: i18nT('desktop.settingsModels.subagent'),
-      auxiliary: i18nT('desktop.settingsModels.auxiliaryModel'),
+      default: t('desktop.settingsModels.flowDefault'),
+      'bot-default': t('desktop.settingsModels.companionDefault'),
+      routes: t('desktop.settingsModels.route'),
+      bots: t('desktop.settingsModels.companion'),
+      flows: t('desktop.nav.flow'),
+      schedules: t('desktop.nav.schedule'),
+      subagent: t('desktop.settingsModels.subagent'),
+      auxiliary: t('desktop.settingsModels.auxiliaryModel'),
     })[type] ?? type;
   return (
     <ul class="impact-list">
-      <For each={props.rows} fallback={<li class="muted">{i18nT('desktop.settingsModels.noSavedReferences')}</li>}>
+      <For each={props.rows} fallback={<li class="muted">{t('desktop.settingsModels.noSavedReferences')}</li>}>
         {(row) => <li>{[label(row.type), row.name || row.id].filter(Boolean).join(' · ')}</li>}
       </For>
     </ul>
@@ -110,7 +114,7 @@ export function ImpactRows(props: { rows: RouteInspectionData['affected'] }) {
  * Uses explicit Save/Cancel actions so cancelling a new draft never persists an empty route.
  */
 export function RouteEditorView(props: { route?: ModelRoute; catalog?: ModelDirectory; onClose: () => void }) {
-  const { t, language, i18nT } = usePreferences();
+  const { t, language } = usePreferences();
   const [name, setName] = createSignal(props.route?.name ?? '');
   const [kind, setKind] = createSignal<ModelRoute['kind']>(props.route?.kind ?? 'modelRoute');
   const [strategy, setStrategy] = createSignal<RouteStrategy>(routeStrategy(props.route?.strategy) ?? 'expiring');
@@ -284,16 +288,20 @@ export function RouteEditorView(props: { route?: ModelRoute; catalog?: ModelDire
   }
 
   return (
-    <form class="route-editor-view" aria-label={props.route ? props.route.name : t('newRoute')} onSubmit={handleSubmit}>
+    <form
+      class="route-editor-view"
+      aria-label={props.route ? props.route.name : t('desktop.base.newRoute')}
+      onSubmit={handleSubmit}
+    >
       <header class="route-editor-header">
         <button type="button" class="breadcrumb" onClick={props.onClose}>
           <Icon name="back" />
-          {t('routes')}
+          {t('desktop.base.routes')}
         </button>
         <div class="route-editor-title-bar">
-          <h2>{props.route ? props.route.name : t('newRoute')}</h2>
+          <h2>{props.route ? props.route.name : t('desktop.base.newRoute')}</h2>
           <Show when={props.route?.automatic}>
-            <span class="status-chip">{i18nT('desktop.settingsModels.automaticGroup')}</span>
+            <span class="status-chip">{t('desktop.settingsModels.automaticGroup')}</span>
           </Show>
         </div>
       </header>
@@ -303,15 +311,15 @@ export function RouteEditorView(props: { route?: ModelRoute; catalog?: ModelDire
           <Show when={!props.route?.automatic}>
             <div class="setting-row">
               <label for="route-name-input" class="setting-label">
-                <span>{t('name')}</span>
+                <span>{t('desktop.base.name')}</span>
               </label>
               <input
                 id="route-name-input"
                 class="setting-input"
                 type="text"
                 required
-                aria-label={t('name')}
-                placeholder={i18nT('desktop.settingsModels.eGDailyCoding')}
+                aria-label={t('desktop.base.name')}
+                placeholder={t('desktop.settingsModels.eGDailyCoding')}
                 value={name()}
                 onInput={(event) => setName(event.currentTarget.value)}
               />
@@ -321,19 +329,19 @@ export function RouteEditorView(props: { route?: ModelRoute; catalog?: ModelDire
           <Show when={!props.route}>
             <div class="setting-row">
               <div class="setting-label">
-                <span>{t('routeType')}</span>
+                <span>{t('desktop.base.routeType')}</span>
                 <small class="muted">
                   {kind() === 'modelRoute'
-                    ? i18nT('desktop.settingsModels.combineSpecificModelsAcrossAny')
-                    : i18nT('desktop.settingsModels.combineWholeProvidersAndPick')}
+                    ? t('desktop.settingsModels.combineSpecificModelsAcrossAny')
+                    : t('desktop.settingsModels.combineWholeProvidersAndPick')}
                 </small>
               </div>
               <ChoiceGroup
-                label={t('routeType')}
+                label={t('desktop.base.routeType')}
                 value={kind()}
                 items={[
-                  { value: 'modelRoute', label: t('byModel') },
-                  { value: 'providerRoute', label: t('byProvider') },
+                  { value: 'modelRoute', label: t('desktop.base.byModel') },
+                  { value: 'providerRoute', label: t('desktop.base.byProvider') },
                 ]}
                 onChange={(value) => {
                   setKind(value);
@@ -345,28 +353,28 @@ export function RouteEditorView(props: { route?: ModelRoute; catalog?: ModelDire
 
           <div class="setting-row">
             <label for="route-strategy-select" class="setting-label">
-              <span>{i18nT('desktop.settingsModels.selectionStrategy')}</span>
-              <small class="muted">{strategyDescription(activeStrategy(), i18nT)}</small>
+              <span>{t('desktop.settingsModels.selectionStrategy')}</span>
+              <small class="muted">{strategyDescription(activeStrategy(), t)}</small>
             </label>
             <select
               id="route-strategy-select"
               class="setting-select"
-              aria-label={i18nT('desktop.settingsModels.selectionStrategy')}
+              aria-label={t('desktop.settingsModels.selectionStrategy')}
               value={activeStrategy()}
               onChange={(event) => setStrategy(event.currentTarget.value as RouteStrategy)}
             >
               <For each={mainOptions()}>
                 {(value) => (
                   <option value={value} selected={activeStrategy() === value}>
-                    {strategyLabel(value, i18nT)}
+                    {strategyLabel(value, t)}
                   </option>
                 )}
               </For>
-              <optgroup label={i18nT('desktop.settingsModels.moreStrategies')}>
+              <optgroup label={t('desktop.settingsModels.moreStrategies')}>
                 <For each={strategies.slice(3)}>
                   {(value) => (
                     <option value={value} selected={activeStrategy() === value}>
-                      {strategyLabel(value, i18nT)}
+                      {strategyLabel(value, t)}
                     </option>
                   )}
                 </For>
@@ -377,13 +385,13 @@ export function RouteEditorView(props: { route?: ModelRoute; catalog?: ModelDire
           <Show when={kind() === 'modelRoute' && effortOptions().length > 0}>
             <div class="setting-row">
               <div class="setting-label">
-                <span>{i18nT('desktop.settingsModels.reasoningEffort')}</span>
+                <span>{t('desktop.settingsModels.reasoningEffort')}</span>
               </div>
               <ChoiceGroup
-                label={i18nT('desktop.settingsModels.reasoningEffort')}
+                label={t('desktop.settingsModels.reasoningEffort')}
                 value={effort()}
                 items={[
-                  { value: '', label: i18nT('desktop.settingsModels.modelDefault') },
+                  { value: '', label: t('desktop.settingsModels.modelDefault') },
                   ...effortOptions().map((value) => ({ value, label: value })),
                 ]}
                 onChange={setEffort}
@@ -393,8 +401,8 @@ export function RouteEditorView(props: { route?: ModelRoute; catalog?: ModelDire
 
           <div class="setting-row">
             <SwitchField
-              label={i18nT('desktop.settingsModels.switchSourcesWhenUnavailable')}
-              description={i18nT('desktop.settingsModels.automaticallyTryTheNextEligible')}
+              label={t('desktop.settingsModels.switchSourcesWhenUnavailable')}
+              description={t('desktop.settingsModels.automaticallyTryTheNextEligible')}
               checked={automatic()}
               onChange={setAutomatic}
             />
@@ -404,17 +412,13 @@ export function RouteEditorView(props: { route?: ModelRoute; catalog?: ModelDire
 
       <section class="route-editor-section">
         <div class="route-section-head">
-          <h3>{i18nT('desktop.settingsModels.availableSources')}</h3>
+          <h3>{t('desktop.settingsModels.availableSources')}</h3>
           <span class="muted">{entries().length}</span>
         </div>
 
         <Show
           when={entries().length > 0}
-          fallback={
-            <p class="muted route-empty-note">
-              {i18nT('desktop.settingsModels.noSourcesAddedYetChoose')}
-            </p>
-          }
+          fallback={<p class="muted route-empty-note">{t('desktop.settingsModels.noSourcesAddedYetChoose')}</p>}
         >
           <ul class="route-candidate-list">
             <For each={entries()}>
@@ -435,8 +439,8 @@ export function RouteEditorView(props: { route?: ModelRoute; catalog?: ModelDire
                     <span
                       class="drag-handle"
                       role="presentation"
-                      title={i18nT('desktop.settingsModels.dragToReorder')}
-                      aria-label={i18nT('desktop.settingsModels.dragToReorder') + ' · ' + candidateLabel(entry)}
+                      title={t('desktop.settingsModels.dragToReorder')}
+                      aria-label={t('desktop.settingsModels.dragToReorder') + ' · ' + candidateLabel(entry)}
                       onPointerDown={(event) => beginCandidateDrag(event, index())}
                     >
                       <Icon name="menu" />
@@ -449,7 +453,7 @@ export function RouteEditorView(props: { route?: ModelRoute; catalog?: ModelDire
                   </span>
                   <Show when={activeStrategy() === 'weighted'}>
                     <label class="route-weight">
-                      <span class="muted">{i18nT('desktop.settingsModels.weight')}</span>
+                      <span class="muted">{t('desktop.settingsModels.weight')}</span>
                       <input
                         type="number"
                         min="1"
@@ -457,7 +461,7 @@ export function RouteEditorView(props: { route?: ModelRoute; catalog?: ModelDire
                         step="1"
                         required
                         value={entry.weight ?? 1}
-                        aria-label={i18nT('desktop.settingsModels.weight') + ' · ' + candidateLabel(entry)}
+                        aria-label={t('desktop.settingsModels.weight') + ' · ' + candidateLabel(entry)}
                         onChange={(event) => {
                           const weight = event.currentTarget.valueAsNumber;
                           if (Number.isInteger(weight) && weight >= 1 && weight <= 1000) {
@@ -477,7 +481,7 @@ export function RouteEditorView(props: { route?: ModelRoute; catalog?: ModelDire
                         <Show when={modelEfforts.length > 0 || Boolean(entry.effort)}>
                           <select
                             class="setting-select route-candidate-effort"
-                            aria-label={i18nT('desktop.settingsModels.effortOverride') + ' · ' + candidateLabel(entry)}
+                            aria-label={t('desktop.settingsModels.effortOverride') + ' · ' + candidateLabel(entry)}
                             value={entry.effort ?? ''}
                             onChange={(event) => {
                               const nextEffort = event.currentTarget.value || undefined;
@@ -486,7 +490,7 @@ export function RouteEditorView(props: { route?: ModelRoute; catalog?: ModelDire
                               );
                             }}
                           >
-                            <option value="">{i18nT('desktop.settingsModels.routeEffort')}</option>
+                            <option value="">{t('desktop.settingsModels.routeEffort')}</option>
                             <For each={[...new Set([...modelEfforts, ...(entry.effort ? [entry.effort] : [])])]}>
                               {(tier) => <option value={tier}>{tier}</option>}
                             </For>
@@ -499,26 +503,26 @@ export function RouteEditorView(props: { route?: ModelRoute; catalog?: ModelDire
                     <div class="row-secondary">
                       <IconButton
                         icon="up"
-                        label={i18nT('desktop.settingsModels.moveUp')}
+                        label={t('desktop.settingsModels.moveUp')}
                         disabled={index() === 0}
                         onClick={() => move(index(), -1)}
                       />
                       <IconButton
                         icon="down"
-                        label={i18nT('desktop.settingsModels.moveDown')}
+                        label={t('desktop.settingsModels.moveDown')}
                         disabled={index() === entries().length - 1}
                         onClick={() => move(index(), 1)}
                       />
                       <Show when={!props.route?.automatic}>
                         <IconButton
                           icon="close"
-                          label={i18nT('desktop.settingsModels.removeCandidate')}
+                          label={t('desktop.settingsModels.removeCandidate')}
                           onClick={() => setEntries((all) => all.filter((item) => item !== entry))}
                         />
                       </Show>
                     </div>
                     <SwitchControl
-                      label={t('enabled') + ' · ' + candidateLabel(entry)}
+                      label={t('desktop.base.enabled') + ' · ' + candidateLabel(entry)}
                       checked={entry.enabled !== false}
                       onChange={(enabled) =>
                         setEntries((all) => all.map((item) => (item === entry ? { ...item, enabled } : item)))
@@ -534,12 +538,12 @@ export function RouteEditorView(props: { route?: ModelRoute; catalog?: ModelDire
         <Show when={!props.route?.automatic}>
           <div class="route-add-source">
             <label for="route-add-candidate" class="muted">
-              {i18nT('desktop.settingsModels.addSource')}
+              {t('desktop.settingsModels.addSource')}
             </label>
             <select
               id="route-add-candidate"
               class="setting-select"
-              aria-label={i18nT('desktop.settingsModels.availableCandidates')}
+              aria-label={t('desktop.settingsModels.availableCandidates')}
               value=""
               disabled={remaining().length === 0}
               onChange={(event) => {
@@ -550,8 +554,8 @@ export function RouteEditorView(props: { route?: ModelRoute; catalog?: ModelDire
             >
               <option value="">
                 {remaining().length === 0
-                  ? i18nT('desktop.settingsModels.allCompatibleSourcesAdded')
-                  : i18nT('desktop.settingsModels.chooseASourceToAdd')}
+                  ? t('desktop.settingsModels.allCompatibleSourcesAdded')
+                  : t('desktop.settingsModels.chooseASourceToAdd')}
               </option>
               <For each={remaining()}>
                 {(entry) => <option value={candidateKey(entry)}>{candidateLabel(entry)}</option>}
@@ -563,11 +567,11 @@ export function RouteEditorView(props: { route?: ModelRoute; catalog?: ModelDire
 
       <Show when={kind() === 'modelRoute'}>
         <section class="route-editor-section">
-          <h3>{i18nT('desktop.settingsModels.exceptions')}</h3>
+          <h3>{t('desktop.settingsModels.exceptions')}</h3>
           <div class="settings-rows compact-rows">
             <div class="setting-row">
               <SwitchField
-                label={i18nT('desktop.settingsModels.preferModelsWithImageInput')}
+                label={t('desktop.settingsModels.preferModelsWithImageInput')}
                 checked={preferImages()}
                 onChange={setPreferImages}
               />
@@ -586,7 +590,7 @@ export function RouteEditorView(props: { route?: ModelRoute; catalog?: ModelDire
 
       <section class="route-editor-section route-inspect-section">
         <div class="route-section-head">
-          <h3>{i18nT('desktop.settingsModels.testInspection')}</h3>
+          <h3>{t('desktop.settingsModels.testInspection')}</h3>
           <Action
             icon="play"
             disabled={invalid() || previewAction.pending()}
@@ -598,7 +602,7 @@ export function RouteEditorView(props: { route?: ModelRoute; catalog?: ModelDire
               );
             }}
           >
-            {t('previewRouting')}
+            {t('desktop.base.previewRouting')}
           </Action>
         </div>
 
@@ -606,15 +610,15 @@ export function RouteEditorView(props: { route?: ModelRoute; catalog?: ModelDire
           <div class="route-preview-controls">
             <Show when={kind() === 'providerRoute' && keys().length > 0}>
               <SelectField
-                label={t('model')}
+                label={t('desktop.base.model')}
                 value={previewModel()}
                 onChange={setPreviewModel}
-                items={[{ value: '', label: i18nT('desktop.settingsModels.firstAvailableModel') }, ...keys()]}
+                items={[{ value: '', label: t('desktop.settingsModels.firstAvailableModel') }, ...keys()]}
               />
             </Show>
             <Show when={preferImages()}>
               <SwitchField
-                label={i18nT('desktop.settingsModels.previewAnInputWithAn')}
+                label={t('desktop.settingsModels.previewAnInputWithAn')}
                 checked={includeImages()}
                 onChange={setIncludeImages}
               />
@@ -630,14 +634,14 @@ export function RouteEditorView(props: { route?: ModelRoute; catalog?: ModelDire
         <Show when={props.route}>
           <div class="route-inspection-grid">
             <div>
-              <h4>{i18nT('desktop.settingsModels.recentDecisions')}</h4>
+              <h4>{t('desktop.settingsModels.recentDecisions')}</h4>
               <Loading active={inspection.loading()} />
               <Show when={inspection.data()}>
                 {(value) => (
                   <ul class="route-recent-list">
                     <For
                       each={value().recent}
-                      fallback={<li class="muted">{i18nT('desktop.settingsModels.noRunsUsedThisRoute')}</li>}
+                      fallback={<li class="muted">{t('desktop.settingsModels.noRunsUsedThisRoute')}</li>}
                     >
                       {(row) => (
                         <li>
@@ -645,8 +649,8 @@ export function RouteEditorView(props: { route?: ModelRoute; catalog?: ModelDire
                             {row.connectionName} · {row.modelId}
                           </strong>
                           <span class="muted">
-                            {strategyLabel(row.routingReason, i18nT)}
-                            <Show when={row.fallbackReason}> · {i18nT('desktop.settingsModels.switchedSource')}</Show>
+                            {strategyLabel(row.routingReason, t)}
+                            <Show when={row.fallbackReason}> · {t('desktop.settingsModels.switchedSource')}</Show>
                           </span>
                         </li>
                       )}
@@ -657,7 +661,7 @@ export function RouteEditorView(props: { route?: ModelRoute; catalog?: ModelDire
             </div>
 
             <div>
-              <h4>{i18nT('desktop.settingsModels.usedBy2')}</h4>
+              <h4>{t('desktop.settingsModels.usedBy2')}</h4>
               <Show when={inspection.data()}>{(value) => <ImpactRows rows={value().affected} />}</Show>
             </div>
           </div>
@@ -667,8 +671,8 @@ export function RouteEditorView(props: { route?: ModelRoute; catalog?: ModelDire
             <div class="route-danger-zone">
               <CommandButton
                 action="models.removeRoute"
-                label={i18nT('desktop.settingsModels.removeRoute')}
-                confirm={i18nT('desktop.settingsModels.removeThisRouteAffectedSelections')}
+                label={t('desktop.settingsModels.removeRoute')}
+                confirm={t('desktop.settingsModels.removeThisRouteAffectedSelections')}
                 input={() => ({ id: props.route?.id, expectedVersion: props.route?.version })}
                 onSuccess={props.onClose}
               />
@@ -680,9 +684,9 @@ export function RouteEditorView(props: { route?: ModelRoute; catalog?: ModelDire
       <footer class="route-editor-footer">
         <ErrorNotice error={saveAction.error()} />
         <div class="actions">
-          <Action onClick={props.onClose}>{t('cancel')}</Action>
+          <Action onClick={props.onClose}>{t('desktop.base.cancel')}</Action>
           <button type="submit" class="action primary" disabled={invalid() || saveAction.pending()}>
-            {saveAction.pending() ? i18nT('desktop.settingsCapabilities.working') : t('save')}
+            {saveAction.pending() ? t('desktop.settingsCapabilities.working') : t('desktop.base.save')}
           </button>
         </div>
       </footer>
@@ -696,7 +700,7 @@ function TimeRules(props: {
   language: string;
   routes: ModelRoute[];
 }) {
-  const { i18nT } = usePreferences();
+  const { t } = usePreferences();
   const hours = Array.from({ length: 24 }, (_, value) => ({
     value: String(value),
     label: String(value).padStart(2, '0') + ':00',
@@ -715,37 +719,35 @@ function TimeRules(props: {
     <Show when={props.routes.length > 0 || props.windows.length > 0}>
       <div class="route-time-rules">
         <div class="route-section-head">
-          <h4>{i18nT('desktop.settingsModels.timeExceptions')}</h4>
+          <h4>{t('desktop.settingsModels.timeExceptions')}</h4>
           <Action
             icon="plus"
             disabled={props.windows.length >= 8 || !props.routes.length}
             onClick={() => props.setWindows([...props.windows, { start: 9, end: 17, days: [], routeId: '' }])}
           >
-            {i18nT('desktop.settingsModels.addTimeException')}
+            {t('desktop.settingsModels.addTimeException')}
           </Action>
         </div>
-        <p class="muted route-time-hint">
-          {i18nT('desktop.settingsModels.usesThisMacsLocalTime')}
-        </p>
+        <p class="muted route-time-hint">{t('desktop.settingsModels.usesThisMacsLocalTime')}</p>
         <ul class="live-rows">
           <For each={props.windows}>
             {(rule, index) => (
               <li class="live-row live-stack">
                 <div class="route-hours">
                   <SelectField
-                    label={i18nT('desktop.settingsModels.from')}
+                    label={t('desktop.settingsModels.from')}
                     value={String(rule.start)}
                     items={hours}
                     onChange={(value) => change(index(), { start: Number(value) })}
                   />
                   <SelectField
-                    label={i18nT('desktop.settingsModels.until')}
+                    label={t('desktop.settingsModels.until')}
                     value={String(rule.end)}
                     items={hours}
                     onChange={(value) => change(index(), { end: Number(value) })}
                   />
                   <SelectField
-                    label={i18nT('desktop.settingsModels.switchTo')}
+                    label={t('desktop.settingsModels.switchTo')}
                     value={rule.routeId}
                     onChange={(routeId) => change(index(), { routeId })}
                     items={[
@@ -755,7 +757,7 @@ function TimeRules(props: {
                   />
                 </div>
                 <div class="route-days-bar">
-                  <div class="route-day-pills" role="group" aria-label={i18nT('desktop.settingsModels.daysOfWeek')}>
+                  <div class="route-day-pills" role="group" aria-label={t('desktop.settingsModels.daysOfWeek')}>
                     <For each={weekdays()}>
                       {(item) => {
                         const active = () => rule.days.includes(item.day);
@@ -778,7 +780,7 @@ function TimeRules(props: {
                   </div>
                   <IconButton
                     icon="trash"
-                    label={i18nT('desktop.settingsModels.removeException')}
+                    label={t('desktop.settingsModels.removeException')}
                     onClick={() => props.setWindows(props.windows.filter((item) => item !== rule))}
                   />
                 </div>

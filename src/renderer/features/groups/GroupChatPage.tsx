@@ -38,21 +38,18 @@ import '../../shared/execution/execution.css';
 import '../bots/bots.css';
 import './groups.css';
 
-function routingReasonLabel(
-  reason: GroupRoutingReason | undefined,
-  i18nT: DesktopTranslate,
-): string | undefined {
+function routingReasonLabel(reason: GroupRoutingReason | undefined, t: DesktopTranslate): string | undefined {
   switch (reason) {
     case 'lead':
-      return i18nT('desktop.nav.lead');
+      return t('desktop.nav.lead');
     case 'mention_all':
       return '@all';
     case 'reply':
-      return i18nT('desktop.bots.reply');
+      return t('desktop.bots.reply');
     case 'auto':
-      return i18nT('desktop.nav.autoRouted');
+      return t('desktop.nav.autoRouted');
     case 'handoff':
-      return i18nT('desktop.nav.handoff');
+      return t('desktop.nav.handoff');
     default:
       return undefined;
   }
@@ -66,7 +63,7 @@ export function GroupChatPage(props: {
   canManage: boolean;
   panel: WorkspacePanel;
 }) {
-  const { tr, language, i18nT, format } = usePreferences();
+  const { language, t, format } = usePreferences();
   const sessions = createHostQuery<GroupSession[]>(
     'groupChats.sessions.list',
     () => ({ groupChatId: props.groupChat.id }),
@@ -237,7 +234,7 @@ export function GroupChatPage(props: {
   return (
     <WorkspaceLayout
       name={`${props.groupChat.name} · ${memberBots().length}`}
-      inspectorLabel={i18nT('desktop.nav.groupDetails')}
+      inspectorLabel={t('desktop.nav.groupDetails')}
       mark={<GroupAvatar members={memberBots()} size="small" />}
       scrollRef={bindScrollRef}
       panel={props.panel}
@@ -281,7 +278,7 @@ export function GroupChatPage(props: {
               <GroupAvatar members={memberBots()} size="large" />
               <Empty
                 icon="chat"
-                label={i18nT('desktop.groups.startCollaboratingWith', {
+                label={t('desktop.groups.startCollaboratingWith', {
                   members: format().list(memberBots().map((b) => b.name)),
                 })}
               />
@@ -327,7 +324,7 @@ export function GroupChatPage(props: {
                       <button
                         type="button"
                         class="msg-action-btn"
-                        title={i18nT('common.action.copy')}
+                        title={t('common.action.copy')}
                         onClick={() => void copyMessage(msg)}
                       >
                         <Icon name={copiedId() === msg.id ? 'check' : 'copy'} />
@@ -336,7 +333,7 @@ export function GroupChatPage(props: {
                         <button
                           type="button"
                           class="msg-action-btn"
-                          title={i18nT('desktop.bots.reply')}
+                          title={t('desktop.bots.reply')}
                           onClick={() => setReplyTo(msg)}
                         >
                           <Icon name="chat" />
@@ -352,7 +349,7 @@ export function GroupChatPage(props: {
                 name: msg.sender.displayName,
               };
               const run = msg.runId ? runsById().get(msg.runId) : undefined;
-              const badge = routingReasonLabel(msg.routingMeta?.reason, i18nT);
+              const badge = routingReasonLabel(msg.routingMeta?.reason, t);
 
               return (
                 <article class="message-bot" data-message-id={msg.id}>
@@ -386,7 +383,7 @@ export function GroupChatPage(props: {
                       <button
                         type="button"
                         class="msg-action-btn"
-                        title={i18nT('common.action.copy')}
+                        title={t('common.action.copy')}
                         onClick={() => void copyMessage(msg)}
                       >
                         <Icon name={copiedId() === msg.id ? 'check' : 'copy'} />
@@ -395,7 +392,7 @@ export function GroupChatPage(props: {
                         <button
                           type="button"
                           class="msg-action-btn"
-                          title={i18nT('desktop.nav.replyToThisBot')}
+                          title={t('desktop.nav.replyToThisBot')}
                           onClick={() => setReplyTo(msg)}
                         >
                           <Icon name="chat" />
@@ -405,7 +402,7 @@ export function GroupChatPage(props: {
                         <button
                           type="button"
                           class="msg-action-btn"
-                          title={i18nT('common.action.retry')}
+                          title={t('common.action.retry')}
                           onClick={() => retryMemberRun(run!.id)}
                         >
                           <Icon name="refresh" />
@@ -432,7 +429,7 @@ export function GroupChatPage(props: {
                   <div class="message-copy">
                     <div class="message-author">
                       <strong>{senderBot().name}</strong>
-                      <span class="group-routing-badge">{i18nT('desktop.nav.responding')}</span>
+                      <span class="group-routing-badge">{t('desktop.nav.responding')}</span>
                     </div>
                     <MessageSteps run={run()} />
                     <Show when={run().text.trim()}>

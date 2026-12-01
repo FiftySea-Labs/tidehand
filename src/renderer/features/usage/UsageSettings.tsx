@@ -36,7 +36,7 @@ import './usage.css';
 type PresetRange = 'today' | '7d' | '30d' | 'all';
 
 export function UsageSettings(props: { desktop?: boolean }) {
-  const { tr, language, i18nT } = usePreferences();
+  const { language, t } = usePreferences();
   const remote = useRemoteContext();
   const [range, setRange] = createSignal<UsageRange>('30d');
   const [metric, setMetric] = createSignal<UsageMetric>('tokens');
@@ -149,16 +149,14 @@ export function UsageSettings(props: { desktop?: boolean }) {
       );
       dashboard.refresh();
       if (res.error) {
-        flashMessage(
-          i18nT('desktop.usage.pricingSyncUnavailableUsingOffline', { error: res.error }),
-        );
+        flashMessage(t('desktop.usage.pricingSyncUnavailableUsingOffline', { error: res.error }));
       } else if (res.notModified) {
-        flashMessage(i18nT('desktop.usage.pricingCatalogIsAlreadyUp'));
+        flashMessage(t('desktop.usage.pricingCatalogIsAlreadyUp'));
       } else {
         flashMessage(
           res.repricedRuns > 0
-            ? i18nT('desktop.usage.pricingSyncedRepriced', { count: res.repricedRuns })
-            : i18nT('desktop.usage.pricingSynced'),
+            ? t('desktop.usage.pricingSyncedRepriced', { count: res.repricedRuns })
+            : t('desktop.usage.pricingSynced'),
         );
       }
     } finally {
@@ -177,9 +175,7 @@ export function UsageSettings(props: { desktop?: boolean }) {
         ...(harness() ? { harness: harness() } : {}),
       });
       if (res.saved) {
-        flashMessage(
-          i18nT('desktop.usage.exportedRowsTo', { rows: res.rows, p1: format.toUpperCase() }),
-        );
+        flashMessage(t('desktop.usage.exportedRowsTo', { rows: res.rows, p1: format.toUpperCase() }));
       }
     } finally {
       setExporting(false);
@@ -187,8 +183,8 @@ export function UsageSettings(props: { desktop?: boolean }) {
   }
 
   const rowPrimaryLabel = (row: UsageBreakdownRow) => {
-    if (breakdownTab() === 'trigger') return triggerLabel(row.label, i18nT);
-    if (breakdownTab() === 'harness') return harnessLabel(row.label, i18nT);
+    if (breakdownTab() === 'trigger') return triggerLabel(row.label, t);
+    if (breakdownTab() === 'harness') return harnessLabel(row.label, t);
     return row.label;
   };
 
@@ -202,20 +198,20 @@ export function UsageSettings(props: { desktop?: boolean }) {
     <div class="usage-page">
       <header class="usage-header">
         <div class="usage-header-top">
-          <h2>{i18nT('desktop.usage.usageAnalytics')}</h2>
+          <h2>{t('desktop.usage.usageAnalytics')}</h2>
           <div class="usage-header-controls">
             <ChoiceGroup
-              label={i18nT('desktop.usage.primaryMetric')}
+              label={t('desktop.usage.primaryMetric')}
               value={metric()}
               onChange={setMetric}
               items={[
-                { value: 'tokens', label: i18nT('desktop.usage.tokens') },
-                { value: 'cost', label: i18nT('desktop.usage.estCost') },
+                { value: 'tokens', label: t('desktop.usage.tokens') },
+                { value: 'cost', label: t('desktop.usage.estCost') },
               ]}
             />
             <Show when={props.desktop}>
               <ChoiceGroup<UsageDisplayCurrency>
-                label={i18nT('desktop.usage.displayCurrency')}
+                label={t('desktop.usage.displayCurrency')}
                 value={currency()}
                 onChange={(next) => void updateUsagePreferences({ currency: next })}
                 items={[
@@ -228,8 +224,8 @@ export function UsageSettings(props: { desktop?: boolean }) {
               type="button"
               class="icon-button outlined"
               disabled={dashboard.loading()}
-              aria-label={i18nT('desktop.usage.refreshUsage')}
-              title={i18nT('desktop.usage.refreshUsage')}
+              aria-label={t('desktop.usage.refreshUsage')}
+              title={t('desktop.usage.refreshUsage')}
               onClick={() => dashboard.refresh()}
             >
               <Icon name="refresh" />
@@ -239,21 +235,21 @@ export function UsageSettings(props: { desktop?: boolean }) {
 
         <div class="usage-filter-bar">
           <ChoiceGroup
-            label={i18nT('desktop.usage.timeRange')}
+            label={t('desktop.usage.timeRange')}
             value={presetValue()}
             onChange={(next) => {
               setRange(next);
               setRunLimit(20);
             }}
             items={[
-              { value: 'today', label: i18nT('common.time.today') },
-              { value: '7d', label: i18nT('desktop.usage.7d') },
-              { value: '30d', label: i18nT('desktop.usage.30d') },
-              { value: 'all', label: i18nT('desktop.settingsRemote.all') },
+              { value: 'today', label: t('common.time.today') },
+              { value: '7d', label: t('desktop.usage.7d') },
+              { value: '30d', label: t('desktop.usage.30d') },
+              { value: 'all', label: t('desktop.settingsRemote.all') },
             ]}
           />
           <label class="usage-date-picker">
-            <span class="sr-only">{i18nT('desktop.usage.exactDate')}</span>
+            <span class="sr-only">{t('desktop.usage.exactDate')}</span>
             <input
               type="date"
               value={selectedDay() ?? ''}
@@ -272,28 +268,28 @@ export function UsageSettings(props: { desktop?: boolean }) {
             </button>
           </Show>
           <ChoiceGroup
-            label={i18nT('desktop.usage.executorScope')}
+            label={t('desktop.usage.executorScope')}
             value={executorKind()}
             onChange={(next) => {
               setExecutorKind(next);
               setRunLimit(20);
             }}
             items={[
-              { value: 'all', label: i18nT('desktop.settingsRemote.all') },
+              { value: 'all', label: t('desktop.settingsRemote.all') },
               { value: 'bot', label: 'BOT' },
-              { value: 'flow', label: i18nT('desktop.nav.flow') },
+              { value: 'flow', label: t('desktop.nav.flow') },
             ]}
           />
           <Show when={(dashboard.data()?.availableHarnesses.length ?? 0) > 1}>
             <select
               class="usage-select"
-              aria-label={i18nT('desktop.usage.engineFilter')}
+              aria-label={t('desktop.usage.engineFilter')}
               value={harness()}
               onChange={(e) => setHarness(e.currentTarget.value)}
             >
-              <option value="">{i18nT('desktop.usage.allEngines')}</option>
+              <option value="">{t('desktop.usage.allEngines')}</option>
               <For each={dashboard.data()?.availableHarnesses ?? []}>
-                {(item) => <option value={item}>{harnessLabel(item, i18nT)}</option>}
+                {(item) => <option value={item}>{harnessLabel(item, t)}</option>}
               </For>
             </select>
           </Show>
@@ -302,13 +298,7 @@ export function UsageSettings(props: { desktop?: boolean }) {
 
       <Show
         when={props.desktop}
-        fallback={
-          <Empty
-            icon="chart"
-            compact
-            label={i18nT('desktop.usage.connectTheDesktopHostTo')}
-          />
-        }
+        fallback={<Empty icon="chart" compact label={t('desktop.usage.connectTheDesktopHostTo')} />}
       >
         <Loading active={dashboard.loading() && !dashboard.data()} />
         <ErrorNotice error={dashboard.error()} onRetry={dashboard.refresh} />
@@ -330,56 +320,70 @@ export function UsageSettings(props: { desktop?: boolean }) {
                 >
                   <span>
                     {data().budgetStatus.dailyState !== 'ok' && data().budgetStatus.dailyBudgetUsd
-                      ? i18nT('desktop.usage.dailyApiSpend', { p0: formatUsd(data().budgetStatus.dailySpentUsd, false, currency()), p1: formatUsd(data().budgetStatus.dailyBudgetUsd, false, currency()) })
+                      ? t('desktop.usage.dailyApiSpend', {
+                          p0: formatUsd(data().budgetStatus.dailySpentUsd, false, currency()),
+                          p1: formatUsd(data().budgetStatus.dailyBudgetUsd, false, currency()),
+                        })
                       : ''}{' '}
                     {data().budgetStatus.monthlyState !== 'ok' && data().budgetStatus.monthlyBudgetUsd
-                      ? i18nT('desktop.usage.monthlyApiSpend', { p0: formatUsd(data().budgetStatus.monthlySpentUsd, false, currency()), p1: formatUsd(data().budgetStatus.monthlyBudgetUsd, false, currency()) })
+                      ? t('desktop.usage.monthlyApiSpend', {
+                          p0: formatUsd(data().budgetStatus.monthlySpentUsd, false, currency()),
+                          p1: formatUsd(data().budgetStatus.monthlyBudgetUsd, false, currency()),
+                        })
                       : ''}
                   </span>
                 </div>
               </Show>
 
               {/* 5-cell KPI overview strip */}
-              <section class="usage-kpi-strip" aria-label={i18nT('desktop.usage.overviewMetrics')}>
+              <section class="usage-kpi-strip" aria-label={t('desktop.usage.overviewMetrics')}>
                 <div class="usage-kpi-cell">
-                  <span class="usage-kpi-label">{i18nT('desktop.usage.totalTokens')}</span>
+                  <span class="usage-kpi-label">{t('desktop.usage.totalTokens')}</span>
                   <strong class="usage-kpi-value">{formatCompactTokens(data().totals.totalTokens)}</strong>
                   <span class="usage-kpi-sub">
-                    {i18nT('desktop.usage.today')} {formatCompactTokens(data().totals.todayTokens)}
+                    {t('desktop.usage.today')} {formatCompactTokens(data().totals.todayTokens)}
                   </span>
                 </div>
 
                 <div class="usage-kpi-cell">
-                  <span class="usage-kpi-label">{i18nT('desktop.usage.apiEstimate')}</span>
+                  <span class="usage-kpi-label">{t('desktop.usage.apiEstimate')}</span>
                   <strong class="usage-kpi-value">{formatUsd(data().totals.apiCostUsd, false, currency())}</strong>
                   <span class="usage-kpi-sub">
                     <Show
                       when={data().totals.subscriptionValueUsd > 0}
-                      fallback={`${i18nT('desktop.usage.today')} ${formatUsd(data().totals.todayApiCostUsd, false, currency())}`}
+                      fallback={`${t('desktop.usage.today')} ${formatUsd(data().totals.todayApiCostUsd, false, currency())}`}
                     >
-                      {i18nT('desktop.usage.plan', { p0: formatUsd(data().totals.subscriptionValueUsd, false, currency()) })}
+                      {t('desktop.usage.plan', {
+                        p0: formatUsd(data().totals.subscriptionValueUsd, false, currency()),
+                      })}
                     </Show>
                   </span>
                 </div>
 
                 <div class="usage-kpi-cell">
-                  <span class="usage-kpi-label">{i18nT('desktop.usage.cacheHitRate')}</span>
+                  <span class="usage-kpi-label">{t('desktop.usage.cacheHitRate')}</span>
                   <strong class="usage-kpi-value">{formatPercent(data().totals.cacheHitRate)}</strong>
                   <span class="usage-kpi-sub">
-                    {i18nT('desktop.usage.streakDBestD', { current: data().totals.streak.current, longest: data().totals.streak.longest })}
+                    {t('desktop.usage.streakDBestD', {
+                      current: data().totals.streak.current,
+                      longest: data().totals.streak.longest,
+                    })}
                   </span>
                 </div>
 
                 <div class="usage-kpi-cell">
-                  <span class="usage-kpi-label">{i18nT('desktop.usage.successRate')}</span>
+                  <span class="usage-kpi-label">{t('desktop.usage.successRate')}</span>
                   <strong class="usage-kpi-value">{formatPercent(data().totals.successRate)}</strong>
                   <span class="usage-kpi-sub">
-                    {i18nT('desktop.usage.runsModels', { runCount: data().totals.runCount, modelCount: data().totals.modelCount })}
+                    {t('desktop.usage.runsModels', {
+                      runCount: data().totals.runCount,
+                      modelCount: data().totals.modelCount,
+                    })}
                   </span>
                 </div>
 
                 <div class="usage-kpi-cell">
-                  <span class="usage-kpi-label">{i18nT('desktop.usage.ttftP50')}</span>
+                  <span class="usage-kpi-label">{t('desktop.usage.ttftP50')}</span>
                   <strong class="usage-kpi-value">
                     {formatDurationMs(data().totals.p50TtftMs ?? data().totals.avgTtftMs)}
                   </strong>
@@ -396,13 +400,7 @@ export function UsageSettings(props: { desktop?: boolean }) {
 
               <Show
                 when={data().totals.runCount > 0 || data().heatmap.days.some((d) => d.runs > 0)}
-                fallback={
-                  <Empty
-                    icon="chart"
-                    compact
-                    label={i18nT('desktop.usage.noCompletedRunsYetUsage')}
-                  />
-                }
+                fallback={<Empty icon="chart" compact label={t('desktop.usage.noCompletedRunsYetUsage')} />}
               >
                 <ActivityHeatmap
                   mode={data().heatmap.mode}
@@ -426,30 +424,26 @@ export function UsageSettings(props: { desktop?: boolean }) {
                 {/* Multi-dimensional breakdown */}
                 <section class="usage-section">
                   <header class="usage-section-head">
-                    <h3>{i18nT('desktop.usage.breakdown')}</h3>
+                    <h3>{t('desktop.usage.breakdown')}</h3>
                     <ChoiceGroup
-                      label={i18nT('desktop.usage.breakdownDimension')}
+                      label={t('desktop.usage.breakdownDimension')}
                       value={breakdownTab()}
                       onChange={setBreakdownTab}
                       items={[
-                        { value: 'model', label: i18nT('desktop.usage.model') },
-                        { value: 'provider', label: i18nT('desktop.usage.provider') },
-                        { value: 'harness', label: i18nT('desktop.usage.engine') },
-                        { value: 'executor', label: i18nT('desktop.usage.botFlow') },
-                        { value: 'trigger', label: i18nT('desktop.settingsCapabilities.source') },
-                        { value: 'routing', label: i18nT('desktop.usage.routing') },
-                        { value: 'tools', label: i18nT('desktop.usage.tools') },
+                        { value: 'model', label: t('desktop.usage.model') },
+                        { value: 'provider', label: t('desktop.usage.provider') },
+                        { value: 'harness', label: t('desktop.usage.engine') },
+                        { value: 'executor', label: t('desktop.usage.botFlow') },
+                        { value: 'trigger', label: t('desktop.settingsCapabilities.source') },
+                        { value: 'routing', label: t('desktop.usage.routing') },
+                        { value: 'tools', label: t('desktop.usage.tools') },
                       ]}
                     />
                   </header>
 
                   <Show
                     when={activeRows().length > 0}
-                    fallback={
-                      <p class="muted usage-empty-inline">
-                        {i18nT('desktop.usage.noMatchingRecordsInThis')}
-                      </p>
-                    }
+                    fallback={<p class="muted usage-empty-inline">{t('desktop.usage.noMatchingRecordsInThis')}</p>}
                   >
                     <div class="usage-proportion-bar" aria-hidden="true">
                       <For each={activeRows()}>
@@ -469,25 +463,23 @@ export function UsageSettings(props: { desktop?: boolean }) {
                       <table class="usage-table">
                         <thead>
                           <tr>
-                            <th class="col-name">{i18nT('desktop.usage.name')}</th>
-                            <th>{breakdownTab() === 'tools' ? i18nT('desktop.usage.calls') : i18nT('desktop.usage.runs')}</th>
+                            <th class="col-name">{t('desktop.usage.name')}</th>
+                            <th>{breakdownTab() === 'tools' ? t('desktop.usage.calls') : t('desktop.usage.runs')}</th>
                             <th>
                               {breakdownTab() === 'tools'
-                                ? i18nT('desktop.usage.success')
+                                ? t('desktop.usage.success')
                                 : metric() === 'cost'
-                                  ? i18nT('desktop.usage.apiCost')
-                                  : i18nT('desktop.usage.tokens2')}
+                                  ? t('desktop.usage.apiCost')
+                                  : t('desktop.usage.tokens2')}
                             </th>
-                            <th>{i18nT('desktop.usage.share')}</th>
-                            <th>{i18nT('desktop.settingsModels.input')}</th>
-                            <th>{i18nT('desktop.settingsModels.output')}</th>
-                            <th>{i18nT('desktop.usage.reasoning')}</th>
-                            <th>{i18nT('desktop.usage.cache')}</th>
-                            <th>{metric() === 'cost' ? i18nT('desktop.usage.tokens2') : i18nT('desktop.usage.estCost')}</th>
+                            <th>{t('desktop.usage.share')}</th>
+                            <th>{t('desktop.settingsModels.input')}</th>
+                            <th>{t('desktop.settingsModels.output')}</th>
+                            <th>{t('desktop.usage.reasoning')}</th>
+                            <th>{t('desktop.usage.cache')}</th>
+                            <th>{metric() === 'cost' ? t('desktop.usage.tokens2') : t('desktop.usage.estCost')}</th>
                             <th>
-                              {breakdownTab() === 'tools'
-                                ? i18nT('desktop.usage.p50P95')
-                                : i18nT('desktop.usage.ttftP50P95')}
+                              {breakdownTab() === 'tools' ? t('desktop.usage.p50P95') : t('desktop.usage.ttftP50P95')}
                             </th>
                           </tr>
                         </thead>
@@ -519,7 +511,7 @@ export function UsageSettings(props: { desktop?: boolean }) {
                                             {[
                                               row.secondary,
                                               row.harness && row.harness !== row.secondary
-                                                ? harnessLabel(row.harness, i18nT)
+                                                ? harnessLabel(row.harness, t)
                                                 : undefined,
                                             ]
                                               .filter(Boolean)
@@ -594,36 +586,34 @@ export function UsageSettings(props: { desktop?: boolean }) {
                 <section class="usage-section">
                   <header class="usage-section-head">
                     <div class="usage-section-title">
-                      <h3>{i18nT('desktop.usage.runDrilldown')}</h3>
+                      <h3>{t('desktop.usage.runDrilldown')}</h3>
                       <span class="muted">
-                        {i18nT('desktop.usage.showingOf', { count: data().runs.items.length, total: data().runs.total })}
+                        {t('desktop.usage.showingOf', { count: data().runs.items.length, total: data().runs.total })}
                       </span>
                     </div>
                   </header>
 
                   <Show
                     when={data().runs.items.length > 0}
-                    fallback={
-                      <p class="muted usage-empty-inline">{i18nT('desktop.usage.noRunsInThisRange')}</p>
-                    }
+                    fallback={<p class="muted usage-empty-inline">{t('desktop.usage.noRunsInThisRange')}</p>}
                   >
                     <div class="usage-table-wrap">
                       <table class="usage-table usage-runs-table">
                         <thead>
                           <tr>
-                            <th class="col-name">{i18nT('desktop.usage.objectModel')}</th>
-                            <th>{i18nT('desktop.settingsCapabilities.source')}</th>
-                            <th>{i18nT('desktop.usage.status')}</th>
-                            <th>{i18nT('desktop.usage.tokens')}</th>
-                            <th>{i18nT('desktop.usage.cost')}</th>
-                            <th>{i18nT('desktop.usage.ttftDuration')}</th>
-                            <th class="col-actions">{i18nT('desktop.usage.jump')}</th>
+                            <th class="col-name">{t('desktop.usage.objectModel')}</th>
+                            <th>{t('desktop.settingsCapabilities.source')}</th>
+                            <th>{t('desktop.usage.status')}</th>
+                            <th>{t('desktop.usage.tokens')}</th>
+                            <th>{t('desktop.usage.cost')}</th>
+                            <th>{t('desktop.usage.ttftDuration')}</th>
+                            <th class="col-actions">{t('desktop.usage.jump')}</th>
                           </tr>
                         </thead>
                         <tbody>
                           <For each={data().runs.items}>
                             {(run) => {
-                              const cost = () => formatRunCost(run.costKind, run.costUsd, i18nT, currency());
+                              const cost = () => formatRunCost(run.costKind, run.costUsd, t, currency());
                               const entityHref = () =>
                                 run.executorKind === 'bot'
                                   ? href(`bots/${run.executorId}${run.sessionId ? `/${run.sessionId}` : ''}`)
@@ -639,7 +629,7 @@ export function UsageSettings(props: { desktop?: boolean }) {
                                           run.connectionName,
                                           run.routeName
                                             ? run.dispatchDecision === 'fallback'
-                                              ? `${run.routeName} · ${i18nT('desktop.usage.fallback')}`
+                                              ? `${run.routeName} · ${t('desktop.usage.fallback')}`
                                               : run.routeName
                                             : undefined,
                                           timestamp(run.occurredAt, language()),
@@ -649,7 +639,7 @@ export function UsageSettings(props: { desktop?: boolean }) {
                                       </span>
                                     </div>
                                   </td>
-                                  <td class="muted">{triggerLabel(run.triggerKind, i18nT)}</td>
+                                  <td class="muted">{triggerLabel(run.triggerKind, t)}</td>
                                   <td>
                                     <Status value={run.status} />
                                   </td>
@@ -664,10 +654,10 @@ export function UsageSettings(props: { desktop?: boolean }) {
                                       <span class="muted usage-cell-sub">
                                         {[
                                           run.reasoningTokens && run.reasoningTokens > 0
-                                            ? `${i18nT('desktop.usage.reason')} ${formatCompactTokens(run.reasoningTokens)}`
+                                            ? `${t('desktop.usage.reason')} ${formatCompactTokens(run.reasoningTokens)}`
                                             : undefined,
                                           run.cacheReadTokens && run.cacheReadTokens > 0
-                                            ? `${i18nT('desktop.operations.cache')} ${formatCompactTokens(run.cacheReadTokens)}`
+                                            ? `${t('desktop.operations.cache')} ${formatCompactTokens(run.cacheReadTokens)}`
                                             : undefined,
                                         ]
                                           .filter(Boolean)
@@ -692,10 +682,10 @@ export function UsageSettings(props: { desktop?: boolean }) {
                                   <td class="col-actions">
                                     <div class="usage-row-actions">
                                       <a class="text-link" href={entityHref()}>
-                                        {run.executorKind === 'bot' ? i18nT('desktop.usage.chat') : i18nT('desktop.nav.flow')}
+                                        {run.executorKind === 'bot' ? t('desktop.usage.chat') : t('desktop.nav.flow')}
                                       </a>
                                       <a class="text-link" href={href(`runs/${run.runId}`)}>
-                                        {i18nT('desktop.usage.evidence')}
+                                        {t('desktop.usage.evidence')}
                                       </a>
                                     </div>
                                   </td>
@@ -709,7 +699,7 @@ export function UsageSettings(props: { desktop?: boolean }) {
                     <Show when={data().runs.total > data().runs.items.length}>
                       <div class="usage-load-more">
                         <button type="button" class="action" onClick={() => setRunLimit((n) => n + 25)}>
-                          {i18nT('desktop.usage.loadMoreRuns')}
+                          {t('desktop.usage.loadMoreRuns')}
                         </button>
                       </div>
                     </Show>
@@ -720,7 +710,7 @@ export function UsageSettings(props: { desktop?: boolean }) {
                 <RemoteLockBox>
                   <section class="usage-section">
                     <header class="usage-section-head">
-                      <h3>{i18nT('desktop.usage.pricingBudgetsData')}</h3>
+                      <h3>{t('desktop.usage.pricingBudgetsData')}</h3>
                       <Show when={actionMessage()}>
                         <span class="muted">{actionMessage()}</span>
                       </Show>
@@ -729,40 +719,40 @@ export function UsageSettings(props: { desktop?: boolean }) {
                       <div class="setting-row">
                         <span>
                           {data().pricingStatus.source === 'cached'
-                            ? i18nT('desktop.usage.modelsDevCatalogModels', { modelCount: data().pricingStatus.modelCount })
-                            : i18nT('desktop.usage.bundledOfflinePricingBaseline')}
+                            ? t('desktop.usage.modelsDevCatalogModels', { modelCount: data().pricingStatus.modelCount })
+                            : t('desktop.usage.bundledOfflinePricingBaseline')}
                         </span>
                         <Action disabled={pricingSyncing()} onClick={() => void syncPricingCatalog()}>
-                          {pricingSyncing() ? i18nT('desktop.usage.syncing') : i18nT('desktop.usage.syncModelsDev')}
+                          {pricingSyncing() ? t('desktop.usage.syncing') : t('desktop.usage.syncModelsDev')}
                         </Action>
                       </div>
                       <div class="setting-row">
-                        <span>{i18nT('desktop.usage.retentionPeriod2')}</span>
+                        <span>{t('desktop.usage.retentionPeriod2')}</span>
                         <ChoiceGroup
-                          label={i18nT('desktop.usage.retentionPeriod2')}
+                          label={t('desktop.usage.retentionPeriod2')}
                           value={String(data().preferences.retentionDays)}
                           onChange={(val) =>
                             void updateUsagePreferences(
                               { retentionDays: Number(val) as UsageRetentionDays },
-                              i18nT('desktop.usage.usageRetentionUpdated'),
+                              t('desktop.usage.usageRetentionUpdated'),
                             )
                           }
                           items={[
-                            { value: '30', label: i18nT('desktop.usage.30d') },
-                            { value: '90', label: i18nT('desktop.usage.90d') },
-                            { value: '365', label: i18nT('desktop.usage.1y') },
-                            { value: '0', label: i18nT('desktop.usage.forever') },
+                            { value: '30', label: t('desktop.usage.30d') },
+                            { value: '90', label: t('desktop.usage.90d') },
+                            { value: '365', label: t('desktop.usage.1y') },
+                            { value: '0', label: t('desktop.usage.forever') },
                           ]}
                         />
                       </div>
                       <div class="setting-row">
-                        <span>{i18nT('desktop.usage.softApiBudgetAlertsUsd')}</span>
+                        <span>{t('desktop.usage.softApiBudgetAlertsUsd')}</span>
                         <div class="usage-budget-inputs">
                           <input
                             type="number"
                             min="0"
                             step="1"
-                            placeholder={i18nT('desktop.usage.daily')}
+                            placeholder={t('desktop.usage.daily')}
                             value={dailyBudgetInput()}
                             onInput={(e) => setDailyBudgetInput(e.currentTarget.value)}
                           />
@@ -770,7 +760,7 @@ export function UsageSettings(props: { desktop?: boolean }) {
                             type="number"
                             min="0"
                             step="5"
-                            placeholder={i18nT('desktop.usage.monthly')}
+                            placeholder={t('desktop.usage.monthly')}
                             value={monthlyBudgetInput()}
                             onInput={(e) => setMonthlyBudgetInput(e.currentTarget.value)}
                           />
@@ -781,30 +771,30 @@ export function UsageSettings(props: { desktop?: boolean }) {
                                   dailyBudgetUsd: dailyBudgetInput().trim() ? Number(dailyBudgetInput()) : null,
                                   monthlyBudgetUsd: monthlyBudgetInput().trim() ? Number(monthlyBudgetInput()) : null,
                                 },
-                                i18nT('desktop.usage.budgetAlertsSaved'),
+                                t('desktop.usage.budgetAlertsSaved'),
                               )
                             }
                           >
-                            {i18nT('common.action.save')}
+                            {t('common.action.save')}
                           </Action>
                         </div>
                       </div>
                       <div class="setting-row">
-                        <span>{i18nT('desktop.usage.exportResetLocalLedger')}</span>
+                        <span>{t('desktop.usage.exportResetLocalLedger')}</span>
                         <div class="usage-gov-actions">
                           <Action disabled={exporting()} onClick={() => void exportUsage('csv')}>
-                            {i18nT('desktop.usage.exportCsv')}
+                            {t('desktop.usage.exportCsv')}
                           </Action>
                           <Action disabled={exporting()} onClick={() => void exportUsage('json')}>
-                            {i18nT('desktop.usage.exportJson')}
+                            {t('desktop.usage.exportJson')}
                           </Action>
                           <CommandButton
                             action="usage.clear"
-                            label={i18nT('desktop.usage.clearLedger')}
-                            confirm={i18nT('desktop.usage.clearLocalUsageStatisticsYour')}
+                            label={t('desktop.usage.clearLedger')}
+                            confirm={t('desktop.usage.clearLocalUsageStatisticsYour')}
                             onSuccess={() => {
                               dashboard.refresh();
-                              flashMessage(i18nT('desktop.usage.localUsageLedgerCleared'));
+                              flashMessage(t('desktop.usage.localUsageLedgerCleared'));
                             }}
                             input={() => ({})}
                           />
@@ -819,22 +809,26 @@ export function UsageSettings(props: { desktop?: boolean }) {
                   <span>
                     {data().integrity.pricingSourceLabel}
                     {data().integrity.overrideCount > 0
-                      ? i18nT('desktop.usage.customOverrides', { overrideCount: data().integrity.overrideCount })
+                      ? t('desktop.usage.customOverrides', { overrideCount: data().integrity.overrideCount })
                       : ''}
                   </span>
                   <Show when={data().integrity.unpricedCount > 0}>
                     <span>
-                      {i18nT('desktop.usage.unpricedRunsShownAs', { unpricedCount: data().integrity.unpricedCount })}
+                      {t('desktop.usage.unpricedRunsShownAs', { unpricedCount: data().integrity.unpricedCount })}
                     </span>
                   </Show>
                   <Show when={data().integrity.incompleteCount > 0}>
                     <span>
-                      {i18nT('desktop.usage.runsWithPartialTokenFields', { incompleteCount: data().integrity.incompleteCount })}
+                      {t('desktop.usage.runsWithPartialTokenFields', {
+                        incompleteCount: data().integrity.incompleteCount,
+                      })}
                     </span>
                   </Show>
                   <Show when={data().integrity.backfilledCount > 0}>
                     <span>
-                      {i18nT('desktop.usage.historicalRunsBackfilledOnUpgrade', { backfilledCount: data().integrity.backfilledCount })}
+                      {t('desktop.usage.historicalRunsBackfilledOnUpgrade', {
+                        backfilledCount: data().integrity.backfilledCount,
+                      })}
                     </span>
                   </Show>
                 </footer>

@@ -15,7 +15,7 @@ export function ConnectRemoteHostModal(props: {
   onPaired?: (hostId: string) => void;
   onClose: () => void;
 }) {
-  const { t, i18nT } = usePreferences();
+  const { t } = usePreferences();
   const [pairUri, setPairUri] = createSignal(props.initialUri ?? '');
   const [alias, setAlias] = createSignal('');
   const [setStartup, setSetStartup] = createSignal(Boolean(props.defaultStartupTarget));
@@ -67,13 +67,13 @@ export function ConnectRemoteHostModal(props: {
 
   return (
     <Modal
-      title={i18nT('desktop.nav.connectRemoteComputer2')}
+      title={t('desktop.nav.connectRemoteComputer2')}
       class="remote-connect-modal"
       onClose={() => void handleClose()}
     >
       <form class="remote-connect-form" onSubmit={(e) => void handleSubmit(e)}>
         <div class="remote-connect-field">
-          <label for="remote-pair-uri">{i18nT('desktop.nav.pairingLink')}</label>
+          <label for="remote-pair-uri">{t('desktop.nav.pairingLink')}</label>
           <textarea
             id="remote-pair-uri"
             class="setting-textarea"
@@ -84,20 +84,18 @@ export function ConnectRemoteHostModal(props: {
             value={pairUri()}
             onInput={(e) => setPairUri(e.currentTarget.value)}
           />
-          <p class="muted remote-device-meta">
-            {i18nT('desktop.nav.onTheHostComputerOpen')}
-          </p>
+          <p class="muted remote-device-meta">{t('desktop.nav.onTheHostComputerOpen')}</p>
         </div>
 
         <div class="remote-connect-field">
-          <label for="remote-host-alias">{i18nT('desktop.nav.displayNameOptional')}</label>
+          <label for="remote-host-alias">{t('desktop.nav.displayNameOptional')}</label>
           <input
             id="remote-host-alias"
             type="text"
             class="setting-input"
             maxlength={80}
             disabled={submitting()}
-            placeholder={i18nT('desktop.nav.eGStudyMacMini')}
+            placeholder={t('desktop.nav.eGStudyMacMini')}
             value={alias()}
             onInput={(e) => setAlias(e.currentTarget.value)}
           />
@@ -110,16 +108,14 @@ export function ConnectRemoteHostModal(props: {
             disabled={submitting()}
             onChange={(e) => setSetStartup(e.currentTarget.checked)}
           />
-          <span>
-            {i18nT('desktop.nav.openThisComputerAutomaticallyWhen')}
-          </span>
+          <span>{t('desktop.nav.openThisComputerAutomaticallyWhen')}</span>
         </label>
 
         <Show when={unpairedNearby().length > 0}>
           <div class="remote-nearby-list">
             <div class="remote-nearby-head">
               <Icon name="monitor" />
-              <span>{i18nT('desktop.nav.nearbyOnThisNetwork')}</span>
+              <span>{t('desktop.nav.nearbyOnThisNetwork')}</span>
             </div>
             <ul class="remote-nearby-rows">
               <For each={unpairedNearby()}>
@@ -139,8 +135,8 @@ export function ConnectRemoteHostModal(props: {
           <div class="remote-verify-box" role="status">
             <span class="muted">
               {props.pendingPairing?.verifyCode
-                ? i18nT('desktop.nav.confirmThis6DigitCode')
-                : i18nT('desktop.nav.sendingPairingRequest')}
+                ? t('desktop.nav.confirmThis6DigitCode')
+                : t('desktop.nav.sendingPairingRequest')}
             </span>
             <Show when={props.pendingPairing?.verifyCode}>
               <code class="remote-verify-code">{props.pendingPairing?.verifyCode}</code>
@@ -151,9 +147,9 @@ export function ConnectRemoteHostModal(props: {
         <ErrorNotice error={error()} />
 
         <div class="remote-connect-actions">
-          <Action onClick={() => void handleClose()}>{t('cancel')}</Action>
+          <Action onClick={() => void handleClose()}>{t('desktop.base.cancel')}</Action>
           <button type="submit" class="action primary" disabled={submitting() || !pairUri().trim()}>
-            {submitting() ? i18nT('desktop.nav.waitingForApproval') : i18nT('desktop.nav.connect')}
+            {submitting() ? t('desktop.nav.waitingForApproval') : t('desktop.nav.connect')}
           </button>
         </div>
       </form>

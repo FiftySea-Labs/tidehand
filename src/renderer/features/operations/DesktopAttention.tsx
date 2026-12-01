@@ -16,18 +16,18 @@ export function isPending(item: AttentionItem) {
 }
 
 export function DesktopAttention() {
-  const { t, i18nT } = usePreferences();
+  const { t } = usePreferences();
   const [view, setView] = createSignal<'pending' | 'resolved'>('pending');
   const items = createHostQuery<AttentionItem[]>('attention.list', () => ({}), true);
   const visible = () => (items.data() ?? []).filter((item) => isPending(item) === (view() === 'pending'));
   return (
     <section class="page">
-      <PageHead title={t('inbox')} />
+      <PageHead title={t('desktop.base.inbox')} />
       <ChoiceGroup
-        label={t('inbox')}
+        label={t('desktop.base.inbox')}
         items={[
-          { value: 'pending', label: t('pending') },
-          { value: 'resolved', label: t('resolved') },
+          { value: 'pending', label: t('desktop.base.pending') },
+          { value: 'resolved', label: t('desktop.base.resolved') },
         ]}
         value={view()}
         onChange={setView}
@@ -38,7 +38,10 @@ export function DesktopAttention() {
         when={visible().length}
         fallback={
           <Show when={!items.loading()}>
-            <Empty icon="inbox" label={t(view() === 'pending' ? 'noPending' : 'noResolved')} />
+            <Empty
+              icon="inbox"
+              label={t(view() === 'pending' ? 'desktop.base.noPending' : 'desktop.base.noResolved')}
+            />
           </Show>
         }
       >
@@ -57,7 +60,7 @@ function objectDetails(value: unknown): Record<string, unknown> | undefined {
 }
 
 function AttentionRow(props: { item: AttentionItem }) {
-  const { t, language, i18nT } = usePreferences();
+  const { t, language } = usePreferences();
   const [answer, setAnswer] = createSignal('');
   const [structuredPayload, setStructuredPayload] = createSignal<{ answer: string; canSubmit: boolean }>({
     answer: '',
@@ -91,15 +94,15 @@ function AttentionRow(props: { item: AttentionItem }) {
           .map((category) => {
             switch (category) {
               case 'bot_identity':
-                return i18nT('desktop.operations.botIdentity');
+                return t('desktop.operations.botIdentity');
               case 'flow_definition':
-                return i18nT('desktop.operations.flowDefinition');
+                return t('desktop.operations.flowDefinition');
               case 'current_input':
-                return i18nT('desktop.operations.currentInput');
+                return t('desktop.operations.currentInput');
               case 'recent_conversation':
-                return i18nT('desktop.operations.recentConversation');
+                return t('desktop.operations.recentConversation');
               case 'tool_descriptions':
-                return i18nT('desktop.operations.toolDescriptions');
+                return t('desktop.operations.toolDescriptions');
               default:
                 return typeof category === 'string' ? category : '';
             }
@@ -122,79 +125,79 @@ function AttentionRow(props: { item: AttentionItem }) {
   });
   const description = () => {
     if (isAskUser()) return undefined;
-    if (localTool())
-      return i18nT('desktop.operations.thisLocalProgramCanRead');
+    if (localTool()) return t('desktop.operations.thisLocalProgramCanRead');
     return ['handoffNote', 'question', 'message', 'summary']
       .map((key) => props.item.details[key])
       .find((value) => typeof value === 'string') as string | undefined;
   };
   const tool = () =>
-    formatAttentionToolLabel(
-      props.item.details.toolLabel ?? props.item.details.toolName ?? props.item.details.tool,
-      i18nT,
-    );
+    formatAttentionToolLabel(props.item.details.toolLabel ?? props.item.details.toolName ?? props.item.details.tool, t);
   return (
     <li class="live-row">
       <div class="live-step-head">
         <h2>
           {browserHandoff()
-            ? i18nT('desktop.operations.completeActionInBuiltIn')
+            ? t('desktop.operations.completeActionInBuiltIn')
             : isSecretHandoff()
-              ? i18nT('desktop.operations.saveCredentialToVault')
+              ? t('desktop.operations.saveCredentialToVault')
               : isMcpSetup()
-                ? i18nT('desktop.operations.connectMcpServer')
+                ? t('desktop.operations.connectMcpServer')
                 : isAskUser()
                   ? typeof props.item.details.title === 'string' && props.item.details.title
                     ? props.item.details.title
-                    : i18nT('desktop.operations.quickClarification')
+                    : t('desktop.operations.quickClarification')
                   : isFlowApproval()
-                    ? i18nT('desktop.operations.flowApprovalCheckpoint')
+                    ? t('desktop.operations.flowApprovalCheckpoint')
                     : handoff()
-                      ? i18nT('desktop.operations.approveTransferToAnotherModel')
+                      ? t('desktop.operations.approveTransferToAnotherModel')
                       : approval()
-                        ? t('request')
-                        : i18nT('desktop.operations.inputRequested')}
+                        ? t('desktop.base.request')
+                        : t('desktop.operations.inputRequested')}
         </h2>
         <Status value={props.item.status} />
       </div>
       <Show when={description()}>{(copy) => <p>{copy()}</p>}</Show>
       <KeyValues
         items={[
-          [i18nT('desktop.operations.requested'), timestamp(props.item.createdAt, language())],
-          [i18nT('desktop.operations.expires'), timestamp(props.item.expiresAt, language())],
-          ...(typeof tool() === 'string' ? ([[i18nT('desktop.flows.tool'), tool() as string]] as const) : []),
-          ...(typeof destination() === 'string' ? ([[t('destination'), destination() as string]] as const) : []),
-          ...(browserHandoff() && typeof props.item.details.url === 'string' && props.item.details.url
-            ? ([[i18nT('desktop.operations.page'), props.item.details.url]] as const)
+          [t('desktop.operations.requested'), timestamp(props.item.createdAt, language())],
+          [t('desktop.operations.expires'), timestamp(props.item.expiresAt, language())],
+          ...(typeof tool() === 'string' ? ([[t('desktop.flows.tool'), tool() as string]] as const) : []),
+          ...(typeof destination() === 'string'
+            ? ([[t('desktop.base.destination'), destination() as string]] as const)
             : []),
-          ...(categories() ? ([[i18nT('desktop.operations.dataToBeSent'), categories()]] as const) : []),
+          ...(browserHandoff() && typeof props.item.details.url === 'string' && props.item.details.url
+            ? ([[t('desktop.operations.page'), props.item.details.url]] as const)
+            : []),
+          ...(categories() ? ([[t('desktop.operations.dataToBeSent'), categories()]] as const) : []),
           ...(typeof data()?.messages === 'number'
-            ? ([[i18nT('desktop.operations.messages'), String(data()?.messages)]] as const)
+            ? ([[t('desktop.operations.messages'), String(data()?.messages)]] as const)
             : []),
           ...(argumentSummary()
-            ? ([[i18nT('desktop.operations.arguments'), <pre class="live-code">{argumentSummary()}</pre>]] as const)
+            ? ([[t('desktop.operations.arguments'), <pre class="live-code">{argumentSummary()}</pre>]] as const)
             : []),
         ]}
       />
       <a class="text-link" href={href(`runs/${props.item.runId}`)}>
-        {t('runDetails')}
+        {t('desktop.base.runDetails')}
       </a>
       <Show when={isPending(props.item)}>
         <Show when={!approval()}>
           <LiveForm
             label={
               isSecretHandoff()
-                ? i18nT('desktop.operations.saveToVault')
+                ? t('desktop.operations.saveToVault')
                 : isMcpSetup()
-                  ? i18nT('desktop.operations.connectMcp')
-                  : i18nT('desktop.operations.sendAnswer')
+                  ? t('desktop.operations.connectMcp')
+                  : t('desktop.operations.sendAnswer')
             }
             disabled={isStructured() ? !structuredPayload().canSubmit : !answer().trim()}
             onSubmit={() => invoke('attention.respond', actionInput('allow'))}
           >
             <Show
               when={isStructured()}
-              fallback={<Field label={i18nT('desktop.bots.answer')} required multiline value={answer()} onInput={setAnswer} />}
+              fallback={
+                <Field label={t('desktop.bots.answer')} required multiline value={answer()} onInput={setAnswer} />
+              }
             >
               <AttentionStructuredInput item={props.item} onChange={setStructuredPayload} />
             </Show>
@@ -204,14 +207,14 @@ function AttentionRow(props: { item: AttentionItem }) {
           <Show when={browserHandoff()}>
             <CommandButton
               action="browser.openWindow"
-              label={i18nT('desktop.operations.openBrowser')}
+              label={t('desktop.operations.openBrowser')}
               input={() => ({ profileKey: browserProfileKey() })}
             />
           </Show>
           <Show when={approval()}>
             <CommandButton
               action="attention.respond"
-              label={browserHandoff() ? i18nT('desktop.operations.continue') : t('allow')}
+              label={browserHandoff() ? t('desktop.operations.continue') : t('desktop.base.allow')}
               input={() => actionInput('allow')}
               disabled={
                 (handoff() && (!destination() || !categories())) ||
@@ -222,14 +225,14 @@ function AttentionRow(props: { item: AttentionItem }) {
             <Show when={canRememberForSession() && !browserHandoff()}>
               <CommandButton
                 action="attention.respond"
-                label={i18nT('desktop.operations.allowForSession')}
+                label={t('desktop.operations.allowForSession')}
                 input={() => actionInput('allow', true)}
               />
             </Show>
           </Show>
           <CommandButton
             action="attention.respond"
-            label={browserHandoff() ? i18nT('common.action.cancel') : t('deny')}
+            label={browserHandoff() ? t('common.action.cancel') : t('desktop.base.deny')}
             input={() => actionInput('deny')}
           />
         </div>

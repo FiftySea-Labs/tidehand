@@ -10,10 +10,10 @@ import type { ChannelItem } from './capability-types';
 
 type PlatformKind = 'feishu' | 'telegram' | 'slack' | 'discord' | 'dingtalk' | 'wecom';
 
-function platformBadge(item: ChannelItem, i18nT: DesktopTranslate): string {
+function platformBadge(item: ChannelItem, t: DesktopTranslate): string {
   switch (item.platform) {
     case 'feishu':
-      return item.feishuDomain === 'lark' ? 'Lark WS' : i18nT('desktop.settingsRemote.feishuWs');
+      return item.feishuDomain === 'lark' ? 'Lark WS' : t('desktop.settingsRemote.feishuWs');
     case 'telegram':
       return 'Telegram';
     case 'slack':
@@ -21,16 +21,16 @@ function platformBadge(item: ChannelItem, i18nT: DesktopTranslate): string {
     case 'discord':
       return 'Discord';
     case 'dingtalk':
-      return i18nT('desktop.settingsRemote.dingtalk');
+      return t('desktop.settingsRemote.dingtalk');
     case 'wecom':
-      return i18nT('desktop.settingsRemote.wecom');
+      return t('desktop.settingsRemote.wecom');
   }
 }
 
-function defaultChannelName(platform: PlatformKind, i18nT: DesktopTranslate): string {
+function defaultChannelName(platform: PlatformKind, t: DesktopTranslate): string {
   switch (platform) {
     case 'feishu':
-      return i18nT('desktop.settingsRemote.feishuBot');
+      return t('desktop.settingsRemote.feishuBot');
     case 'telegram':
       return 'Telegram Bot';
     case 'slack':
@@ -38,9 +38,9 @@ function defaultChannelName(platform: PlatformKind, i18nT: DesktopTranslate): st
     case 'discord':
       return 'Discord Bot';
     case 'dingtalk':
-      return i18nT('desktop.settingsRemote.dingtalkRobot');
+      return t('desktop.settingsRemote.dingtalkRobot');
     case 'wecom':
-      return i18nT('desktop.settingsRemote.wecomRobot');
+      return t('desktop.settingsRemote.wecomRobot');
   }
 }
 
@@ -52,7 +52,7 @@ function channelDotClass(item: ChannelItem): string {
 }
 
 export function ChannelSettings() {
-  const { t, i18nT } = usePreferences();
+  const { t } = usePreferences();
   const remote = useRemoteContext();
   const channels = createHostQuery<ChannelItem[]>('channels.list', () => (remote.isRemote() ? undefined : {}), true);
   const bots = createHostQuery<Bot[]>('bots.list', () => ({}), true);
@@ -64,10 +64,10 @@ export function ChannelSettings() {
     <>
       <div class="model-settings-header">
         <div class="model-settings-top">
-          <h2>{t('channels')}</h2>
+          <h2>{t('desktop.base.channels')}</h2>
           <RemoteLockBox inline class="live-actions model-settings-actions">
             <Action primary icon="plus" onClick={() => setEditor('feishu')}>
-              {t('addChannel')}
+              {t('desktop.base.addChannel')}
             </Action>
           </RemoteLockBox>
         </div>
@@ -85,85 +85,73 @@ export function ChannelSettings() {
                 <li class="apps-catalog-row">
                   <div class="apps-catalog-main">
                     <div class="apps-catalog-title">
-                      <strong>{i18nT('desktop.settingsRemote.feishuLark')}</strong>
-                      <span class="status-chip">{i18nT('desktop.settingsRemote.websocketLocal')}</span>
+                      <strong>{t('desktop.settingsRemote.feishuLark')}</strong>
+                      <span class="status-chip">{t('desktop.settingsRemote.websocketLocal')}</span>
                     </div>
-                    <p class="muted">
-                      {i18nT('desktop.settingsRemote.connectASelfBuiltFeishu')}
-                    </p>
+                    <p class="muted">{t('desktop.settingsRemote.connectASelfBuiltFeishu')}</p>
                   </div>
                   <div class="apps-catalog-actions">
-                    <Action onClick={() => setEditor('feishu')}>{i18nT('common.action.connect')}</Action>
+                    <Action onClick={() => setEditor('feishu')}>{t('common.action.connect')}</Action>
                   </div>
                 </li>
                 <li class="apps-catalog-row">
                   <div class="apps-catalog-main">
                     <div class="apps-catalog-title">
                       <strong>Telegram</strong>
-                      <span class="status-chip">{i18nT('desktop.settingsRemote.longPollingLocal')}</span>
+                      <span class="status-chip">{t('desktop.settingsRemote.longPollingLocal')}</span>
                     </div>
-                    <p class="muted">
-                      {i18nT('desktop.settingsRemote.connectATelegramBotUsing')}
-                    </p>
+                    <p class="muted">{t('desktop.settingsRemote.connectATelegramBotUsing')}</p>
                   </div>
                   <div class="apps-catalog-actions">
-                    <Action onClick={() => setEditor('telegram')}>{i18nT('common.action.connect')}</Action>
+                    <Action onClick={() => setEditor('telegram')}>{t('common.action.connect')}</Action>
                   </div>
                 </li>
                 <li class="apps-catalog-row">
                   <div class="apps-catalog-main">
                     <div class="apps-catalog-title">
                       <strong>Slack</strong>
-                      <span class="status-chip">{i18nT('desktop.settingsRemote.botApiBlockKit')}</span>
+                      <span class="status-chip">{t('desktop.settingsRemote.botApiBlockKit')}</span>
                     </div>
-                    <p class="muted">
-                      {i18nT('desktop.settingsRemote.connectASlackAppUsing')}
-                    </p>
+                    <p class="muted">{t('desktop.settingsRemote.connectASlackAppUsing')}</p>
                   </div>
                   <div class="apps-catalog-actions">
-                    <Action onClick={() => setEditor('slack')}>{i18nT('common.action.connect')}</Action>
+                    <Action onClick={() => setEditor('slack')}>{t('common.action.connect')}</Action>
                   </div>
                 </li>
                 <li class="apps-catalog-row">
                   <div class="apps-catalog-main">
                     <div class="apps-catalog-title">
                       <strong>Discord</strong>
-                      <span class="status-chip">{i18nT('desktop.settingsRemote.botRestComponents')}</span>
+                      <span class="status-chip">{t('desktop.settingsRemote.botRestComponents')}</span>
                     </div>
-                    <p class="muted">
-                      {i18nT('desktop.settingsRemote.connectADiscordBotToken')}
-                    </p>
+                    <p class="muted">{t('desktop.settingsRemote.connectADiscordBotToken')}</p>
                   </div>
                   <div class="apps-catalog-actions">
-                    <Action onClick={() => setEditor('discord')}>{i18nT('common.action.connect')}</Action>
+                    <Action onClick={() => setEditor('discord')}>{t('common.action.connect')}</Action>
                   </div>
                 </li>
                 <li class="apps-catalog-row">
                   <div class="apps-catalog-main">
                     <div class="apps-catalog-title">
-                      <strong>{i18nT('desktop.settingsRemote.dingtalk2')}</strong>
-                      <span class="status-chip">{i18nT('desktop.settingsRemote.hmacSha256Webhook')}</span>
+                      <strong>{t('desktop.settingsRemote.dingtalk2')}</strong>
+                      <span class="status-chip">{t('desktop.settingsRemote.hmacSha256Webhook')}</span>
                     </div>
-                    <p class="muted">
-                      {i18nT('desktop.settingsRemote.connectADingtalkCustomRobot')}
-                    </p>
+                    <p class="muted">{t('desktop.settingsRemote.connectADingtalkCustomRobot')}</p>
                   </div>
                   <div class="apps-catalog-actions">
-                    <Action onClick={() => setEditor('dingtalk')}>{i18nT('common.action.connect')}</Action>
+                    <Action onClick={() => setEditor('dingtalk')}>{t('common.action.connect')}</Action>
                   </div>
                 </li>
                 <li class="apps-catalog-row">
                   <div class="apps-catalog-main">
                     <div class="apps-catalog-title">
-                      <strong>{i18nT('desktop.settingsRemote.wecom2')}</strong>
-                      <span class="status-chip">{i18nT('desktop.settingsRemote.markdownWebhook')}</span>
+                      <strong>{t('desktop.settingsRemote.wecom2')}</strong>
+                      <span class="status-chip">{t('desktop.settingsRemote.markdownWebhook')}</span>
                     </div>
-                    <p class="muted">
-                      {i18nT('desktop.settingsRemote.connectAnEnterpriseWechatGroup')}
-                    </p>
+                    <p class="muted">{t('desktop.settingsRemote.connectAnEnterpriseWechatGroup')}</p>
                   </div>
                   <div class="apps-catalog-actions">
-                    <Action onClick={() => setEditor('wecom')}>{i18nT('common.action.connect')}</Action>
+                    <Action onClick={() => setEditor('wecom')}>{t('common.action.connect')}</Action>
                   </div>
                 </li>
               </ul>
@@ -178,52 +166,52 @@ export function ChannelSettings() {
                     <div class="apps-catalog-title">
                       <span class={channelDotClass(item)} />
                       <strong>{item.name}</strong>
-                      <span class="status-chip">{platformBadge(item, i18nT)}</span>
+                      <span class="status-chip">{platformBadge(item, t)}</span>
                       <Show
                         when={item.ownerUserId}
-                        fallback={<span class="status-chip">{i18nT('desktop.settingsRemote.waitingFirstDm')}</span>}
+                        fallback={<span class="status-chip">{t('desktop.settingsRemote.waitingFirstDm')}</span>}
                       >
-                        <span class="status-chip passed">{i18nT('desktop.settingsRemote.ownerBound')}</span>
+                        <span class="status-chip passed">{t('desktop.settingsRemote.ownerBound')}</span>
                       </Show>
                     </div>
                     <Status value={item.enabled ? item.status : 'offline'} />
                   </div>
                   <p class="muted app-server-target">
                     {botName(item.defaultBotId)
-                      ? i18nT('desktop.settingsRemote.defaultBot', { defaultBotId: botName(item.defaultBotId) ?? '' })
-                      : i18nT('desktop.settingsRemote.noDefaultBotSelected')}
+                      ? t('desktop.settingsRemote.defaultBot', { defaultBotId: botName(item.defaultBotId) ?? '' })
+                      : t('desktop.settingsRemote.noDefaultBotSelected')}
                     {' · '}
                     {item.groupPolicy === 'mention_only'
-                      ? i18nT('desktop.settingsRemote.groupMentionOwnerDmApproval')
-                      : i18nT('desktop.settingsRemote.groupsDisabled')}
+                      ? t('desktop.settingsRemote.groupMentionOwnerDmApproval')
+                      : t('desktop.settingsRemote.groupsDisabled')}
                   </p>
                   <Show when={item.errorCode}>
                     <ErrorNotice error={item.errorCode} />
                   </Show>
                   <div class="live-actions row-secondary">
-                    <Action onClick={() => setEditor(item)}>{t('edit')}</Action>
+                    <Action onClick={() => setEditor(item)}>{t('desktop.base.edit')}</Action>
                     <CommandButton
                       action="channels.reconnect"
-                      label={i18nT('desktop.settingsRemote.reconnect')}
+                      label={t('desktop.settingsRemote.reconnect')}
                       disabled={!item.enabled}
                       input={() => ({ id: item.id, expectedVersion: item.version })}
                     />
                     <Show when={item.status === 'connected' && item.ownerDmChatId}>
                       <CommandButton
                         action="channels.testSend"
-                        label={i18nT('desktop.settingsRemote.testMessage')}
+                        label={t('desktop.settingsRemote.testMessage')}
                         input={() => ({ id: item.id, expectedVersion: item.version })}
                       />
                     </Show>
                     <CommandButton
                       action="channels.setEnabled"
-                      label={item.enabled ? i18nT('desktop.bots.pause') : i18nT('common.action.enable')}
+                      label={item.enabled ? t('desktop.bots.pause') : t('common.action.enable')}
                       input={() => ({ id: item.id, expectedVersion: item.version, enabled: !item.enabled })}
                     />
                     <CommandButton
                       action="channels.delete"
-                      label={i18nT('common.action.remove')}
-                      confirm={i18nT('desktop.settingsRemote.removeThisChannelConnection')}
+                      label={t('common.action.remove')}
+                      confirm={t('desktop.settingsRemote.removeThisChannelConnection')}
                       input={() => ({ id: item.id, expectedVersion: item.version })}
                     />
                   </div>
@@ -258,9 +246,9 @@ function ChannelEditorModal(props: {
   bots: Bot[];
   onClose: () => void;
 }) {
-  const { t, i18nT } = usePreferences();
+  const { t } = usePreferences();
   const [platform, setPlatform] = createSignal<PlatformKind>(props.channel?.platform ?? props.initialPlatform);
-  const [name, setName] = createSignal(props.channel?.name ?? defaultChannelName(props.initialPlatform, i18nT));
+  const [name, setName] = createSignal(props.channel?.name ?? defaultChannelName(props.initialPlatform, t));
   const [feishuDomain, setFeishuDomain] = createSignal<'feishu' | 'lark'>(props.channel?.feishuDomain ?? 'feishu');
   const [feishuAuthMode, setFeishuAuthMode] = createSignal<'qr' | 'manual'>(props.channel ? 'manual' : 'qr');
   const [qrState, setQrState] = createSignal<{
@@ -304,7 +292,7 @@ function ChannelEditorModal(props: {
     try {
       const started = await invoke<NonNullable<ReturnType<typeof qrState>>>('channels.feishu.qrBegin', {
         channelId: props.channel?.id,
-        name: name().trim() || defaultChannelName('feishu', i18nT),
+        name: name().trim() || defaultChannelName('feishu', t),
         defaultBotId: defaultBotId() || undefined,
         groupPolicy: groupPolicy(),
         pushSchedules: pushSchedules(),
@@ -363,7 +351,7 @@ function ChannelEditorModal(props: {
 
   return (
     <Modal
-      title={props.channel ? i18nT('desktop.settingsRemote.editChannel') : i18nT('desktop.settingsRemote.connectChannel')}
+      title={props.channel ? t('desktop.settingsRemote.editChannel') : t('desktop.settingsRemote.connectChannel')}
       onClose={props.onClose}
     >
       <LiveForm
@@ -402,25 +390,25 @@ function ChannelEditorModal(props: {
       >
         <Show when={!props.channel}>
           <SelectField
-            label={i18nT('desktop.settingsRemote.platform')}
+            label={t('desktop.settingsRemote.platform')}
             value={platform()}
             onChange={(value) => {
               const next = value as PlatformKind;
               setPlatform(next);
-              setName(defaultChannelName(next, i18nT));
+              setName(defaultChannelName(next, t));
             }}
             items={[
-              { value: 'feishu', label: i18nT('desktop.settingsRemote.feishuLark') },
+              { value: 'feishu', label: t('desktop.settingsRemote.feishuLark') },
               { value: 'telegram', label: 'Telegram' },
               { value: 'slack', label: 'Slack' },
               { value: 'discord', label: 'Discord' },
-              { value: 'dingtalk', label: i18nT('desktop.settingsRemote.dingtalk2') },
-              { value: 'wecom', label: i18nT('desktop.settingsRemote.wecom2') },
+              { value: 'dingtalk', label: t('desktop.settingsRemote.dingtalk2') },
+              { value: 'wecom', label: t('desktop.settingsRemote.wecom2') },
             ]}
           />
         </Show>
 
-        <Field label={t('name')} required value={name()} onInput={setName} />
+        <Field label={t('desktop.base.name')} required value={name()} onInput={setName} />
 
         <Show
           when={platform() === 'feishu'}
@@ -434,18 +422,18 @@ function ChannelEditorModal(props: {
                       ? 'Bot User OAuth Token (xoxb-…)'
                       : platform() === 'discord'
                         ? 'Discord Bot Token'
-                        : i18nT('desktop.settingsRemote.botTokenBotfather')
+                        : t('desktop.settingsRemote.botTokenBotfather')
                   }
                   type="password"
                   required={!props.channel}
                   value={botToken()}
                   onInput={setBotToken}
-                  placeholder={props.channel ? i18nT('desktop.settingsRemote.leaveEmptyToKeepSaved') : ''}
+                  placeholder={props.channel ? t('desktop.settingsRemote.leaveEmptyToKeepSaved') : ''}
                 />
               }
             >
               <Field
-                label={i18nT('desktop.settingsRemote.webhookUrlHttps')}
+                label={t('desktop.settingsRemote.webhookUrlHttps')}
                 type="url"
                 required={!props.channel}
                 value={webhookUrl()}
@@ -458,7 +446,7 @@ function ChannelEditorModal(props: {
               />
               <Show when={platform() === 'dingtalk'}>
                 <Field
-                  label={i18nT('desktop.settingsRemote.signingSecretOptional')}
+                  label={t('desktop.settingsRemote.signingSecretOptional')}
                   type="password"
                   value={webhookSecret()}
                   onInput={setWebhookSecret}
@@ -469,29 +457,29 @@ function ChannelEditorModal(props: {
           }
         >
           <div class="field">
-            <span>{i18nT('desktop.settingsRemote.region')}</span>
+            <span>{t('desktop.settingsRemote.region')}</span>
             <ChoiceGroup
-              label={i18nT('desktop.settingsRemote.region')}
+              label={t('desktop.settingsRemote.region')}
               value={feishuDomain()}
               onChange={setFeishuDomain}
               items={[
-                { value: 'feishu', label: i18nT('desktop.settingsRemote.feishuChina') },
+                { value: 'feishu', label: t('desktop.settingsRemote.feishuChina') },
                 { value: 'lark', label: 'Lark (Global)' },
               ]}
             />
           </div>
           <div class="field">
-            <span>{i18nT('desktop.settingsRemote.connectionMethod')}</span>
+            <span>{t('desktop.settingsRemote.connectionMethod')}</span>
             <ChoiceGroup
-              label={i18nT('desktop.settingsRemote.connectionMethod')}
+              label={t('desktop.settingsRemote.connectionMethod')}
               value={feishuAuthMode()}
               onChange={(mode) => {
                 setFeishuAuthMode(mode);
                 if (mode === 'manual') cancelQrSession();
               }}
               items={[
-                { value: 'qr', label: i18nT('desktop.settingsRemote.scanQrRecommended') },
-                { value: 'manual', label: i18nT('desktop.settingsRemote.manualAppIdSecret') },
+                { value: 'qr', label: t('desktop.settingsRemote.scanQrRecommended') },
+                { value: 'manual', label: t('desktop.settingsRemote.manualAppIdSecret') },
               ]}
             />
           </div>
@@ -503,40 +491,38 @@ function ChannelEditorModal(props: {
                   when={qrState()?.qrDataUrl}
                   fallback={
                     <div class="feishu-qr-empty">
-                      <p class="muted">
-                        {i18nT('desktop.settingsRemote.scanWithFeishuOrLark')}
-                      </p>
+                      <p class="muted">{t('desktop.settingsRemote.scanWithFeishuOrLark')}</p>
                       <Action primary disabled={qrLoading()} onClick={() => void startFeishuQr()}>
                         {qrLoading()
-                          ? i18nT('desktop.settingsRemote.generatingQr')
-                          : i18nT('desktop.settingsRemote.generateQrCode')}
+                          ? t('desktop.settingsRemote.generatingQr')
+                          : t('desktop.settingsRemote.generateQrCode')}
                       </Action>
                     </div>
                   }
                 >
                   {(qrUrl) => (
                     <div class="feishu-qr-active">
-                      <img class="feishu-qr-img" src={qrUrl()} alt={i18nT('desktop.settingsRemote.feishuQrCode')} />
+                      <img class="feishu-qr-img" src={qrUrl()} alt={t('desktop.settingsRemote.feishuQrCode')} />
                       <div class="feishu-qr-info">
                         <strong>
                           {qrState()?.status === 'connecting'
-                            ? i18nT('desktop.settingsRemote.authorizedConnecting')
+                            ? t('desktop.settingsRemote.authorizedConnecting')
                             : qrState()?.status === 'expired'
-                              ? i18nT('desktop.settingsRemote.qrCodeExpired')
+                              ? t('desktop.settingsRemote.qrCodeExpired')
                               : qrState()?.status === 'denied'
-                                ? i18nT('desktop.settingsRemote.authorizationDeclined')
+                                ? t('desktop.settingsRemote.authorizationDeclined')
                                 : qrState()?.status === 'error'
-                                  ? i18nT('desktop.settingsRemote.bindingFailed')
-                                  : i18nT('desktop.settingsRemote.scanWithFeishuLark')}
+                                  ? t('desktop.settingsRemote.bindingFailed')
+                                  : t('desktop.settingsRemote.scanWithFeishuLark')}
                         </strong>
                         <Show when={qrState()?.userCode}>
                           <span class="muted">
-                            {i18nT('desktop.settingsRemote.code')} <code>{qrState()!.userCode}</code>
+                            {t('desktop.settingsRemote.code')} <code>{qrState()!.userCode}</code>
                           </span>
                         </Show>
                         <div class="live-actions">
-                          <Action onClick={() => void startFeishuQr()}>{i18nT('desktop.settingsRemote.refreshQr')}</Action>
-                          <Action onClick={cancelQrSession}>{i18nT('common.action.cancel')}</Action>
+                          <Action onClick={() => void startFeishuQr()}>{t('desktop.settingsRemote.refreshQr')}</Action>
+                          <Action onClick={cancelQrSession}>{t('common.action.cancel')}</Action>
                         </div>
                       </div>
                     </div>
@@ -551,7 +537,7 @@ function ChannelEditorModal(props: {
               required={!props.channel}
               value={appId()}
               onInput={setAppId}
-              placeholder={props.channel ? i18nT('desktop.settingsRemote.leaveEmptyToKeepSaved2') : 'cli_...'}
+              placeholder={props.channel ? t('desktop.settingsRemote.leaveEmptyToKeepSaved2') : 'cli_...'}
             />
             <Field
               label="App Secret"
@@ -559,59 +545,57 @@ function ChannelEditorModal(props: {
               required={!props.channel}
               value={appSecret()}
               onInput={setAppSecret}
-              placeholder={props.channel ? i18nT('desktop.settingsRemote.leaveEmptyToKeepSaved3') : ''}
+              placeholder={props.channel ? t('desktop.settingsRemote.leaveEmptyToKeepSaved3') : ''}
             />
           </Show>
         </Show>
 
         <SelectField
-          label={i18nT('desktop.settingsRemote.defaultBot2')}
+          label={t('desktop.settingsRemote.defaultBot2')}
           value={defaultBotId()}
           onChange={setDefaultBotId}
           items={[
-            { value: '', label: i18nT('desktop.settingsRemote.noneSelected') },
+            { value: '', label: t('desktop.settingsRemote.noneSelected') },
             ...props.bots.map((bot) => ({ value: bot.id, label: bot.name })),
           ]}
         />
 
         <div class="field">
-          <span>{i18nT('desktop.settingsRemote.groupChats')}</span>
+          <span>{t('desktop.settingsRemote.groupChats')}</span>
           <ChoiceGroup
-            label={i18nT('desktop.settingsRemote.groupChats')}
+            label={t('desktop.settingsRemote.groupChats')}
             value={groupPolicy()}
             onChange={setGroupPolicy}
             items={[
-              { value: 'mention_only', label: i18nT('desktop.settingsRemote.mentionOnly') },
-              { value: 'disabled', label: i18nT('desktop.settingsRemote.disabled') },
+              { value: 'mention_only', label: t('desktop.settingsRemote.mentionOnly') },
+              { value: 'disabled', label: t('desktop.settingsRemote.disabled') },
             ]}
           />
         </div>
 
         <SwitchField
-          label={i18nT('desktop.settingsRemote.pushScheduledRunSummaries')}
-          description={i18nT('desktop.settingsRemote.sendRedactedResultsToOwner')}
+          label={t('desktop.settingsRemote.pushScheduledRunSummaries')}
+          description={t('desktop.settingsRemote.sendRedactedResultsToOwner')}
           checked={pushSchedules()}
           onChange={setPushSchedules}
         />
         <SwitchField
-          label={i18nT('desktop.settingsRemote.forwardScheduledApprovalsToOwner')}
-          description={i18nT('desktop.settingsRemote.sendInteractiveApprovalCardsWhen')}
+          label={t('desktop.settingsRemote.forwardScheduledApprovalsToOwner')}
+          description={t('desktop.settingsRemote.sendInteractiveApprovalCardsWhen')}
           checked={pushScheduleApprovals()}
           onChange={setPushScheduleApprovals}
         />
         <SwitchField
-          label={i18nT('desktop.settingsRemote.pushBotFollowUps')}
+          label={t('desktop.settingsRemote.pushBotFollowUps')}
           checked={pushFollowUps()}
           onChange={setPushFollowUps}
         />
 
         <details class="live-disclosure">
-          <summary>{i18nT('desktop.settingsRemote.ownerAccessSecurity')}</summary>
-          <p class="muted">
-            {i18nT('desktop.settingsRemote.firstDirectMessageAutomaticallyClaims')}
-          </p>
+          <summary>{t('desktop.settingsRemote.ownerAccessSecurity')}</summary>
+          <p class="muted">{t('desktop.settingsRemote.firstDirectMessageAutomaticallyClaims')}</p>
           <Field
-            label={i18nT('desktop.settingsRemote.ownerUserIdOptional')}
+            label={t('desktop.settingsRemote.ownerUserIdOptional')}
             value={ownerUserId()}
             onInput={setOwnerUserId}
             placeholder={platform() === 'feishu' ? 'ou_...' : '123456789'}

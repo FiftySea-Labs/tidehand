@@ -66,7 +66,7 @@ interface UpdateStateData {
 }
 
 export function DataSettings() {
-  const { t, tr, setRemoteChatContentEnabled, i18nT } = usePreferences();
+  const { t, setRemoteChatContentEnabled } = usePreferences();
   const data = createHostQuery<DesktopSettingsData>('settings.get', () => ({}), true);
   const updates = createHostQuery<UpdateStateData>('updates.getState', () => ({}), true);
   const action = createHostAction();
@@ -140,7 +140,7 @@ export function DataSettings() {
       link.click();
       link.remove();
       URL.revokeObjectURL(url);
-      setPortabilityNotice(i18nT('desktop.bots.exported', { fileName: res.fileName }));
+      setPortabilityNotice(t('desktop.bots.exported', { fileName: res.fileName }));
     });
   }
 
@@ -160,8 +160,8 @@ export function DataSettings() {
       botsList.refresh();
       flowsList.refresh();
       setPortabilityNotice(
-        i18nT('desktop.settingsGeneral.importedEntity', {
-          kind: res.kind === 'bot' ? i18nT('domain.nav.bot') : i18nT('domain.nav.flows'),
+        t('desktop.settingsGeneral.importedEntity', {
+          kind: res.kind === 'bot' ? t('domain.nav.bot') : t('domain.nav.flows'),
           name: res.entity.name,
         }),
       );
@@ -248,25 +248,21 @@ export function DataSettings() {
         if (res.blocked) {
           if (res.reason === 'UPDATE_MOVE_TO_APPLICATIONS_REQUIRED') {
             setCanForceInstall(false);
-            setInstallGuardNotice(
-              i18nT('desktop.settingsGeneral.moveTidehandIntoTheApplications'),
-            );
+            setInstallGuardNotice(t('desktop.settingsGeneral.moveTidehandIntoTheApplications'));
           } else {
             setCanForceInstall(true);
             const parts: string[] = [];
             if ((res.activeRunCount ?? 0) > 0) {
-              parts.push(i18nT('desktop.settingsGeneral.activeRunS', { activeRunCount: res.activeRunCount ?? 0 }));
+              parts.push(t('desktop.settingsGeneral.activeRunS', { activeRunCount: res.activeRunCount ?? 0 }));
             }
             if (res.reasons?.includes('active_file_transfers')) {
-              parts.push(i18nT('desktop.settingsGeneral.activeMobileFileTransfer'));
+              parts.push(t('desktop.settingsGeneral.activeMobileFileTransfer'));
             }
             if (res.reasons?.includes('runtime_download')) {
-              parts.push(i18nT('desktop.settingsGeneral.modelRuntimeDownload'));
+              parts.push(t('desktop.settingsGeneral.modelRuntimeDownload'));
             }
-            const summary = parts.length > 0 ? parts.join(' · ') : i18nT('desktop.settingsGeneral.activeBackgroundWork');
-            setInstallGuardNotice(
-              i18nT('desktop.settingsGeneral.pausedRestartWaitForWork', { summary }),
-            );
+            const summary = parts.length > 0 ? parts.join(' · ') : t('desktop.settingsGeneral.activeBackgroundWork');
+            setInstallGuardNotice(t('desktop.settingsGeneral.pausedRestartWaitForWork', { summary }));
           }
         }
         return res;
@@ -278,51 +274,56 @@ export function DataSettings() {
   function updateErrorSummary(code?: string): string {
     switch (code) {
       case 'UPDATE_NOT_PUBLISHED':
-        return i18nT('desktop.settingsGeneral.noPublicUpdateHasBeen');
+        return t('desktop.settingsGeneral.noPublicUpdateHasBeen');
       case 'UPDATE_NETWORK_UNREACHABLE':
-        return i18nT('desktop.settingsGeneral.unableToReachTheUpdate');
+        return t('desktop.settingsGeneral.unableToReachTheUpdate');
       case 'UPDATE_CHECK_TIMEOUT':
       case 'UPDATE_DOWNLOAD_TIMEOUT':
-        return i18nT('desktop.settingsGeneral.updateRequestTimedOutTry');
+        return t('desktop.settingsGeneral.updateRequestTimedOutTry');
       case 'UPDATE_SIGNATURE_INVALID':
-        return i18nT('desktop.settingsGeneral.updatePackageSignatureVerificationFailed');
+        return t('desktop.settingsGeneral.updatePackageSignatureVerificationFailed');
       case 'UPDATE_RATE_LIMITED':
-        return i18nT('desktop.settingsGeneral.updateServerRateLimitReached');
+        return t('desktop.settingsGeneral.updateServerRateLimitReached');
       case 'UPDATE_SERVER_ERROR':
-        return i18nT('desktop.settingsGeneral.updateServerIsTemporarilyUnavailable');
+        return t('desktop.settingsGeneral.updateServerIsTemporarilyUnavailable');
       case 'UPDATE_DOWNLOAD_FAILED':
-        return i18nT('desktop.settingsGeneral.failedToDownloadTheUpdate');
+        return t('desktop.settingsGeneral.failedToDownloadTheUpdate');
       default:
-        return i18nT('desktop.settingsGeneral.couldNotCheckForUpdates');
+        return t('desktop.settingsGeneral.couldNotCheckForUpdates');
     }
   }
 
   function updateStatusLabel(state: UpdateStateData): string {
     switch (state.status) {
       case 'checking':
-        return i18nT('desktop.settingsGeneral.checkingForUpdates');
+        return t('desktop.settingsGeneral.checkingForUpdates');
       case 'up_to_date':
-        return i18nT('desktop.settingsGeneral.upToDate');
+        return t('desktop.settingsGeneral.upToDate');
       case 'available':
-        return i18nT('desktop.settingsGeneral.versionAvailable', { version: state.availableRelease?.version ?? '' });
+        return t('desktop.settingsGeneral.versionAvailable', { version: state.availableRelease?.version ?? '' });
       case 'downloading': {
         const pct = state.downloadProgress ? ` ${Math.round(state.downloadProgress.percent)}%` : '';
-        return i18nT('desktop.settingsGeneral.downloadingUpdate', { pct });
+        return t('desktop.settingsGeneral.downloadingUpdate', { pct });
       }
       case 'superseding': {
         const pct = state.downloadProgress ? ` ${Math.round(state.downloadProgress.percent)}%` : '';
-        return i18nT('desktop.settingsGeneral.downloadingNewerVersion', { version: state.availableRelease?.version ?? '', pct });
+        return t('desktop.settingsGeneral.downloadingNewerVersion', {
+          version: state.availableRelease?.version ?? '',
+          pct,
+        });
       }
       case 'downloaded':
-        return i18nT('desktop.settingsGeneral.versionReadyToInstall', { version: state.downloadedRelease?.version ?? state.availableRelease?.version ?? '' });
+        return t('desktop.settingsGeneral.versionReadyToInstall', {
+          version: state.downloadedRelease?.version ?? state.availableRelease?.version ?? '',
+        });
       case 'installing':
-        return i18nT('desktop.settingsGeneral.restartingToInstall');
+        return t('desktop.settingsGeneral.restartingToInstall');
       case 'error':
-        return i18nT('desktop.settingsGeneral.updateCheckFailed');
+        return t('desktop.settingsGeneral.updateCheckFailed');
       case 'unsupported':
-        return i18nT('desktop.settingsGeneral.developmentBuildReadOnlyRelease');
+        return t('desktop.settingsGeneral.developmentBuildReadOnlyRelease');
       default:
-        return i18nT('desktop.settingsGeneral.ready');
+        return t('desktop.settingsGeneral.ready');
     }
   }
 
@@ -333,11 +334,11 @@ export function DataSettings() {
       <Show when={data.data()}>
         {(settings) => (
           <div class="settings-rows">
-            <h3>{i18nT('desktop.settingsGeneral.desktopLifecycle')}</h3>
+            <h3>{t('desktop.settingsGeneral.desktopLifecycle')}</h3>
             <div class="setting-row">
               <SwitchField
-                label={i18nT('desktop.settingsGeneral.keepRunningInBackground')}
-                description={i18nT('desktop.settingsGeneral.keepsSchedulesImChannelsAnd')}
+                label={t('desktop.settingsGeneral.keepRunningInBackground')}
+                description={t('desktop.settingsGeneral.keepsSchedulesImChannelsAnd')}
                 checked={settings().behavior?.keepRunningInBackground ?? true}
                 disabled={action.pending()}
                 onChange={(checked) => updateBehavior({ keepRunningInBackground: checked })}
@@ -345,8 +346,8 @@ export function DataSettings() {
             </div>
             <div class="setting-row">
               <SwitchField
-                label={i18nT('desktop.settingsGeneral.loadRemoteContentInChats')}
-                description={i18nT('desktop.settingsGeneral.offByDefaultToPrevent')}
+                label={t('desktop.settingsGeneral.loadRemoteContentInChats')}
+                description={t('desktop.settingsGeneral.offByDefaultToPrevent')}
                 checked={settings().behavior?.remoteChatContentEnabled ?? false}
                 disabled={action.pending()}
                 onChange={(checked) => updateBehavior({ remoteChatContentEnabled: checked })}
@@ -354,8 +355,8 @@ export function DataSettings() {
             </div>
             <div class="setting-row">
               <SwitchField
-                label={i18nT('desktop.settingsGeneral.preventSystemSleepDuringActive')}
-                description={i18nT('desktop.settingsGeneral.allowsTheDisplayToDim')}
+                label={t('desktop.settingsGeneral.preventSystemSleepDuringActive')}
+                description={t('desktop.settingsGeneral.allowsTheDisplayToDim')}
                 checked={settings().behavior?.preventSleepDuringRuns ?? true}
                 disabled={action.pending()}
                 onChange={(checked) => updateBehavior({ preventSleepDuringRuns: checked })}
@@ -363,11 +364,11 @@ export function DataSettings() {
             </div>
             <div class="setting-row">
               <SwitchField
-                label={i18nT('desktop.settingsGeneral.launchAtLogin')}
+                label={t('desktop.settingsGeneral.launchAtLogin')}
                 description={
                   settings().loginItem?.supported
-                    ? i18nT('desktop.settingsGeneral.automaticallyStartTidehandWhenYou')
-                    : i18nT('desktop.settingsGeneral.availableInPackagedDesktopBuilds')
+                    ? t('desktop.settingsGeneral.automaticallyStartTidehandWhenYou')
+                    : t('desktop.settingsGeneral.availableInPackagedDesktopBuilds')
                 }
                 checked={settings().loginItem?.enabled ?? false}
                 disabled={!settings().loginItem?.supported || action.pending()}
@@ -378,24 +379,24 @@ export function DataSettings() {
             <Show when={updates.data()}>
               {(upd) => (
                 <>
-                  <h3>{i18nT('desktop.settingsGeneral.softwareUpdates')}</h3>
+                  <h3>{t('desktop.settingsGeneral.softwareUpdates')}</h3>
                   <div class="setting-row">
                     <div class="setting-label">
-                      <span>{i18nT('desktop.settingsGeneral.version', { currentVersion: upd().currentVersion })}</span>
+                      <span>{t('desktop.settingsGeneral.version', { currentVersion: upd().currentVersion })}</span>
                       <small class="muted">{updateStatusLabel(upd())}</small>
                     </div>
                     <div class="live-actions">
                       <Action disabled={action.pending() || upd().status === 'checking'} onClick={checkUpdates}>
-                        {i18nT('desktop.settingsGeneral.checkNow')}
+                        {t('desktop.settingsGeneral.checkNow')}
                       </Action>
                       <Show when={upd().status === 'available' && upd().nativeSupported}>
                         <Action primary disabled={action.pending()} onClick={downloadUpdate}>
-                          {i18nT('desktop.settingsGeneral.download')}
+                          {t('desktop.settingsGeneral.download')}
                         </Action>
                       </Show>
                       <Show when={upd().status === 'downloaded' && upd().nativeSupported}>
                         <Action primary disabled={action.pending()} onClick={() => installUpdate(false)}>
-                          {i18nT('desktop.settingsGeneral.restartInstall')}
+                          {t('desktop.settingsGeneral.restartInstall')}
                         </Action>
                       </Show>
                       <Show
@@ -408,7 +409,7 @@ export function DataSettings() {
                           disabled={action.pending()}
                           onClick={() => void action.execute(() => invoke('updates.openReleasePage', {}))}
                         >
-                          {i18nT('desktop.settingsGeneral.viewRelease')}
+                          {t('desktop.settingsGeneral.viewRelease')}
                         </Action>
                       </Show>
                     </div>
@@ -421,7 +422,7 @@ export function DataSettings() {
                   <Show when={upd().previousFailedVersion}>
                     <div class="setting-row">
                       <small class="danger-link">
-                        {i18nT('desktop.settingsGeneral.previousRestartToDidNot', {
+                        {t('desktop.settingsGeneral.previousRestartToDidNot', {
                           previousFailedVersion: upd().previousFailedVersion ?? '',
                         })}
                       </small>
@@ -430,7 +431,7 @@ export function DataSettings() {
                   <Show when={upd().requiredUpdate?.required}>
                     <div class="setting-row">
                       <small class="danger-link">
-                        {i18nT('desktop.settingsGeneral.versionOrNewerIsRecommended', {
+                        {t('desktop.settingsGeneral.versionOrNewerIsRecommended', {
                           minimumVersion: upd().requiredUpdate?.minimumVersion ?? '',
                         })}
                       </small>
@@ -441,14 +442,14 @@ export function DataSettings() {
                       <small class="danger-link">{installGuardNotice()}</small>
                       <Show when={canForceInstall()}>
                         <Action disabled={action.pending()} onClick={() => installUpdate(true)}>
-                          {i18nT('desktop.settingsGeneral.restartAnyway')}
+                          {t('desktop.settingsGeneral.restartAnyway')}
                         </Action>
                       </Show>
                     </div>
                   </Show>
                   <div class="setting-row">
                     <SwitchField
-                      label={i18nT('desktop.settingsGeneral.checkForUpdatesAutomatically')}
+                      label={t('desktop.settingsGeneral.checkForUpdatesAutomatically')}
                       checked={upd().preferences.autoCheck}
                       disabled={action.pending()}
                       onChange={(autoCheck) => updatePrefs({ autoCheck })}
@@ -456,7 +457,7 @@ export function DataSettings() {
                   </div>
                   <div class="setting-row">
                     <SwitchField
-                      label={i18nT('desktop.settingsGeneral.downloadUpdatesInBackground')}
+                      label={t('desktop.settingsGeneral.downloadUpdatesInBackground')}
                       checked={upd().preferences.autoDownload}
                       disabled={action.pending()}
                       onChange={(autoDownload) => updatePrefs({ autoDownload })}
@@ -464,21 +465,21 @@ export function DataSettings() {
                   </div>
                   <div class="setting-row">
                     <SwitchField
-                      label={i18nT('desktop.settingsGeneral.installAutomaticallyWhenIdle')}
-                      description={i18nT('desktop.settingsGeneral.onlyRestartsAfter10Minutes')}
+                      label={t('desktop.settingsGeneral.installAutomaticallyWhenIdle')}
+                      description={t('desktop.settingsGeneral.onlyRestartsAfter10Minutes')}
                       checked={upd().preferences.autoInstallOnIdle}
                       disabled={action.pending()}
                       onChange={(autoInstallOnIdle) => updatePrefs({ autoInstallOnIdle })}
                     />
                   </div>
                   <div class="setting-row">
-                    <span>{i18nT('desktop.settingsGeneral.updateChannel')}</span>
+                    <span>{t('desktop.settingsGeneral.updateChannel')}</span>
                     <ChoiceGroup
-                      label={i18nT('desktop.settingsGeneral.updateChannel')}
+                      label={t('desktop.settingsGeneral.updateChannel')}
                       value={upd().preferences.channel}
                       items={[
-                        { value: 'stable', label: i18nT('desktop.settingsGeneral.stable') },
-                        { value: 'beta', label: i18nT('desktop.settingsGeneral.beta') },
+                        { value: 'stable', label: t('desktop.settingsGeneral.stable') },
+                        { value: 'beta', label: t('desktop.settingsGeneral.beta') },
                       ]}
                       onChange={(channel) => updatePrefs({ channel })}
                     />
@@ -487,22 +488,22 @@ export function DataSettings() {
               )}
             </Show>
 
-            <h3>{i18nT('desktop.settingsGeneral.keyboardShortcuts')}</h3>
+            <h3>{t('desktop.settingsGeneral.keyboardShortcuts')}</h3>
             <For each={APP_SHORTCUT_DEFINITIONS}>
               {(def) => {
                 const currentChord = () => resolveShortcutChord(def.id, settings().shortcuts ?? {});
                 const isCustomized = () => Object.hasOwn(settings().shortcuts ?? {}, def.id);
                 return (
                   <div class="setting-row">
-                    <span>{i18nT(def.labelKey)}</span>
+                    <span>{t(def.labelKey)}</span>
                     <div class="live-actions setting-inline-control">
                       <span class="shortcut-key-pill">
                         {recordingId() === def.id
-                          ? i18nT('desktop.settingsGeneral.pressShortcut')
-                          : formatShortcutDisplay(currentChord(), i18nT)}
+                          ? t('desktop.settingsGeneral.pressShortcut')
+                          : formatShortcutDisplay(currentChord(), t)}
                       </span>
                       <Action disabled={action.pending()} onClick={() => startRecording(def.id)}>
-                        {recordingId() === def.id ? i18nT('common.action.cancel') : i18nT('desktop.settingsGeneral.record')}
+                        {recordingId() === def.id ? t('common.action.cancel') : t('desktop.settingsGeneral.record')}
                       </Action>
                       <Show when={isCustomized()}>
                         <Action
@@ -513,7 +514,7 @@ export function DataSettings() {
                             saveShortcuts(next);
                           }}
                         >
-                          {i18nT('desktop.settingsGeneral.reset')}
+                          {t('desktop.settingsGeneral.reset')}
                         </Action>
                       </Show>
                     </div>
@@ -523,30 +524,28 @@ export function DataSettings() {
             </For>
             <Show when={Object.keys(settings().shortcuts ?? {}).length > 0}>
               <div class="setting-row">
-                <span class="muted">{i18nT('desktop.settingsGeneral.restoreAllDefaultShortcuts')}</span>
+                <span class="muted">{t('desktop.settingsGeneral.restoreAllDefaultShortcuts')}</span>
                 <Action disabled={action.pending()} onClick={() => saveShortcuts({})}>
-                  {i18nT('desktop.settingsGeneral.resetAll')}
+                  {t('desktop.settingsGeneral.resetAll')}
                 </Action>
               </div>
             </Show>
 
-            <h3>{i18nT('desktop.settingsGeneral.portablePackagesZip')}</h3>
+            <h3>{t('desktop.settingsGeneral.portablePackagesZip')}</h3>
             <RemoteLockBox>
               <div class="setting-row">
                 <div class="setting-label">
-                  <span>{i18nT('desktop.settingsGeneral.exportBotOrFlow')}</span>
-                  <small class="muted">
-                    {i18nT('desktop.settingsGeneral.stripsLocalPathsModelIds')}
-                  </small>
+                  <span>{t('desktop.settingsGeneral.exportBotOrFlow')}</span>
+                  <small class="muted">{t('desktop.settingsGeneral.stripsLocalPathsModelIds')}</small>
                 </div>
                 <div class="live-actions setting-inline-control">
                   <select
                     class="setting-select portable-export-select"
-                    aria-label={i18nT('desktop.settingsGeneral.selectBotOrFlowTo')}
+                    aria-label={t('desktop.settingsGeneral.selectBotOrFlowTo')}
                     value={exportTarget()}
                     onChange={(e) => setExportTarget(e.currentTarget.value)}
                   >
-                    <option value="">{i18nT('desktop.settingsGeneral.chooseItem')}</option>
+                    <option value="">{t('desktop.settingsGeneral.chooseItem')}</option>
                     <For each={botsList.data() ?? []}>
                       {(b) => <option value={`bot:${b.id}`}>BOT · {b.name}</option>}
                     </For>
@@ -555,15 +554,15 @@ export function DataSettings() {
                     </For>
                   </select>
                   <Action disabled={!exportTarget() || action.pending()} onClick={() => void handleExportZip()}>
-                    {i18nT('desktop.settingsGeneral.exportZip')}
+                    {t('desktop.settingsGeneral.exportZip')}
                   </Action>
                 </div>
               </div>
               <div class="setting-row">
-                <span>{i18nT('desktop.settingsGeneral.importZipPackage')}</span>
+                <span>{t('desktop.settingsGeneral.importZipPackage')}</span>
                 <div class="live-actions setting-inline-control">
                   <label class="action">
-                    {i18nT('desktop.settingsGeneral.chooseZip')}
+                    {t('desktop.settingsGeneral.chooseZip')}
                     <input
                       type="file"
                       accept=".zip,application/zip"
@@ -579,25 +578,25 @@ export function DataSettings() {
             </RemoteLockBox>
             <Show when={portabilityNotice()}>{(msg) => <p class="muted">{msg()}</p>}</Show>
 
-            <h3>{t('localData')}</h3>
+            <h3>{t('desktop.base.localData')}</h3>
             <KeyValues
               items={[
-                [t('dataLocation'), settings().dataPath],
+                [t('desktop.base.dataLocation'), settings().dataPath],
                 ...(settings().botWorkspacesRoot
                   ? [
-                      [i18nT('desktop.settingsGeneral.defaultBotWorkspaces'), settings().botWorkspacesRoot!] as [
+                      [t('desktop.settingsGeneral.defaultBotWorkspaces'), settings().botWorkspacesRoot!] as [
                         string,
                         string,
                       ],
                     ]
                   : []),
                 [
-                  t('schedules'),
+                  t('desktop.base.schedules'),
                   settings().recoveryPending
-                    ? i18nT('desktop.settingsGeneral.waitingForAPreviousLocal')
+                    ? t('desktop.settingsGeneral.waitingForAPreviousLocal')
                     : settings().scheduleRunning
-                      ? i18nT('domain.status.running')
-                      : t('paused'),
+                      ? t('domain.status.running')
+                      : t('desktop.base.paused'),
                 ],
               ]}
             />
@@ -609,7 +608,7 @@ export function DataSettings() {
 }
 
 export function DesktopNotifications() {
-  const { t, tr, i18nT } = usePreferences();
+  const { t } = usePreferences();
   const settings = createHostQuery<DesktopSettingsData>('settings.get', () => ({}), true);
   const update = createHostAction();
   const testAction = createHostAction();
@@ -617,31 +616,28 @@ export function DesktopNotifications() {
   const options = [
     {
       key: 'approval',
-      label: () => i18nT('desktop.settingsGeneral.approvalAndInputRequests'),
-      description: () =>
-        i18nT('desktop.settingsGeneral.notifyWhenABotOr'),
+      label: () => t('desktop.settingsGeneral.approvalAndInputRequests'),
+      description: () => t('desktop.settingsGeneral.notifyWhenABotOr'),
     },
     {
       key: 'completion',
-      label: () => i18nT('desktop.settingsGeneral.successfulRuns'),
-      description: () => i18nT('desktop.settingsGeneral.notifyWhenABotOr2'),
+      label: () => t('desktop.settingsGeneral.successfulRuns'),
+      description: () => t('desktop.settingsGeneral.notifyWhenABotOr2'),
     },
     {
       key: 'failure',
-      label: () => i18nT('desktop.settingsGeneral.failedRuns'),
-      description: () => i18nT('desktop.settingsGeneral.notifyWhenARunFails'),
+      label: () => t('desktop.settingsGeneral.failedRuns'),
+      description: () => t('desktop.settingsGeneral.notifyWhenARunFails'),
     },
     {
       key: 'summarize',
-      label: () => i18nT('desktop.settingsGeneral.includeSummarizedResultPreview'),
-      description: () =>
-        i18nT('desktop.settingsGeneral.showTheEntityNameAnd'),
+      label: () => t('desktop.settingsGeneral.includeSummarizedResultPreview'),
+      description: () => t('desktop.settingsGeneral.showTheEntityNameAnd'),
     },
     {
       key: 'sound',
-      label: () => i18nT('desktop.settingsGeneral.playSubtleNotificationSound'),
-      description: () =>
-        i18nT('desktop.settingsGeneral.playASubtleSystemSound'),
+      label: () => t('desktop.settingsGeneral.playSubtleNotificationSound'),
+      description: () => t('desktop.settingsGeneral.playASubtleSystemSound'),
     },
   ] as const;
 
@@ -652,8 +648,8 @@ export function DesktopNotifications() {
       (res) => {
         setTestNotice(
           res.shown
-            ? i18nT('desktop.settingsGeneral.testNotificationSentCheckMacos')
-            : i18nT('desktop.settingsGeneral.systemNotificationsAreUnavailableIn'),
+            ? t('desktop.settingsGeneral.testNotificationSentCheckMacos')
+            : t('desktop.settingsGeneral.systemNotificationsAreUnavailableIn'),
         );
       },
     );
@@ -662,9 +658,11 @@ export function DesktopNotifications() {
   return (
     <>
       <header class="settings-section-head">
-        <h2>{t('notifications')}</h2>
+        <h2>{t('desktop.base.notifications')}</h2>
         <Action disabled={testAction.pending()} onClick={sendTestNotification}>
-          {testAction.pending() ? i18nT('desktop.settingsGeneral.sending') : i18nT('desktop.settingsGeneral.sendTestNotification')}
+          {testAction.pending()
+            ? t('desktop.settingsGeneral.sending')
+            : t('desktop.settingsGeneral.sendTestNotification')}
         </Action>
       </header>
       <Loading active={settings.loading()} />

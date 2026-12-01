@@ -72,7 +72,7 @@ function ModeThumbnail(props: { palette: ModeThumbnailPalette }) {
 }
 
 export function AppearanceSettings() {
-  const { t, i18nT } = usePreferences();
+  const { t } = usePreferences();
   const appearance = useAppearance();
   const pref = () => appearance.preference();
   const resolved = () => appearance.resolved();
@@ -84,27 +84,27 @@ export function AppearanceSettings() {
   const [busyImport, setBusyImport] = createSignal(false);
 
   const presetLabels: Record<BuiltinThemePresetId, () => string> = {
-    stone: () => i18nT('domain.appearance.preset.stone'),
-    paper: () => i18nT('desktop.settingsGeneral.paper'),
-    slate: () => i18nT('desktop.settingsGeneral.slate'),
-    sage: () => i18nT('desktop.settingsGeneral.sage'),
-    'high-contrast': () => i18nT('domain.appearance.preset.highContrast'),
+    stone: () => t('domain.appearance.preset.stone'),
+    paper: () => t('desktop.settingsGeneral.paper'),
+    slate: () => t('desktop.settingsGeneral.slate'),
+    sage: () => t('desktop.settingsGeneral.sage'),
+    'high-contrast': () => t('domain.appearance.preset.highContrast'),
   };
 
   const accentLabels: Record<AccentPresetId, () => string> = {
-    theme: () => i18nT('desktop.settingsGeneral.theme'),
-    coral: () => i18nT('desktop.settingsGeneral.coral'),
-    cobalt: () => i18nT('domain.appearance.accent.cobalt'),
-    forest: () => i18nT('desktop.settingsGeneral.forest'),
-    amber: () => i18nT('domain.appearance.accent.amber'),
-    violet: () => i18nT('desktop.settingsGeneral.violet'),
-    graphite: () => i18nT('desktop.settingsGeneral.graphite'),
+    theme: () => t('desktop.settingsGeneral.theme'),
+    coral: () => t('desktop.settingsGeneral.coral'),
+    cobalt: () => t('domain.appearance.accent.cobalt'),
+    forest: () => t('desktop.settingsGeneral.forest'),
+    amber: () => t('domain.appearance.accent.amber'),
+    violet: () => t('desktop.settingsGeneral.violet'),
+    graphite: () => t('desktop.settingsGeneral.graphite'),
   };
 
   const modeLabels: Record<AppearanceMode, () => string> = {
-    light: () => t('light'),
-    dark: () => t('dark'),
-    auto: () => t('auto'),
+    light: () => t('desktop.base.light'),
+    dark: () => t('desktop.base.dark'),
+    auto: () => t('desktop.base.auto'),
   };
 
   const themeLabel = (item: ThemePresetSummary) =>
@@ -161,12 +161,12 @@ export function AppearanceSettings() {
       value,
       label:
         value === 'small'
-          ? i18nT('domain.appearance.font.small')
+          ? t('domain.appearance.font.small')
           : value === 'default'
-            ? i18nT('domain.appearance.font.default')
+            ? t('domain.appearance.font.default')
             : value === 'large'
-              ? i18nT('domain.appearance.font.large')
-              : i18nT('desktop.settingsGeneral.extraLarge'),
+              ? t('domain.appearance.font.large')
+              : t('desktop.settingsGeneral.extraLarge'),
     }));
 
   const densityItems = () =>
@@ -174,22 +174,22 @@ export function AppearanceSettings() {
       value,
       label:
         value === 'compact'
-          ? i18nT('domain.appearance.density.compact')
+          ? t('domain.appearance.density.compact')
           : value === 'comfortable'
-            ? i18nT('domain.appearance.density.standard')
-            : i18nT('desktop.settingsGeneral.spacious'),
+            ? t('domain.appearance.density.standard')
+            : t('desktop.settingsGeneral.spacious'),
     }));
 
   const chatWidthItems = () =>
     CHAT_WIDTH_PRESETS.map((value: ChatWidthPreset) => ({
       value,
-      label: value === 'standard' ? i18nT('domain.appearance.density.standard') : i18nT('desktop.settingsGeneral.wide'),
+      label: value === 'standard' ? t('domain.appearance.density.standard') : t('desktop.settingsGeneral.wide'),
     }));
 
   const chatStyleItems = () =>
     CHAT_STYLE_PRESETS.map((value: ChatStylePreset) => ({
       value,
-      label: value === 'bubble' ? i18nT('desktop.settingsGeneral.bubble') : i18nT('desktop.settingsGeneral.document'),
+      label: value === 'bubble' ? t('desktop.settingsGeneral.bubble') : t('desktop.settingsGeneral.document'),
     }));
 
   const contrastItems = () =>
@@ -197,17 +197,21 @@ export function AppearanceSettings() {
       value,
       label:
         value === 'auto'
-          ? i18nT('desktop.settingsGeneral.system')
+          ? t('desktop.settingsGeneral.system')
           : value === 'standard'
-            ? i18nT('domain.appearance.density.standard')
-            : i18nT('desktop.settingsGeneral.enhanced'),
+            ? t('domain.appearance.density.standard')
+            : t('desktop.settingsGeneral.enhanced'),
     }));
 
   const motionItems = () =>
     MOTION_MODES.map((value: MotionMode) => ({
       value,
       label:
-        value === 'auto' ? i18nT('desktop.settingsGeneral.system') : value === 'reduce' ? i18nT('desktop.settingsGeneral.reduce') : i18nT('desktop.settingsGeneral.normal'),
+        value === 'auto'
+          ? t('desktop.settingsGeneral.system')
+          : value === 'reduce'
+            ? t('desktop.settingsGeneral.reduce')
+            : t('desktop.settingsGeneral.normal'),
     }));
 
   const defaultAccentSwatch = () => {
@@ -230,11 +234,11 @@ export function AppearanceSettings() {
           tone: 'info',
           text:
             strippedCount > 0
-              ? i18nT('desktop.settingsGeneral.importedProtectedStatusTokensKept', {
+              ? t('desktop.settingsGeneral.importedProtectedStatusTokensKept', {
                   name: result.name ?? '',
                   strippedCount,
                 })
-              : i18nT('desktop.settingsGeneral.imported', { name: result.name ?? '' }),
+              : t('desktop.settingsGeneral.imported', { name: result.name ?? '' }),
         });
         return;
       }
@@ -249,7 +253,7 @@ export function AppearanceSettings() {
       }
       setNotice({
         tone: 'error',
-        text: result.error ?? i18nT('desktop.settingsGeneral.themeFileIsNotValid'),
+        text: result.error ?? t('desktop.settingsGeneral.themeFileIsNotValid'),
       });
     } finally {
       setBusyImport(false);
@@ -266,12 +270,12 @@ export function AppearanceSettings() {
       if (result.status === 'imported') {
         setNotice({
           tone: 'info',
-          text: i18nT('desktop.settingsGeneral.autoCalibratedContrastAndImported', { name: result.name ?? '' }),
+          text: t('desktop.settingsGeneral.autoCalibratedContrastAndImported', { name: result.name ?? '' }),
         });
       } else {
         setNotice({
           tone: 'error',
-          text: result.error ?? i18nT('desktop.settingsGeneral.autoCalibrationFailed'),
+          text: result.error ?? t('desktop.settingsGeneral.autoCalibrationFailed'),
         });
       }
     } finally {
@@ -285,7 +289,7 @@ export function AppearanceSettings() {
     if (result.exported) {
       setNotice({
         tone: 'info',
-        text: i18nT('desktop.settingsGeneral.exportedCurrentThemeJson'),
+        text: t('desktop.settingsGeneral.exportedCurrentThemeJson'),
       });
     }
   }
@@ -296,7 +300,7 @@ export function AppearanceSettings() {
     if (ok) {
       setNotice({
         tone: 'info',
-        text: i18nT('desktop.settingsGeneral.removed', { themeLabelitem: themeLabel(item) }),
+        text: t('desktop.settingsGeneral.removed', { themeLabelitem: themeLabel(item) }),
       });
     }
   }
@@ -304,29 +308,29 @@ export function AppearanceSettings() {
   return (
     <div class="appearance-settings">
       <header class="settings-section-head">
-        <h2>{t('appearance')}</h2>
+        <h2>{t('desktop.base.appearance')}</h2>
         <Show when={appearance.customized()}>
           <button type="button" class="text-link appearance-reset-btn" onClick={() => appearance.reset()}>
-            {i18nT('desktop.settingsGeneral.restoreDefaults')}
+            {t('desktop.settingsGeneral.restoreDefaults')}
           </button>
         </Show>
       </header>
 
       {/* Live Preview Strip — zero-latency visual feedback inside Settings */}
-      <div class="appearance-preview" aria-label={i18nT('desktop.settingsGeneral.liveThemePreview')}>
+      <div class="appearance-preview" aria-label={t('desktop.settingsGeneral.liveThemePreview')}>
         <div class="preview-sidebar" aria-hidden="true">
           <div class="preview-brand">
             <span class="preview-brand-dot" />
-            <span class="preview-brand-name">{t('app')}</span>
+            <span class="preview-brand-name">{t('desktop.base.app')}</span>
           </div>
-          <div class="preview-nav-item is-active">{t('harbor')}</div>
-          <div class="preview-nav-item">{t('atlas')}</div>
+          <div class="preview-nav-item is-active">{t('desktop.base.harbor')}</div>
+          <div class="preview-nav-item">{t('desktop.base.atlas')}</div>
         </div>
         <div class="preview-stage">
-          <div class="preview-msg-user">{i18nT('desktop.settingsGeneral.summarizeTheThemeTokens')}</div>
+          <div class="preview-msg-user">{t('desktop.settingsGeneral.summarizeTheThemeTokens')}</div>
           <div class={['preview-msg-bot', { 'is-document': pref().chatStyle === 'document' }]}>
             <p class="preview-msg-copy">
-              {i18nT('desktop.settingsGeneral.statusColorsStayIndependentFrom')}
+              {t('desktop.settingsGeneral.statusColorsStayIndependentFrom')}
               <code>--syntax-*</code>
             </p>
             <div class="preview-code-line">
@@ -335,19 +339,19 @@ export function AppearanceSettings() {
             </div>
           </div>
           <div class="preview-footer-row">
-            <span class="preview-cta">{i18nT('desktop.settingsGeneral.primaryAction')}</span>
+            <span class="preview-cta">{t('desktop.settingsGeneral.primaryAction')}</span>
             <span class="status-chip passed">
               <span class="status-dot active" />
-              {i18nT('domain.status.connected')}
+              {t('domain.status.connected')}
             </span>
-            <span class="status-chip warn">{i18nT('desktop.settingsGeneral.pending')}</span>
+            <span class="status-chip warn">{t('desktop.settingsGeneral.pending')}</span>
           </div>
         </div>
       </div>
 
       <Show when={appearance.error()}>
         <p class="inline-feedback" role="alert">
-          {i18nT('desktop.settingsGeneral.failedToSaveAppearanceSettings')}
+          {t('desktop.settingsGeneral.failedToSaveAppearanceSettings')}
         </p>
       </Show>
       <Show when={notice()}>
@@ -362,13 +366,13 @@ export function AppearanceSettings() {
         {/* Appearance mode */}
         <div class="setting-row appearance-mode-row">
           <div class="setting-label">
-            <span>{i18nT('desktop.settingsGeneral.appearanceMode')}</span>
+            <span>{t('desktop.settingsGeneral.appearanceMode')}</span>
             <Show when={lockedScheme()}>
               {(only) => (
                 <small class="muted">
                   {only() === 'dark'
-                    ? i18nT('desktop.settingsGeneral.thisThemeProvidesDarkAppearance')
-                    : i18nT('desktop.settingsGeneral.thisThemeProvidesLightAppearance')}
+                    ? t('desktop.settingsGeneral.thisThemeProvidesDarkAppearance')
+                    : t('desktop.settingsGeneral.thisThemeProvidesLightAppearance')}
                 </small>
               )}
             </Show>
@@ -376,7 +380,7 @@ export function AppearanceSettings() {
           <div
             class="mode-thumb-group"
             role="radiogroup"
-            aria-label={i18nT('desktop.settingsGeneral.appearanceMode')}
+            aria-label={t('desktop.settingsGeneral.appearanceMode')}
             aria-disabled={lockedScheme() ? 'true' : undefined}
           >
             <For each={orderedModes}>
@@ -414,8 +418,8 @@ export function AppearanceSettings() {
 
         {/* Color theme presets + local custom themes */}
         <div class="setting-row appearance-preset-row">
-          <span>{i18nT('desktop.settingsGeneral.colorTheme')}</span>
-          <div class="theme-preset-grid" role="radiogroup" aria-label={i18nT('desktop.settingsGeneral.colorTheme')}>
+          <span>{t('desktop.settingsGeneral.colorTheme')}</span>
+          <div class="theme-preset-grid" role="radiogroup" aria-label={t('desktop.settingsGeneral.colorTheme')}>
             <For each={appearance.themes()}>
               {(item) => {
                 const selected = () => pref().themeId === item.id;
@@ -440,7 +444,7 @@ export function AppearanceSettings() {
                       <Show when={singleOnly()}>
                         {(only) => (
                           <span class="theme-variant-tag">
-                            {only() === 'dark' ? i18nT('desktop.settingsGeneral.dark') : i18nT('desktop.settingsGeneral.light')}
+                            {only() === 'dark' ? t('desktop.settingsGeneral.dark') : t('desktop.settingsGeneral.light')}
                           </span>
                         )}
                       </Show>
@@ -449,8 +453,8 @@ export function AppearanceSettings() {
                       <button
                         type="button"
                         class="theme-delete-btn row-secondary"
-                        aria-label={i18nT('desktop.settingsGeneral.remove', { themeLabelitem: themeLabel(item) })}
-                        title={i18nT('desktop.settingsGeneral.removeTheme')}
+                        aria-label={t('desktop.settingsGeneral.remove', { themeLabelitem: themeLabel(item) })}
+                        title={t('desktop.settingsGeneral.removeTheme')}
                         onClick={() => void handleDeleteCustom(item)}
                       >
                         <Icon name="close" />
@@ -465,8 +469,8 @@ export function AppearanceSettings() {
 
         {/* Accent color override */}
         <div class="setting-row appearance-accent-row">
-          <span>{i18nT('desktop.settingsGeneral.accentColor')}</span>
-          <div class="accent-picker" role="radiogroup" aria-label={i18nT('desktop.settingsGeneral.accentColor')}>
+          <span>{t('desktop.settingsGeneral.accentColor')}</span>
+          <div class="accent-picker" role="radiogroup" aria-label={t('desktop.settingsGeneral.accentColor')}>
             <For each={ACCENT_PRESET_IDS}>
               {(accentId) => {
                 const selected = () => pref().accent === accentId;
@@ -500,16 +504,16 @@ export function AppearanceSettings() {
 
         {/* App icon selector */}
         <div class="setting-row appearance-icon-row">
-          <span>{i18nT('desktop.settingsGeneral.appIcon')}</span>
+          <span>{t('desktop.settingsGeneral.appIcon')}</span>
           <AppIconPicker value={pref().appIcon} onChange={(appIcon) => appearance.update({ appIcon })} />
         </div>
 
-        <h3>{i18nT('desktop.settingsGeneral.typographyLayout')}</h3>
+        <h3>{t('desktop.settingsGeneral.typographyLayout')}</h3>
 
         <div class="setting-row">
-          <span>{i18nT('desktop.settingsGeneral.fontSize')}</span>
+          <span>{t('desktop.settingsGeneral.fontSize')}</span>
           <ChoiceGroup
-            label={i18nT('desktop.settingsGeneral.fontSize')}
+            label={t('desktop.settingsGeneral.fontSize')}
             items={fontSizeItems()}
             value={pref().fontSize}
             onChange={(fontSize) => appearance.update({ fontSize })}
@@ -517,9 +521,9 @@ export function AppearanceSettings() {
         </div>
 
         <div class="setting-row">
-          <span>{i18nT('desktop.settingsGeneral.layoutDensity')}</span>
+          <span>{t('desktop.settingsGeneral.layoutDensity')}</span>
           <ChoiceGroup
-            label={i18nT('desktop.settingsGeneral.layoutDensity')}
+            label={t('desktop.settingsGeneral.layoutDensity')}
             items={densityItems()}
             value={pref().density}
             onChange={(density) => appearance.update({ density })}
@@ -527,38 +531,38 @@ export function AppearanceSettings() {
         </div>
 
         <div class="setting-row">
-          <span>{i18nT('desktop.settingsGeneral.interfaceFont')}</span>
+          <span>{t('desktop.settingsGeneral.interfaceFont')}</span>
           <select
             class="setting-select"
-            aria-label={i18nT('desktop.settingsGeneral.interfaceFont')}
+            aria-label={t('desktop.settingsGeneral.interfaceFont')}
             value={pref().interfaceFont ?? ''}
             onChange={(e) => appearance.update({ interfaceFont: e.currentTarget.value || null })}
           >
-            <option value="">{i18nT('desktop.settingsGeneral.geistDefault')}</option>
+            <option value="">{t('desktop.settingsGeneral.geistDefault')}</option>
             <For each={appearance.fonts().interfaceFonts}>{(font) => <option value={font}>{font}</option>}</For>
           </select>
         </div>
 
         <div class="setting-row appearance-code-font-row">
           <div class="setting-label">
-            <span>{i18nT('desktop.settingsGeneral.codeFont')}</span>
+            <span>{t('desktop.settingsGeneral.codeFont')}</span>
             <code class="code-font-sample">// 0O 1lI =&gt; !==</code>
           </div>
           <select
             class="setting-select"
-            aria-label={i18nT('desktop.settingsGeneral.codeFont')}
+            aria-label={t('desktop.settingsGeneral.codeFont')}
             value={pref().codeFont ?? ''}
             onChange={(e) => appearance.update({ codeFont: e.currentTarget.value || null })}
           >
-            <option value="">{i18nT('desktop.settingsGeneral.systemMonospaceDefault')}</option>
+            <option value="">{t('desktop.settingsGeneral.systemMonospaceDefault')}</option>
             <For each={appearance.fonts().codeFonts}>{(font) => <option value={font}>{font}</option>}</For>
           </select>
         </div>
 
         <div class="setting-row">
-          <span>{i18nT('desktop.settingsGeneral.chatWidth')}</span>
+          <span>{t('desktop.settingsGeneral.chatWidth')}</span>
           <ChoiceGroup
-            label={i18nT('desktop.settingsGeneral.chatWidth')}
+            label={t('desktop.settingsGeneral.chatWidth')}
             items={chatWidthItems()}
             value={pref().chatWidth}
             onChange={(chatWidth) => appearance.update({ chatWidth })}
@@ -566,21 +570,21 @@ export function AppearanceSettings() {
         </div>
 
         <div class="setting-row">
-          <span>{i18nT('desktop.settingsGeneral.chatStyle')}</span>
+          <span>{t('desktop.settingsGeneral.chatStyle')}</span>
           <ChoiceGroup
-            label={i18nT('desktop.settingsGeneral.chatStyle')}
+            label={t('desktop.settingsGeneral.chatStyle')}
             items={chatStyleItems()}
             value={pref().chatStyle}
             onChange={(chatStyle) => appearance.update({ chatStyle })}
           />
         </div>
 
-        <h3>{i18nT('desktop.settingsGeneral.accessibilityWindow')}</h3>
+        <h3>{t('desktop.settingsGeneral.accessibilityWindow')}</h3>
 
         <div class="setting-row">
-          <span>{i18nT('desktop.settingsGeneral.highContrast')}</span>
+          <span>{t('desktop.settingsGeneral.highContrast')}</span>
           <ChoiceGroup
-            label={i18nT('desktop.settingsGeneral.highContrast')}
+            label={t('desktop.settingsGeneral.highContrast')}
             items={contrastItems()}
             value={pref().contrast}
             onChange={(contrast) => appearance.update({ contrast })}
@@ -588,9 +592,9 @@ export function AppearanceSettings() {
         </div>
 
         <div class="setting-row">
-          <span>{i18nT('desktop.settingsGeneral.reduceMotion')}</span>
+          <span>{t('desktop.settingsGeneral.reduceMotion')}</span>
           <ChoiceGroup
-            label={i18nT('desktop.settingsGeneral.reduceMotion')}
+            label={t('desktop.settingsGeneral.reduceMotion')}
             items={motionItems()}
             value={pref().motion}
             onChange={(motion) => appearance.update({ motion })}
@@ -599,31 +603,31 @@ export function AppearanceSettings() {
 
         <Show when={appearance.supportsVibrancy()}>
           <div class="setting-row">
-            <span>{i18nT('desktop.settingsGeneral.sidebarTranslucency')}</span>
+            <span>{t('desktop.settingsGeneral.sidebarTranslucency')}</span>
             <button
               type="button"
               class="switch-control"
               role="switch"
-              aria-label={i18nT('desktop.settingsGeneral.sidebarTranslucency')}
+              aria-label={t('desktop.settingsGeneral.sidebarTranslucency')}
               aria-checked={pref().sidebarVibrancy ? 'true' : 'false'}
               onClick={() => appearance.update({ sidebarVibrancy: !pref().sidebarVibrancy })}
             />
           </div>
         </Show>
 
-        <h3>{i18nT('desktop.settingsGeneral.customThemes')}</h3>
+        <h3>{t('desktop.settingsGeneral.customThemes')}</h3>
 
         <div class="setting-row appearance-custom-row">
-          <span>{i18nT('desktop.settingsGeneral.themeJsonVscodeTheme')}</span>
+          <span>{t('desktop.settingsGeneral.themeJsonVscodeTheme')}</span>
           <div class="actions">
             <Action icon="upload" disabled={busyImport()} onClick={() => void handleImport()}>
-              {i18nT('desktop.settingsGeneral.importJsonVscode')}
+              {t('desktop.settingsGeneral.importJsonVscode')}
             </Action>
             <Action icon="copy" onClick={() => void handleExport()}>
-              {i18nT('desktop.settingsGeneral.exportCurrent')}
+              {t('desktop.settingsGeneral.exportCurrent')}
             </Action>
             <Action icon="folder" onClick={() => void appearance.openThemesDir()}>
-              {i18nT('desktop.settingsGeneral.openFolder')}
+              {t('desktop.settingsGeneral.openFolder')}
             </Action>
           </div>
         </div>
@@ -632,11 +636,9 @@ export function AppearanceSettings() {
       {/* Contrast guardrail review modal when imported JSON fails WCAG AA */}
       <Show when={pendingReview()}>
         {(review) => (
-          <Modal title={i18nT('desktop.settingsGeneral.contrastCheckNeeded')} onClose={() => setPendingReview(undefined)}>
+          <Modal title={t('desktop.settingsGeneral.contrastCheckNeeded')} onClose={() => setPendingReview(undefined)}>
             <div class="contrast-review-modal">
-              <p>
-                {i18nT('desktop.settingsGeneral.hasContrastPairsBelowWcag', { name: review().name })}
-              </p>
+              <p>{t('desktop.settingsGeneral.hasContrastPairsBelowWcag', { name: review().name })}</p>
               <ul class="contrast-issue-list">
                 <For each={review().issues}>
                   {(issue) => (
@@ -651,13 +653,15 @@ export function AppearanceSettings() {
               </ul>
               <Show when={review().strippedProtectedKeys.length > 0}>
                 <p class="muted">
-                  {i18nT('desktop.settingsGeneral.protectedStatusTokensIgnored', { join: review().strippedProtectedKeys.join(', ') })}
+                  {t('desktop.settingsGeneral.protectedStatusTokensIgnored', {
+                    join: review().strippedProtectedKeys.join(', '),
+                  })}
                 </p>
               </Show>
               <footer class="dialog-footer-actions">
-                <Action onClick={() => setPendingReview(undefined)}>{t('cancel')}</Action>
+                <Action onClick={() => setPendingReview(undefined)}>{t('desktop.base.cancel')}</Action>
                 <Action primary disabled={busyImport()} onClick={() => void handleConfirmAutoFix()}>
-                  {i18nT('desktop.settingsGeneral.autoAdjustImport')}
+                  {t('desktop.settingsGeneral.autoAdjustImport')}
                 </Action>
               </footer>
             </div>

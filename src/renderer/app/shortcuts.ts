@@ -84,8 +84,8 @@ export function eventToShortcutChord(event: KeyboardEvent): string | null {
   return parts.join('+');
 }
 
-export function formatShortcutDisplay(chord: string | null, i18nT: DesktopTranslate): string {
-  if (!chord) return i18nT('desktop.nav.disabled');
+export function formatShortcutDisplay(chord: string | null, t: DesktopTranslate): string {
+  if (!chord) return t('desktop.nav.disabled');
   const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent);
   return chord
     .split('+')

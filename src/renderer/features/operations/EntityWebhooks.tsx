@@ -25,7 +25,7 @@ interface WebhookItem {
  * Only rendered on local host sessions because `webhooks.*` is a local-only Tier D capability.
  */
 export function EntityWebhooks(props: { target: ObjectRef; archived: boolean }) {
-  const { t, i18nT } = usePreferences();
+  const { t } = usePreferences();
   const remote = useRemoteContext();
   const webhooks = createHostQuery<WebhookItem[]>('webhooks.list', () => (remote.isRemote() ? undefined : {}), true);
   const action = createHostAction();
@@ -86,9 +86,9 @@ export function EntityWebhooks(props: { target: ObjectRef; archived: boolean }) 
     <Show when={!remote.isRemote()}>
       <section class="detail-section">
         <div class="detail-section-head">
-          <h3>{i18nT('desktop.operations.webhooks')}</h3>
+          <h3>{t('desktop.operations.webhooks')}</h3>
           <Show when={!props.archived}>
-            <IconButton icon="plus" label={i18nT('desktop.operations.newWebhook')} onClick={() => setCreating(true)} />
+            <IconButton icon="plus" label={t('desktop.operations.newWebhook')} onClick={() => setCreating(true)} />
           </Show>
         </div>
         <Loading active={webhooks.loading()} />
@@ -98,7 +98,7 @@ export function EntityWebhooks(props: { target: ObjectRef; archived: boolean }) 
             when={related().length}
             fallback={
               <Show when={webhooks.data()}>
-                <p class="inspector-group-empty">{i18nT('desktop.operations.noWebhooks')}</p>
+                <p class="inspector-group-empty">{t('desktop.operations.noWebhooks')}</p>
               </Show>
             }
           >
@@ -108,7 +108,7 @@ export function EntityWebhooks(props: { target: ObjectRef; archived: boolean }) 
                   <span class="entry-copy">
                     <strong class="live-wrap">{item.name}</strong>
                     <span class="muted">
-                      {item.secretHint} · {i18nT('desktop.operations.triggers', { triggerCount: item.triggerCount })}
+                      {item.secretHint} · {t('desktop.operations.triggers', { triggerCount: item.triggerCount })}
                     </span>
                   </span>
                   <div class="inspector-inline-actions">
@@ -116,7 +116,7 @@ export function EntityWebhooks(props: { target: ObjectRef; archived: boolean }) 
                       <button
                         type="button"
                         class="mini-icon-btn danger"
-                        title={i18nT('common.action.delete')}
+                        title={t('common.action.delete')}
                         disabled={action.pending()}
                         onClick={() => setConfirmDelete(item)}
                       >
@@ -138,14 +138,14 @@ export function EntityWebhooks(props: { target: ObjectRef; archived: boolean }) 
       </section>
 
       <Show when={creating()}>
-        <Modal title={i18nT('desktop.operations.newWebhook')} onClose={() => setCreating(false)}>
+        <Modal title={t('desktop.operations.newWebhook')} onClose={() => setCreating(false)}>
           <form class="form" onSubmit={createWebhook}>
-            <Field label={t('name')} value={name()} onInput={setName} required />
+            <Field label={t('desktop.base.name')} value={name()} onInput={setName} required />
             <ErrorNotice error={action.error()} />
             <div class="form-actions">
-              <Action onClick={() => setCreating(false)}>{t('cancel')}</Action>
+              <Action onClick={() => setCreating(false)}>{t('desktop.base.cancel')}</Action>
               <Action primary disabled={!name().trim() || action.pending()} onClick={createWebhook}>
-                {t('save')}
+                {t('desktop.base.save')}
               </Action>
             </div>
           </form>
@@ -154,16 +154,14 @@ export function EntityWebhooks(props: { target: ObjectRef; archived: boolean }) 
 
       <Show when={confirmDelete()} keyed>
         {(item) => (
-          <Modal title={i18nT('desktop.operations.deleteWebhook')} onClose={() => setConfirmDelete(undefined)}>
+          <Modal title={t('desktop.operations.deleteWebhook')} onClose={() => setConfirmDelete(undefined)}>
             <div class="form">
-              <p class="muted">
-                {i18nT('desktop.operations.deleteItsSigningSecretWill', { name: item.name })}
-              </p>
+              <p class="muted">{t('desktop.operations.deleteItsSigningSecretWill', { name: item.name })}</p>
               <ErrorNotice error={action.error()} />
               <div class="form-actions">
-                <Action onClick={() => setConfirmDelete(undefined)}>{t('cancel')}</Action>
+                <Action onClick={() => setConfirmDelete(undefined)}>{t('desktop.base.cancel')}</Action>
                 <Action primary disabled={action.pending()} onClick={() => removeWebhook(item)}>
-                  {i18nT('desktop.operations.delete')}
+                  {t('desktop.operations.delete')}
                 </Action>
               </div>
             </div>
@@ -173,21 +171,19 @@ export function EntityWebhooks(props: { target: ObjectRef; archived: boolean }) 
 
       <Show when={createdSecret()}>
         {(secret) => (
-          <Modal title={i18nT('desktop.operations.webhookCreated')} onClose={() => setCreatedSecret(undefined)}>
+          <Modal title={t('desktop.operations.webhookCreated')} onClose={() => setCreatedSecret(undefined)}>
             <div class="form">
+              <p class="muted">{t('desktop.operations.copyThisSigningSecretNow')}</p>
               <p class="muted">
-                {i18nT('desktop.operations.copyThisSigningSecretNow')}
-              </p>
-              <p class="muted">
-                {i18nT('desktop.operations.endpointPath')} <code>/webhooks/{secret().id}</code>
+                {t('desktop.operations.endpointPath')} <code>/webhooks/{secret().id}</code>
               </p>
               <code class="live-wrap">{secret().secret}</code>
               <div class="form-actions">
                 <Action icon={copied() ? 'check' : 'copy'} onClick={() => void copyText(secret().secret)}>
-                  {copied() ? i18nT('common.action.copied') : i18nT('desktop.operations.copySecret')}
+                  {copied() ? t('common.action.copied') : t('desktop.operations.copySecret')}
                 </Action>
                 <Action primary onClick={() => setCreatedSecret(undefined)}>
-                  {t('close')}
+                  {t('desktop.base.close')}
                 </Action>
               </div>
             </div>

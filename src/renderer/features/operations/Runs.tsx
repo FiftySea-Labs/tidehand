@@ -10,8 +10,8 @@ export function RunList(props: { runs: readonly ExampleRun[] }) {
   const { t } = usePreferences();
   return (
     <section class="page">
-      <PageHead title={t('runs')} />
-      <Show when={props.runs.length} fallback={<Empty icon="clock" label={t('noRuns')} />}>
+      <PageHead title={t('desktop.base.runs')} />
+      <Show when={props.runs.length} fallback={<Empty icon="clock" label={t('desktop.base.noRuns')} />}>
         <div class="entry-list">
           <For each={props.runs}>{(run) => <RunEntry run={run} />}</For>
         </div>
@@ -27,22 +27,22 @@ export function RunDetail(props: { run: ExampleRun }) {
     <section class="page">
       <a class="breadcrumb" href={href('runs')}>
         <Icon name="back" />
-        {t('runs')}
+        {t('desktop.base.runs')}
       </a>
       <PageHead
         title={t(props.run.name)}
         actions={
           <Action icon="play" disabled>
-            {t('run')}
+            {t('desktop.base.run')}
           </Action>
         }
       />
       <ChoiceGroup
-        label={t('runDetails')}
+        label={t('desktop.base.runDetails')}
         items={[
-          { value: 'result', label: t('result') },
-          { value: 'context', label: t('context') },
-          { value: 'execution', label: t('execution') },
+          { value: 'result', label: t('desktop.base.result') },
+          { value: 'context', label: t('desktop.base.context') },
+          { value: 'execution', label: t('desktop.base.execution') },
         ]}
         value={tab()}
         onChange={setTab}
@@ -55,10 +55,10 @@ export function RunDetail(props: { run: ExampleRun }) {
           <section>
             <KeyValues
               items={[
-                [t('context'), t('isolatedContext')],
-                [t('inputs'), t(props.run.input)],
+                [t('desktop.base.context'), t('desktop.base.isolatedContext')],
+                [t('desktop.base.inputs'), t(props.run.input)],
                 [
-                  t('definition'),
+                  t('desktop.base.definition'),
                   <a class="text-link" href={href(`flows/${props.run.flowId}`)}>
                     {t(props.run.name)}
                     <Icon name="next" />
@@ -71,8 +71,8 @@ export function RunDetail(props: { run: ExampleRun }) {
         <Show when={tab() === 'execution'}>
           <section>
             <ol class="timeline">
-              <li>{t('stepRead')}</li>
-              <li>{t(props.run.status === 'completed' ? 'stepWrite' : 'waiting')}</li>
+              <li>{t('desktop.base.stepRead')}</li>
+              <li>{t(props.run.status === 'completed' ? 'desktop.base.stepWrite' : 'desktop.base.waiting')}</li>
             </ol>
           </section>
         </Show>
@@ -87,23 +87,23 @@ export function RunResult(props: { run: ExampleRun }) {
     <>
       <KeyValues
         items={[
-          [t('status'), t(props.run.status)],
-          [t('trigger'), t(props.run.origin)],
-          [t('started'), t('runDate')],
-          [t('modelUsed'), t('workspaceDefault')],
+          [t('desktop.base.status'), t(`desktop.base.${props.run.status}`)],
+          [t('desktop.base.trigger'), t(`desktop.base.${props.run.origin}`)],
+          [t('desktop.base.started'), t('desktop.base.runDate')],
+          [t('desktop.base.modelUsed'), t('desktop.base.workspaceDefault')],
         ]}
       />
       <Show
         when={props.run.status === 'completed'}
         fallback={
           <a class="text-link" href={href('inbox')}>
-            {t('request')}
+            {t('desktop.base.request')}
             <Icon name="next" />
           </a>
         }
       >
         <section>
-          <h3>{t('exampleOutput')}</h3>
+          <h3>{t('desktop.base.exampleOutput')}</h3>
           <p>{t(props.run.output)}</p>
         </section>
       </Show>

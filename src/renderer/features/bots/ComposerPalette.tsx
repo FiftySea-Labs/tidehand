@@ -26,24 +26,22 @@ export function ComposerPalette(props: {
   onHover: (index: number) => void;
   onSelect: (item: PaletteItem) => void;
 }) {
-  const { i18nT } = usePreferences();
+  const { t } = usePreferences();
 
   return (
     <div
       class="action-popover composer-palette"
       role="listbox"
-      aria-label={props.mode === 'slash' ? i18nT('desktop.bots.slashCommands') : i18nT('desktop.bots.workspaceFiles')}
+      aria-label={props.mode === 'slash' ? t('desktop.bots.slashCommands') : t('desktop.bots.workspaceFiles')}
     >
       <div class="composer-palette-head">
-        <span>
-          {props.mode === 'slash' ? i18nT('desktop.bots.commandsSkills') : i18nT('desktop.bots.workspaceFiles2')}
-        </span>
+        <span>{props.mode === 'slash' ? t('desktop.bots.commandsSkills') : t('desktop.bots.workspaceFiles2')}</span>
         <kbd>↑↓ · ↵</kbd>
       </div>
-      <Show when={!props.loading} fallback={<p class="composer-palette-empty muted">{i18nT('desktop.bots.searching')}</p>}>
+      <Show when={!props.loading} fallback={<p class="composer-palette-empty muted">{t('desktop.bots.searching')}</p>}>
         <Show
           when={props.items.length > 0}
-          fallback={<p class="composer-palette-empty muted">{props.emptyText ?? i18nT('desktop.bots.noMatches')}</p>}
+          fallback={<p class="composer-palette-empty muted">{props.emptyText ?? t('desktop.bots.noMatches')}</p>}
         >
           <div class="composer-palette-list">
             <For each={props.items}>

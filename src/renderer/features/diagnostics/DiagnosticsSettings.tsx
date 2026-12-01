@@ -29,7 +29,7 @@ function formatBytes(bytes: number): string {
 }
 
 export function DiagnosticsSettings(props: { desktop?: boolean }) {
-  const { i18nT } = usePreferences();
+  const { t } = usePreferences();
   const stateQuery = createHostQuery<DiagnosticsState>(
     'diagnostics.getState',
     () => (props.desktop ? {} : undefined),
@@ -85,36 +85,36 @@ export function DiagnosticsSettings(props: { desktop?: boolean }) {
     if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
       void navigator.clipboard.writeText(text).catch(() => {});
     }
-    setToast(i18nT('desktop.usage.buildVersionCopied'));
+    setToast(t('desktop.usage.buildVersionCopied'));
     setTimeout(() => setToast(''), 2_000);
   }
 
   function formatRemoteRoute(host: RemoteHostPublicEntry): string {
     if (host.connectionState.kind === 'online') {
-      if (host.connectionState.route === 'lan') return i18nT('desktop.usage.lanDirect');
-      if (host.connectionState.route === 'overlay') return i18nT('desktop.usage.overlayDirect');
-      return i18nT('desktop.usage.e2eeRelay');
+      if (host.connectionState.route === 'lan') return t('desktop.usage.lanDirect');
+      if (host.connectionState.route === 'overlay') return t('desktop.usage.overlayDirect');
+      return t('desktop.usage.e2eeRelay');
     }
-    return i18nT('desktop.nav.offline');
+    return t('desktop.nav.offline');
   }
 
   function formatRemoteHostVersionText(host: RemoteHostPublicEntry): string {
     const hostLabel = host.alias || host.hostName;
-    const versionPart = host.hostVersion ? formatAppVersion(host.hostVersion) : i18nT('desktop.usage.versionPending');
+    const versionPart = host.hostVersion ? formatAppVersion(host.hostVersion) : t('desktop.usage.versionPending');
     return `${hostLabel} · ${versionPart} · ${formatRemoteRoute(host)}`;
   }
 
   const levelChoices = () => [
     { value: 'warn' as LogLevel, label: 'Warn' },
-    { value: 'info' as LogLevel, label: i18nT('desktop.usage.infoDefault') },
+    { value: 'info' as LogLevel, label: t('desktop.usage.infoDefault') },
     { value: 'debug' as LogLevel, label: 'Debug' },
     { value: 'trace' as LogLevel, label: 'Trace' },
   ];
 
   const retentionChoices = () => [
-    { value: '7', label: i18nT('desktop.usage.7Days') },
-    { value: '14', label: i18nT('desktop.usage.14Days') },
-    { value: '30', label: i18nT('desktop.usage.30Days') },
+    { value: '7', label: t('desktop.usage.7Days') },
+    { value: '14', label: t('desktop.usage.14Days') },
+    { value: '30', label: t('desktop.usage.30Days') },
   ];
 
   function patchConfig(patch: Record<string, unknown>) {
@@ -123,7 +123,7 @@ export function DiagnosticsSettings(props: { desktop?: boolean }) {
       () => invoke<DiagnosticsState>('diagnostics.updateConfig', patch),
       () => {
         stateQuery.refresh();
-        setToast(i18nT('desktop.usage.diagnosticsPreferencesSaved'));
+        setToast(t('desktop.usage.diagnosticsPreferencesSaved'));
         setTimeout(() => setToast(''), 2_000);
       },
     );
@@ -131,18 +131,18 @@ export function DiagnosticsSettings(props: { desktop?: boolean }) {
 
   function exitReportSummary(current: DiagnosticsState) {
     const report = current.lastExitReport;
-    if (!report) return i18nT('desktop.usage.clean');
+    if (!report) return t('desktop.usage.clean');
     switch (report.kind) {
       case 'clean':
-        return i18nT('desktop.usage.cleanExit');
+        return t('desktop.usage.cleanExit');
       case 'sleep-os-reboot':
-        return i18nT('desktop.usage.osRebootedDuringSleep');
+        return t('desktop.usage.osRebootedDuringSleep');
       case 'shutdown-incomplete':
-        return i18nT('desktop.usage.previousShutdownDidNotFinish');
+        return t('desktop.usage.previousShutdownDidNotFinish');
       case 'abnormal-crash-or-hang':
-        return i18nT('desktop.usage.previousSessionExitedUnexpectedly');
+        return t('desktop.usage.previousSessionExitedUnexpectedly');
       case 'still-running':
-        return i18nT('desktop.usage.anotherInstanceDetected');
+        return t('desktop.usage.anotherInstanceDetected');
     }
   }
 
@@ -158,7 +158,7 @@ export function DiagnosticsSettings(props: { desktop?: boolean }) {
       () => invoke('diagnostics.createBackup', {}),
       () => {
         backupsQuery.refresh();
-        setToast(i18nT('desktop.usage.localWorkspaceBackupCreated'));
+        setToast(t('desktop.usage.localWorkspaceBackupCreated'));
         setTimeout(() => setToast(''), 2_500);
       },
     );
@@ -172,14 +172,14 @@ export function DiagnosticsSettings(props: { desktop?: boolean }) {
   return (
     <div class="diag-page">
       <PageHead
-        title={i18nT('desktop.usage.diagnosticsLogs')}
+        title={t('desktop.usage.diagnosticsLogs')}
         actions={
           <>
             <Action icon="folder" disabled={!props.desktop} onClick={() => void openLogsFolder()}>
-              {i18nT('desktop.usage.openLogsFolder')}
+              {t('desktop.usage.openLogsFolder')}
             </Action>
             <Action icon="upload" primary onClick={() => setFeedbackOpen(true)}>
-              {i18nT('desktop.usage.reportIssueExportBundle')}
+              {t('desktop.usage.reportIssueExportBundle')}
             </Action>
           </>
         }
@@ -194,24 +194,20 @@ export function DiagnosticsSettings(props: { desktop?: boolean }) {
           <>
             <Show when={current().lastExitReport?.kind === 'abnormal-crash-or-hang'}>
               <div class="diag-banner danger" role="status">
-                <span>
-                  {i18nT('desktop.usage.tidehandExitedUnexpectedlyInThe')}
-                </span>
-                <Action onClick={() => setFeedbackOpen(true)}>{i18nT('desktop.usage.exportDiagnostics')}</Action>
+                <span>{t('desktop.usage.tidehandExitedUnexpectedlyInThe')}</span>
+                <Action onClick={() => setFeedbackOpen(true)}>{t('desktop.usage.exportDiagnostics')}</Action>
               </div>
             </Show>
 
             <Show when={current().rosettaTranslated}>
               <div class="diag-banner" role="status">
-                <span>
-                  {i18nT('desktop.usage.runningX64BuildUnderRosetta')}
-                </span>
+                <span>{t('desktop.usage.runningX64BuildUnderRosetta')}</span>
               </div>
             </Show>
 
             <div class="diag-section">
               <div class="diag-section-head">
-                <h3>{i18nT('desktop.usage.healthLocalStorage')}</h3>
+                <h3>{t('desktop.usage.healthLocalStorage')}</h3>
                 <Show when={toast()}>
                   <span class="diag-status-note">{toast()}</span>
                 </Show>
@@ -227,7 +223,7 @@ export function DiagnosticsSettings(props: { desktop?: boolean }) {
                   const remote = activeRemoteHost();
                   const buildRows: [string, JSX.Element][] = [
                     [
-                      remote ? i18nT('desktop.usage.localClient') : i18nT('desktop.usage.version'),
+                      remote ? t('desktop.usage.localClient') : t('desktop.usage.version'),
                       <span class="diag-build-value">
                         <span>
                           {formatAppVersion(cur.appVersion)} · {cur.platform}/{cur.arch}
@@ -235,7 +231,7 @@ export function DiagnosticsSettings(props: { desktop?: boolean }) {
                         <button
                           type="button"
                           class="diag-ref-pill"
-                          title={i18nT('desktop.usage.copy', { localBuildCopy })}
+                          title={t('desktop.usage.copy', { localBuildCopy })}
                           onClick={() => copyBuildIdentifier(localBuildCopy)}
                         >
                           {localCommit}
@@ -252,7 +248,7 @@ export function DiagnosticsSettings(props: { desktop?: boolean }) {
                         })
                       : undefined;
                     buildRows.push([
-                      i18nT('desktop.usage.remoteHost'),
+                      t('desktop.usage.remoteHost'),
                       <span class="diag-build-value">
                         <span>{formatRemoteHostVersionText(remote)}</span>
                         <Show when={remoteCopyText}>
@@ -260,7 +256,7 @@ export function DiagnosticsSettings(props: { desktop?: boolean }) {
                             <button
                               type="button"
                               class="diag-ref-pill"
-                              title={i18nT('desktop.usage.copy2', { p0: copyText() })}
+                              title={t('desktop.usage.copy2', { p0: copyText() })}
                               onClick={() => copyBuildIdentifier(copyText())}
                             >
                               {remoteCommit ?? UNKNOWN_GIT_COMMIT}
@@ -272,22 +268,19 @@ export function DiagnosticsSettings(props: { desktop?: boolean }) {
                   }
                   return [
                     ...buildRows,
-                    [i18nT('desktop.usage.previousExit'), exitReportSummary(cur)],
+                    [t('desktop.usage.previousExit'), exitReportSummary(cur)],
+                    [t('desktop.usage.effectiveLogLevel'), <span class="diag-badge info">{cur.effectiveLevel}</span>],
                     [
-                      i18nT('desktop.usage.effectiveLogLevel'),
-                      <span class="diag-badge info">{cur.effectiveLevel}</span>,
+                      t('desktop.usage.logStorage'),
+                      `${cur.fileCount} ${t('desktop.usage.files')} · ${formatBytes(cur.diskUsageBytes)} / ${cur.config.maxTotalMb} MB`,
                     ],
                     [
-                      i18nT('desktop.usage.logStorage'),
-                      `${cur.fileCount} ${i18nT('desktop.usage.files')} · ${formatBytes(cur.diskUsageBytes)} / ${cur.config.maxTotalMb} MB`,
-                    ],
-                    [
-                      i18nT('desktop.usage.localCrashDumps'),
+                      t('desktop.usage.localCrashDumps'),
                       cur.recentCrashDumps.length > 0
-                        ? `${cur.recentCrashDumps.length} ${i18nT('desktop.usage.recentNotExportedByDefault')}`
-                        : i18nT('desktop.usage.noneInLast14Days'),
+                        ? `${cur.recentCrashDumps.length} ${t('desktop.usage.recentNotExportedByDefault')}`
+                        : t('desktop.usage.noneInLast14Days'),
                     ],
-                    [i18nT('desktop.usage.logsFolder'), cur.logDir],
+                    [t('desktop.usage.logsFolder'), cur.logDir],
                   ];
                 })()}
               />
@@ -295,12 +288,12 @@ export function DiagnosticsSettings(props: { desktop?: boolean }) {
 
             <div class="diag-section">
               <div class="diag-section-head">
-                <h3>{i18nT('desktop.usage.loggingPreferences')}</h3>
+                <h3>{t('desktop.usage.loggingPreferences')}</h3>
                 <Show when={props.desktop}>
                   <CommandButton
                     action="diagnostics.clearLogs"
-                    label={i18nT('desktop.usage.clearOldLogs')}
-                    confirm={i18nT('desktop.usage.deleteHistoricalLogFilesActive')}
+                    label={t('desktop.usage.clearOldLogs')}
+                    confirm={t('desktop.usage.deleteHistoricalLogFilesActive')}
                     onSuccess={() => stateQuery.refresh()}
                     input={() => ({})}
                   />
@@ -309,26 +302,26 @@ export function DiagnosticsSettings(props: { desktop?: boolean }) {
 
               <div class="settings-rows">
                 <div class="setting-row">
-                  <span>{i18nT('desktop.usage.logLevel')}</span>
+                  <span>{t('desktop.usage.logLevel')}</span>
                   <ChoiceGroup
-                    label={i18nT('desktop.usage.logLevel')}
+                    label={t('desktop.usage.logLevel')}
                     items={levelChoices()}
                     value={current().config.level}
                     onChange={(level) => patchConfig({ level })}
                   />
                 </div>
                 <div class="setting-row">
-                  <span>{i18nT('desktop.usage.retentionPeriod')}</span>
+                  <span>{t('desktop.usage.retentionPeriod')}</span>
                   <ChoiceGroup
-                    label={i18nT('desktop.usage.retentionPeriod')}
+                    label={t('desktop.usage.retentionPeriod')}
                     items={retentionChoices()}
                     value={String(current().config.retentionDays)}
                     onChange={(days) => patchConfig({ retentionDays: Number(days) as RetentionDays })}
                   />
                 </div>
                 <SwitchField
-                  label={i18nT('desktop.usage.developerDiagnosticsMode')}
-                  description={i18nT('desktop.usage.keepVerboseTroubleshootingControlsVisible')}
+                  label={t('desktop.usage.developerDiagnosticsMode')}
+                  description={t('desktop.usage.keepVerboseTroubleshootingControlsVisible')}
                   checked={current().config.developerMode}
                   disabled={!props.desktop || update.pending()}
                   onChange={(developerMode) => patchConfig({ developerMode })}
@@ -336,10 +329,10 @@ export function DiagnosticsSettings(props: { desktop?: boolean }) {
                 <SwitchField
                   label={
                     current().protocolTraceActive
-                      ? i18nT('desktop.usage.protocolWireTraceAutoOff', { p0: protocolTraceMinutesLeft(current()) })
-                      : i18nT('desktop.usage.protocolWireTrace30mAuto')
+                      ? t('desktop.usage.protocolWireTraceAutoOff', { p0: protocolTraceMinutesLeft(current()) })
+                      : t('desktop.usage.protocolWireTrace30mAuto')
                   }
-                  description={i18nT('desktop.usage.recordsLocalOnlySanitizedModel')}
+                  description={t('desktop.usage.recordsLocalOnlySanitizedModel')}
                   checked={current().protocolTraceActive}
                   disabled={!props.desktop || update.pending()}
                   onChange={(enabled) => patchConfig({ protocolTraceEnabled: enabled, protocolTraceMinutes: 30 })}
@@ -349,10 +342,10 @@ export function DiagnosticsSettings(props: { desktop?: boolean }) {
 
             <div class="diag-section">
               <div class="diag-section-head">
-                <h3>{i18nT('desktop.usage.localWorkspaceBackups')}</h3>
+                <h3>{t('desktop.usage.localWorkspaceBackups')}</h3>
                 <Show when={props.desktop}>
                   <Action disabled={backupAction.pending()} onClick={createBackupNow}>
-                    {i18nT('desktop.usage.createBackupNow')}
+                    {t('desktop.usage.createBackupNow')}
                   </Action>
                 </Show>
               </div>
@@ -364,11 +357,7 @@ export function DiagnosticsSettings(props: { desktop?: boolean }) {
               </Show>
               <Show
                 when={(backupsQuery.data() ?? []).length > 0}
-                fallback={
-                  <p class="muted">
-                    {i18nT('desktop.usage.noLocalSnapshotsYetSnapshots')}
-                  </p>
-                }
+                fallback={<p class="muted">{t('desktop.usage.noLocalSnapshotsYetSnapshots')}</p>}
               >
                 <div class="settings-rows">
                   <For each={(backupsQuery.data() ?? []).slice(0, 8)}>
@@ -376,18 +365,16 @@ export function DiagnosticsSettings(props: { desktop?: boolean }) {
                       <div class="setting-row">
                         <span>
                           {new Date(item.createdAt).toLocaleString()} ·{' '}
-                          {item.kind === 'manual' ? i18nT('desktop.usage.manual') : i18nT('desktop.usage.migration')} ·{' '}
+                          {item.kind === 'manual' ? t('desktop.usage.manual') : t('desktop.usage.migration')} ·{' '}
                           {formatBytes(item.sqliteBytes)}
                         </span>
                         <CommandButton
                           action="diagnostics.restoreBackup"
-                          label={i18nT('desktop.usage.restore')}
-                          confirm={i18nT('desktop.usage.restoreThisSnapshotYourCurrent')}
+                          label={t('desktop.usage.restore')}
+                          confirm={t('desktop.usage.restoreThisSnapshotYourCurrent')}
                           onSuccess={() => {
                             backupsQuery.refresh();
-                            setRestoreNotice(
-                              i18nT('desktop.usage.backupRestoredPleaseQuitAnd'),
-                            );
+                            setRestoreNotice(t('desktop.usage.backupRestoredPleaseQuitAnd'));
                           }}
                           input={() => ({ backupId: item.id })}
                         />

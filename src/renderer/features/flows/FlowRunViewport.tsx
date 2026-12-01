@@ -58,7 +58,7 @@ export function FlowRunViewport(props: {
   onHandoff: (run: Run) => void;
   onNotice: (text: string) => void;
 }) {
-  const { t, language, i18nT } = usePreferences();
+  const { t, language } = usePreferences();
   const action = createHostAction();
   const [copied, setCopied] = createSignal(false);
   const [showInputs, setShowInputs] = createSignal(false);
@@ -147,10 +147,10 @@ export function FlowRunViewport(props: {
         content: data.markdown,
       }).catch(() => ({ saved: false }));
       if (saved.saved) {
-        props.onNotice(i18nT('desktop.bots.exported', { fileName: data.fileName }));
+        props.onNotice(t('desktop.bots.exported', { fileName: data.fileName }));
       } else {
         await navigator.clipboard?.writeText(data.markdown).catch(() => {});
-        props.onNotice(i18nT('desktop.flows.copiedMarkdownReportToClipboard'));
+        props.onNotice(t('desktop.flows.copiedMarkdownReportToClipboard'));
       }
     });
   }
@@ -160,7 +160,7 @@ export function FlowRunViewport(props: {
       () => invoke('artifacts.saveResult', { runId: props.run.id }),
       () => {
         artifacts.refresh();
-        props.onNotice(i18nT('desktop.flows.savedResultFile'));
+        props.onNotice(t('desktop.flows.savedResultFile'));
       },
     );
   }
@@ -177,12 +177,12 @@ export function FlowRunViewport(props: {
         .then(() => refreshHostViews())
         .catch(() => {});
     }
-    props.onNotice(i18nT('desktop.flows.recordedAction', { summary }));
+    props.onNotice(t('desktop.flows.recordedAction', { summary }));
   }
 
   return (
     <>
-      <section class="flow-result" aria-label={t('result')}>
+      <section class="flow-result" aria-label={t('desktop.base.result')}>
         <div class="flow-result-header">
           <div class="flow-result-meta">
             <Status value={props.run.status} />
@@ -196,11 +196,11 @@ export function FlowRunViewport(props: {
           <div class="flow-result-header-actions">
             <Show when={inputJson()}>
               <button type="button" class="text-link" onClick={() => setShowInputs((v) => !v)}>
-                {showInputs() ? i18nT('desktop.flows.hideInputs') : i18nT('desktop.flows.inputs')}
+                {showInputs() ? t('desktop.flows.hideInputs') : t('desktop.flows.inputs')}
               </button>
             </Show>
             <a class="message-meta-link" href={href(`runs/${props.run.id}`)}>
-              {t('runDetails')}
+              {t('desktop.base.runDetails')}
             </a>
           </div>
         </div>
@@ -213,7 +213,7 @@ export function FlowRunViewport(props: {
 
         <Show when={props.run.needsVerification}>
           <p class="inline-feedback" role="status">
-            {i18nT('desktop.flows.externalSideEffectsCouldNot')}
+            {t('desktop.flows.externalSideEffectsCouldNot')}
           </p>
         </Show>
 
@@ -239,7 +239,7 @@ export function FlowRunViewport(props: {
               <p class="flow-quiet-banner" role="status">
                 <Icon name="check" />
                 <span>
-                  {i18nT('desktop.flows.noSubstantiveUpdateRecordedCompletion')}
+                  {t('desktop.flows.noSubstantiveUpdateRecordedCompletion')}
                   <Show when={typeof props.run.result?.noUpdateReason === 'string'}>
                     {' · '}
                     {props.run.result!.noUpdateReason as string}
@@ -252,7 +252,7 @@ export function FlowRunViewport(props: {
           <p class="flow-quiet-banner" role="status">
             <Icon name="check" />
             <span>
-              {i18nT('desktop.flows.preRunGuardSkippedModel')}
+              {t('desktop.flows.preRunGuardSkippedModel')}
               <Show when={typeof props.run.result?.noUpdateReason === 'string'}>
                 {' · '}
                 {props.run.result!.noUpdateReason as string}
@@ -274,7 +274,7 @@ export function FlowRunViewport(props: {
                 <div class="flow-result-placeholder">
                   <Status value={props.run.status} />
                   <Show when={isActive()}>
-                    <span class="muted">{i18nT('desktop.flows.runningWithIsolatedContext')}</span>
+                    <span class="muted">{t('desktop.flows.runningWithIsolatedContext')}</span>
                   </Show>
                 </div>
               }
@@ -398,7 +398,7 @@ export function FlowRunViewport(props: {
               }
             >
               <button type="button" class="text-link" disabled={action.pending()} onClick={saveResultArtifact}>
-                {i18nT('desktop.flows.saveResultFile')}
+                {t('desktop.flows.saveResultFile')}
               </button>
             </Show>
           </div>
@@ -418,7 +418,7 @@ export function FlowRunViewport(props: {
                 >
                   <Icon name="chat" />
                   <span class="attachment-chip-name">
-                    {i18nT('desktop.flows.continuedIn', { targetName: link.targetName })}
+                    {t('desktop.flows.continuedIn', { targetName: link.targetName })}
                   </span>
                   <Icon name="next" />
                 </a>
@@ -437,24 +437,24 @@ export function FlowRunViewport(props: {
                   disabled={!props.run.text && !props.run.result}
                   onClick={() => void copyResult()}
                 >
-                  {copied() ? i18nT('common.action.copied') : i18nT('common.action.copy')}
+                  {copied() ? t('common.action.copied') : t('common.action.copy')}
                 </Action>
                 <Action icon="upload" disabled={action.pending()} onClick={exportMarkdown}>
-                  {i18nT('common.action.export')}
+                  {t('common.action.export')}
                 </Action>
                 <Show when={!props.flow.archived}>
                   <Action icon="refresh" onClick={() => props.onRerun(props.run)}>
-                    {i18nT('desktop.flows.runAgain')}
+                    {t('desktop.flows.runAgain')}
                   </Action>
                   <Action icon="chat" onClick={() => props.onHandoff(props.run)}>
-                    {i18nT('desktop.flows.continueInBot')}
+                    {t('desktop.flows.continueInBot')}
                   </Action>
                 </Show>
               </>
             }
           >
             <Action icon="close" disabled={props.run.status === 'cancelling' || action.pending()} onClick={cancelRun}>
-              {props.run.status === 'cancelling' ? i18nT('desktop.flows.stopping') : i18nT('desktop.flows.stopRun')}
+              {props.run.status === 'cancelling' ? t('desktop.flows.stopping') : t('desktop.flows.stopRun')}
             </Action>
           </Show>
         </div>

@@ -15,12 +15,12 @@ export function AppCatalogConnectModal(props: {
   onConnected: () => void;
   onClose: () => void;
 }) {
-  const { i18nT } = usePreferences();
+  const { t } = usePreferences();
   const { t: ti } = useI18n();
   const displayName = () => ti(props.entry.nameKey);
   const existingCount = () => props.entry.installedServers.length;
   const [accountLabel, setAccountLabel] = createSignal(
-    existingCount() > 0 ? i18nT('desktop.settingsCapabilities.account', { p0: existingCount() + 1 }) : '',
+    existingCount() > 0 ? t('desktop.settingsCapabilities.account', { p0: existingCount() + 1 }) : '',
   );
   const [credential, setCredential] = createSignal('');
   const [clientId, setClientId] = createSignal('');
@@ -148,7 +148,7 @@ export function AppCatalogConnectModal(props: {
 
   return (
     <Modal
-      title={i18nT('desktop.settingsCapabilities.connect', { p0: displayName() })}
+      title={t('desktop.settingsCapabilities.connect', { p0: displayName() })}
       onClose={() => {
         void cancelOAuth();
         props.onClose();
@@ -159,10 +159,10 @@ export function AppCatalogConnectModal(props: {
 
         <Show when={props.entry.multiAccount}>
           <Field
-            label={i18nT('desktop.settingsCapabilities.accountLabelOptional')}
+            label={t('desktop.settingsCapabilities.accountLabelOptional')}
             value={accountLabel()}
             onInput={setAccountLabel}
-            placeholder={i18nT('desktop.settingsCapabilities.eGWorkOrPersonal')}
+            placeholder={t('desktop.settingsCapabilities.eGWorkOrPersonal')}
           />
         </Show>
 
@@ -181,16 +181,14 @@ export function AppCatalogConnectModal(props: {
 
         <Show when={props.entry.authKind === 'oauth'}>
           <details class="live-disclosure">
-            <summary>{i18nT('desktop.settingsCapabilities.customOauthAppOptional')}</summary>
+            <summary>{t('desktop.settingsCapabilities.customOauthAppOptional')}</summary>
             <Field
-              label={i18nT('desktop.settingsCapabilities.clientId')}
+              label={t('desktop.settingsCapabilities.clientId')}
               value={clientId()}
               onInput={setClientId}
-              placeholder={i18nT('desktop.settingsCapabilities.leaveEmptyWhenServerSupports')}
+              placeholder={t('desktop.settingsCapabilities.leaveEmptyWhenServerSupports')}
             />
-            <p class="muted">
-              {i18nT('desktop.settingsCapabilities.callbackUrlHttp1270')}
-            </p>
+            <p class="muted">{t('desktop.settingsCapabilities.callbackUrlHttp1270')}</p>
           </details>
         </Show>
 
@@ -198,25 +196,23 @@ export function AppCatalogConnectModal(props: {
           <div class="app-connect-note">
             <p class="muted">
               {props.runtimes.npx
-                ? i18nT('desktop.settingsCapabilities.localRuntimeReady', { npx: props.runtimes.npx })
-                : i18nT('desktop.settingsCapabilities.requiresNodeJsNpxInstalled')}
+                ? t('desktop.settingsCapabilities.localRuntimeReady', { npx: props.runtimes.npx })
+                : t('desktop.settingsCapabilities.requiresNodeJsNpxInstalled')}
             </p>
             <Action onClick={() => void invoke('apps.openMacAutomation')}>
-              {i18nT('desktop.settingsCapabilities.openMacosAutomationSettings')}
+              {t('desktop.settingsCapabilities.openMacosAutomationSettings')}
             </Action>
           </div>
         </Show>
 
         <Show when={waitingOAuth()}>
           <div class="app-connect-note">
-            <p>
-              {i18nT('desktop.settingsCapabilities.finishSigningInWithYour')}
-            </p>
+            <p>{t('desktop.settingsCapabilities.finishSigningInWithYour')}</p>
             <div class="live-actions">
               <Action onClick={() => void openExternalUrl(authorizeUrl())}>
-                {i18nT('desktop.settingsCapabilities.openSignInPageAgain')}
+                {t('desktop.settingsCapabilities.openSignInPageAgain')}
               </Action>
-              <Action onClick={() => void cancelOAuth()}>{i18nT('common.action.cancel')}</Action>
+              <Action onClick={() => void cancelOAuth()}>{t('common.action.cancel')}</Action>
             </div>
           </div>
         </Show>
@@ -225,7 +221,9 @@ export function AppCatalogConnectModal(props: {
 
         <div class="dialog-footer-actions">
           <Show when={props.entry.docsUrl}>
-            <Action onClick={() => void invoke('apps.openDocs', { id: props.entry.id })}>{i18nT('desktop.settingsCapabilities.docs')}</Action>
+            <Action onClick={() => void invoke('apps.openDocs', { id: props.entry.id })}>
+              {t('desktop.settingsCapabilities.docs')}
+            </Action>
           </Show>
           <Show when={!waitingOAuth()}>
             <Action
@@ -238,10 +236,10 @@ export function AppCatalogConnectModal(props: {
               onClick={() => void handleConnect()}
             >
               {busy()
-                ? i18nT('desktop.settingsCapabilities.connecting')
+                ? t('desktop.settingsCapabilities.connecting')
                 : props.entry.authKind === 'oauth'
-                  ? i18nT('desktop.settingsCapabilities.signInInBrowser')
-                  : i18nT('desktop.nav.connect')}
+                  ? t('desktop.settingsCapabilities.signInInBrowser')
+                  : t('desktop.nav.connect')}
             </Action>
           </Show>
         </div>

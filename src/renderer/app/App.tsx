@@ -79,7 +79,7 @@ function readStoredSidebarWidth(): number | null {
 }
 
 export function App() {
-  const { t, language, i18nT } = usePreferences();
+  const { t, language } = usePreferences();
   const [sidebarWidth, setSidebarWidth] = createSignal<number | null>(readStoredSidebarWidth());
   const [resizingSidebar, setResizingSidebar] = createSignal(false);
 
@@ -363,7 +363,7 @@ export function App() {
           {
             id: 'grp-preview-work',
             version: 1,
-            name: i18nT('desktop.nav.workspace'),
+            name: t('desktop.nav.workspace'),
             order: 0,
             createdAt: 1,
             updatedAt: 1,
@@ -377,7 +377,7 @@ export function App() {
           {
             id: 'gchat-preview-1',
             version: 1,
-            name: i18nT('desktop.nav.productReview'),
+            name: t('desktop.nav.productReview'),
             groupId: 'grp-preview-work',
             memberBotIds: ['harbor', 'atlas', 'quill'],
             leadBotId: 'harbor',
@@ -407,7 +407,11 @@ export function App() {
     return navigationFlows().map((item) => {
       const latest = latestRuns.get(item.id);
       const example = 'lastRun' in item ? runs().find((run) => run.id === item.lastRun) : undefined;
-      const title = latest ? statusLabel(latest.status, language()) : t(example?.status ?? 'noRecentRun');
+      const title = latest
+        ? statusLabel(latest.status, language())
+        : example
+          ? t(`desktop.base.${example.status}`)
+          : t('desktop.base.noRecentRun');
       return { id: item.id, name: item.name, title };
     });
   });
@@ -551,8 +555,8 @@ export function App() {
 
   const sidebarToggleLabel = () =>
     panels.compact()
-      ? t(panels.navigationOpen() ? 'closeNav' : 'openNav')
-      : t(panels.sidebarOpen() ? 'collapseSidebar' : 'expandSidebar');
+      ? t(panels.navigationOpen() ? 'desktop.base.closeNav' : 'desktop.base.openNav')
+      : t(panels.sidebarOpen() ? 'desktop.base.collapseSidebar' : 'desktop.base.expandSidebar');
 
   return (
     <RemoteContextProvider
@@ -578,7 +582,13 @@ export function App() {
           <div class="window-drag-strip" aria-hidden="true" />
         </Show>
         <Show when={panels.navigationOpen()}>
-          <button type="button" class="nav-scrim" tabindex={-1} aria-label={t('closeNav')} onClick={closeMobileNav} />
+          <button
+            type="button"
+            class="nav-scrim"
+            tabindex={-1}
+            aria-label={t('desktop.base.closeNav')}
+            onClick={closeMobileNav}
+          />
         </Show>
         <Sidebar
           page={page()}
@@ -635,11 +645,11 @@ export function App() {
           class="sidebar-resizer"
           role="separator"
           aria-orientation="vertical"
-          aria-label={i18nT('desktop.nav.resizeSidebarDoubleClickTo')}
+          aria-label={t('desktop.nav.resizeSidebarDoubleClickTo')}
           aria-valuemin={SIDEBAR_MIN_WIDTH}
           aria-valuemax={SIDEBAR_MAX_WIDTH}
           aria-valuenow={sidebarWidth() ?? SIDEBAR_DEFAULT_WIDTH}
-          title={i18nT('desktop.nav.dragToResizeSidebarDouble')}
+          title={t('desktop.nav.dragToResizeSidebarDouble')}
           tabindex={0}
           onPointerDown={startSidebarResize}
           onDblClick={() => persistSidebarWidth(null)}
@@ -648,9 +658,7 @@ export function App() {
         <div class="workspace-content" inert={panels.navigationOpen()}>
           <Show when={showCrashBanner()}>
             <div class="crash-recovery-banner" role="status">
-              <span>
-                {i18nT('desktop.nav.tidehandExitedUnexpectedlyInThe')}
-              </span>
+              <span>{t('desktop.nav.tidehandExitedUnexpectedlyInThe')}</span>
               <div class="crash-recovery-actions">
                 <Action
                   onClick={() => {
@@ -658,12 +666,12 @@ export function App() {
                     go('settings/diagnostics');
                   }}
                 >
-                  {i18nT('desktop.nav.diagnostics')}
+                  {t('desktop.nav.diagnostics')}
                 </Action>
                 <button
                   type="button"
                   class="icon-button"
-                  aria-label={t('close')}
+                  aria-label={t('desktop.base.close')}
                   onClick={() => setCrashBannerDismissed(true)}
                 >
                   <Icon name="close" />
@@ -728,23 +736,23 @@ export function App() {
                     </Match>
                     <Match when={page() === 'home' || !recognized()}>
                       <section class="empty-home">
-                        <Empty icon="chat" label={t('noBots')}>
+                        <Empty icon="chat" label={t('desktop.base.noBots')}>
                           <div class="actions">
                             <Action icon="plus" primary onClick={() => setDialog('newBot')}>
-                              {t('newBot')}
+                              {t('desktop.base.newBot')}
                             </Action>
-                            <Action onClick={() => setDialog('newFlow')}>{t('newFlow')}</Action>
+                            <Action onClick={() => setDialog('newFlow')}>{t('desktop.base.newFlow')}</Action>
                             <Action
                               icon="monitor"
                               onClick={() => setConnectModal({ open: true, defaultStartup: true })}
                             >
-                              {i18nT('desktop.nav.connectToAnExistingTidehand')}
+                              {t('desktop.nav.connectToAnExistingTidehand')}
                             </Action>
                           </div>
                         </Empty>
                         <Show when={!recognized()}>
                           <a class="text-link" href={href('')}>
-                            {t('home')}
+                            {t('desktop.base.home')}
                           </a>
                         </Show>
                       </section>
@@ -786,11 +794,11 @@ export function App() {
           <Icon name="sidebarLeft" />
         </button>
         <Show when={showWindowControls()}>
-          <div class="desktop-window-controls" role="group" aria-label={i18nT('desktop.nav.windowControls')}>
+          <div class="desktop-window-controls" role="group" aria-label={t('desktop.nav.windowControls')}>
             <button
               type="button"
               class="desktop-win-btn"
-              aria-label={i18nT('desktop.nav.minimize')}
+              aria-label={t('desktop.nav.minimize')}
               onClick={() => void invoke('window.control', { op: 'minimize' })}
             >
               <span aria-hidden="true">&#x2212;</span>
@@ -798,7 +806,7 @@ export function App() {
             <button
               type="button"
               class="desktop-win-btn"
-              aria-label={i18nT('desktop.nav.maximize')}
+              aria-label={t('desktop.nav.maximize')}
               onClick={() => void invoke('window.control', { op: 'toggleMaximize' })}
             >
               <span aria-hidden="true">&#x25A1;</span>
@@ -806,7 +814,7 @@ export function App() {
             <button
               type="button"
               class="desktop-win-btn is-close"
-              aria-label={i18nT('common.action.close')}
+              aria-label={t('common.action.close')}
               onClick={() => void invoke('window.control', { op: 'close' })}
             >
               <Icon name="close" />
@@ -835,7 +843,7 @@ export function App() {
         </Show>
         <Show when={renamingGroup()}>
           {(grp) => (
-            <Modal title={i18nT('desktop.nav.renameGroup')} onClose={() => setRenamingGroup(undefined)}>
+            <Modal title={t('desktop.nav.renameGroup')} onClose={() => setRenamingGroup(undefined)}>
               <GroupManageForm
                 existing={grp()}
                 onCancel={() => setRenamingGroup(undefined)}
@@ -846,11 +854,11 @@ export function App() {
         </Show>
         <Show when={newItem()}>
           {(item) => (
-            <Modal title={t(item())} onClose={closeDialog}>
+            <Modal title={t(`desktop.base.${item()}`)} onClose={closeDialog}>
               <Show when={fromPicker() && dialog() !== 'new'}>
                 <button type="button" class="breadcrumb" onClick={() => setDialog('new')}>
                   <Icon name="back" />
-                  {t('back')}
+                  {t('desktop.base.back')}
                 </button>
               </Show>
               <Switch>
@@ -870,7 +878,7 @@ export function App() {
                       {(item) => (
                         <button type="button" class="entry" onClick={() => setDialog(item.key)}>
                           <Icon name={item.icon} />
-                          <strong>{t(item.key)}</strong>
+                          <strong>{t(`desktop.base.${item.key}`)}</strong>
                           <Icon name="next" />
                         </button>
                       )}

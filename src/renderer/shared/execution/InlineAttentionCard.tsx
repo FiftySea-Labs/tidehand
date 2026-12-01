@@ -32,7 +32,7 @@ export function InlineAttentionCard(props: {
   executorKind?: 'bot' | 'flow';
   bot?: Bot;
 }) {
-  const { t, language, i18nT } = usePreferences();
+  const { t, language } = usePreferences();
   const items = createHostQuery<AttentionItem[]>('attention.list', () => ({}), true);
   const action = createHostAction();
   const [answer, setAnswer] = createSignal('');
@@ -146,7 +146,7 @@ export function InlineAttentionCard(props: {
 
   return (
     <Show when={pendingItems().length > 0}>
-      <div class="inline-attention-stack" role="region" aria-label={t('request')}>
+      <div class="inline-attention-stack" role="region" aria-label={t('desktop.base.request')}>
         <For each={pendingItems()}>
           {(item) => {
             const isApproval = () => item.kind === 'approval';
@@ -172,15 +172,15 @@ export function InlineAttentionCard(props: {
                 .map((category) => {
                   switch (category) {
                     case 'bot_identity':
-                      return i18nT('desktop.operations.botIdentity');
+                      return t('desktop.operations.botIdentity');
                     case 'flow_definition':
-                      return i18nT('desktop.operations.flowDefinition');
+                      return t('desktop.operations.flowDefinition');
                     case 'current_input':
-                      return i18nT('desktop.operations.currentInput');
+                      return t('desktop.operations.currentInput');
                     case 'recent_conversation':
-                      return i18nT('desktop.operations.recentConversation');
+                      return t('desktop.operations.recentConversation');
                     case 'tool_descriptions':
-                      return i18nT('desktop.operations.toolDescriptions');
+                      return t('desktop.operations.toolDescriptions');
                     default:
                       return typeof category === 'string' ? category : '';
                   }
@@ -189,7 +189,7 @@ export function InlineAttentionCard(props: {
                 .join(' · ');
             };
             const toolLabel = () =>
-              formatAttentionToolLabel(item.details.toolLabel ?? item.details.toolName ?? item.details.tool, i18nT);
+              formatAttentionToolLabel(item.details.toolLabel ?? item.details.toolName ?? item.details.tool, t);
             const isAskUser = () => item.details.type === 'ask_user';
             const isSecretHandoff = () => item.details.type === 'secret_handoff';
             const isMcpSetup = () => item.details.type === 'mcp_setup';
@@ -242,46 +242,51 @@ export function InlineAttentionCard(props: {
                     <Icon name={isBrowserHandoff() ? 'globe' : isApproval() ? 'shield' : 'chat'} />
                     <strong>
                       {isBrowserHandoff()
-                        ? i18nT('desktop.operations.completeActionInBuiltIn')
+                        ? t('desktop.operations.completeActionInBuiltIn')
                         : isSecretHandoff()
-                          ? i18nT('desktop.operations.saveCredentialToVault')
+                          ? t('desktop.operations.saveCredentialToVault')
                           : isMcpSetup()
-                            ? i18nT('desktop.operations.connectMcpServer')
+                            ? t('desktop.operations.connectMcpServer')
                             : isAskUser()
                               ? typeof item.details.title === 'string' && item.details.title
                                 ? item.details.title
-                                : i18nT('desktop.operations.quickClarification')
+                                : t('desktop.operations.quickClarification')
                               : isFlowApproval()
-                                ? i18nT('desktop.operations.flowApprovalCheckpoint')
+                                ? t('desktop.operations.flowApprovalCheckpoint')
                                 : isHandoff()
-                                  ? i18nT('desktop.operations.approveTransferToAnotherModel')
+                                  ? t('desktop.operations.approveTransferToAnotherModel')
                                   : isHighRisk()
-                                    ? i18nT('desktop.execution.highRiskApprovalRequired')
+                                    ? t('desktop.execution.highRiskApprovalRequired')
                                     : isApproval()
-                                      ? i18nT('desktop.execution.approvalRequired')
+                                      ? t('desktop.execution.approvalRequired')
                                       : props.executorKind === 'flow'
-                                        ? i18nT('desktop.execution.flowNeedsYourInput')
-                                        : i18nT('desktop.execution.botNeedsYourInput')}
+                                        ? t('desktop.execution.flowNeedsYourInput')
+                                        : t('desktop.execution.botNeedsYourInput')}
                     </strong>
                   </span>
                   <span class="muted inline-attention-expiry">
-                    {i18nT('desktop.execution.expires')} {timestamp(item.expiresAt, language())}
+                    {t('desktop.execution.expires')} {timestamp(item.expiresAt, language())}
                   </span>
                 </div>
                 <Show when={question()}>{(copy) => <p class="inline-attention-copy">{copy()}</p>}</Show>
                 <KeyValues
                   items={[
-                    ...(!isBrowserHandoff() && toolLabel() ? [[i18nT('desktop.flows.tool'), toolLabel()!] as const] : []),
-                    ...(destination() ? [[t('destination'), destination()] as const] : []),
+                    ...(!isBrowserHandoff() && toolLabel() ? [[t('desktop.flows.tool'), toolLabel()!] as const] : []),
+                    ...(destination() ? [[t('desktop.base.destination'), destination()] as const] : []),
                     ...(isBrowserHandoff() && typeof item.details.url === 'string' && item.details.url
-                      ? [[i18nT('desktop.operations.page'), item.details.url] as const]
+                      ? [[t('desktop.operations.page'), item.details.url] as const]
                       : []),
-                    ...(handoffCategories() ? [[i18nT('desktop.execution.dataToSend'), handoffCategories()] as const] : []),
+                    ...(handoffCategories() ? [[t('desktop.execution.dataToSend'), handoffCategories()] as const] : []),
                     ...(typeof dataObj()?.messages === 'number'
-                      ? [[i18nT('desktop.operations.messages'), String(dataObj()?.messages)] as const]
+                      ? [[t('desktop.operations.messages'), String(dataObj()?.messages)] as const]
                       : []),
                     ...(summary()
-                      ? [[i18nT('desktop.operations.arguments'), <pre class="inline-attention-code">{summary()}</pre>] as const]
+                      ? [
+                          [
+                            t('desktop.operations.arguments'),
+                            <pre class="inline-attention-code">{summary()}</pre>,
+                          ] as const,
+                        ]
                       : []),
                   ]}
                 />
@@ -289,7 +294,7 @@ export function InlineAttentionCard(props: {
                   <Show
                     when={isStructuredInputAttention(item)}
                     fallback={
-                      <Field label={i18nT('desktop.execution.yourAnswer')} multiline value={answer()} onInput={setAnswer} />
+                      <Field label={t('desktop.execution.yourAnswer')} multiline value={answer()} onInput={setAnswer} />
                     }
                   >
                     <AttentionStructuredInput
@@ -308,7 +313,7 @@ export function InlineAttentionCard(props: {
                         disabled={action.pending()}
                         onClick={() => respond(item, 'allow', { rememberForSession: true, rememberRule: true })}
                       >
-                        {i18nT('desktop.execution.alwaysAllowForThisBot')}
+                        {t('desktop.execution.alwaysAllowForThisBot')}
                       </button>
                     </Show>
                     <Show when={canUpgradeWorkspaceAuto()}>
@@ -318,7 +323,7 @@ export function InlineAttentionCard(props: {
                         disabled={action.pending()}
                         onClick={() => upgradeToWorkspaceAutoAndAllow(item)}
                       >
-                        {i18nT('desktop.execution.switchToWorkspaceAuto')}
+                        {t('desktop.execution.switchToWorkspaceAuto')}
                       </button>
                     </Show>
                   </div>
@@ -330,11 +335,11 @@ export function InlineAttentionCard(props: {
                           void invoke('browser.openWindow', { profileKey: browserProfileKey() }).catch(() => {})
                         }
                       >
-                        {i18nT('desktop.operations.openBrowser')}
+                        {t('desktop.operations.openBrowser')}
                       </Action>
                     </Show>
                     <Action disabled={action.pending()} onClick={() => respond(item, 'deny')}>
-                      {isBrowserHandoff() ? i18nT('common.action.cancel') : t('deny')} <kbd>Esc</kbd>
+                      {isBrowserHandoff() ? t('common.action.cancel') : t('desktop.base.deny')} <kbd>Esc</kbd>
                     </Action>
                     <Show when={canRememberForSession()}>
                       <Action
@@ -342,8 +347,8 @@ export function InlineAttentionCard(props: {
                         onClick={() => respond(item, 'allow', { rememberForSession: true })}
                       >
                         {scopeLabel()
-                          ? i18nT('desktop.execution.allowForSession', { p0: scopeLabel() ?? '' })
-                          : i18nT('desktop.operations.allowForSession')}
+                          ? t('desktop.execution.allowForSession', { p0: scopeLabel() ?? '' })
+                          : t('desktop.operations.allowForSession')}
                       </Action>
                     </Show>
                     <Action
@@ -352,14 +357,14 @@ export function InlineAttentionCard(props: {
                       onClick={() => respond(item, 'allow')}
                     >
                       {isBrowserHandoff()
-                        ? i18nT('desktop.operations.continue')
+                        ? t('desktop.operations.continue')
                         : isSecretHandoff()
-                          ? i18nT('desktop.operations.saveToVault')
+                          ? t('desktop.operations.saveToVault')
                           : isMcpSetup()
-                            ? i18nT('desktop.operations.connectMcp')
+                            ? t('desktop.operations.connectMcp')
                             : isApproval()
-                              ? t('allow')
-                              : i18nT('desktop.operations.sendAnswer')}
+                              ? t('desktop.base.allow')
+                              : t('desktop.operations.sendAnswer')}
                       <Show when={isApproval()}>
                         <kbd>{approveShortcutLabel}</kbd>
                       </Show>

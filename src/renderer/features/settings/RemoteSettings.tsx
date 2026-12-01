@@ -353,8 +353,8 @@ function formatCountdown(ms: number): string {
 }
 
 export function RemoteSettings(props: { desktop?: boolean }) {
-  const { t, tr, language, i18nT } = usePreferences();
-  const locale = () => (i18nT('desktop.operations.enUs'));
+  const { t, language } = usePreferences();
+  const locale = () => t('desktop.operations.enUs');
   const query = props.desktop ? createHostQuery<RemoteDesktopState>('remote.getState', () => ({}), true) : undefined;
   const auditQuery = props.desktop
     ? createHostQuery<RemoteAuditRow[]>('remote.listAuditLogs', () => ({ limit: 20 }), true)
@@ -421,15 +421,15 @@ export function RemoteSettings(props: { desktop?: boolean }) {
 
   function describeDevicePrincipal(device: RemoteDeviceView): string {
     const policy = principalsById().get(device.principalId);
-    if (!policy || policy.id === 'owner') return i18nT('desktop.settingsRemote.owner');
+    if (!policy || policy.id === 'owner') return t('desktop.settingsRemote.owner');
     const roleLabel =
       policy.preset === 'viewer'
-        ? i18nT('common.state.readOnly')
+        ? t('common.state.readOnly')
         : policy.preset === 'custom'
-          ? i18nT('desktop.settingsGeneral.custom')
-          : i18nT('desktop.nav.family');
+          ? t('desktop.settingsGeneral.custom')
+          : t('desktop.nav.family');
     const botCount = Object.values(policy.bots.grants).filter((m) => m !== 'none').length;
-    return i18nT('desktop.settingsRemote.bot', { displayName: policy.displayName, roleLabel, botCount });
+    return t('desktop.settingsRemote.bot', { displayName: policy.displayName, roleLabel, botCount });
   }
 
   const [hostNameDraft, setHostNameDraft] = createSignal('');
@@ -494,18 +494,18 @@ export function RemoteSettings(props: { desktop?: boolean }) {
   const statusBadge = createMemo(() => {
     const current = state();
     if (!current || !current.settings.enabled) {
-      return { tone: 'paused', chip: '', label: i18nT('common.state.paused') };
+      return { tone: 'paused', chip: '', label: t('common.state.paused') };
     }
     if (current.relay.status === 'online') {
-      return { tone: 'active', chip: 'passed', label: i18nT('desktop.settingsRemote.encryptedRelayOnline') };
+      return { tone: 'active', chip: 'passed', label: t('desktop.settingsRemote.encryptedRelayOnline') };
     }
     if (current.lan.listening) {
-      return { tone: 'active', chip: 'passed', label: i18nT('desktop.settingsRemote.lanReady') };
+      return { tone: 'active', chip: 'passed', label: t('desktop.settingsRemote.lanReady') };
     }
     if (current.relay.status === 'error') {
-      return { tone: 'warn', chip: 'warn', label: i18nT('desktop.settingsRemote.relayError') };
+      return { tone: 'warn', chip: 'warn', label: t('desktop.settingsRemote.relayError') };
     }
-    return { tone: '', chip: '', label: i18nT('domain.status.connecting') };
+    return { tone: '', chip: '', label: t('domain.status.connecting') };
   });
 
   async function toggleEnabled(enabled: boolean) {
@@ -626,7 +626,7 @@ export function RemoteSettings(props: { desktop?: boolean }) {
     if (!props.desktop) {
       setTestPushFeedback({
         ok: true,
-        text: i18nT('desktop.settingsRemote.previewModeTestPushSimulated'),
+        text: t('desktop.settingsRemote.previewModeTestPushSimulated'),
       });
       return;
     }
@@ -647,19 +647,22 @@ export function RemoteSettings(props: { desktop?: boolean }) {
       if (res.attempted === 0) {
         setTestPushFeedback({
           ok: false,
-          text: i18nT('desktop.settingsRemote.noMobileDeviceHasRegistered'),
+          text: t('desktop.settingsRemote.noMobileDeviceHasRegistered'),
         });
       } else if (res.forwarded > 0) {
         setTestPushFeedback({
           ok: true,
-          text: i18nT('desktop.settingsRemote.testPushForwardedToDevice', { forwarded: res.forwarded, attempted: res.attempted }),
+          text: t('desktop.settingsRemote.testPushForwardedToDevice', {
+            forwarded: res.forwarded,
+            attempted: res.attempted,
+          }),
         });
       } else {
         const first = res.results[0];
         const reason = first?.error || first?.outcome || 'not_forwarded';
         setTestPushFeedback({
           ok: false,
-          text: i18nT('desktop.settingsRemote.pushGatewayDidNotForward', { reason }),
+          text: t('desktop.settingsRemote.pushGatewayDidNotForward', { reason }),
         });
       }
       return res;
@@ -732,7 +735,7 @@ export function RemoteSettings(props: { desktop?: boolean }) {
         },
       }));
       setCustomDirectDirty(false);
-      setDirectFeedback({ ok: true, text: i18nT('desktop.bots.saved') });
+      setDirectFeedback({ ok: true, text: t('desktop.bots.saved') });
       return;
     }
     const version = state()?.settings.version;
@@ -742,12 +745,12 @@ export function RemoteSettings(props: { desktop?: boolean }) {
         ...(version !== undefined ? { expectedVersion: version } : {}),
       });
       setCustomDirectDirty(false);
-      setDirectFeedback({ ok: true, text: i18nT('desktop.settingsRemote.directEndpointsSaved') });
+      setDirectFeedback({ ok: true, text: t('desktop.settingsRemote.directEndpointsSaved') });
       refreshHostViews();
     } catch {
       setDirectFeedback({
         ok: false,
-        text: i18nT('desktop.settingsRemote.invalidEndpointFormatUseHost'),
+        text: t('desktop.settingsRemote.invalidEndpointFormatUseHost'),
       });
     }
   }
@@ -756,7 +759,7 @@ export function RemoteSettings(props: { desktop?: boolean }) {
     const url = customRelayDraft().trim();
     if (!url) return;
     if (!props.desktop) {
-      setProbeFeedback({ ok: true, text: i18nT('desktop.settingsRemote.reachableProtocolV118Ms') });
+      setProbeFeedback({ ok: true, text: t('desktop.settingsRemote.reachableProtocolV118Ms') });
       return;
     }
     try {
@@ -771,22 +774,25 @@ export function RemoteSettings(props: { desktop?: boolean }) {
         const missing = (res.missingRecommendedCapabilities ?? []).join(', ');
         setProbeFeedback({
           ok: true,
-          text: i18nT('desktop.settingsRemote.relayUpgradeRecommended', {
+          text: t('desktop.settingsRemote.relayUpgradeRecommended', {
             version: res.protocolVersion ?? '',
             latencyMs: res.latencyMs ?? 0,
-            detail: missing || i18nT('desktop.settingsRemote.relayOlderBuild'),
+            detail: missing || t('desktop.settingsRemote.relayOlderBuild'),
           }),
         });
       } else {
         setProbeFeedback({
           ok: true,
-          text: i18nT('desktop.settingsRemote.reachableProtocolVMs', { protocolVersion: res.protocolVersion, latencyMs: res.latencyMs }),
+          text: t('desktop.settingsRemote.reachableProtocolVMs', {
+            protocolVersion: res.protocolVersion,
+            latencyMs: res.latencyMs,
+          }),
         });
       }
     } catch {
       setProbeFeedback({
         ok: false,
-        text: i18nT('desktop.settingsRemote.cannotReachRelayV1Info'),
+        text: t('desktop.settingsRemote.cannotReachRelayV1Info'),
       });
     }
   }
@@ -818,7 +824,7 @@ export function RemoteSettings(props: { desktop?: boolean }) {
   async function probeActiveOfficialEnv(env: RelayEnvironment) {
     const url = OFFICIAL_RELAY_URLS[env];
     if (!props.desktop) {
-      setEnvProbeFeedback({ ok: true, text: i18nT('desktop.settingsRemote.reachableV124Ms', { url }) });
+      setEnvProbeFeedback({ ok: true, text: t('desktop.settingsRemote.reachableV124Ms', { url }) });
       return;
     }
     try {
@@ -827,12 +833,15 @@ export function RemoteSettings(props: { desktop?: boolean }) {
       });
       setEnvProbeFeedback({
         ok: true,
-        text: i18nT('desktop.settingsRemote.reachableVMs', { protocolVersion: res.protocolVersion, latencyMs: res.latencyMs }),
+        text: t('desktop.settingsRemote.reachableVMs', {
+          protocolVersion: res.protocolVersion,
+          latencyMs: res.latencyMs,
+        }),
       });
     } catch {
       setEnvProbeFeedback({
         ok: false,
-        text: i18nT('desktop.settingsRemote.cannotReachV1Info', { url }),
+        text: t('desktop.settingsRemote.cannotReachV1Info', { url }),
       });
     }
   }
@@ -1177,7 +1186,7 @@ export function RemoteSettings(props: { desktop?: boolean }) {
       <div class="model-settings-header">
         <div class="model-settings-top">
           <div class="remote-heading">
-            <h2>{t('remote')}</h2>
+            <h2>{t('desktop.base.remote')}</h2>
             <span class={`status-chip ${statusBadge().chip}`}>
               <span class={`status-dot ${statusBadge().tone}`} />
               {statusBadge().label}
@@ -1190,7 +1199,7 @@ export function RemoteSettings(props: { desktop?: boolean }) {
               disabled={!state()?.settings.enabled || action.pending()}
               onClick={() => void openQrPairing()}
             >
-              {i18nT('desktop.settingsRemote.connectNewPhone')}
+              {t('desktop.settingsRemote.connectNewPhone')}
             </Action>
           </div>
         </div>
@@ -1207,7 +1216,7 @@ export function RemoteSettings(props: { desktop?: boolean }) {
             <div class="settings-rows">
               <div class="setting-row">
                 <SwitchField
-                  label={i18nT('desktop.settingsRemote.allowPhoneRemoteAccess')}
+                  label={t('desktop.settingsRemote.allowPhoneRemoteAccess')}
                   checked={current().settings.enabled}
                   disabled={action.pending()}
                   onChange={(checked) => void toggleEnabled(checked)}
@@ -1217,9 +1226,9 @@ export function RemoteSettings(props: { desktop?: boolean }) {
               {/* Section 2: Host Name, Power & Transport Options */}
               <div class="setting-row">
                 <div class="setting-label">
-                  <span>{i18nT('desktop.settingsRemote.hostDisplayName')}</span>
+                  <span>{t('desktop.settingsRemote.hostDisplayName')}</span>
                   <small class="muted">
-                    {i18nT('desktop.settingsRemote.fingerprint')} {current().identity.fingerprint}
+                    {t('desktop.settingsRemote.fingerprint')} {current().identity.fingerprint}
                   </small>
                 </div>
                 <div class="setting-inline-control">
@@ -1228,7 +1237,7 @@ export function RemoteSettings(props: { desktop?: boolean }) {
                     class="setting-input"
                     value={hostNameDraft()}
                     maxlength={64}
-                    aria-label={i18nT('desktop.settingsRemote.hostDisplayName')}
+                    aria-label={t('desktop.settingsRemote.hostDisplayName')}
                     onInput={(e) => {
                       setHostNameDraft(e.currentTarget.value);
                       setHostNameDirty(true);
@@ -1238,15 +1247,15 @@ export function RemoteSettings(props: { desktop?: boolean }) {
                     disabled={!hostNameDirty() || !hostNameDraft().trim() || action.pending()}
                     onClick={() => void saveHostName()}
                   >
-                    {t('save')}
+                    {t('desktop.base.save')}
                   </Action>
                 </div>
               </div>
 
               <div class="setting-row">
                 <SwitchField
-                  label={i18nT('desktop.settingsRemote.keepMacAwakeWhileConnected')}
-                  description={i18nT('desktop.settingsRemote.preventsIdleSystemSleepWhile')}
+                  label={t('desktop.settingsRemote.keepMacAwakeWhileConnected')}
+                  description={t('desktop.settingsRemote.preventsIdleSystemSleepWhile')}
                   checked={current().settings.keepAwakeWhileConnected}
                   disabled={action.pending()}
                   onChange={(checked) => void toggleKeepAwake(checked)}
@@ -1255,20 +1264,20 @@ export function RemoteSettings(props: { desktop?: boolean }) {
 
               <div class="setting-row">
                 <div class="setting-label">
-                  <span>{i18nT('desktop.settingsRemote.connectionPath')}</span>
+                  <span>{t('desktop.settingsRemote.connectionPath')}</span>
                   <small class="muted">
                     {current().lan.listening && current().lan.lanHint
-                      ? i18nT('desktop.settingsRemote.lan', { lanHint: current().lan.lanHint ?? '' })
-                      : i18nT('desktop.settingsRemote.encryptedRelayFallbackWhenOff')}
+                      ? t('desktop.settingsRemote.lan', { lanHint: current().lan.lanHint ?? '' })
+                      : t('desktop.settingsRemote.encryptedRelayFallbackWhenOff')}
                   </small>
                 </div>
                 <ChoiceGroup
-                  label={i18nT('desktop.settingsRemote.connectionPath')}
+                  label={t('desktop.settingsRemote.connectionPath')}
                   value={relayModeDraft() ?? current().settings.relayMode}
                   items={[
-                    { value: 'default', label: i18nT('desktop.settingsRemote.defaultRelay') },
-                    { value: 'custom', label: i18nT('desktop.settingsRemote.customRelay') },
-                    { value: 'lan_only', label: i18nT('desktop.settingsRemote.lanOnly') },
+                    { value: 'default', label: t('desktop.settingsRemote.defaultRelay') },
+                    { value: 'custom', label: t('desktop.settingsRemote.customRelay') },
+                    { value: 'lan_only', label: t('desktop.settingsRemote.lanOnly') },
                   ]}
                   onChange={(mode) => {
                     setRelayModeDraft(mode);
@@ -1285,15 +1294,15 @@ export function RemoteSettings(props: { desktop?: boolean }) {
               <Show when={(relayModeDraft() ?? current().settings.relayMode) !== 'lan_only'}>
                 <div class="setting-row" data-testid="relay-proxy-mode-row">
                   <div class="setting-label">
-                    <span>{i18nT('desktop.settingsRemote.relayNetworkProxy')}</span>
+                    <span>{t('desktop.settingsRemote.relayNetworkProxy')}</span>
                   </div>
                   <ChoiceGroup
-                    label={i18nT('desktop.settingsRemote.relayNetworkProxy')}
+                    label={t('desktop.settingsRemote.relayNetworkProxy')}
                     value={current().settings.relayProxyMode ?? current().relay.proxyMode ?? 'auto'}
                     items={[
-                      { value: 'auto', label: i18nT('domain.appearance.auto') },
-                      { value: 'direct', label: i18nT('desktop.settingsRemote.direct') },
-                      { value: 'system', label: i18nT('desktop.settingsRemote.systemProxy') },
+                      { value: 'auto', label: t('domain.appearance.auto') },
+                      { value: 'direct', label: t('desktop.settingsRemote.direct') },
+                      { value: 'system', label: t('desktop.settingsRemote.systemProxy') },
                     ]}
                     onChange={(mode) => void changeRelayProxyMode(mode)}
                   />
@@ -1303,14 +1312,10 @@ export function RemoteSettings(props: { desktop?: boolean }) {
               <Show when={(relayModeDraft() ?? current().settings.relayMode) === 'custom'}>
                 <div class="setting-row">
                   <div class="setting-label">
-                    <span>{i18nT('desktop.settingsRemote.selfHostedRelayUrl')}</span>
+                    <span>{t('desktop.settingsRemote.selfHostedRelayUrl')}</span>
                     <Show
                       when={probeFeedback()}
-                      fallback={
-                        <small class="muted">
-                          {i18nT('desktop.settingsRemote.zeroRequestsAreSentTo')}
-                        </small>
-                      }
+                      fallback={<small class="muted">{t('desktop.settingsRemote.zeroRequestsAreSentTo')}</small>}
                     >
                       {(fb) => <small class={fb().ok ? 'remote-probe-ok' : 'danger-link'}>{fb().text}</small>}
                     </Show>
@@ -1321,7 +1326,7 @@ export function RemoteSettings(props: { desktop?: boolean }) {
                       class="setting-input"
                       placeholder="https://relay.example.com"
                       value={customRelayDraft()}
-                      aria-label={i18nT('desktop.settingsRemote.selfHostedRelayUrl')}
+                      aria-label={t('desktop.settingsRemote.selfHostedRelayUrl')}
                       onInput={(e) => {
                         setCustomRelayDraft(e.currentTarget.value);
                         setProbeFeedback(undefined);
@@ -1331,24 +1336,24 @@ export function RemoteSettings(props: { desktop?: boolean }) {
                       disabled={!customRelayDraft().trim() || action.pending()}
                       onClick={() => void probeCustomRelay()}
                     >
-                      {i18nT('desktop.settingsRemote.test')}
+                      {t('desktop.settingsRemote.test')}
                     </Action>
                     <Action
                       primary
                       disabled={!customRelayDraft().trim() || action.pending()}
                       onClick={() => void changeRelayMode('custom', customRelayDraft())}
                     >
-                      {t('save')}
+                      {t('desktop.base.save')}
                     </Action>
                   </div>
                 </div>
                 <div class="setting-row" data-testid="custom-relay-blind-push-row">
                   <SwitchField
-                    label={i18nT('desktop.settingsRemote.allowEncryptedOfflinePushVia')}
+                    label={t('desktop.settingsRemote.allowEncryptedOfflinePushVia')}
                     description={
                       (current().settings.pushDeliveryMode ?? 'auto') !== 'disabled'
-                        ? i18nT('desktop.settingsRemote.chatAndFilesStay100')
-                        : i18nT('desktop.settingsRemote.zeroNetworkRequestsToTidehand')
+                        ? t('desktop.settingsRemote.chatAndFilesStay100')
+                        : t('desktop.settingsRemote.zeroNetworkRequestsToTidehand')
                     }
                     checked={(current().settings.pushDeliveryMode ?? 'auto') !== 'disabled'}
                     disabled={action.pending()}
@@ -1360,7 +1365,7 @@ export function RemoteSettings(props: { desktop?: boolean }) {
               <Show when={current().relay.testEntryEnabled}>
                 <div class="setting-row" data-testid="desktop-test-env-entry">
                   <div class="setting-label">
-                    <span>{i18nT('desktop.settingsRemote.testEntryRelayEnvironment')}</span>
+                    <span>{t('desktop.settingsRemote.testEntryRelayEnvironment')}</span>
                     <Show
                       when={envProbeFeedback()}
                       fallback={<small class="muted">{OFFICIAL_RELAY_URLS[current().relay.env]}</small>}
@@ -1370,11 +1375,11 @@ export function RemoteSettings(props: { desktop?: boolean }) {
                   </div>
                   <div class="setting-inline-control">
                     <ChoiceGroup
-                      label={i18nT('desktop.settingsRemote.testEntryRelayEnvironment')}
+                      label={t('desktop.settingsRemote.testEntryRelayEnvironment')}
                       value={current().relay.env}
                       items={[
-                        { value: 'production' as RelayEnvironment, label: i18nT('desktop.settingsRemote.production') },
-                        { value: 'staging' as RelayEnvironment, label: i18nT('desktop.settingsRemote.staging') },
+                        { value: 'production' as RelayEnvironment, label: t('desktop.settingsRemote.production') },
+                        { value: 'staging' as RelayEnvironment, label: t('desktop.settingsRemote.staging') },
                       ]}
                       onChange={(nextEnv) => void changeRelayEnv(nextEnv)}
                     />
@@ -1382,7 +1387,7 @@ export function RemoteSettings(props: { desktop?: boolean }) {
                       disabled={action.pending()}
                       onClick={() => void probeActiveOfficialEnv(current().relay.env)}
                     >
-                      {i18nT('desktop.settingsRemote.test')}
+                      {t('desktop.settingsRemote.test')}
                     </Action>
                   </div>
                 </div>
@@ -1391,17 +1396,20 @@ export function RemoteSettings(props: { desktop?: boolean }) {
               <Show when={current().relay.diagnostics?.suspectedProxyCut && current().relay.mode !== 'lan_only'}>
                 <div class="setting-row" data-testid="remote-proxy-diagnostics-row">
                   <div class="setting-label">
-                    <span>{i18nT('desktop.settingsRemote.proxyStabilityNotice')}</span>
+                    <span>{t('desktop.settingsRemote.proxyStabilityNotice')}</span>
                     <small class="danger-link">
                       {current().relay.diagnostics?.periodicCutIntervalSec
-                        ? i18nT('desktop.settingsRemote.detectedRepeatedRelayDropsAround', { p0: current().relay.diagnostics?.periodicCutIntervalSec ?? 0, p1: (() => {
+                        ? t('desktop.settingsRemote.detectedRepeatedRelayDropsAround', {
+                            p0: current().relay.diagnostics?.periodicCutIntervalSec ?? 0,
+                            p1: (() => {
                               try {
                                 return new URL(current().relay.url).host;
                               } catch {
                                 return 'relay.tidehand.app';
                               }
-                            })() })
-                        : i18nT('desktop.settingsRemote.detectedRepeatedRelayHandshakeTimeouts')}
+                            })(),
+                          })
+                        : t('desktop.settingsRemote.detectedRepeatedRelayHandshakeTimeouts')}
                     </small>
                   </div>
                 </div>
@@ -1409,42 +1417,40 @@ export function RemoteSettings(props: { desktop?: boolean }) {
 
               <div class="setting-row" data-testid="remote-push-level-row">
                 <div class="setting-label">
-                  <span>{i18nT('desktop.settingsRemote.mobilePushNotifications')}</span>
+                  <span>{t('desktop.settingsRemote.mobilePushNotifications')}</span>
                   <Show
                     when={testPushFeedback()}
-                    fallback={
-                      <small class="muted">
-                        {i18nT('desktop.settingsRemote.defaultSendsOnlyApprovalsInput')}
-                      </small>
-                    }
+                    fallback={<small class="muted">{t('desktop.settingsRemote.defaultSendsOnlyApprovalsInput')}</small>}
                   >
                     {(fb) => <small class={fb().ok ? 'remote-probe-ok' : 'danger-link'}>{fb().text}</small>}
                   </Show>
                 </div>
                 <div class="setting-inline-control">
                   <ChoiceGroup
-                    label={i18nT('desktop.settingsRemote.mobilePushNotifications')}
+                    label={t('desktop.settingsRemote.mobilePushNotifications')}
                     value={(current().settings.pushNotificationLevel ?? 'needs_me') as PushNotificationLevel}
                     items={[
-                      { value: 'needs_me' as PushNotificationLevel, label: i18nT('desktop.settingsRemote.needsMe') },
-                      { value: 'all' as PushNotificationLevel, label: i18nT('desktop.settingsRemote.all') },
-                      { value: 'off' as PushNotificationLevel, label: i18nT('common.state.off') },
+                      { value: 'needs_me' as PushNotificationLevel, label: t('desktop.settingsRemote.needsMe') },
+                      { value: 'all' as PushNotificationLevel, label: t('desktop.settingsRemote.all') },
+                      { value: 'off' as PushNotificationLevel, label: t('common.state.off') },
                     ]}
                     onChange={(next) => void changePushNotificationLevel(next)}
                   />
                   <Action disabled={action.pending()} onClick={() => void sendTestMobilePush()}>
-                    {i18nT('desktop.settingsRemote.sendTestPush')}
+                    {t('desktop.settingsRemote.sendTestPush')}
                   </Action>
                 </div>
               </div>
 
               <div class="setting-row" data-testid="remote-overlay-direct-row">
                 <SwitchField
-                  label={i18nT('desktop.settingsRemote.virtualLanDirectTailscaleWireguard')}
+                  label={t('desktop.settingsRemote.virtualLanDirectTailscaleWireguard')}
                   description={
                     (current().overlay?.endpoints.length ?? 0) > 0
-                      ? i18nT('desktop.settingsRemote.ownerDevicesCanConnectDirectly', { endpoints0: current().overlay!.endpoints[0] })
-                      : i18nT('desktop.settingsRemote.automaticallyUsesTailscaleMagicdnsOr')
+                      ? t('desktop.settingsRemote.ownerDevicesCanConnectDirectly', {
+                          endpoints0: current().overlay!.endpoints[0],
+                        })
+                      : t('desktop.settingsRemote.automaticallyUsesTailscaleMagicdnsOr')
                   }
                   checked={current().settings.allowOverlayDirect !== false}
                   disabled={action.pending()}
@@ -1455,13 +1461,11 @@ export function RemoteSettings(props: { desktop?: boolean }) {
               <Show when={current().settings.allowOverlayDirect !== false}>
                 <div class="setting-row" data-testid="remote-custom-direct-row">
                   <div class="setting-label">
-                    <span>{i18nT('desktop.settingsRemote.customDirectEndpoints')}</span>
+                    <span>{t('desktop.settingsRemote.customDirectEndpoints')}</span>
                     <Show
                       when={directFeedback()}
                       fallback={
-                        <small class="muted">
-                          {i18nT('desktop.settingsRemote.optionalCommaSeparatedHostPort')}
-                        </small>
+                        <small class="muted">{t('desktop.settingsRemote.optionalCommaSeparatedHostPort')}</small>
                       }
                     >
                       {(fb) => <small class={fb().ok ? 'remote-probe-ok' : 'danger-link'}>{fb().text}</small>}
@@ -1473,7 +1477,7 @@ export function RemoteSettings(props: { desktop?: boolean }) {
                       class="setting-input"
                       placeholder="mac.tail1234.ts.net:49218"
                       value={customDirectDraft()}
-                      aria-label={i18nT('desktop.settingsRemote.customDirectEndpoints2')}
+                      aria-label={t('desktop.settingsRemote.customDirectEndpoints2')}
                       onInput={(e) => {
                         setCustomDirectDraft(e.currentTarget.value);
                         setCustomDirectDirty(true);
@@ -1484,7 +1488,7 @@ export function RemoteSettings(props: { desktop?: boolean }) {
                       disabled={!customDirectDirty() || action.pending()}
                       onClick={() => void saveCustomDirectEndpoints()}
                     >
-                      {t('save')}
+                      {t('desktop.base.save')}
                     </Action>
                   </div>
                 </div>
@@ -1492,11 +1496,11 @@ export function RemoteSettings(props: { desktop?: boolean }) {
 
               <div class="setting-row">
                 <SwitchField
-                  label={i18nT('desktop.settingsRemote.embeddedLocalRelay')}
+                  label={t('desktop.settingsRemote.embeddedLocalRelay')}
                   description={
                     current().relay.localRelay?.running && current().relay.localRelay?.httpUrl
-                      ? i18nT('desktop.settingsRemote.runningOn', { httpUrl: current().relay.localRelay?.httpUrl ?? '' })
-                      : i18nT('desktop.settingsRemote.startALightweightLoopbackRelay')
+                      ? t('desktop.settingsRemote.runningOn', { httpUrl: current().relay.localRelay?.httpUrl ?? '' })
+                      : t('desktop.settingsRemote.startALightweightLoopbackRelay')
                   }
                   checked={current().relay.localRelay?.running === true}
                   disabled={action.pending()}
@@ -1509,7 +1513,7 @@ export function RemoteSettings(props: { desktop?: boolean }) {
             <Show when={current().pendingPairings.length > 0}>
               <section class="remote-section">
                 <div class="remote-section-head">
-                  <h3>{i18nT('desktop.settingsRemote.pendingPairingConfirmation')}</h3>
+                  <h3>{t('desktop.settingsRemote.pendingPairingConfirmation')}</h3>
                 </div>
                 <ul class="live-rows">
                   <For each={current().pendingPairings}>
@@ -1534,22 +1538,22 @@ export function RemoteSettings(props: { desktop?: boolean }) {
                               <strong>{req.deviceName}</strong>
                               <span class="status-chip">{req.platform.toUpperCase()}</span>
                               <Show when={req.replacesExisting}>
-                                <span class="status-chip warn">{i18nT('desktop.settingsRemote.rePairing')}</span>
+                                <span class="status-chip warn">{t('desktop.settingsRemote.rePairing')}</span>
                               </Show>
                             </div>
                             <div class="remote-verify-line">
-                              <span class="muted">{i18nT('desktop.settingsRemote.verifyCode')}</span>
+                              <span class="muted">{t('desktop.settingsRemote.verifyCode')}</span>
                               <code class="remote-verify-code">{req.verifyCode}</code>
                             </div>
 
                             <div class="remote-pending-acl">
                               <ChoiceGroup
-                                label={i18nT('desktop.settingsRemote.accessRole')}
+                                label={t('desktop.settingsRemote.accessRole')}
                                 value={draft().role}
                                 items={[
-                                  { value: 'owner' as const, label: i18nT('desktop.settingsRemote.ownerDefault') },
-                                  { value: 'family' as const, label: i18nT('desktop.nav.family') },
-                                  { value: 'viewer' as const, label: i18nT('common.state.readOnly') },
+                                  { value: 'owner' as const, label: t('desktop.settingsRemote.ownerDefault') },
+                                  { value: 'family' as const, label: t('desktop.nav.family') },
+                                  { value: 'viewer' as const, label: t('common.state.readOnly') },
                                 ]}
                                 onChange={(role) => updatePairingDraft(req.requestId, { role })}
                               />
@@ -1559,13 +1563,13 @@ export function RemoteSettings(props: { desktop?: boolean }) {
                                   <div class="remote-pending-acl-row">
                                     <select
                                       class="setting-select"
-                                      aria-label={i18nT('desktop.settingsRemote.member')}
+                                      aria-label={t('desktop.settingsRemote.member')}
                                       value={draft().targetPrincipalId}
                                       onChange={(e) =>
                                         updatePairingDraft(req.requestId, { targetPrincipalId: e.currentTarget.value })
                                       }
                                     >
-                                      <option value="__new__">{i18nT('desktop.settingsRemote.createNewMember')}</option>
+                                      <option value="__new__">{t('desktop.settingsRemote.createNewMember')}</option>
                                       <For each={familyPrincipals()}>
                                         {(p) => <option value={p.id}>{p.displayName}</option>}
                                       </For>
@@ -1575,7 +1579,7 @@ export function RemoteSettings(props: { desktop?: boolean }) {
                                         type="text"
                                         class="setting-input"
                                         maxlength={64}
-                                        placeholder={i18nT('desktop.settingsRemote.memberNameEGMom')}
+                                        placeholder={t('desktop.settingsRemote.memberNameEGMom')}
                                         value={draft().newMemberName}
                                         onInput={(e) =>
                                           updatePairingDraft(req.requestId, { newMemberName: e.currentTarget.value })
@@ -1586,7 +1590,7 @@ export function RemoteSettings(props: { desktop?: boolean }) {
 
                                   <Show when={draft().targetPrincipalId === '__new__' && availableBots().length > 0}>
                                     <div class="remote-pending-bot-checks">
-                                      <span class="muted">{i18nT('desktop.settingsRemote.shareBots')}</span>
+                                      <span class="muted">{t('desktop.settingsRemote.shareBots')}</span>
                                       <For each={availableBots()}>
                                         {(bot) => (
                                           <label class="remote-bot-check">
@@ -1605,9 +1609,7 @@ export function RemoteSettings(props: { desktop?: boolean }) {
                                   <Show when={hasSensitiveBotSelected()}>
                                     <p class="remote-acl-warn">
                                       <Icon name="shield" />
-                                      <span>
-                                        {i18nT('desktop.settingsRemote.selectedBotBindsALocal')}
-                                      </span>
+                                      <span>{t('desktop.settingsRemote.selectedBotBindsALocal')}</span>
                                     </p>
                                   </Show>
                                 </div>
@@ -1619,14 +1621,14 @@ export function RemoteSettings(props: { desktop?: boolean }) {
                               disabled={action.pending()}
                               onClick={() => void decidePairing(req.requestId, false)}
                             >
-                              {i18nT('desktop.settingsCapabilities.decline')}
+                              {t('desktop.settingsCapabilities.decline')}
                             </Action>
                             <Action
                               primary
                               disabled={action.pending()}
                               onClick={() => void decidePairing(req.requestId, true)}
                             >
-                              {i18nT('desktop.settingsRemote.allow')}
+                              {t('desktop.settingsRemote.allow')}
                             </Action>
                           </div>
                         </li>
@@ -1640,10 +1642,10 @@ export function RemoteSettings(props: { desktop?: boolean }) {
             {/* Section 4: Paired Devices List */}
             <section class="remote-section">
               <div class="remote-section-head">
-                <h3>{i18nT('desktop.settingsRemote.pairedDevices')}</h3>
+                <h3>{t('desktop.settingsRemote.pairedDevices')}</h3>
                 <Show when={current().activeConnections.length > 0}>
                   <Action disabled={action.pending()} onClick={() => void disconnectAll()}>
-                    {i18nT('desktop.settingsRemote.disconnectAll')}
+                    {t('desktop.settingsRemote.disconnectAll')}
                   </Action>
                 </Show>
               </div>
@@ -1651,11 +1653,7 @@ export function RemoteSettings(props: { desktop?: boolean }) {
               <Show
                 when={current().devices.length > 0}
                 fallback={
-                  <Empty
-                    icon="devices"
-                    compact
-                    label={i18nT('desktop.settingsRemote.noPhonesOrComputersPaired')}
-                  />
+                  <Empty icon="devices" compact label={t('desktop.settingsRemote.noPhonesOrComputersPaired')} />
                 }
               >
                 <ul class="live-rows">
@@ -1690,9 +1688,9 @@ export function RemoteSettings(props: { desktop?: boolean }) {
                                       onInput={(e) => setRenameDraft(e.currentTarget.value)}
                                     />
                                     <Action primary onClick={() => void commitRename(device)}>
-                                      {t('save')}
+                                      {t('desktop.base.save')}
                                     </Action>
-                                    <Action onClick={() => setRenamingId(undefined)}>{t('cancel')}</Action>
+                                    <Action onClick={() => setRenamingId(undefined)}>{t('desktop.base.cancel')}</Action>
                                   </div>
                                 }
                               >
@@ -1702,16 +1700,16 @@ export function RemoteSettings(props: { desktop?: boolean }) {
                                 {(r) => (
                                   <span class="status-chip passed">
                                     {r() === 'lan'
-                                      ? i18nT('desktop.nav.lan')
+                                      ? t('desktop.nav.lan')
                                       : r() === 'overlay'
-                                        ? i18nT('desktop.nav.virtualLan')
-                                        : i18nT('desktop.settingsRemote.encryptedRelay')}
+                                        ? t('desktop.nav.virtualLan')
+                                        : t('desktop.settingsRemote.encryptedRelay')}
                                   </span>
                                 )}
                               </Show>
                               <span class="status-chip">{describeDevicePrincipal(device)}</span>
                               <Show when={!route() && device.status === 'disabled'}>
-                                <span class="status-chip warn">{i18nT('common.state.paused')}</span>
+                                <span class="status-chip warn">{t('common.state.paused')}</span>
                               </Show>
                             </div>
                             <p class="muted remote-device-meta">
@@ -1719,10 +1717,10 @@ export function RemoteSettings(props: { desktop?: boolean }) {
                               device.platform === 'macos' ||
                               device.platform === 'windows' ||
                               device.platform === 'linux'
-                                ? `${i18nT('desktop.settingsRemote.desktop')} · ${device.platform.toUpperCase()}`
+                                ? `${t('desktop.settingsRemote.desktop')} · ${device.platform.toUpperCase()}`
                                 : device.platform.toUpperCase()}
                               {' · '}
-                              {i18nT('desktop.settingsRemote.lastActive')}{' '}
+                              {t('desktop.settingsRemote.lastActive')}{' '}
                               {timestamp(device.lastSeenAt ?? device.pairedAt, locale())}
                             </p>
                           </div>
@@ -1731,19 +1729,19 @@ export function RemoteSettings(props: { desktop?: boolean }) {
                             when={!isConfirmingRevoke()}
                             fallback={
                               <div class="live-actions">
-                                <span class="muted">
-                                  {i18nT('desktop.settingsRemote.removeDeviceAndWipeCache')}
-                                </span>
-                                <Action onClick={() => setConfirmRevokeId(undefined)}>{t('cancel')}</Action>
+                                <span class="muted">{t('desktop.settingsRemote.removeDeviceAndWipeCache')}</span>
+                                <Action onClick={() => setConfirmRevokeId(undefined)}>
+                                  {t('desktop.base.cancel')}
+                                </Action>
                                 <Action primary onClick={() => void revokeDevice(device)}>
-                                  {i18nT('desktop.settingsRemote.remove')}
+                                  {t('desktop.settingsRemote.remove')}
                                 </Action>
                               </div>
                             }
                           >
                             <div class="live-actions row-secondary">
                               <Action onClick={() => setAclDrawerDeviceId(device.id)}>
-                                {i18nT('desktop.settingsRemote.permissions2')}
+                                {t('desktop.settingsRemote.permissions2')}
                               </Action>
                               <Action
                                 onClick={() => {
@@ -1751,13 +1749,13 @@ export function RemoteSettings(props: { desktop?: boolean }) {
                                   setRenameDraft(device.name);
                                 }}
                               >
-                                {i18nT('common.action.rename')}
+                                {t('common.action.rename')}
                               </Action>
                               <Action disabled={action.pending()} onClick={() => void toggleDeviceEnabled(device)}>
-                                {device.status === 'active' ? i18nT('common.action.pause') : i18nT('desktop.operations.resume')}
+                                {device.status === 'active' ? t('common.action.pause') : t('desktop.operations.resume')}
                               </Action>
                               <Action disabled={action.pending()} onClick={() => setConfirmRevokeId(device.id)}>
-                                <span class="danger-link">{i18nT('common.action.remove')}</span>
+                                <span class="danger-link">{t('common.action.remove')}</span>
                               </Action>
                             </div>
                           </Show>
@@ -1771,28 +1769,22 @@ export function RemoteSettings(props: { desktop?: boolean }) {
             {/* Section 5: Connected Remote Computers (Client Mode — M19) */}
             <section class="remote-section" data-testid="remote-client-hosts-section">
               <div class="remote-section-head">
-                <h3>{i18nT('desktop.settingsRemote.connectedRemoteComputers')}</h3>
+                <h3>{t('desktop.settingsRemote.connectedRemoteComputers')}</h3>
                 <Action icon="plus" onClick={() => setConnectHostOpen(true)}>
-                  {i18nT('desktop.settingsRemote.connectComputer')}
+                  {t('desktop.settingsRemote.connectComputer')}
                 </Action>
               </div>
 
               <Show
                 when={(clientState()?.hosts.length ?? 0) > 0}
-                fallback={
-                  <Empty
-                    icon="monitor"
-                    compact
-                    label={i18nT('desktop.settingsRemote.notConnectedToAnyRemote')}
-                  />
-                }
+                fallback={<Empty icon="monitor" compact label={t('desktop.settingsRemote.notConnectedToAnyRemote')} />}
               >
                 <div class="settings-rows remote-client-startup-row">
                   <div class="setting-row">
-                    <span>{i18nT('desktop.settingsRemote.defaultWorkspaceOnLaunch')}</span>
+                    <span>{t('desktop.settingsRemote.defaultWorkspaceOnLaunch')}</span>
                     <select
                       class="setting-select"
-                      aria-label={i18nT('desktop.settingsRemote.defaultWorkspaceOnLaunch')}
+                      aria-label={t('desktop.settingsRemote.defaultWorkspaceOnLaunch')}
                       value={
                         clientState()?.startupTarget.mode === 'host'
                           ? `host:${(clientState()?.startupTarget as { mode: 'host'; hostId: string } | undefined)?.hostId ?? ''}`
@@ -1813,8 +1805,8 @@ export function RemoteSettings(props: { desktop?: boolean }) {
                         void action.execute(() => invoke('remoteClients.setStartupTarget', next));
                       }}
                     >
-                      <option value="local">{i18nT('desktop.settingsRemote.thisMacLocal')}</option>
-                      <option value="last_used">{i18nT('desktop.settingsRemote.rememberLastUsed')}</option>
+                      <option value="local">{t('desktop.settingsRemote.thisMacLocal')}</option>
+                      <option value="last_used">{t('desktop.settingsRemote.rememberLastUsed')}</option>
                       <For each={clientState()?.hosts ?? []}>
                         {(h) => <option value={`host:${h.hostId}`}>{h.alias}</option>}
                       </For>
@@ -1831,9 +1823,9 @@ export function RemoteSettings(props: { desktop?: boolean }) {
                       const isOnline = () => remoteHost.connectionState.kind === 'online';
                       const roleLabel = () => {
                         const preset = remoteHost.effectiveAcl?.preset;
-                        if (preset === 'family') return i18nT('desktop.nav.family');
-                        if (preset === 'viewer') return i18nT('common.state.readOnly');
-                        return i18nT('desktop.nav.owner');
+                        if (preset === 'family') return t('desktop.nav.family');
+                        if (preset === 'viewer') return t('common.state.readOnly');
+                        return t('desktop.nav.owner');
                       };
 
                       return (
@@ -1877,9 +1869,11 @@ export function RemoteSettings(props: { desktop?: boolean }) {
                                         );
                                       }}
                                     >
-                                      {t('save')}
+                                      {t('desktop.base.save')}
                                     </Action>
-                                    <Action onClick={() => setRenamingRemoteHostId(undefined)}>{t('cancel')}</Action>
+                                    <Action onClick={() => setRenamingRemoteHostId(undefined)}>
+                                      {t('desktop.base.cancel')}
+                                    </Action>
                                   </div>
                                 }
                               >
@@ -1890,22 +1884,22 @@ export function RemoteSettings(props: { desktop?: boolean }) {
                                 fallback={
                                   <span class="status-chip warn">
                                     {remoteHost.connectionState.kind === 'connecting'
-                                      ? i18nT('domain.status.connecting')
-                                      : i18nT('desktop.nav.reconnecting')}
+                                      ? t('domain.status.connecting')
+                                      : t('desktop.nav.reconnecting')}
                                   </span>
                                 }
                               >
                                 <span class="status-chip passed">
                                   {remoteHost.route === 'lan'
-                                    ? i18nT('desktop.nav.lan')
+                                    ? t('desktop.nav.lan')
                                     : remoteHost.route === 'overlay'
-                                      ? i18nT('desktop.nav.virtualLan')
-                                      : i18nT('desktop.settingsRemote.encryptedRelay')}
+                                      ? t('desktop.nav.virtualLan')
+                                      : t('desktop.settingsRemote.encryptedRelay')}
                                 </span>
                               </Show>
                               <span class="status-chip">{roleLabel()}</span>
                               <Show when={isActive()}>
-                                <span class="status-chip">{i18nT('desktop.settingsRemote.active')}</span>
+                                <span class="status-chip">{t('desktop.settingsRemote.active')}</span>
                               </Show>
                             </div>
                             <p class="muted remote-device-meta">
@@ -1928,10 +1922,10 @@ export function RemoteSettings(props: { desktop?: boolean }) {
                             when={!isConfirmingRemove()}
                             fallback={
                               <div class="live-actions">
-                                <span class="muted">
-                                  {i18nT('desktop.settingsRemote.disconnectAndEraseLocalCache')}
-                                </span>
-                                <Action onClick={() => setConfirmRemoveRemoteHostId(undefined)}>{t('cancel')}</Action>
+                                <span class="muted">{t('desktop.settingsRemote.disconnectAndEraseLocalCache')}</span>
+                                <Action onClick={() => setConfirmRemoveRemoteHostId(undefined)}>
+                                  {t('desktop.base.cancel')}
+                                </Action>
                                 <Action
                                   primary
                                   onClick={() => {
@@ -1951,7 +1945,7 @@ export function RemoteSettings(props: { desktop?: boolean }) {
                                     );
                                   }}
                                 >
-                                  {i18nT('desktop.settingsRemote.remove')}
+                                  {t('desktop.settingsRemote.remove')}
                                 </Action>
                               </div>
                             }
@@ -1975,7 +1969,9 @@ export function RemoteSettings(props: { desktop?: boolean }) {
                                   void action.execute(() => invoke('remoteClients.selectHost', { hostId: nextId }));
                                 }}
                               >
-                                {isActive() ? i18nT('desktop.settingsRemote.switchToThisMac') : i18nT('desktop.settingsRemote.switch')}
+                                {isActive()
+                                  ? t('desktop.settingsRemote.switchToThisMac')
+                                  : t('desktop.settingsRemote.switch')}
                               </Action>
                               <Action
                                 onClick={() => {
@@ -1983,13 +1979,13 @@ export function RemoteSettings(props: { desktop?: boolean }) {
                                   setRenameRemoteHostDraft(remoteHost.alias);
                                 }}
                               >
-                                {i18nT('common.action.rename')}
+                                {t('common.action.rename')}
                               </Action>
                               <Action
                                 disabled={action.pending()}
                                 onClick={() => setConfirmRemoveRemoteHostId(remoteHost.hostId)}
                               >
-                                <span class="danger-link">{i18nT('common.action.remove')}</span>
+                                <span class="danger-link">{t('common.action.remove')}</span>
                               </Action>
                             </div>
                           </Show>
@@ -2004,18 +2000,16 @@ export function RemoteSettings(props: { desktop?: boolean }) {
             {/* Section 6: Read-Only Remote Audit Log (M16 P2) */}
             <section class="remote-section">
               <div class="remote-section-head">
-                <h3>{i18nT('desktop.settingsRemote.remoteActivityLog')}</h3>
+                <h3>{t('desktop.settingsRemote.remoteActivityLog')}</h3>
                 <Action onClick={() => setShowAuditLog((v) => !v)}>
-                  {showAuditLog() ? i18nT('desktop.settingsRemote.hide') : i18nT('desktop.settingsRemote.viewLog')}
+                  {showAuditLog() ? t('desktop.settingsRemote.hide') : t('desktop.settingsRemote.viewLog')}
                 </Action>
               </div>
               <Show when={showAuditLog()}>
                 <Show
                   when={auditRows().length > 0}
                   fallback={
-                    <p class="muted remote-device-meta">
-                      {i18nT('desktop.settingsRemote.noRemoteActivityRecordedYet')}
-                    </p>
+                    <p class="muted remote-device-meta">{t('desktop.settingsRemote.noRemoteActivityRecordedYet')}</p>
                   }
                 >
                   <ul class="live-rows">
@@ -2082,7 +2076,9 @@ export function RemoteSettings(props: { desktop?: boolean }) {
         {(modal) => (
           <Modal
             title={
-              modalPendingPairing() ? i18nT('desktop.settingsRemote.confirmPairing') : i18nT('desktop.settingsRemote.connectNewPhone2')
+              modalPendingPairing()
+                ? t('desktop.settingsRemote.confirmPairing')
+                : t('desktop.settingsRemote.connectNewPhone2')
             }
             class="remote-qr-modal"
             onClose={() => void closeQrPairing()}
@@ -2091,22 +2087,22 @@ export function RemoteSettings(props: { desktop?: boolean }) {
               when={modalPendingPairing()}
               fallback={
                 <div class="remote-qr-body">
-                  <div class="remote-qr-frame" aria-label={i18nT('desktop.settingsRemote.pairingQrCode')}>
+                  <div class="remote-qr-frame" aria-label={t('desktop.settingsRemote.pairingQrCode')}>
                     <div class="remote-qr-svg" innerHTML={modal().qrSvg} />
                   </div>
 
                   <div class="remote-qr-meta">
                     <span class="muted">
                       {remainingQrMs() > 0
-                        ? i18nT('desktop.settingsRemote.expiresIn', { p0: formatCountdown(remainingQrMs()) })
-                        : i18nT('desktop.settingsRemote.qrCodeExpired')}
+                        ? t('desktop.settingsRemote.expiresIn', { p0: formatCountdown(remainingQrMs()) })
+                        : t('desktop.settingsRemote.qrCodeExpired')}
                     </span>
                     <div class="live-actions">
                       <Action icon="refresh" disabled={action.pending()} onClick={() => void openQrPairing()}>
-                        {i18nT('common.action.refresh')}
+                        {t('common.action.refresh')}
                       </Action>
                       <Action icon="copy" onClick={() => void copyPairingLink()}>
-                        {copiedLink() ? i18nT('common.action.copied') : i18nT('desktop.settingsRemote.copyLink')}
+                        {copiedLink() ? t('common.action.copied') : t('desktop.settingsRemote.copyLink')}
                       </Action>
                     </div>
                   </div>
@@ -2133,23 +2129,23 @@ export function RemoteSettings(props: { desktop?: boolean }) {
                       <strong>{req().deviceName}</strong>
                       <span class="status-chip">{req().platform.toUpperCase()}</span>
                       <Show when={req().replacesExisting}>
-                        <span class="status-chip warn">{i18nT('desktop.settingsRemote.rePairing')}</span>
+                        <span class="status-chip warn">{t('desktop.settingsRemote.rePairing')}</span>
                       </Show>
                     </div>
 
                     <div class="remote-verify-line">
-                      <span class="muted">{i18nT('desktop.settingsRemote.verifyCode')}</span>
+                      <span class="muted">{t('desktop.settingsRemote.verifyCode')}</span>
                       <code class="remote-verify-code">{req().verifyCode}</code>
                     </div>
 
                     <div class="remote-pending-acl">
                       <ChoiceGroup
-                        label={i18nT('desktop.settingsRemote.accessRole')}
+                        label={t('desktop.settingsRemote.accessRole')}
                         value={draft().role}
                         items={[
-                          { value: 'owner' as const, label: i18nT('desktop.settingsRemote.ownerDefault') },
-                          { value: 'family' as const, label: i18nT('desktop.nav.family') },
-                          { value: 'viewer' as const, label: i18nT('common.state.readOnly') },
+                          { value: 'owner' as const, label: t('desktop.settingsRemote.ownerDefault') },
+                          { value: 'family' as const, label: t('desktop.nav.family') },
+                          { value: 'viewer' as const, label: t('common.state.readOnly') },
                         ]}
                         onChange={(role) => updatePairingDraft(req().requestId, { role })}
                       />
@@ -2159,13 +2155,13 @@ export function RemoteSettings(props: { desktop?: boolean }) {
                           <div class="remote-pending-acl-row">
                             <select
                               class="setting-select"
-                              aria-label={i18nT('desktop.settingsRemote.member')}
+                              aria-label={t('desktop.settingsRemote.member')}
                               value={draft().targetPrincipalId}
                               onChange={(e) =>
                                 updatePairingDraft(req().requestId, { targetPrincipalId: e.currentTarget.value })
                               }
                             >
-                              <option value="__new__">{i18nT('desktop.settingsRemote.createNewMember')}</option>
+                              <option value="__new__">{t('desktop.settingsRemote.createNewMember')}</option>
                               <For each={familyPrincipals()}>
                                 {(p) => <option value={p.id}>{p.displayName}</option>}
                               </For>
@@ -2175,7 +2171,7 @@ export function RemoteSettings(props: { desktop?: boolean }) {
                                 type="text"
                                 class="setting-input"
                                 maxlength={64}
-                                placeholder={i18nT('desktop.settingsRemote.memberNameEGMom')}
+                                placeholder={t('desktop.settingsRemote.memberNameEGMom')}
                                 value={draft().newMemberName}
                                 onInput={(e) =>
                                   updatePairingDraft(req().requestId, { newMemberName: e.currentTarget.value })
@@ -2186,7 +2182,7 @@ export function RemoteSettings(props: { desktop?: boolean }) {
 
                           <Show when={draft().targetPrincipalId === '__new__' && availableBots().length > 0}>
                             <div class="remote-pending-bot-checks">
-                              <span class="muted">{i18nT('desktop.settingsRemote.shareBots')}</span>
+                              <span class="muted">{t('desktop.settingsRemote.shareBots')}</span>
                               <For each={availableBots()}>
                                 {(bot) => (
                                   <label class="remote-bot-check">
@@ -2205,9 +2201,7 @@ export function RemoteSettings(props: { desktop?: boolean }) {
                           <Show when={hasSensitiveBotSelected()}>
                             <p class="remote-acl-warn">
                               <Icon name="shield" />
-                              <span>
-                                {i18nT('desktop.settingsRemote.selectedBotBindsALocal')}
-                              </span>
+                              <span>{t('desktop.settingsRemote.selectedBotBindsALocal')}</span>
                             </p>
                           </Show>
                         </div>
@@ -2222,7 +2216,7 @@ export function RemoteSettings(props: { desktop?: boolean }) {
                           await closeQrPairing(true);
                         }}
                       >
-                        {i18nT('desktop.settingsCapabilities.decline')}
+                        {t('desktop.settingsCapabilities.decline')}
                       </Action>
                       <Action
                         primary
@@ -2232,7 +2226,7 @@ export function RemoteSettings(props: { desktop?: boolean }) {
                           await closeQrPairing(true);
                         }}
                       >
-                        {i18nT('desktop.settingsRemote.allow2')}
+                        {t('desktop.settingsRemote.allow2')}
                       </Action>
                     </div>
                   </div>

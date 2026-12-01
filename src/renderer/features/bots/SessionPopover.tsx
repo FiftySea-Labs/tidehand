@@ -21,7 +21,7 @@ export function SessionPopover(props: {
   onExport?: (sessionId: string) => void;
   onPromoteToFlow?: (sessionId: string) => void;
 }) {
-  const { t, language, i18nT } = usePreferences();
+  const { t, language } = usePreferences();
   let wrapRef: HTMLDivElement | undefined;
   const [open, setOpen] = createSignal(false);
   const [query, setQuery] = createSignal('');
@@ -84,27 +84,27 @@ export function SessionPopover(props: {
         class="icon-button outlined"
         aria-expanded={open() ? 'true' : 'false'}
         aria-haspopup="dialog"
-        aria-label={t('conversations')}
-        title={t('conversations')}
+        aria-label={t('desktop.base.conversations')}
+        title={t('desktop.base.conversations')}
         onClick={() => setOpen((v) => !v)}
       >
         <Icon name="history" />
       </button>
 
       <Show when={open()}>
-        <div role="dialog" aria-label={t('conversations')} class="action-popover session-popover">
+        <div role="dialog" aria-label={t('desktop.base.conversations')} class="action-popover session-popover">
           <div class="session-popover-top">
             <div class="session-popover-top-row">
               <button type="button" class="session-new-btn" disabled={props.bot.archived} onClick={() => choose('new')}>
                 <Icon name="plus" />
-                <span>{t('newConversation')}</span>
+                <span>{t('desktop.base.newConversation')}</span>
               </button>
               <Show when={props.selected && props.onPromoteToFlow && !props.bot.archived}>
                 <button
                   type="button"
                   class="icon-button outlined session-export-btn"
-                  title={i18nT('desktop.bots.saveAsFlow')}
-                  aria-label={i18nT('desktop.bots.saveAsFlow')}
+                  title={t('desktop.bots.saveAsFlow')}
+                  aria-label={t('desktop.bots.saveAsFlow')}
                   onClick={() => {
                     setOpen(false);
                     props.onPromoteToFlow?.(props.selected!);
@@ -117,8 +117,8 @@ export function SessionPopover(props: {
                 <button
                   type="button"
                   class="icon-button outlined session-export-btn"
-                  title={i18nT('desktop.bots.exportMarkdown')}
-                  aria-label={i18nT('desktop.bots.exportMarkdown')}
+                  title={t('desktop.bots.exportMarkdown')}
+                  aria-label={t('desktop.bots.exportMarkdown')}
                   onClick={() => {
                     setOpen(false);
                     props.onExport?.(props.selected!);
@@ -132,8 +132,8 @@ export function SessionPopover(props: {
               <Icon name="search" />
               <input
                 type="search"
-                aria-label={t('search')}
-                placeholder={i18nT('desktop.bots.searchConversations')}
+                aria-label={t('desktop.base.search')}
+                placeholder={t('desktop.bots.searchConversations')}
                 value={query()}
                 onInput={(e) => setQuery(e.currentTarget.value)}
               />
@@ -147,9 +147,9 @@ export function SessionPopover(props: {
                 <>
                   <Show
                     when={activeChatSessions().length}
-                    fallback={<Empty icon="chat" compact label={t('noConversation')} />}
+                    fallback={<Empty icon="chat" compact label={t('desktop.base.noConversation')} />}
                   >
-                    <div class="session-group-label">{i18nT('desktop.bots.conversations')}</div>
+                    <div class="session-group-label">{t('desktop.bots.conversations')}</div>
                     <For each={activeChatSessions()}>
                       {(item) => (
                         <SessionRow
@@ -182,7 +182,7 @@ export function SessionPopover(props: {
                       onClick={() => setShowSystem((v) => !v)}
                     >
                       <span>
-                        {i18nT('desktop.bots.automationSourceRecords')} ({activeSystemSessions().length})
+                        {t('desktop.bots.automationSourceRecords')} ({activeSystemSessions().length})
                       </span>
                       <Icon name={showSystem() ? 'up' : 'down'} />
                     </button>
@@ -211,7 +211,7 @@ export function SessionPopover(props: {
                       onClick={() => setShowArchived((v) => !v)}
                     >
                       <span>
-                        {t('archived')} ({archivedSessions().length})
+                        {t('desktop.base.archived')} ({archivedSessions().length})
                       </span>
                       <Icon name={showArchived() ? 'up' : 'down'} />
                     </button>
@@ -239,7 +239,7 @@ export function SessionPopover(props: {
                 when={(search.data()?.length ?? 0) > 0}
                 fallback={
                   <Show when={!search.loading()}>
-                    <Empty icon="search" compact label={t('noResults')} />
+                    <Empty icon="search" compact label={t('desktop.base.noResults')} />
                   </Show>
                 }
               >
@@ -267,7 +267,7 @@ export function SessionPopover(props: {
 
       <Show when={renaming()} keyed>
         {(session) => (
-          <Modal title={i18nT('desktop.bots.renameConversation')} onClose={() => setRenaming(undefined)}>
+          <Modal title={t('desktop.bots.renameConversation')} onClose={() => setRenaming(undefined)}>
             <LiveForm
               disabled={!titleDraft().trim()}
               onSubmit={() =>
@@ -283,7 +283,7 @@ export function SessionPopover(props: {
                 refreshHostViews();
               }}
             >
-              <Field label={t('name')} required value={titleDraft()} onInput={setTitleDraft} />
+              <Field label={t('desktop.base.name')} required value={titleDraft()} onInput={setTitleDraft} />
             </LiveForm>
           </Modal>
         )}
@@ -319,13 +319,13 @@ function SessionRow(props: {
   onRename: () => void;
   onDelete: () => void;
 }) {
-  const { t, language, i18nT } = usePreferences();
+  const { t, language } = usePreferences();
   const isSystem = () =>
     props.systemRecord === true || Boolean(props.session.purpose && props.session.purpose !== 'chat');
   const sourceBadge = () => {
-    if (props.session.purpose === 'schedule') return i18nT('desktop.nav.schedule');
-    if (props.session.purpose === 'call') return i18nT('desktop.bots.delegation');
-    if (props.session.purpose === 'channel') return i18nT('desktop.bots.channel');
+    if (props.session.purpose === 'schedule') return t('desktop.nav.schedule');
+    if (props.session.purpose === 'call') return t('desktop.bots.delegation');
+    if (props.session.purpose === 'channel') return t('desktop.bots.channel');
     return undefined;
   };
   return (
@@ -342,10 +342,10 @@ function SessionRow(props: {
             <strong>{props.session.title}</strong>
             <Show when={sourceBadge()}>{(badge) => <span class="session-fork-badge">{badge()}</span>}</Show>
             <Show when={props.session.forkedFromSessionId}>
-              <span class="session-fork-badge">{i18nT('desktop.bots.fork')}</span>
+              <span class="session-fork-badge">{t('desktop.bots.fork')}</span>
             </Show>
             <Show when={props.isSecondary}>
-              <span class="session-fork-badge">{i18nT('desktop.bots.split')}</span>
+              <span class="session-fork-badge">{t('desktop.bots.split')}</span>
             </Show>
           </span>
           <small class="muted">{timestamp(props.session.updatedAt, language())}</small>
@@ -356,22 +356,28 @@ function SessionRow(props: {
           <button
             type="button"
             class="mini-icon-btn"
-            title={i18nT('desktop.bots.openSideBySide')}
-            aria-label={i18nT('desktop.bots.openSideBySide')}
+            title={t('desktop.bots.openSideBySide')}
+            aria-label={t('desktop.bots.openSideBySide')}
             onClick={props.onOpenSplit}
           >
             <Icon name="split" />
           </button>
         </Show>
         <Show when={!isSystem() && !props.session.archived}>
-          <button type="button" class="mini-icon-btn" title={t('edit')} aria-label={t('edit')} onClick={props.onRename}>
+          <button
+            type="button"
+            class="mini-icon-btn"
+            title={t('desktop.base.edit')}
+            aria-label={t('desktop.base.edit')}
+            onClick={props.onRename}
+          >
             <Icon name="edit" />
           </button>
         </Show>
         <Show when={!isSystem() || props.session.archived}>
           <CommandButton
             action={props.session.archived ? 'conversations.restore' : 'conversations.archive'}
-            label={props.session.archived ? i18nT('common.action.restore') : i18nT('common.action.archive')}
+            label={props.session.archived ? t('common.action.restore') : t('common.action.archive')}
             input={() => ({ botId: props.botId, sessionId: props.session.id, expectedVersion: props.session.version })}
           />
         </Show>
@@ -379,8 +385,8 @@ function SessionRow(props: {
           <button
             type="button"
             class="mini-icon-btn danger"
-            title={i18nT('common.action.delete')}
-            aria-label={i18nT('common.action.delete')}
+            title={t('common.action.delete')}
+            aria-label={t('common.action.delete')}
             onClick={props.onDelete}
           >
             <Icon name="trash" />
@@ -397,31 +403,29 @@ function DeleteSessionModal(props: {
   onCancel: () => void;
   onDelete: () => void;
 }) {
-  const { t, i18nT } = usePreferences();
+  const { t } = usePreferences();
   const impact = createHostQuery<{ version: number; messages: number; memoryIds: string[]; scheduleIds: string[] }>(
     'conversations.deletePreview',
     () => ({ botId: props.botId, sessionId: props.session.id }),
   );
   return (
-    <Modal title={i18nT('desktop.bots.deleteConversation')} onClose={props.onCancel}>
+    <Modal title={t('desktop.bots.deleteConversation')} onClose={props.onCancel}>
       <Loading active={impact.loading()} />
       <ErrorNotice error={impact.error()} onRetry={impact.refresh} />
       <Show when={impact.data()}>
         {(preview) => (
           <div class="live-stack">
-            <p>
-              {i18nT('desktop.bots.thisPermanentlyDeletesMessagesAnd')}
-            </p>
+            <p>{t('desktop.bots.thisPermanentlyDeletesMessagesAnd')}</p>
             <p class="muted">
-              {preview().messages} {i18nT('desktop.bots.messages2')} · {preview().memoryIds.length} {t('memory')} ·{' '}
-              {preview().scheduleIds.length} {t('schedules')}
+              {preview().messages} {t('desktop.bots.messages2')} · {preview().memoryIds.length}{' '}
+              {t('desktop.base.memory')} · {preview().scheduleIds.length} {t('desktop.base.schedules')}
             </p>
             <div class="dialog-footer-actions">
-              <Action onClick={props.onCancel}>{t('cancel')}</Action>
+              <Action onClick={props.onCancel}>{t('desktop.base.cancel')}</Action>
               <CommandButton
                 primary
                 action="conversations.delete"
-                label={i18nT('desktop.bots.deleteConversation')}
+                label={t('desktop.bots.deleteConversation')}
                 input={() => ({
                   botId: props.botId,
                   sessionId: props.session.id,

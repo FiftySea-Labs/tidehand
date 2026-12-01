@@ -140,7 +140,7 @@ export function PrincipalAclDrawer(props: {
   onClose: () => void;
   onSave: (params: { assignPrincipalId?: string; savePrincipal?: PrincipalSavePayload }) => Promise<void>;
 }) {
-  const { t, i18nT } = usePreferences();
+  const { t } = usePreferences();
 
   const [selectedPrincipalId, setSelectedPrincipalId] = createSignal(props.currentPrincipalId || 'owner');
   const [displayName, setDisplayName] = createSignal('');
@@ -307,7 +307,7 @@ export function PrincipalAclDrawer(props: {
 
   return (
     <Modal
-      title={i18nT('desktop.settingsRemote.permissions', { deviceName: props.deviceName })}
+      title={t('desktop.settingsRemote.permissions', { deviceName: props.deviceName })}
       class="remote-acl-modal"
       onClose={props.onClose}
     >
@@ -317,14 +317,12 @@ export function PrincipalAclDrawer(props: {
           <div class="remote-acl-section">
             <div class="setting-row">
               <div class="setting-label">
-                <span>{i18nT('desktop.settingsRemote.assignedMember')}</span>
-                <small class="muted">
-                  {i18nT('desktop.settingsRemote.devicesUnderTheSameMember')}
-                </small>
+                <span>{t('desktop.settingsRemote.assignedMember')}</span>
+                <small class="muted">{t('desktop.settingsRemote.devicesUnderTheSameMember')}</small>
               </div>
               <select
                 class="setting-select"
-                aria-label={i18nT('desktop.settingsRemote.assignedMember')}
+                aria-label={t('desktop.settingsRemote.assignedMember')}
                 value={selectedPrincipalId()}
                 onChange={(e) => setSelectedPrincipalId(e.currentTarget.value)}
               >
@@ -332,19 +330,17 @@ export function PrincipalAclDrawer(props: {
                   {(p) => (
                     <option value={p.id}>
                       {p.id === 'owner'
-                        ? i18nT('desktop.settingsRemote.fullHostAccess', { displayName: p.displayName })
+                        ? t('desktop.settingsRemote.fullHostAccess', { displayName: p.displayName })
                         : `${p.displayName} (${p.preset})`}
                     </option>
                   )}
                 </For>
-                <option value={NEW_MEMBER_SENTINEL}>{i18nT('desktop.settingsRemote.newMember')}</option>
+                <option value={NEW_MEMBER_SENTINEL}>{t('desktop.settingsRemote.newMember')}</option>
               </select>
             </div>
 
             <Show when={isOwnerSelected()}>
-              <p class="muted remote-acl-note">
-                {i18nT('desktop.settingsRemote.ownerDevicesHaveFullAccess')}
-              </p>
+              <p class="muted remote-acl-note">{t('desktop.settingsRemote.ownerDevicesHaveFullAccess')}</p>
             </Show>
           </div>
 
@@ -353,30 +349,30 @@ export function PrincipalAclDrawer(props: {
             <div class="remote-acl-section">
               <div class="setting-row">
                 <div class="setting-label">
-                  <span>{i18nT('desktop.settingsRemote.memberName')}</span>
+                  <span>{t('desktop.settingsRemote.memberName')}</span>
                 </div>
                 <input
                   type="text"
                   class="setting-input"
                   maxlength={64}
-                  placeholder={i18nT('desktop.settingsRemote.eGMomPartner')}
+                  placeholder={t('desktop.settingsRemote.eGMomPartner')}
                   value={displayName()}
-                  aria-label={i18nT('desktop.settingsRemote.memberName')}
+                  aria-label={t('desktop.settingsRemote.memberName')}
                   onInput={(e) => setDisplayName(e.currentTarget.value)}
                 />
               </div>
 
               <div class="setting-row">
                 <div class="setting-label">
-                  <span>{i18nT('desktop.settingsRemote.rolePreset')}</span>
+                  <span>{t('desktop.settingsRemote.rolePreset')}</span>
                 </div>
                 <ChoiceGroup
-                  label={i18nT('desktop.settingsRemote.rolePreset')}
+                  label={t('desktop.settingsRemote.rolePreset')}
                   value={preset()}
                   items={[
-                    { value: 'family' as PrincipalRolePreset, label: i18nT('desktop.nav.family') },
-                    { value: 'viewer' as PrincipalRolePreset, label: i18nT('common.state.readOnly') },
-                    { value: 'custom' as PrincipalRolePreset, label: i18nT('desktop.settingsGeneral.custom') },
+                    { value: 'family' as PrincipalRolePreset, label: t('desktop.nav.family') },
+                    { value: 'viewer' as PrincipalRolePreset, label: t('common.state.readOnly') },
+                    { value: 'custom' as PrincipalRolePreset, label: t('desktop.settingsGeneral.custom') },
                   ]}
                   onChange={(next) => applyPreset(next)}
                 />
@@ -386,16 +382,12 @@ export function PrincipalAclDrawer(props: {
             {/* Authorized BOTs */}
             <div class="remote-acl-section">
               <div class="remote-acl-section-head">
-                <h4>{i18nT('desktop.settingsRemote.allowedBots')}</h4>
-                <small class="muted">
-                  {i18nT('desktop.settingsRemote.defaultDenyNewlyCreatedBots')}
-                </small>
+                <h4>{t('desktop.settingsRemote.allowedBots')}</h4>
+                <small class="muted">{t('desktop.settingsRemote.defaultDenyNewlyCreatedBots')}</small>
               </div>
               <Show
                 when={props.bots.length > 0}
-                fallback={
-                  <p class="muted remote-acl-note">{i18nT('desktop.settingsRemote.noActiveBotsOnThis')}</p>
-                }
+                fallback={<p class="muted remote-acl-note">{t('desktop.settingsRemote.noActiveBotsOnThis')}</p>}
               >
                 <ul class="remote-acl-list">
                   <For each={props.bots}>
@@ -412,21 +404,17 @@ export function PrincipalAclDrawer(props: {
                               value={mode()}
                               onChange={(e) => setBotMode(bot.id, e.currentTarget.value as BotGrantMode)}
                             >
-                              <option value="none">{i18nT('desktop.settingsRemote.noAccess')}</option>
-                              <option value="read_only">{i18nT('desktop.settingsRemote.readOnly')}</option>
-                              <option value="chat_isolated">
-                                {i18nT('desktop.settingsRemote.chatPrivateSessions')}
-                              </option>
-                              <option value="chat_shared">{i18nT('desktop.settingsRemote.chatSharedSessions')}</option>
-                              <option value="dedicated">{i18nT('desktop.settingsRemote.dedicatedBot')}</option>
+                              <option value="none">{t('desktop.settingsRemote.noAccess')}</option>
+                              <option value="read_only">{t('desktop.settingsRemote.readOnly')}</option>
+                              <option value="chat_isolated">{t('desktop.settingsRemote.chatPrivateSessions')}</option>
+                              <option value="chat_shared">{t('desktop.settingsRemote.chatSharedSessions')}</option>
+                              <option value="dedicated">{t('desktop.settingsRemote.dedicatedBot')}</option>
                             </select>
                           </div>
                           <Show when={sensitive()}>
                             <p class="remote-acl-warn">
                               <Icon name="shield" />
-                              <span>
-                                {i18nT('desktop.settingsRemote.thisBotHasALocal')}
-                              </span>
+                              <span>{t('desktop.settingsRemote.thisBotHasALocal')}</span>
                             </p>
                           </Show>
                         </li>
@@ -441,10 +429,8 @@ export function PrincipalAclDrawer(props: {
             <Show when={(props.groupChats ?? []).length > 0}>
               <div class="remote-acl-section">
                 <div class="remote-acl-section-head">
-                  <h4>{i18nT('desktop.settingsRemote.allowedGroupChats')}</h4>
-                  <small class="muted">
-                    {i18nT('desktop.settingsRemote.onlyMemberBotsAlsoAuthorized')}
-                  </small>
+                  <h4>{t('desktop.settingsRemote.allowedGroupChats')}</h4>
+                  <small class="muted">{t('desktop.settingsRemote.onlyMemberBotsAlsoAuthorized')}</small>
                 </div>
                 <ul class="remote-acl-list">
                   <For each={props.groupChats ?? []}>
@@ -462,12 +448,10 @@ export function PrincipalAclDrawer(props: {
                               value={mode()}
                               onChange={(e) => setGroupMode(gc.id, e.currentTarget.value as GroupGrantMode)}
                             >
-                              <option value="none">{i18nT('desktop.settingsRemote.noAccess')}</option>
-                              <option value="read_only">{i18nT('desktop.settingsRemote.readOnly')}</option>
-                              <option value="chat_isolated">
-                                {i18nT('desktop.settingsRemote.chatPrivateSessions')}
-                              </option>
-                              <option value="chat_shared">{i18nT('desktop.settingsRemote.chatSharedSessions')}</option>
+                              <option value="none">{t('desktop.settingsRemote.noAccess')}</option>
+                              <option value="read_only">{t('desktop.settingsRemote.readOnly')}</option>
+                              <option value="chat_isolated">{t('desktop.settingsRemote.chatPrivateSessions')}</option>
+                              <option value="chat_shared">{t('desktop.settingsRemote.chatSharedSessions')}</option>
                             </select>
                           </div>
                         </li>
@@ -481,13 +465,11 @@ export function PrincipalAclDrawer(props: {
             {/* Authorized Flows */}
             <div class="remote-acl-section">
               <div class="remote-acl-section-head">
-                <h4>{i18nT('desktop.settingsRemote.allowedFlows')}</h4>
+                <h4>{t('desktop.settingsRemote.allowedFlows')}</h4>
               </div>
               <Show
                 when={props.flows.length > 0}
-                fallback={
-                  <p class="muted remote-acl-note">{i18nT('desktop.settingsRemote.noActiveFlowsOnThis')}</p>
-                }
+                fallback={<p class="muted remote-acl-note">{t('desktop.settingsRemote.noActiveFlowsOnThis')}</p>}
               >
                 <ul class="remote-acl-list">
                   <For each={props.flows}>
@@ -503,9 +485,9 @@ export function PrincipalAclDrawer(props: {
                               value={mode()}
                               onChange={(e) => setFlowMode(flow.id, e.currentTarget.value as FlowGrantMode)}
                             >
-                              <option value="none">{i18nT('desktop.settingsRemote.noAccess')}</option>
-                              <option value="view_results">{i18nT('desktop.settingsRemote.viewResults')}</option>
-                              <option value="run">{i18nT('desktop.settingsRemote.runView')}</option>
+                              <option value="none">{t('desktop.settingsRemote.noAccess')}</option>
+                              <option value="view_results">{t('desktop.settingsRemote.viewResults')}</option>
+                              <option value="run">{t('desktop.settingsRemote.runView')}</option>
                             </select>
                           </div>
                         </li>
@@ -519,23 +501,27 @@ export function PrincipalAclDrawer(props: {
             {/* Capabilities & Approval Routing */}
             <div class="remote-acl-section">
               <div class="remote-acl-section-head">
-                <h4>{i18nT('desktop.settingsRemote.approvalCapabilities')}</h4>
+                <h4>{t('desktop.settingsRemote.approvalCapabilities')}</h4>
               </div>
 
               <div class="setting-row">
                 <div class="setting-label">
-                  <span>{i18nT('desktop.settingsRemote.toolApprovalAuthority')}</span>
-                  <small class="muted">
-                    {i18nT('desktop.settingsRemote.highRiskL1OperationsAre')}
-                  </small>
+                  <span>{t('desktop.settingsRemote.toolApprovalAuthority')}</span>
+                  <small class="muted">{t('desktop.settingsRemote.highRiskL1OperationsAre')}</small>
                 </div>
                 <ChoiceGroup
-                  label={i18nT('desktop.settingsRemote.toolApprovalAuthority')}
+                  label={t('desktop.settingsRemote.toolApprovalAuthority')}
                   value={capabilities().approvalAuthority}
                   items={[
-                    { value: 'delegate_to_owner' as ApprovalAuthority, label: i18nT('desktop.settingsRemote.ownerApproves') },
-                    { value: 'low_risk_self_only' as ApprovalAuthority, label: i18nT('desktop.settingsRemote.lowRiskSelf') },
-                    { value: 'none' as ApprovalAuthority, label: i18nT('desktop.settingsRemote.disabled2') },
+                    {
+                      value: 'delegate_to_owner' as ApprovalAuthority,
+                      label: t('desktop.settingsRemote.ownerApproves'),
+                    },
+                    {
+                      value: 'low_risk_self_only' as ApprovalAuthority,
+                      label: t('desktop.settingsRemote.lowRiskSelf'),
+                    },
+                    { value: 'none' as ApprovalAuthority, label: t('desktop.settingsRemote.disabled2') },
                   ]}
                   onChange={(val) => setCapabilities((prev) => ({ ...prev, approvalAuthority: val }))}
                 />
@@ -543,7 +529,7 @@ export function PrincipalAclDrawer(props: {
 
               <div class="setting-row">
                 <SwitchField
-                  label={i18nT('desktop.settingsRemote.allowAttachmentUpload')}
+                  label={t('desktop.settingsRemote.allowAttachmentUpload')}
                   checked={capabilities().attachmentUpload}
                   onChange={(checked) => setCapabilities((prev) => ({ ...prev, attachmentUpload: checked }))}
                 />
@@ -551,7 +537,7 @@ export function PrincipalAclDrawer(props: {
 
               <div class="setting-row">
                 <SwitchField
-                  label={i18nT('desktop.settingsRemote.allowArtifactDownload')}
+                  label={t('desktop.settingsRemote.allowArtifactDownload')}
                   checked={capabilities().artifactDownload}
                   onChange={(checked) => setCapabilities((prev) => ({ ...prev, artifactDownload: checked }))}
                 />
@@ -559,7 +545,7 @@ export function PrincipalAclDrawer(props: {
 
               <div class="setting-row">
                 <SwitchField
-                  label={i18nT('desktop.settingsRemote.allowSwitchingBotModel')}
+                  label={t('desktop.settingsRemote.allowSwitchingBotModel')}
                   checked={capabilities().canSelectBotModel}
                   onChange={(checked) => setCapabilities((prev) => ({ ...prev, canSelectBotModel: checked }))}
                 />
@@ -567,7 +553,7 @@ export function PrincipalAclDrawer(props: {
 
               <div class="setting-row">
                 <SwitchField
-                  label={i18nT('desktop.settingsRemote.allowTogglingSchedules')}
+                  label={t('desktop.settingsRemote.allowTogglingSchedules')}
                   checked={canToggleSchedules()}
                   onChange={(checked) => setCanToggleSchedules(checked)}
                 />
@@ -575,7 +561,7 @@ export function PrincipalAclDrawer(props: {
 
               <div class="setting-row">
                 <SwitchField
-                  label={i18nT('desktop.settingsRemote.allowWorkspaceBrowseDiff')}
+                  label={t('desktop.settingsRemote.allowWorkspaceBrowseDiff')}
                   checked={capabilities().workspaceBrowseAndDiff}
                   onChange={(checked) => setCapabilities((prev) => ({ ...prev, workspaceBrowseAndDiff: checked }))}
                 />
@@ -583,8 +569,8 @@ export function PrincipalAclDrawer(props: {
 
               <div class="setting-row">
                 <SwitchField
-                  label={i18nT('desktop.settingsRemote.allowHostGlobalMcpBrowser')}
-                  description={i18nT('desktop.settingsRemote.keepOffForFamilySharing')}
+                  label={t('desktop.settingsRemote.allowHostGlobalMcpBrowser')}
+                  description={t('desktop.settingsRemote.keepOffForFamilySharing')}
                   checked={capabilities().allowHostMcpAndCua}
                   onChange={(checked) => setCapabilities((prev) => ({ ...prev, allowHostMcpAndCua: checked }))}
                 />
@@ -592,7 +578,7 @@ export function PrincipalAclDrawer(props: {
 
               <div class="setting-row">
                 <SwitchField
-                  label={i18nT('desktop.settingsRemote.notifyOnAuthorizedFlowResults')}
+                  label={t('desktop.settingsRemote.notifyOnAuthorizedFlowResults')}
                   checked={receiveAuthorizedFlowResults()}
                   onChange={(checked) => setReceiveAuthorizedFlowResults(checked)}
                 />
@@ -602,27 +588,27 @@ export function PrincipalAclDrawer(props: {
             {/* Optional Usage Quota */}
             <div class="remote-acl-section">
               <div class="remote-acl-section-head">
-                <h4>{i18nT('desktop.settingsRemote.usageQuotaOptional')}</h4>
+                <h4>{t('desktop.settingsRemote.usageQuotaOptional')}</h4>
               </div>
               <div class="remote-acl-quota-grid">
                 <label class="field">
-                  <span>{i18nT('desktop.settingsRemote.dailyTokenLimit')}</span>
+                  <span>{t('desktop.settingsRemote.dailyTokenLimit')}</span>
                   <input
                     type="number"
                     min={0}
                     step={1000}
-                    placeholder={i18nT('desktop.settingsRemote.unlimited')}
+                    placeholder={t('desktop.settingsRemote.unlimited')}
                     value={dailyTokenDraft()}
                     onInput={(e) => setDailyTokenDraft(e.currentTarget.value)}
                   />
                 </label>
                 <label class="field">
-                  <span>{i18nT('desktop.settingsRemote.monthlyUsdHardCap')}</span>
+                  <span>{t('desktop.settingsRemote.monthlyUsdHardCap')}</span>
                   <input
                     type="number"
                     min={0}
                     step={1}
-                    placeholder={i18nT('desktop.settingsRemote.unlimited')}
+                    placeholder={t('desktop.settingsRemote.unlimited')}
                     value={monthlyUsdDraft()}
                     onInput={(e) => setMonthlyUsdDraft(e.currentTarget.value)}
                   />
@@ -633,9 +619,9 @@ export function PrincipalAclDrawer(props: {
         </div>
 
         <footer class="remote-acl-footer">
-          <Action onClick={props.onClose}>{t('cancel')}</Action>
+          <Action onClick={props.onClose}>{t('desktop.base.cancel')}</Action>
           <Action primary disabled={!canSubmit()} onClick={() => void handleSave()}>
-            {isNewMember() ? i18nT('desktop.settingsRemote.createApply') : i18nT('desktop.settingsRemote.saveApplyImmediately')}
+            {isNewMember() ? t('desktop.settingsRemote.createApply') : t('desktop.settingsRemote.saveApplyImmediately')}
           </Action>
         </footer>
       </div>

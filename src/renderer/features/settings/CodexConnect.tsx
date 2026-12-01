@@ -19,7 +19,7 @@ type PendingSubscriptionAction = 'local' | 'browser';
  * placement as a dedicated second step only for subscription methods.
  */
 export function CodexConnect(props: { onClose: () => void; onApi: () => void }) {
-  const { i18nT } = usePreferences();
+  const { t } = usePreferences();
   const local = createHostQuery<LocalCodexInfo>('models.localCodex');
   const action = createHostAction();
   const runtime = createRuntimePreparation('codex');
@@ -64,20 +64,16 @@ export function CodexConnect(props: { onClose: () => void; onApi: () => void }) 
           retry = setTimeout(() => checkLogin(id, attempt, remaining - 1), 2_000);
         } else {
           setWaiting(undefined);
-          setStatus(
-            i18nT('desktop.settingsModels.signInHasNotFinished2'),
-          );
+          setStatus(t('desktop.settingsModels.signInHasNotFinished2'));
         }
       })
       .catch((error) => {
         if (generation !== attempt) return;
         setWaiting(undefined);
         if (error instanceof HostFailure && error.code === 'MODEL_AUTH_FAILED') {
-          setStatus(
-            i18nT('desktop.settingsModels.browserSignInDidNot'),
-          );
+          setStatus(t('desktop.settingsModels.browserSignInDidNot'));
         } else {
-          setStatus(i18nT('desktop.settingsModels.couldNotVerifyTheSigned'));
+          setStatus(t('desktop.settingsModels.couldNotVerifyTheSigned'));
         }
       });
   }
@@ -140,25 +136,23 @@ export function CodexConnect(props: { onClose: () => void; onApi: () => void }) 
           {(url) => (
             <div class="provider-login-panel" role="status">
               <div class="provider-login-head">
-                <strong>{i18nT('desktop.settingsModels.waitingForBrowserSignIn')}</strong>
-                <span class="status-chip picked">{i18nT('desktop.flows.inProgress')}</span>
+                <strong>{t('desktop.settingsModels.waitingForBrowserSignIn')}</strong>
+                <span class="status-chip picked">{t('desktop.flows.inProgress')}</span>
               </div>
-              <p class="muted">
-                {i18nT('desktop.settingsModels.openedTheOfficialOpenaiSign')}
-              </p>
+              <p class="muted">{t('desktop.settingsModels.openedTheOfficialOpenaiSign')}</p>
               <div class="actions">
                 <Action
                   primary
                   disabled={action.pending()}
                   onClick={() => void action.execute(() => invoke('links.open', { url: url() }))}
                 >
-                  {i18nT('desktop.settingsModels.reopenSignInPage')}
+                  {t('desktop.settingsModels.reopenSignInPage')}
                 </Action>
                 <Action disabled={action.pending()} onClick={signIn}>
-                  {i18nT('desktop.settingsModels.startANewSignIn')}
+                  {t('desktop.settingsModels.startANewSignIn')}
                 </Action>
                 <Action disabled={action.pending()} onClick={cancelSignIn}>
-                  {i18nT('common.action.cancel')}
+                  {t('common.action.cancel')}
                 </Action>
               </div>
             </div>
@@ -174,8 +168,8 @@ export function CodexConnect(props: { onClose: () => void; onApi: () => void }) 
               pending={action.pending() || runtime.pending()}
               confirmLabel={
                 kind() === 'local'
-                  ? i18nT('desktop.settingsModels.connectLocalAccount')
-                  : i18nT('desktop.settingsModels.continueToBrowserSignIn')
+                  ? t('desktop.settingsModels.connectLocalAccount')
+                  : t('desktop.settingsModels.continueToBrowserSignIn')
               }
               onBack={() => {
                 setPendingAction(undefined);
@@ -199,15 +193,15 @@ export function CodexConnect(props: { onClose: () => void; onApi: () => void }) 
               </span>
               <span class="connect-option-copy">
                 <strong>
-                  {i18nT('desktop.settingsModels.reuseLocalCodexAccount')}
+                  {t('desktop.settingsModels.reuseLocalCodexAccount')}
                   <Show when={localReady()}>
-                    <span class="status-chip picked">{i18nT('desktop.settingsModels.detected')}</span>
+                    <span class="status-chip picked">{t('desktop.settingsModels.detected')}</span>
                   </Show>
                 </strong>
                 <span class="muted">
                   {localReady()
-                    ? i18nT('desktop.settingsModels.useTheChatgptSubscriptionAlready')
-                    : i18nT('desktop.settingsModels.noLocalCodexSignIn')}
+                    ? t('desktop.settingsModels.useTheChatgptSubscriptionAlready')
+                    : t('desktop.settingsModels.noLocalCodexSignIn')}
                 </span>
               </span>
               <Icon name="next" />
@@ -225,12 +219,10 @@ export function CodexConnect(props: { onClose: () => void; onApi: () => void }) 
               <span class="connect-option-copy">
                 <strong>
                   {hasPeers()
-                    ? i18nT('desktop.settingsModels.signInWithAnotherChatgpt')
-                    : i18nT('desktop.settingsModels.signInWithChatgptSubscription')}
+                    ? t('desktop.settingsModels.signInWithAnotherChatgpt')
+                    : t('desktop.settingsModels.signInWithChatgptSubscription')}
                 </strong>
-                <span class="muted">
-                  {i18nT('desktop.settingsModels.useYourChatgptPlusPro')}
-                </span>
+                <span class="muted">{t('desktop.settingsModels.useYourChatgptPlusPro')}</span>
               </span>
               <Icon name="next" />
             </button>
@@ -240,10 +232,8 @@ export function CodexConnect(props: { onClose: () => void; onApi: () => void }) 
                 <Icon name="key" />
               </span>
               <span class="connect-option-copy">
-                <strong>{i18nT('desktop.settingsModels.useAnOpenaiApiKey')}</strong>
-                <span class="muted">
-                  {i18nT('desktop.settingsModels.connectWithAnOpenaiPlatform')}
-                </span>
+                <strong>{t('desktop.settingsModels.useAnOpenaiApiKey')}</strong>
+                <span class="muted">{t('desktop.settingsModels.connectWithAnOpenaiPlatform')}</span>
               </span>
               <Icon name="next" />
             </button>

@@ -24,7 +24,7 @@ export function TurnDiffModal(props: {
   initialFile?: string;
   onClose: () => void;
 }) {
-  const { i18nT } = usePreferences();
+  const { t } = usePreferences();
   const detail = createHostQuery<TurnChangeSetDetail>('turnChanges.get', () =>
     props.flowId
       ? { flowId: props.flowId, changeSetId: props.changeSet.id }
@@ -107,7 +107,7 @@ export function TurnDiffModal(props: {
   }
 
   return (
-    <Modal title={i18nT('desktop.execution.workspaceFileDiff')} class="modal-wide" onClose={props.onClose}>
+    <Modal title={t('desktop.execution.workspaceFileDiff')} class="modal-wide" onClose={props.onClose}>
       <div class="turn-diff-modal">
         <Loading active={detail.loading()} />
         <ErrorNotice error={detail.error() ?? revertError()} onRetry={detail.refresh} />
@@ -115,7 +115,7 @@ export function TurnDiffModal(props: {
           {(data) => (
             <>
               <Show when={data().diffs.length > 1}>
-                <div class="turn-diff-tabs" role="tablist" aria-label={i18nT('desktop.execution.changedFiles')}>
+                <div class="turn-diff-tabs" role="tablist" aria-label={t('desktop.execution.changedFiles')}>
                   <For each={data().diffs}>
                     {(file) => (
                       <button
@@ -154,7 +154,7 @@ export function TurnDiffModal(props: {
                       when={file().hunks.length > 0}
                       fallback={
                         <pre class="turn-diff-raw">
-                          <code>{file().unifiedDiff || i18nT('desktop.execution.noTextDiffAvailable')}</code>
+                          <code>{file().unifiedDiff || t('desktop.execution.noTextDiffAvailable')}</code>
                         </pre>
                       }
                     >
@@ -191,8 +191,8 @@ export function TurnDiffModal(props: {
                                         onClick={() => void handleRevertHunk(file().path, row.hunkIndex)}
                                       >
                                         {revertingKey() === key()
-                                          ? i18nT('desktop.execution.reverting')
-                                          : i18nT('desktop.execution.revertHunk')}
+                                          ? t('desktop.execution.reverting')
+                                          : t('desktop.execution.revertHunk')}
                                       </button>
                                     </RemoteLockBox>
                                   </Show>

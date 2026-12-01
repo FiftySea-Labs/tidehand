@@ -12,25 +12,27 @@ export function BotCatalog(props: { bots: readonly ExampleBot[]; onNew: () => vo
   return (
     <section class="page">
       <PageHead
-        title={t('bots')}
+        title={t('desktop.base.bots')}
         actions={
           <Action primary icon="plus" onClick={props.onNew}>
-            {t('newBot')}
+            {t('desktop.base.newBot')}
           </Action>
         }
       />
       <ChoiceGroup
-        label={t('bots')}
+        label={t('desktop.base.bots')}
         items={[
-          { value: 'active', label: t('active') },
-          { value: 'archived', label: t('archived') },
+          { value: 'active', label: t('desktop.base.active') },
+          { value: 'archived', label: t('desktop.base.archived') },
         ]}
         value={view()}
         onChange={setView}
       />
       <Show
         when={view() === 'active' && props.bots.length}
-        fallback={<Empty icon="chat" label={t(view() === 'archived' ? 'noArchivedBots' : 'noBots')} />}
+        fallback={
+          <Empty icon="chat" label={t(view() === 'archived' ? 'desktop.base.noArchivedBots' : 'desktop.base.noBots')} />
+        }
       >
         <div class="entry-list">
           <For each={props.bots}>

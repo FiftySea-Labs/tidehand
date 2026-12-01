@@ -89,7 +89,7 @@ export function ModelPicker(props: {
   autoOpen?: boolean;
   onChange: (selection?: ModelSelection) => void;
 }) {
-  const { t, i18nT } = usePreferences();
+  const { t } = usePreferences();
   const catalog = createHostQuery<ModelDirectory>('models.list');
   const [open, setOpen] = createSignal(props.autoOpen === true);
   const [browsed, setBrowsed] = createSignal<string>();
@@ -133,9 +133,9 @@ export function ModelPicker(props: {
       return {
         selection: { kind: 'modelRoute', routeId: route.id },
         label: route.name,
-        subtitle: `${route.candidates.length} ${i18nT('desktop.settingsModels.sources')}`,
+        subtitle: `${route.candidates.length} ${t('desktop.settingsModels.sources')}`,
         models: list,
-        sourceName: t('routes'),
+        sourceName: t('desktop.base.routes'),
       };
     }
     const list = members(directory, route, sel.modelKey).filter(compatible);
@@ -220,15 +220,20 @@ export function ModelPicker(props: {
           route.kind === 'modelRoute' && route.enabled && !route.removed && members(directory, route).some(compatible),
       )
     ) {
-      values.unshift({ key: routingKey, name: t('routes'), count: 0, kind: 'routes' });
+      values.unshift({ key: routingKey, name: t('desktop.base.routes'), count: 0, kind: 'routes' });
     }
     if (recentChoices().length > 0) {
-      values.unshift({ key: recentKey, name: i18nT('desktop.settingsModels.recent'), count: recentChoices().length, kind: 'recent' });
+      values.unshift({
+        key: recentKey,
+        name: t('desktop.settingsModels.recent'),
+        count: recentChoices().length,
+        kind: 'recent',
+      });
     }
     if (favoriteChoices().length > 0) {
       values.unshift({
         key: favoritesKey,
-        name: i18nT('desktop.settingsModels.favorites'),
+        name: t('desktop.settingsModels.favorites'),
         count: favoriteChoices().length,
         kind: 'favorites',
       });
@@ -260,9 +265,9 @@ export function ModelPicker(props: {
         .map((route) => ({
           selection: { kind: 'modelRoute', routeId: route.id },
           label: route.name,
-          subtitle: `${route.candidates.length} ${i18nT('desktop.settingsModels.sources')}`,
+          subtitle: `${route.candidates.length} ${t('desktop.settingsModels.sources')}`,
           models: members(directory, route).filter(compatible),
-          sourceName: t('routes'),
+          sourceName: t('desktop.base.routes'),
         }));
     }
     if (key.startsWith('provider:')) {
@@ -437,8 +442,8 @@ export function ModelPicker(props: {
               <Icon name="search" />
               <input
                 type="search"
-                aria-label={i18nT('desktop.settingsModels.searchModels')}
-                placeholder={i18nT('desktop.settingsModels.searchModelsAcrossAllSources')}
+                aria-label={t('desktop.settingsModels.searchModels')}
+                placeholder={t('desktop.settingsModels.searchModelsAcrossAllSources')}
                 value={search()}
                 onInput={(event) => setSearch(event.currentTarget.value)}
               />
@@ -447,7 +452,7 @@ export function ModelPicker(props: {
 
           <div class="model-picker-body">
             <div class="model-picker-rail">
-              <div class="model-picker-sources" role="group" aria-label={i18nT('desktop.settingsModels.sources2')}>
+              <div class="model-picker-sources" role="group" aria-label={t('desktop.settingsModels.sources2')}>
                 <For each={sources()}>
                   {(item) => (
                     <button
@@ -479,7 +484,7 @@ export function ModelPicker(props: {
                       <Show when={item.count > 0}>
                         <span
                           class="model-source-badge"
-                          title={item.kind === 'provider' ? i18nT('desktop.settingsModels.routingSources') : undefined}
+                          title={item.kind === 'provider' ? t('desktop.settingsModels.routingSources') : undefined}
                         >
                           <Show when={item.kind === 'provider'}>
                             <Icon name="layers" />
@@ -503,7 +508,7 @@ export function ModelPicker(props: {
                       if (!sources().some((item) => item.key === source())) setBrowsed(sources()[0]?.key);
                     }}
                   >
-                    {i18nT('desktop.settingsModels.specifySource')}
+                    {t('desktop.settingsModels.specifySource')}
                   </button>
                 </Show>
                 <button
@@ -512,13 +517,13 @@ export function ModelPicker(props: {
                   aria-pressed={hidden() ? 'true' : 'false'}
                   onClick={() => setHidden(!hidden())}
                 >
-                  {i18nT('desktop.settingsModels.hiddenModels')}
+                  {t('desktop.settingsModels.hiddenModels')}
                 </button>
               </div>
             </div>
 
-            <ul class="model-picker-options" aria-label={t('model')}>
-              <For each={visibleChoices()} fallback={<li class="muted picker-empty">{t('noModel')}</li>}>
+            <ul class="model-picker-options" aria-label={t('desktop.base.model')}>
+              <For each={visibleChoices()} fallback={<li class="muted picker-empty">{t('desktop.base.noModel')}</li>}>
                 {(choice) => {
                   const q = quota(choice);
                   const selected = isSelected(choice);
@@ -545,7 +550,7 @@ export function ModelPicker(props: {
                           <Show when={q !== undefined}>
                             <small
                               class={q! <= 15 ? 'quota-low' : 'muted'}
-                              title={i18nT('desktop.settingsModels.remainingQuotaOnTheFirst')}
+                              title={t('desktop.settingsModels.remainingQuotaOnTheFirst')}
                             >
                               {q}%
                             </small>
@@ -560,8 +565,8 @@ export function ModelPicker(props: {
                         class={['picker-star-btn', { 'is-starred': starred(), 'row-secondary': !starred() }]}
                         aria-label={
                           starred()
-                            ? i18nT('desktop.settingsModels.removeFromFavorites') + ' · ' + choice.label
-                            : i18nT('desktop.settingsModels.addToFavorites') + ' · ' + choice.label
+                            ? t('desktop.settingsModels.removeFromFavorites') + ' · ' + choice.label
+                            : t('desktop.settingsModels.addToFavorites') + ' · ' + choice.label
                         }
                         aria-pressed={starred() ? 'true' : 'false'}
                         onClick={(event) => toggleFavorite(event, choice)}
@@ -598,12 +603,12 @@ export function ModelPicker(props: {
 
       <Show when={props.selection && efforts().length > 0}>
         <div class="field">
-          <span>{i18nT('desktop.settingsModels.reasoningEffort')}</span>
+          <span>{t('desktop.settingsModels.reasoningEffort')}</span>
           <ChoiceGroup
-            label={i18nT('desktop.settingsModels.reasoningEffort')}
+            label={t('desktop.settingsModels.reasoningEffort')}
             value={props.selection?.effort ?? ''}
             items={[
-              { value: '', label: i18nT('desktop.settingsModels.modelDefault') },
+              { value: '', label: t('desktop.settingsModels.modelDefault') },
               ...efforts().map((value) => ({ value, label: value })),
             ]}
             onChange={(effort) => {

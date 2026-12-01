@@ -10,7 +10,7 @@ import type { ModelChoice } from './model-types';
  * default reasoning effort, context/output limits, pricing, and verification tests.
  */
 export function ModelDetailModal(props: { model: ModelChoice; connectionEnabled: boolean; onClose: () => void }) {
-  const { t, i18nT } = usePreferences();
+  const { t } = usePreferences();
   const [name, setName] = createSignal(props.model.name);
   const [shownInPicker, setShownInPicker] = createSignal(!props.model.hidden);
   const [enabledToRun, setEnabledToRun] = createSignal(!props.model.disabled);
@@ -53,7 +53,8 @@ export function ModelDetailModal(props: { model: ModelChoice; connectionEnabled:
 
   const identity = () => ({ connectionId: props.model.connectionId, modelId: props.model.id });
 
-  const checkLabel = (passed?: boolean) => (passed ? i18nT('desktop.settingsModels.verified') : i18nT('desktop.settingsModels.notYetVerified'));
+  const checkLabel = (passed?: boolean) =>
+    passed ? t('desktop.settingsModels.verified') : t('desktop.settingsModels.notYetVerified');
 
   function runTest(verifyTools: boolean) {
     setTestStatus('');
@@ -61,13 +62,13 @@ export function ModelDetailModal(props: { model: ModelChoice; connectionEnabled:
       () => invoke('models.test', { ...identity(), ...(verifyTools ? { verifyTools: true } : {}) }),
       () =>
         setTestStatus(
-          verifyTools ? i18nT('desktop.settingsModels.toolTestPassed') : i18nT('desktop.settingsModels.inferenceTestPassed'),
+          verifyTools ? t('desktop.settingsModels.toolTestPassed') : t('desktop.settingsModels.inferenceTestPassed'),
         ),
     );
   }
 
   return (
-    <Modal title={i18nT('desktop.settingsModels.modelDetails')} onClose={props.onClose} class="model-detail-modal">
+    <Modal title={t('desktop.settingsModels.modelDetails')} onClose={props.onClose} class="model-detail-modal">
       <LiveForm
         disabled={!name().trim() || !validInt(contextWindow()) || !validInt(maxOutput()) || !pricePairValid()}
         onSubmit={async () => {
@@ -121,22 +122,22 @@ export function ModelDetailModal(props: { model: ModelChoice; connectionEnabled:
         onSuccess={props.onClose}
       >
         <div class="model-detail-id">
-          <span class="muted">{t('modelId')}</span>
+          <span class="muted">{t('desktop.base.modelId')}</span>
           <code>{props.model.id}</code>
         </div>
 
         <div class="model-detail-grid">
           <section class="model-detail-col">
-            <Field label={t('name')} required value={name()} onInput={setName} />
+            <Field label={t('desktop.base.name')} required value={name()} onInput={setName} />
             <div class="field-grid">
               <Field
-                label={i18nT('desktop.settingsModels.contextWindow')}
+                label={t('desktop.settingsModels.contextWindow')}
                 value={contextWindow()}
                 placeholder="128000"
                 onInput={setContextWindow}
               />
               <Field
-                label={i18nT('desktop.settingsModels.maximumOutput')}
+                label={t('desktop.settingsModels.maximumOutput')}
                 value={maxOutput()}
                 placeholder="16384"
                 onInput={setMaxOutput}
@@ -144,12 +145,12 @@ export function ModelDetailModal(props: { model: ModelChoice; connectionEnabled:
             </div>
             <Show when={props.model.efforts?.length}>
               <div class="field">
-                <span>{i18nT('desktop.settingsModels.defaultReasoningEffort')}</span>
+                <span>{t('desktop.settingsModels.defaultReasoningEffort')}</span>
                 <ChoiceGroup
-                  label={i18nT('desktop.settingsModels.defaultReasoningEffort')}
+                  label={t('desktop.settingsModels.defaultReasoningEffort')}
                   value={effort()}
                   items={[
-                    { value: '', label: i18nT('common.state.default') },
+                    { value: '', label: t('common.state.default') },
                     ...(props.model.efforts ?? []).map((value) => ({ value, label: value })),
                   ]}
                   onChange={setEffort}
@@ -158,45 +159,53 @@ export function ModelDetailModal(props: { model: ModelChoice; connectionEnabled:
             </Show>
             <div class="model-detail-switches">
               <SwitchField
-                label={i18nT('desktop.settingsModels.showInModelPicker')}
+                label={t('desktop.settingsModels.showInModelPicker')}
                 checked={shownInPicker()}
                 onChange={setShownInPicker}
               />
               <SwitchField
-                label={i18nT('desktop.settingsModels.allowThisModelToRun')}
+                label={t('desktop.settingsModels.allowThisModelToRun')}
                 checked={enabledToRun()}
                 onChange={setEnabledToRun}
               />
-              <SwitchField label={i18nT('desktop.settingsModels.acceptsImages')} checked={images()} onChange={setImages} />
+              <SwitchField label={t('desktop.settingsModels.acceptsImages')} checked={images()} onChange={setImages} />
             </div>
           </section>
 
           <section class="model-detail-col">
             <div class="model-detail-group">
-              <h3>{i18nT('desktop.settingsModels.modelPrices')}</h3>
-              <p class="muted model-detail-hint">
-                {i18nT('desktop.settingsModels.perMillionTokensUsedFor')}
-              </p>
+              <h3>{t('desktop.settingsModels.modelPrices')}</h3>
+              <p class="muted model-detail-hint">{t('desktop.settingsModels.perMillionTokensUsedFor')}</p>
               <div class="field-grid">
-                <Field label={i18nT('desktop.settingsModels.input')} value={inputPrice()} placeholder="0.00" onInput={setInputPrice} />
-                <Field label={i18nT('desktop.settingsModels.output')} value={outputPrice()} placeholder="0.00" onInput={setOutputPrice} />
                 <Field
-                  label={i18nT('desktop.settingsModels.cacheRead')}
+                  label={t('desktop.settingsModels.input')}
+                  value={inputPrice()}
+                  placeholder="0.00"
+                  onInput={setInputPrice}
+                />
+                <Field
+                  label={t('desktop.settingsModels.output')}
+                  value={outputPrice()}
+                  placeholder="0.00"
+                  onInput={setOutputPrice}
+                />
+                <Field
+                  label={t('desktop.settingsModels.cacheRead')}
                   value={cacheReadPrice()}
-                  placeholder={i18nT('domain.appearance.auto')}
+                  placeholder={t('domain.appearance.auto')}
                   onInput={setCacheReadPrice}
                 />
                 <Field
-                  label={i18nT('desktop.settingsModels.cacheWrite')}
+                  label={t('desktop.settingsModels.cacheWrite')}
                   value={cacheWritePrice()}
-                  placeholder={i18nT('domain.appearance.auto')}
+                  placeholder={t('domain.appearance.auto')}
                   onInput={setCacheWritePrice}
                 />
               </div>
               <div class="field">
-                <span>{i18nT('desktop.settingsModels.currency')}</span>
+                <span>{t('desktop.settingsModels.currency')}</span>
                 <ChoiceGroup
-                  label={i18nT('desktop.settingsModels.currency')}
+                  label={t('desktop.settingsModels.currency')}
                   value={currency()}
                   items={[
                     { value: 'USD', label: 'USD ($)' },
@@ -208,28 +217,28 @@ export function ModelDetailModal(props: { model: ModelChoice; connectionEnabled:
             </div>
 
             <div class="model-detail-group">
-              <h3>{i18nT('desktop.settingsModels.verification')}</h3>
+              <h3>{t('desktop.settingsModels.verification')}</h3>
               <div class="model-verify-rows">
                 <div class="model-verify-row">
                   <div>
-                    <strong>{i18nT('desktop.settingsModels.inference')}</strong>
+                    <strong>{t('desktop.settingsModels.inference')}</strong>
                     <span class={props.model.verified ? 'status-chip passed' : 'status-chip'}>
                       {checkLabel(props.model.verified)}
                     </span>
                   </div>
                   <Action disabled={testAction.pending() || !props.connectionEnabled} onClick={() => runTest(false)}>
-                    {i18nT('desktop.settingsModels.testInference')}
+                    {t('desktop.settingsModels.testInference')}
                   </Action>
                 </div>
                 <div class="model-verify-row">
                   <div>
-                    <strong>{i18nT('desktop.settingsModels.tools')}</strong>
+                    <strong>{t('desktop.settingsModels.tools')}</strong>
                     <span class={props.model.tools ? 'status-chip passed' : 'status-chip'}>
                       {checkLabel(props.model.tools)}
                     </span>
                   </div>
                   <Action disabled={testAction.pending() || !props.connectionEnabled} onClick={() => runTest(true)}>
-                    {i18nT('desktop.settingsModels.testTools')}
+                    {t('desktop.settingsModels.testTools')}
                   </Action>
                 </div>
               </div>
@@ -244,7 +253,7 @@ export function ModelDetailModal(props: { model: ModelChoice; connectionEnabled:
             <div class="model-detail-reset">
               <CommandButton
                 action="models.editModel"
-                label={i18nT('desktop.settingsModels.restoreCatalogueValues')}
+                label={t('desktop.settingsModels.restoreCatalogueValues')}
                 input={() => ({ ...identity(), reset: true })}
                 onSuccess={props.onClose}
               />

@@ -27,7 +27,7 @@ function formatMb(bytes: number): string {
  * - Local Offline (`sherpa-onnx` + `SenseVoiceSmall-int8` downloaded on demand into userData; 0 MB DMG bloat)
  */
 export function DictationSettings() {
-  const { i18nT } = usePreferences();
+  const { t } = usePreferences();
   const { t: ti } = useI18n();
   const state = createHostQuery<DictationStateSnapshot>('dictation.getState', () => ({}), true);
   const saveAction = createHostAction();
@@ -83,7 +83,7 @@ export function DictationSettings() {
       () => {
         setCustomApiKey('');
         state.refresh();
-        flashSaved(i18nT('desktop.settingsGeneral.voiceSettingsSaved'));
+        flashSaved(t('desktop.settingsGeneral.voiceSettingsSaved'));
       },
     );
   }
@@ -93,7 +93,7 @@ export function DictationSettings() {
       () => invoke('dictation.saveConfig', { customApiKey: '' }),
       () => {
         state.refresh();
-        flashSaved(i18nT('desktop.settingsGeneral.customApiKeyRemoved'));
+        flashSaved(t('desktop.settingsGeneral.customApiKeyRemoved'));
       },
     );
   }
@@ -104,7 +104,7 @@ export function DictationSettings() {
       () => invoke('dictation.installLocal', { modelId }),
       () => {
         state.refresh();
-        flashSaved(i18nT('desktop.settingsGeneral.offlineSpeechModelReady'));
+        flashSaved(t('desktop.settingsGeneral.offlineSpeechModelReady'));
       },
     );
   }
@@ -114,7 +114,7 @@ export function DictationSettings() {
       .then(() => {
         installAction.clearError();
         state.refresh();
-        flashSaved(i18nT('desktop.settingsGeneral.downloadCancelled'));
+        flashSaved(t('desktop.settingsGeneral.downloadCancelled'));
       })
       .catch(() => {});
   }
@@ -125,7 +125,7 @@ export function DictationSettings() {
       () => invoke('dictation.removeLocal', modelId ? { modelId } : {}),
       () => {
         state.refresh();
-        flashSaved(i18nT('desktop.settingsGeneral.removedLocalSpeechFiles'));
+        flashSaved(t('desktop.settingsGeneral.removedLocalSpeechFiles'));
       },
     );
   }
@@ -133,13 +133,13 @@ export function DictationSettings() {
   function stageLabel(stage: DictationDownloadStage): string {
     switch (stage) {
       case 'runtime':
-        return i18nT('desktop.settingsGeneral.downloadingOfflineRuntime');
+        return t('desktop.settingsGeneral.downloadingOfflineRuntime');
       case 'extracting':
-        return i18nT('desktop.settingsGeneral.unpackingOfflineRuntime');
+        return t('desktop.settingsGeneral.unpackingOfflineRuntime');
       case 'model':
-        return i18nT('desktop.settingsGeneral.downloadingSpeechModel');
+        return t('desktop.settingsGeneral.downloadingSpeechModel');
       case 'verifying':
-        return i18nT('desktop.settingsGeneral.verifyingIntegrity');
+        return t('desktop.settingsGeneral.verifyingIntegrity');
     }
   }
 
@@ -170,7 +170,7 @@ export function DictationSettings() {
   return (
     <div class="dictation-settings">
       <header class="settings-section-head">
-        <h2>{i18nT('desktop.settingsGeneral.voiceInput')}</h2>
+        <h2>{t('desktop.settingsGeneral.voiceInput')}</h2>
         <Show when={savedNotice()}>{(msg) => <span class="dictation-saved-pill">{msg()}</span>}</Show>
       </header>
 
@@ -185,26 +185,26 @@ export function DictationSettings() {
           return (
             <div class="settings-rows dictation-stack">
               <div class="setting-row">
-                <span>{i18nT('desktop.settingsGeneral.recognitionEngine')}</span>
+                <span>{t('desktop.settingsGeneral.recognitionEngine')}</span>
                 <ChoiceGroup<DictationMode>
-                  label={i18nT('desktop.settingsGeneral.recognitionEngine')}
+                  label={t('desktop.settingsGeneral.recognitionEngine')}
                   value={cfg().mode}
                   items={[
-                    { value: 'cloud', label: i18nT('desktop.settingsGeneral.cloudApi') },
-                    { value: 'local', label: i18nT('desktop.settingsGeneral.localOffline') },
+                    { value: 'cloud', label: t('desktop.settingsGeneral.cloudApi') },
+                    { value: 'local', label: t('desktop.settingsGeneral.localOffline') },
                   ]}
                   onChange={(mode) => updateConfig({ mode })}
                 />
               </div>
 
               <div class="setting-row">
-                <span>{i18nT('desktop.settingsGeneral.language')}</span>
+                <span>{t('desktop.settingsGeneral.language')}</span>
                 <ChoiceGroup<DictationLanguage>
-                  label={i18nT('desktop.settingsGeneral.language')}
+                  label={t('desktop.settingsGeneral.language')}
                   value={cfg().language}
                   items={[
-                    { value: 'auto', label: i18nT('desktop.settingsGeneral.autoZhEn') },
-                    { value: 'zh', label: i18nT('desktop.settingsGeneral.chinese') },
+                    { value: 'auto', label: t('desktop.settingsGeneral.autoZhEn') },
+                    { value: 'zh', label: t('desktop.settingsGeneral.chinese') },
                     { value: 'en', label: 'English' },
                   ]}
                   onChange={(language) => updateConfig({ language })}
@@ -213,16 +213,14 @@ export function DictationSettings() {
 
               <div class="setting-row">
                 <div class="dictation-row-copy">
-                  <span>{i18nT('desktop.settingsGeneral.cleanUpPunctuationFillerWords')}</span>
-                  <small class="muted">
-                    {i18nT('desktop.settingsGeneral.optionalPostPassUsingYour')}
-                  </small>
+                  <span>{t('desktop.settingsGeneral.cleanUpPunctuationFillerWords')}</span>
+                  <small class="muted">{t('desktop.settingsGeneral.optionalPostPassUsingYour')}</small>
                 </div>
                 <button
                   type="button"
                   class="toggle"
                   role="switch"
-                  aria-label={i18nT('desktop.settingsGeneral.cleanUpPunctuationFillerWords')}
+                  aria-label={t('desktop.settingsGeneral.cleanUpPunctuationFillerWords')}
                   aria-checked={cfg().polishEnabled ? 'true' : 'false'}
                   onClick={() => updateConfig({ polishEnabled: !cfg().polishEnabled })}
                 />
@@ -230,38 +228,38 @@ export function DictationSettings() {
 
               <div class="setting-row">
                 <div class="dictation-row-copy">
-                  <span>{i18nT('desktop.settingsGeneral.customHotwords')}</span>
-                  <small class="muted">
-                    {i18nT('desktop.settingsGeneral.commaSeparatedTermsNamesOr')}
-                  </small>
+                  <span>{t('desktop.settingsGeneral.customHotwords')}</span>
+                  <small class="muted">{t('desktop.settingsGeneral.commaSeparatedTermsNamesOr')}</small>
                 </div>
                 <div class="live-actions setting-inline-control">
                   <input
                     type="text"
                     class="setting-input"
                     value={hotwordsText()}
-                    placeholder={i18nT('desktop.settingsGeneral.tidehandCodexMcp')}
-                    aria-label={i18nT('desktop.settingsGeneral.customHotwords')}
+                    placeholder={t('desktop.settingsGeneral.tidehandCodexMcp')}
+                    aria-label={t('desktop.settingsGeneral.customHotwords')}
                     onInput={(e) => setHotwordsText(e.currentTarget.value)}
                   />
                   <Action
                     disabled={saveAction.pending()}
-                    onClick={() => updateConfig({ hotwords: hotwordsText() }, i18nT('desktop.settingsGeneral.hotwordsSaved'))}
+                    onClick={() =>
+                      updateConfig({ hotwords: hotwordsText() }, t('desktop.settingsGeneral.hotwordsSaved'))
+                    }
                   >
-                    {i18nT('common.action.save')}
+                    {t('common.action.save')}
                   </Action>
                 </div>
               </div>
 
               <div class="setting-row">
                 <div class="dictation-row-copy">
-                  <span>{i18nT('desktop.settingsGeneral.microphoneAccess')}</span>
+                  <span>{t('desktop.settingsGeneral.microphoneAccess')}</span>
                   <small class="muted">
                     {data().micPermission === 'granted'
-                      ? i18nT('desktop.settingsGeneral.grantedOnThisMac')
+                      ? t('desktop.settingsGeneral.grantedOnThisMac')
                       : data().micPermission === 'denied'
-                        ? i18nT('desktop.settingsGeneral.deniedInMacosPrivacySettings')
-                        : i18nT('desktop.settingsGeneral.willRequestPermissionWhenYou')}
+                        ? t('desktop.settingsGeneral.deniedInMacosPrivacySettings')
+                        : t('desktop.settingsGeneral.willRequestPermissionWhenYou')}
                   </small>
                 </div>
                 <div class="dictation-row-actions">
@@ -275,26 +273,26 @@ export function DictationSettings() {
                         )
                       }
                     >
-                      {i18nT('desktop.settingsGeneral.requestAccess')}
+                      {t('desktop.settingsGeneral.requestAccess')}
                     </Action>
                   </Show>
                   <Action onClick={() => void invoke('apps.openMacPrivacy', { area: 'microphone' }).catch(() => {})}>
-                    {i18nT('desktop.settingsGeneral.systemSettings')}
+                    {t('desktop.settingsGeneral.systemSettings')}
                   </Action>
                 </div>
               </div>
 
               <Show when={cfg().mode === 'cloud'}>
                 <div class="dictation-panel">
-                  <h3>{i18nT('desktop.settingsGeneral.openaiCompatibleTranscriptionApi')}</h3>
+                  <h3>{t('desktop.settingsGeneral.openaiCompatibleTranscriptionApi')}</h3>
                   <div class="setting-row">
-                    <span>{i18nT('desktop.settingsGeneral.credentialsSource')}</span>
+                    <span>{t('desktop.settingsGeneral.credentialsSource')}</span>
                     <ChoiceGroup<DictationCloudSource>
-                      label={i18nT('desktop.settingsGeneral.credentialsSource')}
+                      label={t('desktop.settingsGeneral.credentialsSource')}
                       value={cfg().cloudSource}
                       items={[
-                        { value: 'reuse_provider', label: i18nT('desktop.settingsGeneral.reuseProvider') },
-                        { value: 'custom', label: i18nT('desktop.settingsGeneral.customEndpoint') },
+                        { value: 'reuse_provider', label: t('desktop.settingsGeneral.reuseProvider') },
+                        { value: 'custom', label: t('desktop.settingsGeneral.customEndpoint') },
                       ]}
                       onChange={(cloudSource) => updateConfig({ cloudSource })}
                     />
@@ -305,19 +303,19 @@ export function DictationSettings() {
                       when={data().reusableConnections.length > 0}
                       fallback={
                         <p class="muted dictation-note">
-                          {i18nT('desktop.settingsGeneral.noOpenaiCompatibleProviderFound')}
+                          {t('desktop.settingsGeneral.noOpenaiCompatibleProviderFound')}
                           <a class="text-link" href={href('settings/models')}>
-                            {i18nT('desktop.settingsGeneral.addOneInModelsProviders')}
+                            {t('desktop.settingsGeneral.addOneInModelsProviders')}
                           </a>
-                          {i18nT('desktop.settingsGeneral.orSwitchToCustomEndpoint')}
+                          {t('desktop.settingsGeneral.orSwitchToCustomEndpoint')}
                         </p>
                       }
                     >
                       <div class="setting-row">
-                        <span>{i18nT('desktop.settingsGeneral.providerConnection')}</span>
+                        <span>{t('desktop.settingsGeneral.providerConnection')}</span>
                         <select
                           class="dictation-select"
-                          aria-label={i18nT('desktop.settingsGeneral.providerConnection')}
+                          aria-label={t('desktop.settingsGeneral.providerConnection')}
                           value={cfg().cloudConnectionId ?? ''}
                           onChange={(e) => updateConfig({ cloudConnectionId: e.currentTarget.value })}
                         >
@@ -336,7 +334,7 @@ export function DictationSettings() {
                   <form class="dictation-form" onSubmit={saveCloudFields}>
                     <Show when={cfg().cloudSource === 'custom'}>
                       <label class="field">
-                        <span>{i18nT('desktop.settingsGeneral.baseUrl')}</span>
+                        <span>{t('desktop.settingsGeneral.baseUrl')}</span>
                         <input
                           type="url"
                           placeholder="https://api.openai.com/v1"
@@ -345,26 +343,24 @@ export function DictationSettings() {
                         />
                       </label>
                       <label class="field">
-                        <span>{i18nT('desktop.settingsGeneral.apiKeyStoredInMacos')}</span>
+                        <span>{t('desktop.settingsGeneral.apiKeyStoredInMacos')}</span>
                         <div class="dictation-key-row">
                           <input
                             type="password"
                             placeholder={
-                              cfg().hasCustomApiKey
-                                ? i18nT('desktop.settingsGeneral.savedInKeychainEnterTo')
-                                : 'sk-…'
+                              cfg().hasCustomApiKey ? t('desktop.settingsGeneral.savedInKeychainEnterTo') : 'sk-…'
                             }
                             value={customApiKey()}
                             onInput={(e) => setCustomApiKey(e.currentTarget.value)}
                           />
                           <Show when={cfg().hasCustomApiKey}>
-                            <Action onClick={clearCustomKey}>{i18nT('desktop.settingsGeneral.clearKey')}</Action>
+                            <Action onClick={clearCustomKey}>{t('desktop.settingsGeneral.clearKey')}</Action>
                           </Show>
                         </div>
                       </label>
                     </Show>
                     <label class="field">
-                      <span>{i18nT('desktop.settingsGeneral.transcriptionModel')}</span>
+                      <span>{t('desktop.settingsGeneral.transcriptionModel')}</span>
                       <input
                         type="text"
                         placeholder="gpt-4o-mini-transcribe / whisper-large-v3-turbo"
@@ -374,7 +370,7 @@ export function DictationSettings() {
                     </label>
                     <div class="dictation-form-actions">
                       <Action primary disabled={saveAction.pending()} onClick={saveCloudFields}>
-                        {i18nT('desktop.settingsGeneral.saveCloudSettings')}
+                        {t('desktop.settingsGeneral.saveCloudSettings')}
                       </Action>
                     </div>
                   </form>
@@ -385,9 +381,9 @@ export function DictationSettings() {
                 <div class="dictation-panel">
                   <div class="dictation-panel-head">
                     <div>
-                      <h3>{i18nT('desktop.settingsGeneral.localOfflineEngineSherpaOnnx')}</h3>
+                      <h3>{t('desktop.settingsGeneral.localOfflineEngineSherpaOnnx')}</h3>
                       <small class="muted">
-                        {i18nT('desktop.settingsGeneral.0MbAppBundleOverhead', { p0: runtimeSizeLabel() })}
+                        {t('desktop.settingsGeneral.0MbAppBundleOverhead', { p0: runtimeSizeLabel() })}
                       </small>
                     </div>
                     <Show when={rt().runtimeInstalled || rt().installedModels.length > 0}>
@@ -395,7 +391,7 @@ export function DictationSettings() {
                         disabled={installAction.pending() || Boolean(rt().downloading)}
                         onClick={() => removeModel(undefined)}
                       >
-                        {i18nT('desktop.settingsGeneral.removeAllLocalFiles')}
+                        {t('desktop.settingsGeneral.removeAllLocalFiles')}
                       </Action>
                     </Show>
                   </div>
@@ -403,13 +399,13 @@ export function DictationSettings() {
                   <div class="dictation-runtime-meta">
                     <span class={['dictation-status-pill', { 'is-ready': rt().runtimeInstalled }]}>
                       {rt().runtimeInstalled
-                        ? i18nT('desktop.settingsGeneral.runtimeInstalled')
-                        : i18nT('desktop.settingsGeneral.runtimeNotDownloaded')}
+                        ? t('desktop.settingsGeneral.runtimeInstalled')
+                        : t('desktop.settingsGeneral.runtimeNotDownloaded')}
                     </span>
                     <span class="dictation-status-pill">
                       {rt().workerRunning
-                        ? i18nT('desktop.settingsGeneral.workerActive')
-                        : i18nT('desktop.settingsGeneral.workerIdle0MbRam')}
+                        ? t('desktop.settingsGeneral.workerActive')
+                        : t('desktop.settingsGeneral.workerIdle0MbRam')}
                     </span>
                   </div>
 
@@ -432,7 +428,7 @@ export function DictationSettings() {
                               <div class="dictation-model-title">
                                 <strong>{model.name}</strong>
                                 <Show when={model.recommended}>
-                                  <span class="dictation-rec-badge">{i18nT('desktop.settingsGeneral.recommended')}</span>
+                                  <span class="dictation-rec-badge">{t('desktop.settingsGeneral.recommended')}</span>
                                 </Show>
                                 <span class="muted">
                                   {formatMb(model.downloadBytes)} · {ti(model.languagesKey)}
@@ -467,7 +463,7 @@ export function DictationSettings() {
                                         onClick={() => installModel(model.id)}
                                       >
                                         <Icon name="cloud" />
-                                        {i18nT('desktop.settingsGeneral.download2')}
+                                        {t('desktop.settingsGeneral.download2')}
                                       </Action>
                                     }
                                   >
@@ -476,22 +472,24 @@ export function DictationSettings() {
                                       onClick={() =>
                                         updateConfig(
                                           { localModelId: model.id },
-                                          i18nT('desktop.settingsGeneral.activeOfflineModelUpdated'),
+                                          t('desktop.settingsGeneral.activeOfflineModelUpdated'),
                                         )
                                       }
                                     >
-                                      {selected() ? i18nT('desktop.settingsGeneral.selected') : i18nT('desktop.settingsGeneral.useModel')}
+                                      {selected()
+                                        ? t('desktop.settingsGeneral.selected')
+                                        : t('desktop.settingsGeneral.useModel')}
                                     </Action>
                                     <Action
                                       disabled={installAction.pending() || Boolean(rt().downloading)}
                                       onClick={() => removeModel(model.id)}
                                     >
-                                      {i18nT('desktop.settingsGeneral.remove2')}
+                                      {t('desktop.settingsGeneral.remove2')}
                                     </Action>
                                   </Show>
                                 }
                               >
-                                <Action onClick={cancelInstall}>{i18nT('common.action.cancel')}</Action>
+                                <Action onClick={cancelInstall}>{t('common.action.cancel')}</Action>
                               </Show>
                             </div>
                           </div>

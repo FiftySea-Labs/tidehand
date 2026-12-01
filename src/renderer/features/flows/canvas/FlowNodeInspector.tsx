@@ -32,7 +32,7 @@ export function FlowNodeInspector(props: {
   onRunFromHere: () => void;
   onRunSolo: () => void;
 }) {
-  const { tr, i18nT } = usePreferences();
+  const { t } = usePreferences();
   const bots = createHostQuery<Bot[]>('bots.list', () => ({}), false);
   const flows = createHostQuery<Flow[]>('flows.list', () => ({}), false);
 
@@ -118,12 +118,12 @@ export function FlowNodeInspector(props: {
       .map((f) => ({ value: f.id, label: f.name }));
 
   const kindOptions = () => [
-    { value: 'instruction', label: i18nT('desktop.flows.instructionLlm') },
-    { value: 'object_call', label: i18nT('desktop.flows.callBot') },
-    { value: 'tool', label: i18nT('desktop.flows.toolStep') },
-    { value: 'condition', label: i18nT('desktop.flows.conditionBranch') },
-    { value: 'approval', label: i18nT('desktop.flows.humanApproval2') },
-    { value: 'flow_call', label: i18nT('desktop.flows.subFlow2') },
+    { value: 'instruction', label: t('desktop.flows.instructionLlm') },
+    { value: 'object_call', label: t('desktop.flows.callBot') },
+    { value: 'tool', label: t('desktop.flows.toolStep') },
+    { value: 'condition', label: t('desktop.flows.conditionBranch') },
+    { value: 'approval', label: t('desktop.flows.humanApproval2') },
+    { value: 'flow_call', label: t('desktop.flows.subFlow2') },
   ];
 
   return (
@@ -138,12 +138,12 @@ export function FlowNodeInspector(props: {
           }}
         >
           <Icon name="back" />
-          <span>{i18nT('desktop.flows.flowOverview')}</span>
+          <span>{t('desktop.flows.flowOverview')}</span>
         </button>
         <Show when={!props.readOnly && props.flow.steps.length > 1}>
           <IconButton
             icon="trash"
-            label={i18nT('desktop.flows.deleteStep')}
+            label={t('desktop.flows.deleteStep')}
             onClick={() => {
               if (debounceTimer) {
                 clearTimeout(debounceTimer);
@@ -167,7 +167,7 @@ export function FlowNodeInspector(props: {
             props.onRunFromHere();
           }}
         >
-          {i18nT('desktop.flows.runFromHere')}
+          {t('desktop.flows.runFromHere')}
         </Action>
         <Action
           icon="sparkles"
@@ -177,12 +177,12 @@ export function FlowNodeInspector(props: {
             props.onRunSolo();
           }}
         >
-          {i18nT('desktop.flows.runSolo')}
+          {t('desktop.flows.runSolo')}
         </Action>
       </div>
 
       <Field
-        label={i18nT('desktop.flows.title')}
+        label={t('desktop.flows.title')}
         value={title()}
         placeholder={props.step.id}
         onInput={(val) => {
@@ -193,7 +193,7 @@ export function FlowNodeInspector(props: {
       />
 
       <SelectField
-        label={i18nT('desktop.flows.nodeType')}
+        label={t('desktop.flows.nodeType')}
         value={kind()}
         items={kindOptions()}
         onChange={(nextKind) => {
@@ -205,7 +205,7 @@ export function FlowNodeInspector(props: {
       />
 
       <Field
-        label={i18nT('desktop.flows.instructionSupportsTemplate', { token: '{{field}}' })}
+        label={t('desktop.flows.instructionSupportsTemplate', { token: '{{field}}' })}
         multiline
         value={instruction()}
         onInput={(val) => {
@@ -217,9 +217,9 @@ export function FlowNodeInspector(props: {
 
       <Show when={kind() === 'object_call'}>
         <SelectField
-          label={i18nT('desktop.flows.targetBot')}
+          label={t('desktop.flows.targetBot')}
           value={props.step.targetBotId ?? ''}
-          items={[{ value: '', label: i18nT('desktop.flows.selectABot') }, ...botOptions()]}
+          items={[{ value: '', label: t('desktop.flows.selectABot') }, ...botOptions()]}
           onChange={(val) => {
             if (!props.readOnly) {
               flushPendingPatch();
@@ -231,9 +231,9 @@ export function FlowNodeInspector(props: {
 
       <Show when={kind() === 'flow_call'}>
         <SelectField
-          label={i18nT('desktop.flows.targetSubFlow')}
+          label={t('desktop.flows.targetSubFlow')}
           value={props.step.targetFlowId ?? ''}
-          items={[{ value: '', label: i18nT('desktop.flows.selectAFlow') }, ...flowOptions()]}
+          items={[{ value: '', label: t('desktop.flows.selectAFlow') }, ...flowOptions()]}
           onChange={(val) => {
             if (!props.readOnly) {
               flushPendingPatch();
@@ -245,7 +245,7 @@ export function FlowNodeInspector(props: {
 
       <Show when={kind() === 'tool'}>
         <Field
-          label={i18nT('desktop.flows.toolName')}
+          label={t('desktop.flows.toolName')}
           value={toolName()}
           placeholder="web_search / docs_make_xlsx / mcp_..."
           onInput={(val) => {
@@ -260,8 +260,8 @@ export function FlowNodeInspector(props: {
         <Field
           label={
             deterministicCheck()
-              ? i18nT('desktop.flows.conditionRuleDeterministic0Tokens')
-              : i18nT('desktop.flows.conditionRuleEGScore')
+              ? t('desktop.flows.conditionRuleDeterministic0Tokens')
+              : t('desktop.flows.conditionRuleEGScore')
           }
           value={conditionExpr()}
           placeholder="score >= 80 and severity is not low"
@@ -275,10 +275,10 @@ export function FlowNodeInspector(props: {
 
       <Show when={kind() === 'approval'}>
         <Field
-          label={i18nT('desktop.flows.approvalPrompt')}
+          label={t('desktop.flows.approvalPrompt')}
           multiline
           value={approvalPrompt()}
-          placeholder={i18nT('desktop.flows.approvePublishingPlaceholder', { token: '{{title}}' })}
+          placeholder={t('desktop.flows.approvePublishingPlaceholder', { token: '{{title}}' })}
           onInput={(val) => {
             setApprovalPrompt(val);
             queueTextPatch({ approvalPrompt: val.trim() || undefined });
@@ -290,7 +290,7 @@ export function FlowNodeInspector(props: {
       <Show when={kind() !== 'condition' && kind() !== 'approval'}>
         <div>
           <Field
-            label={i18nT('desktop.flows.typedOutputFieldsOptional')}
+            label={t('desktop.flows.typedOutputFieldsOptional')}
             multiline
             value={answerSpec()}
             placeholder={'score: integer\nseverity: low | medium | high\nnotes?: text'}
@@ -311,7 +311,7 @@ export function FlowNodeInspector(props: {
 
       <Show when={props.isLoopTarget}>
         <SelectField
-          label={i18nT('desktop.flows.maxLoopIterations')}
+          label={t('desktop.flows.maxLoopIterations')}
           value={String(props.step.maxIterations ?? FLOW_DEFAULT_LOOP_ITERATIONS)}
           items={Array.from({ length: FLOW_MAX_LOOP_ITERATIONS }, (_, idx) => ({
             value: String(idx + 1),
@@ -324,7 +324,7 @@ export function FlowNodeInspector(props: {
       </Show>
 
       <SwitchControl
-        label={i18nT('desktop.flows.requiredStep')}
+        label={t('desktop.flows.requiredStep')}
         checked={props.step.required}
         disabled={props.readOnly}
         onChange={(checked) => props.onChange({ required: checked })}
@@ -333,10 +333,10 @@ export function FlowNodeInspector(props: {
       <Show when={props.stepState}>
         {(st) => (
           <section class="detail-section">
-            <h3>{i18nT('desktop.flows.latestRunOutput')}</h3>
+            <h3>{t('desktop.flows.latestRunOutput')}</h3>
             <p class="muted">
               {st().status}
-              {st().cached ? ` · ${i18nT('desktop.flows.cached2')}` : ''}
+              {st().cached ? ` · ${t('desktop.flows.cached2')}` : ''}
               {st().durationMs !== undefined ? ` · ${st().durationMs}ms` : ''}
               {st().iteration && st().iteration! > 1 ? ` · ×${st().iteration}` : ''}
             </p>

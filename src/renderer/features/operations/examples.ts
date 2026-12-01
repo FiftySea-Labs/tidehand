@@ -1,33 +1,34 @@
-import type { Message } from '../../i18n/en';
+import type { DesktopStaticKey } from '@tidehand/i18n/desktop';
 
 export interface ExampleSchedule {
   id: 'monday' | 'friday';
-  name: Message;
-  when: Message;
-  next: Message;
+  name: DesktopStaticKey;
+  when: DesktopStaticKey;
+  next: DesktopStaticKey;
   mode: 'botMode' | 'flowMode';
-  executor: Message;
+  executor: DesktopStaticKey;
   enabled: boolean;
   timezone: string;
 }
+
 export const exampleSchedules: readonly ExampleSchedule[] = [
   {
     id: 'monday',
-    name: 'mondaySchedule',
-    when: 'mondayTime',
-    next: 'mondayNext',
+    name: 'desktop.base.mondaySchedule',
+    when: 'desktop.base.mondayTime',
+    next: 'desktop.base.mondayNext',
     mode: 'botMode',
-    executor: 'harbor',
+    executor: 'desktop.base.harbor',
     enabled: true,
     timezone: 'America/Los_Angeles',
   },
   {
     id: 'friday',
-    name: 'fridaySchedule',
-    when: 'fridayTime',
-    next: 'fridayNext',
+    name: 'desktop.base.fridaySchedule',
+    when: 'desktop.base.fridayTime',
+    next: 'desktop.base.fridayNext',
     mode: 'flowMode',
-    executor: 'weeklyFlow',
+    executor: 'desktop.base.weeklyFlow',
     enabled: false,
     timezone: 'America/Los_Angeles',
   },
@@ -36,30 +37,30 @@ export const exampleSchedules: readonly ExampleSchedule[] = [
 export interface ExampleRun {
   id: 'brief-01' | 'review-01';
   flowId: 'weekly' | 'review';
-  name: Message;
+  name: DesktopStaticKey;
   status: 'completed' | 'waiting';
   origin: 'manual' | 'scheduled';
-  input: Message;
-  output: Message;
+  input: DesktopStaticKey;
+  output: DesktopStaticKey;
 }
 
 export const exampleRuns: readonly ExampleRun[] = [
   {
     id: 'brief-01',
     flowId: 'weekly',
-    name: 'weeklyFlow',
+    name: 'desktop.base.weeklyFlow',
     status: 'completed',
     origin: 'scheduled',
-    input: 'weeklyInput',
-    output: 'weeklyOutput',
+    input: 'desktop.base.weeklyInput',
+    output: 'desktop.base.weeklyOutput',
   },
   {
     id: 'review-01',
     flowId: 'review',
-    name: 'reviewFlow',
+    name: 'desktop.base.reviewFlow',
     status: 'waiting',
     origin: 'manual',
-    input: 'reviewInput',
-    output: 'reviewOutput',
+    input: 'desktop.base.reviewInput',
+    output: 'desktop.base.reviewOutput',
   },
 ];

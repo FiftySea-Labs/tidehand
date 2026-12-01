@@ -20,7 +20,7 @@ export function OAuthConnect(props: {
   onClose: () => void;
   onApi?: () => void;
 }) {
-  const { language, i18nT } = usePreferences();
+  const { language, t } = usePreferences();
   const action = createHostAction();
   const commitAction = createHostAction();
   const [session, setSession] = createSignal<OAuthSessionStatus>();
@@ -125,13 +125,13 @@ export function OAuthConnect(props: {
             <span class="connect-option-copy">
               <strong>
                 {session()?.phase === 'failed' || session()?.phase === 'cancelled'
-                  ? i18nT('desktop.settingsModels.retrySignIn')
+                  ? t('desktop.settingsModels.retrySignIn')
                   : label()}
               </strong>
               <span class="muted">
                 {isDeviceFlow()
-                  ? i18nT('desktop.settingsModels.authorizeWithAOneTime')
-                  : i18nT('desktop.settingsModels.authorizeViaOfficialBrowserOauth')}
+                  ? t('desktop.settingsModels.authorizeWithAOneTime')
+                  : t('desktop.settingsModels.authorizeViaOfficialBrowserOauth')}
               </span>
             </span>
             <Icon name="next" />
@@ -143,10 +143,8 @@ export function OAuthConnect(props: {
                 <Icon name="key" />
               </span>
               <span class="connect-option-copy">
-                <strong>{i18nT('desktop.settingsModels.useAnApiKey')}</strong>
-                <span class="muted">
-                  {i18nT('desktop.settingsModels.connectWithAStaticApi')}
-                </span>
+                <strong>{t('desktop.settingsModels.useAnApiKey')}</strong>
+                <span class="muted">{t('desktop.settingsModels.connectWithAStaticApi')}</span>
               </span>
               <Icon name="next" />
             </button>
@@ -157,8 +155,8 @@ export function OAuthConnect(props: {
       <Show when={session()?.phase === 'device-code'}>
         <div class="oauth-device-panel" role="status">
           <div class="oauth-device-header">
-            <strong>{i18nT('desktop.settingsModels.enterThisVerificationCode')}</strong>
-            <span class="muted">{i18nT('desktop.settingsModels.waitingForBrowserAuthorization')}</span>
+            <strong>{t('desktop.settingsModels.enterThisVerificationCode')}</strong>
+            <span class="muted">{t('desktop.settingsModels.waitingForBrowserAuthorization')}</span>
           </div>
           <div class="oauth-code-row">
             <code class="oauth-user-code">{session()?.userCode}</code>
@@ -173,34 +171,34 @@ export function OAuthConnect(props: {
                 );
               }}
             >
-              {copied() ? i18nT('common.action.copied') : i18nT('desktop.settingsModels.copyCode')}
+              {copied() ? t('common.action.copied') : t('desktop.settingsModels.copyCode')}
             </Action>
           </div>
           <div class="actions">
             <Show when={session()?.verificationUrl}>
               {(url) => (
                 <Action primary onClick={() => void action.execute(() => invoke('links.open', { url: url() }))}>
-                  {i18nT('desktop.settingsModels.openVerificationPage')}
+                  {t('desktop.settingsModels.openVerificationPage')}
                 </Action>
               )}
             </Show>
-            <Action onClick={cancelFlow}>{i18nT('common.action.cancel')}</Action>
+            <Action onClick={cancelFlow}>{t('common.action.cancel')}</Action>
           </div>
         </div>
       </Show>
 
       <Show when={session()?.phase === 'pending'}>
         <div class="provider-login" role="status">
-          <p>{i18nT('desktop.settingsModels.finishSigningInInYour')}</p>
+          <p>{t('desktop.settingsModels.finishSigningInInYour')}</p>
           <div class="actions">
             <Show when={session()?.authUrl}>
               {(url) => (
                 <Action primary onClick={() => void action.execute(() => invoke('links.open', { url: url() }))}>
-                  {i18nT('desktop.settingsModels.openSignInPage')}
+                  {t('desktop.settingsModels.openSignInPage')}
                 </Action>
               )}
             </Show>
-            <Action onClick={cancelFlow}>{i18nT('common.action.cancel')}</Action>
+            <Action onClick={cancelFlow}>{t('common.action.cancel')}</Action>
           </div>
         </div>
       </Show>
@@ -208,16 +206,16 @@ export function OAuthConnect(props: {
       <Show when={session()?.phase === 'authorized'}>
         <div class="provider-connect" role="status">
           <div class="oauth-authorized-head">
-            <span class="status-chip passed">{i18nT('desktop.settingsModels.authorized')}</span>
+            <span class="status-chip passed">{t('desktop.settingsModels.authorized')}</span>
             <strong>{session()?.accountLabel ?? props.preset.name}</strong>
           </div>
           <Show
             when={!props.connectionId && session()?.hasExistingPoolPeers}
             fallback={
               <div class="dialog-footer-actions">
-                <Action onClick={props.onClose}>{i18nT('common.action.cancel')}</Action>
+                <Action onClick={props.onClose}>{t('common.action.cancel')}</Action>
                 <Action primary disabled={commitAction.pending()} onClick={finishConnection}>
-                  {commitAction.pending() ? i18nT('common.action.saving') : i18nT('desktop.settingsModels.saveConnection')}
+                  {commitAction.pending() ? t('common.action.saving') : t('desktop.settingsModels.saveConnection')}
                 </Action>
               </div>
             }
@@ -227,8 +225,10 @@ export function OAuthConnect(props: {
               value={poolMode()}
               onChange={setPoolMode}
               pending={commitAction.pending()}
-              backLabel={i18nT('common.action.cancel')}
-              confirmLabel={commitAction.pending() ? i18nT('common.action.saving') : i18nT('desktop.settingsModels.saveConnection')}
+              backLabel={t('common.action.cancel')}
+              confirmLabel={
+                commitAction.pending() ? t('common.action.saving') : t('desktop.settingsModels.saveConnection')
+              }
               onBack={props.onClose}
               onConfirm={finishConnection}
             />

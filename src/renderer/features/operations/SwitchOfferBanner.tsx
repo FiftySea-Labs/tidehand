@@ -12,7 +12,7 @@ import { ErrorNotice } from '../../ui/live';
  * renders when `run.needsVerification` is true.
  */
 export function SwitchOfferBanner(props: { run: Run; onSwitched?: (runId: string) => void }) {
-  const { i18nT } = usePreferences();
+  const { t } = usePreferences();
   const action = createHostAction();
 
   const offer = () => (!props.run.needsVerification ? props.run.switchOffer : undefined);
@@ -47,21 +47,21 @@ export function SwitchOfferBanner(props: { run: Run; onSwitched?: (runId: string
   return (
     <Show when={offer()}>
       {(current) => (
-        <div class="switch-offer-banner" role="region" aria-label={i18nT('desktop.operations.oneTimeSwitchSuggestion')}>
+        <div class="switch-offer-banner" role="region" aria-label={t('desktop.operations.oneTimeSwitchSuggestion')}>
           <div class="switch-offer-copy">
             <strong>
-              {i18nT('desktop.operations.autoFallbackIsOffNext', { routeName: current().routeName })}
+              {t('desktop.operations.autoFallbackIsOffNext', { routeName: current().routeName })}
               {current().candidate.modelName} · {current().candidate.connectionName}
             </strong>
             <small class="muted">
               {current().candidate.requiresHandoff
-                ? i18nT('desktop.operations.switchingOnceWillKeepYour')
-                : i18nT('desktop.operations.switchingOnceRetriesOnlyThis')}
+                ? t('desktop.operations.switchingOnceWillKeepYour')
+                : t('desktop.operations.switchingOnceRetriesOnlyThis')}
             </small>
           </div>
           <div class="actions">
             <Action primary disabled={action.pending()} onClick={() => switchOnce(current().candidate)}>
-              {action.pending() ? i18nT('desktop.operations.switching') : i18nT('desktop.operations.switchThisTimeOnly')}
+              {action.pending() ? t('desktop.operations.switching') : t('desktop.operations.switchThisTimeOnly')}
             </Action>
             <For each={current().alternatives ?? []}>
               {(alt) => (

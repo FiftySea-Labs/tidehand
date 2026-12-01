@@ -16,7 +16,7 @@ type OpenCodeSetupView = 'picker' | 'api-key' | 'advanced';
  * setup for Zen/Go, and advanced compatible/direct profile configuration.
  */
 export function OpenCodeConnect(props: { onClose: () => void }) {
-  const { t, i18nT } = usePreferences();
+  const { t } = usePreferences();
   const local = createHostQuery<LocalOpenCodeInfo>('models.localOpenCode');
   const action = createHostAction();
   const runtime = createRuntimePreparation('opencode');
@@ -61,16 +61,16 @@ export function OpenCodeConnect(props: { onClose: () => void }) {
               </span>
               <span class="connect-option-copy">
                 <strong>
-                  {i18nT('desktop.settingsModels.useFreeModelsNoAccount')}
-                  <span class="status-chip picked">{i18nT('desktop.settingsModels.free')}</span>
+                  {t('desktop.settingsModels.useFreeModelsNoAccount')}
+                  <span class="status-chip picked">{t('desktop.settingsModels.free')}</span>
                   <Show when={localReady()}>
-                    <span class="status-chip passed">{i18nT('desktop.settingsModels.cliDetected')}</span>
+                    <span class="status-chip passed">{t('desktop.settingsModels.cliDetected')}</span>
                   </Show>
                 </strong>
                 <span class="muted">
                   {localReady()
-                    ? i18nT('desktop.settingsModels.startImmediatelyUsingYourLocal')
-                    : i18nT('desktop.settingsModels.downloadsTheOfficialSignedOpencode')}
+                    ? t('desktop.settingsModels.startImmediatelyUsingYourLocal')
+                    : t('desktop.settingsModels.downloadsTheOfficialSignedOpencode')}
                 </span>
               </span>
               <Icon name="next" />
@@ -86,10 +86,8 @@ export function OpenCodeConnect(props: { onClose: () => void }) {
                 <Icon name="key" />
               </span>
               <span class="connect-option-copy">
-                <strong>{i18nT('desktop.settingsModels.useAnOpencodeApiKey')}</strong>
-                <span class="muted">
-                  {i18nT('desktop.settingsModels.unlockOpencodeGoSubscriptionsAnd')}
-                </span>
+                <strong>{t('desktop.settingsModels.useAnOpencodeApiKey')}</strong>
+                <span class="muted">{t('desktop.settingsModels.unlockOpencodeGoSubscriptionsAnd')}</span>
               </span>
               <Icon name="next" />
             </button>
@@ -104,20 +102,16 @@ export function OpenCodeConnect(props: { onClose: () => void }) {
                 <Icon name="terminal" />
               </span>
               <span class="connect-option-copy">
-                <strong>{i18nT('desktop.settingsModels.customEndpointOrProviderProfile')}</strong>
-                <span class="muted">
-                  {i18nT('desktop.settingsModels.routeOpencodeAcpThroughA')}
-                </span>
+                <strong>{t('desktop.settingsModels.customEndpointOrProviderProfile')}</strong>
+                <span class="muted">{t('desktop.settingsModels.routeOpencodeAcpThroughA')}</span>
               </span>
               <Icon name="next" />
             </button>
           </div>
 
           <div class="guidance-note">
-            <span class="status-chip warn">{i18nT('desktop.settingsModels.freeTierNotice')}</span>
-            <p class="muted">
-              {i18nT('desktop.settingsModels.freeModelsAreServedBy')}
-            </p>
+            <span class="status-chip warn">{t('desktop.settingsModels.freeTierNotice')}</span>
+            <p class="muted">{t('desktop.settingsModels.freeModelsAreServedBy')}</p>
           </div>
 
           <Show when={runtime.pending()}>
@@ -130,10 +124,8 @@ export function OpenCodeConnect(props: { onClose: () => void }) {
       <Match when={view() === 'api-key'}>
         <div class="provider-connect">
           <div class="guidance-note">
-            <span class="status-chip">{i18nT('desktop.settingsModels.opencodeZenGoKeychain')}</span>
-            <p class="muted">
-              {i18nT('desktop.settingsModels.yourOpencodeApiKeyIs')}
-            </p>
+            <span class="status-chip">{t('desktop.settingsModels.opencodeZenGoKeychain')}</span>
+            <p class="muted">{t('desktop.settingsModels.yourOpencodeApiKeyIs')}</p>
           </div>
           <LiveForm
             disabled={!keyName().trim() || !openCodeKey().trim() || runtime.pending()}
@@ -153,7 +145,7 @@ export function OpenCodeConnect(props: { onClose: () => void }) {
             }}
             onSuccess={props.onClose}
           >
-            <Field label={t('name')} required value={keyName()} onInput={setKeyName} />
+            <Field label={t('desktop.base.name')} required value={keyName()} onInput={setKeyName} />
             <Field
               label="OpenCode API Key"
               type="password"
@@ -167,9 +159,7 @@ export function OpenCodeConnect(props: { onClose: () => void }) {
             <RuntimeProgress status={runtime.status()} onCancel={runtime.cancel} />
           </Show>
           <div class="actions">
-            <Action onClick={() => setView('picker')}>
-              {i18nT('desktop.settingsModels.otherOpencodeOptions')}
-            </Action>
+            <Action onClick={() => setView('picker')}>{t('desktop.settingsModels.otherOpencodeOptions')}</Action>
           </div>
         </div>
       </Match>
@@ -194,22 +184,20 @@ export function OpenCodeConnect(props: { onClose: () => void }) {
             <div class="guidance-note">
               <span class={`status-chip ${localReady() ? 'passed' : 'muted'}`}>
                 {localReady()
-                  ? i18nT('desktop.settingsModels.opencodeCliDetected')
-                  : i18nT('desktop.settingsModels.opencodeCliPreparedOnDemand')}
+                  ? t('desktop.settingsModels.opencodeCliDetected')
+                  : t('desktop.settingsModels.opencodeCliPreparedOnDemand')}
               </span>
-              <p class="muted">
-                {i18nT('desktop.settingsModels.tidehandIsolatesOpencodeWorkspacesDisables')}
-              </p>
+              <p class="muted">{t('desktop.settingsModels.tidehandIsolatesOpencodeWorkspacesDisables')}</p>
             </div>
-            <Field label={t('name')} required value={name()} onInput={setName} />
+            <Field label={t('desktop.base.name')} required value={name()} onInput={setName} />
             <SelectField
-              label={i18nT('desktop.settingsModels.connectionMode')}
+              label={t('desktop.settingsModels.connectionMode')}
               value={mode()}
               items={[
-                { value: 'compatible', label: i18nT('desktop.settingsModels.tidehandManagedCompatibleEndpoint') },
+                { value: 'compatible', label: t('desktop.settingsModels.tidehandManagedCompatibleEndpoint') },
                 {
                   value: 'direct',
-                  label: i18nT('desktop.settingsModels.opencodeBuiltInProviderProvider'),
+                  label: t('desktop.settingsModels.opencodeBuiltInProviderProvider'),
                 },
               ]}
               onChange={(value) => {
@@ -219,7 +207,7 @@ export function OpenCodeConnect(props: { onClose: () => void }) {
             />
             <Show when={mode() === 'compatible'}>
               <Field
-                label={t('endpoint')}
+                label={t('desktop.base.endpoint')}
                 type="url"
                 required
                 value={baseUrl()}
@@ -235,7 +223,7 @@ export function OpenCodeConnect(props: { onClose: () => void }) {
               onInput={setApiKey}
             />
             <Field
-              label={t('modelId')}
+              label={t('desktop.base.modelId')}
               required
               value={modelId()}
               placeholder={mode() === 'direct' ? 'openai/gpt-5.5' : 'gpt-5.5'}
@@ -246,9 +234,7 @@ export function OpenCodeConnect(props: { onClose: () => void }) {
             <RuntimeProgress status={runtime.status()} onCancel={runtime.cancel} />
           </Show>
           <div class="actions">
-            <Action onClick={() => setView('picker')}>
-              {i18nT('desktop.settingsModels.otherOpencodeOptions')}
-            </Action>
+            <Action onClick={() => setView('picker')}>{t('desktop.settingsModels.otherOpencodeOptions')}</Action>
           </div>
         </div>
       </Match>
@@ -261,7 +247,7 @@ export function OpenCodeConnect(props: { onClose: () => void }) {
  * Declares local manifest metadata and explicit capability boundaries (fail-closed).
  */
 export function AcpPluginConnect(props: { onClose: () => void }) {
-  const { t, i18nT } = usePreferences();
+  const { t } = usePreferences();
   const [name, setName] = createSignal('');
   const [pluginId, setPluginId] = createSignal('');
   const [engineId, setEngineId] = createSignal('');
@@ -298,28 +284,26 @@ export function AcpPluginConnect(props: { onClose: () => void }) {
       onSuccess={props.onClose}
     >
       <div class="guidance-note">
-        <span class="status-chip">{i18nT('desktop.settingsModels.standaloneLocalAcpOnly')}</span>
-        <p class="muted">
-          {i18nT('desktop.settingsModels.undeclaredCapabilitiesFailClosedAnd')}
-        </p>
+        <span class="status-chip">{t('desktop.settingsModels.standaloneLocalAcpOnly')}</span>
+        <p class="muted">{t('desktop.settingsModels.undeclaredCapabilitiesFailClosedAnd')}</p>
       </div>
       <Field
-        label={t('name')}
+        label={t('desktop.base.name')}
         required
         value={name()}
-        placeholder={i18nT('desktop.settingsModels.eGLocalAcpHarness')}
+        placeholder={t('desktop.settingsModels.eGLocalAcpHarness')}
         onInput={setName}
       />
       <div class="provider-headers">
         <Field
-          label={i18nT('desktop.settingsModels.pluginId')}
+          label={t('desktop.settingsModels.pluginId')}
           required
           value={pluginId()}
           placeholder="my-plugin"
           onInput={setPluginId}
         />
         <Field
-          label={i18nT('desktop.settingsModels.engineId')}
+          label={t('desktop.settingsModels.engineId')}
           required
           value={engineId()}
           placeholder="default"
@@ -327,37 +311,37 @@ export function AcpPluginConnect(props: { onClose: () => void }) {
         />
       </div>
       <Field
-        label={i18nT('desktop.settingsModels.localExecutablePath')}
+        label={t('desktop.settingsModels.localExecutablePath')}
         required
         value={command()}
         placeholder="/usr/local/bin/my-acp-agent"
         onInput={setCommand}
       />
       <Field
-        label={i18nT('desktop.settingsModels.argumentsOptional')}
+        label={t('desktop.settingsModels.argumentsOptional')}
         value={argsText()}
         placeholder="--acp"
         onInput={setArgsText}
       />
       <Field
-        label={i18nT('desktop.settingsModels.initialModelIdsCommaSeparated')}
+        label={t('desktop.settingsModels.initialModelIdsCommaSeparated')}
         value={modelsText()}
         placeholder="agent-default"
         onInput={setModelsText}
       />
       <div class="acp-cap-checks">
         <CheckField
-          label={i18nT('desktop.settingsModels.declaresControlledToolsMcp')}
+          label={t('desktop.settingsModels.declaresControlledToolsMcp')}
           checked={capTools()}
           onChange={setCapTools}
         />
         <CheckField
-          label={i18nT('desktop.settingsModels.declaresPerTurnPermissionGate')}
+          label={t('desktop.settingsModels.declaresPerTurnPermissionGate')}
           checked={capGate()}
           onChange={setCapGate}
         />
         <CheckField
-          label={i18nT('desktop.settingsModels.declaresReasoningEfforts')}
+          label={t('desktop.settingsModels.declaresReasoningEfforts')}
           checked={capEfforts()}
           onChange={setCapEfforts}
         />

@@ -19,8 +19,6 @@ import {
 import type { AppearanceMode } from '../../shared/appearance';
 import type { TideHandBridge } from '../../shared/host';
 import { useAppearance } from '../theme/context';
-import { en, type Message } from './en';
-import { zh } from './zh';
 
 export type Language = SupportedLocale;
 export type Theme = AppearanceMode;
@@ -91,12 +89,11 @@ function createPreferences() {
   }
 
   const desktopTranslator = createMemo(() => translateForDesktop(language()));
-  const i18nT: DesktopTranslate = (key, ...params) => desktopTranslator()(key, ...params);
+  const t: DesktopTranslate = (key, ...params) => desktopTranslator()(key, ...params);
   const format = createMemo<AppFormat>(() => createFormat(language()));
   const formatError = (error: unknown, details?: HostErrorDetails) => formatHostError(error, language(), details);
   const formatStatus = (value: string) => formatStatusLabel(value, language());
 
-  const t = (key: Message) => (language() === 'zh-CN' ? zh : en)[key];
   createEffect(
     () => language(),
     (value) => {
@@ -116,7 +113,6 @@ function createPreferences() {
     },
   );
 
-  const tr = (english: string, chinese: string) => (language() === 'zh-CN' ? chinese : english);
   return {
     language,
     theme,
@@ -125,8 +121,6 @@ function createPreferences() {
     setLanguage,
     setTheme,
     t,
-    tr,
-    i18nT,
     format,
     formatError,
     formatStatus,
@@ -163,7 +157,7 @@ export function useI18n() {
   return {
     language: prefs.language,
     setLanguage: prefs.setLanguage,
-    t: prefs.i18nT,
+    t: prefs.t,
     format: prefs.format,
     formatError: prefs.formatError,
     formatStatus: prefs.formatStatus,

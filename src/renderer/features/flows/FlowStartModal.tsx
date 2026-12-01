@@ -21,7 +21,7 @@ export function FlowStartModal(props: {
   onClose: () => void;
   onStart: (runId: string) => void;
 }) {
-  const { t, i18nT } = usePreferences();
+  const { t } = usePreferences();
   const [values, setValues] = createSignal<Record<string, string>>(
     Object.fromEntries(Object.entries(props.previousInput ?? {}).map(([key, value]) => [key, encodeInput(value)])),
   );
@@ -41,9 +41,9 @@ export function FlowStartModal(props: {
   });
 
   return (
-    <Modal title={props.previousRunId ? i18nT('desktop.flows.runAgain2') : t('run')} onClose={props.onClose}>
+    <Modal title={props.previousRunId ? t('desktop.flows.runAgain2') : t('desktop.base.run')} onClose={props.onClose}>
       <LiveForm
-        label={t('run')}
+        label={t('desktop.base.run')}
         onSubmit={() => {
           const input = gatherInputs(props.flow.inputFields, values());
           const override = modelOverride();
@@ -68,18 +68,16 @@ export function FlowStartModal(props: {
         <Show when={props.fromStepId || props.onlyStepId}>
           <p class="muted">
             {props.onlyStepId
-              ? i18nT('desktop.flows.soloTestStep', { onlyStepId: props.onlyStepId })
-              : i18nT('desktop.flows.startFromStep', { fromStepId: props.fromStepId ?? '' })}
+              ? t('desktop.flows.soloTestStep', { onlyStepId: props.onlyStepId })
+              : t('desktop.flows.startFromStep', { fromStepId: props.fromStepId ?? '' })}
           </p>
         </Show>
         <Show when={props.previousInput}>
-          <p class="muted">
-            {i18nT('desktop.flows.reviewOrTweakThePrevious')}
-          </p>
+          <p class="muted">{t('desktop.flows.reviewOrTweakThePrevious')}</p>
         </Show>
         <Show when={(props.flow.inputPresets?.length ?? 0) > 0}>
           <div class="flow-preset-bar">
-            <span class="muted">{i18nT('desktop.flows.presets')}</span>
+            <span class="muted">{t('desktop.flows.presets')}</span>
             <div class="flow-preset-chips">
               <For each={props.flow.inputPresets}>
                 {(preset) => (
@@ -109,14 +107,12 @@ export function FlowStartModal(props: {
         </Show>
         <div class="flow-start-override">
           <button type="button" class="text-link" onClick={() => setShowOverride((v) => !v)}>
-            {showOverride()
-              ? i18nT('desktop.flows.hideModelOverride')
-              : i18nT('desktop.flows.overrideModelForThisRun')}
+            {showOverride() ? t('desktop.flows.hideModelOverride') : t('desktop.flows.overrideModelForThisRun')}
           </button>
           <Show when={showOverride()}>
             <ModelPicker
-              label={t('modelOverride')}
-              emptyLabel={t('inheritDefault')}
+              label={t('desktop.base.modelOverride')}
+              emptyLabel={t('desktop.base.inheritDefault')}
               selection={modelOverride()}
               onChange={setModelOverride}
             />

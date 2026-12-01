@@ -16,10 +16,10 @@ import type { AppCatalogResponse, AppCatalogViewEntry, McpServer } from './capab
 type AppsTab = 'catalog' | 'connected' | 'local';
 type CategoryFilter = 'all' | AppCatalogCategory;
 
-function transportChip(server: McpServer, i18nT: DesktopTranslate): string {
-  if (server.transport === 'stdio') return i18nT('desktop.settingsCapabilities.localStdio');
-  if (server.authKind === 'oauth') return i18nT('desktop.settingsCapabilities.httpOauth');
-  if (server.authKind === 'headers') return i18nT('desktop.settingsCapabilities.httpKey');
+function transportChip(server: McpServer, t: DesktopTranslate): string {
+  if (server.transport === 'stdio') return t('desktop.settingsCapabilities.localStdio');
+  if (server.authKind === 'oauth') return t('desktop.settingsCapabilities.httpOauth');
+  if (server.authKind === 'headers') return t('desktop.settingsCapabilities.httpKey');
   return 'HTTP';
 }
 
@@ -31,7 +31,7 @@ function statusDotClass(server: McpServer): string {
 }
 
 export function McpSettings(props: { initialTab?: AppsTab } = {}) {
-  const { t, i18nT } = usePreferences();
+  const { t } = usePreferences();
   const { t: ti } = useI18n();
   const remote = useRemoteContext();
   const servers = createHostQuery<McpServer[]>('tools.list', () => ({}), true);
@@ -208,28 +208,28 @@ export function McpSettings(props: { initialTab?: AppsTab } = {}) {
   }
 
   const categories: { value: CategoryFilter; label: () => string }[] = [
-    { value: 'all', label: () => t('all') },
-    { value: 'productivity', label: () => i18nT('desktop.settingsCapabilities.productivity') },
-    { value: 'development', label: () => i18nT('desktop.settingsCapabilities.development') },
+    { value: 'all', label: () => t('desktop.base.all') },
+    { value: 'productivity', label: () => t('desktop.settingsCapabilities.productivity') },
+    { value: 'development', label: () => t('desktop.settingsCapabilities.development') },
     { value: 'macos', label: () => 'macOS' },
-    { value: 'knowledge', label: () => i18nT('desktop.settingsCapabilities.knowledge') },
+    { value: 'knowledge', label: () => t('desktop.settingsCapabilities.knowledge') },
   ];
 
   return (
     <>
       <div class="model-settings-header">
         <div class="model-settings-top">
-          <h2>{t('mcp')}</h2>
+          <h2>{t('desktop.base.mcp')}</h2>
           <RemoteLockBox inline class="live-actions model-settings-actions">
             <Action icon="globe" onClick={() => setRegistryOpen(true)}>
-              {i18nT('desktop.settingsCapabilities.registry')}
+              {t('desktop.settingsCapabilities.registry')}
             </Action>
             <Action primary icon="plus" onClick={() => setEditor('new')}>
-              {i18nT('desktop.settingsCapabilities.addCustomMcp')}
+              {t('desktop.settingsCapabilities.addCustomMcp')}
             </Action>
           </RemoteLockBox>
         </div>
-        <div class="model-settings-tabs" role="tablist" aria-label={t('mcp')}>
+        <div class="model-settings-tabs" role="tablist" aria-label={t('desktop.base.mcp')}>
           <button
             type="button"
             role="tab"
@@ -237,7 +237,7 @@ export function McpSettings(props: { initialTab?: AppsTab } = {}) {
             aria-selected={tab() === 'catalog' ? 'true' : 'false'}
             onClick={() => setTab('catalog')}
           >
-            {i18nT('desktop.settingsCapabilities.catalog')}
+            {t('desktop.settingsCapabilities.catalog')}
           </button>
           <button
             type="button"
@@ -246,7 +246,7 @@ export function McpSettings(props: { initialTab?: AppsTab } = {}) {
             aria-selected={tab() === 'connected' ? 'true' : 'false'}
             onClick={() => setTab('connected')}
           >
-            <span>{i18nT('desktop.settingsCapabilities.connected')}</span>
+            <span>{t('desktop.settingsCapabilities.connected')}</span>
             <Show when={(servers.data()?.length ?? 0) > 0}>
               <span class="tab-count">{servers.data()!.length}</span>
             </Show>
@@ -258,7 +258,7 @@ export function McpSettings(props: { initialTab?: AppsTab } = {}) {
             aria-selected={tab() === 'local' ? 'true' : 'false'}
             onClick={() => setTab('local')}
           >
-            {i18nT('desktop.settingsCapabilities.local')}
+            {t('desktop.settingsCapabilities.local')}
           </button>
         </div>
       </div>
@@ -273,11 +273,11 @@ export function McpSettings(props: { initialTab?: AppsTab } = {}) {
               <input
                 type="search"
                 value={query()}
-                placeholder={i18nT('desktop.settingsCapabilities.searchApps')}
+                placeholder={t('desktop.settingsCapabilities.searchApps')}
                 onInput={(event) => setQuery(event.currentTarget.value)}
               />
             </label>
-            <div class="route-day-pills" role="group" aria-label={i18nT('desktop.settingsCapabilities.category')}>
+            <div class="route-day-pills" role="group" aria-label={t('desktop.settingsCapabilities.category')}>
               <For each={categories}>
                 {(item) => (
                   <button
@@ -300,7 +300,7 @@ export function McpSettings(props: { initialTab?: AppsTab } = {}) {
             when={filteredCatalog().length}
             fallback={
               <Show when={!catalog.loading()}>
-                <Empty icon="plug" compact label={t('noMatches')} />
+                <Empty icon="plug" compact label={t('desktop.base.noMatches')} />
               </Show>
             }
           >
@@ -312,12 +312,12 @@ export function McpSettings(props: { initialTab?: AppsTab } = {}) {
                   const connectedCount = () => entry.installedServers.length;
                   const authLabel = () =>
                     entry.transport === 'stdio'
-                      ? i18nT('desktop.settingsCapabilities.localMac')
+                      ? t('desktop.settingsCapabilities.localMac')
                       : entry.authKind === 'oauth'
                         ? 'OAuth'
                         : entry.authKind === 'headers'
-                          ? i18nT('desktop.settingsCapabilities.apiKey2')
-                          : i18nT('desktop.settingsCapabilities.open');
+                          ? t('desktop.settingsCapabilities.apiKey2')
+                          : t('desktop.settingsCapabilities.open');
                   return (
                     <li class="apps-catalog-row">
                       <div class="apps-catalog-main">
@@ -327,8 +327,8 @@ export function McpSettings(props: { initialTab?: AppsTab } = {}) {
                           <Show when={connectedCount() > 0}>
                             <span class="status-chip passed">
                               {connectedCount() === 1
-                                ? i18nT('desktop.settingsCapabilities.connected')
-                                : i18nT('desktop.settingsCapabilities.accounts', { p0: connectedCount() })}
+                                ? t('desktop.settingsCapabilities.connected')
+                                : t('desktop.settingsCapabilities.accounts', { p0: connectedCount() })}
                             </span>
                           </Show>
                         </div>
@@ -337,10 +337,10 @@ export function McpSettings(props: { initialTab?: AppsTab } = {}) {
                       <div class="apps-catalog-actions">
                         <Action onClick={() => setConnectingEntry(entry)}>
                           {connectedCount() > 0 && entry.multiAccount
-                            ? i18nT('desktop.settingsCapabilities.addAccount')
+                            ? t('desktop.settingsCapabilities.addAccount')
                             : connectedCount() > 0
-                              ? i18nT('desktop.settingsCapabilities.reconnect')
-                              : i18nT('desktop.nav.connect')}
+                              ? t('desktop.settingsCapabilities.reconnect')
+                              : t('desktop.nav.connect')}
                         </Action>
                       </div>
                     </li>
@@ -360,7 +360,7 @@ export function McpSettings(props: { initialTab?: AppsTab } = {}) {
             when={servers.data()?.length}
             fallback={
               <Show when={!servers.loading()}>
-                <Empty icon="plug" compact label={t('noServers')} />
+                <Empty icon="plug" compact label={t('desktop.base.noServers')} />
               </Show>
             }
           >
@@ -378,33 +378,36 @@ export function McpSettings(props: { initialTab?: AppsTab } = {}) {
                         <div class="apps-catalog-title">
                           <span class={statusDotClass(server)} />
                           <strong>{server.name}</strong>
-                          <span class="status-chip">{transportChip(server, i18nT)}</span>
+                          <span class="status-chip">{transportChip(server, t)}</span>
                           <Show when={isProgressiveActive()}>
-                            <span class="status-chip info">{i18nT('desktop.settingsCapabilities.progressive')}</span>
+                            <span class="status-chip info">{t('desktop.settingsCapabilities.progressive')}</span>
                           </Show>
                           <Show when={server.authKind === 'oauth'}>
                             <span
                               class={`status-chip ${server.oauthStatus === 'signed_in' ? 'passed' : server.oauthStatus === 'expired' ? 'warn' : ''}`}
                             >
                               {server.oauthStatus === 'signed_in'
-                                ? i18nT('desktop.settingsCapabilities.signedIn')
+                                ? t('desktop.settingsCapabilities.signedIn')
                                 : server.oauthStatus === 'pending' || oauthServerId() === server.id
-                                  ? i18nT('desktop.settingsCapabilities.waitingSignIn')
+                                  ? t('desktop.settingsCapabilities.waitingSignIn')
                                   : server.oauthStatus === 'expired'
-                                    ? i18nT('desktop.settingsCapabilities.expired')
-                                    : i18nT('desktop.settingsCapabilities.signInNeeded')}
+                                    ? t('desktop.settingsCapabilities.expired')
+                                    : t('desktop.settingsCapabilities.signInNeeded')}
                             </span>
                           </Show>
                         </div>
-                        <Status value={server.enabled ? server.status : t('paused')} />
+                        <Status value={server.enabled ? server.status : t('desktop.base.paused')} />
                       </div>
                       <p class="muted app-server-target">
                         {server.transport === 'http' ? server.url : server.command}
                         <Show when={server.tools.length > 0}>
                           {' · '}
                           {enabledToolCount() < server.tools.length
-                            ? i18nT('desktop.settingsCapabilities.tools', { p0: enabledToolCount(), count: server.tools.length })
-                            : i18nT('desktop.settingsCapabilities.tools2', { count: server.tools.length })}
+                            ? t('desktop.settingsCapabilities.tools', {
+                                p0: enabledToolCount(),
+                                count: server.tools.length,
+                              })
+                            : t('desktop.settingsCapabilities.tools2', { count: server.tools.length })}
                         </Show>
                       </p>
                       <div class="live-actions row-secondary">
@@ -419,38 +422,38 @@ export function McpSettings(props: { initialTab?: AppsTab } = {}) {
                                   onClick={() => void startServerOAuth(server)}
                                 >
                                   {oauthServerId() === server.id
-                                    ? i18nT('desktop.settingsCapabilities.signingIn')
-                                    : i18nT('desktop.settingsCapabilities.signIn')}
+                                    ? t('desktop.settingsCapabilities.signingIn')
+                                    : t('desktop.settingsCapabilities.signIn')}
                                 </Action>
                               }
                             >
                               <CommandButton
                                 action="tools.oauthSignOut"
-                                label={i18nT('desktop.settingsCapabilities.signOut')}
+                                label={t('desktop.settingsCapabilities.signOut')}
                                 input={() => ({ serverId: server.id, expectedVersion: server.version })}
                               />
                             </Show>
                           </Show>
-                          <Action onClick={() => setEditor(server)}>{t('edit')}</Action>
+                          <Action onClick={() => setEditor(server)}>{t('desktop.base.edit')}</Action>
                           <Action
                             disabled={!server.enabled || testingServerId() === server.id}
                             onClick={() => void runTestConnection(server)}
                           >
                             {testingServerId() === server.id
-                              ? i18nT('desktop.settingsCapabilities.working')
-                              : i18nT('desktop.settingsCapabilities.testConnection')}
+                              ? t('desktop.settingsCapabilities.working')
+                              : t('desktop.settingsCapabilities.testConnection')}
                           </Action>
                         </RemoteLockBox>
                         <CommandButton
                           action="tools.setEnabled"
-                          label={server.enabled ? i18nT('desktop.bots.pause') : i18nT('common.action.enable')}
+                          label={server.enabled ? t('desktop.bots.pause') : t('common.action.enable')}
                           input={() => ({ id: server.id, expectedVersion: server.version, enabled: !server.enabled })}
                         />
                         <RemoteLockBox inline>
                           <CommandButton
                             action="tools.delete"
-                            label={i18nT('common.action.remove')}
-                            confirm={i18nT('desktop.settingsCapabilities.removeThisAppConnection')}
+                            label={t('common.action.remove')}
+                            confirm={t('desktop.settingsCapabilities.removeThisAppConnection')}
                             input={() => ({ id: server.id, expectedVersion: server.version })}
                           />
                         </RemoteLockBox>
@@ -459,28 +462,31 @@ export function McpSettings(props: { initialTab?: AppsTab } = {}) {
                       <Show when={server.tools.length}>
                         <details class="live-disclosure app-tools-disclosure">
                           <summary>
-                            {i18nT('desktop.settingsCapabilities.availableTools', { p0: enabledToolCount(), count: server.tools.length })}
+                            {t('desktop.settingsCapabilities.availableTools', {
+                              p0: enabledToolCount(),
+                              count: server.tools.length,
+                            })}
                           </summary>
                           <div class="app-tools-mode-row">
-                            <span class="muted">{i18nT('desktop.settingsCapabilities.toolDiscovery')}</span>
+                            <span class="muted">{t('desktop.settingsCapabilities.toolDiscovery')}</span>
                             <select
                               class="setting-select app-tools-mode-select"
-                              aria-label={i18nT('desktop.settingsCapabilities.toolDiscoveryMode')}
+                              aria-label={t('desktop.settingsCapabilities.toolDiscoveryMode')}
                               value={discoveryMode()}
                               disabled={toolBusyKey() === `${server.id}:mode`}
                               onChange={(e) =>
                                 void setProgressiveMode(server, e.currentTarget.value as 'auto' | 'always' | 'never')
                               }
                             >
-                              <option value="auto">{i18nT('desktop.settingsCapabilities.auto12Tools')}</option>
-                              <option value="always">{i18nT('desktop.settingsCapabilities.alwaysProgressive')}</option>
-                              <option value="never">{i18nT('desktop.settingsCapabilities.alwaysDirect')}</option>
+                              <option value="auto">{t('desktop.settingsCapabilities.auto12Tools')}</option>
+                              <option value="always">{t('desktop.settingsCapabilities.alwaysProgressive')}</option>
+                              <option value="never">{t('desktop.settingsCapabilities.alwaysDirect')}</option>
                             </select>
                           </div>
                           <div class="app-tools-mode-row">
-                            <span class="muted">{i18nT('desktop.settingsCapabilities.autoAllowReadOnlyTools')}</span>
+                            <span class="muted">{t('desktop.settingsCapabilities.autoAllowReadOnlyTools')}</span>
                             <SwitchControl
-                              label={i18nT('desktop.settingsCapabilities.autoAllowReadOnlyTools')}
+                              label={t('desktop.settingsCapabilities.autoAllowReadOnlyTools')}
                               checked={server.trustReadOnlyHint === true}
                               disabled={toolBusyKey() === `${server.id}:readonly`}
                               onChange={(checked) => void toggleTrustReadOnly(server, checked)}
@@ -500,13 +506,17 @@ export function McpSettings(props: { initialTab?: AppsTab } = {}) {
                                       <div class="app-tool-item-head">
                                         <span class="app-tool-name">{tool.name}</span>
                                         <Show when={isDestructive()}>
-                                          <span class="status-chip danger">{i18nT('desktop.settingsCapabilities.destructive')}</span>
+                                          <span class="status-chip danger">
+                                            {t('desktop.settingsCapabilities.destructive')}
+                                          </span>
                                         </Show>
                                         <Show when={isReadOnly()}>
-                                          <span class="status-chip passed">{i18nT('common.state.readOnly')}</span>
+                                          <span class="status-chip passed">{t('common.state.readOnly')}</span>
                                         </Show>
                                         <Show when={isExternal()}>
-                                          <span class="status-chip warn">{i18nT('desktop.settingsCapabilities.external')}</span>
+                                          <span class="status-chip warn">
+                                            {t('desktop.settingsCapabilities.external')}
+                                          </span>
                                         </Show>
                                       </div>
                                       <Show when={tool.description}>
@@ -594,7 +604,7 @@ interface RegistryMcpItem {
 }
 
 function McpRegistryModal(props: { onInstalled: () => void; onClose: () => void }) {
-  const { i18nT } = usePreferences();
+  const { t } = usePreferences();
   const [search, setSearch] = createSignal('');
   const [busyId, setBusyId] = createSignal('');
   const [error, setError] = createSignal<unknown>();
@@ -623,20 +633,20 @@ function McpRegistryModal(props: { onInstalled: () => void; onClose: () => void 
   }
 
   return (
-    <Modal title={i18nT('desktop.settingsCapabilities.mcpRegistry')} class="modal-wide" onClose={props.onClose}>
+    <Modal title={t('desktop.settingsCapabilities.mcpRegistry')} class="modal-wide" onClose={props.onClose}>
       <div class="live-stack">
         <div class="registry-search-bar">
           <label class="search-field compact-search">
             <Icon name="search" />
             <input
               type="search"
-              placeholder={i18nT('desktop.settingsCapabilities.searchMcpServers')}
+              placeholder={t('desktop.settingsCapabilities.searchMcpServers')}
               value={search()}
               onInput={(e) => setSearch(e.currentTarget.value)}
             />
           </label>
           <Show when={results.data()?.source === 'fallback'}>
-            <span class="status-chip">{i18nT('desktop.settingsCapabilities.curatedOfflineCatalog')}</span>
+            <span class="status-chip">{t('desktop.settingsCapabilities.curatedOfflineCatalog')}</span>
           </Show>
         </div>
         <Loading active={results.loading()} />
@@ -653,7 +663,7 @@ function McpRegistryModal(props: { onInstalled: () => void; onClose: () => void 
                       <span class="status-chip">v{entry.version}</span>
                     </Show>
                     <Show when={entry.verified}>
-                      <span class="status-chip passed">{i18nT('desktop.settingsCapabilities.verified')}</span>
+                      <span class="status-chip passed">{t('desktop.settingsCapabilities.verified')}</span>
                     </Show>
                   </div>
                   <Show when={entry.id !== entry.name}>
@@ -663,7 +673,9 @@ function McpRegistryModal(props: { onInstalled: () => void; onClose: () => void 
                 </div>
                 <div class="local-server-action">
                   <Action primary disabled={busyId() === entry.id} onClick={() => void installEntry(entry)}>
-                    {busyId() === entry.id ? i18nT('desktop.settingsCapabilities.installing') : i18nT('desktop.settingsCapabilities.install')}
+                    {busyId() === entry.id
+                      ? t('desktop.settingsCapabilities.installing')
+                      : t('desktop.settingsCapabilities.install')}
                   </Action>
                 </div>
               </li>

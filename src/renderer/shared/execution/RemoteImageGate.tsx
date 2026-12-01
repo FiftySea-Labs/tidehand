@@ -11,7 +11,7 @@ export { extractRemoteImageHost, isExternalRemoteImageUrl };
  * the image is local (`data:`/`blob:`), or the user explicitly clicks Load.
  */
 export function RemoteImageGate(props: { src: string; alt?: string; class?: string }) {
-  const { remoteChatContentEnabled, i18nT } = usePreferences();
+  const { remoteChatContentEnabled, t } = usePreferences();
   const [loaded, setLoaded] = createSignal(false);
   const needsGate = () => isExternalRemoteImageUrl(props.src) && !remoteChatContentEnabled() && !loaded();
 
@@ -19,14 +19,14 @@ export function RemoteImageGate(props: { src: string; alt?: string; class?: stri
     <Show
       when={!needsGate()}
       fallback={
-        <div class="remote-image-gate" role="group" aria-label={i18nT('desktop.execution.externalImageBlocked')}>
+        <div class="remote-image-gate" role="group" aria-label={t('desktop.execution.externalImageBlocked')}>
           <div class="remote-image-gate-meta">
             <Icon name="eye" />
-            <span class="remote-image-gate-title">{props.alt?.trim() || i18nT('desktop.execution.externalImage')}</span>
+            <span class="remote-image-gate-title">{props.alt?.trim() || t('desktop.execution.externalImage')}</span>
             <span class="remote-image-gate-host">{extractRemoteImageHost(props.src)}</span>
           </div>
           <button type="button" class="md-code-copy remote-image-gate-btn" onClick={() => setLoaded(true)}>
-            {i18nT('desktop.execution.loadImage')}
+            {t('desktop.execution.loadImage')}
           </button>
         </div>
       }

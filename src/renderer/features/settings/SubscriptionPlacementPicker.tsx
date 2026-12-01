@@ -20,10 +20,9 @@ export function SubscriptionPlacementPicker(props: {
   onBack: () => void;
   onConfirm: () => void;
 }) {
-  const { i18nT } = usePreferences();
+  const { t } = usePreferences();
 
-  const question = () =>
-    i18nT('desktop.settingsModels.howShouldThisAccountWork', { vendor: props.vendor });
+  const question = () => t('desktop.settingsModels.howShouldThisAccountWork', { vendor: props.vendor });
 
   return (
     <div class="placement-picker" data-testid="subscription-placement-picker">
@@ -45,12 +44,10 @@ export function SubscriptionPlacementPicker(props: {
           </span>
           <span class="connect-option-copy">
             <strong>
-              {i18nT('desktop.settingsModels.joinAccountPool2', { vendor: props.vendor })}
-              <span class="status-chip picked">{i18nT('desktop.settingsGeneral.recommended')}</span>
+              {t('desktop.settingsModels.joinAccountPool2', { vendor: props.vendor })}
+              <span class="status-chip picked">{t('desktop.settingsGeneral.recommended')}</span>
             </strong>
-            <span class="muted">
-              {i18nT('desktop.settingsModels.autoRotateAcrossYourSubscriptions')}
-            </span>
+            <span class="muted">{t('desktop.settingsModels.autoRotateAcrossYourSubscriptions')}</span>
           </span>
           <span class={['placement-check', { 'is-active': props.value === 'pooled' }]} aria-hidden="true">
             <Show when={props.value === 'pooled'}>
@@ -71,10 +68,8 @@ export function SubscriptionPlacementPicker(props: {
             <Icon name="user" />
           </span>
           <span class="connect-option-copy">
-            <strong>{i18nT('desktop.settingsModels.keepAsStandaloneConnectionManual')}</strong>
-            <span class="muted">
-              {i18nT('desktop.settingsModels.appearsAsItsOwnConnection')}
-            </span>
+            <strong>{t('desktop.settingsModels.keepAsStandaloneConnectionManual')}</strong>
+            <span class="muted">{t('desktop.settingsModels.appearsAsItsOwnConnection')}</span>
           </span>
           <span class={['placement-check', { 'is-active': props.value === 'standalone' }]} aria-hidden="true">
             <Show when={props.value === 'standalone'}>
@@ -84,13 +79,11 @@ export function SubscriptionPlacementPicker(props: {
         </button>
       </div>
 
-      <p class="placement-hint muted">
-        {i18nT('desktop.settingsModels.youCanMergeOrSplit')}
-      </p>
+      <p class="placement-hint muted">{t('desktop.settingsModels.youCanMergeOrSplit')}</p>
 
       <div class="dialog-footer-actions">
         <Action disabled={props.pending} onClick={props.onBack}>
-          {props.backLabel ?? i18nT('desktop.settingsModels.back')}
+          {props.backLabel ?? t('desktop.settingsModels.back')}
         </Action>
         <Action primary disabled={props.pending} onClick={props.onConfirm}>
           {props.confirmLabel}

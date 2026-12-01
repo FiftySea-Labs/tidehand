@@ -37,18 +37,18 @@ export function formatUsd(
 export function formatRunCost(
   costKind: CostKind,
   costUsd: number | null | undefined,
-  i18nT: DesktopTranslate,
+  t: DesktopTranslate,
   currency: UsageDisplayCurrency = 'USD',
 ): { primary: string; secondary?: string } {
   const zero = currency === 'CNY' ? '¥0.00' : '$0.00';
-  if (costKind === 'free') return { primary: zero, secondary: i18nT('desktop.usage.local') };
+  if (costKind === 'free') return { primary: zero, secondary: t('desktop.usage.local') };
   if (costKind === 'subscription_value') {
     return {
       primary: zero,
       secondary:
         costUsd !== null && costUsd !== undefined
-          ? i18nT('desktop.usage.incl', { p0: formatUsd(costUsd, false, currency) })
-          : i18nT('desktop.usage.plan2'),
+          ? t('desktop.usage.incl', { p0: formatUsd(costUsd, false, currency) })
+          : t('desktop.usage.plan2'),
     };
   }
   if (costKind === 'actual_estimate' && costUsd !== null && costUsd !== undefined) {
@@ -71,20 +71,16 @@ export function formatDurationMs(ms: number | null | undefined): string {
   return `${mins}m ${secs}s`;
 }
 
-export function formatResetIn(
-  resetsAt: number | undefined,
-  now: number,
-  i18nT: DesktopTranslate,
-): string {
+export function formatResetIn(resetsAt: number | undefined, now: number, t: DesktopTranslate): string {
   if (!resetsAt || resetsAt <= now) return '';
   const diffMin = Math.max(1, Math.round((resetsAt - now) / 60_000));
-  if (diffMin < 60) return i18nT('desktop.usage.resetsInM', { diffMin });
+  if (diffMin < 60) return t('desktop.usage.resetsInM', { diffMin });
   const hours = Math.floor(diffMin / 60);
   const mins = diffMin % 60;
-  if (hours < 24) return i18nT('desktop.usage.resetsInHM', { hours, mins });
+  if (hours < 24) return t('desktop.usage.resetsInHM', { hours, mins });
   const days = Math.floor(hours / 24);
   const remH = hours % 24;
-  return i18nT('desktop.usage.resetsInDH', { days, remH });
+  return t('desktop.usage.resetsInDH', { days, remH });
 }
 
 export function chartColorVar(colorIndex: number): string {
@@ -92,28 +88,28 @@ export function chartColorVar(colorIndex: number): string {
   return 'var(--muted)';
 }
 
-export function triggerLabel(trigger: string, i18nT: DesktopTranslate): string {
+export function triggerLabel(trigger: string, t: DesktopTranslate): string {
   switch (trigger) {
     case 'bot_message':
-      return i18nT('desktop.usage.botChat');
+      return t('desktop.usage.botChat');
     case 'flow_manual':
-      return i18nT('desktop.usage.flowManual');
+      return t('desktop.usage.flowManual');
     case 'object_call':
-      return i18nT('desktop.usage.objectCall');
+      return t('desktop.usage.objectCall');
     case 'schedule':
-      return i18nT('desktop.usage.scheduled');
+      return t('desktop.usage.scheduled');
     case 'schedule_trial':
-      return i18nT('desktop.operations.scheduleTrial');
+      return t('desktop.operations.scheduleTrial');
     case 'follow_up':
-      return i18nT('desktop.usage.followUp');
+      return t('desktop.usage.followUp');
     case 'memory_review':
-      return i18nT('desktop.usage.memoryReview');
+      return t('desktop.usage.memoryReview');
     default:
       return trigger;
   }
 }
 
-export function harnessLabel(harness: string | undefined, i18nT: DesktopTranslate): string {
+export function harnessLabel(harness: string | undefined, t: DesktopTranslate): string {
   switch (harness) {
     case 'codex':
       return 'Codex';
@@ -126,7 +122,7 @@ export function harnessLabel(harness: string | undefined, i18nT: DesktopTranslat
     case 'antigravity':
       return 'Antigravity';
     case 'acp-plugin':
-      return i18nT('desktop.usage.acpPlugin');
+      return t('desktop.usage.acpPlugin');
     default:
       return harness || '—';
   }

@@ -106,7 +106,7 @@ export function StructuredResultView(props: {
   filePrefix?: string;
   onNotice?: (msg: string) => void;
 }) {
-  const { i18nT } = usePreferences();
+  const { t } = usePreferences();
   const rows = createMemo(() => extractTabularRows(props.data));
   const hasTable = () => rows().length > 0;
   const columns = createMemo(() => {
@@ -203,26 +203,24 @@ export function StructuredResultView(props: {
       saved: false,
     }));
     if (saved.saved) {
-      props.onNotice?.(i18nT('desktop.bots.exported', { fileName }));
+      props.onNotice?.(t('desktop.bots.exported', { fileName }));
     } else {
       await navigator.clipboard?.writeText(content).catch(() => {});
-      props.onNotice?.(i18nT('desktop.execution.copiedToClipboard', { p0: ext.toUpperCase() }));
+      props.onNotice?.(t('desktop.execution.copiedToClipboard', { p0: ext.toUpperCase() }));
     }
   }
 
   const tabs = () => [
-    ...(hasTable()
-      ? [{ value: 'table' as const, label: i18nT('desktop.execution.table', { count: rows().length }) }]
-      : []),
+    ...(hasTable() ? [{ value: 'table' as const, label: t('desktop.execution.table', { count: rows().length }) }] : []),
     { value: 'json' as const, label: 'JSON' },
-    ...(props.rawText?.trim() ? [{ value: 'raw' as const, label: i18nT('desktop.execution.raw') }] : []),
+    ...(props.rawText?.trim() ? [{ value: 'raw' as const, label: t('desktop.execution.raw') }] : []),
   ];
 
   return (
     <div class="structured-result">
       <div class="structured-result-bar">
         <ChoiceGroup<ViewMode>
-          label={i18nT('desktop.execution.resultViewMode')}
+          label={t('desktop.execution.resultViewMode')}
           value={mode()}
           items={tabs()}
           onChange={setMode}
@@ -232,7 +230,7 @@ export function StructuredResultView(props: {
             <input
               type="search"
               class="structured-search"
-              placeholder={i18nT('desktop.execution.filterRows')}
+              placeholder={t('desktop.execution.filterRows')}
               value={query()}
               onInput={(e) => {
                 setQuery(e.currentTarget.value);

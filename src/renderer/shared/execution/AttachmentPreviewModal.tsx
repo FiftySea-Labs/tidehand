@@ -46,7 +46,7 @@ export function AttachmentPreviewModal(props: {
   onQuoteAnnotatedAttachment?: (attachment: AttachmentMeta) => void;
   onClose: () => void;
 }) {
-  const { i18nT } = usePreferences();
+  const { t } = usePreferences();
   const resolvedOwner = (): ObjectRef | undefined =>
     props.owner ?? (props.botId ? { kind: 'bot', id: props.botId } : undefined);
   const isArtifact = () => !!props.artifact;
@@ -106,7 +106,7 @@ export function AttachmentPreviewModal(props: {
     const owner = resolvedOwner();
     const dataUrl = payload().data()?.dataUrl;
     if (!owner || !dataUrl) {
-      setAnnotateError(i18nT('desktop.execution.originalImageUnavailableForBurn'));
+      setAnnotateError(t('desktop.execution.originalImageUnavailableForBurn'));
       return;
     }
     setBurning(true);
@@ -124,7 +124,7 @@ export function AttachmentPreviewModal(props: {
       props.onQuoteAnnotatedAttachment(staged);
       props.onClose();
     } catch {
-      setAnnotateError(i18nT('desktop.execution.failedToRenderAnnotatedImage'));
+      setAnnotateError(t('desktop.execution.failedToRenderAnnotatedImage'));
     } finally {
       setBurning(false);
     }
@@ -147,22 +147,20 @@ export function AttachmentPreviewModal(props: {
                   setAnnotating((v) => !v);
                 }}
               >
-                {annotating() ? i18nT('desktop.execution.exitAnnotate') : i18nT('desktop.execution.annotate')}
+                {annotating() ? t('desktop.execution.exitAnnotate') : t('desktop.execution.annotate')}
               </Action>
             </Show>
             <Action icon={isArtifact() || remote.isRemote() ? 'upload' : 'folder'} onClick={revealOrExport}>
               {isArtifact()
-                ? i18nT('desktop.execution.exportFile')
+                ? t('desktop.execution.exportFile')
                 : remote.isRemote()
-                  ? i18nT('desktop.execution.saveToThisMac')
-                  : i18nT('desktop.execution.showInFinder')}
+                  ? t('desktop.execution.saveToThisMac')
+                  : t('desktop.execution.showInFinder')}
             </Action>
           </div>
         </div>
         <Show when={displayMeta()?.dangerous}>
-          <p class="attachment-danger-note">
-            {i18nT('desktop.execution.executableFileDirectLaunchIs')}
-          </p>
+          <p class="attachment-danger-note">{t('desktop.execution.executableFileDirectLaunchIs')}</p>
         </Show>
         <Show when={annotateError()}>
           {(err) => (
@@ -190,7 +188,9 @@ export function AttachmentPreviewModal(props: {
                     alt={data().meta.name}
                     initialItems={props.initialAnnotations}
                     committing={burning()}
-                    commitLabel={props.isDraftAttachment ? i18nT('common.action.done') : i18nT('desktop.execution.quoteToComposer')}
+                    commitLabel={
+                      props.isDraftAttachment ? t('common.action.done') : t('desktop.execution.quoteToComposer')
+                    }
                     onCommit={(items) => void handleAnnotationCommit(items)}
                     onCancel={() => setAnnotating(false)}
                   />
@@ -201,7 +201,7 @@ export function AttachmentPreviewModal(props: {
                   <code>{data().text}</code>
                 </pre>
                 <Show when={data().truncated}>
-                  <p class="muted">{i18nT('desktop.execution.previewTruncatedForDisplay')}</p>
+                  <p class="muted">{t('desktop.execution.previewTruncatedForDisplay')}</p>
                 </Show>
               </Show>
               <Show when={data().meta.kind === 'pdf' && data().dataUrl}>
@@ -210,8 +210,8 @@ export function AttachmentPreviewModal(props: {
               <Show when={data().meta.kind === 'file' || (!data().dataUrl && data().text === undefined)}>
                 <p class="muted">
                   {isArtifact()
-                    ? i18nT('desktop.execution.inlinePreviewIsNotAvailable')
-                    : i18nT('desktop.execution.inlinePreviewIsNotAvailable2')}
+                    ? t('desktop.execution.inlinePreviewIsNotAvailable')
+                    : t('desktop.execution.inlinePreviewIsNotAvailable2')}
                 </p>
               </Show>
             </>

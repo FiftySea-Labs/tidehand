@@ -15,35 +15,31 @@ import { SwitchOfferBanner } from './SwitchOfferBanner';
 import { FeedbackBundleModal } from '../diagnostics/FeedbackBundleModal';
 import { formatCompactTokens, formatDurationMs, formatUsd } from '../usage/usage-format';
 
-function formatRunTrigger(
-  trigger: Run['request']['trigger'],
-  t: ReturnType<typeof usePreferences>['t'],
-  i18nT: DesktopTranslate,
-): string {
+function formatRunTrigger(trigger: Run['request']['trigger'], t: DesktopTranslate): string {
   switch (trigger) {
     case 'bot_message':
-      return t('chat');
+      return t('desktop.base.chat');
     case 'group_message':
-      return i18nT('desktop.nav.groupChat');
+      return t('desktop.nav.groupChat');
     case 'flow_manual':
-      return t('manual');
+      return t('desktop.base.manual');
     case 'object_call':
-      return i18nT('desktop.operations.delegation');
+      return t('desktop.operations.delegation');
     case 'schedule':
-      return t('scheduled');
+      return t('desktop.base.scheduled');
     case 'schedule_trial':
-      return i18nT('desktop.operations.scheduleTrial');
+      return t('desktop.operations.scheduleTrial');
     case 'follow_up':
-      return t('followUps');
+      return t('desktop.base.followUps');
     case 'memory_review':
-      return i18nT('desktop.bots.experienceReview');
+      return t('desktop.bots.experienceReview');
   }
 }
 
 const NOISE_TRIGGERS = new Set<Run['request']['trigger']>(['bot_message', 'group_message', 'memory_review']);
 
 export function DesktopRuns(props: { runId?: string; bots: Bot[]; flows: Flow[] }) {
-  const { t, language, i18nT } = usePreferences();
+  const { t, language } = usePreferences();
   const [view, setView] = createSignal<'background' | 'live' | 'all'>('background');
   const item = createHostQuery<Run>('runs.get', () => (props.runId ? { runId: props.runId } : undefined), true);
   const history = createHostQuery<Run[]>('runs.list', () => (props.runId ? undefined : {}), true);
@@ -65,13 +61,13 @@ export function DesktopRuns(props: { runId?: string; bots: Bot[]; flows: Flow[] 
       when={props.runId}
       fallback={
         <section class="page">
-          <PageHead title={t('runs')} />
+          <PageHead title={t('desktop.base.runs')} />
           <ChoiceGroup
-            label={t('runs')}
+            label={t('desktop.base.runs')}
             items={[
-              { value: 'background', label: i18nT('desktop.operations.automationBackground') },
-              { value: 'live', label: i18nT('desktop.flows.inProgress') },
-              { value: 'all', label: t('all') },
+              { value: 'background', label: t('desktop.operations.automationBackground') },
+              { value: 'live', label: t('desktop.flows.inProgress') },
+              { value: 'all', label: t('desktop.base.all') },
             ]}
             value={view()}
             onChange={setView}
@@ -82,7 +78,7 @@ export function DesktopRuns(props: { runId?: string; bots: Bot[]; flows: Flow[] 
             when={visible().length}
             fallback={
               <Show when={!history.loading()}>
-                <Empty icon="clock" label={t('noRuns')} />
+                <Empty icon="clock" label={t('desktop.base.noRuns')} />
               </Show>
             }
           >
@@ -96,7 +92,7 @@ export function DesktopRuns(props: { runId?: string; bots: Bot[]; flows: Flow[] 
                     <span class="entry-copy">
                       <strong>{executorName(run)}</strong>
                       <span>
-                        {formatRunTrigger(run.request.trigger, t, i18nT)} · {timestamp(run.createdAt, language())}
+                        {formatRunTrigger(run.request.trigger, t)} · {timestamp(run.createdAt, language())}
                       </span>
                     </span>
                     <Status value={run.status} />
@@ -112,7 +108,7 @@ export function DesktopRuns(props: { runId?: string; bots: Bot[]; flows: Flow[] 
       <section class="page">
         <a class="breadcrumb" href={href('runs')}>
           <Icon name="back" />
-          {t('runs')}
+          {t('desktop.base.runs')}
         </a>
         <Loading active={item.loading()} />
         <ErrorNotice error={item.error()} onRetry={item.refresh} />
@@ -125,14 +121,14 @@ export function DesktopRuns(props: { runId?: string; bots: Bot[]; flows: Flow[] 
 type Artifact = { id: string; name?: string; fileName?: string; label?: string };
 
 function RunArtifacts(props: { run: Run }) {
-  const { i18nT } = usePreferences();
+  const { t } = usePreferences();
   const artifacts = createHostQuery<Artifact[]>('artifacts.list', () => ({ runId: props.run.id }));
   return (
     <>
       <div class="live-actions">
         <CommandButton
           action="artifacts.saveResult"
-          label={i18nT('desktop.operations.saveResultFile')}
+          label={t('desktop.operations.saveResultFile')}
           disabled={!['succeeded', 'partial'].includes(props.run.status) || !props.run.text}
           input={() => ({ runId: props.run.id })}
         />
@@ -146,7 +142,7 @@ function RunArtifacts(props: { run: Run }) {
                 <span>{artifact.name ?? artifact.fileName ?? artifact.label ?? artifact.id}</span>
                 <CommandButton
                   action="artifacts.export"
-                  label={i18nT('common.action.export')}
+                  label={t('common.action.export')}
                   input={() => ({ runId: props.run.id, artifactId: artifact.id })}
                 />
               </div>
@@ -159,7 +155,7 @@ function RunArtifacts(props: { run: Run }) {
 }
 
 function DesktopRunDetail(props: { run: Run; name: string }) {
-  const { t, language, i18nT } = usePreferences();
+  const { t, language } = usePreferences();
   const [diagOpen, setDiagOpen] = createSignal(false);
   const origin = () => props.run.request.origin;
   const sessionUrl = () => {
@@ -181,13 +177,13 @@ function DesktopRunDetail(props: { run: Run; name: string }) {
     const reason = model()?.routingReason;
     const route = model()?.routeName;
     const effective = model()?.effectiveRoute;
-    const fallback = model()?.decision === 'fallback' ? i18nT('desktop.operations.sourceSwitched') : undefined;
+    const fallback = model()?.decision === 'fallback' ? t('desktop.operations.sourceSwitched') : undefined;
     if (typeof route !== 'string' || typeof reason !== 'string') return '';
-    return [route, effective !== route ? effective : undefined, strategyLabel(reason, i18nT), fallback]
+    return [route, effective !== route ? effective : undefined, strategyLabel(reason, t), fallback]
       .filter(Boolean)
       .join(' · ');
   };
-  const trigger = () => formatRunTrigger(props.run.request.trigger, t, i18nT);
+  const trigger = () => formatRunTrigger(props.run.request.trigger, t);
   const usageSummary = () => {
     const u = props.run.usage;
     if (!u) return '';
@@ -201,12 +197,13 @@ function DesktopRunDetail(props: { run: Run; name: string }) {
     if (total <= 0) return '';
     const parts = [formatCompactTokens(total)];
     const detail: string[] = [];
-    if (u.inputTokens !== undefined) detail.push(`${i18nT('desktop.operations.in')} ${formatCompactTokens(u.inputTokens)}`);
-    if (u.outputTokens !== undefined) detail.push(`${i18nT('desktop.operations.out')} ${formatCompactTokens(u.outputTokens)}`);
+    if (u.inputTokens !== undefined) detail.push(`${t('desktop.operations.in')} ${formatCompactTokens(u.inputTokens)}`);
+    if (u.outputTokens !== undefined)
+      detail.push(`${t('desktop.operations.out')} ${formatCompactTokens(u.outputTokens)}`);
     const cacheRead = u.cacheReadTokens ?? u.cachedTokens;
-    if (cacheRead && cacheRead > 0) detail.push(`${i18nT('desktop.operations.cache')} ${formatCompactTokens(cacheRead)}`);
+    if (cacheRead && cacheRead > 0) detail.push(`${t('desktop.operations.cache')} ${formatCompactTokens(cacheRead)}`);
     if (u.reasoningTokens && u.reasoningTokens > 0)
-      detail.push(`${i18nT('desktop.operations.think')} ${formatCompactTokens(u.reasoningTokens)}`);
+      detail.push(`${t('desktop.operations.think')} ${formatCompactTokens(u.reasoningTokens)}`);
     if (detail.length) parts.push(`(${detail.join(' · ')})`);
     if (typeof u.reportedCostUsd === 'number' && u.reportedCostUsd > 0) parts.push(formatUsd(u.reportedCostUsd));
     return parts.join(' ');
@@ -231,35 +228,35 @@ function DesktopRunDetail(props: { run: Run; name: string }) {
             <Show when={activeRunStatuses.has(props.run.status)}>
               <CommandButton
                 action="runs.cancel"
-                label={i18nT('common.action.stop')}
+                label={t('common.action.stop')}
                 disabled={props.run.status === 'cancelling'}
                 input={() => ({ runId: props.run.id })}
               />
             </Show>
             <Show when={!activeRunStatuses.has(props.run.status) && props.run.request.executor.kind === 'flow'}>
               <a class="action" href={href(`flows/${props.run.request.executor.id}/reuse/${props.run.id}`)}>
-                {i18nT('desktop.flows.runAgain2')}
+                {t('desktop.flows.runAgain2')}
               </a>
             </Show>
             <Action icon="upload" onClick={() => setDiagOpen(true)}>
-              {i18nT('desktop.operations.exportDiagnostics')}
+              {t('desktop.operations.exportDiagnostics')}
             </Action>
           </>
         }
       />
       <KeyValues
         items={[
-          [t('status'), <Status value={props.run.status} />],
-          [t('trigger'), trigger()],
-          [t('started'), timestamp(props.run.startedAt ?? props.run.createdAt, language())],
-          [i18nT('desktop.operations.finished'), timestamp(props.run.endedAt, language())],
-          [t('modelUsed'), source() || '—'],
-          ...(routed() ? [[i18nT('desktop.operations.routing'), routed()] as [string, string]] : []),
-          ...(usageSummary() ? [[i18nT('desktop.operations.usage'), usageSummary()] as [string, string]] : []),
-          ...(timingSummary() ? [[i18nT('desktop.operations.latency'), timingSummary()] as [string, string]] : []),
+          [t('desktop.base.status'), <Status value={props.run.status} />],
+          [t('desktop.base.trigger'), trigger()],
+          [t('desktop.base.started'), timestamp(props.run.startedAt ?? props.run.createdAt, language())],
+          [t('desktop.operations.finished'), timestamp(props.run.endedAt, language())],
+          [t('desktop.base.modelUsed'), source() || '—'],
+          ...(routed() ? [[t('desktop.operations.routing'), routed()] as [string, string]] : []),
+          ...(usageSummary() ? [[t('desktop.operations.usage'), usageSummary()] as [string, string]] : []),
+          ...(timingSummary() ? [[t('desktop.operations.latency'), timingSummary()] as [string, string]] : []),
           ...(props.run.modelRetryAt
             ? [
-                [i18nT('desktop.operations.earliestQuotaReset'), timestamp(props.run.modelRetryAt, language())] as [
+                [t('desktop.operations.earliestQuotaReset'), timestamp(props.run.modelRetryAt, language())] as [
                   string,
                   string,
                 ],
@@ -271,39 +268,39 @@ function DesktopRunDetail(props: { run: Run; name: string }) {
         <div class="live-actions">
           <Show when={props.run.request.executor.kind === 'bot' && props.run.request.target.sessionId}>
             <a class="text-link" href={href(sessionUrl())}>
-              {t('session')}
+              {t('desktop.base.session')}
             </a>
           </Show>
           <Show when={props.run.request.executor.kind === 'flow'}>
             <a class="text-link" href={href(`flows/${props.run.request.executor.id}`)}>
-              {t('definition')}
+              {t('desktop.base.definition')}
             </a>
           </Show>
           <Show when={typeof origin()?.scheduleId === 'string'}>
             <a class="text-link" href={href(`schedules/${origin()?.scheduleId}`)}>
-              {t('schedules')}
+              {t('desktop.base.schedules')}
             </a>
           </Show>
           <Show when={props.run.request.parentRunId}>
             <a class="text-link" href={href(`runs/${props.run.request.parentRunId}`)}>
-              {i18nT('desktop.operations.parentRun')}
+              {t('desktop.operations.parentRun')}
             </a>
           </Show>
           <Show when={['waiting_input', 'waiting_approval'].includes(props.run.status)}>
             <a class="text-link" href={href('inbox')}>
-              {t('inbox')}
+              {t('desktop.base.inbox')}
             </a>
           </Show>
         </div>
         <Show when={props.run.needsVerification}>
           <p class="inline-feedback" role="status">
-            {i18nT('desktop.operations.checkTheRecordedOutcomeBefore')}
+            {t('desktop.operations.checkTheRecordedOutcomeBefore')}
           </p>
         </Show>
         <ErrorNotice error={props.run.error} detail={props.run.errorDetail} />
         <Show when={props.run.errorDetail?.protocolMessage || props.run.errorDetail?.stderrTail?.length}>
           <details>
-            <summary class="text-link">{i18nT('desktop.operations.diagnosticDetails')}</summary>
+            <summary class="text-link">{t('desktop.operations.diagnosticDetails')}</summary>
             <pre class="live-code">
               {[
                 props.run.errorDetail?.errRef ? `Error Ref: ${props.run.errorDetail.errRef}` : undefined,
@@ -332,7 +329,7 @@ function DesktopRunDetail(props: { run: Run; name: string }) {
           />
         </Show>
         <section>
-          <h2>{t('result')}</h2>
+          <h2>{t('desktop.base.result')}</h2>
           <Show when={props.run.text || props.run.result} fallback={<p class="muted">—</p>}>
             <Show when={props.run.text}>
               <p class="live-wrap">{props.run.text}</p>

@@ -33,31 +33,36 @@ import '../../shared/execution/execution.css';
 import './flows.css';
 
 export function DesktopFlowCatalog(props: { flows: Flow[]; onNew: () => void; initial?: 'active' | 'archived' }) {
-  const { t, i18nT } = usePreferences();
+  const { t } = usePreferences();
   const [view, setView] = createSignal<'active' | 'archived'>(props.initial ?? 'active');
   const visible = () => props.flows.filter((flow) => flow.archived === (view() === 'archived'));
   return (
     <section class="page">
       <PageHead
-        title={t('flows')}
+        title={t('desktop.base.flows')}
         actions={
           <Action primary icon="plus" onClick={props.onNew}>
-            {t('newFlow')}
+            {t('desktop.base.newFlow')}
           </Action>
         }
       />
       <ChoiceGroup
-        label={t('flows')}
+        label={t('desktop.base.flows')}
         items={[
-          { value: 'active', label: t('active') },
-          { value: 'archived', label: t('archived') },
+          { value: 'active', label: t('desktop.base.active') },
+          { value: 'archived', label: t('desktop.base.archived') },
         ]}
         value={view()}
         onChange={setView}
       />
       <Show
         when={visible().length}
-        fallback={<Empty icon="checklist" label={t(view() === 'archived' ? 'noArchivedFlows' : 'noFlows')} />}
+        fallback={
+          <Empty
+            icon="checklist"
+            label={t(view() === 'archived' ? 'desktop.base.noArchivedFlows' : 'desktop.base.noFlows')}
+          />
+        }
       >
         <div class="entry-list">
           <For each={visible()}>
@@ -81,7 +86,7 @@ export function DesktopFlowCatalog(props: { flows: Flow[]; onNew: () => void; in
 }
 
 export function FlowPage(props: { flow: Flow; panel: WorkspacePanel; runId?: string; reuseRunId?: string }) {
-  const { t, i18nT } = usePreferences();
+  const { t } = usePreferences();
   const [surface, setSurface] = createSignal<'canvas' | 'runs'>(props.runId ? 'runs' : 'canvas');
   const [selectedStepId, setSelectedStepId] = createSignal<string | undefined>();
   const [starting, setStarting] = createSignal(false);
@@ -258,7 +263,7 @@ export function FlowPage(props: { flow: Flow; panel: WorkspacePanel; runId?: str
         }),
       () => {
         refreshHostViews();
-        showNotice(i18nT('desktop.flows.startedFromStep', { stepId }));
+        showNotice(t('desktop.flows.startedFromStep', { stepId }));
       },
     );
   }
@@ -280,7 +285,7 @@ export function FlowPage(props: { flow: Flow; panel: WorkspacePanel; runId?: str
         }),
       () => {
         refreshHostViews();
-        showNotice(i18nT('desktop.flows.runningStepSolo', { stepId }));
+        showNotice(t('desktop.flows.runningStepSolo', { stepId }));
       },
     );
   }
@@ -296,7 +301,7 @@ export function FlowPage(props: { flow: Flow; panel: WorkspacePanel; runId?: str
         }),
       () => {
         refreshHostViews();
-        showNotice(props.flow.paused ? i18nT('desktop.flows.flowResumed') : i18nT('desktop.flows.flowPaused'));
+        showNotice(props.flow.paused ? t('desktop.flows.flowResumed') : t('desktop.flows.flowPaused'));
       },
     );
   }
@@ -318,7 +323,7 @@ export function FlowPage(props: { flow: Flow; panel: WorkspacePanel; runId?: str
         } catch {
           // Clipboard fallback already succeeded.
         }
-        showNotice(i18nT('desktop.flows.exportedFlowJsonSecretsChecked'));
+        showNotice(t('desktop.flows.exportedFlowJsonSecretsChecked'));
       },
     );
   }
@@ -328,7 +333,7 @@ export function FlowPage(props: { flow: Flow; panel: WorkspacePanel; runId?: str
     try {
       parsed = JSON.parse(importText()) as Data;
     } catch {
-      showNotice(i18nT('desktop.flows.invalidJsonFormat'));
+      showNotice(t('desktop.flows.invalidJsonFormat'));
       return;
     }
     void quickAction.execute(
@@ -338,7 +343,7 @@ export function FlowPage(props: { flow: Flow; panel: WorkspacePanel; runId?: str
         setImportText('');
         refreshHostViews();
         go(`flows/${res.flow.id}`);
-        showNotice(i18nT('desktop.flows.importedFlowPausedByDefault'));
+        showNotice(t('desktop.flows.importedFlowPausedByDefault'));
       },
     );
   }
@@ -348,7 +353,7 @@ export function FlowPage(props: { flow: Flow; panel: WorkspacePanel; runId?: str
       <WorkspaceLayout
         panel={props.panel}
         name={props.flow.name}
-        inspectorLabel={t('flowDetails')}
+        inspectorLabel={t('desktop.base.flowDetails')}
         mark={
           <span class="item-mark">
             <Icon name="checklist" />
@@ -356,14 +361,14 @@ export function FlowPage(props: { flow: Flow; panel: WorkspacePanel; runId?: str
         }
         inspectorActions={
           <>
-            <IconButton class="outlined" icon="edit" label={t('edit')} onClick={() => setEditing(true)} />
+            <IconButton class="outlined" icon="edit" label={t('desktop.base.edit')} onClick={() => setEditing(true)} />
             <div class="inspector-more-wrap">
               <button
                 type="button"
                 class="icon-button outlined"
                 popovertarget={moreMenuId}
-                aria-label={i18nT('common.action.moreActions')}
-                title={i18nT('common.action.moreActions')}
+                aria-label={t('common.action.moreActions')}
+                title={t('common.action.moreActions')}
               >
                 <Icon name="more" />
               </button>
@@ -377,7 +382,7 @@ export function FlowPage(props: { flow: Flow; panel: WorkspacePanel; runId?: str
                   }}
                 >
                   <Icon name="edit" />
-                  <span>{t('edit')}</span>
+                  <span>{t('desktop.base.edit')}</span>
                 </button>
                 <button
                   type="button"
@@ -388,7 +393,7 @@ export function FlowPage(props: { flow: Flow; panel: WorkspacePanel; runId?: str
                   }}
                 >
                   <Icon name="trash" />
-                  <span>{props.flow.archived ? i18nT('desktop.flows.restoreFlow') : i18nT('desktop.flows.archiveFlow')}</span>
+                  <span>{props.flow.archived ? t('desktop.flows.restoreFlow') : t('desktop.flows.archiveFlow')}</span>
                 </button>
               </div>
             </div>
@@ -421,16 +426,16 @@ export function FlowPage(props: { flow: Flow; panel: WorkspacePanel; runId?: str
           <div class="flow-workspace-topbar">
             <div class="flow-workspace-topbar-left">
               <ChoiceGroup
-                label={i18nT('desktop.flows.flowView')}
+                label={t('desktop.flows.flowView')}
                 items={[
-                  { value: 'canvas', label: i18nT('desktop.flows.canvas') },
-                  { value: 'runs', label: t('runHistory') },
+                  { value: 'canvas', label: t('desktop.flows.canvas') },
+                  { value: 'runs', label: t('desktop.base.runHistory') },
                 ]}
                 value={surface()}
                 onChange={setSurface}
               />
               <Show when={props.flow.paused}>
-                <span class="flow-paused-badge">{i18nT('common.state.paused')}</span>
+                <span class="flow-paused-badge">{t('common.state.paused')}</span>
               </Show>
             </div>
             <div class="flow-header-actions">
@@ -440,7 +445,7 @@ export function FlowPage(props: { flow: Flow; panel: WorkspacePanel; runId?: str
                   <>
                     <Show when={props.flow.inputFields.length === 0 && !props.flow.archived}>
                       <Action icon="sliders" onClick={() => setStarting(true)}>
-                        {i18nT('desktop.flows.options')}
+                        {t('desktop.flows.options')}
                       </Action>
                     </Show>
                     <Action
@@ -449,7 +454,7 @@ export function FlowPage(props: { flow: Flow; panel: WorkspacePanel; runId?: str
                       disabled={props.flow.archived || quickAction.pending()}
                       onClick={handlePrimaryRunClick}
                     >
-                      {t('run')}
+                      {t('desktop.base.run')}
                     </Action>
                   </>
                 }
@@ -460,7 +465,7 @@ export function FlowPage(props: { flow: Flow; panel: WorkspacePanel; runId?: str
                     disabled={running().status === 'cancelling' || quickAction.pending()}
                     onClick={() => cancelRun(running().id)}
                   >
-                    {running().status === 'cancelling' ? i18nT('desktop.flows.stopping') : i18nT('common.action.stop')}
+                    {running().status === 'cancelling' ? t('desktop.flows.stopping') : t('common.action.stop')}
                   </Action>
                 )}
               </Show>
@@ -526,18 +531,18 @@ export function FlowPage(props: { flow: Flow; panel: WorkspacePanel; runId?: str
       </WorkspaceLayout>
 
       <Show when={importing()}>
-        <Modal title={i18nT('desktop.flows.importFlowFlowJson')} onClose={() => setImporting(false)}>
+        <Modal title={t('desktop.flows.importFlowFlowJson')} onClose={() => setImporting(false)}>
           <div class="live-stack">
             <Field
-              label={i18nT('desktop.flows.pasteExportedFlowJson')}
+              label={t('desktop.flows.pasteExportedFlowJson')}
               multiline
               value={importText()}
               onInput={setImportText}
             />
             <div class="dialog-footer-actions">
-              <Action onClick={() => setImporting(false)}>{t('cancel')}</Action>
+              <Action onClick={() => setImporting(false)}>{t('desktop.base.cancel')}</Action>
               <Action primary disabled={!importText().trim() || quickAction.pending()} onClick={submitImport}>
-                {i18nT('desktop.flows.importPaused')}
+                {t('desktop.flows.importPaused')}
               </Action>
             </div>
           </div>
@@ -580,7 +585,7 @@ export function FlowPage(props: { flow: Flow; panel: WorkspacePanel; runId?: str
         {(target) => <FlowHandoffModal flow={props.flow} run={target()} onClose={() => setHandoffTarget(undefined)} />}
       </Show>
       <Show when={editing()}>
-        <Modal title={t('edit')} onClose={() => setEditing(false)}>
+        <Modal title={t('desktop.base.edit')} onClose={() => setEditing(false)}>
           <FlowEditor
             flow={props.flow}
             onSave={() => {
@@ -592,21 +597,21 @@ export function FlowPage(props: { flow: Flow; panel: WorkspacePanel; runId?: str
       </Show>
       <Show when={archiveConfirm()}>
         <Modal
-          title={props.flow.archived ? i18nT('desktop.flows.restoreFlow') : i18nT('desktop.flows.archiveFlow')}
+          title={props.flow.archived ? t('desktop.flows.restoreFlow') : t('desktop.flows.archiveFlow')}
           onClose={() => setArchiveConfirm(false)}
         >
           <div class="live-stack">
             <p>
               {props.flow.archived
-                ? i18nT('desktop.flows.restoreThisFlowToActive')
-                : i18nT('desktop.flows.archiveThisFlowAndStop')}
+                ? t('desktop.flows.restoreThisFlowToActive')
+                : t('desktop.flows.archiveThisFlowAndStop')}
             </p>
             <div class="dialog-footer-actions">
-              <Action onClick={() => setArchiveConfirm(false)}>{t('cancel')}</Action>
+              <Action onClick={() => setArchiveConfirm(false)}>{t('desktop.base.cancel')}</Action>
               <CommandButton
                 primary
                 action={props.flow.archived ? 'flows.restore' : 'flows.archive'}
-                label={props.flow.archived ? i18nT('desktop.flows.restoreFlow') : i18nT('desktop.flows.archiveFlow')}
+                label={props.flow.archived ? t('desktop.flows.restoreFlow') : t('desktop.flows.archiveFlow')}
                 input={() => ({ id: props.flow.id, expectedVersion: props.flow.version })}
                 onSuccess={() => {
                   setArchiveConfirm(false);
