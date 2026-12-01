@@ -29,6 +29,7 @@ test('M07 P2: eas.json and app.config.ts configure dual-platform iOS/Android bui
   assert.equal(eas.build.production.android.buildType, 'app-bundle');
   assert.equal(eas.build.production.env.TIDEHAND_MOBILE_OTA_URL, 'https://ota.tidehand.app/manifest');
   assert.equal(eas.build.production.autoIncrement, true);
+  assert.match(String(eas.submit?.production?.ios?.ascAppId ?? ''), /^\d+$/);
 
   const { expo } = appConfig;
   assert.equal(expo.ios.bundleIdentifier, 'com.fiftysea.tidehand.mobile');
