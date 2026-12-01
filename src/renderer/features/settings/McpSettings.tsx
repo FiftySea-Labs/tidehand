@@ -2,7 +2,8 @@ import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'so
 import type { AppCatalogCategory } from '../../../shared/app-catalog';
 import { createHostQuery, invoke } from '../../app/host';
 import { RemoteLockBox, useRemoteContext } from '../../app/remote-context';
-import { usePreferences } from '../../i18n/preferences';
+import { translateForShared } from '@tidehand/i18n/shared';
+import { useI18n, usePreferences } from '../../i18n/preferences';
 import { Action, Empty, Modal } from '../../ui/components';
 import { Icon } from '../../ui/icons';
 import { CommandButton, ErrorNotice, Loading, Status, SwitchControl } from '../../ui/live';
@@ -29,7 +30,8 @@ function statusDotClass(server: McpServer): string {
 }
 
 export function McpSettings(props: { initialTab?: AppsTab } = {}) {
-  const { t, tr, language } = usePreferences();
+  const { t, tr } = usePreferences();
+  const { t: ti } = useI18n();
   const remote = useRemoteContext();
   const servers = createHostQuery<McpServer[]>('tools.list', () => ({}), true);
   const catalog = createHostQuery<AppCatalogResponse>('apps.catalog', () => (remote.isRemote() ? undefined : {}), true);
@@ -145,11 +147,13 @@ export function McpSettings(props: { initialTab?: AppsTab } = {}) {
     return entries.filter((entry) => {
       if (cat !== 'all' && entry.category !== cat) return false;
       if (!term) return true;
+      const tEn = translateForShared('en');
+      const tZh = translateForShared('zh-CN');
       return (
         entry.name.toLowerCase().includes(term) ||
-        (entry.nameZh ?? '').toLowerCase().includes(term) ||
-        entry.tagline.toLowerCase().includes(term) ||
-        entry.taglineZh.toLowerCase().includes(term)
+        tZh(entry.nameKey).toLowerCase().includes(term) ||
+        tEn(entry.taglineKey).toLowerCase().includes(term) ||
+        tZh(entry.taglineKey).toLowerCase().includes(term)
       );
     });
   });
@@ -302,8 +306,8 @@ export function McpSettings(props: { initialTab?: AppsTab } = {}) {
             <ul class="apps-catalog-grid">
               <For each={filteredCatalog()}>
                 {(entry) => {
-                  const title = () => (language() === 'zh-CN' && entry.nameZh ? entry.nameZh : entry.name);
-                  const tagline = () => (language() === 'zh-CN' ? entry.taglineZh : entry.tagline);
+                  const title = () => ti(entry.nameKey);
+                  const tagline = () => ti(entry.taglineKey);
                   const connectedCount = () => entry.installedServers.length;
                   const authLabel = () =>
                     entry.transport === 'stdio'

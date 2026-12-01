@@ -7,7 +7,7 @@
 
 import { For } from 'solid-js';
 import { APP_ICON_CATALOG, APP_ICON_IDS, type AppIconId } from '../../../shared/app-icons';
-import { usePreferences } from '../../i18n/preferences';
+import { useI18n, usePreferences } from '../../i18n/preferences';
 
 const PREVIEW_URLS = import.meta.glob<string>('../../assets/app-icons/*.png', {
   eager: true,
@@ -26,6 +26,7 @@ export interface AppIconPickerProps {
 
 export function AppIconPicker(props: AppIconPickerProps) {
   const { tr } = usePreferences();
+  const { t: ti } = useI18n();
 
   function handleKeyDown(event: KeyboardEvent, currentIndex: number) {
     const step =
@@ -48,7 +49,7 @@ export function AppIconPicker(props: AppIconPickerProps) {
       <For each={APP_ICON_CATALOG}>
         {(item, index) => {
           const selected = () => props.value === item.id;
-          const label = () => tr(item.labelEn, item.labelZh);
+          const label = () => ti(item.labelKey);
           return (
             <button
               type="button"

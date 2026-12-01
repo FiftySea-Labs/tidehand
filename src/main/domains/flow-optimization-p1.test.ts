@@ -227,9 +227,11 @@ test('P1 built-in templates, tolerant structured JSON extraction, quiet skip, an
   try {
     // Verify built-in templates endpoint
     const templates =
-      await invoke<Array<{ id: string; name: string; nameZh: string; outputMode: string }>>('flows.templates');
+      await invoke<Array<{ id: string; nameKey: string; descriptionKey: string; outputMode: string }>>(
+        'flows.templates',
+      );
     assert.ok(templates.length >= 4);
-    assert.ok(templates.every((t) => t.id && t.name && t.nameZh));
+    assert.ok(templates.every((t) => t.id && t.nameKey && t.descriptionKey));
 
     const task = await invoke<{ id: string; outputMode: string; notifyPolicy: string; silentWhenNoUpdate: boolean }>(
       'flows.save',

@@ -401,7 +401,7 @@ lines.on('line', line => {
 
 test('OAuth flows cover SuperGrok browser OIDC, OpenRouter PKCE, device code cancel/retry, and single-flight refresh', async () => {
   const secrets = memorySecrets();
-  let nowMs = 1_700_000_000_000;
+  const nowMs = 1_700_000_000_000;
   let devicePollCount = 0;
   let refreshCount = 0;
 

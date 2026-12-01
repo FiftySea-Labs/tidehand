@@ -1,16 +1,258 @@
 import { defineMessages } from '../../message';
 
 export const enErrors = defineMessages('errors', {
-  'errors.fallback.generic': 'Something went wrong. Please try again.',
-  'errors.fallback.invalidInput': 'Some fields are invalid. Check your input and try again.',
-  'errors.fallback.notFound': 'The requested item could not be found.',
+  'errors.fallback.generic': 'The operation could not finish.',
+  'errors.fallback.invalidInput': 'Check the input and try again.',
+  'errors.fallback.notFound': 'This item is no longer available.',
   'errors.fallback.permission': 'Permission denied for this operation.',
   'errors.fallback.network': 'Network request failed. Check your connection and try again.',
   'errors.fallback.browser': 'Browser automation could not complete this step.',
   'errors.fallback.channel': 'Channel integration encountered an error.',
-  'errors.fallback.model': 'Model request could not be completed. Check provider settings.',
+  'errors.fallback.model': 'Model request could not be completed. Check Models & Providers.',
   'errors.fallback.remote': 'Remote host connection failed. Check host status and try again.',
   'errors.fallback.storage': 'Local storage operation failed. Try again or inspect diagnostics.',
-  'errors.fallback.conflict': 'This item was modified elsewhere. Refresh and try again.',
+  'errors.fallback.conflict': 'This item changed. Reload it and try again.',
   'errors.fallback.cancelled': 'Operation was cancelled.',
+  'errors.ui.copyRef': 'Copy error reference',
+  'errors.ui.diagnostics': 'Diagnostics',
+  'errors.ui.working': 'Working…',
+  'errors.candidate.prefixNamed': 'Selected model ({target}) ',
+  'errors.candidate.prefixGeneric': 'The selected model ',
+  'errors.candidate.MODEL_TOOLS_UNVERIFIED':
+    '{prefix}has not been verified for controlled tool calling yet. Run a tool test in Models & Providers or switch to a tool-capable model.',
+  'errors.candidate.MODEL_AUTH_REQUIRED':
+    '{prefix}needs sign-in or updated credentials. Reconnect or check credentials in Models & Providers.',
+  'errors.candidate.MODEL_CONNECTION_DISABLED':
+    '{prefix}or its provider connection is currently disabled. Re-enable it in Models & Providers or choose another model.',
+  'errors.candidate.MODEL_QUOTA_EXHAUSTED':
+    '{prefix}has exhausted its available quota. Wait for the quota window to reset or switch to another source.',
+  'errors.candidate.MODEL_CREDITS_DISABLED':
+    '{prefix}ran out of included quota and paid credits are turned off. Enable paid credits in Models & Providers or switch models.',
+  'errors.candidate.MODEL_ACCOUNT_PAUSED':
+    '{prefix}is paused for new tasks. Resume this account in Models & Providers or choose another model.',
+  'errors.candidate.MODEL_CONCURRENCY_LIMIT':
+    '{prefix}has reached its concurrent run limit. Retry shortly or increase the limit in Models & Providers.',
+  'errors.candidate.MODEL_UNVERIFIED':
+    '{prefix}has not passed connection verification yet. Test it in Models & Providers or switch to a verified model.',
+  'errors.candidate.MODEL_NOT_FOUND':
+    '{prefix}is no longer available in the provider catalog or its connection was removed. Choose another model in Settings.',
+  'errors.candidate.MODEL_EFFORT_UNAVAILABLE':
+    '{prefix}does not support the selected reasoning effort or fast tier. Adjust the tier and try again.',
+  'errors.candidate.default':
+    'No eligible model candidate is available for this run. Check your provider connections and model selection in Models & Providers.',
+  'errors.host.VERSION_CONFLICT': 'This item changed. Reload it and try again.',
+  'errors.host.INVALID_INPUT': 'Check the input and try again.',
+  'errors.host.INVALID_DIRECTORY': 'Choose a valid existing folder path and try again.',
+  'errors.host.INVALID_FLOW_STEP': 'Check the flow steps and fix any incomplete step settings.',
+  'errors.host.INVALID_MODEL_INPUT': 'Check the model configuration fields and try again.',
+  'errors.host.INVALID_TOOL_ARGUMENTS': 'The tool arguments were invalid. Review inputs and try again.',
+  'errors.host.MODEL_CREDENTIAL_UNAVAILABLE': 'Check the credentials in model settings.',
+  'errors.host.MODEL_LOCAL_ACCOUNT_MISSING': 'No local CLI account was found. Sign in below to continue.',
+  'errors.host.MODEL_LOCAL_ACCOUNT_REAUTHORIZE':
+    'Sign in to the original local account, or connect a new account in TideHand.',
+  'errors.host.MODEL_AUTH_FAILED': 'The provider rejected this credential. Check the API key or sign in again.',
+  'errors.host.INVALID_MODEL_DESTINATION': 'Check the address. Use HTTPS or a local service address.',
+  'errors.host.MODEL_NOT_FOUND':
+    'The service did not return this model or a model directory. Check the address or enter the model ID.',
+  'errors.host.MODEL_PROTOCOL_UNAVAILABLE': 'This model requires an API format TideHand does not support.',
+  'errors.host.MODEL_PROTOCOL_ERROR': 'The model provider returned a protocol error. Retry or check provider logs.',
+  'errors.host.MODEL_PROTOCOL_TIMEOUT': 'Timed out waiting for the model provider response. Please retry.',
+  'errors.host.MODEL_ENDPOINT_FAILED': 'Could not reach the model service. Check the address and try again.',
+  'errors.host.MODEL_AUTH_REQUIRED': 'Check the credentials in model settings.',
+  'errors.host.MODEL_QUOTA_EXHAUSTED': 'The selected sources are out of quota. Try again after the next reset.',
+  'errors.host.MODEL_RATE_LIMITED': 'This source hit a rate limit. Retry later or switch to another source.',
+  'errors.host.MODEL_OPENCODE_FREE_LIMIT':
+    'OpenCode Zen free usage limit reached. Wait for reset, add an OpenCode API key in Models & Providers, or switch to another provider.',
+  'errors.host.MODEL_OPENCODE_REGION_UNAVAILABLE':
+    'This OpenCode free model is not available in your region. Choose another model or provider.',
+  'errors.host.MODEL_ROUTE_WINDOW_CYCLE': 'The time rules form a loop or exceed eight levels.',
+  'errors.host.MODEL_ROUTE_WINDOW_INVALID': 'Check the start time, end time, and destination route.',
+  'errors.host.MODEL_ROUTE_WEIGHT_INVALID': 'Weights must be integers from 1 to 1000.',
+  'errors.host.MODEL_CONNECTION_DISABLED': 'This source is disabled. Enable it in settings to use it.',
+  'errors.host.MODEL_ROUTE_UNAVAILABLE': 'This route is paused or removed. Choose a route in settings.',
+  'errors.host.MODEL_SOURCE_INCOMPATIBLE': 'No compatible model is available for this use.',
+  'errors.host.MODEL_CREDITS_DISABLED': 'Enable paid credits for this account or wait for included quota to reset.',
+  'errors.host.MODEL_EFFORT_UNAVAILABLE': 'Choose a reasoning effort supported by this model.',
+  'errors.host.MODEL_CONCURRENCY_LIMIT': 'This source has reached its concurrent run limit.',
+  'errors.host.MODEL_ACCOUNT_PAUSED': 'This subscription account is paused for new tasks.',
+  'errors.host.MODEL_OAUTH_PORT_OCCUPIED':
+    'The local OAuth callback port (56121) is in use. Close conflicting apps and retry.',
+  'errors.host.MODEL_OAUTH_EXPIRED': 'The sign-in code expired. Start sign-in again to get a new code.',
+  'errors.host.MODEL_LOGIN_CANCELLED': 'Sign-in was cancelled.',
+  'errors.host.MODEL_PERMISSION_GATE_UNSUPPORTED':
+    'This ACP plugin engine does not support per-turn permission gating.',
+  'errors.host.MODEL_ACP_PROTOCOL_UNSUPPORTED': 'Only standalone local ACP engines are supported.',
+  'errors.host.MODEL_TOOLS_UNVERIFIED': 'Tool calling is not verified or declared for this model/engine.',
+  'errors.host.RUN_NEEDS_VERIFICATION':
+    'The previous run outcome is uncertain. Verify it before retrying with another source.',
+  'errors.host.RUN_CANCELLED': 'This run was cancelled.',
+  'errors.host.MODEL_HANDOFF_REQUIRED': 'Using this source requires approval for this run.',
+  'errors.host.MODEL_CONFIRM_CREDENTIALS': 'Enter credentials for the new endpoint, or clear the stored credentials.',
+  'errors.host.MODEL_IMPORT_INVALID': 'Choose a valid JSON provider configuration up to 4 MiB.',
+  'errors.host.MODEL_IMPORT_EXPIRED': 'The preview expired. Choose the file again.',
+  'errors.host.MODEL_PRICE_INVALID': 'Enter a valid price for both input and output.',
+  'errors.host.MODEL_SELECTION_REQUIRED': 'Choose an available model in Models & Providers.',
+  'errors.host.MODEL_RUNTIME_MISSING': 'The model runtime could not start. Prepare it again in Models & Providers.',
+  'errors.host.MODEL_RUNTIME_DOWNLOAD_FAILED':
+    'Could not download the model runtime. Check your connection and try again.',
+  'errors.host.MODEL_RUNTIME_VERIFICATION_FAILED':
+    'The runtime download failed verification. Try downloading it again.',
+  'errors.host.MODEL_RUNTIME_DISK_FULL': 'Free up disk space and try again.',
+  'errors.host.MODEL_RUNTIME_PLATFORM_UNSUPPORTED': 'This runtime is unavailable for this Mac.',
+  'errors.host.MODEL_RUNTIME_OVERRIDE_MISSING':
+    'This connection’s runtime could not be found. Choose the app-managed version in Models & Providers.',
+  'errors.host.MODEL_RUNTIME_CANCELLED': 'Runtime setup was cancelled. You can try again.',
+  'errors.host.MCP_SECRET_CONFIRM_REQUIRED':
+    'Re-enter the sensitive variables for this changed program, or explicitly clear them.',
+  'errors.host.MCP_URL_INVALID': 'Enter a valid HTTPS URL or localhost address.',
+  'errors.host.MCP_COMMAND_NOT_FOUND':
+    'Could not find this command on your Mac. Install it or choose the executable path directly.',
+  'errors.host.MCP_COMMAND_INVALID': 'The local MCP command is invalid or changed. Re-check its path and test again.',
+  'errors.host.MCP_START_FAILED': 'Could not start the local MCP command. Check its path, arguments, and permissions.',
+  'errors.host.MCP_DISCONNECTED': 'The MCP server closed the connection unexpectedly. Retry or check server logs.',
+  'errors.host.MCP_AUTH_REQUIRED': 'This app requires sign-in before connecting.',
+  'errors.host.MCP_AUTH_EXPIRED': 'Sign-in expired. Please sign in again.',
+  'errors.host.MCP_AUTH_FAILED':
+    'The server rejected the current credentials or permissions (403). Check your token or sign in again.',
+  'errors.host.MCP_OAUTH_CLIENT_REQUIRED':
+    'This server does not support automatic registration. Enter a Client ID in Custom OAuth app.',
+  'errors.host.MCP_OAUTH_DISCOVERY_FAILED': 'Could not discover OAuth endpoints for this server.',
+  'errors.host.MCP_OAUTH_PKCE_UNSUPPORTED': 'This authorization server does not support PKCE (S256) sign-in.',
+  'errors.host.MCP_OAUTH_DENIED': 'Browser authorization was cancelled or declined.',
+  'errors.host.MCP_OAUTH_TIMEOUT': 'Authorization timed out. Please try signing in again.',
+  'errors.host.MCP_OAUTH_TOKEN_FAILED': 'Could not finish token exchange with the authorization server.',
+  'errors.host.MCP_OAUTH_REFRESH_FAILED': 'Could not refresh sign-in credentials. Sign in again to reconnect.',
+  'errors.host.MCP_INVALID_SCHEMA_NAMED':
+    'Tool "{toolName}" returned an incompatible parameter schema. Check the app logs for details.',
+  'errors.host.MCP_INVALID_SCHEMA':
+    'The server returned an incompatible tool parameter schema. Check the app logs for details.',
+  'errors.host.MCP_SCHEMA_UNSUPPORTED': 'This tool uses an unsupported parameter schema.',
+  'errors.host.MCP_INVALID_TOOL_INPUT': 'The tool arguments did not match the server schema.',
+  'errors.host.MCP_PROTOCOL_UNSUPPORTED': 'This MCP server uses an unsupported protocol version.',
+  'errors.host.MCP_PROTOCOL_ERROR':
+    'The MCP server returned a protocol error. Check your account permissions or retry later.',
+  'errors.host.MCP_INVALID_FRAME':
+    'The server returned an unreadable MCP response. Check the endpoint URL and try again.',
+  'errors.host.MCP_FRAME_TOO_LARGE': 'The MCP server response exceeded the 4 MB safety limit.',
+  'errors.host.MCP_TIMEOUT': 'Timed out waiting for the MCP server to respond. Check your network and try again.',
+  'errors.host.MCP_CONNECTION_FAILED_HTTP':
+    'Could not connect to the MCP server (HTTP {status}). Check the address, network, or authorization.',
+  'errors.host.MCP_CONNECTION_FAILED': 'Could not reach the MCP server. Check the address and network, then try again.',
+  'errors.host.MCP_DIRECTORY_LIMIT': 'This server exposed more tools than TideHand supports.',
+  'errors.host.MCP_DIRECTORY_CHANGED': 'The server tool list changed. Run Test connection to refresh it.',
+  'errors.host.MCP_DUPLICATE_TOOL_NAMED': 'The server advertised duplicate tool name "{toolName}".',
+  'errors.host.MCP_DUPLICATE_TOOL': 'The server advertised duplicate tool names.',
+  'errors.host.MCP_INVALID_CURSOR': 'The server returned an invalid pagination cursor while listing tools.',
+  'errors.host.MCP_SERVER_CHANGED': 'This app configuration changed during the request. Reload and try again.',
+  'errors.host.CHANNEL_CREDENTIAL_REQUIRED': 'Enter the required channel credentials and try again.',
+  'errors.host.CHANNEL_INVALID_TOKEN': 'The channel rejected these credentials. Check the App Secret or Bot Token.',
+  'errors.host.CHANNEL_CONFLICT':
+    'Another client is already polling this bot token. Stop the other instance and reconnect.',
+  'errors.host.CHANNEL_NETWORK_ERROR': 'Could not reach the messaging platform. Check your network and try again.',
+  'errors.host.CHANNEL_OWNER_REQUIRED': 'Send a direct message to the channel app first to bind the owner.',
+  'errors.host.CHANNEL_NOT_CONNECTED': 'This channel is currently disconnected. Reconnect it in Settings.',
+  'errors.host.CHANNEL_NOT_FOUND': 'This channel configuration no longer exists.',
+  'errors.host.CHANNEL_SECRET_UNAVAILABLE': 'Channel credentials are unavailable. Re-enter them in Settings.',
+  'errors.host.FEISHU_QR_REGISTER_FAILED': 'Could not start Feishu QR registration. Check network and retry.',
+  'errors.host.BROWSER_NOT_FOUND': 'No supported Chromium browser was found on this device.',
+  'errors.host.BROWSER_START_FAILED': 'Could not launch the built-in browser. Retry or check local logs.',
+  'errors.host.BROWSER_URL_INVALID': 'Enter a valid http:// or https:// URL.',
+  'errors.host.BROWSER_URL_BLOCKED': 'Access to this URL was blocked by browser safety policy.',
+  'errors.host.BROWSER_DOMAIN_BLOCKED': 'This domain is not in the browser allowlist.',
+  'errors.host.BROWSER_SSRF_BLOCKED': 'Blocked access to a protected internal or metadata address.',
+  'errors.host.BROWSER_DISABLED': 'Enable Built-in Browser in Settings → Apps → Local first.',
+  'errors.host.BROWSER_PROFILE_NOT_FOUND': 'The selected browser profile no longer exists.',
+  'errors.host.BROWSER_PROFILE_LIMIT_REACHED':
+    'Maximum number of browser profiles reached. Remove an unused profile first.',
+  'errors.host.BROWSER_DEFAULT_PROFILE_IMMUTABLE': 'The default browser profile cannot be deleted or renamed.',
+  'errors.host.BROWSER_TAB_NOT_FOUND': 'The target browser tab is closed or no longer available.',
+  'errors.host.BROWSER_ELEMENT_NOT_FOUND': 'Could not find the target element on the page.',
+  'errors.host.BROWSER_ACTION_FAILED': 'The browser action did not succeed. Retry after refreshing the page.',
+  'errors.host.BROWSER_HANDOFF_UNAVAILABLE_UNATTENDED':
+    'Interactive browser handoff is unavailable during unattended Flow or scheduled runs.',
+  'errors.host.BROWSER_SECRET_TAINT_BLOCKED':
+    'Script evaluation is blocked on pages with sensitive password or payment fields.',
+  'errors.host.BROWSER_HUMAN_TAKEOVER_ACTIVE':
+    'Human takeover is active; hand control back to resume browser automation.',
+  'errors.host.BROWSER_STALE_REF': 'The page changed since the last snapshot. Take a fresh snapshot and retry.',
+  'errors.host.BROWSER_LANE_BUSY': 'This browser profile is busy with another task. Retry shortly.',
+  'errors.host.BROWSER_WINDOW_UNAVAILABLE': 'Opening the built-in browser window requires the TideHand desktop app.',
+  'errors.host.BROWSER_HANDOFF_CANCELLED': 'Browser handoff was cancelled before resuming.',
+  'errors.host.BROWSER_SCRIPT_TIMEOUT': 'The browser automation script timed out before finishing.',
+  'errors.host.BROWSER_SCRIPT_STEP_LIMIT': 'The browser automation script reached its maximum step limit.',
+  'errors.host.BROWSER_SCRIPT_FAILED': 'The browser automation script failed to run.',
+  'errors.host.BROWSER_SCRIPT_SENSITIVE_ACTION_BLOCKED':
+    'Blocked a sensitive action inside a batch browser script. Run it interactively with approval instead.',
+  'errors.host.BROWSER_COOKIE_SITE_INVALID': 'Enter a single site domain such as x.com or github.com.',
+  'errors.host.BROWSER_COOKIE_GOOGLE_REFUSED':
+    'Google binds sessions to the original browser. Please sign in directly inside the TideHand Browser window.',
+  'errors.host.BROWSER_COOKIE_KEY_DENIED':
+    'Could not read the browser key from macOS Keychain. Try pasting exported JSON or cookies.txt instead.',
+  'errors.host.BROWSER_COOKIE_PARSE_FAILED':
+    'Could not parse cookies. Paste a valid JSON array or Netscape cookies.txt.',
+  'errors.host.BROWSER_COOKIE_READ_FAILED': 'Could not read the selected browser profile cookie database.',
+  'errors.host.BROWSER_COOKIE_NOTHING_FOUND': 'No active cookies were found for that site.',
+  'errors.host.TOOL_RESULT_NOT_FOUND': 'The cached tool output is no longer available for this run.',
+  'errors.host.TOOL_NOT_AVAILABLE': 'This tool is not enabled or available in the current environment.',
+  'errors.host.WORKSPACE_ACCESS_DENIED': 'Access denied: path is outside the authorized workspace folders.',
+  'errors.host.RESOURCE_OUT_OF_SCOPE': 'This resource is outside the permitted scope.',
+  'errors.host.RESOURCE_UNREADABLE': 'Could not read this file or resource. Check permissions and try again.',
+  'errors.host.BOT_NOT_FOUND': 'This BOT could not be found.',
+  'errors.host.FLOW_NOT_FOUND': 'This Flow could not be found.',
+  'errors.host.THEME_NOT_FOUND': 'The selected theme could not be found.',
+  'errors.host.VAULT_ENTRY_NOT_FOUND': 'The requested credential entry could not be found in the vault.',
+  'errors.host.CONTROL_ACTION_STALE': 'This action has already been applied, undone, or superseded.',
+  'errors.host.CONTROL_ACTION_UNSUPPORTED': 'This control action cannot be undone automatically.',
+  'errors.host.WEB_SEARCH_NOT_CONFIGURED': 'Web search provider is not configured. Configure it in Settings first.',
+  'errors.host.WEB_SEARCH_AUTH_FAILED': 'Web search API key was rejected. Check your credentials in Settings.',
+  'errors.host.WEB_SEARCH_RATE_LIMITED': 'Web search hit a rate limit. Try again shortly.',
+  'errors.host.WEB_SEARCH_FAILED': 'Web search request failed. Check your network and try again.',
+  'errors.host.LOCAL_API_CLIENT_LIMIT': 'Too many authorized local apps. Revoke unused entries first.',
+  'errors.host.LOCAL_API_CLIENT_NOT_FOUND': 'This authorization request expired or was already handled.',
+  'errors.host.COMPUTER_DISABLED': 'Enable macOS Computer Use in Settings → Apps → Local first.',
+  'errors.host.COMPUTER_DRIVER_NOT_INSTALLED': 'Install the open-source cua-driver runtime first.',
+  'errors.host.COMPUTER_DRIVER_VERIFICATION_FAILED': 'cua-driver failed SHA-256 verification. Please retry.',
+  'errors.host.COMPUTER_DRIVER_INSTALL_FAILED':
+    'Could not download cua-driver from GitHub Releases. Check your network and retry.',
+  'errors.host.COMPUTER_DRIVER_START_FAILED': 'cua-driver daemon could not start. Check permissions and try again.',
+  'errors.host.COMPUTER_UNSUPPORTED': 'Computer Use is only available on macOS.',
+  'errors.host.DICTATION_DOWNLOAD_NETWORK':
+    'Could not reach the download server. Check your network or system proxy and try again.',
+  'errors.host.DICTATION_DOWNLOAD_TIMEOUT':
+    'The download timed out or stalled. Check your connection and try again — already verified files will be reused.',
+  'errors.host.DICTATION_DOWNLOAD_UNAVAILABLE':
+    'The speech asset server is temporarily unavailable or rate-limited. Try again later or check your network.',
+  'errors.host.DICTATION_DOWNLOAD_SOURCE':
+    'Download redirect failed security verification. Check your network proxy and try again.',
+  'errors.host.DICTATION_ASSET_CORRUPT':
+    'The downloaded speech file failed integrity verification and was cleared. Please try downloading again.',
+  'errors.host.DICTATION_EXTRACT_FAILED':
+    'Could not unpack or verify the offline speech runtime. Ensure enough free disk space and try again.',
+  'errors.host.DICTATION_DISK_FULL':
+    'Not enough free disk space to save the offline speech model. Free up space and try again.',
+  'errors.host.DICTATION_PLATFORM_UNSUPPORTED': 'Local offline dictation is not supported on this platform.',
+  'errors.host.DICTATION_DOWNLOAD_CANCELLED': 'Download cancelled.',
+  'errors.host.DICTATION_INSTALL_IN_PROGRESS':
+    'A voice download is already in progress. Wait for it to finish or cancel it first.',
+  'errors.host.DICTATION_DOWNLOAD_FAILED':
+    'Could not finish downloading offline speech assets. Check your network or system proxy and try again.',
+  'errors.host.DICTATION_LOCAL_NOT_INSTALLED':
+    'The selected offline speech model is not downloaded yet. Download it in Voice input settings first.',
+  'errors.host.DICTATION_LOCAL_BINARY_MISSING':
+    'The local offline speech runtime is missing. Download it again in Voice input settings.',
+  'errors.host.DICTATION_LOCAL_INFERENCE_FAILED':
+    'Local offline transcription failed. Try again or reinstall the speech model.',
+  'errors.host.DICTATION_CLOUD_NOT_CONFIGURED':
+    'No cloud transcription service is configured yet. Choose a provider or enter a custom endpoint.',
+  'errors.host.DICTATION_INSECURE_ENDPOINT': 'Use an HTTPS URL or localhost address for the speech endpoint.',
+  'errors.host.DICTATION_AUDIO_INVALID': 'The recording is empty or exceeds the 5-minute limit. Please record again.',
+  'errors.host.TOOL_PERMISSION_REQUIRED': 'Review the tool grant in Settings before trying again.',
+  'errors.host.NOT_FOUND': 'This item is no longer available.',
+  'errors.host.RPC_TIMEOUT':
+    'Timed out waiting for the remote computer to respond. TideHand is verifying the connection — retry or switch back to This Mac.',
+  'errors.host.HOST_OFFLINE': 'The remote computer is temporarily offline or reconnecting.',
+  'errors.host.REMOTE_HOST_ACTION_LOCAL_ONLY': 'Not editable over relay/remote mode. Change this on the host computer.',
+  'errors.host.REMOTE_PRIVILEGE_REQUIRED':
+    'Elevating host privileges or workspace paths requires direct access on the host computer.',
+  'errors.host.ACTION_UNSUPPORTED': 'This operation is unavailable.',
 });

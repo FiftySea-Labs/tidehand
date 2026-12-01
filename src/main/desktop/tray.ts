@@ -1,4 +1,5 @@
 import { existsSync } from 'node:fs';
+import { translateForMain } from '@tidehand/i18n/main';
 import { Menu, nativeImage, Tray, type NativeImage } from 'electron';
 
 export interface DesktopTrayStatus {
@@ -59,38 +60,32 @@ export function createDesktopTray(options: DesktopTrayOptions) {
 
   function rebuildMenu(): void {
     if (!tray) return;
-    const zh = status.language === 'zh-CN';
-    const appTitle = zh ? '搭把手' : 'TideHand';
+    const t = translateForMain(status.language);
+    const appTitle = t('common.appName');
     const summaryParts: string[] = [];
     if (status.activeRunCount > 0) {
-      summaryParts.push(zh ? `${status.activeRunCount} 项运行中` : `${status.activeRunCount} running`);
+      summaryParts.push(t('main.tray.runningCount', { count: status.activeRunCount }));
     }
-    summaryParts.push(
-      status.scheduleRunning ? (zh ? '定时运行中' : 'Schedules active') : zh ? '定时已暂停' : 'Schedules paused',
-    );
+    summaryParts.push(status.scheduleRunning ? t('main.tray.schedulesActive') : t('main.tray.schedulesPaused'));
     if (status.remoteConnectedCount > 0) {
-      summaryParts.push(
-        zh ? `${status.remoteConnectedCount} 台手机在线` : `${status.remoteConnectedCount} phone connected`,
-      );
+      summaryParts.push(t('main.tray.remoteConnected', { count: status.remoteConnectedCount }));
     }
     const summaryLine = summaryParts.join(' · ');
     const usageParts: string[] = [];
     if (typeof status.todayTokens === 'number' && status.todayTokens > 0) {
-      const tok =
+      const tokens =
         status.todayTokens >= 1_000_000
           ? `${(status.todayTokens / 1_000_000).toFixed(2)}M`
           : status.todayTokens >= 1_000
             ? `${(status.todayTokens / 1_000).toFixed(1)}K`
             : String(status.todayTokens);
-      usageParts.push(zh ? `今日 ${tok} tok` : `Today ${tok} tok`);
+      usageParts.push(t('main.tray.todayTokens', { tokens }));
     }
     if (typeof status.todayApiCostUsd === 'number' && status.todayApiCostUsd > 0) {
       usageParts.push(`$${status.todayApiCostUsd.toFixed(2)}`);
     }
     if (typeof status.lowestQuotaRemainingPercent === 'number') {
-      usageParts.push(
-        zh ? `额度剩余 ${status.lowestQuotaRemainingPercent}%` : `Quota ${status.lowestQuotaRemainingPercent}% left`,
-      );
+      usageParts.push(t('main.tray.quotaLeft', { percent: status.lowestQuotaRemainingPercent }));
     }
 
     tray.setToolTip(`${appTitle} — ${summaryLine}`);
@@ -99,20 +94,14 @@ export function createDesktopTray(options: DesktopTrayOptions) {
         { label: `${appTitle} · ${summaryLine}`, enabled: false },
         ...(usageParts.length > 0 ? [{ label: usageParts.join(' · '), enabled: false }] : []),
         { type: 'separator' },
-        { label: zh ? '打开搭把手' : 'Open TideHand', click: options.onOpen },
+        { label: t('main.tray.openApp'), click: options.onOpen },
         {
-          label: status.scheduleRunning
-            ? zh
-              ? '暂停后台调度'
-              : 'Pause background schedules'
-            : zh
-              ? '恢复后台调度'
-              : 'Resume background schedules',
+          label: status.scheduleRunning ? t('main.tray.pauseSchedules') : t('main.tray.resumeSchedules'),
           click: options.onToggleSchedules,
         },
-        { label: zh ? '检查更新…' : 'Check for Updates…', click: options.onCheckUpdates },
+        { label: t('main.tray.checkUpdates'), click: options.onCheckUpdates },
         { type: 'separator' },
-        { label: zh ? '退出搭把手' : 'Quit TideHand', click: options.onQuit },
+        { label: t('main.tray.quitApp'), click: options.onQuit },
       ]),
     );
   }

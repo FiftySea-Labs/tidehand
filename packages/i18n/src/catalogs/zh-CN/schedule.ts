@@ -21,4 +21,5 @@ export const zhCNSchedule = defineTranslation(enSchedule, {
   'schedule.human.cronHoursAtMinute': { other: '每 {count} 小时第 {minute} 分' },
   'schedule.human.cronWeekdays': '工作日 {time}',
   'schedule.human.cronRaw': 'Cron · {expr}',
+  'schedule.human.fallback': '定时任务',
 });

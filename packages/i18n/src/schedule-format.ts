@@ -117,5 +117,7 @@ export function formatScheduleHuman(input: ScheduleSummaryInput | null | undefin
     }
     case 'cron':
       return formatCronHuman(input.cronExpr ?? '', locale);
+    default:
+      return t('schedule.human.fallback');
   }
 }

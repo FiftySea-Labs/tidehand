@@ -234,7 +234,7 @@ test('AC-RP-2 & AC-RP-3: no-redundant-ack-v1 eliminates wire ACKs, runs.list tri
     },
   };
 
-  let clock = 1_760_000_000_000;
+  const clock = 1_760_000_000_000;
   const devices = createRemoteDeviceStore(instrumentedStore, () => clock);
   const hostSeed = nodeCryptoProvider.randomBytes(32);
   const hostPub = nodeCryptoProvider.ed25519PublicKey(hostSeed);

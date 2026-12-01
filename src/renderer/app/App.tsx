@@ -79,7 +79,7 @@ function readStoredSidebarWidth(): number | null {
 }
 
 export function App() {
-  const { t, tr } = usePreferences();
+  const { t, tr, language } = usePreferences();
   const [sidebarWidth, setSidebarWidth] = createSignal<number | null>(readStoredSidebarWidth());
   const [resizingSidebar, setResizingSidebar] = createSignal(false);
 
@@ -407,7 +407,7 @@ export function App() {
     return navigationFlows().map((item) => {
       const latest = latestRuns.get(item.id);
       const example = 'lastRun' in item ? runs().find((run) => run.id === item.lastRun) : undefined;
-      const title = latest ? statusLabel(latest.status, tr) : t(example?.status ?? 'noRecentRun');
+      const title = latest ? statusLabel(latest.status, language()) : t(example?.status ?? 'noRecentRun');
       return { id: item.id, name: item.name, title };
     });
   });

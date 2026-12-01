@@ -2,7 +2,7 @@ import { createMemo, createSignal, For, Match, Show, Switch } from 'solid-js';
 import { providerOAuthDescriptor } from '../../../shared/provider-oauth';
 import { providerPresets, type ProviderPreset } from '../../../shared/provider-presets';
 import { createHostQuery, invoke } from '../../app/host';
-import { usePreferences } from '../../i18n/preferences';
+import { useI18n, usePreferences } from '../../i18n/preferences';
 import { Action, Empty, Modal } from '../../ui/components';
 import { Icon, type IconName } from '../../ui/icons';
 import { AntigravityConnect } from './AntigravityConnect';
@@ -37,6 +37,7 @@ type ActiveChoice = ProviderPreset | 'custom' | 'antigravity' | 'opencode' | 'ac
  */
 export function ProviderWizard(props: { onClose: () => void }) {
   const { t, tr, language } = usePreferences();
+  const { t: ti } = useI18n();
   const [query, setQuery] = createSignal('');
   const [active, setActive] = createSignal<ActiveChoice>();
   const [useApiKey, setUseApiKey] = createSignal(false);
@@ -309,19 +310,8 @@ export function ProviderWizard(props: { onClose: () => void }) {
                     </span>
                   </Show>
                 </div>
-                <p>
-                  {language() === 'zh-CN'
-                    ? (activePreset()?.guidance?.summaryZh ?? '该供应商要求的原生云签名协议暂未内置。')
-                    : (activePreset()?.guidance?.summary ??
-                      'This provider requires a native cloud protocol TideHand does not sign yet.')}
-                </p>
-                <Show when={activePreset()?.guidance}>
-                  <p class="muted">
-                    {language() === 'zh-CN'
-                      ? activePreset()?.guidance?.credentialNoteZh
-                      : activePreset()?.guidance?.credentialNote}
-                  </p>
-                </Show>
+                <p>{ti(activePreset()?.guidance?.summaryKey ?? 'presets.providerGuidance.unsupportedFallback')}</p>
+                <Show when={activePreset()?.guidance}>{(g) => <p class="muted">{ti(g().credentialNoteKey)}</p>}</Show>
                 <div class="actions">
                   <Action primary icon="plug" onClick={() => setActive('custom')}>
                     {tr('Connect compatible gateway', '通过自定义供应商接入')}

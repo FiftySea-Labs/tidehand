@@ -2,7 +2,7 @@ import { createSignal, For, Match, Show, Switch } from 'solid-js';
 import type { AttachmentMeta, Data, ModelSelection } from '../../../shared/host';
 import { createHostQuery, HostFailure, invoke, requestId } from '../../app/host';
 import { RemoteLockBox } from '../../app/remote-context';
-import { usePreferences } from '../../i18n/preferences';
+import { useI18n, usePreferences } from '../../i18n/preferences';
 import { Action, ChoiceGroup, Field, IconButton } from '../../ui/components';
 import { Icon } from '../../ui/icons';
 import { CheckField, LiveForm, SelectField, SwitchControl } from '../../ui/live';
@@ -272,7 +272,8 @@ export function gatherInputs(fields: FlowInput[], values: Record<string, string>
 }
 
 export function FlowEditor(props: { flow?: Flow; onSave: (flow: Flow) => void }) {
-  const { t, tr, language } = usePreferences();
+  const { t, tr } = usePreferences();
+  const { t: ti } = useI18n();
   const newStep = (): FlowStep => ({ id: requestId(), instruction: '', required: true, kind: 'instruction' });
   const newInput = () => ({
     id: requestId(),
@@ -320,7 +321,7 @@ export function FlowEditor(props: { flow?: Flow; onSave: (flow: Flow) => void })
   );
 
   function applyTemplate(tpl: BuiltinFlowTemplate) {
-    setName(language() === 'zh-CN' ? tpl.nameZh : tpl.name);
+    setName(ti(tpl.nameKey));
     setGoal(tpl.goal);
     setSteps(tpl.steps.map((step) => ({ ...step, id: requestId() })));
     setFields(
@@ -408,8 +409,8 @@ export function FlowEditor(props: { flow?: Flow; onSave: (flow: Flow) => void })
             <For each={templates.data()}>
               {(tpl) => (
                 <button type="button" class="flow-template-card" onClick={() => applyTemplate(tpl)}>
-                  <strong>{language() === 'zh-CN' ? tpl.nameZh : tpl.name}</strong>
-                  <span class="muted">{language() === 'zh-CN' ? tpl.descriptionZh : tpl.description}</span>
+                  <strong>{ti(tpl.nameKey)}</strong>
+                  <span class="muted">{ti(tpl.descriptionKey)}</span>
                 </button>
               )}
             </For>

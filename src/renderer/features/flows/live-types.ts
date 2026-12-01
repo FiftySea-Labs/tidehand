@@ -1,3 +1,4 @@
+import type { SharedStaticKey } from '@tidehand/i18n/shared';
 import type { BrowserProfileBinding } from '../../../shared/browser';
 import type {
   FlowEdge,
@@ -55,10 +56,8 @@ export type FlowStep = {
 export interface BuiltinFlowTemplate {
   id: string;
   category: 'dev' | 'office' | 'radar';
-  name: string;
-  nameZh: string;
-  description: string;
-  descriptionZh: string;
+  nameKey: SharedStaticKey;
+  descriptionKey: SharedStaticKey;
   goal: string;
   steps: FlowStep[];
   inputFields: FlowInput[];

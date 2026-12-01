@@ -257,7 +257,7 @@ export function discoverHostCookieSources(platform: NodeJS.Platform = process.pl
   const sources: HostBrowserCookieSource[] = [];
   for (const item of candidates) {
     if (!existsSync(item.root)) continue;
-    let localStateNames: Record<string, string> = {};
+    const localStateNames: Record<string, string> = {};
     try {
       const statePath = join(item.root, 'Local State');
       if (existsSync(statePath)) {

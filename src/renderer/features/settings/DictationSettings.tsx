@@ -9,7 +9,7 @@ import type {
 } from '../../../shared/dictation';
 import { createHostAction, createHostQuery, HostFailure, invoke, refreshHostViews } from '../../app/host';
 import { href } from '../../app/navigation';
-import { usePreferences } from '../../i18n/preferences';
+import { useI18n, usePreferences } from '../../i18n/preferences';
 import { Action, ChoiceGroup } from '../../ui/components';
 import { Icon } from '../../ui/icons';
 import { ErrorNotice, Loading } from '../../ui/live';
@@ -28,6 +28,7 @@ function formatMb(bytes: number): string {
  */
 export function DictationSettings() {
   const { tr } = usePreferences();
+  const { t: ti } = useI18n();
   const state = createHostQuery<DictationStateSnapshot>('dictation.getState', () => ({}), true);
   const saveAction = createHostAction();
   const installAction = createHostAction();
@@ -446,10 +447,10 @@ export function DictationSettings() {
                                   <span class="dictation-rec-badge">{tr('Recommended', '推荐')}</span>
                                 </Show>
                                 <span class="muted">
-                                  {formatMb(model.downloadBytes)} · {tr(model.languages, model.languagesZh)}
+                                  {formatMb(model.downloadBytes)} · {ti(model.languagesKey)}
                                 </span>
                               </div>
-                              <small class="muted">{tr(model.summary, model.summaryZh)}</small>
+                              <small class="muted">{ti(model.summaryKey)}</small>
                               <Show when={activeDownload()}>
                                 {(progress) => (
                                   <div class="dictation-progress-block" role="status" aria-live="polite">

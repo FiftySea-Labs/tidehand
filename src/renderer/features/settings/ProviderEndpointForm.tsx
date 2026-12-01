@@ -1,7 +1,7 @@
 import { createMemo, createSignal, For, Show } from 'solid-js';
 import { modelProtocols, type ModelProtocol, type ProviderPreset } from '../../../shared/provider-presets';
 import { createHostAction, HostFailure, invoke } from '../../app/host';
-import { usePreferences } from '../../i18n/preferences';
+import { useI18n, usePreferences } from '../../i18n/preferences';
 import { Action, Field } from '../../ui/components';
 import { Icon } from '../../ui/icons';
 import { CheckField, ErrorNotice, LiveForm, SelectField } from '../../ui/live';
@@ -39,6 +39,7 @@ export function ProviderEndpointForm(props: {
   onClose: () => void;
 }) {
   const { t, tr, language } = usePreferences();
+  const { t: ti } = useI18n();
   const runtime = createRuntimePreparation('pi');
   const localServiceState = () => {
     const id = props.preset?.id;
@@ -170,9 +171,7 @@ export function ProviderEndpointForm(props: {
                       : tr('Start local server before testing', '请先启动本机服务')}
                   </span>
                 </Show>
-                <p class="muted">
-                  {language() === 'zh-CN' ? props.preset?.guidance?.summaryZh : props.preset?.guidance?.summary}
-                </p>
+                <p class="muted">{props.preset?.guidance ? ti(props.preset.guidance.summaryKey) : ''}</p>
               </div>
             </Show>
             <Show when={!props.preset || props.preset.editable}>

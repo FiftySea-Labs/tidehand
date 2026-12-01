@@ -32,7 +32,7 @@ export class ConnectionRetry {
     if (typeof overrideMs === 'number' && Number.isFinite(overrideMs) && overrideMs > 0) {
       return Math.min(Math.max(overrideMs, 250), 120_000);
     }
-    const exp = Math.min(this.baseMs * Math.pow(2, this.attempt), this.maxMs);
+    const exp = Math.min(this.baseMs * 2 ** this.attempt, this.maxMs);
     this.attempt = Math.min(this.attempt + 1, 10);
     const jitter = exp * (0.8 + Math.random() * 0.4);
     return Math.round(jitter);

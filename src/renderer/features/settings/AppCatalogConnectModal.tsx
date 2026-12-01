@@ -1,6 +1,6 @@
 import { createSignal, onCleanup, Show } from 'solid-js';
 import { invoke } from '../../app/host';
-import { usePreferences } from '../../i18n/preferences';
+import { useI18n, usePreferences } from '../../i18n/preferences';
 import { Action, Field, Modal } from '../../ui/components';
 import { ErrorNotice } from '../../ui/live';
 import type { AppCatalogViewEntry, McpServer } from './capability-types';
@@ -15,8 +15,9 @@ export function AppCatalogConnectModal(props: {
   onConnected: () => void;
   onClose: () => void;
 }) {
-  const { language, tr } = usePreferences();
-  const displayName = () => (language() === 'zh-CN' && props.entry.nameZh ? props.entry.nameZh : props.entry.name);
+  const { tr } = usePreferences();
+  const { t: ti } = useI18n();
+  const displayName = () => ti(props.entry.nameKey);
   const existingCount = () => props.entry.installedServers.length;
   const [accountLabel, setAccountLabel] = createSignal(
     existingCount() > 0 ? tr(`Account ${existingCount() + 1}`, `账号 ${existingCount() + 1}`) : '',
@@ -154,7 +155,7 @@ export function AppCatalogConnectModal(props: {
       }}
     >
       <div class="app-connect-body">
-        <p class="muted">{language() === 'zh-CN' ? props.entry.taglineZh : props.entry.tagline}</p>
+        <p class="muted">{ti(props.entry.taglineKey)}</p>
 
         <Show when={props.entry.multiAccount}>
           <Field
@@ -168,7 +169,7 @@ export function AppCatalogConnectModal(props: {
         <Show when={props.entry.authKind === 'headers' && props.entry.credentialField}>
           {(field) => (
             <Field
-              label={language() === 'zh-CN' ? field().labelZh : field().label}
+              label={ti(field().labelKey)}
               type="password"
               required
               value={credential()}

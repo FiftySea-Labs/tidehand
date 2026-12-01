@@ -743,7 +743,6 @@ export function assessShellCommand(command: string, workspaceRoot?: string): She
       } else {
         reasons.push(`Unresolved redirection target after "${op}"`);
       }
-      continue;
     }
   }
   commitSegment();

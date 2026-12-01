@@ -23,4 +23,5 @@ export const enSchedule = defineMessages('schedule', {
   },
   'schedule.human.cronWeekdays': 'Weekdays at {time}',
   'schedule.human.cronRaw': 'Cron · {expr}',
+  'schedule.human.fallback': 'Scheduled',
 });

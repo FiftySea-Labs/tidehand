@@ -229,54 +229,6 @@
       "bilingual": 0,
       "cjk": 15
     },
-    "packages/remote-protocol/src/schedule-human.ts": {
-      "tr": 0,
-      "branch": 1,
-      "bilingual": 0,
-      "cjk": 13
-    },
-    "src/main/core/settings.ts": {
-      "tr": 0,
-      "branch": 11,
-      "bilingual": 0,
-      "cjk": 14
-    },
-    "src/main/desktop/recovery-window.ts": {
-      "tr": 0,
-      "branch": 2,
-      "bilingual": 0,
-      "cjk": 16
-    },
-    "src/main/desktop/tray.ts": {
-      "tr": 0,
-      "branch": 1,
-      "bilingual": 0,
-      "cjk": 11
-    },
-    "src/main/domains/flow-templates.ts": {
-      "tr": 0,
-      "branch": 0,
-      "bilingual": 10,
-      "cjk": 8
-    },
-    "src/main/domains/settings-tools.ts": {
-      "tr": 0,
-      "branch": 0,
-      "bilingual": 6,
-      "cjk": 0
-    },
-    "src/main/index.ts": {
-      "tr": 0,
-      "branch": 1,
-      "bilingual": 0,
-      "cjk": 20
-    },
-    "src/main/integrations/cua-safety.ts": {
-      "tr": 0,
-      "branch": 0,
-      "bilingual": 6,
-      "cjk": 2
-    },
     "src/renderer/app/App.tsx": {
       "tr": 12,
       "branch": 0,
@@ -441,8 +393,8 @@
     },
     "src/renderer/features/flows/FlowEditor.tsx": {
       "tr": 49,
-      "branch": 3,
-      "bilingual": 3,
+      "branch": 0,
+      "bilingual": 0,
       "cjk": 47
     },
     "src/renderer/features/flows/FlowHandoffModal.tsx": {
@@ -480,12 +432,6 @@
       "branch": 0,
       "bilingual": 0,
       "cjk": 7
-    },
-    "src/renderer/features/flows/live-types.ts": {
-      "tr": 0,
-      "branch": 0,
-      "bilingual": 2,
-      "cjk": 0
     },
     "src/renderer/features/groups/GroupChatPage.tsx": {
       "tr": 12,
@@ -579,8 +525,8 @@
     },
     "src/renderer/features/settings/AppCatalogConnectModal.tsx": {
       "tr": 18,
-      "branch": 3,
-      "bilingual": 3,
+      "branch": 0,
+      "bilingual": 0,
       "cjk": 17
     },
     "src/renderer/features/settings/AppearanceSettings.tsx": {
@@ -590,9 +536,9 @@
       "cjk": 83
     },
     "src/renderer/features/settings/AppIconPicker.tsx": {
-      "tr": 2,
+      "tr": 1,
       "branch": 0,
-      "bilingual": 2,
+      "bilingual": 0,
       "cjk": 1
     },
     "src/renderer/features/settings/ChannelSettings.tsx": {
@@ -620,9 +566,9 @@
       "cjk": 83
     },
     "src/renderer/features/settings/DictationSettings.tsx": {
-      "tr": 65,
+      "tr": 63,
       "branch": 0,
-      "bilingual": 1,
+      "bilingual": 0,
       "cjk": 62
     },
     "src/renderer/features/settings/HarnessConnect.tsx": {
@@ -645,8 +591,8 @@
     },
     "src/renderer/features/settings/McpSettings.tsx": {
       "tr": 54,
-      "branch": 2,
-      "bilingual": 3,
+      "branch": 0,
+      "bilingual": 0,
       "cjk": 51
     },
     "src/renderer/features/settings/ModelCatalogPanel.tsx": {
@@ -687,8 +633,8 @@
     },
     "src/renderer/features/settings/OAuthConnect.tsx": {
       "tr": 21,
-      "branch": 1,
-      "bilingual": 1,
+      "branch": 0,
+      "bilingual": 0,
       "cjk": 18
     },
     "src/renderer/features/settings/PermissionSettings.tsx": {
@@ -711,8 +657,8 @@
     },
     "src/renderer/features/settings/ProviderEndpointForm.tsx": {
       "tr": 23,
-      "branch": 2,
-      "bilingual": 2,
+      "branch": 1,
+      "bilingual": 1,
       "cjk": 22
     },
     "src/renderer/features/settings/ProviderImport.tsx": {
@@ -723,9 +669,9 @@
     },
     "src/renderer/features/settings/ProviderWizard.tsx": {
       "tr": 28,
-      "branch": 2,
-      "bilingual": 2,
-      "cjk": 28
+      "branch": 0,
+      "bilingual": 1,
+      "cjk": 27
     },
     "src/renderer/features/settings/RemoteSettings.tsx": {
       "tr": 151,
@@ -931,59 +877,17 @@
       "bilingual": 0,
       "cjk": 11
     },
-    "src/renderer/ui/live.tsx": {
-      "tr": 161,
-      "branch": 0,
-      "bilingual": 0,
-      "cjk": 233
-    },
     "src/renderer/ui/LocalPathField.tsx": {
       "tr": 2,
       "branch": 0,
       "bilingual": 0,
       "cjk": 1
     },
-    "src/shared/app-catalog.ts": {
-      "tr": 0,
-      "branch": 0,
-      "bilingual": 5,
-      "cjk": 15
-    },
-    "src/shared/app-icons.ts": {
-      "tr": 0,
-      "branch": 0,
-      "bilingual": 16,
-      "cjk": 7
-    },
-    "src/shared/dictation.ts": {
-      "tr": 0,
-      "branch": 0,
-      "bilingual": 4,
-      "cjk": 6
-    },
-    "src/shared/provider-oauth.ts": {
-      "tr": 0,
-      "branch": 0,
-      "bilingual": 8,
-      "cjk": 7
-    },
     "src/shared/provider-presets.ts": {
       "tr": 0,
       "branch": 0,
-      "bilingual": 10,
-      "cjk": 14
-    },
-    "src/shared/schedule-human.ts": {
-      "tr": 0,
-      "branch": 2,
-      "bilingual": 0,
-      "cjk": 16
-    },
-    "src/shared/settings-places.ts": {
-      "tr": 0,
-      "branch": 0,
-      "bilingual": 32,
-      "cjk": 97
+      "bilingual": 2,
+      "cjk": 0
     }
   }
 }

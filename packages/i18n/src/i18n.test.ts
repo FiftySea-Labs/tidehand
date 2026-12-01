@@ -95,13 +95,29 @@ test('formatScheduleHuman and formatCronHuman render both locales without branch
 });
 
 test('formatHostError maps known codes and categorizes unknown codes cleanly', () => {
-  const perm = formatHostError({ code: 'WORKSPACE_ACCESS_DENIED' }, 'zh-CN');
-  assert.equal(perm.code, 'WORKSPACE_ACCESS_DENIED');
-  assert.ok(perm.message.includes('权限'));
+  const workspace = formatHostError({ code: 'WORKSPACE_ACCESS_DENIED' }, 'zh-CN');
+  assert.equal(workspace.code, 'WORKSPACE_ACCESS_DENIED');
+  assert.ok(workspace.message.includes('工作区'));
+
+  const genericPerm = formatHostError({ code: 'CUSTOM_ACTION_DENIED' }, 'zh-CN');
+  assert.equal(genericPerm.code, 'CUSTOM_ACTION_DENIED');
+  assert.ok(genericPerm.message.includes('权限'));
 
   const browser = formatHostError('BROWSER_ELEMENT_NOT_FOUND', 'en');
   assert.equal(browser.code, 'BROWSER_ELEMENT_NOT_FOUND');
-  assert.ok(browser.message.toLowerCase().includes('not be found'));
+  assert.ok(browser.message.toLowerCase().includes('target element'));
+
+  const mcpHttp = formatHostError({ code: 'MCP_CONNECTION_FAILED', details: { status: 502 } }, 'en');
+  assert.ok(mcpHttp.message.includes('HTTP 502'));
+
+  const candidate = formatHostError(
+    {
+      code: 'MODEL_NO_ELIGIBLE_CANDIDATE',
+      details: { reason: 'MODEL_TOOLS_UNVERIFIED', candidates: [{ modelId: 'gpt-5' }] },
+    },
+    'zh-CN',
+  );
+  assert.ok(candidate.message.includes('gpt-5'));
 
   const unknown = formatHostError(new Error('opaque failure'), 'zh-CN');
   assert.equal(unknown.code, 'UNKNOWN');

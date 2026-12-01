@@ -29,7 +29,9 @@ export {
   extractErrorCode,
   type FormattedHostError,
   formatHostError,
+  type HostErrorDetails,
 } from './error-mapper';
+export { formatStatusLabel } from './status-format';
 export {
   formatCronHuman,
   formatScheduleHuman,

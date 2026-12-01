@@ -2,7 +2,7 @@ import { createSignal, onCleanup, Show } from 'solid-js';
 import type { OAuthSessionStatus, ProviderOAuthDescriptor } from '../../../shared/provider-oauth';
 import type { ProviderPreset } from '../../../shared/provider-presets';
 import { createHostAction, invoke, refreshHostViews } from '../../app/host';
-import { usePreferences } from '../../i18n/preferences';
+import { useI18n, usePreferences } from '../../i18n/preferences';
 import { Action } from '../../ui/components';
 import { Icon } from '../../ui/icons';
 import { ErrorNotice } from '../../ui/live';
@@ -110,7 +110,8 @@ export function OAuthConnect(props: {
     );
   }
 
-  const label = () => (language() === 'zh-CN' ? props.descriptor.labelZh : props.descriptor.label);
+  const { t: ti } = useI18n();
+  const label = () => ti(props.descriptor.labelKey);
   const isDeviceFlow = () => props.descriptor.flow === 'device-code';
 
   return (

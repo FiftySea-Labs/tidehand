@@ -10,11 +10,75 @@ import { createTranslate } from './message';
 
 export type ErrorCatalogKey = keyof typeof enErrors;
 
+export interface HostErrorDetails {
+  readonly status?: unknown;
+  readonly toolName?: unknown;
+  readonly reason?: unknown;
+  readonly candidates?: ReadonlyArray<{
+    readonly connectionName?: unknown;
+    readonly modelId?: unknown;
+    readonly reason?: unknown;
+  }>;
+  readonly [key: string]: unknown;
+}
+
 export interface FormattedHostError {
   readonly code: string;
   readonly message: string;
   readonly technicalCode?: string;
 }
+
+/**
+ * Alias table collapsing equivalent host error codes onto canonical catalog keys.
+ */
+const HOST_ERROR_ALIASES: Readonly<Record<string, string>> = {
+  MODEL_VERSION_CONFLICT: 'VERSION_CONFLICT',
+  FLOW_INPUT_REQUIRED: 'INVALID_INPUT',
+  INVALID_FLOW_INPUT: 'INVALID_INPUT',
+  INVALID_FIELD: 'INVALID_INPUT',
+  MODEL_ACCOUNT_CHANGED: 'MODEL_LOCAL_ACCOUNT_REAUTHORIZE',
+  CREDENTIAL_REQUIRED: 'MODEL_AUTH_REQUIRED',
+  KEYCHAIN_UNAVAILABLE: 'MODEL_AUTH_REQUIRED',
+  MODEL_DISABLED: 'MODEL_CONNECTION_DISABLED',
+  MODEL_UNAVAILABLE: 'MODEL_SELECTION_REQUIRED',
+  MODEL_NOT_CONFIGURED: 'MODEL_SELECTION_REQUIRED',
+  NO_MODEL: 'MODEL_SELECTION_REQUIRED',
+  MODEL_RUNTIME_DISCONNECTED: 'MODEL_RUNTIME_MISSING',
+  MODEL_RUNTIME_SETUP_FAILED: 'MODEL_RUNTIME_MISSING',
+  MODEL_RUNTIME_ASSET_UNAVAILABLE: 'MODEL_RUNTIME_DOWNLOAD_FAILED',
+  MODEL_RUNTIME_DOWNLOAD_SOURCE: 'MODEL_RUNTIME_VERIFICATION_FAILED',
+  MCP_COMMAND_CHANGED: 'MCP_COMMAND_INVALID',
+  CHANNEL_CONNECT_FAILED: 'CHANNEL_NETWORK_ERROR',
+  BROWSER_REF_INVALID: 'BROWSER_STALE_REF',
+  BROWSER_SCRIPT_SYNTAX_ERROR: 'BROWSER_SCRIPT_FAILED',
+  AUTHORIZE_REQUEST_NOT_FOUND: 'LOCAL_API_CLIENT_NOT_FOUND',
+  DICTATION_AUDIO_TOO_LARGE: 'DICTATION_AUDIO_INVALID',
+  DICTATION_AUDIO_REQUIRED: 'DICTATION_AUDIO_INVALID',
+  TOOL_GRANT_CHANGED: 'TOOL_PERMISSION_REQUIRED',
+  RUN_NOT_FOUND: 'NOT_FOUND',
+  TRANSPORT_CLOSED: 'HOST_OFFLINE',
+  UNAVAILABLE: 'ACTION_UNSUPPORTED',
+  WEB_SEARCH_UNAVAILABLE: 'WEB_SEARCH_NOT_CONFIGURED',
+  WEB_SEARCH_SECRET_STORE_UNAVAILABLE: 'WEB_SEARCH_NOT_CONFIGURED',
+};
+
+const CANDIDATE_REASON_ALIASES: Readonly<Record<string, ErrorCatalogKey>> = {
+  MODEL_TOOLS_UNVERIFIED: 'errors.candidate.MODEL_TOOLS_UNVERIFIED',
+  MODEL_AUTH_REQUIRED: 'errors.candidate.MODEL_AUTH_REQUIRED',
+  MODEL_AUTH_FAILED: 'errors.candidate.MODEL_AUTH_REQUIRED',
+  MODEL_ACCOUNT_CHANGED: 'errors.candidate.MODEL_AUTH_REQUIRED',
+  MODEL_CONNECTION_DISABLED: 'errors.candidate.MODEL_CONNECTION_DISABLED',
+  MODEL_DISABLED: 'errors.candidate.MODEL_CONNECTION_DISABLED',
+  MODEL_QUOTA_EXHAUSTED: 'errors.candidate.MODEL_QUOTA_EXHAUSTED',
+  MODEL_CREDITS_DISABLED: 'errors.candidate.MODEL_CREDITS_DISABLED',
+  MODEL_ACCOUNT_PAUSED: 'errors.candidate.MODEL_ACCOUNT_PAUSED',
+  MODEL_CONCURRENCY_LIMIT: 'errors.candidate.MODEL_CONCURRENCY_LIMIT',
+  MODEL_UNVERIFIED: 'errors.candidate.MODEL_UNVERIFIED',
+  MODEL_NOT_FOUND: 'errors.candidate.MODEL_NOT_FOUND',
+  MODEL_CONNECTION_MISSING: 'errors.candidate.MODEL_NOT_FOUND',
+  MODEL_EFFORT_UNAVAILABLE: 'errors.candidate.MODEL_EFFORT_UNAVAILABLE',
+  MODEL_FAST_UNAVAILABLE: 'errors.candidate.MODEL_EFFORT_UNAVAILABLE',
+};
 
 const errorTranslators = new Map<SupportedLocale, ReturnType<typeof createTranslate<typeof enErrors>>>();
 
@@ -89,17 +153,81 @@ export function extractErrorCode(error: unknown): string {
   return '';
 }
 
-export function formatHostError(error: unknown, locale: SupportedLocale): FormattedHostError {
+function extractDetails(error: unknown, explicit?: HostErrorDetails): HostErrorDetails | undefined {
+  if (explicit && typeof explicit === 'object' && !Array.isArray(explicit)) return explicit;
+  if (error && typeof error === 'object' && 'details' in error) {
+    const raw = (error as { details?: unknown }).details;
+    if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+      return raw as HostErrorDetails;
+    }
+  }
+  return undefined;
+}
+
+function formatNoCandidateMessage(
+  details: HostErrorDetails | undefined,
+  t: ReturnType<typeof createTranslate<typeof enErrors>>,
+): string {
+  const candidates = Array.isArray(details?.candidates) ? details.candidates : undefined;
+  const first = candidates?.[0];
+  const target = [
+    typeof first?.modelId === 'string' ? first.modelId : undefined,
+    typeof first?.connectionName === 'string' ? first.connectionName : undefined,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+  const reason =
+    typeof details?.reason === 'string'
+      ? details.reason
+      : candidates?.find((item) => typeof item?.reason === 'string')?.reason;
+  const reasonKey = typeof reason === 'string' ? CANDIDATE_REASON_ALIASES[reason] : undefined;
+  if (!reasonKey) return t('errors.candidate.default');
+
+  const prefix = target ? t('errors.candidate.prefixNamed', { target }) : t('errors.candidate.prefixGeneric');
+  return (t as (key: ErrorCatalogKey, params: { prefix: string }) => string)(reasonKey, { prefix });
+}
+
+export function formatHostError(
+  error: unknown,
+  locale: SupportedLocale,
+  explicitDetails?: HostErrorDetails,
+): FormattedHostError {
   const t = errorTranslator(locale);
   const code = extractErrorCode(error);
-  const exactKey = `errors.host.${code}` as ErrorCatalogKey;
-  if (code && Object.hasOwn(enErrors, exactKey)) {
+  const details = extractDetails(error, explicitDetails);
+
+  if (code === 'MODEL_NO_ELIGIBLE_CANDIDATE') {
+    return {
+      code,
+      message: formatNoCandidateMessage(details, t),
+      technicalCode: code,
+    };
+  }
+
+  const toolName =
+    typeof details?.toolName === 'string' && details.toolName.trim() ? details.toolName.trim() : undefined;
+  const httpStatus = typeof details?.status === 'number' ? details.status : undefined;
+
+  if (code === 'MCP_INVALID_SCHEMA' && toolName) {
+    return { code, message: t('errors.host.MCP_INVALID_SCHEMA_NAMED', { toolName }), technicalCode: code };
+  }
+  if (code === 'MCP_DUPLICATE_TOOL' && toolName) {
+    return { code, message: t('errors.host.MCP_DUPLICATE_TOOL_NAMED', { toolName }), technicalCode: code };
+  }
+  if (code === 'MCP_CONNECTION_FAILED' && httpStatus !== undefined) {
+    return { code, message: t('errors.host.MCP_CONNECTION_FAILED_HTTP', { status: httpStatus }), technicalCode: code };
+  }
+
+  const canonical = HOST_ERROR_ALIASES[code] ?? code;
+  const exactKey = `errors.host.${canonical}` as ErrorCatalogKey;
+  if (canonical && Object.hasOwn(enErrors, exactKey)) {
     return {
       code,
       message: (t as (key: ErrorCatalogKey) => string)(exactKey),
       technicalCode: code,
     };
   }
+
   const fallbackKey = classifyFallbackKey(code);
   return {
     code: code || 'UNKNOWN',

@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { HostError, type ControlActionRecord, type Data, type Execution, type Models } from '../../shared/host';
+import type { HostError, ControlActionRecord, Data, Execution, Models } from '../../shared/host';
 import { createRuntime } from '../runtime/runs';
 import { openWorkspace } from '../storage/sqlite';
 import { createDomains } from './index';
@@ -72,7 +72,7 @@ test('P0/P1 deferred tool discovery finds BOT, Skill, Flow, Group, and Delegatio
   const dir = mkdtempSync(join(tmpdir(), 'th-p0p1-disc-'));
   let eagerBytes = 0;
   let eagerNames: string[] = [];
-  let searchHits: Record<string, string[]> = {};
+  const searchHits: Record<string, string[]> = {};
 
   const harness = makeHarness(dir, async (execution: Execution) => {
     const attemptId = execution.attempt({ source: 'mock:disc' });
@@ -153,7 +153,7 @@ test('P0 end-to-end BOT migration flow: create_bot + AGENTS.md + create_skill + 
   let createdScheduleId = '';
   let botCreateActionId = '';
   let botUpdateActionId = '';
-  let botArchiveActionId = '';
+  const botArchiveActionId = '';
   let selfArchiveError = '';
 
   const harness = makeHarness(dir, async (execution: Execution) => {

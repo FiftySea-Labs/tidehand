@@ -1,5 +1,6 @@
-import catalogPresets from './provider-catalog/presets.json';
+import type { SharedStaticKey } from '@tidehand/i18n/shared';
 import type { ModelPrice } from './model-routing';
+import catalogPresets from './provider-catalog/presets.json';
 
 export const modelProtocols = ['openai-chat', 'openai-responses', 'anthropic-messages'] as const;
 export type ModelProtocol = (typeof modelProtocols)[number];
@@ -23,11 +24,9 @@ export type ProviderModel = {
 
 export type CloudGuidance = {
   kind: 'aws-bedrock' | 'azure-openai' | 'google-vertex' | 'local-service';
-  summary: string;
-  summaryZh: string;
+  summaryKey: SharedStaticKey;
   endpointHint?: string;
-  credentialNote: string;
-  credentialNoteZh: string;
+  credentialNoteKey: SharedStaticKey;
   supportsDirectEndpoint: boolean;
 };
 
@@ -70,70 +69,51 @@ const officialModels: Record<string, Array<[string, string, number?]>> = {
 const guidanceByPreset: Record<string, CloudGuidance> = {
   'amazon-bedrock': {
     kind: 'aws-bedrock',
-    summary:
-      'Native AWS SigV4 signing is not bundled yet. Use an OpenAI/Anthropic-compatible Bedrock gateway via Custom provider, or configure AWS credentials once native signing lands.',
-    summaryZh:
-      '当前单机版暂未内置 AWS SigV4 原生签名。如需接入 Bedrock，可通过「自定义供应商」填写 OpenAI / Anthropic 兼容网关端点与密钥。',
+    summaryKey: 'presets.providerGuidance.bedrock.summary',
     endpointHint: 'https://bedrock-runtime.us-east-1.amazonaws.com',
-    credentialNote: 'Checks ~/.aws/credentials or AWS_ACCESS_KEY_ID locally (read-only).',
-    credentialNoteZh: '仅只读检查本机 ~/.aws/credentials 或 AWS 环境变量。',
+    credentialNoteKey: 'presets.providerGuidance.bedrock.credentialNote',
     supportsDirectEndpoint: false,
   },
   'amazon-bedrock-eu-central-1': {
     kind: 'aws-bedrock',
-    summary:
-      'Native AWS SigV4 signing is not bundled yet. Connect via an OpenAI/Anthropic-compatible Bedrock gateway in Custom provider.',
-    summaryZh: '当前单机版暂未内置 AWS SigV4 原生签名，建议通过「自定义供应商」接入 Bedrock 兼容网关端点。',
+    summaryKey: 'presets.providerGuidance.bedrockEu.summary',
     endpointHint: 'https://bedrock-runtime.eu-central-1.amazonaws.com',
-    credentialNote: 'Checks ~/.aws/credentials locally (read-only).',
-    credentialNoteZh: '仅只读检查本机 ~/.aws/credentials。',
+    credentialNoteKey: 'presets.providerGuidance.bedrockEu.credentialNote',
     supportsDirectEndpoint: false,
   },
   'azure-openai-responses': {
     kind: 'azure-openai',
-    summary: 'Replace {resource} with your Azure AI Foundry resource name and provide your Azure API key.',
-    summaryZh: '将端点中的 {resource} 替换为你的 Azure AI Foundry 资源名，并填写 Azure API Key。',
+    summaryKey: 'presets.providerGuidance.azure.summary',
     endpointHint: 'https://my-resource.openai.azure.com/openai/v1',
-    credentialNote: 'Uses OpenAI Responses v1 endpoint with API key authentication.',
-    credentialNoteZh: '使用 OpenAI Responses v1 接口与 API Key 认证。',
+    credentialNoteKey: 'presets.providerGuidance.azure.credentialNote',
     supportsDirectEndpoint: true,
   },
   'google-vertex': {
     kind: 'google-vertex',
-    summary:
-      'Native Google Vertex ADC / OAuth2 token minting and Gemini wire protocol are not bundled yet. Use a compatible OpenAI/Anthropic endpoint via Custom provider.',
-    summaryZh:
-      '当前单机版暂未内置 Google Vertex ADC 令牌签发与原生 Gemini 协议；可通过「自定义供应商」接入兼容网关端点。',
+    summaryKey: 'presets.providerGuidance.vertex.summary',
     endpointHint: 'https://us-central1-aiplatform.googleapis.com',
-    credentialNote: 'Checks ~/.config/gcloud/application_default_credentials.json locally (read-only).',
-    credentialNoteZh: '仅只读检查本机 ~/.config/gcloud/application_default_credentials.json。',
+    credentialNoteKey: 'presets.providerGuidance.vertex.credentialNote',
     supportsDirectEndpoint: false,
   },
   ollama: {
     kind: 'local-service',
-    summary: 'Connect to a local Ollama server running on this Mac without an API key.',
-    summaryZh: '连接本机运行的 Ollama 服务，无需 API Key。',
+    summaryKey: 'presets.providerGuidance.ollama.summary',
     endpointHint: 'http://127.0.0.1:11434/v1',
-    credentialNote: 'Ensure Ollama is running locally (default port 11434).',
-    credentialNoteZh: '请确保本机 Ollama 已启动（默认端口 11434）。',
+    credentialNoteKey: 'presets.providerGuidance.ollama.credentialNote',
     supportsDirectEndpoint: true,
   },
   lmstudio: {
     kind: 'local-service',
-    summary: 'Connect to LM Studio’s local OpenAI-compatible server without an API key.',
-    summaryZh: '连接本机 LM Studio 的 OpenAI 兼容服务，无需 API Key。',
+    summaryKey: 'presets.providerGuidance.lmstudio.summary',
     endpointHint: 'http://127.0.0.1:1234/v1',
-    credentialNote: 'Enable Local Server in LM Studio (default port 1234).',
-    credentialNoteZh: '请在 LM Studio 中启用本地服务（默认端口 1234）。',
+    credentialNoteKey: 'presets.providerGuidance.lmstudio.credentialNote',
     supportsDirectEndpoint: true,
   },
   vllm: {
     kind: 'local-service',
-    summary: 'Connect to a local vLLM OpenAI-compatible endpoint.',
-    summaryZh: '连接本机 vLLM 的 OpenAI 兼容端点。',
+    summaryKey: 'presets.providerGuidance.vllm.summary',
     endpointHint: 'http://127.0.0.1:8000/v1',
-    credentialNote: 'Default port 8000; no API key required for local loopback.',
-    credentialNoteZh: '默认端口 8000，本机回环地址无需 API Key。',
+    credentialNoteKey: 'presets.providerGuidance.vllm.credentialNote',
     supportsDirectEndpoint: true,
   },
 };

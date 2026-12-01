@@ -94,9 +94,7 @@ export function readWorkspaceInstructions(workspacePath?: string): { fileName: s
     try {
       const content = readBoundedFile(candidate, root, MAX_WORKSPACE_INSTRUCTIONS_CHARS).trim();
       if (content) return { fileName, content };
-    } catch {
-      continue;
-    }
+    } catch {}
   }
   return undefined;
 }

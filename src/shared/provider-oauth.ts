@@ -1,3 +1,4 @@
+import type { SharedStaticKey } from '@tidehand/i18n/shared';
 import type { ModelProtocol } from './provider-presets';
 
 export type OAuthFlowKind = 'pkce' | 'device-code' | 'grok-oidc';
@@ -17,8 +18,7 @@ export type ProviderOAuthDescriptor = {
   subscriptionBaseUrl?: string;
   subscriptionProtocol?: ModelProtocol;
   allowedAuthHosts: readonly string[];
-  label: string;
-  labelZh: string;
+  labelKey: SharedStaticKey;
 };
 
 // Public-client OAuth, PKCE, and device-code provider contracts.
@@ -38,8 +38,7 @@ export const providerOAuthDescriptors: Readonly<Record<string, ProviderOAuthDesc
     subscriptionBaseUrl: 'https://api.x.ai/v1',
     subscriptionProtocol: 'openai-chat',
     allowedAuthHosts: ['auth.x.ai', 'accounts.x.ai'],
-    label: 'Sign in with SuperGrok',
-    labelZh: '使用 SuperGrok 订阅登录',
+    labelKey: 'presets.oauth.xai',
   },
   openrouter: {
     presetId: 'openrouter',
@@ -53,8 +52,7 @@ export const providerOAuthDescriptors: Readonly<Record<string, ProviderOAuthDesc
     subscriptionBaseUrl: 'https://openrouter.ai/api/v1',
     subscriptionProtocol: 'openai-chat',
     allowedAuthHosts: ['openrouter.ai'],
-    label: 'Sign in with OpenRouter',
-    labelZh: '通过 OpenRouter 浏览器授权',
+    labelKey: 'presets.oauth.openrouter',
   },
   'github-copilot': {
     presetId: 'github-copilot',
@@ -67,8 +65,7 @@ export const providerOAuthDescriptors: Readonly<Record<string, ProviderOAuthDesc
     subscriptionBaseUrl: 'https://api.individual.githubcopilot.com',
     subscriptionProtocol: 'anthropic-messages',
     allowedAuthHosts: ['github.com'],
-    label: 'Sign in with GitHub Copilot',
-    labelZh: '使用 GitHub 设备码登录',
+    labelKey: 'presets.oauth.githubCopilot',
   },
   'minimax-global': {
     presetId: 'minimax-global',
@@ -82,8 +79,7 @@ export const providerOAuthDescriptors: Readonly<Record<string, ProviderOAuthDesc
     subscriptionBaseUrl: 'https://api.minimax.io/anthropic',
     subscriptionProtocol: 'anthropic-messages',
     allowedAuthHosts: ['api.minimax.io', 'minimax.io', 'platform.minimax.io'],
-    label: 'Sign in with MiniMax',
-    labelZh: '使用 MiniMax 订阅设备码登录',
+    labelKey: 'presets.oauth.minimaxGlobal',
   },
   'minimax-cn': {
     presetId: 'minimax-cn',
@@ -97,8 +93,7 @@ export const providerOAuthDescriptors: Readonly<Record<string, ProviderOAuthDesc
     subscriptionBaseUrl: 'https://api.minimaxi.com/anthropic',
     subscriptionProtocol: 'anthropic-messages',
     allowedAuthHosts: ['api.minimaxi.com', 'minimaxi.com', 'platform.minimaxi.com'],
-    label: 'Sign in with MiniMax CN',
-    labelZh: '使用 MiniMax 中国区订阅设备码登录',
+    labelKey: 'presets.oauth.minimaxCn',
   },
   'moonshot-kimi-code': {
     presetId: 'moonshot-kimi-code',
@@ -111,8 +106,7 @@ export const providerOAuthDescriptors: Readonly<Record<string, ProviderOAuthDesc
     subscriptionBaseUrl: 'https://api.kimi.com/coding',
     subscriptionProtocol: 'anthropic-messages',
     allowedAuthHosts: ['auth.kimi.com', 'kimi.com', 'www.kimi.com'],
-    label: 'Sign in with Kimi Code',
-    labelZh: '使用 Kimi Code 设备码登录',
+    labelKey: 'presets.oauth.kimiCode',
   },
   nous: {
     presetId: 'nous',
@@ -126,8 +120,7 @@ export const providerOAuthDescriptors: Readonly<Record<string, ProviderOAuthDesc
     subscriptionBaseUrl: 'https://inference-api.nousresearch.com/v1',
     subscriptionProtocol: 'openai-chat',
     allowedAuthHosts: ['portal.nousresearch.com', 'nousresearch.com'],
-    label: 'Sign in with Nous Hermes',
-    labelZh: '使用 Nous 设备码登录',
+    labelKey: 'presets.oauth.nous',
   },
 };
 

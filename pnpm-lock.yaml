@@ -149,6 +149,9 @@ importers:
       '@noble/hashes':
         specifier: ^1.8.0
         version: 1.8.0
+      '@tidehand/i18n':
+        specifier: workspace:*
+        version: link:../i18n
       fflate:
         specifier: ^0.8.3
         version: 0.8.3
