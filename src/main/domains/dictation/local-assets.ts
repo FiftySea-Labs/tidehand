@@ -422,6 +422,18 @@ export function createLocalDictationAssets(
 
         const baseCompleted = needRuntime ? runtimeAsset.bytes : 0;
         let completedModelBytes = 0;
+        emitProgress(
+          {
+            target: modelId,
+            assetId: modelId,
+            stage: 'model',
+            fileName: manifest.files[0]?.name ?? modelId,
+            receivedBytes: baseCompleted,
+            totalBytes: Math.max(1, totalExpectedBytes || manifest.totalBytes),
+            progress: Math.min(0.99, baseCompleted / Math.max(1, totalExpectedBytes || manifest.totalBytes)),
+          },
+          true,
+        );
         const verifiedFiles: Array<{ name: string; sha256: string; bytes: number }> = [];
 
         for (let i = 0; i < manifest.files.length; i++) {
