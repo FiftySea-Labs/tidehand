@@ -1,3 +1,7 @@
+# Purpose:
+#   Configures GitHub auto-generated Release Notes grouping by PR labels and
+#   excludes noise labels and Dependabot PRs from public changelogs.
+
 changelog:
   exclude:
     labels:

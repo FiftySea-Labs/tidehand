@@ -147,23 +147,29 @@ test('packageUnsignedIosIpa strips _CodeSignature and embedded.mobileprovision f
   }
 });
 
-test('release workflows enforce human-triggered policy, valid syntax, and GitHub Release uploads', () => {
+test('release workflows enforce human-triggered policy, valid syntax, English headers, and GitHub Release uploads', () => {
   const workflowDir = join(REPO_ROOT, '.github/workflows');
-  const readWf = (name) => readFileSync(join(workflowDir, name), 'utf8');
+  const readWf = (name: string) => readFileSync(join(workflowDir, name), 'utf8');
 
-  // No workflow step `if:` expression may directly reference `secrets.` (GitHub Actions syntax error).
-  for (const name of [
-    'release.yml',
-    'release-android.yml',
-    'release-ios.yml',
-    'release-mobile.yml',
-    'mobile-ota.yml',
-    'publish-relay-docker.yml',
+  const expectedWorkflows = [
+    'ci.yml',
     'deploy-remote-workers.yml',
-    'mobile-updates-deploy.yml',
+    'mobile-ota.yml',
     'prepare-release.yml',
-  ]) {
+    'publish-relay-docker.yml',
+    'release-mobile.yml',
+    'release.yml',
+  ];
+
+  // Redundant legacy split workflows must remain deleted.
+  for (const removed of ['release-android.yml', 'release-ios.yml', 'mobile-updates-deploy.yml']) {
+    assert.equal(existsSync(join(workflowDir, removed)), false, `Redundant workflow ${removed} should be removed`);
+  }
+
+  // Every active workflow must have an English `# Purpose:` header and never reference `secrets.` in step `if:`.
+  for (const name of expectedWorkflows) {
     const content = readWf(name);
+    assert.match(content, /^# Purpose:/m, `${name} must include an English '# Purpose:' header description`);
     for (const line of content.split('\n')) {
       if (/^\s+if:\s*/.test(line)) {
         assert.doesNotMatch(line, /\bsecrets\./, `${name} must not reference secrets in step if: ${line.trim()}`);
@@ -172,13 +178,24 @@ test('release workflows enforce human-triggered policy, valid syntax, and GitHub
   }
 
   // No release/deploy workflow auto-publishes on push to `main`.
-  for (const name of ['mobile-updates-deploy.yml', 'publish-relay-docker.yml', 'deploy-remote-workers.yml']) {
+  for (const name of [
+    'publish-relay-docker.yml',
+    'deploy-remote-workers.yml',
+    'release-mobile.yml',
+    'mobile-ota.yml',
+  ]) {
     const content = readWf(name);
     assert.doesNotMatch(
       content,
       /branches:\s*(\[\s*main\s*\]|\n\s*-\s*main)/,
       `${name} must not auto-run on push main`,
     );
+  }
+
+  // Unified Workers workflow covers all three Cloudflare Workers.
+  const workersDeploy = readWf('deploy-remote-workers.yml');
+  for (const service of ['relay-cf', 'push-cf', 'mobile-updates-worker']) {
+    assert.match(workersDeploy, new RegExp(`- ${service}`), `deploy-remote-workers.yml must include ${service}`);
   }
 
   // Desktop release enables automatic release notes, SHA256SUMS, concurrency lock, and manual tag_name.
@@ -188,15 +205,15 @@ test('release workflows enforce human-triggered policy, valid syntax, and GitHub
   assert.match(desktopRelease, /concurrency:/);
   assert.match(desktopRelease, /tag_name:/);
 
-  // Android, iOS, OTA, and Relay all upload to GitHub Release with `make_latest: false`.
-  for (const name of ['release-android.yml', 'release-ios.yml', 'mobile-ota.yml', 'publish-relay-docker.yml']) {
+  // Mobile, OTA, and Relay all upload to GitHub Release with `make_latest: false`.
+  for (const name of ['release-mobile.yml', 'mobile-ota.yml', 'publish-relay-docker.yml']) {
     const content = readWf(name);
     assert.match(content, /softprops\/action-gh-release@v2/, `${name} must upload assets to GitHub Release`);
     assert.match(content, /make_latest:\s*false/, `${name} must not override desktop Latest release badge`);
   }
 
-  // iOS release uploads unsigned IPA using our stripping/packaging script.
-  const iosRelease = readWf('release-ios.yml');
-  assert.match(iosRelease, /package-unsigned-ios-ipa\.mjs/);
-  assert.match(iosRelease, /unsigned\.ipa/);
+  // Mobile release uploads unsigned iOS IPA using our stripping/packaging script.
+  const mobileRelease = readWf('release-mobile.yml');
+  assert.match(mobileRelease, /package-unsigned-ios-ipa\.mjs/);
+  assert.match(mobileRelease, /unsigned\.ipa/);
 });

@@ -40,7 +40,7 @@ All manual release runs default to **`draft: true`** so maintainers can inspect 
 
 ### Mobile Native (`Mobile Release (Android & iOS)` — `.github/workflows/release-mobile.yml`)
 
-- **Trigger**: **Actions → Mobile Release (Android & iOS) → Run workflow** (or run **Mobile Android Release** / **Mobile iOS Release** individually).
+- **Trigger**: **Actions → Mobile Release (Android & iOS) → Run workflow** (`platform: both | android | ios`).
 - **Android assets uploaded to `mobile-vX.Y.Z`**:
   - `preview`: signed `tidehand-mobile-<version>-android-preview.apk` + `.sha256`
   - `production`: `tidehand-mobile-<version>-android-production.aab` + `.sha256` (optional Google Play internal track submission via `submit_stores: true`)
@@ -62,9 +62,9 @@ All manual release runs default to **`draft: true`** so maintainers can inspect 
   - Pushes multi-arch (`linux/amd64`, `linux/arm64`) Docker images to Docker Hub when `push: true`.
   - Uploads standalone deployment bundle `tidehand-relay-<version>-bundle.tar.gz` (containing `dist/relay.mjs`, `docker-compose.yml`, `.env.example`, `Caddyfile`, `README.md`, and `self-hosted-relay.md`) + `.sha256` to GitHub Release `relay-v<version>`.
 
-### Cloudflare Workers (`Deploy Remote Cloudflare Workers` & `Mobile Updates Worker Deploy`)
+### Cloudflare Workers (`Deploy Cloudflare Workers` — `.github/workflows/deploy-remote-workers.yml`)
 
-- **Trigger**: Manually run **Deploy Remote Cloudflare Workers** (`relay-cf` / `push-cf` / `all`, `staging` → `production`) or **Mobile Updates Worker Deploy** (`mobile-updates-worker`) from GitHub Actions. Both support `dry_run: true`.
+- **Trigger**: Manually run **Deploy Cloudflare Workers** (`service: all | relay-cf | push-cf | mobile-updates-worker`, `environment: staging | production`) from GitHub Actions. Supports `dry_run: true`.
 
 ## 4. Rollback & Recovery
 

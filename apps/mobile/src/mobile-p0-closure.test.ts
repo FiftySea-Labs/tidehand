@@ -224,7 +224,7 @@ test('P0-5 & P0-6: Geist TTF assets, font loading, real settings diagnostics, an
   assert.ok(settingsSrc.includes('getAclRoleLabel'));
 
   assert.equal(existsSync(join(mobileRoot, 'src', 'components', 'PrivacyOverlay.tsx')), false);
-  assert.equal(existsSync(join(repoRoot, '.github', 'workflows', 'release-android.yml')), true);
+  assert.equal(existsSync(join(repoRoot, '.github', 'workflows', 'release-mobile.yml')), true);
   assert.equal(existsSync(join(repoRoot, '.github', 'workflows', 'deploy-remote-workers.yml')), true);
 
   const otaWorkflow = readFileSync(join(repoRoot, '.github', 'workflows', 'mobile-ota.yml'), 'utf8');

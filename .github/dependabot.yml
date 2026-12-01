@@ -1,3 +1,7 @@
+# Purpose:
+#   Automated weekly dependency update grouping for GitHub Actions and npm
+#   packages (minor/patch only for npm; major bumps are handled intentionally).
+
 version: 2
 updates:
   - package-ecosystem: "github-actions"

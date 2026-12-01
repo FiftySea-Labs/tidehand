@@ -1,5 +1,19 @@
 name: CI
 
+# Purpose:
+#   Primary continuous integration pipeline for TideHand pull requests and `main`.
+#
+# Triggers:
+#   - Pull requests targeting `main` (path-filtered for fast doc-only PRs).
+#   - Pushes to `main` and manual `workflow_dispatch` runs (runs full suite).
+#
+# Checks:
+#   - Conventional Commit PR title validation (`pr-hygiene`).
+#   - Quality gates: Biome lint/format, TypeScript typecheck, CSS theme tokens,
+#     and brand design asset manifest integrity (`quality-gates`).
+#   - Unit tests & builds across Desktop/packages, Mobile, and Cloudflare Workers.
+#   - Aggregated branch-protection status check (`ci-summary`).
+
 on:
   pull_request:
     branches: [main]

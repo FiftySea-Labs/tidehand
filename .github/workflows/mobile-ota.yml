@@ -1,5 +1,27 @@
 name: Mobile OTA Release
 
+# Purpose:
+#   Human-triggered Expo OTA management workflow for TideHand Mobile supporting
+#   signed bundle publishing, gradual rollout adjustments, instant rollbacks,
+#   and live R2 pointer inspection.
+#
+# Triggers:
+#   - Manual `workflow_dispatch` only (`action: publish | rollout | rollback | status`).
+#   - Leave `runtime_version` blank to auto-compute the current Expo native
+#     fingerprint from `apps/mobile`.
+#
+# Outputs & Artifacts:
+#   - `publish`: exports and signs the OTA bundle with offline RSA-SHA256, uploads
+#     it to Cloudflare R2 (`preview` staging or `production`), and archives
+#     `tidehand-mobile-ota-<channel>-<platform>-<fingerprint>-<sha>.tar.gz` + `.sha256`
+#     to GitHub Release (`make_latest: false`, `draft: true` by default).
+#
+# Required Secrets / Variables (`release-mobile-ota` environment):
+#   - `CLOUDFLARE_ACCOUNT_ID`, `MOBILE_OTA_R2_ACCESS_KEY_ID`,
+#     `MOBILE_OTA_R2_SECRET_ACCESS_KEY`, `MOBILE_OTA_SIGNING_PRIVATE_KEY`,
+#     `MOBILE_OTA_ASSETS_URL` (and optional `MOBILE_OTA_STAGING_ASSETS_URL`,
+#     `MOBILE_OTA_R2_BUCKET`).
+
 on:
   workflow_dispatch:
     inputs:

@@ -1,5 +1,27 @@
 name: Desktop Release
 
+# Purpose:
+#   Builds, signs/notarizes (when Apple/Windows certificates are configured),
+#   verifies (Gate F), and publishes cross-platform TideHand Desktop installers
+#   and auto-update manifests to GitHub Releases.
+#
+# Triggers:
+#   - Manual `workflow_dispatch` (recommended; defaults to `draft: true`, supports
+#     `dry_run: true` for build-only verification).
+#   - Explicit SemVer Git tag push (`v*.*.*`, including prereleases like `vX.Y.Z-beta.N`).
+#
+# Outputs & Artifacts:
+#   - macOS (`arm64` + `x64`): `.dmg`, `.zip`, `.zip.blockmap`, merged `*-mac.yml`.
+#   - Windows (`x64`): `.exe`, `.exe.blockmap`, `*.yml`.
+#   - Linux (`x64` + `arm64`): `.AppImage`, `*-linux*.yml`.
+#   - Checksums & Notes: `SHA256SUMS.txt` + auto-generated release notes (`.github/release.yml`).
+#   - Stable tags (`vX.Y.Z`) set GitHub `Latest`; prereleases set `prerelease: true`.
+#
+# Required Secrets (optional for unsigned/local verification):
+#   - macOS: `MAC_CSC_LINK`, `MAC_CSC_KEY_PASSWORD`, `APPLE_TEAM_ID`,
+#     `APPLE_API_KEY`, `APPLE_API_KEY_ID`, `APPLE_API_ISSUER`.
+#   - Windows: `WIN_CSC_LINK`, `WIN_CSC_KEY_PASSWORD`.
+
 on:
   push:
     tags:

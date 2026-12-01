@@ -40,7 +40,7 @@ TideHand 全部发布与线上部署均采用**人工点击触发**机制（在 
 
 ### 移动端冷包（`Mobile Release (Android & iOS)` — `.github/workflows/release-mobile.yml`）
 
-- **触发方式**：在 **Actions → Mobile Release (Android & iOS) → Run workflow** 一键并行构建双端（也可单独运行 **Mobile Android Release** 或 **Mobile iOS Release**）。
+- **触发方式**：在 **Actions → Mobile Release (Android & iOS) → Run workflow** 选择 `platform`（`both` / `android` / `ios`）一键触发。
 - **Android 上传至 `mobile-vX.Y.Z` 的产物**：
   - `preview`：已签名 `tidehand-mobile-<version>-android-preview.apk` + `.sha256`
   - `production`：`tidehand-mobile-<version>-android-production.aab` + `.sha256`（勾选 `submit_stores: true` 可同步提交 Google Play 内测轨道）
@@ -62,9 +62,9 @@ TideHand 全部发布与线上部署均采用**人工点击触发**机制（在 
   - `push: true` 时向 Docker Hub 推送 `linux/amd64` + `linux/arm64` 多架构镜像；
   - `publish_github_release: true` 时打包独立部署归档 `tidehand-relay-<version>-bundle.tar.gz`（含 `dist/relay.mjs`、`docker-compose.yml`、`.env.example`、`Caddyfile`、`README.md` 与 `self-hosted-relay.md`）+ `.sha256` 上传至 GitHub Release `relay-v<version>`。
 
-### Cloudflare Workers（`Deploy Remote Cloudflare Workers` 与 `Mobile Updates Worker Deploy`）
+### Cloudflare Workers（`Deploy Cloudflare Workers` — `.github/workflows/deploy-remote-workers.yml`）
 
-- **触发方式**：在 Actions 手动运行 **Deploy Remote Cloudflare Workers**（先 `staging` 后 `production`）或 **Mobile Updates Worker Deploy**，均支持 `dry_run: true` 先做预演。
+- **触发方式**：在 Actions 手动运行 **Deploy Cloudflare Workers**（选择 `service: all | relay-cf | push-cf | mobile-updates-worker`，先 `staging` 后 `production`），支持 `dry_run: true` 先做预演。
 
 ## 4. 回滚与应急处理
 

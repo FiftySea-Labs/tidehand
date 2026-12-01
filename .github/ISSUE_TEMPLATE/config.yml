@@ -1,3 +1,7 @@
+# Purpose:
+#   Disables blank GitHub issues and routes security reports and open questions
+#   to GitHub Private Security Advisories and Discussions.
+
 blank_issues_enabled: false
 contact_links:
   - name: "Security Vulnerability / 安全漏洞私密上报"

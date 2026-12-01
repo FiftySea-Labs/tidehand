@@ -1,7 +1,27 @@
 name: Mobile Release (Android & iOS)
 
-# Unified human-triggered entry point to build and publish Android (APK/AAB)
-# and/or unsigned iOS IPA in parallel with one click.
+# Purpose:
+#   Unified human-triggered release workflow for TideHand Mobile native builds
+#   (Android APK/AAB and unsigned iOS IPA).
+#
+# Triggers:
+#   - Manual `workflow_dispatch` only. Select `platform` (`both`, `android`, or `ios`).
+#
+# Outputs & Artifacts:
+#   - Android (`preview` = signed APK, `production` = AAB): uploads
+#     `tidehand-mobile-<version>-android-<profile>.<apk|aab>` + `.sha256` to
+#     GitHub Release `mobile-v<version>` (`make_latest: false`) and optionally
+#     submits production AAB to Google Play internal track.
+#   - iOS (`unsigned-ipa` default via Xcode with `CODE_SIGNING_ALLOWED=NO`, or
+#     `signed-eas` with optional TestFlight submit): always uploads a clean,
+#     stripped unsigned IPA (`tidehand-mobile-<version>-ios-<profile>-unsigned.ipa`
+#     + `.sha256`) to GitHub Release `mobile-v<version>` (`make_latest: false`).
+#
+# Required Secrets / Variables:
+#   - Android: `EXPO_TOKEN`, `EAS_PROJECT_ID`, `EAS_OWNER`, optional `ANDROID_KEYSTORE_*`,
+#     `ANDROID_GOOGLE_SERVICES_JSON_B64`, `EAS_SLUG`, `ANDROID_APK_EXPECTED_SHA256`.
+#   - iOS (`unsigned-ipa`): none required.
+#   - iOS (`signed-eas`): `EXPO_TOKEN`, `APPLE_TEAM_ID`, `EAS_PROJECT_ID`, `EAS_OWNER`.
 
 on:
   workflow_dispatch:
@@ -24,20 +44,25 @@ on:
           - preview
           - production
       ios_build_mode:
-        description: iOS build mode (unsigned-ipa = no cert needed, signed-eas = EAS signed + stripped unsigned IPA)
+        description: iOS build mode (unsigned-ipa = no Apple cert needed, signed-eas = EAS signed + stripped unsigned IPA)
         required: true
         default: unsigned-ipa
         type: choice
         options:
           - unsigned-ipa
           - signed-eas
+      verify_apk_signature:
+        description: Run scripts/android-apk-release.ts verification when building Android preview APK
+        required: false
+        default: true
+        type: boolean
       submit_stores:
-        description: Also submit to Google Play internal track / TestFlight (production + signed-eas only)
+        description: Also submit to Google Play internal track (production) / TestFlight (signed-eas)
         required: false
         default: false
         type: boolean
       publish_github_release:
-        description: Upload built Android artifact and unsigned iOS IPA + SHA-256 to GitHub Release
+        description: Upload Android build and unsigned iOS IPA + SHA-256 checksums to GitHub Release
         required: false
         default: true
         type: boolean
@@ -55,27 +80,350 @@ on:
 permissions:
   contents: write
 
-jobs:
-  android:
-    if: inputs.platform == 'both' || inputs.platform == 'android'
-    uses: ./.github/workflows/release-android.yml
-    with:
-      profile: ${{ inputs.profile }}
-      submit_play: ${{ inputs.profile == 'production' && inputs.submit_stores == true }}
-      verify_apk_signature: true
-      publish_github_release: ${{ inputs.publish_github_release }}
-      release_draft: ${{ inputs.release_draft }}
-      release_tag: ${{ inputs.release_tag }}
-    secrets: inherit
+concurrency:
+  group: release-mobile-${{ inputs.platform }}-${{ inputs.profile }}
+  cancel-in-progress: false
 
-  ios:
+jobs:
+  build-android:
+    name: Build & Release Android
+    if: inputs.platform == 'both' || inputs.platform == 'android'
+    runs-on: ubuntu-latest
+    environment: release-android
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+
+      - name: Resolve mobile version & release tag
+        id: meta
+        shell: bash
+        env:
+          INPUT_TAG: ${{ inputs.release_tag }}
+          PROFILE: ${{ inputs.profile }}
+        run: |
+          set -euo pipefail
+          version=$(node -e 'console.log(JSON.parse(require("node:fs").readFileSync("apps/mobile/package.json","utf8")).version)')
+          tag="${INPUT_TAG:-mobile-v${version}}"
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$( [ "$PROFILE" = "preview" ] && echo true || echo false )" >> "$GITHUB_OUTPUT"
+
+      - name: Verify EAS credentials
+        shell: bash
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+          EAS_PROJECT_ID: ${{ secrets.EAS_PROJECT_ID || vars.EAS_PROJECT_ID }}
+          EAS_OWNER: ${{ secrets.EAS_OWNER || vars.EAS_OWNER }}
+        run: |
+          missing=()
+          for name in EXPO_TOKEN EAS_PROJECT_ID EAS_OWNER; do
+            if [[ -z "${!name}" ]]; then missing+=("$name"); fi
+          done
+          if (( ${#missing[@]} > 0 )); then
+            echo "Missing release-android secrets/vars: ${missing[*]}" >&2
+            exit 1
+          fi
+
+      - name: Set up JDK 17 for Android Gradle build
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Install mobile dependencies & run unit tests
+        working-directory: apps/mobile
+        run: |
+          npm ci
+          npm run typecheck
+          npm test
+
+      - name: Materialize optional google-services.json & Android signing keystore
+        shell: bash
+        env:
+          ANDROID_GOOGLE_SERVICES_JSON_B64: ${{ secrets.ANDROID_GOOGLE_SERVICES_JSON_B64 }}
+          ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          EAS_PROFILE: ${{ inputs.profile }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$ANDROID_GOOGLE_SERVICES_JSON_B64" ]]; then
+            printf '%s' "$ANDROID_GOOGLE_SERVICES_JSON_B64" | base64 --decode > apps/mobile/google-services.json
+            echo "TIDEHAND_GOOGLE_SERVICES_FILE=./google-services.json" >> "$GITHUB_ENV"
+          fi
+          if [[ -n "$ANDROID_KEYSTORE_B64" ]]; then
+            printf '%s' "$ANDROID_KEYSTORE_B64" | base64 --decode > apps/mobile/release-keystore.jks
+            cat > apps/mobile/credentials.json <<EOF
+          {
+            "android": {
+              "keystore": {
+                "keystorePath": "release-keystore.jks",
+                "keystorePassword": "${ANDROID_KEYSTORE_PASSWORD}",
+                "keyAlias": "${ANDROID_KEY_ALIAS}",
+                "keyPassword": "${ANDROID_KEY_PASSWORD}"
+              }
+            }
+          }
+          EOF
+            node -e '
+              const fs = require("node:fs");
+              const profile = process.env.EAS_PROFILE;
+              const eas = JSON.parse(fs.readFileSync("apps/mobile/eas.json", "utf8"));
+              if (eas.build?.[profile]) {
+                eas.build[profile].credentialsSource = "local";
+                fs.writeFileSync("apps/mobile/eas.json", JSON.stringify(eas, null, 2));
+              }
+            '
+          fi
+
+      - name: Build Android artifact via EAS
+        working-directory: apps/mobile
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+          EAS_PROJECT_ID: ${{ secrets.EAS_PROJECT_ID || vars.EAS_PROJECT_ID }}
+          EAS_OWNER: ${{ secrets.EAS_OWNER || vars.EAS_OWNER }}
+          EAS_SLUG: ${{ vars.EAS_SLUG }}
+        run: |
+          EXT="aab"
+          if [[ "${{ inputs.profile }}" == "preview" ]]; then
+            EXT="apk"
+            export TIDEHAND_ENABLE_SELF_UPDATE_APK=1
+          fi
+          npx --yes eas-cli build \
+            --platform android \
+            --profile "${{ inputs.profile }}" \
+            --non-interactive \
+            --local \
+            --output "$RUNNER_TEMP/tidehand-mobile.${EXT}"
+          echo "ANDROID_ARTIFACT_PATH=$RUNNER_TEMP/tidehand-mobile.${EXT}" >> "$GITHUB_ENV"
+          echo "ANDROID_ARTIFACT_EXT=$EXT" >> "$GITHUB_ENV"
+
+      - name: Verify Android APK manifest and signature
+        if: inputs.profile == 'preview' && inputs.verify_apk_signature == true
+        env:
+          ANDROID_APK_EXPECTED_SHA256: ${{ vars.ANDROID_APK_EXPECTED_SHA256 }}
+        run: |
+          if [[ -n "$ANDROID_APK_EXPECTED_SHA256" ]]; then
+            npx tsx scripts/android-apk-release.ts --apk "$ANDROID_ARTIFACT_PATH" --cert-sha256 "$ANDROID_APK_EXPECTED_SHA256"
+          else
+            npx tsx scripts/android-apk-release.ts --apk "$ANDROID_ARTIFACT_PATH"
+          fi
+
+      - name: Stage named Android release asset & checksum
+        shell: bash
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          PROFILE: ${{ inputs.profile }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/android-release"
+          asset_name="tidehand-mobile-${VERSION}-android-${PROFILE}.${ANDROID_ARTIFACT_EXT}"
+          cp "$ANDROID_ARTIFACT_PATH" "$RUNNER_TEMP/android-release/${asset_name}"
+          (cd "$RUNNER_TEMP/android-release" && sha256sum "${asset_name}" > "${asset_name}.sha256")
+          ls -lh "$RUNNER_TEMP/android-release"
+
+      - name: Upload built Android artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: tidehand-android-${{ inputs.profile }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/android-release/*
+          retention-days: 14
+
+      - name: Upload Android asset to GitHub Release
+        if: inputs.publish_github_release == true
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: TideHand Mobile ${{ steps.meta.outputs.tag }}
+          draft: ${{ inputs.release_draft }}
+          prerelease: ${{ steps.meta.outputs.prerelease == 'true' }}
+          make_latest: false
+          generate_release_notes: true
+          files: ${{ runner.temp }}/android-release/*
+
+      - name: Submit production AAB to Google Play
+        if: inputs.profile == 'production' && inputs.submit_stores == true
+        working-directory: apps/mobile
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+        run: |
+          npx --yes eas-cli submit --platform android --profile production --path "$ANDROID_ARTIFACT_PATH" --non-interactive
+
+  build-ios:
+    name: Build & Release iOS (Unsigned IPA)
     if: inputs.platform == 'both' || inputs.platform == 'ios'
-    uses: ./.github/workflows/release-ios.yml
-    with:
-      build_mode: ${{ inputs.ios_build_mode }}
-      profile: ${{ inputs.profile }}
-      submit: ${{ inputs.ios_build_mode == 'signed-eas' && inputs.submit_stores == true }}
-      publish_github_release: ${{ inputs.publish_github_release }}
-      release_draft: ${{ inputs.release_draft }}
-      release_tag: ${{ inputs.release_tag }}
-    secrets: inherit
+    runs-on: macos-15
+    timeout-minutes: 90
+    environment: release-ios
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+
+      - name: Resolve mobile version & release tag
+        id: meta
+        shell: bash
+        env:
+          INPUT_TAG: ${{ inputs.release_tag }}
+          PROFILE: ${{ inputs.profile }}
+        run: |
+          set -euo pipefail
+          version=$(node -e 'console.log(JSON.parse(require("node:fs").readFileSync("apps/mobile/package.json","utf8")).version)')
+          tag="${INPUT_TAG:-mobile-v${version}}"
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$( [ "$PROFILE" = "preview" ] && echo true || echo false )" >> "$GITHUB_OUTPUT"
+
+      - name: Install mobile dependencies & run checks
+        working-directory: apps/mobile
+        run: |
+          npm ci
+          npm run typecheck
+          npm test
+
+      - name: Build unsigned iOS app via Xcode (no Apple certificate required)
+        if: inputs.ios_build_mode == 'unsigned-ipa'
+        working-directory: apps/mobile
+        env:
+          EXPO_PUBLIC_APP_ENV: ${{ inputs.profile }}
+          EXPO_PUBLIC_GIT_COMMIT: ${{ github.sha }}
+          TIDEHAND_MOBILE_OTA_URL: ${{ inputs.profile == 'preview' && 'https://ota-staging.tidehand.app/manifest' || 'https://ota.tidehand.app/manifest' }}
+          TIDEHAND_MOBILE_POLICY_BASE_URL: ${{ inputs.profile == 'preview' && 'https://ota-staging.tidehand.app' || 'https://ota.tidehand.app' }}
+        run: |
+          set -euo pipefail
+          npx expo prebuild --platform ios --non-interactive --clean
+          (cd ios && pod install --repo-update)
+          workspace=$(find ios -maxdepth 1 -name '*.xcworkspace' -print -quit)
+          if [ -z "$workspace" ]; then
+            echo "::error::No .xcworkspace generated under apps/mobile/ios"
+            exit 1
+          fi
+          scheme=$(xcodebuild -list -json -workspace "$workspace" | node -e '
+            const data = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+            const schemes = data.workspace?.schemes || [];
+            const preferred = schemes.find((s) => /tidehand/i.test(s) && !/notification/i.test(s)) || schemes[0];
+            if (!preferred) process.exit(1);
+            console.log(preferred);
+          ')
+          echo "Building unsigned iOS scheme=${scheme} workspace=${workspace}"
+          xcodebuild \
+            -workspace "$workspace" \
+            -scheme "$scheme" \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath "$RUNNER_TEMP/ios-derived" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+          app_path=$(find "$RUNNER_TEMP/ios-derived/Build/Products/Release-iphoneos" -maxdepth 1 -name '*.app' -print -quit)
+          if [ -z "$app_path" ]; then
+            echo "::error::Unsigned .app bundle not found in Release-iphoneos output"
+            exit 1
+          fi
+          echo "UNSIGNED_APP_PATH=${app_path}" >> "$GITHUB_ENV"
+
+      - name: Package unsigned iOS IPA from Xcode build
+        if: inputs.ios_build_mode == 'unsigned-ipa'
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          PROFILE: ${{ inputs.profile }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/ios-release"
+          node scripts/package-unsigned-ios-ipa.mjs \
+            --app "$UNSIGNED_APP_PATH" \
+            --out "$RUNNER_TEMP/ios-release/tidehand-mobile-${VERSION}-ios-${PROFILE}-unsigned.ipa"
+          ls -lh "$RUNNER_TEMP/ios-release"
+
+      - name: Build signed iOS IPA locally via EAS CLI
+        if: inputs.ios_build_mode == 'signed-eas'
+        working-directory: apps/mobile
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+          EXPO_PUBLIC_GIT_COMMIT: ${{ github.sha }}
+          TIDEHAND_APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          EAS_PROJECT_ID: ${{ secrets.EAS_PROJECT_ID || vars.EAS_PROJECT_ID }}
+          EAS_OWNER: ${{ secrets.EAS_OWNER || vars.EAS_OWNER }}
+        run: |
+          npx --yes eas-cli build \
+            --platform ios \
+            --profile "${{ inputs.profile }}" \
+            --local \
+            --non-interactive \
+            --output "$RUNNER_TEMP/tidehand-${{ inputs.profile }}.ipa"
+
+      - name: Verify signed IPA bundle IDs, entitlements, extension & OTA baseline
+        if: inputs.ios_build_mode == 'signed-eas'
+        run: |
+          EXPECTED_OTA="https://ota.tidehand.app/manifest"
+          if [ "${{ inputs.profile }}" = "preview" ]; then
+            EXPECTED_OTA="https://ota-staging.tidehand.app/manifest"
+          fi
+          node scripts/verify-ios-release.mjs \
+            --ipa "$RUNNER_TEMP/tidehand-${{ inputs.profile }}.ipa" \
+            --expected-aps production \
+            --require-ota \
+            --expected-ota-url "$EXPECTED_OTA"
+
+      - name: Strip signatures from signed IPA to produce clean unsigned Release IPA
+        if: inputs.ios_build_mode == 'signed-eas'
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          PROFILE: ${{ inputs.profile }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/ios-release"
+          node scripts/package-unsigned-ios-ipa.mjs \
+            --signed-ipa "$RUNNER_TEMP/tidehand-${PROFILE}.ipa" \
+            --out "$RUNNER_TEMP/ios-release/tidehand-mobile-${VERSION}-ios-${PROFILE}-unsigned.ipa"
+          ls -lh "$RUNNER_TEMP/ios-release"
+
+      - name: Upload unsigned iOS IPA artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: tidehand-ios-unsigned-${{ inputs.profile }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/ios-release/*
+          retention-days: 7
+
+      - name: Upload signed iOS IPA artifact (internal)
+        if: inputs.ios_build_mode == 'signed-eas'
+        uses: actions/upload-artifact@v7
+        with:
+          name: tidehand-ios-signed-${{ inputs.profile }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/tidehand-${{ inputs.profile }}.ipa
+          retention-days: 7
+
+      - name: Upload unsigned iOS IPA to GitHub Release
+        if: inputs.publish_github_release == true
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: TideHand Mobile ${{ steps.meta.outputs.tag }}
+          draft: ${{ inputs.release_draft }}
+          prerelease: ${{ steps.meta.outputs.prerelease == 'true' }}
+          make_latest: false
+          generate_release_notes: true
+          files: ${{ runner.temp }}/ios-release/*
+
+      - name: Submit signed IPA to TestFlight (opt-in)
+        if: inputs.ios_build_mode == 'signed-eas' && inputs.submit_stores == true
+        working-directory: apps/mobile
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+        run: |
+          npx --yes eas-cli submit \
+            --platform ios \
+            --profile production \
+            --path "$RUNNER_TEMP/tidehand-${{ inputs.profile }}.ipa" \
+            --non-interactive

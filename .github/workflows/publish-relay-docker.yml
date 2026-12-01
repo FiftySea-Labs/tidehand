@@ -1,13 +1,23 @@
 name: Publish Relay Docker Image
 
-# Publishes multi-architecture (`linux/amd64`, `linux/arm64`) images of
-# `@tidehand/remote-relay` to Docker Hub (`docker.io`) and uploads a standalone
-# deployment bundle + SHA-256 checksum to GitHub Releases.
+# Purpose:
+#   Tests, smoke-verifies, and releases the self-hosted `@tidehand/remote-relay`
+#   zero-knowledge WebSocket relay as both multi-arch Docker Hub images
+#   (`linux/amd64`, `linux/arm64`) and a standalone GitHub Release tarball.
 #
-# Human-triggered policy:
-#   - Pull requests run unit tests and container smoke tests only.
-#   - Publishing happens ONLY on explicit `workflow_dispatch` or release tags
-#     (`relay-v*` / `v*.*.*`). Pushes to `main` never auto-publish.
+# Triggers:
+#   - Pull requests touching relay/protocol paths: unit tests & container smoke test only.
+#   - Publishing happens ONLY on manual `workflow_dispatch` or explicit release
+#     tags (`relay-v*` / `v*.*.*`). Pushes to `main` never auto-publish.
+#
+# Outputs & Artifacts:
+#   - Docker Hub (`push: true`): multi-arch image with provenance & SBOM attestations.
+#   - GitHub Release (`publish_github_release: true`): `tidehand-relay-<version>-bundle.tar.gz`
+#     + `.sha256` uploaded to tag `relay-v<version>` (`make_latest: false`).
+#
+# Required Secrets / Variables (for Docker Hub push):
+#   - Secrets: `DOCKERHUB_USERNAME`, `DOCKERHUB_TOKEN`.
+#   - Variables (optional): `DOCKERHUB_NAMESPACE`, `DOCKERHUB_RELAY_REPOSITORY`.
 
 on:
   push:

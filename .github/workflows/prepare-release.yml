@@ -1,9 +1,20 @@
 name: Prepare Release
 
-# Human-triggered version preparation workflow.
-# Updates version metadata for the selected target(s) and opens a Pull Request
-# to `main`. Merging the PR does NOT auto-publish — release workflows remain
-# explicitly triggered by maintainers.
+# Purpose:
+#   Human-triggered version preparation workflow that deterministically bumps
+#   release metadata via `scripts/prepare-release.mjs` and opens a Pull Request
+#   to `main`.
+#
+# Triggers:
+#   - Manual `workflow_dispatch` only.
+#
+# Outputs & Policy:
+#   - Updates target version manifests (`package.json`, `apps/mobile/package.json`,
+#     `apps/mobile/app.config.ts` including iOS `buildNumber` / Android `versionCode`,
+#     and `packages/remote-relay/package.json`), verifies lint/typecheck/assets,
+#     and creates or updates `chore/release-<target>-v<version>` PR.
+#   - Merging the generated PR NEVER auto-publishes; releases remain explicitly
+#     human-triggered via the dedicated release workflows.
 
 on:
   workflow_dispatch:
@@ -142,7 +153,7 @@ jobs:
           After merging, trigger the desired release workflow manually from GitHub Actions:
 
           - **Desktop**: Run **Desktop Release** (\`draft: true\` recommended first) or push tag \`v${VERSION}\`
-          - **Mobile**: Run **Mobile Release** (or individual **Release iOS** / **Mobile Android Release**)
+          - **Mobile**: Run **Mobile Release (Android & iOS)** (\`platform: both | android | ios\`)
           - **Self-Hosted Relay**: Run **Publish Relay Docker Image** (\`push: true\`, \`publish_github_release: true\`)
           EOF
           )
