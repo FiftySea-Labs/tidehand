@@ -736,8 +736,8 @@ if (process.argv.includes('-p') && process.argv.includes('/usage')) {
           {
             name: 'Gemini Models',
             buckets: [
-              { id: 'gemini-weekly', window: 'weekly', remaining_fraction: 0.86, reset_time: '2026-12-07T02:27:50Z' },
-              { id: 'gemini-5h', window: '5h', remaining_fraction: 0.97, reset_time: '2026-12-01T09:39:58Z' },
+              { id: 'gemini-weekly', window: 'weekly', remaining_fraction: 0.86, reset_time: new Date(Date.now() + 6 * 86_400_000).toISOString() },
+              { id: 'gemini-5h', window: '5h', remaining_fraction: 0.97, reset_time: new Date(Date.now() + 3 * 3_600_000).toISOString() },
             ],
           },
           {
