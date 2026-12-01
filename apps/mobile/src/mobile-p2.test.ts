@@ -28,7 +28,9 @@ test('M07 P2: eas.json and app.config.ts configure dual-platform iOS/Android bui
   assert.equal(eas.build.preview.env.TIDEHAND_MOBILE_OTA_URL, 'https://ota-staging.tidehand.app/manifest');
   assert.equal(eas.build.production.android.buildType, 'app-bundle');
   assert.equal(eas.build.production.env.TIDEHAND_MOBILE_OTA_URL, 'https://ota.tidehand.app/manifest');
-  assert.equal(eas.build.production.autoIncrement, true);
+  // Dynamic app.config.ts with appVersionSource="local" cannot use EAS autoIncrement;
+  // build numbers are bumped deterministically via scripts/prepare-release.mjs.
+  assert.notEqual(eas.build.production.autoIncrement, true);
   assert.match(String(eas.submit?.production?.ios?.ascAppId ?? ''), /^\d+$/);
 
   const { expo } = appConfig;
