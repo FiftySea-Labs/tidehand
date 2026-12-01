@@ -171,6 +171,9 @@ jobs:
           CHANNEL: ${{ inputs.channel }}
           PLATFORM: ${{ inputs.platform }}
           INPUT_TAG: ${{ inputs.release_tag }}
+          EAS_PROJECT_ID: ${{ secrets.EAS_PROJECT_ID || vars.EAS_PROJECT_ID }}
+          EAS_OWNER: ${{ secrets.EAS_OWNER || vars.EAS_OWNER }}
+          EAS_SLUG: ${{ vars.EAS_SLUG }}
         run: |
           set -euo pipefail
           mobile_version=$(node -e 'console.log(JSON.parse(require("node:fs").readFileSync("apps/mobile/package.json","utf8")).version)')
@@ -181,7 +184,7 @@ jobs:
               EXPO_PUBLIC_APP_ENV="${CHANNEL}" \
               TIDEHAND_MOBILE_OTA_URL="${MOBILE_OTA_ORIGIN_URL}/manifest" \
               TIDEHAND_MOBILE_POLICY_BASE_URL="${MOBILE_OTA_ORIGIN_URL}" \
-                npx --yes @expo/fingerprint --platform "$PLATFORM" | node -e '
+                ./node_modules/.bin/expo-updates fingerprint:generate --platform "$PLATFORM" | node -e '
                   const data = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
                   if (!data.hash) process.exit(1);
                   console.log(data.hash);
@@ -205,18 +208,24 @@ jobs:
           MOBILE_OTA_R2_SECRET_ACCESS_KEY: ${{ secrets.MOBILE_OTA_R2_SECRET_ACCESS_KEY }}
           MOBILE_OTA_SIGNING_PRIVATE_KEY: ${{ secrets.MOBILE_OTA_SIGNING_PRIVATE_KEY }}
           MOBILE_OTA_ASSETS_URL: ${{ vars.MOBILE_OTA_ASSETS_URL }}
+          EAS_PROJECT_ID: ${{ secrets.EAS_PROJECT_ID || vars.EAS_PROJECT_ID }}
+          EAS_OWNER: ${{ secrets.EAS_OWNER || vars.EAS_OWNER }}
+          EAS_SLUG: ${{ vars.EAS_SLUG }}
           RUNTIME_VERSION: ${{ steps.runtime.outputs.runtime_version }}
         run: |
           rm -rf apps/mobile/.ota-export apps/mobile/.ota-expo-client.json
-          EXPO_PUBLIC_APP_ENV="${{ inputs.channel }}" \
-          EXPO_PUBLIC_GIT_COMMIT="${GITHUB_SHA}" \
-          TIDEHAND_MOBILE_OTA_URL="${MOBILE_OTA_ORIGIN_URL}/manifest" \
-          TIDEHAND_MOBILE_POLICY_BASE_URL="${MOBILE_OTA_ORIGIN_URL}" \
-            pnpm --dir apps/mobile exec expo export --platform ${{ inputs.platform }} --output-dir .ota-export
-          EXPO_PUBLIC_APP_ENV="${{ inputs.channel }}" \
-          TIDEHAND_MOBILE_OTA_URL="${MOBILE_OTA_ORIGIN_URL}/manifest" \
-          TIDEHAND_MOBILE_POLICY_BASE_URL="${MOBILE_OTA_ORIGIN_URL}" \
-            pnpm --dir apps/mobile exec expo config --type public --json > apps/mobile/.ota-expo-client.json
+          (
+            cd apps/mobile
+            EXPO_PUBLIC_APP_ENV="${{ inputs.channel }}" \
+            EXPO_PUBLIC_GIT_COMMIT="${GITHUB_SHA}" \
+            TIDEHAND_MOBILE_OTA_URL="${MOBILE_OTA_ORIGIN_URL}/manifest" \
+            TIDEHAND_MOBILE_POLICY_BASE_URL="${MOBILE_OTA_ORIGIN_URL}" \
+              ./node_modules/.bin/expo export --platform ${{ inputs.platform }} --output-dir .ota-export
+            EXPO_PUBLIC_APP_ENV="${{ inputs.channel }}" \
+            TIDEHAND_MOBILE_OTA_URL="${MOBILE_OTA_ORIGIN_URL}/manifest" \
+            TIDEHAND_MOBILE_POLICY_BASE_URL="${MOBILE_OTA_ORIGIN_URL}" \
+              ./node_modules/.bin/expo config --type public --json > .ota-expo-client.json
+          )
           npx tsx scripts/mobile-ota.ts publish \
             --r2-bucket "${MOBILE_OTA_R2_BUCKET}" \
             --channel "${{ inputs.channel }}" \

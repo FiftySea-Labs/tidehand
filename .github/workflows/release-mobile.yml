@@ -145,11 +145,11 @@ jobs:
       - name: Materialize optional google-services.json & Android signing keystore
         shell: bash
         env:
-          ANDROID_GOOGLE_SERVICES_JSON_B64: ${{ secrets.ANDROID_GOOGLE_SERVICES_JSON_B64 }}
-          ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          ANDROID_GOOGLE_SERVICES_JSON_B64: ${{ secrets.ANDROID_GOOGLE_SERVICES_JSON_B64 || secrets.TIDEHAND_GOOGLE_SERVICES_JSON_BASE64 }}
+          ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 || secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS || vars.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD || secrets.ANDROID_KEYSTORE_PASSWORD }}
           EAS_PROFILE: ${{ inputs.profile }}
         run: |
           set -euo pipefail
@@ -297,6 +297,9 @@ jobs:
         env:
           EXPO_PUBLIC_APP_ENV: ${{ inputs.profile }}
           EXPO_PUBLIC_GIT_COMMIT: ${{ github.sha }}
+          EAS_PROJECT_ID: ${{ secrets.EAS_PROJECT_ID || vars.EAS_PROJECT_ID }}
+          EAS_OWNER: ${{ secrets.EAS_OWNER || vars.EAS_OWNER }}
+          EAS_SLUG: ${{ vars.EAS_SLUG }}
           TIDEHAND_MOBILE_OTA_URL: ${{ inputs.profile == 'preview' && 'https://ota-staging.tidehand.app/manifest' || 'https://ota.tidehand.app/manifest' }}
           TIDEHAND_MOBILE_POLICY_BASE_URL: ${{ inputs.profile == 'preview' && 'https://ota-staging.tidehand.app' || 'https://ota.tidehand.app' }}
         run: |
