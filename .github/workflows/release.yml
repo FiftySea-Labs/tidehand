@@ -28,8 +28,8 @@ jobs:
       linux_x64_manifest: ${{ steps.meta.outputs.linux_x64_manifest }}
       linux_arm64_manifest: ${{ steps.meta.outputs.linux_arm64_manifest }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
       - name: Validate release tag, package.json version & channel
@@ -50,9 +50,9 @@ jobs:
         arch: [arm64, x64]
     runs-on: macos-15
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: pnpm
@@ -95,7 +95,7 @@ jobs:
             --channel "${{ needs.validate-release.outputs.channel }}" \
             --expected-version "${{ needs.validate-release.outputs.version }}" \
             ${RELEASE_TAG:+--expected-tag "$RELEASE_TAG"}
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: desktop-macos-${{ matrix.arch }}
           if-no-files-found: error
@@ -109,9 +109,9 @@ jobs:
     needs: [validate-release]
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: pnpm
@@ -133,7 +133,7 @@ jobs:
             --channel "${{ needs.validate-release.outputs.channel }}" \
             --expected-version "${{ needs.validate-release.outputs.version }}" \
             ${RELEASE_TAG:+--expected-tag "$RELEASE_TAG"}
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: desktop-windows-x64
           if-no-files-found: error
@@ -158,9 +158,9 @@ jobs:
             manifestOutput: linux_arm64_manifest
     runs-on: ${{ matrix.runner }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: pnpm
@@ -178,7 +178,7 @@ jobs:
             --channel "${{ needs.validate-release.outputs.channel }}" \
             --expected-version "${{ needs.validate-release.outputs.version }}" \
             ${RELEASE_TAG:+--expected-tag "$RELEASE_TAG"}
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: desktop-linux-${{ matrix.arch }}
           if-no-files-found: error
@@ -190,11 +190,11 @@ jobs:
     needs: [validate-release, build-macos, build-windows, build-linux]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: release-artifacts
       - name: Merge dual-arch macOS manifest & verify release assets
