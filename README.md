@@ -37,6 +37,7 @@ TideHand's full codebase (desktop host, mobile app, E2EE remote protocol, and re
 ## Community & Contributing
 
 - [Contributing Guide](docs/CONTRIBUTING.md) ([简体中文](docs/CONTRIBUTING.zh.md))
+- [Release & Versioning Guide](docs/RELEASING.md) ([简体中文](docs/RELEASING.zh.md))
 - [Code Review Rubric & AI CR Guide](docs/REVIEW.md) ([简体中文](docs/REVIEW.zh.md))
 - [Security Policy](docs/SECURITY.md) ([简体中文](docs/SECURITY.zh.md))
 - [Code of Conduct](docs/CODE_OF_CONDUCT.md) ([简体中文](docs/CODE_OF_CONDUCT.zh.md))

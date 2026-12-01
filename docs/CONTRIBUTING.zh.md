@@ -78,7 +78,7 @@ TideHand 对三类交付物采用语义化版本（SemVer）：
 - **移动端**：`mobile-vX.Y.Z` 用于原生冷更新；JS 热更新强制离线 RSA-SHA256 签名验证。
 - **自建中继**：`relay-vX.Y.Z`，推送多架构 Docker 镜像（`tidehand/tidehand-relay`）。
 
-GitHub Release Notes 由 `.github/release.yml` 按 PR 标签自动分类生成。
+GitHub Release Notes 由 `.github/release.yml` 按 PR 标签自动分类生成。完整的人工触发发布步骤与各端 GitHub Release 产物清单见[发布与版本维护手册](RELEASING.zh.md)。
 
 ## 贡献授权说明
 

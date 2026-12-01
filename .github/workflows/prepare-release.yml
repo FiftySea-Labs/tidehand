@@ -1,0 +1,160 @@
+name: Prepare Release
+
+# Human-triggered version preparation workflow.
+# Updates version metadata for the selected target(s) and opens a Pull Request
+# to `main`. Merging the PR does NOT auto-publish — release workflows remain
+# explicitly triggered by maintainers.
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Release target to bump
+        required: true
+        default: desktop
+        type: choice
+        options:
+          - desktop
+          - mobile
+          - relay
+          - all
+      bump:
+        description: Version bump strategy
+        required: true
+        default: patch
+        type: choice
+        options:
+          - patch
+          - minor
+          - major
+          - beta
+          - custom
+      custom_version:
+        description: Explicit SemVer (only used when bump=custom, e.g. 0.2.0 or 0.2.0-rc.1)
+        required: false
+        default: ""
+        type: string
+      increment_mobile_build:
+        description: Increment iOS buildNumber and Android versionCode (when target includes mobile)
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: prepare-release-${{ inputs.target }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: Bump versions & open release PR
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Compute and apply version bump
+        id: bump
+        shell: bash
+        env:
+          TARGET: ${{ inputs.target }}
+          BUMP: ${{ inputs.bump }}
+          CUSTOM_VERSION: ${{ inputs.custom_version }}
+          INCREMENT_MOBILE_BUILD: ${{ inputs.increment_mobile_build }}
+        run: |
+          set -euo pipefail
+          args=(--target "$TARGET" --bump "$BUMP" --increment-mobile-build "$INCREMENT_MOBILE_BUILD" --json)
+          if [ -n "$CUSTOM_VERSION" ]; then
+            args+=(--version "$CUSTOM_VERSION")
+          fi
+          result=$(node scripts/prepare-release.mjs "${args[@]}")
+          echo "$result"
+          {
+            echo "version=$(echo "$result" | jq -r '.version')"
+            echo "previous_version=$(echo "$result" | jq -r '.previousVersion')"
+            echo "tags=$(echo "$result" | jq -r '.tags | join(", ")')"
+            echo "files=$(echo "$result" | jq -r '.updatedFiles | join(", ")')"
+            echo "ios_build=$(echo "$result" | jq -r '.mobileBuild.iosBuildNumber // ""')"
+            echo "android_code=$(echo "$result" | jq -r '.mobileBuild.androidVersionCode // ""')"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Verify formatting and project checks
+        run: |
+          pnpm run lint
+          pnpm run typecheck
+          pnpm run check:assets
+
+      - name: Create release preparation branch and PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET: ${{ inputs.target }}
+          VERSION: ${{ steps.bump.outputs.version }}
+          PREVIOUS_VERSION: ${{ steps.bump.outputs.previous_version }}
+          TAGS: ${{ steps.bump.outputs.tags }}
+          FILES: ${{ steps.bump.outputs.files }}
+          IOS_BUILD: ${{ steps.bump.outputs.ios_build }}
+          ANDROID_CODE: ${{ steps.bump.outputs.android_code }}
+        run: |
+          set -euo pipefail
+          branch="chore/release-${TARGET}-v${VERSION}"
+          git config user.name "TideHand"
+          git config user.email "noreply@tidehand.app"
+          git checkout -B "$branch"
+          git add -A
+          git commit -m "chore(release): prepare ${TARGET} v${VERSION}"
+          git push --force-with-lease origin "$branch"
+
+          mobile_line=""
+          if [ -n "$IOS_BUILD" ]; then
+            mobile_line="- **Mobile build numbers**: iOS \`buildNumber=${IOS_BUILD}\`, Android \`versionCode=${ANDROID_CODE}\`"
+          fi
+
+          body=$(cat <<EOF
+          ## Summary
+
+          Prepare **${TARGET}** release \`${PREVIOUS_VERSION}\` -> \`${VERSION}\`.
+
+          - **Planned tag(s)**: \`${TAGS}\`
+          - **Updated files**: \`${FILES}\`
+          ${mobile_line}
+
+          ## Next Steps (Manual Trigger After Merge)
+
+          Merging this PR only updates version metadata on \`main\` and does **not** automatically publish any release.
+          After merging, trigger the desired release workflow manually from GitHub Actions:
+
+          - **Desktop**: Run **Desktop Release** (\`draft: true\` recommended first) or push tag \`v${VERSION}\`
+          - **Mobile**: Run **Mobile Release** (or individual **Release iOS** / **Mobile Android Release**)
+          - **Self-Hosted Relay**: Run **Publish Relay Docker Image** (\`push: true\`, \`publish_github_release: true\`)
+          EOF
+          )
+
+          existing_pr=$(gh pr list --head "$branch" --state open --json number --jq '.[0].number // ""')
+          if [ -n "$existing_pr" ]; then
+            gh pr edit "$existing_pr" --title "chore(release): prepare ${TARGET} v${VERSION}" --body "$body"
+            echo "Updated existing PR #${existing_pr}"
+          else
+            gh pr create \
+              --base main \
+              --head "$branch" \
+              --title "chore(release): prepare ${TARGET} v${VERSION}" \
+              --body "$body"
+          fi

@@ -1,0 +1,81 @@
+name: Mobile Release (Android & iOS)
+
+# Unified human-triggered entry point to build and publish Android (APK/AAB)
+# and/or unsigned iOS IPA in parallel with one click.
+
+on:
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: Mobile platform(s) to build
+        required: true
+        default: both
+        type: choice
+        options:
+          - both
+          - android
+          - ios
+      profile:
+        description: Build profile (preview = Android APK / staging OTA, production = Android AAB / prod OTA)
+        required: true
+        default: preview
+        type: choice
+        options:
+          - preview
+          - production
+      ios_build_mode:
+        description: iOS build mode (unsigned-ipa = no cert needed, signed-eas = EAS signed + stripped unsigned IPA)
+        required: true
+        default: unsigned-ipa
+        type: choice
+        options:
+          - unsigned-ipa
+          - signed-eas
+      submit_stores:
+        description: Also submit to Google Play internal track / TestFlight (production + signed-eas only)
+        required: false
+        default: false
+        type: boolean
+      publish_github_release:
+        description: Upload built Android artifact and unsigned iOS IPA + SHA-256 to GitHub Release
+        required: false
+        default: true
+        type: boolean
+      release_draft:
+        description: Create/update GitHub Release as draft
+        required: false
+        default: true
+        type: boolean
+      release_tag:
+        description: Optional GitHub Release tag override (defaults to mobile-v<version>)
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  android:
+    if: inputs.platform == 'both' || inputs.platform == 'android'
+    uses: ./.github/workflows/release-android.yml
+    with:
+      profile: ${{ inputs.profile }}
+      submit_play: ${{ inputs.profile == 'production' && inputs.submit_stores == true }}
+      verify_apk_signature: true
+      publish_github_release: ${{ inputs.publish_github_release }}
+      release_draft: ${{ inputs.release_draft }}
+      release_tag: ${{ inputs.release_tag }}
+    secrets: inherit
+
+  ios:
+    if: inputs.platform == 'both' || inputs.platform == 'ios'
+    uses: ./.github/workflows/release-ios.yml
+    with:
+      build_mode: ${{ inputs.ios_build_mode }}
+      profile: ${{ inputs.profile }}
+      submit: ${{ inputs.ios_build_mode == 'signed-eas' && inputs.submit_stores == true }}
+      publish_github_release: ${{ inputs.publish_github_release }}
+      release_draft: ${{ inputs.release_draft }}
+      release_tag: ${{ inputs.release_tag }}
+    secrets: inherit

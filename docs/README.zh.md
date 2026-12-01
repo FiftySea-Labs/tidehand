@@ -42,6 +42,7 @@ TideHand 全部代码（桌面宿主、移动端应用、端到端加密远程�
 ## 社区与参与贡献
 
 - [贡献指南](CONTRIBUTING.zh.md)（[English](CONTRIBUTING.md)）
+- [发布与版本维护手册](RELEASING.zh.md)（[English](RELEASING.md)）
 - [代码评审标准与 AI CR 指引](REVIEW.zh.md)（[English](REVIEW.md)）
 - [安全漏洞报告规范](SECURITY.zh.md)（[English](SECURITY.md)）
 - [社区行为准则](CODE_OF_CONDUCT.zh.md)（[English](CODE_OF_CONDUCT.md)）

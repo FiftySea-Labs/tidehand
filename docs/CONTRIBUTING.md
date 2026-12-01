@@ -78,7 +78,7 @@ TideHand follows Semantic Versioning across its three release streams:
 - **Mobile**: `mobile-vX.Y.Z` for native cold builds; OTA JS updates are offline RSA-SHA256 signed.
 - **Self-hosted Relay**: `relay-vX.Y.Z`, published as multi-arch Docker images (`tidehand/tidehand-relay`).
 
-Release notes are generated automatically from categorized PR labels via `.github/release.yml`.
+Release notes are generated automatically from categorized PR labels via `.github/release.yml`. See the [Release & Versioning Guide](RELEASING.md) for full human-triggered release workflows and GitHub Release artifacts.
 
 ## Licensing of Contributions
 

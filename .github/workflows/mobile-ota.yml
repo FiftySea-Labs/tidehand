@@ -28,8 +28,9 @@ on:
           - ios
           - android
       runtime_version:
-        description: Native runtime fingerprint
-        required: true
+        description: Native runtime fingerprint (leave empty to auto-compute from apps/mobile)
+        required: false
+        default: ""
         type: string
       rollout:
         description: Rollout percentage (1-100)
@@ -41,9 +42,24 @@ on:
         required: false
         default: "Mobile OTA update"
         type: string
+      publish_github_release:
+        description: Also archive and upload the OTA bundle + SHA-256 checksum to GitHub Release (publish action)
+        required: false
+        default: true
+        type: boolean
+      release_draft:
+        description: Create/update OTA GitHub Release as draft
+        required: false
+        default: true
+        type: boolean
+      release_tag:
+        description: Optional OTA GitHub Release tag override
+        required: false
+        default: ""
+        type: string
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: mobile-ota-${{ inputs.channel }}-${{ inputs.platform }}
@@ -116,12 +132,48 @@ jobs:
       - name: Verify worker & mobile OTA signing library
         run: pnpm --filter @tidehand/mobile-updates-worker test
 
-      - name: Check mobile typecheck & unit tests before publish
-        if: inputs.action == 'publish'
+      - name: Install mobile dependencies & run checks before publish
+        if: inputs.action == 'publish' || inputs.runtime_version == ''
         run: |
           npm --prefix apps/mobile ci
-          npm --prefix apps/mobile run typecheck
-          npm --prefix apps/mobile test
+          if [[ "${{ inputs.action }}" == "publish" ]]; then
+            npm --prefix apps/mobile run typecheck
+            npm --prefix apps/mobile test
+          fi
+
+      - name: Resolve native runtime fingerprint
+        id: runtime
+        shell: bash
+        env:
+          INPUT_RUNTIME_VERSION: ${{ inputs.runtime_version }}
+          CHANNEL: ${{ inputs.channel }}
+          PLATFORM: ${{ inputs.platform }}
+          INPUT_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          mobile_version=$(node -e 'console.log(JSON.parse(require("node:fs").readFileSync("apps/mobile/package.json","utf8")).version)')
+          rt="${INPUT_RUNTIME_VERSION}"
+          if [[ -z "$rt" ]]; then
+            rt=$(
+              cd apps/mobile && \
+              EXPO_PUBLIC_APP_ENV="${CHANNEL}" \
+              TIDEHAND_MOBILE_OTA_URL="${MOBILE_OTA_ORIGIN_URL}/manifest" \
+              TIDEHAND_MOBILE_POLICY_BASE_URL="${MOBILE_OTA_ORIGIN_URL}" \
+                npx --yes @expo/fingerprint --platform "$PLATFORM" | node -e '
+                  const data = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+                  if (!data.hash) process.exit(1);
+                  console.log(data.hash);
+                '
+            )
+            echo "Auto-computed runtime fingerprint: ${rt}"
+          fi
+          short_sha="${GITHUB_SHA::7}"
+          rt_short="${rt::12}"
+          release_tag="${INPUT_TAG:-mobile-ota-${CHANNEL}-v${mobile_version}-${short_sha}}"
+          echo "runtime_version=${rt}" >> "$GITHUB_OUTPUT"
+          echo "runtime_short=${rt_short}" >> "$GITHUB_OUTPUT"
+          echo "mobile_version=${mobile_version}" >> "$GITHUB_OUTPUT"
+          echo "release_tag=${release_tag}" >> "$GITHUB_OUTPUT"
 
       - name: Export, sign, and upload OTA bundle to Cloudflare R2 (publish)
         if: inputs.action == 'publish'
@@ -131,6 +183,7 @@ jobs:
           MOBILE_OTA_R2_SECRET_ACCESS_KEY: ${{ secrets.MOBILE_OTA_R2_SECRET_ACCESS_KEY }}
           MOBILE_OTA_SIGNING_PRIVATE_KEY: ${{ secrets.MOBILE_OTA_SIGNING_PRIVATE_KEY }}
           MOBILE_OTA_ASSETS_URL: ${{ vars.MOBILE_OTA_ASSETS_URL }}
+          RUNTIME_VERSION: ${{ steps.runtime.outputs.runtime_version }}
         run: |
           rm -rf apps/mobile/.ota-export apps/mobile/.ota-expo-client.json
           EXPO_PUBLIC_APP_ENV="${{ inputs.channel }}" \
@@ -146,7 +199,7 @@ jobs:
             --r2-bucket "${MOBILE_OTA_R2_BUCKET}" \
             --channel "${{ inputs.channel }}" \
             --platform "${{ inputs.platform }}" \
-            --runtime-version "${{ inputs.runtime_version }}" \
+            --runtime-version "${RUNTIME_VERSION}" \
             --export-dir apps/mobile/.ota-export \
             --expo-config apps/mobile/.ota-expo-client.json \
             --assets-url "${MOBILE_OTA_ORIGIN_URL}" \
@@ -154,18 +207,71 @@ jobs:
             --commit "${GITHUB_SHA}" \
             --message "${{ inputs.message }}"
 
+      - name: Archive OTA bundle & SHA-256 for GitHub Release
+        if: inputs.action == 'publish' && inputs.publish_github_release == true
+        shell: bash
+        env:
+          CHANNEL: ${{ inputs.channel }}
+          PLATFORM: ${{ inputs.platform }}
+          ROLLOUT: ${{ inputs.rollout }}
+          MESSAGE: ${{ inputs.message }}
+          RUNTIME_VERSION: ${{ steps.runtime.outputs.runtime_version }}
+          RUNTIME_SHORT: ${{ steps.runtime.outputs.runtime_short }}
+          MOBILE_VERSION: ${{ steps.runtime.outputs.mobile_version }}
+        run: |
+          set -euo pipefail
+          short_sha="${GITHUB_SHA::7}"
+          stage_dir="$RUNNER_TEMP/ota-stage"
+          out_dir="$RUNNER_TEMP/ota-release"
+          rm -rf "$stage_dir" "$out_dir"
+          mkdir -p "$stage_dir" "$out_dir"
+          cp -R apps/mobile/.ota-export "$stage_dir/ota-export"
+          cp apps/mobile/.ota-expo-client.json "$stage_dir/expo-client.json"
+          node -e '
+            const fs = require("node:fs");
+            const meta = {
+              channel: process.env.CHANNEL,
+              platform: process.env.PLATFORM,
+              mobileVersion: process.env.MOBILE_VERSION,
+              runtimeVersion: process.env.RUNTIME_VERSION,
+              rolloutPercent: Number(process.env.ROLLOUT || 100),
+              commit: process.env.GITHUB_SHA,
+              message: process.env.MESSAGE,
+              originUrl: process.env.MOBILE_OTA_ORIGIN_URL,
+              archivedAt: new Date().toISOString(),
+            };
+            fs.writeFileSync(process.argv[1], JSON.stringify(meta, null, 2) + "\n");
+          ' "$stage_dir/ota-release-metadata.json"
+          archive_name="tidehand-mobile-ota-${CHANNEL}-${PLATFORM}-${RUNTIME_SHORT}-${short_sha}.tar.gz"
+          tar -czf "${out_dir}/${archive_name}" -C "$stage_dir" .
+          (cd "$out_dir" && sha256sum "${archive_name}" > "${archive_name}.sha256")
+          ls -lh "$out_dir"
+
+      - name: Upload OTA archive to GitHub Release
+        if: inputs.action == 'publish' && inputs.publish_github_release == true
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.runtime.outputs.release_tag }}
+          name: TideHand Mobile OTA (${{ inputs.channel }} / v${{ steps.runtime.outputs.mobile_version }})
+          draft: ${{ inputs.release_draft }}
+          prerelease: ${{ inputs.channel == 'preview' }}
+          make_latest: false
+          generate_release_notes: true
+          files: ${{ runner.temp }}/ota-release/*
+
       - name: Adjust rollout percentage in Cloudflare R2
         if: inputs.action == 'rollout'
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID || vars.CLOUDFLARE_ACCOUNT_ID }}
           MOBILE_OTA_R2_ACCESS_KEY_ID: ${{ secrets.MOBILE_OTA_R2_ACCESS_KEY_ID }}
           MOBILE_OTA_R2_SECRET_ACCESS_KEY: ${{ secrets.MOBILE_OTA_R2_SECRET_ACCESS_KEY }}
+          RUNTIME_VERSION: ${{ steps.runtime.outputs.runtime_version }}
         run: |
           npx tsx scripts/mobile-ota.ts rollout \
             --r2-bucket "${MOBILE_OTA_R2_BUCKET}" \
             --channel "${{ inputs.channel }}" \
             --platform "${{ inputs.platform }}" \
-            --runtime-version "${{ inputs.runtime_version }}" \
+            --runtime-version "${RUNTIME_VERSION}" \
             --rollout "${{ inputs.rollout }}"
 
       - name: Sign & publish rollBackToEmbedded directive to Cloudflare R2
@@ -175,12 +281,13 @@ jobs:
           MOBILE_OTA_R2_ACCESS_KEY_ID: ${{ secrets.MOBILE_OTA_R2_ACCESS_KEY_ID }}
           MOBILE_OTA_R2_SECRET_ACCESS_KEY: ${{ secrets.MOBILE_OTA_R2_SECRET_ACCESS_KEY }}
           MOBILE_OTA_SIGNING_PRIVATE_KEY: ${{ secrets.MOBILE_OTA_SIGNING_PRIVATE_KEY }}
+          RUNTIME_VERSION: ${{ steps.runtime.outputs.runtime_version }}
         run: |
           npx tsx scripts/mobile-ota.ts rollback \
             --r2-bucket "${MOBILE_OTA_R2_BUCKET}" \
             --channel "${{ inputs.channel }}" \
             --platform "${{ inputs.platform }}" \
-            --runtime-version "${{ inputs.runtime_version }}"
+            --runtime-version "${RUNTIME_VERSION}"
 
       - name: Inspect live R2 pointer status
         if: inputs.action == 'status'
@@ -188,9 +295,10 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID || vars.CLOUDFLARE_ACCOUNT_ID }}
           MOBILE_OTA_R2_ACCESS_KEY_ID: ${{ secrets.MOBILE_OTA_R2_ACCESS_KEY_ID }}
           MOBILE_OTA_R2_SECRET_ACCESS_KEY: ${{ secrets.MOBILE_OTA_R2_SECRET_ACCESS_KEY }}
+          RUNTIME_VERSION: ${{ steps.runtime.outputs.runtime_version }}
         run: |
           npx tsx scripts/mobile-ota.ts status \
             --r2-bucket "${MOBILE_OTA_R2_BUCKET}" \
             --channel "${{ inputs.channel }}" \
             --platform "${{ inputs.platform }}" \
-            --runtime-version "${{ inputs.runtime_version }}"
+            --runtime-version "${RUNTIME_VERSION}"
