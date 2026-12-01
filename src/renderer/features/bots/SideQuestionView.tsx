@@ -4,6 +4,7 @@ import { usePreferences } from '../../i18n/preferences';
 import { IconButton } from '../../ui/components';
 import { Icon } from '../../ui/icons';
 import { ErrorNotice } from '../../ui/live';
+import { StreamingIndicator } from '../../ui/StreamingIndicator';
 import { MarkdownContent } from '../../shared/execution/MarkdownContent';
 import type { Bot } from './live-types';
 
@@ -180,8 +181,7 @@ export function SideQuestionView(props: {
           </For>
           <Show when={asking()}>
             <div class="side-q-loading muted">
-              <span class="streaming-dots">…</span>
-              <span>{tr('Thinking privately…', '临时旁问思考中…')}</span>
+              <StreamingIndicator label={tr('Thinking privately…', '临时旁问思考中…')} />
             </div>
           </Show>
         </Show>

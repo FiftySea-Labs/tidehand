@@ -660,9 +660,9 @@ export function MarkdownContent(props: {
   }
 
   return (
-    <div class="md-content">
+    <div class={['md-content', { 'is-streaming': props.streaming }]}>
       <For each={segments()} keyed={(seg) => seg.key}>
-        {(segAccessor) => (
+        {(segAccessor, segIndex) => (
           <Show
             when={segAccessor().kind === 'markdown'}
             fallback={(() => {
@@ -718,7 +718,7 @@ export function MarkdownContent(props: {
             })()}
           >
             <div
-              class="md-prose"
+              class={['md-prose', { 'is-streaming-tail': props.streaming && segIndex() === segments().length - 1 }]}
               onClick={handleProseClick}
               innerHTML={renderProseHtml(
                 (() => {

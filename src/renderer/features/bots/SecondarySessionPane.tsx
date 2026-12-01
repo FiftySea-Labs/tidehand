@@ -6,6 +6,7 @@ import { usePreferences } from '../../i18n/preferences';
 import { Empty, IconButton } from '../../ui/components';
 import { Icon } from '../../ui/icons';
 import { ErrorNotice, Loading, Status } from '../../ui/live';
+import { StreamingIndicator } from '../../ui/StreamingIndicator';
 import type { A2uiUserAction } from '../../shared/execution/a2ui';
 import { A2uiCard } from '../../shared/execution/A2uiCard';
 import { annotatedFileName, burnAnnotationsToPng } from '../../shared/execution/annotation-burn-in';
@@ -384,9 +385,9 @@ export function SecondarySessionPane(props: {
 
             <Show when={interim() || inProgress()}>
               <article class="message-bot is-streaming">
-                <Avatar bot={props.bot} size="small" />
                 <div class="message-copy">
                   <div class="message-author">
+                    <Avatar bot={props.bot} size="small" />
                     <strong>{props.bot.name}</strong>
                     <Show when={activeRun()}>{(v) => <Status value={v().status} />}</Show>
                   </div>
@@ -394,9 +395,15 @@ export function SecondarySessionPane(props: {
                   <Show
                     when={interim()}
                     fallback={
-                      <Show when={!activeRun()?.uiBlocks?.some((block) => block.kind === 'image_generation')}>
-                        <div class="message-bubble">
-                          <span class="streaming-dots">…</span>
+                      <Show
+                        when={
+                          !activeRun()?.uiBlocks?.some((block) => block.kind === 'image_generation') &&
+                          !activeRun()?.reasoning?.trim() &&
+                          !(activeRun()?.steps?.length ?? 0)
+                        }
+                      >
+                        <div class="message-streaming-wait">
+                          <StreamingIndicator />
                         </div>
                       </Show>
                     }

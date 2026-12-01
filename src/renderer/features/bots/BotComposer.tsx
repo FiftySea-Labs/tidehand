@@ -4,9 +4,10 @@ import type { ImageAnnotationItem } from '../../../shared/image-annotation';
 import { createHostAction, createHostQuery, invoke, refreshHostViews } from '../../app/host';
 import { href } from '../../app/navigation';
 import { usePreferences } from '../../i18n/preferences';
-import { Action, IconButton, Modal } from '../../ui/components';
+import { Action, Modal } from '../../ui/components';
 import { Icon } from '../../ui/icons';
 import { ErrorNotice } from '../../ui/live';
+import { StreamingIndicator } from '../../ui/StreamingIndicator';
 import { modelLabel, ModelPicker } from '../settings/ModelPicker';
 import type { ModelDirectory } from '../settings/model-types';
 import { formatBytes } from '../../shared/execution/AttachmentPreviewModal';
@@ -689,116 +690,133 @@ export function BotComposer(props: {
     );
   }
 
+  const primaryMode = () => {
+    if (inProgress() && !hasPayload()) return 'stop' as const;
+    if (inProgress()) return 'queue' as const;
+    return 'send' as const;
+  };
+  const primaryDisabled = () =>
+    primaryMode() === 'stop' ? props.pending : !hasPayload() || props.pending || uploading() || disabled();
+  const hasDockedCollar = () => props.queuedRuns.length > 0 || Boolean(props.replyTo);
+
   return (
     <div class="composer-wrap">
-      <Show when={props.queuedRuns.length > 0}>
-        <div class="queue-strip" role="region" aria-label={tr('Queued messages', '排队中的消息')}>
-          <div class="queue-strip-head">
-            <span class="queue-strip-title muted">
-              <Icon name="clock" />
-              <span>{tr(`${props.queuedRuns.length} queued`, `队列中 ${props.queuedRuns.length} 条`)}</span>
-            </span>
-            <Show when={props.queuedRuns.length > 1}>
-              <span class="muted queue-drag-hint">{tr('Drag or Alt+↑/↓ to reorder', '拖拽或 Alt+↑/↓ 调序')}</span>
+      <div class={['composer-anchor', { 'has-collar': hasDockedCollar() }]}>
+        <Show when={hasDockedCollar()}>
+          <div class="composer-collar-stack">
+            <Show when={props.queuedRuns.length > 0}>
+              <div class="queue-strip" role="region" aria-label={tr('Queued messages', '排队中的消息')}>
+                <div class="queue-strip-head">
+                  <span class="queue-strip-title muted">
+                    <Icon name="clock" />
+                    <span>{tr(`${props.queuedRuns.length} queued`, `队列中 ${props.queuedRuns.length} 条`)}</span>
+                  </span>
+                  <Show when={props.queuedRuns.length > 1}>
+                    <span class="muted queue-drag-hint">{tr('Drag or Alt+↑/↓ to reorder', '拖拽或 Alt+↑/↓ 调序')}</span>
+                  </Show>
+                </div>
+                <ul ref={queueListEl} class="queue-list">
+                  <For each={props.queuedRuns}>
+                    {(qRun) => {
+                      const qText = () => String(qRun.request.input?.text ?? '');
+                      const isLocked = () => editingQueued()?.runId === qRun.id;
+                      return (
+                        <li
+                          data-queue-run-id={qRun.id}
+                          tabindex={0}
+                          class={[
+                            'queue-item',
+                            {
+                              'is-dragging': draggingRunId() === qRun.id,
+                              'is-drop-target': Boolean(
+                                dragOverRunId() === qRun.id && draggingRunId() && draggingRunId() !== qRun.id,
+                              ),
+                              'is-editing-locked': isLocked(),
+                            },
+                          ]}
+                          onKeyDown={(e) => {
+                            if (e.altKey && e.key === 'ArrowUp') {
+                              e.preventDefault();
+                              moveQueuedByKeyboard(qRun.id, -1);
+                            } else if (e.altKey && e.key === 'ArrowDown') {
+                              e.preventDefault();
+                              moveQueuedByKeyboard(qRun.id, 1);
+                            }
+                          }}
+                        >
+                          <Show when={props.queuedRuns.length > 1}>
+                            <button
+                              type="button"
+                              class="queue-drag-handle"
+                              aria-label={tr('Drag to reorder', '拖拽调整顺序')}
+                              title={tr('Drag to reorder', '拖拽调整顺序')}
+                              onPointerDown={(e) => startQueuePointerDrag(qRun.id, e)}
+                            >
+                              <Icon name="menu" />
+                            </button>
+                          </Show>
+                          <span class="queue-item-text">{qText()}</span>
+                          <div class="queue-item-actions">
+                            <Show when={inProgress()}>
+                              <button
+                                type="button"
+                                class="mini-icon-btn"
+                                title={nativeSteer() ? tr('Steer now', '立即插话') : tr('Move to next', '置顶下一轮')}
+                                onClick={() => promoteQueuedToSteer(qRun.id)}
+                              >
+                                <Icon name="send" />
+                              </button>
+                            </Show>
+                            <button
+                              type="button"
+                              class="mini-icon-btn"
+                              title={t('edit')}
+                              onClick={() => startEditQueued(qRun.id, qText())}
+                            >
+                              <Icon name="edit" />
+                            </button>
+                            <button
+                              type="button"
+                              class="mini-icon-btn danger"
+                              title={t('cancel')}
+                              onClick={() =>
+                                void queueAction.execute(
+                                  () => invoke('runs.cancel', { runId: qRun.id }),
+                                  refreshHostViews,
+                                )
+                              }
+                            >
+                              <Icon name="close" />
+                            </button>
+                          </div>
+                        </li>
+                      );
+                    }}
+                  </For>
+                </ul>
+                <span class="sr-only" role="status" aria-live="polite">
+                  {queueAnnouncement()}
+                </span>
+              </div>
+            </Show>
+
+            <Show when={props.replyTo}>
+              {(reply) => (
+                <div class="reply-quote-bar">
+                  <Icon name="chat" />
+                  <span class="reply-quote-text">
+                    <strong>{reply().role === 'user' ? t('user') : props.bot.name}:</strong>{' '}
+                    {reply().text.slice(0, 140)}
+                  </span>
+                  <button type="button" class="mini-icon-btn" aria-label={t('close')} onClick={props.onClearReply}>
+                    <Icon name="close" />
+                  </button>
+                </div>
+              )}
             </Show>
           </div>
-          <ul ref={queueListEl} class="queue-list">
-            <For each={props.queuedRuns}>
-              {(qRun) => {
-                const qText = () => String(qRun.request.input?.text ?? '');
-                const isLocked = () => editingQueued()?.runId === qRun.id;
-                return (
-                  <li
-                    data-queue-run-id={qRun.id}
-                    tabindex={0}
-                    class={[
-                      'queue-item',
-                      {
-                        'is-dragging': draggingRunId() === qRun.id,
-                        'is-drop-target': Boolean(
-                          dragOverRunId() === qRun.id && draggingRunId() && draggingRunId() !== qRun.id,
-                        ),
-                        'is-editing-locked': isLocked(),
-                      },
-                    ]}
-                    onKeyDown={(e) => {
-                      if (e.altKey && e.key === 'ArrowUp') {
-                        e.preventDefault();
-                        moveQueuedByKeyboard(qRun.id, -1);
-                      } else if (e.altKey && e.key === 'ArrowDown') {
-                        e.preventDefault();
-                        moveQueuedByKeyboard(qRun.id, 1);
-                      }
-                    }}
-                  >
-                    <Show when={props.queuedRuns.length > 1}>
-                      <button
-                        type="button"
-                        class="queue-drag-handle"
-                        aria-label={tr('Drag to reorder', '拖拽调整顺序')}
-                        title={tr('Drag to reorder', '拖拽调整顺序')}
-                        onPointerDown={(e) => startQueuePointerDrag(qRun.id, e)}
-                      >
-                        <Icon name="menu" />
-                      </button>
-                    </Show>
-                    <span class="queue-item-text">{qText()}</span>
-                    <div class="queue-item-actions">
-                      <Show when={inProgress()}>
-                        <button
-                          type="button"
-                          class="mini-icon-btn"
-                          title={nativeSteer() ? tr('Steer now', '立即插话') : tr('Move to next', '置顶下一轮')}
-                          onClick={() => promoteQueuedToSteer(qRun.id)}
-                        >
-                          <Icon name="send" />
-                        </button>
-                      </Show>
-                      <button
-                        type="button"
-                        class="mini-icon-btn"
-                        title={t('edit')}
-                        onClick={() => startEditQueued(qRun.id, qText())}
-                      >
-                        <Icon name="edit" />
-                      </button>
-                      <button
-                        type="button"
-                        class="mini-icon-btn danger"
-                        title={t('cancel')}
-                        onClick={() =>
-                          void queueAction.execute(() => invoke('runs.cancel', { runId: qRun.id }), refreshHostViews)
-                        }
-                      >
-                        <Icon name="close" />
-                      </button>
-                    </div>
-                  </li>
-                );
-              }}
-            </For>
-          </ul>
-          <span class="sr-only" role="status" aria-live="polite">
-            {queueAnnouncement()}
-          </span>
-        </div>
-      </Show>
+        </Show>
 
-      <Show when={props.replyTo}>
-        {(reply) => (
-          <div class="reply-quote-bar">
-            <Icon name="chat" />
-            <span class="reply-quote-text">
-              <strong>{reply().role === 'user' ? t('user') : props.bot.name}:</strong> {reply().text.slice(0, 140)}
-            </span>
-            <button type="button" class="mini-icon-btn" aria-label={t('close')} onClick={props.onClearReply}>
-              <Icon name="close" />
-            </button>
-          </div>
-        )}
-      </Show>
-
-      <div class="composer-anchor">
         <Show when={trigger()}>
           {(active) => (
             <ComposerPalette
@@ -922,8 +940,7 @@ export function BotComposer(props: {
                 </button>
               </Show>
               <Show when={dictation.transcribing()}>
-                <span class="streaming-dots">…</span>
-                <span class="muted">{tr('Transcribing speech…', '正在转写语音…')}</span>
+                <StreamingIndicator compact label={tr('Transcribing speech…', '正在转写语音…')} />
               </Show>
               <Show when={!dictation.recording() && !dictation.transcribing() && dictation.errorCode()}>
                 {(code) => (
@@ -1050,28 +1067,37 @@ export function BotComposer(props: {
                   <kbd>Tab</kbd>
                 </button>
               </Show>
-              <Show
-                when={inProgress() && !hasPayload()}
-                fallback={
-                  <button
-                    type="submit"
-                    class="icon-button send-button"
-                    title={inProgress() ? tr('Queue message', '加入队列') : t('send')}
-                    aria-label={inProgress() ? tr('Queue message', '加入队列') : t('send')}
-                    disabled={!hasPayload() || props.pending || uploading() || disabled()}
-                  >
-                    <Icon name={inProgress() ? 'clock' : 'send'} />
-                  </button>
+              <button
+                type={primaryMode() === 'stop' ? 'button' : 'submit'}
+                class={['icon-button send-button composer-primary-btn', { 'stop-button': primaryMode() === 'stop' }]}
+                data-mode={primaryMode()}
+                title={
+                  primaryMode() === 'stop'
+                    ? tr('Stop', '停止')
+                    : primaryMode() === 'queue'
+                      ? tr('Queue message', '加入队列')
+                      : t('send')
                 }
+                aria-label={
+                  primaryMode() === 'stop'
+                    ? tr('Stop', '停止')
+                    : primaryMode() === 'queue'
+                      ? tr('Queue message', '加入队列')
+                      : t('send')
+                }
+                disabled={primaryDisabled()}
+                onClick={primaryMode() === 'stop' ? props.onStop : undefined}
               >
-                <IconButton
-                  class="send-button stop-button"
-                  icon="close"
-                  label={tr('Stop', '停止')}
-                  disabled={props.pending}
-                  onClick={props.onStop}
-                />
-              </Show>
+                <span class="primary-icon-slot" data-slot="send" aria-hidden="true">
+                  <Icon name="send" />
+                </span>
+                <span class="primary-icon-slot" data-slot="queue" aria-hidden="true">
+                  <Icon name="clock" />
+                </span>
+                <span class="primary-icon-slot" data-slot="stop" aria-hidden="true">
+                  <span class="stop-glyph" />
+                </span>
+              </button>
             </div>
           </div>
         </form>

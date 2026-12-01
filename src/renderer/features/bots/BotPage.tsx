@@ -17,6 +17,7 @@ import { usePreferences } from '../../i18n/preferences';
 import { Action, Empty, IconButton, Modal } from '../../ui/components';
 import { Icon } from '../../ui/icons';
 import { CommandButton, ErrorNotice, Loading, Status } from '../../ui/live';
+import { StreamingIndicator } from '../../ui/StreamingIndicator';
 import { SwitchOfferBanner } from '../operations/SwitchOfferBanner';
 import type { ModelDirectory } from '../settings/model-types';
 import type { A2uiUserAction } from '../../shared/execution/a2ui';
@@ -1040,9 +1041,9 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
 
           <Show when={interim() || inProgress()}>
             <article class="message-bot is-streaming">
-              <Avatar bot={props.bot} size="small" />
               <div class="message-copy">
                 <div class="message-author">
+                  <Avatar bot={props.bot} size="small" />
                   <strong>{props.bot.name}</strong>
                   <Show when={activeRun()}>{(value) => <Status value={value().status} />}</Show>
                 </div>
@@ -1050,9 +1051,15 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
                 <Show
                   when={interim()}
                   fallback={
-                    <Show when={!activeRun()?.uiBlocks?.some((block) => block.kind === 'image_generation')}>
-                      <div class="message-bubble">
-                        <span class="streaming-dots">…</span>
+                    <Show
+                      when={
+                        !activeRun()?.uiBlocks?.some((block) => block.kind === 'image_generation') &&
+                        !activeRun()?.reasoning?.trim() &&
+                        !(activeRun()?.steps?.length ?? 0)
+                      }
+                    >
+                      <div class="message-streaming-wait">
+                        <StreamingIndicator />
                       </div>
                     </Show>
                   }

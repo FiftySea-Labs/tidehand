@@ -172,7 +172,7 @@ export const DEFAULT_APPEARANCE_PREFERENCE: AppearancePreference = {
   interfaceFont: null,
   codeFont: null,
   chatWidth: 'standard',
-  chatStyle: 'bubble',
+  chatStyle: 'document',
   sidebarVibrancy: false,
 };
 
@@ -1131,6 +1131,14 @@ export function resolveAppearanceTokens(
     '--duration-fast': resolvedReducedMotion ? '0ms' : '120ms',
     '--duration-normal': resolvedReducedMotion ? '0ms' : '140ms',
     '--duration-panel': resolvedReducedMotion ? '0ms' : '260ms',
+    '--motion-instant': resolvedReducedMotion ? '0ms' : '80ms',
+    '--motion-fast': resolvedReducedMotion ? '0ms' : '150ms',
+    '--motion-base': resolvedReducedMotion ? '0ms' : '220ms',
+    '--motion-enter': resolvedReducedMotion ? '0ms' : '260ms',
+    '--motion-exit': resolvedReducedMotion ? '0ms' : '140ms',
+    '--ease-out': 'cubic-bezier(0.16, 1, 0.3, 1)',
+    '--ease-in': 'cubic-bezier(0.4, 0, 1, 1)',
+    '--ease-move': 'cubic-bezier(0.4, 0, 0.2, 1)',
   };
 
   return {

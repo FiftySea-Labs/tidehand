@@ -126,9 +126,10 @@ try {
   await page.waitForFunction(() => !!window.tidehand?.invoke && document.documentElement.lang === 'zh-CN');
   await page.waitForSelector('.message-bot', { timeout: 10_000 });
 
-  // Hover assistant message and click "侧问此段" to open Side Question in right rail with quote pre-filled
+  // Hover assistant message and open More menu to click "侧问此段"
   await page.locator('.message-bot').first().hover();
-  await page.locator('.message-bot .msg-action-btn[title="侧问此段"]').first().click();
+  await page.locator('.message-bot .msg-action-more-btn').first().click();
+  await page.locator('.message-bot .msg-more-menu button[title="侧问此段"]').first().click();
   await page.waitForSelector('.side-q-root', { timeout: 8_000 });
   await page.waitForSelector('.side-q-staged-quote', { timeout: 5_000 });
   await page.locator('.side-q-form textarea').fill('60 秒空闲回收具体能释放多少内存？');

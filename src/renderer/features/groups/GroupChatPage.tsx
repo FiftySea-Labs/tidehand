@@ -14,6 +14,7 @@ import { usePreferences } from '../../i18n/preferences';
 import { Empty } from '../../ui/components';
 import { Icon } from '../../ui/icons';
 import { ErrorNotice, Loading, timestamp } from '../../ui/live';
+import { StreamingIndicator } from '../../ui/StreamingIndicator';
 import { ImageGenerationBlock } from '../../shared/execution/ImageGenerationBlock';
 import { InlineAttentionCard } from '../../shared/execution/InlineAttentionCard';
 import { MarkdownContent } from '../../shared/execution/MarkdownContent';
@@ -360,9 +361,9 @@ export function GroupChatPage(props: {
 
               return (
                 <article class="message-bot" data-message-id={msg.id}>
-                  <Avatar bot={senderBot} size="small" />
                   <div class="message-copy">
                     <div class="message-author">
+                      <Avatar bot={senderBot} size="small" />
                       <strong>{senderBot.name}</strong>
                       <Show when={badge}>{(label) => <span class="group-routing-badge">{label()}</span>}</Show>
                       <time>{timestamp(msg.createdAt, language())}</time>
@@ -432,14 +433,29 @@ export function GroupChatPage(props: {
                 };
               return (
                 <article class="message-bot is-streaming" data-run-id={run().id}>
-                  <Avatar bot={senderBot()} size="small" />
                   <div class="message-copy">
                     <div class="message-author">
+                      <Avatar bot={senderBot()} size="small" />
                       <strong>{senderBot().name}</strong>
                       <span class="group-routing-badge">{tr('Responding…', '回复中…')}</span>
                     </div>
-                    <MessageSteps run={run()} />
-                    <Show when={run().text.trim()}>
+                    <MessageSteps run={run()} active />
+                    <Show
+                      when={run().text.trim()}
+                      fallback={
+                        <Show
+                          when={
+                            !(run().uiBlocks ?? []).some((block) => block.kind === 'image_generation') &&
+                            !run().reasoning?.trim() &&
+                            !(run().steps?.length ?? 0)
+                          }
+                        >
+                          <div class="message-streaming-wait">
+                            <StreamingIndicator />
+                          </div>
+                        </Show>
+                      }
+                    >
                       <div class="message-bubble">
                         <MarkdownContent text={run().text} streaming disabled />
                       </div>

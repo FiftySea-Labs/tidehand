@@ -189,6 +189,17 @@ test('appearance service supports import/autoFix/export/delete, single-variant l
     assert.equal(styled.tokens['--workspace-measure'], '940px');
     assert.equal(styled.preference.chatStyle, 'document');
     assert.equal(styled.preference.sidebarVibrancy, true);
+    assert.equal(styled.tokens['--motion-instant'], '80ms');
+    assert.equal(styled.tokens['--motion-fast'], '150ms');
+    assert.equal(styled.tokens['--motion-base'], '220ms');
+    assert.equal(styled.tokens['--motion-enter'], '260ms');
+    assert.equal(styled.tokens['--motion-exit'], '140ms');
+    assert.equal(styled.tokens['--ease-out'], 'cubic-bezier(0.16, 1, 0.3, 1)');
+
+    const reduced = service.getBootstrapSnapshot({ dark: false, highContrast: false, reducedMotion: true });
+    assert.equal(reduced.tokens['--motion-instant'], '0ms');
+    assert.equal(reduced.tokens['--motion-base'], '0ms');
+    assert.equal(reduced.tokens['--motion-enter'], '0ms');
 
     assert.throws(
       () =>

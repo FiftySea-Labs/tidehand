@@ -92,9 +92,9 @@ export function BotWorkspace(props: { bot: ExampleBot; panel: WorkspacePanel; sc
               <p>{t(props.bot.prompt)}</p>
             </div>
             <article class="message-bot">
-              <Avatar bot={props.bot} size="small" />
               <div class="message-copy">
                 <div class="message-author">
+                  <Avatar bot={props.bot} size="small" />
                   <strong>{t(props.bot.name)}</strong>
                   <time>{atTime()}</time>
                 </div>
