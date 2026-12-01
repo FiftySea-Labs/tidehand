@@ -33,13 +33,13 @@ Result:
 
 <!--
 For non-trivial or AI-assisted PRs, we strongly recommend running an independent AI Code Review
-against REVIEW.md and AGENTS.md before submitting (see REVIEW.md §4 / REVIEW.zh.md §4).
+against docs/REVIEW.md and AGENTS.md before submitting (see docs/REVIEW.md §4 / docs/REVIEW.zh.md §4).
 Small doc/typo PRs may write N/A. Never paste raw transcripts containing secrets or local paths.
 -->
 
 - **Model & Tool / 使用模型与工具**: <!-- e.g. Claude Opus 4.6 (Claude Code) / GPT-5.4 (Codex CLI) / N/A (human-only) -->
 - **CR Scope / 评审范围**: <!-- e.g. git diff origin/main...HEAD covering src/main/remote/* -->
-- **CR Process / 评审流程**: <!-- e.g. Independent session against AGENTS.md & REVIEW.md; re-reviewed after fixes -->
+- **CR Process / 评审流程**: <!-- e.g. Independent session against AGENTS.md & docs/REVIEW.md; re-reviewed after fixes -->
 - **Findings & Resolution / 评审结论与处理**: <!-- Summarize P0/P1/P2 findings & fixes, or "No P0/P1 findings" -->
 
 ## Risk & Compatibility / 风险与兼容性
@@ -58,4 +58,4 @@ Small doc/typo PRs may write N/A. Never paste raw transcripts containing secrets
 - [ ] Reviewed full diff and verified no credentials, tokens, `.env`, or personal paths are included / 已通读完整 diff，无密钥或隐私信息
 - [ ] Local `pnpm check` passes with zero errors / 本地 `pnpm check` 通过
 - [ ] Updated relevant public docs (`*.md` and `*.zh.md` where applicable) / 已同步更新受影响的公开文档
-- [ ] Contribution is submitted under Apache-2.0 (see [CONTRIBUTING.md](../CONTRIBUTING.md)) / 确认按 Apache-2.0 协议提交贡献
+- [ ] Contribution is submitted under Apache-2.0 (see [docs/CONTRIBUTING.md](../docs/CONTRIBUTING.md)) / 确认按 Apache-2.0 协议提交贡献

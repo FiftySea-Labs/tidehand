@@ -39,7 +39,7 @@ Before opening a non-trivial PR, we strongly recommend running an independent AI
 Minimal reusable review prompt:
 
 ```text
-Read AGENTS.md and REVIEW.md first.
+Read AGENTS.md and docs/REVIEW.md first.
 Review the diff between origin/main and HEAD (`git diff origin/main...HEAD`).
 Focus on P0 and P1 findings across security/privacy, data persistence/migrations,
 remote protocol compatibility, error handling, AGENTS.md UI discipline, and test coverage.

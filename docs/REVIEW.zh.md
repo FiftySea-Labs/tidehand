@@ -39,7 +39,7 @@
 可直接复用的最小评审提示词：
 
 ```text
-请先阅读仓库根目录的 AGENTS.md 和 REVIEW.md。
+请先阅读仓库根目录的 AGENTS.md 和 docs/REVIEW.md。
 审阅 `git diff origin/main...HEAD` 的全部改动，重点排查安全与隐私、数据持久化/迁移、
 远程协议兼容性、出错处理、AGENTS.md UI 规范及测试覆盖中的 P0 与 P1 问题。
 不要重复报告 `pnpm check` 已覆盖的格式或类型问题。

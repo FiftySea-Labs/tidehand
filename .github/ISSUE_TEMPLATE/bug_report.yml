@@ -6,8 +6,8 @@ body:
   - type: markdown
     attributes:
       value: |
-        Please make sure this is **not** a security vulnerability — report security issues privately via [SECURITY.md](../../blob/main/SECURITY.md).
-        请确认这不是安全漏洞；安全问题请按 [SECURITY.zh.md](../../blob/main/SECURITY.zh.md) 私下报告。
+        Please make sure this is **not** a security vulnerability — report security issues privately via [docs/SECURITY.md](../../blob/main/docs/SECURITY.md).
+        请确认这不是安全漏洞；安全问题请按 [docs/SECURITY.zh.md](../../blob/main/docs/SECURITY.zh.md) 私下报告。
   - type: textarea
     id: description
     attributes:

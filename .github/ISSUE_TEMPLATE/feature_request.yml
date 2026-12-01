@@ -6,7 +6,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Large features, protocol/schema changes, and major UI changes need a maintainer `approved` label before opening a PR. See [CONTRIBUTING.md](../../blob/main/CONTRIBUTING.md) / [CONTRIBUTING.zh.md](../../blob/main/CONTRIBUTING.zh.md).
+        Large features, protocol/schema changes, and major UI changes need a maintainer `approved` label before opening a PR. See [docs/CONTRIBUTING.md](../../blob/main/docs/CONTRIBUTING.md) / [docs/CONTRIBUTING.zh.md](../../blob/main/docs/CONTRIBUTING.zh.md).
         大型新功能、协议/数据库变更或界面大改请先在此讨论并获维护者 `approved` 标签后再提 PR。
   - type: textarea
     id: problem

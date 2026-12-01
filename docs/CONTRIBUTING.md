@@ -61,11 +61,11 @@ If you edit `services/push-cf` or `services/relay-cf`, run `pnpm --dir services/
 
 ## Pre-Submit AI Code Review (AI CR) — Strongly Recommended
 
-For external PRs (especially non-trivial changes or AI-assisted code), we strongly recommend running an independent **AI Code Review** against [REVIEW.md](REVIEW.md) and [AGENTS.md](AGENTS.md) before opening the PR, and attaching a brief structured summary in the PR template's **AI Code Review (AI CR)** section:
+For external PRs (especially non-trivial changes or AI-assisted code), we strongly recommend running an independent **AI Code Review** against [REVIEW.md](REVIEW.md) and [AGENTS.md](../AGENTS.md) before opening the PR, and attaching a brief structured summary in the PR template's **AI Code Review (AI CR)** section:
 
 - **Model & Tool**: State the exact model and runner used (e.g., `Claude Opus 4.6 (Claude Code)`, `GPT-5.4 (Codex CLI)`, `Gemini`, or `N/A (human-only review)`).
 - **CR Scope**: State which diff/commits and subsystems were reviewed.
-- **CR Process**: Note how the review was conducted (e.g., fresh session or cross-model review against `REVIEW.md` and `AGENTS.md`, and whether fixes were re-reviewed).
+- **CR Process**: Note how the review was conducted (e.g., fresh session or cross-model review against `docs/REVIEW.md` and `AGENTS.md`, and whether fixes were re-reviewed).
 - **Findings & Resolution**: Summarize P0/P1/P2 findings and how each was fixed or why it was declined. Never paste raw transcripts containing secrets or local paths.
 
 > **Note**: Pre-submit AI CR is a high-signal quality check — it does **not** replace automated CI gates or maintainer review. Pure typo or small documentation PRs may enter `N/A`.
@@ -82,6 +82,6 @@ Release notes are generated automatically from categorized PR labels via `.githu
 
 ## Licensing of Contributions
 
-TideHand is licensed under the [Apache License 2.0](LICENSE). Under Section 5 of the Apache License 2.0, any contribution you intentionally submit for inclusion in TideHand is accepted under the Apache-2.0 license terms — no separate CLA is required.
+TideHand is licensed under the [Apache License 2.0](../LICENSE). Under Section 5 of the Apache License 2.0, any contribution you intentionally submit for inclusion in TideHand is accepted under the Apache-2.0 license terms — no separate CLA is required.
 
 Please follow the [Code of Conduct](CODE_OF_CONDUCT.md) in all community interactions.

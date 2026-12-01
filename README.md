@@ -1,5 +1,5 @@
 <p align="right">
-  <strong>English</strong> · <a href="README.zh.md">简体中文</a>
+  <strong>English</strong> · <a href="docs/README.zh.md">简体中文</a>
 </p>
 
 # TideHand
@@ -36,7 +36,7 @@ TideHand's full codebase (desktop host, mobile app, E2EE remote protocol, and re
 
 ## Community & Contributing
 
-- [Contributing Guide](CONTRIBUTING.md) ([简体中文](CONTRIBUTING.zh.md))
-- [Code Review Rubric & AI CR Guide](REVIEW.md) ([简体中文](REVIEW.zh.md))
-- [Security Policy](SECURITY.md) ([简体中文](SECURITY.zh.md))
-- [Code of Conduct](CODE_OF_CONDUCT.md) ([简体中文](CODE_OF_CONDUCT.zh.md))
+- [Contributing Guide](docs/CONTRIBUTING.md) ([简体中文](docs/CONTRIBUTING.zh.md))
+- [Code Review Rubric & AI CR Guide](docs/REVIEW.md) ([简体中文](docs/REVIEW.zh.md))
+- [Security Policy](docs/SECURITY.md) ([简体中文](docs/SECURITY.zh.md))
+- [Code of Conduct](docs/CODE_OF_CONDUCT.md) ([简体中文](docs/CODE_OF_CONDUCT.zh.md))

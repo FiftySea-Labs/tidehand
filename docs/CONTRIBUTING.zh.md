@@ -61,11 +61,11 @@ TideHand 使用 **Biome**（`biome.json`）作为唯一的格式化与静态检�
 
 ## 提交前 AI 代码评审（AI CR）—— 强烈推荐
 
-对于外部 PR（特别是中大型改动或由 AI 辅助编写的代码），强烈建议在提交 PR 前先对照 [REVIEW.zh.md](REVIEW.zh.md) 与 [AGENTS.md](AGENTS.md) 执行一次独立的 **AI Code Review**，并在 PR 模板的 **AI Code Review (AI CR)** 栏如实附上结构化结果：
+对于外部 PR（特别是中大型改动或由 AI 辅助编写的代码），强烈建议在提交 PR 前先对照 [REVIEW.zh.md](REVIEW.zh.md) 与 [AGENTS.md](../AGENTS.md) 执行一次独立的 **AI Code Review**，并在 PR 模板的 **AI Code Review (AI CR)** 栏如实附上结构化结果：
 
 - **Model & Tool（使用模型与工具）**：写明具体模型与运行方式（如 `Claude Opus 4.6 (Claude Code)`、`GPT-5.4 (Codex CLI)`、`Gemini` 或 `N/A（纯人工审阅）`）。
 - **CR Scope（评审范围）**：写明审阅的 diff/commit 范围及重点检查模块。
-- **CR Process（评审流程）**：说明执行方式（如是否读取 `REVIEW.md` 与 `AGENTS.md`、是否换独立会话或跨模型交叉审阅、修改后是否复审）。
+- **CR Process（评审流程）**：说明执行方式（如是否读取 `docs/REVIEW.md` 与 `AGENTS.md`、是否换独立会话或跨模型交叉审阅、修改后是否复审）。
 - **Findings & Resolution（评审结论与处理）**：汇总 P0/P1/P2 发现项及修复状态或未采纳理由；严禁粘贴含密钥或私人路径的原始会话日志。
 
 > **说明**：前置 AI CR 用于提升初次提交质量与评审效率，**不能替代**自动化 CI 门禁与维护者人工审阅。纯错字或极小文档改动填写 `N/A` 即可。
@@ -82,6 +82,6 @@ GitHub Release Notes 由 `.github/release.yml` 按 PR 标签自动分类生成�
 
 ## 贡献授权说明
 
-TideHand 采用 [Apache License 2.0](LICENSE) 开源协议。依据 Apache-2.0 第 5 条，你主动提交至本仓库的任何贡献均默认按 Apache-2.0 协议授权，**无需额外签署 CLA**。
+TideHand 采用 [Apache License 2.0](../LICENSE) 开源协议。依据 Apache-2.0 第 5 条，你主动提交至本仓库的任何贡献均默认按 Apache-2.0 协议授权，**无需额外签署 CLA**。
 
 参与社区讨论与协作时请遵守 [社区行为准则](CODE_OF_CONDUCT.zh.md)。

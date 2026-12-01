@@ -1,5 +1,5 @@
 <p align="right">
-  <a href="README.md">English</a> · <strong>简体中文</strong>
+  <a href="../README.md">English</a> · <strong>简体中文</strong>
 </p>
 
 # 搭把手（TideHand）
@@ -22,7 +22,7 @@ pnpm dev
 - `pnpm dev:web`：启动浏览器设计预览
 - `pnpm check`：一键运行全部本地门禁（`lint`、`typecheck`、`check:theme`、`check:assets`、`test`）
 - `pnpm package`：在 `dist/` 生成本地签名桌面包
-- 品牌图标、启动图与安装包母版统一维护在 [design/](design/README.md)（修改后运行 `pnpm sync:assets` 同步派生资产）
+- 品牌图标、启动图与安装包母版统一维护在 [design/](../design/README.md)（修改后运行 `pnpm sync:assets` 同步派生资产）
 
 桌面端冒烟测试会基于打包产物与全新隔离数据目录运行：
 
@@ -33,9 +33,9 @@ node tests/provider-desktop-smoke.mjs
 
 ## 开源与自建中继边界
 
-TideHand 全部代码（桌面宿主、移动端应用、端到端加密远程协议与中继服务）基于 [Apache-2.0 协议](LICENSE) 完整开源：
+TideHand 全部代码（桌面宿主、移动端应用、端到端加密远程协议与中继服务）基于 [Apache-2.0 协议](../LICENSE) 完整开源：
 
-- **自建零知识中继**：可通过 Docker（`packages/remote-relay`）或 Cloudflare Workers（`services/relay-cf`）自行部署中继，并直接接入官方桌面端与移动端。详见[自建中继指南](docs/self-hosted-relay.md)。
+- **自建零知识中继**：可通过 Docker（`packages/remote-relay`）或 Cloudflare Workers（`services/relay-cf`）自行部署中继，并直接接入官方桌面端与移动端。详见[自建中继指南](self-hosted-relay.md)。
 - **官方构建完整性**：官方桌面与移动安装包强制系统代码签名与离线 RSA-SHA256 热更新验签；自建中继仅转发端到端加密密文，无法下发未签名更新。
 - **零官方流量模式**：在 **设置 → 远程与移动端** 中选择 **自定义中继** 且关闭加密盲推送（或选择 **仅局域网**），即可保证零请求发往 `*.tidehand.app`。
 
