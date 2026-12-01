@@ -36,7 +36,7 @@ on:
           - android
           - ios
       profile:
-        description: Build profile (preview = Android APK / staging OTA, production = Android AAB / prod OTA)
+        description: Build profile (production = TestFlight / App Store / Google Play AAB; preview = Android APK / iOS unsigned or Ad Hoc)
         required: true
         default: preview
         type: choice
@@ -44,7 +44,7 @@ on:
           - preview
           - production
       ios_build_mode:
-        description: iOS build mode (unsigned-ipa = no Apple cert needed, signed-eas = EAS signed + stripped unsigned IPA)
+        description: iOS build mode (unsigned-ipa = no Apple cert; signed-eas = EAS signed, use profile=production for TestFlight)
         required: true
         default: unsigned-ipa
         type: choice
@@ -57,7 +57,7 @@ on:
         default: true
         type: boolean
       submit_stores:
-        description: Also submit to Google Play internal track (production) / TestFlight (signed-eas)
+        description: Submit to TestFlight (iOS signed-eas) / Google Play (Android) — requires profile=production
         required: false
         default: false
         type: boolean
@@ -259,12 +259,27 @@ jobs:
           npx --yes eas-cli submit --platform android --profile production --path "$ANDROID_ARTIFACT_PATH" --non-interactive
 
   build-ios:
-    name: Build & Release iOS (Unsigned IPA)
+    name: Build & Release iOS
     if: inputs.platform == 'both' || inputs.platform == 'ios'
     runs-on: macos-15
     timeout-minutes: 90
     environment: release-ios
     steps:
+      - name: Validate iOS build profile & TestFlight options
+        shell: bash
+        env:
+          IOS_BUILD_MODE: ${{ inputs.ios_build_mode }}
+          PROFILE: ${{ inputs.profile }}
+          SUBMIT_STORES: ${{ inputs.submit_stores }}
+        run: |
+          if [ "$IOS_BUILD_MODE" = "signed-eas" ] && [ "$SUBMIT_STORES" = "true" ] && [ "$PROFILE" != "production" ]; then
+            echo "::error::TestFlight submission requires profile=production (Apple does not accept Ad Hoc 'preview' builds on TestFlight). Re-run with profile=production."
+            exit 1
+          fi
+          if [ "$IOS_BUILD_MODE" = "signed-eas" ] && [ "$PROFILE" = "preview" ]; then
+            echo "::notice::Using profile=preview with signed-eas builds an Apple Ad Hoc (internal) IPA, which requires Ad Hoc provisioning profiles in EAS. For TestFlight/App Store builds, select profile=production."
+          fi
+
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v7

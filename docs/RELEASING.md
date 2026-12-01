@@ -46,8 +46,8 @@ All manual release runs default to **`draft: true`** so maintainers can inspect 
   - `production`: `tidehand-mobile-<version>-android-production.aab` + `.sha256` (optional Google Play internal track submission via `submit_stores: true`)
 - **iOS assets uploaded to `mobile-vX.Y.Z`**:
   - Always uploads a clean **unsigned IPA** (`tidehand-mobile-<version>-ios-<profile>-unsigned.ipa` + `.sha256`) with zero Apple signing/provisioning artifacts:
-    - `ios_build_mode: unsigned-ipa` (default): builds directly via Xcode with `CODE_SIGNING_ALLOWED=NO` (no Apple signing certificates required).
-    - `ios_build_mode: signed-eas`: runs EAS signed build (+ optional TestFlight submission) and strips `_CodeSignature` / `embedded.mobileprovision` from a copy for the GitHub Release.
+    - `ios_build_mode: unsigned-ipa` (default): builds directly via Xcode with `CODE_SIGNING_ALLOWED=NO` (no Apple signing certificates required; works with both `preview` and `production`).
+    - `ios_build_mode: signed-eas`: runs EAS signed build and strips `_CodeSignature` / `embedded.mobileprovision` from a copy for the GitHub Release. **TestFlight / App Store builds (`submit_stores: true`) always require `profile: production`** (`preview` uses Apple Ad Hoc internal distribution and cannot be submitted to TestFlight).
 
 ### Mobile OTA (`Mobile OTA Release` — `.github/workflows/mobile-ota.yml`)
 
