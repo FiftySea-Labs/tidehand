@@ -1355,15 +1355,12 @@ export function createRemoteAclEnforcer(params: {
 
       case 'botTasks.cancel': {
         const taskId =
-          typeof input.taskId === 'string'
-            ? input.taskId.trim()
-            : typeof input.id === 'string'
-              ? input.id.trim()
-              : '';
+          typeof input.taskId === 'string' ? input.taskId.trim() : typeof input.id === 'string' ? input.id.trim() : '';
         const task = taskId
-          ? params.store.get<
-              Item & { parentBotId?: string; parentSessionId?: string; childRunId?: string }
-            >('async_bot_tasks', taskId)
+          ? params.store.get<Item & { parentBotId?: string; parentSessionId?: string; childRunId?: string }>(
+              'async_bot_tasks',
+              taskId,
+            )
           : undefined;
         if (!task || typeof task.parentBotId !== 'string') {
           return { allowed: false, code: 'RUN_NOT_FOUND' };
@@ -1533,10 +1530,9 @@ export function createRemoteAclEnforcer(params: {
             return { allowed: false, code: 'ACL_FORBIDDEN' };
           }
           if (typeof input.sessionId === 'string' && input.sessionId.trim()) {
-            const sess = params.store.get<Item & { groupChatId?: string; ownerPrincipalId?: string; visibility?: 'private' | 'shared' }>(
-              'group_sessions',
-              input.sessionId.trim(),
-            );
+            const sess = params.store.get<
+              Item & { groupChatId?: string; ownerPrincipalId?: string; visibility?: 'private' | 'shared' }
+            >('group_sessions', input.sessionId.trim());
             if (!sess || sess.groupChatId !== groupChatId || !canWriteGroupSession(policy, groupMode, sess)) {
               return { allowed: false, code: 'CONVERSATION_NOT_FOUND' };
             }

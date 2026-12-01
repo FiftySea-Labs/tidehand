@@ -156,7 +156,8 @@ export function createScheduler(store: Store, runtime: Runtime, domains: Domains
       modelOverride: rule.modelOverride,
     } satisfies Omit<RunRequest, 'target'>;
     if (rule.mode === 'flow') return { ...base, target: { flowId: rule.targetId }, input: rule.input };
-    const sessionId = rule.sessionId ?? domains.ensureSession(rule.targetId, 'schedule', rule.id, `Schedule · ${rule.name}`);
+    const sessionId =
+      rule.sessionId ?? domains.ensureSession(rule.targetId, 'schedule', rule.id, `Schedule · ${rule.name}`);
     requireSession(rule.targetId, sessionId);
     return {
       ...base,

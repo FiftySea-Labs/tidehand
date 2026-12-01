@@ -83,7 +83,9 @@ export function FlowHandoffModal(props: { flow: Flow; run: Run; onClose: () => v
             props.onClose();
             refreshHostViews();
             if (target.targetKind === 'group' && target.groupChatId) {
-              go(target.sessionId ? `groups/${target.groupChatId}/${target.sessionId}` : `groups/${target.groupChatId}`);
+              go(
+                target.sessionId ? `groups/${target.groupChatId}/${target.sessionId}` : `groups/${target.groupChatId}`,
+              );
             } else if (target.botId) {
               go(target.sessionId ? `bots/${target.botId}/${target.sessionId}` : `bots/${target.botId}`);
             }

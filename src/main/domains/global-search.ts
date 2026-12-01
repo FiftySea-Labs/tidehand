@@ -254,9 +254,10 @@ export function createGlobalSearch(store: Store, aclStore?: RemoteAclStore) {
           const groupChatId = typeof body.groupChatId === 'string' ? body.groupChatId : '';
           const groupSessionId = typeof body.groupSessionId === 'string' ? body.groupSessionId : '';
           if (!groupChatId || !groupSessionId) continue;
-          const gc = store.get<
-            Item & { name?: string; memberBotIds?: string[]; archived?: boolean }
-          >('group_chats', groupChatId);
+          const gc = store.get<Item & { name?: string; memberBotIds?: string[]; archived?: boolean }>(
+            'group_chats',
+            groupChatId,
+          );
           if (!gc || gc.archived === true) continue;
           const session = store.get<
             Item & { title?: string; archived?: boolean; ownerPrincipalId?: string; visibility?: 'private' | 'shared' }

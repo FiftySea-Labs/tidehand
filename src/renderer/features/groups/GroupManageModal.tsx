@@ -88,9 +88,7 @@ export function GroupManageForm(props: {
 
       <Show when={!props.existing && (activeBots().length > 0 || activeGroupChats().length > 0)}>
         <div class="group-picker-block">
-          <div class="group-picker-label">
-            {tr('Include BOTs or group chats (optional)', '加入助手或群聊（可选）')}
-          </div>
+          <div class="group-picker-label">{tr('Include BOTs or group chats (optional)', '加入助手或群聊（可选）')}</div>
           <div class="group-picker-list">
             <For each={activeBots()}>
               {(bot) => (

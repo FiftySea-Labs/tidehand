@@ -364,11 +364,7 @@ export function createFlowController(
       return client.invoke('runs.cancel', { runId });
     },
 
-    async handoffToBot(
-      runId: string,
-      botId: string,
-      options?: { sessionMode?: 'new' | 'latest'; note?: string },
-    ) {
+    async handoffToBot(runId: string, botId: string, options?: { sessionMode?: 'new' | 'latest'; note?: string }) {
       return client.invoke<{ sessionId?: string; runId?: string }>('flows.handoffToBot', {
         runId,
         botId,

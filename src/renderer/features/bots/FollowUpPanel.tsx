@@ -19,8 +19,7 @@ export function FollowUpPanel(props: { bot: Bot; session?: Conversation }) {
   const [response, setResponse] = createSignal<FollowUp>();
   const items = createHostQuery<FollowUp[]>('followUps.list', () => ({ botId: props.bot.id }), true);
   const history = createHostQuery<Run[]>('runs.list', () => ({}), true);
-  const openLegacyFollowUps = () =>
-    (items.data() ?? []).filter((item) => OPEN_FOLLOW_UP_STATUSES.has(item.status));
+  const openLegacyFollowUps = () => (items.data() ?? []).filter((item) => OPEN_FOLLOW_UP_STATUSES.has(item.status));
   const botActivity = () =>
     history
       .data()

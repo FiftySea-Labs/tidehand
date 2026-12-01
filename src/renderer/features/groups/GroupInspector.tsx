@@ -107,9 +107,7 @@ export function GroupInspector(props: {
       <div class="inspector-identity">
         <GroupAvatar members={memberBots()} size="large" />
         <h2>{props.groupChat.name}</h2>
-        <span class="live-wrap">
-          {tr(`${memberBots().length} BOTs in group`, `${memberBots().length} 位助手成员`)}
-        </span>
+        <span class="live-wrap">{tr(`${memberBots().length} BOTs in group`, `${memberBots().length} 位助手成员`)}</span>
       </div>
 
       <ChoiceGroup

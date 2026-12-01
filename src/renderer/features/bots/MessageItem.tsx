@@ -98,9 +98,7 @@ export function MessageItem(props: {
             <Icon name="sparkles" />
             <strong>{d.targetBotName}</strong>
             <Status value={d.status} />
-            <Show when={durationLabel}>
-              {(dur) => <span class="muted">{dur()}</span>}
-            </Show>
+            <Show when={durationLabel}>{(dur) => <span class="muted">{dur()}</span>}</Show>
           </div>
           <a class="delegation-result-link" href={href(`runs/${d.childRunId}`)}>
             {tr('Details', '查看详情')}
@@ -112,11 +110,7 @@ export function MessageItem(props: {
           </p>
         </Show>
         <Show when={isLong}>
-          <button
-            type="button"
-            class="delegation-result-toggle"
-            onClick={() => setDelegationExpanded((v) => !v)}
-          >
+          <button type="button" class="delegation-result-toggle" onClick={() => setDelegationExpanded((v) => !v)}>
             {delegationExpanded() ? tr('Show less', '收起') : tr('Show more', '展开全部')}
           </button>
         </Show>

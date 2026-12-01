@@ -1431,9 +1431,7 @@ export function createFlows(
       const recordHandoffBacklink = (entry: FlowRunHandoffLink) => {
         const latestRun = store.get<Run>('runs', run.id) ?? run;
         const prevResult = (latestRun.result ?? {}) as Data;
-        const existing = Array.isArray(prevResult.handoffs)
-          ? (prevResult.handoffs as FlowRunHandoffLink[])
-          : [];
+        const existing = Array.isArray(prevResult.handoffs) ? (prevResult.handoffs as FlowRunHandoffLink[]) : [];
         if (
           existing.some(
             (item) =>
@@ -1493,9 +1491,7 @@ export function createFlows(
           origin: handoffOrigin,
         });
         const outSessionId =
-          typeof groupResult.groupSessionId === 'string'
-            ? groupResult.groupSessionId
-            : (resolvedGroupSessionId ?? '');
+          typeof groupResult.groupSessionId === 'string' ? groupResult.groupSessionId : (resolvedGroupSessionId ?? '');
         if (outSessionId) {
           recordHandoffBacklink({
             targetKind: 'group',

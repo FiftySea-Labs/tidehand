@@ -1520,10 +1520,7 @@ export default function BotChatScreen() {
                             borderTopColor: theme.colors.border,
                           }}
                         >
-                          <Text
-                            style={{ color: theme.colors.text, fontSize: 12.5, flex: 1 }}
-                            numberOfLines={1}
-                          >
+                          <Text style={{ color: theme.colors.text, fontSize: 12.5, flex: 1 }} numberOfLines={1}>
                             {task.targetBotName} · {task.requestSummary}
                           </Text>
                           <Pressable

@@ -525,9 +525,7 @@ export async function executeBotCollabTool(deps: ExecuteBotCollabDeps): Promise<
 export function createBotTasksDomain(store: Store, runs: Runs, bots: Bots) {
   function settleRun(run: Run): void {
     if (run.request.trigger !== 'object_call' || !terminal.has(run.status)) return;
-    const matches = store
-      .list<AsyncBotTaskRecord>(ASYNC_TASKS_TABLE)
-      .filter((row) => row.childRunId === run.id);
+    const matches = store.list<AsyncBotTaskRecord>(ASYNC_TASKS_TABLE).filter((row) => row.childRunId === run.id);
     if (!matches.length) return;
 
     const now = Date.now();
@@ -580,8 +578,7 @@ export function createBotTasksDomain(store: Store, runs: Runs, bots: Bots) {
           const liveRun = runs.get(task.childRunId);
           const status = liveRun?.status ?? task.status;
           const endedAt = liveRun?.endedAt ?? task.endedAt;
-          const durationMs =
-            endedAt !== undefined ? Math.max(0, endedAt - task.createdAt) : task.durationMs;
+          const durationMs = endedAt !== undefined ? Math.max(0, endedAt - task.createdAt) : task.durationMs;
           const resultExcerpt =
             liveRun && terminal.has(liveRun.status) && liveRun.text?.trim()
               ? liveRun.text.trim().slice(0, 600)

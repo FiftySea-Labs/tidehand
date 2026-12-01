@@ -436,7 +436,11 @@ export function Sidebar(props: {
             <span class="sidebar-entry-title-row">
               <strong>{item.name}</strong>
               <Show when={isWaiting(item.kind, item.id)}>
-                <span class="sidebar-waiting-dot" title={tr('Waiting for you', '等待你处理')} aria-label={tr('Waiting for you', '等待你处理')} />
+                <span
+                  class="sidebar-waiting-dot"
+                  title={tr('Waiting for you', '等待你处理')}
+                  aria-label={tr('Waiting for you', '等待你处理')}
+                />
               </Show>
               <Show when={item.kind === 'group'}>
                 <span class="sidebar-group-badge">

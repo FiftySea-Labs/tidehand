@@ -27,11 +27,7 @@ interface WebhookItem {
 export function EntityWebhooks(props: { target: ObjectRef; archived: boolean }) {
   const { t, tr } = usePreferences();
   const remote = useRemoteContext();
-  const webhooks = createHostQuery<WebhookItem[]>(
-    'webhooks.list',
-    () => (remote.isRemote() ? undefined : {}),
-    true,
-  );
+  const webhooks = createHostQuery<WebhookItem[]>('webhooks.list', () => (remote.isRemote() ? undefined : {}), true);
   const action = createHostAction();
   const [creating, setCreating] = createSignal(false);
   const [name, setName] = createSignal('');
@@ -39,9 +35,7 @@ export function EntityWebhooks(props: { target: ObjectRef; archived: boolean }) 
   const [copied, setCopied] = createSignal(false);
 
   const related = () =>
-    (webhooks.data() ?? []).filter(
-      (wh) => wh.target.kind === props.target.kind && wh.target.id === props.target.id,
-    );
+    (webhooks.data() ?? []).filter((wh) => wh.target.kind === props.target.kind && wh.target.id === props.target.id);
 
   function createWebhook(event: Event) {
     event.preventDefault();
@@ -64,17 +58,11 @@ export function EntityWebhooks(props: { target: ObjectRef; archived: boolean }) 
   }
 
   function toggleEnabled(item: WebhookItem, enabled: boolean) {
-    void action.execute(
-      () => invoke('webhooks.setEnabled', { id: item.id, enabled }),
-      refreshHostViews,
-    );
+    void action.execute(() => invoke('webhooks.setEnabled', { id: item.id, enabled }), refreshHostViews);
   }
 
   function removeWebhook(item: WebhookItem) {
-    void action.execute(
-      () => invoke('webhooks.delete', { id: item.id }),
-      refreshHostViews,
-    );
+    void action.execute(() => invoke('webhooks.delete', { id: item.id }), refreshHostViews);
   }
 
   async function copyText(value: string) {

@@ -40,7 +40,13 @@ export function ScheduleEditor(props: {
   const [name, setName] = createSignal(props.existing?.name ?? '');
   const [ownerKey, setOwnerKey] = createSignal(initialOwner ? refKey(initialOwner) : '');
   const [deliveryMode, setDeliveryMode] = createSignal<'conversation' | 'background'>(
-    props.existing ? (props.existing.sessionId ? 'conversation' : 'background') : initialSessionId ? 'conversation' : 'background',
+    props.existing
+      ? props.existing.sessionId
+        ? 'conversation'
+        : 'background'
+      : initialSessionId
+        ? 'conversation'
+        : 'background',
   );
   const [sessionId, setSessionId] = createSignal(initialSessionId);
   const [instruction, setInstruction] = createSignal(props.existing?.instruction ?? '');
@@ -77,7 +83,8 @@ export function ScheduleEditor(props: {
   const activeChatSessions = () => (sessions.data() ?? []).filter((s) => !s.archived && s.purpose === 'chat');
 
   createEffect(
-    () => (mode() === 'bot' && deliveryMode() === 'conversation' && !sessionId() ? activeChatSessions()[0]?.id : undefined),
+    () =>
+      mode() === 'bot' && deliveryMode() === 'conversation' && !sessionId() ? activeChatSessions()[0]?.id : undefined,
     (fallback) => {
       if (fallback) setSessionId(fallback);
     },

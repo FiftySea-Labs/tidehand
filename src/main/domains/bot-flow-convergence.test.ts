@@ -100,7 +100,11 @@ test('bots.deletePreview counts real messages and bots.delete cascades dependent
 
     // Seed dependent scopes that previously suffered from wrong scope names or missing cleanup.
     h.store.put('session_compactions', { id: 'cmp_1', botId: bot.id, sessionId: sent.sessionId, summary: 's' });
-    h.store.put('capability_refs', { id: `skill_1:bot:${bot.id}`, skillId: 'skill_1', executor: { kind: 'bot', id: bot.id } });
+    h.store.put('capability_refs', {
+      id: `skill_1:bot:${bot.id}`,
+      skillId: 'skill_1',
+      executor: { kind: 'bot', id: bot.id },
+    });
     h.store.put('sidebar_prefs', {
       id: 'default',
       pins: [{ kind: 'bot', id: bot.id }],
@@ -145,10 +149,7 @@ test('bots.deletePreview counts real messages and bots.delete cascades dependent
       confirmName: 'Cleanup Bot',
     });
 
-    assert.equal(
-      h.store.list<Message>('messages').filter((m) => m.botId === bot.id).length,
-      0,
-    );
+    assert.equal(h.store.list<Message>('messages').filter((m) => m.botId === bot.id).length, 0);
     assert.equal(
       h.store.list<Item & { botId?: string }>('session_compactions').filter((c) => c.botId === bot.id).length,
       0,
@@ -277,13 +278,10 @@ test('start_bot_task settles back into parent conversation as idempotent delegat
     let spawnedChildRunId = '';
     h.setModelHandler(async (execution, attemptId) => {
       if (execution.run.request.executor.id === parentBot.id) {
-        const res = (await h.domains.callTool(
-          execution,
-          attemptId,
-          'call-async-1',
-          'start_bot_task',
-          { botId: childBot.id, request: 'Analyze Q4 revenue drivers' },
-        )) as { taskId: string; childRunId: string };
+        const res = (await h.domains.callTool(execution, attemptId, 'call-async-1', 'start_bot_task', {
+          botId: childBot.id,
+          request: 'Analyze Q4 revenue drivers',
+        })) as { taskId: string; childRunId: string };
         spawnedTaskId = res.taskId;
         spawnedChildRunId = res.childRunId;
         return { text: 'Started Analyst Assistant in background.' };
@@ -371,22 +369,14 @@ test('group chat exposes flow discovery tools and Migration 9 FTS5 indexes group
     let discoveredFlowGoal = '';
     h.setModelHandler(async (execution, attemptId) => {
       if (discoveredFlowNames.length === 0) {
-        const listed = (await h.domains.callTool(
-          execution,
-          attemptId,
-          'call-gc-list-flows',
-          'list_flows',
-          {},
-        )) as { flows?: Array<{ id: string; name: string }> };
+        const listed = (await h.domains.callTool(execution, attemptId, 'call-gc-list-flows', 'list_flows', {})) as {
+          flows?: Array<{ id: string; name: string }>;
+        };
         discoveredFlowNames = (listed.flows ?? []).map((f) => f.name);
         if (listed.flows?.[0]?.id) {
-          const detail = (await h.domains.callTool(
-            execution,
-            attemptId,
-            'call-gc-get-flow',
-            'get_flow',
-            { flowId: listed.flows[0].id },
-          )) as { flow?: { goal?: string } };
+          const detail = (await h.domains.callTool(execution, attemptId, 'call-gc-get-flow', 'get_flow', {
+            flowId: listed.flows[0].id,
+          })) as { flow?: { goal?: string } };
           discoveredFlowGoal = detail.flow?.goal ?? '';
         }
       }

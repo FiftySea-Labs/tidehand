@@ -149,11 +149,7 @@ const BotChatMessageRow = React.memo(function BotChatMessageRow(props: {
           }}
         >
           <Text style={{ color: theme.colors.muted, fontSize: 12 }} numberOfLines={1}>
-            {msg.kind === 'compaction'
-              ? language === 'zh-CN'
-                ? '已压缩上下文'
-                : 'Context compacted'
-              : msg.text}
+            {msg.kind === 'compaction' ? (language === 'zh-CN' ? '已压缩上下文' : 'Context compacted') : msg.text}
           </Text>
         </View>
       </View>
