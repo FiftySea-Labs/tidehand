@@ -547,8 +547,12 @@ test('createDiagnosticsService handles config persistence, live tail, preview, e
     ok(copiedText.includes('1697e1a'));
 
     await svc.handlers['diagnostics.openFeedbackIssue']({ category: 'bug', bundleCode: preview.code });
+    ok(openedUrl.includes('template=bug_report.yml'));
     ok(openedUrl.includes(preview.code));
     ok(openedUrl.includes('1697e1a'));
+
+    await svc.handlers['diagnostics.openFeedbackIssue']({ category: 'suggestion', title: 'Add keyboard shortcut' });
+    ok(openedUrl.includes('template=feature_request.yml'));
 
     await svc.close();
   } finally {

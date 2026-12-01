@@ -1,0 +1,33 @@
+name: "Feature Request / 功能建议"
+description: "Propose a new feature or behavior change / 提出新功能或重要交互改进"
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Large features, protocol/schema changes, and major UI changes need a maintainer `approved` label before opening a PR. See [CONTRIBUTING.md](../../blob/main/CONTRIBUTING.md) / [CONTRIBUTING.zh.md](../../blob/main/CONTRIBUTING.zh.md).
+        大型新功能、协议/数据库变更或界面大改请先在此讨论并获维护者 `approved` 标签后再提 PR。
+  - type: textarea
+    id: problem
+    attributes:
+      label: "Problem & use case / 痛点与使用场景"
+      description: "What problem are you trying to solve? / 你希望解决什么实际问题？"
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: "Proposed solution / 建议方案"
+      description: "Describe the expected behavior and whether it affects Desktop, Mobile, or Relay. / 说明期望行为及是否涉及桌面端、移动端或中继。"
+    validations:
+      required: true
+  - type: dropdown
+    id: contribution
+    attributes:
+      label: "Would you like to contribute a PR? / 你是否愿意参与提交 PR？"
+      options:
+        - "Yes, after the proposal is approved / 愿意，方案确认后我可以提 PR"
+        - "No, just suggesting the idea / 仅提建议"
+    validations:
+      required: true

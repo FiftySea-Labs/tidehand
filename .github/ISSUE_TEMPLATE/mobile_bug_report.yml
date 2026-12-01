@@ -1,0 +1,47 @@
+name: "Bug Report (Mobile) / 移动端缺陷报告"
+description: "Report a bug in TideHand iOS or Android / 报告 iOS 或 Android 移动端问题"
+title: "[Mobile Bug]: "
+labels: ["bug", "mobile"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please make sure this is **not** a security vulnerability — report security issues privately via [SECURITY.md](../../blob/main/SECURITY.md).
+        请确认这不是安全漏洞；安全问题请按 [SECURITY.zh.md](../../blob/main/SECURITY.zh.md) 私下报告。
+  - type: textarea
+    id: description
+    attributes:
+      label: "What happened / 问题描述"
+      description: "Describe the actual behavior vs. expected behavior. / 请说明实际表现与预期表现。"
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: "Environment / 运行环境"
+      value: |
+        - Platform & OS version / 平台与系统版本 (iOS / Android):
+        - TideHand Mobile version & build / 移动端版本与 Build:
+        - TideHand Desktop host version / 桌面宿主版本:
+        - Connection mode / 连接模式 (LAN / Official Relay / Self-hosted Relay / Tailscale):
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: "Steps to reproduce / 复现步骤"
+      placeholder: "1. ...\n2. ...\n3. ..."
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: "Redacted diagnostics & screenshots / 脱敏诊断报告与截图"
+      description: "Paste the redacted mobile connection diagnostic report (Settings -> Diagnostics) if relevant. / 如有帮助，请粘贴设置页导出的脱敏连接诊断报告。"
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: "Privacy check / 隐私确认"
+      options:
+        - label: "I have redacted all secrets, pairing codes, and personal data. / 我已确认不包含密钥、配对码或个人隐私信息。"
+          required: true

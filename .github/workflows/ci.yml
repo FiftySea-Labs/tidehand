@@ -1,0 +1,265 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, edited, synchronize, reopened, ready_for_review]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  detect:
+    name: Detect changed areas
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.classify.outputs.code }}
+      mobile: ${{ steps.classify.outputs.mobile }}
+      workers: ${{ steps.classify.outputs.workers }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Classify changed paths
+        id: classify
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if [ "$EVENT_NAME" != "pull_request" ] || [ -z "$BASE_SHA" ] || [ -z "$HEAD_SHA" ]; then
+            echo "code=true" >> "$GITHUB_OUTPUT"
+            echo "mobile=true" >> "$GITHUB_OUTPUT"
+            echo "workers=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          CHANGED="$(git diff --name-only "$BASE_SHA" "$HEAD_SHA")"
+          echo "Changed files:"
+          echo "$CHANGED"
+
+          code=false
+          mobile=false
+          workers=false
+
+          while IFS= read -r file; do
+            [ -z "$file" ] && continue
+            case "$file" in
+              *.md|.github/ISSUE_TEMPLATE/*|.github/PULL_REQUEST_TEMPLATE.md|.github/CODEOWNERS|.github/dependabot.yml|.github/release.yml|.git-blame-ignore-revs|LICENSE)
+                ;;
+              *)
+                code=true
+                ;;
+            esac
+            case "$file" in
+              apps/mobile/*|packages/remote-protocol/*|packages/remote-client/*|design/*|biome.json|package.json|pnpm-lock.yaml|.github/workflows/ci.yml)
+                mobile=true
+                ;;
+            esac
+            case "$file" in
+              services/*|packages/remote-protocol/*|packages/mobile-updates-worker/*|biome.json|package.json|pnpm-lock.yaml|.github/workflows/ci.yml)
+                workers=true
+                ;;
+            esac
+          done <<< "$CHANGED"
+
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          echo "mobile=$mobile" >> "$GITHUB_OUTPUT"
+          echo "workers=$workers" >> "$GITHUB_OUTPUT"
+
+  pr-hygiene:
+    name: PR title & hygiene
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Validate Conventional Commit PR title
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          PATTERN='^(feat|fix|refactor|perf|docs|test|build|ci|chore|revert|style)(\([a-z0-9._/-]+\))?!?: .+'
+          if ! [[ "$PR_TITLE" =~ $PATTERN ]]; then
+            echo "::error::PR title must follow Conventional Commits: <type>(<scope>): <short description>"
+            echo "::error::Allowed types: feat, fix, refactor, perf, docs, test, build, ci, chore, revert, style"
+            echo "::error::Received: $PR_TITLE"
+            exit 1
+          fi
+          echo "OK PR title: $PR_TITLE"
+
+  quality-gates:
+    name: Quality gates (lint, typecheck, theme, assets)
+    needs: detect
+    if: needs.detect.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Biome lint & format check
+        run: pnpm lint
+
+      - name: TypeScript typecheck
+        run: pnpm typecheck
+
+      - name: Theme token guard
+        run: pnpm check:theme
+
+      - name: Design asset manifest & path guard
+        run: pnpm check:assets
+
+  test-desktop:
+    name: Desktop & packages tests + build
+    needs: detect
+    if: needs.detect.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Run desktop & workspace unit tests
+        run: pnpm test
+
+      - name: Build desktop bundle
+        run: pnpm build:desktop
+
+  test-mobile:
+    name: Mobile tests
+    needs: detect
+    if: needs.detect.outputs.mobile == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install root & mobile dependencies
+        run: |
+          pnpm install --frozen-lockfile
+          npm --prefix apps/mobile ci
+
+      - name: Typecheck & test mobile
+        run: |
+          npm --prefix apps/mobile run typecheck
+          npm --prefix apps/mobile test
+
+  test-workers:
+    name: Cloudflare Workers tests
+    needs: detect
+    if: needs.detect.outputs.workers == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install root & worker dependencies
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm --dir services/push-cf install --frozen-lockfile --ignore-workspace
+          pnpm --dir services/relay-cf install --frozen-lockfile --ignore-workspace
+
+      - name: Typecheck & test mobile-updates-worker
+        run: |
+          pnpm --filter @tidehand/mobile-updates-worker typecheck
+          pnpm --filter @tidehand/mobile-updates-worker test
+
+      - name: Typecheck & test push-cf
+        run: |
+          pnpm --dir services/push-cf typecheck
+          pnpm --dir services/push-cf test
+
+      - name: Typecheck & test relay-cf
+        run: |
+          pnpm --dir services/relay-cf typecheck
+          pnpm --dir services/relay-cf test
+
+  ci-summary:
+    name: ci-summary
+    needs: [detect, pr-hygiene, quality-gates, test-desktop, test-mobile, test-workers]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Evaluate required CI results
+        shell: bash
+        env:
+          R_DETECT: ${{ needs.detect.result }}
+          R_HYGIENE: ${{ needs.pr-hygiene.result }}
+          R_GATES: ${{ needs.quality-gates.result }}
+          R_DESKTOP: ${{ needs.test-desktop.result }}
+          R_MOBILE: ${{ needs.test-mobile.result }}
+          R_WORKERS: ${{ needs.test-workers.result }}
+        run: |
+          echo "detect=$R_DETECT pr-hygiene=$R_HYGIENE quality-gates=$R_GATES test-desktop=$R_DESKTOP test-mobile=$R_MOBILE test-workers=$R_WORKERS"
+          for res in "$R_DETECT" "$R_HYGIENE" "$R_GATES" "$R_DESKTOP" "$R_MOBILE" "$R_WORKERS"; do
+            if [ "$res" != "success" ] && [ "$res" != "skipped" ]; then
+              echo "::error::One or more CI jobs failed or were cancelled."
+              exit 1
+            fi
+          done
+          echo "All applicable CI gates passed."

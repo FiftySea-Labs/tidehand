@@ -713,11 +713,34 @@ export function buildFeedbackIssueUrl(
   const cleanTitle = options.title?.trim()
     ? `${prefixMap[options.category]}${options.title.trim().slice(0, 120)}`
     : `${prefixMap[options.category]}${options.errorRef ?? 'Issue report'}`;
-  const body = [
+  const summaryBody = [
     buildDiagnosticSummaryText(context, options),
     '',
     '> Tip: You can drag and drop the saved `TideHand-diag-*.zip` bundle into this GitHub Issue.',
-  ].join('\n');
-  const params = new URLSearchParams({ title: cleanTitle, body: body.slice(0, 6_000) });
+  ]
+    .join('\n')
+    .slice(0, 6_000);
+  const template = options.category === 'suggestion' ? 'feature_request.yml' : 'bug_report.yml';
+  const params = new URLSearchParams({
+    template,
+    title: cleanTitle,
+  });
+  if (template === 'feature_request.yml') {
+    params.set('problem', summaryBody);
+  } else {
+    const commitSuffix = context.gitCommit ? ` (${context.gitCommit.slice(0, 7)})` : '';
+    params.set(
+      'environment',
+      [
+        `- TideHand version or commit / 版本或提交: v${context.appVersion}${commitSuffix}`,
+        `- OS & architecture / 系统与芯片: ${process.platform} ${process.arch}`,
+        `- Install method / 安装方式: ${context.isPackaged ? 'Packaged app' : 'Source'}`,
+      ].join('\n'),
+    );
+    if (options.note?.trim()) {
+      params.set('description', redactText(options.note.trim(), { homeDir: context.homeDir }).slice(0, 1_500));
+    }
+    params.set('logs', summaryBody);
+  }
   return `${FEEDBACK_REPO_URL}?${params.toString()}`;
 }

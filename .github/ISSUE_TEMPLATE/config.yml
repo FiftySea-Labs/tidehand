@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: "Security Vulnerability / 安全漏洞私密上报"
+    url: https://github.com/FiftySea-Labs/tidehand/security/advisories/new
+    about: "Report security vulnerabilities privately. Do not open a public issue. / 请私下上报安全漏洞，勿公开发布。"
+  - name: "Questions & Discussions / 使用问答与想法讨论"
+    url: https://github.com/FiftySea-Labs/tidehand/discussions
+    about: "Ask usage questions or discuss early ideas with the community. / 使用咨询或早期想法交流请前往 Discussions。"

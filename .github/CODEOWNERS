@@ -1,0 +1,4 @@
+# Default repository maintainers for PR review assignment.
+# Ensure the team `@FiftySea-Labs/maintainers` exists in the FiftySea-Labs
+# organization with write access to this repository.
+* @FiftySea-Labs/maintainers

@@ -6,7 +6,7 @@ import { test } from 'node:test';
 test('desktop shell places drag strip first and sidebar toggle after workspace content', async () => {
   const appSource = await readFile(resolve('src/renderer/app/App.tsx'), 'utf8');
   const dragStripIndex = appSource.indexOf('class="window-drag-strip"');
-  const sidebarIndex = appSource.indexOf('<Sidebar ');
+  const sidebarIndex = appSource.search(/<Sidebar\b/);
   const workspaceContentIndex = appSource.indexOf('class="workspace-content"');
   const toggleIndex = appSource.indexOf('workspace-sidebar-toggle');
 

@@ -1,0 +1,47 @@
+name: "Bug Report (Desktop) / 桌面端缺陷报告"
+description: "Report a reproducible bug in TideHand Desktop / 报告桌面端可复现问题"
+title: "[Bug]: "
+labels: ["bug", "desktop"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please make sure this is **not** a security vulnerability — report security issues privately via [SECURITY.md](../../blob/main/SECURITY.md).
+        请确认这不是安全漏洞；安全问题请按 [SECURITY.zh.md](../../blob/main/SECURITY.zh.md) 私下报告。
+  - type: textarea
+    id: description
+    attributes:
+      label: "What happened / 问题描述"
+      description: "Describe the actual behavior vs. expected behavior. / 请说明实际表现与预期表现。"
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: "Environment / 运行环境"
+      value: |
+        - TideHand version or commit / 版本或提交:
+        - OS & architecture / 系统与芯片 (e.g. macOS 15 arm64):
+        - Install method / 安装方式 (DMG / Source):
+        - Model provider / 模型供应商 (if relevant):
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: "Steps to reproduce / 复现步骤"
+      placeholder: "1. ...\n2. ...\n3. ..."
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: "Diagnostic summary, logs & screenshots / 诊断摘要、日志与截图"
+      description: "Drag and drop a redacted `TideHand-diag-*.zip` or paste redacted logs. Never include API keys, tokens, or personal data. / 可拖入脱敏诊断包或粘贴脱敏日志，切勿包含密钥或隐私信息。"
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: "Privacy check / 隐私确认"
+      options:
+        - label: "I have redacted all API keys, OAuth tokens, and private personal data from the report. / 我已确认报告与附件中不包含密钥、令牌或个人隐私信息。"
+          required: true
