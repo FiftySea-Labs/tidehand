@@ -1,6 +1,7 @@
-import { builtinModules } from 'node:module';
 import { readFileSync, rmSync } from 'node:fs';
+import { builtinModules } from 'node:module';
 import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import solid from '@solidjs/vite-plugin';
 import { build } from 'vite';
 import { createViteBuildDefines, resolveBuildInfo } from './build-info.mjs';
@@ -111,7 +112,8 @@ export async function buildRenderer(mode = 'production') {
   });
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+const isDirectEntry = process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isDirectEntry) {
   const mode = process.argv.includes('--dev') ? 'development' : 'production';
   const mainOnly = process.argv.includes('--main-only');
   if (!mainOnly) {

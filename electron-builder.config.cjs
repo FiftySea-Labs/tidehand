@@ -103,6 +103,6 @@ module.exports = {
   linux: {
     category: 'Utility',
     icon: join(__dirname, 'build', 'icons', 'icon.png'),
-    target: [{ target: 'AppImage', arch: ['x64', 'arm64'] }],
+    target: [{ target: 'AppImage' }],
   },
 };

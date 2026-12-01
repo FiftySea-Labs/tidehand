@@ -107,7 +107,7 @@ jobs:
           cache-from: type=gha,scope=relay-docker
           cache-to: type=gha,mode=max,scope=relay-docker
 
-      - name: Boot container and verify /healthz & non-root UID
+      - name: Boot container and verify /v1/health & non-root UID
         run: |
           set -euo pipefail
           uid=$(docker run --rm --entrypoint id tidehand-relay:ci-test -u)
@@ -125,10 +125,10 @@ jobs:
           trap 'docker logs relay-smoke || true; docker rm -f relay-smoke >/dev/null 2>&1 || true' EXIT
 
           for attempt in $(seq 1 30); do
-            if curl -fsS http://127.0.0.1:18787/healthz > /tmp/healthz.json 2>/dev/null; then
-              cat /tmp/healthz.json
+            if curl -fsS http://127.0.0.1:18787/v1/health > /tmp/health.json 2>/dev/null; then
+              cat /tmp/health.json
               echo ""
-              jq -e '.ok == true and .service == "tidehand-remote-relay" and .e2eeRequired == true' /tmp/healthz.json >/dev/null
+              jq -e '.ok == true and .product == "TideHand-Relay"' /tmp/health.json >/dev/null
               echo "Health check verified on attempt $attempt"
               exit 0
             fi

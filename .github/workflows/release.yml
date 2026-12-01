@@ -89,6 +89,7 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - run: npm --prefix apps/mobile ci
       - run: pnpm run typecheck && pnpm run check:theme && pnpm run check:assets && pnpm test
       - name: Build & sign macOS (${{ matrix.arch }})
         env:
