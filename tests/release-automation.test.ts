@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
+import { decodeAppleApiKeyPem, materializeAppleApiKey } from '../scripts/materialize-apple-api-key.mjs';
 import { packageUnsignedIosIpa } from '../scripts/package-unsigned-ios-ipa.mjs';
 import {
   computeNextVersion,
@@ -198,12 +199,17 @@ test('release workflows enforce human-triggered policy, valid syntax, English he
     assert.match(workersDeploy, new RegExp(`- ${service}`), `deploy-remote-workers.yml must include ${service}`);
   }
 
-  // Desktop release enables automatic release notes, SHA256SUMS, concurrency lock, and manual tag_name.
+  // Desktop release enables automatic release notes, SHA256SUMS, concurrency lock, manual tag_name,
+  // .p8 key file materialization, Team ID verification, and runner-temp key cleanup.
   const desktopRelease = readWf('release.yml');
   assert.match(desktopRelease, /generate_release_notes:\s*true/);
   assert.match(desktopRelease, /SHA256SUMS\.txt/);
   assert.match(desktopRelease, /concurrency:/);
   assert.match(desktopRelease, /tag_name:/);
+  assert.match(desktopRelease, /materialize-apple-api-key\.mjs/);
+  assert.match(desktopRelease, /APPLE_API_KEY:\s*\$\{\{\s*env\.APPLE_API_KEY_PATH\s*\}\}/);
+  assert.match(desktopRelease, /rm -f "\$RUNNER_TEMP\/AuthKey\.p8"/);
+  assert.doesNotMatch(desktopRelease, /APPLE_API_KEY:\s*\$\{\{\s*secrets\.APPLE_API_KEY\s*\}\}/);
 
   // Mobile, OTA, and Relay all upload to GitHub Release with `make_latest: false`.
   for (const name of ['release-mobile.yml', 'mobile-ota.yml', 'publish-relay-docker.yml']) {
@@ -216,4 +222,81 @@ test('release workflows enforce human-triggered policy, valid syntax, English he
   const mobileRelease = readWf('release-mobile.yml');
   assert.match(mobileRelease, /package-unsigned-ios-ipa\.mjs/);
   assert.match(mobileRelease, /unsigned\.ipa/);
+});
+
+test('materializeAppleApiKey decodes raw PEM and base64 secrets to a 0600 file and validates completeness', () => {
+  const samplePem = [
+    '-----BEGIN PRIVATE KEY-----',
+    'MIGTAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBHkwdwIBAQQgAAAAAAAAAAAAAAAA',
+    'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==',
+    '-----END PRIVATE KEY-----',
+  ].join('\n');
+  const sampleBase64 = Buffer.from(samplePem, 'utf8').toString('base64');
+
+  assert.equal(decodeAppleApiKeyPem(samplePem), `${samplePem}\n`);
+  assert.equal(decodeAppleApiKeyPem(sampleBase64), `${samplePem}\n`);
+  assert.equal(decodeAppleApiKeyPem(`${sampleBase64.slice(0, 20)}\n${sampleBase64.slice(20)}`), `${samplePem}\n`);
+  assert.throws(() => decodeAppleApiKeyPem('not-a-valid-key'), /neither a valid PEM/);
+  assert.throws(
+    () => decodeAppleApiKeyPem(Buffer.from('hello world').toString('base64')),
+    /does not contain a valid PEM/,
+  );
+
+  const sandbox = mkdtempSync(join(tmpdir(), 'tidehand-apple-api-key-'));
+  try {
+    const outPath = join(sandbox, 'AuthKey.p8');
+    const githubEnv = join(sandbox, 'github.env');
+
+    // Skips cleanly when signing cert or notarization secrets are absent.
+    const noCert = materializeAppleApiKey({
+      outPath,
+      githubEnvPath: githubEnv,
+      env: {
+        MAC_CSC_LINK: '',
+        APPLE_API_KEY_CONTENT: samplePem,
+        APPLE_API_KEY_ID: 'ABC1234567',
+        APPLE_API_ISSUER: 'uuid',
+      },
+    });
+    assert.equal(noCert.materialized, false);
+    assert.equal(existsSync(outPath), false);
+
+    const noNotary = materializeAppleApiKey({
+      outPath,
+      githubEnvPath: githubEnv,
+      env: { MAC_CSC_LINK: 'cert-b64' },
+    });
+    assert.equal(noNotary.materialized, false);
+
+    // Rejects partially configured notarization secrets.
+    assert.throws(
+      () =>
+        materializeAppleApiKey({
+          outPath,
+          githubEnvPath: githubEnv,
+          env: { MAC_CSC_LINK: 'cert-b64', APPLE_API_KEY_CONTENT: sampleBase64, APPLE_API_KEY_ID: 'ABC1234567' },
+        }),
+      /Incomplete Apple notarization secrets.*APPLE_API_ISSUER/,
+    );
+
+    // Materializes base64 secret with 0600 permissions and exports APPLE_API_KEY_PATH.
+    const ok = materializeAppleApiKey({
+      outPath,
+      githubEnvPath: githubEnv,
+      env: {
+        MAC_CSC_LINK: 'cert-b64',
+        APPLE_API_KEY_CONTENT: sampleBase64,
+        APPLE_API_KEY_ID: 'ABC1234567',
+        APPLE_API_ISSUER: '00000000-0000-0000-0000-000000000000',
+      },
+    });
+    assert.equal(ok.materialized, true);
+    assert.equal(readFileSync(outPath, 'utf8'), `${samplePem}\n`);
+    if (process.platform !== 'win32') {
+      assert.equal(statSync(outPath).mode & 0o777, 0o600);
+    }
+    assert.equal(readFileSync(githubEnv, 'utf8'), `APPLE_API_KEY_PATH=${outPath}\n`);
+  } finally {
+    rmSync(sandbox, { recursive: true, force: true });
+  }
 });

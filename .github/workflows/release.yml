@@ -91,14 +91,21 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: npm --prefix apps/mobile ci
       - run: pnpm run typecheck && pnpm run check:theme && pnpm run check:assets && pnpm test
+      - name: Prepare Apple notarization API key (.p8)
+        env:
+          MAC_CSC_LINK: ${{ secrets.MAC_CSC_LINK }}
+          APPLE_API_KEY_CONTENT: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+        run: node scripts/materialize-apple-api-key.mjs --out "$RUNNER_TEMP/AuthKey.p8" --github-env "$GITHUB_ENV"
       - name: Build & sign macOS (${{ matrix.arch }})
         env:
           CSC_LINK: ${{ secrets.MAC_CSC_LINK }}
           CSC_KEY_PASSWORD: ${{ secrets.MAC_CSC_KEY_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
-          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
-          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY: ${{ env.APPLE_API_KEY_PATH }}
+          APPLE_API_KEY_ID: ${{ env.APPLE_API_KEY_PATH != '' && secrets.APPLE_API_KEY_ID || '' }}
+          APPLE_API_ISSUER: ${{ env.APPLE_API_KEY_PATH != '' && secrets.APPLE_API_ISSUER || '' }}
           TIDEHAND_REQUIRE_SIGNED: ${{ secrets.MAC_CSC_LINK != '' && '1' || '0' }}
         run: |
           pnpm run build:desktop
@@ -106,9 +113,9 @@ jobs:
       - name: Notarize & staple macOS DMG (${{ matrix.arch }})
         env:
           MAC_CSC_LINK: ${{ secrets.MAC_CSC_LINK }}
-          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
-          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
-          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY: ${{ env.APPLE_API_KEY_PATH }}
+          APPLE_API_KEY_ID: ${{ env.APPLE_API_KEY_PATH != '' && secrets.APPLE_API_KEY_ID || '' }}
+          APPLE_API_ISSUER: ${{ env.APPLE_API_KEY_PATH != '' && secrets.APPLE_API_ISSUER || '' }}
         run: |
           if [ -n "$MAC_CSC_LINK" ] && [ -n "$APPLE_API_KEY" ]; then
             node scripts/notarize-mac-dmg.mjs --dist-dir dist
@@ -117,9 +124,13 @@ jobs:
           fi
       - name: Verify macOS code signature & notarization (Gate F)
         env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           TIDEHAND_REQUIRE_SIGNED: ${{ secrets.MAC_CSC_LINK != '' && '1' || '0' }}
-          TIDEHAND_REQUIRE_NOTARIZED: ${{ (secrets.MAC_CSC_LINK != '' && secrets.APPLE_API_KEY != '') && '1' || '0' }}
+          TIDEHAND_REQUIRE_NOTARIZED: ${{ (secrets.MAC_CSC_LINK != '' && env.APPLE_API_KEY_PATH != '') && '1' || '0' }}
         run: node scripts/verify-mac-release.mjs --dist-dir dist
+      - name: Cleanup Apple notarization API key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/AuthKey.p8"
       - name: Verify macOS update artifacts (Gate F)
         env:
           RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
