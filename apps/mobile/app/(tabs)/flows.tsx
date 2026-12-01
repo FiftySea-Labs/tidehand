@@ -34,14 +34,14 @@ import {
   canTriggerScheduleTrial,
   formatRemoteErrorMessage,
 } from '../../src/features/security/aclPermissions';
-import { translateMobile, type MobileLanguage } from '../../src/i18n';
+import { tMobile, translateMobile, type MobileLanguage } from '../../src/i18n';
 import { useFlowStore, useHostSessionStore, useRosterStore } from '../../src/stores/remoteStores';
 import { useMobileTheme } from '../../src/theme/ThemeProvider';
 
 function formatNextAt(ts: number | undefined, language: 'en' | 'zh-CN'): string | null {
   if (!ts || !Number.isFinite(ts)) return null;
   try {
-    return new Date(ts).toLocaleString(language === 'zh-CN' ? 'zh-CN' : 'en-US', {
+    return new Date(ts).toLocaleString(tMobile(language, 'mobile.flows.enUs'), {
       month: 'short',
       day: 'numeric',
       hour: '2-digit',
@@ -145,12 +145,12 @@ const FlowListRow = React.memo(function FlowListRow(props: {
               fontWeight: '600',
             }}
           >
-            {language === 'zh-CN' ? '运行' : 'Run'}
+            {tMobile(language, 'mobile.flows.run')}
           </Text>
         </Pressable>
       ) : (
         <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '500' }}>
-          {language === 'zh-CN' ? '仅查看' : 'View only'}
+          {tMobile(language, 'mobile.flows.viewOnly')}
         </Text>
       )}
     </Pressable>
@@ -231,7 +231,7 @@ const ScheduleListRow = React.memo(function ScheduleListRow(props: {
             style={[styles.trialBtn, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]}
           >
             <Text style={{ color: theme.colors.textSecondary, fontSize: 11.5, fontWeight: '600' }}>
-              {language === 'zh-CN' ? '编辑' : 'Edit'}
+              {tMobile(language, 'common.action.edit')}
             </Text>
           </Pressable>
         ) : null}
@@ -569,7 +569,7 @@ export default function FlowsTab() {
           >
             <Reicon name="check" color={theme.colors.successFg} size={15} boxSize={18} />
             <Text style={{ color: theme.colors.successFg, fontSize: 13, fontWeight: '600', flex: 1 }}>
-              {language === 'zh-CN' ? `运行记录（${lastStarted.runId}）` : `Run (${lastStarted.runId})`}
+              {tMobile(language, 'mobile.flows.run2', { runId: lastStarted.runId })}
             </Text>
           </Pressable>
         ) : null}
@@ -619,7 +619,7 @@ export default function FlowsTab() {
             <Pressable
               onPress={() => setShowGlobalSearch(true)}
               hitSlop={6}
-              accessibilityLabel={language === 'zh-CN' ? '全局搜索' : 'Global search'}
+              accessibilityLabel={tMobile(language, 'mobile.bots.globalSearch')}
               testID="flows.headerSearchButton"
               style={({ pressed }) => [
                 styles.iconActionBtn,
@@ -648,12 +648,8 @@ export default function FlowsTab() {
               hitSlop={6}
               accessibilityLabel={
                 segment === 'flows'
-                  ? language === 'zh-CN'
-                    ? '新建流程'
-                    : 'New Flow'
-                  : language === 'zh-CN'
-                    ? '新建定时'
-                    : 'New schedule'
+                  ? tMobile(language, 'mobile.flows.newFlow')
+                  : tMobile(language, 'mobile.flows.newSchedule')
               }
               testID="flows.headerCreateButton"
               style={({ pressed }) => [

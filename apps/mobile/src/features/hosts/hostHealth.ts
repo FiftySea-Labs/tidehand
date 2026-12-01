@@ -1,4 +1,4 @@
-import type { MobileLanguage } from '../../i18n';
+import { tMobile, type MobileLanguage } from '../../i18n';
 import { formatRemoteHostBuild } from '../diagnostics/buildInfo';
 
 export interface HostHealthSummaryLike {
@@ -24,18 +24,16 @@ export function formatHostHealthSummary(
   const buildLabel = formatRemoteHostBuild(summary);
   if (buildLabel) parts.push(buildLabel);
   if (summary.activeRunCount > 0) {
-    parts.push(language === 'zh-CN' ? `${summary.activeRunCount} 个运行中` : `${summary.activeRunCount} running`);
+    parts.push(tMobile(language, 'mobile.pair.running', { activeRunCount: summary.activeRunCount }));
   }
   if (typeof summary.onlineDeviceCount === 'number' && summary.onlineDeviceCount > 0) {
-    parts.push(
-      language === 'zh-CN' ? `${summary.onlineDeviceCount} 台在线设备` : `${summary.onlineDeviceCount} connected`,
-    );
+    parts.push(tMobile(language, 'mobile.pair.connected', { onlineDeviceCount: summary.onlineDeviceCount }));
   }
   if (typeof summary.uptimeSec === 'number' && summary.uptimeSec >= 60) {
     const hours = Math.floor(summary.uptimeSec / 3600);
     const mins = Math.floor((summary.uptimeSec % 3600) / 60);
     const up = hours > 0 ? `${hours}h ${mins}m` : `${mins}m`;
-    parts.push(language === 'zh-CN' ? `已运行 ${up}` : `up ${up}`);
+    parts.push(tMobile(language, 'mobile.pair.up', { up }));
   }
   return parts.length > 0 ? parts.join(' · ') : null;
 }

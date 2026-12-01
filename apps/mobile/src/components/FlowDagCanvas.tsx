@@ -14,7 +14,7 @@ import {
   type FlowStepKindShared,
 } from '@tidehand/remote-protocol';
 import type { MobileFlowStepSummary, MobileFlowSummary } from '../features/flows/flowStore';
-import type { MobileLanguage } from '../i18n';
+import { tMobile, type MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { Reicon, type ReiconName } from './Reicon';
 
@@ -74,20 +74,19 @@ function kindIcon(kind: FlowStepKindShared | undefined): ReiconName {
 }
 
 function kindLabel(kind: FlowStepKindShared | undefined, lang: MobileLanguage): string {
-  const zh = lang === 'zh-CN';
   switch (kind) {
     case 'object_call':
       return 'BOT';
     case 'flow_call':
-      return zh ? '子流程' : 'Sub-Flow';
+      return tMobile(lang, 'mobile.flows.subFlow');
     case 'tool':
-      return zh ? '工具' : 'Tool';
+      return tMobile(lang, 'mobile.flows.tool');
     case 'condition':
-      return zh ? '条件' : 'Check';
+      return tMobile(lang, 'mobile.flows.check');
     case 'approval':
-      return zh ? '审批' : 'Approval';
+      return tMobile(lang, 'mobile.flows.approval');
     default:
-      return zh ? '步骤' : 'Step';
+      return tMobile(lang, 'mobile.flows.step2');
   }
 }
 
@@ -96,23 +95,22 @@ function statusMeta(
   lang: MobileLanguage,
 ): { label: string; tone: 'neutral' | 'accent' | 'success' | 'warning' | 'danger' } | null {
   if (!state) return null;
-  const zh = lang === 'zh-CN';
   const iter = state.iteration && state.iteration > 1 ? ` · ×${state.iteration}` : '';
   switch (state.status) {
     case 'running':
-      return { label: `${zh ? '运行中' : 'Running'}${iter}`, tone: 'accent' };
+      return { label: `${tMobile(lang, 'domain.status.running')}${iter}`, tone: 'accent' };
     case 'waiting_approval':
-      return { label: zh ? '待审批' : 'Approval', tone: 'warning' };
+      return { label: tMobile(lang, 'mobile.flows.approval2'), tone: 'warning' };
     case 'cached':
-      return { label: zh ? '已缓存' : 'Cached', tone: 'success' };
+      return { label: tMobile(lang, 'mobile.flows.cached'), tone: 'success' };
     case 'succeeded':
-      return { label: `${zh ? '完成' : 'Done'}${iter}`, tone: 'success' };
+      return { label: `${tMobile(lang, 'common.action.done')}${iter}`, tone: 'success' };
     case 'failed':
-      return { label: zh ? '失败' : 'Failed', tone: 'danger' };
+      return { label: tMobile(lang, 'domain.status.failed'), tone: 'danger' };
     case 'skipped':
-      return { label: zh ? '已跳过' : 'Skipped', tone: 'neutral' };
+      return { label: tMobile(lang, 'domain.status.skipped'), tone: 'neutral' };
     default:
-      return { label: zh ? '等待' : 'Pending', tone: 'neutral' };
+      return { label: tMobile(lang, 'mobile.flows.pending'), tone: 'neutral' };
   }
 }
 
@@ -136,7 +134,6 @@ export const FlowDagCanvas = React.memo(function FlowDagCanvas(props: {
   onExport?: () => void;
 }) {
   const { theme } = useMobileTheme();
-  const zh = props.language === 'zh-CN';
   const [viewportSize, setViewportSize] = useState({ width: 340, height: 380 });
   const [camera, setCamera] = useState({ x: 16, y: 16, scale: 0.72 });
   const cameraRef = useRef(camera);
@@ -352,23 +349,13 @@ export const FlowDagCanvas = React.memo(function FlowDagCanvas(props: {
             .map(({ edge, isLoop, geom }) => {
               const label = isLoop
                 ? edge.branch === 'yes'
-                  ? zh
-                    ? '是 · 循环'
-                    : 'Yes · Loop'
+                  ? tMobile(props.language, 'mobile.flows.yesLoop')
                   : edge.branch === 'no'
-                    ? zh
-                      ? '否 · 循环'
-                      : 'No · Loop'
-                    : zh
-                      ? '循环'
-                      : 'Loop'
+                    ? tMobile(props.language, 'mobile.flows.noLoop')
+                    : tMobile(props.language, 'mobile.flows.loop')
                 : edge.branch === 'yes'
-                  ? zh
-                    ? '是'
-                    : 'Yes'
-                  : zh
-                    ? '否'
-                    : 'No';
+                  ? tMobile(props.language, 'common.state.yes')
+                  : tMobile(props.language, 'common.state.no');
               const fg =
                 edge.branch === 'yes'
                   ? theme.colors.successFg
@@ -486,7 +473,7 @@ export const FlowDagCanvas = React.memo(function FlowDagCanvas(props: {
                 </View>
 
                 <Text style={{ color: theme.colors.muted, fontSize: 12, lineHeight: 17 }} numberOfLines={2}>
-                  {previewText || (zh ? '点击配置步骤说明' : 'Tap to configure step')}
+                  {previewText || tMobile(props.language, 'mobile.flows.tapToConfigureStep')}
                 </Text>
 
                 <View style={styles.nodeMetaRow}>
@@ -498,7 +485,7 @@ export const FlowDagCanvas = React.memo(function FlowDagCanvas(props: {
                   {step.answerSpec ? (
                     <View style={[styles.metaChip, { backgroundColor: theme.colors.quiet }]}>
                       <Text style={{ color: theme.colors.muted, fontSize: 10.5, fontWeight: '500' }}>
-                        {zh ? '强类型' : 'Typed'}
+                        {tMobile(props.language, 'mobile.flows.typed')}
                       </Text>
                     </View>
                   ) : null}
@@ -534,14 +521,16 @@ export const FlowDagCanvas = React.memo(function FlowDagCanvas(props: {
               style={[styles.toolBtn, { backgroundColor: theme.colors.action }]}
             >
               <Text style={{ color: theme.colors.onAction, fontSize: 12, fontWeight: '600' }}>
-                {zh ? '+ 节点' : '+ Step'}
+                {tMobile(props.language, 'mobile.flows.step3')}
               </Text>
             </Pressable>
           ) : null}
 
           {props.canEdit && props.onTidy ? (
             <Pressable disabled={props.busy} onPress={props.onTidy} style={styles.toolBtn}>
-              <Text style={{ color: theme.colors.text, fontSize: 12, fontWeight: '500' }}>{zh ? '整理' : 'Tidy'}</Text>
+              <Text style={{ color: theme.colors.text, fontSize: 12, fontWeight: '500' }}>
+                {tMobile(props.language, 'mobile.flows.tidy')}
+              </Text>
             </Pressable>
           ) : null}
 
@@ -555,7 +544,9 @@ export const FlowDagCanvas = React.memo(function FlowDagCanvas(props: {
             <Text style={{ color: theme.colors.text, fontSize: 13, fontWeight: '600' }}>+</Text>
           </Pressable>
           <Pressable onPress={() => fitToView()} style={styles.toolBtn}>
-            <Text style={{ color: theme.colors.text, fontSize: 12, fontWeight: '500' }}>{zh ? '适配' : 'Fit'}</Text>
+            <Text style={{ color: theme.colors.text, fontSize: 12, fontWeight: '500' }}>
+              {tMobile(props.language, 'mobile.flows.fit')}
+            </Text>
           </Pressable>
 
           {props.canEdit && props.onTogglePaused ? (
@@ -567,7 +558,9 @@ export const FlowDagCanvas = React.memo(function FlowDagCanvas(props: {
                   fontWeight: '500',
                 }}
               >
-                {props.flow.paused ? (zh ? '恢复' : 'Resume') : zh ? '暂停' : 'Pause'}
+                {props.flow.paused
+                  ? tMobile(props.language, 'mobile.flows.resume')
+                  : tMobile(props.language, 'common.action.pause')}
               </Text>
             </Pressable>
           ) : null}
@@ -575,7 +568,7 @@ export const FlowDagCanvas = React.memo(function FlowDagCanvas(props: {
           {props.canEdit && props.onExport ? (
             <Pressable disabled={props.busy} onPress={props.onExport} style={styles.toolBtn}>
               <Text style={{ color: theme.colors.text, fontSize: 12, fontWeight: '500' }}>
-                {zh ? '导出' : 'Export'}
+                {tMobile(props.language, 'common.action.export')}
               </Text>
             </Pressable>
           ) : null}

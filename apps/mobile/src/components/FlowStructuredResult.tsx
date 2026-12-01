@@ -8,7 +8,7 @@ import type {
   MobileScheduleSummary,
 } from '../features/flows/flowStore';
 import type { MobileTurnChangeSetSummary } from '../features/files/diffAndFilesStore';
-import type { MobileLanguage } from '../i18n';
+import { tMobile, type MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { Reicon } from './Reicon';
 import { HighlightedCodeText, RichMessageContent } from './RichMessageContent';
@@ -48,8 +48,8 @@ export function FlowStructuredResultView(props: {
         <View style={[styles.toggleGroup, { backgroundColor: theme.colors.quiet }]}>
           {(
             [
-              ['structured', parsed.kind === 'table' ? (props.language === 'zh-CN' ? '表格视图' : 'Table') : 'JSON'],
-              ['raw', props.language === 'zh-CN' ? '原始输出' : 'Raw'],
+              ['structured', parsed.kind === 'table' ? tMobile(props.language, 'mobile.flows.table') : 'JSON'],
+              ['raw', tMobile(props.language, 'mobile.flows.raw')],
             ] as const
           ).map(([mode, label]) => {
             const active = viewMode === mode;
@@ -186,7 +186,7 @@ export function FlowDefinitionModal(props: {
         >
           <View style={[styles.sheetHead, { borderBottomColor: theme.colors.border }]}>
             <Text style={{ color: theme.colors.text, fontSize: 16, fontWeight: '700', flex: 1 }} numberOfLines={1}>
-              {props.language === 'zh-CN' ? '流程定义与版本' : 'Flow definition & versions'}
+              {tMobile(props.language, 'mobile.flows.flowDefinitionVersions')}
             </Text>
             <Pressable onPress={props.onClose} hitSlop={8}>
               <Reicon name="x" color={theme.colors.muted} size={17} />
@@ -197,7 +197,7 @@ export function FlowDefinitionModal(props: {
             {versionChoices.length > 1 ? (
               <View style={{ gap: 8 }}>
                 <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-                  {props.language === 'zh-CN' ? '版本快照' : 'Version snapshots'}
+                  {tMobile(props.language, 'mobile.flows.versionSnapshots')}
                 </Text>
                 <View style={styles.chipRow}>
                   {versionChoices.map((ver) => {
@@ -222,7 +222,7 @@ export function FlowDefinitionModal(props: {
                           }}
                         >
                           v{ver}
-                          {ver === maxVersion ? (props.language === 'zh-CN' ? '（当前）' : ' (latest)') : ''}
+                          {ver === maxVersion ? tMobile(props.language, 'mobile.flows.latest') : ''}
                         </Text>
                       </Pressable>
                     );
@@ -233,14 +233,14 @@ export function FlowDefinitionModal(props: {
 
             {loadingVersion ? (
               <Text style={{ color: theme.colors.muted, fontSize: 13 }}>
-                {props.language === 'zh-CN' ? '正在加载版本快照…' : 'Loading version snapshot…'}
+                {tMobile(props.language, 'mobile.flows.loadingVersionSnapshot')}
               </Text>
             ) : activeView ? (
               <>
                 {activeView.goal ? (
                   <View style={{ gap: 4 }}>
                     <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-                      {props.language === 'zh-CN' ? '目标' : 'Goal'}
+                      {tMobile(props.language, 'mobile.flows.goal2')}
                     </Text>
                     <Text style={{ color: theme.colors.text, fontSize: 14, lineHeight: 20 }}>{activeView.goal}</Text>
                   </View>
@@ -248,7 +248,7 @@ export function FlowDefinitionModal(props: {
 
                 <View style={{ gap: 6 }}>
                   <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-                    {props.language === 'zh-CN' ? '输出格式' : 'Output format'}
+                    {tMobile(props.language, 'mobile.flows.outputFormat')}
                   </Text>
                   <Text style={{ color: theme.colors.textSecondary, fontSize: 13.5 }}>
                     {(activeView.outputMode ?? 'markdown').toUpperCase()}
@@ -259,9 +259,7 @@ export function FlowDefinitionModal(props: {
                 {activeView.steps && activeView.steps.length > 0 ? (
                   <View style={{ gap: 8 }}>
                     <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-                      {props.language === 'zh-CN'
-                        ? `执行步骤（${activeView.steps.length}）`
-                        : `Steps (${activeView.steps.length})`}
+                      {tMobile(props.language, 'mobile.flows.steps2', { count: activeView.steps.length })}
                     </Text>
                     {activeView.steps.map((step, idx) => (
                       <View
@@ -285,7 +283,7 @@ export function FlowDefinitionModal(props: {
                 {props.turnChanges.length > 0 ? (
                   <View style={{ gap: 8 }}>
                     <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-                      {props.language === 'zh-CN' ? '工作区改动记录' : 'Workspace changes'}
+                      {tMobile(props.language, 'mobile.flows.workspaceChanges')}
                     </Text>
                     {props.turnChanges.slice(0, 5).map((cs) => (
                       <TurnChangesCard
@@ -373,15 +371,15 @@ export function ScheduleOccurrencesModal(props: {
 
           <ScrollView contentContainerStyle={{ padding: 16, gap: 10 }} style={{ maxHeight: 420 }}>
             <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-              {props.language === 'zh-CN' ? '近期触发记录' : 'Recent trigger history'}
+              {tMobile(props.language, 'mobile.flows.recentTriggerHistory')}
             </Text>
             {loading ? (
               <Text style={{ color: theme.colors.muted, fontSize: 13.5, paddingVertical: 16 }}>
-                {props.language === 'zh-CN' ? '正在加载触发记录…' : 'Loading occurrences…'}
+                {tMobile(props.language, 'mobile.flows.loadingOccurrences')}
               </Text>
             ) : items.length === 0 ? (
               <Text style={{ color: theme.colors.muted, fontSize: 13.5, paddingVertical: 16 }}>
-                {props.language === 'zh-CN' ? '暂无触发记录' : 'No trigger records yet'}
+                {tMobile(props.language, 'mobile.flows.noTriggerRecordsYet')}
               </Text>
             ) : (
               items.map((occ) => (
