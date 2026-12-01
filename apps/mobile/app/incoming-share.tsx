@@ -70,7 +70,7 @@ export default function IncomingShareScreen() {
           <Reicon name="x" color={theme.colors.text} size={18} />
         </Pressable>
         <Text style={{ color: theme.colors.text, fontSize: 16, fontWeight: '600' }}>
-          {language === 'zh-CN' ? '分享到 BOT' : 'Share to BOT'}
+          {language === 'zh-CN' ? '分享到助手' : 'Share to BOT'}
         </Text>
         <View style={{ width: 24 }} />
       </View>
@@ -112,7 +112,7 @@ export default function IncomingShareScreen() {
           <TextInput
             value={query}
             onChangeText={setQuery}
-            placeholder={language === 'zh-CN' ? '搜索目标 BOT…' : 'Search BOT…'}
+            placeholder={language === 'zh-CN' ? '搜索目标助手…' : 'Search BOT…'}
             placeholderTextColor={theme.colors.muted}
             style={[
               styles.searchInput,
@@ -126,7 +126,7 @@ export default function IncomingShareScreen() {
 
           <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
             {activeHost
-              ? `${activeHost.hostName} · ${language === 'zh-CN' ? '选择接收 BOT' : 'Choose destination BOT'}`
+              ? `${activeHost.hostName} · ${language === 'zh-CN' ? '选择接收助手' : 'Choose destination BOT'}`
               : language === 'zh-CN'
                 ? '请先配对并连接 Mac'
                 : 'Pair and connect a Mac first'}
@@ -135,7 +135,7 @@ export default function IncomingShareScreen() {
           <View style={[styles.listCard, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
             {filteredBots.length === 0 ? (
               <Text style={{ color: theme.colors.muted, fontSize: 13.5, padding: 16 }}>
-                {language === 'zh-CN' ? '没有可发送消息的 BOT。' : 'No writable BOTs available.'}
+                {language === 'zh-CN' ? '没有可发送消息的助手。' : 'No writable BOTs available.'}
               </Text>
             ) : (
               filteredBots.map((bot, idx) => (

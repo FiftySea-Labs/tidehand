@@ -484,9 +484,43 @@ export function resolveRunAccess(
     const sessionId = run.request.target.sessionId;
     if (typeof sessionId === 'string' && sessionId) {
       const session = store.get<
-        Item & { botId?: string; ownerPrincipalId?: string; visibility?: 'private' | 'shared' }
+        Item & { botId?: string; purpose?: string; ownerPrincipalId?: string; visibility?: 'private' | 'shared' }
       >('bot_sessions', sessionId);
       if (session && session.botId === botId) {
+        // Delegated object_call runs execute inside a shared system `purpose: 'call'` session whose
+        // ownerPrincipalId defaults to 'owner'; authorize by caller principal + target BOT + parent session.
+        if (run.request.trigger === 'object_call' && session.purpose === 'call') {
+          if (originPrincipal !== policy.id) {
+            return { readable: false, writable: false, ownerPrincipalId: originPrincipal };
+          }
+          let parentReadable = true;
+          let parentWritable = true;
+          const callerRef = run.request.origin?.caller as { kind?: unknown; id?: unknown } | undefined;
+          const parentSessionId =
+            typeof run.request.origin?.parentSessionId === 'string' && run.request.origin.parentSessionId.trim()
+              ? run.request.origin.parentSessionId.trim()
+              : undefined;
+          if (parentSessionId && callerRef?.kind === 'bot' && typeof callerRef.id === 'string' && callerRef.id) {
+            const parentBotMode = getBotGrantMode(policy, callerRef.id);
+            const parentSession = store.get<
+              Item & { botId?: string; ownerPrincipalId?: string; visibility?: 'private' | 'shared' }
+            >('bot_sessions', parentSessionId);
+            if (!parentSession || parentSession.botId !== callerRef.id) {
+              parentReadable = false;
+              parentWritable = false;
+            } else {
+              parentReadable = canAccessSession(policy, parentBotMode, parentSession);
+              parentWritable = canWriteSession(policy, parentBotMode, parentSession);
+            }
+          }
+          const readable = isBotReadable(botMode) && parentReadable;
+          const writable = readable && isBotWritable(botMode) && parentWritable;
+          return {
+            readable,
+            writable,
+            ownerPrincipalId: originPrincipal,
+          };
+        }
         const readable = canAccessSession(policy, botMode, session);
         const writable = canWriteSession(policy, botMode, session);
         return {
@@ -1357,10 +1391,9 @@ export function createRemoteAclEnforcer(params: {
         const taskId =
           typeof input.taskId === 'string' ? input.taskId.trim() : typeof input.id === 'string' ? input.id.trim() : '';
         const task = taskId
-          ? params.store.get<Item & { parentBotId?: string; parentSessionId?: string; childRunId?: string }>(
-              'async_bot_tasks',
-              taskId,
-            )
+          ? params.store.get<
+              Item & { parentBotId?: string; parentSessionId?: string; parentRunId?: string; childRunId?: string }
+            >('async_bot_tasks', taskId)
           : undefined;
         if (!task || typeof task.parentBotId !== 'string') {
           return { allowed: false, code: 'RUN_NOT_FOUND' };
@@ -1368,9 +1401,18 @@ export function createRemoteAclEnforcer(params: {
         const mode = getBotGrantMode(policy, task.parentBotId);
         if (!isBotReadable(mode)) return { allowed: false, code: 'RUN_NOT_FOUND' };
         if (!isBotWritable(mode)) return { allowed: false, code: 'ACL_FORBIDDEN' };
+        let verifiedOwnership = false;
         if (typeof task.parentSessionId === 'string' && task.parentSessionId.trim()) {
           const sessCheck = checkSessionAccess(policy, task.parentBotId, task.parentSessionId.trim(), true);
           if (!sessCheck.allowed) return sessCheck;
+          verifiedOwnership = true;
+        } else if (typeof task.parentRunId === 'string' && task.parentRunId.trim()) {
+          const parentRun = params.store.get<Run>('runs', task.parentRunId.trim());
+          if (!parentRun) return { allowed: false, code: 'RUN_NOT_FOUND' };
+          const parentAccess = resolveRunAccess(params.store, policy, parentRun);
+          if (!parentAccess.readable) return { allowed: false, code: 'RUN_NOT_FOUND' };
+          if (!parentAccess.writable) return { allowed: false, code: 'ACL_FORBIDDEN' };
+          verifiedOwnership = true;
         }
         if (typeof task.childRunId === 'string' && task.childRunId) {
           const childRun = params.store.get<Run>('runs', task.childRunId);
@@ -1378,7 +1420,11 @@ export function createRemoteAclEnforcer(params: {
             const runAccess = resolveRunAccess(params.store, policy, childRun);
             if (!runAccess.readable) return { allowed: false, code: 'RUN_NOT_FOUND' };
             if (!runAccess.writable) return { allowed: false, code: 'ACL_FORBIDDEN' };
+            verifiedOwnership = true;
           }
+        }
+        if (!verifiedOwnership) {
+          return { allowed: false, code: 'RUN_NOT_FOUND' };
         }
         return { allowed: true };
       }
@@ -2274,7 +2320,12 @@ export function createRemoteAclEnforcer(params: {
     if (action === 'botTasks.list' && Array.isArray(value)) {
       return value.filter((item) => {
         if (!item || typeof item !== 'object') return false;
-        const row = item as { parentBotId?: string; parentSessionId?: string };
+        const row = item as {
+          parentBotId?: string;
+          parentSessionId?: string;
+          parentRunId?: string;
+          childRunId?: string;
+        };
         if (!row.parentBotId) return false;
         const mode = getBotGrantMode(policy, row.parentBotId);
         if (!isBotReadable(mode)) return false;
@@ -2285,7 +2336,16 @@ export function createRemoteAclEnforcer(params: {
           );
           return Boolean(sess && canAccessSession(policy, mode, sess));
         }
-        return true;
+        // Fail-closed when parentSessionId is absent: verify ownership via parentRunId or childRunId.
+        if (row.parentRunId) {
+          const parentRun = params.store.get<Run>('runs', row.parentRunId);
+          if (parentRun) return resolveRunAccess(params.store, policy, parentRun).readable;
+        }
+        if (row.childRunId) {
+          const childRun = params.store.get<Run>('runs', row.childRunId);
+          if (childRun) return resolveRunAccess(params.store, policy, childRun).readable;
+        }
+        return false;
       });
     }
 

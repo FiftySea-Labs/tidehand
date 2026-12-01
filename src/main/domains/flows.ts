@@ -30,6 +30,15 @@ import {
   type Store,
 } from '../../shared/host';
 import type { Attachments } from './attachments';
+import {
+  canWriteGroupSession,
+  canWriteSession,
+  getBotGrantMode,
+  getGroupGrantMode,
+  isOwnerPolicy,
+  OWNER_PRINCIPAL_ID,
+  type RemoteAclStore,
+} from '../remote/acl';
 import { queryFlowHistory } from '../storage/indexed-queries';
 import { FLOW_CAPABILITY_PROMPT } from './capability-prompt';
 import { consumeRunDeliverableAttachments } from './attach-file-tool';
@@ -779,6 +788,7 @@ export function recordFlowStep(
 
 type BotSubmitter = (input: Data) => { sessionId: string; messageId: string; runId: string };
 type GroupSubmitter = (input: Data) => Data;
+type GroupSessionCreator = (input: Data) => { id: string };
 
 export interface FlowRunHandoffLink {
   targetKind: 'bot' | 'group';
@@ -796,6 +806,10 @@ export function createFlows(
   turnChanges?: TurnChanges,
   dataRoot?: string,
   submitToGroup?: GroupSubmitter,
+  extras?: {
+    aclStore?: RemoteAclStore;
+    createGroupSession?: GroupSessionCreator;
+  },
 ) {
   const get = (flowId: string) => read<Flow>(store, 'flows', flowId, 'FLOW_NOT_FOUND');
   function active(flowId: string) {
@@ -1459,8 +1473,13 @@ export function createFlows(
           typeof callerOrigin?.principalId === 'string' && callerOrigin.principalId.trim()
             ? callerOrigin.principalId.trim()
             : undefined;
+        const callerPolicy =
+          callerPrincipalId && callerPrincipalId !== OWNER_PRINCIPAL_ID && extras?.aclStore
+            ? extras.aclStore.resolvePolicy(callerPrincipalId)
+            : undefined;
         let resolvedGroupSessionId = explicitSessionId;
         if (!resolvedGroupSessionId && sessionMode === 'latest') {
+          const groupMode = callerPolicy ? getGroupGrantMode(callerPolicy, groupChatId) : undefined;
           const latestGroupSession = store
             .list<
               Item & {
@@ -1468,20 +1487,29 @@ export function createFlows(
                 archived?: boolean;
                 updatedAt?: number;
                 ownerPrincipalId?: string;
-                visibility?: string;
+                visibility?: 'private' | 'shared';
               }
             >('group_sessions')
-            .filter(
-              (sess) =>
-                sess.groupChatId === groupChatId &&
-                sess.archived !== true &&
-                (!callerPrincipalId ||
-                  callerPrincipalId === 'owner' ||
-                  sess.ownerPrincipalId === callerPrincipalId ||
-                  sess.visibility === 'shared'),
-            )
+            .filter((sess) => {
+              if (sess.groupChatId !== groupChatId || sess.archived === true) return false;
+              if (!callerPrincipalId || callerPrincipalId === OWNER_PRINCIPAL_ID) return true;
+              if (callerPolicy && !isOwnerPolicy(callerPolicy)) {
+                return canWriteGroupSession(callerPolicy, groupMode!, sess);
+              }
+              return sess.ownerPrincipalId === callerPrincipalId;
+            })
             .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))[0];
           resolvedGroupSessionId = latestGroupSession?.id;
+        }
+        if (!resolvedGroupSessionId && sessionMode === 'new' && extras?.createGroupSession) {
+          const createdSession = extras.createGroupSession({
+            groupChatId,
+            title: `${versioned.name} · Handoff`,
+            origin: handoffOrigin,
+          });
+          if (typeof createdSession?.id === 'string' && createdSession.id) {
+            resolvedGroupSessionId = createdSession.id;
+          }
         }
         const groupResult = submitToGroup!({
           groupChatId,
@@ -1510,8 +1538,13 @@ export function createFlows(
         typeof callerOrigin?.principalId === 'string' && callerOrigin.principalId.trim()
           ? callerOrigin.principalId.trim()
           : undefined;
+      const callerPolicy =
+        callerPrincipalId && callerPrincipalId !== OWNER_PRINCIPAL_ID && extras?.aclStore
+          ? extras.aclStore.resolvePolicy(callerPrincipalId)
+          : undefined;
       let resolvedSessionId = explicitSessionId;
       if (!resolvedSessionId && sessionMode === 'latest') {
+        const botMode = callerPolicy ? getBotGrantMode(callerPolicy, botId) : undefined;
         const latestChatSession = store
           .list<
             Item & {
@@ -1520,26 +1553,25 @@ export function createFlows(
               archived?: boolean;
               updatedAt?: number;
               ownerPrincipalId?: string;
-              visibility?: string;
+              visibility?: 'private' | 'shared';
             }
           >('bot_sessions')
-          .filter(
-            (sess) =>
-              sess.botId === botId &&
-              sess.archived !== true &&
-              sess.purpose === 'chat' &&
-              (!callerPrincipalId ||
-                callerPrincipalId === 'owner' ||
-                sess.ownerPrincipalId === callerPrincipalId ||
-                sess.visibility === 'shared'),
-          )
+          .filter((sess) => {
+            if (sess.botId !== botId || sess.archived === true) return false;
+            if (sess.purpose && sess.purpose !== 'chat') return false;
+            if (!callerPrincipalId || callerPrincipalId === OWNER_PRINCIPAL_ID) return true;
+            if (callerPolicy && !isOwnerPolicy(callerPolicy)) {
+              return canWriteSession(callerPolicy, botMode!, sess);
+            }
+            return sess.ownerPrincipalId === callerPrincipalId;
+          })
           .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))[0];
         resolvedSessionId = latestChatSession?.id;
       }
       const handoffResult = submitToBot!({
         botId,
         ...(resolvedSessionId ? { sessionId: resolvedSessionId } : {}),
-        sessionTitle: `${versioned.name} · Follow-up`,
+        sessionTitle: `${versioned.name} · Handoff`,
         requestId: `handoff:${run.id}:${key}`,
         text: sections.join('\n\n'),
         origin: handoffOrigin,

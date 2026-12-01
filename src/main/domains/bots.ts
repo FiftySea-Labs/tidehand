@@ -735,15 +735,16 @@ export function createBots(
           (run) =>
             run.request.executor.kind === 'bot' && run.request.executor.id === botId && !terminal.has(run.status),
         ).length;
+      const isScheduleForBot = (s: { owner?: { kind?: string; id?: string }; mode?: string; targetId?: string }) => {
+        if (s.mode === 'bot') return s.targetId === botId;
+        if (s.mode === 'flow') return false;
+        return s.owner?.kind === 'bot' && s.owner?.id === botId;
+      };
       const scheduleCount = store
         .list<Item & { owner?: { kind?: string; id?: string }; mode?: string; targetId?: string; deleted?: boolean }>(
           'schedules',
         )
-        .filter(
-          (s) =>
-            !s.deleted &&
-            ((s.mode === 'bot' && s.targetId === botId) || (s.owner?.kind === 'bot' && s.owner?.id === botId)),
-        ).length;
+        .filter((s) => !s.deleted && isScheduleForBot(s)).length;
       const groupChatCount = store
         .list<Item & { memberBotIds?: string[] }>('group_chats')
         .filter((gc) => Array.isArray(gc.memberBotIds) && gc.memberBotIds.includes(botId)).length;
@@ -813,13 +814,37 @@ export function createBots(
           if (store.get(keyedTable, botId)) store.remove(keyedTable, botId);
         }
         for (const sched of store.list<
-          Item & { owner?: { kind?: string; id?: string }; mode?: string; targetId?: string }
+          Item & {
+            version?: number;
+            owner?: { kind?: string; id?: string };
+            createdBy?: { kind?: string; id?: string };
+            mode?: string;
+            targetId?: string;
+            updatedAt?: number;
+          }
         >('schedules')) {
-          const targetsBot = sched.mode === 'bot' && sched.targetId === botId;
-          const ownedByBotOnly = sched.owner?.kind === 'bot' && sched.owner?.id === botId && sched.mode !== 'bot';
-          if (targetsBot || ownedByBotOnly) {
+          const targetsBot =
+            sched.mode === 'bot'
+              ? sched.targetId === botId
+              : sched.mode !== 'flow' && sched.owner?.kind === 'bot' && sched.owner?.id === botId;
+          if (targetsBot) {
             removedScheduleIds.add(sched.id);
             store.remove('schedules', sched.id);
+          } else if (
+            sched.mode === 'flow' &&
+            sched.owner?.kind === 'bot' &&
+            sched.owner?.id === botId &&
+            typeof sched.targetId === 'string' &&
+            sched.targetId
+          ) {
+            // Normalize legacy BOT-owned Flow schedules onto their Flow target instead of deleting them.
+            store.put('schedules', {
+              ...sched,
+              owner: { kind: 'flow', id: sched.targetId },
+              createdBy: sched.createdBy ?? { kind: 'bot', id: botId },
+              version: (sched.version ?? 0) + 1,
+              updatedAt: Date.now(),
+            });
           }
         }
         if (removedScheduleIds.size > 0) {
@@ -1571,15 +1596,18 @@ export function createBots(
     const activeSelection = run.request.modelOverride ?? bot.selection;
     const windowTokens = resolveContextWindow(store, activeSelection);
     const compaction = historyScope === 'none' ? undefined : latestCompaction(store, bot.id, session.id);
-    const recentDelegations = messages
-      .filter(
-        (message) =>
-          message.kind === 'delegation_result' &&
-          message.delegation &&
-          message.createdAt <= attemptTime &&
-          (!compaction || message.seq > compaction.coveredUntilSeq),
-      )
-      .slice(-5);
+    const recentDelegations =
+      historyScope === 'none'
+        ? []
+        : messages
+            .filter(
+              (message) =>
+                message.kind === 'delegation_result' &&
+                message.delegation &&
+                message.createdAt <= attemptTime &&
+                (!compaction || message.seq > compaction.coveredUntilSeq),
+            )
+            .slice(-5);
     if (recentDelegations.length > 0) {
       system.push(
         'Recent background delegation results in this conversation:',

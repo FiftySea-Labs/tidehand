@@ -31,6 +31,7 @@ export function EntityWebhooks(props: { target: ObjectRef; archived: boolean }) 
   const action = createHostAction();
   const [creating, setCreating] = createSignal(false);
   const [name, setName] = createSignal('');
+  const [confirmDelete, setConfirmDelete] = createSignal<WebhookItem>();
   const [createdSecret, setCreatedSecret] = createSignal<{ id: string; name: string; secret: string }>();
   const [copied, setCopied] = createSignal(false);
 
@@ -62,7 +63,13 @@ export function EntityWebhooks(props: { target: ObjectRef; archived: boolean }) 
   }
 
   function removeWebhook(item: WebhookItem) {
-    void action.execute(() => invoke('webhooks.delete', { id: item.id }), refreshHostViews);
+    void action.execute(
+      () => invoke('webhooks.delete', { id: item.id }),
+      () => {
+        setConfirmDelete(undefined);
+        refreshHostViews();
+      },
+    );
   }
 
   async function copyText(value: string) {
@@ -111,7 +118,7 @@ export function EntityWebhooks(props: { target: ObjectRef; archived: boolean }) 
                         class="mini-icon-btn danger"
                         title={tr('Delete', '删除')}
                         disabled={action.pending()}
-                        onClick={() => removeWebhook(item)}
+                        onClick={() => setConfirmDelete(item)}
                       >
                         <Icon name="trash" />
                       </button>
@@ -145,15 +152,40 @@ export function EntityWebhooks(props: { target: ObjectRef; archived: boolean }) 
         </Modal>
       </Show>
 
+      <Show when={confirmDelete()} keyed>
+        {(item) => (
+          <Modal title={tr('Delete webhook', '删除 Webhook')} onClose={() => setConfirmDelete(undefined)}>
+            <div class="form">
+              <p class="muted">
+                {tr(
+                  `Delete "${item.name}"? Its signing secret will be permanently revoked and external callers will stop triggering.`,
+                  `确认删除「${item.name}」？对应的签名密钥将立即失效且不可恢复，外部调用将无法继续触发。`,
+                )}
+              </p>
+              <ErrorNotice error={action.error()} />
+              <div class="form-actions">
+                <Action onClick={() => setConfirmDelete(undefined)}>{t('cancel')}</Action>
+                <Action primary disabled={action.pending()} onClick={() => removeWebhook(item)}>
+                  {tr('Delete', '确认删除')}
+                </Action>
+              </div>
+            </div>
+          </Modal>
+        )}
+      </Show>
+
       <Show when={createdSecret()}>
         {(secret) => (
-          <Modal title={tr('Webhook signing secret', 'Webhook 签名密钥')} onClose={() => setCreatedSecret(undefined)}>
+          <Modal title={tr('Webhook created', 'Webhook 已创建')} onClose={() => setCreatedSecret(undefined)}>
             <div class="form">
               <p class="muted">
                 {tr(
                   'Copy this signing secret now. It will not be shown again.',
                   '请立即复制此签名密钥，关闭后将不再显示。',
                 )}
+              </p>
+              <p class="muted">
+                {tr('Endpoint path:', '触发路径：')} <code>/webhooks/{secret().id}</code>
               </p>
               <code class="live-wrap">{secret().secret}</code>
               <div class="form-actions">

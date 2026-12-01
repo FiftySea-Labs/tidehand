@@ -19,6 +19,7 @@ export function SessionPopover(props: {
   onSelect: (id: string) => void;
   onOpenSplit?: (id: string) => void;
   onExport?: (sessionId: string) => void;
+  onPromoteToFlow?: (sessionId: string) => void;
 }) {
   const { t, tr, language } = usePreferences();
   let wrapRef: HTMLDivElement | undefined;
@@ -55,8 +56,9 @@ export function SessionPopover(props: {
         : undefined,
   );
 
-  const activeChatSessions = () => props.sessions.filter((s) => !s.archived && s.purpose === 'chat');
-  const activeSystemSessions = () => props.sessions.filter((s) => !s.archived && s.purpose !== 'chat');
+  const activeChatSessions = () => props.sessions.filter((s) => !s.archived && (!s.purpose || s.purpose === 'chat'));
+  const activeSystemSessions = () =>
+    props.sessions.filter((s) => !s.archived && Boolean(s.purpose && s.purpose !== 'chat'));
   const archivedSessions = () => props.sessions.filter((s) => s.archived);
 
   function choose(sessionId: string) {
@@ -97,6 +99,20 @@ export function SessionPopover(props: {
                 <Icon name="plus" />
                 <span>{t('newConversation')}</span>
               </button>
+              <Show when={props.selected && props.onPromoteToFlow && !props.bot.archived}>
+                <button
+                  type="button"
+                  class="icon-button outlined session-export-btn"
+                  title={tr('Save as Flow', '沉淀为流程')}
+                  aria-label={tr('Save as Flow', '沉淀为流程')}
+                  onClick={() => {
+                    setOpen(false);
+                    props.onPromoteToFlow?.(props.selected!);
+                  }}
+                >
+                  <Icon name="checklist" />
+                </button>
+              </Show>
               <Show when={props.selected && props.onExport}>
                 <button
                   type="button"
@@ -304,7 +320,8 @@ function SessionRow(props: {
   onDelete: () => void;
 }) {
   const { t, tr, language } = usePreferences();
-  const isSystem = () => props.systemRecord === true || props.session.purpose !== 'chat';
+  const isSystem = () =>
+    props.systemRecord === true || Boolean(props.session.purpose && props.session.purpose !== 'chat');
   const sourceBadge = () => {
     if (props.session.purpose === 'schedule') return tr('Schedule', '定时');
     if (props.session.purpose === 'call') return tr('Delegation', '委派');

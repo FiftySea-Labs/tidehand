@@ -384,7 +384,8 @@ export default function InboxTab() {
       rows.push({
         kind: 'section_header',
         key: 'hdr:followups',
-        title: language === 'zh-CN' ? `待跟进事项（${followUps.length}）` : `Follow-Ups (${followUps.length})`,
+        title:
+          language === 'zh-CN' ? `历史待处理跟进（${followUps.length}）` : `Legacy follow-ups (${followUps.length})`,
       });
       followUps.forEach((item, idx) => {
         rows.push({

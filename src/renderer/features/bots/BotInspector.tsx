@@ -124,7 +124,9 @@ export function BotInspector(props: { bot: Bot; session?: Conversation }) {
         />
         <EntitySchedules
           owner={executor()}
-          defaultSessionId={props.session?.purpose === 'chat' ? props.session.id : undefined}
+          defaultSessionId={
+            props.session && (!props.session.purpose || props.session.purpose === 'chat') ? props.session.id : undefined
+          }
           archived={props.bot.archived}
         />
         <EntityWebhooks target={executor()} archived={props.bot.archived} />

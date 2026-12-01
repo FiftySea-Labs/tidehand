@@ -416,7 +416,8 @@ export function BotComposer(props: {
           'Please distill the workflow we just worked through in this conversation into a reusable Flow using create_flow (with clear goal, input fields, ordered steps, and output format).',
           '请把我们刚才在当前对话里验证好的做法沉淀成一个可复用的流程（调用 create_flow），明确目标、输入参数、执行步骤与输出格式。',
         );
-        props.onSend(promptText, []);
+        props.setDraft(promptText);
+        queueMicrotask(() => textareaEl?.focus());
       } else if (item.payload === 'help') setHelpOpen(true);
       return;
     }

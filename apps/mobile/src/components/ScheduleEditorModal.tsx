@@ -192,6 +192,10 @@ export function ScheduleEditorModal(props: {
     setBusy(true);
     setErrorText(null);
     try {
+      const validSessionId =
+        mode === 'bot' && deliveryMode === 'conversation' && targetChatSessions.some((s) => s.id === sessionId)
+          ? sessionId
+          : undefined;
       const payload: Record<string, unknown> = {
         ...(props.rule ? { id: props.rule.id, expectedVersion: props.rule.version } : {}),
         name: name.trim(),
@@ -202,7 +206,7 @@ export function ScheduleEditorModal(props: {
         ...(mode === 'bot'
           ? {
               instruction: instruction.trim() || name.trim(),
-              sessionId: deliveryMode === 'conversation' && sessionId ? sessionId : undefined,
+              sessionId: validSessionId,
             }
           : { input: {} }),
         ...timingPayload,
@@ -235,6 +239,34 @@ export function ScheduleEditorModal(props: {
   }
 
   const targets = mode === 'flow' ? props.flows : props.bots;
+  const targetChatSessions = useMemo(
+    () =>
+      (props.sessions ?? []).filter((s) => s.botId === targetId && !s.archived && (!s.purpose || s.purpose === 'chat')),
+    [props.sessions, targetId],
+  );
+
+  function selectModeAndTarget(nextMode: 'bot' | 'flow', nextTargetId: string) {
+    setMode(nextMode);
+    setTargetId(nextTargetId);
+    if (nextMode !== 'bot') {
+      setDeliveryMode('background');
+      setSessionId('');
+      return;
+    }
+    const matching = (props.sessions ?? []).filter(
+      (s) => s.botId === nextTargetId && !s.archived && (!s.purpose || s.purpose === 'chat'),
+    );
+    if (matching.length === 0) {
+      setDeliveryMode('background');
+      setSessionId('');
+    } else if (!matching.some((s) => s.id === sessionId)) {
+      const nextDefault =
+        props.defaultSessionId && matching.some((s) => s.id === props.defaultSessionId)
+          ? props.defaultSessionId
+          : matching[0]!.id;
+      setSessionId(deliveryMode === 'conversation' ? nextDefault : '');
+    }
+  }
 
   return (
     <KeyboardAwareBottomSheet visible={props.visible} onClose={props.onClose} maxHeightRatio={0.9}>
@@ -315,8 +347,7 @@ export function ScheduleEditorModal(props: {
                   <Pressable
                     key={m}
                     onPress={() => {
-                      setMode(m);
-                      setTargetId(m === 'flow' ? (props.flows[0]?.id ?? '') : (props.bots[0]?.id ?? ''));
+                      selectModeAndTarget(m, m === 'flow' ? (props.flows[0]?.id ?? '') : (props.bots[0]?.id ?? ''));
                     }}
                     style={[styles.segBtn, { backgroundColor: active ? theme.colors.surface : 'transparent' }]}
                   >
@@ -339,7 +370,7 @@ export function ScheduleEditorModal(props: {
                 return (
                   <Pressable
                     key={item.id}
-                    onPress={() => setTargetId(item.id)}
+                    onPress={() => selectModeAndTarget(mode, item.id)}
                     style={[
                       styles.chip,
                       {
@@ -360,7 +391,7 @@ export function ScheduleEditorModal(props: {
 
         {mode === 'bot' ? (
           <View style={{ gap: 10 }}>
-            {(props.sessions ?? []).filter((s) => !s.archived && (!s.purpose || s.purpose === 'chat')).length > 0 ? (
+            {targetChatSessions.length > 0 ? (
               <View style={{ gap: 8 }}>
                 <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
                   {props.language === 'zh-CN' ? '结果去向' : 'Result delivery'}
@@ -378,11 +409,12 @@ export function ScheduleEditorModal(props: {
                         key={dm}
                         onPress={() => {
                           setDeliveryMode(dm);
-                          if (dm === 'conversation' && !sessionId) {
-                            const chatList = (props.sessions ?? []).filter(
-                              (s) => !s.archived && (!s.purpose || s.purpose === 'chat'),
-                            );
-                            setSessionId(props.defaultSessionId ?? chatList[0]?.id ?? '');
+                          if (dm === 'conversation' && !targetChatSessions.some((s) => s.id === sessionId)) {
+                            const nextDefault =
+                              props.defaultSessionId && targetChatSessions.some((s) => s.id === props.defaultSessionId)
+                                ? props.defaultSessionId
+                                : (targetChatSessions[0]?.id ?? '');
+                            setSessionId(nextDefault);
                           }
                         }}
                         style={[styles.segBtn, { backgroundColor: active ? theme.colors.surface : 'transparent' }]}
@@ -402,32 +434,29 @@ export function ScheduleEditorModal(props: {
                 </View>
                 {deliveryMode === 'conversation' ? (
                   <View style={styles.chipRow}>
-                    {(props.sessions ?? [])
-                      .filter((s) => !s.archived && (!s.purpose || s.purpose === 'chat'))
-                      .slice(0, 8)
-                      .map((sess) => {
-                        const active = sessionId === sess.id;
-                        return (
-                          <Pressable
-                            key={sess.id}
-                            onPress={() => setSessionId(sess.id)}
-                            style={[
-                              styles.chip,
-                              {
-                                backgroundColor: active ? theme.colors.selected : theme.colors.quiet,
-                                borderColor: active ? theme.colors.accent : 'transparent',
-                              },
-                            ]}
+                    {targetChatSessions.slice(0, 8).map((sess) => {
+                      const active = sessionId === sess.id;
+                      return (
+                        <Pressable
+                          key={sess.id}
+                          onPress={() => setSessionId(sess.id)}
+                          style={[
+                            styles.chip,
+                            {
+                              backgroundColor: active ? theme.colors.selected : theme.colors.quiet,
+                              borderColor: active ? theme.colors.accent : 'transparent',
+                            },
+                          ]}
+                        >
+                          <Text
+                            style={{ color: active ? theme.colors.accent : theme.colors.text, fontSize: 12 }}
+                            numberOfLines={1}
                           >
-                            <Text
-                              style={{ color: active ? theme.colors.accent : theme.colors.text, fontSize: 12 }}
-                              numberOfLines={1}
-                            >
-                              {sess.title}
-                            </Text>
-                          </Pressable>
-                        );
-                      })}
+                            {sess.title}
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
                   </View>
                 ) : null}
               </View>

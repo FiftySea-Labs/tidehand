@@ -164,6 +164,10 @@ export function createDomains(
     turnChanges,
     root,
     (input) => groupChats.handlers['groupChats.send'](input) as Data,
+    {
+      aclStore,
+      createGroupSession: (input) => groupChats.handlers['groupChats.sessions.create'](input) as { id: string },
+    },
   );
   const followUps = createFollowUps(store, runs, bots);
   const reviews = createReviews(store, runs, bots, memory);

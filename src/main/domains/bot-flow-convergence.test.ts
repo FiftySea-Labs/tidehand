@@ -464,7 +464,16 @@ test('flows.handoffToBot supports sessionMode latest, group chat targets, and pe
     assert.equal(botHandoff.sessionId, initialChat.sessionId);
     await h.waitRun(botHandoff.runId);
 
-    // 2. Handoff to group chat should submit to groupChats and record backlink.
+    // 2. Handoff to group chat with sessionMode: 'new' must create a distinct new group session.
+    const existingGroupSend = h.domains.handlers['groupChats.send']({
+      groupChatId: gc.id,
+      requestId: 'req-gc-pre-handoff',
+      text: 'Existing group discussion',
+    }) as { groupSessionId: string; runIds: string[] };
+    for (const runId of existingGroupSend.runIds) {
+      await h.waitRun(runId);
+    }
+
     const groupHandoff = h.domains.handlers['flows.handoffToBot']({
       runId: flowRun.runId,
       targetKind: 'group',
@@ -475,6 +484,11 @@ test('flows.handoffToBot supports sessionMode latest, group chat targets, and pe
     assert.equal(groupHandoff.targetKind, 'group');
     assert.equal(groupHandoff.groupChatId, gc.id);
     assert.ok(groupHandoff.sessionId);
+    assert.notEqual(
+      groupHandoff.sessionId,
+      existingGroupSend.groupSessionId,
+      'sessionMode: new for group handoff must create a new group session instead of reusing the prior one',
+    );
     for (const runId of groupHandoff.runIds ?? []) {
       await h.waitRun(runId);
     }
@@ -491,6 +505,268 @@ test('flows.handoffToBot supports sessionMode latest, group chat targets, and pe
     assert.equal(handoffs[0]!.sessionId, initialChat.sessionId);
     assert.equal(handoffs[1]!.targetKind, 'group');
     assert.equal(handoffs[1]!.targetId, gc.id);
+    assert.equal(handoffs[1]!.sessionId, groupHandoff.sessionId);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test('M18 chat_isolated member calling flows.handoffToBot(sessionMode: latest) cannot inject into owner shared sessions', async () => {
+  const h = makeHarness();
+  try {
+    const botA = h.domains.handlers['bots.save']({ name: 'Shared Ops', role: 'Ops' }) as Item & { id: string };
+    const botB = h.domains.handlers['bots.save']({ name: 'Shared Dev', role: 'Dev' }) as Item & { id: string };
+    const gc = h.domains.handlers['groupChats.save']({
+      name: 'Shared Room',
+      memberBotIds: [botA.id, botB.id],
+    }) as Item & { id: string };
+    const flow = h.domains.handlers['flows.save']({
+      name: 'Daily Audit',
+      goal: 'Audit workspace',
+      steps: [{ id: 's1', instruction: 'Inspect', required: true }],
+      output: 'Audit report',
+    }) as Item & { id: string };
+
+    // Owner creates shared sessions on botA and gc.
+    const ownerBotChat = h.domains.handlers['conversations.send']({
+      botId: botA.id,
+      requestId: 'req-owner-shared-bot',
+      text: 'Owner private/shared context',
+      visibility: 'shared',
+    }) as { sessionId: string; runId: string };
+    await h.waitRun(ownerBotChat.runId);
+
+    const ownerGroupChat = h.domains.handlers['groupChats.send']({
+      groupChatId: gc.id,
+      requestId: 'req-owner-shared-gc',
+      text: 'Owner shared group context',
+    }) as { groupSessionId: string; runIds: string[] };
+    for (const rid of ownerGroupChat.runIds) await h.waitRun(rid);
+
+    const flowRun = h.domains.handlers['flows.start']({
+      flowId: flow.id,
+      requestId: 'req-flow-m18',
+    }) as { runId: string };
+    await h.waitRun(flowRun.runId);
+
+    const isolatedMember = h.aclStore.savePrincipal({
+      displayName: 'Isolated Member',
+      preset: 'family',
+      bots: { defaultMode: 'none', grants: { [botA.id]: 'chat_isolated', [botB.id]: 'chat_isolated' } },
+      groups: { defaultMode: 'none', grants: { [gc.id]: 'chat_isolated' } },
+      flows: { defaultMode: 'none', grants: { [flow.id]: 'run' } },
+    });
+
+    const botHandoff = h.domains.handlers['flows.handoffToBot']({
+      runId: flowRun.runId,
+      targetKind: 'bot',
+      botId: botA.id,
+      sessionMode: 'latest',
+      requestId: 'req-iso-ho-bot',
+      origin: { kind: 'remote_mobile', principalId: isolatedMember.id },
+    }) as { sessionId: string; runId: string };
+    await h.waitRun(botHandoff.runId);
+    assert.notEqual(
+      botHandoff.sessionId,
+      ownerBotChat.sessionId,
+      'chat_isolated member must not write into owner shared BOT session',
+    );
+    const createdBotSess = h.store.get<Session>('bot_sessions', botHandoff.sessionId);
+    assert.equal(createdBotSess?.ownerPrincipalId, isolatedMember.id);
+
+    const groupHandoff = h.domains.handlers['flows.handoffToBot']({
+      runId: flowRun.runId,
+      targetKind: 'group',
+      groupChatId: gc.id,
+      sessionMode: 'latest',
+      requestId: 'req-iso-ho-gc',
+      origin: { kind: 'remote_mobile', principalId: isolatedMember.id },
+    }) as { sessionId: string; runIds?: string[] };
+    for (const rid of groupHandoff.runIds ?? []) await h.waitRun(rid);
+    assert.notEqual(
+      groupHandoff.sessionId,
+      ownerGroupChat.groupSessionId,
+      'chat_isolated member must not write into owner shared group session',
+    );
+    const createdGroupSess = h.store.get<Item & { ownerPrincipalId?: string }>(
+      'group_sessions',
+      groupHandoff.sessionId,
+    );
+    assert.equal(createdGroupSess?.ownerPrincipalId, isolatedMember.id);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test('M18 botTasks ACL: fail-closed when parentSessionId is absent, and members can inspect/cancel own delegations only', async () => {
+  const h = makeHarness();
+  try {
+    const parentBot = h.domains.handlers['bots.save']({
+      name: 'Coordinator',
+      role: 'Delegates work',
+      permissionPolicy: 'trusted',
+    }) as Item & { id: string };
+    const childBot = h.domains.handlers['bots.save']({
+      name: 'Specialist',
+      role: 'Does specialist work',
+      permissionPolicy: 'trusted',
+    }) as Item & { id: string; name: string };
+
+    const enforcer = createRemoteAclEnforcer({ store: h.store, aclStore: h.aclStore });
+    const memberA = h.aclStore.savePrincipal({
+      displayName: 'Member A',
+      preset: 'family',
+      bots: { defaultMode: 'none', grants: { [parentBot.id]: 'chat_isolated', [childBot.id]: 'chat_isolated' } },
+    });
+    const memberB = h.aclStore.savePrincipal({
+      displayName: 'Member B',
+      preset: 'family',
+      bots: { defaultMode: 'none', grants: { [parentBot.id]: 'chat_isolated', [childBot.id]: 'chat_isolated' } },
+    });
+
+    // 1. Fail-closed check for legacy owner task missing parentSessionId.
+    const ownerLegacyTask = h.store.put<AsyncBotTaskRecord>('async_bot_tasks', {
+      id: 'task_legacy_owner',
+      parentBotId: parentBot.id,
+      parentRunId: 'run_missing_legacy',
+      targetBotId: childBot.id,
+      targetBotName: childBot.name,
+      childRunId: 'run_child_missing_legacy',
+      requestSummary: 'Owner confidential summary',
+      status: 'succeeded',
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    });
+    const filteredList = enforcer.filterRpcResult(memberA, 'botTasks.list', { botId: parentBot.id }, [
+      ownerLegacyTask,
+    ]) as AsyncBotTaskRecord[];
+    assert.equal(filteredList.length, 0, 'botTasks.list must fail-closed when parentSessionId is absent');
+    assert.equal(
+      enforcer.authorizeRpc(memberA, 'botTasks.cancel', { taskId: ownerLegacyTask.id }).allowed,
+      false,
+      'botTasks.cancel must fail-closed when parentSessionId is absent and ownership cannot be verified',
+    );
+
+    // 2. Member A launches a real async delegation via start_bot_task.
+    let memberTaskId = '';
+    let memberChildRunId = '';
+    h.setModelHandler(async (execution, attemptId) => {
+      if (execution.run.request.executor.id === parentBot.id) {
+        const res = (await h.domains.callTool(execution, attemptId, 'call-member-async-1', 'start_bot_task', {
+          botId: childBot.id,
+          request: 'Member A background task',
+        })) as { taskId: string; childRunId: string };
+        memberTaskId = res.taskId;
+        memberChildRunId = res.childRunId;
+        return { text: 'Delegated for Member A.' };
+      }
+      return { text: 'Member A specialist result.' };
+    });
+
+    const sentA = h.domains.handlers['conversations.send']({
+      botId: parentBot.id,
+      requestId: 'req-member-a-del',
+      text: 'Delegate this for me',
+      origin: { kind: 'remote_mobile', principalId: memberA.id },
+    }) as { sessionId: string; runId: string };
+    // Non-owner start_bot_task requires approval; approve once it enters waiting_approval.
+    const approvalStart = Date.now();
+    while (Date.now() - approvalStart < 3000) {
+      const pending = (
+        h.runtime.handlers['attention.list']({}) as Array<{
+          id: string;
+          version: number;
+          runId: string;
+          status: string;
+        }>
+      ).find((item) => item.runId === sentA.runId && (item.status === 'pending' || item.status === 'waiting'));
+      if (pending) {
+        h.runtime.handlers['attention.respond']({
+          attentionId: pending.id,
+          requestId: 'approve-member-a-del',
+          expectedVersion: pending.version,
+          decision: 'allow',
+        });
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 15));
+    }
+    await h.waitRun(sentA.runId);
+    await h.waitRun(memberChildRunId);
+
+    // Member A must be allowed to inspect child run and cancel their own delegation.
+    assert.equal(
+      enforcer.authorizeRpc(memberA, 'runs.get', { runId: memberChildRunId }).allowed,
+      true,
+      'Member A must be able to view their own delegated child run',
+    );
+    assert.equal(
+      enforcer.authorizeRpc(memberA, 'botTasks.cancel', { taskId: memberTaskId }).allowed,
+      true,
+      'Member A must be able to cancel their own background delegation',
+    );
+
+    // Member B must NOT be allowed to inspect or cancel Member A's delegation.
+    assert.equal(
+      enforcer.authorizeRpc(memberB, 'runs.get', { runId: memberChildRunId }).allowed,
+      false,
+      'Member B must not view Member A delegated child run',
+    );
+    assert.equal(
+      enforcer.authorizeRpc(memberB, 'botTasks.cancel', { taskId: memberTaskId }).allowed,
+      false,
+      'Member B must not cancel Member A background delegation',
+    );
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test('bots.deletePreview and bots.delete preserve legacy BOT-owned Flow schedules by migrating owner to Flow', async () => {
+  const h = makeHarness();
+  try {
+    const bot = h.domains.handlers['bots.save']({ name: 'Old Creator Bot', role: 'Helper' }) as Item & {
+      id: string;
+      version: number;
+    };
+    const flow = h.domains.handlers['flows.save']({
+      name: 'Morning Flow',
+      goal: 'Run morning check',
+      steps: [{ id: 's1', instruction: 'Check', required: true }],
+      output: 'Summary',
+    }) as Item & { id: string };
+
+    // Seed a legacy schedule where owner was the BOT but mode/targetId points to the Flow.
+    h.store.put('schedules', {
+      id: 'sched_legacy_bot_owned_flow',
+      version: 1,
+      name: 'Legacy Flow Schedule',
+      owner: { kind: 'bot', id: bot.id },
+      mode: 'flow',
+      targetId: flow.id,
+      frequency: 'daily',
+      time: '09:00',
+      timeZone: 'UTC',
+      enabled: true,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    });
+
+    const preview = h.domains.handlers['bots.deletePreview']({ botId: bot.id }) as { scheduleCount: number };
+    assert.equal(preview.scheduleCount, 0, 'deletePreview must not count Flow schedules owned by legacy BOT');
+
+    h.domains.handlers['bots.delete']({
+      botId: bot.id,
+      expectedVersion: bot.version,
+      confirmName: 'Old Creator Bot',
+    });
+
+    const migrated = h.store.get<
+      Item & { owner?: { kind: string; id: string }; createdBy?: { kind: string; id: string } }
+    >('schedules', 'sched_legacy_bot_owned_flow');
+    assert.ok(migrated, 'Legacy BOT-owned Flow schedule must not be deleted when BOT is deleted');
+    assert.deepEqual(migrated?.owner, { kind: 'flow', id: flow.id });
+    assert.deepEqual(migrated?.createdBy, { kind: 'bot', id: bot.id });
   } finally {
     await h.cleanup();
   }

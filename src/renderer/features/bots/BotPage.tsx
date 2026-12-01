@@ -77,7 +77,9 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
   // Default to the latest active manual chat session so opening a BOT resumes smoothly.
   const defaultSessionId = () => {
     const list = sessions.data() ?? [];
-    return list.find((s) => !s.archived && s.purpose === 'chat')?.id ?? list.find((s) => !s.archived)?.id;
+    return (
+      list.find((s) => !s.archived && (!s.purpose || s.purpose === 'chat'))?.id ?? list.find((s) => !s.archived)?.id
+    );
   };
   const selected = () => (props.sessionId === 'new' ? undefined : (props.sessionId ?? defaultSessionId()));
   const session = () => sessions.data()?.find((item) => item.id === selected());
@@ -1253,6 +1255,15 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
                 onSelect={selectSession}
                 onOpenSplit={openSplitSession}
                 onExport={(sid) => exportSession(sid)}
+                onPromoteToFlow={() => {
+                  setDraft(
+                    tr(
+                      'Please distill the workflow we just worked through in this conversation into a reusable Flow using create_flow (with clear goal, input fields, ordered steps, and output format).',
+                      '请把我们刚才在当前对话里验证好的做法沉淀成一个可复用的流程（调用 create_flow），明确目标、输入参数、执行步骤与输出格式。',
+                    ),
+                  );
+                  queueMicrotask(() => input?.focus());
+                }}
               />
             </>
           }

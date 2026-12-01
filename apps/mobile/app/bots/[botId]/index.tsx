@@ -1109,7 +1109,7 @@ export default function BotChatScreen() {
     if (!canChat) {
       flashNotice(
         language === 'zh-CN'
-          ? '当前共享角色仅可只读查看此 BOT 对话'
+          ? '当前共享角色仅可只读查看此助手对话'
           : 'Your shared access role is read-only for this BOT',
       );
       return;
@@ -1635,7 +1635,7 @@ export default function BotChatScreen() {
                   <Reicon name="lock" color={theme.colors.muted} size={15} boxSize={18} />
                   <Text style={{ color: theme.colors.textSecondary, fontSize: 13.5, flex: 1 }}>
                     {language === 'zh-CN'
-                      ? '主机主人已将你对此 BOT 的权限设为只读'
+                      ? '主机主人已将你对此助手的权限设为只读'
                       : 'Read-only access to this BOT (set by host owner)'}
                   </Text>
                 </LiquidGlassSurface>
@@ -1928,7 +1928,7 @@ export default function BotChatScreen() {
                               }
                             })
                             .catch(() => {});
-                          flashNotice(language === 'zh-CN' ? '已从此消息分支出新会话' : 'Forked into new conversation');
+                          flashNotice(language === 'zh-CN' ? '已从此消息分支出新对话' : 'Forked into new conversation');
                         }
                       })
                       .catch((err) => {
@@ -1942,7 +1942,7 @@ export default function BotChatScreen() {
                   ]}
                 >
                   <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
-                    {language === 'zh-CN' ? '从此处分支新会话' : 'Fork conversation here'}
+                    {language === 'zh-CN' ? '从此处分支新对话' : 'Fork conversation here'}
                   </Text>
                 </Pressable>
               ) : null}
@@ -2036,7 +2036,7 @@ export default function BotChatScreen() {
                   value={searchQuery}
                   onChangeText={handleSearchQueryChange}
                   returnKeyType="search"
-                  placeholder={language === 'zh-CN' ? '搜索本 BOT 历史消息…' : 'Search BOT messages…'}
+                  placeholder={language === 'zh-CN' ? '搜索本助手历史消息…' : 'Search BOT messages…'}
                   placeholderTextColor={theme.colors.muted}
                   style={[styles.searchInputField, { color: theme.colors.text }]}
                 />
@@ -2056,7 +2056,7 @@ export default function BotChatScreen() {
             {searchQuery.trim().length === 0 ? (
               <Text style={{ color: theme.colors.muted, fontSize: 13.5, textAlign: 'center', marginTop: 32 }}>
                 {language === 'zh-CN'
-                  ? '输入关键词搜索会话标题与历史消息'
+                  ? '输入关键词搜索对话标题与历史消息'
                   : 'Type a keyword to search sessions and messages'}
               </Text>
             ) : searchResults.length === 0 ? (
@@ -2147,7 +2147,7 @@ export default function BotChatScreen() {
                 {
                   key: 'inspector',
                   icon: 'bots' as const,
-                  label: language === 'zh-CN' ? 'BOT 详情与记忆' : 'BOT details & memory',
+                  label: language === 'zh-CN' ? '助手详情与记忆' : 'BOT details & memory',
                   visible: true,
                   onPress: () => {
                     setShowHeaderMenu(false);
