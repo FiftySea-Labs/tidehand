@@ -109,8 +109,8 @@ jobs:
         working-directory: apps/mobile
         env:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
-          EAS_PROJECT_ID: ${{ vars.EAS_PROJECT_ID }}
-          EAS_OWNER: ${{ vars.EAS_OWNER }}
+          EAS_PROJECT_ID: ${{ secrets.EAS_PROJECT_ID || vars.EAS_PROJECT_ID }}
+          EAS_OWNER: ${{ secrets.EAS_OWNER || vars.EAS_OWNER }}
           EAS_SLUG: ${{ vars.EAS_SLUG }}
         run: |
           EXT="aab"
