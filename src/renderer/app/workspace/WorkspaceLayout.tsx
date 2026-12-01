@@ -1,18 +1,27 @@
-import { createEffect, createUniqueId, Show, type ParentProps } from 'solid-js';
+import { createEffect, createSignal, createUniqueId, Show, type ParentProps } from 'solid-js';
 import type { JSX } from '@solidjs/web';
 import { usePreferences } from '../../i18n/preferences';
 import { IconButton } from '../../ui/components';
+import {
+  clampInspectorWidth,
+  INSPECTOR_DEFAULT_WIDTH,
+  INSPECTOR_MAX_WIDTH,
+  INSPECTOR_MIN_WIDTH,
+} from './useWorkspacePanels';
 import './workspace.css';
 
 export type WorkspacePanel = {
   open: boolean;
   overlay: boolean;
+  width?: number;
+  setWidth?: (next: number | null) => void;
   toggle: () => void;
 };
 
 /**
- * Shared center + collapsible right inspector layout for BOT and Flow workspaces.
- * Features a centered floating entity pill and clean inspector header actions.
+ * Shared center + collapsible, resizable Quiet Inspector layout for BOT, Group, and Flow workspaces.
+ * Features a centered floating entity pill, sticky compact inspector identity header,
+ * left-edge drag resizer (280–480px with double-click reset), and fluid open/close motion.
  */
 export function WorkspaceLayout(
   props: ParentProps<{
@@ -22,6 +31,11 @@ export function WorkspaceLayout(
     mainRef?: (element: HTMLElement) => void;
     name: string;
     inspectorLabel: string;
+    inspectorTitle?: string;
+    inspectorSubtitle?: string;
+    inspectorMark?: JSX.Element;
+    inspectorLeading?: JSX.Element;
+    onEditInspectorIdentity?: () => void;
     mark: JSX.Element;
     actions?: JSX.Element;
     inspectorActions?: JSX.Element;
@@ -30,10 +44,15 @@ export function WorkspaceLayout(
     footer?: JSX.Element;
   }>,
 ) {
-  const { t } = usePreferences();
+  const { t, tr } = usePreferences();
   const inspectorId = createUniqueId();
+  const [resizing, setResizing] = createSignal(false);
   const effectiveOverlay = () => Boolean(props.forceInspectorOverlay || props.panel.overlay);
+  const dockedOpen = () => props.panel.open && !effectiveOverlay();
   const overlayOpen = () => effectiveOverlay() && props.panel.open;
+  const inspectorWidth = () => clampInspectorWidth(props.panel.width ?? INSPECTOR_DEFAULT_WIDTH);
+  const canResize = () => dockedOpen() && typeof props.panel.setWidth === 'function';
+
   let titleButton!: HTMLButtonElement;
   let closeButton!: HTMLButtonElement;
 
@@ -46,8 +65,57 @@ export function WorkspaceLayout(
     queueMicrotask(() => titleButton.focus({ preventScroll: true }));
   }
 
+  function startInspectorResize(event: PointerEvent) {
+    if (!canResize() || event.button !== 0) return;
+    event.preventDefault();
+    const target = event.currentTarget as HTMLElement;
+    const startX = event.clientX;
+    const startWidth = inspectorWidth();
+    target.setPointerCapture(event.pointerId);
+    setResizing(true);
+
+    const onMove = (moveEvent: PointerEvent) => {
+      props.panel.setWidth?.(clampInspectorWidth(startWidth + (startX - moveEvent.clientX)));
+    };
+    const finish = () => {
+      setResizing(false);
+      target.removeEventListener('pointermove', onMove);
+      target.removeEventListener('pointerup', finish);
+      target.removeEventListener('pointercancel', finish);
+    };
+    target.addEventListener('pointermove', onMove);
+    target.addEventListener('pointerup', finish);
+    target.addEventListener('pointercancel', finish);
+  }
+
+  function handleResizerKeyDown(event: KeyboardEvent) {
+    if (!canResize()) return;
+    if (event.key === 'ArrowLeft') {
+      event.preventDefault();
+      props.panel.setWidth?.(clampInspectorWidth(inspectorWidth() + 16));
+    } else if (event.key === 'ArrowRight') {
+      event.preventDefault();
+      props.panel.setWidth?.(clampInspectorWidth(inspectorWidth() - 16));
+    } else if (event.key === 'Home' || event.key === 'Enter') {
+      event.preventDefault();
+      props.panel.setWidth?.(null);
+    }
+  }
+
+  const headerTitle = () => props.inspectorTitle ?? props.name;
+  const headerMark = () => props.inspectorMark ?? props.mark;
+
   return (
-    <div class={['entity-workspace', { 'has-inspector': props.panel.open && !effectiveOverlay() }]}>
+    <div
+      class={[
+        'entity-workspace',
+        {
+          'has-inspector': dockedOpen(),
+          'is-resizing-inspector': resizing(),
+        },
+      ]}
+      style={{ '--inspector-width': `${inspectorWidth()}px` }}
+    >
       <main ref={props.mainRef} class="entity-main" id="main-content" tabindex={-1} inert={overlayOpen()}>
         <header class="entity-header">
           <div class="entity-header-spacer" aria-hidden="true" />
@@ -84,6 +152,7 @@ export function WorkspaceLayout(
         </Show>
         {props.footer}
       </main>
+
       <Show when={overlayOpen()}>
         <button
           type="button"
@@ -93,10 +162,19 @@ export function WorkspaceLayout(
           onClick={closeInspector}
         />
       </Show>
+
       <aside
         id={inspectorId}
-        class={['workspace-inspector', { 'inspector-overlay': effectiveOverlay() }]}
-        hidden={!props.panel.open}
+        class={[
+          'workspace-inspector',
+          {
+            'inspector-overlay': effectiveOverlay(),
+            'is-open': props.panel.open,
+            'is-closed': !props.panel.open,
+          },
+        ]}
+        inert={!props.panel.open}
+        aria-hidden={!props.panel.open ? 'true' : undefined}
         aria-label={props.inspectorLabel}
         onKeyDown={(event) => {
           if (event.key === 'Escape' && overlayOpen() && !document.querySelector('dialog[open], :popover-open')) {
@@ -105,21 +183,81 @@ export function WorkspaceLayout(
           }
         }}
       >
-        <div class="inspector-header">
-          <div class="inspector-header-actions">
-            {props.inspectorActions}
-            <IconButton
-              class="outlined"
-              elementRef={(button) => {
-                closeButton = button;
-              }}
-              icon="close"
-              label={t('close')}
-              onClick={closeInspector}
-            />
+        <Show when={canResize()}>
+          <div
+            class="inspector-resizer"
+            role="separator"
+            aria-orientation="vertical"
+            aria-label={tr('Resize inspector (double-click to reset)', '拖动调整右侧栏宽度（双击恢复默认）')}
+            aria-valuemin={INSPECTOR_MIN_WIDTH}
+            aria-valuemax={INSPECTOR_MAX_WIDTH}
+            aria-valuenow={inspectorWidth()}
+            title={tr('Drag to resize inspector (double-click to reset)', '拖动调整右侧栏宽度（双击恢复默认）')}
+            tabindex={0}
+            onPointerDown={startInspectorResize}
+            onDblClick={() => props.panel.setWidth?.(null)}
+            onKeyDown={handleResizerKeyDown}
+          />
+        </Show>
+        <div class="inspector-inner">
+          <div class="inspector-header">
+            <div class="inspector-header-leading">
+              <Show
+                when={props.inspectorLeading}
+                fallback={
+                  <Show
+                    when={props.onEditInspectorIdentity}
+                    fallback={
+                      <div class="inspector-header-identity">
+                        <span class="inspector-header-mark" aria-hidden="true">
+                          {headerMark()}
+                        </span>
+                        <div class="inspector-header-copy">
+                          <strong>{headerTitle()}</strong>
+                          <Show when={props.inspectorSubtitle}>
+                            <span>{props.inspectorSubtitle}</span>
+                          </Show>
+                        </div>
+                      </div>
+                    }
+                  >
+                    <button
+                      type="button"
+                      class="inspector-header-identity is-editable"
+                      title={t('edit')}
+                      onClick={() => props.onEditInspectorIdentity?.()}
+                    >
+                      <span class="inspector-header-mark" aria-hidden="true">
+                        {headerMark()}
+                      </span>
+                      <div class="inspector-header-copy">
+                        <strong>{headerTitle()}</strong>
+                        <Show when={props.inspectorSubtitle}>
+                          <span>{props.inspectorSubtitle}</span>
+                        </Show>
+                      </div>
+                    </button>
+                  </Show>
+                }
+              >
+                {props.inspectorLeading}
+              </Show>
+            </div>
+            <div class="inspector-header-actions">
+              {props.inspectorActions}
+              <IconButton
+                class="inspector-chrome-btn"
+                elementRef={(button) => {
+                  closeButton = button;
+                }}
+                icon="close"
+                label={t('close')}
+                onClick={closeInspector}
+              />
+            </div>
           </div>
+          <div class="inspector-scroll">{props.inspector}</div>
         </div>
-        <div class="inspector-scroll">{props.inspector}</div>
       </aside>
     </div>
   );

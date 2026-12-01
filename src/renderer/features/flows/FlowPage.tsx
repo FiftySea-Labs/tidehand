@@ -17,7 +17,7 @@ import {
 import { go, href } from '../../app/navigation';
 import { WorkspaceLayout, type WorkspacePanel } from '../../app/workspace/WorkspaceLayout';
 import { usePreferences } from '../../i18n/preferences';
-import { Action, ChoiceGroup, Empty, Field, IconButton, Modal, PageHead } from '../../ui/components';
+import { Action, ChoiceGroup, Empty, Field, Modal, PageHead } from '../../ui/components';
 import { Icon } from '../../ui/icons';
 import { CommandButton, ErrorNotice, Loading } from '../../ui/live';
 import { InlineAttentionCard } from '../../shared/execution/InlineAttentionCard';
@@ -349,50 +349,50 @@ export function FlowPage(props: { flow: Flow; panel: WorkspacePanel; runId?: str
         panel={props.panel}
         name={props.flow.name}
         inspectorLabel={t('flowDetails')}
+        inspectorTitle={props.flow.name}
+        inspectorSubtitle={`v${props.flow.version} · ${tr(`${props.flow.steps.length} steps`, `${props.flow.steps.length} 个步骤`)}`}
+        onEditInspectorIdentity={!selectedStepId() ? () => setEditing(true) : undefined}
         mark={
           <span class="item-mark">
             <Icon name="checklist" />
           </span>
         }
         inspectorActions={
-          <>
-            <IconButton class="outlined" icon="edit" label={t('edit')} onClick={() => setEditing(true)} />
-            <div class="inspector-more-wrap">
+          <div class="inspector-more-wrap">
+            <button
+              type="button"
+              class="icon-button inspector-chrome-btn"
+              popovertarget={moreMenuId}
+              aria-label={tr('More actions', '更多操作')}
+              title={tr('More actions', '更多操作')}
+            >
+              <Icon name="more" />
+            </button>
+            <div ref={moreMenuRef} id={moreMenuId} popover="auto" class="action-popover inspector-more-menu">
               <button
                 type="button"
-                class="icon-button outlined"
-                popovertarget={moreMenuId}
-                aria-label={tr('More actions', '更多操作')}
-                title={tr('More actions', '更多操作')}
+                class="nav-link"
+                onClick={() => {
+                  moreMenuRef?.hidePopover?.();
+                  setEditing(true);
+                }}
               >
-                <Icon name="more" />
+                <Icon name="edit" />
+                <span>{t('edit')}</span>
               </button>
-              <div ref={moreMenuRef} id={moreMenuId} popover="auto" class="action-popover inspector-more-menu">
-                <button
-                  type="button"
-                  class="nav-link"
-                  onClick={() => {
-                    moreMenuRef?.hidePopover?.();
-                    setEditing(true);
-                  }}
-                >
-                  <Icon name="edit" />
-                  <span>{t('edit')}</span>
-                </button>
-                <button
-                  type="button"
-                  class="nav-link danger-link"
-                  onClick={() => {
-                    moreMenuRef?.hidePopover?.();
-                    setArchiveConfirm(true);
-                  }}
-                >
-                  <Icon name="trash" />
-                  <span>{props.flow.archived ? tr('Restore flow', '恢复流程') : tr('Archive flow', '归档流程')}</span>
-                </button>
-              </div>
+              <button
+                type="button"
+                class="nav-link danger-link"
+                onClick={() => {
+                  moreMenuRef?.hidePopover?.();
+                  setArchiveConfirm(true);
+                }}
+              >
+                <Icon name="trash" />
+                <span>{props.flow.archived ? tr('Restore flow', '恢复流程') : tr('Archive flow', '归档流程')}</span>
+              </button>
             </div>
-          </>
+          </div>
         }
         inspector={
           <Show when={props.panel.open}>

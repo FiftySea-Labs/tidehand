@@ -5,9 +5,9 @@ import { usePreferences } from '../../i18n/preferences';
 import { Action, ChoiceGroup, Modal } from '../../ui/components';
 import { Icon } from '../../ui/icons';
 import { ErrorNotice, Loading, timestamp } from '../../ui/live';
+import { InspectorTabs } from '../../shared/inspector/InspectorTabs';
 import { Avatar } from '../bots/Avatar';
 import type { Bot } from '../bots/live-types';
-import { GroupAvatar } from './GroupAvatar';
 import type { BotGroup, GroupChat, GroupDefaultResponder, GroupSession } from './live-types';
 
 /**
@@ -104,20 +104,12 @@ export function GroupInspector(props: {
 
   return (
     <>
-      <div class="inspector-identity">
-        <GroupAvatar members={memberBots()} size="large" />
-        <h2>{props.groupChat.name}</h2>
-        <span class="live-wrap">
-          {tr(`${memberBots().length} BOTs in group`, `${memberBots().length} 位 BOT 成员`)}
-        </span>
-      </div>
-
-      <ChoiceGroup
+      <InspectorTabs
         label={tr('Group details', '群聊详情')}
         items={[
           { value: 'overview' as const, label: t('overview') },
-          { value: 'members' as const, label: tr('Members', '成员') },
-          { value: 'activity' as const, label: tr('Sessions', '会话') },
+          { value: 'members' as const, label: tr('Members', '成员'), count: memberBots().length },
+          { value: 'activity' as const, label: tr('Sessions', '会话'), count: props.sessions.length },
         ]}
         value={tab()}
         onChange={setTab}

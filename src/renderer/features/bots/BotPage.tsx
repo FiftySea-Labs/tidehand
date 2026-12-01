@@ -1169,6 +1169,25 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
           mainRef={bindMainHost}
           name={props.bot.name}
           inspectorLabel={rightRailMode() === 'side_question' ? tr('Side question', '无状态侧问') : t('details')}
+          inspectorTitle={props.bot.name}
+          inspectorSubtitle={props.bot.summary || props.bot.role}
+          onEditInspectorIdentity={rightRailMode() === 'inspector' ? () => setEditing(true) : undefined}
+          inspectorLeading={
+            rightRailMode() === 'side_question' ? (
+              <button
+                type="button"
+                class="inspector-header-back"
+                onClick={() => {
+                  setRightRailMode('inspector');
+                  setSideEntries([]);
+                  setSideQuote(undefined);
+                }}
+              >
+                <Icon name="back" />
+                <span>{tr('Back to details', '返回详情')}</span>
+              </button>
+            ) : undefined
+          }
           mark={<Avatar bot={props.bot} size="small" />}
           actions={
             <>
@@ -1200,11 +1219,10 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
           }
           inspectorActions={
             <Show when={rightRailMode() === 'inspector'}>
-              <IconButton class="outlined" icon="edit" label={t('edit')} onClick={() => setEditing(true)} />
               <div class="inspector-more-wrap">
                 <button
                   type="button"
-                  class="icon-button outlined"
+                  class="icon-button inspector-chrome-btn"
                   popovertarget={moreMenuId}
                   aria-label={tr('More actions', '更多操作')}
                   title={tr('More actions', '更多操作')}

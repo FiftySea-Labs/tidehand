@@ -1,6 +1,6 @@
 import { createSignal } from 'solid-js';
 
-export type AppShortcutId = 'search' | 'toggleSidebar' | 'newItem' | 'findInChat' | 'switchHost';
+export type AppShortcutId = 'search' | 'toggleSidebar' | 'toggleInspector' | 'newItem' | 'findInChat' | 'switchHost';
 export type ShortcutOverrides = Record<string, string | null>;
 
 export interface AppShortcutDefinition {
@@ -13,6 +13,7 @@ export interface AppShortcutDefinition {
 export const APP_SHORTCUT_DEFINITIONS: readonly AppShortcutDefinition[] = [
   { id: 'search', labelEn: 'Global search', labelZh: '全局全文搜索', defaultChord: 'Mod+K' },
   { id: 'toggleSidebar', labelEn: 'Toggle sidebar', labelZh: '收起/展开侧边栏', defaultChord: 'Mod+\\' },
+  { id: 'toggleInspector', labelEn: 'Toggle inspector', labelZh: '收起/展开右侧检查器', defaultChord: 'Mod+I' },
   { id: 'newItem', labelEn: 'New BOT or Flow', labelZh: '新建 BOT 或流程', defaultChord: 'Mod+N' },
   { id: 'findInChat', labelEn: 'Find in conversation', labelZh: '会话内查找', defaultChord: 'Mod+F' },
   { id: 'switchHost', labelEn: 'Switch remote computer', labelZh: '切换远程电脑', defaultChord: 'Mod+Shift+H' },

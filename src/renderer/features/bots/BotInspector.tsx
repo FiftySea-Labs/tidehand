@@ -2,36 +2,46 @@ import { createSignal, Show } from 'solid-js';
 import type { ExecutorPermissionPolicy, ModelSelection } from '../../../shared/host';
 import { createHostAction, createHostQuery, invoke, refreshHostViews } from '../../app/host';
 import { go } from '../../app/navigation';
+import { formatShortcutDisplay, resolveShortcutChord, useShortcutOverrides } from '../../app/shortcuts';
 import { usePreferences } from '../../i18n/preferences';
-import { Action, ChoiceGroup, Modal } from '../../ui/components';
+import { Action, Modal } from '../../ui/components';
 import { ErrorNotice } from '../../ui/live';
 import { EntitySchedules } from '../operations/EntitySchedules';
 import { GroupCreateForm } from '../groups/GroupCreateModal';
 import type { BotGroup } from '../groups/live-types';
 import { InspectorCapabilities } from '../../shared/inspector/InspectorCapabilities';
+import { InspectorTabs } from '../../shared/inspector/InspectorTabs';
 import { ModelSelectionRow } from '../../shared/inspector/ModelSelectionRow';
 import { PermissionPolicySection } from '../../shared/inspector/PermissionPolicySection';
 import { WorkspaceFolderSection } from '../../shared/inspector/WorkspaceFolderSection';
-import { Avatar } from './Avatar';
 import { FollowUpPanel } from './FollowUpPanel';
 import { MemoryPanel } from './MemoryPanel';
 import { WorkspaceFilesPanel } from './WorkspaceFilesPanel';
-import type { Bot, Conversation } from './live-types';
+import type { Bot, Conversation, Memory } from './live-types';
 
 /**
- * Structured BOT inspector with a calm right-rail layout:
- * centered identity, neutral segmented tabs, shared Model/Workspace/Permission/Capabilities, and Schedules.
+ * Quiet BOT Inspector:
+ * sticky underline tabs with live counts, borderless Key-Value property sections
+ * (Runtime, Workspace, Capabilities, Schedules), and subtle shortcut footer hint.
  */
 export function BotInspector(props: { bot: Bot; session?: Conversation }) {
   const { t, tr } = usePreferences();
+  const shortcutOverrides = useShortcutOverrides();
   const [tab, setTab] = createSignal<'overview' | 'files' | 'memory' | 'activity'>('overview');
   const [inviteOpen, setInviteOpen] = createSignal(false);
   const allBots = createHostQuery<Bot[]>('bots.list', () => ({ includeArchived: false }));
   const botGroups = createHostQuery<BotGroup[]>('botGroups.list', () => ({}));
+  const memories = createHostQuery<Memory[]>(
+    'memory.list',
+    () => ({ botId: props.bot.id, includeInactive: false }),
+    true,
+  );
   const action = createHostAction();
   const executor = () => ({ kind: 'bot' as const, id: props.bot.id });
   const policy = (): ExecutorPermissionPolicy => props.bot.permissionPolicy ?? 'workspace_auto';
   const botHasWorkspace = () => Boolean(props.bot.workspacePath || props.bot.hasWorkspace);
+  const toggleShortcutLabel = () =>
+    formatShortcutDisplay(resolveShortcutChord('toggleInspector', shortcutOverrides()), tr);
 
   function saveBotPatch(
     patch: Partial<{
@@ -71,18 +81,12 @@ export function BotInspector(props: { bot: Bot; session?: Conversation }) {
 
   return (
     <>
-      <div class="inspector-identity">
-        <Avatar bot={props.bot} size="large" />
-        <h2>{props.bot.name}</h2>
-        <span class="live-wrap">{props.bot.summary || props.bot.role}</span>
-      </div>
-
-      <ChoiceGroup
+      <InspectorTabs
         label={t('details')}
         items={[
           { value: 'overview', label: t('overview') },
           ...(botHasWorkspace() ? [{ value: 'files' as const, label: tr('Files', '文件') }] : []),
-          { value: 'memory', label: t('memory') },
+          { value: 'memory', label: t('memory'), count: memories.data()?.length },
           { value: 'activity', label: t('activity') },
         ]}
         value={tab()}
@@ -92,12 +96,25 @@ export function BotInspector(props: { bot: Bot; session?: Conversation }) {
       <ErrorNotice error={action.error()} />
 
       <Show when={tab() === 'overview'}>
-        <ModelSelectionRow
-          executor={executor()}
-          selection={props.bot.selection}
-          archived={props.bot.archived}
-          onSave={(selection) => saveBotPatch({ selection })}
-        />
+        <section class="detail-section">
+          <h3>{tr('Runtime', '运行参数')}</h3>
+          <div class="inspector-group">
+            <ModelSelectionRow
+              embedded
+              executor={executor()}
+              selection={props.bot.selection}
+              archived={props.bot.archived}
+              onSave={(selection) => saveBotPatch({ selection })}
+            />
+            <PermissionPolicySection
+              embedded
+              executorKind="bot"
+              policy={policy()}
+              archived={props.bot.archived}
+              onChange={(permissionPolicy) => saveBotPatch({ permissionPolicy })}
+            />
+          </div>
+        </section>
         <WorkspaceFolderSection
           executor={executor()}
           workspacePath={props.bot.workspacePath}
@@ -106,12 +123,6 @@ export function BotInspector(props: { bot: Bot; session?: Conversation }) {
           archived={props.bot.archived}
           onSaveWorkspace={(workspacePath) => saveBotPatch({ workspacePath })}
           onUseDefaultWorkspace={ensureDefaultWorkspace}
-        />
-        <PermissionPolicySection
-          executorKind="bot"
-          policy={policy()}
-          archived={props.bot.archived}
-          onChange={(permissionPolicy) => saveBotPatch({ permissionPolicy })}
         />
         <InspectorCapabilities
           executor={executor()}
@@ -129,6 +140,12 @@ export function BotInspector(props: { bot: Bot; session?: Conversation }) {
             </Action>
           </div>
         </Show>
+        <div class="inspector-footer-hint">
+          <div class="inspector-footer-hint-bar">
+            <span>{tr('Toggle inspector', '收起或展开右侧检查器')}</span>
+            <kbd class="inspector-kbd">{toggleShortcutLabel()}</kbd>
+          </div>
+        </div>
       </Show>
 
       <Show when={inviteOpen()}>

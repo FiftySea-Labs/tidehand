@@ -134,9 +134,6 @@ export function SideQuestionView(props: {
               {tr('Clear', '清空')}
             </button>
           </Show>
-          <button type="button" class="side-q-text-btn" onClick={props.onBackToInspector}>
-            {tr('Details', '返回详情')}
-          </button>
         </div>
       </div>
 

@@ -7,9 +7,15 @@ import { Icon } from '../../ui/icons';
 import { ErrorNotice } from '../../ui/live';
 import type { Grant } from '../../features/settings/capability-types';
 
+const DEFAULT_BOT_WORKSPACE_PATTERN = /(?:^|[\\/])bots[\\/][0-9a-f-]{8,}(?:$|[\\/]?)$/i;
+
 function shortFolderName(path: string): string {
   const parts = path.split(/[\\/]/).filter(Boolean);
   return parts.length > 2 ? `…/${parts.slice(-2).join('/')}` : path;
+}
+
+function isInternalBotWorkspacePath(path: string, kind: ObjectRef['kind']): boolean {
+  return kind === 'bot' && DEFAULT_BOT_WORKSPACE_PATTERN.test(path.trim());
 }
 
 /**
@@ -35,7 +41,12 @@ export function WorkspaceFolderSection(props: {
   const action = createHostAction();
   const hasBoundWorkspace = () => Boolean(props.workspacePath || props.hasWorkspace);
   const displayWorkspaceLabel = () => {
-    if (props.workspacePath) return shortFolderName(props.workspacePath);
+    if (props.workspacePath) {
+      if (isInternalBotWorkspacePath(props.workspacePath, props.executor.kind)) {
+        return props.workspaceLabel?.trim() || tr('Default workspace', '默认隔离工作区');
+      }
+      return shortFolderName(props.workspacePath);
+    }
     if (props.hasWorkspace) return props.workspaceLabel?.trim() || tr('Default workspace', '默认隔离工作区');
     return tr('No workspace bound', '未绑定工作区');
   };
@@ -116,7 +127,7 @@ export function WorkspaceFolderSection(props: {
                 title={tr(`Open ${props.workspacePath} in Finder`, `在 Finder 中打开 ${props.workspacePath}`)}
                 onClick={revealWorkspace}
               >
-                {shortFolderName(props.workspacePath!)}
+                {displayWorkspaceLabel()}
               </button>
             </Show>
           </span>

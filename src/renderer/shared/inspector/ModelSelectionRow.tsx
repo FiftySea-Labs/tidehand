@@ -16,6 +16,7 @@ export function ModelSelectionRow(props: {
   executor: ObjectRef;
   selection?: ModelSelection;
   archived?: boolean;
+  embedded?: boolean;
   onSave: (next: ModelSelection | null) => void;
 }) {
   const { t, tr } = usePreferences();
@@ -32,23 +33,27 @@ export function ModelSelectionRow(props: {
       ? href(`settings/models/routes/${props.executor.id}`)
       : href('settings/models/routes');
 
+  const row = () => (
+    <button type="button" class="inspector-group-row" disabled={props.archived} onClick={() => setOpen(true)}>
+      <span class="inspector-group-label">
+        <Icon name="sparkles" />
+        <span>{t('model')}</span>
+      </span>
+      <span class="inspector-group-pill">
+        <span>{modelLabel(catalog.data(), props.selection ?? fallbackSelection()) || t('workspaceDefault')}</span>
+        <Icon name="down" />
+      </span>
+    </button>
+  );
+
   return (
     <>
-      <section class="detail-section">
-        <h3>{t('configure')}</h3>
-        <div class="inspector-group">
-          <button type="button" class="inspector-group-row" disabled={props.archived} onClick={() => setOpen(true)}>
-            <span class="inspector-group-label">
-              <Icon name="sparkles" />
-              {t('model')}
-            </span>
-            <span class="inspector-group-pill">
-              <span>{modelLabel(catalog.data(), props.selection ?? fallbackSelection()) || t('workspaceDefault')}</span>
-              <Icon name="down" />
-            </span>
-          </button>
-        </div>
-      </section>
+      <Show when={!props.embedded} fallback={row()}>
+        <section class="detail-section">
+          <h3>{t('configure')}</h3>
+          <div class="inspector-group">{row()}</div>
+        </section>
+      </Show>
 
       <Show when={open()}>
         <Modal title={tr('Model & reasoning', '模型与思考强度')} class="modal-wide" onClose={() => setOpen(false)}>

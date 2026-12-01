@@ -8,6 +8,7 @@ import { Icon } from '../../ui/icons';
 import { ErrorNotice, SelectField, SwitchControl } from '../../ui/live';
 import { EntitySchedules } from '../operations/EntitySchedules';
 import { InspectorCapabilities } from '../../shared/inspector/InspectorCapabilities';
+import { InspectorTabs } from '../../shared/inspector/InspectorTabs';
 import { ModelSelectionRow } from '../../shared/inspector/ModelSelectionRow';
 import { PermissionPolicySection } from '../../shared/inspector/PermissionPolicySection';
 import { WorkspaceFolderSection } from '../../shared/inspector/WorkspaceFolderSection';
@@ -104,14 +105,7 @@ export function FlowInspector(props: {
       when={selectedStep()}
       fallback={
         <>
-          <div class="inspector-identity">
-            <span class="item-mark">
-              <Icon name="checklist" />
-            </span>
-            <h2 class="live-wrap">{props.flow.name}</h2>
-          </div>
-
-          <ChoiceGroup
+          <InspectorTabs
             label={t('flowDetails')}
             items={[
               { value: 'definition', label: t('definition') },
@@ -220,12 +214,25 @@ export function FlowInspector(props: {
           </Show>
 
           <Show when={tab() === 'settings'}>
-            <ModelSelectionRow
-              executor={executor()}
-              selection={props.flow.selection}
-              archived={props.flow.archived}
-              onSave={(selection) => saveFlowPatch({ selection })}
-            />
+            <section class="detail-section">
+              <h3>{tr('Runtime', '运行参数')}</h3>
+              <div class="inspector-group">
+                <ModelSelectionRow
+                  embedded
+                  executor={executor()}
+                  selection={props.flow.selection}
+                  archived={props.flow.archived}
+                  onSave={(selection) => saveFlowPatch({ selection })}
+                />
+                <PermissionPolicySection
+                  embedded
+                  executorKind="flow"
+                  policy={policy()}
+                  archived={props.flow.archived}
+                  onChange={(permissionPolicy) => saveFlowPatch({ permissionPolicy })}
+                />
+              </div>
+            </section>
             <WorkspaceFolderSection
               executor={executor()}
               workspacePath={props.flow.workspacePath}
@@ -250,12 +257,6 @@ export function FlowInspector(props: {
                 </div>
               </div>
             </Show>
-            <PermissionPolicySection
-              executorKind="flow"
-              policy={policy()}
-              archived={props.flow.archived}
-              onChange={(permissionPolicy) => saveFlowPatch({ permissionPolicy })}
-            />
             <InspectorCapabilities
               executor={executor()}
               archived={props.flow.archived}

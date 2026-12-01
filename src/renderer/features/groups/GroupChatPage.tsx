@@ -238,6 +238,8 @@ export function GroupChatPage(props: {
     <WorkspaceLayout
       name={`${props.groupChat.name} · ${memberBots().length}`}
       inspectorLabel={tr('Group details', '群聊详情')}
+      inspectorTitle={props.groupChat.name}
+      inspectorSubtitle={tr(`${memberBots().length} BOTs in group`, `${memberBots().length} 位 BOT 成员`)}
       mark={<GroupAvatar members={memberBots()} size="small" />}
       scrollRef={bindScrollRef}
       panel={props.panel}
