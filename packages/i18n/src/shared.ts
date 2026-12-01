@@ -1,0 +1,51 @@
+import { enCommon } from './catalogs/en/common';
+import { enDomain } from './catalogs/en/domain';
+import { enErrors } from './catalogs/en/errors';
+import { enFormat } from './catalogs/en/format';
+import { enPresets } from './catalogs/en/presets';
+import { enSchedule } from './catalogs/en/schedule';
+import { zhCNCommon } from './catalogs/zh-CN/common';
+import { zhCNDomain } from './catalogs/zh-CN/domain';
+import { zhCNErrors } from './catalogs/zh-CN/errors';
+import { zhCNFormat } from './catalogs/zh-CN/format';
+import { zhCNPresets } from './catalogs/zh-CN/presets';
+import { zhCNSchedule } from './catalogs/zh-CN/schedule';
+import type { SupportedLocale } from './locale';
+import { createTranslate, type NoParamKey, type Translate } from './message';
+
+export const enSharedCatalog = {
+  ...enCommon,
+  ...enDomain,
+  ...enPresets,
+  ...enErrors,
+  ...enSchedule,
+  ...enFormat,
+} as const;
+
+export const zhCNSharedCatalog = {
+  ...zhCNCommon,
+  ...zhCNDomain,
+  ...zhCNPresets,
+  ...zhCNErrors,
+  ...zhCNSchedule,
+  ...zhCNFormat,
+} as const;
+
+export type SharedMessages = typeof enSharedCatalog;
+export type SharedMessageKey = keyof SharedMessages & string;
+export type SharedStaticKey = NoParamKey<SharedMessages>;
+export type SharedTranslate = Translate<SharedMessages>;
+
+const sharedTranslators = new Map<SupportedLocale, SharedTranslate>();
+
+export function translateForShared(locale: SupportedLocale): SharedTranslate {
+  const cached = sharedTranslators.get(locale);
+  if (cached) return cached;
+  const created = createTranslate({
+    source: enSharedCatalog,
+    translations: { 'zh-CN': zhCNSharedCatalog },
+    locale,
+  });
+  sharedTranslators.set(locale, created);
+  return created;
+}

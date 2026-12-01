@@ -1,0 +1,40 @@
+/**
+ * Supported locales, preference types, and fallback resolution for TideHand.
+ */
+
+export const SUPPORTED_LOCALES = ['en', 'zh-CN'] as const;
+
+export type SupportedLocale = (typeof SUPPORTED_LOCALES)[number];
+
+/**
+ * Reserved for future system-following preference without breaking callers.
+ * UI currently exposes `en` and `zh-CN` with `en` as the default.
+ */
+export type LanguagePreference = SupportedLocale | 'system';
+
+export const DEFAULT_LOCALE: SupportedLocale = 'en';
+
+export const FALLBACK_CHAIN: Readonly<Record<SupportedLocale, readonly SupportedLocale[]>> = {
+  en: ['en'],
+  'zh-CN': ['zh-CN', 'en'],
+};
+
+export function isSupportedLocale(value: unknown): value is SupportedLocale {
+  return value === 'en' || value === 'zh-CN';
+}
+
+export function normalizeLocale(raw: unknown): SupportedLocale {
+  if (typeof raw !== 'string') return DEFAULT_LOCALE;
+  const trimmed = raw.trim().toLowerCase();
+  if (trimmed === 'zh' || trimmed.startsWith('zh-')) return 'zh-CN';
+  if (trimmed === 'en' || trimmed.startsWith('en-')) return 'en';
+  return DEFAULT_LOCALE;
+}
+
+export function resolveLocale(preference: LanguagePreference | unknown, systemLocale?: string): SupportedLocale {
+  if (isSupportedLocale(preference)) return preference;
+  if (preference === 'system' && systemLocale) {
+    return normalizeLocale(systemLocale);
+  }
+  return DEFAULT_LOCALE;
+}

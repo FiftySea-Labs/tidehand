@@ -1,0 +1,989 @@
+{
+  "schemaVersion": 1,
+  "files": {
+    "apps/mobile/app/(tabs)/bots.tsx": {
+      "tr": 0,
+      "branch": 25,
+      "bilingual": 0,
+      "cjk": 25
+    },
+    "apps/mobile/app/(tabs)/flows.tsx": {
+      "tr": 0,
+      "branch": 8,
+      "bilingual": 0,
+      "cjk": 7
+    },
+    "apps/mobile/app/(tabs)/inbox.tsx": {
+      "tr": 0,
+      "branch": 15,
+      "bilingual": 0,
+      "cjk": 31
+    },
+    "apps/mobile/app/(tabs)/settings.tsx": {
+      "tr": 0,
+      "branch": 47,
+      "bilingual": 2,
+      "cjk": 59
+    },
+    "apps/mobile/app/bots/[botId]/index.tsx": {
+      "tr": 0,
+      "branch": 35,
+      "bilingual": 0,
+      "cjk": 35
+    },
+    "apps/mobile/app/flows/[flowId]/index.tsx": {
+      "tr": 0,
+      "branch": 25,
+      "bilingual": 0,
+      "cjk": 29
+    },
+    "apps/mobile/app/groups/[groupId]/index.tsx": {
+      "tr": 0,
+      "branch": 13,
+      "bilingual": 0,
+      "cjk": 13
+    },
+    "apps/mobile/app/incoming-share.tsx": {
+      "tr": 0,
+      "branch": 6,
+      "bilingual": 0,
+      "cjk": 6
+    },
+    "apps/mobile/app/pair/index.tsx": {
+      "tr": 0,
+      "branch": 10,
+      "bilingual": 0,
+      "cjk": 10
+    },
+    "apps/mobile/src/components/AppliedActionList.tsx": {
+      "tr": 0,
+      "branch": 7,
+      "bilingual": 0,
+      "cjk": 7
+    },
+    "apps/mobile/src/components/ArtifactPreviewModal.tsx": {
+      "tr": 0,
+      "branch": 5,
+      "bilingual": 0,
+      "cjk": 5
+    },
+    "apps/mobile/src/components/AttentionCard.tsx": {
+      "tr": 0,
+      "branch": 13,
+      "bilingual": 0,
+      "cjk": 13
+    },
+    "apps/mobile/src/components/BotChatStreamView.tsx": {
+      "tr": 0,
+      "branch": 8,
+      "bilingual": 0,
+      "cjk": 8
+    },
+    "apps/mobile/src/components/BotEditorModal.tsx": {
+      "tr": 0,
+      "branch": 24,
+      "bilingual": 0,
+      "cjk": 28
+    },
+    "apps/mobile/src/components/BotInspectorModal.tsx": {
+      "tr": 0,
+      "branch": 59,
+      "bilingual": 0,
+      "cjk": 59
+    },
+    "apps/mobile/src/components/BotModals.tsx": {
+      "tr": 0,
+      "branch": 16,
+      "bilingual": 0,
+      "cjk": 19
+    },
+    "apps/mobile/src/components/CapabilitiesOverviewModal.tsx": {
+      "tr": 0,
+      "branch": 20,
+      "bilingual": 0,
+      "cjk": 24
+    },
+    "apps/mobile/src/components/FlowDagCanvas.tsx": {
+      "tr": 0,
+      "branch": 3,
+      "bilingual": 0,
+      "cjk": 24
+    },
+    "apps/mobile/src/components/FlowEditorModal.tsx": {
+      "tr": 0,
+      "branch": 26,
+      "bilingual": 0,
+      "cjk": 26
+    },
+    "apps/mobile/src/components/FlowNodeSheetModal.tsx": {
+      "tr": 0,
+      "branch": 2,
+      "bilingual": 0,
+      "cjk": 29
+    },
+    "apps/mobile/src/components/FlowStructuredResult.tsx": {
+      "tr": 0,
+      "branch": 13,
+      "bilingual": 0,
+      "cjk": 13
+    },
+    "apps/mobile/src/components/GlobalSearchModal.tsx": {
+      "tr": 0,
+      "branch": 11,
+      "bilingual": 0,
+      "cjk": 11
+    },
+    "apps/mobile/src/components/GroupChatModals.tsx": {
+      "tr": 0,
+      "branch": 35,
+      "bilingual": 0,
+      "cjk": 35
+    },
+    "apps/mobile/src/components/ImageGenerationBlock.tsx": {
+      "tr": 0,
+      "branch": 7,
+      "bilingual": 0,
+      "cjk": 7
+    },
+    "apps/mobile/src/components/RichMessageContent.tsx": {
+      "tr": 0,
+      "branch": 3,
+      "bilingual": 0,
+      "cjk": 7
+    },
+    "apps/mobile/src/components/RosterManagementModals.tsx": {
+      "tr": 0,
+      "branch": 22,
+      "bilingual": 0,
+      "cjk": 22
+    },
+    "apps/mobile/src/components/ScheduleEditorModal.tsx": {
+      "tr": 0,
+      "branch": 30,
+      "bilingual": 0,
+      "cjk": 36
+    },
+    "apps/mobile/src/components/TurnChangesAndDiff.tsx": {
+      "tr": 0,
+      "branch": 2,
+      "bilingual": 0,
+      "cjk": 2
+    },
+    "apps/mobile/src/components/UsageOverviewModal.tsx": {
+      "tr": 0,
+      "branch": 17,
+      "bilingual": 0,
+      "cjk": 17
+    },
+    "apps/mobile/src/features/appearance/appIconCatalog.ts": {
+      "tr": 0,
+      "branch": 0,
+      "bilingual": 16,
+      "cjk": 7
+    },
+    "apps/mobile/src/features/bots/modelSelection.ts": {
+      "tr": 0,
+      "branch": 7,
+      "bilingual": 0,
+      "cjk": 9
+    },
+    "apps/mobile/src/features/hosts/hostHealth.ts": {
+      "tr": 0,
+      "branch": 3,
+      "bilingual": 0,
+      "cjk": 3
+    },
+    "apps/mobile/src/features/media/voiceInput.ts": {
+      "tr": 0,
+      "branch": 1,
+      "bilingual": 0,
+      "cjk": 0
+    },
+    "apps/mobile/src/features/notifications/nonGmsKeepalive.ts": {
+      "tr": 0,
+      "branch": 1,
+      "bilingual": 0,
+      "cjk": 2
+    },
+    "apps/mobile/src/features/notifications/notificationRuntime.ts": {
+      "tr": 0,
+      "branch": 2,
+      "bilingual": 0,
+      "cjk": 2
+    },
+    "apps/mobile/src/features/notifications/pushHandler.ts": {
+      "tr": 0,
+      "branch": 2,
+      "bilingual": 0,
+      "cjk": 2
+    },
+    "apps/mobile/src/features/notifications/quickApprovalRunner.ts": {
+      "tr": 0,
+      "branch": 7,
+      "bilingual": 0,
+      "cjk": 7
+    },
+    "apps/mobile/src/features/security/aclPermissions.ts": {
+      "tr": 0,
+      "branch": 15,
+      "bilingual": 0,
+      "cjk": 15
+    },
+    "packages/remote-protocol/src/schedule-human.ts": {
+      "tr": 0,
+      "branch": 1,
+      "bilingual": 0,
+      "cjk": 13
+    },
+    "src/main/core/settings.ts": {
+      "tr": 0,
+      "branch": 11,
+      "bilingual": 0,
+      "cjk": 14
+    },
+    "src/main/desktop/recovery-window.ts": {
+      "tr": 0,
+      "branch": 2,
+      "bilingual": 0,
+      "cjk": 16
+    },
+    "src/main/desktop/tray.ts": {
+      "tr": 0,
+      "branch": 1,
+      "bilingual": 0,
+      "cjk": 11
+    },
+    "src/main/domains/flow-templates.ts": {
+      "tr": 0,
+      "branch": 0,
+      "bilingual": 10,
+      "cjk": 8
+    },
+    "src/main/domains/settings-tools.ts": {
+      "tr": 0,
+      "branch": 0,
+      "bilingual": 6,
+      "cjk": 0
+    },
+    "src/main/index.ts": {
+      "tr": 0,
+      "branch": 1,
+      "bilingual": 0,
+      "cjk": 20
+    },
+    "src/main/integrations/cua-safety.ts": {
+      "tr": 0,
+      "branch": 0,
+      "bilingual": 6,
+      "cjk": 2
+    },
+    "src/renderer/app/App.tsx": {
+      "tr": 12,
+      "branch": 0,
+      "bilingual": 0,
+      "cjk": 12
+    },
+    "src/renderer/app/DesktopContent.tsx": {
+      "tr": 1,
+      "branch": 0,
+      "bilingual": 0,
+      "cjk": 1
+    },
+    "src/renderer/app/remote-context.tsx": {
+      "tr": 1,
+      "branch": 0,
+      "bilingual": 0,
+      "cjk": 1
+    },
+    "src/renderer/app/SearchDialog.tsx": {
+      "tr": 8,
+      "branch": 0,
+      "bilingual": 0,
+      "cjk": 7
+    },
+    "src/renderer/app/shortcuts.ts": {
+      "tr": 1,
+      "branch": 0,
+      "bilingual": 12,
+      "cjk": 6
+    },
+    "src/renderer/app/Sidebar.tsx": {
+      "tr": 49,
+      "branch": 0,
+      "bilingual": 0,
+      "cjk": 45
+    },
+    "src/renderer/features/bots/BotComposer.tsx": {
+      "tr": 71,
+      "branch": 0,
+      "bilingual": 0,
+      "cjk": 69
+    },
+    "src/renderer/features/bots/BotEditor.tsx": {
+      "tr": 37,
+      "branch": 0,
+      "bilingual": 0,
+      "cjk": 39
+    },
+    "src/renderer/features/bots/BotInspector.tsx": {
+      "tr": 3,
+      "branch": 0,
+      "bilingual": 0,
+      "cjk": 3
+    },
+    "src/renderer/features/bots/BotPage.tsx": {
+      "tr": 43,
+      "branch": 0,
+      "bilingual": 0,
+      "cjk": 40
+    },
+    "src/renderer/features/bots/BotWorkspace.tsx": {
+      "tr": 0,
+      "branch": 1,
+      "bilingual": 0,
+      "cjk": 0
+    },
+    "src/renderer/features/bots/ComposerPalette.tsx": {
+      "tr": 6,
+      "branch": 0,
+      "bilingual": 0,
+      "cjk": 4
+    },
+    "src/renderer/features/bots/ContextGauge.tsx": {
+      "tr": 17,
+      "branch": 0,
+      "bilingual": 0,
+      "cjk": 15
+    },
+    "src/renderer/features/bots/FollowUpPanel.tsx": {
+      "tr": 5,
+      "branch": 0,
+      "bilingual": 0,
+      "cjk": 5
+    },
+    "src/renderer/features/bots/MemoryPanel.tsx": {
+      "tr": 24,
+      "branch": 0,
+      "bilingual": 0,
+      "cjk": 21
+    },
+    "src/renderer/features/bots/MessageItem.tsx": {
+      "tr": 24,
+      "branch": 0,
+      "bilingual": 0,
+      "cjk": 21
+    },
+    "src/renderer/features/bots/PermissionPolicyPill.tsx": {
+      "tr": 13,
+      "branch": 0,
+      "bilingual": 0,
+      "cjk": 13
+    },
+    "src/renderer/features/bots/RewindPreviewModal.tsx": {
+      "tr": 8,
+      "branch": 0,
+      "bilingual": 0,
+      "cjk": 8
+    },
+    "src/renderer/features/bots/SecondarySessionPane.tsx": {
+      "tr": 7,
+      "branch": 0,
+      "bilingual": 0,
+      "cjk": 7
+    },
+    "src/renderer/features/bots/SessionPopover.tsx": {
+      "tr": 23,
+      "branch": 0,
+      "bilingual": 0,
+      "cjk": 22
+    },
+    "src/renderer/features/bots/SideQuestionView.tsx": {
+      "tr": 13,
+      "branch": 0,
+      "bilingual": 0,
+      "cjk": 12
+    },
+    "src/renderer/features/bots/WorkspaceFilesPanel.tsx": {
+      "tr": 14,
+      "branch": 0,
+      "bilingual": 0,
+      "cjk": 12
+    },
+    "src/renderer/features/diagnostics/DiagnosticsSettings.tsx": {
+      "tr": 58,
+      "branch": 0,
+      "bilingual": 0,
+      "cjk": 56
+    },
+    "src/renderer/features/diagnostics/FeedbackBundleModal.tsx": {
+      "tr": 28,
+      "branch": 0,
+      "bilingual": 0,
+      "cjk": 25
+    },
+    "src/renderer/features/diagnostics/LiveLogViewer.tsx": {
+      "tr": 16,
+      "branch": 0,
+      "bilingual": 0,
+      "cjk": 13
+    },
+    "src/renderer/features/flows/canvas/FlowCanvas.tsx": {
+      "tr": 52,
+      "branch": 0,
+      "bilingual": 0,
+      "cjk": 51
+    },
+    "src/renderer/features/flows/canvas/FlowNodeInspector.tsx": {
+      "tr": 27,
+      "branch": 0,
+      "bilingual": 0,
+      "cjk": 27
+    },
+    "src/renderer/features/flows/FlowEditor.tsx": {
+      "tr": 49,
+      "branch": 3,
+      "bilingual": 3,
+      "cjk": 47
+    },
+    "src/renderer/features/flows/FlowHandoffModal.tsx": {
+      "tr": 13,
+      "branch": 0,
+      "bilingual": 0,
+      "cjk": 13
+    },
+    "src/renderer/features/flows/FlowInspector.tsx": {
+      "tr": 27,
+      "branch": 0,
+      "bilingual": 0,
+      "cjk": 26
+    },
+    "src/renderer/features/flows/FlowPage.tsx": {
+      "tr": 26,
+      "branch": 0,
+      "bilingual": 0,
+      "cjk": 21
+    },
+    "src/renderer/features/flows/FlowRunList.tsx": {
+      "tr": 16,
+      "branch": 0,
+      "bilingual": 0,
+      "cjk": 16
+    },
+    "src/renderer/features/flows/FlowRunViewport.tsx": {
+      "tr": 19,
+      "branch": 0,
+      "bilingual": 0,
+      "cjk": 16
+    },
+    "src/renderer/features/flows/FlowStartModal.tsx": {
+      "tr": 7,
+      "branch": 0,
+      "bilingual": 0,
+      "cjk": 7
+    },
+    "src/renderer/features/flows/live-types.ts": {
+      "tr": 0,
+      "branch": 0,
+      "bilingual": 2,
+      "cjk": 0
+    },
+    "src/renderer/features/groups/GroupChatPage.tsx": {
+      "tr": 12,
+      "branch": 0,
+      "bilingual": 0,
+      "cjk": 13
+    },
+    "src/renderer/features/groups/GroupComposer.tsx": {
+      "tr": 14,
+      "branch": 0,
+      "bilingual": 0,
+      "cjk": 15
+    },
+    "src/renderer/features/groups/GroupCreateModal.tsx": {
+      "tr": 14,
+      "branch": 0,
+      "bilingual": 0,
+      "cjk": 14
+    },
+    "src/renderer/features/groups/GroupInspector.tsx": {
+      "tr": 28,
+      "branch": 0,
+      "bilingual": 0,
+      "cjk": 26
+    },
+    "src/renderer/features/groups/GroupManageModal.tsx": {
+      "tr": 5,
+      "branch": 0,
+      "bilingual": 0,
+      "cjk": 5
+    },
+    "src/renderer/features/operations/DesktopAttention.tsx": {
+      "tr": 28,
+      "branch": 0,
+      "bilingual": 0,
+      "cjk": 28
+    },
+    "src/renderer/features/operations/DesktopRuns.tsx": {
+      "tr": 24,
+      "branch": 0,
+      "bilingual": 0,
+      "cjk": 24
+    },
+    "src/renderer/features/operations/DesktopSchedules.tsx": {
+      "tr": 14,
+      "branch": 2,
+      "bilingual": 0,
+      "cjk": 14
+    },
+    "src/renderer/features/operations/EntitySchedules.tsx": {
+      "tr": 6,
+      "branch": 0,
+      "bilingual": 0,
+      "cjk": 6
+    },
+    "src/renderer/features/operations/EntityWebhooks.tsx": {
+      "tr": 14,
+      "branch": 0,
+      "bilingual": 0,
+      "cjk": 13
+    },
+    "src/renderer/features/operations/RunEvidence.tsx": {
+      "tr": 5,
+      "branch": 0,
+      "bilingual": 0,
+      "cjk": 4
+    },
+    "src/renderer/features/operations/ScheduleEditor.tsx": {
+      "tr": 22,
+      "branch": 0,
+      "bilingual": 0,
+      "cjk": 22
+    },
+    "src/renderer/features/operations/SwitchOfferBanner.tsx": {
+      "tr": 6,
+      "branch": 0,
+      "bilingual": 0,
+      "cjk": 5
+    },
+    "src/renderer/features/remote/ConnectRemoteHostModal.tsx": {
+      "tr": 11,
+      "branch": 0,
+      "bilingual": 0,
+      "cjk": 10
+    },
+    "src/renderer/features/settings/AntigravityConnect.tsx": {
+      "tr": 23,
+      "branch": 0,
+      "bilingual": 0,
+      "cjk": 22
+    },
+    "src/renderer/features/settings/AppCatalogConnectModal.tsx": {
+      "tr": 18,
+      "branch": 3,
+      "bilingual": 3,
+      "cjk": 17
+    },
+    "src/renderer/features/settings/AppearanceSettings.tsx": {
+      "tr": 88,
+      "branch": 0,
+      "bilingual": 0,
+      "cjk": 83
+    },
+    "src/renderer/features/settings/AppIconPicker.tsx": {
+      "tr": 2,
+      "branch": 0,
+      "bilingual": 2,
+      "cjk": 1
+    },
+    "src/renderer/features/settings/ChannelSettings.tsx": {
+      "tr": 84,
+      "branch": 0,
+      "bilingual": 0,
+      "cjk": 82
+    },
+    "src/renderer/features/settings/ClaudeConnect.tsx": {
+      "tr": 20,
+      "branch": 0,
+      "bilingual": 0,
+      "cjk": 20
+    },
+    "src/renderer/features/settings/CodexConnect.tsx": {
+      "tr": 20,
+      "branch": 0,
+      "bilingual": 0,
+      "cjk": 20
+    },
+    "src/renderer/features/settings/DesktopPreferences.tsx": {
+      "tr": 86,
+      "branch": 0,
+      "bilingual": 2,
+      "cjk": 83
+    },
+    "src/renderer/features/settings/DictationSettings.tsx": {
+      "tr": 65,
+      "branch": 0,
+      "bilingual": 1,
+      "cjk": 62
+    },
+    "src/renderer/features/settings/HarnessConnect.tsx": {
+      "tr": 32,
+      "branch": 0,
+      "bilingual": 0,
+      "cjk": 32
+    },
+    "src/renderer/features/settings/LocalCapabilitiesSettings.tsx": {
+      "tr": 100,
+      "branch": 0,
+      "bilingual": 42,
+      "cjk": 100
+    },
+    "src/renderer/features/settings/McpEditorModal.tsx": {
+      "tr": 35,
+      "branch": 0,
+      "bilingual": 0,
+      "cjk": 31
+    },
+    "src/renderer/features/settings/McpSettings.tsx": {
+      "tr": 54,
+      "branch": 2,
+      "bilingual": 3,
+      "cjk": 51
+    },
+    "src/renderer/features/settings/ModelCatalogPanel.tsx": {
+      "tr": 15,
+      "branch": 0,
+      "bilingual": 0,
+      "cjk": 15
+    },
+    "src/renderer/features/settings/ModelConnections.tsx": {
+      "tr": 24,
+      "branch": 0,
+      "bilingual": 0,
+      "cjk": 23
+    },
+    "src/renderer/features/settings/ModelDefaults.tsx": {
+      "tr": 27,
+      "branch": 0,
+      "bilingual": 0,
+      "cjk": 24
+    },
+    "src/renderer/features/settings/ModelDetailModal.tsx": {
+      "tr": 29,
+      "branch": 0,
+      "bilingual": 0,
+      "cjk": 27
+    },
+    "src/renderer/features/settings/ModelPicker.tsx": {
+      "tr": 16,
+      "branch": 0,
+      "bilingual": 0,
+      "cjk": 16
+    },
+    "src/renderer/features/settings/ModelRoutes.tsx": {
+      "tr": 13,
+      "branch": 0,
+      "bilingual": 0,
+      "cjk": 12
+    },
+    "src/renderer/features/settings/OAuthConnect.tsx": {
+      "tr": 21,
+      "branch": 1,
+      "bilingual": 1,
+      "cjk": 18
+    },
+    "src/renderer/features/settings/PermissionSettings.tsx": {
+      "tr": 51,
+      "branch": 0,
+      "bilingual": 0,
+      "cjk": 47
+    },
+    "src/renderer/features/settings/PrincipalAclDrawer.tsx": {
+      "tr": 57,
+      "branch": 0,
+      "bilingual": 0,
+      "cjk": 56
+    },
+    "src/renderer/features/settings/ProviderDetail.tsx": {
+      "tr": 78,
+      "branch": 0,
+      "bilingual": 0,
+      "cjk": 74
+    },
+    "src/renderer/features/settings/ProviderEndpointForm.tsx": {
+      "tr": 23,
+      "branch": 2,
+      "bilingual": 2,
+      "cjk": 22
+    },
+    "src/renderer/features/settings/ProviderImport.tsx": {
+      "tr": 22,
+      "branch": 0,
+      "bilingual": 0,
+      "cjk": 21
+    },
+    "src/renderer/features/settings/ProviderWizard.tsx": {
+      "tr": 28,
+      "branch": 2,
+      "bilingual": 2,
+      "cjk": 28
+    },
+    "src/renderer/features/settings/RemoteSettings.tsx": {
+      "tr": 151,
+      "branch": 1,
+      "bilingual": 0,
+      "cjk": 147
+    },
+    "src/renderer/features/settings/route-labels.ts": {
+      "tr": 17,
+      "branch": 0,
+      "bilingual": 0,
+      "cjk": 17
+    },
+    "src/renderer/features/settings/RouteEditorView.tsx": {
+      "tr": 61,
+      "branch": 1,
+      "bilingual": 0,
+      "cjk": 59
+    },
+    "src/renderer/features/settings/RouteFlowMap.tsx": {
+      "tr": 2,
+      "branch": 0,
+      "bilingual": 0,
+      "cjk": 2
+    },
+    "src/renderer/features/settings/RuntimePreparation.tsx": {
+      "tr": 5,
+      "branch": 0,
+      "bilingual": 0,
+      "cjk": 5
+    },
+    "src/renderer/features/settings/Settings.tsx": {
+      "tr": 0,
+      "branch": 0,
+      "bilingual": 0,
+      "cjk": 1
+    },
+    "src/renderer/features/settings/SkillSettings.tsx": {
+      "tr": 40,
+      "branch": 0,
+      "bilingual": 0,
+      "cjk": 35
+    },
+    "src/renderer/features/settings/SubscriptionPlacementPicker.tsx": {
+      "tr": 8,
+      "branch": 0,
+      "bilingual": 0,
+      "cjk": 8
+    },
+    "src/renderer/features/usage/charts/ActivityHeatmap.tsx": {
+      "tr": 5,
+      "branch": 1,
+      "bilingual": 0,
+      "cjk": 5
+    },
+    "src/renderer/features/usage/charts/QuotaStrip.tsx": {
+      "tr": 13,
+      "branch": 0,
+      "bilingual": 0,
+      "cjk": 13
+    },
+    "src/renderer/features/usage/charts/UsageBarChart.tsx": {
+      "tr": 16,
+      "branch": 0,
+      "bilingual": 0,
+      "cjk": 16
+    },
+    "src/renderer/features/usage/usage-format.ts": {
+      "tr": 14,
+      "branch": 0,
+      "bilingual": 0,
+      "cjk": 14
+    },
+    "src/renderer/features/usage/UsageSettings.tsx": {
+      "tr": 106,
+      "branch": 0,
+      "bilingual": 0,
+      "cjk": 99
+    },
+    "src/renderer/shared/execution/A2uiCard.tsx": {
+      "tr": 5,
+      "branch": 0,
+      "bilingual": 0,
+      "cjk": 5
+    },
+    "src/renderer/shared/execution/AppliedActionLine.tsx": {
+      "tr": 4,
+      "branch": 0,
+      "bilingual": 12,
+      "cjk": 7
+    },
+    "src/renderer/shared/execution/AttachmentPreviewModal.tsx": {
+      "tr": 13,
+      "branch": 0,
+      "bilingual": 0,
+      "cjk": 11
+    },
+    "src/renderer/shared/execution/AttentionStructuredInput.tsx": {
+      "tr": 39,
+      "branch": 0,
+      "bilingual": 0,
+      "cjk": 39
+    },
+    "src/renderer/shared/execution/HtmlArtifactFrame.tsx": {
+      "tr": 20,
+      "branch": 0,
+      "bilingual": 0,
+      "cjk": 19
+    },
+    "src/renderer/shared/execution/ImageAnnotator.tsx": {
+      "tr": 12,
+      "branch": 0,
+      "bilingual": 0,
+      "cjk": 12
+    },
+    "src/renderer/shared/execution/ImageGenerationBlock.tsx": {
+      "tr": 14,
+      "branch": 0,
+      "bilingual": 0,
+      "cjk": 12
+    },
+    "src/renderer/shared/execution/InlineAttentionCard.tsx": {
+      "tr": 32,
+      "branch": 0,
+      "bilingual": 0,
+      "cjk": 32
+    },
+    "src/renderer/shared/execution/InlineChartBlock.tsx": {
+      "tr": 4,
+      "branch": 0,
+      "bilingual": 0,
+      "cjk": 3
+    },
+    "src/renderer/shared/execution/MarkdownContent.tsx": {
+      "tr": 13,
+      "branch": 0,
+      "bilingual": 0,
+      "cjk": 10
+    },
+    "src/renderer/shared/execution/McpAppFrame.tsx": {
+      "tr": 3,
+      "branch": 0,
+      "bilingual": 0,
+      "cjk": 3
+    },
+    "src/renderer/shared/execution/MessageSteps.tsx": {
+      "tr": 18,
+      "branch": 0,
+      "bilingual": 0,
+      "cjk": 18
+    },
+    "src/renderer/shared/execution/RemoteImageGate.tsx": {
+      "tr": 3,
+      "branch": 0,
+      "bilingual": 0,
+      "cjk": 3
+    },
+    "src/renderer/shared/execution/StructuredResultView.tsx": {
+      "tr": 6,
+      "branch": 0,
+      "bilingual": 0,
+      "cjk": 6
+    },
+    "src/renderer/shared/execution/TraceWaterfall.tsx": {
+      "tr": 13,
+      "branch": 0,
+      "bilingual": 0,
+      "cjk": 13
+    },
+    "src/renderer/shared/execution/TurnChangesCard.tsx": {
+      "tr": 9,
+      "branch": 0,
+      "bilingual": 0,
+      "cjk": 7
+    },
+    "src/renderer/shared/execution/TurnDiffModal.tsx": {
+      "tr": 5,
+      "branch": 0,
+      "bilingual": 0,
+      "cjk": 5
+    },
+    "src/renderer/shared/inspector/InspectorCapabilities.tsx": {
+      "tr": 17,
+      "branch": 0,
+      "bilingual": 0,
+      "cjk": 16
+    },
+    "src/renderer/shared/inspector/ModelSelectionRow.tsx": {
+      "tr": 3,
+      "branch": 0,
+      "bilingual": 0,
+      "cjk": 3
+    },
+    "src/renderer/shared/inspector/PermissionPolicySection.tsx": {
+      "tr": 10,
+      "branch": 0,
+      "bilingual": 0,
+      "cjk": 10
+    },
+    "src/renderer/shared/inspector/WorkspaceFolderSection.tsx": {
+      "tr": 12,
+      "branch": 0,
+      "bilingual": 0,
+      "cjk": 11
+    },
+    "src/renderer/ui/live.tsx": {
+      "tr": 161,
+      "branch": 0,
+      "bilingual": 0,
+      "cjk": 233
+    },
+    "src/renderer/ui/LocalPathField.tsx": {
+      "tr": 2,
+      "branch": 0,
+      "bilingual": 0,
+      "cjk": 1
+    },
+    "src/shared/app-catalog.ts": {
+      "tr": 0,
+      "branch": 0,
+      "bilingual": 5,
+      "cjk": 15
+    },
+    "src/shared/app-icons.ts": {
+      "tr": 0,
+      "branch": 0,
+      "bilingual": 16,
+      "cjk": 7
+    },
+    "src/shared/dictation.ts": {
+      "tr": 0,
+      "branch": 0,
+      "bilingual": 4,
+      "cjk": 6
+    },
+    "src/shared/provider-oauth.ts": {
+      "tr": 0,
+      "branch": 0,
+      "bilingual": 8,
+      "cjk": 7
+    },
+    "src/shared/provider-presets.ts": {
+      "tr": 0,
+      "branch": 0,
+      "bilingual": 10,
+      "cjk": 14
+    },
+    "src/shared/schedule-human.ts": {
+      "tr": 0,
+      "branch": 2,
+      "bilingual": 0,
+      "cjk": 16
+    },
+    "src/shared/settings-places.ts": {
+      "tr": 0,
+      "branch": 0,
+      "bilingual": 32,
+      "cjk": 97
+    }
+  }
+}
