@@ -192,8 +192,17 @@ export function ScheduleEditorModal(props: {
     setBusy(true);
     setErrorText(null);
     try {
+      const existingRuleSessionId = (props.rule as { sessionId?: string } | null | undefined)?.sessionId;
+      const keepExistingSession =
+        isEdit &&
+        Boolean(existingRuleSessionId) &&
+        sessionId === existingRuleSessionId &&
+        targetId === props.rule?.targetId &&
+        targetChatSessions.length === 0;
       const validSessionId =
-        mode === 'bot' && deliveryMode === 'conversation' && targetChatSessions.some((s) => s.id === sessionId)
+        mode === 'bot' &&
+        deliveryMode === 'conversation' &&
+        (targetChatSessions.some((s) => s.id === sessionId) || keepExistingSession)
           ? sessionId
           : undefined;
       const payload: Record<string, unknown> = {
