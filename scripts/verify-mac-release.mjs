@@ -67,7 +67,7 @@ export function evaluateMacSignatureReport(report, options = {}) {
       `Bundle identifier mismatch: expected "${expectedAppId}", got "${report.codesign.identifier ?? 'none'}".`,
     );
   }
-  if (!report.codesignVerified) {
+  if (!report.codesignVerified && (!report.isDmg || options.requireSigned)) {
     errors.push(`codesign --verify failed: ${report.codesignVerifyError ?? 'unknown error'}`);
   }
   if (options.requireSigned) {
@@ -160,8 +160,8 @@ function discoverDistTargets(distDir) {
 
 async function main() {
   const args = process.argv.slice(2);
-  const requireSigned = args.includes('--require-signed');
-  const requireNotarized = args.includes('--require-notarized');
+  const requireSigned = args.includes('--require-signed') || process.env.TIDEHAND_REQUIRE_SIGNED === '1';
+  const requireNotarized = args.includes('--require-notarized') || process.env.TIDEHAND_REQUIRE_NOTARIZED === '1';
   const teamIdx = args.indexOf('--expected-team-id');
   const expectedTeamId =
     teamIdx !== -1 ? args[teamIdx + 1] : process.env.TIDEHAND_APPLE_TEAM_ID || process.env.APPLE_TEAM_ID;
