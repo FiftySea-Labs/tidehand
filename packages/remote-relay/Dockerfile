@@ -10,6 +10,8 @@ WORKDIR /build
 ARG ESBUILD_VERSION=0.28.2
 ARG WS_VERSION=8.23.0
 
+COPY packages/i18n/package.json packages/i18n/
+COPY packages/i18n/src packages/i18n/src
 COPY packages/remote-protocol/package.json packages/remote-protocol/
 COPY packages/remote-protocol/src packages/remote-protocol/src
 COPY packages/remote-relay/package.json packages/remote-relay/
@@ -23,6 +25,8 @@ RUN npm install --no-save --no-audit --no-fund "esbuild@${ESBUILD_VERSION}" && \
       --format=esm \
       --target=node22 \
       --external:ws \
+      --alias:@tidehand/i18n=./packages/i18n/src/index.ts \
+      --alias:@tidehand/i18n/schedule=./packages/i18n/src/schedule-format.ts \
       --alias:@tidehand/remote-protocol=./packages/remote-protocol/src/index.ts \
       --alias:@tidehand/remote-protocol/node=./packages/remote-protocol/src/crypto/node.ts \
       --outfile=/build/dist/relay.mjs
