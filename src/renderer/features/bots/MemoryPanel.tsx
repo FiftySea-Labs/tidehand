@@ -1,0 +1,203 @@
+import { createEffect, createSignal, For, onCleanup, Show } from 'solid-js';
+import { createHostQuery, invoke } from '../../app/host';
+import { RemoteLockBox } from '../../app/remote-context';
+import { usePreferences } from '../../i18n/preferences';
+import { Action, ChoiceGroup, Empty, Field, Modal } from '../../ui/components';
+import { CheckField, CommandButton, ErrorNotice, LiveForm, Loading, Status, timestamp } from '../../ui/live';
+import type { Bot, Conversation, Memory, MemoryBudget, MemorySuggestion, MemoryTier } from './live-types';
+
+type Revision = { id: string; version: number; text: string; updatedAt: number };
+type ReviewSettings = { version?: number; enabled?: boolean; hour?: number; minute?: number; timezone?: string; sessionIds?: string[] };
+
+function formatKb(bytes: number): string {
+  return `${(bytes / 1024).toFixed(1)} KB`;
+}
+
+export function MemoryPanel(props: { bot: Bot }) {
+  const { t, tr, language } = usePreferences();
+  const [query, setQuery] = createSignal('');
+  const [debouncedQuery, setDebouncedQuery] = createSignal('');
+  const [editor, setEditor] = createSignal<Memory | 'new'>();
+  const [history, setHistory] = createSignal<Memory>();
+  const [candidate, setCandidate] = createSignal<MemorySuggestion>();
+  const [review, setReview] = createSignal(false);
+
+  createEffect(
+    () => query(),
+    (raw) => {
+      const timer = setTimeout(() => setDebouncedQuery(raw), 220);
+      onCleanup(() => clearTimeout(timer));
+    },
+  );
+
+  const list = createHostQuery<Memory[]>('memory.list', () => ({ botId: props.bot.id, query: debouncedQuery(), includeInactive: true }), true);
+  const budget = createHostQuery<MemoryBudget>('memory.budget', () => ({ botId: props.bot.id }), true);
+  const suggestions = createHostQuery<MemorySuggestion[]>('memory.candidates', () => ({ botId: props.bot.id }), true);
+
+  const budgetPct = () => {
+    const data = budget.data();
+    if (!data || data.essentialLimit <= 0) return 0;
+    return Math.min(100, Math.round((data.essentialBytes / data.essentialLimit) * 100));
+  };
+
+  return <>
+    <section class="detail-section">
+      <h3>{t('memory')}</h3>
+      <Show when={budget.data()}>{(info) => (
+        <div class="memory-budget-bar" aria-label={tr('Essential memory budget', '常驻记忆预算')}>
+          <div class="memory-budget-row">
+            <span class="muted">
+              {tr(
+                `Always-on ${formatKb(info().essentialBytes)} / ${formatKb(info().essentialLimit)}`,
+                `常驻注入 ${formatKb(info().essentialBytes)} / ${formatKb(info().essentialLimit)}`,
+              )}
+            </span>
+            <Show when={info().searchableCount > 0}>
+              <span class="muted">
+                {tr(`${info().searchableCount} on-demand`, `${info().searchableCount} 条按需检索`)}
+              </span>
+            </Show>
+          </div>
+          <div class="memory-budget-track">
+            <div class="memory-budget-fill" style={{ width: `${budgetPct()}%` }} />
+          </div>
+        </div>
+      )}</Show>
+      <Field label={t('search')} type="search" value={query()} onInput={setQuery} />
+      <div class="live-actions">
+        <Action icon="plus" onClick={() => setEditor('new')}>{t('addMemory')}</Action>
+        <RemoteLockBox inline>
+          <Action onClick={() => setReview(true)}>{tr('Review settings', '回顾设置')}</Action>
+        </RemoteLockBox>
+      </div>
+      <Loading active={list.loading()} /><ErrorNotice error={list.error()} onRetry={list.refresh} />
+      <Show when={list.data()?.length} fallback={<Show when={!list.loading()}><Empty icon="layers" compact label={t('noMemory')} /></Show>}>
+        <ul class="live-rows"><For each={list.data()}>{(memory) => {
+          const tier = (): MemoryTier => memory.tier === 'searchable' ? 'searchable' : 'essential';
+          const nextTier = (): MemoryTier => tier() === 'essential' ? 'searchable' : 'essential';
+          return <li class="live-row">
+            <p>{memory.text}</p>
+            <div class="memory-row-meta">
+              <span class={`memory-tier-pill is-${tier()}`}>
+                {tier() === 'essential' ? tr('Always-on', '常驻') : tr('On-demand', '按需')}
+              </span>
+              <span class="muted">{t(memory.enabled ? 'active' : 'paused')} · {timestamp(memory.updatedAt, language())}</span>
+            </div>
+            <Show when={memory.sourceRefs?.length}><small class="muted live-wrap">{memory.sourceRefs?.join(', ')}</small></Show>
+            <div class="live-actions row-secondary">
+              <Action onClick={() => setEditor(memory)}>{t('edit')}</Action>
+              <CommandButton
+                action="memory.setTier"
+                label={tier() === 'essential' ? tr('Move to on-demand', '改为按需') : tr('Pin always-on', '设为常驻')}
+                input={() => ({ botId: props.bot.id, id: memory.id, expectedVersion: memory.version, tier: nextTier() })}
+              />
+              <Action onClick={() => setHistory(memory)}>{tr('Versions', '版本')}</Action>
+              <CommandButton action="memory.setEnabled" label={memory.enabled ? tr('Pause', '停用') : tr('Enable', '启用')}
+                input={() => ({ botId: props.bot.id, id: memory.id, expectedVersion: memory.version, enabled: !memory.enabled })} />
+              <CommandButton action="memory.delete" label={tr('Delete', '删除')}
+                confirm={tr('Delete this memory?', '删除这条记忆？')}
+                input={() => ({ botId: props.bot.id, id: memory.id, expectedVersion: memory.version })} />
+            </div>
+          </li>;
+        }}</For></ul>
+      </Show>
+    </section>
+    <section class="detail-section">
+      <h3>{t('memoryCandidates')}</h3>
+      <Loading active={suggestions.loading()} /><ErrorNotice error={suggestions.error()} onRetry={suggestions.refresh} />
+      <Show when={suggestions.data()?.length} fallback={<p class="muted">{t('noSuggestions')}</p>}>
+        <ul class="live-rows"><For each={suggestions.data()}>{(item) => <li class="live-row">
+          <p>{item.text}</p><Status value={item.status} />
+          <Show when={item.sourceRefs?.length}><small class="muted live-wrap">{item.sourceRefs?.join(', ')}</small></Show>
+          <Show when={item.status === 'pending'}>
+            <div class="live-actions row-secondary">
+              <Action onClick={() => setCandidate(item)}>{tr('Review suggestion', '审阅建议')}</Action>
+              <CommandButton action="memory.rejectCandidate" label={t('deny')}
+                input={() => ({ botId: props.bot.id, candidateId: item.id, expectedVersion: item.version })} />
+            </div>
+          </Show>
+        </li>}</For></ul>
+      </Show>
+    </section>
+    <Show when={editor()} keyed>{(item) => <MemoryEditor botId={props.bot.id} memory={item === 'new' ? undefined : item}
+      onClose={() => setEditor(undefined)} />}</Show>
+    <Show when={history()} keyed>{(item) => <MemoryHistory botId={props.bot.id} memory={item} onClose={() => setHistory(undefined)} />}</Show>
+    <Show when={candidate()} keyed>{(item) => <MemoryEditor botId={props.bot.id} candidate={item} onClose={() => setCandidate(undefined)} />}</Show>
+    <Show when={review()}><ReviewEditor botId={props.bot.id} onClose={() => setReview(false)} /></Show>
+  </>;
+}
+
+function MemoryEditor(props: { botId: string; memory?: Memory; candidate?: MemorySuggestion; onClose: () => void }) {
+  const { t, tr } = usePreferences();
+  const [body, setBody] = createSignal(props.memory?.text ?? props.candidate?.text ?? '');
+  const [tier, setTier] = createSignal<MemoryTier>(props.memory?.tier === 'searchable' ? 'searchable' : 'essential');
+  return <Modal title={props.candidate ? tr('Review suggestion', '审阅建议') : t(props.memory ? 'memory' : 'newMemory')} onClose={props.onClose}>
+    <LiveForm disabled={!body().trim()} label={props.candidate ? tr('Apply suggestion', '采纳建议') : undefined} onSubmit={() => {
+      if (props.candidate) return invoke('memory.applyCandidate', {
+        botId: props.botId, candidateId: props.candidate.id, expectedVersion: props.candidate.version, text: body(), tier: tier(),
+      });
+      return invoke('memory.save', { botId: props.botId, id: props.memory?.id, expectedVersion: props.memory?.version, text: body(), tier: tier() });
+    }} onSuccess={props.onClose}>
+      <Field label={t('memory')} required multiline value={body()} onInput={setBody} />
+      <div class="field">
+        <span>{tr('Injection mode', '使用方式')}</span>
+        <ChoiceGroup<MemoryTier>
+          label={tr('Injection mode', '使用方式')}
+          value={tier()}
+          items={[
+            { value: 'essential', label: tr('Always-on (≤8 KB)', '常驻注入（≤8 KB）') },
+            { value: 'searchable', label: tr('On-demand search', '按需检索') },
+          ]}
+          onChange={setTier}
+        />
+      </div>
+    </LiveForm>
+  </Modal>;
+}
+
+function MemoryHistory(props: { botId: string; memory: Memory; onClose: () => void }) {
+  const { tr, language } = usePreferences();
+  const revisions = createHostQuery<Revision[]>('memory.revisions', () => ({ botId: props.botId, id: props.memory.id }));
+  return <Modal title={tr('Memory versions', '记忆版本')} onClose={props.onClose}>
+    <Loading active={revisions.loading()} /><ErrorNotice error={revisions.error()} onRetry={revisions.refresh} />
+    <ul class="live-rows"><For each={revisions.data()}>{(item) => <li class="live-row">
+      <p>{item.text}</p><span class="muted">{timestamp(item.updatedAt, language())}</span>
+      <CommandButton action="memory.revert" label={tr('Restore this version', '恢复此版本')}
+        input={() => ({ botId: props.botId, id: props.memory.id, expectedVersion: props.memory.version, revision: item.version })}
+        disabled={item.version === props.memory.version} onSuccess={props.onClose} />
+    </li>}</For></ul>
+  </Modal>;
+}
+
+function ReviewEditor(props: { botId: string; onClose: () => void }) {
+  const { tr } = usePreferences();
+  const settings = createHostQuery<ReviewSettings>('memory.reviewSettings', () => ({ botId: props.botId }));
+  const sessions = createHostQuery<Conversation[]>('conversations.list', () => ({ botId: props.botId }));
+  return <Modal title={tr('Experience review', '经验回顾')} onClose={props.onClose}>
+    <Loading active={settings.loading() || sessions.loading()} />
+    <ErrorNotice error={settings.error() ?? sessions.error()} onRetry={() => { settings.refresh(); sessions.refresh(); }} />
+    <Show when={settings.data() && sessions.data()}>
+      <ReviewFields botId={props.botId} settings={settings.data() ?? {}} sessions={sessions.data() ?? []} onClose={props.onClose} />
+    </Show>
+  </Modal>;
+}
+
+function ReviewFields(props: { botId: string; settings: ReviewSettings; sessions: Conversation[]; onClose: () => void }) {
+  const { t, tr } = usePreferences();
+  const [enabled, setEnabled] = createSignal(props.settings.enabled ?? false);
+  const [time, setTime] = createSignal(`${String(props.settings.hour ?? 18).padStart(2, '0')}:${String(props.settings.minute ?? 0).padStart(2, '0')}`);
+  const [timezone, setTimezone] = createSignal(props.settings.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone);
+  const [selected, setSelected] = createSignal(props.settings.sessionIds ?? []);
+  return <LiveForm onSubmit={() => {
+    const [hour, minute] = time().split(':').map(Number);
+    return invoke('memory.saveReviewSettings', { botId: props.botId, expectedVersion: props.settings.version, enabled: enabled(), hour, minute, timezone: timezone().trim(), sessionIds: selected() });
+  }} disabled={enabled() && (!selected().length || !time() || !timezone().trim())} onSuccess={props.onClose}>
+    <CheckField label={tr('Enable experience review', '启用经验回顾')} checked={enabled()} onChange={setEnabled} />
+    <div class="field-grid"><Field label={t('time')} type="time" required value={time()} onInput={setTime} />
+      <Field label={t('timezone')} required value={timezone()} onInput={setTimezone} /></div>
+    <fieldset class="live-fieldset"><legend>{t('conversations')}</legend>
+      <For each={props.sessions}>{(session) => <CheckField label={session.title} checked={selected().includes(session.id)}
+        onChange={(checked) => setSelected((items) => checked ? [...items, session.id] : items.filter((id) => id !== session.id))} />}</For>
+    </fieldset>
+  </LiveForm>;
+}

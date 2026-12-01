@@ -1,0 +1,869 @@
+import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
+import { Avatar } from '../features/bots/Avatar';
+import type { Bot } from '../features/bots/live-types';
+import { GroupAvatar } from '../features/groups/GroupAvatar';
+import type { BotGroup, GroupChat, SidebarItemRef, SidebarSortMode } from '../features/groups/live-types';
+import type { RemoteHostPublicEntry } from '../features/remote/remote-clients-types';
+import { usePreferences } from '../i18n/preferences';
+import { ChoiceGroup } from '../ui/components';
+import { Icon } from '../ui/icons';
+import { href, operationsItems, type EntityKind } from './navigation';
+import '../features/groups/groups.css';
+
+type EntityRow = {
+  id: string;
+  name: string;
+  title: string;
+  avatarColor?: string;
+  groupId?: string;
+  updatedAt?: number;
+};
+
+type UnifiedRosterItem =
+  | {
+      kind: 'bot';
+      id: string;
+      name: string;
+      title: string;
+      groupId?: string;
+      updatedAt: number;
+      bot: EntityRow;
+    }
+  | {
+      kind: 'group';
+      id: string;
+      name: string;
+      title: string;
+      groupId?: string;
+      updatedAt: number;
+      groupChat: GroupChat;
+      memberBots: EntityRow[];
+    };
+
+function hostDotClass(entry?: RemoteHostPublicEntry): string {
+  if (!entry) return 'host-dot host-dot-local';
+  if (entry.connectionState.kind === 'online') {
+    return entry.route === 'lan' || entry.route === 'overlay' ? 'host-dot host-dot-lan' : 'host-dot host-dot-relay';
+  }
+  return 'host-dot host-dot-warn';
+}
+
+function readCollapsedSet(hostId: string): Set<string> {
+  try {
+    const raw = localStorage.getItem(`tidehand:sidebar-collapsed:${hostId}`);
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? new Set(parsed.filter((v): v is string => typeof v === 'string')) : new Set();
+  } catch {
+    return new Set();
+  }
+}
+
+function saveCollapsedSet(hostId: string, set: ReadonlySet<string>): void {
+  try {
+    localStorage.setItem(`tidehand:sidebar-collapsed:${hostId}`, JSON.stringify([...set]));
+  } catch {
+    // Ignore storage unavailability.
+  }
+}
+
+export function Sidebar(props: {
+  page: string;
+  kind: EntityKind;
+  bots: readonly EntityRow[];
+  groupChats?: readonly GroupChat[];
+  botGroups?: readonly BotGroup[];
+  flows: readonly EntityRow[];
+  selectedBot?: string;
+  selectedGroupChat?: string;
+  selectedFlow?: string;
+  pinnedKeys?: ReadonlySet<string>;
+  pinOrder?: readonly SidebarItemRef[];
+  itemOrder?: readonly SidebarItemRef[];
+  sortMode?: SidebarSortMode;
+  desktop: boolean;
+  attentionCount: number;
+  archivedRosterCount?: number;
+  examples: boolean;
+  activeHostId?: string | 'local';
+  remoteHosts?: readonly RemoteHostPublicEntry[];
+  canCreate?: boolean;
+  onSelectHost?: (hostId: string | 'local') => void;
+  onConnectRemoteHost?: () => void;
+  onTogglePin?: (kind: 'bot' | 'group' | 'flow', id: string) => void;
+  onSetSortMode?: (mode: SidebarSortMode) => void;
+  onReorderItems?: (itemOrder: SidebarItemRef[]) => void;
+  onAssignGroup?: (ref: { kind: 'bot' | 'group'; id: string }, groupId: string | null) => void;
+  onReorderGroups?: (orderedIds: string[]) => void;
+  onCreateGroup?: () => void;
+  onRenameGroup?: (group: BotGroup) => void;
+  onDeleteGroup?: (group: BotGroup) => void;
+  onKindChange: (kind: EntityKind) => void;
+  onSearch: () => void;
+  onNew: () => void;
+  onNewWindow?: () => void;
+  onToggleExamples: () => void;
+  onNavigate: () => void;
+}) {
+  const { t, tr } = usePreferences();
+  const attention = () => props.attentionCount;
+  const remoteHosts = () => props.remoteHosts ?? [];
+  const activeHostId = () => props.activeHostId ?? 'local';
+  const activeRemoteHost = () =>
+    activeHostId() === 'local' ? undefined : remoteHosts().find((h) => h.hostId === activeHostId());
+  const totalRemotePending = () =>
+    remoteHosts().reduce((sum, h) => sum + (h.pendingAttentionCount || 0), 0);
+  const canManageGroups = () => props.canCreate !== false && Boolean(props.onAssignGroup);
+  const sortMode = () => props.sortMode ?? 'recent';
+  const botGroups = () => props.botGroups ?? [];
+  const groupChats = () => (props.groupChats ?? []).filter((g) => !g.archived);
+
+  // Per-host client-local folder collapse state.
+  const [collapsedIds, setCollapsedIds] = createSignal<Set<string>>(readCollapsedSet(activeHostId()));
+  createEffect(
+    () => activeHostId(),
+    (hostId) => { setCollapsedIds(readCollapsedSet(hostId)); },
+  );
+
+  function toggleCollapsed(groupId: string) {
+    setCollapsedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(groupId)) next.delete(groupId);
+      else next.add(groupId);
+      saveCollapsedSet(activeHostId(), next);
+      return next;
+    });
+  }
+
+  // Context menu state for BOT / Group Chat rows (Move to group / Pin).
+  const [contextMenu, setContextMenu] = createSignal<{
+    item: { kind: 'bot' | 'group'; id: string; groupId?: string };
+    x: number;
+    y: number;
+  }>();
+
+  createEffect(
+    () => Boolean(contextMenu()),
+    (open) => {
+      if (!open) return;
+      const close = () => setContextMenu(undefined);
+      const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') close(); };
+      window.addEventListener('click', close);
+      window.addEventListener('keydown', onKey);
+      onCleanup(() => {
+        window.removeEventListener('click', close);
+        window.removeEventListener('keydown', onKey);
+      });
+    },
+  );
+
+  // Drag-and-drop state (frozen while dragging to avoid visual jitter).
+  const [draggingItem, setDraggingItem] = createSignal<{ kind: 'bot' | 'group'; id: string }>();
+  const [draggingGroupId, setDraggingGroupId] = createSignal<string>();
+  const [dropTargetGroupId, setDropTargetGroupId] = createSignal<string | '__ungrouped__'>();
+  const [dropBeforeKey, setDropBeforeKey] = createSignal<string>();
+  let hoverExpandTimer: ReturnType<typeof setTimeout> | undefined;
+
+  onCleanup(() => {
+    if (hoverExpandTimer) clearTimeout(hoverExpandTimer);
+  });
+
+  const isPinned = (entityKind: 'bot' | 'group' | 'flow', id: string) =>
+    Boolean(props.pinnedKeys?.has(`${entityKind}:${id}`));
+
+  const botsById = createMemo(() => new Map(props.bots.map((b) => [b.id, b])));
+  const manualRank = createMemo(() => {
+    const map = new Map<string, number>();
+    (props.itemOrder ?? []).forEach((ref, idx) => map.set(`${ref.kind}:${ref.id}`, idx));
+    return map;
+  });
+  const pinRank = createMemo(() => {
+    const map = new Map<string, number>();
+    (props.pinOrder ?? []).forEach((ref, idx) => map.set(`${ref.kind}:${ref.id}`, idx));
+    return map;
+  });
+
+  const allRosterItems = createMemo<UnifiedRosterItem[]>(() => {
+    const botItems: UnifiedRosterItem[] = props.bots.map((bot) => ({
+      kind: 'bot',
+      id: bot.id,
+      name: bot.name,
+      title: bot.title,
+      groupId: bot.groupId,
+      updatedAt: bot.updatedAt ?? 0,
+      bot,
+    }));
+    const chatItems: UnifiedRosterItem[] = groupChats().map((gc) => {
+      const members = gc.memberBotIds
+        .map((id) => botsById().get(id))
+        .filter((b): b is EntityRow => Boolean(b));
+      const subtitle = members.length > 0
+        ? members.slice(0, 3).map((m) => m.name).join(' · ')
+        : tr('Group chat', '群聊');
+      return {
+        kind: 'group',
+        id: gc.id,
+        name: gc.name,
+        title: subtitle,
+        groupId: gc.groupId,
+        updatedAt: gc.lastActivityAt || gc.updatedAt || 0,
+        groupChat: gc,
+        memberBots: members,
+      };
+    });
+    return [...botItems, ...chatItems];
+  });
+
+  function sortItems(items: UnifiedRosterItem[]): UnifiedRosterItem[] {
+    const list = [...items];
+    if (sortMode() === 'manual') {
+      const ranks = manualRank();
+      return list.sort((a, b) => {
+        const ra = ranks.get(`${a.kind}:${a.id}`);
+        const rb = ranks.get(`${b.kind}:${b.id}`);
+        if (ra !== undefined && rb !== undefined) return ra - rb;
+        if (ra !== undefined) return -1;
+        if (rb !== undefined) return 1;
+        return b.updatedAt - a.updatedAt;
+      });
+    }
+    return list.sort((a, b) => b.updatedAt - a.updatedAt);
+  }
+
+  const pinnedRoster = createMemo(() => {
+    const ranks = pinRank();
+    return allRosterItems()
+      .filter((item) => isPinned(item.kind, item.id))
+      .sort((a, b) => {
+        const ra = ranks.get(`${a.kind}:${a.id}`) ?? Number.MAX_SAFE_INTEGER;
+        const rb = ranks.get(`${b.kind}:${b.id}`) ?? Number.MAX_SAFE_INTEGER;
+        return ra - rb || b.updatedAt - a.updatedAt;
+      });
+  });
+
+  const regularRoster = createMemo(() =>
+    sortItems(allRosterItems().filter((item) => !isPinned(item.kind, item.id))),
+  );
+
+  const validGroupIds = createMemo(() => new Set(botGroups().map((g) => g.id)));
+  const hasGroups = () => botGroups().length > 0;
+
+  const groupedSections = createMemo(() =>
+    botGroups().map((group) => ({
+      group,
+      items: regularRoster().filter((item) => item.groupId === group.id),
+    })),
+  );
+
+  const ungroupedItems = createMemo(() =>
+    regularRoster().filter((item) => !item.groupId || !validGroupIds().has(item.groupId)),
+  );
+
+  const pinnedFlows = () => props.flows.filter((item) => isPinned('flow', item.id));
+  const regularFlows = () => props.flows.filter((item) => !isPinned('flow', item.id));
+
+  let menu!: HTMLDivElement;
+  let hostMenu!: HTMLDivElement;
+
+  function navigate() {
+    menu.hidePopover();
+    props.onNavigate();
+  }
+
+  function pickHost(hostId: string | 'local') {
+    hostMenu?.hidePopover();
+    props.onSelectHost?.(hostId);
+    props.onNavigate();
+  }
+
+  function roleTag(entry: RemoteHostPublicEntry): string {
+    const preset = entry.effectiveAcl?.preset;
+    if (preset === 'family') return tr('Family', '家人共享');
+    if (preset === 'viewer') return tr('Read-only', '只读');
+    return tr('Owner', '本人');
+  }
+
+  function routeTag(entry: RemoteHostPublicEntry): string {
+    if (entry.connectionState.kind === 'online') {
+      return entry.route === 'lan'
+        ? tr('LAN', '局域网')
+        : entry.route === 'overlay'
+          ? tr('Virtual LAN', '虚拟内网')
+          : tr('Relay', '中继');
+    }
+    if (entry.connectionState.kind === 'connecting') {
+      return tr('Connecting', '连接中');
+    }
+    if (entry.connectionState.kind === 'reconnecting') {
+      return tr('Reconnecting', '重连中');
+    }
+    return tr('Offline', '离线');
+  }
+
+  function openRowMenu(event: MouseEvent, item: UnifiedRosterItem) {
+    event.preventDefault();
+    event.stopPropagation();
+    const x = Math.min(event.clientX, window.innerWidth - 210);
+    const y = Math.min(event.clientY, window.innerHeight - 220);
+    setContextMenu({ item: { kind: item.kind, id: item.id, groupId: item.groupId }, x: Math.max(8, x), y: Math.max(8, y) });
+  }
+
+  function clearDrag() {
+    setDraggingItem(undefined);
+    setDraggingGroupId(undefined);
+    setDropTargetGroupId(undefined);
+    setDropBeforeKey(undefined);
+    if (hoverExpandTimer) {
+      clearTimeout(hoverExpandTimer);
+      hoverExpandTimer = undefined;
+    }
+  }
+
+  function handleDropOntoGroup(targetGroupId: string | null) {
+    const item = draggingItem();
+    const draggedGrp = draggingGroupId();
+    clearDrag();
+    if (item && canManageGroups()) {
+      props.onAssignGroup?.(item, targetGroupId);
+      return;
+    }
+    if (draggedGrp && targetGroupId && draggedGrp !== targetGroupId && props.onReorderGroups) {
+      const ids = botGroups().map((g) => g.id).filter((id) => id !== draggedGrp);
+      const targetIdx = ids.indexOf(targetGroupId);
+      if (targetIdx >= 0) {
+        ids.splice(targetIdx, 0, draggedGrp);
+        props.onReorderGroups(ids);
+      }
+    }
+  }
+
+  function handleDropBeforeItem(target: UnifiedRosterItem) {
+    const dragged = draggingItem();
+    clearDrag();
+    if (!dragged) return;
+    if (dragged.kind === target.kind && dragged.id === target.id) return;
+
+    const currentItems = allRosterItems();
+    const draggedEntry = currentItems.find((i) => i.kind === dragged.kind && i.id === dragged.id);
+    if (canManageGroups() && draggedEntry && (draggedEntry.groupId ?? null) !== (target.groupId ?? null)) {
+      props.onAssignGroup?.(dragged, target.groupId ?? null);
+    }
+
+    if (props.onReorderItems) {
+      const ordered = sortItems(currentItems).map((i): SidebarItemRef => ({ kind: i.kind, id: i.id }));
+      const filtered = ordered.filter((r) => !(r.kind === dragged.kind && r.id === dragged.id));
+      const idx = filtered.findIndex((r) => r.kind === target.kind && r.id === target.id);
+      if (idx >= 0) {
+        filtered.splice(idx, 0, { kind: dragged.kind, id: dragged.id });
+      } else {
+        filtered.push({ kind: dragged.kind, id: dragged.id });
+      }
+      props.onReorderItems(filtered);
+      if (sortMode() !== 'manual') {
+        props.onSetSortMode?.('manual');
+      }
+    }
+  }
+
+  function renderRosterRow(item: UnifiedRosterItem, pinnedSection: boolean) {
+    const key = `${item.kind}:${item.id}`;
+    const isSelected = () =>
+      item.kind === 'bot' ? props.selectedBot === item.id : props.selectedGroupChat === item.id;
+    const linkHref = () => (item.kind === 'bot' ? href(`bots/${item.id}`) : href(`groups/${item.id}`));
+
+    return (
+      <div
+        class={[
+          'sidebar-row-wrap',
+          {
+            'is-dragging': draggingItem()?.kind === item.kind && draggingItem()?.id === item.id,
+            'is-drop-before': dropBeforeKey() === key,
+          },
+        ]}
+        draggable={canManageGroups() || Boolean(props.onReorderItems) ? 'true' : 'false'}
+        onDragStart={(e) => {
+          setDraggingItem({ kind: item.kind, id: item.id });
+          e.dataTransfer?.setData('text/plain', key);
+        }}
+        onDragOver={(e) => {
+          if (!draggingItem()) return;
+          e.preventDefault();
+          setDropBeforeKey(key);
+        }}
+        onDragLeave={() => {
+          if (dropBeforeKey() === key) setDropBeforeKey(undefined);
+        }}
+        onDrop={(e) => {
+          e.preventDefault();
+          handleDropBeforeItem(item);
+        }}
+        onDragEnd={clearDrag}
+        onContextMenu={(e) => {
+          if (props.onTogglePin || canManageGroups()) openRowMenu(e, item);
+        }}
+      >
+        <a
+          class="sidebar-row"
+          href={linkHref()}
+          aria-current={isSelected() ? 'page' : undefined}
+          onClick={props.onNavigate}
+        >
+          <Show
+            when={item.kind === 'bot'}
+            fallback={
+              <GroupAvatar
+                members={(item as Extract<UnifiedRosterItem, { kind: 'group' }>).memberBots}
+                size="small"
+              />
+            }
+          >
+            <Avatar bot={(item as Extract<UnifiedRosterItem, { kind: 'bot' }>).bot} size="small" />
+          </Show>
+          <span class="entry-copy">
+            <span class="sidebar-entry-title-row">
+              <strong>{item.name}</strong>
+              <Show when={item.kind === 'group'}>
+                <span class="sidebar-group-badge">
+                  {(item as Extract<UnifiedRosterItem, { kind: 'group' }>).groupChat.memberBotIds.length}
+                </span>
+              </Show>
+            </span>
+            <span>{item.title}</span>
+          </span>
+        </a>
+
+        <div class="sidebar-row-actions">
+          <Show when={canManageGroups()}>
+            <button
+              type="button"
+              class="sidebar-row-menu-btn"
+              aria-label={tr('More actions', '更多操作')}
+              title={tr('Organize', '整理')}
+              onClick={(e) => openRowMenu(e, item)}
+            >
+              <Icon name="more" />
+            </button>
+          </Show>
+          <Show when={props.onTogglePin}>
+            <button
+              type="button"
+              class={['sidebar-pin-btn', pinnedSection ? 'is-pinned' : 'row-secondary']}
+              aria-label={pinnedSection ? tr('Unpin', '取消置顶') : tr('Pin to top', '置顶')}
+              title={pinnedSection ? tr('Unpin', '取消置顶') : tr('Pin to top', '置顶')}
+              onClick={(e) => { e.stopPropagation(); props.onTogglePin?.(item.kind, item.id); }}
+            >
+              <Icon name="star" />
+            </button>
+          </Show>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <aside class="sidebar" id="workspace-navigation">
+      <div class="sidebar-drag-zone" aria-hidden="true" />
+      <div class="sidebar-tools">
+        <a class="brand-emblem" href={href('')} aria-label={t('app')} title={t('app')} onClick={props.onNavigate}>
+          <svg class="brand-emblem-mark" viewBox="220 220 584 584" fill="none" aria-hidden="true">
+            <path class="brand-emblem-arm-accent" d="M 272 592 L 272 432 A 160 160 0 0 1 592 432 L 592 592" stroke-width="84" stroke-linecap="round" stroke-linejoin="round" />
+            <path class="brand-emblem-arm-ink" d="M 752 432 L 752 592 A 160 160 0 0 1 432 592 L 432 432" stroke-width="84" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+        </a>
+        <div class="sidebar-tool-buttons">
+          <button id="workspace-search" class="icon-button outlined" type="button" aria-label={t('search')}
+            aria-keyshortcuts="Meta+K Control+K" title={t('search')} onClick={props.onSearch}><Icon name="search" /></button>
+          <Show when={props.canCreate !== false}>
+            <button class="icon-button outlined sidebar-new" type="button" aria-label={t('new')} title={t('new')} onClick={props.onNew}><Icon name="plus" /></button>
+          </Show>
+        </div>
+      </div>
+      <ChoiceGroup label={t('navigation')} items={[
+        { value: 'bots', label: t('bots') }, { value: 'flows', label: t('flows') },
+      ]} value={props.kind} onChange={props.onKindChange} />
+
+      <Show when={props.kind === 'bots' && allRosterItems().length > 1 && props.onSetSortMode}>
+        <div class="sidebar-list-toolbar">
+          <button
+            type="button"
+            class="sidebar-sort-btn"
+            title={tr('Toggle sort order', '切换排序方式')}
+            onClick={() => props.onSetSortMode?.(sortMode() === 'recent' ? 'manual' : 'recent')}
+          >
+            <Icon name="sliders" />
+            <span>{sortMode() === 'manual' ? tr('Manual', '手动排序') : tr('Recent', '最近活跃')}</span>
+          </button>
+        </div>
+      </Show>
+
+      <nav class="sidebar-scroll" aria-label={t(props.kind)}>
+        <Show when={props.kind === 'bots'} fallback={
+          <Show when={props.flows.length} fallback={<p class="sidebar-empty">{t('noFlows')}</p>}>
+            <Show when={pinnedFlows().length > 0}>
+              <div class="sidebar-group-label">{tr('Pinned', '置顶')}</div>
+              <For each={pinnedFlows()}>{(flow) => (
+                <div class="sidebar-row-wrap">
+                  <a class="sidebar-row" href={href(`flows/${flow.id}`)} aria-current={props.selectedFlow === flow.id ? 'page' : undefined}
+                    onClick={props.onNavigate}>
+                    <span class="item-mark"><Icon name="checklist" /></span>
+                    <span class="entry-copy"><strong>{flow.name}</strong><span>{flow.title}</span></span>
+                  </a>
+                  <Show when={props.onTogglePin}>
+                    <button
+                      type="button"
+                      class="sidebar-pin-btn is-pinned"
+                      aria-label={tr('Unpin', '取消置顶')}
+                      title={tr('Unpin', '取消置顶')}
+                      onClick={(e) => { e.stopPropagation(); props.onTogglePin?.('flow', flow.id); }}
+                    >
+                      <Icon name="star" />
+                    </button>
+                  </Show>
+                </div>
+              )}</For>
+              <Show when={regularFlows().length > 0}>
+                <div class="sidebar-group-label">{tr('All flows', '全部流程')}</div>
+              </Show>
+            </Show>
+            <For each={regularFlows()}>{(flow) => (
+              <div class="sidebar-row-wrap">
+                <a class="sidebar-row" href={href(`flows/${flow.id}`)} aria-current={props.selectedFlow === flow.id ? 'page' : undefined}
+                  onClick={props.onNavigate}>
+                  <span class="item-mark"><Icon name="checklist" /></span>
+                  <span class="entry-copy"><strong>{flow.name}</strong><span>{flow.title}</span></span>
+                </a>
+                <Show when={props.onTogglePin}>
+                  <button
+                    type="button"
+                    class="sidebar-pin-btn row-secondary"
+                    aria-label={tr('Pin to top', '置顶')}
+                    title={tr('Pin to top', '置顶')}
+                    onClick={(e) => { e.stopPropagation(); props.onTogglePin?.('flow', flow.id); }}
+                  >
+                    <Icon name="star" />
+                  </button>
+                </Show>
+              </div>
+            )}</For>
+          </Show>
+        }>
+          <Show when={allRosterItems().length > 0 || hasGroups()} fallback={<p class="sidebar-empty">{t('noBots')}</p>}>
+            {/* Pinned Section */}
+            <Show when={pinnedRoster().length > 0}>
+              <div class="sidebar-group-label">{tr('Pinned', '置顶')}</div>
+              <For each={pinnedRoster()}>{(item) => renderRosterRow(item, true)}</For>
+              <Show when={!hasGroups() && regularRoster().length > 0}>
+                <div class="sidebar-group-label">{tr('All BOTs', '全部 BOT')}</div>
+              </Show>
+            </Show>
+
+            {/* Zero-group state: exact calm flat list (AC-GRP-1) */}
+            <Show
+              when={hasGroups()}
+              fallback={<For each={regularRoster()}>{(item) => renderRosterRow(item, false)}</For>}
+            >
+              <For each={groupedSections()}>{(section) => {
+                const isCollapsed = () => collapsedIds().has(section.group.id);
+                return (
+                  <div class="sidebar-folder-section" data-group-id={section.group.id}>
+                    <div
+                      class={['sidebar-folder-header', { 'is-drop-target': dropTargetGroupId() === section.group.id }]}
+                      draggable={canManageGroups() && Boolean(props.onReorderGroups) ? 'true' : 'false'}
+                      onDragStart={(e) => {
+                        setDraggingGroupId(section.group.id);
+                        e.dataTransfer?.setData('text/plain', `folder:${section.group.id}`);
+                      }}
+                      onDragOver={(e) => {
+                        if (!draggingItem() && !draggingGroupId()) return;
+                        e.preventDefault();
+                        setDropTargetGroupId(section.group.id);
+                        if (isCollapsed() && draggingItem() && !hoverExpandTimer) {
+                          hoverExpandTimer = setTimeout(() => {
+                            hoverExpandTimer = undefined;
+                            toggleCollapsed(section.group.id);
+                          }, 400);
+                        }
+                      }}
+                      onDragLeave={() => {
+                        if (dropTargetGroupId() === section.group.id) setDropTargetGroupId(undefined);
+                        if (hoverExpandTimer) {
+                          clearTimeout(hoverExpandTimer);
+                          hoverExpandTimer = undefined;
+                        }
+                      }}
+                      onDrop={(e) => {
+                        e.preventDefault();
+                        handleDropOntoGroup(section.group.id);
+                      }}
+                      onDragEnd={clearDrag}
+                    >
+                      <button
+                        type="button"
+                        class="sidebar-folder-toggle"
+                        aria-expanded={!isCollapsed() ? 'true' : 'false'}
+                        onClick={() => toggleCollapsed(section.group.id)}
+                      >
+                        <Icon name={isCollapsed() ? 'next' : 'down'} />
+                        <span class="sidebar-folder-name">{section.group.name}</span>
+                        <span class="sidebar-folder-count">{section.items.length}</span>
+                      </button>
+                      <Show when={canManageGroups()}>
+                        <div class="sidebar-folder-actions">
+                          <button
+                            type="button"
+                            class="sidebar-folder-action-btn"
+                            title={tr('Rename group', '重命名分组')}
+                            onClick={() => props.onRenameGroup?.(section.group)}
+                          >
+                            <Icon name="edit" />
+                          </button>
+                          <button
+                            type="button"
+                            class="sidebar-folder-action-btn danger"
+                            title={tr('Delete group', '删除分组')}
+                            onClick={() => props.onDeleteGroup?.(section.group)}
+                          >
+                            <Icon name="trash" />
+                          </button>
+                        </div>
+                      </Show>
+                    </div>
+                    <Show when={!isCollapsed()}>
+                      <For each={section.items}>{(item) => renderRosterRow(item, false)}</For>
+                    </Show>
+                  </div>
+                );
+              }}</For>
+
+              {/* Ungrouped section: automatically hidden when empty */}
+              <Show when={ungroupedItems().length > 0}>
+                <div class="sidebar-folder-section" data-group-id="__ungrouped__">
+                  <div
+                    class={['sidebar-folder-header', { 'is-drop-target': dropTargetGroupId() === '__ungrouped__' }]}
+                    onDragOver={(e) => {
+                      if (!draggingItem()) return;
+                      e.preventDefault();
+                      setDropTargetGroupId('__ungrouped__');
+                    }}
+                    onDragLeave={() => {
+                      if (dropTargetGroupId() === '__ungrouped__') setDropTargetGroupId(undefined);
+                    }}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      handleDropOntoGroup(null);
+                    }}
+                  >
+                    <button
+                      type="button"
+                      class="sidebar-folder-toggle"
+                      aria-expanded={!collapsedIds().has('__ungrouped__') ? 'true' : 'false'}
+                      onClick={() => toggleCollapsed('__ungrouped__')}
+                    >
+                      <Icon name={collapsedIds().has('__ungrouped__') ? 'next' : 'down'} />
+                      <span class="sidebar-folder-name">{tr('Ungrouped', '未分组')}</span>
+                      <span class="sidebar-folder-count">{ungroupedItems().length}</span>
+                    </button>
+                  </div>
+                  <Show when={!collapsedIds().has('__ungrouped__')}>
+                    <For each={ungroupedItems()}>{(item) => renderRosterRow(item, false)}</For>
+                  </Show>
+                </div>
+              </Show>
+            </Show>
+          </Show>
+          <Show when={(props.archivedRosterCount ?? 0) > 0}>
+            <div class="sidebar-folder-section" data-testid="sidebar-archived-entry">
+              <a
+                class="nav-link"
+                href={href('bots/archived')}
+                aria-current={props.page === 'bots' && !props.selectedBot ? 'page' : undefined}
+                onClick={props.onNavigate}
+              >
+                <Icon name="history" />
+                <span>{tr('Archived', '已归档')}</span>
+                <span class="sidebar-folder-count">{props.archivedRosterCount}</span>
+              </a>
+            </div>
+          </Show>
+        </Show>
+      </nav>
+
+      {/* Row organize popover (Pin + Move to group) */}
+      <Show when={contextMenu()}>{(ctx) => (
+        <div
+          class="sidebar-context-popover"
+          style={{ left: `${ctx().x}px`, top: `${ctx().y}px` }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <Show when={props.onTogglePin}>
+            <button
+              type="button"
+              class="nav-link"
+              onClick={() => {
+                props.onTogglePin?.(ctx().item.kind, ctx().item.id);
+                setContextMenu(undefined);
+              }}
+            >
+              <Icon name="star" />
+              <span>
+                {isPinned(ctx().item.kind, ctx().item.id)
+                  ? tr('Unpin', '取消置顶')
+                  : tr('Pin to top', '置顶')}
+              </span>
+            </button>
+          </Show>
+          <Show when={canManageGroups()}>
+            <div class="sidebar-context-divider" role="separator" />
+            <div class="sidebar-context-section">{tr('Move to group', '移至分组')}</div>
+            <For each={botGroups()}>{(grp) => (
+              <button
+                type="button"
+                class="nav-link"
+                aria-current={ctx().item.groupId === grp.id ? 'true' : undefined}
+                onClick={() => {
+                  props.onAssignGroup?.({ kind: ctx().item.kind, id: ctx().item.id }, grp.id);
+                  setContextMenu(undefined);
+                }}
+              >
+                <Icon name="folder" />
+                <span>{grp.name}</span>
+                <Show when={ctx().item.groupId === grp.id}><Icon name="check" /></Show>
+              </button>
+            )}</For>
+            <Show when={ctx().item.groupId}>
+              <button
+                type="button"
+                class="nav-link"
+                onClick={() => {
+                  props.onAssignGroup?.({ kind: ctx().item.kind, id: ctx().item.id }, null);
+                  setContextMenu(undefined);
+                }}
+              >
+                <Icon name="close" />
+                <span>{tr('Move to Ungrouped', '移出至未分组')}</span>
+              </button>
+            </Show>
+            <Show when={props.onCreateGroup}>
+              <button
+                type="button"
+                class="nav-link"
+                onClick={() => {
+                  setContextMenu(undefined);
+                  props.onCreateGroup?.();
+                }}
+              >
+                <Icon name="plus" />
+                <span>{tr('New group…', '新建分组…')}</span>
+              </button>
+            </Show>
+          </Show>
+        </div>
+      )}</Show>
+
+      {/* Host switcher capsule — shown ONLY when >= 1 remote host is paired (AC-M19-6) */}
+      <Show when={remoteHosts().length > 0}>
+        <div class="sidebar-host-switcher">
+          <button
+            id="host-switcher-trigger"
+            class="host-switcher-pill"
+            data-testid="sidebar-host-switcher"
+            type="button"
+            popovertarget="host-switcher-popover"
+            aria-keyshortcuts="Meta+Shift+H Control+Shift+H"
+            title={tr('Switch computer (⌘⇧H)', '切换电脑（⌘⇧H）')}
+          >
+            <span class={hostDotClass(activeRemoteHost())} aria-hidden="true" />
+            <span class="host-switcher-label">
+              {activeRemoteHost()?.alias ?? tr('This Mac', '本机')}
+            </span>
+            <Show when={activeRemoteHost() && activeRemoteHost()!.connectionState.kind !== 'online'}>
+              <span class="host-switcher-state">
+                {routeTag(activeRemoteHost()!)}
+              </span>
+            </Show>
+            <Show when={totalRemotePending() > 0 && activeHostId() === 'local'}>
+              <span class="nav-count">{totalRemotePending()}</span>
+            </Show>
+            <Icon name="down" />
+          </button>
+          <div ref={hostMenu} class="action-popover host-switcher-menu" id="host-switcher-popover" popover="auto">
+            <button
+              type="button"
+              class="nav-link host-option"
+              data-testid="host-option-local"
+              aria-current={activeHostId() === 'local' ? 'true' : undefined}
+              onClick={() => pickHost('local')}
+            >
+              <span class="host-dot host-dot-local" aria-hidden="true" />
+              <span class="host-option-copy">
+                <strong>{tr('This Mac', '本机')}</strong>
+                <span>{tr('Local workspace', '本地工作区')}</span>
+              </span>
+              <Show when={activeHostId() === 'local'}><Icon name="check" /></Show>
+            </button>
+            <For each={remoteHosts()}>{(host) => (
+              <button
+                type="button"
+                class="nav-link host-option"
+                aria-current={activeHostId() === host.hostId ? 'true' : undefined}
+                onClick={() => pickHost(host.hostId)}
+              >
+                <span class={hostDotClass(host)} aria-hidden="true" />
+                <span class="host-option-copy">
+                  <strong>{host.alias}</strong>
+                  <span>{routeTag(host)} · {roleTag(host)}</span>
+                </span>
+                <Show when={host.pendingAttentionCount > 0}>
+                  <span class="nav-count">{host.pendingAttentionCount}</span>
+                </Show>
+                <Show when={activeHostId() === host.hostId}><Icon name="check" /></Show>
+              </button>
+            )}</For>
+            <div class="host-switcher-divider" role="separator" />
+            <button
+              type="button"
+              class="nav-link"
+              onClick={() => {
+                hostMenu?.hidePopover();
+                props.onConnectRemoteHost?.();
+              }}
+            >
+              <Icon name="plus" />
+              <span>{tr('Connect remote computer…', '连接远程电脑…')}</span>
+            </button>
+          </div>
+        </div>
+      </Show>
+
+      <div class="sidebar-footer">
+        <a class="icon-button outlined" href={href('settings/general')} aria-label={t('settings')} title={t('settings')}
+          aria-current={props.page === 'settings' ? 'page' : undefined} onClick={props.onNavigate}><Icon name="settings" /></a>
+        <button class="sidebar-menu-trigger" type="button" popovertarget="workspace-actions">
+          <Icon name="layers" /><span>{t('workspaceMenu')}</span>
+          <Show when={attention()}><span class="nav-count" aria-label={`${t('inbox')} ${attention()}`}>{attention()}</span></Show>
+          <Icon name="down" />
+        </button>
+        <div ref={menu} class="action-popover workspace-menu" id="workspace-actions" popover="auto">
+          <For each={operationsItems}>{(item) => (
+            <a class="nav-link" href={href(item.key)} aria-current={props.page === item.key ? 'page' : undefined} onClick={navigate}>
+              <Icon name={item.icon} /><span>{t(item.key)}</span>
+              <Show when={item.key === 'inbox' && attention()}><span class="nav-count">{attention()}</span></Show>
+            </a>
+          )}</For>
+          <a class="nav-link" href={href(props.kind)} onClick={navigate}>
+            <Icon name={props.kind === 'bots' ? 'chat' : 'checklist'} /><span>{t(props.kind === 'bots' ? 'allBots' : 'allFlows')}</span>
+          </a>
+          <Show when={props.desktop && props.onNewWindow}>
+            <button class="nav-link" type="button" onClick={() => { menu.hidePopover(); props.onNewWindow?.(); }}>
+              <Icon name="split" /><span>{tr('New window', '新建窗口')}</span>
+            </button>
+          </Show>
+          <Show when={!props.desktop}><button class="nav-link" type="button" onClick={() => { menu.hidePopover(); props.onToggleExamples(); }}>
+            <span class="icon"><span class={['indicator', { 'indicator-on': props.examples }]} /></span>
+            <span>{t(props.examples ? 'hideExamples' : 'showExamples')}</span>
+          </button></Show>
+        </div>
+      </div>
+    </aside>
+  );
+}

@@ -1,0 +1,509 @@
+import { create } from 'zustand';
+import type { ConnectionState, EffectiveAclView, RelayEnvironment } from '@tidehand/remote-protocol';
+import type { MobileAttentionItem } from '../features/attention/attentionStore';
+import type {
+  MobileActiveRunStream,
+  MobileBotSummary,
+  MobileChatMessage,
+  MobileConversationItem,
+} from '../features/bots/botChatStore';
+import { projectStreamMessages } from '../features/bots/streamProjection';
+import type { MobileFlowSummary, MobileScheduleSummary } from '../features/flows/flowStore';
+import type {
+  MobileBotGroup,
+  MobileGroupChat,
+  MobileGroupMessage,
+  MobileGroupSession,
+  MobileSidebarPrefs,
+} from '../features/groups/groupChatStore';
+import type { HostPoolEntryState } from '../features/hosts/hostPool';
+import type { NonGmsKeepaliveMode } from '../features/notifications/nonGmsKeepalive';
+import type { PushRegistrationStatus } from '../features/notifications/pushRegistration';
+import type { MobileLanguage } from '../i18n';
+import type { PairedHostCredential } from '../transport/secureStore';
+
+export type RemoteRunTarget =
+  | { kind: 'bot'; botId: string; sessionId: string }
+  | { kind: 'flow'; flowId: string }
+  | { kind: 'group'; groupChatId: string; groupSessionId: string; botId?: string; roundId?: string };
+
+export interface RemoteActiveGroupRunEntry {
+  stream: MobileActiveRunStream;
+  botId?: string;
+  roundId?: string;
+}
+
+export interface RemoteQueuedSessionRun {
+  runId: string;
+  text: string;
+}
+
+export interface RemotePairingProgressState {
+  phase: 'idle' | 'submitting' | 'awaiting_approval' | 'connecting' | 'connected' | 'error';
+  verifyCode?: string;
+  hostHint?: string;
+  errorCode?: string;
+  expiresAt?: number;
+}
+
+export interface RemoteHostSummarySnapshot {
+  botCount: number;
+  flowCount: number;
+  activeRunCount: number;
+  pendingAttentionCount: number;
+  serverTime: number;
+  hostVersion?: string;
+  hostCommit?: string;
+  syncRevision?: number;
+  onlineDeviceCount?: number;
+  uptimeSec?: number;
+  platform?: string;
+}
+
+export type RemoteCrossHostAttentionItem = MobileAttentionItem & {
+  hostId: string;
+  hostAlias: string;
+};
+
+export interface RemoteConnectionSecurityEvent {
+  at: number;
+  hostId: string;
+  route: string;
+  event: string;
+}
+
+/** Shared stable empty references so selectors never allocate new arrays on misses. */
+export const EMPTY_MESSAGES: readonly MobileChatMessage[] = Object.freeze([]);
+export const EMPTY_CONVERSATIONS: readonly MobileConversationItem[] = Object.freeze([]);
+export const EMPTY_QUEUED: readonly RemoteQueuedSessionRun[] = Object.freeze([]);
+export const EMPTY_GROUP_SESSIONS: readonly MobileGroupSession[] = Object.freeze([]);
+export const EMPTY_GROUP_MESSAGES: readonly MobileGroupMessage[] = Object.freeze([]);
+export const EMPTY_GROUP_RUNS: readonly RemoteActiveGroupRunEntry[] = Object.freeze([]);
+
+function isRunStatusActive(status: string | undefined): boolean {
+  return status === 'running' || status === 'queued' || status === 'preparing';
+}
+
+function areSetsEqual(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
+  if (a === b) return true;
+  if (a.size !== b.size) return false;
+  for (const item of a) {
+    if (!b.has(item)) return false;
+  }
+  return true;
+}
+
+function shallowEqualRecord<T>(a: Record<string, T>, b: Record<string, T>): boolean {
+  if (a === b) return true;
+  const aKeys = Object.keys(a);
+  const bKeys = Object.keys(b);
+  if (aKeys.length !== bKeys.length) return false;
+  for (const key of aKeys) {
+    if (a[key] !== b[key]) return false;
+  }
+  return true;
+}
+
+function groupRunListsEqual(
+  a: readonly RemoteActiveGroupRunEntry[] | undefined,
+  b: readonly RemoteActiveGroupRunEntry[] | undefined,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i]!.stream !== b[i]!.stream || a[i]!.botId !== b[i]!.botId || a[i]!.roundId !== b[i]!.roundId) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export interface DerivedRunIndexes {
+  activeRunsBySession: Record<string, MobileActiveRunStream>;
+  activeRunsByGroupSession: Record<string, RemoteActiveGroupRunEntry[]>;
+  activeRunByFlow: Record<string, MobileActiveRunStream>;
+  activeBotIds: ReadonlySet<string>;
+}
+
+/**
+ * Derives session/group/flow run lookup tables while preserving previous references
+ * for untouched slices so unrelated screens do not re-render during active streaming.
+ */
+export function deriveRunIndexes(
+  activeRuns: Record<string, MobileActiveRunStream>,
+  runTargets: Record<string, RemoteRunTarget>,
+  previous?: DerivedRunIndexes,
+): DerivedRunIndexes {
+  const bySession: Record<string, MobileActiveRunStream> = {};
+  const byGroupSession: Record<string, RemoteActiveGroupRunEntry[]> = {};
+  const byFlow: Record<string, MobileActiveRunStream> = {};
+  const botIds = new Set<string>();
+
+  for (const [runId, target] of Object.entries(runTargets)) {
+    const stream = activeRuns[runId];
+    if (!stream) continue;
+    if (target.kind === 'bot') {
+      bySession[target.sessionId] = stream;
+      if (isRunStatusActive(stream.status)) botIds.add(target.botId);
+    } else if (target.kind === 'group') {
+      if (isRunStatusActive(stream.status)) {
+        const list = byGroupSession[target.groupSessionId] ?? [];
+        list.push({ stream, botId: target.botId, roundId: target.roundId });
+        byGroupSession[target.groupSessionId] = list;
+        if (target.botId) botIds.add(target.botId);
+      }
+    } else {
+      byFlow[target.flowId] = stream;
+    }
+  }
+
+  // Preserve individual group-session array references when unchanged.
+  if (previous) {
+    for (const [sid, list] of Object.entries(byGroupSession)) {
+      const prevList = previous.activeRunsByGroupSession[sid];
+      if (prevList && groupRunListsEqual(prevList, list)) {
+        byGroupSession[sid] = prevList;
+      }
+    }
+  }
+
+  const nextBySession =
+    previous && shallowEqualRecord(previous.activeRunsBySession, bySession)
+      ? previous.activeRunsBySession
+      : bySession;
+  const nextByGroupSession =
+    previous && shallowEqualRecord(previous.activeRunsByGroupSession, byGroupSession)
+      ? previous.activeRunsByGroupSession
+      : byGroupSession;
+  const nextByFlow =
+    previous && shallowEqualRecord(previous.activeRunByFlow, byFlow)
+      ? previous.activeRunByFlow
+      : byFlow;
+  const nextBotIds =
+    previous && areSetsEqual(previous.activeBotIds, botIds) ? previous.activeBotIds : botIds;
+
+  return {
+    activeRunsBySession: nextBySession,
+    activeRunsByGroupSession: nextByGroupSession,
+    activeRunByFlow: nextByFlow,
+    activeBotIds: nextBotIds,
+  };
+}
+
+function isTerminalRunStatus(status: string | undefined): boolean {
+  return (
+    status === 'succeeded' ||
+    status === 'partial' ||
+    status === 'failed' ||
+    status === 'cancelled' ||
+    status === 'interrupted'
+  );
+}
+
+/**
+ * Guards against stale batched deltas overwriting a newer `catchUpRun` snapshot
+ * or regressing an already-settled terminal run state.
+ */
+export function shouldApplyRunSnapshot(
+  prev: MobileActiveRunStream | undefined,
+  next: MobileActiveRunStream,
+): boolean {
+  if (!prev) return true;
+  if (prev === next) return false;
+  const prevSeq = prev.lastSeq ?? 0;
+  const nextSeq = next.lastSeq ?? 0;
+  if (isTerminalRunStatus(prev.status) && !isTerminalRunStatus(next.status) && nextSeq <= prevSeq) {
+    return false;
+  }
+  if (nextSeq < prevSeq) return false;
+  if (
+    nextSeq === prevSeq &&
+    prev.status === next.status &&
+    prev.text === next.text &&
+    prev.reasoningText === next.reasoningText &&
+    prev.steps.length === next.steps.length
+  ) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Coalesces high-frequency streaming deltas into bounded flush frames (default 36ms)
+ * while allowing immediate flushes on terminal events (`settled` / `error`).
+ */
+export function createStreamBatcher<T>(
+  onFlush: (batch: ReadonlyMap<string, T>) => void,
+  intervalMs = 36,
+) {
+  let pending = new Map<string, T>();
+  let timer: ReturnType<typeof setTimeout> | null = null;
+
+  const flushNow = () => {
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    if (pending.size === 0) return;
+    const batch = pending;
+    pending = new Map<string, T>();
+    onFlush(batch);
+  };
+
+  return {
+    enqueue(key: string, value: T, immediate = false) {
+      pending.set(key, value);
+      if (immediate) {
+        flushNow();
+        return;
+      }
+      if (timer === null) {
+        timer = setTimeout(flushNow, intervalMs);
+      }
+    },
+    delete(key: string) {
+      pending.delete(key);
+    },
+    flushNow,
+    clear() {
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      pending.clear();
+    },
+  };
+}
+
+export interface HostSessionStoreState {
+  bootReady: boolean;
+  language: MobileLanguage;
+  testEntryEnabled: boolean;
+  relayEnv: RelayEnvironment;
+  connectionState: ConnectionState;
+  pairingState: RemotePairingProgressState;
+  activeHost: PairedHostCredential | null;
+  hostPoolEntries: HostPoolEntryState[];
+  pushStatus: PushRegistrationStatus | null;
+  gmsAvailable: boolean;
+  nonGmsKeepaliveMode: NonGmsKeepaliveMode;
+  hostSummary: RemoteHostSummarySnapshot | null;
+  effectiveAcl: EffectiveAclView | null;
+  hostCapabilities: ReadonlySet<string>;
+  securityEvents: RemoteConnectionSecurityEvent[];
+  patch: (partial: Partial<Omit<HostSessionStoreState, 'patch'>>) => void;
+}
+
+const EMPTY_CAPABILITIES: ReadonlySet<string> = new Set();
+
+export const useHostSessionStore = create<HostSessionStoreState>((set) => ({
+  bootReady: false,
+  language: 'en',
+  testEntryEnabled: false,
+  relayEnv: 'production',
+  connectionState: { kind: 'unpaired' },
+  pairingState: { phase: 'idle' },
+  activeHost: null,
+  hostPoolEntries: [],
+  pushStatus: null,
+  gmsAvailable: true,
+  nonGmsKeepaliveMode: 'auto',
+  hostSummary: null,
+  effectiveAcl: null,
+  hostCapabilities: EMPTY_CAPABILITIES,
+  securityEvents: [],
+  patch: (partial) => set(partial),
+}));
+
+export interface RosterStoreState {
+  bots: MobileBotSummary[];
+  botGroups: MobileBotGroup[];
+  sidebarPrefs: MobileSidebarPrefs | null;
+  groupChats: MobileGroupChat[];
+  patch: (partial: Partial<Omit<RosterStoreState, 'patch'>>) => void;
+}
+
+export const useRosterStore = create<RosterStoreState>((set) => ({
+  bots: [],
+  botGroups: [],
+  sidebarPrefs: null,
+  groupChats: [],
+  patch: (partial) => set(partial),
+}));
+
+export interface ChatStoreState {
+  conversationsByBot: Record<string, MobileConversationItem[]>;
+  messagesBySession: Record<string, MobileChatMessage[]>;
+  hasMoreBySession: Record<string, boolean>;
+  queuedBySession: Record<string, RemoteQueuedSessionRun[]>;
+  groupSessionsByChat: Record<string, MobileGroupSession[]>;
+  groupMessagesBySession: Record<string, MobileGroupMessage[]>;
+  setSessionMessages: (sessionId: string, incoming: readonly MobileChatMessage[]) => void;
+  patch: (partial: Partial<Omit<ChatStoreState, 'patch' | 'setSessionMessages'>>) => void;
+}
+
+export const useChatStore = create<ChatStoreState>((set) => ({
+  conversationsByBot: {},
+  messagesBySession: {},
+  hasMoreBySession: {},
+  queuedBySession: {},
+  groupSessionsByChat: {},
+  groupMessagesBySession: {},
+  setSessionMessages: (sessionId, incoming) =>
+    set((state) => {
+      const prev = state.messagesBySession[sessionId];
+      const projected = prev ? projectStreamMessages(prev, incoming) : [...incoming];
+      if (prev === projected) return state;
+      return {
+        messagesBySession: {
+          ...state.messagesBySession,
+          [sessionId]: projected,
+        },
+      };
+    }),
+  patch: (partial) => set(partial),
+}));
+
+export interface RunStreamStoreState extends DerivedRunIndexes {
+  activeRuns: Record<string, MobileActiveRunStream>;
+  runTargets: Record<string, RemoteRunTarget>;
+  syncRuns: (
+    activeRuns: Record<string, MobileActiveRunStream>,
+    runTargets: Record<string, RemoteRunTarget>,
+  ) => void;
+}
+
+export const useRunStreamStore = create<RunStreamStoreState>((set) => ({
+  activeRuns: {},
+  runTargets: {},
+  activeRunsBySession: {},
+  activeRunsByGroupSession: {},
+  activeRunByFlow: {},
+  activeBotIds: new Set<string>(),
+  syncRuns: (activeRuns, runTargets) =>
+    set((state) => {
+      if (state.activeRuns === activeRuns && state.runTargets === runTargets) return state;
+      const derived = deriveRunIndexes(activeRuns, runTargets, state);
+      return {
+        activeRuns,
+        runTargets,
+        ...derived,
+      };
+    }),
+}));
+
+export interface FlowStoreState {
+  flows: MobileFlowSummary[];
+  schedules: MobileScheduleSummary[];
+  patch: (partial: Partial<Omit<FlowStoreState, 'patch'>>) => void;
+}
+
+export const useFlowStore = create<FlowStoreState>((set) => ({
+  flows: [],
+  schedules: [],
+  patch: (partial) => set(partial),
+}));
+
+export interface AttentionStoreState {
+  attentions: MobileAttentionItem[];
+  allPendingAttentions: RemoteCrossHostAttentionItem[];
+  pendingAttentionCount: number;
+  syncAttentions: (
+    attentions: MobileAttentionItem[],
+    allPendingAttentions: RemoteCrossHostAttentionItem[],
+  ) => void;
+}
+
+export const useAttentionStore = create<AttentionStoreState>((set) => ({
+  attentions: [],
+  allPendingAttentions: [],
+  pendingAttentionCount: 0,
+  syncAttentions: (attentions, allPendingAttentions) =>
+    set((state) => {
+      const pendingAttentionCount =
+        allPendingAttentions.length > 0
+          ? allPendingAttentions.length
+          : attentions.filter((a) => a.status === 'pending').length;
+      if (
+        state.attentions === attentions &&
+        state.allPendingAttentions === allPendingAttentions &&
+        state.pendingAttentionCount === pendingAttentionCount
+      ) {
+        return state;
+      }
+      return { attentions, allPendingAttentions, pendingAttentionCount };
+    }),
+}));
+
+/** Fine-grained selector hooks for screens and leaf components. */
+export const useMobileLanguage = () => useHostSessionStore((s) => s.language);
+export const usePendingAttentionCount = () => useAttentionStore((s) => s.pendingAttentionCount);
+export const useSessionMessages = (sessionId: string | undefined): readonly MobileChatMessage[] =>
+  useChatStore((s) => (sessionId ? (s.messagesBySession[sessionId] ?? EMPTY_MESSAGES) : EMPTY_MESSAGES));
+export const useSessionHasMore = (sessionId: string | undefined): boolean =>
+  useChatStore((s) => (sessionId ? Boolean(s.hasMoreBySession[sessionId]) : false));
+export const useSessionQueued = (sessionId: string | undefined): readonly RemoteQueuedSessionRun[] =>
+  useChatStore((s) => (sessionId ? (s.queuedBySession[sessionId] ?? EMPTY_QUEUED) : EMPTY_QUEUED));
+export const useBotConversations = (botId: string | undefined): readonly MobileConversationItem[] =>
+  useChatStore((s) => (botId ? (s.conversationsByBot[botId] ?? EMPTY_CONVERSATIONS) : EMPTY_CONVERSATIONS));
+export const useSessionStream = (sessionId: string | undefined): MobileActiveRunStream | undefined =>
+  useRunStreamStore((s) => (sessionId ? s.activeRunsBySession[sessionId] : undefined));
+export const useGroupSessions = (groupChatId: string): readonly MobileGroupSession[] =>
+  useChatStore((s) => s.groupSessionsByChat[groupChatId] ?? EMPTY_GROUP_SESSIONS);
+export const useGroupMessages = (sessionId: string | undefined): readonly MobileGroupMessage[] =>
+  useChatStore((s) => (sessionId ? (s.groupMessagesBySession[sessionId] ?? EMPTY_GROUP_MESSAGES) : EMPTY_GROUP_MESSAGES));
+export const useGroupSessionStreams = (sessionId: string | undefined): readonly RemoteActiveGroupRunEntry[] =>
+  useRunStreamStore((s) => (sessionId ? (s.activeRunsByGroupSession[sessionId] ?? EMPTY_GROUP_RUNS) : EMPTY_GROUP_RUNS));
+export const useFlowLiveRun = (flowId: string | undefined): MobileActiveRunStream | undefined =>
+  useRunStreamStore((s) => (flowId ? s.activeRunByFlow[flowId] : undefined));
+
+export function resetAllRemoteStores(): void {
+  useHostSessionStore.setState({
+    bootReady: false,
+    language: 'en',
+    testEntryEnabled: false,
+    relayEnv: 'production',
+    connectionState: { kind: 'unpaired' },
+    pairingState: { phase: 'idle' },
+    activeHost: null,
+    hostPoolEntries: [],
+    pushStatus: null,
+    gmsAvailable: true,
+    nonGmsKeepaliveMode: 'auto',
+    hostSummary: null,
+    effectiveAcl: null,
+    hostCapabilities: EMPTY_CAPABILITIES,
+    securityEvents: [],
+  });
+  useRosterStore.setState({
+    bots: [],
+    botGroups: [],
+    sidebarPrefs: null,
+    groupChats: [],
+  });
+  useChatStore.setState({
+    conversationsByBot: {},
+    messagesBySession: {},
+    hasMoreBySession: {},
+    queuedBySession: {},
+    groupSessionsByChat: {},
+    groupMessagesBySession: {},
+  });
+  useRunStreamStore.setState({
+    activeRuns: {},
+    runTargets: {},
+    activeRunsBySession: {},
+    activeRunsByGroupSession: {},
+    activeRunByFlow: {},
+    activeBotIds: new Set<string>(),
+  });
+  useFlowStore.setState({
+    flows: [],
+    schedules: [],
+  });
+  useAttentionStore.setState({
+    attentions: [],
+    allPendingAttentions: [],
+    pendingAttentionCount: 0,
+  });
+}

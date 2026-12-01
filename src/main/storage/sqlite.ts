@@ -1,0 +1,402 @@
+import { mkdirSync, chmodSync } from 'node:fs';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { snapshotBeforeMigration } from './backup';
+import { migrateTaskToFlow } from './migrate-task-to-flow';
+import { pruneWorkspaceRetention, type RetentionPruneOptions, type RetentionPruneResult } from './retention-pruner';
+import { HostError, type Item, type RunEvent, type Store } from '../../shared/host';
+
+export interface WorkspaceStore extends Store {
+  readonly db?: DatabaseSync;
+  events(runId: string, afterSeq: number, limit: number): RunEvent[];
+  append(event: RunEvent): void;
+  pruneRetention?(options?: RetentionPruneOptions): RetentionPruneResult;
+  close(): void;
+}
+
+const migrations: Array<string | ((db: DatabaseSync) => void)> = [
+  `CREATE TABLE records (
+    scope TEXT NOT NULL,
+    id TEXT NOT NULL,
+    body TEXT NOT NULL CHECK (json_valid(body)),
+    PRIMARY KEY (scope, id)
+  ) WITHOUT ROWID;
+  CREATE TABLE run_events (
+    run_id TEXT NOT NULL,
+    seq INTEGER NOT NULL CHECK (seq > 0),
+    type TEXT NOT NULL,
+    payload TEXT NOT NULL CHECK (json_valid(payload)),
+    PRIMARY KEY (run_id, seq)
+  ) WITHOUT ROWID;`,
+  `CREATE VIRTUAL TABLE records_fts USING fts5(scope UNINDEXED, item_id UNINDEXED, owner_id UNINDEXED, content, tokenize='trigram');
+  INSERT INTO records_fts (scope,item_id,owner_id,content)
+    SELECT scope, id, json_extract(body,'$.botId'), coalesce(json_extract(body,'$.text'),json_extract(body,'$.title'),'')
+    FROM records WHERE scope IN ('bot_sessions','messages','memories');
+  CREATE TRIGGER records_search_insert AFTER INSERT ON records
+  WHEN new.scope IN ('bot_sessions','messages','memories') BEGIN
+    INSERT INTO records_fts (scope,item_id,owner_id,content) VALUES
+      (new.scope,new.id,json_extract(new.body,'$.botId'),coalesce(json_extract(new.body,'$.text'),json_extract(new.body,'$.title'),''));
+  END;
+  CREATE TRIGGER records_search_update AFTER UPDATE ON records
+  WHEN new.scope IN ('bot_sessions','messages','memories') BEGIN
+    DELETE FROM records_fts WHERE scope=old.scope AND item_id=old.id;
+    INSERT INTO records_fts (scope,item_id,owner_id,content) VALUES
+      (new.scope,new.id,json_extract(new.body,'$.botId'),coalesce(json_extract(new.body,'$.text'),json_extract(new.body,'$.title'),''));
+  END;
+  CREATE TRIGGER records_search_delete AFTER DELETE ON records
+  WHEN old.scope IN ('bot_sessions','messages','memories') BEGIN
+    DELETE FROM records_fts WHERE scope=old.scope AND item_id=old.id;
+  END;`,
+  `CREATE TABLE IF NOT EXISTS usage_ledger (
+    run_id TEXT PRIMARY KEY,
+    device_id TEXT NOT NULL DEFAULT 'local',
+    occurred_at INTEGER NOT NULL,
+    local_day TEXT NOT NULL,
+    executor_kind TEXT NOT NULL,
+    executor_id TEXT NOT NULL,
+    executor_name TEXT NOT NULL,
+    session_id TEXT,
+    trigger_kind TEXT NOT NULL,
+    parent_run_id TEXT,
+    status TEXT NOT NULL,
+    error_code TEXT,
+    connection_id TEXT,
+    connection_name TEXT,
+    provider_key TEXT,
+    harness TEXT,
+    model_id TEXT,
+    route_id TEXT,
+    route_name TEXT,
+    routing_reason TEXT,
+    dispatch_decision TEXT,
+    fallback_reason TEXT,
+    attempt_count INTEGER NOT NULL DEFAULT 1,
+    billing_kind TEXT NOT NULL DEFAULT 'unknown',
+    input_tokens INTEGER,
+    output_tokens INTEGER,
+    cache_read_tokens INTEGER,
+    cache_write_tokens INTEGER,
+    reasoning_tokens INTEGER,
+    total_tokens INTEGER NOT NULL DEFAULT 0,
+    incomplete_usage INTEGER NOT NULL DEFAULT 0,
+    cost_kind TEXT NOT NULL DEFAULT 'unpriced',
+    cost_usd REAL,
+    cost_currency TEXT NOT NULL DEFAULT 'USD',
+    pricing_source TEXT NOT NULL DEFAULT 'none',
+    queued_ms INTEGER,
+    ttft_ms INTEGER,
+    duration_ms INTEGER,
+    generation_ms INTEGER,
+    tool_calls INTEGER NOT NULL DEFAULT 0,
+    tool_errors INTEGER NOT NULL DEFAULT 0,
+    child_runs INTEGER NOT NULL DEFAULT 0,
+    backfilled INTEGER NOT NULL DEFAULT 0
+  ) WITHOUT ROWID;
+  CREATE INDEX IF NOT EXISTS idx_usage_ledger_day ON usage_ledger(local_day, occurred_at DESC);
+  CREATE INDEX IF NOT EXISTS idx_usage_ledger_model ON usage_ledger(harness, model_id, local_day);
+  CREATE INDEX IF NOT EXISTS idx_usage_ledger_executor ON usage_ledger(executor_kind, executor_id, local_day);
+  CREATE INDEX IF NOT EXISTS idx_usage_ledger_route ON usage_ledger(route_id, local_day);
+  CREATE TABLE IF NOT EXISTS usage_checkpoints (
+    counter_key TEXT PRIMARY KEY,
+    tokens_json TEXT NOT NULL CHECK (json_valid(tokens_json)),
+    updated_at INTEGER NOT NULL
+  ) WITHOUT ROWID;`,
+  (db: DatabaseSync) => {
+    const cols = db.prepare('PRAGMA table_info(usage_ledger)').all() as Array<{ name?: string }>;
+    if (!cols.some(c => c.name === 'principal_id')) {
+      db.exec("ALTER TABLE usage_ledger ADD COLUMN principal_id TEXT NOT NULL DEFAULT 'owner';");
+    }
+    db.exec('CREATE INDEX IF NOT EXISTS idx_usage_ledger_principal ON usage_ledger(principal_id, local_day);');
+  },
+  // Migration 5: Expand records_fts triggers & backfill to cover bots, tasks, and schedules for global Cmd+K FTS5 search.
+  `DROP TRIGGER IF EXISTS records_search_insert;
+  DROP TRIGGER IF EXISTS records_search_update;
+  DROP TRIGGER IF EXISTS records_search_delete;
+  DELETE FROM records_fts;
+  INSERT INTO records_fts (scope,item_id,owner_id,content)
+    SELECT scope, id, coalesce(json_extract(body,'$.botId'), id),
+      trim(
+        coalesce(json_extract(body,'$.text'), '') || ' ' ||
+        coalesce(json_extract(body,'$.title'), '') || ' ' ||
+        coalesce(json_extract(body,'$.name'), '') || ' ' ||
+        coalesce(json_extract(body,'$.role'), '') || ' ' ||
+        coalesce(json_extract(body,'$.goal'), '') || ' ' ||
+        coalesce(json_extract(body,'$.summary'), '')
+      )
+    FROM records WHERE scope IN ('bot_sessions','messages','memories','bots','tasks','schedules');
+  CREATE TRIGGER records_search_insert AFTER INSERT ON records
+  WHEN new.scope IN ('bot_sessions','messages','memories','bots','tasks','schedules') BEGIN
+    INSERT INTO records_fts (scope,item_id,owner_id,content) VALUES (
+      new.scope,
+      new.id,
+      coalesce(json_extract(new.body,'$.botId'), new.id),
+      trim(
+        coalesce(json_extract(new.body,'$.text'), '') || ' ' ||
+        coalesce(json_extract(new.body,'$.title'), '') || ' ' ||
+        coalesce(json_extract(new.body,'$.name'), '') || ' ' ||
+        coalesce(json_extract(new.body,'$.role'), '') || ' ' ||
+        coalesce(json_extract(new.body,'$.goal'), '') || ' ' ||
+        coalesce(json_extract(new.body,'$.summary'), '')
+      )
+    );
+  END;
+  CREATE TRIGGER records_search_update AFTER UPDATE ON records
+  WHEN new.scope IN ('bot_sessions','messages','memories','bots','tasks','schedules') BEGIN
+    DELETE FROM records_fts WHERE scope=old.scope AND item_id=old.id;
+    INSERT INTO records_fts (scope,item_id,owner_id,content) VALUES (
+      new.scope,
+      new.id,
+      coalesce(json_extract(new.body,'$.botId'), new.id),
+      trim(
+        coalesce(json_extract(new.body,'$.text'), '') || ' ' ||
+        coalesce(json_extract(new.body,'$.title'), '') || ' ' ||
+        coalesce(json_extract(new.body,'$.name'), '') || ' ' ||
+        coalesce(json_extract(new.body,'$.role'), '') || ' ' ||
+        coalesce(json_extract(new.body,'$.goal'), '') || ' ' ||
+        coalesce(json_extract(new.body,'$.summary'), '')
+      )
+    );
+  END;
+  CREATE TRIGGER records_search_delete AFTER DELETE ON records
+  WHEN old.scope IN ('bot_sessions','messages','memories','bots','tasks','schedules') BEGIN
+    DELETE FROM records_fts WHERE scope=old.scope AND item_id=old.id;
+  END;`,
+  // Migration 6: Full-stack lossless migration of legacy Task entity records, usage ledger, and FTS5 triggers to Flow.
+  (db: DatabaseSync) => {
+    migrateTaskToFlow(db);
+  },
+  // Migration 7: Guard records_search_update trigger against non-indexed metadata updates so FTS5 avoids redundant rewrites.
+  `DROP TRIGGER IF EXISTS records_search_update;
+  CREATE TRIGGER records_search_update AFTER UPDATE ON records
+  WHEN new.scope IN ('bot_sessions','messages','memories','bots','flows','schedules')
+    AND (
+      coalesce(json_extract(old.body,'$.botId'), old.id) IS NOT coalesce(json_extract(new.body,'$.botId'), new.id)
+      OR coalesce(json_extract(old.body,'$.text'), '') IS NOT coalesce(json_extract(new.body,'$.text'), '')
+      OR coalesce(json_extract(old.body,'$.title'), '') IS NOT coalesce(json_extract(new.body,'$.title'), '')
+      OR coalesce(json_extract(old.body,'$.name'), '') IS NOT coalesce(json_extract(new.body,'$.name'), '')
+      OR coalesce(json_extract(old.body,'$.role'), '') IS NOT coalesce(json_extract(new.body,'$.role'), '')
+      OR coalesce(json_extract(old.body,'$.goal'), '') IS NOT coalesce(json_extract(new.body,'$.goal'), '')
+      OR coalesce(json_extract(old.body,'$.summary'), '') IS NOT coalesce(json_extract(new.body,'$.summary'), '')
+    )
+  BEGIN
+    DELETE FROM records_fts WHERE scope=old.scope AND item_id=old.id;
+    INSERT INTO records_fts (scope,item_id,owner_id,content) VALUES (
+      new.scope,
+      new.id,
+      coalesce(json_extract(new.body,'$.botId'), new.id),
+      trim(
+        coalesce(json_extract(new.body,'$.text'), '') || ' ' ||
+        coalesce(json_extract(new.body,'$.title'), '') || ' ' ||
+        coalesce(json_extract(new.body,'$.name'), '') || ' ' ||
+        coalesce(json_extract(new.body,'$.role'), '') || ' ' ||
+        coalesce(json_extract(new.body,'$.goal'), '') || ' ' ||
+        coalesce(json_extract(new.body,'$.summary'), '')
+      )
+    );
+  END;`,
+  // Migration 8: Partial expression indexes on `records` for O(log N) scoped queries without full-table JSON parsing.
+  `CREATE INDEX IF NOT EXISTS idx_records_messages_session_seq
+    ON records(json_extract(body, '$.botId'), json_extract(body, '$.sessionId'), json_extract(body, '$.seq'))
+    WHERE scope = 'messages';
+  CREATE INDEX IF NOT EXISTS idx_records_group_messages_session_seq
+    ON records(json_extract(body, '$.groupChatId'), json_extract(body, '$.groupSessionId'), json_extract(body, '$.seq'))
+    WHERE scope = 'group_messages';
+  CREATE INDEX IF NOT EXISTS idx_records_bot_sessions_bot_updated
+    ON records(json_extract(body, '$.botId'), json_extract(body, '$.updatedAt'))
+    WHERE scope = 'bot_sessions';
+  CREATE INDEX IF NOT EXISTS idx_records_runs_status_created
+    ON records(json_extract(body, '$.status'), json_extract(body, '$.createdAt'))
+    WHERE scope = 'runs';
+  CREATE INDEX IF NOT EXISTS idx_records_runs_executor_created
+    ON records(json_extract(body, '$.request.executor.kind'), json_extract(body, '$.request.executor.id'), json_extract(body, '$.createdAt'))
+    WHERE scope = 'runs';
+  CREATE INDEX IF NOT EXISTS idx_records_runs_session_created
+    ON records(json_extract(body, '$.request.target.sessionId'), json_extract(body, '$.createdAt'))
+    WHERE scope = 'runs';
+  CREATE INDEX IF NOT EXISTS idx_records_turn_changes_bot_session
+    ON records(json_extract(body, '$.botId'), json_extract(body, '$.sessionId'), json_extract(body, '$.createdAt'))
+    WHERE scope = 'turn_change_sets';
+  CREATE INDEX IF NOT EXISTS idx_records_control_actions_bot_created
+    ON records(json_extract(body, '$.botId'), json_extract(body, '$.createdAt'))
+    WHERE scope = 'control_actions';
+  CREATE INDEX IF NOT EXISTS idx_records_attention_status_created
+    ON records(json_extract(body, '$.status'), json_extract(body, '$.createdAt'))
+    WHERE scope = 'attention_requests';
+  CREATE INDEX IF NOT EXISTS idx_records_attention_created
+    ON records(json_extract(body, '$.createdAt'))
+    WHERE scope = 'attention_requests';`,
+];
+
+export function openWorkspace(
+  root: string,
+  onChange: (notify: boolean, scopes?: readonly string[]) => void = () => {},
+): WorkspaceStore {
+  mkdirSync(root, { recursive: true, mode: 0o700 });
+  const path = join(root, 'workspace.sqlite');
+  const db = new DatabaseSync(path);
+  try {
+    chmodSync(path, 0o600);
+    db.exec('PRAGMA busy_timeout=250; PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;');
+    const current = Number(db.prepare('PRAGMA user_version').get()?.user_version);
+    if (current > migrations.length) throw new HostError('STORAGE_NEWER_VERSION');
+    if (current && current < migrations.length) snapshotBeforeMigration(db, root, current);
+    if (current < migrations.length) {
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        for (const migration of migrations.slice(current)) {
+          if (typeof migration === 'string') db.exec(migration);
+          else migration(db);
+        }
+        db.exec(`PRAGMA user_version=${migrations.length}`);
+        db.exec('COMMIT');
+      } catch (error) {
+        db.exec('ROLLBACK');
+        throw error;
+      }
+    }
+  } catch (error) {
+    db.close();
+    throw error;
+  }
+
+  const read = db.prepare('SELECT body FROM records WHERE scope=? AND id=?');
+  const list = db.prepare('SELECT body FROM records WHERE scope=? ORDER BY id');
+  const put = db.prepare(`INSERT INTO records (scope,id,body) VALUES (?,?,?)
+    ON CONFLICT (scope,id) DO UPDATE SET body=excluded.body`);
+  const remove = db.prepare('DELETE FROM records WHERE scope=? AND id=?');
+  const redact = db.prepare("UPDATE run_events SET payload='{}' WHERE run_id=? AND type='delta'");
+  const append = db.prepare('INSERT INTO run_events (run_id,seq,type,payload) VALUES (?,?,?,?)');
+  const events = db.prepare('SELECT seq,type,payload FROM run_events WHERE run_id=? AND seq>? ORDER BY seq LIMIT ?');
+  const search = db.prepare(`SELECT records.body FROM records_fts JOIN records
+    ON records.scope=records_fts.scope AND records.id=records_fts.item_id
+    WHERE records_fts MATCH ? AND records_fts.scope=? AND owner_id=?
+    ORDER BY rank,item_id LIMIT 150`);
+  const shortSearch = db.prepare(`SELECT records.body FROM records_fts JOIN records
+    ON records.scope=records_fts.scope AND records.id=records_fts.item_id
+    WHERE records_fts.scope=? AND owner_id=? AND instr(lower(content),lower(?))>0
+    ORDER BY item_id LIMIT 150`);
+  const globalSearch = db.prepare(`SELECT records_fts.scope, records_fts.item_id, records_fts.owner_id, records.body
+    FROM records_fts JOIN records
+    ON records.scope=records_fts.scope AND records.id=records_fts.item_id
+    WHERE records_fts MATCH ?
+    ORDER BY rank, records_fts.item_id LIMIT ?`);
+  const globalShortSearch = db.prepare(`SELECT records_fts.scope, records_fts.item_id, records_fts.owner_id, records.body
+    FROM records_fts JOIN records
+    ON records.scope=records_fts.scope AND records.id=records_fts.item_id
+    WHERE instr(lower(content),lower(?))>0
+    ORDER BY records_fts.item_id LIMIT ?`);
+  let transactionDepth = 0;
+  let pendingChange = false;
+  let pendingNotification = false;
+  let pendingScopes = new Set<string>();
+
+  function changed(notify = false, scope?: string) {
+    if (!transactionDepth) return onChange(notify, scope ? [scope] : undefined);
+    pendingChange = true;
+    pendingNotification ||= notify;
+    if (scope) pendingScopes.add(scope);
+  }
+
+  return {
+    db,
+    get<T extends Item>(scope: string, id: string): T | undefined {
+      const row = read.get(scope, id);
+      return row ? JSON.parse(String(row.body)) as T : undefined;
+    },
+    list<T extends Item>(scope: string): T[] {
+      return list.all(scope).map(row => JSON.parse(String(row.body)) as T);
+    },
+    search<T extends Item>(scope: string, ownerId: string, query: string): T[] {
+      const needle = query.trim();
+      if (!needle || !ownerId || needle.length > 200) return [];
+      const rows = Array.from(needle).length >= 3 ?
+        search.all('"' + needle.replaceAll('"', '""') + '"', scope, ownerId) :
+        shortSearch.all(scope, ownerId, needle);
+      return rows.map(row => JSON.parse(String(row.body)) as T);
+    },
+    searchGlobal(query: string, limit = 40) {
+      const needle = query.trim();
+      if (!needle || needle.length > 200) return [];
+      const capped = Math.max(1, Math.min(100, Math.floor(limit)));
+      const rows = Array.from(needle).length >= 3
+        ? globalSearch.all('"' + needle.replaceAll('"', '""') + '"', capped)
+        : globalShortSearch.all(needle, capped);
+      return rows.map(row => ({
+        scope: String(row.scope),
+        id: String(row.item_id),
+        ownerId: typeof row.owner_id === 'string' ? row.owner_id : undefined,
+        body: JSON.parse(String(row.body)) as Item,
+      }));
+    },
+    put(scope, item) {
+      put.run(scope, item.id, JSON.stringify(item));
+      changed(scope === 'attention_requests', scope);
+      return item;
+    },
+    remove(scope, id) {
+      if (remove.run(scope, id).changes) changed(false, scope);
+    },
+    emitScopeChange(scope: string, notify = false) {
+      changed(notify, scope);
+    },
+    transaction<T>(write: () => T): T {
+      const nested = transactionDepth > 0;
+      const key = `nested_${transactionDepth}`;
+      db.exec(nested ? `SAVEPOINT ${key}` : 'BEGIN IMMEDIATE');
+      transactionDepth++;
+      const hadChange = pendingChange;
+      const hadNotification = pendingNotification;
+      const hadScopes = new Set(pendingScopes);
+      let value: T;
+      try {
+        value = write();
+        if (value instanceof Promise) throw new HostError('ASYNC_TRANSACTION');
+        db.exec(nested ? `RELEASE ${key}` : 'COMMIT');
+      } catch (error) {
+        if (nested) db.exec(`ROLLBACK TO ${key}; RELEASE ${key}`);
+        else db.exec('ROLLBACK');
+        pendingChange = hadChange;
+        pendingNotification = hadNotification;
+        pendingScopes = hadScopes;
+        throw error;
+      } finally {
+        transactionDepth--;
+      }
+      if (!nested && pendingChange) {
+        const notify = pendingNotification;
+        const scopes = pendingScopes.size > 0 ? [...pendingScopes] : undefined;
+        pendingChange = false;
+        pendingNotification = false;
+        pendingScopes = new Set<string>();
+        onChange(notify, scopes);
+      }
+      return value;
+    },
+    redactRunEvents(runId) {
+      if (redact.run(runId).changes) changed(false, 'run_events');
+    },
+    append(event) {
+      append.run(event.runId, event.seq, event.type, JSON.stringify(event.payload));
+      changed(event.type === 'settled', event.type === 'delta' || event.type === 'reasoning_delta' ? 'runs:delta' : 'runs');
+    },
+    events(runId, afterSeq, limit) {
+      return events.all(runId, afterSeq, limit).map(row => ({
+        runId,
+        seq: Number(row.seq),
+        type: String(row.type),
+        payload: JSON.parse(String(row.payload)),
+      }));
+    },
+    pruneRetention(options?: RetentionPruneOptions) {
+      return pruneWorkspaceRetention(db, options);
+    },
+    close() {
+      try {
+        db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+      } catch {
+        // Ignore checkpoint errors if database is read-only or already closing.
+      }
+      db.close();
+    },
+  };
+}

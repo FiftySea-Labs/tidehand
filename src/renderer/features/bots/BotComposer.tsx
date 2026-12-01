@@ -1,0 +1,934 @@
+import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
+import type { ModelSelection, Run } from '../../../shared/host';
+import type { ImageAnnotationItem } from '../../../shared/image-annotation';
+import { createHostAction, createHostQuery, invoke, refreshHostViews } from '../../app/host';
+import { href } from '../../app/navigation';
+import { usePreferences } from '../../i18n/preferences';
+import { Action, IconButton, Modal } from '../../ui/components';
+import { Icon } from '../../ui/icons';
+import { ErrorNotice } from '../../ui/live';
+import { modelLabel, ModelPicker } from '../settings/ModelPicker';
+import type { ModelDirectory } from '../settings/model-types';
+import { formatBytes } from '../../shared/execution/AttachmentPreviewModal';
+import { ComposerPalette, type PaletteItem } from './ComposerPalette';
+import { ContextGauge } from './ContextGauge';
+import { PermissionPolicyPill } from './PermissionPolicyPill';
+import { createDictationController } from './useDictation';
+import type { AttachmentMeta, Bot, Conversation, ConversationMessage, SteerDeliveryResult, SteerMode } from './live-types';
+
+type SkillSummary = {
+  id: string;
+  name: string;
+  enabled: boolean;
+  status: string;
+  bindings?: Array<{ kind: string; id: string }>;
+};
+
+type WorkspaceFilesResponse = {
+  roots: string[];
+  items: Array<{ path: string; displayPath: string; name: string; size: number }>;
+};
+
+const LONG_PASTE_CHARS = 4_000;
+const LONG_PASTE_LINES = 24;
+
+type CollapsedPaste = {
+  id: string;
+  text: string;
+  lines: number;
+};
+
+function fileToBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('READ_FAILED'));
+    reader.onload = () => {
+      const result = typeof reader.result === 'string' ? reader.result : '';
+      const comma = result.indexOf(',');
+      resolve(comma >= 0 ? result.slice(comma + 1) : result);
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+/**
+ * Floating minimalist pill composer for single-BOT conversations.
+ * Supports staged attachments, screenshot paste, collapsed long-paste chips,
+ * queued messages while a run is active, inline model/effort selection, and context gauge.
+ */
+export function BotComposer(props: {
+  bot: Bot;
+  session?: Conversation;
+  models?: ModelDirectory;
+  activeRun?: Run;
+  queuedRuns: Run[];
+  userHistory: string[];
+  draft: string;
+  setDraft: (value: string) => void;
+  stagedAttachments: AttachmentMeta[];
+  setStagedAttachments: (updater: (items: AttachmentMeta[]) => AttachmentMeta[]) => void;
+  stagedAnnotations?: Record<string, ImageAnnotationItem[]>;
+  onAnnotateAttachment?: (attachment: AttachmentMeta) => void;
+  onRemoveAttachment?: (attachmentId: string) => void;
+  replyTo?: ConversationMessage;
+  onClearReply: () => void;
+  onSend: (text: string, attachmentIds: string[]) => void;
+  onSteer?: (text: string, attachmentIds: string[]) => void;
+  onStop: () => void;
+  onNewConversation: () => void;
+  onCompact?: (focus?: string) => void;
+  onExport?: () => void;
+  onSideQuestion?: (question?: string) => void;
+  onPreviewAttachment: (attachment: AttachmentMeta) => void;
+  onNotice?: (text: string) => void;
+  inputRef: (el: HTMLTextAreaElement) => void;
+  pending: boolean;
+  error?: unknown;
+}) {
+  const { t, tr } = usePreferences();
+  const [historyIndex, setHistoryIndex] = createSignal(-1);
+  const [savedDraftBeforeHistory, setSavedDraftBeforeHistory] = createSignal('');
+  const [pastes, setPastes] = createSignal<CollapsedPaste[]>([]);
+  const [editingPaste, setEditingPaste] = createSignal<CollapsedPaste>();
+  const [editingQueued, setEditingQueued] = createSignal<{ runId: string; text: string }>();
+  const [draggingRunId, setDraggingRunId] = createSignal<string>();
+  const [dragOverRunId, setDragOverRunId] = createSignal<string>();
+  const [queueAnnouncement, setQueueAnnouncement] = createSignal('');
+  const [attachError, setAttachError] = createSignal<unknown>();
+  const [uploading, setUploading] = createSignal(false);
+  const [modelPopoverOpen, setModelPopoverOpen] = createSignal(false);
+  const [helpOpen, setHelpOpen] = createSignal(false);
+  const [plusMenuOpen, setPlusMenuOpen] = createSignal(false);
+  const [paletteIndex, setPaletteIndex] = createSignal(0);
+  const [paletteDismissedFor, setPaletteDismissedFor] = createSignal<string>();
+  let plusWrapRef: HTMLDivElement | undefined;
+  let queueListEl: HTMLUListElement | undefined;
+  let textareaEl: HTMLTextAreaElement | undefined;
+  const queueAction = createHostAction();
+  const modelAction = createHostAction();
+  const steerCapability = createHostQuery<{ mode: SteerMode }>('runs.steerCapability', () => ({ botId: props.bot.id }));
+  const nativeSteer = () => steerCapability.data()?.mode === 'native';
+
+  // Detect active `/` slash command or `@` workspace file reference trigger from the current draft.
+  const trigger = createMemo<{ mode: 'slash' | 'mention'; query: string; start: number } | undefined>(() => {
+    const val = props.draft;
+    if (!val || paletteDismissedFor() === val) return undefined;
+    const slashMatch = val.match(/^\/([^\s]*)$/);
+    if (slashMatch) return { mode: 'slash', query: slashMatch[1] ?? '', start: 0 };
+    const mentionMatch = val.match(/(?:^|\s)@([^\s]*)$/);
+    if (mentionMatch) {
+      const token = `@${mentionMatch[1] ?? ''}`;
+      return { mode: 'mention', query: mentionMatch[1] ?? '', start: val.lastIndexOf(token) };
+    }
+    return undefined;
+  });
+
+  const [debouncedMentionQuery, setDebouncedMentionQuery] = createSignal<string | undefined>(undefined);
+  createEffect(
+    () => (trigger()?.mode === 'mention' ? (trigger()?.query ?? '') : undefined),
+    (raw) => {
+      if (raw === undefined) {
+        setDebouncedMentionQuery(undefined);
+        return;
+      }
+      if (raw === '') {
+        setDebouncedMentionQuery('');
+        return;
+      }
+      const timer = setTimeout(() => setDebouncedMentionQuery(raw), 180);
+      onCleanup(() => clearTimeout(timer));
+    },
+  );
+
+  const skillsQuery = createHostQuery<SkillSummary[]>('skills.list', () => (
+    trigger()?.mode === 'slash' ? {} : undefined
+  ));
+  const filesQuery = createHostQuery<WorkspaceFilesResponse>('workspace.listFiles', () => {
+    const q = debouncedMentionQuery();
+    return q !== undefined ? { botId: props.bot.id, query: q, limit: 25 } : undefined;
+  });
+
+  const paletteItems = createMemo<PaletteItem[]>(() => {
+    const active = trigger();
+    if (!active) return [];
+    const q = active.query.toLowerCase();
+    if (active.mode === 'slash') {
+      const builtins: PaletteItem[] = [
+        { id: 'cmd-new', kind: 'command', title: '/new', subtitle: tr('Start a fresh conversation', '开启新会话'), icon: 'plus', payload: 'new' },
+        { id: 'cmd-compact', kind: 'command', title: '/compact', subtitle: tr('Compact older messages into a summary', '压缩较早消息以释放上下文'), icon: 'layers', payload: 'compact' },
+        { id: 'cmd-model', kind: 'command', title: '/model', subtitle: tr('Switch model or reasoning effort', '切换模型或思考强度'), icon: 'sparkles', payload: 'model' },
+        { id: 'cmd-export', kind: 'command', title: '/export', subtitle: tr('Export this conversation as Markdown', '导出当前会话为 Markdown'), icon: 'upload', payload: 'export' },
+        { id: 'cmd-side', kind: 'command', title: '/side', subtitle: tr('Ask a stateless side question without polluting main chat', '发起不污染主对话的无状态侧问'), icon: 'help', payload: 'side' },
+        { id: 'cmd-help', kind: 'command', title: '/help', subtitle: tr('Keyboard shortcuts & slash commands', '查看快捷键与斜杠命令'), icon: 'terminal', payload: 'help' },
+      ];
+      const boundSkills: PaletteItem[] = (skillsQuery.data() ?? [])
+        .filter(skill => skill.enabled && skill.status === 'ready'
+          && skill.bindings?.some(b => b.kind === 'bot' && b.id === props.bot.id))
+        .map(skill => ({
+          id: `skill-${skill.id}`,
+          kind: 'skill',
+          title: `/${skill.name}`,
+          subtitle: tr('Invoke bound skill', '调用已绑定技能'),
+          meta: 'Skill',
+          icon: 'sparkles',
+          payload: skill.name,
+        }));
+      return [...builtins, ...boundSkills].filter(item =>
+        !q || item.title.toLowerCase().includes(q) || (item.subtitle?.toLowerCase().includes(q) ?? false),
+      );
+    }
+    return (filesQuery.data()?.items ?? []).map(file => ({
+      id: `file-${file.path}`,
+      kind: 'file',
+      title: file.name,
+      subtitle: file.displayPath,
+      meta: String(file.size),
+      icon: 'file',
+      payload: file.path,
+    }));
+  });
+
+  createEffect(() => ({ mode: trigger()?.mode, count: paletteItems().length }), () => {
+    setPaletteIndex(0);
+  });
+
+  const onPointerDown = (event: PointerEvent) => {
+    if (!plusMenuOpen()) return;
+    if (plusWrapRef && !plusWrapRef.contains(event.target as Node)) setPlusMenuOpen(false);
+  };
+  const onKeyDown = (event: KeyboardEvent) => {
+    if (plusMenuOpen() && event.key === 'Escape') {
+      event.preventDefault();
+      setPlusMenuOpen(false);
+    }
+  };
+  document.addEventListener('pointerdown', onPointerDown);
+  document.addEventListener('keydown', onKeyDown);
+  onCleanup(() => {
+    document.removeEventListener('pointerdown', onPointerDown);
+    document.removeEventListener('keydown', onKeyDown);
+  });
+
+  const disabled = () => props.bot.archived || props.session?.archived === true;
+  const inProgress = () => !!props.activeRun;
+  const selection = () => props.bot.selection ?? props.models?.botSelection;
+  const hasPayload = () => props.draft.trim().length > 0 || pastes().length > 0 || props.stagedAttachments.length > 0;
+
+  function insertTextAtCursor(snippet: string) {
+    const clean = snippet.trim();
+    if (!clean) return;
+    const current = props.draft;
+    const start = textareaEl ? (textareaEl.selectionStart ?? current.length) : current.length;
+    const end = textareaEl ? (textareaEl.selectionEnd ?? current.length) : current.length;
+    const before = current.slice(0, start);
+    const after = current.slice(end);
+    const needLeadSpace = before.length > 0 && !/[\s\n]$/.test(before) && /^[a-zA-Z0-9]/.test(clean);
+    const insert = `${needLeadSpace ? ' ' : ''}${clean}`;
+    const next = `${before}${insert}${after}`;
+    props.setDraft(next);
+    const nextCursor = before.length + insert.length;
+    queueMicrotask(() => {
+      if (textareaEl) {
+        textareaEl.focus();
+        textareaEl.setSelectionRange(nextCursor, nextCursor);
+      }
+    });
+  }
+
+  const dictation = createDictationController({
+    disabled,
+    onTranscript: insertTextAtCursor,
+    onNotice: props.onNotice,
+  });
+
+  // Option+Space quick dictation toggle when composer window is focused.
+  const onOptionSpace = (event: KeyboardEvent) => {
+    if (event.altKey && !event.metaKey && !event.ctrlKey && event.code === 'Space' && !disabled()) {
+      event.preventDefault();
+      dictation.toggle();
+    }
+  };
+  document.addEventListener('keydown', onOptionSpace);
+  onCleanup(() => document.removeEventListener('keydown', onOptionSpace));
+
+  function formatDictationError(code: string): string {
+    if (code.includes('DICTATION_MIC_DENIED')) return tr('Microphone access denied — enable it in Voice settings.', '麦克风权限被拒绝，请在「设置 → 语音输入」开启授权。');
+    if (code.includes('DICTATION_CLOUD_NOT_CONFIGURED')) return tr('Configure a speech API or download the offline model in Settings → Voice input.', '请先在「设置 → 语音输入」配置语音 API 或按需下载离线模型。');
+    if (code.includes('DICTATION_LOCAL_NOT_INSTALLED')) return tr('Offline speech model not downloaded yet. Open Settings → Voice input.', '本机离线语音模型尚未下载，请前往「设置 → 语音输入」按需下载。');
+    if (code.includes('DICTATION_AUTH_FAILED')) return tr('Speech API authentication failed. Check your key in Settings → Voice input.', '语音 API 鉴权失败，请检查密钥配置。');
+    if (code.includes('DICTATION_EMPTY')) return tr('No speech detected.', '未识别到清晰语音。');
+    return tr('Transcription failed. You can retry with the recorded audio.', '语音转写失败，可直接点击重试。');
+  }
+
+  async function stageFile(file: File) {
+    setAttachError(undefined);
+    setUploading(true);
+    try {
+      const base64 = await fileToBase64(file);
+      const name = file.name || `pasted-${Date.now()}.${file.type.split('/')[1] || 'bin'}`;
+      const meta = await invoke<AttachmentMeta>('attachments.stageFromData', {
+        botId: props.bot.id,
+        name,
+        mimeType: file.type || undefined,
+        base64,
+      });
+      props.setStagedAttachments(current => [...current, meta]);
+    } catch (err) {
+      setAttachError(err);
+    } finally {
+      setUploading(false);
+    }
+  }
+
+  async function pickFilesFromSystem() {
+    setPlusMenuOpen(false);
+    setAttachError(undefined);
+    try {
+      const paths = await invoke<string[]>('files.selectMultiple');
+      if (!paths.length) return;
+      setUploading(true);
+      for (const path of paths) {
+        const meta = await invoke<AttachmentMeta>('attachments.stageFromPath', { botId: props.bot.id, path });
+        props.setStagedAttachments(current => [...current, meta]);
+      }
+    } catch (err) {
+      setAttachError(err);
+    } finally {
+      setUploading(false);
+    }
+  }
+
+  function handlePaste(event: ClipboardEvent) {
+    if (disabled()) return;
+    const clipboard = event.clipboardData;
+    if (!clipboard) return;
+    const files = [...clipboard.files];
+    if (files.length > 0) {
+      event.preventDefault();
+      for (const file of files) void stageFile(file);
+      return;
+    }
+    const text = clipboard.getData('text/plain');
+    if (text) {
+      const lines = text.split(/\r?\n/).length;
+      if (text.length >= LONG_PASTE_CHARS || lines >= LONG_PASTE_LINES) {
+        event.preventDefault();
+        setPastes(current => [...current, { id: `paste-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, text, lines }]);
+      }
+    }
+  }
+
+  async function selectPaletteItem(item: PaletteItem) {
+    const active = trigger();
+    if (item.kind === 'command') {
+      props.setDraft('');
+      setPaletteDismissedFor(undefined);
+      if (item.payload === 'new') props.onNewConversation();
+      else if (item.payload === 'compact') props.onCompact?.();
+      else if (item.payload === 'model') setModelPopoverOpen(true);
+      else if (item.payload === 'export') props.onExport?.();
+      else if (item.payload === 'side') props.onSideQuestion?.();
+      else if (item.payload === 'help') setHelpOpen(true);
+      return;
+    }
+    if (item.kind === 'skill') {
+      const next = `[Skill: ${item.payload}] `;
+      props.setDraft(next);
+      setPaletteDismissedFor(undefined);
+      queueMicrotask(() => textareaEl?.focus());
+      return;
+    }
+    if (item.kind === 'file') {
+      const before = active ? props.draft.slice(0, active.start) : props.draft;
+      props.setDraft(before);
+      setPaletteDismissedFor(undefined);
+      setAttachError(undefined);
+      setUploading(true);
+      try {
+        const meta = await invoke<AttachmentMeta>('attachments.stageFromPath', { botId: props.bot.id, path: item.payload });
+        props.setStagedAttachments(current => current.some(a => a.id === meta.id) ? current : [...current, meta]);
+      } catch (err) {
+        setAttachError(err);
+      } finally {
+        setUploading(false);
+        queueMicrotask(() => textareaEl?.focus());
+      }
+    }
+  }
+
+  function submit(event?: Event) {
+    event?.preventDefault();
+    if (disabled() || props.pending || uploading() || !hasPayload()) return;
+    const trimmed = props.draft.trim();
+    // Execute explicit slash commands even when typed with arguments (e.g. `/compact keep metrics`).
+    if (trimmed.startsWith('/') && pastes().length === 0 && props.stagedAttachments.length === 0) {
+      const [rawCmd, ...rest] = trimmed.split(/\s+/);
+      const cmd = rawCmd.toLowerCase();
+      const arg = rest.join(' ').trim();
+      if (cmd === '/new') { props.setDraft(''); props.onNewConversation(); return; }
+      if (cmd === '/compact') { props.setDraft(''); props.onCompact?.(arg || undefined); return; }
+      if (cmd === '/model') { props.setDraft(''); setModelPopoverOpen(true); return; }
+      if (cmd === '/export') { props.setDraft(''); props.onExport?.(); return; }
+      if (cmd === '/side') { props.setDraft(''); props.onSideQuestion?.(arg || undefined); return; }
+      if (cmd === '/help') { props.setDraft(''); setHelpOpen(true); return; }
+    }
+    const combined = [trimmed, ...pastes().map(item => item.text)].filter(Boolean).join('\n\n');
+    const attachmentIds = props.stagedAttachments.map(item => item.id);
+    setPastes([]);
+    setHistoryIndex(-1);
+    props.onSend(combined, attachmentIds);
+  }
+
+  function submitSteer() {
+    if (disabled() || props.pending || uploading() || !hasPayload() || !inProgress()) return;
+    const trimmed = props.draft.trim();
+    const combined = [trimmed, ...pastes().map(item => item.text)].filter(Boolean).join('\n\n');
+    const attachmentIds = props.stagedAttachments.map(item => item.id);
+    if (!combined) return;
+    setPastes([]);
+    setHistoryIndex(-1);
+    if (props.onSteer) {
+      props.onSteer(combined, attachmentIds);
+    } else {
+      props.onSend(combined, attachmentIds);
+    }
+  }
+
+  function handleKeyDown(event: KeyboardEvent) {
+    if (event.isComposing) return;
+    const active = trigger();
+    const items = paletteItems();
+    if (active && items.length > 0) {
+      if (event.key === 'ArrowDown') {
+        event.preventDefault();
+        setPaletteIndex(idx => (idx + 1) % items.length);
+        return;
+      }
+      if (event.key === 'ArrowUp') {
+        event.preventDefault();
+        setPaletteIndex(idx => (idx - 1 + items.length) % items.length);
+        return;
+      }
+      if (event.key === 'Tab' || (event.key === 'Enter' && !event.shiftKey)) {
+        event.preventDefault();
+        const chosen = items[paletteIndex()];
+        if (chosen) void selectPaletteItem(chosen);
+        return;
+      }
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        setPaletteDismissedFor(props.draft);
+        return;
+      }
+    }
+    if (event.key === 'Tab' && !event.shiftKey && inProgress() && hasPayload()) {
+      event.preventDefault();
+      submitSteer();
+      return;
+    }
+    if (event.key === 'Enter' && !event.shiftKey) {
+      event.preventDefault();
+      submit();
+      return;
+    }
+    if (event.key === 'Escape') {
+      if (active) { event.preventDefault(); setPaletteDismissedFor(props.draft); return; }
+      if (modelPopoverOpen()) { event.preventDefault(); setModelPopoverOpen(false); return; }
+      if (props.replyTo) { event.preventDefault(); props.onClearReply(); return; }
+    }
+    if (event.key === 'ArrowUp' && !props.draft && props.userHistory.length > 0 && textareaEl?.selectionStart === 0) {
+      event.preventDefault();
+      const nextIndex = Math.min(props.userHistory.length - 1, historyIndex() + 1);
+      if (historyIndex() === -1) setSavedDraftBeforeHistory(props.draft);
+      setHistoryIndex(nextIndex);
+      props.setDraft(props.userHistory[nextIndex] ?? '');
+    } else if (event.key === 'ArrowDown' && historyIndex() >= 0) {
+      event.preventDefault();
+      const nextIndex = historyIndex() - 1;
+      setHistoryIndex(nextIndex);
+      props.setDraft(nextIndex < 0 ? savedDraftBeforeHistory() : (props.userHistory[nextIndex] ?? ''));
+    }
+  }
+
+  function saveModelSelection(next?: ModelSelection) {
+    void modelAction.execute(() => invoke('bots.save', {
+      id: props.bot.id,
+      expectedVersion: props.bot.version,
+      name: props.bot.name,
+      role: props.bot.role,
+      selection: next ?? null,
+    }), () => {
+      refreshHostViews();
+    });
+  }
+
+  function startEditQueued(runId: string, text: string) {
+    setEditingQueued({ runId, text });
+    void invoke('runs.lockQueuedEdit', { runId, locked: true }).catch(() => {});
+  }
+
+  function closeEditQueued() {
+    const target = editingQueued();
+    setEditingQueued(undefined);
+    if (target) void invoke('runs.lockQueuedEdit', { runId: target.runId, locked: false }).catch(() => {});
+  }
+
+  function saveQueuedEdit(event: Event) {
+    event.preventDefault();
+    const target = editingQueued();
+    if (!target || !target.text.trim()) return;
+    void queueAction.execute(() => invoke('runs.updateQueued', { runId: target.runId, text: target.text.trim() }), () => {
+      setEditingQueued(undefined);
+      refreshHostViews();
+    });
+  }
+
+  function reorderQueue(nextIds: string[]) {
+    const sid = props.session?.id;
+    if (!sid || nextIds.length < 2) return;
+    void queueAction.execute(
+      () => invoke('runs.reorderQueued', { botId: props.bot.id, sessionId: sid, runIds: nextIds }),
+      () => {
+        setQueueAnnouncement(tr('Reordered queued messages', '已调整排队顺序'));
+        refreshHostViews();
+      },
+    );
+  }
+
+  function moveQueuedByKeyboard(runId: string, delta: -1 | 1) {
+    const ids = props.queuedRuns.map(r => r.id);
+    const from = ids.indexOf(runId);
+    const to = from + delta;
+    if (from < 0 || to < 0 || to >= ids.length) return;
+    const next = [...ids];
+    const [moved] = next.splice(from, 1);
+    next.splice(to, 0, moved!);
+    reorderQueue(next);
+  }
+
+  function startQueuePointerDrag(runId: string, event: PointerEvent) {
+    if (event.button !== 0 || props.queuedRuns.length < 2) return;
+    event.preventDefault();
+    setDraggingRunId(runId);
+    setDragOverRunId(runId);
+    const onMove = (moveEvent: PointerEvent) => {
+      if (!queueListEl) return;
+      const rows = [...queueListEl.querySelectorAll<HTMLLIElement>('[data-queue-run-id]')];
+      let targetId = runId;
+      for (const row of rows) {
+        const rect = row.getBoundingClientRect();
+        const mid = rect.top + rect.height / 2;
+        if (moveEvent.clientY >= rect.top && moveEvent.clientY <= rect.bottom) {
+          targetId = row.dataset.queueRunId ?? runId;
+          break;
+        }
+        if (moveEvent.clientY > mid) targetId = row.dataset.queueRunId ?? targetId;
+      }
+      setDragOverRunId(targetId);
+    };
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      const fromId = draggingRunId();
+      const toId = dragOverRunId();
+      setDraggingRunId(undefined);
+      setDragOverRunId(undefined);
+      if (!fromId || !toId || fromId === toId) return;
+      const ids = props.queuedRuns.map(r => r.id);
+      const from = ids.indexOf(fromId);
+      const to = ids.indexOf(toId);
+      if (from < 0 || to < 0 || from === to) return;
+      const next = [...ids];
+      const [moved] = next.splice(from, 1);
+      next.splice(to, 0, moved!);
+      reorderQueue(next);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  }
+
+  function promoteQueuedToSteer(runId: string) {
+    void queueAction.execute(
+      () => invoke<SteerDeliveryResult>('runs.promoteQueuedToSteer', { runId }),
+      (result) => {
+        refreshHostViews();
+        if (result.delivery === 'steered') {
+          props.onNotice?.(tr('Steered active turn', '已将该条消息原地插话至当前运行'));
+        } else {
+          props.onNotice?.(tr('Prioritized to next turn (engine does not support mid-turn steer)', '当前引擎不支持同轮插话，已置顶为下一轮优先发送'));
+        }
+      },
+    );
+  }
+
+  return (
+    <div class="composer-wrap">
+      <Show when={props.queuedRuns.length > 0}>
+        <div class="queue-strip" role="region" aria-label={tr('Queued messages', '排队中的消息')}>
+          <div class="queue-strip-head">
+            <span class="queue-strip-title muted"><Icon name="clock" /><span>{tr(`${props.queuedRuns.length} queued`, `队列中 ${props.queuedRuns.length} 条`)}</span></span>
+            <Show when={props.queuedRuns.length > 1}>
+              <span class="muted queue-drag-hint">{tr('Drag or Alt+↑/↓ to reorder', '拖拽或 Alt+↑/↓ 调序')}</span>
+            </Show>
+          </div>
+          <ul ref={queueListEl} class="queue-list">
+            <For each={props.queuedRuns}>{(qRun) => {
+              const qText = () => String(qRun.request.input?.text ?? '');
+              const isLocked = () => editingQueued()?.runId === qRun.id;
+              return (
+                <li
+                  data-queue-run-id={qRun.id}
+                  tabindex={0}
+                  class={[
+                    'queue-item',
+                    {
+                      'is-dragging': draggingRunId() === qRun.id,
+                      'is-drop-target': Boolean(dragOverRunId() === qRun.id && draggingRunId() && draggingRunId() !== qRun.id),
+                      'is-editing-locked': isLocked(),
+                    },
+                  ]}
+                  onKeyDown={(e) => {
+                    if (e.altKey && e.key === 'ArrowUp') { e.preventDefault(); moveQueuedByKeyboard(qRun.id, -1); }
+                    else if (e.altKey && e.key === 'ArrowDown') { e.preventDefault(); moveQueuedByKeyboard(qRun.id, 1); }
+                  }}
+                >
+                  <Show when={props.queuedRuns.length > 1}>
+                    <button
+                      type="button"
+                      class="queue-drag-handle"
+                      aria-label={tr('Drag to reorder', '拖拽调整顺序')}
+                      title={tr('Drag to reorder', '拖拽调整顺序')}
+                      onPointerDown={(e) => startQueuePointerDrag(qRun.id, e)}
+                    >
+                      <Icon name="menu" />
+                    </button>
+                  </Show>
+                  <span class="queue-item-text">{qText()}</span>
+                  <div class="queue-item-actions">
+                    <Show when={inProgress()}>
+                      <button
+                        type="button"
+                        class="mini-icon-btn"
+                        title={nativeSteer() ? tr('Steer now', '立即插话') : tr('Move to next', '置顶下一轮')}
+                        onClick={() => promoteQueuedToSteer(qRun.id)}
+                      >
+                        <Icon name="send" />
+                      </button>
+                    </Show>
+                    <button type="button" class="mini-icon-btn" title={t('edit')} onClick={() => startEditQueued(qRun.id, qText())}>
+                      <Icon name="edit" />
+                    </button>
+                    <button type="button" class="mini-icon-btn danger" title={t('cancel')}
+                      onClick={() => void queueAction.execute(() => invoke('runs.cancel', { runId: qRun.id }), refreshHostViews)}>
+                      <Icon name="close" />
+                    </button>
+                  </div>
+                </li>
+              );
+            }}</For>
+          </ul>
+          <span class="sr-only" role="status" aria-live="polite">{queueAnnouncement()}</span>
+        </div>
+      </Show>
+
+      <Show when={props.replyTo}>{(reply) => (
+        <div class="reply-quote-bar">
+          <Icon name="chat" />
+          <span class="reply-quote-text">
+            <strong>{reply().role === 'user' ? t('user') : props.bot.name}:</strong> {reply().text.slice(0, 140)}
+          </span>
+          <button type="button" class="mini-icon-btn" aria-label={t('close')} onClick={props.onClearReply}>
+            <Icon name="close" />
+          </button>
+        </div>
+      )}</Show>
+
+      <div class="composer-anchor">
+        <Show when={trigger()}>{(active) => (
+          <ComposerPalette
+            mode={active().mode}
+            items={paletteItems()}
+            activeIndex={paletteIndex()}
+            loading={active().mode === 'mention' && filesQuery.loading()}
+            emptyText={active().mode === 'mention' && (filesQuery.data()?.roots.length ?? 0) === 0
+              ? tr('Bind a workspace folder in the Inspector to reference files with @', '请在右侧检查器绑定工作区或授权目录后再使用 @ 引用文件')
+              : tr('No matches', '无匹配项')}
+            onHover={setPaletteIndex}
+            onSelect={(item) => void selectPaletteItem(item)}
+          />
+        )}</Show>
+        <form class="composer live-composer" onSubmit={submit}>
+        <Show when={props.stagedAttachments.length > 0 || pastes().length > 0}>
+          <div class="composer-attachments-strip">
+            <For each={props.stagedAttachments}>{(att) => {
+              const markCount = () => (props.stagedAnnotations?.[att.id]?.length ?? 0) || (att.annotationSummary?.count ?? 0);
+              return (
+                <div class={['staged-chip', { 'is-annotated': markCount() > 0 }]}>
+                  <button type="button" class="staged-chip-main" onClick={() => props.onPreviewAttachment(att)}>
+                    <Icon name={att.kind === 'image' ? 'eye' : 'file'} />
+                    <span>{att.name}</span>
+                    <Show when={markCount() > 0}>
+                      <span class="staged-chip-annotated">{tr(`${markCount()} marks`, `已标 ${markCount()}`)}</span>
+                    </Show>
+                    <small class="muted">{formatBytes(att.bytes)}</small>
+                  </button>
+                  <Show when={att.kind === 'image' && props.onAnnotateAttachment}>
+                    <button
+                      type="button"
+                      class="staged-chip-annotate"
+                      title={tr('Annotate image', '标注图片')}
+                      aria-label={tr('Annotate image', '标注图片')}
+                      onClick={() => props.onAnnotateAttachment?.(att)}
+                    >
+                      <Icon name="edit" />
+                    </button>
+                  </Show>
+                  <button type="button" class="staged-chip-remove" aria-label={tr('Remove', '移除')}
+                    onClick={() => {
+                      if (props.onRemoveAttachment) props.onRemoveAttachment(att.id);
+                      else props.setStagedAttachments(list => list.filter(item => item.id !== att.id));
+                    }}>
+                    <Icon name="close" />
+                  </button>
+                </div>
+              );
+            }}</For>
+            <For each={pastes()}>{(paste) => (
+              <div class="staged-chip">
+                <button type="button" class="staged-chip-main" onClick={() => setEditingPaste(paste)}>
+                  <Icon name="file" />
+                  <span>{tr(`Pasted text (${paste.lines} lines)`, `粘贴文本（${paste.lines} 行）`)}</span>
+                </button>
+                <button type="button" class="staged-chip-remove" aria-label={tr('Remove', '移除')}
+                  onClick={() => setPastes(list => list.filter(item => item.id !== paste.id))}>
+                  <Icon name="close" />
+                </button>
+              </div>
+            )}</For>
+          </div>
+        </Show>
+
+        <textarea
+          ref={(el) => { textareaEl = el; props.inputRef(el); }}
+          rows={1}
+          aria-label={t('message')}
+          placeholder={inProgress() ? tr('Queue a follow-up message…', '输入下一条排队消息…') : t('message')}
+          value={props.draft}
+          disabled={disabled()}
+          onInput={(event) => { setHistoryIndex(-1); props.setDraft(event.currentTarget.value); }}
+          onKeyDown={handleKeyDown}
+          onPaste={handlePaste}
+        />
+
+        <ErrorNotice error={props.error ?? attachError() ?? queueAction.error() ?? modelAction.error()} />
+
+        <Show when={dictation.recording() || dictation.transcribing() || dictation.errorCode()}>
+          <div class="dictation-bar" role="status" aria-live="polite">
+            <Show when={dictation.recording()}>
+              <span class="dictation-dot is-recording" aria-hidden="true" />
+              <div class="dictation-meter" aria-hidden="true">
+                <div class="dictation-meter-fill" style={{ width: `${Math.max(8, Math.round(dictation.level() * 100))}%` }} />
+              </div>
+              <span class="dictation-time">{`${Math.floor(dictation.elapsedSec() / 60)}:${String(dictation.elapsedSec() % 60).padStart(2, '0')}`}</span>
+              <button type="button" class="side-q-text-btn" onClick={dictation.cancel}>{t('cancel')}</button>
+              <button type="button" class="dictation-stop-pill" onClick={() => void dictation.stopAndTranscribe()}>
+                {tr('Finish', '完成转写')}
+              </button>
+            </Show>
+            <Show when={dictation.transcribing()}>
+              <span class="streaming-dots">…</span>
+              <span class="muted">{tr('Transcribing speech…', '正在转写语音…')}</span>
+            </Show>
+            <Show when={!dictation.recording() && !dictation.transcribing() && dictation.errorCode()}>{(code) => (
+              <>
+                <span class="dictation-err-text">{formatDictationError(code())}</span>
+                <Show when={dictation.hasRetry()}>
+                  <button type="button" class="dictation-retry-btn" onClick={() => void dictation.retryLast()}>
+                    {tr('Retry', '重试')}
+                  </button>
+                </Show>
+                <a class="text-link dictation-settings-link" href={href('settings/voice')}>
+                  {tr('Voice settings', '语音设置')}
+                </a>
+                <button type="button" class="mini-icon-btn" aria-label={t('close')} onClick={dictation.dismissRetry}>
+                  <Icon name="close" />
+                </button>
+              </>
+            )}</Show>
+          </div>
+        </Show>
+
+        <div class="composer-tools">
+          <div class="composer-start">
+            <div ref={plusWrapRef} class="composer-plus-wrap">
+              <button
+                type="button"
+                class="icon-button composer-tool-btn"
+                aria-expanded={plusMenuOpen() ? 'true' : 'false'}
+                aria-haspopup="menu"
+                disabled={disabled() || uploading()}
+                aria-label={t('attachments')}
+                title={t('attachments')}
+                onClick={() => setPlusMenuOpen(v => !v)}
+              >
+                <Icon name="plus" />
+              </button>
+              <Show when={plusMenuOpen()}>
+                <div role="menu" class="action-popover composer-plus-menu">
+                  <button type="button" class="nav-link" onClick={() => void pickFilesFromSystem()}>
+                    <Icon name="attachment" /><span>{tr('Attach files or images', '添加文件或图片')}</span>
+                  </button>
+                  <button type="button" class="nav-link" onClick={() => { setPlusMenuOpen(false); props.onNewConversation(); }}>
+                    <Icon name="plus" /><span>{t('newConversation')}</span>
+                  </button>
+                </div>
+              </Show>
+            </div>
+
+            <button
+              type="button"
+              class="model-link"
+              aria-expanded={modelPopoverOpen() ? 'true' : 'false'}
+              onClick={() => setModelPopoverOpen(v => !v)}
+            >
+              <Icon name="sparkles" />
+              <span>{modelLabel(props.models, selection()) || t('workspaceDefault')}</span>
+              <Show when={selection()?.effort}>{(eff) => <small class="model-effort-pill">{eff()}</small>}</Show>
+              <Icon name="down" />
+            </button>
+            <PermissionPolicyPill bot={props.bot} sessionId={props.session?.id} disabled={disabled()} />
+          </div>
+
+          <div class="composer-end live-composer-end">
+            <Show when={disabled()}><span class="muted">{t('archived')}</span></Show>
+            <ContextGauge
+              botId={props.bot.id}
+              sessionId={props.session?.id}
+              disabled={disabled()}
+              busy={inProgress()}
+              onNewConversation={props.onNewConversation}
+            />
+            <button
+              type="button"
+              class={['icon-button composer-tool-btn dictation-mic-btn', { 'is-recording': dictation.recording() }]}
+              aria-pressed={dictation.recording() ? 'true' : 'false'}
+              aria-label={dictation.recording() ? tr('Stop dictation', '停止听写') : tr('Voice dictation (⌥Space)', '语音听写（⌥Space）')}
+              title={dictation.recording() ? tr('Stop dictation (⌥Space)', '停止听写（⌥Space）') : tr('Voice dictation (⌥Space)', '语音听写（⌥Space）')}
+              disabled={disabled() || dictation.transcribing()}
+              onClick={dictation.toggle}
+            >
+              <Icon name="mic" />
+            </button>
+            <Show when={inProgress() && hasPayload() && !disabled()}>
+              <button
+                type="button"
+                class="steer-button"
+                disabled={props.pending || uploading()}
+                title={nativeSteer()
+                  ? tr('Steer current run immediately (Tab)', '按 Tab 在运行中原地插话')
+                  : tr('Prioritize to front of queue for next turn (Tab)', '当前引擎不支持同轮插话，按 Tab 置顶下一轮')}
+                onClick={submitSteer}
+              >
+                <span>{nativeSteer() ? tr('Steer', '插话') : tr('Next', '插队')}</span>
+                <kbd>Tab</kbd>
+              </button>
+            </Show>
+            <Show when={inProgress() && !hasPayload()} fallback={
+              <button
+                type="submit"
+                class="icon-button send-button"
+                title={inProgress() ? tr('Queue message', '加入队列') : t('send')}
+                aria-label={inProgress() ? tr('Queue message', '加入队列') : t('send')}
+                disabled={!hasPayload() || props.pending || uploading() || disabled()}
+              >
+                <Icon name={inProgress() ? 'clock' : 'send'} />
+              </button>
+            }>
+              <IconButton
+                class="send-button stop-button"
+                icon="close"
+                label={tr('Stop', '停止')}
+                disabled={props.pending}
+                onClick={props.onStop}
+              />
+            </Show>
+          </div>
+        </div>
+      </form>
+      </div>
+
+      <Show when={helpOpen()}>
+        <Modal title={tr('Commands & shortcuts', '命令与快捷键')} onClose={() => setHelpOpen(false)}>
+          <dl class="help-shortcuts">
+            <div><dt><code>/new</code></dt><dd>{tr('Start a new conversation', '开启新会话')}</dd></div>
+            <div><dt><code>/compact [focus]</code></dt><dd>{tr('Compact older turns into a summary', '手动压缩较早轮次')}</dd></div>
+            <div><dt><code>/model</code></dt><dd>{tr('Switch model or reasoning effort', '切换模型或思考强度')}</dd></div>
+            <div><dt><code>/export</code></dt><dd>{tr('Export conversation to Markdown', '导出会话为 Markdown')}</dd></div>
+            <div><dt><code>/side [question]</code></dt><dd>{tr('Ask an ephemeral side question in the right rail', '在右侧栏发起不污染主上下文的临时侧问')}</dd></div>
+            <div><dt><code>@file</code></dt><dd>{tr('Attach a file from bound workspace folders', '从已绑定工作区目录引用文件')}</dd></div>
+            <div><dt><kbd>⌥Space</kbd></dt><dd>{tr('Toggle voice dictation', '开始/结束语音听写')}</dd></div>
+            <div><dt><kbd>⌘F</kbd></dt><dd>{tr('Find within current conversation', '在当前会话内查找')}</dd></div>
+            <div><dt><kbd>Enter</kbd> / <kbd>⇧Enter</kbd></dt><dd>{tr('Send or insert a newline', '发送消息 / 换行')}</dd></div>
+            <div><dt><kbd>Tab</kbd></dt><dd>{tr('Steer active turn (or prioritize next) while running', '运行中按 Tab 原地插话（不支持时自动插队下一轮）')}</dd></div>
+            <div><dt><kbd>⌥↑</kbd> / <kbd>⌥↓</kbd></dt><dd>{tr('Reorder focused queued message', '键盘调整排队消息顺序')}</dd></div>
+            <div><dt><kbd>↑</kbd> / <kbd>↓</kbd></dt><dd>{tr('Browse previous messages when empty', '输入框为空时翻查历史输入')}</dd></div>
+          </dl>
+        </Modal>
+      </Show>
+
+      <Show when={modelPopoverOpen()}>
+        <Modal title={tr('Model & reasoning', '模型与思考强度')} class="modal-wide" onClose={() => setModelPopoverOpen(false)}>
+          <div class="live-stack">
+            <ModelPicker
+              label={t('model')}
+              emptyLabel={t('inheritDefault')}
+              selection={props.bot.selection}
+              autoOpen
+              onChange={(next) => saveModelSelection(next)}
+            />
+            <div class="dialog-footer-actions">
+              <a class="text-link" href={href(`settings/models/routes/${props.bot.id}`)} onClick={() => setModelPopoverOpen(false)}>
+                {tr('Open smart routing settings', '打开智能路由设置')} <Icon name="next" />
+              </a>
+              <Action primary onClick={() => setModelPopoverOpen(false)}>{tr('Done', '完成')}</Action>
+            </div>
+          </div>
+        </Modal>
+      </Show>
+
+      <Show when={editingPaste()} keyed>{(paste) => {
+        const [value, setValue] = createSignal(paste.text);
+        return (
+          <Modal title={tr('Edit pasted text', '编辑粘贴文本')} class="modal-wide" onClose={() => setEditingPaste(undefined)}>
+            <div class="live-stack">
+              <textarea class="paste-editor-area" rows={12} value={value()} onInput={(e) => setValue(e.currentTarget.value)} />
+              <div class="dialog-footer-actions">
+                <Action onClick={() => setEditingPaste(undefined)}>{t('cancel')}</Action>
+                <Action primary onClick={() => {
+                  const next = value().trim();
+                  setPastes(list => next ? list.map(item => item.id === paste.id ? { ...item, text: next, lines: next.split(/\r?\n/).length } : item) : list.filter(item => item.id !== paste.id));
+                  setEditingPaste(undefined);
+                }}>{t('save')}</Action>
+              </div>
+            </div>
+          </Modal>
+        );
+      }}</Show>
+
+      <Show when={editingQueued()} keyed>{(queued) => (
+        <Modal title={tr('Edit queued message', '编辑排队消息')} onClose={closeEditQueued}>
+          <form class="live-stack" onSubmit={saveQueuedEdit}>
+            <textarea class="paste-editor-area" rows={4} value={queued.text}
+              onInput={(e) => setEditingQueued({ ...queued, text: e.currentTarget.value })} />
+            <div class="dialog-footer-actions">
+              <Action onClick={closeEditQueued}>{t('cancel')}</Action>
+              <Action primary disabled={!queued.text.trim() || queueAction.pending()} onClick={saveQueuedEdit}>{t('save')}</Action>
+            </div>
+          </form>
+        </Modal>
+      )}</Show>
+    </div>
+  );
+}

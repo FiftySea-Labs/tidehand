@@ -1,0 +1,17 @@
+appId: ${APP_ID:-app.tidehand.mobile}
+---
+- extendedWaitUntil:
+    visible:
+      id: "bot.composerInput"
+    timeout: 15000
+- assertVisible:
+    id: "bot.voiceButton"
+- tapOn:
+    id: "bot.composerInput"
+- inputText: "Smoke test from Maestro"
+- takeScreenshot:
+    path: visual-bot-composer-ready
+- tapOn:
+    id: "bot.attachButton"
+- takeScreenshot:
+    path: visual-bot-attach-sheet

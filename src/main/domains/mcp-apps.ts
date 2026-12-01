@@ -1,0 +1,332 @@
+import {
+  HostError, type A2uiSurfaceBlock, type Data, type ExecutorPermissionPolicy, type Handlers,
+  type Item, type McpAppUiBlock, type ObjectRef, type Run, type Store, type UiBlock,
+} from '../../shared/host';
+import { digest, id, object, optionalText, text } from './common';
+import type { McpServerRecord, McpToolEntry } from './mcp';
+
+export const MAX_MCP_APP_HTML_BYTES = 512_000;
+const DESTRUCTIVE_TOOL_PATTERN = /(?:delete|remove|unlink|rmdir|trash|erase|drop|destroy|purge)/i;
+
+type McpApi = {
+  listTools(): Array<{ server: McpServerRecord; tool: McpToolEntry }>;
+  find(name: string): { server: McpServerRecord; tool: McpToolEntry } | undefined;
+  readResource(serverId: string, uri: string, signal: AbortSignal | undefined, executorKey: string): Promise<{
+    uri: string;
+    mimeType: string;
+    html: string;
+  }>;
+  invoke(
+    found: { server: McpServerRecord; tool: McpToolEntry },
+    data: Data,
+    signal: AbortSignal,
+    revalidate: () => void,
+    executorKey?: string,
+  ): Promise<Data>;
+};
+
+type ExecutorRecord = Item & {
+  archived?: boolean;
+  permissionPolicy?: ExecutorPermissionPolicy;
+};
+
+type GrantRow = Item & {
+  version: number;
+  executor?: { kind?: string; id?: string };
+  toolName?: string;
+  schemaDigest?: string;
+  serverIdentity?: string;
+  revoked?: boolean;
+};
+
+type MessageRecord = Item & {
+  botId: string;
+  sessionId: string;
+  uiBlocks?: UiBlock[];
+};
+
+function isAllowedUiMime(mimeType?: string): boolean {
+  if (!mimeType) return true;
+  const lower = mimeType.toLowerCase().split(';')[0]?.trim();
+  return lower === 'text/html';
+}
+
+/**
+ * Inspects a completed MCP tool response for official MCP Apps (`ui://` resources)
+ * and Google A2UI declarative surfaces, fetching bounded HTML when needed.
+ */
+export async function extractToolUiBlocks(
+  found: { server: McpServerRecord; tool: McpToolEntry },
+  toolInput: Data,
+  result: Data,
+  mcp: McpApi,
+  signal: AbortSignal,
+  executorKey: string,
+): Promise<UiBlock[]> {
+  const blocks: UiBlock[] = [];
+
+  // 1. Official MCP Apps (`@modelcontextprotocol/ext-apps`): tool metadata or result declares a `ui://` resource.
+  const resultMeta = result._meta && typeof result._meta === 'object' ? result._meta as Data : undefined;
+  const resultUiMeta = resultMeta?.ui && typeof resultMeta.ui === 'object' ? resultMeta.ui as Data : undefined;
+  let resourceUri = typeof resultUiMeta?.resourceUri === 'string'
+    ? resultUiMeta.resourceUri
+    : found.tool.uiResourceUri;
+
+  let inlineHtml: string | undefined;
+  let inlineMime = 'text/html;profile=mcp-app';
+
+  if (Array.isArray(result.content)) {
+    for (const part of result.content) {
+      if (!part || typeof part !== 'object') continue;
+      const row = part as Data;
+      if (row.type === 'resource' && row.resource && typeof row.resource === 'object') {
+        const res = row.resource as Data;
+        if (typeof res.uri === 'string' && res.uri.startsWith('ui://')) {
+          resourceUri = resourceUri ?? res.uri;
+          if (typeof res.text === 'string' && res.text.trim() && isAllowedUiMime(typeof res.mimeType === 'string' ? res.mimeType : undefined)) {
+            if (Buffer.byteLength(res.text, 'utf8') <= MAX_MCP_APP_HTML_BYTES) {
+              inlineHtml = res.text;
+              inlineMime = typeof res.mimeType === 'string' ? res.mimeType : inlineMime;
+            }
+          }
+        }
+      }
+    }
+  }
+
+  if (typeof resourceUri === 'string' && resourceUri.startsWith('ui://')) {
+    try {
+      let html = inlineHtml;
+      let mimeType = inlineMime;
+      if (!html) {
+        const fetched = await mcp.readResource(found.server.id, resourceUri, signal, executorKey);
+        html = fetched.html;
+        mimeType = fetched.mimeType;
+      }
+      const mcpBlock: McpAppUiBlock = {
+        id: `mcp-app:${id()}`,
+        kind: 'mcp_app',
+        serverId: found.server.id,
+        serverName: found.server.name,
+        toolName: found.tool.qualifiedName,
+        toolLabel: found.tool.name,
+        resourceUri,
+        mimeType,
+        html,
+        toolInput,
+        toolResult: result,
+      };
+      blocks.push(mcpBlock);
+    } catch {
+      // Fail open to regular text output if an optional MCP App UI resource cannot be loaded.
+    }
+  }
+
+  // 2. Google A2UI structured payloads attached via `_meta.a2ui` or `structuredContent.a2ui`.
+  const structured = result.structuredContent && typeof result.structuredContent === 'object'
+    ? result.structuredContent as Data
+    : undefined;
+  const rawA2ui = Array.isArray(resultMeta?.a2ui)
+    ? resultMeta.a2ui
+    : Array.isArray(structured?.a2ui)
+      ? structured.a2ui
+      : undefined;
+
+  if (rawA2ui && rawA2ui.length > 0) {
+    const messages = rawA2ui.filter((item): item is Data => !!item && typeof item === 'object' && !Array.isArray(item));
+    if (messages.length > 0) {
+      const surfaceId = extractSurfaceId(messages) ?? `surface-${id().slice(0, 8)}`;
+      const a2uiBlock: A2uiSurfaceBlock = {
+        id: `a2ui:${id()}`,
+        kind: 'a2ui',
+        surfaceId,
+        messages,
+      };
+      blocks.push(a2uiBlock);
+    }
+  }
+
+  return blocks;
+}
+
+function extractSurfaceId(messages: Data[]): string | undefined {
+  for (const msg of messages) {
+    for (const key of ['createSurface', 'surfaceUpdate', 'updateComponents', 'dataModelUpdate', 'updateDataModel', 'beginRendering']) {
+      const inner = msg[key];
+      if (inner && typeof inner === 'object' && typeof (inner as Data).surfaceId === 'string') {
+        return (inner as Data).surfaceId as string;
+      }
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Host IPC handlers for official MCP Apps (`@modelcontextprotocol/ext-apps`) sandbox bridge
+ * and A2UI action state persistence. Every `tools/call` strictly enforces executor (BOT or Flow)
+ * grants and F10 permission policy.
+ */
+export function createMcpApps(store: Store, mcp: McpApi) {
+  function resolveExecutor(input: Data): ObjectRef {
+    if (input.executor !== undefined) {
+      const raw = object(input.executor, 'executor');
+      if (raw.kind !== 'bot' && raw.kind !== 'flow') throw new HostError('INVALID_FIELD', { field: 'executor' });
+      return { kind: raw.kind, id: text(raw.id, 'executor.id', 200) };
+    }
+    return { kind: 'bot', id: text(input.botId, 'botId', 200) };
+  }
+
+  function activeExecutor(executor: ObjectRef): ExecutorRecord {
+    const table = executor.kind === 'bot' ? 'bots' : 'flows';
+    const record = store.get<ExecutorRecord>(table, executor.id);
+    if (!record || record.archived) {
+      throw new HostError(executor.kind === 'bot' ? 'BOT_NOT_FOUND' : 'FLOW_NOT_FOUND');
+    }
+    return record;
+  }
+
+  function matchingGrants(executor: ObjectRef, found: { server: McpServerRecord; tool: McpToolEntry }) {
+    return store.list<GrantRow>('grants').filter(grant =>
+      !grant.revoked
+      && grant.executor?.kind === executor.kind
+      && grant.executor?.id === executor.id
+      && grant.toolName === found.tool.qualifiedName
+      && grant.schemaDigest === found.tool.schemaDigest
+      && grant.serverIdentity === found.server.environmentIdentity,
+    );
+  }
+
+  const handlers: Handlers = {
+    'mcpApps.callTool': async (input) => {
+      const executor = resolveExecutor(input);
+      const serverId = text(input.serverId, 'serverId', 200);
+      const requestedTool = text(input.toolName, 'toolName', 200);
+      const args = input.arguments === undefined ? {} : object(input.arguments, 'arguments');
+      const record = activeExecutor(executor);
+
+      const found = mcp.listTools().find(item =>
+        item.server.id === serverId && (item.tool.name === requestedTool || item.tool.qualifiedName === requestedTool),
+      );
+      if (!found) throw new HostError('TOOL_PERMISSION_REQUIRED');
+
+      const optedOut = Boolean(store.get('mcp_server_optouts', `${executor.kind}:${executor.id}:${found.server.id}`));
+      if (optedOut) throw new HostError('TOOL_PERMISSION_REQUIRED');
+
+      const approvedGrants = matchingGrants(executor, found).map(g => [g.id, g.version]);
+
+      const policy = record.permissionPolicy ?? 'ask';
+      const destructive = DESTRUCTIVE_TOOL_PATTERN.test(found.tool.name);
+      // Never allow an embedded MCP App iframe to bypass F10: only explicitly granted non-destructive tools
+      // under `trusted` policy may execute directly; all others fail closed with APPROVAL_REQUIRED so the
+      // host routes the action through the user's audited F10 approval loop.
+      if (policy !== 'trusted' || destructive) {
+        throw new HostError('APPROVAL_REQUIRED', {
+          serverId: found.server.id,
+          serverName: found.server.name,
+          toolName: found.tool.name,
+          qualifiedName: found.tool.qualifiedName,
+          destructive,
+        });
+      }
+
+      const executorKey = `${executor.kind}:${executor.id}`;
+      const callKey = digest(['mcp_app', executorKey, found.tool.qualifiedName, Date.now(), id()]);
+      const fingerprint = digest([found.tool.qualifiedName, args]);
+      const receiptBase = {
+        id: callKey,
+        runId: executor.kind === 'bot' ? `mcp_app:${executor.id}` : `mcp_app:flow:${executor.id}`,
+        attemptId: callKey,
+        toolCallId: found.tool.name,
+        toolName: found.tool.qualifiedName,
+        fingerprint,
+        updatedAt: Date.now(),
+      };
+      store.put('tool_receipts', { ...receiptBase, status: 'waiting' });
+
+      const controller = new AbortController();
+      try {
+        const result = await mcp.invoke(found, args, controller.signal, () => {
+          const current = matchingGrants(executor, found).map(g => [g.id, g.version]);
+          if (digest(approvedGrants) !== digest(current)) throw new HostError('TOOL_GRANT_CHANGED');
+          store.put('tool_receipts', { ...receiptBase, status: 'intent', updatedAt: Date.now() });
+        }, executorKey);
+        store.put('tool_receipts', { ...receiptBase, status: 'confirmed', updatedAt: Date.now() });
+        return result;
+      } catch (cause) {
+        const err = cause instanceof HostError ? cause : new HostError('TOOL_EXECUTION_FAILED');
+        store.put('tool_receipts', { ...receiptBase, status: 'failed', error: err.code, updatedAt: Date.now() });
+        throw err;
+      }
+    },
+
+    'mcpApps.recordA2uiAction': (input) => store.transaction(() => {
+      const blockId = text(input.blockId, 'blockId', 200);
+      const actionName = text(input.actionName, 'actionName', 160);
+      const summary = optionalText(input.summary, 'summary', 400);
+      const rawValues = input.values && typeof input.values === 'object' && !Array.isArray(input.values)
+        ? input.values as Record<string, unknown>
+        : undefined;
+      const values = rawValues && Buffer.byteLength(JSON.stringify(rawValues), 'utf8') <= 16_000
+        ? rawValues
+        : undefined;
+
+      if (input.runId !== undefined && input.messageId === undefined) {
+        const runId = text(input.runId, 'runId', 200);
+        const run = store.get<Run>('runs', runId);
+        if (!run) throw new HostError('RUN_NOT_FOUND');
+        const blocks = run.uiBlocks ?? [];
+        let updated = false;
+        const nextBlocks = blocks.map(block => {
+          if (block.kind === 'a2ui' && block.id === blockId) {
+            updated = true;
+            return {
+              ...block,
+              submittedAction: {
+                name: actionName,
+                submittedAt: Date.now(),
+                ...(summary ? { summary } : {}),
+                ...(values ? { values } : {}),
+              },
+            };
+          }
+          return block;
+        });
+        if (!updated) throw new HostError('UI_BLOCK_NOT_FOUND');
+        store.put<Run>('runs', { ...run, uiBlocks: nextBlocks });
+        return { runId, blockId, actionName };
+      }
+
+      const botId = text(input.botId, 'botId', 200);
+      const sessionId = text(input.sessionId, 'sessionId', 200);
+      const messageId = text(input.messageId, 'messageId', 200);
+      activeExecutor({ kind: 'bot', id: botId });
+
+      const message = store.get<MessageRecord>('messages', messageId);
+      if (!message || message.botId !== botId || message.sessionId !== sessionId) {
+        throw new HostError('MESSAGE_NOT_FOUND');
+      }
+      const blocks = message.uiBlocks ?? [];
+      let updated = false;
+      const nextBlocks = blocks.map(block => {
+        if (block.kind === 'a2ui' && block.id === blockId) {
+          updated = true;
+          return {
+            ...block,
+            submittedAction: {
+              name: actionName,
+              submittedAt: Date.now(),
+              ...(summary ? { summary } : {}),
+              ...(values ? { values } : {}),
+            },
+          };
+        }
+        return block;
+      });
+      if (!updated) throw new HostError('UI_BLOCK_NOT_FOUND');
+      store.put<MessageRecord>('messages', { ...message, uiBlocks: nextBlocks });
+      return { messageId, blockId, actionName };
+    }),
+  };
+
+  return { handlers };
+}

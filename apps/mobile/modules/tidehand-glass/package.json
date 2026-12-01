@@ -1,0 +1,6 @@
+{
+  "name": "tidehand-glass",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Native iOS 26+ UIGlassEffect (Liquid Glass) module for TideHand Mobile"
+}

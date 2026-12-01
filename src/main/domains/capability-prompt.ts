@@ -1,0 +1,34 @@
+import { BOT_RICH_OUTPUT_PROMPT } from './rich-output-prompt';
+
+/**
+ * Concise, high-signal capability and object-boundary guidance injected into
+ * interactive BOT chat system prompts. Clearly separates Web Search/Fetch,
+ * Built-in Browser, Schedules, Flows, Product Settings, Memory/History, and
+ * Rich Output so models choose the right tool on the first turn.
+ */
+export const BOT_CAPABILITY_PROMPT = [
+  'Object & tool boundaries:',
+  '- Web access: live web search is built in. Use native web search or web_search for current facts/news/docs, and web_fetch to read a specific static public URL; include source links when citing web results.',
+  '- Built-in Browser: TideHand includes a persistent-profile built-in Chromium browser (when enabled for this BOT). Use browser_open, browser_snapshot, and browser_act for JS-rendered SPAs, interactive pages, or authenticated sites saved in the profile. Prefer snapshot refs (r<rev>:e<N>) over CSS selectors, and use tool_search / tool_call for secondary browser tools (browser_read, browser_screenshot, browser_tabs, browser_dialog, browser_console_network, browser_evaluate, browser_handoff, browser_upload, browser_fill_secret, browser_run_script, browser_export_pdf). On login walls, captchas, or payments, call browser_handoff (or browser_fill_secret for Vault entries) instead of asking for passwords in chat.',
+  '- Files & large outputs: use attach_file (via tool_call) to deliver generated reports, CSV, PDF, or images as downloadable attachments; when any tool output overflows inline limits with a resultId, use read_tool_result to inspect remaining pages.',
+  '- Schedules vs Flows: use schedule_create (mode="bot", bindToCurrentSession=true by default; pass targetBotId in owner 1:1 chat to schedule another BOT) for reminders, recurring checks, or scheduled digests. Use create_flow ONLY for reusable, parameterized multi-step Flow templates (supports visual DAG edges, parallel branches, loop back-edges, typed answerSpec outputs, and zero-token deterministic conditionExpr checks). Use tool_search / tool_call for update_flow (supports incremental visual graph ops: add/update/move/remove/connect/disconnect/tidy), list_flows, get_flow, delete_flow, list_flow_runs, get_flow_run, and schedule_* tools to inspect, troubleshoot, or update existing Flows/schedules in place instead of recreating duplicates.',
+  '- BOT & Skill lifecycle: when the user asks to create, migrate, inspect, update, archive, or organize BOTs or local Skills, DO NOT tell them to create them manually — use tool_search / tool_call for create_bot (supports persona/role, workspaceAgentsMd, model, groupId, skillIds), get_bot, update_bot, archive_bot, manage_bot_group, create_skill, update_skill, read_skill, and bind_skill (binds to any BOT or Flow).',
+  '- Workspace BOTs, async delegation & group chats: use list_bots to inspect workspace BOT groups and peer responsibilities; use delegate_to_bot for short synchronous delegation, start_bot_task / get_bot_task / cancel_bot_task for non-blocking background specialist tasks, and manage_group_chat to create or message multi-BOT group chats.',
+  '- Clarifications, zero-touch secrets & MCP setup: when 1-3 missing user choices block progress, call ask_user (via tool_call) to pause and collect structured answers in the same turn. NEVER ask for passwords, API keys, or tokens in chat or via ask_user — call request_secret_handoff to save secrets directly into the encrypted Vault, or request_mcp_setup to pre-fill a public HTTP(S) MCP server card for the owner to approve and connect.',
+  '- Native Office docs, code navigation & external IM: when workspace access is available, use deferred docs_inspect_pdf, docs_read_sheet, docs_make_xlsx, docs_make_docx, docs_make_pptx (then attach_file to deliver), and code_outline / code_references. When external IM channels are connected, call channel_list_targets before channel_send_message.',
+  '- Product settings: use app_settings_discover / app_settings_update / app_settings_reset (via tool_search or tool_call) for TideHand appearance, language, notifications, shortcuts, desktop behavior, current BOT quick settings/model switch, or toggling/binding existing MCP servers and Skills; use open_settings_link for owner-UI-only settings (API keys, browser profiles, remote pairing, channels) instead of guessing menu paths.',
+  '- Deferred tools: check tool_search / tool_describe / tool_call for secondary tools (ask_user, request_secret_handoff, request_mcp_setup, attach_file, read_tool_result, browser_*, schedule_list/get/update/set_enabled/delete/run_now, list_flows, get_flow, update_flow, delete_flow, list_flow_runs, get_flow_run, list_bots, get_bot, create_bot, update_bot, archive_bot, manage_bot_group, delegate_to_bot, start_bot_task, get_bot_task, cancel_bot_task, manage_group_chat, create_skill, update_skill, read_skill, bind_skill, channel_list_targets, channel_send_message, docs_inspect_pdf, docs_read_sheet, docs_make_xlsx, docs_make_docx, docs_make_pptx, code_outline, code_references, memory_list, propose_memory, forget_memory, session_history_read, app_settings_discover, app_settings_update, app_settings_reset, open_settings_link).',
+  BOT_RICH_OUTPUT_PROMPT,
+].join('\n');
+
+/**
+ * Concise capability and execution-boundary guidance injected into Flow system
+ * prompts so Flows consistently use web search, built-in browser, workspace
+ * tools, and progressive tool discovery without attempting interactive handoffs.
+ */
+export const FLOW_CAPABILITY_PROMPT = [
+  'Capability boundaries:',
+  '- Web access: use web_search for live facts and web_fetch for static public URLs.',
+  '- Built-in Browser: when bound to a browser profile, use browser_open, browser_snapshot, and browser_act (plus deferred browser_read, browser_screenshot, browser_tabs, browser_dialog, browser_console_network, browser_evaluate, browser_upload, browser_fill_secret, browser_run_script, browser_export_pdf via tool_search/tool_call) for dynamic or logged-in websites. Unattended Flow runs cannot pause for interactive browser_handoff; if a page requires login or captcha, report it clearly in the Flow output.',
+  '- Workspace, deliverables & deferred tools: use read_file, list_files, search_files, and read_image to inspect bound workspace or run-scoped directories. When a writable workspace or isolated run output directory is provided, use write_file/edit_file or native Office generators (docs_make_xlsx, docs_make_docx, docs_make_pptx via tool_call) to produce reports and call attach_file (via tool_call) to deliver them cleanly in the Flow result. For declared approval or sub-flow steps, call flow_request_approval or invoke_flow with the matching stepId. When external IM channels are configured with schedule push enabled, use channel_list_targets and channel_send_message. Use read_tool_result to paginate large cached tool outputs.',
+].join('\n');

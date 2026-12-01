@@ -1,0 +1,181 @@
+import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
+import { HostError, type Data, type Handlers, type Store } from '../../shared/host';
+import type { Bot, Bots } from './bots';
+import { text } from './common';
+import type { Flow, Flows } from './flows';
+
+const PORTABLE_FORMAT = 'tidehand-portable-v1';
+const MAX_IMPORT_ZIP_BYTES = 2 * 1024 * 1024;
+const SECRET_PATTERN = /\b(?:sk-[a-zA-Z0-9_-]{16,}|gh[pousr]_[a-zA-Z0-9]{20,}|xox[baprs]-[a-zA-Z0-9-]{10,}|AIza[0-9A-Za-z_-]{20,}|Bearer\s+[a-zA-Z0-9._-]{16,})\b/g;
+
+function sanitizeText(value: string): string {
+  return value.replace(SECRET_PATTERN, '[REDACTED]');
+}
+
+function slugifyFileName(raw: string): string {
+  const cleaned = raw
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9\u4e00-\u9fff_-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 48);
+  return cleaned || 'export';
+}
+
+export interface PortableManifest {
+  format: typeof PORTABLE_FORMAT;
+  kind: 'bot' | 'flow';
+  name: string;
+  exportedAt: string;
+  strippedFields: string[];
+}
+
+function sanitizeBotForExport(bot: Bot): Data {
+  return {
+    name: sanitizeText(bot.name),
+    role: sanitizeText(bot.role),
+    ...(bot.summary ? { summary: sanitizeText(bot.summary) } : {}),
+    ...(bot.avatarColor ? { avatarColor: bot.avatarColor } : {}),
+    permissionPolicy: bot.permissionPolicy ?? 'ask',
+    ...(bot.allowWebSearch ? { allowWebSearch: true } : {}),
+    ...(bot.allowShell ? { allowShell: true } : {}),
+    ...(bot.autoCompactThreshold !== undefined ? { autoCompactThreshold: bot.autoCompactThreshold } : {}),
+    ...(bot.starterPrompts?.length ? { starterPrompts: bot.starterPrompts.map(sanitizeText) } : {}),
+  };
+}
+
+function sanitizeFlowForExport(flow: Flow): Data {
+  return {
+    name: sanitizeText(flow.name),
+    goal: sanitizeText(flow.goal),
+    steps: flow.steps.map((step) => ({
+      id: step.id,
+      instruction: sanitizeText(step.instruction),
+      required: step.required,
+      kind: step.kind,
+      ...(step.toolName ? { toolName: step.toolName } : {}),
+    })),
+    inputFields: flow.inputFields,
+    output: sanitizeText(flow.output),
+    completion: sanitizeText(flow.completion),
+    ...(flow.outputMode ? { outputMode: flow.outputMode } : {}),
+    ...(flow.inputPresets?.length ? { inputPresets: flow.inputPresets } : {}),
+    ...(flow.notifyPolicy ? { notifyPolicy: flow.notifyPolicy } : {}),
+    ...(flow.silentWhenNoUpdate ? { silentWhenNoUpdate: true } : {}),
+    ...(flow.allowWorkspaceWrite ? { allowWorkspaceWrite: true } : {}),
+    ...(flow.allowWebSearch ? { allowWebSearch: true } : {}),
+    ...(flow.allowShell ? { allowShell: true } : {}),
+    permissionPolicy: flow.permissionPolicy ?? 'ask',
+  };
+}
+
+/**
+ * Portable `.zip` export and import for BOTs and Flows using `fflate`.
+ * Automatically strips host-local workspace paths, model connection IDs,
+ * and secret-like tokens before packaging portable workflow exports.
+ * Import also accepts legacy `kind: 'task'` archives for lossless backwards compatibility.
+ */
+export function createPortability(store: Store, bots: Bots, flows: Flows) {
+  const handlers: Handlers = {
+    'portability.exportEntity': (input) => {
+      const kind = input.kind;
+      if (kind !== 'bot' && kind !== 'flow') {
+        throw new HostError('INVALID_FIELD', { field: 'kind' });
+      }
+      const entityId = text(input.id, 'id', 200);
+      let name: string;
+      let payload: Data;
+      let readme: string;
+      const strippedFields = ['workspacePath', 'selection', 'credentials'];
+
+      if (kind === 'bot') {
+        const bot = store.get<Bot>('bots', entityId);
+        if (!bot) throw new HostError('BOT_NOT_FOUND');
+        name = bot.name;
+        payload = sanitizeBotForExport(bot);
+        readme = `# ${payload.name}\n\nExported TideHand BOT package.\n\n## Role\n\n${payload.role}\n`;
+      } else {
+        const flow = store.get<Flow>('flows', entityId);
+        if (!flow) throw new HostError('FLOW_NOT_FOUND');
+        name = flow.name;
+        payload = sanitizeFlowForExport(flow);
+        readme = `# ${payload.name}\n\nExported TideHand Flow package.\n\n## Goal\n\n${payload.goal}\n`;
+      }
+
+      const manifest: PortableManifest = {
+        format: PORTABLE_FORMAT,
+        kind,
+        name: sanitizeText(name),
+        exportedAt: new Date().toISOString(),
+        strippedFields,
+      };
+
+      const zipped = zipSync({
+        'manifest.json': strToU8(JSON.stringify(manifest, null, 2)),
+        'entity.json': strToU8(JSON.stringify(payload, null, 2)),
+        'README.md': strToU8(readme),
+      });
+
+      const fileName = `tidehand-${kind}-${slugifyFileName(name)}.zip`;
+      return {
+        fileName,
+        kind,
+        name: manifest.name,
+        bytes: zipped.byteLength,
+        zipBase64: Buffer.from(zipped).toString('base64'),
+      };
+    },
+
+    'portability.importEntity': (input) => {
+      const base64 = text(input.zipBase64, 'zipBase64', MAX_IMPORT_ZIP_BYTES * 2);
+      const rawBuf = Buffer.from(base64, 'base64');
+      if (rawBuf.byteLength === 0 || rawBuf.byteLength > MAX_IMPORT_ZIP_BYTES) {
+        throw new HostError('INVALID_PORTABLE_PACKAGE', { reason: 'size_out_of_bounds' });
+      }
+
+      let files: Record<string, Uint8Array>;
+      try {
+        files = unzipSync(new Uint8Array(rawBuf.buffer, rawBuf.byteOffset, rawBuf.byteLength));
+      } catch {
+        throw new HostError('INVALID_PORTABLE_PACKAGE', { reason: 'invalid_zip' });
+      }
+
+      const manifestBytes = files['manifest.json'];
+      const entityBytes = files['entity.json'];
+      if (!manifestBytes || !entityBytes) {
+        throw new HostError('INVALID_PORTABLE_PACKAGE', { reason: 'missing_manifest_or_entity' });
+      }
+
+      let manifest: Partial<Omit<PortableManifest, 'kind'> & { kind?: string }>;
+      let entityData: Data;
+      try {
+        manifest = JSON.parse(strFromU8(manifestBytes)) as Partial<Omit<PortableManifest, 'kind'> & { kind?: string }>;
+        entityData = JSON.parse(strFromU8(entityBytes)) as Data;
+      } catch {
+        throw new HostError('INVALID_PORTABLE_PACKAGE', { reason: 'invalid_json' });
+      }
+
+      const importedKind = manifest.kind === 'task' ? 'flow' : manifest.kind;
+      if (manifest.format !== PORTABLE_FORMAT || (importedKind !== 'bot' && importedKind !== 'flow')) {
+        throw new HostError('INVALID_PORTABLE_PACKAGE', { reason: 'unsupported_format' });
+      }
+
+      // Explicitly strip any host-bound fields even if hand-edited inside the zip.
+      const cleanData: Data = { ...entityData };
+      delete cleanData.id;
+      delete cleanData.workspacePath;
+      delete cleanData.selection;
+      delete cleanData.dedicatedPrincipalId;
+
+      if (importedKind === 'bot') {
+        const created = bots.handlers['bots.save']!(cleanData);
+        return { kind: 'bot', entity: created };
+      }
+
+      const created = flows.handlers['flows.save']!({ definition: cleanData });
+      return { kind: 'flow', entity: created };
+    },
+  };
+
+  return { handlers };
+}

@@ -1,0 +1,99 @@
+import { createSignal } from 'solid-js';
+
+export type AppShortcutId = 'search' | 'toggleSidebar' | 'newItem' | 'findInChat' | 'switchHost';
+export type ShortcutOverrides = Record<string, string | null>;
+
+export interface AppShortcutDefinition {
+  id: AppShortcutId;
+  labelEn: string;
+  labelZh: string;
+  defaultChord: string;
+}
+
+export const APP_SHORTCUT_DEFINITIONS: readonly AppShortcutDefinition[] = [
+  { id: 'search', labelEn: 'Global search', labelZh: '全局全文搜索', defaultChord: 'Mod+K' },
+  { id: 'toggleSidebar', labelEn: 'Toggle sidebar', labelZh: '收起/展开侧边栏', defaultChord: 'Mod+\\' },
+  { id: 'newItem', labelEn: 'New BOT or Flow', labelZh: '新建 BOT 或流程', defaultChord: 'Mod+N' },
+  { id: 'findInChat', labelEn: 'Find in conversation', labelZh: '会话内查找', defaultChord: 'Mod+F' },
+  { id: 'switchHost', labelEn: 'Switch remote computer', labelZh: '切换远程电脑', defaultChord: 'Mod+Shift+H' },
+];
+
+const STORAGE_KEY = 'tidehand:shortcuts';
+
+function readLocalOverrides(): ShortcutOverrides {
+  try {
+    const raw = window.localStorage.getItem(STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as ShortcutOverrides) : {};
+  } catch {
+    return {};
+  }
+}
+
+const [overrides, setOverridesSignal] = createSignal<ShortcutOverrides>(
+  typeof window === 'undefined' ? {} : readLocalOverrides(),
+);
+
+export function syncShortcutOverrides(next: ShortcutOverrides | undefined): void {
+  const normalized = next && typeof next === 'object' ? { ...next } : {};
+  setOverridesSignal(normalized);
+  try {
+    if (Object.keys(normalized).length === 0) window.localStorage.removeItem(STORAGE_KEY);
+    else window.localStorage.setItem(STORAGE_KEY, JSON.stringify(normalized));
+  } catch {
+    // Ignore storage quota errors.
+  }
+}
+
+export function useShortcutOverrides() {
+  return overrides;
+}
+
+export function resolveShortcutChord(id: AppShortcutId, map: ShortcutOverrides = overrides()): string | null {
+  if (Object.hasOwn(map, id)) return map[id] ?? null;
+  return APP_SHORTCUT_DEFINITIONS.find((def) => def.id === id)?.defaultChord ?? null;
+}
+
+export function matchesAppShortcut(event: KeyboardEvent, id: AppShortcutId): boolean {
+  const chord = resolveShortcutChord(id);
+  if (!chord) return false;
+  const parts = chord.split('+').map((p) => p.trim().toLowerCase());
+  const keyPart = parts[parts.length - 1];
+  if (!keyPart) return false;
+  const wantMod = parts.includes('mod');
+  const wantShift = parts.includes('shift');
+  const wantAlt = parts.includes('alt');
+  const hasMod = event.metaKey || event.ctrlKey;
+  if (hasMod !== wantMod || event.shiftKey !== wantShift || event.altKey !== wantAlt) return false;
+  return event.key.toLowerCase() === keyPart;
+}
+
+export function eventToShortcutChord(event: KeyboardEvent): string | null {
+  const key = event.key;
+  if (key === 'Meta' || key === 'Control' || key === 'Shift' || key === 'Alt' || key === 'Escape') {
+    return null;
+  }
+  const hasMod = event.metaKey || event.ctrlKey;
+  if (!hasMod && !event.altKey) return null;
+  const parts: string[] = [];
+  if (hasMod) parts.push('Mod');
+  if (event.shiftKey) parts.push('Shift');
+  if (event.altKey) parts.push('Alt');
+  parts.push(key.length === 1 ? key.toUpperCase() : key);
+  return parts.join('+');
+}
+
+export function formatShortcutDisplay(chord: string | null, tr: (en: string, zh: string) => string): string {
+  if (!chord) return tr('Disabled', '未启用');
+  const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent);
+  return chord
+    .split('+')
+    .map((part) => {
+      if (part === 'Mod') return isMac ? '⌘' : 'Ctrl';
+      if (part === 'Shift') return isMac ? '⇧' : 'Shift';
+      if (part === 'Alt') return isMac ? '⌥' : 'Alt';
+      return part;
+    })
+    .join(isMac ? '' : '+');
+}

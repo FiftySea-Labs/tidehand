@@ -1,0 +1,240 @@
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { HostError, type Data, type Handlers, type Item, type Store, type ToolDefinition } from '../../shared/host';
+import { bool } from '../domains/common';
+import type { RuntimeFetch } from '../models/runtimes/download';
+import type { TrackProcess } from '../runtime/process-registry';
+import type { CuaDriverPinnedAsset } from './cua-driver-lock';
+import { CuaDriverRuntime, type CuaDriverSnapshot, type CuaPermissionsState } from './cua-driver-runtime';
+import {
+  buildMacPermissionGuidance,
+  createCuaSafetyGuard,
+  type CuaSafetyGuardOptions,
+} from './cua-safety';
+
+export const COMPUTER_USE_GRANT_NAME = 'computer_use:*';
+
+export const SENSITIVE_DESKTOP_APPS: readonly string[] = [
+  'Keychain Access',
+  '1Password',
+  'Bitwarden',
+  'Passwords',
+  'System Settings',
+  'System Preferences',
+  'SecurityAgent',
+  'LastPass',
+  'Dashlane',
+];
+
+const READ_ONLY_TOOL_PATTERN = /^(check_permissions|health_report|screenshot|capture|snapshot|list_|get_|read_|inspect_|find_|query_|frontmost|active_|windows|apps|screens|displays|accessibility_tree|ax_tree|ui_tree|describe_)/i;
+
+export interface ComputerUseSettings extends Item {
+  version: number;
+  enabled: boolean;
+  updatedAt: number;
+}
+
+export type MacPermissionsSnapshot = CuaPermissionsState;
+
+export interface ComputerUseInspection {
+  readOnly: boolean;
+  sensitive: boolean;
+  reason?: string;
+  targetApp?: string;
+}
+
+export interface CreateComputerUseOptions {
+  track?: TrackProcess;
+  fetchAsset?: RuntimeFetch;
+  assetOverride?: CuaDriverPinnedAsset;
+  overrideBinaryPath?: string;
+  socketParentDir?: string;
+  probePermissions?: () => MacPermissionsSnapshot;
+  safety?: CuaSafetyGuardOptions;
+  onChange?: () => void;
+}
+
+export function isSensitiveDesktopApp(appName: string | undefined, extraText?: string): boolean {
+  const hay = `${appName ?? ''} ${extraText ?? ''}`.toLowerCase();
+  if (!hay.trim()) return false;
+  if (SENSITIVE_DESKTOP_APPS.some((name) => hay.includes(name.toLowerCase()))) return true;
+  return /\b(password|passcode|keychain|authenticate|sudo)\b/i.test(hay);
+}
+
+export function isCuaReadOnlyTool(rawName: string): boolean {
+  return READ_ONLY_TOOL_PATTERN.test(rawName.trim());
+}
+
+export function isComputerToolName(name: string): boolean {
+  return name.startsWith('cua_');
+}
+
+const SETTINGS_ID = 'computer-use';
+const SETTINGS_TABLE = 'computer_use_settings';
+
+/**
+ * Open-source `trycua/cua` (`cua-driver`, MIT) powered macOS Computer Use domain (F27).
+ * Provides on-demand verified driver installation, direct-spawn daemon management,
+ * dynamic Accessibility-first MCP tool exposure, and F10 sensitivity classification.
+ */
+export function createComputerUse(
+  store: Store,
+  profileRoot: string,
+  options?: CreateComputerUseOptions,
+) {
+  const runtime = new CuaDriverRuntime({
+    profileRoot,
+    track: options?.track,
+    fetchAsset: options?.fetchAsset,
+    assetOverride: options?.assetOverride,
+    overrideBinaryPath: options?.overrideBinaryPath,
+    socketParentDir: options?.socketParentDir,
+    onStateChange: options?.onChange,
+  });
+  const safetyGuard = createCuaSafetyGuard(options?.safety);
+
+  function settings(): ComputerUseSettings {
+    return store.get<ComputerUseSettings>(SETTINGS_TABLE, SETTINGS_ID) ?? {
+      id: SETTINGS_ID,
+      version: 0,
+      enabled: false,
+      updatedAt: 0,
+    };
+  }
+
+  function permissions(): MacPermissionsSnapshot {
+    const fromDriver = runtime.getDriverPermissions();
+    if (fromDriver) return fromDriver;
+    if (options?.probePermissions) return options.probePermissions();
+    if (process.platform !== 'darwin') {
+      return { screenRecording: 'unsupported', accessibility: 'unsupported' };
+    }
+    return { screenRecording: 'not-determined', accessibility: 'denied' };
+  }
+
+  function settingsView() {
+    const current = settings();
+    const driver: CuaDriverSnapshot = runtime.snapshot();
+    const perms = permissions();
+    return {
+      ...current,
+      platform: process.platform,
+      driver,
+      permissions: perms,
+      permissionSteps: buildMacPermissionGuidance(perms),
+      activeAutomationCount: safetyGuard.getActiveCount(),
+      displayWakeLocked: safetyGuard.hasWakeLock(),
+      tools: runtime.listTools().map((tool) => ({
+        name: tool.rawName,
+        qualifiedName: tool.qualifiedName,
+        description: tool.description,
+        readOnly: isCuaReadOnlyTool(tool.rawName),
+      })),
+    };
+  }
+
+  function inspectToolCall(qualifiedName: string, input: Data): ComputerUseInspection {
+    const found = runtime.findTool(qualifiedName);
+    const rawName = found?.rawName ?? qualifiedName.replace(/^cua_/, '');
+    const readOnly = isCuaReadOnlyTool(rawName);
+
+    const appCandidate = typeof input.app === 'string'
+      ? input.app
+      : typeof input.appName === 'string'
+        ? input.appName
+        : typeof input.application === 'string'
+          ? input.application
+          : typeof input.bundle_id === 'string'
+            ? input.bundle_id
+            : undefined;
+    const titleCandidate = typeof input.window === 'string'
+      ? input.window
+      : typeof input.title === 'string'
+        ? input.title
+        : undefined;
+
+    if (isSensitiveDesktopApp(appCandidate, titleCandidate)) {
+      return {
+        readOnly,
+        sensitive: true,
+        reason: 'SENSITIVE_DESKTOP_APP',
+        targetApp: appCandidate ?? titleCandidate,
+      };
+    }
+    return {
+      readOnly,
+      sensitive: false,
+      targetApp: appCandidate,
+    };
+  }
+
+  async function executeTool(qualifiedName: string, input: Data): Promise<Data> {
+    if (!settings().enabled) throw new HostError('COMPUTER_DISABLED');
+    const inspection = inspectToolCall(qualifiedName, input);
+    return safetyGuard.runGuarded(!inspection.readOnly, async () => {
+      const result = await runtime.callTool(qualifiedName, input);
+      if (result.isError === true) {
+        throw new HostError('MCP_RESULT_UNKNOWN', { needsVerification: true });
+      }
+      return result;
+    });
+  }
+
+  async function startIfEnabled(): Promise<void> {
+    if (!settings().enabled) return;
+    if (!runtime.resolveBinary()) return;
+    await runtime.ensureRunning().catch(() => {});
+  }
+
+  const handlers: Handlers = {
+    'computer.settings': () => settingsView(),
+
+    'computer.installDriver': async () => {
+      await runtime.installDriver();
+      if (settings().enabled) {
+        await runtime.ensureRunning().catch(() => {});
+      }
+      return settingsView();
+    },
+
+    'computer.saveSettings': async (input) => {
+      const current = settings();
+      const enabled = input.enabled === undefined ? current.enabled : bool(input.enabled, 'enabled');
+      store.put<ComputerUseSettings>(SETTINGS_TABLE, {
+        ...current,
+        enabled,
+        version: current.version + 1,
+        updatedAt: Date.now(),
+      });
+      if (!enabled) {
+        await runtime.stop();
+      } else if (runtime.resolveBinary()) {
+        await runtime.ensureRunning().catch(() => {});
+      }
+      return settingsView();
+    },
+
+    'computer.refresh': async () => {
+      if (settings().enabled && runtime.resolveBinary()) {
+        await runtime.ensureRunning().catch(() => {});
+      }
+      return settingsView();
+    },
+  };
+
+  return {
+    handlers,
+    isEnabled: () => settings().enabled,
+    isReady: () => settings().enabled && runtime.isRunning(),
+    listToolDefinitions: (): ToolDefinition[] => (settings().enabled && runtime.isRunning() ? runtime.toToolDefinitions() : []),
+    hasTool: (qualifiedName: string) => Boolean(runtime.findTool(qualifiedName)),
+    inspectToolCall,
+    executeTool,
+    startIfEnabled,
+    close: () => runtime.stop(),
+  };
+}
+
+export function defaultComputerProfileRoot(): string {
+  return join(tmpdir(), 'tidehand-computer');
+}

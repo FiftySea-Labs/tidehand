@@ -1,0 +1,1025 @@
+import {
+  app,
+  BrowserWindow,
+  crashReporter,
+  dialog,
+  ipcMain,
+  Menu,
+  nativeTheme,
+  net,
+  powerMonitor,
+  protocol,
+  safeStorage,
+  screen,
+  session,
+  shell,
+  systemPreferences,
+} from 'electron';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createAppearanceService, type AppearanceService } from './appearance';
+import { computeLinuxLanguageEnv, sessionBrowserUserAgent } from './browser/identity';
+import { createElectronAppIconController, type DesktopAppIconController } from './desktop/app-icon';
+import { ARTIFACT_SCHEME, handleArtifactRequest } from './desktop/artifact-sandbox';
+import { parseTideHandDeepLink } from './desktop/deep-link';
+import { createElectronUpdaterBackend } from './desktop/electron-updater-adapter';
+import { armPosixExitWatchdog, runBoundedShutdown } from './desktop/exit-watchdog';
+import { createDesktopHost } from './desktop/host';
+import { createHostRouter, type HostRouter } from './desktop/host-router';
+import { mapRemoteTopicEventToRendererDispatch } from './desktop/remote-event-router';
+import { resolveSystemProxyForUrl } from './remote/proxy-agent';
+import { resolveMainBuildCommit } from './core/build-info';
+import {
+  createDesktopRemoteClientPool,
+  createDesktopRemoteClientStorage,
+  createFileEncryptedSecretVault,
+  type DesktopRemoteClientPool,
+} from './remote-client';
+import { resolveDesktopAppIdentity } from './desktop/keychain-identity';
+import { createLoginItemService } from './desktop/login-item';
+import { detectPlatformCapabilities } from './desktop/platform-capabilities';
+import { handleMcpAppRequest, MCP_APP_SCHEME } from './desktop/mcp-sandbox';
+import { openStartupRecoveryWindow } from './desktop/recovery-window';
+import { readSystemReducedMotion } from './desktop/reduced-motion';
+import { installMainWindowSecurity } from './desktop/security';
+import { beginStartAttempts, type StartAttemptsTracker } from './desktop/start-attempts';
+import { trustSystemCertificates } from './desktop/system-certificates';
+import { createDesktopTray, type DesktopTray } from './desktop/tray';
+import {
+  isShipItInstallInProgress,
+  reconcilePreviousUpdateInstall,
+  writeUpdateHandover,
+  writeUpdateInstallRecord,
+} from './desktop/update-install-guard';
+import type { UpdateSystemIdleState } from './desktop/update-readiness';
+import { createWakeCoordinator, type WakeCoordinator } from './desktop/wake-coordinator';
+import { createWindowBoundsStore, resolveWindowBounds } from './desktop/window-bounds';
+import { createLogger } from './diagnostics/logger';
+import { createDomains } from './domains';
+import { registerRuntimeFetch } from './domains/skill-registry';
+import { createModels } from './models';
+import { fetchRuntimeAsset } from './models/runtimes/electron-download';
+import { HostError } from '../shared/host';
+import type { SystemAppearanceState } from '../shared/appearance';
+import type { RendererLogEntry } from '../shared/diagnostics';
+
+const mainLog = createLogger('lifecycle');
+const processLog = createLogger('process');
+
+// Trust OS root CA certificates before any outbound TLS connections (models, updates, relay).
+const systemCaResult = trustSystemCertificates();
+if (systemCaResult.applied) {
+  mainLog.info('Loaded OS system CA certificates into Node TLS store', { addedCount: systemCaResult.addedCount });
+}
+
+// Inject Electron's proxy-aware net.fetch into shared registry domain code without
+// introducing an `electron` import into the headless server bundle.
+registerRuntimeFetch(
+  ((input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) =>
+    net.fetch(input as Parameters<typeof net.fetch>[0], init as Parameters<typeof net.fetch>[1])) as unknown as typeof fetch,
+);
+
+const DEFAULT_WINDOW_SIZE = { width: 1440, height: 900 };
+const MIN_WINDOW_SIZE = { width: 360, height: 540 };
+const SHUTDOWN_TIMEOUT_MS = 8_000;
+
+protocol.registerSchemesAsPrivileged([
+  { scheme: MCP_APP_SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: false } },
+  { scheme: ARTIFACT_SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: false } },
+]);
+
+const RENDERER_DEV_SERVER_URL = process.env.TIDEHAND_RENDERER_DEV_URL?.trim() || undefined;
+
+const appIdentity = resolveDesktopAppIdentity({
+  isPackaged: app.isPackaged,
+  argv: process.argv,
+  env: process.env,
+  defaultAppDataDir: app.getPath('appData'),
+});
+app.setName(appIdentity.appName);
+if (appIdentity.userDataDir) app.setPath('userData', appIdentity.userDataDir);
+
+// Start local-only Crashpad minidump capture before app.whenReady() (never uploads automatically).
+try {
+  crashReporter.start({ submitURL: '', uploadToServer: false, compress: true });
+} catch {
+  // Non-fatal in headless or unsupported test environments.
+}
+
+armPosixExitWatchdog(join(app.getPath('userData'), 'logs'));
+
+process.on('uncaughtException', error => {
+  processLog.fatal('Uncaught exception in main process', { error }, { errRef: 'process/UNCAUGHT_EXCEPTION' });
+  startAttempts?.markFailed('exception', error instanceof HostError ? error.code : 'UNCAUGHT_EXCEPTION');
+});
+process.on('unhandledRejection', reason => {
+  processLog.error('Unhandled promise rejection in main process', { error: reason }, { errRef: 'process/UNHANDLED_REJECTION' });
+});
+process.on('exit', code => {
+  host?.diagnostics.markExited(code);
+});
+
+let mainWindow: BrowserWindow | null = null;
+const windows = new Set<BrowserWindow>();
+let host: ReturnType<typeof createDesktopHost> | undefined;
+let remoteClients: DesktopRemoteClientPool | undefined;
+let hostRouter: HostRouter | undefined;
+let appearance: AppearanceService | undefined;
+let appIconController: DesktopAppIconController | undefined;
+let tray: DesktopTray | undefined;
+let wakeCoordinator: WakeCoordinator | undefined;
+let startAttempts: StartAttemptsTracker | undefined;
+let currentLanguage: 'en' | 'zh-CN' = 'en';
+let quitting = false;
+let quittingForUpdate = false;
+let idleUpdateTimer: ReturnType<typeof setInterval> | undefined;
+let pendingNavigation: string | undefined;
+let pendingPairUri: string | undefined;
+const rendererFile = join(__dirname, '..', 'renderer', 'index.html');
+const boundsStore = createWindowBoundsStore(join(app.getPath('userData'), 'window-bounds-v1.json'));
+
+function readSystemAppearanceState(): SystemAppearanceState {
+  return {
+    dark: nativeTheme.shouldUseDarkColors,
+    highContrast: nativeTheme.shouldUseHighContrastColors,
+    reducedMotion: readSystemReducedMotion({
+      getUserDefault: (key, type) => systemPreferences.getUserDefault(key, type),
+    }),
+  };
+}
+
+function windowUsesVibrancy(): boolean {
+  return process.platform === 'darwin' && Boolean(appearance?.getPreference().sidebarVibrancy);
+}
+
+function syncNativeThemeAndWindow() {
+  const pref = appearance?.getPreference();
+  if (pref) {
+    const nextSource = pref.mode === 'auto' ? 'system' : pref.mode;
+    if (nativeTheme.themeSource !== nextSource) {
+      nativeTheme.themeSource = nextSource;
+    }
+  }
+  const vibrant = windowUsesVibrancy();
+  const bg = vibrant ? '#00000000' : windowBackground();
+  for (const win of windows) {
+    if (win.isDestroyed()) continue;
+    if (process.platform === 'darwin') {
+      win.setVibrancy(vibrant ? 'sidebar' : null);
+    }
+    win.setBackgroundColor(bg);
+  }
+}
+
+function broadcastToWindows(payload: Record<string, unknown>, target?: BrowserWindow | null) {
+  const recipients = target ? [target] : [...windows];
+  for (const win of recipients) {
+    const contents = win.isDestroyed() ? undefined : win.webContents;
+    if (!contents || contents.isDestroyed() || contents.isLoadingMainFrame()) continue;
+    contents.send('tidehand:changed', payload);
+  }
+}
+
+let lastTraySyncAt = 0;
+let traySyncTimer: ReturnType<typeof setTimeout> | undefined;
+const TRAY_SYNC_MIN_INTERVAL_MS = 1_500;
+
+function syncTrayStateNow() {
+  if (!tray) return;
+  lastTraySyncAt = Date.now();
+  const keepInBackground = host?.getBehavior().keepRunningInBackground ?? true;
+  tray.setVisible(keepInBackground);
+  if (host) {
+    const status = host.getTrayStatus();
+    tray.updateStatus({
+      language: currentLanguage,
+      activeRunCount: status.activeRunCount,
+      scheduleRunning: status.scheduleRunning,
+      remoteConnectedCount: status.remoteConnectedCount,
+      todayTokens: status.todayTokens,
+      todayApiCostUsd: status.todayApiCostUsd,
+      lowestQuotaRemainingPercent: status.lowestQuotaRemainingPercent,
+    });
+  } else {
+    tray.updateStatus({ language: currentLanguage });
+  }
+}
+
+function syncTrayState(immediate = true) {
+  if (!tray) return;
+  if (immediate) {
+    if (traySyncTimer) {
+      clearTimeout(traySyncTimer);
+      traySyncTimer = undefined;
+    }
+    syncTrayStateNow();
+    return;
+  }
+  const elapsed = Date.now() - lastTraySyncAt;
+  if (elapsed >= TRAY_SYNC_MIN_INTERVAL_MS) {
+    syncTrayStateNow();
+    return;
+  }
+  if (!traySyncTimer) {
+    traySyncTimer = setTimeout(() => {
+      traySyncTimer = undefined;
+      syncTrayStateNow();
+    }, TRAY_SYNC_MIN_INTERVAL_MS - elapsed);
+  }
+}
+
+const TRAY_RELEVANT_SCOPES = new Set(['runs', 'schedules', 'settings', 'connections', 'attention_requests']);
+
+function notifyRenderer(extra?: { hostContextChanged?: boolean; scopes?: string[] }) {
+  const scopes = extra?.scopes;
+  const shouldSyncTray =
+    extra?.hostContextChanged ||
+    !scopes ||
+    scopes.length === 0 ||
+    scopes.some((s) => TRAY_RELEVANT_SCOPES.has(s));
+  if (shouldSyncTray) {
+    syncTrayState(false);
+  }
+  const primary = mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined;
+  const navPayload = {
+    ...(pendingNavigation ? { navigate: pendingNavigation } : {}),
+    ...(pendingPairUri ? { pairUri: pendingPairUri } : {}),
+  };
+  const sharedPayload = {
+    ...(extra?.hostContextChanged ? { hostContextChanged: true } : {}),
+    ...(scopes && scopes.length > 0 ? { scopes } : {}),
+  };
+  let deliveredNav = false;
+  for (const win of windows) {
+    const contents = win.isDestroyed() ? undefined : win.webContents;
+    if (!contents || contents.isDestroyed() || contents.isLoadingMainFrame()) continue;
+    const isPrimary = primary ? win === primary : true;
+    const payload = isPrimary ? { ...navPayload, ...sharedPayload } : sharedPayload;
+    contents.send('tidehand:changed', payload);
+    if (isPrimary && (pendingNavigation || pendingPairUri)) deliveredNav = true;
+  }
+  if (deliveredNav) {
+    pendingNavigation = undefined;
+    pendingPairUri = undefined;
+  }
+}
+
+function openDeepLink(rawUrl: string) {
+  const link = parseTideHandDeepLink(rawUrl);
+  if (!link) return;
+  if (link.kind === 'pair') {
+    pendingPairUri = link.uri;
+    if (!mainWindow && app.isReady()) createWindow();
+    if (mainWindow?.isMinimized()) mainWindow.restore();
+    mainWindow?.show();
+    mainWindow?.focus();
+    notifyRenderer();
+    return;
+  }
+  if (link.kind === 'host_navigate') {
+    const knownRemote = remoteClients?.getPublicState().hosts.some((item: { hostId: string }) => item.hostId === link.hostId);
+    if (knownRemote) {
+      remoteClients?.selectHost(link.hostId);
+    }
+    openPath(link.path);
+    return;
+  }
+  openPath(link.path);
+}
+
+function openPath(path: string) {
+  pendingNavigation = path;
+  if (!mainWindow) createWindow();
+  if (mainWindow?.isMinimized()) mainWindow.restore();
+  mainWindow?.show();
+  mainWindow?.focus();
+  notifyRenderer();
+}
+
+function allowedSender(event: Electron.IpcMainEvent | Electron.IpcMainInvokeEvent) {
+  if (!event.senderFrame) return false;
+  let matched = false;
+  for (const win of windows) {
+    if (win.isDestroyed()) continue;
+    const contents = win.webContents;
+    if (event.sender === contents && event.senderFrame === contents.mainFrame) {
+      matched = true;
+      break;
+    }
+  }
+  if (!matched) return false;
+  try {
+    const url = new URL(event.senderFrame.url);
+    if (RENDERER_DEV_SERVER_URL) {
+      const expected = new URL(RENDERER_DEV_SERVER_URL);
+      return url.origin === expected.origin && [expected.pathname, '/index.html'].includes(url.pathname);
+    }
+    return url.protocol === 'file:' && fileURLToPath(url) === rendererFile;
+  } catch { return false; }
+}
+
+function windowBackground() {
+  if (appearance) {
+    return appearance.getWindowBackgroundHex(nativeTheme.shouldUseDarkColors);
+  }
+  return nativeTheme.shouldUseDarkColors ? '#1c1b1a' : '#f5f3f0';
+}
+
+function setMenu(language: 'en' | 'zh-CN') {
+  currentLanguage = language;
+  const chinese = language === 'zh-CN';
+  Menu.setApplicationMenu(Menu.buildFromTemplate([
+    {
+      label: chinese ? '搭把手' : 'TideHand',
+      submenu: [
+        {
+          label: chinese ? '检查更新…' : 'Check for Updates…',
+          click: () => {
+            openPath('settings/general');
+            void host?.updates.checkForUpdates();
+          },
+        },
+        { type: 'separator' },
+        { label: chinese ? '退出搭把手' : 'Quit TideHand', role: 'quit' },
+      ],
+    },
+    {
+      label: chinese ? '编辑' : 'Edit',
+      submenu: [
+        { label: chinese ? '撤销' : 'Undo', role: 'undo' },
+        { label: chinese ? '重做' : 'Redo', role: 'redo' },
+        { type: 'separator' },
+        { label: chinese ? '剪切' : 'Cut', role: 'cut' },
+        { label: chinese ? '复制' : 'Copy', role: 'copy' },
+        { label: chinese ? '粘贴' : 'Paste', role: 'paste' },
+        { label: chinese ? '全选' : 'Select All', role: 'selectAll' },
+      ],
+    },
+    {
+      label: chinese ? '窗口' : 'Window',
+      submenu: [
+        {
+          label: chinese ? '新建窗口' : 'New Window',
+          accelerator: 'CmdOrCtrl+Shift+N',
+          click: () => { createWindow(); },
+        },
+        { type: 'separator' },
+        { label: chinese ? '最小化' : 'Minimize', role: 'minimize' },
+        { label: chinese ? '关闭窗口' : 'Close Window', role: 'close' },
+      ],
+    },
+    {
+      label: chinese ? '帮助' : 'Help',
+      submenu: [
+        {
+          label: chinese ? '检查更新…' : 'Check for Updates…',
+          click: () => {
+            openPath('settings/general');
+            void host?.updates.checkForUpdates();
+          },
+        },
+        { type: 'separator' },
+        {
+          label: chinese ? '打开日志目录' : 'Open Logs Folder',
+          click: () => {
+            void (async () => {
+              const target = host
+                ? await host.diagnostics.openLogsDir()
+                : !(await shell.openPath(join(app.getPath('userData'), 'logs')));
+              if (!target) mainLog.warn('Could not open logs folder from menu');
+            })();
+          },
+        },
+        {
+          label: chinese ? '导出诊断包…' : 'Export Diagnostic Bundle…',
+          click: () => {
+            void host?.diagnostics.exportBundle({ mode: 'standard' }).catch(error => {
+              mainLog.error('Menu diagnostic export failed', { error });
+            });
+          },
+        },
+        {
+          label: chinese ? '诊断与日志' : 'Diagnostics & Logs',
+          click: () => openPath('settings/diagnostics'),
+        },
+        { type: 'separator' },
+        {
+          label: chinese ? '切换开发者工具' : 'Toggle Developer Tools',
+          accelerator: process.platform === 'darwin' ? 'Alt+Command+I' : 'Ctrl+Shift+I',
+          click: () => {
+            const target = BrowserWindow.getFocusedWindow() ?? mainWindow;
+            if (!target || target.isDestroyed()) return;
+            target.webContents.toggleDevTools();
+          },
+        },
+      ],
+    },
+  ]));
+  syncTrayState();
+}
+
+function captureWindowBounds(win: BrowserWindow) {
+  if (win.isDestroyed()) return;
+  const normal = win.getNormalBounds();
+  boundsStore.remember({
+    x: normal.x,
+    y: normal.y,
+    width: normal.width,
+    height: normal.height,
+    isMaximized: win.isMaximized(),
+  });
+}
+
+function sanitizeWindowRoute(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const cleaned = raw.trim().replace(/^#\/?/, '').replace(/^\/+/, '');
+  if (!cleaned || cleaned.length > 160) return undefined;
+  return /^[a-zA-Z0-9/_-]+$/.test(cleaned) ? cleaned : undefined;
+}
+
+function createWindow(options: { initialRoute?: string } = {}) {
+  const vibrant = windowUsesVibrancy();
+  const displays = screen.getAllDisplays().map(d => d.workArea);
+  const primaryWorkArea = screen.getPrimaryDisplay().workArea;
+  const resolved = resolveWindowBounds(
+    boundsStore.get(),
+    displays,
+    primaryWorkArea,
+    DEFAULT_WINDOW_SIZE,
+    MIN_WINDOW_SIZE,
+  );
+  const isSecondary = windows.size > 0;
+  let winX = resolved.x;
+  let winY = resolved.y;
+  if (isSecondary) {
+    const anchor = BrowserWindow.getFocusedWindow() ?? mainWindow;
+    if (anchor && !anchor.isDestroyed()) {
+      const b = anchor.getNormalBounds();
+      winX = b.x + 32;
+      winY = b.y + 28;
+    } else if (typeof winX === 'number' && typeof winY === 'number') {
+      winX += 32;
+      winY += 28;
+    }
+  }
+
+  const window = new BrowserWindow({
+    x: winX,
+    y: winY,
+    width: resolved.width,
+    height: resolved.height,
+    minWidth: MIN_WINDOW_SIZE.width,
+    minHeight: MIN_WINDOW_SIZE.height,
+    show: false,
+    titleBarStyle: 'hidden',
+    trafficLightPosition: { x: 14, y: 19 },
+    ...(vibrant
+      ? { vibrancy: 'sidebar' as const, backgroundColor: '#00000000' }
+      : { backgroundColor: windowBackground() }),
+    webPreferences: {
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      preload: join(__dirname, 'preload.cjs'),
+    },
+  });
+
+  windows.add(window);
+  if (!mainWindow || mainWindow.isDestroyed()) mainWindow = window;
+  appIconController?.applyToWindow(window);
+  window.webContents.setWindowOpenHandler(({ url }) => {
+    try {
+      const parsed = new URL(url);
+      if (parsed.protocol === 'https:' || parsed.protocol === 'http:' || parsed.protocol === 'mailto:') {
+        void shell.openExternal(parsed.href).catch(() => {});
+      }
+    } catch {
+      // Ignore malformed URLs and keep popup creation denied.
+    }
+    return { action: 'deny' };
+  });
+  window.webContents.on('will-navigate', (event) => event.preventDefault());
+  window.on('resize', () => { if (window === mainWindow) captureWindowBounds(window); });
+  window.on('move', () => { if (window === mainWindow) captureWindowBounds(window); });
+  window.on('maximize', () => { if (window === mainWindow) captureWindowBounds(window); });
+  window.on('unmaximize', () => { if (window === mainWindow) captureWindowBounds(window); });
+  window.on('close', () => {
+    if (window === mainWindow && !window.isDestroyed()) {
+      const normal = window.getNormalBounds();
+      boundsStore.flush({
+        x: normal.x,
+        y: normal.y,
+        width: normal.width,
+        height: normal.height,
+        isMaximized: window.isMaximized(),
+      });
+    }
+  });
+  window.once('ready-to-show', () => {
+    if (!isSecondary && resolved.isMaximized) window.maximize();
+    window.show();
+    host?.prepareModels();
+  });
+  window.webContents.on('did-finish-load', () => notifyRenderer());
+  window.webContents.on('render-process-gone', (_event, details) => {
+    processLog.fatal('Renderer process gone', { reason: details.reason, exitCode: details.exitCode }, { errRef: `renderer/${details.reason}` });
+  });
+  window.webContents.on('unresponsive', () => {
+    processLog.warn('Window became unresponsive', undefined, { errRef: 'renderer/UNRESPONSIVE' });
+  });
+  window.on('closed', () => {
+    windows.delete(window);
+    if (mainWindow === window) {
+      mainWindow = windows.values().next().value ?? null;
+    }
+  });
+
+  const route = sanitizeWindowRoute(options.initialRoute);
+  if (RENDERER_DEV_SERVER_URL) {
+    const devTarget = route ? `${RENDERER_DEV_SERVER_URL}#${route}` : RENDERER_DEV_SERVER_URL;
+    void window.loadURL(devTarget);
+  } else {
+    void window.loadFile(rendererFile, route ? { hash: route } : undefined);
+  }
+  return window;
+}
+
+ipcMain.on('appearance:bootstrap', (event) => {
+  if (!allowedSender(event) || !appearance) {
+    event.returnValue = undefined;
+    return;
+  }
+  event.returnValue = appearance.getBootstrapSnapshot(readSystemAppearanceState());
+});
+
+ipcMain.on('presentation:set', (event, language: unknown, theme: unknown) => {
+  if (!allowedSender(event)) return;
+  if (language === 'en' || language === 'zh-CN') {
+    setMenu(language);
+    host?.setLanguage(language);
+  }
+  if (!appearance && (theme === 'auto' || theme === 'light' || theme === 'dark')) {
+    nativeTheme.themeSource = theme === 'auto' ? 'system' : theme;
+    mainWindow?.setBackgroundColor(windowBackground());
+  }
+});
+
+ipcMain.handle('tidehand:invoke', async (event, action, input) => {
+  if (!allowedSender(event)) return { ok: false, error: { code: 'IPC_DENIED' } };
+  if (action === 'window.openNew') {
+    const route = input && typeof input === 'object' ? (input as { route?: unknown }).route : undefined;
+    createWindow({ initialRoute: sanitizeWindowRoute(route) });
+    return { ok: true, value: { ok: true, windowCount: windows.size } };
+  }
+  if (action === 'window.control') {
+    const win = BrowserWindow.fromWebContents(event.sender) ?? mainWindow;
+    if (!win || win.isDestroyed()) return { ok: false, error: { code: 'WINDOW_UNAVAILABLE' } };
+    const op = input && typeof input === 'object' ? (input as { op?: unknown }).op : undefined;
+    if (op === 'minimize') win.minimize();
+    else if (op === 'toggleMaximize') {
+      if (win.isMaximized()) win.unmaximize();
+      else win.maximize();
+    } else if (op === 'close') win.close();
+    return { ok: true, value: { maximized: !win.isDestroyed() && win.isMaximized() } };
+  }
+  if (action === 'desktop.platformCapabilities') {
+    return {
+      ok: true,
+      value: detectPlatformCapabilities({
+        safeStorageAvailable: safeStorage.isEncryptionAvailable(),
+      }),
+    };
+  }
+  if (hostRouter) return hostRouter.invoke(action, input);
+  if (!host) return { ok: false, error: { code: 'STORAGE_UNAVAILABLE' } };
+  return host.invoke(action, input);
+});
+
+ipcMain.on('tidehand:log', (event, entries: unknown) => {
+  if (!allowedSender(event) || !host || !Array.isArray(entries)) return;
+  host.diagnostics.logger.ingestRendererLogs(entries as RendererLogEntry[]);
+});
+
+async function startDesktopApp() {
+  const startupStartedAt = Date.now();
+  if (process.platform === 'linux') {
+    const sanitizedLanguage = computeLinuxLanguageEnv(app.getPreferredSystemLanguages(), app.getLocale());
+    if (sanitizedLanguage) {
+      process.env.LANGUAGE = sanitizedLanguage;
+    }
+  }
+  if (typeof app.userAgentFallback === 'string' && app.userAgentFallback) {
+    app.userAgentFallback = sessionBrowserUserAgent(app.userAgentFallback);
+  }
+  const userDataDir = app.getPath('userData');
+  const root = join(userDataDir, 'workspace');
+  const logsDir = join(userDataDir, 'logs');
+  const appVersion = app.getVersion();
+  const gitCommit = resolveMainBuildCommit({ isPackaged: app.isPackaged });
+  const initialLang: 'en' | 'zh-CN' = app.getLocale().toLowerCase().startsWith('zh') ? 'zh-CN' : 'en';
+
+  // Prevent reopening an old macOS bundle while Squirrel.Mac ShipIt is mid-swap.
+  if (app.isPackaged && isShipItInstallInProgress({ userDataDir, currentVersion: appVersion })) {
+    mainLog.warn('Squirrel ShipIt install is actively replacing the app bundle; exiting early to avoid corruption');
+    app.quit();
+    return;
+  }
+
+  const previousUpdateOutcome = reconcilePreviousUpdateInstall(userDataDir, appVersion);
+  if (previousUpdateOutcome.failedVersion) {
+    mainLog.warn('Previous update restart did not advance app version', {
+      failedVersion: previousUpdateOutcome.failedVersion,
+      failureCount: previousUpdateOutcome.failureCount,
+    });
+  }
+
+  startAttempts = beginStartAttempts({ userDataDir, appVersion });
+
+  if (startAttempts.loopDetected) {
+    const summary = startAttempts.summary();
+    const choice = await openStartupRecoveryWindow({
+      root,
+      logsDir,
+      appVersion,
+      gitCommit,
+      language: initialLang,
+      errorCode: summary.lastErrorCode ?? 'STARTUP_CRASH_LOOP',
+      errorMessage: 'TideHand failed to start repeatedly.',
+      consecutiveFailures: summary.consecutiveFailures,
+    });
+    if (choice === 'quit') {
+      startAttempts.markQuitting();
+      app.quit();
+      return;
+    }
+    startAttempts.resetFailures();
+  }
+
+  installMainWindowSecurity(session.defaultSession, {
+    devServerUrl: RENDERER_DEV_SERVER_URL,
+    rendererFile,
+  });
+
+  if (
+    process.platform === 'linux' ||
+    ((process.platform === 'darwin' || process.platform === 'win32') && app.isPackaged)
+  ) {
+    if (!app.setAsDefaultProtocolClient('tidehand')) {
+      mainLog.warn('Unable to register tidehand:// URL protocol handler');
+    }
+  }
+
+  protocol.handle(MCP_APP_SCHEME, handleMcpAppRequest);
+  protocol.handle(ARTIFACT_SCHEME, handleArtifactRequest);
+  setMenu('en');
+
+  appIconController = createElectronAppIconController((error, iconId) => {
+    mainLog.warn('Failed to apply desktop app icon', { iconId, error });
+  });
+
+  appearance = createAppearanceService(root, userDataDir, {
+    onApplied(snapshot) {
+      syncNativeThemeAndWindow();
+      appIconController?.apply(snapshot.preference.appIcon);
+      broadcastToWindows({ appearance: snapshot });
+    },
+    async pickImportFile() {
+      const result = await dialog.showOpenDialog({
+        properties: ['openFile'],
+        filters: [{ name: 'TideHand Theme JSON', extensions: ['json'] }],
+      });
+      return result.canceled ? undefined : result.filePaths[0];
+    },
+    async pickExportFile(defaultFileName) {
+      const result = await dialog.showSaveDialog({
+        defaultPath: defaultFileName,
+        filters: [{ name: 'TideHand Theme JSON', extensions: ['json'] }],
+      });
+      return result.canceled ? undefined : result.filePath;
+    },
+    async openThemesDir(dirPath) {
+      await shell.openPath(dirPath);
+    },
+  });
+  syncNativeThemeAndWindow();
+  appIconController.apply(appearance.getPreference().appIcon);
+
+  const loginItem = createLoginItemService({
+    isPackaged: app.isPackaged,
+    appName: app.getName(),
+    getElectronOpenAtLogin: () => {
+      const info = app.getLoginItemSettings();
+      return process.platform === 'win32' ? Boolean(info.executableWillLaunchAtLogin) : Boolean(info.openAtLogin);
+    },
+    setElectronOpenAtLogin: enabled => {
+      app.setLoginItemSettings({ openAtLogin: enabled });
+    },
+  });
+
+  const updateBackend = app.isPackaged ? (await createElectronUpdaterBackend()) ?? undefined : undefined;
+  const officialMirrorUrl = process.env.TIDEHAND_UPDATE_MIRROR_URL?.trim() || undefined;
+  const policyBaseUrl = process.env.TIDEHAND_UPDATE_POLICY_BASE_URL?.trim() || officialMirrorUrl;
+
+  while (!host) {
+    try {
+      host = createDesktopHost(root, {
+        appearance,
+        loginItem,
+        updateBackend,
+        updateHooks: {
+          isMacApplicationsFolderOk: () =>
+            process.platform !== 'darwin' || !app.isPackaged || app.isInApplicationsFolder(),
+          getSystemIdle: () => {
+            try {
+              const state = powerMonitor.getSystemIdleState(600) as UpdateSystemIdleState;
+              const idleSeconds = powerMonitor.getSystemIdleTime();
+              return { state, idleSeconds };
+            } catch {
+              return { state: 'unknown', idleSeconds: 0 };
+            }
+          },
+          beforeInstall: async (targetVersion) => {
+            // Perform bounded shutdown BEFORE calling quitAndInstall so before-quit never cancels ShipIt.
+            startAttempts?.markQuitting();
+            wakeCoordinator?.dispose();
+            if (idleUpdateTimer) {
+              clearInterval(idleUpdateTimer);
+              idleUpdateTimer = undefined;
+            }
+            tray?.destroy();
+            appearance?.close();
+            remoteClients?.stop();
+            if (host) {
+              await runBoundedShutdown(
+                () => host!.shutdown(),
+                SHUTDOWN_TIMEOUT_MS,
+                () => mainLog.fatal('Host shutdown exceeded timeout before update install', { timeoutMs: SHUTDOWN_TIMEOUT_MS }),
+              );
+            }
+            writeUpdateHandover(userDataDir, appVersion, targetVersion);
+            writeUpdateInstallRecord(userDataDir, appVersion, targetVersion);
+            quitting = true;
+            quittingForUpdate = true;
+          },
+          previousFailedVersion: previousUpdateOutcome.failedVersion,
+          autoInstallSuppressed: previousUpdateOutcome.autoInstallSuppressed,
+          officialMirrorUrl,
+          policyBaseUrl,
+        },
+        isWindowFocused: () => [...windows].some(w => !w.isDestroyed() && w.isFocused()),
+        onBehaviorChange: () => syncTrayState(),
+        onLanguageChange: (language) => {
+          setMenu(language);
+          syncTrayState();
+          broadcastToWindows({ language });
+        },
+        diagnostics: {
+          logDir: logsDir,
+          crashDumpsDir: app.getPath('crashDumps'),
+          appVersion,
+          gitCommit,
+          isPackaged: app.isPackaged,
+        },
+        remoteOptions: {
+          resolveSystemProxy: (targetUrl) =>
+            resolveSystemProxyForUrl(targetUrl, {
+              resolveProxy: (url) => session.defaultSession.resolveProxy(url),
+            }),
+        },
+        domains: createDomains,
+        models: (store, secrets, trackProcess) => createModels(store, secrets, {
+          runtimeRoot: join(root, 'model-runtimes'), trackProcess,
+          fetchAsset: fetchRuntimeAsset,
+          onRuntimeChange(runtime) {
+            broadcastToWindows({ runtime });
+          },
+        }),
+      }, notifyRenderer, openPath);
+      host.resume(true);
+    } catch (error) {
+      const errorCode = error instanceof HostError ? error.code : 'STARTUP_FAILED';
+      const errorMessage = error instanceof Error ? error.message : String(error);
+      mainLog.fatal('TideHand workspace failed to start', { error }, { errRef: `lifecycle/${errorCode}` });
+      startAttempts.markFailed('error', errorCode);
+      const choice = await openStartupRecoveryWindow({
+        root,
+        logsDir,
+        appVersion,
+        gitCommit,
+        language: initialLang,
+        errorCode,
+        errorMessage,
+        consecutiveFailures: startAttempts.summary().consecutiveFailures + 1,
+      });
+      if (choice === 'quit') {
+        startAttempts.markQuitting();
+        app.quit();
+        return;
+      }
+      startAttempts.resetFailures();
+    }
+  }
+
+  const remoteClientVault = createFileEncryptedSecretVault(userDataDir, {
+    isAvailable: () => safeStorage.isAsyncEncryptionAvailable(),
+    encrypt: (plaintext) => safeStorage.encryptStringAsync(plaintext),
+    decrypt: (ciphertext) => safeStorage.decryptStringAsync(ciphertext),
+  });
+  const remoteClientStorage = createDesktopRemoteClientStorage({
+    userDataDir,
+    secrets: remoteClientVault,
+  });
+  const resolveElectronSystemProxy = (targetUrl: string) =>
+    resolveSystemProxyForUrl(targetUrl, {
+      resolveProxy: (url) => session.defaultSession.resolveProxy(url),
+    });
+  remoteClients = createDesktopRemoteClientPool({
+    storage: remoteClientStorage,
+    appVersion,
+    getProxyMode: () => host?.getRelayProxyMode() ?? 'auto',
+    resolveSystemProxy: resolveElectronSystemProxy,
+    onChange: () => notifyRenderer({ scopes: ['remote_clients'] }),
+    onActiveHostOnline: () => notifyRenderer({ hostContextChanged: true }),
+    onRemoteTopicEvent: (hostId, event) => {
+      if (remoteClients?.activeHostId !== hostId) return;
+      const dispatch = mapRemoteTopicEventToRendererDispatch(hostId, event);
+      if (dispatch.runtime) {
+        broadcastToWindows({ runtime: dispatch.runtime });
+      }
+      if (dispatch.scopes && dispatch.scopes.length > 0) {
+        notifyRenderer({ scopes: dispatch.scopes });
+      }
+    },
+    onHostRevoked: () => notifyRenderer({ hostContextChanged: true }),
+  });
+  hostRouter = createHostRouter({
+    localInvoke: (action, input) => host!.invoke(action, input),
+    remoteClients,
+    pickOpenFile: async (kind) => {
+      const choice = await dialog.showOpenDialog({
+        properties: [kind === 'directory' ? 'openDirectory' : 'openFile'],
+      });
+      return choice.canceled ? undefined : choice.filePaths[0];
+    },
+    pickOpenFiles: async () => {
+      const choice = await dialog.showOpenDialog({ properties: ['openFile', 'multiSelections'] });
+      return choice.canceled ? [] : choice.filePaths;
+    },
+    pickSaveFile: async (defaultName) => {
+      const choice = await dialog.showSaveDialog({ defaultPath: defaultName });
+      return choice.canceled ? undefined : choice.filePath;
+    },
+    onContextChanged: () => notifyRenderer({ hostContextChanged: true }),
+  });
+  remoteClients.start();
+
+  const trayIconPaths =
+    process.platform === 'darwin'
+      ? [
+          join(process.resourcesPath, 'tray', 'trayTemplate.png'),
+          join(__dirname, '..', '..', 'build', 'icons', 'tray', 'trayTemplate.png'),
+          join(process.cwd(), 'build', 'icons', 'tray', 'trayTemplate.png'),
+          join(process.resourcesPath, 'tidehand.png'),
+          join(__dirname, '..', '..', 'public', 'tidehand.png'),
+        ]
+      : [
+          join(process.resourcesPath, 'tray', 'tray.png'),
+          join(__dirname, '..', '..', 'build', 'icons', 'tray', 'tray.png'),
+          join(process.cwd(), 'build', 'icons', 'tray', 'tray.png'),
+          join(process.resourcesPath, 'tidehand.png'),
+          join(__dirname, '..', '..', 'public', 'tidehand.png'),
+        ];
+
+  tray = createDesktopTray({
+    iconPaths: trayIconPaths,
+    onOpen: () => openPath('home'),
+    onToggleSchedules: () => {
+      if (!host) return;
+      if (host.isAwake()) host.pause();
+      else host.resume();
+      syncTrayState();
+    },
+    onCheckUpdates: () => {
+      openPath('settings/general');
+      void host?.updates.checkForUpdates();
+    },
+    onQuit: () => app.quit(),
+  });
+  syncTrayState();
+
+  wakeCoordinator = createWakeCoordinator({
+    onPause: () => {
+      host?.diagnostics.markSuspended();
+      host?.pause();
+      void remoteClients?.onSystemSuspend();
+      syncTrayState();
+    },
+    onResume: () => {
+      host?.diagnostics.markResumed();
+      host?.resume();
+      host?.updates.onSystemResume();
+      void remoteClients?.onSystemResume();
+      syncTrayState();
+    },
+    isOnline: () => net.isOnline(),
+  });
+
+  app.on('child-process-gone', (_event, details) => {
+    processLog.error('Electron child process gone', { type: details.type, reason: details.reason, exitCode: details.exitCode }, { errRef: `child/${details.reason}` });
+  });
+
+  createWindow();
+  startAttempts.markFinished();
+  host.diagnostics.trace.record({
+    category: 'startup',
+    name: 'desktop.ready',
+    durationMs: Date.now() - startupStartedAt,
+    ok: true,
+  });
+  host.updates.startBackgroundPolling();
+  idleUpdateTimer = setInterval(() => {
+    void host?.updates.maybeInstallOnIdle().catch(() => {});
+  }, 60_000);
+  idleUpdateTimer.unref?.();
+
+  nativeTheme.on('updated', () => {
+    syncNativeThemeAndWindow();
+    if (appearance && appearance.getPreference().mode === 'auto') {
+      broadcastToWindows({ appearance: appearance.getSnapshot() });
+    }
+  });
+  powerMonitor.on('suspend', () => wakeCoordinator?.suspend());
+  powerMonitor.on('resume', () => wakeCoordinator?.resume());
+  app.on('activate', () => { if (!mainWindow) createWindow(); });
+}
+
+if (!app.requestSingleInstanceLock()) app.quit();
+else {
+  app.on('open-url', (event, url) => {
+    event.preventDefault();
+    openDeepLink(url);
+  });
+  app.on('second-instance', (_event, argv) => {
+    const deepLinkArg = argv.find((arg) => arg.startsWith('tidehand://'));
+    if (deepLinkArg) {
+      openDeepLink(deepLinkArg);
+      return;
+    }
+    if (app.isReady()) {
+      if (!mainWindow) createWindow();
+      if (mainWindow?.isMinimized()) mainWindow.restore();
+      mainWindow?.show();
+      mainWindow?.focus();
+    }
+  });
+  void app.whenReady().then(() => startDesktopApp());
+}
+
+app.on('before-quit', event => {
+  if (quittingForUpdate) return;
+  if (idleUpdateTimer) {
+    clearInterval(idleUpdateTimer);
+    idleUpdateTimer = undefined;
+  }
+  startAttempts?.markQuitting();
+  wakeCoordinator?.dispose();
+  tray?.destroy();
+  appearance?.close();
+  remoteClients?.stop();
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    const normal = mainWindow.getNormalBounds();
+    boundsStore.flush({
+      x: normal.x,
+      y: normal.y,
+      width: normal.width,
+      height: normal.height,
+      isMaximized: mainWindow.isMaximized(),
+    });
+  } else {
+    boundsStore.flush();
+  }
+  if (!host || quitting) return;
+  event.preventDefault();
+  quitting = true;
+  host.diagnostics.markShutdownBegin('before-quit');
+  void runBoundedShutdown(
+    () => host!.shutdown(),
+    SHUTDOWN_TIMEOUT_MS,
+    () => {
+      mainLog.fatal('Host shutdown exceeded timeout; forcing process exit', { timeoutMs: SHUTDOWN_TIMEOUT_MS });
+      app.exit(1);
+    },
+  ).then(result => {
+    if (result.error) {
+      mainLog.error('TideHand workspace failed to close cleanly', { error: result.error });
+    }
+    if (!result.timedOut) app.quit();
+  });
+});
+
+app.on('window-all-closed', () => {
+  const keepInBackground = host?.getBehavior().keepRunningInBackground ?? false;
+  if (process.platform !== 'darwin' && !keepInBackground) {
+    app.quit();
+  }
+});

@@ -1,0 +1,154 @@
+name: Mobile Android Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: EAS build profile
+        required: true
+        default: preview
+        type: choice
+        options:
+          - preview
+          - production
+      submit_play:
+        description: Submit production AAB to Google Play internal track
+        required: false
+        default: false
+        type: boolean
+      verify_apk_signature:
+        description: Run scripts/android-apk-release.ts verification when building APK
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-android-${{ inputs.profile }}
+  cancel-in-progress: false
+
+jobs:
+  build-android:
+    runs-on: ubuntu-latest
+    environment: release-android
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+
+      - name: Verify mobile typecheck, unit tests, and design assets
+        run: |
+          pnpm check:assets
+          npm --prefix apps/mobile ci
+          npm --prefix apps/mobile run typecheck
+          npm --prefix apps/mobile test
+
+      - name: Require Expo credentials
+        shell: bash
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+        run: |
+          if [[ -z "$EXPO_TOKEN" ]]; then
+            echo "Missing EXPO_TOKEN secret for Android EAS build" >&2
+            exit 1
+          fi
+
+      - name: Set up JDK 17 for Android Gradle build
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Materialize google-services.json & local Android keystore when configured
+        shell: bash
+        env:
+          GOOGLE_SERVICES_B64: ${{ secrets.TIDEHAND_GOOGLE_SERVICES_JSON_BASE64 }}
+          ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ vars.ANDROID_KEY_ALIAS }}
+          PROFILE: ${{ inputs.profile }}
+        run: |
+          if [[ -n "$GOOGLE_SERVICES_B64" ]]; then
+            echo "$GOOGLE_SERVICES_B64" | base64 --decode > apps/mobile/google-services.json
+            echo "TIDEHAND_GOOGLE_SERVICES_FILE=./google-services.json" >> "$GITHUB_ENV"
+          else
+            echo "No TIDEHAND_GOOGLE_SERVICES_JSON_BASE64 configured; building without FCM config (non-GMS keepalive remains available)."
+          fi
+          if [[ -n "$ANDROID_KEYSTORE_B64" && -n "$ANDROID_KEYSTORE_PASSWORD" ]]; then
+            echo "$ANDROID_KEYSTORE_B64" | base64 --decode > apps/mobile/tidehand-upload.keystore
+            KEY_ALIAS="${ANDROID_KEY_ALIAS:-tidehand-upload}" node -e '
+              const fs = require("node:fs");
+              const profile = process.env.PROFILE;
+              const pass = process.env.ANDROID_KEYSTORE_PASSWORD;
+              const alias = process.env.KEY_ALIAS;
+              fs.writeFileSync("apps/mobile/credentials.json", JSON.stringify({
+                android: {
+                  keystore: {
+                    keystorePath: "./tidehand-upload.keystore",
+                    keystorePassword: pass,
+                    keyAlias: alias,
+                    keyPassword: pass,
+                  }
+                }
+              }, null, 2));
+              const eas = JSON.parse(fs.readFileSync("apps/mobile/eas.json", "utf8"));
+              if (eas.build?.[profile]) {
+                eas.build[profile].credentialsSource = "local";
+                fs.writeFileSync("apps/mobile/eas.json", JSON.stringify(eas, null, 2));
+              }
+            '
+          fi
+
+      - name: Build Android artifact via EAS
+        working-directory: apps/mobile
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+          EAS_PROJECT_ID: ${{ vars.EAS_PROJECT_ID }}
+          EAS_OWNER: ${{ vars.EAS_OWNER }}
+          EAS_SLUG: ${{ vars.EAS_SLUG }}
+        run: |
+          EXT="aab"
+          if [[ "${{ inputs.profile }}" == "preview" ]]; then
+            EXT="apk"
+            export TIDEHAND_ENABLE_SELF_UPDATE_APK=1
+          fi
+          npx --yes eas-cli build \
+            --platform android \
+            --profile "${{ inputs.profile }}" \
+            --non-interactive \
+            --local \
+            --output "$RUNNER_TEMP/tidehand-mobile.${EXT}"
+          echo "ANDROID_ARTIFACT_PATH=$RUNNER_TEMP/tidehand-mobile.${EXT}" >> "$GITHUB_ENV"
+          echo "ANDROID_ARTIFACT_EXT=$EXT" >> "$GITHUB_ENV"
+
+      - name: Verify Android APK manifest and signature
+        if: inputs.profile == 'preview' && inputs.verify_apk_signature == true
+        env:
+          ANDROID_APK_EXPECTED_SHA256: ${{ vars.ANDROID_APK_EXPECTED_SHA256 }}
+        run: |
+          if [[ -n "$ANDROID_APK_EXPECTED_SHA256" ]]; then
+            npx tsx scripts/android-apk-release.ts --apk "$ANDROID_ARTIFACT_PATH" --cert-sha256 "$ANDROID_APK_EXPECTED_SHA256"
+          else
+            npx tsx scripts/android-apk-release.ts --apk "$ANDROID_ARTIFACT_PATH"
+          fi
+
+      - name: Upload built Android artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: tidehand-android-${{ inputs.profile }}-${{ github.run_id }}
+          path: ${{ env.ANDROID_ARTIFACT_PATH }}
+          retention-days: 14
+
+      - name: Submit production AAB to Google Play
+        if: inputs.profile == 'production' && inputs.submit_play == true
+        working-directory: apps/mobile
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+        run: |
+          npx --yes eas-cli submit --platform android --profile production --path "$ANDROID_ARTIFACT_PATH" --non-interactive

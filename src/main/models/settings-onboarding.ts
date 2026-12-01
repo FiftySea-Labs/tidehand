@@ -1,0 +1,494 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { HostError, type Data, type Handlers, type Store } from '../../shared/host';
+import { OPENCODE_FREE_FALLBACK_MODELS } from '../../shared/opencode-models';
+import { providerOAuthDescriptor } from '../../shared/provider-oauth';
+import { providerPreset } from '../../shared/provider-presets';
+import { parseAcpPluginManifest, pluginEngineId } from './acp-plugins';
+import { inspectCloudAndLocalGuidance } from './cloud-guidance';
+import type { OAuthService } from './oauth';
+import { isSubscriptionConnection, providerFamily } from './provider-pools';
+import { TABLE } from './routes';
+import {
+  asText, checkVersion, failureCode, record, str,
+  type Connection, type Kind, type ListedModel, type PoolMode, type Runtime, type Secrets,
+} from './types';
+
+export type OnboardingPorts = {
+  store: Store;
+  secrets: Secrets;
+  runtime: Record<Kind, Runtime>;
+  oauth: OAuthService;
+  connectionOf(id: unknown): Connection;
+  publicConnection(connection: Connection): Data;
+  storeCatalog(connection: Connection, models: ListedModel[], fingerprint?: string): Data[];
+  onAuthUrl?: (url: string) => void;
+};
+
+/**
+ * Cohesive onboarding handlers for Claude Code, OpenCode ACP, standalone local
+ * ACP plugin engines, subscription OAuth / device-code flows, cloud/local guidance,
+ * and subscription account pool membership management.
+ */
+export function onboardingSettings(ports: OnboardingPorts): Handlers {
+  const { store, secrets, runtime, oauth, connectionOf, publicConnection, storeCatalog } = ports;
+  let claudeLinking: Promise<Data> | undefined;
+  let antigravityLinking: Promise<Data> | undefined;
+  let openCodeFreeLinking: Promise<Data> | undefined;
+
+  function findPoolPeers(familyKey: string, excludeId?: string): Connection[] {
+    return store.list<Connection>(TABLE.connection).filter(item =>
+      !item.removed
+      && !item.pendingLogin
+      && item.id !== excludeId
+      && isSubscriptionConnection(item)
+      && providerFamily(item)?.key === familyKey,
+    );
+  }
+
+  function parsePoolMode(value: unknown): PoolMode {
+    if (value === 'standalone') return 'standalone';
+    return 'pooled';
+  }
+
+  async function connectLocalClaude(poolMode: PoolMode): Promise<Data> {
+    const claude = runtime.claude;
+    if (!claude.inspectAccount) throw new HostError('MODEL_AUTH_FLOW_UNAVAILABLE');
+    const draft: Connection = {
+      id: randomUUID(), profileId: randomUUID(), authMode: 'local', poolMode, acceptTasks: true, version: 1,
+      name: 'Anthropic · Claude Code', kind: 'claude', presetId: 'anthropic-api', enabled: true, identityEpoch: 1,
+      createdAt: Date.now(), configStatus: 'passed', catalogStatus: 'unverified', authStatus: 'unverified',
+    };
+    try {
+      const observed = await claude.inspectAccount(draft);
+      const previous = store.list<Connection>(TABLE.connection).find(item =>
+        item.kind === 'claude' && !item.removed && item.authMode === 'local' && item.accountFingerprint === observed.fingerprint);
+      const target: Connection = previous && !previous.removed
+        ? { ...previous, disconnected: false, enabled: true, poolMode, accountLabel: observed.label ?? previous.accountLabel, version: previous.version + 1 }
+        : { ...draft, accountLabel: observed.label };
+      store.transaction(() => {
+        store.put(TABLE.connection, target);
+        storeCatalog(target, observed.models, observed.fingerprint);
+      });
+      return publicConnection(connectionOf(target.id));
+    } catch (error) {
+      const code = failureCode(error);
+      throw new HostError(code === 'MODEL_AUTH_REQUIRED' ? 'MODEL_LOCAL_ACCOUNT_REAUTHORIZE' : code);
+    }
+  }
+
+  return {
+    // ── Claude Code local & standalone subscription ──────────────────────────
+    'models.localClaude': async () => {
+      const info = await runtime.claude.inspectLocal?.() ?? { available: false };
+      const peers = findPoolPeers('anthropic');
+      return {
+        ...info,
+        hasExistingPoolPeers: peers.length > 0,
+        existingPoolName: peers.length > 0 ? 'Anthropic' : undefined,
+      };
+    },
+    'models.connectLocalClaude': input => {
+      const poolMode = parsePoolMode(input.poolMode);
+      claudeLinking ??= connectLocalClaude(poolMode).finally(() => { claudeLinking = undefined; });
+      return claudeLinking;
+    },
+    'models.prepareClaudeLogin': input => {
+      const poolMode = parsePoolMode(input.poolMode);
+      const existing = store.list<Connection>(TABLE.connection).find(item => item.kind === 'claude' && item.pendingLogin);
+      if (existing) {
+        const updated = store.put<Connection>(TABLE.connection, { ...existing, poolMode, version: existing.version + 1 });
+        return publicConnection(updated);
+      }
+      const peers = findPoolPeers('anthropic');
+      const suffix = peers.length ? ` #${peers.length + 1}` : '';
+      return publicConnection(store.put<Connection>(TABLE.connection, {
+        id: randomUUID(), kind: 'claude', presetId: 'anthropic-api', profileId: randomUUID(),
+        authMode: 'subscription', poolMode, acceptTasks: true, pendingLogin: true,
+        name: `Anthropic · Claude Code${suffix}`,
+        enabled: true, identityEpoch: 1, version: 1, createdAt: Date.now(),
+        configStatus: 'passed', catalogStatus: 'unverified', authStatus: 'unverified',
+      }));
+    },
+    'models.cancelClaudeLogin': input => {
+      const connection = connectionOf(input.connectionId);
+      if (connection.pendingLogin) runtime.claude.cancelLogin?.(connection);
+      return { ok: true };
+    },
+    'models.completeClaudeLogin': async input => {
+      const connection = connectionOf(input.connectionId);
+      const inspect = runtime.claude.inspectAccount;
+      if (connection.kind !== 'claude' || !inspect || (!connection.enabled && !connection.disconnected)) {
+        throw new HostError('MODEL_AUTH_FLOW_UNAVAILABLE');
+      }
+      const poolMode = input.poolMode === 'standalone' || input.poolMode === 'pooled'
+        ? input.poolMode : connection.poolMode ?? 'pooled';
+      try {
+        const observed = await inspect(connection.disconnected ? { ...connection, accountFingerprint: undefined } : connection);
+        store.transaction(() => {
+          checkVersion(store.get<Connection>(TABLE.connection, connection.id), connection.version);
+          const reconnect: Connection = {
+            ...connection,
+            disconnected: false,
+            enabled: true,
+            pendingLogin: false,
+            poolMode,
+            accountLabel: observed.label ?? connection.accountLabel,
+            identityEpoch: connection.disconnected
+              ? connection.identityEpoch + Number(connection.accountFingerprint !== observed.fingerprint)
+              : connection.identityEpoch,
+            version: connection.version + 1,
+          };
+          store.put(TABLE.connection, reconnect);
+          storeCatalog(reconnect, observed.models, observed.fingerprint);
+        });
+        return { ready: true, connection: publicConnection(connectionOf(connection.id)) };
+      } catch (error) {
+        const code = failureCode(error);
+        if (code === 'MODEL_AUTH_REQUIRED' || code === 'MODEL_LOCAL_ACCOUNT_REAUTHORIZE') return { ready: false };
+        throw error;
+      }
+    },
+
+    // ── Antigravity local & standalone Google sign-in ────────────────────────
+    'models.localAntigravity': async () => {
+      const info = await runtime.antigravity.inspectLocal?.() ?? { available: false };
+      const peers = findPoolPeers('antigravity');
+      return {
+        ...info,
+        hasExistingPoolPeers: peers.length > 0,
+        existingPoolName: peers.length > 0 ? 'Antigravity' : undefined,
+      };
+    },
+    'models.connectLocalAntigravity': input => {
+      const poolMode = parsePoolMode(input.poolMode);
+      antigravityLinking ??= (async () => {
+        const antigravity = runtime.antigravity;
+        if (!antigravity.inspectAccount) throw new HostError('MODEL_AUTH_FLOW_UNAVAILABLE');
+        const draft: Connection = {
+          id: randomUUID(), profileId: randomUUID(), authMode: 'local', poolMode, acceptTasks: true, version: 1,
+          name: 'Google · Antigravity', kind: 'antigravity', enabled: true, identityEpoch: 1,
+          createdAt: Date.now(), configStatus: 'passed', catalogStatus: 'unverified', authStatus: 'unverified',
+        };
+        try {
+          const observed = await antigravity.inspectAccount(draft);
+          const previous = store.list<Connection>(TABLE.connection).find(item =>
+            item.kind === 'antigravity' && !item.removed && item.authMode === 'local' && item.accountFingerprint === observed.fingerprint);
+          const target: Connection = previous && !previous.removed
+            ? { ...previous, disconnected: false, enabled: true, poolMode, accountLabel: observed.label ?? previous.accountLabel, version: previous.version + 1 }
+            : { ...draft, accountLabel: observed.label };
+          store.transaction(() => {
+            store.put(TABLE.connection, target);
+            storeCatalog(target, observed.models, observed.fingerprint);
+          });
+          return publicConnection(connectionOf(target.id));
+        } catch (error) {
+          const code = failureCode(error);
+          throw new HostError(code === 'MODEL_AUTH_REQUIRED' ? 'MODEL_LOCAL_ACCOUNT_REAUTHORIZE' : code);
+        }
+      })().finally(() => { antigravityLinking = undefined; });
+      return antigravityLinking;
+    },
+    'models.prepareAntigravityLogin': input => {
+      const poolMode = parsePoolMode(input.poolMode);
+      const existing = store.list<Connection>(TABLE.connection).find(item => item.kind === 'antigravity' && item.pendingLogin);
+      if (existing) {
+        const updated = store.put<Connection>(TABLE.connection, { ...existing, poolMode, version: existing.version + 1 });
+        return publicConnection(updated);
+      }
+      const peers = findPoolPeers('antigravity');
+      const suffix = peers.length ? ` #${peers.length + 1}` : '';
+      return publicConnection(store.put<Connection>(TABLE.connection, {
+        id: randomUUID(), kind: 'antigravity', profileId: randomUUID(),
+        authMode: 'subscription', poolMode, acceptTasks: true, pendingLogin: true,
+        name: `Google · Antigravity${suffix}`,
+        enabled: true, identityEpoch: 1, version: 1, createdAt: Date.now(),
+        configStatus: 'passed', catalogStatus: 'unverified', authStatus: 'unverified',
+      }));
+    },
+    'models.cancelAntigravityLogin': input => {
+      const connection = connectionOf(input.connectionId);
+      if (connection.pendingLogin) runtime.antigravity.cancelLogin?.(connection);
+      return { ok: true };
+    },
+    'models.completeAntigravityLogin': async input => {
+      const connection = connectionOf(input.connectionId);
+      const inspect = runtime.antigravity.inspectAccount;
+      if (connection.kind !== 'antigravity' || !inspect || (!connection.enabled && !connection.disconnected)) {
+        throw new HostError('MODEL_AUTH_FLOW_UNAVAILABLE');
+      }
+      const poolMode = input.poolMode === 'standalone' || input.poolMode === 'pooled'
+        ? input.poolMode : connection.poolMode ?? 'pooled';
+      try {
+        const observed = await inspect(connection.disconnected ? { ...connection, accountFingerprint: undefined } : connection);
+        store.transaction(() => {
+          checkVersion(store.get<Connection>(TABLE.connection, connection.id), connection.version);
+          const reconnect: Connection = {
+            ...connection,
+            disconnected: false,
+            enabled: true,
+            pendingLogin: false,
+            poolMode,
+            accountLabel: observed.label ?? connection.accountLabel,
+            identityEpoch: connection.disconnected
+              ? connection.identityEpoch + Number(connection.accountFingerprint !== observed.fingerprint)
+              : connection.identityEpoch,
+            version: connection.version + 1,
+          };
+          store.put(TABLE.connection, reconnect);
+          storeCatalog(reconnect, observed.models, observed.fingerprint);
+        });
+        return { ready: true, connection: publicConnection(connectionOf(connection.id)) };
+      } catch (error) {
+        const code = failureCode(error);
+        if (code === 'MODEL_AUTH_REQUIRED' || code === 'MODEL_LOCAL_ACCOUNT_REAUTHORIZE') return { ready: false };
+        throw error;
+      }
+    },
+
+    // ── OpenCode ACP discovery & opt-in zero-key free tier ───────────────────
+    'models.localOpenCode': async () => {
+      return await runtime.opencode.inspectLocal?.() ?? { available: false };
+    },
+    'models.connectFreeOpenCode': () => {
+      openCodeFreeLinking ??= (async () => {
+        const previous = store.list<Connection>(TABLE.connection).find(item =>
+          item.kind === 'opencode' && !item.removed && item.authMode === 'free' && !item.baseUrl && !item.secretId);
+        const target: Connection = previous ? {
+          ...previous,
+          disconnected: false,
+          enabled: true,
+          presetId: 'opencode',
+          authMode: 'free',
+          accountLabel: 'OpenCode Zen (Free)',
+          configuredModels: true,
+          configStatus: 'passed',
+          authStatus: 'passed',
+          error: undefined,
+          version: previous.version + 1,
+        } : {
+          id: randomUUID(),
+          version: 1,
+          name: 'OpenCode · Free',
+          kind: 'opencode',
+          presetId: 'opencode',
+          authMode: 'free',
+          accountLabel: 'OpenCode Zen (Free)',
+          enabled: true,
+          identityEpoch: 1,
+          createdAt: Date.now(),
+          configuredModels: true,
+          configStatus: 'passed',
+          catalogStatus: 'unverified',
+          authStatus: 'passed',
+        };
+        let discovered: ListedModel[] = [];
+        try {
+          if (runtime.opencode.catalog) {
+            discovered = await runtime.opencode.catalog(target, {});
+          }
+        } catch (error) {
+          const code = failureCode(error, '');
+          // Re-throw explicit runtime installation/binary errors instead of saving an unusable connection.
+          if (code.startsWith('MODEL_RUNTIME_')) {
+            throw error;
+          }
+        }
+        const usedFallback = discovered.length === 0;
+        const models: ListedModel[] = !usedFallback
+          ? discovered
+          : OPENCODE_FREE_FALLBACK_MODELS.map(item => ({
+              modelId: item.modelId,
+              name: item.name,
+              price: item.price,
+              tools: item.tools,
+            }));
+        store.transaction(() => {
+          store.put(TABLE.connection, target);
+          storeCatalog(target, models);
+          if (usedFallback) {
+            // Keep catalogStatus explicitly unverified when live discovery fell back to curated defaults.
+            const latest = connectionOf(target.id);
+            store.put(TABLE.connection, { ...latest, catalogStatus: 'unverified' });
+          }
+        });
+        return publicConnection(connectionOf(target.id));
+      })().finally(() => { openCodeFreeLinking = undefined; });
+      return openCodeFreeLinking;
+    },
+
+    // ── Standalone local ACP plugin engines ──────────────────────────────────
+    'models.registerAcpPlugin': async input => {
+      const manifest = parseAcpPluginManifest(input);
+      const engineKey = pluginEngineId(manifest.pluginId, manifest.engineId);
+      const existing = store.list<Connection>(TABLE.connection).find(item =>
+        item.kind === 'acp-plugin' && !item.removed && item.pluginEngineId === engineKey);
+      const connection: Connection = {
+        id: existing?.id ?? randomUUID(),
+        version: (existing?.version ?? 0) + 1,
+        name: manifest.name,
+        kind: 'acp-plugin',
+        executable: manifest.command,
+        executableArgs: manifest.args,
+        pluginEngineId: engineKey,
+        pluginCapabilities: manifest.capabilities,
+        enabled: true,
+        identityEpoch: (existing?.identityEpoch ?? 0) + 1,
+        createdAt: existing?.createdAt ?? Date.now(),
+        configuredModels: manifest.models.length > 0,
+        configStatus: 'passed',
+        catalogStatus: manifest.models.length > 0 ? 'passed' : 'unverified',
+        authStatus: 'passed',
+      };
+      store.transaction(() => {
+        store.put(TABLE.connection, connection);
+        if (manifest.models.length) {
+          storeCatalog(connection, manifest.models);
+        }
+      });
+      return publicConnection(connectionOf(connection.id));
+    },
+    'models.listAcpPlugins': () => {
+      return store.list<Connection>(TABLE.connection)
+        .filter(item => item.kind === 'acp-plugin' && !item.removed)
+        .map(publicConnection);
+    },
+
+    // ── Subscription OAuth & Device Code flows ───────────────────────────────
+    'models.startOAuth': async input => {
+      const presetId = asText(input.presetId, 128);
+      const descriptor = providerOAuthDescriptor(presetId);
+      if (!descriptor) throw new HostError('MODEL_AUTH_FLOW_UNAVAILABLE');
+      const connectionId = str(input.connectionId);
+      if (connectionId) connectionOf(connectionId);
+      const peers = findPoolPeers(descriptor.familyKey, connectionId);
+      const result = await oauth.start(presetId, {
+        connectionId,
+        hasExistingPoolPeers: peers.length > 0,
+        existingPoolName: peers.length > 0 ? providerPreset(presetId)?.name ?? descriptor.familyKey : undefined,
+      });
+      if (result.authUrl) ports.onAuthUrl?.(result.authUrl);
+      if (result.verificationUrl) ports.onAuthUrl?.(result.verificationUrl);
+      return result;
+    },
+    'models.oauthStatus': input => {
+      const sessionId = asText(input.sessionId, 128);
+      const status = oauth.status(sessionId);
+      if (status.authUrl) ports.onAuthUrl?.(status.authUrl);
+      if (status.verificationUrl) ports.onAuthUrl?.(status.verificationUrl);
+      return status;
+    },
+    'models.cancelOAuth': input => {
+      return oauth.cancel(asText(input.sessionId, 128));
+    },
+    'models.commitOAuthConnection': async input => {
+      const sessionId = asText(input.sessionId, 128);
+      const poolMode = parsePoolMode(input.poolMode);
+      const authorized = oauth.consumeAuthorized(sessionId);
+      const preset = providerPreset(authorized.presetId);
+      const { descriptor, blob } = authorized;
+      const baseUrl = descriptor.subscriptionBaseUrl ?? preset?.baseUrl;
+      if (!baseUrl) throw new HostError('INVALID_MODEL_DESTINATION');
+      const protocol = descriptor.subscriptionProtocol ?? preset?.protocol ?? 'openai-chat';
+      const fingerprint = createHash('sha256')
+        .update(`oauth:${descriptor.familyKey}:${blob.identity ?? blob.access_token.slice(0, 12)}`)
+        .digest('hex');
+
+      const existing = authorized.connectionId
+        ? connectionOf(authorized.connectionId)
+        : undefined;
+      const secretId = 'model-' + randomUUID();
+      await secrets.set(secretId, JSON.stringify({ apiKey: blob.access_token, oauth: blob }));
+
+      const peers = findPoolPeers(descriptor.familyKey, existing?.id);
+      const baseName = asText(input.name ?? existing?.name ?? preset?.name ?? descriptor.familyKey, 128);
+      const displayName = existing ? baseName : (peers.length > 0 && !input.name ? `${baseName} #${peers.length + 1}` : baseName);
+
+      const connection: Connection = existing ? {
+        ...existing,
+        name: displayName,
+        baseUrl,
+        protocol,
+        secretId,
+        authMode: 'oauth',
+        poolMode: existing.poolMode ?? poolMode,
+        acceptTasks: existing.acceptTasks ?? true,
+        accountLabel: blob.identity ?? existing.accountLabel,
+        accountFingerprint: fingerprint,
+        disconnected: false,
+        enabled: true,
+        authStatus: 'passed',
+        configStatus: 'passed',
+        error: undefined,
+        identityEpoch: existing.identityEpoch + Number(existing.accountFingerprint !== fingerprint),
+        version: existing.version + 1,
+      } : {
+        id: randomUUID(),
+        version: 1,
+        name: displayName,
+        kind: 'pi',
+        presetId: authorized.presetId,
+        baseUrl,
+        protocol,
+        secretId,
+        authMode: 'oauth',
+        poolMode,
+        acceptTasks: true,
+        accountLabel: blob.identity,
+        accountFingerprint: fingerprint,
+        enabled: true,
+        identityEpoch: 1,
+        createdAt: Date.now(),
+        configuredModels: true,
+        configStatus: 'passed',
+        catalogStatus: 'passed',
+        authStatus: 'passed',
+      };
+
+      const presetModels: ListedModel[] = (preset?.models ?? [])
+        .filter(item => item.available)
+        .map(item => ({
+          modelId: item.modelId,
+          name: item.name,
+          contextWindow: item.contextWindow,
+          maxOutput: item.maxOutput,
+          efforts: item.efforts,
+          price: item.price,
+          protocol,
+        }));
+
+      try {
+        store.transaction(() => {
+          store.put(TABLE.connection, connection);
+          if (presetModels.length) {
+            storeCatalog(connection, presetModels, fingerprint);
+          }
+        });
+      } catch (error) {
+        await secrets.remove(secretId).catch(() => {});
+        throw error;
+      }
+      if (existing?.secretId && existing.secretId !== secretId) {
+        await secrets.remove(existing.secretId).catch(() => {});
+      }
+      return publicConnection(connectionOf(connection.id));
+    },
+
+    // ── Cloud & local service read-only guidance ─────────────────────────────
+    'models.cloudGuidance': () => inspectCloudAndLocalGuidance(),
+
+    // ── Multi-account pool membership (merge / split) ────────────────────────
+    'models.setPoolMembership': input => {
+      const connection = connectionOf(input.connectionId);
+      checkVersion(connection, input.expectedVersion);
+      if (!isSubscriptionConnection(connection)) throw new HostError('MODEL_SOURCE_INCOMPATIBLE');
+      const pooled = input.pooled === true;
+      const nextPoolMode: PoolMode = pooled ? 'pooled' : 'standalone';
+      const updated = store.put<Connection>(TABLE.connection, {
+        ...connection,
+        poolMode: nextPoolMode,
+        version: connection.version + 1,
+      });
+      return publicConnection(updated);
+    },
+  };
+}

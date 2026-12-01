@@ -1,0 +1,196 @@
+name: Mobile OTA Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: OTA action
+        required: true
+        type: choice
+        options:
+          - publish
+          - rollout
+          - rollback
+          - status
+      channel:
+        description: Update channel
+        required: true
+        default: production
+        type: choice
+        options:
+          - production
+          - preview
+      platform:
+        description: Target platform
+        required: true
+        type: choice
+        options:
+          - ios
+          - android
+      runtime_version:
+        description: Native runtime fingerprint
+        required: true
+        type: string
+      rollout:
+        description: Rollout percentage (1-100)
+        required: false
+        default: '100'
+        type: string
+      message:
+        description: Release note summary
+        required: false
+        default: 'Mobile OTA update'
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mobile-ota-${{ inputs.channel }}-${{ inputs.platform }}
+  cancel-in-progress: false
+
+jobs:
+  mobile-ota:
+    runs-on: ubuntu-latest
+    environment: release-mobile-ota
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+
+      - name: Verify Cloudflare R2 & signing credentials
+        shell: bash
+        env:
+          ACTION: ${{ inputs.action }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          MOBILE_OTA_R2_ACCESS_KEY_ID: ${{ secrets.MOBILE_OTA_R2_ACCESS_KEY_ID }}
+          MOBILE_OTA_R2_SECRET_ACCESS_KEY: ${{ secrets.MOBILE_OTA_R2_SECRET_ACCESS_KEY }}
+          MOBILE_OTA_SIGNING_PRIVATE_KEY: ${{ secrets.MOBILE_OTA_SIGNING_PRIVATE_KEY }}
+          MOBILE_OTA_ASSETS_URL: ${{ vars.MOBILE_OTA_ASSETS_URL }}
+        run: |
+          missing=()
+          for name in CLOUDFLARE_ACCOUNT_ID MOBILE_OTA_R2_ACCESS_KEY_ID MOBILE_OTA_R2_SECRET_ACCESS_KEY; do
+            if [[ -z "${!name}" ]]; then missing+=("$name"); fi
+          done
+          if [[ "$ACTION" == "publish" || "$ACTION" == "rollback" ]]; then
+            if [[ -z "$MOBILE_OTA_SIGNING_PRIVATE_KEY" ]]; then missing+=("MOBILE_OTA_SIGNING_PRIVATE_KEY"); fi
+          fi
+          if [[ "$ACTION" == "publish" && -z "$MOBILE_OTA_ASSETS_URL" ]]; then
+            missing+=("MOBILE_OTA_ASSETS_URL")
+          fi
+          if (( ${#missing[@]} > 0 )); then
+            echo "Missing release-mobile-ota secrets/vars: ${missing[*]}" >&2
+            exit 1
+          fi
+
+      - name: Resolve target R2 bucket and public origin
+        shell: bash
+        env:
+          CHANNEL: ${{ inputs.channel }}
+          OVERRIDE_BUCKET: ${{ vars.MOBILE_OTA_R2_BUCKET }}
+          PROD_ASSETS_URL: ${{ vars.MOBILE_OTA_ASSETS_URL }}
+          STAGING_ASSETS_URL: ${{ vars.MOBILE_OTA_STAGING_ASSETS_URL }}
+        run: |
+          if [[ -n "$OVERRIDE_BUCKET" ]]; then
+            BUCKET="$OVERRIDE_BUCKET"
+          elif [[ "$CHANNEL" == "preview" ]]; then
+            BUCKET="tidehand-mobile-updates-staging"
+          else
+            BUCKET="tidehand-mobile-updates"
+          fi
+          if [[ "$CHANNEL" == "preview" ]]; then
+            RAW_ORIGIN="${STAGING_ASSETS_URL:-https://ota-staging.tidehand.app}"
+          else
+            RAW_ORIGIN="${PROD_ASSETS_URL:-https://ota.tidehand.app}"
+          fi
+          # Normalize trailing slashes and any legacy `/assets` suffix to a clean origin URL.
+          ORIGIN_URL="${RAW_ORIGIN%/}"
+          ORIGIN_URL="${ORIGIN_URL%/assets}"
+          echo "MOBILE_OTA_R2_BUCKET=$BUCKET" >> "$GITHUB_ENV"
+          echo "MOBILE_OTA_ORIGIN_URL=$ORIGIN_URL" >> "$GITHUB_ENV"
+
+      - name: Verify worker & mobile OTA signing library
+        run: pnpm --filter @tidehand/mobile-updates-worker test
+
+      - name: Check mobile typecheck & unit tests before publish
+        if: inputs.action == 'publish'
+        run: |
+          npm --prefix apps/mobile ci
+          npm --prefix apps/mobile run typecheck
+          npm --prefix apps/mobile test
+
+      - name: Export, sign, and upload OTA bundle to Cloudflare R2 (publish)
+        if: inputs.action == 'publish'
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          MOBILE_OTA_R2_ACCESS_KEY_ID: ${{ secrets.MOBILE_OTA_R2_ACCESS_KEY_ID }}
+          MOBILE_OTA_R2_SECRET_ACCESS_KEY: ${{ secrets.MOBILE_OTA_R2_SECRET_ACCESS_KEY }}
+          MOBILE_OTA_SIGNING_PRIVATE_KEY: ${{ secrets.MOBILE_OTA_SIGNING_PRIVATE_KEY }}
+          MOBILE_OTA_ASSETS_URL: ${{ vars.MOBILE_OTA_ASSETS_URL }}
+        run: |
+          rm -rf apps/mobile/.ota-export apps/mobile/.ota-expo-client.json
+          EXPO_PUBLIC_APP_ENV="${{ inputs.channel }}" \
+          EXPO_PUBLIC_GIT_COMMIT="${GITHUB_SHA}" \
+          TIDEHAND_MOBILE_OTA_URL="${MOBILE_OTA_ORIGIN_URL}/manifest" \
+          TIDEHAND_MOBILE_POLICY_BASE_URL="${MOBILE_OTA_ORIGIN_URL}" \
+            pnpm --dir apps/mobile exec expo export --platform ${{ inputs.platform }} --output-dir .ota-export
+          EXPO_PUBLIC_APP_ENV="${{ inputs.channel }}" \
+          TIDEHAND_MOBILE_OTA_URL="${MOBILE_OTA_ORIGIN_URL}/manifest" \
+          TIDEHAND_MOBILE_POLICY_BASE_URL="${MOBILE_OTA_ORIGIN_URL}" \
+            pnpm --dir apps/mobile exec expo config --type public --json > apps/mobile/.ota-expo-client.json
+          npx tsx scripts/mobile-ota.ts publish \
+            --r2-bucket "${MOBILE_OTA_R2_BUCKET}" \
+            --channel "${{ inputs.channel }}" \
+            --platform "${{ inputs.platform }}" \
+            --runtime-version "${{ inputs.runtime_version }}" \
+            --export-dir apps/mobile/.ota-export \
+            --expo-config apps/mobile/.ota-expo-client.json \
+            --assets-url "${MOBILE_OTA_ORIGIN_URL}" \
+            --rollout "${{ inputs.rollout }}" \
+            --commit "${GITHUB_SHA}" \
+            --message "${{ inputs.message }}"
+
+      - name: Adjust rollout percentage in Cloudflare R2
+        if: inputs.action == 'rollout'
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          MOBILE_OTA_R2_ACCESS_KEY_ID: ${{ secrets.MOBILE_OTA_R2_ACCESS_KEY_ID }}
+          MOBILE_OTA_R2_SECRET_ACCESS_KEY: ${{ secrets.MOBILE_OTA_R2_SECRET_ACCESS_KEY }}
+        run: |
+          npx tsx scripts/mobile-ota.ts rollout \
+            --r2-bucket "${MOBILE_OTA_R2_BUCKET}" \
+            --channel "${{ inputs.channel }}" \
+            --platform "${{ inputs.platform }}" \
+            --runtime-version "${{ inputs.runtime_version }}" \
+            --rollout "${{ inputs.rollout }}"
+
+      - name: Sign & publish rollBackToEmbedded directive to Cloudflare R2
+        if: inputs.action == 'rollback'
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          MOBILE_OTA_R2_ACCESS_KEY_ID: ${{ secrets.MOBILE_OTA_R2_ACCESS_KEY_ID }}
+          MOBILE_OTA_R2_SECRET_ACCESS_KEY: ${{ secrets.MOBILE_OTA_R2_SECRET_ACCESS_KEY }}
+          MOBILE_OTA_SIGNING_PRIVATE_KEY: ${{ secrets.MOBILE_OTA_SIGNING_PRIVATE_KEY }}
+        run: |
+          npx tsx scripts/mobile-ota.ts rollback \
+            --r2-bucket "${MOBILE_OTA_R2_BUCKET}" \
+            --channel "${{ inputs.channel }}" \
+            --platform "${{ inputs.platform }}" \
+            --runtime-version "${{ inputs.runtime_version }}"
+
+      - name: Inspect live R2 pointer status
+        if: inputs.action == 'status'
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          MOBILE_OTA_R2_ACCESS_KEY_ID: ${{ secrets.MOBILE_OTA_R2_ACCESS_KEY_ID }}
+          MOBILE_OTA_R2_SECRET_ACCESS_KEY: ${{ secrets.MOBILE_OTA_R2_SECRET_ACCESS_KEY }}
+        run: |
+          npx tsx scripts/mobile-ota.ts status \
+            --r2-bucket "${MOBILE_OTA_R2_BUCKET}" \
+            --channel "${{ inputs.channel }}" \
+            --platform "${{ inputs.platform }}" \
+            --runtime-version "${{ inputs.runtime_version }}"

@@ -1,0 +1,529 @@
+import React, { useCallback, useMemo, useState } from 'react';
+import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import * as Clipboard from 'expo-clipboard';
+import * as Haptics from 'expo-haptics';
+import * as WebBrowser from 'expo-web-browser';
+import type { RichContentBlock } from '../features/bots/botChatStore';
+import { formatMathExpression, tableToCsv, type CodeTokenKind } from '../features/bots/codeHighlight';
+import {
+  getRichContentCacheStats,
+  parseInlineSpansCached,
+  parseRichBlocksCached,
+  resetRichContentCacheStats,
+  tokenizeCodeLineCached,
+} from '../features/bots/richContentCache';
+import type { MobileLanguage } from '../i18n';
+import { useMobileTheme } from '../theme/ThemeProvider';
+import { Reicon } from './Reicon';
+
+const COLLAPSED_CODE_LINE_THRESHOLD = 64;
+
+export {
+  getRichContentCacheStats,
+  parseInlineSpansCached,
+  parseRichBlocksCached,
+  resetRichContentCacheStats,
+  tokenizeCodeLineCached,
+};
+
+function resolveCodeTokenColor(kind: CodeTokenKind, scheme: 'light' | 'dark', fallback: string): string {
+  if (kind === 'plain') return fallback;
+  if (scheme === 'dark') {
+    switch (kind) {
+      case 'keyword':
+        return '#FF8E7B';
+      case 'string':
+        return '#8CD4A5';
+      case 'comment':
+        return '#8B8986';
+      case 'number':
+        return '#E8BE74';
+      case 'type':
+        return '#8EB9F5';
+    }
+  }
+  switch (kind) {
+    case 'keyword':
+      return '#B93E28';
+    case 'string':
+      return '#1F6B46';
+    case 'comment':
+      return '#7A7874';
+    case 'number':
+      return '#8F5512';
+    case 'type':
+      return '#2556A6';
+  }
+}
+
+export const HighlightedCodeText = React.memo(function HighlightedCodeText(props: {
+  code: string;
+  language?: string;
+  fontSize?: number;
+}) {
+  const { theme } = useMobileTheme();
+  const size = props.fontSize ?? theme.typography.code - 0.5;
+  const tokenizedLines = useMemo(
+    () => props.code.split('\n').map((line) => tokenizeCodeLineCached(line, props.language)),
+    [props.code, props.language],
+  );
+
+  return (
+    <Text
+      selectable
+      style={{
+        color: theme.colors.codeText,
+        fontSize: size,
+        lineHeight: size + 6,
+        fontFamily: theme.typography.fontMono,
+        paddingHorizontal: 14,
+        paddingVertical: 12,
+      }}
+    >
+      {tokenizedLines.map((tokens, lIdx) => (
+        <React.Fragment key={lIdx}>
+          {tokens.map((tok, tIdx) => (
+            <Text
+              key={tIdx}
+              style={{
+                color: resolveCodeTokenColor(tok.kind, theme.scheme, theme.colors.codeText),
+                fontStyle: tok.kind === 'comment' ? 'italic' : 'normal',
+              }}
+            >
+              {tok.text}
+            </Text>
+          ))}
+          {lIdx < tokenizedLines.length - 1 ? '\n' : ''}
+        </React.Fragment>
+      ))}
+    </Text>
+  );
+});
+
+const InlineMarkdownText = React.memo(function InlineMarkdownText(props: {
+  text: string;
+  fontSize: number;
+  lineHeight: number;
+  color: string;
+  fontWeight?: '400' | '500' | '600' | '700';
+}) {
+  const { theme } = useMobileTheme();
+  const spans = useMemo(() => parseInlineSpansCached(props.text), [props.text]);
+
+  return (
+    <Text style={{ color: props.color, fontSize: props.fontSize, lineHeight: props.lineHeight, fontWeight: props.fontWeight }}>
+      {spans.map((span, idx) => {
+        if (span.kind === 'bold') {
+          return (
+            <Text key={idx} style={{ fontWeight: '700' }}>
+              {span.text}
+            </Text>
+          );
+        }
+        if (span.kind === 'italic') {
+          return (
+            <Text key={idx} style={{ fontStyle: 'italic' }}>
+              {span.text}
+            </Text>
+          );
+        }
+        if (span.kind === 'strike') {
+          return (
+            <Text key={idx} style={{ textDecorationLine: 'line-through', color: theme.colors.muted }}>
+              {span.text}
+            </Text>
+          );
+        }
+        if (span.kind === 'math') {
+          return (
+            <Text
+              key={idx}
+              style={{
+                fontFamily: theme.typography.fontMono,
+                fontSize: Math.max(12.5, props.fontSize - 0.5),
+                color: theme.colors.text,
+              }}
+            >
+              {formatMathExpression(span.text)}
+            </Text>
+          );
+        }
+        if (span.kind === 'code') {
+          return (
+            <Text
+              key={idx}
+              style={{
+                fontFamily: theme.typography.fontMono,
+                fontSize: Math.max(12, props.fontSize - 1.5),
+                backgroundColor: theme.colors.quiet,
+                color: theme.colors.codeText,
+              }}
+            >
+              {` ${span.text} `}
+            </Text>
+          );
+        }
+        if (span.kind === 'link') {
+          return (
+            <Text
+              key={idx}
+              onPress={() => void WebBrowser.openBrowserAsync(span.url).catch(() => {})}
+              style={{ color: theme.colors.accent, textDecorationLine: 'underline' }}
+            >
+              {span.label}
+            </Text>
+          );
+        }
+        return <React.Fragment key={idx}>{span.text}</React.Fragment>;
+      })}
+    </Text>
+  );
+});
+
+const CollapsibleCodeBlock = React.memo(function CollapsibleCodeBlock(props: {
+  blockKey: string;
+  code: string;
+  language: string;
+  uiLanguage: MobileLanguage;
+  isCopied: boolean;
+  onCopy: (key: string, text: string) => void;
+}) {
+  const { theme } = useMobileTheme();
+  const lines = useMemo(() => props.code.split('\n'), [props.code]);
+  const isLong = lines.length > COLLAPSED_CODE_LINE_THRESHOLD;
+  const [expanded, setExpanded] = useState(false);
+  const visibleCode = useMemo(
+    () => (isLong && !expanded ? lines.slice(0, COLLAPSED_CODE_LINE_THRESHOLD).join('\n') : props.code),
+    [expanded, isLong, lines, props.code],
+  );
+  const isMermaid = props.language.toLowerCase() === 'mermaid';
+  const handleCopy = useCallback(() => {
+    props.onCopy(props.blockKey, props.code);
+  }, [props.blockKey, props.code, props.onCopy]);
+
+  return (
+    <View
+      style={[
+        styles.codeBlock,
+        { backgroundColor: theme.colors.surface, borderColor: theme.colors.border },
+      ]}
+    >
+      <View style={[styles.codeHeader, { borderBottomColor: theme.colors.border }]}>
+        <Text style={{ color: theme.colors.muted, fontSize: 11.5, fontWeight: '600' }}>
+          {isMermaid ? 'mermaid · diagram' : props.language || 'code'}
+          {isLong ? ` · ${lines.length}L` : ''}
+        </Text>
+        <Pressable onPress={handleCopy} style={styles.copyBtn} hitSlop={8}>
+          <Reicon
+            name={props.isCopied ? 'check' : 'copy'}
+            color={props.isCopied ? theme.colors.successFg : theme.colors.muted}
+            size={13}
+            boxSize={16}
+          />
+          <Text
+            style={{
+              color: props.isCopied ? theme.colors.successFg : theme.colors.muted,
+              fontSize: 11.5,
+              fontWeight: '500',
+            }}
+          >
+            {props.isCopied
+              ? props.uiLanguage === 'zh-CN'
+                ? '已复制'
+                : 'Copied'
+              : props.uiLanguage === 'zh-CN'
+                ? '复制'
+                : 'Copy'}
+          </Text>
+        </Pressable>
+      </View>
+      <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+        <HighlightedCodeText code={visibleCode} language={props.language} />
+      </ScrollView>
+      {isLong ? (
+        <Pressable
+          onPress={() => setExpanded((v) => !v)}
+          style={[
+            styles.codeHeader,
+            {
+              borderBottomWidth: 0,
+              borderTopWidth: StyleSheet.hairlineWidth,
+              borderTopColor: theme.colors.border,
+              justifyContent: 'center',
+            },
+          ]}
+        >
+          <Text style={{ color: theme.colors.accent, fontSize: 12, fontWeight: '600' }}>
+            {expanded
+              ? props.uiLanguage === 'zh-CN'
+                ? '收起代码'
+                : 'Collapse code'
+              : props.uiLanguage === 'zh-CN'
+                ? `展开剩余 ${lines.length - COLLAPSED_CODE_LINE_THRESHOLD} 行`
+                : `Show ${lines.length - COLLAPSED_CODE_LINE_THRESHOLD} more lines`}
+          </Text>
+        </Pressable>
+      ) : null}
+    </View>
+  );
+});
+
+/**
+ * Editorial rich Markdown renderer for mobile assistant turns (M09 / P1-3):
+ * renders headings, paragraphs with inline styles/math/strike/links, lists,
+ * blockquotes, horizontal rules, block math, syntax-highlighted code blocks,
+ * and horizontally scrollable tables with one-tap CSV copy.
+ */
+export const RichMessageContent = React.memo(function RichMessageContent(props: {
+  text: string;
+  language: MobileLanguage;
+}) {
+  const { theme } = useMobileTheme();
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const blocks = useMemo(() => parseRichBlocksCached(props.text), [props.text]);
+
+  const handleCopyText = useCallback(async (key: string, content: string) => {
+    await Clipboard.setStringAsync(content).catch(() => {});
+    if (Platform.OS === 'ios') {
+      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    }
+    setCopiedKey(key);
+    setTimeout(() => setCopiedKey((cur) => (cur === key ? null : cur)), 1_500);
+  }, []);
+
+  return (
+    <View style={styles.root}>
+      {blocks.map((block, bIdx) => {
+        if (block.kind === 'hr') {
+          return <View key={bIdx} style={[styles.hr, { backgroundColor: theme.colors.border }]} />;
+        }
+
+        if (block.kind === 'math') {
+          return (
+            <ScrollView
+              key={bIdx}
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              style={[styles.mathBlock, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]}
+              contentContainerStyle={{ paddingHorizontal: 14, paddingVertical: 12, justifyContent: 'center', minWidth: '100%' }}
+            >
+              <Text
+                selectable
+                style={{
+                  color: theme.colors.text,
+                  fontFamily: theme.typography.fontMono,
+                  fontSize: theme.typography.base + 0.5,
+                  lineHeight: 22,
+                  textAlign: 'center',
+                }}
+              >
+                {formatMathExpression(block.expression)}
+              </Text>
+            </ScrollView>
+          );
+        }
+
+        if (block.kind === 'heading') {
+          const size =
+            block.level === 1
+              ? theme.typography.heading + 3
+              : block.level === 2
+                ? theme.typography.heading + 1
+                : theme.typography.base + 2;
+          return (
+            <InlineMarkdownText
+              key={bIdx}
+              text={block.text}
+              fontSize={size}
+              lineHeight={size + 8}
+              color={theme.colors.text}
+              fontWeight="700"
+            />
+          );
+        }
+
+        if (block.kind === 'code') {
+          const key = `code-${bIdx}`;
+          const isCopied = copiedKey === key;
+          return (
+            <CollapsibleCodeBlock
+              key={bIdx}
+              blockKey={key}
+              code={block.code}
+              language={block.language}
+              uiLanguage={props.language}
+              isCopied={isCopied}
+              onCopy={handleCopyText}
+            />
+          );
+        }
+
+        if (block.kind === 'table') {
+          const key = `table-${bIdx}`;
+          const isCopied = copiedKey === key;
+          return (
+            <View
+              key={bIdx}
+              style={[styles.tableWrap, { borderColor: theme.colors.border, backgroundColor: theme.colors.surface }]}
+            >
+              <View style={[styles.codeHeader, { borderBottomColor: theme.colors.border }]}>
+                <Text style={{ color: theme.colors.muted, fontSize: 11.5, fontWeight: '600' }}>
+                  {props.language === 'zh-CN' ? `表格 · ${block.rows.length} 行` : `Table · ${block.rows.length} rows`}
+                </Text>
+                <Pressable
+                  onPress={() => void handleCopyText(key, tableToCsv(block.headers, block.rows))}
+                  style={styles.copyBtn}
+                  hitSlop={8}
+                >
+                  <Reicon
+                    name={isCopied ? 'check' : 'copy'}
+                    color={isCopied ? theme.colors.successFg : theme.colors.muted}
+                    size={13}
+                    boxSize={16}
+                  />
+                  <Text
+                    style={{
+                      color: isCopied ? theme.colors.successFg : theme.colors.muted,
+                      fontSize: 11.5,
+                      fontWeight: '500',
+                    }}
+                  >
+                    {isCopied
+                      ? props.language === 'zh-CN'
+                        ? '已复制 CSV'
+                        : 'CSV copied'
+                      : props.language === 'zh-CN'
+                        ? '复制 CSV'
+                        : 'Copy CSV'}
+                  </Text>
+                </Pressable>
+              </View>
+              <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+                <View>
+                  <View style={[styles.tableRow, { backgroundColor: theme.colors.quiet, borderBottomColor: theme.colors.border }]}>
+                    {block.headers.map((header, hIdx) => (
+                      <View key={hIdx} style={styles.tableCell}>
+                        <Text style={{ color: theme.colors.text, fontSize: 12.5, fontWeight: '600' }}>
+                          {header}
+                        </Text>
+                      </View>
+                    ))}
+                  </View>
+                  {block.rows.map((row, rIdx) => (
+                    <View
+                      key={rIdx}
+                      style={[
+                        styles.tableRow,
+                        {
+                          borderBottomColor: theme.colors.border,
+                          borderBottomWidth: rIdx === block.rows.length - 1 ? 0 : StyleSheet.hairlineWidth,
+                        },
+                      ]}
+                    >
+                      {block.headers.map((_, cIdx) => (
+                        <View key={cIdx} style={styles.tableCell}>
+                          <InlineMarkdownText
+                            text={row[cIdx] ?? ''}
+                            fontSize={12.5}
+                            lineHeight={18}
+                            color={theme.colors.textSecondary}
+                          />
+                        </View>
+                      ))}
+                    </View>
+                  ))}
+                </View>
+              </ScrollView>
+            </View>
+          );
+        }
+
+        if (block.kind === 'blockquote') {
+          return (
+            <View
+              key={bIdx}
+              style={[styles.quote, { borderLeftColor: theme.colors.border, backgroundColor: theme.colors.quiet }]}
+            >
+              <InlineMarkdownText
+                text={block.text}
+                fontSize={theme.typography.base}
+                lineHeight={22}
+                color={theme.colors.textSecondary}
+              />
+            </View>
+          );
+        }
+
+        if (block.kind === 'list') {
+          return (
+            <View key={bIdx} style={styles.list}>
+              {block.items.map((item, idx) => (
+                <View key={idx} style={styles.listRow}>
+                  <Text style={{ color: theme.colors.muted, fontSize: theme.typography.base, width: 20 }}>
+                    {block.ordered ? `${idx + 1}.` : '•'}
+                  </Text>
+                  <View style={{ flex: 1 }}>
+                    <InlineMarkdownText
+                      text={item}
+                      fontSize={theme.typography.base + 0.5}
+                      lineHeight={23}
+                      color={theme.colors.text}
+                    />
+                  </View>
+                </View>
+              ))}
+            </View>
+          );
+        }
+
+        return (
+          <InlineMarkdownText
+            key={bIdx}
+            text={block.text}
+            fontSize={theme.typography.base + 1}
+            lineHeight={24}
+            color={theme.colors.text}
+          />
+        );
+      })}
+    </View>
+  );
+});
+
+const styles = StyleSheet.create({
+  root: { gap: 10 },
+  hr: { height: StyleSheet.hairlineWidth, width: '100%', marginVertical: 4 },
+  mathBlock: {
+    borderRadius: 12,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  codeBlock: {
+    borderRadius: 14,
+    borderWidth: StyleSheet.hairlineWidth,
+    overflow: 'hidden',
+  },
+  codeHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  copyBtn: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+  tableWrap: {
+    borderRadius: 14,
+    borderWidth: StyleSheet.hairlineWidth,
+    overflow: 'hidden',
+  },
+  tableRow: { flexDirection: 'row', borderBottomWidth: StyleSheet.hairlineWidth },
+  tableCell: { minWidth: 108, maxWidth: 220, paddingHorizontal: 12, paddingVertical: 9 },
+  quote: {
+    borderLeftWidth: 3,
+    borderRadius: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+  },
+  list: { gap: 6 },
+  listRow: { flexDirection: 'row', alignItems: 'flex-start' },
+});

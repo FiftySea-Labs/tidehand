@@ -1,0 +1,519 @@
+import {
+  MAX_TOPICS_PER_DEVICE,
+  RemoteProtocolError,
+  type EffectiveAclView,
+  type RemoteMessage,
+  type RemoteTopic,
+} from '@tidehand/remote-protocol';
+import type { Data, Item, Run, Store } from '../../shared/host';
+import {
+  canAccessGroupSession,
+  canAccessSession,
+  createRemoteAclEnforcer,
+  filterAuthorizedGroupMembers,
+  getBotGrantMode,
+  getGroupGrantMode,
+  getFlowGrantMode,
+  isBotReadable,
+  isGroupReadable,
+  isOwnerPolicy,
+  OWNER_PRINCIPAL_ID,
+  resolveRunAccess,
+  type PrincipalAclPolicy,
+  type RemoteAclStore,
+} from './acl';
+import { REMOTE_DEVICES_TABLE, type RemoteDeviceRecord } from './devices';
+import { projectRemoteResult } from './projector';
+
+const DELTA_FLUSH_MS = 60;
+const DELTA_FLUSH_MS_RELAY = 100;
+const DELTA_FLUSH_CHARS = 2048;
+const SESSIONS_COALESCE_MS = 150;
+const FLOWS_COALESCE_MS = 250;
+
+export type RemoteEventSink = (message: Extract<RemoteMessage, { kind: 'topic.event' }>) => void;
+
+export interface RemoteEventBusOptions {
+  store?: Store;
+  aclStore?: RemoteAclStore;
+  getDevicePrincipal?: (deviceId: string) => string;
+}
+
+interface PendingDelta {
+  type: 'run.delta' | 'run.reasoning';
+  seq: number;
+  text: string;
+  timer?: ReturnType<typeof setTimeout>;
+}
+
+interface PendingCoalesce {
+  timer?: ReturnType<typeof setTimeout>;
+  ids: Set<string>;
+}
+
+interface DeviceSubscriptionState {
+  sink: RemoteEventSink;
+  transportMode?: 'lan' | 'overlay' | 'relay';
+  topics: Set<RemoteTopic>;
+  deltaBuffers: Map<string, PendingDelta>;
+  sessionCoalesce: Map<string, PendingCoalesce>;
+  flowsCoalesce?: { timer?: ReturnType<typeof setTimeout>; payload: Record<string, unknown> };
+  topicSeq: Map<string, number>;
+}
+
+/**
+ * Per-device topic subscription and incremental event delivery bus (M01 + M18).
+ * Enforces per-device Host ACL filtering on every outbound topic event and
+ * supports live ACL updates with immediate unauthorized-topic eviction.
+ */
+export function createRemoteEventBus(options?: RemoteEventBusOptions) {
+  const devices = new Map<string, DeviceSubscriptionState>();
+  const enforcer =
+    options?.store && options?.aclStore
+      ? createRemoteAclEnforcer({ store: options.store, aclStore: options.aclStore })
+      : undefined;
+
+  function resolvePolicyForDevice(deviceId: string): PrincipalAclPolicy | undefined {
+    if (!options?.aclStore) return undefined;
+    const principalId = options.getDevicePrincipal
+      ? options.getDevicePrincipal(deviceId)
+      : options.store?.get<RemoteDeviceRecord>(REMOTE_DEVICES_TABLE, deviceId)?.principalId || OWNER_PRINCIPAL_ID;
+    return options.aclStore.resolvePolicy(principalId);
+  }
+
+  function getOrCreate(
+    deviceId: string,
+    sink: RemoteEventSink,
+    transportMode?: 'lan' | 'overlay' | 'relay',
+  ): DeviceSubscriptionState {
+    const existing = devices.get(deviceId);
+    if (existing) {
+      existing.sink = sink;
+      if (transportMode) existing.transportMode = transportMode;
+      return existing;
+    }
+    const created: DeviceSubscriptionState = {
+      sink,
+      ...(transportMode ? { transportMode } : {}),
+      topics: new Set(),
+      deltaBuffers: new Map(),
+      sessionCoalesce: new Map(),
+      topicSeq: new Map(),
+    };
+    devices.set(deviceId, created);
+    return created;
+  }
+
+  function nextSyntheticSeq(state: DeviceSubscriptionState, topic: RemoteTopic): number {
+    const next = (state.topicSeq.get(topic) ?? 0) + 1;
+    state.topicSeq.set(topic, next);
+    return next;
+  }
+
+  function flushDelta(state: DeviceSubscriptionState, runId: string): void {
+    const key = `run:${runId}` as RemoteTopic;
+    const pending = state.deltaBuffers.get(key);
+    if (!pending) return;
+    if (pending.timer) clearTimeout(pending.timer);
+    state.deltaBuffers.delete(key);
+    if (!state.topics.has(key)) return;
+    state.sink({
+      kind: 'topic.event',
+      topic: key,
+      seq: pending.seq,
+      type: pending.type,
+      payload: { runId, text: pending.text },
+    });
+  }
+
+  function registerSink(
+    deviceId: string,
+    sink: RemoteEventSink,
+    transportMode?: 'lan' | 'overlay' | 'relay',
+  ): void {
+    getOrCreate(deviceId, sink, transportMode);
+  }
+
+  function subscribe(deviceId: string, sink: RemoteEventSink, topics: readonly RemoteTopic[]): RemoteTopic[] {
+    const state = getOrCreate(deviceId, sink);
+    const nextSize = new Set([...state.topics, ...topics]).size;
+    if (nextSize > MAX_TOPICS_PER_DEVICE) {
+      throw new RemoteProtocolError('SUBSCRIPTION_LIMIT_EXCEEDED', { max: MAX_TOPICS_PER_DEVICE });
+    }
+    for (const topic of topics) state.topics.add(topic);
+    return [...state.topics];
+  }
+
+  /**
+   * Best-effort host-side implicit subscription (e.g. auto-subscribing `run:<runId>`
+   * after `conversations.send`). Never throws if the device is already at its cap.
+   */
+  function subscribeIfRoom(deviceId: string, topics: readonly RemoteTopic[]): RemoteTopic[] {
+    const state = devices.get(deviceId);
+    if (!state) return [];
+    for (const topic of topics) {
+      if (state.topics.has(topic)) continue;
+      if (state.topics.size >= MAX_TOPICS_PER_DEVICE) break;
+      state.topics.add(topic);
+    }
+    return [...state.topics];
+  }
+
+  function unsubscribe(deviceId: string, topics: readonly RemoteTopic[]): RemoteTopic[] {
+    const state = devices.get(deviceId);
+    if (!state) return [];
+    for (const topic of topics) {
+      state.topics.delete(topic);
+      const pendingDelta = state.deltaBuffers.get(topic);
+      if (pendingDelta?.timer) clearTimeout(pendingDelta.timer);
+      state.deltaBuffers.delete(topic);
+      const pendingSess = state.sessionCoalesce.get(topic);
+      if (pendingSess?.timer) clearTimeout(pendingSess.timer);
+      state.sessionCoalesce.delete(topic);
+    }
+    return [...state.topics];
+  }
+
+  /**
+   * Immediately evicts any active subscriptions that the device's updated ACL
+   * no longer authorizes, clearing pending delta/coalesce buffers (`AC-M18-5`).
+   */
+  function evictUnauthorizedTopics(deviceId: string, isAllowed: (topic: RemoteTopic) => boolean): RemoteTopic[] {
+    const state = devices.get(deviceId);
+    if (!state) return [];
+    const revoked: RemoteTopic[] = [];
+    for (const topic of [...state.topics]) {
+      if (!isAllowed(topic)) {
+        revoked.push(topic);
+      }
+    }
+    if (revoked.length > 0) {
+      unsubscribe(deviceId, revoked);
+    }
+    return revoked;
+  }
+
+  function emitAclUpdated(deviceId: string, effectiveAcl: EffectiveAclView): boolean {
+    const state = devices.get(deviceId);
+    if (!state) return false;
+    state.sink({
+      kind: 'topic.event',
+      topic: 'host:status',
+      seq: nextSyntheticSeq(state, 'host:status'),
+      type: 'acl.updated',
+      payload: { effectiveAcl: effectiveAcl as unknown as Record<string, unknown> },
+    });
+    return true;
+  }
+
+  function connectedDeviceIds(): string[] {
+    return [...devices.keys()];
+  }
+
+  function disconnectDevice(deviceId: string): void {
+    const state = devices.get(deviceId);
+    if (!state) return;
+    for (const pending of state.deltaBuffers.values()) {
+      if (pending.timer) clearTimeout(pending.timer);
+    }
+    for (const pending of state.sessionCoalesce.values()) {
+      if (pending.timer) clearTimeout(pending.timer);
+    }
+    if (state.flowsCoalesce?.timer) clearTimeout(state.flowsCoalesce.timer);
+    devices.delete(deviceId);
+  }
+
+  function emitRunEvent(runId: string, seq: number, rawType: string, payload: Record<string, unknown>): void {
+    const topic = `run:${runId}` as RemoteTopic;
+    const isTextDelta = rawType === 'delta' || rawType === 'reasoning_delta';
+    const mappedType: string =
+      rawType === 'delta'
+        ? 'run.delta'
+        : rawType === 'reasoning_delta'
+          ? 'run.reasoning'
+          : rawType === 'step'
+            ? 'run.step'
+            : rawType === 'dag_steps'
+              ? 'run.dagSteps'
+              : rawType === 'ui_block'
+                ? 'run.uiBlock'
+                : rawType === 'settled'
+                  ? 'run.settled'
+                  : 'run.status';
+
+    const sanitizedPayload = projectRemoteResult('runs.events', payload) as Record<string, unknown>;
+    const runRecord = options?.store ? options.store.get<Run>('runs', runId) : undefined;
+
+    for (const [deviceId, state] of devices.entries()) {
+      if (!state.topics.has(topic)) continue;
+      if (options?.store && runRecord) {
+        const policy = resolvePolicyForDevice(deviceId);
+        if (policy && !resolveRunAccess(options.store, policy, runRecord).readable) {
+          continue;
+        }
+      }
+      if (isTextDelta && typeof sanitizedPayload.text === 'string') {
+        const deltaType = mappedType as 'run.delta' | 'run.reasoning';
+        const existing = state.deltaBuffers.get(topic);
+        if (existing && existing.type !== deltaType) {
+          flushDelta(state, runId);
+        }
+        const current = state.deltaBuffers.get(topic);
+        if (current) {
+          current.seq = seq;
+          current.text += sanitizedPayload.text;
+          if (current.text.length >= DELTA_FLUSH_CHARS) {
+            flushDelta(state, runId);
+          }
+        } else {
+          const entry: PendingDelta = { type: deltaType, seq, text: sanitizedPayload.text };
+          state.deltaBuffers.set(topic, entry);
+          if (entry.text.length >= DELTA_FLUSH_CHARS) {
+            flushDelta(state, runId);
+          } else {
+            const flushDelayMs = state.transportMode === 'relay' ? DELTA_FLUSH_MS_RELAY : DELTA_FLUSH_MS;
+            entry.timer = setTimeout(() => flushDelta(state, runId), flushDelayMs);
+            entry.timer.unref?.();
+          }
+        }
+        continue;
+      }
+
+      // Flush any buffered deltas before emitting status/step/settled events to preserve order.
+      flushDelta(state, runId);
+      state.sink({
+        kind: 'topic.event',
+        topic,
+        seq,
+        type: mappedType,
+        payload: { runId, rawType, ...sanitizedPayload },
+      });
+    }
+  }
+
+  function emitAttention(type: 'attention.created' | 'attention.settled', record: Record<string, unknown>): void {
+    for (const [deviceId, state] of devices.entries()) {
+      if (!state.topics.has('attention:inbox')) continue;
+      let outbound = record;
+      if (enforcer) {
+        const policy = resolvePolicyForDevice(deviceId);
+        if (policy) {
+          const decorated = enforcer.decorateAttentionForPolicy(policy, record);
+          if (!decorated) continue;
+          outbound = decorated;
+        }
+      }
+      const sanitized = projectRemoteResult('attention.list', outbound) as Record<string, unknown>;
+      state.sink({
+        kind: 'topic.event',
+        topic: 'attention:inbox',
+        seq: nextSyntheticSeq(state, 'attention:inbox'),
+        type,
+        payload: sanitized,
+      });
+    }
+  }
+
+  function emitBotSessionsChanged(botId: string, sessionId?: string): void {
+    const topic = `bot:${botId}:sessions` as RemoteTopic;
+    const session =
+      sessionId && options?.store
+        ? options.store.get<Item & { ownerPrincipalId?: string; visibility?: 'private' | 'shared' }>('bot_sessions', sessionId)
+        : undefined;
+
+    for (const [deviceId, state] of devices.entries()) {
+      if (!state.topics.has(topic)) continue;
+      const policy = resolvePolicyForDevice(deviceId);
+      if (policy && !isOwnerPolicy(policy)) {
+        const botMode = getBotGrantMode(policy, botId);
+        if (!isBotReadable(botMode)) continue;
+        if (session && !canAccessSession(policy, botMode, session)) continue;
+      }
+      let bucket = state.sessionCoalesce.get(topic);
+      if (!bucket) {
+        bucket = { ids: new Set() };
+        state.sessionCoalesce.set(topic, bucket);
+      }
+      if (sessionId) bucket.ids.add(sessionId);
+      if (!bucket.timer) {
+        bucket.timer = setTimeout(() => {
+          const current = state.sessionCoalesce.get(topic);
+          state.sessionCoalesce.delete(topic);
+          if (!current || !state.topics.has(topic)) return;
+          state.sink({
+            kind: 'topic.event',
+            topic,
+            seq: nextSyntheticSeq(state, topic),
+            type: 'sessions.changed',
+            payload: { botId, sessionIds: [...current.ids] },
+          });
+        }, SESSIONS_COALESCE_MS);
+        bucket.timer.unref?.();
+      }
+    }
+  }
+
+  function emitGroupSessionsChanged(groupChatId: string, groupSessionId?: string): void {
+    const topic = `group:${groupChatId}:sessions` as RemoteTopic;
+    const groupChat = options?.store?.get<Item & { memberBotIds?: string[] }>('group_chats', groupChatId);
+    const session =
+      groupSessionId && options?.store
+        ? options.store.get<Item & { ownerPrincipalId?: string; visibility?: 'private' | 'shared' }>('group_sessions', groupSessionId)
+        : undefined;
+
+    for (const [deviceId, state] of devices.entries()) {
+      if (!state.topics.has(topic)) continue;
+      const policy = resolvePolicyForDevice(deviceId);
+      if (policy && !isOwnerPolicy(policy)) {
+        const groupMode = getGroupGrantMode(policy, groupChatId);
+        if (!isGroupReadable(groupMode)) continue;
+        if (groupChat && filterAuthorizedGroupMembers(policy, groupChat.memberBotIds ?? [], false).length === 0) continue;
+        if (session && !canAccessGroupSession(policy, groupMode, session)) continue;
+      }
+      let bucket = state.sessionCoalesce.get(topic);
+      if (!bucket) {
+        bucket = { ids: new Set() };
+        state.sessionCoalesce.set(topic, bucket);
+      }
+      if (groupSessionId) bucket.ids.add(groupSessionId);
+      if (!bucket.timer) {
+        bucket.timer = setTimeout(() => {
+          const current = state.sessionCoalesce.get(topic);
+          state.sessionCoalesce.delete(topic);
+          if (!current || !state.topics.has(topic)) return;
+          state.sink({
+            kind: 'topic.event',
+            topic,
+            seq: nextSyntheticSeq(state, topic),
+            type: 'group.sessions.changed',
+            payload: { groupChatId, sessionIds: [...current.ids] },
+          });
+        }, SESSIONS_COALESCE_MS);
+        bucket.timer.unref?.();
+      }
+    }
+  }
+
+  let sidebarChangedTimer: ReturnType<typeof setTimeout> | undefined;
+
+  function emitSidebarChanged(): void {
+    if (sidebarChangedTimer) return;
+    sidebarChangedTimer = setTimeout(() => {
+      sidebarChangedTimer = undefined;
+      const ts = Date.now();
+      for (const [, state] of devices.entries()) {
+        if (!state.topics.has('host:status')) continue;
+        state.sink({
+          kind: 'topic.event',
+          topic: 'host:status',
+          seq: nextSyntheticSeq(state, 'host:status'),
+          type: 'sidebar.changed',
+          payload: { ts },
+        });
+      }
+    }, 180);
+    sidebarChangedTimer.unref?.();
+  }
+
+  function emitFlowsOverview(type: 'flow.run.changed' | 'schedule.changed', payload: Record<string, unknown>): void {
+    const sanitized = projectRemoteResult('flows.list', payload) as Record<string, unknown>;
+    const flowId = typeof payload.flowId === 'string' ? payload.flowId : undefined;
+    const scheduleId = typeof payload.scheduleId === 'string' ? payload.scheduleId : undefined;
+    const scheduleRule =
+      scheduleId && options?.store ? options.store.get<Item & Data>('schedules', scheduleId) : undefined;
+
+    for (const [deviceId, state] of devices.entries()) {
+      if (!state.topics.has('flows:overview')) continue;
+      const policy = resolvePolicyForDevice(deviceId);
+      if (policy && !isOwnerPolicy(policy)) {
+        if (flowId && getFlowGrantMode(policy, flowId) === 'none') continue;
+        if (scheduleRule) {
+          const mode = scheduleRule.mode;
+          const targetId = typeof scheduleRule.targetId === 'string' ? scheduleRule.targetId : '';
+          if (mode === 'flow' && getFlowGrantMode(policy, targetId) === 'none') continue;
+          if (mode === 'bot' && !isBotReadable(getBotGrantMode(policy, targetId))) continue;
+        }
+      }
+      if (!state.flowsCoalesce) {
+        state.flowsCoalesce = { payload: { type, ...sanitized } };
+        state.flowsCoalesce.timer = setTimeout(() => {
+          const current = state.flowsCoalesce;
+          state.flowsCoalesce = undefined;
+          if (!current || !state.topics.has('flows:overview')) return;
+          state.sink({
+            kind: 'topic.event',
+            topic: 'flows:overview',
+            seq: nextSyntheticSeq(state, 'flows:overview'),
+            type: String(current.payload.type ?? 'flow.run.changed'),
+            payload: current.payload,
+          });
+        }, FLOWS_COALESCE_MS);
+        state.flowsCoalesce.timer.unref?.();
+      } else {
+        state.flowsCoalesce.payload = { type, ...sanitized };
+      }
+    }
+  }
+
+  function emitHostStatus(payload: Record<string, unknown>): void {
+    for (const [deviceId, state] of devices.entries()) {
+      if (!state.topics.has('host:status')) continue;
+      let outbound = payload;
+      if (enforcer) {
+        const policy = resolvePolicyForDevice(deviceId);
+        if (policy && !isOwnerPolicy(policy)) {
+          outbound = enforcer.buildScopedHostSummary(policy);
+        }
+      }
+      const sanitized = projectRemoteResult('remote.hostSummary', outbound) as Record<string, unknown>;
+      state.sink({
+        kind: 'topic.event',
+        topic: 'host:status',
+        seq: nextSyntheticSeq(state, 'host:status'),
+        type: 'host.state',
+        payload: sanitized,
+      });
+    }
+  }
+
+  function close(): void {
+    if (sidebarChangedTimer) {
+      clearTimeout(sidebarChangedTimer);
+      sidebarChangedTimer = undefined;
+    }
+    for (const deviceId of [...devices.keys()]) {
+      disconnectDevice(deviceId);
+    }
+  }
+
+  function subscriberCount(topic?: RemoteTopic): number {
+    if (!topic) return devices.size;
+    let count = 0;
+    for (const state of devices.values()) {
+      if (state.topics.has(topic)) count++;
+    }
+    return count;
+  }
+
+  return {
+    registerSink,
+    subscribe,
+    subscribeIfRoom,
+    unsubscribe,
+    evictUnauthorizedTopics,
+    emitAclUpdated,
+    connectedDeviceIds,
+    disconnectDevice,
+    emitRunEvent,
+    emitAttention,
+    emitBotSessionsChanged,
+    emitGroupSessionsChanged,
+    emitSidebarChanged,
+    emitFlowsOverview,
+    emitHostStatus,
+    subscriberCount,
+    close,
+  };
+}
+
+export type RemoteEventBus = ReturnType<typeof createRemoteEventBus>;

@@ -1,0 +1,133 @@
+/**
+ * Core protocol constants, topic definitions, and error codes shared across
+ * the Mac desktop host, zero-knowledge relay, and Expo React Native mobile app.
+ */
+
+export const REMOTE_PROTOCOL_VERSION = 1;
+
+/** Maximum serialized frame size accepted on the remote wire (1 MiB). */
+export const MAX_FRAME_BYTES = 1024 * 1024;
+
+/** Hard WebSocket frame limit leaving headroom for protocol-level rejection. */
+export const WS_MAX_PAYLOAD_BYTES = 2 * 1024 * 1024;
+
+/** Standard chunk size for encrypted bulk attachment/artifact transfers (256 KiB). */
+export const CHUNK_BYTES = 256 * 1024;
+
+/** Maximum number of active topic subscriptions allowed per connected device. */
+export const MAX_TOPICS_PER_DEVICE = 32;
+
+/** Maximum JSON nesting depth for incoming remote RPC inputs. */
+export const MAX_PAYLOAD_DEPTH = 16;
+
+/** Maximum JSON AST node count for incoming remote RPC inputs. */
+export const MAX_PAYLOAD_NODES = 15_000;
+
+/** Maximum aggregate string character length for incoming remote RPC inputs. */
+export const MAX_PAYLOAD_STRING_CHARS = 800_000;
+
+/** Priority lanes preventing bulk file chunks from blocking interactive traffic. */
+export type RemoteLane = 'control' | 'bulk';
+
+export type RemoteTopic =
+  | 'host:status'
+  | 'attention:inbox'
+  | 'flows:overview'
+  | `bot:${string}:sessions`
+  | `group:${string}:sessions`
+  | `run:${string}`;
+
+const ENTITY_ID_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/;
+
+export function isValidRemoteTopic(value: unknown): value is RemoteTopic {
+  if (typeof value !== 'string') return false;
+  if (value === 'host:status' || value === 'attention:inbox' || value === 'flows:overview') {
+    return true;
+  }
+  const botMatch = /^bot:([^:]+):sessions$/.exec(value);
+  if (botMatch) return ENTITY_ID_PATTERN.test(botMatch[1]!);
+  const groupMatch = /^group:([^:]+):sessions$/.exec(value);
+  if (groupMatch) return ENTITY_ID_PATTERN.test(groupMatch[1]!);
+  const runMatch = /^run:(.+)$/.exec(value);
+  if (runMatch) return ENTITY_ID_PATTERN.test(runMatch[1]!);
+  return false;
+}
+
+export type PrincipalRolePreset = 'owner' | 'family' | 'viewer' | 'custom';
+export type BotGrantMode = 'none' | 'read_only' | 'chat_isolated' | 'chat_shared' | 'dedicated';
+export type GroupGrantMode = 'none' | 'read_only' | 'chat_isolated' | 'chat_shared';
+export type FlowGrantMode = 'none' | 'view_results' | 'run';
+export type ApprovalAuthority = 'owner_full' | 'delegate_to_owner' | 'low_risk_self_only' | 'none';
+
+/**
+ * Client-facing projection of the authenticated device's effective Host ACL (M18 §3.1).
+ * Never contains unauthorized BOT/Flow/Group IDs; host main process remains the sole enforcer.
+ */
+export interface EffectiveAclView {
+  principalId: string;
+  displayName: string;
+  preset: PrincipalRolePreset;
+  aclVersion: number;
+  isOwner: boolean;
+  /** Authorized BOT modes visible to this principal (never leaks unauthorized botIds). */
+  botModes: Record<string, Exclude<BotGrantMode, 'none'>>;
+  /** Authorized Group Chat modes visible to this principal (never leaks unauthorized groupChatIds). */
+  groupModes?: Record<string, Exclude<GroupGrantMode, 'none'>>;
+  /** Authorized Flow modes visible to this principal. */
+  flowModes: Record<string, Exclude<FlowGrantMode, 'none'>>;
+  capabilities: {
+    canApproveTools: 'full' | 'low_risk_only' | 'delegate_to_owner' | 'none';
+    workspaceBrowseAndDiff: boolean;
+    workspaceApplyUndo: boolean;
+    artifactDownload: boolean;
+    attachmentUpload: boolean;
+    canSelectBotModel: boolean;
+    canToggleSchedules: boolean;
+    canCreateDedicatedBot?: boolean;
+    remainingDedicatedBotSlots?: number;
+    canManageBots?: boolean;
+    canManageFlows?: boolean;
+    canManageGroups?: boolean;
+    canManageSchedules?: boolean;
+    memoryAccess?: 'full' | 'dedicated_only' | 'none';
+  };
+}
+
+export type RemoteErrorCode =
+  | 'PROTOCOL_VERSION_MISMATCH'
+  | 'CLIENT_UPGRADE_REQUIRED'
+  | 'HOST_UPGRADE_REQUIRED'
+  | 'REMOTE_DISABLED'
+  | 'REMOTE_ACTION_NOT_ALLOWED'
+  | 'REMOTE_PRIVILEGE_REQUIRED'
+  | 'APPROVAL_OWNER_REQUIRED'
+  | 'QUOTA_EXCEEDED'
+  | 'ACL_FORBIDDEN'
+  | 'PAYLOAD_TOO_LARGE'
+  | 'INVALID_INPUT'
+  | 'INVALID_MESSAGE'
+  | 'SUBSCRIPTION_LIMIT_EXCEEDED'
+  | 'DEVICE_REVOKED'
+  | 'DEVICE_DISABLED'
+  | 'CLOCK_SKEW'
+  | 'E2EE_HANDSHAKE_FAILED'
+  | 'E2EE_DECRYPT_FAILED'
+  | 'E2EE_REPLAY_DETECTED'
+  | 'E2EE_KEY_ROTATION_REQUIRED'
+  | 'PAIR_CODE_INVALID'
+  | 'PAIR_PROOF_MISMATCH'
+  | 'PAIR_HOST_MISMATCH'
+  | 'PAIR_REJECTED'
+  | 'PAIR_EXPIRED'
+  | 'RATE_LIMITED'
+  | 'APPLICATION_ERROR';
+
+export class RemoteProtocolError extends Error {
+  constructor(
+    public readonly code: RemoteErrorCode | string,
+    public readonly details?: Record<string, unknown>,
+  ) {
+    super(code);
+    this.name = 'RemoteProtocolError';
+  }
+}

@@ -1,0 +1,198 @@
+import { readFileSync, realpathSync, statSync } from 'node:fs';
+import { basename, isAbsolute, relative, resolve } from 'node:path';
+import { z } from 'zod';
+import {
+  HostError,
+  type AttachmentMeta,
+  type Data,
+  type Execution,
+  type Item,
+  type Run,
+  type Store,
+} from '../../shared/host';
+import type { PrincipalAclPolicy } from '../remote/acl';
+import { MAX_ATTACHMENT_BYTES } from './attachments';
+import { within } from './skills';
+import { defineBuiltinTool, parseToolArguments, type BuiltinToolSpec } from './tool-registry';
+import { isSensitiveWorkspacePath } from './turn-changes';
+import {
+  resolveAuthorizedReadRoots,
+  resolveExecutorWorkspace,
+  type ReadGrantRow,
+} from './workspace-tools';
+
+export const RUN_ATTACHMENTS_STAGE_TABLE = 'run_attachments_stage';
+const MAX_STAGED_DELIVERABLES_PER_RUN = 10;
+
+export const attachFileSchema = z.strictObject({
+  path: z.string().trim().min(1).max(4096).describe('Workspace-relative or authorized absolute path of the file to deliver to the user.'),
+  name: z.string().trim().min(1).max(180).optional().describe('Optional friendly display filename.'),
+  caption: z.string().trim().max(240).optional().describe('Optional brief note describing the deliverable.'),
+});
+
+export const ATTACH_FILE_SPEC: BuiltinToolSpec = defineBuiltinTool({
+  name: 'attach_file',
+  domain: 'presentation',
+  description: 'Attach a generated report, CSV, PDF, image, or workspace file to this Bot reply or Flow result so the user can preview and download it.',
+  guidance: 'Use attach_file after generating a file in the workspace (reports, CSV, PDF, charts, exports) so it appears as a downloadable attachment card on desktop and mobile. Never attach credentials or sensitive files.',
+  searchAlias: 'attach file deliver report csv pdf image download export artifact',
+  schema: attachFileSchema,
+  annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  approvalTier: 'L0_auto',
+  exposure: 'deferred',
+});
+
+export interface RunAttachmentsStageRecord extends Item {
+  runId: string;
+  attachments: AttachmentMeta[];
+}
+
+/**
+ * Appends a staged attachment onto the active run's deliverable queue so
+ * `bots.settle` and `flows.settle` automatically attach it to the assistant
+ * message or Flow result record.
+ */
+export function recordRunDeliverableAttachment(
+  store: Store,
+  runId: string,
+  meta: AttachmentMeta,
+): void {
+  const existing = store.get<RunAttachmentsStageRecord>(RUN_ATTACHMENTS_STAGE_TABLE, runId);
+  const current = existing?.attachments ?? [];
+  if (current.some(item => item.id === meta.id)) return;
+  if (current.length >= MAX_STAGED_DELIVERABLES_PER_RUN) return;
+  store.put<RunAttachmentsStageRecord>(RUN_ATTACHMENTS_STAGE_TABLE, {
+    id: runId,
+    runId,
+    attachments: [...current, meta],
+  });
+}
+
+/**
+ * Consumes and returns staged deliverable attachments for a settling run.
+ */
+export function consumeRunDeliverableAttachments(
+  store: Store,
+  runId: string,
+): AttachmentMeta[] {
+  const existing = store.get<RunAttachmentsStageRecord>(RUN_ATTACHMENTS_STAGE_TABLE, runId);
+  if (!existing) return [];
+  store.remove(RUN_ATTACHMENTS_STAGE_TABLE, runId);
+  return Array.isArray(existing.attachments) ? existing.attachments : [];
+}
+
+/**
+ * Resolves and validates a file path against the executor's authorized read roots,
+ * blocking path traversal, symlinks outside scope, and sensitive credential files.
+ * Shared by `attach_file` and `browser_upload`.
+ */
+export function resolveAuthorizedFileForExport(
+  store: Store,
+  execution: Execution,
+  activeGrants: readonly ReadGrantRow[],
+  requestedPath: string,
+  principalPolicy?: PrincipalAclPolicy,
+  dataRoot?: string,
+): { realPath: string; relPath: string; bytes: number } {
+  const runOutputDir = typeof execution.prepared.metadata?.runOutputDir === 'string'
+    ? execution.prepared.metadata.runOutputDir
+    : undefined;
+  const ws = resolveExecutorWorkspace(store, execution.run, principalPolicy, dataRoot, runOutputDir);
+  const runDirs = Array.isArray(execution.prepared.metadata?.runDirectoryPaths)
+    ? execution.prepared.metadata.runDirectoryPaths as string[]
+    : [];
+  const roots = resolveAuthorizedReadRoots(execution.run, ws, activeGrants, runDirs);
+
+  let candidate: string;
+  if (isAbsolute(requestedPath)) {
+    candidate = resolve(requestedPath);
+  } else {
+    if (!ws.workspacePath) throw new HostError('RESOURCE_OUT_OF_SCOPE');
+    let realWs: string;
+    try {
+      realWs = realpathSync(ws.workspacePath);
+    } catch {
+      throw new HostError('RESOURCE_OUT_OF_SCOPE');
+    }
+    candidate = resolve(realWs, requestedPath);
+    if (!within(realWs, candidate)) throw new HostError('RESOURCE_OUT_OF_SCOPE');
+  }
+
+  let realPath: string;
+  try {
+    realPath = realpathSync(candidate);
+  } catch {
+    throw new HostError('RESOURCE_UNREADABLE');
+  }
+
+  const matchedRoot = roots.find(entry => within(entry.root, realPath));
+  if (!matchedRoot) {
+    if (!isAbsolute(requestedPath)) throw new HostError('RESOURCE_OUT_OF_SCOPE');
+    throw new HostError('TOOL_PERMISSION_REQUIRED');
+  }
+
+  const relPath = relative(matchedRoot.root, realPath).replace(/\\/g, '/');
+  if (!relPath || relPath.startsWith('..') || isSensitiveWorkspacePath(relPath)) {
+    throw new HostError('SENSITIVE_PATH_BLOCKED');
+  }
+
+  let info;
+  try {
+    info = statSync(realPath);
+  } catch {
+    throw new HostError('RESOURCE_UNREADABLE');
+  }
+  if (!info.isFile()) throw new HostError('RESOURCE_UNREADABLE');
+  if (info.size === 0) throw new HostError('ATTACHMENT_EMPTY');
+  if (info.size > MAX_ATTACHMENT_BYTES) {
+    throw new HostError('ATTACHMENT_TOO_LARGE', { maxBytes: MAX_ATTACHMENT_BYTES });
+  }
+
+  return { realPath, relPath, bytes: info.size };
+}
+
+export function executeAttachFile(deps: {
+  store: Store;
+  execution: Execution;
+  activeGrants: readonly ReadGrantRow[];
+  rawInput: Data;
+  principalPolicy?: PrincipalAclPolicy;
+  dataRoot?: string;
+  stageRunAttachment?: (run: Run, params: { name: string; mimeType?: string; bytes: Buffer }) => AttachmentMeta;
+}): Data {
+  const { store, execution, activeGrants, rawInput, principalPolicy, dataRoot, stageRunAttachment } = deps;
+  if (!stageRunAttachment) {
+    throw new HostError('TOOL_NOT_AVAILABLE', { toolName: ATTACH_FILE_SPEC.name });
+  }
+  const input = parseToolArguments(ATTACH_FILE_SPEC.name, attachFileSchema, rawInput, ATTACH_FILE_SPEC.inputSchema);
+  const existingCount = store.get<RunAttachmentsStageRecord>(RUN_ATTACHMENTS_STAGE_TABLE, execution.run.id)?.attachments.length ?? 0;
+  if (existingCount >= MAX_STAGED_DELIVERABLES_PER_RUN) {
+    throw new HostError('TOO_MANY_ATTACHMENTS', { max: MAX_STAGED_DELIVERABLES_PER_RUN });
+  }
+
+  const { realPath } = resolveAuthorizedFileForExport(
+    store,
+    execution,
+    activeGrants,
+    input.path,
+    principalPolicy,
+    dataRoot,
+  );
+  const bytes = readFileSync(realPath);
+  const displayName = input.name?.trim() || basename(realPath);
+  const meta = stageRunAttachment(execution.run, {
+    name: displayName,
+    bytes,
+  });
+  recordRunDeliverableAttachment(store, execution.run.id, meta);
+
+  return {
+    attached: true,
+    attachmentId: meta.id,
+    name: meta.name,
+    kind: meta.kind,
+    mimeType: meta.mimeType,
+    bytes: meta.bytes,
+    ...(input.caption ? { caption: input.caption } : {}),
+  };
+}

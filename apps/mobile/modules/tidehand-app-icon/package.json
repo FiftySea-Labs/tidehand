@@ -1,0 +1,6 @@
+{
+  "name": "tidehand-app-icon",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Cross-platform native alternate App Icon switcher (iOS UIApplication.setAlternateIconName & Android activity-alias) for TideHand Mobile."
+}

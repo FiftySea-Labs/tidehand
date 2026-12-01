@@ -1,0 +1,12 @@
+# TideHand Self-Hosted Relay — Automatic Let's Encrypt HTTPS/WSS via Caddy (M03)
+# Set RELAY_DOMAIN in your shell or `.env` (e.g. `RELAY_DOMAIN=relay.example.com`).
+
+{$RELAY_DOMAIN} {
+  encode zstd gzip
+
+  reverse_proxy tidehand-relay:8443 {
+    header_up Host {upstream_hostport}
+    header_up X-Real-IP {remote_host}
+    header_up X-Forwarded-Proto {scheme}
+  }
+}

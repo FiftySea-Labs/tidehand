@@ -1,0 +1,6 @@
+{
+  "name": "tidehand-android-installer",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Android non-GMS foreground keepalive service and verified in-app APK installer for TideHand."
+}

@@ -1,0 +1,149 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "tidehand-relay-cf",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-06-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "observability": {
+    "enabled": true,
+    "head_sampling_rate": 0.1,
+    "logs": {
+      "enabled": true,
+      "invocation_logs": false
+    },
+    "traces": {
+      "enabled": true,
+      "head_sampling_rate": 0.05
+    }
+  },
+  "routes": [
+    {
+      "pattern": "relay.tidehand.app",
+      "custom_domain": true
+    }
+  ],
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "RELAY_HUB",
+        "class_name": "RelayHostHub"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["RelayHostHub"]
+    }
+  ],
+  "ratelimits": [
+    {
+      "name": "RL_REGISTER",
+      "namespace_id": "2026112801",
+      "simple": { "limit": 10, "period": 60 }
+    },
+    {
+      "name": "RL_PAIR_SUBMIT",
+      "namespace_id": "2026112802",
+      "simple": { "limit": 10, "period": 60 }
+    },
+    {
+      "name": "RL_WS_CONNECT",
+      "namespace_id": "2026112803",
+      "simple": { "limit": 30, "period": 60 }
+    },
+    {
+      "name": "RL_PUSH_DISPATCH",
+      "namespace_id": "2026112804",
+      "simple": { "limit": 60, "period": 60 }
+    },
+    {
+      "name": "RL_PAIR_POLL",
+      "namespace_id": "2026112805",
+      "simple": { "limit": 60, "period": 60 }
+    },
+    {
+      "name": "RL_HOST_CONTROL",
+      "namespace_id": "2026112806",
+      "simple": { "limit": 60, "period": 60 }
+    }
+  ],
+  "vars": {
+    "RELAY_ENV": "production",
+    "MAX_CONNECTIONS_PER_HOST": "10",
+    "REQUIRE_REGISTER_SIGNATURE": "true",
+    "RELAY_MAINTENANCE_MODE": "false"
+  },
+  "services": [
+    {
+      "binding": "PUSH_GATEWAY",
+      "service": "tidehand-push-cf"
+    }
+  ],
+  "env": {
+    "staging": {
+      "name": "tidehand-relay-cf-staging",
+      "workers_dev": false,
+      "preview_urls": false,
+      "routes": [
+        {
+          "pattern": "relay-staging.tidehand.app",
+          "custom_domain": true
+        }
+      ],
+      "durable_objects": {
+        "bindings": [
+          {
+            "name": "RELAY_HUB",
+            "class_name": "RelayHostHub"
+          }
+        ]
+      },
+      "services": [
+        {
+          "binding": "PUSH_GATEWAY",
+          "service": "tidehand-push-cf-staging"
+        }
+      ],
+      "ratelimits": [
+        {
+          "name": "RL_REGISTER",
+          "namespace_id": "2026112811",
+          "simple": { "limit": 60, "period": 60 }
+        },
+        {
+          "name": "RL_PAIR_SUBMIT",
+          "namespace_id": "2026112812",
+          "simple": { "limit": 30, "period": 60 }
+        },
+        {
+          "name": "RL_WS_CONNECT",
+          "namespace_id": "2026112813",
+          "simple": { "limit": 120, "period": 60 }
+        },
+        {
+          "name": "RL_PUSH_DISPATCH",
+          "namespace_id": "2026112814",
+          "simple": { "limit": 120, "period": 60 }
+        },
+        {
+          "name": "RL_PAIR_POLL",
+          "namespace_id": "2026112815",
+          "simple": { "limit": 180, "period": 60 }
+        },
+        {
+          "name": "RL_HOST_CONTROL",
+          "namespace_id": "2026112816",
+          "simple": { "limit": 180, "period": 60 }
+        }
+      ],
+      "vars": {
+        "RELAY_ENV": "staging",
+        "MAX_CONNECTIONS_PER_HOST": "10",
+        "REQUIRE_REGISTER_SIGNATURE": "false",
+        "RELAY_MAINTENANCE_MODE": "false"
+      }
+    }
+  }
+}

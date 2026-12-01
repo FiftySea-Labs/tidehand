@@ -1,0 +1,1311 @@
+/**
+ * Built-in product settings control-plane tools (`domain: 'settings'`, deferred exposure).
+ *
+ * Design principles:
+ * - Single source of truth: delegates every mutation to the exact same host services
+ *   used by the Settings UI (`appearance`, `desktop/settings`, `bots`), never raw file edits.
+ * - Defense-in-depth: enforces owner-only provenance (`assertOwnerSettingsWrite`),
+ *   unreviewed non-owner memory taint blocking, secret-field rejection, one-way permission
+ *   tightening, per-run write budget (`SETTINGS_WRITE_BUDGET = 10`), and persistent SQLite Undo.
+ * - Zero Eager token bloat: all 4 tools use `exposure: 'deferred'` via `tool_search`/`tool_call`.
+ */
+
+import { z } from 'zod';
+import {
+  ACCENT_PRESET_IDS,
+  APP_ICON_IDS,
+  APPEARANCE_MODES,
+  BUILTIN_THEME_PRESET_IDS,
+  CHAT_STYLE_PRESETS,
+  CHAT_WIDTH_PRESETS,
+  CONTRAST_MODES,
+  DEFAULT_APPEARANCE_PREFERENCE,
+  DENSITY_PRESETS,
+  FONT_SIZE_PRESETS,
+  MOTION_MODES,
+  type AppearancePreference,
+  type AppearanceSnapshot,
+} from '../../shared/appearance';
+import type { BrowserSettingsState } from '../../shared/browser';
+import {
+  HostError,
+  type ControlActionKind,
+  type ControlActionRecord,
+  type Data,
+  type Execution,
+  type ExecutorPermissionPolicy,
+  type Item,
+  type ModelSelection,
+  type Run,
+  type Store,
+} from '../../shared/host';
+import {
+  ALLOWED_SHORTCUT_IDS,
+  DEFAULT_DESKTOP_BEHAVIOR,
+  DEFAULT_DESKTOP_NOTIFICATIONS,
+  findSettingsPlace,
+  isSettingsPlaceId,
+  searchSettingsPlaces,
+  SETTINGS_PLACE_IDS,
+  type DesktopBehavior,
+  type DesktopLanguage,
+  type DesktopNotificationPreferences,
+  type SettingsPlaceId,
+  type ShortcutOverrides,
+} from '../../shared/settings-places';
+import type { Bots } from './bots';
+import {
+  buildMcpDiscovery,
+  buildSkillsDiscovery,
+  executeMcpSettingsUpdate,
+  executeSkillSettingsUpdate,
+  type CapabilityControlDeps,
+} from './capability-settings-tools';
+import { defineBuiltinTool, parseToolArguments, type BuiltinToolSpec } from './tool-registry';
+
+export const SETTINGS_WRITE_BUDGET = 10;
+
+export type SettingsEffectiveTiming = 'immediate' | 'next_turn' | 'when_idle' | 'restart_required';
+
+export type DiscoverSection =
+  | 'appearance'
+  | 'language'
+  | 'notifications'
+  | 'shortcuts'
+  | 'desktop_behavior'
+  | 'bot'
+  | 'models'
+  | 'mcp'
+  | 'skills'
+  | 'browser'
+  | 'places';
+
+export type WritableSettingsSection =
+  | 'appearance'
+  | 'language'
+  | 'notifications'
+  | 'shortcuts'
+  | 'desktop_behavior'
+  | 'bot'
+  | 'bot_model'
+  | 'mcp'
+  | 'skills';
+
+export type ResettableSettingsSection = 'appearance' | 'notifications' | 'shortcuts';
+
+export interface DesktopSettingsSnapshotForTools {
+  version: number;
+  language?: DesktopLanguage;
+  effectiveLanguage: DesktopLanguage;
+  notifications: DesktopNotificationPreferences;
+  behavior: DesktopBehavior;
+  shortcuts: ShortcutOverrides;
+}
+
+export interface RedactedModelSummary {
+  connections: Array<{
+    id: string;
+    name: string;
+    provider: string;
+    harness?: string;
+    enabled: boolean;
+    models: Array<{ id: string; name?: string }>;
+  }>;
+  routes: Array<{
+    id: string;
+    name: string;
+    kind: string;
+  }>;
+  defaultSelection?: ModelSelection;
+}
+
+export interface SettingsBridge {
+  getAppearance?(): AppearanceSnapshot;
+  updateAppearance?(patch: Data): AppearanceSnapshot;
+  resetAppearance?(): AppearanceSnapshot;
+  getDesktopSettings?(): DesktopSettingsSnapshotForTools;
+  setLanguage?(language: DesktopLanguage, expectedVersion?: number): DesktopSettingsSnapshotForTools;
+  updateNotifications?(patch: Partial<DesktopNotificationPreferences>, expectedVersion?: number): DesktopSettingsSnapshotForTools;
+  updateShortcuts?(shortcuts: Record<string, unknown>, merge?: boolean, expectedVersion?: number): DesktopSettingsSnapshotForTools;
+  updateBehavior?(patch: Partial<DesktopBehavior>, expectedVersion?: number): DesktopSettingsSnapshotForTools;
+  resetDesktopSection?(section: 'notifications' | 'shortcuts', expectedVersion?: number): DesktopSettingsSnapshotForTools;
+  listModelsRedacted?(): RedactedModelSummary;
+  getBrowserSettings?(): BrowserSettingsState;
+}
+
+type StoredBot = Item & {
+  version: number;
+  name: string;
+  role: string;
+  summary?: string;
+  permissionPolicy?: ExecutorPermissionPolicy;
+  allowShell?: boolean;
+  selection?: ModelSelection;
+  archived?: boolean;
+  settingsWriteTaintedBy?: string;
+};
+
+type MemoryCandidateRecord = Item & {
+  botId: string;
+  status: string;
+  nonOwnerOrigin?: boolean;
+};
+
+const SECRET_KEY_PATTERN = /token|password|secret|api.?key|authorization|credential|cookie|private.?key/i;
+
+const POLICY_RANK: Record<ExecutorPermissionPolicy, number> = {
+  ask: 0,
+  workspace_auto: 1,
+  trusted: 2,
+};
+
+const TIER0_OWNER_UI_SECTIONS: Record<string, SettingsPlaceId> = {
+  remote: 'remote',
+  pairing: 'remote',
+  acl: 'remote',
+  relay: 'remote',
+  channels: 'channels',
+  permissions: 'permissions',
+  folders: 'permissions',
+  browser: 'browser',
+  computer_use: 'permissions',
+  voice: 'voice',
+  dictation: 'voice',
+  usage: 'usage',
+  diagnostics: 'diagnostics',
+  updates: 'diagnostics',
+  models: 'models',
+  providers: 'models',
+  routes: 'routes',
+  vault: 'permissions',
+  keys: 'models',
+};
+
+const discoverSchema = z.strictObject({
+  query: z.string().trim().max(160).optional()
+    .describe('Optional natural-language keyword (English or Chinese) to search TideHand settings or places.'),
+  section: z.enum([
+    'appearance',
+    'language',
+    'notifications',
+    'shortcuts',
+    'desktop_behavior',
+    'bot',
+    'models',
+    'mcp',
+    'skills',
+    'browser',
+    'places',
+  ]).optional().describe('Optional specific section to inspect current values, defaults, and allowed fields.'),
+});
+
+const updateSchema = z.strictObject({
+  section: z.string().trim().min(1).max(64)
+    .describe('Settings section to update: appearance, language, notifications, shortcuts, desktop_behavior, bot, bot_model, mcp, or skills.'),
+  patch: z.record(z.string(), z.unknown())
+    .describe('Fields to update within the chosen section. Never include API keys, tokens, or secrets.'),
+});
+
+const resetSchema = z.strictObject({
+  section: z.enum(['appearance', 'notifications', 'shortcuts'])
+    .describe('Settings section to reset to factory defaults (appearance, notifications, or shortcuts). Never deletes user data or memories.'),
+});
+
+const openSettingsLinkSchema = z.strictObject({
+  page: z.enum(SETTINGS_PLACE_IDS as [SettingsPlaceId, ...SettingsPlaceId[]])
+    .describe('Exact TideHand Settings page ID from app_settings_discover.'),
+  reason: z.string().trim().max(200).optional()
+    .describe('Optional concise explanation shown on the clickable Settings link row.'),
+});
+
+export const APP_SETTINGS_DISCOVER_SPEC: BuiltinToolSpec = defineBuiltinTool({
+  name: 'app_settings_discover',
+  domain: 'settings',
+  description: 'Inspect TideHand product settings, current values, valid options, and real Settings page paths (read-only).',
+  guidance: 'Call app_settings_discover before app_settings_update or open_settings_link to see exact field names, allowed enum values, and whether a setting is writable by AI or owner-UI-only.',
+  searchAlias: 'settings preferences theme appearance dark mode light mode language notifications shortcuts bot model config',
+  schema: discoverSchema,
+  annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  approvalTier: 'L0_auto',
+  exposure: 'deferred',
+});
+
+export const APP_SETTINGS_UPDATE_SPEC: BuiltinToolSpec = defineBuiltinTool({
+  name: 'app_settings_update',
+  domain: 'settings',
+  description: 'Update safe TideHand product settings (appearance, language, notifications, shortcuts, current BOT profile/one-way tightening, desktop behavior, current BOT model, or existing MCP/Skill bindings & enablement).',
+  guidance: 'Always inspect allowed values via app_settings_discover first. Tier-1 changes (appearance, language, notifications, shortcuts, current BOT name/summary/tightening, unbinding/disabling MCP or Skills) apply directly with one-click Undo in Standard/Trusted mode. Tier-2 changes (desktop_behavior, bot_model, binding/enabling MCP or Skills) ask for user confirmation. Never pass secrets, move credentialed MCP endpoints, or attempt to widen permissions.',
+  searchAlias: 'update setting change theme dark light accent font size icon language chinese english notifications shortcuts rename bot tighten permission switch model mcp skill bind unbind enable disable',
+  schema: updateSchema,
+  annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  approvalTier: 'L1_policy',
+  exposure: 'deferred',
+});
+
+export const APP_SETTINGS_RESET_SPEC: BuiltinToolSpec = defineBuiltinTool({
+  name: 'app_settings_reset',
+  domain: 'settings',
+  description: 'Reset a safe TideHand settings section (appearance, notifications, or shortcuts) back to factory defaults with one-click Undo.',
+  guidance: 'Resets only preference values for appearance, notifications, or shortcuts. Never deletes memories, conversations, Flows, or credentials.',
+  searchAlias: 'reset settings restore defaults appearance notifications shortcuts',
+  schema: resetSchema,
+  annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  approvalTier: 'L1_policy',
+  exposure: 'deferred',
+});
+
+export const OPEN_SETTINGS_LINK_SPEC: BuiltinToolSpec = defineBuiltinTool({
+  name: 'open_settings_link',
+  domain: 'settings',
+  description: 'Render a clickable direct link to a real TideHand Settings page for settings the user should configure themselves (API keys, remote pairing, channels, MCP, permission widening).',
+  guidance: 'Use open_settings_link instead of guessing menu paths whenever a setting is owner-UI-only or involves credentials/secrets.',
+  searchAlias: 'open settings link navigate menu api key remote pairing channels mcp skills permissions voice usage diagnostics',
+  schema: openSettingsLinkSchema,
+  annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  approvalTier: 'L0_auto',
+  exposure: 'deferred',
+});
+
+export const SETTINGS_TOOL_SPECS: readonly BuiltinToolSpec[] = [
+  APP_SETTINGS_DISCOVER_SPEC,
+  APP_SETTINGS_UPDATE_SPEC,
+  APP_SETTINGS_RESET_SPEC,
+  OPEN_SETTINGS_LINK_SPEC,
+];
+
+export const SETTINGS_TOOL_NAMES = new Set(SETTINGS_TOOL_SPECS.map(spec => spec.name));
+
+/**
+ * Recursively rejects payloads containing secret-like property names so credentials
+ * never transit through product settings tools.
+ */
+export function assertNoSecretFields(value: unknown, path = ''): void {
+  if (!value || typeof value !== 'object') return;
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i++) {
+      assertNoSecretFields(value[i], `${path}[${i}]`);
+    }
+    return;
+  }
+  for (const [key, nested] of Object.entries(value as Record<string, unknown>)) {
+    const fieldPath = path ? `${path}.${key}` : key;
+    if (SECRET_KEY_PATTERN.test(key)) {
+      throw new HostError('SETTINGS_SECRET_FIELD_FORBIDDEN', {
+        field: fieldPath,
+        reason: 'Credentials, API keys, and tokens must never be passed through settings tools. Use open_settings_link to direct the user to Settings.',
+      });
+    }
+    assertNoSecretFields(nested, fieldPath);
+  }
+}
+
+/**
+ * Checks whether the current BOT has unreviewed non-owner memory taint.
+ * Uses a memory-change taint guard to block cross-session indirect
+ * prompt injection from escalating into global product settings writes.
+ */
+export function isBotMemoryTainted(store: Store, botId: string): boolean {
+  const bot = store.get<StoredBot>('bots', botId);
+  if (bot?.settingsWriteTaintedBy) return true;
+  const candidates = store.list<MemoryCandidateRecord>('memory_candidates');
+  return candidates.some(row => row.botId === botId && row.status === 'pending' && row.nonOwnerOrigin === true);
+}
+
+/**
+ * Enforces owner-only interactive 1:1 provenance before any product settings mutation.
+ */
+export function assertOwnerSettingsWrite(
+  store: Store,
+  run: Run,
+  nonOwnerRun: boolean,
+  section: string,
+): void {
+  if (run.request.executor.kind !== 'bot' || run.request.trigger !== 'bot_message') {
+    throw new HostError('SETTINGS_NON_INTERACTIVE_FORBIDDEN', {
+      section,
+      trigger: run.request.trigger,
+      reason: 'Product settings can only be changed during an interactive 1:1 BOT conversation.',
+    });
+  }
+  const isGroupChannel = run.request.origin?.kind === 'channel' && run.request.origin?.chatType === 'group';
+  const isNativeGroupChat = run.request.origin?.isGroupChat === true || Boolean(run.request.target.groupChatId);
+  if (isGroupChannel || isNativeGroupChat) {
+    throw new HostError('SETTINGS_GROUP_FORBIDDEN', {
+      section,
+      reason: 'Product settings cannot be changed from group chats.',
+    });
+  }
+  const originKind = typeof run.request.origin?.kind === 'string' ? run.request.origin.kind : '';
+  if (originKind === 'webhook' || originKind === 'schedule') {
+    throw new HostError('SETTINGS_NON_INTERACTIVE_FORBIDDEN', {
+      section,
+      originKind,
+      reason: 'Automated triggers cannot modify product settings.',
+    });
+  }
+  if (nonOwnerRun) {
+    throw new HostError('SETTINGS_OWNER_REQUIRED', {
+      section,
+      reason: 'Only the host owner can change product settings.',
+    });
+  }
+  const isGlobalSection = section !== 'bot' && section !== 'bot_model';
+  if (isGlobalSection && isBotMemoryTainted(store, run.request.executor.id)) {
+    throw new HostError('SETTINGS_MEMORY_TAINTED', {
+      section,
+      botId: run.request.executor.id,
+      reason: 'Global settings writes are paused for this BOT until unreviewed non-owner memory items are reviewed by the owner.',
+    });
+  }
+}
+
+function stripAppearanceVersion(pref: AppearancePreference): Data {
+  const { version: _ignored, ...rest } = pref;
+  return { ...rest };
+}
+
+function summarizePatchKeys(section: string, patch: Data): string {
+  const entries = Object.entries(patch).slice(0, 3).map(([k, v]) => `${k}=${JSON.stringify(v)}`);
+  const suffix = Object.keys(patch).length > 3 ? `, +${Object.keys(patch).length - 3} more` : '';
+  return `${section}: ${entries.join(', ')}${suffix}`;
+}
+
+function validateModelSelection(
+  raw: unknown,
+  models: RedactedModelSummary | undefined,
+): ModelSelection | null {
+  if (raw === null) return null;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new HostError('INVALID_FIELD', { field: 'selection', reason: 'Must be a valid ModelSelection object or null.' });
+  }
+  const obj = raw as Record<string, unknown>;
+  const kind = obj.kind;
+  const effort = typeof obj.effort === 'string' && obj.effort.trim() ? obj.effort.trim() : undefined;
+  const fast = typeof obj.fast === 'boolean' ? obj.fast : undefined;
+  const common = {
+    ...(effort ? { effort } : {}),
+    ...(fast !== undefined ? { fast } : {}),
+  };
+  if (kind === 'direct') {
+    const connectionId = typeof obj.connectionId === 'string' ? obj.connectionId.trim() : '';
+    const modelId = typeof obj.modelId === 'string' ? obj.modelId.trim() : '';
+    if (!connectionId || !modelId) {
+      throw new HostError('INVALID_FIELD', { field: 'selection', reason: 'direct selection requires connectionId and modelId.' });
+    }
+    if (models) {
+      const conn = models.connections.find(c => c.id === connectionId);
+      if (!conn) throw new HostError('MODEL_CONNECTION_NOT_FOUND', { connectionId });
+      if (!conn.enabled) throw new HostError('MODEL_CONNECTION_DISABLED', { connectionId });
+    }
+    return { kind: 'direct', connectionId, modelId, ...common };
+  }
+  if (kind === 'modelRoute') {
+    const routeId = typeof obj.routeId === 'string' ? obj.routeId.trim() : '';
+    if (!routeId) {
+      throw new HostError('INVALID_FIELD', { field: 'selection', reason: 'modelRoute selection requires routeId.' });
+    }
+    if (models && !models.routes.some(r => r.id === routeId)) {
+      throw new HostError('MODEL_ROUTE_NOT_FOUND', { routeId });
+    }
+    return { kind: 'modelRoute', routeId, ...common };
+  }
+  if (kind === 'providerRoute') {
+    const routeId = typeof obj.routeId === 'string' ? obj.routeId.trim() : '';
+    const modelKey = typeof obj.modelKey === 'string' ? obj.modelKey.trim() : '';
+    if (!routeId || !modelKey) {
+      throw new HostError('INVALID_FIELD', { field: 'selection', reason: 'providerRoute selection requires routeId and modelKey.' });
+    }
+    if (models && !models.routes.some(r => r.id === routeId)) {
+      throw new HostError('MODEL_ROUTE_NOT_FOUND', { routeId });
+    }
+    return { kind: 'providerRoute', routeId, modelKey, ...common };
+  }
+  throw new HostError('INVALID_FIELD', {
+    field: 'selection.kind',
+    reason: 'Expected one of: direct, modelRoute, providerRoute (or null to inherit default).',
+  });
+}
+
+function buildSectionDiscovery(
+  store: Store,
+  run: Run,
+  section: DiscoverSection,
+  bridge: SettingsBridge | undefined,
+  capabilities?: CapabilityControlDeps,
+): Data {
+  if (section === 'appearance') {
+    const snap = bridge?.getAppearance?.();
+    return {
+      section: 'appearance',
+      tier: 'direct_undo',
+      effective: 'immediate',
+      settingsPath: 'settings/appearance',
+      available: Boolean(snap),
+      current: snap?.preference ?? null,
+      defaults: stripAppearanceVersion(DEFAULT_APPEARANCE_PREFERENCE),
+      allowed: {
+        mode: APPEARANCE_MODES,
+        themeId: snap ? snap.themes.map(t => t.id) : BUILTIN_THEME_PRESET_IDS,
+        accent: ACCENT_PRESET_IDS,
+        appIcon: APP_ICON_IDS,
+        fontSize: FONT_SIZE_PRESETS,
+        density: DENSITY_PRESETS,
+        contrast: CONTRAST_MODES,
+        motion: MOTION_MODES,
+        interfaceFont: 'string | null (safe font family name, or null for Geist default)',
+        codeFont: 'string | null (safe monospace font family name, or null for default)',
+        chatWidth: CHAT_WIDTH_PRESETS,
+        chatStyle: CHAT_STYLE_PRESETS,
+        sidebarVibrancy: 'boolean (macOS only)',
+      },
+    };
+  }
+  if (section === 'language') {
+    const desk = bridge?.getDesktopSettings?.();
+    return {
+      section: 'language',
+      tier: 'direct_undo',
+      effective: 'immediate',
+      settingsPath: 'settings/general',
+      available: Boolean(desk),
+      current: desk ? { language: desk.effectiveLanguage } : null,
+      defaults: { language: 'en' },
+      allowed: { language: ['en', 'zh-CN'] },
+    };
+  }
+  if (section === 'notifications') {
+    const desk = bridge?.getDesktopSettings?.();
+    return {
+      section: 'notifications',
+      tier: 'direct_undo',
+      effective: 'immediate',
+      settingsPath: 'settings/notifications',
+      available: Boolean(desk),
+      current: desk?.notifications ?? null,
+      defaults: DEFAULT_DESKTOP_NOTIFICATIONS,
+      allowed: {
+        approval: 'boolean',
+        completion: 'boolean',
+        failure: 'boolean',
+        sound: 'boolean',
+        summarize: 'boolean',
+      },
+    };
+  }
+  if (section === 'shortcuts') {
+    const desk = bridge?.getDesktopSettings?.();
+    return {
+      section: 'shortcuts',
+      tier: 'direct_undo',
+      effective: 'immediate',
+      settingsPath: 'settings/general',
+      available: Boolean(desk),
+      current: desk?.shortcuts ?? null,
+      defaults: {},
+      allowed: {
+        keys: [...ALLOWED_SHORTCUT_IDS],
+        value: 'non-empty shortcut string (max 40 chars) or null to reset individual key',
+      },
+    };
+  }
+  if (section === 'desktop_behavior') {
+    const desk = bridge?.getDesktopSettings?.();
+    return {
+      section: 'desktop_behavior',
+      tier: 'confirm',
+      effective: 'immediate',
+      settingsPath: 'settings/general',
+      available: Boolean(desk),
+      current: desk?.behavior ?? null,
+      defaults: DEFAULT_DESKTOP_BEHAVIOR,
+      allowed: {
+        keepRunningInBackground: 'boolean',
+        preventSleepDuringRuns: 'boolean',
+      },
+    };
+  }
+  if (section === 'bot') {
+    const bot = run.request.executor.kind === 'bot'
+      ? store.get<StoredBot>('bots', run.request.executor.id)
+      : undefined;
+    return {
+      section: 'bot',
+      tier: 'direct_undo',
+      effective: 'next_turn',
+      available: Boolean(bot),
+      current: bot
+        ? {
+            id: bot.id,
+            name: bot.name,
+            summary: bot.summary ?? null,
+            permissionPolicy: bot.permissionPolicy ?? 'workspace_auto',
+            allowShell: bot.allowShell === true,
+            selection: bot.selection ?? null,
+          }
+        : null,
+      allowed: {
+        name: 'string (1..120 chars)',
+        summary: 'string (max 240 chars) | null',
+        permissionPolicy: 'one-way tightening ONLY (trusted -> workspace_auto -> ask); widening is forbidden',
+        allowShell: 'false ONLY (one-way tightening; enabling shell is forbidden)',
+      },
+      modelSwitchSection: 'bot_model (Tier 2 confirmation required; accepts selection or null)',
+    };
+  }
+  if (section === 'models') {
+    const redacted = bridge?.listModelsRedacted?.();
+    return {
+      section: 'models',
+      tier: 'owner_ui_only',
+      settingsPath: 'settings/models',
+      available: Boolean(redacted),
+      note: 'Read-only redacted catalog (no credentials). To switch this BOT to an existing model/route, call app_settings_update with section="bot_model". To add providers or API keys, call open_settings_link(page="models").',
+      ...(redacted ?? { connections: [], routes: [] }),
+    };
+  }
+  if (section === 'mcp') {
+    return buildMcpDiscovery(store, run.request.executor.id);
+  }
+  if (section === 'skills') {
+    return buildSkillsDiscovery(store, run.request.executor.id, capabilities?.skills);
+  }
+  if (section === 'browser') {
+    const view = bridge?.getBrowserSettings?.();
+    const bot = run.request.executor.kind === 'bot'
+      ? store.get<StoredBot & { browserProfile?: unknown }>('bots', run.request.executor.id)
+      : undefined;
+    return {
+      section: 'browser',
+      tier: 'owner_ui_only',
+      settingsPath: 'settings/mcp/local',
+      available: Boolean(view),
+      note: 'Built-in browser settings and Profile management are owner-UI controlled. Call open_settings_link(page="browser") to direct the user to Settings -> Local Capabilities -> Built-in Browser.',
+      current: view
+        ? {
+            enabled: view.enabled,
+            engine: view.engine,
+            allowLocalhost: view.allowLocalhost,
+            allowedDomains: view.allowedDomains,
+            running: view.running,
+            humanTakeover: view.humanTakeover,
+            profiles: view.profiles.map(p => ({
+              id: p.id,
+              name: p.name,
+              color: p.color,
+              isDefault: p.isDefault,
+              boundExecutorCount: p.boundExecutorCount,
+              running: p.running,
+            })),
+            currentBotProfile: bot?.browserProfile ?? { mode: 'default' },
+          }
+        : null,
+    };
+  }
+  return {
+    section: 'places',
+    places: searchSettingsPlaces(undefined, 20).map(place => ({
+      id: place.id,
+      path: place.path,
+      title: place.title,
+      titleZh: place.titleZh,
+      policy: place.policy,
+      summary: place.summary,
+      ...(place.aiSections ? { aiSections: place.aiSections } : {}),
+    })),
+  };
+}
+
+export interface ExecuteSettingsToolDeps {
+  store: Store;
+  execution: Execution;
+  name: string;
+  input: Data;
+  intent: () => void;
+  nonOwnerRun: boolean;
+  directApplyAllowed: boolean;
+  countConfirmedSettingsWrites: () => number;
+  approve: (
+    toolName: string,
+    previewPayload: Data,
+    options?: {
+      destinationOverride?: string;
+      riskLevel?: 'low' | 'medium' | 'high';
+      approvalType?: string;
+    },
+  ) => Promise<void>;
+  bridge?: SettingsBridge;
+  bots?: () => Bots;
+  capabilities?: CapabilityControlDeps;
+  recordControlAction?: (entry: {
+    runId: string;
+    botId: string;
+    sessionId?: string;
+    kind: ControlActionKind;
+    targetId: string;
+    targetName: string;
+    summary: string;
+    settingsPath?: string;
+    beforeSnapshot?: Data;
+    afterSnapshot?: Data;
+    afterVersion: number;
+  }) => ControlActionRecord;
+}
+
+export async function executeSettingsTool(deps: ExecuteSettingsToolDeps): Promise<Data> {
+  const {
+    store,
+    execution,
+    name,
+    input,
+    intent,
+    nonOwnerRun,
+    directApplyAllowed,
+    countConfirmedSettingsWrites,
+    approve,
+    bridge,
+    bots,
+    capabilities,
+    recordControlAction,
+  } = deps;
+  const run = execution.run;
+  const botId = run.request.executor.id;
+  const sessionId = typeof run.request.target.sessionId === 'string' ? run.request.target.sessionId : undefined;
+
+  if (name === APP_SETTINGS_DISCOVER_SPEC.name) {
+    const parsed = parseToolArguments(name, discoverSchema, input, APP_SETTINGS_DISCOVER_SPEC.inputSchema);
+    intent();
+    if (parsed.section) {
+      return buildSectionDiscovery(store, run, parsed.section, bridge, capabilities);
+    }
+    const matchedPlaces = searchSettingsPlaces(parsed.query, 6);
+    return {
+      query: parsed.query ?? null,
+      writableSections: [
+        { section: 'appearance', tier: 'direct_undo', effective: 'immediate', settingsPath: 'settings/appearance' },
+        { section: 'language', tier: 'direct_undo', effective: 'immediate', settingsPath: 'settings/general' },
+        { section: 'notifications', tier: 'direct_undo', effective: 'immediate', settingsPath: 'settings/notifications' },
+        { section: 'shortcuts', tier: 'direct_undo', effective: 'immediate', settingsPath: 'settings/general' },
+        { section: 'bot', tier: 'direct_undo', effective: 'next_turn', note: 'Current BOT name, summary, and one-way permission tightening only' },
+        { section: 'desktop_behavior', tier: 'confirm', effective: 'immediate', settingsPath: 'settings/general' },
+        { section: 'bot_model', tier: 'confirm', effective: 'next_turn', settingsPath: 'settings/models' },
+        { section: 'mcp', tier: 'confirm', effective: 'next_turn', settingsPath: 'settings/mcp', note: 'Probe/unbind/disable (Tier 1) or bind/enable with probe (Tier 2) on existing servers' },
+        { section: 'skills', tier: 'confirm', effective: 'next_turn', settingsPath: 'settings/skills', note: 'Unbind/disable (Tier 1) or bind/enable (Tier 2) on existing local Skills' },
+      ],
+      matchedPlaces: matchedPlaces.map(place => ({
+        id: place.id,
+        path: place.path,
+        title: place.title,
+        titleZh: place.titleZh,
+        policy: place.policy,
+        summary: place.summary,
+        ...(place.aiSections ? { aiSections: place.aiSections } : {}),
+      })),
+      hint: 'Pass section="<name>" to app_settings_discover to inspect exact current values and allowed fields, or call open_settings_link(page="<id>") for owner-UI-only settings.',
+    };
+  }
+
+  if (name === OPEN_SETTINGS_LINK_SPEC.name) {
+    const parsed = parseToolArguments(name, openSettingsLinkSchema, input, OPEN_SETTINGS_LINK_SPEC.inputSchema);
+    if (!isSettingsPlaceId(parsed.page)) {
+      throw new HostError('INVALID_FIELD', { field: 'page', value: parsed.page });
+    }
+    const place = findSettingsPlace(parsed.page);
+    intent();
+    const summary = parsed.reason
+      ? `${place.title} — ${parsed.reason}`
+      : `Open Settings · ${place.title}`;
+    const action = run.request.executor.kind === 'bot'
+      ? recordControlAction?.({
+          runId: run.id,
+          botId,
+          sessionId,
+          kind: 'settings_link',
+          targetId: place.id,
+          targetName: place.title,
+          summary,
+          settingsPath: place.path,
+          afterVersion: 1,
+        })
+      : undefined;
+    return {
+      ok: true,
+      page: place.id,
+      settingsPath: place.path,
+      title: place.title,
+      titleZh: place.titleZh,
+      policy: place.policy,
+      ...(action ? { controlActionId: action.id } : {}),
+    };
+  }
+
+  if (name === APP_SETTINGS_RESET_SPEC.name) {
+    const parsed = parseToolArguments(name, resetSchema, input, APP_SETTINGS_RESET_SPEC.inputSchema);
+    assertOwnerSettingsWrite(store, run, nonOwnerRun, parsed.section);
+    if (countConfirmedSettingsWrites() >= SETTINGS_WRITE_BUDGET) {
+      throw new HostError('SETTINGS_WRITE_BUDGET_EXCEEDED', { limit: SETTINGS_WRITE_BUDGET });
+    }
+    if (parsed.section === 'appearance') {
+      if (!bridge?.getAppearance || !bridge?.resetAppearance) {
+        throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name, section: parsed.section });
+      }
+      const before = bridge.getAppearance();
+      if (!directApplyAllowed) {
+        await approve(name, { section: 'appearance', action: 'reset_to_defaults' }, {
+          destinationOverride: 'Settings · Appearance',
+          riskLevel: 'low',
+          approvalType: 'settings_action',
+        });
+      }
+      intent();
+      const after = bridge.resetAppearance();
+      const controlAction = recordControlAction?.({
+        runId: run.id,
+        botId,
+        sessionId,
+        kind: 'app_settings_reset',
+        targetId: 'appearance',
+        targetName: 'Appearance',
+        summary: 'Reset appearance settings to defaults',
+        settingsPath: 'settings/appearance',
+        beforeSnapshot: stripAppearanceVersion(before.preference),
+        afterSnapshot: stripAppearanceVersion(after.preference),
+        afterVersion: after.preference.version,
+      });
+      return {
+        ok: true,
+        section: 'appearance',
+        reset: true,
+        effective: 'immediate' satisfies SettingsEffectiveTiming,
+        settingsPath: 'settings/appearance',
+        applied: after.preference,
+        ...(controlAction ? { controlActionId: controlAction.id, directApplied: directApplyAllowed } : {}),
+      };
+    }
+
+    if (!bridge?.getDesktopSettings || !bridge?.resetDesktopSection) {
+      throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name, section: parsed.section });
+    }
+    const before = bridge.getDesktopSettings();
+    const settingsPath = parsed.section === 'notifications' ? 'settings/notifications' : 'settings/general';
+    const label = parsed.section === 'notifications' ? 'Notifications' : 'Shortcuts';
+    if (!directApplyAllowed) {
+      await approve(name, { section: parsed.section, action: 'reset_to_defaults' }, {
+        destinationOverride: `Settings · ${label}`,
+        riskLevel: 'low',
+        approvalType: 'settings_action',
+      });
+    }
+    intent();
+    const after = bridge.resetDesktopSection(parsed.section, before.version);
+    const beforeSnapshot = parsed.section === 'notifications'
+      ? { notifications: { ...before.notifications } }
+      : { shortcuts: { ...before.shortcuts } };
+    const controlAction = recordControlAction?.({
+      runId: run.id,
+      botId,
+      sessionId,
+      kind: 'app_settings_reset',
+      targetId: parsed.section,
+      targetName: label,
+      summary: `Reset ${parsed.section} to defaults`,
+      settingsPath,
+      beforeSnapshot,
+      afterVersion: after.version,
+    });
+    return {
+      ok: true,
+      section: parsed.section,
+      reset: true,
+      effective: 'immediate' satisfies SettingsEffectiveTiming,
+      settingsPath,
+      applied: parsed.section === 'notifications' ? after.notifications : after.shortcuts,
+      ...(controlAction ? { controlActionId: controlAction.id, directApplied: directApplyAllowed } : {}),
+    };
+  }
+
+  // APP_SETTINGS_UPDATE_SPEC
+  const parsed = parseToolArguments(name, updateSchema, input, APP_SETTINGS_UPDATE_SPEC.inputSchema);
+  assertNoSecretFields(parsed.patch);
+
+  const normalizedSection = parsed.section.trim();
+  const tier0Page = TIER0_OWNER_UI_SECTIONS[normalizedSection];
+  if (tier0Page) {
+    const place = findSettingsPlace(tier0Page);
+    throw new HostError('SETTINGS_OWNER_UI_ONLY', {
+      section: normalizedSection,
+      page: place.id,
+      settingsPath: place.path,
+      reason: `Section "${normalizedSection}" can only be changed directly by the user in Settings (${place.title}). Call open_settings_link({ page: "${place.id}" }) instead.`,
+    });
+  }
+
+  const writableSections: ReadonlySet<string> = new Set<WritableSettingsSection>([
+    'appearance',
+    'language',
+    'notifications',
+    'shortcuts',
+    'desktop_behavior',
+    'bot',
+    'bot_model',
+    'mcp',
+    'skills',
+  ]);
+  if (!writableSections.has(normalizedSection)) {
+    throw new HostError('INVALID_FIELD', {
+      field: 'section',
+      value: normalizedSection,
+      reason: 'Expected one of: appearance, language, notifications, shortcuts, desktop_behavior, bot, bot_model, mcp, skills.',
+    });
+  }
+
+  const section = normalizedSection as WritableSettingsSection;
+  assertOwnerSettingsWrite(store, run, nonOwnerRun, section);
+  const isReadOnlyMcpProbe = section === 'mcp' && parsed.patch.action === 'test_connection';
+  if (!isReadOnlyMcpProbe && countConfirmedSettingsWrites() >= SETTINGS_WRITE_BUDGET) {
+    throw new HostError('SETTINGS_WRITE_BUDGET_EXCEEDED', { limit: SETTINGS_WRITE_BUDGET });
+  }
+
+  const patch = parsed.patch;
+  if (Object.keys(patch).length === 0) {
+    throw new HostError('INVALID_FIELD', { field: 'patch', reason: 'Patch must include at least one field to change.' });
+  }
+
+  if (section === 'mcp') {
+    return executeMcpSettingsUpdate({
+      store,
+      mcp: capabilities?.mcp,
+      skills: capabilities?.skills,
+      bindMcpServer: capabilities?.bindMcpServer,
+      unbindMcpServer: capabilities?.unbindMcpServer,
+      runId: run.id,
+      botId,
+      sessionId,
+      section: 'mcp',
+      patch,
+      directApplyAllowed,
+      intent,
+      approve,
+      recordControlAction,
+    });
+  }
+
+  if (section === 'skills') {
+    return executeSkillSettingsUpdate({
+      store,
+      mcp: capabilities?.mcp,
+      skills: capabilities?.skills,
+      bindMcpServer: capabilities?.bindMcpServer,
+      unbindMcpServer: capabilities?.unbindMcpServer,
+      runId: run.id,
+      botId,
+      sessionId,
+      section: 'skills',
+      patch,
+      directApplyAllowed,
+      intent,
+      approve,
+      recordControlAction,
+    });
+  }
+
+  if (section === 'appearance') {
+    if (!bridge?.getAppearance || !bridge?.updateAppearance) {
+      throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name, section });
+    }
+    const before = bridge.getAppearance();
+    if (!directApplyAllowed) {
+      await approve(name, { section, patch }, {
+        destinationOverride: 'Settings · Appearance',
+        riskLevel: 'low',
+        approvalType: 'settings_action',
+      });
+    }
+    intent();
+    const after = bridge.updateAppearance(patch);
+    const controlAction = recordControlAction?.({
+      runId: run.id,
+      botId,
+      sessionId,
+      kind: 'app_settings_update',
+      targetId: 'appearance',
+      targetName: 'Appearance',
+      summary: `Updated ${summarizePatchKeys('appearance', patch)}`,
+      settingsPath: 'settings/appearance',
+      beforeSnapshot: stripAppearanceVersion(before.preference),
+      afterSnapshot: stripAppearanceVersion(after.preference),
+      afterVersion: after.preference.version,
+    });
+    return {
+      ok: true,
+      section,
+      effective: 'immediate' satisfies SettingsEffectiveTiming,
+      settingsPath: 'settings/appearance',
+      applied: patch,
+      current: after.preference,
+      ...(controlAction ? { controlActionId: controlAction.id, directApplied: directApplyAllowed } : {}),
+    };
+  }
+
+  if (section === 'language') {
+    if (!bridge?.getDesktopSettings || !bridge?.setLanguage) {
+      throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name, section });
+    }
+    const allowedKeys = new Set(['language']);
+    for (const key of Object.keys(patch)) {
+      if (!allowedKeys.has(key)) throw new HostError('INVALID_FIELD', { field: `patch.${key}` });
+    }
+    const nextLang = patch.language;
+    if (nextLang !== 'en' && nextLang !== 'zh-CN') {
+      throw new HostError('INVALID_FIELD', { field: 'patch.language', reason: 'Expected "en" or "zh-CN".' });
+    }
+    const before = bridge.getDesktopSettings();
+    if (!directApplyAllowed) {
+      await approve(name, { section, patch: { language: nextLang } }, {
+        destinationOverride: 'Settings · General',
+        riskLevel: 'low',
+        approvalType: 'settings_action',
+      });
+    }
+    intent();
+    const after = bridge.setLanguage(nextLang, before.version);
+    const controlAction = recordControlAction?.({
+      runId: run.id,
+      botId,
+      sessionId,
+      kind: 'app_settings_update',
+      targetId: 'language',
+      targetName: 'Language',
+      summary: nextLang === 'zh-CN' ? 'Switched interface language to Simplified Chinese' : 'Switched interface language to English',
+      settingsPath: 'settings/general',
+      beforeSnapshot: { language: before.effectiveLanguage },
+      afterVersion: after.version,
+    });
+    return {
+      ok: true,
+      section,
+      effective: 'immediate' satisfies SettingsEffectiveTiming,
+      settingsPath: 'settings/general',
+      applied: { language: nextLang },
+      ...(controlAction ? { controlActionId: controlAction.id, directApplied: directApplyAllowed } : {}),
+    };
+  }
+
+  if (section === 'notifications') {
+    if (!bridge?.getDesktopSettings || !bridge?.updateNotifications) {
+      throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name, section });
+    }
+    const allowedKeys = new Set(['approval', 'completion', 'failure', 'sound', 'summarize']);
+    const cleanPatch: Partial<DesktopNotificationPreferences> = {};
+    for (const [key, val] of Object.entries(patch)) {
+      if (!allowedKeys.has(key)) throw new HostError('INVALID_FIELD', { field: `patch.${key}` });
+      if (typeof val !== 'boolean') throw new HostError('INVALID_FIELD', { field: `patch.${key}`, reason: 'Expected boolean.' });
+      cleanPatch[key as keyof DesktopNotificationPreferences] = val;
+    }
+    const before = bridge.getDesktopSettings();
+    if (!directApplyAllowed) {
+      await approve(name, { section, patch: cleanPatch }, {
+        destinationOverride: 'Settings · Notifications',
+        riskLevel: 'low',
+        approvalType: 'settings_action',
+      });
+    }
+    intent();
+    const after = bridge.updateNotifications(cleanPatch, before.version);
+    const controlAction = recordControlAction?.({
+      runId: run.id,
+      botId,
+      sessionId,
+      kind: 'app_settings_update',
+      targetId: 'notifications',
+      targetName: 'Notifications',
+      summary: `Updated ${summarizePatchKeys('notifications', cleanPatch as Data)}`,
+      settingsPath: 'settings/notifications',
+      beforeSnapshot: { notifications: { ...before.notifications } },
+      afterVersion: after.version,
+    });
+    return {
+      ok: true,
+      section,
+      effective: 'immediate' satisfies SettingsEffectiveTiming,
+      settingsPath: 'settings/notifications',
+      applied: cleanPatch,
+      current: after.notifications,
+      ...(controlAction ? { controlActionId: controlAction.id, directApplied: directApplyAllowed } : {}),
+    };
+  }
+
+  if (section === 'shortcuts') {
+    if (!bridge?.getDesktopSettings || !bridge?.updateShortcuts) {
+      throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name, section });
+    }
+    const cleanPatch: Record<string, string | null> = {};
+    for (const [key, val] of Object.entries(patch)) {
+      if (!ALLOWED_SHORTCUT_IDS.has(key)) {
+        throw new HostError('INVALID_FIELD', {
+          field: `patch.${key}`,
+          reason: `Allowed shortcut keys: ${[...ALLOWED_SHORTCUT_IDS].join(', ')}`,
+        });
+      }
+      if (val === null) {
+        cleanPatch[key] = null;
+      } else if (typeof val === 'string' && val.trim().length > 0 && val.trim().length <= 40) {
+        cleanPatch[key] = val.trim();
+      } else {
+        throw new HostError('INVALID_FIELD', { field: `patch.${key}`, reason: 'Expected non-empty shortcut string (<=40 chars) or null.' });
+      }
+    }
+    const before = bridge.getDesktopSettings();
+    if (!directApplyAllowed) {
+      await approve(name, { section, patch: cleanPatch }, {
+        destinationOverride: 'Settings · Shortcuts',
+        riskLevel: 'low',
+        approvalType: 'settings_action',
+      });
+    }
+    intent();
+    const after = bridge.updateShortcuts(cleanPatch, true, before.version);
+    const controlAction = recordControlAction?.({
+      runId: run.id,
+      botId,
+      sessionId,
+      kind: 'app_settings_update',
+      targetId: 'shortcuts',
+      targetName: 'Shortcuts',
+      summary: `Updated ${summarizePatchKeys('shortcuts', cleanPatch)}`,
+      settingsPath: 'settings/general',
+      beforeSnapshot: { shortcuts: { ...before.shortcuts } },
+      afterVersion: after.version,
+    });
+    return {
+      ok: true,
+      section,
+      effective: 'immediate' satisfies SettingsEffectiveTiming,
+      settingsPath: 'settings/general',
+      applied: cleanPatch,
+      current: after.shortcuts,
+      ...(controlAction ? { controlActionId: controlAction.id, directApplied: directApplyAllowed } : {}),
+    };
+  }
+
+  if (section === 'desktop_behavior') {
+    if (!bridge?.getDesktopSettings || !bridge?.updateBehavior) {
+      throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name, section });
+    }
+    const allowedKeys = new Set(['keepRunningInBackground', 'preventSleepDuringRuns']);
+    const cleanPatch: Partial<DesktopBehavior> = {};
+    for (const [key, val] of Object.entries(patch)) {
+      if (!allowedKeys.has(key)) throw new HostError('INVALID_FIELD', { field: `patch.${key}` });
+      if (typeof val !== 'boolean') throw new HostError('INVALID_FIELD', { field: `patch.${key}`, reason: 'Expected boolean.' });
+      cleanPatch[key as keyof DesktopBehavior] = val;
+    }
+    const before = bridge.getDesktopSettings();
+    // Tier 2: always requires explicit user confirmation regardless of BOT policy.
+    await approve(name, { section, patch: cleanPatch }, {
+      destinationOverride: 'Settings · Desktop Behavior',
+      riskLevel: 'medium',
+      approvalType: 'settings_action',
+    });
+    intent();
+    const after = bridge.updateBehavior(cleanPatch, before.version);
+    const controlAction = recordControlAction?.({
+      runId: run.id,
+      botId,
+      sessionId,
+      kind: 'app_settings_update',
+      targetId: 'desktop_behavior',
+      targetName: 'Desktop Behavior',
+      summary: `Updated ${summarizePatchKeys('desktop_behavior', cleanPatch as Data)}`,
+      settingsPath: 'settings/general',
+      beforeSnapshot: { behavior: { ...before.behavior } },
+      afterVersion: after.version,
+    });
+    return {
+      ok: true,
+      section,
+      effective: 'immediate' satisfies SettingsEffectiveTiming,
+      settingsPath: 'settings/general',
+      applied: cleanPatch,
+      current: after.behavior,
+      ...(controlAction ? { controlActionId: controlAction.id } : {}),
+    };
+  }
+
+  // BOT-scoped settings (`bot` or `bot_model`): strictly scoped to the current BOT only.
+  if (!bots) throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name, section });
+  const currentBot = store.get<StoredBot>('bots', botId);
+  if (!currentBot || currentBot.archived) {
+    throw new HostError('BOT_NOT_FOUND', { botId });
+  }
+  if (Object.hasOwn(patch, 'botId') || Object.hasOwn(patch, 'id')) {
+    throw new HostError('INVALID_FIELD', {
+      field: 'patch.botId',
+      reason: 'Settings changes are strictly scoped to the current BOT; targeting another BOT is not allowed.',
+    });
+  }
+
+  if (section === 'bot') {
+    const allowedKeys = new Set(['name', 'summary', 'permissionPolicy', 'allowShell']);
+    for (const key of Object.keys(patch)) {
+      if (!allowedKeys.has(key)) {
+        throw new HostError('INVALID_FIELD', {
+          field: `patch.${key}`,
+          reason: 'Allowed bot fields: name, summary, permissionPolicy (tighten only), allowShell (false only).',
+        });
+      }
+    }
+    const currentPolicy: ExecutorPermissionPolicy = currentBot.permissionPolicy ?? 'workspace_auto';
+    let nextName = currentBot.name;
+    let nextSummary: string | undefined = currentBot.summary;
+    let nextPolicy: ExecutorPermissionPolicy = currentPolicy;
+    let nextAllowShell = currentBot.allowShell === true;
+
+    if (Object.hasOwn(patch, 'name')) {
+      if (typeof patch.name !== 'string' || !patch.name.trim() || patch.name.trim().length > 120) {
+        throw new HostError('INVALID_FIELD', { field: 'patch.name', reason: 'Expected non-empty string (<=120 chars).' });
+      }
+      nextName = patch.name.trim();
+    }
+    if (Object.hasOwn(patch, 'summary')) {
+      if (patch.summary === null || patch.summary === '') {
+        nextSummary = undefined;
+      } else if (typeof patch.summary === 'string' && patch.summary.trim().length <= 240) {
+        nextSummary = patch.summary.trim();
+      } else {
+        throw new HostError('INVALID_FIELD', { field: 'patch.summary', reason: 'Expected string (<=240 chars) or null.' });
+      }
+    }
+    if (Object.hasOwn(patch, 'permissionPolicy')) {
+      const target = patch.permissionPolicy;
+      if (target !== 'ask' && target !== 'workspace_auto' && target !== 'trusted') {
+        throw new HostError('INVALID_FIELD', { field: 'patch.permissionPolicy', reason: 'Expected ask, workspace_auto, or trusted.' });
+      }
+      // One-way ratchet invariant: AI may only tighten permissions, never widen them.
+      if (POLICY_RANK[target] > POLICY_RANK[currentPolicy]) {
+        throw new HostError('SETTINGS_PERMISSION_WIDEN_FORBIDDEN', {
+          current: currentPolicy,
+          requested: target,
+          reason: 'AI cannot widen its own permission policy. Ask the user to change permissions in the BOT inspector or Settings.',
+        });
+      }
+      nextPolicy = target;
+    }
+    if (Object.hasOwn(patch, 'allowShell')) {
+      if (typeof patch.allowShell !== 'boolean') {
+        throw new HostError('INVALID_FIELD', { field: 'patch.allowShell', reason: 'Expected boolean.' });
+      }
+      if (patch.allowShell === true && currentBot.allowShell !== true) {
+        throw new HostError('SETTINGS_PERMISSION_WIDEN_FORBIDDEN', {
+          field: 'allowShell',
+          reason: 'AI cannot enable shell execution for itself. Ask the user to enable it in the BOT inspector.',
+        });
+      }
+      nextAllowShell = patch.allowShell;
+    }
+
+    if (!directApplyAllowed) {
+      await approve(name, { section, botName: currentBot.name, patch }, {
+        destinationOverride: `BOT · ${currentBot.name}`,
+        riskLevel: 'low',
+        approvalType: 'settings_action',
+      });
+    }
+    intent();
+    const beforeSnapshot: Data = {
+      name: currentBot.name,
+      summary: currentBot.summary ?? null,
+      permissionPolicy: currentPolicy,
+      allowShell: currentBot.allowShell === true,
+    };
+    const saved = bots().handlers['bots.save']({
+      id: currentBot.id,
+      expectedVersion: currentBot.version,
+      name: nextName,
+      role: currentBot.role,
+      summary: nextSummary ?? '',
+      permissionPolicy: nextPolicy,
+      allowShell: nextAllowShell,
+    }) as StoredBot;
+    const controlAction = recordControlAction?.({
+      runId: run.id,
+      botId,
+      sessionId,
+      kind: 'bot_settings_update',
+      targetId: currentBot.id,
+      targetName: saved.name,
+      summary: `Updated BOT "${saved.name}" (${Object.keys(patch).join(', ')})`,
+      beforeSnapshot,
+      afterVersion: saved.version,
+    });
+    return {
+      ok: true,
+      section,
+      effective: 'next_turn' satisfies SettingsEffectiveTiming,
+      applied: patch,
+      current: {
+        id: saved.id,
+        name: saved.name,
+        summary: saved.summary ?? null,
+        permissionPolicy: saved.permissionPolicy ?? 'workspace_auto',
+        allowShell: saved.allowShell === true,
+      },
+      ...(controlAction ? { controlActionId: controlAction.id, directApplied: directApplyAllowed } : {}),
+    };
+  }
+
+  // section === 'bot_model' (Tier 2: always asks for explicit user confirmation)
+  const allowedModelKeys = new Set(['selection']);
+  for (const key of Object.keys(patch)) {
+    if (!allowedModelKeys.has(key)) {
+      throw new HostError('INVALID_FIELD', { field: `patch.${key}`, reason: 'bot_model accepts only { selection }.' });
+    }
+  }
+  const validatedSelection = validateModelSelection(patch.selection, bridge?.listModelsRedacted?.());
+  await approve(name, {
+    section: 'bot_model',
+    botName: currentBot.name,
+    selection: validatedSelection,
+  }, {
+    destinationOverride: `BOT Model · ${currentBot.name}`,
+    riskLevel: 'medium',
+    approvalType: 'settings_action',
+  });
+  intent();
+  const beforeSnapshot: Data = {
+    selection: currentBot.selection ?? null,
+  };
+  const saved = bots().handlers['bots.save']({
+    id: currentBot.id,
+    expectedVersion: currentBot.version,
+    name: currentBot.name,
+    role: currentBot.role,
+    selection: validatedSelection ?? undefined,
+  }) as StoredBot;
+  const controlAction = recordControlAction?.({
+    runId: run.id,
+    botId,
+    sessionId,
+    kind: 'bot_settings_update',
+    targetId: currentBot.id,
+    targetName: saved.name,
+    summary: validatedSelection
+      ? `Updated model for BOT "${saved.name}"`
+      : `Reset model for BOT "${saved.name}" to workspace default`,
+    settingsPath: 'settings/models',
+    beforeSnapshot,
+    afterVersion: saved.version,
+  });
+  const queuedRunCount = store
+    .list<Run>('runs')
+    .filter(row => row.status === 'queued' && row.request.executor.kind === 'bot' && row.request.executor.id === currentBot.id)
+    .length;
+  return {
+    ok: true,
+    section: 'bot_model',
+    effective: 'next_turn' satisfies SettingsEffectiveTiming,
+    deferredUntilTurnEnd: true,
+    ...(queuedRunCount > 0 ? { queuedRunCount } : {}),
+    settingsPath: 'settings/models',
+    applied: { selection: validatedSelection },
+    ...(controlAction ? { controlActionId: controlAction.id } : {}),
+  };
+}

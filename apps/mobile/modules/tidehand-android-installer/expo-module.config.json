@@ -1,0 +1,6 @@
+{
+  "platforms": ["android"],
+  "android": {
+    "modules": ["com.fiftysea.tidehand.mobile.installer.TideHandAndroidInstallerModule"]
+  }
+}

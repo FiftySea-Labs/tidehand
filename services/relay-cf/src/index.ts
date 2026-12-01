@@ -1,0 +1,226 @@
+import {
+  isValidRelayHostId,
+  RELAY_PROTOCOL_CAPABILITIES,
+  REMOTE_PROTOCOL_VERSION,
+} from '@tidehand/remote-protocol';
+import { resolveHostIdFromAuth, resolveHostIdFromRequestId } from './auth';
+import { RelayHostHub } from './hub-do';
+import { INTERNAL_HOST_ID_HEADER, MAX_HTTP_BODY_BYTES, type Env } from './types';
+
+export { RelayHostHub };
+
+const encoder = new TextEncoder();
+
+function jsonResponse(status: number, body: unknown, extraHeaders?: Record<string, string>): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: {
+      'content-type': 'application/json; charset=utf-8',
+      'cache-control': 'no-store',
+      ...extraHeaders,
+    },
+  });
+}
+
+function clientIp(request: Request): string {
+  return request.headers.get('cf-connecting-ip')?.trim() || 'unknown';
+}
+
+function locationHintFromRequest(request: Request): DurableObjectLocationHint | undefined {
+  const continent = (request as Request & { cf?: { continent?: string } }).cf?.continent;
+  switch (continent) {
+    case 'AS':
+      return 'apac';
+    case 'OC':
+      return 'oc';
+    case 'EU':
+      return 'weur';
+    case 'NA':
+    case 'SA':
+      return 'wnam';
+    default:
+      return undefined;
+  }
+}
+
+async function checkRateLimit(limiter: RateLimit | undefined, key: string, retryAfterSec: number): Promise<Response | null> {
+  if (!limiter) return null;
+  const result = await limiter.limit({ key });
+  if (result.success) return null;
+  return jsonResponse(
+    429,
+    { error: { code: 'RATE_LIMITED', message: 'too many requests' } },
+    { 'retry-after': String(retryAfterSec) },
+  );
+}
+
+function forwardToHostDo(
+  env: Env,
+  hostId: string,
+  request: Request,
+  bodyText?: string,
+  useLocationHint = false,
+): Promise<Response> {
+  const id = env.RELAY_HUB.idFromName(hostId);
+  const locationHint = useLocationHint ? locationHintFromRequest(request) : undefined;
+  const stub = locationHint ? env.RELAY_HUB.get(id, { locationHint }) : env.RELAY_HUB.get(id);
+
+  const headers = new Headers(request.headers);
+  // Overwrite internal routing header authoritatively so clients can never spoof it.
+  headers.set(INTERNAL_HOST_ID_HEADER, hostId);
+
+  if (bodyText !== undefined) {
+    return stub.fetch(
+      new Request(request.url, {
+        method: request.method,
+        headers,
+        body: bodyText,
+      }),
+    ) as unknown as Promise<Response>;
+  }
+
+  return stub.fetch(new Request(request, { headers })) as unknown as Promise<Response>;
+}
+
+async function readBoundedJson(request: Request): Promise<{ text: string; parsed: Record<string, unknown> } | Response> {
+  const contentLength = Number(request.headers.get('content-length') ?? '0');
+  if (Number.isFinite(contentLength) && contentLength > MAX_HTTP_BODY_BYTES) {
+    return jsonResponse(413, { error: { code: 'PAYLOAD_TOO_LARGE' } });
+  }
+  const text = await request.text();
+  if (encoder.encode(text).byteLength > MAX_HTTP_BODY_BYTES) {
+    return jsonResponse(413, { error: { code: 'PAYLOAD_TOO_LARGE' } });
+  }
+  try {
+    const parsed = text.trim() ? JSON.parse(text) : {};
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return jsonResponse(400, { error: { code: 'INVALID_INPUT' } });
+    }
+    return { text, parsed: parsed as Record<string, unknown> };
+  } catch {
+    return jsonResponse(400, { error: { code: 'INVALID_INPUT' } });
+  }
+}
+
+export default {
+  async fetch(request: Request, env: Env): Promise<Response> {
+    const url = new URL(request.url);
+    const method = request.method.toUpperCase();
+    const pathname = url.pathname;
+
+    if (method === 'GET' && (pathname === '/v1/health' || pathname === '/v1/info')) {
+      return jsonResponse(200, {
+        ok: true,
+        product: 'TideHand-Relay',
+        runtime: 'cloudflare-workers-do',
+        protocolVersion: REMOTE_PROTOCOL_VERSION,
+        capabilities: [...RELAY_PROTOCOL_CAPABILITIES],
+      });
+    }
+
+    if (env.RELAY_MAINTENANCE_MODE === 'true') {
+      return jsonResponse(
+        503,
+        { error: { code: 'RELAY_MAINTENANCE', message: 'relay temporarily in maintenance' } },
+        { 'retry-after': '60' },
+      );
+    }
+
+    // Staging/test hibernation diagnostics route (strictly disabled in production).
+    if (method === 'GET' && pathname === '/v1/_diag/hibernation' && env.RELAY_ENV !== 'production') {
+      const hostId = url.searchParams.get('hostId')?.trim();
+      if (!hostId || !isValidRelayHostId(hostId)) {
+        return jsonResponse(400, { error: { code: 'INVALID_INPUT' } });
+      }
+      return forwardToHostDo(env, hostId, request);
+    }
+
+    // 1. Host registration (extracts hostId from body and assigns regional locationHint).
+    if (method === 'POST' && pathname === '/v1/hosts/register') {
+      const limited = await checkRateLimit(env.RL_REGISTER, `reg:${clientIp(request)}`, 60);
+      if (limited) return limited;
+      const body = await readBoundedJson(request);
+      if (body instanceof Response) return body;
+      const hostId = typeof body.parsed.hostId === 'string' ? body.parsed.hostId.trim() : '';
+      if (!isValidRelayHostId(hostId)) {
+        return jsonResponse(400, { error: { code: 'INVALID_INPUT' } });
+      }
+      return forwardToHostDo(env, hostId, request, body.text, true);
+    }
+
+    // 2. Pairing submission (extracts hostId from body; edge rate-limited per IP).
+    if (method === 'POST' && pathname === '/v1/pair/submit') {
+      const limited = await checkRateLimit(env.RL_PAIR_SUBMIT, `pair:${clientIp(request)}`, 60);
+      if (limited) return limited;
+      const body = await readBoundedJson(request);
+      if (body instanceof Response) return body;
+      const hostId = typeof body.parsed.hostId === 'string' ? body.parsed.hostId.trim() : '';
+      if (!isValidRelayHostId(hostId)) {
+        return jsonResponse(400, { error: { code: 'INVALID_INPUT' } });
+      }
+      return forwardToHostDo(env, hostId, request, body.text);
+    }
+
+    // 3. Pairing poll (edge rate-limited per IP and per hostId before waking the target DO).
+    const pollMatch = /^\/v1\/pair\/poll\/([A-Za-z0-9_-]+)$/.exec(pathname);
+    if (method === 'GET' && pollMatch) {
+      const ipLimited = await checkRateLimit(env.RL_PAIR_POLL, `poll:${clientIp(request)}`, 15);
+      if (ipLimited) return ipLimited;
+      const hostId = resolveHostIdFromRequestId(pollMatch[1]!);
+      if (!hostId) {
+        return jsonResponse(200, { status: 'expired' });
+      }
+      const hostLimited = await checkRateLimit(env.RL_PAIR_POLL, `pollh:${hostId}`, 15);
+      if (hostLimited) return hostLimited;
+      return forwardToHostDo(env, hostId, request);
+    }
+
+    // 4. WebSocket upgrade (extracts hostId from self-routing token or `?hostId=`).
+    if (pathname === '/v1/ws') {
+      const limited = await checkRateLimit(env.RL_WS_CONNECT, `ws:${clientIp(request)}`, 15);
+      if (limited) return limited;
+      const hostId = resolveHostIdFromAuth(request, url);
+      if (!hostId) {
+        return jsonResponse(401, { error: { code: 'UNAUTHORIZED' } });
+      }
+      const hostLimited = await checkRateLimit(env.RL_WS_CONNECT, `wsh:${hostId}`, 10);
+      if (hostLimited) return hostLimited;
+      return forwardToHostDo(env, hostId, request);
+    }
+
+    // 5. Authenticated host control endpoints (edge rate-limited per IP and per hostId before DO lookup).
+    const hostRoutes = new Set([
+      '/v1/pair/create',
+      '/v1/pair/pending',
+      '/v1/pair/decide',
+      '/v1/peers/admit',
+      '/v1/peers/admit-batch',
+      '/v1/peers/revoke',
+      '/v1/push/dispatch',
+    ]);
+    if (hostRoutes.has(pathname)) {
+      const ip = clientIp(request);
+      if (pathname === '/v1/push/dispatch') {
+        const ipLimited = await checkRateLimit(env.RL_PUSH_DISPATCH, `puship:${ip}`, 30);
+        if (ipLimited) return ipLimited;
+      } else {
+        const ipLimited = await checkRateLimit(env.RL_HOST_CONTROL, `ctl:${ip}`, 30);
+        if (ipLimited) return ipLimited;
+      }
+      const hostId = resolveHostIdFromAuth(request, url);
+      if (!hostId) {
+        return jsonResponse(401, { error: { code: 'UNAUTHORIZED' } });
+      }
+      if (pathname === '/v1/push/dispatch') {
+        const limited = await checkRateLimit(env.RL_PUSH_DISPATCH, `push:${hostId}`, 30);
+        if (limited) return limited;
+      } else {
+        const hostLimited = await checkRateLimit(env.RL_HOST_CONTROL, `ctlh:${hostId}`, 30);
+        if (hostLimited) return hostLimited;
+      }
+      return forwardToHostDo(env, hostId, request);
+    }
+
+    return jsonResponse(404, { error: { code: 'NOT_FOUND' } });
+  },
+};

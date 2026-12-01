@@ -1,0 +1,861 @@
+import type { FlowStepExecutionState, RemoteRpcClient } from '@tidehand/remote-protocol';
+
+export interface MobileBotSummary {
+  id: string;
+  name: string;
+  role?: string;
+  summary?: string;
+  avatarColor?: string;
+  hasWorkspace?: boolean;
+  workspaceLabel?: string;
+  starterPrompts?: string[];
+  groupId?: string;
+  version?: number;
+  updatedAt?: number;
+  permissionPolicy?: 'ask' | 'workspace_auto' | 'trusted';
+  allowWebSearch?: boolean;
+  allowShell?: boolean;
+  autoCompactThreshold?: number;
+  dedicatedPrincipalId?: string;
+  archived?: boolean;
+  selection?: Record<string, unknown>;
+}
+
+export interface MobileConversationItem {
+  id: string;
+  botId: string;
+  title: string;
+  version?: number;
+  updatedAt?: number;
+  archived?: boolean;
+}
+
+export interface MobileChatAttachment {
+  id: string;
+  name: string;
+  mimeType?: string;
+  kind?: string;
+  /** Local cached/picked file URI used for zero-flicker thumbnail previews. */
+  localUri?: string;
+}
+
+export interface MobileChatMessage {
+  id: string;
+  seq?: number;
+  role: 'user' | 'assistant' | 'system';
+  text: string;
+  createdAt: number;
+  pending?: boolean;
+  requestId?: string;
+  runId?: string;
+  attachmentIds?: string[];
+  attachments?: MobileChatAttachment[];
+  uiBlocks?: Array<Record<string, unknown>>;
+}
+
+export interface MobileModelCatalog {
+  connections: Array<{
+    id: string;
+    name: string;
+    providerKey?: string;
+    enabled?: boolean;
+    removed?: boolean;
+    disconnected?: boolean;
+    status?: string;
+  }>;
+  models: Array<{
+    id: string;
+    connectionId: string;
+    label?: string;
+    name?: string;
+    modelKey?: string;
+    disabled?: boolean;
+    hidden?: boolean;
+    available?: boolean;
+  }>;
+  routes: Array<{
+    id: string;
+    name: string;
+    kind?: string;
+    enabled?: boolean;
+    available?: boolean;
+    connectionIds?: string[];
+  }>;
+  selection?: Record<string, unknown>;
+  botSelection?: Record<string, unknown>;
+  botInheritsFlow?: boolean;
+}
+
+export interface MobileQueuedItem {
+  runId: string;
+  text: string;
+  createdAt: number;
+  lockedUntil?: number;
+}
+
+export interface MobileActiveRunStream {
+  runId: string;
+  status: string;
+  text: string;
+  reasoningText: string;
+  steps: Array<{ id: string; title: string; status: string; summary?: string }>;
+  stepResults?: Record<string, FlowStepExecutionState>;
+  uiBlocks?: Array<Record<string, unknown>>;
+  lastSeq: number;
+}
+
+export type InlineMarkdownSpan =
+  | { kind: 'text'; text: string }
+  | { kind: 'bold'; text: string }
+  | { kind: 'italic'; text: string }
+  | { kind: 'strike'; text: string }
+  | { kind: 'math'; text: string }
+  | { kind: 'code'; text: string }
+  | { kind: 'link'; label: string; url: string };
+
+export type RichContentBlock =
+  | { kind: 'heading'; level: 1 | 2 | 3; text: string }
+  | { kind: 'paragraph'; text: string }
+  | { kind: 'list'; ordered: boolean; items: string[] }
+  | { kind: 'blockquote'; text: string }
+  | { kind: 'code'; language: string; code: string }
+  | { kind: 'table'; headers: string[]; rows: string[][] }
+  | { kind: 'math'; expression: string }
+  | { kind: 'hr' };
+
+/**
+ * Pure-TS inline Markdown tokenizer supporting bold, italic, strikethrough,
+ * inline math (`$...$`), inline code, and safe https/http links without
+ * external native dependencies.
+ */
+export function parseInlineSpans(input: string): InlineMarkdownSpan[] {
+  const spans: InlineMarkdownSpan[] = [];
+  const tokenRe =
+    /`([^`\n]+)`|\*\*([^*\n]+)\*\*|~~([^~\n]+)~~|\$([^$\n]+)\$|\*([^*\n]+)\*|\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g;
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+
+  while ((match = tokenRe.exec(input)) !== null) {
+    if (match.index > lastIndex) {
+      spans.push({ kind: 'text', text: input.slice(lastIndex, match.index) });
+    }
+    if (match[1] !== undefined) {
+      spans.push({ kind: 'code', text: match[1] });
+    } else if (match[2] !== undefined) {
+      spans.push({ kind: 'bold', text: match[2] });
+    } else if (match[3] !== undefined) {
+      spans.push({ kind: 'strike', text: match[3] });
+    } else if (match[4] !== undefined) {
+      spans.push({ kind: 'math', text: match[4] });
+    } else if (match[5] !== undefined) {
+      spans.push({ kind: 'italic', text: match[5] });
+    } else if (match[6] !== undefined && match[7] !== undefined) {
+      spans.push({ kind: 'link', label: match[6], url: match[7] });
+    }
+    lastIndex = match.index + match[0].length;
+  }
+
+  if (lastIndex < input.length) {
+    spans.push({ kind: 'text', text: input.slice(lastIndex) });
+  }
+  return spans.length > 0 ? spans : [{ kind: 'text', text: input }];
+}
+
+/**
+ * Lightweight pure-TS rich block tokenizer for mobile Markdown streaming (M09 §3):
+ * splits headings, fenced code blocks, Markdown tables, lists, blockquotes,
+ * and paragraphs cleanly without blocking the JS thread.
+ */
+export function parseRichBlocks(markdown: string): RichContentBlock[] {
+  const blocks: RichContentBlock[] = [];
+  const lines = markdown.replace(/\r\n/g, '\n').split('\n');
+  let i = 0;
+
+  const isTableStart = (idx: number) =>
+    idx + 1 < lines.length &&
+    lines[idx]!.includes('|') &&
+    /^\s*\|?(?:\s*:?-{3,}:?\s*\|)+\s*:?-{3,}:?\s*\|?\s*$/.test(lines[idx + 1]!);
+
+  while (i < lines.length) {
+    const line = lines[i]!;
+    if (line.trim().length === 0) {
+      i++;
+      continue;
+    }
+
+    const fence = /^```([A-Za-z0-9_+-]*)\s*$/.exec(line);
+    if (fence) {
+      const language = fence[1] || 'text';
+      const codeLines: string[] = [];
+      i++;
+      while (i < lines.length && !/^```\s*$/.test(lines[i]!)) {
+        codeLines.push(lines[i]!);
+        i++;
+      }
+      if (i < lines.length) i++;
+      blocks.push({ kind: 'code', language, code: codeLines.join('\n') });
+      continue;
+    }
+
+    if (/^\s*\$\$\s*$/.test(line)) {
+      const mathLines: string[] = [];
+      i++;
+      while (i < lines.length && !/^\s*\$\$\s*$/.test(lines[i]!)) {
+        mathLines.push(lines[i]!);
+        i++;
+      }
+      if (i < lines.length) i++;
+      blocks.push({ kind: 'math', expression: mathLines.join('\n').trim() });
+      continue;
+    }
+
+    const singleLineMath = /^\s*\$\$(.+)\$\$\s*$/.exec(line);
+    if (singleLineMath) {
+      blocks.push({ kind: 'math', expression: singleLineMath[1]!.trim() });
+      i++;
+      continue;
+    }
+
+    if (/^\s*(?:-{3,}|\*{3,}|_{3,})\s*$/.test(line)) {
+      blocks.push({ kind: 'hr' });
+      i++;
+      continue;
+    }
+
+    if (isTableStart(i)) {
+      const splitRow = (raw: string) =>
+        raw
+          .trim()
+          .replace(/^\|/, '')
+          .replace(/\|$/, '')
+          .split('|')
+          .map((cell) => cell.trim());
+      const headers = splitRow(line);
+      i += 2;
+      const rows: string[][] = [];
+      while (i < lines.length && lines[i]!.includes('|') && lines[i]!.trim().length > 0) {
+        rows.push(splitRow(lines[i]!));
+        i++;
+      }
+      blocks.push({ kind: 'table', headers, rows });
+      continue;
+    }
+
+    const heading = /^(#{1,3})\s+(.+)$/.exec(line);
+    if (heading) {
+      blocks.push({
+        kind: 'heading',
+        level: heading[1]!.length as 1 | 2 | 3,
+        text: heading[2]!.trim(),
+      });
+      i++;
+      continue;
+    }
+
+    if (/^\s*>\s?/.test(line)) {
+      const quoteLines: string[] = [];
+      while (i < lines.length && /^\s*>\s?/.test(lines[i]!)) {
+        quoteLines.push(lines[i]!.replace(/^\s*>\s?/, ''));
+        i++;
+      }
+      blocks.push({ kind: 'blockquote', text: quoteLines.join('\n').trim() });
+      continue;
+    }
+
+    const unordered = /^\s*[-*+]\s+(.+)$/.exec(line);
+    if (unordered) {
+      const items: string[] = [];
+      while (i < lines.length) {
+        const m = /^\s*[-*+]\s+(.+)$/.exec(lines[i]!);
+        if (!m) break;
+        items.push(m[1]!.trim());
+        i++;
+      }
+      blocks.push({ kind: 'list', ordered: false, items });
+      continue;
+    }
+
+    const ordered = /^\s*\d+[.)]\s+(.+)$/.exec(line);
+    if (ordered) {
+      const items: string[] = [];
+      while (i < lines.length) {
+        const m = /^\s*\d+[.)]\s+(.+)$/.exec(lines[i]!);
+        if (!m) break;
+        items.push(m[1]!.trim());
+        i++;
+      }
+      blocks.push({ kind: 'list', ordered: true, items });
+      continue;
+    }
+
+    const paraLines: string[] = [];
+    while (
+      i < lines.length &&
+      lines[i]!.trim().length > 0 &&
+      !/^```/.test(lines[i]!) &&
+      !/^\s*\$\$/.test(lines[i]!) &&
+      !/^\s*(?:-{3,}|\*{3,}|_{3,})\s*$/.test(lines[i]!) &&
+      !/^#{1,3}\s+/.test(lines[i]!) &&
+      !/^\s*>\s?/.test(lines[i]!) &&
+      !/^\s*[-*+]\s+/.test(lines[i]!) &&
+      !/^\s*\d+[.)]\s+/.test(lines[i]!) &&
+      !isTableStart(i)
+    ) {
+      paraLines.push(lines[i]!);
+      i++;
+    }
+    if (paraLines.length) {
+      blocks.push({ kind: 'paragraph', text: paraLines.join('\n') });
+    } else {
+      i++;
+    }
+  }
+
+  return blocks;
+}
+
+export interface MobileConversationSearchHit {
+  sessionId: string;
+  messageId?: string;
+  snippet: string;
+  title?: string;
+}
+
+/**
+ * Normalizes both nested host search results (`{ session, message }`) and
+ * pre-flattened search hit records into a uniform mobile search hit array.
+ */
+export function normalizeConversationSearchHits(raw: unknown): MobileConversationSearchHit[] {
+  const list = Array.isArray(raw)
+    ? raw
+    : Array.isArray((raw as { items?: unknown } | null)?.items)
+      ? ((raw as { items: unknown[] }).items)
+      : Array.isArray((raw as { results?: unknown } | null)?.results)
+        ? ((raw as { results: unknown[] }).results)
+        : [];
+
+  const hits: MobileConversationSearchHit[] = [];
+  for (const entry of list) {
+    if (!entry || typeof entry !== 'object') continue;
+    const item = entry as Record<string, unknown>;
+    const nestedSession =
+      item.session && typeof item.session === 'object'
+        ? (item.session as Record<string, unknown>)
+        : undefined;
+    const nestedMessage =
+      item.message && typeof item.message === 'object'
+        ? (item.message as Record<string, unknown>)
+        : undefined;
+
+    const sessionId =
+      typeof item.sessionId === 'string' && item.sessionId
+        ? item.sessionId
+        : typeof nestedSession?.id === 'string' && nestedSession.id
+          ? nestedSession.id
+          : '';
+    if (!sessionId) continue;
+
+    const messageId =
+      typeof item.messageId === 'string' && item.messageId
+        ? item.messageId
+        : typeof nestedMessage?.id === 'string' && nestedMessage.id
+          ? nestedMessage.id
+          : undefined;
+    const title =
+      typeof item.title === 'string' && item.title.trim()
+        ? item.title.trim()
+        : typeof nestedSession?.title === 'string' && nestedSession.title.trim()
+          ? nestedSession.title.trim()
+          : undefined;
+    const snippetSource =
+      typeof item.snippet === 'string' && item.snippet.trim()
+        ? item.snippet.trim()
+        : typeof nestedMessage?.text === 'string' && nestedMessage.text.trim()
+          ? nestedMessage.text.trim()
+          : title ?? '';
+
+    hits.push({
+      sessionId,
+      ...(messageId ? { messageId } : {}),
+      ...(title ? { title } : {}),
+      snippet: snippetSource,
+    });
+  }
+  return hits;
+}
+
+/**
+ * Deterministic idempotent BOT conversation controller for Mobile (M09).
+ *
+ * Guarantees:
+ * - Reuses the exact same `requestId` across weak-network retries (`AC-M09-4`);
+ * - Accumulates `run.delta` / `run.step` / `run.settled` in seq order;
+ * - Supports live `steerCapability` probe, `steerActive`, `promoteQueuedToSteer`
+ *   with explicit `steered` vs `queued` feedback, and 60s `lockQueuedEdit` lock;
+ * - Sends `runs.cancel` over the high-priority `control` lane.
+ */
+export function createBotChatController(client: RemoteRpcClient, makeId: () => string = () => `req-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`) {
+  const outbox = new Map<string, { botId: string; sessionId: string; text: string; attachmentIds?: string[]; requestId: string }>();
+  const activeRuns = new Map<string, MobileActiveRunStream>();
+  const listeners = new Set<() => void>();
+
+  const emit = () => {
+    for (const fn of listeners) fn();
+  };
+
+  const unsubscribeEvents = client.onTopicEvent((ev) => {
+    if (!ev.topic.startsWith('run:')) return;
+    const runId = ev.topic.slice(4);
+    const current: MobileActiveRunStream = activeRuns.get(runId) ?? {
+      runId,
+      status: 'running',
+      text: '',
+      reasoningText: '',
+      steps: [],
+      lastSeq: 0,
+    };
+    if (ev.seq > 0 && ev.seq <= current.lastSeq) return;
+    current.lastSeq = Math.max(current.lastSeq, ev.seq);
+
+    if (ev.type === 'delta' || ev.type === 'run.delta') {
+      const chunk = typeof ev.payload.text === 'string'
+        ? ev.payload.text
+        : typeof ev.payload.delta === 'string'
+          ? ev.payload.delta
+          : '';
+      if (chunk) current.text += chunk;
+      const reasoning = typeof ev.payload.reasoning === 'string' ? ev.payload.reasoning : '';
+      if (reasoning) current.reasoningText += reasoning;
+    } else if (ev.type === 'reasoning_delta' || ev.type === 'run.reasoning') {
+      const reasoning = typeof ev.payload.text === 'string' ? ev.payload.text : '';
+      if (reasoning) current.reasoningText += reasoning;
+    } else if (ev.type === 'step' || ev.type === 'run.step') {
+      const stepId = typeof ev.payload.id === 'string' ? ev.payload.id : `step-${ev.seq}`;
+      const title = typeof ev.payload.title === 'string' ? ev.payload.title : 'Step';
+      const status = typeof ev.payload.status === 'string' ? ev.payload.status : 'running';
+      const summary = typeof ev.payload.summary === 'string' ? ev.payload.summary : undefined;
+      const idx = current.steps.findIndex((s) => s.id === stepId);
+      if (idx >= 0) current.steps[idx] = { id: stepId, title, status, summary };
+      else current.steps.push({ id: stepId, title, status, summary });
+    } else if (ev.type === 'dag_steps' || ev.type === 'run.dagSteps') {
+      const nextStepResults = ev.payload.stepResults;
+      if (nextStepResults && typeof nextStepResults === 'object' && !Array.isArray(nextStepResults)) {
+        current.stepResults = nextStepResults as Record<string, FlowStepExecutionState>;
+      }
+    } else if (ev.type === 'ui_block' || ev.type === 'run.uiBlock') {
+      const block = (ev.payload.block ?? ev.payload) as Record<string, unknown>;
+      if (block && typeof block === 'object') {
+        const blockId = typeof block.id === 'string' ? block.id : undefined;
+        const existing = current.uiBlocks ?? [];
+        const idx = blockId ? existing.findIndex((item) => item && typeof item === 'object' && item.id === blockId) : -1;
+        current.uiBlocks = idx >= 0
+          ? existing.map((item, i) => (i === idx ? block : item))
+          : [...existing, block];
+      }
+    } else if (ev.type === 'settled' || ev.type === 'run.settled') {
+      current.status = typeof ev.payload.status === 'string' ? ev.payload.status : 'succeeded';
+      if (typeof ev.payload.text === 'string' && ev.payload.text.length > current.text.length) {
+        current.text = ev.payload.text;
+      }
+    } else if (ev.type === 'started') {
+      current.status = 'running';
+    }
+
+    activeRuns.set(runId, { ...current });
+    emit();
+  });
+
+  return {
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+
+    getActiveRun(runId: string): MobileActiveRunStream | undefined {
+      return activeRuns.get(runId);
+    },
+
+    listActiveRunIds(): string[] {
+      return [...activeRuns.values()]
+        .filter((run) => run.status === 'running' || run.status === 'queued' || run.status === 'preparing')
+        .map((run) => run.runId);
+    },
+
+    /**
+     * Replays missed run events after a reconnect using the persisted `lastSeq`
+     * cursor (`AC-M15-1`), keeping order strict and avoiding duplicate chunks.
+     */
+    async catchUpRun(runId: string): Promise<MobileActiveRunStream | undefined> {
+      const current: MobileActiveRunStream = activeRuns.get(runId) ?? {
+        runId,
+        status: 'running',
+        text: '',
+        reasoningText: '',
+        steps: [],
+        lastSeq: 0,
+      };
+      await client.subscribe([`run:${runId}`]).catch(() => {});
+      const events = await client.invoke<
+        Array<{ seq?: number; type?: string; payload?: Record<string, unknown> }>
+      >('runs.events', { runId, afterSeq: current.lastSeq, limit: 200 });
+
+      if (Array.isArray(events)) {
+        for (const item of events) {
+          const seq = typeof item.seq === 'number' ? item.seq : 0;
+          if (seq > 0 && seq <= current.lastSeq) continue;
+          current.lastSeq = Math.max(current.lastSeq, seq);
+          const payload = item.payload ?? {};
+          const type = item.type ?? '';
+          if (type === 'delta' || type === 'run.delta') {
+            const chunk = typeof payload.text === 'string'
+              ? payload.text
+              : typeof payload.delta === 'string'
+                ? payload.delta
+                : '';
+            if (chunk) current.text += chunk;
+          } else if (type === 'reasoning_delta' || type === 'run.reasoning') {
+            const reasoning = typeof payload.text === 'string' ? payload.text : '';
+            if (reasoning) current.reasoningText += reasoning;
+          } else if (type === 'step' || type === 'run.step') {
+            const stepId = typeof payload.id === 'string' ? payload.id : `step-${seq}`;
+            const title = typeof payload.title === 'string' ? payload.title : 'Step';
+            const status = typeof payload.status === 'string' ? payload.status : 'running';
+            const summary = typeof payload.summary === 'string' ? payload.summary : undefined;
+            const idx = current.steps.findIndex((s) => s.id === stepId);
+            if (idx >= 0) current.steps[idx] = { id: stepId, title, status, summary };
+            else current.steps.push({ id: stepId, title, status, summary });
+          } else if (type === 'dag_steps' || type === 'run.dagSteps') {
+            const nextStepResults = payload.stepResults;
+            if (nextStepResults && typeof nextStepResults === 'object' && !Array.isArray(nextStepResults)) {
+              current.stepResults = nextStepResults as Record<string, FlowStepExecutionState>;
+            }
+          } else if (type === 'settled' || type === 'run.settled') {
+            current.status = typeof payload.status === 'string' ? payload.status : 'succeeded';
+            if (typeof payload.text === 'string' && payload.text.length > current.text.length) {
+              current.text = payload.text;
+            }
+          }
+        }
+      }
+
+      const updated = { ...current };
+      activeRuns.set(runId, updated);
+      emit();
+      return updated;
+    },
+
+    async listBots(): Promise<MobileBotSummary[]> {
+      return client.invoke<MobileBotSummary[]>('bots.list', { includeArchived: false });
+    },
+
+    async listConversations(botId: string): Promise<MobileConversationItem[]> {
+      await client.subscribe([`bot:${botId}:sessions`]);
+      return client.invoke<MobileConversationItem[]>('conversations.list', { botId });
+    },
+
+    async createConversation(botId: string, title?: string): Promise<MobileConversationItem> {
+      return client.invoke<MobileConversationItem>('conversations.create', {
+        botId,
+        ...(title ? { title } : {}),
+      });
+    },
+
+    async listModels(): Promise<MobileModelCatalog> {
+      const raw = await client.invoke<Partial<MobileModelCatalog>>('models.list', {});
+      return {
+        connections: Array.isArray(raw?.connections) ? raw.connections : [],
+        models: Array.isArray(raw?.models) ? raw.models : [],
+        routes: Array.isArray(raw?.routes) ? raw.routes : [],
+        selection: raw?.selection,
+        botSelection: raw?.botSelection,
+        botInheritsFlow: raw?.botInheritsFlow,
+      };
+    },
+
+    async loadPage(
+      botId: string,
+      sessionId: string,
+      beforeSeq?: number,
+      limit = 30,
+      ifNoneMatch?: string,
+    ): Promise<{
+      messages: MobileChatMessage[];
+      nextBeforeSeq?: number;
+      hasMore: boolean;
+      etag?: string;
+      unchanged?: boolean;
+    }> {
+      const raw = await client.invoke<{
+        unchanged?: boolean;
+        etag?: string;
+        items?: MobileChatMessage[];
+        messages?: MobileChatMessage[];
+        nextBeforeSeq?: number;
+        hasMore?: boolean;
+      }>('conversations.page', {
+        botId,
+        sessionId,
+        limit,
+        ...(beforeSeq !== undefined ? { beforeSeq } : {}),
+        ...(beforeSeq === undefined && ifNoneMatch ? { ifNoneMatch } : {}),
+      });
+      if (raw?.unchanged === true) {
+        return {
+          messages: [],
+          hasMore: false,
+          etag: raw.etag ?? ifNoneMatch,
+          unchanged: true,
+        };
+      }
+      const messages = Array.isArray(raw?.items)
+        ? raw.items
+        : Array.isArray(raw?.messages)
+          ? raw.messages
+          : [];
+      const nextBeforeSeq = typeof raw?.nextBeforeSeq === 'number' ? raw.nextBeforeSeq : undefined;
+      return {
+        messages,
+        nextBeforeSeq,
+        hasMore: Boolean(raw?.hasMore || nextBeforeSeq !== undefined),
+        ...(typeof raw?.etag === 'string' ? { etag: raw.etag } : {}),
+      };
+    },
+
+    /**
+     * Opens a BOT in a single composite RPC (`conversations.openBot` under `delta-sync-v1`),
+     * falling back to `conversations.list` + `conversations.page` on older hosts.
+     */
+    async openBot(
+      botId: string,
+      sessionId?: string,
+      limit = 30,
+    ): Promise<{
+      sessions: MobileConversationItem[];
+      activeSessionId?: string;
+      page?: {
+        messages: MobileChatMessage[];
+        nextBeforeSeq?: number;
+        hasMore: boolean;
+        etag?: string;
+      };
+    }> {
+      if (client.hasNegotiatedCapability('delta-sync-v1')) {
+        try {
+          const raw = await client.invoke<{
+            sessions?: MobileConversationItem[];
+            activeSessionId?: string | null;
+            etag?: string;
+            page?: {
+              items?: MobileChatMessage[];
+              messages?: MobileChatMessage[];
+              nextBeforeSeq?: number;
+              hasMore?: boolean;
+            } | null;
+          }>('conversations.openBot', {
+            botId,
+            ...(sessionId ? { sessionId } : {}),
+            limit,
+          });
+          const sessions = Array.isArray(raw?.sessions) ? raw.sessions : [];
+          const activeSessionId = typeof raw?.activeSessionId === 'string' && raw.activeSessionId ? raw.activeSessionId : undefined;
+          const rawPage = raw?.page;
+          if (!activeSessionId || !rawPage) {
+            return { sessions, activeSessionId };
+          }
+          const messages = Array.isArray(rawPage.items)
+            ? rawPage.items
+            : Array.isArray(rawPage.messages)
+              ? rawPage.messages
+              : [];
+          const nextBeforeSeq = typeof rawPage.nextBeforeSeq === 'number' ? rawPage.nextBeforeSeq : undefined;
+          return {
+            sessions,
+            activeSessionId,
+            page: {
+              messages,
+              nextBeforeSeq,
+              hasMore: Boolean(rawPage.hasMore || nextBeforeSeq !== undefined),
+              ...(typeof raw?.etag === 'string' ? { etag: raw.etag } : {}),
+            },
+          };
+        } catch {
+          // Graceful fallback to legacy 2-step load below.
+        }
+      }
+
+      const sessions = await this.listConversations(botId);
+      const target =
+        (sessionId ? sessions.find((c) => c.id === sessionId) : undefined) ??
+        (sessionId ? { id: sessionId, botId, title: 'Session' } : sessions[0]);
+      if (!target) return { sessions };
+      const page = await this.loadPage(botId, target.id, undefined, limit);
+      return {
+        sessions,
+        activeSessionId: target.id,
+        page,
+      };
+    },
+
+    /**
+     * Sends a message with deterministic `requestId`. Passing `draftKey` lets
+     * retries after dropped RPC responses reuse the exact same `requestId`.
+     */
+    async sendMessage(params: {
+      botId: string;
+      sessionId: string;
+      text: string;
+      attachmentIds?: string[];
+      draftKey?: string;
+    }): Promise<{ runId?: string; messageId?: string; requestId: string }> {
+      const key = params.draftKey ?? `${params.botId}:${params.sessionId}:${params.text}`;
+      let entry = outbox.get(key);
+      if (!entry) {
+        entry = {
+          botId: params.botId,
+          sessionId: params.sessionId,
+          text: params.text,
+          attachmentIds: params.attachmentIds,
+          requestId: makeId(),
+        };
+        outbox.set(key, entry);
+      }
+
+      const result = await client.invoke<{ runId?: string; messageId?: string }>('conversations.send', {
+        botId: entry.botId,
+        sessionId: entry.sessionId,
+        text: entry.text,
+        requestId: entry.requestId,
+        ...(entry.attachmentIds?.length ? { attachmentIds: entry.attachmentIds } : {}),
+      });
+
+      outbox.delete(key);
+      if (result?.runId && !client.hasNegotiatedCapability('delta-sync-v1')) {
+        void client.subscribe([`run:${result.runId}`]).catch(() => {});
+      }
+      return { ...result, requestId: entry.requestId };
+    },
+
+    async cancelRun(runId: string): Promise<unknown> {
+      return client.invoke('runs.cancel', { runId });
+    },
+
+    async lockQueuedEdit(runId: string, lock: boolean): Promise<unknown> {
+      return client.invoke('runs.lockQueuedEdit', { runId, lock });
+    },
+
+    async updateQueued(runId: string, text: string): Promise<unknown> {
+      return client.invoke('runs.updateQueued', { runId, text });
+    },
+
+    async reorderQueued(runIds: string[]): Promise<unknown> {
+      return client.invoke('runs.reorderQueued', { runIds });
+    },
+
+    async promoteQueuedToSteer(runId: string): Promise<unknown> {
+      return client.invoke('runs.promoteQueuedToSteer', { runId });
+    },
+
+    async renameConversation(
+      botId: string,
+      sessionId: string,
+      title: string,
+      expectedVersion?: number,
+    ): Promise<MobileConversationItem | undefined> {
+      return client.invoke<MobileConversationItem | undefined>('conversations.rename', {
+        botId,
+        sessionId,
+        title,
+        ...(typeof expectedVersion === 'number' ? { expectedVersion } : {}),
+      });
+    },
+
+    async archiveConversation(
+      botId: string,
+      sessionId: string,
+      expectedVersion?: number,
+    ): Promise<MobileConversationItem | undefined> {
+      return client.invoke<MobileConversationItem | undefined>('conversations.archive', {
+        botId,
+        sessionId,
+        ...(typeof expectedVersion === 'number' ? { expectedVersion } : {}),
+      });
+    },
+
+    async searchConversations(botId: string, query: string): Promise<Array<{ sessionId: string; messageId?: string; snippet: string; title?: string }>> {
+      const raw = await client.invoke<unknown>('conversations.search', { botId, query });
+      return normalizeConversationSearchHits(raw);
+    },
+
+    async retryMessage(botId: string, sessionId: string, messageId?: string): Promise<{ runId?: string }> {
+      const res = await client.invoke<{ runId?: string }>('conversations.retry', {
+        botId,
+        sessionId,
+        ...(messageId ? { messageId } : {}),
+        requestId: makeId(),
+      });
+      if (res?.runId && !client.hasNegotiatedCapability('delta-sync-v1')) {
+        void client.subscribe([`run:${res.runId}`]).catch(() => {});
+      }
+      return res ?? {};
+    },
+
+    async editAndResend(botId: string, sessionId: string, messageId: string, text: string): Promise<{ runId?: string }> {
+      const res = await client.invoke<{ runId?: string }>('conversations.editAndResend', {
+        botId,
+        sessionId,
+        messageId,
+        text,
+        requestId: makeId(),
+      });
+      if (res?.runId && !client.hasNegotiatedCapability('delta-sync-v1')) {
+        void client.subscribe([`run:${res.runId}`]).catch(() => {});
+      }
+      return res ?? {};
+    },
+
+    async steerOrQueue(params: {
+      botId: string;
+      sessionId: string;
+      runId?: string;
+      text: string;
+    }): Promise<{ delivery: 'steered' | 'queued'; runId?: string }> {
+      const cap = await client
+        .invoke<{ supported?: boolean }>('runs.steerCapability', {
+          botId: params.botId,
+          sessionId: params.sessionId,
+        })
+        .catch(() => ({ supported: false }));
+
+      if (cap?.supported) {
+        const res = await client.invoke<{ delivery?: 'steered' | 'queued'; runId?: string }>('runs.steerActive', {
+          botId: params.botId,
+          sessionId: params.sessionId,
+          ...(params.runId ? { runId: params.runId } : {}),
+          text: params.text,
+          requestId: makeId(),
+        });
+        return { delivery: res?.delivery === 'steered' ? 'steered' : 'queued', runId: res?.runId };
+      }
+
+      const sent = await this.sendMessage({
+        botId: params.botId,
+        sessionId: params.sessionId,
+        text: params.text,
+      });
+      return { delivery: 'queued', runId: sent.runId };
+    },
+
+    async selectModel(botId: string, selection: Record<string, unknown>, expectedVersion?: number) {
+      return client.invoke('remote.botSelectModel', {
+        botId,
+        selection,
+        ...(expectedVersion !== undefined ? { expectedVersion } : {}),
+      });
+    },
+
+    dispose() {
+      unsubscribeEvents();
+      listeners.clear();
+    },
+  };
+}

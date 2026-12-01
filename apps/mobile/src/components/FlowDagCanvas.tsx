@@ -1,0 +1,669 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  PanResponder,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+  type LayoutChangeEvent,
+} from 'react-native';
+import Svg, { Path } from 'react-native-svg';
+import {
+  FLOW_NODE_HEIGHT,
+  FLOW_NODE_WIDTH,
+  detectLoopEdges,
+  resolveFlowGraph,
+  type FlowBranch,
+  type FlowEdge,
+  type FlowGraphStep,
+  type FlowPoint,
+  type FlowStepExecutionState,
+  type FlowStepKindShared,
+} from '@tidehand/remote-protocol';
+import type { MobileFlowStepSummary, MobileFlowSummary } from '../features/flows/flowStore';
+import type { MobileLanguage } from '../i18n';
+import { useMobileTheme } from '../theme/ThemeProvider';
+import { Reicon, type ReiconName } from './Reicon';
+
+const MIN_SCALE = 0.4;
+const MAX_SCALE = 1.45;
+
+function clampScale(s: number): number {
+  return Math.min(MAX_SCALE, Math.max(MIN_SCALE, s));
+}
+
+function outputPort(pos: FlowPoint, branch?: FlowBranch): FlowPoint {
+  const yOff =
+    branch === 'yes'
+      ? Math.round(FLOW_NODE_HEIGHT * 0.34)
+      : branch === 'no'
+        ? Math.round(FLOW_NODE_HEIGHT * 0.72)
+        : Math.round(FLOW_NODE_HEIGHT * 0.5);
+  return { x: pos.x + FLOW_NODE_WIDTH, y: pos.y + yOff };
+}
+
+function inputPort(pos: FlowPoint): FlowPoint {
+  return { x: pos.x, y: pos.y + Math.round(FLOW_NODE_HEIGHT * 0.5) };
+}
+
+function buildSvgEdge(from: FlowPoint, to: FlowPoint, isLoop: boolean): { d: string; label: FlowPoint } {
+  if (isLoop || to.x < from.x - 24) {
+    const dropY = Math.max(from.y, to.y) + 84;
+    const c1x = from.x + 60;
+    const c2x = to.x - 60;
+    return {
+      d: `M ${from.x} ${from.y} C ${c1x} ${dropY}, ${c2x} ${dropY}, ${to.x} ${to.y}`,
+      label: { x: Math.round((from.x + to.x) / 2), y: Math.round(dropY - 12) },
+    };
+  }
+  const dx = Math.max(44, Math.abs(to.x - from.x) * 0.45);
+  return {
+    d: `M ${from.x} ${from.y} C ${from.x + dx} ${from.y}, ${to.x - dx} ${to.y}, ${to.x} ${to.y}`,
+    label: { x: Math.round((from.x + to.x) / 2), y: Math.round((from.y + to.y) / 2) },
+  };
+}
+
+function kindIcon(kind: FlowStepKindShared | undefined): ReiconName {
+  switch (kind) {
+    case 'object_call':
+      return 'bots';
+    case 'flow_call':
+      return 'flows';
+    case 'tool':
+      return 'sliders';
+    case 'condition':
+      return 'chevronRight';
+    case 'approval':
+      return 'shieldCheck';
+    default:
+      return 'fileText';
+  }
+}
+
+function kindLabel(kind: FlowStepKindShared | undefined, lang: MobileLanguage): string {
+  const zh = lang === 'zh-CN';
+  switch (kind) {
+    case 'object_call':
+      return 'BOT';
+    case 'flow_call':
+      return zh ? '子流程' : 'Sub-Flow';
+    case 'tool':
+      return zh ? '工具' : 'Tool';
+    case 'condition':
+      return zh ? '条件' : 'Check';
+    case 'approval':
+      return zh ? '审批' : 'Approval';
+    default:
+      return zh ? '步骤' : 'Step';
+  }
+}
+
+function statusMeta(
+  state: FlowStepExecutionState | undefined,
+  lang: MobileLanguage,
+): { label: string; tone: 'neutral' | 'accent' | 'success' | 'warning' | 'danger' } | null {
+  if (!state) return null;
+  const zh = lang === 'zh-CN';
+  const iter = state.iteration && state.iteration > 1 ? ` · ×${state.iteration}` : '';
+  switch (state.status) {
+    case 'running':
+      return { label: `${zh ? '运行中' : 'Running'}${iter}`, tone: 'accent' };
+    case 'waiting_approval':
+      return { label: zh ? '待审批' : 'Approval', tone: 'warning' };
+    case 'cached':
+      return { label: zh ? '已缓存' : 'Cached', tone: 'success' };
+    case 'succeeded':
+      return { label: `${zh ? '完成' : 'Done'}${iter}`, tone: 'success' };
+    case 'failed':
+      return { label: zh ? '失败' : 'Failed', tone: 'danger' };
+    case 'skipped':
+      return { label: zh ? '已跳过' : 'Skipped', tone: 'neutral' };
+    default:
+      return { label: zh ? '等待' : 'Pending', tone: 'neutral' };
+  }
+}
+
+/**
+ * Interactive touch-friendly Visual Flow DAG canvas for TideHand Mobile.
+ * Uses the exact same `@tidehand/remote-protocol` auto-layout & loop-edge algorithms
+ * as the Desktop SolidJS canvas, rendered cleanly via `react-native-svg` + native touch cards.
+ */
+export const FlowDagCanvas = React.memo(function FlowDagCanvas(props: {
+  flow: MobileFlowSummary;
+  language: MobileLanguage;
+  stepResults?: Record<string, FlowStepExecutionState>;
+  selectedStepId?: string;
+  canEdit: boolean;
+  busy?: boolean;
+  onInteractionChange?: (active: boolean) => void;
+  onSelectStep: (step: MobileFlowStepSummary) => void;
+  onAddStep?: () => void;
+  onTidy?: () => void;
+  onTogglePaused?: () => void;
+  onExport?: () => void;
+}) {
+  const { theme } = useMobileTheme();
+  const zh = props.language === 'zh-CN';
+  const [viewportSize, setViewportSize] = useState({ width: 340, height: 380 });
+  const [camera, setCamera] = useState({ x: 16, y: 16, scale: 0.72 });
+  const cameraRef = useRef(camera);
+  cameraRef.current = camera;
+  const onInteractionChangeRef = useRef(props.onInteractionChange);
+  onInteractionChangeRef.current = props.onInteractionChange;
+
+  const graph = useMemo(() => {
+    const rawSteps: FlowGraphStep[] = (props.flow.steps ?? []).map((s) => ({
+      id: s.id,
+      title: s.title,
+      instruction: s.instruction,
+      required: s.required !== false,
+      kind: s.kind ?? 'instruction',
+      targetBotId: s.targetBotId,
+      targetFlowId: s.targetFlowId,
+      toolName: s.toolName,
+      conditionExpr: s.conditionExpr,
+      onTrueStepId: s.onTrueStepId,
+      onFalseStepId: s.onFalseStepId,
+      approvalPrompt: s.approvalPrompt,
+      answerSpec: s.answerSpec,
+      maxIterations: s.maxIterations,
+      position: s.position,
+    }));
+    const resolved = resolveFlowGraph(rawSteps, props.flow.edges);
+    const loopIds = detectLoopEdges(resolved.steps, resolved.edges);
+    return { ...resolved, loopIds };
+  }, [props.flow.steps, props.flow.edges]);
+
+  const stepLookup = useMemo(() => {
+    const map = new Map<string, MobileFlowStepSummary>();
+    for (const s of props.flow.steps ?? []) map.set(s.id, s);
+    return map;
+  }, [props.flow.steps]);
+
+  const posMap = useMemo(() => {
+    const map = new Map<string, FlowPoint>();
+    for (const s of graph.steps) {
+      if (s.position) map.set(s.id, s.position);
+    }
+    return map;
+  }, [graph.steps]);
+
+  const bounds = useMemo(() => {
+    if (graph.steps.length === 0) {
+      return { minX: 0, minY: 0, width: 360, height: 220 };
+    }
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const s of graph.steps) {
+      const p = s.position ?? { x: 40, y: 40 };
+      minX = Math.min(minX, p.x);
+      minY = Math.min(minY, p.y);
+      maxX = Math.max(maxX, p.x + FLOW_NODE_WIDTH);
+      maxY = Math.max(maxY, p.y + FLOW_NODE_HEIGHT);
+    }
+    const pad = 80;
+    return {
+      minX: minX - pad,
+      minY: minY - pad,
+      width: Math.max(360, maxX - minX + pad * 2),
+      height: Math.max(240, maxY - minY + pad * 2 + 64),
+    };
+  }, [graph.steps]);
+
+  function fitToView(vw = viewportSize.width, vh = viewportSize.height) {
+    if (graph.steps.length === 0 || vw <= 0 || vh <= 0) {
+      setCamera({ x: 16, y: 16, scale: 0.78 });
+      return;
+    }
+    const availW = Math.max(120, vw - 24);
+    const availH = Math.max(120, vh - 68);
+    const scale = clampScale(Math.min(0.95, availW / bounds.width, availH / bounds.height));
+    const x = Math.round((vw - bounds.width * scale) / 2 - bounds.minX * scale);
+    const y = Math.round((vh - 52 - bounds.height * scale) / 2 - bounds.minY * scale);
+    setCamera({ x, y, scale });
+  }
+
+  useEffect(() => {
+    fitToView();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [props.flow.id, graph.steps.length, viewportSize.width]);
+
+  const panStartRef = useRef({ x: 0, y: 0 });
+  const panResponder = useMemo(
+    () =>
+      PanResponder.create({
+        onMoveShouldSetPanResponder: (_, gs) => Math.abs(gs.dx) > 6 || Math.abs(gs.dy) > 6,
+        onPanResponderGrant: () => {
+          panStartRef.current = { x: cameraRef.current.x, y: cameraRef.current.y };
+          onInteractionChangeRef.current?.(true);
+        },
+        onPanResponderMove: (_, gs) => {
+          setCamera((prev) => ({
+            ...prev,
+            x: Math.round(panStartRef.current.x + gs.dx),
+            y: Math.round(panStartRef.current.y + gs.dy),
+          }));
+        },
+        onPanResponderRelease: () => {
+          onInteractionChangeRef.current?.(false);
+        },
+        onPanResponderTerminate: () => {
+          onInteractionChangeRef.current?.(false);
+        },
+      }),
+    [],
+  );
+
+  function handleLayout(e: LayoutChangeEvent) {
+    const { width, height } = e.nativeEvent.layout;
+    if (Math.abs(width - viewportSize.width) > 4 || Math.abs(height - viewportSize.height) > 4) {
+      setViewportSize({ width, height });
+    }
+  }
+
+  function zoomBy(delta: number) {
+    setCamera((prev) => {
+      const nextScale = clampScale(Math.round((prev.scale + delta) * 20) / 20);
+      const ratio = nextScale / prev.scale;
+      const cx = viewportSize.width / 2;
+      const cy = (viewportSize.height - 48) / 2;
+      return {
+        scale: nextScale,
+        x: Math.round(cx - (cx - prev.x) * ratio),
+        y: Math.round(cy - (cy - prev.y) * ratio),
+      };
+    });
+  }
+
+  const edgesWithGeom = useMemo(() => {
+    return graph.edges
+      .map((edge: FlowEdge) => {
+        const fromPos = posMap.get(edge.from);
+        const toPos = posMap.get(edge.to);
+        if (!fromPos || !toPos) return null;
+        const isLoop = graph.loopIds.has(edge.id);
+        const geom = buildSvgEdge(outputPort(fromPos, edge.branch), inputPort(toPos), isLoop);
+        const srcState = props.stepResults?.[edge.from];
+        const isActive =
+          srcState &&
+          (srcState.status === 'succeeded' || srcState.status === 'cached') &&
+          (!edge.branch || srcState.branch === edge.branch);
+        return { edge, isLoop, geom, isActive };
+      })
+      .filter((item): item is NonNullable<typeof item> => Boolean(item));
+  }, [graph.edges, graph.loopIds, posMap, props.stepResults]);
+
+  const svgOriginX = bounds.minX;
+  const svgOriginY = bounds.minY;
+
+  return (
+    <View
+      style={[
+        styles.container,
+        {
+          backgroundColor: theme.colors.background,
+          borderColor: theme.colors.border,
+        },
+      ]}
+      onLayout={handleLayout}
+    >
+      <View style={styles.viewport} {...panResponder.panHandlers}>
+        <View
+          style={{
+            position: 'absolute',
+            left: 0,
+            top: 0,
+            width: bounds.width,
+            height: bounds.height,
+            transform: [
+              { translateX: camera.x },
+              { translateY: camera.y },
+              { scale: camera.scale },
+            ],
+            transformOrigin: 'left top',
+          }}
+        >
+          <Svg
+            width={bounds.width}
+            height={bounds.height}
+            viewBox={`${svgOriginX} ${svgOriginY} ${bounds.width} ${bounds.height}`}
+            style={{
+              position: 'absolute',
+              left: svgOriginX,
+              top: svgOriginY,
+            }}
+            pointerEvents="none"
+          >
+            {edgesWithGeom.map(({ edge, isLoop, geom, isActive }) => {
+              const stroke = isActive
+                ? theme.colors.accent
+                : edge.branch === 'yes'
+                  ? theme.colors.success
+                  : edge.branch === 'no'
+                    ? theme.colors.warning
+                    : theme.colors.fieldBorder;
+              return (
+                <Path
+                  key={edge.id}
+                  d={geom.d}
+                  fill="none"
+                  stroke={stroke}
+                  strokeWidth={isActive ? 2.6 : 2}
+                  strokeDasharray={isLoop ? '6,4' : undefined}
+                  strokeLinecap="round"
+                />
+              );
+            })}
+          </Svg>
+
+          {edgesWithGeom
+            .filter(({ edge, isLoop }) => edge.branch || isLoop)
+            .map(({ edge, isLoop, geom }) => {
+              const label = isLoop
+                ? edge.branch === 'yes'
+                  ? zh ? '是 · 循环' : 'Yes · Loop'
+                  : edge.branch === 'no'
+                    ? zh ? '否 · 循环' : 'No · Loop'
+                    : zh ? '循环' : 'Loop'
+                : edge.branch === 'yes'
+                  ? zh ? '是' : 'Yes'
+                  : zh ? '否' : 'No';
+              const fg =
+                edge.branch === 'yes'
+                  ? theme.colors.successFg
+                  : edge.branch === 'no'
+                    ? theme.colors.warningFg
+                    : theme.colors.muted;
+              const border =
+                edge.branch === 'yes'
+                  ? theme.colors.success
+                  : edge.branch === 'no'
+                    ? theme.colors.warning
+                    : theme.colors.fieldBorder;
+              return (
+                <View
+                  key={`lbl-${edge.id}`}
+                  pointerEvents="none"
+                  style={[
+                    styles.edgeLabel,
+                    {
+                      left: geom.label.x - 28,
+                      top: geom.label.y - 10,
+                      backgroundColor: theme.colors.raised,
+                      borderColor: border,
+                    },
+                  ]}
+                >
+                  <Text style={{ color: fg, fontSize: 10.5, fontWeight: '600' }} numberOfLines={1}>
+                    {label}
+                  </Text>
+                </View>
+              );
+            })}
+
+          {graph.steps.map((step) => {
+            const pos = step.position ?? { x: 40, y: 40 };
+            const state = props.stepResults?.[step.id];
+            const status = statusMeta(state, props.language);
+            const selected = props.selectedStepId === step.id;
+            const summaryStep = stepLookup.get(step.id) ?? {
+              id: step.id,
+              title: step.title,
+              instruction: step.instruction,
+              required: step.required,
+              kind: step.kind,
+            };
+
+            const borderColor = selected
+              ? theme.colors.accent
+              : state?.status === 'running'
+                ? theme.colors.accent
+                : state?.status === 'succeeded' || state?.status === 'cached'
+                  ? theme.colors.success
+                  : state?.status === 'failed'
+                    ? theme.colors.danger
+                    : state?.status === 'waiting_approval'
+                      ? theme.colors.warning
+                      : theme.colors.fieldBorder;
+
+            const statusColors =
+              status?.tone === 'accent'
+                ? { bg: theme.colors.accentWash, fg: theme.colors.accent }
+                : status?.tone === 'success'
+                  ? { bg: theme.colors.successBg, fg: theme.colors.successFg }
+                  : status?.tone === 'warning'
+                    ? { bg: theme.colors.warningBg, fg: theme.colors.warningFg }
+                    : status?.tone === 'danger'
+                      ? { bg: theme.colors.dangerBg, fg: theme.colors.dangerFg }
+                      : { bg: theme.colors.quiet, fg: theme.colors.muted };
+
+            const previewText =
+              step.kind === 'condition' && step.conditionExpr
+                ? step.conditionExpr
+                : step.kind === 'approval' && step.approvalPrompt
+                  ? step.approvalPrompt
+                  : step.instruction;
+
+            return (
+              <Pressable
+                key={step.id}
+                onPress={() => props.onSelectStep(summaryStep)}
+                style={[
+                  styles.nodeCard,
+                  {
+                    left: pos.x,
+                    top: pos.y,
+                    width: FLOW_NODE_WIDTH,
+                    minHeight: FLOW_NODE_HEIGHT,
+                    backgroundColor: theme.colors.raised,
+                    borderColor,
+                    borderWidth: selected ? 2 : 1,
+                    opacity: state?.status === 'skipped' ? 0.56 : 1,
+                  },
+                ]}
+              >
+                <View style={styles.nodeHead}>
+                  <Reicon
+                    name={kindIcon(step.kind)}
+                    color={selected || state?.status === 'running' ? theme.colors.accent : theme.colors.muted}
+                    size={16}
+                    boxSize={20}
+                  />
+                  <Text
+                    style={{ color: theme.colors.text, fontSize: 13.5, fontWeight: '600', flex: 1 }}
+                    numberOfLines={1}
+                  >
+                    {step.title?.trim() || step.id}
+                  </Text>
+                  {status ? (
+                    <View style={[styles.statusChip, { backgroundColor: statusColors.bg }]}>
+                      <Text style={{ color: statusColors.fg, fontSize: 10.5, fontWeight: '600' }} numberOfLines={1}>
+                        {status.label}
+                      </Text>
+                    </View>
+                  ) : null}
+                </View>
+
+                <Text
+                  style={{ color: theme.colors.muted, fontSize: 12, lineHeight: 17 }}
+                  numberOfLines={2}
+                >
+                  {previewText || (zh ? '点击配置步骤说明' : 'Tap to configure step')}
+                </Text>
+
+                <View style={styles.nodeMetaRow}>
+                  <View style={[styles.metaChip, { backgroundColor: theme.colors.quiet }]}>
+                    <Text style={{ color: theme.colors.muted, fontSize: 10.5, fontWeight: '500' }}>
+                      {kindLabel(step.kind, props.language)}
+                    </Text>
+                  </View>
+                  {step.answerSpec ? (
+                    <View style={[styles.metaChip, { backgroundColor: theme.colors.quiet }]}>
+                      <Text style={{ color: theme.colors.muted, fontSize: 10.5, fontWeight: '500' }}>
+                        {zh ? '强类型' : 'Typed'}
+                      </Text>
+                    </View>
+                  ) : null}
+                  {step.maxIterations ? (
+                    <View style={[styles.metaChip, { backgroundColor: theme.colors.quiet }]}>
+                      <Text style={{ color: theme.colors.muted, fontSize: 10.5, fontWeight: '500' }}>
+                        {`Max ${step.maxIterations}×`}
+                      </Text>
+                    </View>
+                  ) : null}
+                </View>
+              </Pressable>
+            );
+          })}
+        </View>
+      </View>
+
+      {/* Compact Bottom Floating Pill Toolbar */}
+      <View
+        style={[
+          styles.toolbarWrap,
+          {
+            backgroundColor: theme.colors.raised,
+            borderColor: theme.colors.fieldBorder,
+          },
+        ]}
+      >
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.toolbarScroll}>
+          {props.canEdit && props.onAddStep ? (
+            <Pressable
+              disabled={props.busy}
+              onPress={props.onAddStep}
+              style={[styles.toolBtn, { backgroundColor: theme.colors.action }]}
+            >
+              <Text style={{ color: theme.colors.onAction, fontSize: 12, fontWeight: '600' }}>
+                {zh ? '+ 节点' : '+ Step'}
+              </Text>
+            </Pressable>
+          ) : null}
+
+          {props.canEdit && props.onTidy ? (
+            <Pressable disabled={props.busy} onPress={props.onTidy} style={styles.toolBtn}>
+              <Text style={{ color: theme.colors.text, fontSize: 12, fontWeight: '500' }}>
+                {zh ? '整理' : 'Tidy'}
+              </Text>
+            </Pressable>
+          ) : null}
+
+          <Pressable onPress={() => zoomBy(-0.15)} style={styles.toolBtn}>
+            <Text style={{ color: theme.colors.text, fontSize: 13, fontWeight: '600' }}>−</Text>
+          </Pressable>
+          <Text style={{ color: theme.colors.muted, fontSize: 11.5, minWidth: 36, textAlign: 'center' }}>
+            {`${Math.round(camera.scale * 100)}%`}
+          </Text>
+          <Pressable onPress={() => zoomBy(0.15)} style={styles.toolBtn}>
+            <Text style={{ color: theme.colors.text, fontSize: 13, fontWeight: '600' }}>+</Text>
+          </Pressable>
+          <Pressable onPress={() => fitToView()} style={styles.toolBtn}>
+            <Text style={{ color: theme.colors.text, fontSize: 12, fontWeight: '500' }}>
+              {zh ? '适配' : 'Fit'}
+            </Text>
+          </Pressable>
+
+          {props.canEdit && props.onTogglePaused ? (
+            <Pressable disabled={props.busy} onPress={props.onTogglePaused} style={styles.toolBtn}>
+              <Text
+                style={{
+                  color: props.flow.paused ? theme.colors.warningFg : theme.colors.text,
+                  fontSize: 12,
+                  fontWeight: '500',
+                }}
+              >
+                {props.flow.paused ? (zh ? '恢复' : 'Resume') : zh ? '暂停' : 'Pause'}
+              </Text>
+            </Pressable>
+          ) : null}
+
+          {props.canEdit && props.onExport ? (
+            <Pressable disabled={props.busy} onPress={props.onExport} style={styles.toolBtn}>
+              <Text style={{ color: theme.colors.text, fontSize: 12, fontWeight: '500' }}>
+                {zh ? '导出' : 'Export'}
+              </Text>
+            </Pressable>
+          ) : null}
+        </ScrollView>
+      </View>
+    </View>
+  );
+});
+
+const styles = StyleSheet.create({
+  container: {
+    height: 416,
+    borderRadius: 16,
+    borderWidth: 1,
+    overflow: 'hidden',
+    position: 'relative',
+  },
+  viewport: {
+    flex: 1,
+    overflow: 'hidden',
+  },
+  edgeLabel: {
+    position: 'absolute',
+    minWidth: 56,
+    height: 20,
+    paddingHorizontal: 8,
+    borderRadius: 999,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  nodeCard: {
+    position: 'absolute',
+    borderRadius: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    gap: 8,
+  },
+  nodeHead: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  statusChip: {
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 999,
+  },
+  nodeMetaRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+    marginTop: 'auto',
+  },
+  metaChip: {
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 999,
+  },
+  toolbarWrap: {
+    position: 'absolute',
+    left: 12,
+    right: 12,
+    bottom: 10,
+    borderRadius: 999,
+    borderWidth: 1,
+    paddingVertical: 4,
+    paddingHorizontal: 6,
+  },
+  toolbarScroll: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
+  toolBtn: {
+    height: 28,
+    paddingHorizontal: 10,
+    borderRadius: 999,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+});

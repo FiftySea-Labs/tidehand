@@ -1,0 +1,467 @@
+import type { UpdateChannel, UpdateSourceMode } from '../../shared/update-policy';
+import { compareSemver, validateCustomUpdateFeedUrl } from '../../shared/update-policy';
+import { HostError } from '../../shared/host';
+
+export interface UpdateReleaseInfo {
+  version: string;
+  releaseUrl?: string;
+  publishedAt?: string;
+  notes?: string;
+}
+
+export interface UpdateDownloadProgress {
+  percent: number;
+  transferredBytes: number;
+  totalBytes: number;
+  bytesPerSecond: number;
+}
+
+export interface UpdateBackendCheckResult {
+  available: boolean;
+  downloaded?: boolean;
+  release?: UpdateReleaseInfo;
+}
+
+export interface UpdateBackendConfig {
+  sourceMode: UpdateSourceMode;
+  channel: UpdateChannel;
+  customFeedUrl?: string;
+  githubRepo: string;
+  officialMirrorUrl?: string;
+}
+
+export interface UpdateBackend {
+  readonly nativeInstallSupported: boolean;
+  check(config: UpdateBackendConfig, currentVersion: string): Promise<UpdateBackendCheckResult>;
+  download?(
+    config: UpdateBackendConfig,
+    onProgress?: (progress: UpdateDownloadProgress) => void,
+  ): Promise<{ release?: UpdateReleaseInfo }>;
+  cancelDownload?(): void;
+  quitAndInstall(): void;
+}
+
+interface ElectronUpdaterCancellationToken {
+  readonly cancelled: boolean;
+  cancel(): void;
+}
+
+interface ElectronUpdaterLike {
+  autoDownload: boolean;
+  autoInstallOnAppQuit: boolean;
+  allowPrerelease: boolean;
+  allowDowngrade: boolean;
+  channel: string | null;
+  setFeedURL(options: Record<string, unknown>): void;
+  checkForUpdates(): Promise<{
+    isUpdateAvailable?: boolean;
+    updateInfo?: { version?: string; releaseDate?: string; releaseNotes?: unknown };
+    cancellationToken?: ElectronUpdaterCancellationToken;
+  } | null>;
+  downloadUpdate(cancellationToken?: ElectronUpdaterCancellationToken): Promise<unknown>;
+  quitAndInstall(isSilent?: boolean, isForceRunAfter?: boolean): void;
+  on(event: string, listener: (...args: unknown[]) => void): unknown;
+  off?(event: string, listener: (...args: unknown[]) => void): unknown;
+  removeListener?(event: string, listener: (...args: unknown[]) => void): unknown;
+}
+
+function normalizeReleaseNotes(raw: unknown): string | undefined {
+  if (typeof raw === 'string') return raw.slice(0, 2_000);
+  if (Array.isArray(raw)) {
+    const parts = raw
+      .map((item) => {
+        if (typeof item === 'string') return item;
+        if (item && typeof item === 'object' && typeof (item as { note?: unknown }).note === 'string') {
+          return (item as { note: string }).note;
+        }
+        return '';
+      })
+      .filter(Boolean);
+    return parts.length > 0 ? parts.join('\n\n').slice(0, 2_000) : undefined;
+  }
+  return undefined;
+}
+
+/**
+ * Checks whether the current OS installation supports native in-place auto-updates
+ * under `electron-updater` (macOS ZIP/Squirrel.Mac, Windows NSIS, Linux AppImage).
+ */
+export function supportsNativeDesktopUpdater(
+  platform: NodeJS.Platform = process.platform,
+  env: NodeJS.ProcessEnv = process.env,
+  execPath: string = process.execPath,
+): boolean {
+  if (execPath.startsWith('/nix/store/')) return false;
+  if (platform === 'linux') return Boolean(env.APPIMAGE?.trim());
+  return platform === 'darwin' || platform === 'win32';
+}
+
+/**
+ * Clamps and normalizes download percentages so renderer progress bars never bounce backward
+ * or exceed 0..100 across chunk retries.
+ */
+export function createMonotonicProgressNormalizer() {
+  let highest = 0;
+  return {
+    reset() {
+      highest = 0;
+    },
+    normalize(rawPercent: number): number {
+      const clamped = Number.isFinite(rawPercent) ? Math.max(0, Math.min(100, rawPercent)) : highest;
+      if (clamped > highest) highest = clamped;
+      return Math.round(highest * 10) / 10;
+    },
+  };
+}
+
+/**
+ * Classifies raw `electron-updater` / network errors into safe, stable codes
+ * without leaking raw HTTP headers, CSP rules, HTML pages, or session cookies.
+ */
+export function classifyDesktopUpdateError(error: unknown): {
+  code: string;
+  treatAsNoRelease: boolean;
+} {
+  if (error instanceof HostError) {
+    return { code: error.code, treatAsNoRelease: false };
+  }
+  const raw = error instanceof Error ? `${error.name} ${error.message}` : String(error ?? '');
+  const lower = raw.toLowerCase();
+  if (
+    /\b404\b/.test(raw) &&
+    (lower.includes('releases.atom') ||
+      lower.includes('/releases/') ||
+      lower.includes('latest-mac.yml') ||
+      lower.includes('latest.yml') ||
+      lower.includes('beta-mac.yml') ||
+      lower.includes('beta.yml') ||
+      lower.includes('no published versions'))
+  ) {
+    return { code: 'UPDATE_NOT_PUBLISHED', treatAsNoRelease: true };
+  }
+  if (lower.includes('timeout') || lower.includes('etimedout') || lower.includes('aborted')) {
+    return { code: 'UPDATE_CHECK_TIMEOUT', treatAsNoRelease: false };
+  }
+  if (lower.includes('signature') || lower.includes('sha512') || lower.includes('checksum') || lower.includes('code sign')) {
+    return { code: 'UPDATE_SIGNATURE_INVALID', treatAsNoRelease: false };
+  }
+  if (
+    lower.includes('enotfound') ||
+    lower.includes('econnrefused') ||
+    lower.includes('econnreset') ||
+    lower.includes('err_internet_disconnected') ||
+    lower.includes('err_network') ||
+    lower.includes('net::') ||
+    lower.includes('fetch failed')
+  ) {
+    return { code: 'UPDATE_NETWORK_UNREACHABLE', treatAsNoRelease: false };
+  }
+  if (/\b(401|403)\b/.test(raw)) {
+    return { code: 'UPDATE_AUTH_REQUIRED', treatAsNoRelease: false };
+  }
+  if (/\b429\b/.test(raw)) {
+    return { code: 'UPDATE_RATE_LIMITED', treatAsNoRelease: false };
+  }
+  if (/\b5\d\d\b/.test(raw)) {
+    return { code: 'UPDATE_SERVER_ERROR', treatAsNoRelease: false };
+  }
+  return { code: 'UPDATE_CHECK_FAILED', treatAsNoRelease: false };
+}
+
+function splitGithubRepo(githubRepo: string): { owner: string; repo: string } {
+  const [owner = 'FiftySea-Labs', repo = 'tidehand'] = githubRepo.split('/', 2);
+  return { owner, repo };
+}
+
+/**
+ * Production desktop updater backend powered by `electron-updater`.
+ *
+ * Verified against `electron-updater@6.8.11` non-public behaviors:
+ * - Explicitly sets `autoDownload = false` and `autoInstallOnAppQuit = false` so
+ *   `UpdateService` owns download timing, active-run gating, and `host.shutdown()` handover.
+ * - Captures and cancels the per-check `CancellationToken` when superseded or aborted.
+ * - Configures feed provider per `sourceMode` (`official` -> GitHub Releases or R2 generic mirror;
+ *   `custom` -> strict HTTPS generic feed; `disabled` -> zero network requests).
+ */
+export async function createElectronUpdaterBackend(options: {
+  platform?: NodeJS.Platform;
+  env?: NodeJS.ProcessEnv;
+  execPath?: string;
+  allowLoopbackHttp?: boolean;
+  loadUpdater?: () => Promise<ElectronUpdaterLike | null>;
+} = {}): Promise<UpdateBackend | null> {
+  if (!supportsNativeDesktopUpdater(options.platform, options.env, options.execPath)) {
+    return null;
+  }
+
+  let adapter: ElectronUpdaterLike | null = null;
+  if (options.loadUpdater) {
+    adapter = await options.loadUpdater();
+  } else {
+    try {
+      const mod = (await import('electron-updater')) as unknown as {
+        autoUpdater?: ElectronUpdaterLike;
+        default?: { autoUpdater?: ElectronUpdaterLike };
+      };
+      adapter = mod.autoUpdater ?? mod.default?.autoUpdater ?? null;
+    } catch {
+      adapter = null;
+    }
+  }
+  if (!adapter) return null;
+
+  // Enforce explicit orchestration: never auto-download or auto-install on quit behind our back.
+  adapter.autoDownload = false;
+  adapter.autoInstallOnAppQuit = false;
+  adapter.allowDowngrade = false;
+
+  let activeToken: ElectronUpdaterCancellationToken | undefined;
+  let lastRelease: UpdateReleaseInfo | undefined;
+
+  function configureFeed(config: UpdateBackendConfig): void {
+    const targetChannel = config.channel === 'beta' ? 'beta' : 'latest';
+    adapter!.allowPrerelease = config.channel === 'beta';
+    adapter!.channel = targetChannel;
+    // Re-assert `allowDowngrade = false` after setting `channel`: `electron-updater@6.8.11`
+    // unconditionally flips `allowDowngrade = true` inside its `channel` setter.
+    adapter!.allowDowngrade = false;
+
+    if (config.sourceMode === 'custom') {
+      const validated = validateCustomUpdateFeedUrl(config.customFeedUrl ?? '', {
+        allowLoopbackHttp: options.allowLoopbackHttp,
+      });
+      if (!validated.ok) {
+        throw new HostError('UPDATE_INVALID_CUSTOM_URL', { reason: validated.code });
+      }
+      adapter!.setFeedURL({
+        provider: 'generic',
+        url: validated.url,
+        channel: targetChannel,
+      });
+      return;
+    }
+
+    if (config.officialMirrorUrl) {
+      const validated = validateCustomUpdateFeedUrl(config.officialMirrorUrl, {
+        allowLoopbackHttp: options.allowLoopbackHttp,
+      });
+      if (validated.ok) {
+        adapter!.setFeedURL({
+          provider: 'generic',
+          url: validated.url,
+          channel: targetChannel,
+        });
+        return;
+      }
+    }
+
+    const { owner, repo } = splitGithubRepo(config.githubRepo);
+    adapter!.setFeedURL({
+      provider: 'github',
+      owner,
+      repo,
+      releaseType: config.channel === 'beta' ? 'prerelease' : 'release',
+    });
+  }
+
+  return {
+    nativeInstallSupported: true,
+
+    async check(config, currentVersion) {
+      if (config.sourceMode === 'disabled') {
+        return { available: false };
+      }
+      configureFeed(config);
+      let outcome: Awaited<ReturnType<ElectronUpdaterLike['checkForUpdates']>>;
+      try {
+        outcome = await adapter!.checkForUpdates();
+      } catch (error) {
+        const classified = classifyDesktopUpdateError(error);
+        if (classified.treatAsNoRelease) {
+          activeToken = undefined;
+          return { available: false };
+        }
+        throw new HostError(classified.code);
+      }
+      if (!outcome || !outcome.updateInfo?.version) {
+        activeToken = undefined;
+        return { available: false };
+      }
+      const nextVersion = outcome.updateInfo.version.trim().replace(/^v/i, '');
+      if (compareSemver(nextVersion, currentVersion) <= 0) {
+        activeToken = undefined;
+        return { available: false };
+      }
+      activeToken = outcome.cancellationToken;
+      const { owner, repo } = splitGithubRepo(config.githubRepo);
+      const releaseUrl =
+        config.sourceMode === 'custom'
+          ? config.customFeedUrl
+          : `https://github.com/${owner}/${repo}/releases/tag/v${nextVersion}`;
+      lastRelease = {
+        version: nextVersion,
+        releaseUrl,
+        publishedAt: outcome.updateInfo.releaseDate,
+        notes: normalizeReleaseNotes(outcome.updateInfo.releaseNotes),
+      };
+      return {
+        available: true,
+        downloaded: false,
+        release: lastRelease,
+      };
+    },
+
+    async download(config, onProgress) {
+      if (config.sourceMode === 'disabled') {
+        throw new HostError('UPDATE_DISABLED');
+      }
+      const normalizer = createMonotonicProgressNormalizer();
+      const handleProgress = (raw: unknown) => {
+        if (!onProgress || !raw || typeof raw !== 'object') return;
+        const info = raw as { percent?: number; transferred?: number; total?: number; bytesPerSecond?: number };
+        onProgress({
+          percent: normalizer.normalize(info.percent ?? 0),
+          transferredBytes: info.transferred ?? 0,
+          totalBytes: info.total ?? 0,
+          bytesPerSecond: info.bytesPerSecond ?? 0,
+        });
+      };
+      adapter!.on('download-progress', handleProgress);
+      try {
+        await adapter!.downloadUpdate(activeToken);
+        onProgress?.({ percent: 100, transferredBytes: 0, totalBytes: 0, bytesPerSecond: 0 });
+        return { release: lastRelease };
+      } catch (error) {
+        const classified = classifyDesktopUpdateError(error);
+        throw new HostError(classified.code === 'UPDATE_CHECK_FAILED' ? 'UPDATE_DOWNLOAD_FAILED' : classified.code);
+      } finally {
+        if (adapter!.off) adapter!.off('download-progress', handleProgress);
+        else adapter!.removeListener?.('download-progress', handleProgress);
+      }
+    },
+
+    cancelDownload() {
+      try {
+        activeToken?.cancel();
+      } catch {
+        // Ignore cancellation errors.
+      }
+      activeToken = undefined;
+    },
+
+    quitAndInstall() {
+      adapter!.quitAndInstall(false, true);
+    },
+  };
+}
+
+const DESKTOP_SEMVER_TAG_RE = /^v?(\d+\.\d+\.\d+)(?:-([0-9A-Za-z.-]+))?$/;
+
+/**
+ * Matches desktop GitHub release tags accepted by `electron-updater@6.8.11` `GitHubProvider`:
+ * skips non-desktop tags (such as `mobile-v*`) and, on the `beta` channel, accepts only
+ * clean stable releases (`vX.Y.Z`) and `-beta.*` prereleases.
+ */
+export function isDesktopReleaseTagForChannel(tag: string, channel: UpdateChannel): boolean {
+  const match = DESKTOP_SEMVER_TAG_RE.exec(tag.trim());
+  if (!match) return false;
+  const prerelease = match[2];
+  if (!prerelease) return true;
+  if (channel !== 'beta') return false;
+  return prerelease.split('.')[0] === 'beta';
+}
+
+/**
+ * Lightweight read-only release checker used in unpackaged development builds or unsupported
+ * Linux package formats. Strictly respects `sourceMode === 'disabled'` (zero network calls)
+ * and `sourceMode === 'custom'` (queries `<customFeedUrl>/policy.json`, never GitHub).
+ */
+export function createReadonlyReleaseBackend(options: {
+  fetchImpl?: typeof fetch;
+  allowLoopbackHttp?: boolean;
+} = {}): UpdateBackend {
+  const fetchImpl = options.fetchImpl ?? fetch;
+
+  return {
+    nativeInstallSupported: false,
+
+    async check(config, currentVersion) {
+      if (config.sourceMode === 'disabled') {
+        return { available: false };
+      }
+
+      if (config.sourceMode === 'custom') {
+        const validated = validateCustomUpdateFeedUrl(config.customFeedUrl ?? '', {
+          allowLoopbackHttp: options.allowLoopbackHttp,
+        });
+        if (!validated.ok) {
+          throw new HostError('UPDATE_INVALID_CUSTOM_URL', { reason: validated.code });
+        }
+        const res = await fetchImpl(`${validated.url}/policy.json`, {
+          headers: { accept: 'application/json', 'user-agent': `TideHand/${currentVersion}` },
+          signal: AbortSignal.timeout(10_000),
+        });
+        if (res.status === 404) return { available: false };
+        if (!res.ok) throw new Error(`UPDATE_HTTP_${res.status}`);
+        const data = (await res.json()) as { surfaces?: { desktop?: { latestVersion?: string; releaseUrl?: string; notes?: string } } };
+        const latest = data.surfaces?.desktop?.latestVersion?.trim();
+        if (!latest || compareSemver(latest, currentVersion) <= 0) return { available: false };
+        return {
+          available: true,
+          downloaded: false,
+          release: {
+            version: latest.replace(/^v/i, ''),
+            releaseUrl: data.surfaces?.desktop?.releaseUrl ?? validated.url,
+            notes: data.surfaces?.desktop?.notes,
+          },
+        };
+      }
+
+      const endpoint =
+        config.channel === 'beta'
+          ? `https://api.github.com/repos/${config.githubRepo}/releases?per_page=10`
+          : `https://api.github.com/repos/${config.githubRepo}/releases/latest`;
+      const res = await fetchImpl(endpoint, {
+        headers: {
+          accept: 'application/vnd.github+json',
+          'user-agent': `TideHand/${currentVersion}`,
+        },
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (res.status === 404) return { available: false };
+      if (!res.ok) throw new Error(`UPDATE_HTTP_${res.status}`);
+      const data = await res.json();
+      const candidate = Array.isArray(data)
+        ? (data as Array<Record<string, unknown>>).find(
+            (item) =>
+              item &&
+              item.draft !== true &&
+              typeof item.tag_name === 'string' &&
+              isDesktopReleaseTagForChannel(item.tag_name, config.channel),
+          )
+        : (data as Record<string, unknown>);
+      const tag = typeof candidate?.tag_name === 'string' ? candidate.tag_name.trim() : '';
+      if (!tag || !isDesktopReleaseTagForChannel(tag, config.channel) || compareSemver(tag, currentVersion) <= 0) {
+        return { available: false };
+      }
+      const htmlUrl =
+        typeof candidate?.html_url === 'string' && candidate.html_url.startsWith('https://')
+          ? candidate.html_url
+          : `https://github.com/${config.githubRepo}/releases`;
+      return {
+        available: true,
+        downloaded: false,
+        release: {
+          version: tag.replace(/^v/i, ''),
+          releaseUrl: htmlUrl,
+          publishedAt: typeof candidate?.published_at === 'string' ? candidate.published_at : undefined,
+          notes: typeof candidate?.body === 'string' ? candidate.body.slice(0, 2_000) : undefined,
+        },
+      };
+    },
+
+    quitAndInstall() {
+      throw new HostError('UPDATE_INSTALL_UNAVAILABLE');
+    },
+  };
+}

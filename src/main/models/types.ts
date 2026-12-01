@@ -1,0 +1,183 @@
+import type { ModelProtocol } from '../../shared/provider-presets';
+import type { ModelPrice, RouteQuota, RouteStrategy, RouteWindow } from '../../shared/model-routing';
+import { HostError } from '../../shared/host';
+import type { AttachmentMeta, Data, Execution, Item, PromptMessage, ToolDefinition, UiBlock } from '../../shared/host';
+
+export type Kind = 'codex' | 'pi' | 'opencode' | 'claude' | 'antigravity' | 'acp-plugin';
+export type Check = 'unverified' | 'passed' | 'failed';
+export type AuthMode = 'local' | 'subscription' | 'oauth' | 'api-key' | 'free';
+export type PoolMode = 'pooled' | 'standalone';
+
+export type PluginCapabilities = {
+  tools?: boolean;
+  permissionGate?: boolean;
+  sameTurnSteer?: boolean;
+  efforts?: boolean;
+  models?: boolean;
+};
+
+export type Connection = Item & {
+  version: number;
+  name: string;
+  kind: Kind;
+  enabled: boolean;
+  identityEpoch: number;
+  createdAt?: number;
+  executable?: string;
+  executableArgs?: string[];
+  baseUrl?: string;
+  secretId?: string;
+  profileId?: string;
+  authMode?: AuthMode;
+  poolMode?: PoolMode;
+  acceptTasks?: boolean;
+  accountLabel?: string;
+  pluginEngineId?: string;
+  pluginCapabilities?: PluginCapabilities;
+  pendingLogin?: boolean;
+  disconnected?: boolean;
+  removed?: boolean;
+  sortOrder?: number;
+  concurrency?: number;
+  allowCredits?: boolean;
+  presetId?: string;
+  configuredModels?: boolean;
+  protocol?: ModelProtocol;
+  accountFingerprint?: string;
+  configStatus: Check;
+  catalogStatus: Check;
+  authStatus: Check;
+  error?: string;
+};
+export type Model = Item & {
+  connectionId: string;
+  identityEpoch: number;
+  modelId: string;
+  modelKey: string;
+  name: string;
+  source: 'catalog' | 'manual';
+  available: boolean;
+  verified: boolean;
+  configured?: boolean;
+  hidden?: boolean;
+  disabled?: boolean;
+  overrides?: { name?: string; contextWindow?: number; maxOutput?: number; images?: boolean; defaultEffort?: string };
+  tools: boolean;
+  efforts: string[];
+  fastTier?: string;
+  price?: ModelPrice;
+  contextWindow?: number;
+  maxOutput?: number;
+  endpoint?: string;
+  protocol?: ModelProtocol;
+};
+export type CandidateConfig = { connectionId: string; modelId?: string; enabled: boolean; weight?: number; effort?: string };
+export type Route = Item & {
+  version: number;
+  name: string;
+  kind: 'modelRoute' | 'providerRoute';
+  strategy: RouteStrategy | 'ordered' | 'auto';
+  automatic?: boolean;
+  accountPool?: boolean;
+  removed?: boolean;
+  preferImages?: boolean;
+  effort?: string;
+  windows?: RouteWindow[];
+  enabled: boolean;
+  autoFallback: boolean;
+  candidates: CandidateConfig[];
+};
+export type Credentials = { apiKey?: string; headers?: Record<string, string> };
+export type Secrets = {
+  get(id: string): Promise<string | undefined>;
+  set(id: string, value: string): Promise<void>;
+  remove(id: string): Promise<void>;
+};
+export type ListedModel = { modelId: string; name: string; efforts?: string[]; modelKey?: string; fastTier?: string;
+  price?: ModelPrice; contextWindow?: number; maxOutput?: number; endpoint?: string; protocol?: ModelProtocol; tools?: boolean };
+export type OwnedSession = Item & {
+  connectionId: string;
+  identityEpoch: number;
+  modelId: string;
+  fingerprint: string;
+  handle: string;
+  effort?: string;
+  restrictHistory?: boolean;
+  historyFloor?: number;
+  routing?: { id: string; version: number; effectiveId: string; effectiveVersion: number };
+};
+export type RuntimeOutput = { text?: string; handle?: string; usage?: Data; usageMeta?: Data; accountFingerprint?: string };
+export type RuntimeInput = {
+  connection: Connection;
+  modelId: string;
+  contextWindow?: number;
+  maxOutput?: number;
+  endpoint?: string;
+  protocol?: ModelProtocol;
+  effort?: string;
+  fastTier?: string;
+  allowWebSearch?: boolean;
+  onQuota?(quota: RouteQuota): void;
+  credentials: Credentials;
+  probe?: boolean;
+  strictPermissionGate?: boolean;
+  messages: PromptMessage[];
+  tools: ToolDefinition[];
+  sessionMode: Execution['prepared']['sessionMode'];
+  handle?: string;
+  signal: AbortSignal;
+  sent(): void;
+  accepted(evidence?: Data): void;
+  delta(text: string): void;
+  reasoningDelta?(text: string): void;
+  recordUiBlock?(block: UiBlock): void;
+  stageGeneratedImage?(params: { name: string; mimeType?: string; bytes: Buffer }): AttachmentMeta;
+  onSteerReady?(handler: ((message: PromptMessage) => Promise<boolean>) | undefined): void;
+  callTool(callId: string, name: string, input: Data): Promise<unknown>;
+  ask(details: Data): Promise<Data>;
+};
+export interface Runtime {
+  tools: boolean;
+  steerMode?: 'native' | 'reported' | 'queue-only';
+  catalog?(connection: Connection, credentials: Credentials): Promise<ListedModel[]>;
+  inspectAccount?(connection: Connection): Promise<{ fingerprint: string; label?: string; models: ListedModel[] }>;
+  hasLocalAccount?(): Promise<boolean>;
+  inspectLocal?(): Promise<{ available: boolean; executable?: string; label?: string; detail?: string }>;
+  forgetProfile?(connection: Connection): Promise<void>;
+  quota?(connection: Connection): Promise<RouteQuota>;
+  cancelLogin?(connection: Connection): void;
+  loginError?(connection: Connection): string | undefined;
+  login?(connection: Connection): Promise<Data>;
+  run(input: RuntimeInput): Promise<RuntimeOutput>;
+  close?(): void;
+}
+export class RunError extends HostError {
+  constructor(code: string, readonly outcome: 'unexecuted' | 'cancelled' | 'failed', readonly retryable = false) {
+    super(code);
+  }
+}
+
+export function record(value: unknown): Data {
+  return typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Data : {};
+}
+export function str(value: unknown): string | undefined {
+  return typeof value === 'string' && value.length ? value : undefined;
+}
+export function asText(value: unknown, max: number): string {
+  const result = str(value)?.trim();
+  if (!result || result.length > max || /[\u0000-\u001f\u007f]/u.test(result)) throw new HostError('INVALID_MODEL_INPUT');
+  return result;
+}
+export function failureCode(error: unknown, fallback = 'MODEL_RUNTIME_FAILED'): string {
+  return error instanceof HostError ? error.code : fallback;
+}
+
+export function validModelId(value: unknown): string {
+  const id = asText(value, 256);
+  if (/\s/u.test(id)) throw new HostError('INVALID_MODEL_ID');
+  return id;
+}
+
+export function checkVersion(existing: { version: number } | undefined, version: unknown): void {
+  if (existing && existing.version !== version) throw new HostError('MODEL_VERSION_CONFLICT');
+}

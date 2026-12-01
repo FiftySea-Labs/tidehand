@@ -1,0 +1,52 @@
+import type { Data, ModelSelection, ObjectRef } from '../../../shared/host';
+import type { ScheduleFrequency } from '../../../shared/schedule-human';
+
+export interface Schedule {
+  id: string;
+  version: number;
+  name: string;
+  owner: ObjectRef;
+  mode: 'bot' | 'flow';
+  targetId: string;
+  sessionId?: string;
+  instruction?: string;
+  input?: Data;
+  timeZone: string;
+  frequency: ScheduleFrequency;
+  date?: string;
+  time: string;
+  weekday?: number;
+  minute?: number;
+  dayOfMonth?: number;
+  intervalMinutes?: number;
+  cronExpr?: string;
+  enabled: boolean;
+  nextAt?: number;
+  catchUp?: boolean;
+  modelOverride?: ModelSelection;
+}
+
+export interface Occurrence {
+  id: string;
+  scheduleId: string;
+  scheduledForUtc?: number;
+  nominalLocal: string;
+  actualStartedAt?: number;
+  status: 'claimed' | 'skipped' | 'missed' | 'blocked';
+  reason?: string;
+  runId?: string;
+  runStatus?: string;
+}
+
+export interface ScheduleListResult { rules: Schedule[]; occurrences: Occurrence[] }
+
+export interface AttentionItem {
+  id: string;
+  version: number;
+  runId: string;
+  kind: 'input' | 'approval';
+  status: string;
+  details: Data;
+  createdAt: number;
+  expiresAt?: number;
+}

@@ -1,0 +1,356 @@
+import { createHash, randomUUID } from 'node:crypto';
+import {
+  closeSync, constants, fstatSync, fsyncSync, mkdirSync, openSync, readFileSync,
+  realpathSync, renameSync, rmSync, statSync, writeFileSync,
+} from 'node:fs';
+import { basename, dirname, extname, isAbsolute, join } from 'node:path';
+import {
+  HostError, type AttachmentKind, type AttachmentMeta, type Data, type Handlers,
+  type ObjectRef, type PromptPart, type Store,
+} from '../../shared/host';
+import { formatAnnotationPromptHint, sanitizeAnnotationSummary, type ImageAnnotationSummary } from '../../shared/image-annotation';
+import { object, optionalText, text } from './common';
+import { parseImageDimensions } from './image-dimensions';
+
+export const MAX_ATTACHMENT_BYTES = 50 * 1024 * 1024;
+export const MAX_ATTACHMENTS_PER_MESSAGE = 10;
+const MAX_INLINE_TEXT_PREVIEW = 32_000;
+const MAX_PREVIEW_BYTES = 15 * 1024 * 1024;
+
+const IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.avif']);
+const TEXT_EXTS = new Set([
+  '.txt', '.md', '.markdown', '.json', '.jsonl', '.yaml', '.yml', '.toml', '.csv', '.tsv', '.xml',
+  '.html', '.htm', '.css', '.scss', '.js', '.mjs', '.cjs', '.ts', '.tsx', '.jsx', '.py', '.rb',
+  '.go', '.rs', '.java', '.kt', '.swift', '.c', '.h', '.cpp', '.hpp', '.cs', '.php', '.sh', '.zsh',
+  '.bash', '.sql', '.graphql', '.env', '.ini', '.conf', '.log', '.diff', '.patch', '.svg',
+]);
+const KNOWN_TEXT_NAMES = new Set(['dockerfile', 'makefile', 'procfile', 'readme', 'license', '.gitignore']);
+const DANGEROUS_EXTS = new Set([
+  '.app', '.bat', '.cmd', '.com', '.command', '.cpl', '.dmg', '.exe', '.hta', '.jar',
+  '.jnlp', '.lnk', '.msi', '.msp', '.pkg', '.ps1', '.reg', '.scr', '.sh', '.vbs', '.vbe', '.wsf',
+]);
+
+const MIME_BY_EXT: Record<string, string> = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.avif': 'image/avif',
+  '.pdf': 'application/pdf',
+  '.txt': 'text/plain',
+  '.md': 'text/markdown',
+  '.json': 'application/json',
+  '.csv': 'text/csv',
+  '.html': 'text/html',
+  '.svg': 'image/svg+xml',
+  '.ts': 'text/typescript',
+  '.tsx': 'text/typescript',
+  '.js': 'text/javascript',
+  '.py': 'text/x-python',
+};
+
+function sha256(content: Buffer): string {
+  return createHash('sha256').update(content).digest('hex');
+}
+
+function sanitizeFileName(raw: string): string {
+  const base = basename(raw.trim()).replace(/[\u0000-\u001f/\\]/g, '_');
+  return base.slice(0, 180) || 'attachment';
+}
+
+export function classifyAttachment(name: string, mimeType?: string): { kind: AttachmentKind; mimeType: string; dangerous: boolean } {
+  const ext = extname(name).toLowerCase();
+  const lower = name.toLowerCase();
+  const dangerous = DANGEROUS_EXTS.has(ext);
+  const resolvedMime = (mimeType && /^[\w.+-]+\/[\w.+-]+$/i.test(mimeType) ? mimeType.toLowerCase() : MIME_BY_EXT[ext]) ?? 'application/octet-stream';
+  if (IMAGE_EXTS.has(ext) || resolvedMime.startsWith('image/')) {
+    return { kind: 'image', mimeType: resolvedMime, dangerous };
+  }
+  if (ext === '.pdf' || resolvedMime === 'application/pdf') {
+    return { kind: 'pdf', mimeType: 'application/pdf', dangerous };
+  }
+  if (TEXT_EXTS.has(ext) || KNOWN_TEXT_NAMES.has(lower) || resolvedMime.startsWith('text/') || resolvedMime === 'application/json') {
+    return { kind: 'text', mimeType: resolvedMime, dangerous };
+  }
+  return { kind: 'file', mimeType: resolvedMime, dangerous };
+}
+
+function normalizeOwner(ownerOrBotId: ObjectRef | string): ObjectRef {
+  if (typeof ownerOrBotId === 'string') return { kind: 'bot', id: ownerOrBotId };
+  return ownerOrBotId;
+}
+
+function resolveOwnerInput(input: Data): ObjectRef {
+  if (input.owner !== undefined) {
+    const raw = object(input.owner, 'owner');
+    const kind = raw.kind;
+    if (kind !== 'bot' && kind !== 'flow') throw new HostError('INVALID_FIELD', { field: 'owner' });
+    return { kind, id: text(raw.id, 'owner.id', 200) };
+  }
+  return { kind: 'bot', id: text(input.botId, 'botId', 200) };
+}
+
+function matchesOwner(meta: AttachmentMeta, owner: ObjectRef): boolean {
+  if (meta.owner) return meta.owner.kind === owner.kind && meta.owner.id === owner.id;
+  return owner.kind === 'bot' && meta.botId === owner.id;
+}
+
+/**
+ * Managed per-executor local attachment store with strict path verification,
+ * atomic persistence, dangerous extension tagging, and multimodal prompt projection.
+ */
+export function createAttachments(store: Store, root?: string, assertOwner?: (owner: ObjectRef) => void) {
+  const memoryBlobs = new Map<string, Buffer>();
+  const dir = root ? join(root, 'attachments') : undefined;
+  if (dir) mkdirSync(dir, { recursive: true, mode: 0o700 });
+
+  function blobPath(id: string): string | undefined {
+    if (!dir || !/^[0-9a-f-]{36}$/.test(id)) return undefined;
+    return join(dir, id);
+  }
+
+  function writeBlob(id: string, bytes: Buffer): void {
+    const dest = blobPath(id);
+    if (!dest) {
+      memoryBlobs.set(id, Buffer.from(bytes));
+      return;
+    }
+    const tmp = join(dirname(dest), `.${id}.tmp`);
+    const fd = openSync(tmp, 'wx', 0o600);
+    try {
+      writeFileSync(fd, bytes);
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+    renameSync(tmp, dest);
+  }
+
+  function readBlob(meta: AttachmentMeta): Buffer {
+    const dest = blobPath(meta.id);
+    if (!dest) {
+      const mem = memoryBlobs.get(meta.id);
+      if (!mem) throw new HostError('ATTACHMENT_UNAVAILABLE');
+      return mem;
+    }
+    let fd: number | undefined;
+    try {
+      fd = openSync(dest, constants.O_RDONLY | constants.O_NOFOLLOW);
+      const stat = fstatSync(fd);
+      if (!stat.isFile() || stat.size !== meta.bytes) throw new HostError('ATTACHMENT_CHANGED');
+      const bytes = readFileSync(fd);
+      if (sha256(bytes) !== meta.sha256) throw new HostError('ATTACHMENT_CHANGED');
+      return bytes;
+    } catch (error) {
+      if (error instanceof HostError) throw error;
+      throw new HostError('ATTACHMENT_UNAVAILABLE');
+    } finally {
+      if (fd !== undefined) closeSync(fd);
+    }
+  }
+
+  function getScoped(owner: ObjectRef, attachmentId: string): AttachmentMeta {
+    const meta = store.get<AttachmentMeta>('attachments', attachmentId);
+    if (!meta || !matchesOwner(meta, owner)) throw new HostError('ATTACHMENT_NOT_FOUND');
+    return meta;
+  }
+
+  function stageBytes(
+    owner: ObjectRef,
+    rawName: string,
+    bytes: Buffer,
+    providedMime?: string,
+    extras?: {
+      annotationSummary?: ImageAnnotationSummary;
+      originalAttachmentId?: string;
+      sessionId?: string;
+      runId?: string;
+    },
+  ): AttachmentMeta {
+    assertOwner?.(owner);
+    if (bytes.length === 0) throw new HostError('ATTACHMENT_EMPTY');
+    if (bytes.length > MAX_ATTACHMENT_BYTES) throw new HostError('ATTACHMENT_TOO_LARGE', { maxBytes: MAX_ATTACHMENT_BYTES });
+    const name = sanitizeFileName(rawName);
+    const { kind, mimeType, dangerous } = classifyAttachment(name, providedMime);
+    const id = randomUUID();
+    writeBlob(id, bytes);
+    const dims = kind === 'image' ? parseImageDimensions(bytes) : undefined;
+    const meta: AttachmentMeta = {
+      id,
+      botId: owner.kind === 'bot' ? owner.id : '',
+      owner,
+      ...(extras?.sessionId ? { sessionId: extras.sessionId } : {}),
+      ...(extras?.runId ? { runId: extras.runId } : {}),
+      name,
+      mimeType,
+      bytes: bytes.length,
+      kind,
+      ...(dims ? { width: dims.width, height: dims.height } : {}),
+      ...(dangerous ? { dangerous: true } : {}),
+      ...(kind === 'image' && extras?.annotationSummary ? { annotationSummary: extras.annotationSummary } : {}),
+      ...(extras?.originalAttachmentId ? { originalAttachmentId: extras.originalAttachmentId } : {}),
+      sha256: sha256(bytes),
+      createdAt: Date.now(),
+    };
+    return store.put<AttachmentMeta>('attachments', meta);
+  }
+
+  function bindToSession(botId: string, sessionId: string, attachmentIds: string[]): AttachmentMeta[] {
+    if (attachmentIds.length > MAX_ATTACHMENTS_PER_MESSAGE) {
+      throw new HostError('TOO_MANY_ATTACHMENTS', { max: MAX_ATTACHMENTS_PER_MESSAGE });
+    }
+    const owner: ObjectRef = { kind: 'bot', id: botId };
+    const seen = new Set<string>();
+    const results: AttachmentMeta[] = [];
+    for (const rawId of attachmentIds) {
+      const attachmentId = text(rawId, 'attachmentId', 200);
+      if (seen.has(attachmentId)) continue;
+      seen.add(attachmentId);
+      const meta = getScoped(owner, attachmentId);
+      if (meta.sessionId && meta.sessionId !== sessionId) throw new HostError('ATTACHMENT_NOT_FOUND');
+      const bound = meta.sessionId === sessionId ? meta : store.put<AttachmentMeta>('attachments', { ...meta, sessionId });
+      results.push(bound);
+    }
+    return results;
+  }
+
+  function resolveForPrompt(ownerOrBotId: ObjectRef | string, attachmentIds: string[]): { parts: PromptPart[]; hasImages: boolean; textSummary: string } {
+    if (!attachmentIds.length) return { parts: [], hasImages: false, textSummary: '' };
+    const owner = normalizeOwner(ownerOrBotId);
+    const parts: PromptPart[] = [];
+    const lines: string[] = [];
+    let hasImages = false;
+    for (const attachmentId of attachmentIds) {
+      const meta = store.get<AttachmentMeta>('attachments', attachmentId);
+      if (!meta || !matchesOwner(meta, owner)) continue;
+      const localPath = blobPath(meta.id) ?? `memory://attachments/${meta.id}/${meta.name}`;
+      if (meta.kind === 'image') {
+        hasImages = true;
+        parts.push({ type: 'image', attachmentId: meta.id, path: localPath, mimeType: meta.mimeType, name: meta.name });
+        const annotationHint = meta.annotationSummary ? formatAnnotationPromptHint(meta.name, meta.annotationSummary) : '';
+        lines.push(annotationHint
+          ? `- [Image] ${meta.name} (${meta.mimeType}, ${meta.bytes} bytes)\n  ${annotationHint}`
+          : `- [Image] ${meta.name} (${meta.mimeType}, ${meta.bytes} bytes)`);
+      } else {
+        let inlineExcerpt: string | undefined;
+        if (meta.kind === 'text' && meta.bytes <= MAX_INLINE_TEXT_PREVIEW * 2) {
+          try {
+            const content = readBlob(meta).toString('utf8');
+            inlineExcerpt = content.slice(0, MAX_INLINE_TEXT_PREVIEW);
+          } catch {
+            inlineExcerpt = undefined;
+          }
+        }
+        parts.push({
+          type: 'file',
+          attachmentId: meta.id,
+          path: localPath,
+          mimeType: meta.mimeType,
+          name: meta.name,
+          ...(inlineExcerpt ? { inlineExcerpt } : {}),
+        });
+        lines.push(inlineExcerpt
+          ? `- [File: ${meta.name}]\n\`\`\`\n${inlineExcerpt}\n\`\`\``
+          : `- [File] ${meta.name} (${meta.mimeType}, ${meta.bytes} bytes, path: ${localPath})`);
+      }
+    }
+    return {
+      parts,
+      hasImages,
+      textSummary: lines.length ? `Attached files:\n${lines.join('\n')}` : '',
+    };
+  }
+
+  function removeSessionAttachments(botId: string, sessionId: string): void {
+    const owner: ObjectRef = { kind: 'bot', id: botId };
+    for (const meta of store.list<AttachmentMeta>('attachments')) {
+      if (!matchesOwner(meta, owner) || meta.sessionId !== sessionId) continue;
+      store.remove('attachments', meta.id);
+      const dest = blobPath(meta.id);
+      if (dest) rmSync(dest, { force: true });
+      memoryBlobs.delete(meta.id);
+    }
+  }
+
+  function readAttachmentFilePath(ownerOrBotId: ObjectRef | string, attachmentId: string): { meta: AttachmentMeta; path?: string } {
+    const meta = getScoped(normalizeOwner(ownerOrBotId), attachmentId);
+    return { meta, path: blobPath(meta.id) };
+  }
+
+  const handlers: Handlers = {
+    'attachments.stageFromPath': input => {
+      const owner = resolveOwnerInput(input);
+      const requested = text(input.path, 'path', 4096);
+      if (!isAbsolute(requested)) throw new HostError('INVALID_FIELD', { field: 'path' });
+      let real: string;
+      try {
+        real = realpathSync(requested);
+        const info = statSync(real);
+        if (!info.isFile()) throw new HostError('RESOURCE_UNREADABLE');
+        if (info.size > MAX_ATTACHMENT_BYTES) throw new HostError('ATTACHMENT_TOO_LARGE', { maxBytes: MAX_ATTACHMENT_BYTES });
+      } catch (error) {
+        if (error instanceof HostError) throw error;
+        throw new HostError('RESOURCE_UNREADABLE');
+      }
+      const bytes = readFileSync(real);
+      return stageBytes(owner, basename(real), bytes, optionalText(input.mimeType, 'mimeType', 120));
+    },
+    'attachments.stageFromData': input => {
+      const owner = resolveOwnerInput(input);
+      const name = text(input.name, 'name', 200);
+      const raw = text(input.base64, 'base64', Math.ceil(MAX_ATTACHMENT_BYTES * 1.4));
+      const mimeType = optionalText(input.mimeType, 'mimeType', 120);
+      const originalAttachmentId = optionalText(input.originalAttachmentId, 'originalAttachmentId', 200);
+      const annotationSummary = sanitizeAnnotationSummary(input.annotationSummary);
+      const bytes = Buffer.from(raw, 'base64');
+      return stageBytes(owner, name, bytes, mimeType, {
+        ...(annotationSummary ? { annotationSummary } : {}),
+        ...(originalAttachmentId ? { originalAttachmentId } : {}),
+      });
+    },
+    'attachments.read': input => {
+      const owner = resolveOwnerInput(input);
+      const attachmentId = text(input.attachmentId ?? input.id, 'attachmentId', 200);
+      const meta = getScoped(owner, attachmentId);
+      const bytes = readBlob(meta);
+      if (meta.kind === 'text') {
+        const truncated = bytes.length > MAX_INLINE_TEXT_PREVIEW * 4;
+        return {
+          meta,
+          text: bytes.subarray(0, MAX_INLINE_TEXT_PREVIEW * 4).toString('utf8'),
+          truncated,
+        };
+      }
+      if ((meta.kind === 'image' || meta.kind === 'pdf') && bytes.length <= MAX_PREVIEW_BYTES) {
+        return {
+          meta,
+          base64: bytes.toString('base64'),
+          dataUrl: `data:${meta.mimeType};base64,${bytes.toString('base64')}`,
+        };
+      }
+      return { meta };
+    },
+    'attachments.list': input => {
+      const owner = resolveOwnerInput(input);
+      const ids = Array.isArray(input.attachmentIds) ? input.attachmentIds : [];
+      return ids.flatMap(entry => {
+        if (typeof entry !== 'string') return [];
+        const meta = store.get<AttachmentMeta>('attachments', entry);
+        return meta && matchesOwner(meta, owner) ? [meta] : [];
+      });
+    },
+  };
+
+  return {
+    handlers,
+    stageBytes,
+    bindToSession,
+    resolveForPrompt,
+    removeSessionAttachments,
+    readAttachmentFilePath,
+    readBlob,
+  };
+}
+
+export type Attachments = ReturnType<typeof createAttachments>;

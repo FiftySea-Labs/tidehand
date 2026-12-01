@@ -1,0 +1,191 @@
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
+
+const BUNDLE_ID = process.env.TIDEHAND_IOS_BUNDLE_ID?.trim() || 'com.fiftysea.tidehand.mobile';
+const ANDROID_PACKAGE = process.env.TIDEHAND_ANDROID_PACKAGE?.trim() || 'com.fiftysea.tidehand.mobile';
+const APP_GROUP_ID = process.env.TIDEHAND_APP_GROUP_ID?.trim() || `group.${BUNDLE_ID}`;
+const KEYCHAIN_ACCESS_GROUP = `$(AppIdentifierPrefix)${APP_GROUP_ID}`;
+const appEnv = process.env.EXPO_PUBLIC_APP_ENV?.trim() || 'development';
+const apsEnvironment = appEnv === 'development' ? 'development' : 'production';
+const appleTeamId = (process.env.TIDEHAND_APPLE_TEAM_ID || process.env.APPLE_TEAM_ID)?.trim() || undefined;
+const googleServicesFile = process.env.TIDEHAND_GOOGLE_SERVICES_FILE?.trim() || undefined;
+const enableSelfUpdateApk = process.env.TIDEHAND_ENABLE_SELF_UPDATE_APK === '1';
+const otaUrl = process.env.TIDEHAND_MOBILE_OTA_URL?.trim() || '';
+const defaultOtaCertFile = join(__dirname, 'certs', 'ota-cert.pem');
+const otaCertPath =
+  process.env.TIDEHAND_MOBILE_OTA_CERT_PATH?.trim() ||
+  (existsSync(defaultOtaCertFile) ? './certs/ota-cert.pem' : '');
+const easProjectId = process.env.EAS_PROJECT_ID?.trim() || '';
+const easOwner = process.env.EAS_OWNER?.trim() || '';
+const easSlug = process.env.EAS_SLUG?.trim() || 'tidehand-mobile';
+
+const otaChannel = appEnv === 'preview' ? 'preview' : 'production';
+
+const updatesConfig =
+  otaUrl && otaUrl.startsWith('https://')
+    ? {
+        enabled: true,
+        url: otaUrl,
+        requestHeaders: {
+          'expo-channel-name': otaChannel,
+        },
+        checkAutomatically: 'NEVER',
+        fallbackToCacheTimeout: 0,
+        ...(otaCertPath
+          ? {
+              codeSigningCertificate: otaCertPath,
+              codeSigningMetadata: {
+                keyid: 'main',
+                alg: 'rsa-v1_5-sha256',
+              },
+            }
+          : {}),
+      }
+    : {
+        enabled: false,
+        checkAutomatically: 'NEVER',
+        fallbackToCacheTimeout: 0,
+      };
+
+export default {
+  expo: {
+    name: 'TideHand',
+    slug: easSlug,
+    ...(easOwner ? { owner: easOwner } : {}),
+    version: '0.1.0',
+    scheme: 'tidehand',
+    icon: './assets/icons/app-icon.png',
+    splash: {
+      image: './assets/splash/splash-light.png',
+      resizeMode: 'contain',
+      backgroundColor: '#F5F3F0',
+    },
+    orientation: 'portrait',
+    userInterfaceStyle: 'automatic',
+    newArchEnabled: true,
+    runtimeVersion: {
+      policy: 'fingerprint',
+    },
+    updates: updatesConfig,
+    ios: {
+      bundleIdentifier: BUNDLE_ID,
+      buildNumber: '16',
+      supportsTablet: true,
+      ...(appleTeamId ? { appleTeamId } : {}),
+      entitlements: {
+        'aps-environment': apsEnvironment,
+        'com.apple.security.application-groups': [APP_GROUP_ID],
+        'keychain-access-groups': [KEYCHAIN_ACCESS_GROUP],
+      },
+      infoPlist: {
+        ITSAppUsesNonExemptEncryption: false,
+        UIBackgroundModes: ['remote-notification'],
+        TideHandAppGroup: APP_GROUP_ID,
+        TideHandKeychainAccessGroup: KEYCHAIN_ACCESS_GROUP,
+        NSAppTransportSecurity: {
+          NSAllowsLocalNetworking: true,
+          // Apple ATS treats RFC 6598 (100.64.0.0/10) as non-local, so direct Tailscale
+          // overlay WebSockets use MagicDNS `*.ts.net` (all traffic remains protected by
+          // TideHand's mandatory inner X25519 + Ed25519 + AES-256-GCM E2EE layer).
+          NSExceptionDomains: {
+            'ts.net': {
+              NSIncludesSubdomains: true,
+              NSExceptionAllowsInsecureHTTPLoads: true,
+            },
+          },
+        },
+        NSBonjourServices: ['_tidehand._tcp'],
+        NSLocalNetworkUsageDescription:
+          'TideHand uses your local Wi-Fi network to connect directly to your Mac with end-to-end encryption.',
+        NSCameraUsageDescription:
+          'TideHand uses the camera to scan your Mac pairing QR code and capture photos you attach to a conversation.',
+        NSPhotoLibraryUsageDescription:
+          'TideHand accesses photos you select so you can share them with your BOTs on your Mac.',
+        NSMicrophoneUsageDescription:
+          'TideHand uses the microphone only when you press to dictate a voice message.',
+        NSSpeechRecognitionUsageDescription:
+          'TideHand uses on-device speech recognition to transcribe your voice input.',
+        NSFaceIDUsageDescription:
+          'TideHand uses Face ID to protect your remote conversations and approvals on this phone.',
+      },
+    },
+    android: {
+      package: ANDROID_PACKAGE,
+      versionCode: 3,
+      edgeToEdgeEnabled: true,
+      softwareKeyboardLayoutMode: 'resize',
+      ...(googleServicesFile ? { googleServicesFile } : {}),
+      adaptiveIcon: {
+        foregroundImage: './assets/icons/android-adaptive-foreground.png',
+        monochromeImage: './assets/icons/android-adaptive-monochrome.png',
+        backgroundColor: '#1C1B1A',
+      },
+      permissions: [
+        'android.permission.CAMERA',
+        'android.permission.RECORD_AUDIO',
+        'android.permission.ACCESS_NETWORK_STATE',
+        'android.permission.POST_NOTIFICATIONS',
+        'android.permission.FOREGROUND_SERVICE',
+        'android.permission.FOREGROUND_SERVICE_DATA_SYNC',
+        'android.permission.USE_BIOMETRIC',
+        'android.permission.USE_FINGERPRINT',
+        ...(enableSelfUpdateApk ? ['android.permission.REQUEST_INSTALL_PACKAGES'] : []),
+      ],
+      intentFilters: [
+        {
+          action: 'VIEW',
+          category: ['BROWSABLE', 'DEFAULT'],
+          data: [
+            { scheme: 'tidehand', host: 'pair' },
+            { scheme: 'tidehand', host: 'host' },
+            { scheme: 'tidehand', host: 'bots' },
+            { scheme: 'tidehand', host: 'flows' },
+            { scheme: 'tidehand', host: 'tasks' },
+            { scheme: 'tidehand', host: 'inbox' },
+          ],
+        },
+      ],
+    },
+    plugins: [
+      'expo-router',
+      'expo-secure-store',
+      'expo-font',
+      'expo-localization',
+      [
+        'expo-notifications',
+        {
+          icon: './assets/icons/notification-icon.png',
+          color: '#C94630',
+        },
+      ],
+      'expo-updates',
+      [
+        'expo-speech-recognition',
+        {
+          microphonePermission: 'TideHand uses your microphone for voice dictation to your Mac.',
+          speechRecognitionPermission: 'TideHand uses speech recognition to turn voice dictation into messages.',
+          androidSpeechServicePackages: ['com.google.android.googlequicksearchbox'],
+        },
+      ],
+      [
+        './plugins/with-notification-service',
+        {
+          targetName: 'TideHandNotificationService',
+          bundleIdentifier: `${BUNDLE_ID}.notification-service`,
+          groupIdentifier: APP_GROUP_ID,
+        },
+      ],
+      './plugins/with-brand-assets',
+      './plugins/with-ios-scene-lifecycle',
+      './plugins/with-android-release-optimization',
+    ],
+    experiments: {
+      typedRoutes: true,
+    },
+    extra: {
+      appEnv,
+      otaPolicyBaseUrl: process.env.TIDEHAND_MOBILE_POLICY_BASE_URL?.trim() || '',
+      ...(easProjectId ? { eas: { projectId: easProjectId } } : {}),
+    },
+  },
+};

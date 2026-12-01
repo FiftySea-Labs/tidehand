@@ -1,0 +1,375 @@
+/* Diagnostics & Logs — calm minimalist layout using semantic theme tokens only. */
+
+.diag-page {
+  display: flex;
+  flex-direction: column;
+  gap: 28px;
+}
+
+.diag-section {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-top: 20px;
+  border-top: 1px solid var(--line);
+}
+
+.diag-section:first-of-type {
+  padding-top: 0;
+  border-top: none;
+}
+
+.diag-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.diag-section-head h3 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.diag-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 16px;
+  border-radius: var(--radius-row);
+  background: var(--status-warning-bg);
+  color: var(--status-warning-fg);
+  font-size: 13px;
+}
+
+.diag-banner.danger {
+  background: var(--status-danger-bg);
+  color: var(--status-danger-fg);
+}
+
+.diag-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  background: var(--quiet);
+  color: var(--muted);
+}
+
+.diag-badge.info {
+  background: var(--status-info-bg);
+  color: var(--status-info-fg);
+}
+
+.diag-badge.warn {
+  background: var(--status-warning-bg);
+  color: var(--status-warning-fg);
+}
+
+.diag-badge.error,
+.diag-badge.fatal {
+  background: var(--status-danger-bg);
+  color: var(--status-danger-fg);
+}
+
+.diag-badge.success {
+  background: var(--status-success-bg);
+  color: var(--status-success-fg);
+}
+
+.diag-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.diag-search {
+  flex: 1 1 200px;
+  min-width: 160px;
+  height: 32px;
+  padding: 0 12px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--field-line);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 13px;
+}
+
+.diag-search:focus {
+  outline: none;
+  border-color: var(--field-line-focus);
+}
+
+.diag-select {
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--field-line);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 13px;
+}
+
+.diag-log-list {
+  display: flex;
+  flex-direction: column;
+  max-height: 380px;
+  overflow-y: auto;
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.diag-log-list.expanded {
+  max-height: 620px;
+}
+
+.diag-log-row {
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  gap: 6px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--line);
+  cursor: pointer;
+  background: transparent;
+  border-left: none;
+  border-right: none;
+  border-top: none;
+  text-align: left;
+  width: 100%;
+  color: var(--text);
+}
+
+.diag-log-row:last-child {
+  border-bottom: none;
+}
+
+.diag-log-row:hover {
+  background: var(--hover);
+}
+
+.diag-log-main {
+  display: grid;
+  grid-template-columns: 82px 54px minmax(96px, 136px) minmax(0, 1fr);
+  gap: 8px;
+  align-items: baseline;
+  width: 100%;
+}
+
+.diag-log-time {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.diag-log-scope {
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.diag-log-msg {
+  color: var(--text);
+  word-break: break-word;
+}
+
+.diag-log-meta {
+  display: inline-flex;
+  gap: 6px;
+  margin-left: 8px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.diag-log-detail {
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: var(--code-bg);
+  color: var(--code-text);
+  overflow-x: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  margin: 0;
+  font-size: 11.5px;
+}
+
+.diag-log-detail-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 4px;
+  font-family: var(--font-sans);
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.dialog.diag-modal {
+  width: min(760px, calc(100vw - 32px));
+  max-width: min(760px, calc(100vw - 32px));
+}
+
+.diag-modal-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.diag-preview-grid {
+  display: grid;
+  grid-template-columns: minmax(210px, 260px) minmax(0, 1fr);
+  gap: 16px;
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+  padding: 12px 0;
+}
+
+.diag-file-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.diag-file-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+
+.diag-file-item:hover {
+  background: var(--hover);
+}
+
+.diag-file-item[aria-current='true'] {
+  background: var(--selected);
+}
+
+.diag-file-item-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.diag-file-size {
+  font-size: 11px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.diag-file-desc {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.diag-preview-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.diag-preview-code {
+  margin: 0;
+  padding: 12px;
+  border-radius: 10px;
+  background: var(--code-bg);
+  color: var(--code-text);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 1.5;
+  max-height: 280px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.diag-exclusions {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 12.5px;
+  color: var(--muted);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.diag-modal-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.diag-modal-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.diag-status-note {
+  font-size: 12.5px;
+  color: var(--status-success-fg);
+}
+
+.diag-build-value {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  row-gap: 4px;
+  column-gap: 8px;
+}
+
+.diag-ref-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 8px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--line);
+  background: var(--quiet);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.diag-ref-pill:hover {
+  background: var(--hover);
+}
+
+@media (max-width: 720px) {
+  .diag-preview-grid {
+    grid-template-columns: 1fr;
+  }
+  .diag-log-main {
+    grid-template-columns: 74px 52px minmax(0, 1fr);
+  }
+  .diag-log-scope {
+    grid-column: 1 / -1;
+  }
+}

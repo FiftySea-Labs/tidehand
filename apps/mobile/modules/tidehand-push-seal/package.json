@@ -1,0 +1,6 @@
+{
+  "name": "tidehand-push-seal",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Cross-platform native App Group Keychain (iOS) and FCM sealed push decryption (Android) module for TideHand."
+}

@@ -1,0 +1,22 @@
+# Keep Docker build contexts lean and prevent local secrets or build artifacts
+# from leaking into container image builds.
+.git
+.github
+.worktree
+.DS_Store
+**/node_modules
+out
+dist
+release
+coverage
+apps
+docs
+tests
+**/.env
+**/.env.*
+!**/.env.example
+*.log
+*.pem
+*.p8
+*.p12
+*.key

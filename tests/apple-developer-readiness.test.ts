@@ -1,0 +1,260 @@
+import { deepEqual, equal, ok } from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { encodeBase64Url, validatePushDispatchBody } from '@tidehand/remote-protocol';
+import type { Item, Store } from '../src/shared/host';
+import { createRemotePushService, REMOTE_PUSH_TABLE } from '../src/main/remote/push';
+
+function createMemoryStore(): Store {
+  const tables = new Map<string, Map<string, Item>>();
+  return {
+    get<T extends Item>(scope: string, id: string) {
+      return structuredClone(tables.get(scope)?.get(id)) as T | undefined;
+    },
+    list<T extends Item>(scope: string) {
+      return [...(tables.get(scope)?.values() ?? [])].map((v) => structuredClone(v) as T);
+    },
+    put<T extends Item>(scope: string, item: T) {
+      let map = tables.get(scope);
+      if (!map) {
+        map = new Map();
+        tables.set(scope, map);
+      }
+      map.set(item.id, structuredClone(item));
+      return structuredClone(item);
+    },
+    remove(scope: string, id: string) {
+      tables.get(scope)?.delete(id);
+    },
+    transaction<T>(fn: () => T) {
+      return fn();
+    },
+  };
+}
+import {
+  generateOtaCodeSigningCertificate,
+  signExpoPart,
+  verifyExpoPartSignature,
+} from '../scripts/mobile-ota-lib';
+import { buildNotarytoolSubmitArgs } from '../scripts/notarize-mac-dmg.mjs';
+import { evaluateIosReleaseMetadata } from '../scripts/verify-ios-release.mjs';
+import { evaluateMacSignatureReport, parseCodesignDetails } from '../scripts/verify-mac-release.mjs';
+
+test('AC-APPLE-2: verify-mac-release parses codesign metadata and enforces Developer ID + Hardened Runtime + Notarization', () => {
+  const sampleSigned = [
+    'Executable=/Applications/TideHand.app/Contents/MacOS/TideHand',
+    'Identifier=com.fiftysea.tidehand.desktop',
+    'Format=app bundle with Mach-O thin (arm64)',
+    'CodeDirectory v=20500 size=1024 flags=0x10000(runtime) hashes=20+7 location=embedded',
+    'Authority=Developer ID Application: FiftySea Inc. (TEAM123456)',
+    'Authority=Developer ID Certification Authority',
+    'Authority=Apple Root CA',
+    'TeamIdentifier=TEAM123456',
+  ].join('\n');
+
+  const parsed = parseCodesignDetails(sampleSigned);
+  equal(parsed.identifier, 'com.fiftysea.tidehand.desktop');
+  equal(parsed.teamIdentifier, 'TEAM123456');
+  equal(parsed.isDeveloperId, true);
+  equal(parsed.hasHardenedRuntime, true);
+  equal(parsed.isAdHoc, false);
+
+  const okVerdict = evaluateMacSignatureReport(
+    {
+      isApp: true,
+      codesign: parsed,
+      codesignVerified: true,
+      spctlAccepted: true,
+      staplerValid: true,
+    },
+    { requireSigned: true, requireNotarized: true, expectedTeamId: 'TEAM123456' },
+  );
+  equal(okVerdict.ok, true);
+
+  const adHocParsed = parseCodesignDetails('Identifier=com.fiftysea.tidehand.desktop\nSignature=adhoc\nTeamIdentifier=not set');
+  const failVerdict = evaluateMacSignatureReport(
+    {
+      isApp: true,
+      codesign: adHocParsed,
+      codesignVerified: true,
+      spctlAccepted: false,
+      staplerValid: false,
+    },
+    { requireSigned: true, requireNotarized: true },
+  );
+  equal(failVerdict.ok, false);
+  ok(failVerdict.errors.some((e: string) => e.includes('Developer ID Application')));
+  ok(failVerdict.errors.some((e: string) => e.includes('Hardened Runtime')));
+  ok(failVerdict.errors.some((e: string) => e.includes('spctl')));
+  ok(failVerdict.errors.some((e: string) => e.includes('stapler')));
+});
+
+test('AC-APPLE-2: notarize-mac-dmg builds notarytool args across all 3 Apple credential modes', () => {
+  deepEqual(
+    buildNotarytoolSubmitArgs('/tmp/TideHand.dmg', { keychainProfile: 'tidehand-notary' }),
+    ['notarytool', 'submit', '/tmp/TideHand.dmg', '--wait', '--keychain-profile', 'tidehand-notary'],
+  );
+  deepEqual(
+    buildNotarytoolSubmitArgs('/tmp/TideHand.dmg', {
+      appleApiKey: '/tmp/AuthKey.p8',
+      appleApiKeyId: 'KEY123',
+      appleApiIssuer: 'ISSUER456',
+    }),
+    ['notarytool', 'submit', '/tmp/TideHand.dmg', '--wait', '--key', '/tmp/AuthKey.p8', '--key-id', 'KEY123', '--issuer', 'ISSUER456'],
+  );
+});
+
+test('AC-APPLE-4: desktop push service stores apnsEnvironment and auto-prunes unregistered tokens', async () => {
+  const store = createMemoryStore();
+  const secretMap = new Map<string, string>();
+  const secrets = {
+    get: async (k: string) => secretMap.get(k) ?? null,
+    set: async (k: string, v: string) => {
+      if (!v) secretMap.delete(k);
+      else secretMap.set(k, v);
+    },
+  };
+
+  const dispatched: Array<{ deviceId: string; apnsEnvironment?: string }> = [];
+  const push = createRemotePushService({
+    store,
+    secrets,
+    getHostIdentity: async () => ({ hostId: 'host-1', hostName: 'Mac' }),
+    deliverToGateway: async (payload) => {
+      dispatched.push({ deviceId: payload.deviceId, apnsEnvironment: payload.apnsEnvironment });
+      return { unregistered: true };
+    },
+  });
+
+  await push.register('dev-ios-1', {
+    platform: 'ios',
+    pushToken: 'ab'.repeat(32),
+    pushSealSecret: encodeBase64Url(randomBytes(32)),
+    apnsEnvironment: 'development',
+  });
+
+  ok(store.get(REMOTE_PUSH_TABLE, 'dev-ios-1'));
+  const sent = await push.onRunSettled({
+    runId: 'run-1',
+    entityName: 'Research Bot',
+    status: 'succeeded',
+    summary: 'Done',
+  });
+  equal(sent, 0);
+  deepEqual(dispatched, [{ deviceId: 'dev-ios-1', apnsEnvironment: 'development' }]);
+  // Dead token automatically removed from store and secret vault.
+  equal(store.get(REMOTE_PUSH_TABLE, 'dev-ios-1'), undefined);
+  equal(secretMap.has('remote-push-seal-dev-ios-1'), false);
+
+  const validCodec = validatePushDispatchBody({
+    deviceId: 'dev-ios-1',
+    platform: 'ios',
+    pushToken: 'ab'.repeat(32),
+    collapseId: 'c-1',
+    apnsEnvironment: 'development',
+    sealedPayload: { v: 1, salt: 's', iv: 'i', ct: 'c' },
+  });
+  equal(validCodec.ok, true);
+  if (validCodec.ok) equal(validCodec.value.apnsEnvironment, 'development');
+
+  const badCodec = validatePushDispatchBody({
+    deviceId: 'dev-ios-1',
+    platform: 'ios',
+    pushToken: 'ab'.repeat(32),
+    collapseId: 'c-1',
+    apnsEnvironment: 'invalid-env',
+    sealedPayload: { v: 1, salt: 's', iv: 'i', ct: 'c' },
+  });
+  equal(badCodec.ok, false);
+  push.close();
+});
+
+test('AC-APPLE-7: verify-ios-release enforces bundle IDs, shared Keychain entitlements, extension parity, and embedded OTA cert', () => {
+  const validMeta = {
+    mainPlist: {
+      CFBundleIdentifier: 'com.fiftysea.tidehand.mobile',
+      CFBundleShortVersionString: '0.1.0',
+      CFBundleVersion: '2',
+      ITSAppUsesNonExemptEncryption: false,
+      UIApplicationSceneManifest: {
+        UIApplicationSupportsMultipleScenes: false,
+        UISceneConfigurations: {
+          UIWindowSceneSessionRoleApplication: [
+            {
+              UISceneConfigurationName: 'Default Configuration',
+              UISceneDelegateClassName: 'TideHand.SceneDelegate',
+            },
+          ],
+        },
+      },
+    },
+    mainEntitlements: {
+      'aps-environment': 'production',
+      'com.apple.security.application-groups': ['group.com.fiftysea.tidehand.mobile'],
+      'keychain-access-groups': ['TEAM123456.group.com.fiftysea.tidehand.mobile'],
+    },
+    extensionPlist: {
+      CFBundleIdentifier: 'com.fiftysea.tidehand.mobile.notification-service',
+      CFBundleShortVersionString: '0.1.0',
+      CFBundleVersion: '2',
+    },
+    extensionEntitlements: {
+      'com.apple.security.application-groups': ['group.com.fiftysea.tidehand.mobile'],
+      'keychain-access-groups': ['TEAM123456.group.com.fiftysea.tidehand.mobile'],
+    },
+    expoPlist: {
+      EXUpdatesURL: 'https://ota.tidehand.app/manifest',
+      EXUpdatesCodeSigningCertificate: '-----BEGIN CERTIFICATE-----\nMIIB...\n-----END CERTIFICATE-----',
+      EXUpdatesRuntimeVersion: 'fp-abc',
+    },
+  };
+
+  equal(
+    evaluateIosReleaseMetadata(validMeta, {
+      requireOta: true,
+      expectedOtaUrl: 'https://ota.tidehand.app/manifest',
+      expectedApsEnvironment: 'production',
+      expectedRuntimeVersion: 'fp-abc',
+    }).ok,
+    true,
+  );
+
+  const missingKeychain = evaluateIosReleaseMetadata(
+    {
+      ...validMeta,
+      extensionEntitlements: {
+        'com.apple.security.application-groups': ['group.com.fiftysea.tidehand.mobile'],
+      },
+    },
+    { requireOta: true },
+  );
+  equal(missingKeychain.ok, false);
+  ok(missingKeychain.errors.some((e: string) => e.includes('keychain-access-groups')));
+});
+
+test('AC-APPLE-7: generateOtaCodeSigningCertificate produces valid X.509 cert and repo bundles public ota-cert.pem only', () => {
+  const { privateKeyPem, certificatePem } = generateOtaCodeSigningCertificate({ commonName: 'TideHand Test OTA' });
+  ok(certificatePem.includes('-----BEGIN CERTIFICATE-----'));
+  const sig = signExpoPart('{"id":"test"}', privateKeyPem);
+  equal(verifyExpoPartSignature('{"id":"test"}', sig, certificatePem), true);
+
+  const repoCertPath = join(process.cwd(), 'apps', 'mobile', 'certs', 'ota-cert.pem');
+  ok(existsSync(repoCertPath));
+  const repoCert = readFileSync(repoCertPath, 'utf8');
+  ok(repoCert.includes('-----BEGIN CERTIFICATE-----'));
+  equal(repoCert.includes('PRIVATE KEY'), false);
+});
+
+test('AC-APPLE-2: electron-builder signs DMGs whenever formal signing is enabled and make:mac:signed scopes TIDEHAND_REQUIRE_SIGNED to electron-builder', async () => {
+  const { createRequire } = await import('node:module');
+  const require = createRequire(import.meta.url);
+  const config = require('../electron-builder.config.cjs');
+  equal(config.appId, 'com.fiftysea.tidehand.desktop');
+  equal(config.dmg.sign, config.mac.hardenedRuntime);
+  deepEqual(config.mac.target, [{ target: 'zip' }, { target: 'dmg' }]);
+
+  const pkg = JSON.parse(readFileSync(join(process.cwd(), 'package.json'), 'utf8'));
+  ok(String(pkg.scripts['make:mac:signed']).includes('TIDEHAND_REQUIRE_SIGNED=1 electron-builder'));
+});

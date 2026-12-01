@@ -1,0 +1,46 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "tidehand-mobile-updates",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-06-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "observability": {
+    "enabled": false,
+    "logs": {
+      "enabled": false,
+      "invocation_logs": false
+    }
+  },
+  "routes": [
+    {
+      "pattern": "ota.tidehand.app",
+      "custom_domain": true
+    }
+  ],
+  "r2_buckets": [
+    {
+      "binding": "UPDATES",
+      "bucket_name": "tidehand-mobile-updates"
+    }
+  ],
+  "env": {
+    "staging": {
+      "name": "tidehand-mobile-updates-staging",
+      "workers_dev": false,
+      "preview_urls": false,
+      "routes": [
+        {
+          "pattern": "ota-staging.tidehand.app",
+          "custom_domain": true
+        }
+      ],
+      "r2_buckets": [
+        {
+          "binding": "UPDATES",
+          "bucket_name": "tidehand-mobile-updates-staging"
+        }
+      ]
+    }
+  }
+}

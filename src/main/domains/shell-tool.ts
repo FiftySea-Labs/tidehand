@@ -1,0 +1,278 @@
+import { spawn } from 'node:child_process';
+import { realpathSync, statSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { isAbsolute, relative, resolve } from 'node:path';
+import { z } from 'zod';
+import { HostError, type Data, type Execution, type Store } from '../../shared/host';
+import { isOwnerPolicy, type PrincipalAclPolicy } from '../remote/acl';
+import { resolveSandboxTempDir, wrapWithProcessSandbox } from './process-sandbox';
+import { assessShellCommand, type ShellRiskAssessment } from './shell-guard';
+import { within } from './skills';
+import { defineBuiltinTool, parseToolArguments, type BuiltinToolSpec } from './tool-registry';
+import { resolveExecutorWorkspace } from './workspace-tools';
+
+const DEFAULT_SHELL_TIMEOUT_MS = 30_000;
+const MAX_SHELL_TIMEOUT_MS = 120_000;
+const MAX_STREAM_BYTES = 32 * 1024;
+const SECRET_OUTPUT_PATTERN = /\b(?:sk-[a-zA-Z0-9_-]{16,}|gh[pousr]_[a-zA-Z0-9]{20,}|xox[baprs]-[a-zA-Z0-9-]{10,}|AIza[0-9A-Za-z_-]{20,}|Bearer\s+[a-zA-Z0-9._-]{16,})\b/g;
+
+export const runShellSchema = z.strictObject({
+  command: z.string().trim().min(1).max(4000).describe('POSIX shell command to execute inside the bound workspace.'),
+  cwd: z.string().trim().min(1).max(4096).optional().describe('Optional relative subdirectory inside the bound workspace.'),
+  timeoutMs: z.number().int().min(1000).max(MAX_SHELL_TIMEOUT_MS).optional().describe('Execution timeout in milliseconds (default 30000, max 120000).'),
+  allowNetwork: z.boolean().optional().describe('Request network access inside the sandbox (defaults to false; requires explicit approval).'),
+});
+
+export const RUN_SHELL_SPEC: BuiltinToolSpec = defineBuiltinTool({
+  name: 'run_shell',
+  domain: 'workspace',
+  description: 'Run a controlled shell command inside the bound workspace with OS sandbox confinement and command safety review.',
+  guidance: 'Use for running builds, tests, git inspection, or workspace scripts. Prefer dedicated workspace read/write tools for simple file I/O.',
+  schema: runShellSchema,
+  annotations: {
+    readOnlyHint: false,
+    destructiveHint: false,
+    idempotentHint: false,
+    openWorldHint: true,
+  },
+  approvalTier: 'L2_confirm',
+  exposure: 'direct',
+});
+
+export interface ShellApprovalRequest {
+  command: string;
+  cwd: string;
+  sandboxed: boolean;
+  sandboxEngine: 'macos-seatbelt' | 'none';
+  allowNetwork: boolean;
+  assessment: ShellRiskAssessment;
+}
+
+function redactShellOutput(text: string): string {
+  return text.replace(SECRET_OUTPUT_PATTERN, '[REDACTED]');
+}
+
+function buildSanitizedEnv(workspacePath: string): NodeJS.ProcessEnv {
+  const basePath = process.env.PATH && process.env.PATH.trim()
+    ? process.env.PATH
+    : '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin';
+  return {
+    PATH: basePath,
+    HOME: homedir(),
+    TMPDIR: resolveSandboxTempDir(),
+    LANG: process.env.LANG || 'en_US.UTF-8',
+    TERM: 'dumb',
+    PWD: workspacePath,
+    CI: '1',
+    NO_COLOR: '1',
+  };
+}
+
+function resolveShellCwd(workspacePath: string, requestedCwd?: string): { realWorkspace: string; realCwd: string; displayCwd: string } {
+  let realWorkspace: string;
+  try {
+    realWorkspace = realpathSync(workspacePath);
+    if (!statSync(realWorkspace).isDirectory()) throw new HostError('INVALID_DIRECTORY');
+  } catch (err) {
+    if (err instanceof HostError) throw err;
+    throw new HostError('INVALID_DIRECTORY');
+  }
+
+  if (!requestedCwd) {
+    return { realWorkspace, realCwd: realWorkspace, displayCwd: '.' };
+  }
+  const candidate = isAbsolute(requestedCwd) ? resolve(requestedCwd) : resolve(realWorkspace, requestedCwd);
+  if (!within(realWorkspace, candidate)) throw new HostError('RESOURCE_OUT_OF_SCOPE');
+  let realCwd: string;
+  try {
+    realCwd = realpathSync(candidate);
+    if (!statSync(realCwd).isDirectory()) throw new HostError('INVALID_DIRECTORY', { field: 'cwd' });
+  } catch (err) {
+    if (err instanceof HostError) throw err;
+    throw new HostError('INVALID_DIRECTORY', { field: 'cwd' });
+  }
+  if (!within(realWorkspace, realCwd)) throw new HostError('RESOURCE_OUT_OF_SCOPE');
+  const rel = relative(realWorkspace, realCwd).replace(/\\/g, '/') || '.';
+  return { realWorkspace, realCwd, displayCwd: rel };
+}
+
+export async function executeRunShell(
+  store: Store,
+  execution: Execution,
+  rawInput: Data,
+  intent: () => void,
+  approveShell: (req: ShellApprovalRequest) => Promise<void>,
+  principalPolicy?: PrincipalAclPolicy,
+  dataRoot?: string,
+): Promise<Data> {
+  // SEC-03: Non-owner remote principals may never execute host shell commands.
+  if (principalPolicy && !isOwnerPolicy(principalPolicy)) {
+    throw new HostError('TOOL_NOT_AVAILABLE', { toolName: RUN_SHELL_SPEC.name });
+  }
+
+  const entityTable = execution.run.request.executor.kind === 'bot' ? 'bots' : 'flows';
+  const entity = store.get<{ id: string; allowShell?: boolean }>(entityTable, execution.run.request.executor.id);
+  if (entity?.allowShell !== true) {
+    throw new HostError('TOOL_NOT_AVAILABLE', { toolName: RUN_SHELL_SPEC.name });
+  }
+
+  const ws = resolveExecutorWorkspace(store, execution.run, principalPolicy, dataRoot);
+  if (!ws.workspacePath) {
+    throw new HostError('WORKSPACE_NOT_BOUND');
+  }
+
+  const parsed = parseToolArguments(RUN_SHELL_SPEC.name, runShellSchema, rawInput, RUN_SHELL_SPEC.inputSchema);
+  const { realWorkspace, realCwd, displayCwd } = resolveShellCwd(ws.workspacePath, parsed.cwd);
+  const assessment = assessShellCommand(parsed.command, realWorkspace);
+  const allowNetwork = parsed.allowNetwork === true;
+  const timeoutMs = parsed.timeoutMs ?? DEFAULT_SHELL_TIMEOUT_MS;
+
+  const shellBin = process.platform === 'win32' ? 'cmd.exe' : '/bin/sh';
+  const shellArgs = process.platform === 'win32' ? ['/d', '/s', '/c', parsed.command] : ['-c', parsed.command];
+
+  const plan = wrapWithProcessSandbox(shellBin, shellArgs, {
+    workspacePath: realWorkspace,
+    allowNetwork,
+    dataRoot,
+  });
+
+  const isGroupChannel = execution.run.request.origin?.kind === 'channel' && execution.run.request.origin?.chatType === 'group';
+  const mustApprove =
+    isGroupChannel ||
+    assessment.risk === 'dangerous_blocked' ||
+    allowNetwork ||
+    !plan.sandboxed ||
+    (assessment.risk === 'safe_readonly' ? ws.policy === 'ask' : ws.policy !== 'trusted');
+
+  if (mustApprove) {
+    await approveShell({
+      command: parsed.command,
+      cwd: displayCwd,
+      sandboxed: plan.sandboxed,
+      sandboxEngine: plan.engine,
+      allowNetwork,
+      assessment,
+    });
+  }
+
+  intent();
+
+  return new Promise<Data>((resolvePromise, rejectPromise) => {
+    const child = spawn(plan.command, plan.args, {
+      cwd: realCwd,
+      env: buildSanitizedEnv(realCwd),
+      stdio: ['ignore', 'pipe', 'pipe'],
+      detached: process.platform !== 'win32',
+    });
+
+    const stdoutChunks: Buffer[] = [];
+    const stderrChunks: Buffer[] = [];
+    let stdoutBytes = 0;
+    let stderrBytes = 0;
+    let truncated = false;
+    let timedOut = false;
+    let settled = false;
+
+    const killProcessTree = (sig: NodeJS.Signals) => {
+      if (!child.pid) return;
+      try {
+        if (process.platform !== 'win32') {
+          process.kill(-child.pid, sig);
+        } else {
+          child.kill(sig);
+        }
+      } catch {
+        try { child.kill(sig); } catch { /* already exited */ }
+      }
+    };
+
+    const forceTerminate = () => {
+      killProcessTree('SIGTERM');
+      setTimeout(() => killProcessTree('SIGKILL'), 1500).unref();
+    };
+
+    const timer = setTimeout(() => {
+      timedOut = true;
+      forceTerminate();
+    }, timeoutMs);
+    timer.unref();
+
+    const onAbort = () => {
+      forceTerminate();
+    };
+    if (execution.signal.aborted) {
+      forceTerminate();
+    } else {
+      execution.signal.addEventListener('abort', onAbort, { once: true });
+    }
+
+    child.stdout?.on('data', (chunk: Buffer) => {
+      if (stdoutBytes >= MAX_STREAM_BYTES) {
+        truncated = true;
+        return;
+      }
+      const remaining = MAX_STREAM_BYTES - stdoutBytes;
+      if (chunk.length > remaining) {
+        stdoutChunks.push(chunk.subarray(0, remaining));
+        stdoutBytes += remaining;
+        truncated = true;
+      } else {
+        stdoutChunks.push(chunk);
+        stdoutBytes += chunk.length;
+      }
+    });
+
+    child.stderr?.on('data', (chunk: Buffer) => {
+      if (stderrBytes >= MAX_STREAM_BYTES) {
+        truncated = true;
+        return;
+      }
+      const remaining = MAX_STREAM_BYTES - stderrBytes;
+      if (chunk.length > remaining) {
+        stderrChunks.push(chunk.subarray(0, remaining));
+        stderrBytes += remaining;
+        truncated = true;
+      } else {
+        stderrChunks.push(chunk);
+        stderrBytes += chunk.length;
+      }
+    });
+
+    const cleanup = () => {
+      clearTimeout(timer);
+      execution.signal.removeEventListener('abort', onAbort);
+    };
+
+    child.on('error', (err) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      rejectPromise(new HostError('TOOL_EXECUTION_FAILED', { reason: err.message.slice(0, 200) }));
+    });
+
+    child.on('close', (code, signal) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (execution.signal.aborted) {
+        rejectPromise(new HostError('RUN_CANCELLED'));
+        return;
+      }
+      const stdout = redactShellOutput(Buffer.concat(stdoutChunks).toString('utf8'));
+      const stderr = redactShellOutput(Buffer.concat(stderrChunks).toString('utf8'));
+      resolvePromise({
+        ok: !timedOut && code === 0,
+        exitCode: code,
+        ...(signal ? { signal } : {}),
+        timedOut,
+        sandboxed: plan.sandboxed,
+        sandboxEngine: plan.engine,
+        risk: assessment.risk,
+        cwd: displayCwd,
+        stdout,
+        stderr,
+        truncated,
+      });
+    });
+  });
+}

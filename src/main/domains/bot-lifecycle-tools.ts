@@ -1,0 +1,1199 @@
+/**
+ * Built-in BOT & BOT Group lifecycle control-plane tools (`domain: 'flow_bot'`, deferred exposure).
+ *
+ * Implements BOT lifecycle tools (`create_bot`, `get_bot`, `update_bot`, `archive_bot`, `manage_bot_group`).
+ *
+ * Design invariants:
+ * - Single source of truth: delegates all mutations to `bots.save`, `botGroups.*`,
+ *   `skills.bind`, and `tools.unbindServer` so storage, default sandbox workspace
+ *   provisioning, and version increments stay identical to the UI.
+ * - Defense-in-depth: enforces owner-only interactive 1:1 provenance (`assertOwnerSettingsWrite`),
+ *   secret-field rejection (`assertNoSecretFields`), safe defaults (`workspace_auto`,
+ *   `allowShell: false`), mandatory Tier 2/3 F10 confirmation for BOT creation/mutation/archiving,
+ *   and persistent `control_actions` Undo with optimistic version conflict checks.
+ */
+
+import { existsSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { z } from 'zod';
+import {
+  HostError,
+  type ControlActionKind,
+  type ControlActionRecord,
+  type Data,
+  type Execution,
+  type ExecutorPermissionPolicy,
+  type Item,
+  type ModelSelection,
+  type ObjectRef,
+  type Run,
+  type Store,
+} from '../../shared/host';
+import {
+  getBotGrantMode,
+  isBotReadable,
+  isOwnerPolicy,
+  type PrincipalAclPolicy,
+} from '../remote/acl';
+import { nextPoint, type Timing } from '../schedules/calendar';
+import { BOT_GROUPS_TABLE, type BotGroup, type createBotGroups } from './bot-groups';
+import type { Bot, Bots } from './bots';
+import { terminal } from './common';
+import type { createMcp, McpServerRecord } from './mcp';
+import {
+  assertNoSecretFields,
+  assertOwnerSettingsWrite,
+  type RedactedModelSummary,
+  type SettingsBridge,
+} from './settings-tools';
+import { within, type createSkills } from './skills';
+import { defineBuiltinTool, parseToolArguments, type BuiltinToolSpec } from './tool-registry';
+
+const MAX_AGENTS_MD_BYTES = 64_000;
+const MAX_ROLE_CHARS = 40_000;
+
+const POLICY_RANK: Record<ExecutorPermissionPolicy, number> = {
+  ask: 0,
+  workspace_auto: 1,
+  trusted: 2,
+};
+
+const avatarColorSchema = z.enum(['coral', 'slate', 'sage', 'amber', 'ink']);
+const permissionPolicySchema = z.enum(['ask', 'workspace_auto', 'trusted']);
+
+const browserProfileSchema = z.strictObject({
+  mode: z.enum(['default', 'own', 'named', 'disabled']),
+  profileId: z.string().trim().min(1).max(200).optional(),
+});
+
+const modelSelectionSchema = z.strictObject({
+  kind: z.enum(['direct', 'modelRoute', 'providerRoute']),
+  connectionId: z.string().trim().min(1).max(200).optional(),
+  modelId: z.string().trim().min(1).max(200).optional(),
+  routeId: z.string().trim().min(1).max(200).optional(),
+  modelKey: z.string().trim().min(1).max(200).optional(),
+  effort: z.string().trim().min(1).max(60).optional(),
+  fast: z.boolean().optional(),
+});
+
+export const createBotSchema = z.strictObject({
+  name: z.string().trim().min(1).max(120).describe('Display name of the new BOT.'),
+  role: z.string().trim().min(1).max(MAX_ROLE_CHARS).describe('System instructions / persona defining what this BOT does and its rules.'),
+  summary: z.string().trim().max(240).optional().describe('Concise one-line public responsibility summary shown in workspace rosters.'),
+  avatarColor: avatarColorSchema.optional().describe('Avatar color accent (coral, slate, sage, amber, ink).'),
+  groupId: z.string().trim().min(1).max(200).optional().describe('Optional existing BOT group ID from list_bots.'),
+  selection: modelSelectionSchema.nullable().optional().describe('Optional model/route selection (validated against configured models; null inherits workspace default).'),
+  permissionPolicy: permissionPolicySchema.optional().describe('Permission tier (default "workspace_auto"; "trusted" is flagged high-risk in confirmation).'),
+  allowShell: z.boolean().optional().describe('Whether to enable workspace shell commands (default false; true is flagged high-risk in confirmation).'),
+  browserProfile: browserProfileSchema.optional().describe('Built-in browser profile binding (default inherits workspace default profile).'),
+  starterPrompts: z.array(z.string().trim().min(1).max(120)).max(4).optional().describe('Up to 4 quick starter prompts shown in empty chats.'),
+  workspaceAgentsMd: z.string().max(MAX_AGENTS_MD_BYTES).optional().describe('Optional AGENTS.md instruction file written into the new BOT sandbox workspace.'),
+  skillIds: z.array(z.string().trim().min(1).max(200)).max(20).optional().describe('Optional list of existing enabled Skill IDs to bind immediately.'),
+  optOutMcpServerIds: z.array(z.string().trim().min(1).max(200)).max(20).optional().describe('Optional MCP server IDs to opt out for this BOT.'),
+});
+
+export const getBotSchema = z.strictObject({
+  botId: z.string().trim().min(1).max(200).optional().describe('Target BOT ID from list_bots; omit to inspect the current BOT.'),
+});
+
+export const updateBotSchema = z.strictObject({
+  botId: z.string().trim().min(1).max(200).optional().describe('Target BOT ID from list_bots; omit to update the current BOT.'),
+  name: z.string().trim().min(1).max(120).optional(),
+  role: z.string().trim().min(1).max(MAX_ROLE_CHARS).optional().describe('Updated full system instructions / persona.'),
+  summary: z.string().trim().max(240).nullable().optional().describe('Updated one-line public summary, or null to clear.'),
+  avatarColor: avatarColorSchema.optional(),
+  groupId: z.string().trim().min(1).max(200).nullable().optional().describe('Assign to an existing group ID, or null to ungroup.'),
+  selection: modelSelectionSchema.nullable().optional().describe('Updated model/route selection, or null to inherit workspace default.'),
+  permissionPolicy: permissionPolicySchema.optional(),
+  allowShell: z.boolean().optional(),
+  browserProfile: browserProfileSchema.nullable().optional(),
+  starterPrompts: z.array(z.string().trim().min(1).max(120)).max(4).nullable().optional(),
+  workspaceAgentsMd: z.string().max(MAX_AGENTS_MD_BYTES).nullable().optional().describe('Overwrite the BOT workspace AGENTS.md file (null removes AGENTS.md).'),
+});
+
+export const archiveBotSchema = z.strictObject({
+  botId: z.string().trim().min(1).max(200).describe('Active BOT ID to archive (cannot be the current BOT).'),
+  reason: z.string().trim().max(240).optional().describe('Brief reason shown on the confirmation card.'),
+});
+
+export const manageBotGroupSchema = z.strictObject({
+  action: z.enum(['create', 'rename', 'assign', 'delete']).describe('Group operation to perform.'),
+  name: z.string().trim().min(1).max(40).optional().describe('Group name (required for create and rename).'),
+  groupId: z.string().trim().min(1).max(200).nullable().optional().describe('Target group ID (required for rename/delete; optional or null for assign to ungroup).'),
+  botId: z.string().trim().min(1).max(200).optional().describe('BOT ID to assign or ungroup (for action="assign").'),
+  groupChatId: z.string().trim().min(1).max(200).optional().describe('Group chat ID to assign or ungroup (for action="assign").'),
+});
+
+export const CREATE_BOT_SPEC: BuiltinToolSpec = defineBuiltinTool({
+  name: 'create_bot',
+  domain: 'flow_bot',
+  description: 'Create a new persistent TideHand BOT with its persona/role, optional AGENTS.md workspace instructions, model selection, Skill bindings, and group assignment (owner 1:1 with user confirmation + Undo).',
+  guidance: 'Use create_bot directly when the user asks to create or migrate a BOT instead of telling them to create it manually. Call list_bots first to avoid duplicates and inspect existing groupIds; call create_skill + bind_skill (or pass existing skillIds) when the reference includes custom skills.',
+  searchAlias: 'create_bot new bot create agent assistant profile AGENTS.md 新建 bot 创建助手 迁移 建一个bot',
+  schema: createBotSchema,
+  annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  approvalTier: 'L2_confirm',
+  exposure: 'deferred',
+});
+
+export const GET_BOT_SPEC: BuiltinToolSpec = defineBuiltinTool({
+  name: 'get_bot',
+  domain: 'flow_bot',
+  description: 'Inspect detailed configuration of a BOT (role/profile, summary, model, permissions, workspace AGENTS.md presence, bound Skills, opted-out MCP servers, and schedule count; read-only).',
+  guidance: 'Call get_bot before update_bot or archive_bot so you see the exact current persona, model, and bindings.',
+  searchAlias: 'get_bot read_bot inspect_bot bot profile config 查看bot 助手配置 详情',
+  schema: getBotSchema,
+  annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  approvalTier: 'L0_auto',
+  exposure: 'deferred',
+});
+
+export const UPDATE_BOT_SPEC: BuiltinToolSpec = defineBuiltinTool({
+  name: 'update_bot',
+  domain: 'flow_bot',
+  description: 'Update an existing BOT (self or another BOT): name, role/persona, summary, model selection, group, browser profile, starter prompts, permissions, or workspace AGENTS.md (owner 1:1 with confirmation + Undo).',
+  guidance: 'Call get_bot first to inspect current values and only pass fields that should change. Widening permissions is highlighted as high-risk in user confirmation.',
+  searchAlias: 'update_bot edit_bot modify bot profile role AGENTS.md 修改bot 更新助手 人设 提示词',
+  schema: updateBotSchema,
+  annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  approvalTier: 'L2_confirm',
+  exposure: 'deferred',
+});
+
+export const ARCHIVE_BOT_SPEC: BuiltinToolSpec = defineBuiltinTool({
+  name: 'archive_bot',
+  domain: 'flow_bot',
+  description: 'Archive (soft-delete) another active BOT and pause its attached schedules with mandatory confirmation and one-click Undo (owner 1:1 only; cannot archive self or a busy BOT).',
+  guidance: 'Call list_bots or get_bot first to verify the exact botId before archiving.',
+  searchAlias: 'archive_bot delete_bot remove_bot 归档bot 删除助手 移除bot',
+  schema: archiveBotSchema,
+  annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+  approvalTier: 'L3_destructive',
+  exposure: 'deferred',
+});
+
+export const MANAGE_BOT_GROUP_SPEC: BuiltinToolSpec = defineBuiltinTool({
+  name: 'manage_bot_group',
+  domain: 'flow_bot',
+  description: 'Create, rename, or delete a sidebar BOT group, or assign/ungroup a BOT or group chat (deleting a group never deletes its members).',
+  guidance: 'Call list_bots first to see existing groups and IDs before creating a duplicate group.',
+  searchAlias: 'manage_bot_group create_group assign_group rename_group delete_group 分组 管理分组 归类',
+  schema: manageBotGroupSchema,
+  annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  approvalTier: 'L1_policy',
+  exposure: 'deferred',
+});
+
+export const BOT_LIFECYCLE_TOOL_SPECS: readonly BuiltinToolSpec[] = [
+  CREATE_BOT_SPEC,
+  GET_BOT_SPEC,
+  UPDATE_BOT_SPEC,
+  ARCHIVE_BOT_SPEC,
+  MANAGE_BOT_GROUP_SPEC,
+];
+
+export const BOT_LIFECYCLE_TOOL_NAMES = new Set(BOT_LIFECYCLE_TOOL_SPECS.map(spec => spec.name));
+
+type SkillRecord = Item & {
+  version: number;
+  name: string;
+  enabled: boolean;
+  status: string;
+};
+
+type SkillBindingRecord = Item & {
+  skillId: string;
+  executor: ObjectRef;
+  required: boolean;
+};
+
+type ScheduleRuleLike = Item & {
+  version: number;
+  mode?: string;
+  targetId?: string;
+  enabled?: boolean;
+  deleted?: boolean;
+  point?: unknown;
+  nextAt?: number;
+};
+
+function validateOptionalSelection(
+  raw: z.infer<typeof modelSelectionSchema> | null | undefined,
+  models: RedactedModelSummary | undefined,
+): ModelSelection | null | undefined {
+  if (raw === undefined) return undefined;
+  if (raw === null) return null;
+  const common = {
+    ...(raw.effort ? { effort: raw.effort } : {}),
+    ...(raw.fast !== undefined ? { fast: raw.fast } : {}),
+  };
+  if (raw.kind === 'direct') {
+    if (!raw.connectionId || !raw.modelId) {
+      throw new HostError('INVALID_FIELD', {
+        field: 'selection',
+        reason: 'direct selection requires connectionId and modelId.',
+      });
+    }
+    if (models) {
+      const conn = models.connections.find(c => c.id === raw.connectionId);
+      if (!conn) throw new HostError('MODEL_CONNECTION_NOT_FOUND', { connectionId: raw.connectionId });
+      if (!conn.enabled) throw new HostError('MODEL_CONNECTION_DISABLED', { connectionId: raw.connectionId });
+    }
+    return { kind: 'direct', connectionId: raw.connectionId, modelId: raw.modelId, ...common };
+  }
+  if (raw.kind === 'modelRoute') {
+    if (!raw.routeId) {
+      throw new HostError('INVALID_FIELD', { field: 'selection', reason: 'modelRoute selection requires routeId.' });
+    }
+    if (models && !models.routes.some(r => r.id === raw.routeId)) {
+      throw new HostError('MODEL_ROUTE_NOT_FOUND', { routeId: raw.routeId });
+    }
+    return { kind: 'modelRoute', routeId: raw.routeId, ...common };
+  }
+  if (!raw.routeId || !raw.modelKey) {
+    throw new HostError('INVALID_FIELD', {
+      field: 'selection',
+      reason: 'providerRoute selection requires routeId and modelKey.',
+    });
+  }
+  if (models && !models.routes.some(r => r.id === raw.routeId)) {
+    throw new HostError('MODEL_ROUTE_NOT_FOUND', { routeId: raw.routeId });
+  }
+  return { kind: 'providerRoute', routeId: raw.routeId, modelKey: raw.modelKey, ...common };
+}
+
+function readWorkspaceAgentsMd(workspacePath?: string): { exists: boolean; content?: string } {
+  if (!workspacePath) return { exists: false };
+  try {
+    const realWs = realpathSync(workspacePath);
+    const target = resolve(realWs, 'AGENTS.md');
+    if (!within(realWs, target) || !existsSync(target)) return { exists: false };
+    const realTarget = realpathSync(target);
+    if (!within(realWs, realTarget)) return { exists: false };
+    return { exists: true, content: readFileSync(realTarget, 'utf8') };
+  } catch {
+    return { exists: false };
+  }
+}
+
+function writeWorkspaceAgentsMd(workspacePath: string, content: string | null): void {
+  const realWs = realpathSync(workspacePath);
+  const target = resolve(realWs, 'AGENTS.md');
+  if (!within(realWs, target)) throw new HostError('RESOURCE_OUT_OF_SCOPE');
+  if (content === null) {
+    if (existsSync(target)) {
+      const realTarget = realpathSync(target);
+      if (!within(realWs, realTarget)) throw new HostError('RESOURCE_OUT_OF_SCOPE');
+      rmSync(realTarget, { force: true });
+    }
+    return;
+  }
+  if (Buffer.byteLength(content, 'utf8') > MAX_AGENTS_MD_BYTES) {
+    throw new HostError('FILE_TOO_LARGE', { maxBytes: MAX_AGENTS_MD_BYTES });
+  }
+  writeFileSync(target, content, 'utf8');
+}
+
+function isBotBusy(store: Store, botId: string): boolean {
+  return store.list<Run>('runs').some(
+    row => row.request.executor.kind === 'bot' && row.request.executor.id === botId && !terminal.has(row.status),
+  );
+}
+
+export interface ExecuteBotLifecycleDeps {
+  store: Store;
+  execution: Execution;
+  name: string;
+  input: Data;
+  intent: () => void;
+  principalPolicy?: PrincipalAclPolicy;
+  nonOwnerRun: boolean;
+  directApplyAllowed: boolean;
+  approve: (
+    toolName: string,
+    previewPayload: Data,
+    options?: {
+      destinationOverride?: string;
+      sensitiveReason?: string;
+      destructive?: boolean;
+      riskLevel?: 'low' | 'medium' | 'high';
+      approvalType?: string;
+    },
+  ) => Promise<void>;
+  bots: () => Bots;
+  botGroups?: ReturnType<typeof createBotGroups>;
+  skills?: ReturnType<typeof createSkills>;
+  mcp?: ReturnType<typeof createMcp>;
+  unbindMcpServer?: (input: { executor: ObjectRef; serverId: string }) => Data;
+  bridge?: SettingsBridge;
+  onScheduleChanged?: (scheduleId: string) => void;
+  recordControlAction?: (entry: {
+    runId: string;
+    botId: string;
+    sessionId?: string;
+    kind: ControlActionKind;
+    targetId: string;
+    targetName: string;
+    summary: string;
+    settingsPath?: string;
+    targetRoute?: string;
+    beforeSnapshot?: Data;
+    afterSnapshot?: Data;
+    afterVersion: number;
+  }) => ControlActionRecord;
+}
+
+export async function executeBotLifecycleTool(deps: ExecuteBotLifecycleDeps): Promise<Data> {
+  const {
+    store,
+    execution,
+    name,
+    input,
+    intent,
+    principalPolicy,
+    nonOwnerRun,
+    directApplyAllowed,
+    approve,
+    bots,
+    botGroups,
+    skills,
+    mcp,
+    unbindMcpServer,
+    bridge,
+    onScheduleChanged,
+    recordControlAction,
+  } = deps;
+  const run = execution.run;
+  const callerBotId = run.request.executor.id;
+  const sessionId = typeof run.request.target.sessionId === 'string' ? run.request.target.sessionId : undefined;
+
+  if (run.request.executor.kind !== 'bot') {
+    throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
+  }
+
+  // -------------------------------------------------------------------------
+  // get_bot (L0 read-only)
+  // -------------------------------------------------------------------------
+  if (name === GET_BOT_SPEC.name) {
+    const parsed = parseToolArguments(name, getBotSchema, input, GET_BOT_SPEC.inputSchema);
+    const targetId = parsed.botId ?? callerBotId;
+    const bot = bots().active(targetId);
+
+    if (nonOwnerRun && principalPolicy) {
+      if (!isBotReadable(getBotGrantMode(principalPolicy, bot.id))) {
+        throw new HostError('BOT_NOT_FOUND', { botId: targetId });
+      }
+      const group = bot.groupId ? store.get<BotGroup>(BOT_GROUPS_TABLE, bot.groupId) : undefined;
+      intent();
+      return {
+        bot: {
+          id: bot.id,
+          name: bot.name,
+          ...(bot.summary ? { summary: bot.summary } : {}),
+          ...(group ? { groupId: group.id, groupName: group.name } : {}),
+        },
+        redacted: true,
+      };
+    }
+
+    const group = bot.groupId ? store.get<BotGroup>(BOT_GROUPS_TABLE, bot.groupId) : undefined;
+    const agentsDoc = readWorkspaceAgentsMd(bot.workspacePath);
+    const boundSkills = store
+      .list<SkillBindingRecord>('capability_refs')
+      .filter(ref => ref.executor.kind === 'bot' && ref.executor.id === bot.id)
+      .map(ref => {
+        const row = store.get<SkillRecord>('skills', ref.skillId);
+        return row && row.status !== 'removed'
+          ? { id: row.id, name: row.name, enabled: row.enabled, status: row.status, required: ref.required }
+          : null;
+      })
+      .filter((item): item is NonNullable<typeof item> => Boolean(item));
+    const optedOutMcpServerIds = store
+      .list<Item & { executor?: ObjectRef; serverId?: string }>('mcp_server_optouts')
+      .filter(row => row.executor?.kind === 'bot' && row.executor?.id === bot.id && typeof row.serverId === 'string')
+      .map(row => row.serverId!);
+    const scheduleCount = store
+      .list<ScheduleRuleLike>('schedules')
+      .filter(row => !row.deleted && row.mode === 'bot' && row.targetId === bot.id)
+      .length;
+
+    intent();
+    return {
+      bot: {
+        id: bot.id,
+        version: bot.version,
+        name: bot.name,
+        role: bot.role,
+        summary: bot.summary ?? null,
+        avatarColor: bot.avatarColor ?? null,
+        groupId: group?.id ?? null,
+        groupName: group?.name ?? null,
+        workspacePath: bot.workspacePath ?? null,
+        permissionPolicy: bot.permissionPolicy ?? 'workspace_auto',
+        allowShell: bot.allowShell === true,
+        browserProfile: bot.browserProfile ?? { mode: 'default' },
+        selection: bot.selection ?? null,
+        starterPrompts: bot.starterPrompts ?? [],
+        hasAgentsMd: agentsDoc.exists,
+        ...(agentsDoc.content ? { agentsMdExcerpt: agentsDoc.content.slice(0, 1200), agentsMdBytes: Buffer.byteLength(agentsDoc.content, 'utf8') } : {}),
+        boundSkills,
+        optedOutMcpServerIds,
+        scheduleCount,
+      },
+    };
+  }
+
+  // All mutating BOT/Group tools require owner 1:1 interactive provenance and no secret keys.
+  assertNoSecretFields(input);
+  assertOwnerSettingsWrite(store, run, nonOwnerRun, 'bot_lifecycle');
+
+  // -------------------------------------------------------------------------
+  // create_bot (Tier 2 F10 confirmation + Undo)
+  // -------------------------------------------------------------------------
+  if (name === CREATE_BOT_SPEC.name) {
+    const parsed = parseToolArguments(name, createBotSchema, input, CREATE_BOT_SPEC.inputSchema);
+    const validatedSelection = validateOptionalSelection(parsed.selection, bridge?.listModelsRedacted?.());
+
+    if (parsed.groupId) {
+      const group = store.get<BotGroup>(BOT_GROUPS_TABLE, parsed.groupId);
+      if (!group) throw new HostError('BOT_GROUP_NOT_FOUND', { groupId: parsed.groupId });
+    }
+
+    const uniqueSkillIds = [...new Set(parsed.skillIds ?? [])];
+    for (const skillId of uniqueSkillIds) {
+      const row = store.get<SkillRecord>('skills', skillId);
+      if (!row || row.status === 'removed') throw new HostError('SKILL_NOT_FOUND', { skillId });
+      if (!row.enabled) throw new HostError('SKILL_DISABLED', { skillId });
+    }
+
+    const uniqueOptOutIds = [...new Set(parsed.optOutMcpServerIds ?? [])];
+    for (const serverId of uniqueOptOutIds) {
+      const server = store.get<McpServerRecord>('mcp_servers', serverId);
+      if (!server || server.status === 'removed') throw new HostError('MCP_SERVER_NOT_FOUND', { serverId });
+    }
+
+    const permissionPolicy: ExecutorPermissionPolicy = parsed.permissionPolicy ?? 'workspace_auto';
+    const allowShell = parsed.allowShell === true;
+    const highRisk = permissionPolicy === 'trusted' || allowShell;
+
+    await approve(
+      name,
+      {
+        name: parsed.name,
+        ...(parsed.summary ? { summary: parsed.summary } : {}),
+        rolePreview: parsed.role.slice(0, 400),
+        permissionPolicy,
+        allowShell,
+        ...(parsed.groupId ? { groupId: parsed.groupId } : {}),
+        ...(validatedSelection ? { selection: validatedSelection } : {}),
+        ...(parsed.workspaceAgentsMd !== undefined ? { writesAgentsMd: true, agentsMdChars: parsed.workspaceAgentsMd.length } : {}),
+        ...(uniqueSkillIds.length > 0 ? { skillCount: uniqueSkillIds.length } : {}),
+        ...(highRisk ? { warning: 'High-privilege configuration requested (trusted policy or shell access).' } : {}),
+      },
+      {
+        destinationOverride: `Create BOT · ${parsed.name}`,
+        sensitiveReason: highRisk ? 'BOT_CREATE_HIGH_PRIVILEGE' : 'BOT_CREATE_CONFIRMATION',
+        riskLevel: highRisk ? 'high' : 'medium',
+        approvalType: 'bot_lifecycle',
+      },
+    );
+
+    intent();
+    const savePayload: Data = {
+      name: parsed.name,
+      role: parsed.role,
+      permissionPolicy,
+      allowShell,
+      ...(parsed.summary !== undefined ? { summary: parsed.summary } : {}),
+      ...(parsed.avatarColor !== undefined ? { avatarColor: parsed.avatarColor } : {}),
+      ...(parsed.groupId !== undefined ? { groupId: parsed.groupId } : {}),
+      ...(validatedSelection !== undefined ? { selection: validatedSelection ?? undefined } : {}),
+      ...(parsed.browserProfile !== undefined ? { browserProfile: parsed.browserProfile } : {}),
+      ...(parsed.starterPrompts !== undefined ? { starterPrompts: parsed.starterPrompts } : {}),
+    };
+    const created = bots().handlers['bots.save'](savePayload) as Bot;
+
+    let wroteAgentsMd = false;
+    const boundSkillIds: string[] = [];
+    const optedOutMcpIds: string[] = [];
+    try {
+      if (parsed.workspaceAgentsMd !== undefined && parsed.workspaceAgentsMd.trim().length > 0 && created.workspacePath) {
+        writeWorkspaceAgentsMd(created.workspacePath, parsed.workspaceAgentsMd);
+        wroteAgentsMd = true;
+      }
+
+      if (skills && uniqueSkillIds.length > 0) {
+        for (const skillId of uniqueSkillIds) {
+          skills.handlers['skills.bind']({
+            skillId,
+            executor: { kind: 'bot', id: created.id },
+            required: false,
+          });
+          boundSkillIds.push(skillId);
+        }
+      }
+
+      if (unbindMcpServer && mcp && uniqueOptOutIds.length > 0) {
+        for (const serverId of uniqueOptOutIds) {
+          unbindMcpServer({ executor: { kind: 'bot', id: created.id }, serverId });
+          optedOutMcpIds.push(serverId);
+        }
+      }
+    } catch (err) {
+      // Compensate partial creation by archiving the newly created BOT so no orphan active state remains.
+      try {
+        const orphan = store.get<Bot>('bots', created.id);
+        if (orphan && !orphan.archived) {
+          store.put<Bot>('bots', { ...orphan, archived: true, version: orphan.version + 1, updatedAt: Date.now() });
+        }
+      } catch {
+        // Ignore secondary cleanup error and surface original failure.
+      }
+      throw err;
+    }
+
+    const controlAction = recordControlAction?.({
+      runId: run.id,
+      botId: callerBotId,
+      sessionId,
+      kind: 'bot_create',
+      targetId: created.id,
+      targetName: created.name,
+      summary: `Created BOT "${created.name}"`,
+      targetRoute: `bots/${created.id}`,
+      beforeSnapshot: {
+        createdByBotId: callerBotId,
+        wroteAgentsMd,
+        boundSkillIds,
+      },
+      afterVersion: created.version,
+    });
+
+    return {
+      created: true,
+      botId: created.id,
+      version: created.version,
+      name: created.name,
+      workspacePath: created.workspacePath ?? null,
+      permissionPolicy: created.permissionPolicy ?? 'workspace_auto',
+      allowShell: created.allowShell === true,
+      wroteAgentsMd,
+      boundSkillIds,
+      optedOutMcpIds,
+      route: `bots/${created.id}`,
+      ...(controlAction ? { controlActionId: controlAction.id } : {}),
+    };
+  }
+
+  // -------------------------------------------------------------------------
+  // update_bot (Tier 2 F10 confirmation + Undo)
+  // -------------------------------------------------------------------------
+  if (name === UPDATE_BOT_SPEC.name) {
+    const parsed = parseToolArguments(name, updateBotSchema, input, UPDATE_BOT_SPEC.inputSchema);
+    const targetId = parsed.botId ?? callerBotId;
+    const existing = bots().active(targetId);
+
+    const changedFields: string[] = [];
+    for (const key of [
+      'name',
+      'role',
+      'summary',
+      'avatarColor',
+      'groupId',
+      'selection',
+      'permissionPolicy',
+      'allowShell',
+      'browserProfile',
+      'starterPrompts',
+      'workspaceAgentsMd',
+    ] as const) {
+      if (Object.hasOwn(parsed, key) && parsed[key] !== undefined) {
+        changedFields.push(key);
+      }
+    }
+    if (changedFields.length === 0) {
+      throw new HostError('INVALID_FIELD', {
+        field: 'arguments',
+        reason: 'Provide at least one BOT field to update.',
+      });
+    }
+
+    const validatedSelection = validateOptionalSelection(parsed.selection, bridge?.listModelsRedacted?.());
+    if (typeof parsed.groupId === 'string') {
+      const group = store.get<BotGroup>(BOT_GROUPS_TABLE, parsed.groupId);
+      if (!group) throw new HostError('BOT_GROUP_NOT_FOUND', { groupId: parsed.groupId });
+    }
+    if (parsed.workspaceAgentsMd !== undefined && !existing.workspacePath) {
+      throw new HostError('WORKSPACE_NOT_BOUND', { botId: existing.id });
+    }
+
+    const currentPolicy: ExecutorPermissionPolicy = existing.permissionPolicy ?? 'workspace_auto';
+    const nextPolicy: ExecutorPermissionPolicy = parsed.permissionPolicy ?? currentPolicy;
+    const nextAllowShell = parsed.allowShell !== undefined ? parsed.allowShell : existing.allowShell === true;
+    const permissionWidened =
+      POLICY_RANK[nextPolicy] > POLICY_RANK[currentPolicy] ||
+      (nextAllowShell === true && existing.allowShell !== true);
+
+    await approve(
+      name,
+      {
+        botId: existing.id,
+        botName: existing.name,
+        fields: changedFields,
+        ...(parsed.name !== undefined ? { nextName: parsed.name } : {}),
+        ...(parsed.role !== undefined ? { rolePreview: parsed.role.slice(0, 360) } : {}),
+        ...(parsed.permissionPolicy !== undefined ? { permissionPolicy: nextPolicy } : {}),
+        ...(parsed.allowShell !== undefined ? { allowShell: nextAllowShell } : {}),
+        ...(parsed.workspaceAgentsMd !== undefined ? { updatesAgentsMd: parsed.workspaceAgentsMd !== null } : {}),
+        ...(permissionWidened ? { warning: 'Permission widening requested.' } : {}),
+      },
+      {
+        destinationOverride: `Update BOT · ${existing.name}`,
+        sensitiveReason: permissionWidened ? 'BOT_PERMISSION_WIDEN_CONFIRMATION' : 'BOT_UPDATE_CONFIRMATION',
+        riskLevel: permissionWidened ? 'high' : 'medium',
+        approvalType: 'bot_lifecycle',
+      },
+    );
+
+    const latest = bots().active(targetId);
+    if (latest.version !== existing.version) {
+      throw new HostError('TOOL_TARGET_CHANGED', { botId: latest.id });
+    }
+
+    const priorAgents = parsed.workspaceAgentsMd !== undefined ? readWorkspaceAgentsMd(latest.workspacePath) : undefined;
+    const beforeSnapshot: Data = {
+      name: latest.name,
+      role: latest.role,
+      summary: latest.summary ?? null,
+      avatarColor: latest.avatarColor ?? null,
+      groupId: latest.groupId ?? null,
+      permissionPolicy: latest.permissionPolicy ?? 'workspace_auto',
+      allowShell: latest.allowShell === true,
+      browserProfile: latest.browserProfile ?? null,
+      selection: latest.selection ?? null,
+      starterPrompts: latest.starterPrompts ?? null,
+      ...(priorAgents !== undefined
+        ? {
+            agentsMdChanged: true,
+            previousAgentsMd: priorAgents.exists ? (priorAgents.content ?? '') : null,
+          }
+        : {}),
+    };
+
+    intent();
+    const savePayload: Data = {
+      id: latest.id,
+      expectedVersion: latest.version,
+      name: parsed.name ?? latest.name,
+      role: parsed.role ?? latest.role,
+      ...(Object.hasOwn(parsed, 'summary') ? { summary: parsed.summary ?? '' } : {}),
+      ...(Object.hasOwn(parsed, 'avatarColor') ? { avatarColor: parsed.avatarColor } : {}),
+      ...(Object.hasOwn(parsed, 'groupId') ? { groupId: parsed.groupId ?? '' } : {}),
+      ...(Object.hasOwn(parsed, 'selection') ? { selection: validatedSelection ?? undefined } : {}),
+      ...(Object.hasOwn(parsed, 'permissionPolicy') ? { permissionPolicy: nextPolicy } : {}),
+      ...(Object.hasOwn(parsed, 'allowShell') ? { allowShell: nextAllowShell } : {}),
+      ...(Object.hasOwn(parsed, 'browserProfile') ? { browserProfile: parsed.browserProfile } : {}),
+      ...(Object.hasOwn(parsed, 'starterPrompts') ? { starterPrompts: parsed.starterPrompts ?? [] } : {}),
+    };
+    const saved = bots().handlers['bots.save'](savePayload) as Bot;
+
+    if (parsed.workspaceAgentsMd !== undefined && saved.workspacePath) {
+      try {
+        writeWorkspaceAgentsMd(saved.workspacePath, parsed.workspaceAgentsMd);
+      } catch (err) {
+        // Compensate by reverting BOT record to pre-update state if AGENTS.md write fails.
+        try {
+          bots().handlers['bots.save']({
+            id: saved.id,
+            expectedVersion: saved.version,
+            name: latest.name,
+            role: latest.role,
+            summary: latest.summary ?? '',
+            ...(latest.avatarColor !== undefined ? { avatarColor: latest.avatarColor } : {}),
+            groupId: latest.groupId ?? '',
+            selection: latest.selection ?? undefined,
+            permissionPolicy: latest.permissionPolicy,
+            allowShell: latest.allowShell === true,
+            browserProfile: latest.browserProfile,
+            starterPrompts: latest.starterPrompts ?? [],
+          });
+        } catch {
+          // Ignore compensation error and propagate original error.
+        }
+        throw err;
+      }
+    }
+
+    const controlAction = recordControlAction?.({
+      runId: run.id,
+      botId: callerBotId,
+      sessionId,
+      kind: 'bot_update',
+      targetId: saved.id,
+      targetName: saved.name,
+      summary: `Updated BOT "${saved.name}" (${changedFields.join(', ')})`,
+      targetRoute: `bots/${saved.id}`,
+      beforeSnapshot,
+      afterVersion: saved.version,
+    });
+
+    return {
+      updated: true,
+      botId: saved.id,
+      version: saved.version,
+      name: saved.name,
+      updatedFields: changedFields,
+      updatedSelf: saved.id === callerBotId,
+      effective: 'next_turn',
+      route: `bots/${saved.id}`,
+      ...(controlAction ? { controlActionId: controlAction.id } : {}),
+    };
+  }
+
+  // -------------------------------------------------------------------------
+  // archive_bot (Tier 3 destructive confirmation + Undo)
+  // -------------------------------------------------------------------------
+  if (name === ARCHIVE_BOT_SPEC.name) {
+    const parsed = parseToolArguments(name, archiveBotSchema, input, ARCHIVE_BOT_SPEC.inputSchema);
+    if (parsed.botId === callerBotId) {
+      throw new HostError('BOT_SELF_ARCHIVE_FORBIDDEN', {
+        reason: 'A BOT cannot archive itself. Ask the user to archive it or use another BOT.',
+      });
+    }
+    const existing = bots().active(parsed.botId);
+    if (isBotBusy(store, existing.id)) {
+      throw new HostError('BOT_BUSY', { botId: existing.id });
+    }
+
+    await approve(
+      name,
+      {
+        botId: existing.id,
+        name: existing.name,
+        ...(existing.summary ? { summary: existing.summary } : {}),
+        ...(parsed.reason ? { reason: parsed.reason } : {}),
+        destructive: true,
+      },
+      {
+        destinationOverride: `Archive BOT · ${existing.name}`,
+        sensitiveReason: 'BOT_ARCHIVE_CONFIRMATION',
+        destructive: true,
+        riskLevel: 'high',
+        approvalType: 'bot_lifecycle',
+      },
+    );
+
+    const latest = bots().active(parsed.botId);
+    if (latest.version !== existing.version) {
+      throw new HostError('TOOL_TARGET_CHANGED', { botId: latest.id });
+    }
+    if (isBotBusy(store, latest.id)) {
+      throw new HostError('BOT_BUSY', { botId: latest.id });
+    }
+
+    intent();
+    const disabledScheduleIds: string[] = [];
+    const archived = store.transaction(() => {
+      const nextBot: Bot = {
+        ...latest,
+        archived: true,
+        version: latest.version + 1,
+        updatedAt: Date.now(),
+      };
+      store.put<Bot>('bots', nextBot);
+      for (const rule of store.list<ScheduleRuleLike>('schedules')) {
+        if (rule.mode === 'bot' && rule.targetId === nextBot.id && rule.enabled === true && !rule.deleted) {
+          store.put<ScheduleRuleLike>('schedules', {
+            ...rule,
+            enabled: false,
+            version: rule.version + 1,
+            point: undefined,
+            nextAt: undefined,
+          });
+          disabledScheduleIds.push(rule.id);
+        }
+      }
+      return nextBot;
+    });
+
+    for (const sid of disabledScheduleIds) {
+      onScheduleChanged?.(sid);
+    }
+
+    const controlAction = recordControlAction?.({
+      runId: run.id,
+      botId: callerBotId,
+      sessionId,
+      kind: 'bot_archive',
+      targetId: archived.id,
+      targetName: archived.name,
+      summary: `Archived BOT "${archived.name}"`,
+      beforeSnapshot: { disabledScheduleIds },
+      afterVersion: archived.version,
+    });
+
+    return {
+      archived: true,
+      botId: archived.id,
+      name: archived.name,
+      version: archived.version,
+      disabledScheduleCount: disabledScheduleIds.length,
+      ...(controlAction ? { controlActionId: controlAction.id } : {}),
+    };
+  }
+
+  // -------------------------------------------------------------------------
+  // manage_bot_group (P1: create / rename / assign / delete)
+  // -------------------------------------------------------------------------
+  if (!botGroups) {
+    throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
+  }
+  const parsed = parseToolArguments(name, manageBotGroupSchema, input, MANAGE_BOT_GROUP_SPEC.inputSchema);
+
+  if (parsed.action === 'create') {
+    if (!parsed.name) throw new HostError('INVALID_FIELD', { field: 'name', reason: 'Required for create.' });
+    if (!directApplyAllowed) {
+      await approve(name, { action: 'create', name: parsed.name }, {
+        destinationOverride: `BOT Group · ${parsed.name}`,
+        riskLevel: 'low',
+        approvalType: 'bot_lifecycle',
+      });
+    }
+    intent();
+    const created = botGroups.handlers['botGroups.create']({ name: parsed.name }) as BotGroup;
+    const controlAction = recordControlAction?.({
+      runId: run.id,
+      botId: callerBotId,
+      sessionId,
+      kind: 'bot_group_manage',
+      targetId: created.id,
+      targetName: created.name,
+      summary: `Created BOT group "${created.name}"`,
+      beforeSnapshot: { operation: 'create' },
+      afterVersion: created.version,
+    });
+    return {
+      ok: true,
+      action: 'create',
+      group: created,
+      ...(controlAction ? { controlActionId: controlAction.id, directApplied: directApplyAllowed } : {}),
+    };
+  }
+
+  if (parsed.action === 'rename') {
+    if (!parsed.groupId) throw new HostError('INVALID_FIELD', { field: 'groupId', reason: 'Required for rename.' });
+    if (!parsed.name) throw new HostError('INVALID_FIELD', { field: 'name', reason: 'Required for rename.' });
+    const existing = store.get<BotGroup>(BOT_GROUPS_TABLE, parsed.groupId);
+    if (!existing) throw new HostError('BOT_GROUP_NOT_FOUND', { groupId: parsed.groupId });
+    if (!directApplyAllowed) {
+      await approve(name, { action: 'rename', groupId: existing.id, from: existing.name, to: parsed.name }, {
+        destinationOverride: `BOT Group · ${existing.name}`,
+        riskLevel: 'low',
+        approvalType: 'bot_lifecycle',
+      });
+    }
+    intent();
+    const updated = botGroups.handlers['botGroups.rename']({
+      groupId: existing.id,
+      name: parsed.name,
+      expectedVersion: existing.version,
+    }) as BotGroup;
+    const controlAction = recordControlAction?.({
+      runId: run.id,
+      botId: callerBotId,
+      sessionId,
+      kind: 'bot_group_manage',
+      targetId: updated.id,
+      targetName: updated.name,
+      summary: `Renamed BOT group "${existing.name}" to "${updated.name}"`,
+      beforeSnapshot: { operation: 'rename', previousName: existing.name },
+      afterVersion: updated.version,
+    });
+    return {
+      ok: true,
+      action: 'rename',
+      group: updated,
+      ...(controlAction ? { controlActionId: controlAction.id, directApplied: directApplyAllowed } : {}),
+    };
+  }
+
+  if (parsed.action === 'assign') {
+    const refKind = parsed.groupChatId ? 'group' : 'bot';
+    const entityId = parsed.groupChatId ?? parsed.botId;
+    if (!entityId) {
+      throw new HostError('INVALID_FIELD', { field: 'botId', reason: 'Provide botId or groupChatId for assign.' });
+    }
+    const targetGroupId = parsed.groupId ?? null;
+    if (targetGroupId && !store.get<BotGroup>(BOT_GROUPS_TABLE, targetGroupId)) {
+      throw new HostError('BOT_GROUP_NOT_FOUND', { groupId: targetGroupId });
+    }
+    const memberRow = store.get<Item & { name?: string; version?: number; groupId?: string }>(
+      refKind === 'bot' ? 'bots' : 'group_chats',
+      entityId,
+    );
+    if (!memberRow) throw new HostError(refKind === 'bot' ? 'BOT_NOT_FOUND' : 'GROUP_NOT_FOUND');
+    const previousGroupId = memberRow.groupId ?? null;
+
+    if (!directApplyAllowed) {
+      await approve(name, { action: 'assign', kind: refKind, entityId, groupId: targetGroupId }, {
+        destinationOverride: `Assign to Group`,
+        riskLevel: 'low',
+        approvalType: 'bot_lifecycle',
+      });
+    }
+    intent();
+    botGroups.handlers['botGroups.assign']({
+      ref: { kind: refKind, id: entityId },
+      groupId: targetGroupId,
+    });
+    const refreshed = store.get<Item & { name?: string; version?: number }>(
+      refKind === 'bot' ? 'bots' : 'group_chats',
+      entityId,
+    );
+    const targetGroupName = targetGroupId
+      ? (store.get<BotGroup>(BOT_GROUPS_TABLE, targetGroupId)?.name ?? targetGroupId)
+      : 'Ungrouped';
+    const controlAction = recordControlAction?.({
+      runId: run.id,
+      botId: callerBotId,
+      sessionId,
+      kind: 'bot_group_manage',
+      targetId: entityId,
+      targetName: refreshed?.name ?? entityId,
+      summary: targetGroupId
+        ? `Moved "${refreshed?.name ?? entityId}" to group "${targetGroupName}"`
+        : `Ungrouped "${refreshed?.name ?? entityId}"`,
+      beforeSnapshot: { operation: 'assign', kind: refKind, entityId, previousGroupId },
+      afterVersion: refreshed?.version ?? 1,
+    });
+    return {
+      ok: true,
+      action: 'assign',
+      ref: { kind: refKind, id: entityId },
+      groupId: targetGroupId,
+      ...(controlAction ? { controlActionId: controlAction.id, directApplied: directApplyAllowed } : {}),
+    };
+  }
+
+  // action === 'delete'
+  if (!parsed.groupId) throw new HostError('INVALID_FIELD', { field: 'groupId', reason: 'Required for delete.' });
+  const existing = store.get<BotGroup>(BOT_GROUPS_TABLE, parsed.groupId);
+  if (!existing) throw new HostError('BOT_GROUP_NOT_FOUND', { groupId: parsed.groupId });
+  await approve(
+    name,
+    { action: 'delete', groupId: existing.id, name: existing.name, note: 'Members are ungrouped, never deleted.' },
+    {
+      destinationOverride: `Delete BOT Group · ${existing.name}`,
+      riskLevel: 'medium',
+      approvalType: 'bot_lifecycle',
+    },
+  );
+  const latest = store.get<BotGroup>(BOT_GROUPS_TABLE, parsed.groupId);
+  if (!latest || latest.version !== existing.version) {
+    throw new HostError('TOOL_TARGET_CHANGED', { groupId: parsed.groupId });
+  }
+  const memberBotIds = store
+    .list<Bot>('bots')
+    .filter(b => b.groupId === latest.id)
+    .map(b => b.id);
+  const memberGroupChatIds = store
+    .list<Item & { groupId?: string }>('group_chats')
+    .filter(c => c.groupId === latest.id)
+    .map(c => c.id);
+
+  intent();
+  botGroups.handlers['botGroups.delete']({ groupId: latest.id, expectedVersion: latest.version });
+  const controlAction = recordControlAction?.({
+    runId: run.id,
+    botId: callerBotId,
+    sessionId,
+    kind: 'bot_group_manage',
+    targetId: latest.id,
+    targetName: latest.name,
+    summary: `Deleted BOT group "${latest.name}"`,
+    beforeSnapshot: {
+      operation: 'delete',
+      group: latest,
+      memberBotIds,
+      memberGroupChatIds,
+    },
+    afterVersion: latest.version,
+  });
+  return {
+    ok: true,
+    action: 'delete',
+    deleted: true,
+    groupId: latest.id,
+    ungroupedCount: memberBotIds.length + memberGroupChatIds.length,
+    ...(controlAction ? { controlActionId: controlAction.id } : {}),
+  };
+}
+
+/**
+ * Restores a BOT or BOT group control action during `controlActions.undo`.
+ */
+export function restoreBotLifecycleControlAction(deps: {
+  store: Store;
+  bots: Bots;
+  botGroups?: ReturnType<typeof createBotGroups>;
+  kind: 'bot_create' | 'bot_update' | 'bot_archive' | 'bot_group_manage';
+  targetId: string;
+  beforeSnapshot?: Data;
+  afterVersion: number;
+  onScheduleChanged?: (scheduleId: string) => void;
+}): void {
+  const { store, bots, botGroups, kind, targetId, beforeSnapshot, afterVersion, onScheduleChanged } = deps;
+
+  if (kind === 'bot_create') {
+    const current = store.get<Bot>('bots', targetId);
+    if (!current || current.archived || current.version !== afterVersion) {
+      throw new HostError('CONTROL_ACTION_STALE', {
+        reason: 'This BOT was modified after creation and cannot be undone here.',
+      });
+    }
+    if (isBotBusy(store, current.id)) {
+      throw new HostError('CONTROL_ACTION_STALE', {
+        reason: 'This BOT currently has an active run and cannot be undone here.',
+      });
+    }
+    store.put<Bot>('bots', {
+      ...current,
+      archived: true,
+      version: current.version + 1,
+      updatedAt: Date.now(),
+    });
+    return;
+  }
+
+  if (kind === 'bot_update') {
+    const current = store.get<Bot>('bots', targetId);
+    if (!current || current.archived || current.version !== afterVersion || !beforeSnapshot) {
+      throw new HostError('CONTROL_ACTION_STALE', {
+        reason: 'This BOT was modified again and cannot be undone here.',
+      });
+    }
+    const savePayload: Data = {
+      id: current.id,
+      expectedVersion: current.version,
+      name: typeof beforeSnapshot.name === 'string' ? beforeSnapshot.name : current.name,
+      role: typeof beforeSnapshot.role === 'string' ? beforeSnapshot.role : current.role,
+      summary: typeof beforeSnapshot.summary === 'string' ? beforeSnapshot.summary : '',
+      ...(typeof beforeSnapshot.avatarColor === 'string' ? { avatarColor: beforeSnapshot.avatarColor } : {}),
+      groupId: typeof beforeSnapshot.groupId === 'string' ? beforeSnapshot.groupId : '',
+      permissionPolicy: beforeSnapshot.permissionPolicy ?? 'workspace_auto',
+      allowShell: beforeSnapshot.allowShell === true,
+      browserProfile: beforeSnapshot.browserProfile ?? null,
+      selection: beforeSnapshot.selection ?? undefined,
+      starterPrompts: Array.isArray(beforeSnapshot.starterPrompts) ? beforeSnapshot.starterPrompts : [],
+    };
+    bots.handlers['bots.save'](savePayload);
+    if (beforeSnapshot.agentsMdChanged === true && current.workspacePath) {
+      const prevContent = typeof beforeSnapshot.previousAgentsMd === 'string' ? beforeSnapshot.previousAgentsMd : null;
+      writeWorkspaceAgentsMd(current.workspacePath, prevContent);
+    }
+    return;
+  }
+
+  if (kind === 'bot_archive') {
+    const current = store.get<Bot>('bots', targetId);
+    if (!current || !current.archived || current.version !== afterVersion) {
+      throw new HostError('CONTROL_ACTION_STALE', {
+        reason: 'This BOT was modified after archiving and cannot be restored here.',
+      });
+    }
+    store.put<Bot>('bots', {
+      ...current,
+      archived: false,
+      version: current.version + 1,
+      updatedAt: Date.now(),
+    });
+    const disabledIds = Array.isArray(beforeSnapshot?.disabledScheduleIds)
+      ? (beforeSnapshot.disabledScheduleIds as unknown[]).filter((v): v is string => typeof v === 'string')
+      : [];
+    for (const sid of disabledIds) {
+      const rule = store.get<ScheduleRuleLike & Partial<Timing>>('schedules', sid);
+      if (!rule || rule.deleted || rule.enabled) continue;
+      const point = typeof rule.kind === 'string' && typeof rule.timezone === 'string'
+        ? nextPoint(rule as ScheduleRuleLike & Timing, Date.now())
+        : undefined;
+      store.put<ScheduleRuleLike>('schedules', {
+        ...rule,
+        enabled: true,
+        version: rule.version + 1,
+        point,
+        nextAt: point?.at,
+      });
+      onScheduleChanged?.(rule.id);
+    }
+    return;
+  }
+
+  // kind === 'bot_group_manage'
+  if (!botGroups || !beforeSnapshot) {
+    throw new HostError('CONTROL_ACTION_UNSUPPORTED');
+  }
+  const op = beforeSnapshot.operation;
+  if (op === 'create') {
+    const group = store.get<BotGroup>(BOT_GROUPS_TABLE, targetId);
+    if (!group || group.version !== afterVersion) {
+      throw new HostError('CONTROL_ACTION_STALE');
+    }
+    botGroups.handlers['botGroups.delete']({ groupId: group.id, expectedVersion: group.version });
+    return;
+  }
+  if (op === 'rename') {
+    const group = store.get<BotGroup>(BOT_GROUPS_TABLE, targetId);
+    if (!group || group.version !== afterVersion || typeof beforeSnapshot.previousName !== 'string') {
+      throw new HostError('CONTROL_ACTION_STALE');
+    }
+    botGroups.handlers['botGroups.rename']({
+      groupId: group.id,
+      name: beforeSnapshot.previousName,
+      expectedVersion: group.version,
+    });
+    return;
+  }
+  if (op === 'assign') {
+    const refKind = beforeSnapshot.kind === 'group' ? 'group' : 'bot';
+    const entityId = typeof beforeSnapshot.entityId === 'string' ? beforeSnapshot.entityId : targetId;
+    const prevGroupId = typeof beforeSnapshot.previousGroupId === 'string' ? beforeSnapshot.previousGroupId : null;
+    const tableName = refKind === 'bot' ? 'bots' : 'group_chats';
+    const currentEntity = store.get<Item & { version?: number }>(tableName, entityId);
+    if (!currentEntity || (typeof afterVersion === 'number' && currentEntity.version !== afterVersion)) {
+      throw new HostError('CONTROL_ACTION_STALE', {
+        reason: 'This item was modified after group assignment and cannot be undone here.',
+      });
+    }
+    if (prevGroupId && !store.get<BotGroup>(BOT_GROUPS_TABLE, prevGroupId)) {
+      throw new HostError('CONTROL_ACTION_STALE');
+    }
+    botGroups.handlers['botGroups.assign']({
+      ref: { kind: refKind, id: entityId },
+      groupId: prevGroupId,
+    });
+    return;
+  }
+  if (op === 'delete') {
+    const savedGroup = beforeSnapshot.group as BotGroup | undefined;
+    if (!savedGroup || store.get<BotGroup>(BOT_GROUPS_TABLE, savedGroup.id)) {
+      throw new HostError('CONTROL_ACTION_STALE');
+    }
+    store.put<BotGroup>(BOT_GROUPS_TABLE, { ...savedGroup, updatedAt: Date.now() });
+    const memberBotIds = Array.isArray(beforeSnapshot.memberBotIds) ? (beforeSnapshot.memberBotIds as string[]) : [];
+    const memberChatIds = Array.isArray(beforeSnapshot.memberGroupChatIds) ? (beforeSnapshot.memberGroupChatIds as string[]) : [];
+    for (const id of memberBotIds) {
+      const bot = store.get<Bot>('bots', id);
+      if (bot && !bot.groupId) {
+        botGroups.handlers['botGroups.assign']({ ref: { kind: 'bot', id }, groupId: savedGroup.id });
+      }
+    }
+    for (const id of memberChatIds) {
+      const chat = store.get<Item & { groupId?: string }>('group_chats', id);
+      if (chat && !chat.groupId) {
+        botGroups.handlers['botGroups.assign']({ ref: { kind: 'group', id }, groupId: savedGroup.id });
+      }
+    }
+    return;
+  }
+  throw new HostError('CONTROL_ACTION_UNSUPPORTED');
+}

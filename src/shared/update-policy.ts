@@ -1,0 +1,212 @@
+/**
+ * Shared auto-update policy types, semver comparator, custom feed URL validator,
+ * and fail-open static policy.json parser used across desktop and mobile surfaces.
+ */
+
+export type UpdateSourceMode = 'official' | 'custom' | 'disabled';
+export type UpdateChannel = 'stable' | 'beta';
+export type UpdateSurface = 'desktop' | 'ios' | 'android';
+
+export interface UpdatePolicySurface {
+  latestVersion: string;
+  minimumVersion: string | null;
+  releaseUrl?: string;
+  storeUrl?: string;
+  apkUrl?: string;
+  apkSha256?: string;
+  notes?: string;
+}
+
+export interface UpdatePolicyDocument {
+  schemaVersion: 1;
+  updatedAt: string;
+  surfaces: Partial<Record<UpdateSurface, UpdatePolicySurface>>;
+}
+
+export interface ForcedUpdateEvaluation {
+  required: boolean;
+  minimumVersion?: string;
+  latestVersion?: string;
+  installUrl?: string;
+  notes?: string;
+}
+
+/**
+ * Semver comparator supporting optional leading `v`, numeric segments, and prerelease tags.
+ * Returns >0 if `a > b`, <0 if `a < b`, 0 if equal.
+ */
+export function compareSemver(a: string, b: string): number {
+  const parse = (raw: string) => {
+    const clean = raw.trim().replace(/^v/i, '').split('+', 1)[0] ?? '';
+    const [mainPart, prePart] = clean.split('-', 2);
+    const nums = mainPart.split('.').map((part) => {
+      const n = Number.parseInt(part, 10);
+      return Number.isFinite(n) ? n : 0;
+    });
+    return {
+      major: nums[0] ?? 0,
+      minor: nums[1] ?? 0,
+      patch: nums[2] ?? 0,
+      pre: prePart ?? '',
+    };
+  };
+  const left = parse(a);
+  const right = parse(b);
+  if (left.major !== right.major) return left.major - right.major;
+  if (left.minor !== right.minor) return left.minor - right.minor;
+  if (left.patch !== right.patch) return left.patch - right.patch;
+  if (!left.pre && right.pre) return 1;
+  if (left.pre && !right.pre) return -1;
+  if (left.pre === right.pre) return 0;
+
+  // Compare prerelease identifiers segment-by-segment per SemVer 2.0.0.
+  const leftParts = left.pre.split('.');
+  const rightParts = right.pre.split('.');
+  const len = Math.max(leftParts.length, rightParts.length);
+  for (let i = 0; i < len; i++) {
+    const lp = leftParts[i];
+    const rp = rightParts[i];
+    if (lp === undefined) return -1;
+    if (rp === undefined) return 1;
+    const ln = /^\d+$/.test(lp) ? Number(lp) : null;
+    const rn = /^\d+$/.test(rp) ? Number(rp) : null;
+    if (ln !== null && rn !== null) {
+      if (ln !== rn) return ln - rn;
+    } else if (ln !== null) {
+      return -1;
+    } else if (rn !== null) {
+      return 1;
+    } else {
+      const cmp = lp.localeCompare(rp);
+      if (cmp !== 0) return cmp;
+    }
+  }
+  return 0;
+}
+
+const SEMVER_PATTERN = /^v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
+const SHA256_HEX_PATTERN = /^[0-9a-f]{64}$/i;
+
+export function isValidSemver(value: unknown): value is string {
+  return typeof value === 'string' && SEMVER_PATTERN.test(value.trim());
+}
+
+/**
+ * Validates and normalizes a custom update feed base URL.
+ * Enforces HTTPS without embedded credentials, query strings, or fragments
+ * (loopback HTTP may be opted in solely for automated local testing).
+ */
+export function validateCustomUpdateFeedUrl(
+  raw: string,
+  options: { allowLoopbackHttp?: boolean } = {},
+): { ok: true; url: string } | { ok: false; code: 'INVALID_URL' | 'HTTPS_REQUIRED' | 'CREDENTIALS_FORBIDDEN' } {
+  const trimmed = raw.trim();
+  if (!trimmed) return { ok: false, code: 'INVALID_URL' };
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return { ok: false, code: 'INVALID_URL' };
+  }
+  if (parsed.username || parsed.password) {
+    return { ok: false, code: 'CREDENTIALS_FORBIDDEN' };
+  }
+  const isLoopback = parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost' || parsed.hostname === '[::1]';
+  if (parsed.protocol !== 'https:' && !(options.allowLoopbackHttp && parsed.protocol === 'http:' && isLoopback)) {
+    return { ok: false, code: 'HTTPS_REQUIRED' };
+  }
+  if (parsed.search || parsed.hash) {
+    return { ok: false, code: 'INVALID_URL' };
+  }
+  const normalized = parsed.href.replace(/\/+$/, '');
+  return { ok: true, url: normalized };
+}
+
+function isSafeInstallUrl(value: unknown): value is string {
+  if (typeof value !== 'string' || !value.trim()) return false;
+  try {
+    const parsed = new URL(value.trim());
+    return (
+      parsed.protocol === 'https:' ||
+      parsed.protocol === 'itms-apps:' ||
+      parsed.protocol === 'market:'
+    );
+  } catch {
+    return false;
+  }
+}
+
+function parseSurface(raw: unknown): UpdatePolicySurface | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const obj = raw as Record<string, unknown>;
+  if (!isValidSemver(obj.latestVersion)) return undefined;
+  const minimumVersion =
+    obj.minimumVersion === null || obj.minimumVersion === undefined
+      ? null
+      : isValidSemver(obj.minimumVersion)
+        ? obj.minimumVersion.trim().replace(/^v/i, '')
+        : undefined;
+  if (minimumVersion === undefined) return undefined;
+
+  return {
+    latestVersion: obj.latestVersion.trim().replace(/^v/i, ''),
+    minimumVersion,
+    ...(isSafeInstallUrl(obj.releaseUrl) ? { releaseUrl: obj.releaseUrl.trim() } : {}),
+    ...(isSafeInstallUrl(obj.storeUrl) ? { storeUrl: obj.storeUrl.trim() } : {}),
+    ...(isSafeInstallUrl(obj.apkUrl) ? { apkUrl: obj.apkUrl.trim() } : {}),
+    ...(typeof obj.apkSha256 === 'string' && SHA256_HEX_PATTERN.test(obj.apkSha256.trim())
+      ? { apkSha256: obj.apkSha256.trim().toLowerCase() }
+      : {}),
+    ...(typeof obj.notes === 'string' && obj.notes.trim() ? { notes: obj.notes.trim().slice(0, 2_000) } : {}),
+  };
+}
+
+/** Parses an untrusted static `policy.json` document; returns null on malformed payloads (fail-open). */
+export function parseUpdatePolicyDocument(raw: unknown): UpdatePolicyDocument | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  if (obj.schemaVersion !== 1 || typeof obj.updatedAt !== 'string') return null;
+  if (!obj.surfaces || typeof obj.surfaces !== 'object' || Array.isArray(obj.surfaces)) return null;
+  const rawSurfaces = obj.surfaces as Record<string, unknown>;
+  const surfaces: Partial<Record<UpdateSurface, UpdatePolicySurface>> = {};
+  for (const key of ['desktop', 'ios', 'android'] as const) {
+    const parsed = parseSurface(rawSurfaces[key]);
+    if (parsed) surfaces[key] = parsed;
+  }
+  return {
+    schemaVersion: 1,
+    updatedAt: obj.updatedAt,
+    surfaces,
+  };
+}
+
+/**
+ * Evaluates whether a client must enter forced-update gating using four anti-lockout invariants:
+ * 1. Missing/malformed policy fails open (never locks out).
+ * 2. `minimumVersion` must be <= `latestVersion` (prevents blocking on an unreleased threshold).
+ * 3. A valid navigable install URL must exist (never presents a dead-end blocking screen).
+ * 4. Blocks strictly when `currentVersion < minimumVersion`.
+ */
+export function evaluatePolicyMinimumVersion(
+  currentVersion: string,
+  surface: UpdatePolicySurface | undefined,
+): ForcedUpdateEvaluation {
+  if (!surface || !surface.minimumVersion) return { required: false };
+  if (!isValidSemver(currentVersion)) return { required: false };
+  // Guard: never lock out users if minimumVersion exceeds latestVersion.
+  if (compareSemver(surface.minimumVersion, surface.latestVersion) > 0) {
+    return { required: false };
+  }
+  const installUrl = surface.storeUrl ?? surface.releaseUrl ?? surface.apkUrl;
+  if (!installUrl) return { required: false };
+  if (compareSemver(currentVersion, surface.minimumVersion) >= 0) {
+    return { required: false };
+  }
+  return {
+    required: true,
+    minimumVersion: surface.minimumVersion,
+    latestVersion: surface.latestVersion,
+    installUrl,
+    notes: surface.notes,
+  };
+}

@@ -1,0 +1,25 @@
+{
+  "name": "@tidehand/push-cf",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Stateless zero-knowledge M14 sealed push gateway on Cloudflare Workers (APNs HTTP/2 ES256 + FCM HTTP v1).",
+  "scripts": {
+    "dev": "wrangler dev",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "deploy:staging": "wrangler deploy --env staging",
+    "deploy:prod": "wrangler deploy --env=''",
+    "rollback": "wrangler rollback"
+  },
+  "dependencies": {
+    "@tidehand/remote-protocol": "link:../../packages/remote-protocol"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-pool-workers": "^0.12.0",
+    "@cloudflare/workers-types": "^5.20261127.1",
+    "typescript": "^5.8.3",
+    "vitest": "^3.2.4",
+    "wrangler": "^4.169.0"
+  }
+}

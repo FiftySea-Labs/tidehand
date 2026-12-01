@@ -1,0 +1,56 @@
+# TideHand Self-Hosted Zero-Knowledge Relay — Prebuilt Docker Hub Deployment
+# No source checkout required. Upgrade seamlessly without losing paired devices:
+#   docker compose pull && docker compose up -d
+#
+# Optional built-in Caddy automatic HTTPS (Let's Encrypt):
+#   RELAY_DOMAIN=relay.example.com docker compose --profile tls up -d
+#
+# Developers building from a local monorepo checkout:
+#   docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
+
+services:
+  tidehand-relay:
+    # Official multi-arch Docker Hub image (https://hub.docker.com/r/tidehand/tidehand-relay).
+    # Pin a release tag in `.env` for production, e.g.: TIDEHAND_RELAY_IMAGE=tidehand/tidehand-relay:v0.1.0
+    image: "${TIDEHAND_RELAY_IMAGE:-tidehand/tidehand-relay:latest}"
+    container_name: tidehand-relay
+    restart: unless-stopped
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 15s
+    ports:
+      # Bind loopback by default so plaintext HTTP/WS stays behind Caddy or Nginx.
+      # Set TIDEHAND_RELAY_BIND_ADDR=0.0.0.0 only when terminating TLS directly on the relay.
+      - "${TIDEHAND_RELAY_BIND_ADDR:-127.0.0.1}:${TIDEHAND_RELAY_HOST_PORT:-8443}:8443"
+    volumes:
+      - relay-data:/data
+    environment:
+      TIDEHAND_RELAY_HOST: "0.0.0.0"
+      TIDEHAND_RELAY_PORT: "8443"
+      TIDEHAND_RELAY_DATA_DIR: "/data"
+
+  # Optional automatic HTTPS/WSS reverse proxy (Let's Encrypt):
+  #   RELAY_DOMAIN=relay.example.com docker compose --profile tls up -d
+  caddy:
+    image: caddy:2-alpine
+    profiles: ["tls"]
+    container_name: tidehand-relay-caddy
+    restart: unless-stopped
+    depends_on:
+      tidehand-relay:
+        condition: service_healthy
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      RELAY_DOMAIN: "${RELAY_DOMAIN:?Set RELAY_DOMAIN=relay.yourdomain.com}"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+
+volumes:
+  relay-data:
+  caddy-data:
+  caddy-config:

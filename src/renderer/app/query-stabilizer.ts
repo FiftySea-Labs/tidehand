@@ -1,0 +1,252 @@
+/**
+ * Pure renderer query helpers for TideHand Desktop:
+ * 1. `stabilizeQueryData`: structural sharing over IPC JSON payloads so SolidJS 2.0 `<For>`
+ *    preserves DOM node identity (`===`) for every unchanged row across refetches.
+ * 2. `inferWatchedScopes` / `shouldRefreshForScopes`: topic-based filtering so high-frequency
+ *    streaming `runs:delta` events never trigger unrelated IPC/E2EE refetches.
+ */
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+function extractItemKey(item: unknown): string | undefined {
+  if (!isPlainObject(item)) return undefined;
+  const id = item.id;
+  if (typeof id === 'string' && id.length > 0) return `id:${id}`;
+  const runId = item.runId;
+  if (typeof runId === 'string' && runId.length > 0) return `run:${runId}`;
+  const path = item.path;
+  if (typeof path === 'string' && path.length > 0) return `path:${path}`;
+  const key = item.key;
+  if (typeof key === 'string' && key.length > 0) return `key:${key}`;
+  return undefined;
+}
+
+/**
+ * Reconciles a freshly deserialized IPC payload `next` against `prev`, preserving
+ * exact object/array references for any unchanged subtrees or keyed array items.
+ */
+export function stabilizeQueryData<T>(prev: T | undefined, next: T): T {
+  if (prev === undefined || prev === next) return next;
+  if (typeof prev !== 'object' || typeof next !== 'object' || prev === null || next === null) {
+    return Object.is(prev, next) ? prev : next;
+  }
+
+  if (Array.isArray(prev) && Array.isArray(next)) {
+    if (prev.length === 0 && next.length === 0) return prev;
+
+    // Build key lookup when items expose a stable identifier.
+    const prevByKey = new Map<string, unknown>();
+    let hasKeys = false;
+    for (let i = 0; i < prev.length; i++) {
+      const k = extractItemKey(prev[i]);
+      if (k !== undefined) {
+        prevByKey.set(k, prev[i]);
+        hasKeys = true;
+      }
+    }
+
+    let allIdentical = prev.length === next.length;
+    const result = new Array<unknown>(next.length);
+    for (let i = 0; i < next.length; i++) {
+      const nextItem = next[i];
+      const key = hasKeys ? extractItemKey(nextItem) : undefined;
+      const candidatePrev = key !== undefined ? prevByKey.get(key) : prev[i];
+      const stabilized = candidatePrev !== undefined ? stabilizeQueryData(candidatePrev, nextItem) : nextItem;
+      result[i] = stabilized;
+      if (allIdentical && stabilized !== prev[i]) {
+        allIdentical = false;
+      }
+    }
+    return (allIdentical ? prev : result) as unknown as T;
+  }
+
+  if (isPlainObject(prev) && isPlainObject(next)) {
+    const nextKeys = Object.keys(next);
+    const prevKeys = Object.keys(prev);
+    let allIdentical = nextKeys.length === prevKeys.length;
+    const out: Record<string, unknown> = {};
+    for (let i = 0; i < nextKeys.length; i++) {
+      const k = nextKeys[i]!;
+      const hasPrev = Object.prototype.hasOwnProperty.call(prev, k);
+      const stabilized = hasPrev ? stabilizeQueryData(prev[k], next[k]) : next[k];
+      out[k] = stabilized;
+      if (allIdentical && (!hasPrev || stabilized !== prev[k])) {
+        allIdentical = false;
+      }
+    }
+    return (allIdentical ? prev : out) as unknown as T;
+  }
+
+  return next;
+}
+
+/**
+ * Maps host IPC query action names to the SQLite/runtime change scopes that can affect them.
+ * Returns `null` for unknown actions (safe wildcard fallback).
+ */
+export function inferWatchedScopes(action: string): readonly string[] | null {
+  if (action.startsWith('runs.')) {
+    return ['runs', 'runs:delta', 'run_events', 'run_attempts'];
+  }
+  if (action.startsWith('attention.')) {
+    return ['attention_requests', 'attention_responses', 'runs'];
+  }
+  if (action === 'conversations.page' || action === 'conversations.search') {
+    // Streaming text deltas live in `runs.list`; messages only change on send/settle/rewind.
+    return ['messages', 'bot_sessions'];
+  }
+  if (action === 'conversations.list' || action === 'conversations.context' || action.startsWith('conversations.')) {
+    return ['bot_sessions', 'bots', 'messages', 'session_compactions'];
+  }
+  if (
+    action.startsWith('bots.') ||
+    action.startsWith('botGroups.') ||
+    action.startsWith('sidebarPrefs.')
+  ) {
+    return ['bots', 'bot_groups', 'sidebar_prefs', 'sidebar_preferences', 'bot_sessions'];
+  }
+  if (action.startsWith('groupChats.messages')) {
+    return ['group_messages', 'group_sessions', 'group_rounds'];
+  }
+  if (action.startsWith('groupChats.')) {
+    return ['group_chats', 'group_sessions', 'group_rounds', 'bots'];
+  }
+  if (action === 'flows.history') {
+    return ['runs', 'flows'];
+  }
+  if (action.startsWith('flows.')) {
+    return ['flows', 'flow_definition_versions'];
+  }
+  if (action.startsWith('schedules.')) {
+    return ['schedules', 'schedule_occurrences', 'schedule_open_items', 'runs'];
+  }
+  if (action.startsWith('turnChanges.')) {
+    return ['turn_change_sets', 'turn_change_details'];
+  }
+  if (action.startsWith('controlActions.')) {
+    return ['control_actions'];
+  }
+  if (action.startsWith('workspace.') || action.startsWith('workspaceFiles.')) {
+    // Never scan the filesystem on every streaming token delta.
+    return ['turn_change_sets', 'workspace_files', 'grants', 'bots'];
+  }
+  if (action.startsWith('worktrees.')) {
+    return ['turn_change_sets', 'workspace_files', 'bots', 'runs'];
+  }
+  if (action.startsWith('memory.')) {
+    return [
+      'memories',
+      'memory_candidates',
+      'memory_revisions',
+      'memory_review_settings',
+      'memory_reviews',
+      'memory_review_cursors',
+      'memory_epochs',
+    ];
+  }
+  if (action.startsWith('followUps.')) {
+    return ['follow_ups', 'follow_up_settings', 'runs'];
+  }
+  if (action.startsWith('usage.')) {
+    return ['usage', 'runs', 'settings'];
+  }
+  if (action.startsWith('models.') || action.startsWith('connections.')) {
+    return [
+      'model_connections',
+      'model_routes',
+      'models',
+      'model_settings',
+      'model_connection_quota',
+      'connections',
+      'settings',
+    ];
+  }
+  if (action.startsWith('tools.') || action.startsWith('mcp.') || action.startsWith('apps.')) {
+    return ['mcp_servers', 'mcp_server_optouts', 'grants', 'capability_refs', 'tool_receipts'];
+  }
+  if (action.startsWith('grants.')) {
+    return ['grants', 'bots', 'flows', 'mcp_servers'];
+  }
+  if (action.startsWith('approvalRules.')) {
+    return ['approval_rules'];
+  }
+  if (action.startsWith('vault.')) {
+    return ['vault_entries'];
+  }
+  if (action.startsWith('webhooks.')) {
+    return ['inbound_webhooks'];
+  }
+  if (action.startsWith('skills.')) {
+    return ['skills', 'capability_refs'];
+  }
+  if (action.startsWith('channels.')) {
+    return ['channels', 'channel_approval_cards', 'bots'];
+  }
+  if (action.startsWith('remoteClients.')) {
+    return ['remote_clients'];
+  }
+  if (action.startsWith('remote.')) {
+    return [
+      'remote_devices',
+      'remote_grants',
+      'remote_settings',
+      'remote_principals',
+      'remote_audit_logs',
+      'remote_identity',
+      'remote_push_registrations',
+    ];
+  }
+  if (action.startsWith('browser.')) {
+    return ['browser_profiles', 'browser_settings'];
+  }
+  if (action.startsWith('webSearch.')) {
+    return ['web_search_settings', 'model_connections'];
+  }
+  if (action.startsWith('computer.')) {
+    return ['computer_use_settings'];
+  }
+  if (action.startsWith('dictation.')) {
+    return ['dictation_settings', 'connections'];
+  }
+  if (action.startsWith('localApi.')) {
+    return ['local_api_settings', 'local_api_clients'];
+  }
+  if (action.startsWith('artifacts.')) {
+    return ['artifacts', 'runs'];
+  }
+  if (action.startsWith('attachments.')) {
+    return ['attachments'];
+  }
+  if (action.startsWith('settings.') || action.startsWith('updates.')) {
+    return ['settings'];
+  }
+  return null;
+}
+
+/** Returns minimum debounce window (ms) for a watched query action. */
+export function inferWatchDebounceMs(action: string): number {
+  if (action.startsWith('usage.')) return 1_500;
+  if (action.startsWith('workspace.') || action.startsWith('workspaceFiles.')) return 400;
+  return 100;
+}
+
+/** Determines whether an incoming `tidehand:changed` event should refresh a watched query. */
+export function shouldRefreshForScopes(
+  watchedScopes: readonly string[] | null,
+  event: { scopes?: readonly string[]; hostContextChanged?: boolean; runtime?: unknown },
+): boolean {
+  if (event.runtime) return false;
+  if (event.hostContextChanged) return true;
+  if (!watchedScopes) return true;
+  const incoming = event.scopes;
+  // Unscoped change event (e.g. remote host generic refresh) safely refreshes all watchers.
+  if (!incoming || incoming.length === 0) return true;
+  for (let i = 0; i < incoming.length; i++) {
+    if (watchedScopes.includes(incoming[i]!)) return true;
+  }
+  return false;
+}

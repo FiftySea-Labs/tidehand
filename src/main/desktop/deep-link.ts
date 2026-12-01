@@ -1,0 +1,118 @@
+/**
+ * Deep link parser for `tidehand://` URLs.
+ * Supports M19 desktop-to-desktop pairing links as well as direct entity and
+ * remote host navigation links while rejecting malformed or traversal paths.
+ */
+
+export type TideHandDeepLink =
+  | { kind: 'pair'; uri: string }
+  | { kind: 'navigate'; path: string }
+  | { kind: 'host_navigate'; hostId: string; path: string };
+
+const SAFE_SEGMENT_RE = /^[A-Za-z0-9._:-]{1,128}$/;
+
+const ALLOWED_SETTINGS_SECTIONS = new Set([
+  'general',
+  'appearance',
+  'models',
+  'voice',
+  'usage',
+  'mcp',
+  'skills',
+  'channels',
+  'local-capabilities',
+  'permissions',
+  'notifications',
+  'remote',
+  'diagnostics',
+]);
+
+function safeSegment(value: string | undefined): string | undefined {
+  if (!value) return undefined;
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(value).trim();
+  } catch {
+    return undefined;
+  }
+  if (!decoded || decoded === '.' || decoded === '..' || !SAFE_SEGMENT_RE.test(decoded)) {
+    return undefined;
+  }
+  return decoded;
+}
+
+/**
+ * Parses a `tidehand://` URL into a validated internal navigation or pairing action.
+ * Returns `null` for unsupported schemes, unknown routes, or unsafe path segments.
+ */
+export function parseTideHandDeepLink(rawUrl: string): TideHandDeepLink | null {
+  if (typeof rawUrl !== 'string') return null;
+  const trimmed = rawUrl.trim();
+  if (!trimmed || trimmed.length > 4_096) return null;
+
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol.toLowerCase() !== 'tidehand:') return null;
+
+  const host = parsed.hostname.toLowerCase();
+  const segments = parsed.pathname.split('/').filter(Boolean);
+
+  if (host === 'pair') {
+    return { kind: 'pair', uri: trimmed };
+  }
+
+  if (host === 'home' || host === 'runs' || host === 'schedules' || host === 'inbox' || host === 'attention') {
+    return { kind: 'navigate', path: host === 'attention' ? 'inbox' : host };
+  }
+
+  if (host === 'run') {
+    const runId = safeSegment(segments[0]);
+    return { kind: 'navigate', path: runId ? `runs/${runId}` : 'runs' };
+  }
+
+  if (host === 'bot' || host === 'bots') {
+    const botId = safeSegment(segments[0]);
+    if (!botId) return { kind: 'navigate', path: 'home' };
+    return { kind: 'navigate', path: `bots/${botId}` };
+  }
+
+  if (host === 'flow' || host === 'flows' || host === 'task' || host === 'tasks') {
+    const flowId = safeSegment(segments[0]);
+    if (!flowId) return { kind: 'navigate', path: 'home' };
+    return { kind: 'navigate', path: `flows/${flowId}` };
+  }
+
+  if (host === 'settings') {
+    const section = (segments[0] ?? 'general').toLowerCase();
+    if (!ALLOWED_SETTINGS_SECTIONS.has(section)) return { kind: 'navigate', path: 'settings/general' };
+    return { kind: 'navigate', path: `settings/${section}` };
+  }
+
+  if (host === 'host') {
+    const hostId = safeSegment(segments[0]);
+    if (!hostId) return null;
+    const area = (segments[1] ?? '').toLowerCase();
+    if (area === 'attention' || area === 'inbox') {
+      return { kind: 'host_navigate', hostId, path: 'inbox' };
+    }
+    if (area === 'runs' || area === 'run') {
+      const runId = safeSegment(segments[2]);
+      return { kind: 'host_navigate', hostId, path: runId ? `runs/${runId}` : 'runs' };
+    }
+    if (area === 'bots' || area === 'bot') {
+      const botId = safeSegment(segments[2]);
+      return { kind: 'host_navigate', hostId, path: botId ? `bots/${botId}` : 'home' };
+    }
+    if (area === 'flows' || area === 'flow' || area === 'tasks' || area === 'task') {
+      const flowId = safeSegment(segments[2]);
+      return { kind: 'host_navigate', hostId, path: flowId ? `flows/${flowId}` : 'home' };
+    }
+    return { kind: 'host_navigate', hostId, path: 'home' };
+  }
+
+  return null;
+}

@@ -1,0 +1,73 @@
+/**
+ * Strict Expo native fingerprint configuration for TideHand mobile.
+ *
+ * Ensures every local native module or extension change (including `modules/tidehand-glass`,
+ * `modules/tidehand-push-seal`, and `plugins/notification-service`) produces a new
+ * `runtimeVersion` hash so incompatible JS OTA bundles are never delivered to older binaries.
+ */
+module.exports = {
+  preset: 'strict',
+  sourceSkips: ['PackageJsonAndroidAndIosScriptsIfNotContainRun'],
+  extraSources: [
+    {
+      type: 'dir',
+      filePath: 'modules/tidehand-glass/ios',
+      reasons: ['TideHand Liquid Glass iOS native Swift module'],
+    },
+    {
+      type: 'file',
+      filePath: 'modules/tidehand-glass/expo-module.config.json',
+      reasons: ['TideHand Liquid Glass native module config'],
+    },
+    {
+      type: 'dir',
+      filePath: 'modules/tidehand-push-seal/ios',
+      reasons: ['TideHand sealed push iOS Keychain & APNs environment module'],
+    },
+    {
+      type: 'dir',
+      filePath: 'modules/tidehand-push-seal/android',
+      reasons: ['TideHand sealed push Android Keystore & FCM decryption module'],
+    },
+    {
+      type: 'file',
+      filePath: 'modules/tidehand-push-seal/expo-module.config.json',
+      reasons: ['TideHand sealed push native module config'],
+    },
+    {
+      type: 'dir',
+      filePath: 'modules/tidehand-android-installer/android',
+      reasons: ['TideHand non-GMS Android keepalive and verified APK installer native source'],
+    },
+    {
+      type: 'file',
+      filePath: 'modules/tidehand-android-installer/expo-module.config.json',
+      reasons: ['TideHand non-GMS Android keepalive and verified APK installer module config'],
+    },
+    {
+      type: 'dir',
+      filePath: 'modules/tidehand-app-icon/ios',
+      reasons: ['TideHand iOS alternate App Icon native Swift module'],
+    },
+    {
+      type: 'dir',
+      filePath: 'modules/tidehand-app-icon/android',
+      reasons: ['TideHand Android alternate App Icon activity-alias Kotlin module'],
+    },
+    {
+      type: 'file',
+      filePath: 'modules/tidehand-app-icon/expo-module.config.json',
+      reasons: ['TideHand alternate App Icon native module config'],
+    },
+    {
+      type: 'dir',
+      filePath: 'assets/icons/alternates',
+      reasons: ['TideHand compiled iOS/Android alternate App Icon raster assets'],
+    },
+    {
+      type: 'dir',
+      filePath: 'plugins/notification-service',
+      reasons: ['TideHand sealed push iOS NotificationServiceExtension native source'],
+    },
+  ],
+};

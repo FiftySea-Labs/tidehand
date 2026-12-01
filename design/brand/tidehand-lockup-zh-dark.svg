@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 460 160" width="460" height="160">
+  <title>搭把手 Lockup (Dark Surface)</title>
+  <g transform="translate(32 32)">
+    <rect width="96" height="96" rx="22" fill="#141312" stroke="rgba(255,255,255,0.12)" stroke-width="1.5" />
+    <g transform="scale(0.09375)" fill="none" stroke-width="84" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M 272 592 L 272 432 A 160 160 0 0 1 592 432 L 592 592" stroke="#EB654D" />
+      <path d="M 752 432 L 752 592 A 160 160 0 0 1 432 592 L 432 432" stroke="#FAF9F7" />
+    </g>
+  </g>
+  <text x="156" y="100" fill="#F4F2EF" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="56" font-weight="600" letter-spacing="2">搭把手</text>
+</svg>

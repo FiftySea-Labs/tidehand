@@ -1,0 +1,35 @@
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
+import { test } from 'node:test';
+
+test('desktop shell places drag strip first and sidebar toggle after workspace content', async () => {
+  const appSource = await readFile(resolve('src/renderer/app/App.tsx'), 'utf8');
+  const dragStripIndex = appSource.indexOf('class="window-drag-strip"');
+  const sidebarIndex = appSource.indexOf('<Sidebar ');
+  const workspaceContentIndex = appSource.indexOf('class="workspace-content"');
+  const toggleIndex = appSource.indexOf('workspace-sidebar-toggle');
+
+  assert.ok(dragStripIndex > 0, 'window-drag-strip must exist in App.tsx');
+  assert.ok(sidebarIndex > dragStripIndex, 'window-drag-strip must precede Sidebar in DOM pre-order');
+  assert.ok(workspaceContentIndex > sidebarIndex, 'workspace-content must follow Sidebar');
+  assert.ok(
+    toggleIndex > workspaceContentIndex,
+    'workspace-sidebar-toggle must come after workspace-content so no drag header overrides its no-drag hit area',
+  );
+});
+
+test('sidebar toggle animates layout coordinates without transform and aligns to brand emblem below traffic lights', async () => {
+  const [appCss, mainSource, workspaceCss] = await Promise.all([
+    readFile(resolve('src/renderer/app/app.css'), 'utf8'),
+    readFile(resolve('src/main/index.ts'), 'utf8'),
+    readFile(resolve('src/renderer/app/workspace/workspace.css'), 'utf8'),
+  ]);
+
+  assert.match(mainSource, /trafficLightPosition:\s*\{\s*x:\s*14,\s*y:\s*19\s*\}/);
+  assert.match(appCss, /\.window-drag-strip\s*\{[\s\S]*pointer-events:\s*none;[\s\S]*-webkit-app-region:\s*drag;/);
+  assert.match(appCss, /\.workspace-sidebar-toggle\s*\{[\s\S]*-webkit-app-region:\s*no-drag;[\s\S]*transition:[^;]*left\s+\d+ms[^;]*top\s+\d+ms/);
+  assert.doesNotMatch(appCss, /\.workspace-sidebar-toggle\s*\{[^}]*transform:/);
+  assert.match(appCss, /\.app-shell\.is-desktop\.sidebar-collapsed\s+\.workspace-sidebar-toggle\s*\{[^}]*top:\s*50px;[^}]*left:\s*14px;/);
+  assert.match(workspaceCss, /\.inspector-header\s*\{[^}]*-webkit-app-region:\s*drag;/);
+});

@@ -1,0 +1,69 @@
+import { Notification, shell } from 'electron';
+import type { Store } from '../../shared/host';
+import {
+  ALLOWED_SHORTCUT_IDS,
+  createCoreSettings,
+  DEFAULT_DESKTOP_BEHAVIOR,
+  DEFAULT_DESKTOP_NOTIFICATIONS,
+  type CoreSettingsHooks,
+  type DesktopBehavior,
+  type DesktopLanguage,
+  type DesktopNotificationPreferences,
+  type NotificationPlatformAdapter,
+  type ShortcutOverrides,
+  type SidebarPin,
+} from '../core/settings';
+
+export {
+  ALLOWED_SHORTCUT_IDS,
+  DEFAULT_DESKTOP_BEHAVIOR,
+  DEFAULT_DESKTOP_NOTIFICATIONS,
+  type DesktopBehavior,
+  type DesktopLanguage,
+  type DesktopNotificationPreferences,
+  type ShortcutOverrides,
+  type SidebarPin,
+};
+
+export type DesktopSettingsHooks = Omit<CoreSettingsHooks, 'revealData' | 'notify'>;
+
+export function createElectronSettingsPlatformHooks(): Pick<CoreSettingsHooks, 'revealData' | 'notify'> {
+  const notify: NotificationPlatformAdapter = {
+    isSupported: () => Notification.isSupported(),
+    show: (options) => {
+      const notification = new Notification({
+        title: options.title,
+        body: options.body,
+        silent: options.silent,
+      });
+      notification.once('show', options.onShow);
+      notification.once('failed', options.onFailed);
+      notification.once('close', options.onClose);
+      notification.once('click', options.onClick);
+      notification.show();
+      return () => {
+        notification.removeAllListeners();
+        notification.close();
+      };
+    },
+  };
+  return {
+    revealData: (root) => {
+      shell.showItemInFolder(root);
+    },
+    notify,
+  };
+}
+
+export function createSettings(
+  root: string,
+  store: Store,
+  isRunning: () => boolean,
+  navigate: (path: string) => void,
+  hooks: DesktopSettingsHooks = {},
+) {
+  return createCoreSettings(root, store, isRunning, navigate, {
+    ...hooks,
+    ...createElectronSettingsPlatformHooks(),
+  });
+}

@@ -1,0 +1,593 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { join } from 'node:path';
+import type { RateWindow, RouteQuota } from '../../shared/model-routing';
+import { HostError, type Data, type ImageGenerationUiBlock, type PromptMessage, type ToolDefinition } from '../../shared/host';
+import { formatToolErrorText } from '../../shared/tool-errors';
+import { computeCodexTurnDelta, parseCodexCounter, type TokenCounterSnapshot } from '../usage/normalize';
+import { codexProfiles } from './codex-profile';
+import { assertCodexThreadPermissions, codexThreadPermissions } from './codex-permissions';
+import { parseCodexImageGenerationItem, resolveCodexGeneratedImage } from './image-generation';
+import type { ResolveRuntime } from './runtimes/manager';
+import { completion, executablePath, processEnv, ProtocolClient, ProtocolError, workspace, type ChildProcesses } from './process';
+import { failureCode, record, RunError, str, type Connection, type ListedModel, type Runtime, type RuntimeOutput } from './types';
+
+// Version prefix invalidates legacy pre-developerInstructions Codex thread handles
+// so existing sessions cleanly rebuild with host developer instructions intact.
+const CODEX_HANDLE_VERSION = 'v2';
+
+function parseCodexHandle(identity: string, handle: string | undefined): string | undefined {
+  const prefix = `${identity}:${CODEX_HANDLE_VERSION}:`;
+  if (!handle || !handle.startsWith(prefix)) return undefined;
+  const threadId = handle.slice(prefix.length);
+  return threadId.length > 0 ? threadId : undefined;
+}
+
+function formatCodexHandle(identity: string, threadId: string): string {
+  return `${identity}:${CODEX_HANDLE_VERSION}:${threadId}`;
+}
+
+function buildCodexDeveloperInstructions(
+  messages: PromptMessage[],
+  tools: Array<{ exposedName: string; originalName: string }>,
+): string | undefined {
+  const sections = messages
+    .filter(message => message.role === 'system')
+    .map(message => message.content.trim())
+    .filter(Boolean);
+  if (tools.length > 0) {
+    const names = tools
+      .map(tool => (tool.exposedName === tool.originalName ? tool.exposedName : `${tool.exposedName} (${tool.originalName})`))
+      .join(', ');
+    sections.push([
+      `TideHand host dynamic tools available in this turn: ${names}.`,
+      'The Codex local runtime sandbox is intentionally restricted to read-only so direct shell and host filesystem access stay disabled; this does NOT make the BOT bound workspace read-only.',
+      'Whenever the user asks to read, create, or edit files in the bound workspace or invoke other host capabilities, call the corresponding TideHand dynamic tools directly (such as read_file, write_file, edit_file) instead of refusing due to the local sandbox read-only notice.',
+    ].join('\n'));
+  }
+  return sections.length > 0 ? sections.join('\n\n') : undefined;
+}
+
+function formatCodexTurnText(messages: PromptMessage[], resumed: boolean): string {
+  const conversation = messages.filter(message => message.role !== 'system');
+  if (resumed) {
+    return conversation.at(-1)?.content ?? messages.at(-1)?.content ?? '';
+  }
+  if (conversation.length === 0) {
+    return messages.at(-1)?.content ?? '';
+  }
+  if (conversation.length === 1) {
+    return conversation[0]!.content;
+  }
+  const prior = conversation
+    .slice(0, -1)
+    .map(item => `[${item.role}]\n${item.content}`)
+    .join('\n\n');
+  const latest = conversation.at(-1)!;
+  return `Prior conversation:\n${prior}\n\nCurrent ${latest.role} message:\n${latest.content}`;
+}
+
+export function codexQuota(value: unknown, observedAt = Date.now()): RouteQuota {
+  const snapshot = record(value);
+  const windows = [snapshot.primary, snapshot.secondary].flatMap(raw => {
+    const window = record(raw);
+    const { usedPercent, resetsAt, windowDurationMins } = window;
+    if (typeof usedPercent !== 'number' || !Number.isFinite(usedPercent) || usedPercent < 0) return [];
+    return [{
+      remaining: Math.max(0, 100 - usedPercent),
+      resetsAt: typeof resetsAt === 'number' && Number.isFinite(resetsAt) && resetsAt > 0 ? resetsAt * 1000 : undefined,
+      minutes: typeof windowDurationMins === 'number' && windowDurationMins > 0 ? windowDurationMins : undefined,
+    } satisfies RateWindow];
+  });
+  const credits = record(snapshot.credits);
+  return {
+    windows, observedAt, credits: credits.hasCredits === true || credits.unlimited === true,
+    blocked: snapshot.spendControlReached === true || ['workspace_owner_credits_depleted', 'workspace_member_credits_depleted',
+      'workspace_owner_usage_limit_reached', 'workspace_member_usage_limit_reached'].includes(String(snapshot.rateLimitReachedType)),
+  };
+}
+
+export function codexFastTier(model: Data): string | undefined {
+  const tiers = Array.isArray(model.serviceTiers) ? model.serviceTiers.map(record) : [];
+  const fast = tiers.find(tier => str(tier.name)?.trim().toLowerCase() === 'fast' || tier.id === 'fast')?.id;
+  if (typeof fast === 'string' && /^[a-zA-Z0-9_-]{1,64}$/u.test(fast)) return fast;
+  const legacy = Array.isArray(model.additionalSpeedTiers) ? model.additionalSpeedTiers : [];
+  return legacy.includes('fast') ? 'fast' : undefined;
+}
+
+export function createCodex(
+  processes: ChildProcesses, root: string, localHome?: string,
+  resolveExecutable: ResolveRuntime = executablePath,
+): Runtime {
+  const profiles = codexProfiles(root, localHome);
+  const logins = new Map<string, ProtocolClient>();
+  const loginFailures = new Map<string, string>();
+  async function connect(
+    connection: Connection,
+    dir: string,
+    timeout?: number,
+    signal?: AbortSignal,
+    options?: { allowWebSearch?: boolean },
+  ) {
+    const exe = await resolveExecutable(connection.executable, 'codex', signal);
+    signal?.throwIfAborted();
+    const profile = await profiles.prepare(connection);
+    // Always use file-backed credentials scoped to the connection's isolated CODEX_HOME
+    // so sandboxed HOME directories never fail macOS Keychain lookup (`persist_failed`).
+    const webSearchMode = options?.allowWebSearch === true ? 'live' : 'disabled';
+    const client = new ProtocolClient(processes.start(exe, [
+      '-c', 'cli_auth_credentials_store="file"',
+      '-c', `web_search="${webSearchMode}"`,
+      '-c', 'features.shell_tool=false',
+      '-c', 'features.memories=false',
+      '-c', 'memories.generate_memories=false',
+      '-c', 'memories.use_memories=false',
+      'app-server',
+    ], join(dir, 'work'), processEnv(dir, exe, { CODEX_HOME: profile })), 'jsonrpc');
+    try {
+      await client.call('initialize', {
+        clientInfo: { name: 'tidehand', title: 'TideHand', version: '0.1.0' },
+        capabilities: { experimentalApi: true },
+      }, timeout);
+      client.tell('initialized');
+      return client;
+    } catch (error) {
+      client.close();
+      throw error;
+    }
+  }
+  async function accountDetails(client: ProtocolClient, timeout?: number): Promise<{ fingerprint: string; label?: string }> {
+    let result: Data;
+    try {
+      result = record((await client.call('account/read', { refreshToken: false }, timeout)).account);
+    } catch (error) {
+      if (error instanceof ProtocolError && error.method === 'account/read' && error.protocolCode === -32600) {
+        throw new HostError('MODEL_AUTH_REQUIRED');
+      }
+      throw error;
+    }
+    const id = str(result.accountId) ?? str(result.email);
+    if (result.type !== 'chatgpt' || !id) throw new HostError('MODEL_AUTH_REQUIRED');
+    const email = str(result.email)?.trim();
+    const plan = str(result.planType)?.trim();
+    const label = [email, plan].filter(Boolean).join(' · ') || undefined;
+    return { fingerprint: createHash('sha256').update(id).digest('hex'), label };
+  }
+  async function account(client: ProtocolClient, timeout?: number): Promise<string> {
+    return (await accountDetails(client, timeout)).fingerprint;
+  }
+  async function inspectAccount(connection: Connection) {
+    return workspace(async dir => {
+      const client = await connect(connection, dir);
+      try {
+        const { fingerprint, label } = await accountDetails(client);
+        if (connection.accountFingerprint && fingerprint !== connection.accountFingerprint) {
+          throw new HostError('MODEL_ACCOUNT_CHANGED');
+        }
+        const models: ListedModel[] = [];
+        let cursor: string | undefined;
+        for (let page = 0; page < 20; page++) {
+          const response = await client.call('model/list', { cursor, limit: 100, includeHidden: false });
+          if (!Array.isArray(response.data)) throw new HostError('MODEL_PROTOCOL_ERROR');
+          for (const raw of response.data) {
+            const model = record(raw);
+            const modelId = str(model.model);
+            if (!modelId) continue;
+            const levels = Array.isArray(model.supportedReasoningEfforts) ? model.supportedReasoningEfforts : [];
+            const efforts = levels.flatMap(level => str(record(level).reasoningEffort) ?? []);
+            models.push({ modelId, name: str(model.displayName) ?? modelId, efforts,
+              fastTier: codexFastTier(model), modelKey: 'openai/' + modelId, tools: true });
+          }
+          cursor = str(response.nextCursor);
+          if (!cursor) return { fingerprint, label, models };
+        }
+        throw new HostError('MODEL_CATALOG_TOO_LARGE');
+      } finally {
+        client.close();
+      }
+    });
+  }
+  return {
+    tools: true,
+    inspectAccount,
+    forgetProfile: profiles.forget,
+    hasLocalAccount: profiles.hasLocalAccount,
+    loginError(connection) { return loginFailures.get(connection.id); },
+    cancelLogin(connection) {
+      loginFailures.delete(connection.id);
+      logins.get(connection.id)?.close();
+    },
+    async login(connection) {
+      if (connection.authMode === 'local') throw new HostError('MODEL_LOCAL_ACCOUNT_REAUTHORIZE');
+      loginFailures.delete(connection.id);
+      logins.get(connection.id)?.close();
+      let reply!: (data: Data) => void;
+      let reject!: (error: unknown) => void;
+      const result = new Promise<Data>((good, bad) => { reply = good; reject = bad; });
+      void workspace(async dir => {
+        const client = await connect(connection, dir);
+        logins.set(connection.id, client);
+        const done = completion<Data>(AbortSignal.timeout(300_000), () => {}, 300_000);
+        client.disconnect = done.reject;
+        client.notify = frame => {
+          if (frame.method === 'account/login/completed') {
+            const params = record(frame.params);
+            const ok = params.success === true;
+            if (!ok) loginFailures.set(connection.id, 'MODEL_AUTH_FAILED');
+            else loginFailures.delete(connection.id);
+            done.resolve({ success: ok });
+          }
+        };
+        try {
+          const login = await client.call('account/login/start', { type: 'chatgpt' });
+          const authUrl = str(login.authUrl);
+          if (!authUrl) throw new HostError('MODEL_AUTH_REQUIRED');
+          const url = new URL(authUrl);
+          if (url.protocol !== 'https:' || !['auth.openai.com', 'chatgpt.com'].includes(url.hostname)
+              || url.username || url.password || url.port) throw new HostError('MODEL_AUTH_URL_INVALID');
+          reply({ authUrl, loginId: str(login.loginId) ?? randomUUID() });
+          await done.promise;
+        } finally {
+          done.clear();
+          if (logins.get(connection.id) === client) logins.delete(connection.id);
+          client.close();
+        }
+      }).catch(reject);
+      return result;
+    },
+    async quota(connection) {
+      return workspace(async dir => {
+        // Generous RPC timeouts match real Codex app-server cold-start and ChatGPT backend latency
+        // (background routing pre-fetch imposes its own outer 2s race budget in `refreshRoutingQuota`).
+        const client = await connect(connection, dir, 5_000);
+        try {
+          if (!connection.accountFingerprint || await account(client, 8_000) !== connection.accountFingerprint) {
+            throw new HostError('MODEL_ACCOUNT_CHANGED');
+          }
+          const pickRateLimits = (res: Data): unknown => {
+            const byId = record(res.rateLimitsByLimitId);
+            if (byId.codex && typeof byId.codex === 'object') return byId.codex;
+            return res.rateLimits;
+          };
+          try {
+            const response = await client.call('account/rateLimits/read', {}, 10_000);
+            return codexQuota(pickRateLimits(response));
+          } catch (error) {
+            const msg = error instanceof Error ? error.message : String(error ?? '');
+            const looksExpired = /\b401\b|token_expired|unauthorized/iu.test(msg);
+            if (!looksExpired) throw error;
+            // Refresh expired ChatGPT OAuth token and retry once before failing the rate-limit read.
+            await client.call('account/read', { refreshToken: true }, 8_000);
+            const retried = await client.call('account/rateLimits/read', {}, 10_000);
+            return codexQuota(pickRateLimits(retried));
+          }
+        } finally {
+          client.close();
+        }
+      });
+    },
+    async catalog(connection) {
+      return (await inspectAccount(connection)).models;
+    },
+    async run(input) {
+      return workspace(async dir => {
+        const profileDir = input.connection.profileId ? join(root, input.connection.profileId) : undefined;
+        const client = await connect(input.connection, dir, undefined, input.signal, {
+          allowWebSearch: input.allowWebSearch === true,
+        });
+        try {
+          const identity = await account(client);
+          if (input.connection.accountFingerprint && input.connection.accountFingerprint !== identity) {
+            throw new HostError('MODEL_ACCOUNT_CHANGED');
+          }
+          if (!input.probe && !input.connection.accountFingerprint) {
+            throw new HostError('MODEL_AUTH_REQUIRED');
+          }
+          const toolByExposedName = new Map<string, ToolDefinition>();
+          const dynamicToolMeta: Array<{ exposedName: string; originalName: string }> = [];
+          const dynamicTools = input.tools.map((tool, index) => {
+            const exposedName = /^[a-zA-Z0-9_-]{1,64}$/u.test(tool.name) && !toolByExposedName.has(tool.name)
+              ? tool.name
+              : `tidehand_${index}`;
+            toolByExposedName.set(exposedName, tool);
+            dynamicToolMeta.push({ exposedName, originalName: tool.name });
+            return {
+              type: 'function' as const,
+              name: exposedName,
+              description: tool.description || tool.name,
+              inputSchema: tool.inputSchema,
+            };
+          });
+          const handle = input.sessionMode === 'resume_owned' ? parseCodexHandle(identity, input.handle) : undefined;
+          const resumed = !!handle;
+          const developerInstructions = buildCodexDeveloperInstructions(input.messages, dynamicToolMeta);
+          const cwd = join(dir, 'work');
+          const setup = {
+            model: input.modelId,
+            cwd,
+            ...codexThreadPermissions(cwd),
+            ...(developerInstructions ? { developerInstructions } : {}),
+          };
+          const opened = handle
+            ? await client.call('thread/resume', { ...setup, threadId: handle })
+            : await client.call('thread/start', {
+                ...setup,
+                ephemeral: input.sessionMode === 'new_ephemeral',
+                ...(dynamicTools.length ? { dynamicTools } : {}),
+              });
+          const thread = record(opened.thread);
+          const rawThreadId = str(thread.id);
+          assertCodexThreadPermissions(opened);
+          if (!rawThreadId || (input.sessionMode === 'new_ephemeral' && thread.ephemeral !== true)) {
+            throw new HostError('MODEL_SESSION_ISOLATION_UNVERIFIED');
+          }
+          const threadId: string = rawThreadId;
+          let turnId: string | undefined;
+          let text = '';
+          let usage: Data | undefined;
+          let codexTotal: TokenCounterSnapshot | undefined;
+          let codexLast: TokenCounterSnapshot | undefined;
+          const earlyEvents: Data[] = [];
+          const imageBlocks = new Map<string, ImageGenerationUiBlock>();
+          const imageIdleHolds = new Map<string, () => void>();
+          const releaseAllImageHolds = () => {
+            for (const release of imageIdleHolds.values()) release();
+            imageIdleHolds.clear();
+          };
+          const interrupt = () => { if (turnId) void client.call('turn/interrupt', { threadId, turnId }).catch(() => {}); };
+          const complete = completion<RuntimeOutput>(input.signal, interrupt);
+          client.disconnect = complete.reject;
+          client.request = async (method, params) => {
+            if (method.includes('requestApproval')) return { decision: 'decline' };
+            if (method === 'item/tool/call') {
+              if (params.threadId !== threadId || params.turnId !== turnId || input.signal.aborted) {
+                return { success: false, contentItems: [{ type: 'inputText', text: 'MODEL_TOOL_DENIED' }] };
+              }
+              const requestedName = str(params.tool);
+              const target = requestedName ? toolByExposedName.get(requestedName) : undefined;
+              if (!target) {
+                return { success: false, contentItems: [{ type: 'inputText', text: 'MODEL_TOOL_DENIED' }] };
+              }
+              const callId = str(params.callId) ?? randomUUID();
+              input.accepted({ threadId, turnId });
+              const releaseIdle = complete.hold();
+              try {
+                const result = await input.callTool(callId, target.name, record(params.arguments));
+                return {
+                  success: true,
+                  contentItems: [{ type: 'inputText', text: JSON.stringify(result ?? null) }],
+                };
+              } catch (error) {
+                const code = failureCode(error, 'MODEL_TOOL_DENIED');
+                if (code === 'EXECUTION_UNKNOWN' || code === 'EXECUTION_CANCELLED') throw error;
+                return {
+                  success: false,
+                  contentItems: [{ type: 'inputText', text: formatToolErrorText(error, code) }],
+                };
+              } finally {
+                releaseIdle();
+              }
+            }
+            if (method === 'item/tool/requestUserInput' && params.threadId === threadId && params.turnId === turnId) {
+              const releaseIdle = complete.hold();
+              try {
+                const answer = await input.ask({ questions: params.questions });
+                return record(answer);
+              } finally {
+                releaseIdle();
+              }
+            }
+            throw new HostError('MODEL_TOOL_DENIED');
+          };
+          function observe(frame: Data) {
+            const params = record(frame.params);
+            if (frame.method === 'account/rateLimits/updated') {
+              const snapshot = record(params.rateLimits);
+              if (!snapshot.limitId || snapshot.limitId === 'codex') input.onQuota?.(codexQuota(snapshot));
+            }
+            if (params.threadId !== threadId) return;
+            const eventTurn = str(params.turnId) ?? str(record(params.turn).id);
+            if (!turnId || eventTurn !== turnId) return;
+            complete.touch();
+            if (frame.method === 'item/agentMessage/delta' && typeof params.delta === 'string') {
+              input.accepted({ threadId, turnId });
+              text += params.delta;
+              input.delta(params.delta);
+            }
+            if ((frame.method === 'item/reasoning/summaryTextDelta' || frame.method === 'item/reasoning/textDelta') && typeof params.delta === 'string') {
+              input.accepted({ threadId, turnId });
+              input.reasoningDelta?.(params.delta);
+            }
+            if (frame.method === 'item/started' || frame.method === 'item/completed') {
+              const parsed = parseCodexImageGenerationItem(record(params.item));
+              if (parsed) {
+                input.accepted({ threadId, turnId });
+                const previous = imageBlocks.get(parsed.id);
+                if (frame.method === 'item/started') {
+                  if (!imageIdleHolds.has(parsed.id)) {
+                    imageIdleHolds.set(parsed.id, complete.hold());
+                  }
+                  const startedAt = typeof params.startedAtMs === 'number' ? params.startedAtMs : (previous?.startedAt ?? Date.now());
+                  const block: ImageGenerationUiBlock = {
+                    ...(previous ?? {}),
+                    id: parsed.id,
+                    kind: 'image_generation',
+                    status: 'generating',
+                    ...(parsed.prompt ?? previous?.prompt ? { prompt: parsed.prompt ?? previous?.prompt } : {}),
+                    ...(parsed.aspectRatio ?? previous?.aspectRatio ? { aspectRatio: parsed.aspectRatio ?? previous?.aspectRatio } : {}),
+                    startedAt,
+                  };
+                  imageBlocks.set(parsed.id, block);
+                  input.recordUiBlock?.(block);
+                } else {
+                  imageIdleHolds.get(parsed.id)?.();
+                  imageIdleHolds.delete(parsed.id);
+                  const completedAt = typeof params.completedAtMs === 'number' ? params.completedAtMs : Date.now();
+                  const startedAt = previous?.startedAt ?? completedAt;
+                  const prompt = parsed.prompt ?? previous?.prompt;
+                  if (parsed.status === 'failed' || parsed.failure) {
+                    const failedBlock: ImageGenerationUiBlock = {
+                      ...(previous ?? {}),
+                      id: parsed.id,
+                      kind: 'image_generation',
+                      status: 'failed',
+                      ...(prompt ? { prompt } : {}),
+                      ...(parsed.aspectRatio ?? previous?.aspectRatio ? { aspectRatio: parsed.aspectRatio ?? previous?.aspectRatio } : {}),
+                      error: parsed.failure ?? 'Image generation failed.',
+                      startedAt,
+                      completedAt,
+                    };
+                    imageBlocks.set(parsed.id, failedBlock);
+                    input.recordUiBlock?.(failedBlock);
+                  } else {
+                    const decoded = resolveCodexGeneratedImage(parsed, profileDir);
+                    let attachment: ImageGenerationUiBlock['attachment'];
+                    let stageError: string | undefined;
+                    if (decoded && input.stageGeneratedImage) {
+                      try {
+                        attachment = input.stageGeneratedImage({
+                          name: decoded.name,
+                          mimeType: decoded.mimeType,
+                          bytes: decoded.bytes,
+                        });
+                      } catch (err) {
+                        stageError = err instanceof HostError ? err.code : 'Failed to store generated image.';
+                      }
+                    } else if (!decoded) {
+                      stageError = 'Image generation did not return a valid image.';
+                    } else {
+                      stageError = 'Image storage is unavailable.';
+                    }
+                    const finalBlock: ImageGenerationUiBlock = attachment
+                      ? {
+                          ...(previous ?? {}),
+                          id: parsed.id,
+                          kind: 'image_generation',
+                          status: 'completed',
+                          ...(prompt ? { prompt } : {}),
+                          ...(decoded?.aspectRatio ?? parsed.aspectRatio ?? previous?.aspectRatio
+                            ? { aspectRatio: decoded?.aspectRatio ?? parsed.aspectRatio ?? previous?.aspectRatio }
+                            : {}),
+                          ...(decoded?.width ? { width: decoded.width } : {}),
+                          ...(decoded?.height ? { height: decoded.height } : {}),
+                          attachment,
+                          startedAt,
+                          completedAt,
+                        }
+                      : {
+                          ...(previous ?? {}),
+                          id: parsed.id,
+                          kind: 'image_generation',
+                          status: 'failed',
+                          ...(prompt ? { prompt } : {}),
+                          ...(parsed.aspectRatio ?? previous?.aspectRatio ? { aspectRatio: parsed.aspectRatio ?? previous?.aspectRatio } : {}),
+                          error: stageError ?? 'Image generation failed.',
+                          startedAt,
+                          completedAt,
+                        };
+                    imageBlocks.set(parsed.id, finalBlock);
+                    input.recordUiBlock?.(finalBlock);
+                  }
+                }
+              }
+            }
+            if (frame.method === 'thread/tokenUsage/updated') {
+              const tokenUsage = record(params.tokenUsage);
+              codexTotal = parseCodexCounter(tokenUsage.total) ?? codexTotal;
+              codexLast = parseCodexCounter(tokenUsage.last) ?? codexLast;
+              const preview = computeCodexTurnDelta({
+                total: codexTotal,
+                last: codexLast,
+                resumedWithoutCheckpoint: resumed,
+              });
+              if (preview.usage) usage = preview.usage as Data;
+            }
+            if (frame.method === 'turn/completed') {
+              const status = record(params.turn).status;
+              if (status === 'completed') {
+                const usageMeta = codexTotal || codexLast
+                  ? {
+                      codexCounterKey: `codex:${input.connection.id}:${threadId}`,
+                      ...(codexTotal ? { codexTotal } : {}),
+                      ...(codexLast ? { codexLast } : {}),
+                      codexResumed: resumed,
+                    }
+                  : undefined;
+                complete.resolve({
+                  handle: formatCodexHandle(identity, threadId),
+                  text,
+                  usage,
+                  ...(usageMeta ? { usageMeta } : {}),
+                  accountFingerprint: identity,
+                });
+              }
+              else if (status === 'interrupted' && input.signal.aborted) {
+                complete.reject(new RunError('EXECUTION_CANCELLED', 'cancelled'));
+              } else complete.reject(new RunError('MODEL_PROVIDER_FAILED', 'failed'));
+            }
+          }
+          client.notify = frame => {
+            if (!turnId && record(frame.params).threadId === threadId &&
+              ['item/agentMessage/delta', 'item/started', 'item/completed', 'turn/completed', 'thread/tokenUsage/updated'].includes(String(frame.method))) {
+              if (earlyEvents.length < 64) earlyEvents.push(frame);
+              else complete.reject(new HostError('MODEL_PROTOCOL_ERROR'));
+              return;
+            }
+            observe(frame);
+          };
+          try {
+            if (input.signal.aborted) throw new RunError('EXECUTION_CANCELLED', 'cancelled');
+            input.sent();
+            try {
+              const latestImages = input.messages.at(-1)?.parts?.filter(part => part.type === 'image') ?? [];
+              const turnInput: Data[] = [
+                { type: 'text', text: formatCodexTurnText(input.messages, resumed) },
+                ...latestImages.map(img => ({ type: 'localImage', path: img.path })),
+              ];
+              const answer = await client.call('turn/start', {
+                threadId, cwd, approvalPolicy: 'never', effort: input.effort, model: input.modelId,
+                serviceTierForTurn: input.fastTier,
+                input: turnInput,
+              });
+              const returnedTurn = str(record(answer.turn).id);
+              if (!returnedTurn) throw new HostError('MODEL_PROTOCOL_ERROR');
+              turnId = returnedTurn;
+              input.accepted({ threadId, turnId });
+              input.onSteerReady?.(async (steered) => {
+                if (!turnId || input.signal.aborted) return false;
+                const steerImages = steered.parts?.filter(part => part.type === 'image') ?? [];
+                const steerInput: Data[] = [
+                  { type: 'text', text: steered.content },
+                  ...steerImages.map(img => ({ type: 'localImage', path: img.path })),
+                ];
+                await client.call('turn/steer', {
+                  threadId,
+                  expectedTurnId: turnId,
+                  input: steerInput,
+                });
+                return true;
+              });
+              for (const frame of earlyEvents) observe(frame);
+            } catch (error) {
+              if (error instanceof ProtocolError && error.protocolCode === -32602) {
+                throw new RunError('MODEL_INVALID_REQUEST', 'unexecuted');
+              }
+              throw error;
+            }
+            if (input.signal.aborted) interrupt();
+            return await complete.promise;
+          } finally {
+            input.onSteerReady?.(undefined);
+            releaseAllImageHolds();
+            complete.clear();
+          }
+        } finally {
+          client.close();
+        }
+      });
+    },
+    close() {
+      for (const client of logins.values()) client.close();
+      logins.clear();
+    },
+  };
+}

@@ -1,0 +1,402 @@
+import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { Readable, Transform } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import { modelProtocol } from '../../shared/provider-presets';
+import { HostError, type Data, type PromptMessage, type RunUsage } from '../../shared/host';
+import { formatToolErrorPayload } from '../../shared/tool-errors';
+import { normalizeAnthropicUsage, normalizeOpenAiUsage } from '../usage/normalize';
+import { endpoint } from './network';
+import { resolveNativeApiWebSearchTool } from './web-search-native';
+import { failureCode, record, str, type RuntimeInput } from './types';
+
+function mergeRunUsage(acc: RunUsage | undefined, next: RunUsage | undefined): RunUsage | undefined {
+  if (!next) return acc;
+  if (!acc) return { ...next };
+  const addOpt = (a?: number, b?: number) => (a === undefined && b === undefined ? undefined : (a ?? 0) + (b ?? 0));
+  const inputTokens = addOpt(acc.inputTokens, next.inputTokens);
+  const outputTokens = addOpt(acc.outputTokens, next.outputTokens);
+  const cacheReadTokens = addOpt(acc.cacheReadTokens, next.cacheReadTokens);
+  const cacheWriteTokens = addOpt(acc.cacheWriteTokens, next.cacheWriteTokens);
+  const reasoningTokens = addOpt(acc.reasoningTokens, next.reasoningTokens);
+  const reportedCostUsd = addOpt(acc.reportedCostUsd, next.reportedCostUsd);
+  const totalTokens = (inputTokens ?? 0) + (outputTokens ?? 0) + (cacheReadTokens ?? 0) + (cacheWriteTokens ?? 0) + (reasoningTokens ?? 0);
+  return {
+    ...(inputTokens !== undefined ? { inputTokens } : {}),
+    ...(outputTokens !== undefined ? { outputTokens } : {}),
+    ...(cacheReadTokens !== undefined ? { cacheReadTokens, cachedTokens: cacheReadTokens } : {}),
+    ...(cacheWriteTokens !== undefined ? { cacheWriteTokens } : {}),
+    ...(reasoningTokens !== undefined ? { reasoningTokens } : {}),
+    ...(next.contextTokens !== undefined ? { contextTokens: next.contextTokens } : acc.contextTokens !== undefined ? { contextTokens: acc.contextTokens } : {}),
+    totalTokens: totalTokens > 0 ? totalTokens : (acc.totalTokens ?? 0) + (next.totalTokens ?? 0),
+    ...(reportedCostUsd !== undefined ? { reportedCostUsd } : {}),
+    ...(acc.incomplete || next.incomplete ? { incomplete: true } : {}),
+  };
+}
+
+/**
+ * Non-blocking stream tap that inspects SSE or JSON upstream responses to extract
+ * normalized usage metrics and detect protocol completion sentinels without
+ * delaying or mutating forwarded bytes.
+ */
+function createUsageTap(
+  protocol: string,
+  contentType: string,
+  onUsage: (usage: RunUsage) => void,
+  onTerminal?: () => void,
+  onActivity?: () => void,
+): { stream: Transform; flushCapturedUsage: () => void } {
+  const isSse = contentType.toLowerCase().includes('text/event-stream');
+  let sseBuffer = '';
+  let jsonBuffer = '';
+  let jsonBytes = 0;
+  let captured: RunUsage | undefined;
+  let usageFlushed = false;
+  let anthropicInput: number | undefined;
+  let anthropicCacheRead = 0;
+  let anthropicCacheWrite = 0;
+  let anthropicOutput: number | undefined;
+
+  const flushCapturedUsage = () => {
+    if (usageFlushed) return;
+    usageFlushed = true;
+    if (captured) onUsage(captured);
+  };
+
+  const inspectJson = (raw: string) => {
+    try {
+      const parsed = record(JSON.parse(raw));
+      if (protocol === 'anthropic-messages') {
+        if (parsed.type === 'message_stop') {
+          onTerminal?.();
+        }
+        if (parsed.type === 'message_start') {
+          const msgUsage = record(record(parsed.message).usage);
+          const norm = normalizeAnthropicUsage(msgUsage);
+          if (norm) {
+            anthropicInput = norm.inputTokens;
+            anthropicCacheRead = norm.cacheReadTokens ?? 0;
+            anthropicCacheWrite = norm.cacheWriteTokens ?? 0;
+            if (norm.outputTokens !== undefined) anthropicOutput = norm.outputTokens;
+          }
+        } else if (parsed.type === 'message_delta') {
+          const deltaUsage = record(parsed.usage);
+          const out = typeof deltaUsage.output_tokens === 'number' ? Math.round(deltaUsage.output_tokens) : undefined;
+          if (out !== undefined) anthropicOutput = out;
+        } else if ('usage' in parsed) {
+          const norm = normalizeAnthropicUsage(parsed.usage);
+          if (norm) captured = norm;
+        }
+        if (anthropicInput !== undefined || anthropicOutput !== undefined) {
+          captured = normalizeAnthropicUsage({
+            input_tokens: anthropicInput,
+            output_tokens: anthropicOutput,
+            cache_read_input_tokens: anthropicCacheRead,
+            cache_creation_input_tokens: anthropicCacheWrite,
+          });
+        }
+        return;
+      }
+      if (
+        protocol === 'openai-responses'
+        && (parsed.type === 'response.completed' || parsed.type === 'response.incomplete' || parsed.type === 'response.failed')
+      ) {
+        onTerminal?.();
+      }
+      // OpenAI Responses API emits usage under response.completed -> response.usage
+      const responseObj = record(parsed.response);
+      const usageObj = 'usage' in parsed && parsed.usage ? parsed.usage
+        : 'usage' in responseObj && responseObj.usage ? responseObj.usage
+        : undefined;
+      if (usageObj) {
+        const norm = normalizeOpenAiUsage(usageObj);
+        if (norm) captured = norm;
+      }
+    } catch {
+      // Ignore malformed chunks; never interrupt streaming.
+    }
+  };
+
+  const stream = new Transform({
+    transform(chunk, _encoding, callback) {
+      onActivity?.();
+      const text = Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk);
+      if (isSse) {
+        sseBuffer += text;
+        const lines = sseBuffer.split(/\r?\n/);
+        sseBuffer = lines.pop() ?? '';
+        for (const line of lines) {
+          const trimmed = line.trim();
+          if (trimmed === 'event: message_stop' && protocol === 'anthropic-messages') {
+            onTerminal?.();
+            continue;
+          }
+          if (!trimmed.startsWith('data:')) continue;
+          const payload = trimmed.slice(5).trim();
+          if (!payload) continue;
+          if (payload === '[DONE]') {
+            onTerminal?.();
+            continue;
+          }
+          if (
+            payload.includes('usage')
+            || payload.includes('message_start')
+            || payload.includes('message_delta')
+            || payload.includes('message_stop')
+            || payload.includes('response.completed')
+            || payload.includes('response.incomplete')
+            || payload.includes('response.failed')
+          ) {
+            inspectJson(payload);
+          }
+        }
+      } else if (jsonBytes < 512_000) {
+        jsonBytes += Buffer.byteLength(text, 'utf8');
+        jsonBuffer += text;
+      }
+      callback(null, chunk);
+    },
+    flush(callback) {
+      if (isSse && sseBuffer.trim().startsWith('data:')) {
+        const payload = sseBuffer.trim().slice(5).trim();
+        if (payload === '[DONE]') onTerminal?.();
+        else if (payload) inspectJson(payload);
+      } else if (!isSse && jsonBuffer.trim()) {
+        inspectJson(jsonBuffer);
+      }
+      flushCapturedUsage();
+      callback();
+    },
+  });
+
+  return { stream, flushCapturedUsage };
+}
+
+function encodeOpenAiMessage(message: PromptMessage): Data {
+  const images = message.parts?.filter(part => part.type === 'image') ?? [];
+  if (!images.length || message.role !== 'user') return { role: message.role, content: message.content };
+  const blocks: Data[] = [{ type: 'text', text: message.content }];
+  for (const img of images) {
+    try {
+      const base64 = readFileSync(img.path).toString('base64');
+      blocks.push({ type: 'image_url', image_url: { url: `data:${img.mimeType};base64,${base64}` } });
+    } catch {
+      // Skip unreadable attachment gracefully; textual summary remains in message.content.
+    }
+  }
+  return { role: message.role, content: blocks };
+}
+
+function encodeAnthropicMessage(message: PromptMessage): Data {
+  const images = message.parts?.filter(part => part.type === 'image') ?? [];
+  if (!images.length || message.role !== 'user') return { role: message.role, content: message.content };
+  const blocks: Data[] = [{ type: 'text', text: message.content }];
+  for (const img of images) {
+    try {
+      const data = readFileSync(img.path).toString('base64');
+      blocks.push({ type: 'image', source: { type: 'base64', media_type: img.mimeType, data } });
+    } catch {
+      // Skip unreadable attachment gracefully.
+    }
+  }
+  return { role: message.role, content: blocks };
+}
+
+const LIMIT = 2 * 1024 * 1024;
+async function body(request: IncomingMessage): Promise<Data> {
+  const parts: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of request) {
+    const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    size += bytes.length;
+    if (size > LIMIT) throw new HostError('MODEL_FRAME_TOO_LARGE');
+    parts.push(bytes);
+  }
+  return record(JSON.parse(Buffer.concat(parts).toString('utf8')));
+}
+
+export interface PiProxyOptions {
+  onActivity?: () => void;
+  holdIdle?: () => () => void;
+}
+
+export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {}) {
+  const token = randomUUID();
+  const protocol = modelProtocol(input.protocol ?? input.connection.protocol);
+  const destination = input.endpoint ?? input.connection.baseUrl;
+  const actionPath = protocol === 'anthropic-messages' ? 'v1/messages'
+    : protocol === 'openai-responses' ? 'responses' : 'chat/completions';
+  const pathname = (request: IncomingMessage) => request.url?.split('?', 1)[0];
+  const tools = new Map(input.tools.map((tool, index) => ['tidehand_' + index, tool]));
+  let started = false;
+  let inFlight = false;
+  let accepted = false;
+  let rejectionProven = false;
+  const completedTools = new Set<string>();
+  const includedTools = new Set<string>();
+  let providerError: string | undefined;
+  let capturedUsage: RunUsage | undefined;
+  const server = createServer((request, response) => {
+    void respond(request, response).catch(() => {
+      if (pathname(request) === '/' + token + '/' + actionPath && !input.signal.aborted) {
+        providerError ??= inFlight ? 'EXECUTION_UNKNOWN' : 'MODEL_ENDPOINT_FAILED';
+      }
+      if (!response.headersSent) response.writeHead(502, { 'Content-Type': 'application/json' });
+      if (!response.writableEnded) response.end('{"error":{"message":"TideHand model gateway rejected the request"}}');
+    });
+  });
+  async function respond(request: IncomingMessage, response: ServerResponse) {
+    const pathName = pathname(request);
+    if (request.method !== 'POST' || !pathName?.startsWith('/' + token + '/')) {
+      response.writeHead(404).end();
+      return;
+    }
+    const action = pathName.slice(token.length + 2);
+    const content = await body(request);
+    if (action === 'tool') {
+      const tool = tools.get(String(content.name));
+      const id = str(content.id);
+      if (!tool || !id || !started || input.signal.aborted) throw new HostError('MODEL_TOOL_DENIED');
+      let result: unknown;
+      const releaseIdle = options.holdIdle?.();
+      try {
+        result = await input.callTool(id, tool.name, record(content.input));
+      } catch (error) {
+        const code = failureCode(error, 'MODEL_TOOL_DENIED');
+        if (code === 'EXECUTION_UNKNOWN') {
+          providerError = code;
+          throw error;
+        }
+        result = formatToolErrorPayload(error, code);
+      } finally {
+        releaseIdle?.();
+      }
+      completedTools.add(id);
+      response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ result }));
+      return;
+    }
+    if (action !== actionPath || content.model !== input.modelId || !destination) {
+      throw new HostError('INVALID_MODEL_DESTINATION');
+    }
+    const upstreamMessages = Array.isArray(content.messages) ? content.messages.map(record) : [];
+    const declared = Array.isArray(content.tools) ? content.tools.map(tool => str(record(record(tool).function).name)) : [];
+    if (declared.some(name => !name || !tools.has(name))) throw new HostError('MODEL_TOOL_DENIED');
+    const returnedTools = upstreamMessages.filter(message => message.role === 'tool'
+      && typeof message.tool_call_id === 'string' && completedTools.has(message.tool_call_id));
+    const newTools = returnedTools.filter(message => !includedTools.has(String(message.tool_call_id)));
+    if (providerError || inFlight || (started && newTools.length === 0)) {
+      throw new HostError('MODEL_DUPLICATE_DISPATCH');
+    }
+    input.sent();
+    started = true;
+    inFlight = true;
+    for (const message of newTools) includedTools.add(String(message.tool_call_id));
+    const continuation = upstreamMessages.filter(message => (message.role === 'assistant' && Array.isArray(message.tool_calls)
+      && message.tool_calls.every(call => completedTools.has(String(record(call).id)))) || returnedTools.includes(message));
+    const exposedTools = declared.flatMap(name => {
+      const tool = name ? tools.get(name) : undefined;
+      if (!tool) return [];
+      const rawDescription = tool.description || tool.name;
+      const description = rawDescription.startsWith(`[${tool.name}]`) ? rawDescription : `[${tool.name}] ${rawDescription}`;
+      return [{ type: 'function', function: { name, description, parameters: tool.inputSchema } }];
+    });
+    const injectedStreamOptions = protocol === 'openai-chat' && content.stream === true && content.stream_options === undefined;
+    const payload: Data = {
+      model: content.model, messages: [...input.messages.map(encodeOpenAiMessage), ...continuation], stream: content.stream === true,
+      tools: exposedTools.length ? exposedTools : undefined, tool_choice: content.tool_choice, max_tokens: content.max_tokens,
+      max_completion_tokens: content.max_completion_tokens, reasoning_effort: content.reasoning_effort,
+      stream_options: injectedStreamOptions ? { include_usage: true } : content.stream_options,
+    };
+    const systemText = input.messages.filter(item => item.role === 'system').map(item => item.content).join('\n\n');
+    const turns = input.messages.filter(item => item.role === 'user' || item.role === 'assistant');
+    const nativeSearchTool = input.allowWebSearch === true && exposedTools.length === 0
+      ? resolveNativeApiWebSearchTool(input.connection, protocol)
+      : undefined;
+    const nativePayloadBase: Data = protocol === 'anthropic-messages'
+      ? { model: content.model, messages: turns.map(encodeAnthropicMessage), system: systemText || undefined, stream: content.stream === true,
+          max_tokens: content.max_tokens, thinking: content.thinking, output_config: content.output_config }
+      : { model: content.model, input: turns.map(item => ({ role: item.role, content: item.content })), instructions: systemText || undefined, stream: content.stream === true,
+          store: false, reasoning: content.reasoning, max_output_tokens: content.max_output_tokens };
+    const nativePayload: Data = nativeSearchTool
+      ? { ...nativePayloadBase, tools: [nativeSearchTool] }
+      : nativePayloadBase;
+    const path = protocol === 'anthropic-messages' && destination.endsWith('/v1') ? 'messages' : actionPath;
+    let upstream = await endpoint(destination, path, input.credentials, {
+      body: JSON.stringify(protocol === 'openai-chat' ? payload : nativePayload), signal: input.signal, protocol,
+    });
+    // Fallback cleanly if an OpenAI-compatible local/legacy server rejects stream_options,
+    // or if an upstream Responses/Messages endpoint rejects server-side native web_search.
+    if (protocol === 'openai-chat' && injectedStreamOptions && upstream.status === 400) {
+      void upstream.body?.cancel();
+      const { stream_options: _ignored, ...fallbackPayload } = payload;
+      upstream = await endpoint(destination, path, input.credentials, {
+        body: JSON.stringify(fallbackPayload), signal: input.signal, protocol,
+      });
+    } else if (protocol !== 'openai-chat' && nativeSearchTool && upstream.status === 400) {
+      void upstream.body?.cancel();
+      upstream = await endpoint(destination, path, input.credentials, {
+        body: JSON.stringify(nativePayloadBase), signal: input.signal, protocol,
+      });
+    }
+    if (!upstream.ok || !upstream.body) {
+      providerError = upstream.status >= 300 && upstream.status < 400 ? 'MODEL_REDIRECT_BLOCKED'
+        : upstream.status === 401 || upstream.status === 403 ? 'MODEL_AUTH_FAILED'
+        : upstream.status === 402 ? 'MODEL_PAYMENT_REQUIRED'
+        : upstream.status === 404 ? 'MODEL_NOT_FOUND'
+        : upstream.status === 429
+          ? (upstream.headers.get('retry-after') === '0' ? 'MODEL_UPSTREAM_TEMPORARY' : 'MODEL_RATE_LIMITED')
+          : 'MODEL_ENDPOINT_FAILED';
+      rejectionProven = !accepted && [401, 402, 403, 404, 429].includes(upstream.status);
+      void upstream.body?.cancel();
+      response.writeHead(upstream.ok ? 502 : upstream.status >= 300 && upstream.status < 400 ? 502 : upstream.status,
+        { 'Content-Type': 'application/json' });
+      response.end('{"error":{"message":"Model endpoint rejected the request"}}');
+      return;
+    }
+    accepted = true;
+    input.accepted();
+    const contentType = upstream.headers.get('Content-Type') || 'application/json';
+    response.writeHead(200, { 'Content-Type': contentType });
+    let upstreamTerminated = false;
+    const tap = createUsageTap(
+      protocol,
+      contentType,
+      usage => { capturedUsage = mergeRunUsage(capturedUsage, usage); },
+      () => { upstreamTerminated = true; },
+      options.onActivity,
+    );
+    try {
+      await pipeline(Readable.fromWeb(upstream.body as Parameters<typeof Readable.fromWeb>[0]), tap.stream, response);
+    } catch (error) {
+      const errCode = error && typeof error === 'object' ? (error as { code?: unknown }).code : undefined;
+      const clientClosedAfterTerminal = upstreamTerminated
+        && (errCode === 'ERR_STREAM_PREMATURE_CLOSE' || response.destroyed || response.writableEnded);
+      if (!clientClosedAfterTerminal) throw error;
+      // OpenAI SDK inside Pi calls reader.cancel() immediately on receiving `data: [DONE]`
+      // (or equivalent terminal SSE event), which can close the loopback HTTP response before
+      // the remote upstream TCP FIN arrives. Flush captured usage and cancel the trailing body
+      // cleanly instead of misclassifying a completed turn as EXECUTION_UNKNOWN.
+      tap.flushCapturedUsage();
+      void upstream.body?.cancel().catch(() => {});
+    }
+    inFlight = false;
+  }
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => { server.removeListener('error', reject); resolve(); });
+  });
+  const address = server.address();
+  if (!address || typeof address === 'string') {
+    server.close();
+    throw new HostError('MODEL_GATEWAY_UNAVAILABLE');
+  }
+  return {
+    baseUrl: 'http://127.0.0.1:' + address.port + '/' + token,
+    error: () => providerError,
+    started: () => started,
+    rejectedBeforeExecution: () => rejectionProven,
+    usage: () => capturedUsage,
+    close() { server.close(); server.closeAllConnections(); },
+  };
+}

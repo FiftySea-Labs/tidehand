@@ -1,0 +1,386 @@
+import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
+import type { Run } from '../../../shared/host';
+import { activeRunStatuses, createHostAction, createHostQuery, invoke, refreshHostViews, requestId } from '../../app/host';
+import { go } from '../../app/navigation';
+import { WorkspaceLayout, type WorkspacePanel } from '../../app/workspace/WorkspaceLayout';
+import { usePreferences } from '../../i18n/preferences';
+import { Empty } from '../../ui/components';
+import { Icon } from '../../ui/icons';
+import { ErrorNotice, Loading, timestamp } from '../../ui/live';
+import { ImageGenerationBlock } from '../../shared/execution/ImageGenerationBlock';
+import { InlineAttentionCard } from '../../shared/execution/InlineAttentionCard';
+import { MarkdownContent } from '../../shared/execution/MarkdownContent';
+import { MessageSteps } from '../../shared/execution/MessageSteps';
+import { Avatar } from '../bots/Avatar';
+import type { Bot } from '../bots/live-types';
+import { GroupAvatar } from './GroupAvatar';
+import { GroupComposer } from './GroupComposer';
+import { GroupInspector } from './GroupInspector';
+import {
+  renderMentionDisplayText,
+  splitMentionSegments,
+  type BotGroup,
+  type GroupChat,
+  type GroupMessage,
+  type GroupMessagePage,
+  type GroupRoutingReason,
+  type GroupSession,
+} from './live-types';
+import '../../shared/execution/execution.css';
+import '../bots/bots.css';
+import './groups.css';
+
+function routingReasonLabel(reason: GroupRoutingReason | undefined, tr: (en: string, zh: string) => string): string | undefined {
+  switch (reason) {
+    case 'lead': return tr('Lead', '主持回复');
+    case 'mention_all': return '@all';
+    case 'reply': return tr('Reply', '引用回复');
+    case 'auto': return tr('Auto-routed', '自动分派');
+    case 'handoff': return tr('Handoff', '协作接力');
+    default: return undefined;
+  }
+}
+
+export function GroupChatPage(props: {
+  groupChat: GroupChat;
+  sessionId?: string;
+  allBots: readonly Bot[];
+  botGroups: readonly BotGroup[];
+  canManage: boolean;
+  panel: WorkspacePanel;
+}) {
+  const { tr, language } = usePreferences();
+  const sessions = createHostQuery<GroupSession[]>(
+    'groupChats.sessions.list',
+    () => ({ groupChatId: props.groupChat.id }),
+    true,
+  );
+  const selectedSessionId = () => props.sessionId ?? sessions.data()?.[0]?.id;
+  const messages = createHostQuery<GroupMessagePage>(
+    'groupChats.messages.page',
+    () => selectedSessionId() ? { groupChatId: props.groupChat.id, groupSessionId: selectedSessionId(), limit: 80 } : undefined,
+    true,
+  );
+  const runs = createHostQuery<Run[]>('runs.list', () => ({}), true);
+  const action = createHostAction();
+
+  const [replyTo, setReplyTo] = createSignal<GroupMessage>();
+  const [copiedId, setCopiedId] = createSignal<string>();
+  let scrollRef: HTMLDivElement | undefined;
+
+  const botsById = createMemo(() => new Map(props.allBots.map((b) => [b.id, b])));
+  const memberBots = createMemo(() =>
+    props.groupChat.memberBotIds
+      .map((id) => botsById().get(id))
+      .filter((b): b is Bot => Boolean(b)),
+  );
+  const transcript = createMemo(() => messages.data()?.items ?? []);
+
+  const sessionRuns = createMemo(() => {
+    const sid = selectedSessionId();
+    if (!sid) return [] as Run[];
+    return (runs.data() ?? [])
+      .filter(
+        (r) =>
+          r.request.trigger === 'group_message' &&
+          r.request.target.groupChatId === props.groupChat.id &&
+          r.request.target.groupSessionId === sid,
+      )
+      .sort((a, b) => a.createdAt - b.createdAt);
+  });
+
+  const runsById = createMemo(() => new Map(sessionRuns().map((r) => [r.id, r])));
+  const activeRuns = createMemo(() => sessionRuns().filter((r) => activeRunStatuses.has(r.status)));
+  const activeRoundId = createMemo(() => activeRuns()[0]?.request.target.groupRoundId);
+
+  const liveStreamingRuns = createMemo(() => {
+    const settledRunIds = new Set(transcript().map((m) => m.runId).filter(Boolean));
+    return activeRuns().filter((r) => !settledRunIds.has(r.id));
+  });
+
+  let pinnedToBottom = true;
+  let lastSessionScrolled: string | undefined;
+
+  function isCloseToBottom(el: HTMLDivElement): boolean {
+    return el.scrollHeight - el.scrollTop - el.clientHeight <= 80;
+  }
+
+  function bindScrollRef(el: HTMLDivElement) {
+    scrollRef = el;
+    el.addEventListener(
+      'scroll',
+      () => {
+        pinnedToBottom = isCloseToBottom(el);
+      },
+      { passive: true },
+    );
+  }
+
+  createEffect(
+    () => [selectedSessionId(), transcript().length, liveStreamingRuns().map((r) => r.text.length).join(':')] as const,
+    ([sid]) => {
+      const switchedSession = sid !== lastSessionScrolled;
+      if (switchedSession) {
+        lastSessionScrolled = sid;
+        pinnedToBottom = true;
+      }
+      if (!pinnedToBottom) return;
+      queueMicrotask(() => {
+        if (scrollRef && (switchedSession || pinnedToBottom)) {
+          scrollRef.scrollTop = scrollRef.scrollHeight;
+        }
+      });
+    },
+  );
+
+  function sendMessage(wireText: string) {
+    const currentReply = replyTo();
+    setReplyTo(undefined);
+    void action.execute(
+      () =>
+        invoke<{ groupSessionId: string }>('groupChats.send', {
+          groupChatId: props.groupChat.id,
+          groupSessionId: selectedSessionId(),
+          requestId: requestId(),
+          text: wireText,
+          ...(currentReply ? { replyToMessageId: currentReply.id } : {}),
+        }),
+      (res) => {
+        if (res.groupSessionId && res.groupSessionId !== props.sessionId) {
+          go(`groups/${props.groupChat.id}/${res.groupSessionId}`);
+        }
+        refreshHostViews();
+      },
+    );
+  }
+
+  function createSession() {
+    void action.execute(
+      () => invoke<GroupSession>('groupChats.sessions.create', { groupChatId: props.groupChat.id }),
+      (sess) => {
+        go(`groups/${props.groupChat.id}/${sess.id}`);
+        refreshHostViews();
+      },
+    );
+  }
+
+  function cancelRound() {
+    const rid = activeRoundId();
+    if (rid) {
+      void action.execute(() => invoke('groupChats.cancelRound', { roundId: rid }), () => refreshHostViews());
+      return;
+    }
+    for (const r of activeRuns()) {
+      void invoke('groupChats.cancelMemberRun', { runId: r.id }).catch(() => {});
+    }
+    refreshHostViews();
+  }
+
+  function cancelMemberRun(runId: string) {
+    void action.execute(() => invoke('groupChats.cancelMemberRun', { runId }), () => refreshHostViews());
+  }
+
+  function retryMemberRun(runId: string) {
+    void action.execute(
+      () => invoke('groupChats.retry', { runId, requestId: requestId() }),
+      () => refreshHostViews(),
+    );
+  }
+
+  async function copyMessage(msg: GroupMessage) {
+    try {
+      await navigator.clipboard.writeText(renderMentionDisplayText(msg.text));
+      setCopiedId(msg.id);
+      setTimeout(() => setCopiedId((cur) => (cur === msg.id ? undefined : cur)), 1500);
+    } catch {
+      // Ignore clipboard failures without focus.
+    }
+  }
+
+  const readOnly = () => props.groupChat.archived || props.groupChat.remoteGrantMode === 'read_only';
+
+  return (
+    <WorkspaceLayout
+      name={`${props.groupChat.name} · ${memberBots().length}`}
+      inspectorLabel={tr('Group details', '群聊详情')}
+      mark={<GroupAvatar members={memberBots()} size="small" />}
+      scrollRef={bindScrollRef}
+      panel={props.panel}
+      inspector={
+        <Show when={props.panel.open}>
+          <GroupInspector
+            groupChat={props.groupChat}
+            allBots={props.allBots}
+            botGroups={props.botGroups}
+            sessions={sessions.data() ?? []}
+            activeSessionId={selectedSessionId()}
+            canManage={props.canManage}
+            onSelectSession={(sid) => go(`groups/${props.groupChat.id}/${sid}`)}
+            onCreateSession={createSession}
+          />
+        </Show>
+      }
+      footer={
+        <GroupComposer
+          groupChat={props.groupChat}
+          members={memberBots()}
+          activeRuns={activeRuns()}
+          replyTo={replyTo()}
+          readOnly={readOnly()}
+          sending={action.pending()}
+          onClearReply={() => setReplyTo(undefined)}
+          onSend={sendMessage}
+          onCancelMemberRun={cancelMemberRun}
+          onCancelRound={cancelRound}
+        />
+      }
+    >
+      <div class="transcript">
+        <Loading active={messages.loading() && transcript().length === 0} />
+        <ErrorNotice error={action.error() ?? messages.error()} onRetry={messages.refresh} />
+
+        <Show
+          when={transcript().length > 0 || liveStreamingRuns().length > 0}
+          fallback={
+            <div class="chat-empty-state">
+              <GroupAvatar members={memberBots()} size="large" />
+              <Empty
+                icon="chat"
+                label={tr(
+                  `Start collaborating with ${memberBots().map((b) => b.name).join(', ')}`,
+                  `与 ${memberBots().map((b) => b.name).join('、')} 开始群聊协作`,
+                )}
+              />
+            </div>
+          }
+        >
+          <For each={transcript()}>{(msg) => {
+            if (msg.sender.kind === 'system') {
+              return (
+                <div class="group-system-event" data-message-id={msg.id}>
+                  <div class="group-system-pill">{msg.text}</div>
+                </div>
+              );
+            }
+
+            if (msg.sender.kind === 'user') {
+              const segments = splitMentionSegments(msg.text);
+              return (
+                <div class="message-user-row" data-message-id={msg.id}>
+                  <div class="message-user">
+                    <Show when={msg.replyPreview}>{(quote) => (
+                      <div class="message-quote-ref">
+                        <Icon name="chat" />
+                        <span>{quote()}</span>
+                      </div>
+                    )}</Show>
+                    <p class="live-wrap">
+                      <For each={segments}>{(seg) => (
+                        seg.kind === 'mention'
+                          ? <span class="group-mention-chip">{seg.text}</span>
+                          : <>{seg.text}</>
+                      )}</For>
+                    </p>
+                  </div>
+                  <div class="message-actions message-actions-user">
+                    <button type="button" class="msg-action-btn" title={tr('Copy', '复制')} onClick={() => void copyMessage(msg)}>
+                      <Icon name={copiedId() === msg.id ? 'check' : 'copy'} />
+                    </button>
+                    <Show when={!readOnly()}>
+                      <button type="button" class="msg-action-btn" title={tr('Reply', '引用回复')} onClick={() => setReplyTo(msg)}>
+                        <Icon name="chat" />
+                      </button>
+                    </Show>
+                  </div>
+                </div>
+              );
+            }
+
+            const senderBot = (msg.sender.botId ? botsById().get(msg.sender.botId) : undefined) ?? {
+              id: msg.sender.botId ?? 'bot',
+              name: msg.sender.displayName,
+            };
+            const run = msg.runId ? runsById().get(msg.runId) : undefined;
+            const badge = routingReasonLabel(msg.routingMeta?.reason, tr);
+
+            return (
+              <article class="message-bot" data-message-id={msg.id}>
+                <Avatar bot={senderBot} size="small" />
+                <div class="message-copy">
+                  <div class="message-author">
+                    <strong>{senderBot.name}</strong>
+                    <Show when={badge}>{(label) => <span class="group-routing-badge">{label()}</span>}</Show>
+                    <time>{timestamp(msg.createdAt, language())}</time>
+                  </div>
+                  <MessageSteps run={run} />
+                  <Show when={msg.text.trim()}>
+                    <div class="message-bubble">
+                      <MarkdownContent text={msg.text} disabled={readOnly()} />
+                    </div>
+                  </Show>
+                  <Show when={(msg.uiBlocks ?? run?.uiBlocks ?? []).some(block => block.kind === 'image_generation')}>
+                    <div class="message-ui-blocks">
+                      <For each={(msg.uiBlocks ?? run?.uiBlocks ?? []).filter(block => block.kind === 'image_generation')}>{(block) => (
+                        <ImageGenerationBlock block={block} botId={senderBot.id} />
+                      )}</For>
+                    </div>
+                  </Show>
+                  <div class="message-actions">
+                    <button type="button" class="msg-action-btn" title={tr('Copy', '复制')} onClick={() => void copyMessage(msg)}>
+                      <Icon name={copiedId() === msg.id ? 'check' : 'copy'} />
+                    </button>
+                    <Show when={!readOnly()}>
+                      <button type="button" class="msg-action-btn" title={tr('Reply to this BOT', '引用回复该 BOT')} onClick={() => setReplyTo(msg)}>
+                        <Icon name="chat" />
+                      </button>
+                    </Show>
+                    <Show when={!readOnly() && run && (run.status === 'failed' || run.status === 'cancelled')}>
+                      <button type="button" class="msg-action-btn" title={tr('Retry', '重试')} onClick={() => retryMemberRun(run!.id)}>
+                        <Icon name="refresh" />
+                      </button>
+                    </Show>
+                  </div>
+                </div>
+              </article>
+            );
+          }}</For>
+
+          {/* Parallel live streaming bubbles for active member runs */}
+          <For each={liveStreamingRuns()} keyed={(r) => r.id}>{(run) => {
+            const senderBot = () => botsById().get(run().request.executor.id) ?? {
+              id: run().request.executor.id,
+              name: run().request.executor.id,
+            };
+            return (
+              <article class="message-bot is-streaming" data-run-id={run().id}>
+                <Avatar bot={senderBot()} size="small" />
+                <div class="message-copy">
+                  <div class="message-author">
+                    <strong>{senderBot().name}</strong>
+                    <span class="group-routing-badge">{tr('Responding…', '回复中…')}</span>
+                  </div>
+                  <MessageSteps run={run()} />
+                  <Show when={run().text.trim()}>
+                    <div class="message-bubble">
+                      <MarkdownContent text={run().text} streaming disabled />
+                    </div>
+                  </Show>
+                  <Show when={(run().uiBlocks ?? []).some(block => block.kind === 'image_generation')}>
+                    <div class="message-ui-blocks">
+                      <For each={(run().uiBlocks ?? []).filter(block => block.kind === 'image_generation')}>{(block) => (
+                        <ImageGenerationBlock block={block} botId={senderBot().id} />
+                      )}</For>
+                    </div>
+                  </Show>
+                </div>
+              </article>
+            );
+          }}</For>
+
+          {/* Inline F10 approval & input cards scoped to this group session's active runs */}
+          <InlineAttentionCard runs={sessionRuns()} sessionRuns={sessionRuns()} executorKind="bot" />
+        </Show>
+      </div>
+    </WorkspaceLayout>
+  );
+}

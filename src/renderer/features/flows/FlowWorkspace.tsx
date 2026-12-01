@@ -1,0 +1,98 @@
+import { createMemo, createSignal, For, Show } from 'solid-js';
+import { href } from '../../app/navigation';
+import { WorkspaceLayout, type WorkspacePanel } from '../../app/workspace/WorkspaceLayout';
+import { usePreferences } from '../../i18n/preferences';
+import { Action, ChoiceGroup, Empty, Field, KeyValues, Modal, PreviewForm } from '../../ui/components';
+import { Icon } from '../../ui/icons';
+import { RunEntry } from '../operations/RunEntry';
+import { RunResult } from '../operations/Runs';
+import { ScheduleLinks } from '../operations/ScheduleLinks';
+import type { ExampleRun, ExampleSchedule } from '../operations/examples';
+import type { ExampleFlow } from './examples';
+import { FlowForm } from './Flows';
+import './flows.css';
+
+export function FlowWorkspace(props: {
+  flow: ExampleFlow;
+  panel: WorkspacePanel;
+  runs: readonly ExampleRun[];
+  schedules: readonly ExampleSchedule[];
+  runId?: string;
+}) {
+  const { t } = usePreferences();
+  const [runForm, setRunForm] = createSignal(false);
+  const history = createMemo(() => props.runs.filter((run) => run.flowId === props.flow.id));
+  const latest = () => history().find((run) => run.id === props.flow.lastRun) ?? history()[0];
+  const selected = () => history().find((run) => run.id === props.runId) ?? latest();
+
+  return (
+    <>
+      <WorkspaceLayout panel={props.panel} name={t(props.flow.name)} inspectorLabel={t('flowDetails')}
+        mark={<FlowMark />} inspector={<FlowInspector flow={props.flow} schedules={props.schedules} />}>
+        <div class="flow-runs">
+          <div class="flow-runs-header">
+            <h2>{t('runHistory')}</h2>
+            <Action icon="play" primary onClick={() => setRunForm(true)}>{t('run')}</Action>
+          </div>
+          <Show when={history().length} fallback={<Empty icon="clock" label={t('noRuns')} />}>
+            <div class="entry-list">
+              <For each={history()}>{(run) => <RunEntry run={run} inFlow selected={selected()?.id === run.id} />}</For>
+            </div>
+          </Show>
+          <Show when={selected()} keyed>
+            {(run) => (
+              <section class="flow-result">
+                <div class="flow-runs-header">
+                  <h2>{t('result')}</h2>
+                  <a class="text-link" href={href(`runs/${run.id}`)}>{t('runDetails')}<Icon name="next" /></a>
+                </div>
+                <RunResult run={run} />
+              </section>
+            )}
+          </Show>
+        </div>
+      </WorkspaceLayout>
+      <Show when={runForm()}>
+        <Modal title={t('run')} onClose={() => setRunForm(false)}>
+          <PreviewForm finish="run">
+            <Field label={t(props.flow.input)} multiline />
+            <KeyValues items={[[t('context'), t('isolatedContext')], [t('model'), t('workspaceDefault')], [t('permissions'), t('noFolders')]]} />
+          </PreviewForm>
+        </Modal>
+      </Show>
+    </>
+  );
+}
+
+function FlowInspector(props: { flow: ExampleFlow; schedules: readonly ExampleSchedule[] }) {
+  const { t } = usePreferences();
+  const [tab, setTab] = createSignal<'definition' | 'schedules'>('definition');
+  const [editing, setEditing] = createSignal(false);
+  const schedules = () => props.schedules.filter((schedule) => schedule.mode === 'flowMode' && schedule.executor === props.flow.name);
+
+  return (
+    <>
+      <div class="inspector-identity"><FlowMark /><h2>{t(props.flow.name)}</h2></div>
+      <ChoiceGroup label={t('flowDetails')} items={[
+        { value: 'definition', label: t('definition') }, { value: 'schedules', label: t('schedules') },
+      ]} value={tab()} onChange={setTab} />
+      <Show when={tab() === 'definition'} fallback={
+        <div class="detail-section"><ScheduleLinks schedules={schedules()} /></div>
+      }>
+        <div class="flow-definition">
+          <section><h3>{t('goal')}</h3><p>{t(props.flow.goal)}</p></section>
+          <section><h3>{t('steps')}</h3><ol><For each={props.flow.steps}>{(step) => <li>{t(step)}</li>}</For></ol></section>
+          <KeyValues items={[[t('inputs'), t(props.flow.input)], [t('output'), t(props.flow.output)], [t('model'), t('workspaceDefault')]]} />
+          <Action onClick={() => setEditing(true)}>{t('edit')}</Action>
+        </div>
+      </Show>
+      <Show when={editing()}>
+        <Modal title={t('definition')} onClose={() => setEditing(false)}><FlowForm flow={props.flow} /></Modal>
+      </Show>
+    </>
+  );
+}
+
+function FlowMark() {
+  return <span class="item-mark"><Icon name="checklist" /></span>;
+}

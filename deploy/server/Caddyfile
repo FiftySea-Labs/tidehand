@@ -1,0 +1,5 @@
+{$TIDEHAND_DOMAIN} {
+  reverse_proxy tidehand-server:49218 {
+    header_up X-Forwarded-Proto {scheme}
+  }
+}

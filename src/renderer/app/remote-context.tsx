@@ -1,0 +1,153 @@
+import { createContext, createSignal, onCleanup, Show, useContext, type ParentProps } from 'solid-js';
+import type { RemoteHostPublicEntry } from '../features/remote/remote-clients-types';
+import { usePreferences } from '../i18n/preferences';
+import { Icon } from '../ui/icons';
+
+export interface RemoteContextValue {
+  isRemote: () => boolean;
+  activeHost: () => RemoteHostPublicEntry | undefined;
+  hostAlias: () => string;
+  canManage: () => boolean;
+  switchToLocal: () => Promise<void>;
+  notifyRemoteReadOnly: (reason?: string) => void;
+}
+
+const DEFAULT_REMOTE_CONTEXT: RemoteContextValue = {
+  isRemote: () => false,
+  activeHost: () => undefined,
+  hostAlias: () => '',
+  canManage: () => true,
+  switchToLocal: async () => {},
+  notifyRemoteReadOnly: () => {},
+};
+
+const RemoteContext = createContext<RemoteContextValue>(DEFAULT_REMOTE_CONTEXT);
+
+export function RemoteContextProvider(props: ParentProps<{
+  activeHost: () => RemoteHostPublicEntry | undefined;
+  canManage: () => boolean;
+  onSwitchToLocal: () => Promise<void>;
+}>) {
+  const { tr } = usePreferences();
+  const [toastMessage, setToastMessage] = createSignal<string>();
+  let toastTimer: ReturnType<typeof setTimeout> | undefined;
+
+  onCleanup(() => {
+    if (toastTimer) clearTimeout(toastTimer);
+  });
+
+  function notifyRemoteReadOnly(reason?: string) {
+    const text =
+      reason?.trim() ||
+      tr(
+        'Not editable over relay/remote mode. Change this on the host computer.',
+        '中继模式暂不支持修改，请在被控主机本机操作。',
+      );
+    setToastMessage(text);
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => {
+      toastTimer = undefined;
+      setToastMessage(undefined);
+    }, 2_800);
+  }
+
+  const value: RemoteContextValue = {
+    isRemote: () => Boolean(props.activeHost()),
+    activeHost: props.activeHost,
+    hostAlias: () => props.activeHost()?.alias ?? '',
+    canManage: props.canManage,
+    switchToLocal: props.onSwitchToLocal,
+    notifyRemoteReadOnly,
+  };
+
+  return (
+    <RemoteContext value={value}>
+      {props.children}
+      <Show when={toastMessage()}>
+        {(msg) => (
+          <div class="remote-locked-toast" role="status" aria-live="polite" data-testid="remote-locked-toast">
+            <Icon name="shield" />
+            <span>{msg()}</span>
+          </div>
+        )}
+      </Show>
+    </RemoteContext>
+  );
+}
+
+export function useRemoteContext(): RemoteContextValue {
+  return useContext(RemoteContext);
+}
+
+/**
+ * Intercepts click/submit interactions on controls that are unavailable over
+ * remote/relay connections, preventing the underlying handler and surfacing
+ * a calm hint toast instead of triggering a raw host error.
+ */
+export function guardRemoteClick(
+  event: Event,
+  remote: RemoteContextValue,
+  reason?: string,
+): boolean {
+  if (!remote.isRemote()) return false;
+  event.preventDefault();
+  event.stopPropagation();
+  remote.notifyRemoteReadOnly(reason);
+  return true;
+}
+
+/**
+ * Wraps any settings section, toolbar, or row that cannot be modified over a
+ * remote/relay session. Visually dims its contents and captures pointer/keyboard
+ * activation in native capture phase so inner controls never trigger host errors,
+ * instead displaying a calm remote read-only hint toast.
+ */
+export function RemoteLockBox(props: ParentProps<{
+  locked?: boolean;
+  reason?: string;
+  class?: string;
+  inline?: boolean;
+}>) {
+  const remote = useRemoteContext();
+  const isLocked = () => (props.locked !== undefined ? props.locked : remote.isRemote());
+  let containerRef: HTMLDivElement | undefined;
+
+  const intercept = (event: Event) => {
+    if (!isLocked()) return;
+    if (event.type === 'keydown') {
+      const key = (event as KeyboardEvent).key;
+      if (key !== 'Enter' && key !== ' ') return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    event.stopImmediatePropagation();
+    if (event.type === 'click' || event.type === 'keydown') {
+      remote.notifyRemoteReadOnly(props.reason);
+    }
+  };
+
+  const attachCapture = (el: HTMLDivElement) => {
+    containerRef = el;
+    el.addEventListener('click', intercept, true);
+    el.addEventListener('mousedown', intercept, true);
+    el.addEventListener('keydown', intercept, true);
+    onCleanup(() => {
+      el.removeEventListener('click', intercept, true);
+      el.removeEventListener('mousedown', intercept, true);
+      el.removeEventListener('keydown', intercept, true);
+    });
+  };
+
+  return (
+    <div
+      ref={attachCapture}
+      class={[props.class, { 'remote-locked-panel': isLocked() }]}
+      style={props.inline ? { display: 'inline-flex', 'align-items': 'center', gap: 'inherit' } : undefined}
+      aria-disabled={isLocked() ? 'true' : undefined}
+      data-remote-locked={isLocked() ? 'true' : undefined}
+      title={isLocked() ? (props.reason ?? undefined) : undefined}
+    >
+      {props.children}
+    </div>
+  );
+}

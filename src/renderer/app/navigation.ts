@@ -1,0 +1,69 @@
+import { createSignal, onCleanup } from 'solid-js';
+import { isValidSettingsRoutePath } from '../../shared/settings-places';
+import type { IconName } from '../ui/icons';
+
+export const workspaceItems = [
+  { key: 'bots', icon: 'chat' },
+  { key: 'flows', icon: 'checklist' },
+  { key: 'schedules', icon: 'calendar' },
+  { key: 'runs', icon: 'clock' },
+  { key: 'inbox', icon: 'inbox' },
+] as const satisfies readonly { key: string; icon: IconName }[];
+
+export type EntityKind = 'bots' | 'flows';
+export const operationsItems = workspaceItems.slice(2);
+
+export const settingsItems = [
+  { key: 'general', icon: 'settings' },
+  { key: 'appearance', icon: 'palette' },
+  { key: 'models', icon: 'link' },
+  { key: 'voice', icon: 'mic' },
+  { key: 'usage', icon: 'chart' },
+  { key: 'skills', icon: 'sparkles' },
+  { key: 'mcp', icon: 'plug' },
+  { key: 'channels', icon: 'chat' },
+  { key: 'remote', icon: 'devices' },
+  { key: 'permissions', icon: 'shield' },
+  { key: 'notifications', icon: 'inbox' },
+  { key: 'diagnostics', icon: 'terminal' },
+] as const satisfies readonly { key: string; icon: IconName }[];
+
+export type SettingsPage = (typeof settingsItems)[number]['key'] | 'routes';
+
+const STATIC_NAV_TARGETS = new Set(['home', 'inbox', 'runs', 'schedules', 'bots', 'flows']);
+const ENTITY_NAV_TARGET_RE = /^(?:bots|flows|groups|runs)\/[A-Za-z0-9._:-]{1,128}$/;
+
+/**
+ * Validates and normalizes an internal desktop navigation target received from
+ * deep links, notifications, or tray actions so valid entity/operations routes
+ * are accepted while malformed or traversal paths are dropped.
+ */
+export function normalizeDesktopNavigationTarget(raw: string): string | undefined {
+  const trimmed = raw.trim().replace(/^#\/?/, '').replace(/^\/+/, '');
+  if (!trimmed || trimmed.length > 200) return undefined;
+  const normalized = trimmed === 'attention' ? 'inbox' : trimmed;
+  if (STATIC_NAV_TARGETS.has(normalized)) return normalized;
+  if (isValidSettingsRoutePath(normalized)) return normalized;
+  if (ENTITY_NAV_TARGET_RE.test(normalized)) {
+    const [, idPart] = normalized.split('/');
+    if (idPart && idPart !== '.' && idPart !== '..') return normalized;
+  }
+  return undefined;
+}
+
+export function href(path: string) {
+  return `#/${path}`;
+}
+
+export function go(path: string) {
+  window.location.hash = href(path);
+}
+
+export function createRoute() {
+  const readRoute = () => location.hash.slice(1).split('/').filter(Boolean);
+  const [parts, setParts] = createSignal(readRoute());
+  const update = () => setParts(readRoute());
+  window.addEventListener('hashchange', update);
+  onCleanup(() => window.removeEventListener('hashchange', update));
+  return parts;
+}

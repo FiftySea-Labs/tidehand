@@ -1,0 +1,481 @@
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import test from 'node:test';
+import {
+  createRelayTransportLink,
+  createLanTransportLink,
+  connectPairedHost,
+  type WebSocketLike,
+} from '@tidehand/remote-client';
+import {
+  encodeBase64Url,
+  RELAY_PING_FRAME,
+  RELAY_PONG_FRAME,
+  signDeviceCert,
+} from '@tidehand/remote-protocol';
+import { nodeCryptoProvider } from '@tidehand/remote-protocol/node';
+import { startRelayServer } from '@tidehand/remote-relay';
+import WebSocket, { WebSocketServer } from 'ws';
+import type { Item, Store } from '../../shared/host';
+import {
+  DiagnosticsLogger,
+  getGlobalDiagnosticsLogger,
+  setGlobalDiagnosticsLogger,
+} from '../diagnostics/logger';
+import { createRemoteDeviceStore } from './devices';
+import { createRemoteGateway } from './gateway';
+import { createHostIdentityService } from './identity';
+import { LAN_PING_FRAME, LAN_PONG_FRAME, startHostLanServer } from './lan-server';
+import { createHostRelayClient } from './relay-client';
+
+function createMemoryStore(): Store {
+  const tables = new Map<string, Map<string, Item>>();
+  const table = (name: string) => {
+    let map = tables.get(name);
+    if (!map) {
+      map = new Map();
+      tables.set(name, map);
+    }
+    return map;
+  };
+  return {
+    get<T extends Item = Item>(name: string, id: string) {
+      return table(name).get(id) as T | undefined;
+    },
+    list<T extends Item = Item>(name: string) {
+      return [...table(name).values()] as T[];
+    },
+    put<T extends Item>(name: string, item: T) {
+      table(name).set(item.id, item);
+      return item;
+    },
+    remove(name: string, id: string) {
+      table(name).delete(id);
+    },
+    transaction<T>(write: () => T) {
+      return write();
+    },
+  };
+}
+
+function createMemorySecretVault() {
+  const data = new Map<string, string>();
+  return {
+    async get(id: string) {
+      return data.get(id);
+    },
+    async set(id: string, value: string) {
+      data.set(id, value);
+    },
+  };
+}
+
+function createNodeWsAdapter(url: string): WebSocketLike {
+  const ws = new WebSocket(url);
+  const adapter: WebSocketLike = {
+    get readyState() {
+      return ws.readyState;
+    },
+    get bufferedAmount() {
+      return ws.bufferedAmount;
+    },
+    onopen: null,
+    onmessage: null,
+    onclose: null,
+    onerror: null,
+    send(data: string) {
+      ws.send(data);
+    },
+    close(code?: number, reason?: string) {
+      ws.close(code, reason);
+    },
+  };
+  ws.on('open', () => adapter.onopen?.());
+  ws.on('message', (raw) => adapter.onmessage?.({ data: raw.toString('utf8') }));
+  ws.on('close', (code, reason) => adapter.onclose?.({ code, reason: reason.toString('utf8') }));
+  ws.on('error', () => adapter.onerror?.());
+  return adapter;
+}
+
+async function setupPairedHostFixture() {
+  const store = createMemoryStore();
+  const secrets = createMemorySecretVault();
+  const identitySvc = createHostIdentityService(store, secrets);
+  const identity = await identitySvc.ensure();
+  const devices = createRemoteDeviceStore(store);
+  devices.updateSettings({ enabled: true });
+
+  const devSeed = nodeCryptoProvider.randomBytes(32);
+  const devPub = nodeCryptoProvider.ed25519PublicKey(devSeed);
+  const deviceId = 'mob-resilience-1';
+  const relayToken = 'th_d1_resilience_token_secret_value';
+  const seed = await identity.getSeed();
+  const cert = signDeviceCert(nodeCryptoProvider, seed, {
+    hostId: identity.hostId,
+    deviceId,
+    devicePubKey: encodeBase64Url(devPub),
+    authEpoch: 1,
+    issuedAt: Date.now(),
+  });
+  seed.fill(0);
+
+  devices.admitDevice({
+    deviceId,
+    name: 'Test Phone',
+    platform: 'ios',
+    publicKey: encodeBase64Url(devPub),
+    relayToken,
+  });
+
+  const gateway = createRemoteGateway({
+    store,
+    hostVersion: '0.1.0',
+    getHostIdentity: async () => ({ hostId: identity.hostId, hostName: 'MacTest' }),
+    isEnabled: () => true,
+    invokeHostAction: async (action) => {
+      if (action === 'bots.list') return { ok: true, value: [] };
+      return { ok: true, value: {} };
+    },
+  });
+
+  return {
+    identity,
+    identitySvc,
+    devices,
+    gateway,
+    cred: {
+      hostId: identity.hostId,
+      hostName: 'MacTest',
+      hostPubKey: identity.hostPubKeyB64u,
+      deviceId,
+      deviceSeedB64u: encodeBase64Url(devSeed),
+      cert,
+      relayToken,
+      pairedAt: Date.now(),
+    },
+  };
+}
+
+test('AC-M02-5: transient host relay drop (<5s) preserves E2EE session without kicking mobile offline', async () => {
+  const relay = await startRelayServer({ port: 0 });
+  const fixture = await setupPairedHostFixture();
+  const reg = relay.registerHost(fixture.identity.hostId);
+
+  const hostClient = createHostRelayClient({
+    relayHttpUrl: relay.httpUrl,
+    relayWsUrl: relay.wsUrl,
+    hostToken: reg.hostToken,
+    getIdentity: () => fixture.identitySvc.ensure(),
+    devices: fixture.devices,
+    gateway: fixture.gateway,
+    peerGraceMs: 4_000,
+    stableResetMs: 500,
+  });
+
+  let mobileClosedCount = 0;
+  let session: Awaited<ReturnType<typeof connectPairedHost>> | undefined;
+  try {
+    hostClient.start();
+    await hostClient.waitOnline(3_000);
+    // Allow admit-batch to complete.
+    await new Promise((r) => setTimeout(r, 80));
+
+    session = await connectPairedHost({
+      crypto: nodeCryptoProvider,
+      cred: { ...fixture.cred, relayUrl: relay.httpUrl },
+      networkKind: 'cellular',
+      createSocket: createNodeWsAdapter,
+      onClosed: () => {
+        mobileClosedCount++;
+      },
+    });
+    assert.equal(session.route, 'relay');
+
+    const before = await session.rpc.invoke<{ hostVersion?: string }>('remote.hostSummary', {});
+    assert.equal(before.hostVersion, '0.1.0');
+
+    // Simulate a 300s proxy/NAT drop cutting ONLY the host's outbound WebSocket.
+    relay.hub.disconnectPeer(fixture.identity.hostId, 1001, 'proxy_300s_cut');
+
+    // Host should reconnect quickly (~300ms) while preserving peerRunners and mobile stays online.
+    await new Promise((r) => setTimeout(r, 900));
+    await hostClient.waitOnline(3_000);
+    assert.equal(mobileClosedCount, 0, 'mobile session must survive transient host reconnect within grace window');
+
+    // Existing E2EE session continues answering RPCs with zero re-handshake.
+    const after = await session.rpc.invoke<{ hostVersion?: string }>('remote.hostSummary', {});
+    assert.equal(after.hostVersion, '0.1.0');
+  } finally {
+    session?.close();
+    hostClient.close();
+    await relay.close();
+  }
+});
+
+test('AC-M02-5b: sustained host disconnect beyond grace window closes mobile with host_offline, while host_sleeping closes immediately', async () => {
+  const closedReasons: string[] = [];
+  const server = createServer();
+  const wss = new WebSocketServer({ server });
+  let serverSocket: WebSocket | undefined;
+
+  wss.on('connection', (ws) => {
+    serverSocket = ws;
+    ws.send(
+      JSON.stringify({
+        v: 1,
+        kind: 'registered',
+        payload: { peerId: 'dev-1', hostId: 'host-1', role: 'device', protocolVersion: 1, hostOnline: true },
+      }),
+    );
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const port = (server.address() as AddressInfo).port;
+
+  try {
+    // 1. Sustained `host_offline` waits for grace window then closes.
+    const link1 = await createRelayTransportLink({
+      relayUrl: `http://127.0.0.1:${port}`,
+      relayToken: 'tok-1',
+      hostId: 'host-1',
+      hostOfflineGraceMs: 120,
+      heartbeatIntervalMs: 0,
+      createSocket: createNodeWsAdapter,
+    });
+    link1.onClose((_code, reason) => closedReasons.push(`grace:${reason}`));
+    serverSocket!.send(
+      JSON.stringify({ v: 1, kind: 'presence', payload: { peerId: 'host-1', online: false, reason: 'host_offline' } }),
+    );
+    await new Promise((r) => setTimeout(r, 40));
+    assert.equal(closedReasons.length, 0, 'must stay open during grace window');
+    await new Promise((r) => setTimeout(r, 140));
+    assert.deepEqual(closedReasons, ['grace:host_offline']);
+
+    // 2. Explicit `host_sleeping` closes immediately without waiting for grace.
+    const link2 = await createRelayTransportLink({
+      relayUrl: `http://127.0.0.1:${port}`,
+      relayToken: 'tok-1',
+      hostId: 'host-1',
+      hostOfflineGraceMs: 5_000,
+      heartbeatIntervalMs: 0,
+      createSocket: createNodeWsAdapter,
+    });
+    link2.onClose((_code, reason) => closedReasons.push(`sleep:${reason}`));
+    serverSocket!.send(
+      JSON.stringify({ v: 1, kind: 'presence', payload: { peerId: 'host-1', online: false, reason: 'host_sleeping' } }),
+    );
+    await new Promise((r) => setTimeout(r, 40));
+    assert.deepEqual(closedReasons, ['grace:host_offline', 'sleep:host_sleeping']);
+  } finally {
+    for (const client of wss.clients) client.terminate();
+    await new Promise<void>((resolve) => wss.close(() => resolve()));
+    server.closeAllConnections?.();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test('AC-M02-6: zombie socket heartbeat timeout tears down silent relay and LAN links without false positives', async () => {
+  // 1. Silent relay server (never replies to RELAY_PING_FRAME) triggers zombie close on both host & mobile.
+  const server = createServer();
+  const wss = new WebSocketServer({ server });
+  let connectionCount = 0;
+  let respondToPings = false;
+  wss.on('connection', (ws) => {
+    connectionCount++;
+    ws.send(
+      JSON.stringify({
+        v: 1,
+        kind: 'registered',
+        payload: { peerId: 'dev-1', hostId: 'host-1', role: 'device', protocolVersion: 1, hostOnline: true },
+      }),
+    );
+    ws.on('message', (raw) => {
+      if (respondToPings && raw.toString('utf8') === RELAY_PING_FRAME) {
+        ws.send(RELAY_PONG_FRAME);
+      }
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const port = (server.address() as AddressInfo).port;
+
+  try {
+    // Mobile client detects missing pong after 2 heartbeat ticks.
+    const mobileClosed: string[] = [];
+    const link = await createRelayTransportLink({
+      relayUrl: `http://127.0.0.1:${port}`,
+      relayToken: 'tok-z',
+      hostId: 'host-1',
+      heartbeatIntervalMs: 40,
+      pongMissLimit: 2,
+      createSocket: createNodeWsAdapter,
+    });
+    link.onClose((_code, reason) => mobileClosed.push(reason));
+    await new Promise((r) => setTimeout(r, 200));
+    assert.equal(mobileClosed[0], 'heartbeat_timeout');
+
+    // Host client detects missing pong, tears down zombie socket, and reconnects.
+    const fixture = await setupPairedHostFixture();
+    const prevConnCount = connectionCount;
+    const hostClient = createHostRelayClient({
+      relayHttpUrl: `http://127.0.0.1:${port}`,
+      relayWsUrl: `ws://127.0.0.1:${port}/v1/ws`,
+      hostToken: 'host-secret-token-never-logged',
+      getIdentity: () => fixture.identitySvc.ensure(),
+      devices: fixture.devices,
+      gateway: fixture.gateway,
+      pingIntervalMs: 40,
+      pongMissLimit: 2,
+      stableResetMs: 10,
+    });
+    hostClient.start();
+    await hostClient.waitOnline(2_000);
+    // 2 missed 40ms ticks (~120ms) + fast first-hop reconnect (~300ms + jitter <= 360ms).
+    await new Promise((r) => setTimeout(r, 650));
+    assert.ok(connectionCount >= prevConnCount + 2, `host must terminate zombie socket and reconnect (got ${connectionCount - prevConnCount})`);
+    hostClient.close();
+  } finally {
+    for (const client of wss.clients) client.terminate();
+    await new Promise<void>((resolve) => wss.close(() => resolve()));
+    server.closeAllConnections?.();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+
+  // 2. LAN server answers LAN_PING_FRAME with LAN_PONG_FRAME, and silent peer triggers lan_heartbeat_timeout only after pong support is confirmed.
+  const fixture = await setupPairedHostFixture();
+  const lanServer = await startHostLanServer({
+    host: '127.0.0.1',
+    port: 0,
+    advertiseMdns: false,
+    getIdentity: () => fixture.identitySvc.ensure(),
+    devices: fixture.devices,
+    gateway: fixture.gateway,
+    onLanPairSubmitted: async () => {},
+  });
+  try {
+    const rawWs = new WebSocket(lanServer.wsUrl);
+    const pongReceived = await new Promise<string>((resolve, reject) => {
+      rawWs.once('open', () => rawWs.send(LAN_PING_FRAME));
+      rawWs.once('message', (data) => resolve(data.toString('utf8')));
+      rawWs.once('error', reject);
+    });
+    assert.equal(pongReceived, LAN_PONG_FRAME);
+    rawWs.close();
+  } finally {
+    await lanServer.close();
+  }
+
+  // Legacy LAN server that ignores LAN_PING_FRAME must NOT be closed as zombie.
+  const legacyServer = createServer();
+  const legacyWss = new WebSocketServer({ server: legacyServer });
+  let replyOnce = false;
+  legacyWss.on('connection', (ws) => {
+    ws.on('message', (raw) => {
+      if (replyOnce && raw.toString('utf8') === LAN_PING_FRAME) {
+        replyOnce = false;
+        ws.send(LAN_PONG_FRAME);
+      }
+    });
+  });
+  await new Promise<void>((resolve) => legacyServer.listen(0, '127.0.0.1', resolve));
+  const legacyPort = (legacyServer.address() as AddressInfo).port;
+  try {
+    let legacyClosed = false;
+    const legacyLink = await createLanTransportLink({
+      lanHint: `127.0.0.1:${legacyPort}`,
+      heartbeatIntervalMs: 30,
+      pongMissLimit: 2,
+      createSocket: createNodeWsAdapter,
+    });
+    legacyLink.onClose(() => {
+      legacyClosed = true;
+    });
+    await new Promise((r) => setTimeout(r, 150));
+    assert.equal(legacyClosed, false, 'legacy LAN host without pong support must never be disconnected');
+    legacyLink.close();
+
+    // Modern LAN host that answered pong once and then goes black MUST time out.
+    replyOnce = true;
+    const blackholedReasons: string[] = [];
+    const modernLink = await createLanTransportLink({
+      lanHint: `127.0.0.1:${legacyPort}`,
+      heartbeatIntervalMs: 30,
+      pongMissLimit: 2,
+      createSocket: createNodeWsAdapter,
+    });
+    modernLink.onClose((_code, reason) => blackholedReasons.push(reason));
+    await new Promise((r) => setTimeout(r, 200));
+    assert.equal(blackholedReasons[0], 'lan_heartbeat_timeout');
+  } finally {
+    for (const client of legacyWss.clients) client.terminate();
+    await new Promise<void>((resolve) => legacyWss.close(() => resolve()));
+    legacyServer.closeAllConnections?.();
+    await new Promise<void>((resolve) => legacyServer.close(() => resolve()));
+  }
+});
+
+test('AC-M02-7: host relay client emits redacted structured logs and retries failed admit-batch syncs', async () => {
+  const prevLogger = getGlobalDiagnosticsLogger();
+  const diagLogger = new DiagnosticsLogger({ level: 'debug' });
+  setGlobalDiagnosticsLogger(diagLogger);
+
+  let admitAttempts = 0;
+  const server = createServer((req, res) => {
+    if (req.method === 'POST' && req.url === '/v1/peers/admit-batch') {
+      admitAttempts++;
+      if (admitAttempts === 1) {
+        res.writeHead(500, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: { code: 'INTERNAL_ERROR' } }));
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ admitted: 1, updated: 1 }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  const wss = new WebSocketServer({ server });
+  wss.on('connection', (ws) => {
+    ws.send(JSON.stringify({ v: 1, kind: 'registered', payload: { peerId: 'host', hostOnline: true } }));
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const port = (server.address() as AddressInfo).port;
+
+  const secretToken = 'th_h1.super_secret_token_do_not_leak';
+  const fixture = await setupPairedHostFixture();
+  const hostClient = createHostRelayClient({
+    relayHttpUrl: `http://127.0.0.1:${port}`,
+    relayWsUrl: `ws://127.0.0.1:${port}/v1/ws`,
+    hostToken: secretToken,
+    getIdentity: () => fixture.identitySvc.ensure(),
+    devices: fixture.devices,
+    gateway: fixture.gateway,
+    admitRetryBaseMs: 40,
+    pingIntervalMs: 0,
+  });
+
+  try {
+    hostClient.start();
+    await hostClient.waitOnline(2_000);
+    // Wait for initial 500 + automatic retry 200.
+    await new Promise((r) => setTimeout(r, 150));
+    assert.equal(admitAttempts, 2, 'admit-batch must automatically retry after transient 500');
+
+    hostClient.close();
+    const records = diagLogger.tail({ scope: 'remote:relay', limit: 50 }).records;
+    assert.ok(records.length >= 3, 'expected structured remote:relay log entries');
+    assert.ok(records.some((r) => r.msg.includes('Relay WebSocket connected')));
+    assert.ok(records.some((r) => r.msg.includes('Failed to sync active relay peers batch')));
+    assert.ok(records.some((r) => r.msg.includes('Relay WebSocket closed')));
+
+    const serialized = JSON.stringify(records);
+    assert.equal(serialized.includes(secretToken), false, 'hostToken must never appear in logs');
+  } finally {
+    setGlobalDiagnosticsLogger(prevLogger);
+    for (const client of wss.clients) client.terminate();
+    await new Promise<void>((resolve) => wss.close(() => resolve()));
+    server.closeAllConnections?.();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});

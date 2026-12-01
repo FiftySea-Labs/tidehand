@@ -1,0 +1,230 @@
+name: Desktop Release
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      draft:
+        description: Publish as draft release
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  validate-release:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+      channel: ${{ steps.meta.outputs.channel }}
+      is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
+      mac_manifest: ${{ steps.meta.outputs.mac_manifest }}
+      win_manifest: ${{ steps.meta.outputs.win_manifest }}
+      linux_x64_manifest: ${{ steps.meta.outputs.linux_x64_manifest }}
+      linux_arm64_manifest: ${{ steps.meta.outputs.linux_arm64_manifest }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Validate release tag, package.json version & channel
+        id: meta
+        env:
+          RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+        run: |
+          node scripts/verify-update-artifacts.mjs \
+            --check-tag "$RELEASE_TAG" \
+            --package-json package.json \
+            --github-output "$GITHUB_OUTPUT"
+
+  build-macos:
+    needs: [validate-release]
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [arm64, x64]
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run typecheck && pnpm run check:theme && pnpm run check:assets && pnpm test
+      - name: Build & sign macOS (${{ matrix.arch }})
+        env:
+          CSC_LINK: ${{ secrets.MAC_CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.MAC_CSC_KEY_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          TIDEHAND_REQUIRE_SIGNED: ${{ secrets.MAC_CSC_LINK != '' && '1' || '0' }}
+        run: |
+          pnpm run build:desktop
+          npx electron-builder --config electron-builder.config.cjs --mac --${{ matrix.arch }} --publish never
+      - name: Notarize & staple macOS DMG (${{ matrix.arch }})
+        if: ${{ secrets.MAC_CSC_LINK != '' && secrets.APPLE_API_KEY != '' }}
+        env:
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+        run: node scripts/notarize-mac-dmg.mjs --dist-dir dist
+      - name: Verify macOS code signature & notarization (Gate F)
+        if: ${{ secrets.MAC_CSC_LINK != '' }}
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          if [ -n "${{ secrets.APPLE_API_KEY }}" ]; then
+            node scripts/verify-mac-release.mjs --dist-dir dist --require-signed --require-notarized
+          else
+            node scripts/verify-mac-release.mjs --dist-dir dist --require-signed
+          fi
+      - name: Verify macOS update artifacts (Gate F)
+        env:
+          RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+        run: |
+          node scripts/verify-update-artifacts.mjs macos dist \
+            --channel "${{ needs.validate-release.outputs.channel }}" \
+            --expected-version "${{ needs.validate-release.outputs.version }}" \
+            ${RELEASE_TAG:+--expected-tag "$RELEASE_TAG"}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-macos-${{ matrix.arch }}
+          if-no-files-found: error
+          path: |
+            dist/*.zip
+            dist/*.zip.blockmap
+            dist/*.dmg
+            dist/${{ needs.validate-release.outputs.mac_manifest }}
+
+  build-windows:
+    needs: [validate-release]
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run typecheck && pnpm run check:theme && pnpm run check:assets
+      - name: Build Windows NSIS (x64)
+        env:
+          CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
+        run: |
+          pnpm run build:desktop
+          npx electron-builder --config electron-builder.config.cjs --win --x64 --publish never
+      - name: Verify Windows update artifacts (Gate F)
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+        run: |
+          node scripts/verify-update-artifacts.mjs windows dist \
+            --channel "${{ needs.validate-release.outputs.channel }}" \
+            --expected-version "${{ needs.validate-release.outputs.version }}" \
+            ${RELEASE_TAG:+--expected-tag "$RELEASE_TAG"}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-windows-x64
+          if-no-files-found: error
+          path: |
+            dist/*.exe
+            dist/*.exe.blockmap
+            dist/${{ needs.validate-release.outputs.win_manifest }}
+
+  build-linux:
+    needs: [validate-release]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: ubuntu-latest
+            verifyTarget: linux
+            manifestOutput: linux_x64_manifest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            verifyTarget: linux-arm64
+            manifestOutput: linux_arm64_manifest
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run typecheck && pnpm run check:theme && pnpm run check:assets
+      - name: Build Linux AppImage (${{ matrix.arch }})
+        run: |
+          pnpm run build:desktop
+          npx electron-builder --config electron-builder.config.cjs --linux --${{ matrix.arch }} --publish never
+      - name: Verify Linux update artifacts (Gate F)
+        env:
+          RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+        run: |
+          node scripts/verify-update-artifacts.mjs ${{ matrix.verifyTarget }} dist \
+            --channel "${{ needs.validate-release.outputs.channel }}" \
+            --expected-version "${{ needs.validate-release.outputs.version }}" \
+            ${RELEASE_TAG:+--expected-tag "$RELEASE_TAG"}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-linux-${{ matrix.arch }}
+          if-no-files-found: error
+          path: |
+            dist/*.AppImage
+            dist/${{ needs.validate-release.outputs[matrix.manifestOutput] }}
+
+  publish-release:
+    needs: [validate-release, build-macos, build-windows, build-linux]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-artifacts
+      - name: Merge dual-arch macOS manifest & verify release assets
+        env:
+          MAC_MANIFEST: ${{ needs.validate-release.outputs.mac_manifest }}
+          RELEASE_VERSION: ${{ needs.validate-release.outputs.version }}
+          RELEASE_CHANNEL: ${{ needs.validate-release.outputs.channel }}
+          RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+        run: |
+          mkdir -p publish-dir
+          node scripts/merge-mac-update-manifests.mjs \
+            "release-artifacts/desktop-macos-arm64/${MAC_MANIFEST}" \
+            "release-artifacts/desktop-macos-x64/${MAC_MANIFEST}" \
+            --expected-version "${RELEASE_VERSION}" \
+            --require-dual-arch \
+            --out "publish-dir/${MAC_MANIFEST}"
+          cp release-artifacts/desktop-macos-arm64/*.{zip,blockmap,dmg} publish-dir/
+          cp release-artifacts/desktop-macos-x64/*.{zip,blockmap,dmg} publish-dir/
+          cp release-artifacts/desktop-windows-x64/* publish-dir/
+          cp release-artifacts/desktop-linux-x64/* publish-dir/
+          cp release-artifacts/desktop-linux-arm64/* publish-dir/
+          node scripts/verify-update-artifacts.mjs \
+            --verify-publish-dir publish-dir \
+            --channel "${RELEASE_CHANNEL}" \
+            --expected-version "${RELEASE_VERSION}" \
+            ${RELEASE_TAG:+--expected-tag "$RELEASE_TAG"}
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          draft: ${{ inputs.draft || false }}
+          prerelease: ${{ needs.validate-release.outputs.is_prerelease == 'true' }}
+          make_latest: ${{ needs.validate-release.outputs.is_prerelease == 'true' && 'false' || 'true' }}
+          files: publish-dir/*

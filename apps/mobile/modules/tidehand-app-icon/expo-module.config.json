@@ -1,0 +1,9 @@
+{
+  "platforms": ["apple", "android"],
+  "apple": {
+    "modules": ["TideHandAppIconModule"]
+  },
+  "android": {
+    "modules": ["com.fiftysea.tidehand.mobile.appicon.TideHandAppIconModule"]
+  }
+}

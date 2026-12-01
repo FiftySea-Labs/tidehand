@@ -1,0 +1,497 @@
+import { createHash } from 'node:crypto';
+import { HostError, type Execution, type ExecutionResult, type Item, type PreparedRun, type PromptMessage, type Store, type SwitchOffer } from '../../shared/host';
+import { routeStrategy } from '../../shared/model-routing';
+import { refreshRoutingQuota } from './account-quota';
+import type { OAuthService } from './oauth';
+import { clearCandidateFailure, recordCandidateFailure, reserveRoutePick, reserve } from './strategy';
+import { roleRoute } from './role-routing';
+import { modelRoutes, providerDataDomain } from './provider-pools';
+import { candidateIdentity, candidateSummary, destination, modelSupportsTools, parseSelection, readQuota, resolve, writeQuota, TABLE, type Candidate } from './routes';
+import { credentialsFor, defaultSelection, readCrossProviderHandoffPolicy } from './settings';
+import { computeSwitchOffer } from './switch-offer';
+import { applyNoUiToolsFallback } from '../domains/rich-output-prompt';
+import { hasNativeRuntimeWebSearch } from './web-search-native';
+import { failureCode, RunError, type Connection, type Kind, type OwnedSession, type Runtime, type Secrets } from './types';
+
+const DEFAULT_BOUNDED_HANDOFF_CHARS = 32_000;
+const MIN_BOUNDED_HANDOFF_CHARS = 4_000;
+const MAX_DYNAMIC_HANDOFF_TOKENS = 100_000;
+const MAX_DYNAMIC_HANDOFF_CHARS = 250_000;
+const CHARS_PER_TOKEN_ESTIMATE = 4;
+const MAX_SESSION_HANDOFF_BUCKETS = 200;
+const HANDOFF_SECRET_RE = /\b(?:sk-[a-zA-Z0-9_-]{16,}|gh[pousr]_[a-zA-Z0-9]{20,}|xox[baprs]-[a-zA-Z0-9-]{10,}|AIza[0-9A-Za-z_-]{20,}|Bearer\s+[a-zA-Z0-9._-]{16,})\b/g;
+
+/**
+ * Computes bounded history handoff character budget from the target model's
+ * actual context window (30% share, capped at 100k estimated tokens / 250k chars,
+ * reserving room for the incoming turn). Falls back to 32k chars when unknown.
+ */
+export function computeHandoffCharBudget(
+  contextWindow: number | undefined,
+  nextInputChars = 0,
+): number {
+  const safeInput = Math.max(0, Math.floor(nextInputChars));
+  if (typeof contextWindow !== 'number' || !Number.isFinite(contextWindow) || contextWindow <= 0) {
+    return Math.max(MIN_BOUNDED_HANDOFF_CHARS, DEFAULT_BOUNDED_HANDOFF_CHARS - Math.min(safeInput, DEFAULT_BOUNDED_HANDOFF_CHARS - MIN_BOUNDED_HANDOFF_CHARS));
+  }
+  const shareTokens = Math.min(MAX_DYNAMIC_HANDOFF_TOKENS, Math.floor(contextWindow * 0.30));
+  const rawBudget = Math.min(MAX_DYNAMIC_HANDOFF_CHARS, shareTokens * CHARS_PER_TOKEN_ESTIMATE);
+  return Math.max(MIN_BOUNDED_HANDOFF_CHARS, rawBudget - safeInput);
+}
+
+// Ephemeral in-memory session-scoped model handoff approvals (cleared on host restart).
+const sessionHandoffApprovals = new Map<string, Set<string>>();
+
+export function rememberSessionHandoffApproval(sessionId: string, destinationId: string): void {
+  let bucket = sessionHandoffApprovals.get(sessionId);
+  if (!bucket) {
+    if (sessionHandoffApprovals.size >= MAX_SESSION_HANDOFF_BUCKETS) {
+      const oldest = sessionHandoffApprovals.keys().next().value;
+      if (oldest) sessionHandoffApprovals.delete(oldest);
+    }
+    bucket = new Set<string>();
+    sessionHandoffApprovals.set(sessionId, bucket);
+  }
+  bucket.add(destinationId);
+}
+
+export function clearSessionHandoffApprovals(sessionId: string): void {
+  sessionHandoffApprovals.delete(sessionId);
+}
+
+function redactHandoffText(raw: string): string {
+  return raw.replace(HANDOFF_SECRET_RE, '[REDACTED]');
+}
+
+function digest(value: unknown): string {
+  return createHash('sha256').update(JSON.stringify(value)).digest('hex');
+}
+export async function dispatch(
+  store: Store,
+  secrets: Secrets,
+  runtimes: Record<Kind, Runtime>,
+  execution: Execution,
+  oauth?: OAuthService,
+  onSteerReady?: (handler: ((message: PromptMessage) => Promise<boolean>) | undefined) => void,
+): Promise<ExecutionResult> {
+  const { run, prepared } = execution;
+  const configured = run.request.modelOverride ?? prepared.selection ?? defaultSelection(store, run.request.executor.kind);
+  if (!configured) throw new HostError('MODEL_SELECTION_REQUIRED');
+  const baseSelection = parseSelection(configured);
+  const hostedRole = roleRoute(store, baseSelection, execution);
+  const selection = hostedRole ? { kind: 'modelRoute' as const, routeId: hostedRole.id } : baseSelection;
+  const isOwned = run.request.executor.kind === 'bot'
+    && prepared.sessionMode !== 'new_ephemeral' && !!prepared.sessionRef;
+  const sessionId = isOwned ? digest([run.request.executor.id, prepared.sessionRef]) : undefined;
+  const previous = sessionId ? store.get<OwnedSession>(TABLE.session, sessionId) : undefined;
+  const preferred = prepared.sessionMode === 'resume_owned' && prepared.contextFingerprint
+    && prepared.contextFingerprint === previous?.fingerprint ? previous : undefined;
+  const handoffPolicy = readCrossProviderHandoffPolicy(store);
+  const nonOwnerOrigin =
+    typeof run.request.origin?.principalId === 'string' &&
+    run.request.origin.principalId.trim().length > 0 &&
+    run.request.origin.principalId.trim() !== 'owner';
+  const isGroupChannel =
+    run.request.origin?.kind === 'channel' && run.request.origin?.chatType === 'group';
+  const explicitSwitch = Boolean(
+    !nonOwnerOrigin &&
+    !isGroupChannel &&
+    run.request.trigger !== 'memory_review' &&
+    (run.request.modelOverride !== undefined ||
+      run.request.origin?.switchOnce === true ||
+      prepared.metadata?.explicitModelSwitch === true),
+  );
+  const approved = new Set<string>(sessionId ? [...(sessionHandoffApprovals.get(sessionId) ?? [])] : []);
+  function handoffMessages(): PromptMessage[] {
+    const latestInput = prepared.messages.findLast(item => item.role === 'user');
+    const system: PromptMessage[] = run.request.executor.kind === 'flow'
+      ? prepared.messages.filter(item => item.role === 'system')
+      : [{ role: 'system', content: typeof prepared.metadata?.handoffSystem === 'string'
+        ? prepared.metadata.handoffSystem : 'Work with the current user input.' }];
+    return latestInput ? [...system, latestInput] : system;
+  }
+  function boundedHandoffMessages(targetContextWindow?: number): PromptMessage[] {
+    if (handoffPolicy === 'strict_always_ask' || run.request.executor.kind === 'flow') {
+      return handoffMessages();
+    }
+    const base = handoffMessages();
+    const system = base.filter(item => item.role === 'system');
+    const latestInput = base.findLast(item => item.role === 'user');
+    const prior = prepared.messages
+      .filter(item => item.role !== 'system')
+      .slice(0, -1);
+    if (!prior.length) return base;
+    let remaining = computeHandoffCharBudget(targetContextWindow, latestInput?.content.length ?? 0);
+    const kept: PromptMessage[] = [];
+    for (let i = prior.length - 1; i >= 0; i -= 1) {
+      const msg = prior[i]!;
+      const safeContent = redactHandoffText(msg.content);
+      if (safeContent.length > remaining && kept.length > 0) break;
+      const clipped = safeContent.length > remaining ? safeContent.slice(-remaining) : safeContent;
+      kept.unshift({ role: msg.role, content: clipped });
+      remaining -= clipped.length;
+      if (remaining <= 256) break;
+    }
+    return latestInput ? [...system, ...kept, latestInput] : [...system, ...kept];
+  }
+  function sequenceOf(id: unknown): number | undefined {
+    if (!isOwned || typeof id !== 'string') return;
+    const message = store.get('messages', id);
+    return message?.sessionId === prepared.sessionRef && typeof message?.seq === 'number' ? message.seq : undefined;
+  }
+  function historySince(floor: number | undefined): PromptMessage[] {
+    const history = prepared.metadata?.historyIds;
+    if (floor === undefined || !Array.isArray(history)) return handoffMessages();
+    const prior = prepared.messages.filter(item => item.role !== 'system').slice(0, -1);
+    if (prior.length !== history.length) return handoffMessages();
+    const current = handoffMessages();
+    const recent = prior.filter((_, index) => (sequenceOf(history[index]) ?? -1) >= floor);
+    return [...current.filter(item => item.role === 'system'), ...recent, ...current.filter(item => item.role === 'user')];
+  }
+  const needsTools = (prepared as PreparedRun & { requiresTools?: boolean }).requiresTools === true;
+  const history = prepared.metadata?.historyIds;
+  const allowFreshRoute = !previous && run.request.trigger !== 'memory_review'
+    && !(Array.isArray(history) && history.length)
+    && !prepared.messages.slice(0, -1).some(message => message.role !== 'system');
+  const options = {
+    previous,
+    preferPrevious: !!preferred,
+    stickyPrevious: !!previous && !explicitSwitch,
+    handoffPolicy,
+    explicitSwitch,
+    tools: needsTools,
+    allowFreshRoute,
+    reservations: true,
+    images: prepared.metadata?.hasImages === true,
+    draft: hostedRole,
+  };
+  const preflight = resolve(store, selection, options);
+  const now = Date.now();
+  const stale = new Map(preflight.candidates.flatMap(({ connection, model }) => {
+    // Never spawn `agy -p /usage` on the dispatch hot path; routing uses cached Antigravity snapshots.
+    if (!connection || connection.kind === 'antigravity' || !model?.verified || !connection.enabled || connection.authStatus !== 'passed'
+      || !runtimes[connection.kind].quota) return [];
+    const quota = readQuota(store, connection, now);
+    const refresh = !quota || now - quota.observedAt >= 4 * 60_000 || quota.windows.some(window =>
+      window.resetsAt && quota.observedAt < window.resetsAt && window.resetsAt <= now);
+    return refresh ? [[connection.id, connection] as const] : [];
+  }));
+  if (stale.size) await refreshRoutingQuota(store, [...stale.values()], connection => runtimes[connection.kind], execution.signal);
+  const snapshot = stale.size ? resolve(store, selection, options) : preflight;
+  const permitted = new Set(snapshot.candidates.map(candidateIdentity));
+  const initial = snapshot.candidates.find(candidate => candidate.key === snapshot.picked);
+  const initialDestination = initial?.status === 'eligible' && initial.connection ? destination(initial.connection) : undefined;
+  const rejectedConnections = new Set<string>();
+  let lastConnection: Connection | undefined;
+  let lastFailedCandidate: Candidate | undefined;
+  const attempted = new Set<string>();
+  let terminalCode: string | undefined;
+  let switchOffer: SwitchOffer | undefined;
+  let reservedDestination: string | undefined;
+  let retry: typeof snapshot | undefined;
+  const retried = new Set<string>();
+
+  function latest(candidate: NonNullable<typeof initial>, allocation: typeof snapshot) {
+    if (hostedRole && store.get(TABLE.settings, 'role-defaults')?.version !== hostedRole.version) {
+      throw new HostError('MODEL_VERSION_CONFLICT');
+    }
+    const current = resolve(store, selection, { ...options, approved, initialDestination, reservedDestination });
+    if (allocation.accountPick && !modelRoutes(store).some(pool => pool.id === allocation.accountPick?.id
+      && pool.version === allocation.accountPick.version)) throw new HostError('MODEL_VERSION_CONFLICT');
+    if (current.route?.version !== snapshot.route?.version || current.effective?.id !== snapshot.effective?.id
+      || current.effective?.version !== snapshot.effective?.version) throw new HostError('MODEL_VERSION_CONFLICT');
+    const fresh = current.candidates.find(item => candidateIdentity(item) === candidateIdentity(candidate));
+    if (!fresh?.connection) {
+      throw new HostError('MODEL_VERSION_CONFLICT');
+    }
+    return fresh;
+  }
+
+  while (!execution.signal.aborted) {
+    const isRetry = !!retry;
+    const next = retry ?? (attempted.size ? resolve(store, selection, {
+      ...options, approved, initialDestination, permitted, excluded: attempted, rejectedConnections,
+      preferredKind: lastConnection?.kind, preferredAccount: lastConnection?.id,
+    }) : snapshot);
+    retry = undefined;
+    const candidate = next.candidates.find(item => item.key === next.picked);
+    if (!candidate?.connection || !candidate.model) break;
+    const { connection, model } = candidate;
+    const allowWebSearch = execution.prepared.metadata?.allowWebSearch === true;
+    const webSearchConfig = store.get<Item & { provider?: string }>('web_search_settings', 'default');
+    const customSearchProvider = typeof webSearchConfig?.provider === 'string' && webSearchConfig.provider !== 'auto';
+    const rawTools = modelSupportsTools(connection, model) && runtimes[connection.kind].tools ? prepared.tools ?? [] : [];
+    // Hide TideHand's duplicate `web_search` function tool when the selected runtime
+    // provides native first-party web search and no custom BYO search provider is configured.
+    const tools = allowWebSearch && hasNativeRuntimeWebSearch(connection.kind) && !customSearchProvider
+      ? rawTools.filter(tool => tool.name !== 'web_search')
+      : rawTools;
+    const identity = destination(connection);
+    attempted.add(candidate.key);
+    const fromConnection = lastConnection?.id ?? previous?.connectionId;
+    lastConnection = connection;
+    if (!snapshot.autoFallback && attempted.size > 1) break;
+    if (!snapshot.autoFallback && selection.kind !== 'direct' && candidate.status === 'needs_handoff'
+        && !previous && candidate.connectionId !== snapshot.effective?.candidates.find(item => item.enabled)?.connectionId) break;
+
+    const fresh = latest(candidate, next);
+    if (fresh.status === 'ineligible') throw new HostError(fresh.reason ?? 'MODEL_CANDIDATE_UNAVAILABLE');
+    const fromConnRecord = fromConnection ? store.get<Connection>(TABLE.connection, fromConnection) : undefined;
+    const sameProviderFallback = Boolean(
+      handoffPolicy !== 'strict_always_ask' &&
+      fromConnRecord &&
+      providerDataDomain(fromConnRecord) === providerDataDomain(connection),
+    );
+    const routeTrustedFallback = Boolean(
+      handoffPolicy === 'trust_configured_routes' &&
+      selection.kind !== 'direct' &&
+      snapshot.route &&
+      !snapshot.route.automatic,
+    );
+    const switchingAfterAttempt =
+      attempted.size > 1 &&
+      fromConnection !== connection.id &&
+      !approved.has(identity) &&
+      !sameProviderFallback &&
+      !routeTrustedFallback;
+    if (fresh.status === 'needs_handoff' || switchingAfterAttempt) {
+      if (run.request.trigger === 'memory_review') throw new HostError('MODEL_HANDOFF_REVIEW_SCOPE_UNAVAILABLE');
+      const messages = handoffMessages();
+      const canRememberHandoff = Boolean(sessionId && !nonOwnerOrigin && !isGroupChannel);
+      const handoff = await execution.ask('approval', {
+        type: 'model_handoff',
+        riskLevel: 'low',
+        from: fromConnection,
+        destination: { connectionId: connection.id, name: connection.name, identityEpoch: connection.identityEpoch,
+          modelId: model.modelId },
+        ...(canRememberHandoff ? { sessionApprovalEligible: true, sessionScopeLabel: connection.name } : {}),
+        data: {
+          categories: [
+            run.request.executor.kind === 'flow' ? 'flow_definition' : 'bot_identity',
+            'current_input',
+            ...(tools.length ? ['tool_descriptions'] : []),
+          ],
+          messages: messages.length,
+          digest: digest([messages, tools]),
+        },
+      });
+      if (handoff.decision !== 'allow' && handoff.approved !== true) throw new HostError('MODEL_HANDOFF_DENIED');
+      approved.add(identity);
+      if (canRememberHandoff && handoff.rememberForSession === true && sessionId) {
+        rememberSessionHandoffApproval(sessionId, identity);
+      }
+    }
+    if (execution.signal.aborted) throw new HostError('EXECUTION_CANCELLED');
+    if (latest(candidate, next).status !== 'eligible') throw new HostError('MODEL_CANDIDATE_UNAVAILABLE');
+    const wantOwned = !!preferred?.handle && preferred.connectionId === connection.id && preferred.identityEpoch === connection.identityEpoch
+      && preferred.modelId === model.modelId;
+    const previousIdentity = previous ? `${previous.connectionId}:${previous.identityEpoch}` : undefined;
+    const switchedDestination = Boolean(previousIdentity && previousIdentity !== identity);
+    const changedDestination = approved.has(identity) || switchedDestination;
+    const preserveBoundedHistory = switchedDestination && (explicitSwitch || sameProviderFallback);
+    const configuredFirst = snapshot.effective?.candidates.find(item => item.enabled)?.connectionId;
+    const restrictedInitial = allowFreshRoute && !!configuredFirst && candidate.connectionId !== configuredFirst;
+    const restrictHistory = (changedDestination && !preserveBoundedHistory) || restrictedInitial || previous?.restrictHistory === true;
+    const historyFloor = (changedDestination && !preserveBoundedHistory) || restrictedInitial
+      ? sequenceOf(prepared.metadata?.userMessageId)
+      : previous?.historyFloor;
+    const baseMessages = preserveBoundedHistory
+      ? boundedHandoffMessages(model.contextWindow)
+      : changedDestination || restrictedInitial
+        ? handoffMessages()
+        : restrictHistory
+          ? historySince(historyFloor)
+          : prepared.messages;
+    const messages = applyNoUiToolsFallback(baseMessages, prepared.tools, tools);
+    // Resolve reasoning effort in strict priority:
+    // task selection -> candidate override -> route effort -> persisted session effort (cold resume cache stability) -> model default.
+    const persistedEffort = wantOwned ? preferred?.effort : undefined;
+    const effortChain = [selection.effort, candidate.effort, snapshot.effective?.effort, persistedEffort, model.overrides?.defaultEffort]
+      .filter((tier): tier is string => typeof tier === 'string' && tier.length > 0);
+    const effort = effortChain.find(tier => model.efforts.includes(tier));
+    const fastTier = selection.fast ? model.fastTier : undefined;
+    const routing = snapshot.route && snapshot.effective ? {
+      id: snapshot.route.id, version: snapshot.route.version,
+      effectiveId: snapshot.effective.id, effectiveVersion: snapshot.effective.version,
+    } : undefined;
+    const attemptId = execution.attempt({
+      connectionId: connection.id, connectionName: connection.name, connectionVersion: connection.version,
+      identityEpoch: connection.identityEpoch, modelId: model.modelId, harness: connection.kind, effort, fast: fastTier ? true : undefined,
+      routingReason: next.ranking, routeName: snapshot.route?.name, effectiveRoute: snapshot.effective?.name,
+      routeId: snapshot.route?.id, routeVersion: snapshot.route?.version, selection,
+      decision: isRetry ? 'retry' : attempted.size > 1 ? 'fallback' : 'initial', fromConnection, fallbackReason: terminalCode,
+      accountPoolId: next.accountPick?.id,
+      exposedToolCount: tools.length,
+      unavailableToolCount: (prepared.tools?.length ?? 0) - tools.length,
+      candidates: snapshot.candidates.map(candidateSummary),
+      context: { messages: messages.length, digest: digest(messages), handoff: changedDestination, restricted: restrictedInitial },
+    });
+    const strategy = routeStrategy(next.effective?.strategy);
+    const outerPick = !hostedRole && strategy && next.cursorId && next.outerPicked && next.ranking !== 'continuity'
+      ? reserveRoutePick(store, next.cursorId, strategy, next.outerPicked, next.participants) : undefined;
+    const account = next.accountPick;
+    const innerPick = account ? reserveRoutePick(store, account.cursor, account.strategy, account.picked, account.participants) : undefined;
+    const release = reserve(store, identity);
+    reservedDestination = identity;
+    const activeCandidateKey = candidate.key;
+    let sent = false;
+    let accepted = false;
+    function accept(evidence?: Record<string, unknown>) {
+      if (!sent) throw new HostError('MODEL_PROTOCOL_ERROR');
+      if (accepted) return;
+      execution.phase(attemptId, 'accepted', evidence);
+      accepted = true;
+      clearCandidateFailure(store, activeCandidateKey);
+      outerPick?.accept();
+      innerPick?.accept();
+    }
+    let effect = false;
+    let output = false;
+    try {
+      const response = await runtimes[connection.kind].run({
+        connection, modelId: model.modelId, effort, fastTier,
+        allowWebSearch,
+        contextWindow: model.contextWindow, maxOutput: model.maxOutput, endpoint: model.endpoint, protocol: model.protocol,
+        onQuota: quota => writeQuota(store, connection, quota),
+        credentials: await credentialsFor(secrets, connection, oauth),
+        messages, tools, handle: wantOwned ? preferred.handle : undefined,
+        sessionMode: wantOwned ? 'resume_owned' : isOwned ? 'new_owned' : 'new_ephemeral',
+        signal: execution.signal,
+        sent() {
+          if (execution.signal.aborted) throw new HostError('EXECUTION_CANCELLED');
+          if (latest(candidate, next).status !== 'eligible') throw new HostError('MODEL_CANDIDATE_UNAVAILABLE');
+          if (!sent) execution.phase(attemptId, 'send_intent');
+          sent = true;
+        },
+        accepted: accept,
+        delta(text) {
+          if (!text) return;
+          accept();
+          output = true;
+          execution.delta(text);
+        },
+        reasoningDelta(text) {
+          if (!text) return;
+          accept();
+          execution.reasoningDelta?.(text);
+        },
+        recordUiBlock(block) {
+          accept();
+          output = true;
+          execution.recordUiBlock?.(block);
+        },
+        stageGeneratedImage: execution.stageGeneratedImage,
+        onSteerReady,
+        callTool(callId, name, input) {
+          if (!sent || execution.signal.aborted || !tools.some(tool => tool.name === name)) {
+            throw new HostError('MODEL_TOOL_DENIED');
+          }
+          const destinationNow = store.get<Connection>(TABLE.connection, connection.id);
+          if (!destinationNow?.enabled || destinationNow.identityEpoch !== connection.identityEpoch) {
+            throw new HostError('MODEL_TOOL_DENIED');
+          }
+          effect = true;
+          return execution.callTool(attemptId, callId, name, input);
+        },
+        ask(details) {
+          // Unattended scheduled runs auto-dismiss interactive model questions instead of hanging 24h.
+          if (run.request.trigger === 'schedule') {
+            return Promise.resolve({
+              decision: 'deny',
+              unattended: true,
+              answer: 'Unattended scheduled run cannot pause for interactive user input; proceed with safe defaults or report what needs human attention.',
+            });
+          }
+          return execution.ask('input', details);
+        },
+      });
+      if (!sent || !accepted) throw new HostError('MODEL_PROTOCOL_ERROR');
+      execution.phase(attemptId, 'terminal', { accepted, output, effect });
+      if (sessionId && run.request.origin?.switchOnce !== true) {
+        store.put<OwnedSession>(TABLE.session, { id: sessionId, connectionId: connection.id,
+          identityEpoch: connection.identityEpoch, modelId: model.modelId,
+          fingerprint: prepared.contextFingerprint ?? '', handle: response.handle ?? '',
+          ...(effort ? { effort } : {}),
+          restrictHistory, historyFloor, routing });
+      }
+      const data: Record<string, unknown> = {};
+      if (response.usage) data.usage = response.usage;
+      if (response.usageMeta) data.usageMeta = response.usageMeta;
+      return { text: response.text, data: Object.keys(data).length ? data : undefined };
+    } catch (error) {
+      const code = failureCode(error);
+      const outcome = error instanceof RunError ? error.outcome : undefined;
+      if (outcome === 'cancelled' || (!sent && execution.signal.aborted)) {
+        execution.phase(attemptId, 'terminal', { cancelled: true, accepted, output, effect });
+        throw new HostError('EXECUTION_CANCELLED');
+      }
+      if (!sent || (outcome === 'unexecuted' && !accepted && !output && !effect)) {
+        execution.phase(attemptId, 'rejected_unexecuted', { code, sent });
+        lastFailedCandidate = candidate;
+        if (snapshot.autoFallback) {
+          recordCandidateFailure(store, candidate.key);
+        }
+        if (sent && error instanceof RunError && !error.retryable) {
+          if (!snapshot.autoFallback && selection.kind !== 'direct') {
+            switchOffer = computeSwitchOffer(store, {
+              selection, snapshot, failedCandidate: candidate, failedConnection: connection,
+              failureCode: code, previous, needsTools, hasImages: prepared.metadata?.hasImages === true,
+            });
+          }
+          throw new HostError(code, switchOffer ? { switchOffer } : undefined);
+        }
+        terminalCode = code;
+        if (code === 'MODEL_UPSTREAM_TEMPORARY' && outcome === 'unexecuted' && !retried.has(candidate.key)) {
+          retried.add(candidate.key);
+          retry = next;
+          continue;
+        }
+        if (code.startsWith('MODEL_RUNTIME_') || ['MODEL_AUTH_FAILED', 'MODEL_AUTH_REQUIRED', 'MODEL_ACCOUNT_CHANGED', 'MODEL_RATE_LIMITED',
+          'MODEL_RUNTIME_MISSING', 'MODEL_PAYMENT_REQUIRED', 'MODEL_CONNECTION_DISABLED'].includes(code)) {
+          rejectedConnections.add(connection.id);
+        }
+        continue;
+      }
+      if (outcome === 'failed') {
+        execution.phase(attemptId, 'terminal', { code, accepted, output, effect });
+        throw new HostError(code);
+      }
+      const extraDetails = error instanceof HostError && error.details
+        ? {
+            ...(typeof error.details.timeoutKind === 'string' ? { timeoutKind: error.details.timeoutKind } : {}),
+            ...(typeof error.details.timeoutMs === 'number' ? { timeoutMs: error.details.timeoutMs } : {}),
+            ...(typeof error.details.actualBytes === 'number' ? { actualBytes: error.details.actualBytes } : {}),
+            ...(typeof error.details.maxBytes === 'number' ? { maxBytes: error.details.maxBytes } : {}),
+          }
+        : {};
+      execution.phase(attemptId, 'unknown', { code, accepted, output, effect, ...extraDetails });
+      throw new HostError('EXECUTION_UNKNOWN', { code, ...extraDetails });
+    } finally {
+      reservedDestination = undefined;
+      release();
+      outerPick?.release();
+      innerPick?.release();
+    }
+  }
+  if (execution.signal.aborted) throw new HostError('EXECUTION_CANCELLED');
+  const retryAt = Math.min(...snapshot.candidates.flatMap(candidate => candidate.retryAt ? [candidate.retryAt] : []));
+  const finalCode = terminalCode ?? (Number.isFinite(retryAt) ? 'MODEL_QUOTA_EXHAUSTED' : 'MODEL_NO_ELIGIBLE_CANDIDATE');
+  if (!switchOffer && !snapshot.autoFallback && selection.kind !== 'direct') {
+    const failedTarget = lastFailedCandidate ?? snapshot.candidates.find(candidate => candidate.connection);
+    if (failedTarget?.connection) {
+      switchOffer = computeSwitchOffer(store, {
+        selection, snapshot, failedCandidate: failedTarget, failedConnection: failedTarget.connection,
+        failureCode: finalCode, previous, needsTools, hasImages: prepared.metadata?.hasImages === true,
+      });
+    }
+  }
+  const primaryReason = finalCode === 'MODEL_NO_ELIGIBLE_CANDIDATE'
+    ? snapshot.candidates.find(candidate => typeof candidate.reason === 'string' && candidate.reason.length > 0)?.reason
+    : undefined;
+  throw new HostError(finalCode, {
+    ...(primaryReason ? { reason: primaryReason } : {}),
+    candidates: snapshot.candidates.map(candidateSummary),
+    retryAt: Number.isFinite(retryAt) ? retryAt : undefined,
+    ...(switchOffer ? { switchOffer } : {}),
+  });
+}

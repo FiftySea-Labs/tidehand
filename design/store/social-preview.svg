@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 640" width="1280" height="640">
+  <title>TideHand Social Preview</title>
+  <rect width="1280" height="640" fill="#F5F3F0" />
+  <g transform="translate(349 236)">
+    <rect width="168" height="168" rx="38" fill="#1C1B1A" />
+    <g transform="scale(0.1640625)" fill="none" stroke-width="84" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M 272 592 L 272 432 A 160 160 0 0 1 592 432 L 592 592" stroke="#E35A42" />
+      <path d="M 752 432 L 752 592 A 160 160 0 0 1 432 592 L 432 432" stroke="#FAF9F7" />
+    </g>
+  </g>
+  <text x="563" y="349" fill="#181818" font-family="'Geist Variable', 'Geist', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif" font-size="86" font-weight="600" letter-spacing="-2.4">TideHand</text>
+</svg>

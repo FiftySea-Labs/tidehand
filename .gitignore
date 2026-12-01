@@ -1,0 +1,6 @@
+/.worktree/
+.wrangler/
+node_modules/
+/dist/
+/.vite/
+/out/

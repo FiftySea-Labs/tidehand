@@ -1,0 +1,1654 @@
+import { existsSync, realpathSync, statSync } from 'node:fs';
+import { isAbsolute } from 'node:path';
+import { normalizeBrowserProfileBinding, type BrowserProfileBinding } from '../../shared/browser';
+import {
+  HostError, type AttachmentMeta, type BotPermissionPolicy, type Data, type Handlers, type Item,
+  type ModelSelection, type PreparedRun, type PromptPart, type RewindCommitResult, type RewindPreview,
+  type Run, type Runs, type Store, type UiBlock,
+} from '../../shared/host';
+import type { Attachments } from './attachments';
+import { ensureDefaultBotWorkspace, isDefaultBotWorkspace, rollbackCreatedBotWorkspace } from './bot-workspace';
+import {
+  canAccessBotMemory,
+  canAccessSession,
+  getBotGrantMode,
+  isOwnerPolicy,
+  OWNER_PRINCIPAL_ID,
+  resolveRunPrincipalId,
+  type PrincipalAclPolicy,
+  type RemoteAclStore,
+} from '../remote/acl';
+import type { TurnChanges } from './turn-changes';
+import {
+  queryAllSessionMessages,
+  queryBotSessions,
+  querySessionMessagesPage,
+} from '../storage/indexed-queries';
+import { digest, heading, id, integer, lookupText, optionalText, read, requestId, selection, terminal, text, version } from './common';
+import {
+  estimateTokens, extractReportedContextTokens, inspectSessionContext, invalidateCompactions,
+  latestCompaction, persistCompaction, readWorkspaceInstructions, resolveContextWindow,
+  selectHistoryWithinBudget, selectMemoriesForBudget,
+} from './context';
+import { BOT_CAPABILITY_PROMPT } from './capability-prompt';
+import { formatWorkspaceRosterPrompt } from './object-calls';
+import { consumeRunDeliverableAttachments } from './attach-file-tool';
+
+const AVATAR_COLORS = new Set(['coral', 'slate', 'sage', 'amber', 'ink']);
+const PERMISSION_POLICIES = new Set<BotPermissionPolicy>(['ask', 'workspace_auto', 'trusted']);
+
+export type Bot = Item & {
+  version: number;
+  name: string;
+  role: string;
+  summary?: string;
+  avatarColor?: string;
+  workspacePath?: string;
+  permissionPolicy?: BotPermissionPolicy;
+  permissionPolicyExplicit?: boolean;
+  allowWebSearch?: boolean;
+  allowShell?: boolean;
+  browserProfile?: BrowserProfileBinding;
+  autoCompactThreshold?: number;
+  starterPrompts?: string[];
+  dedicatedPrincipalId?: string;
+  groupId?: string;
+  archived: boolean;
+  selection?: ModelSelection;
+  createdAt: number;
+  updatedAt: number;
+  historyEpoch: number;
+};
+
+export type Session = Item & {
+  version: number;
+  botId: string;
+  title: string;
+  purpose: 'chat' | 'schedule' | 'call' | 'channel';
+  purposeRef?: string;
+  ownerPrincipalId?: string;
+  visibility?: 'private' | 'shared';
+  forkedFromSessionId?: string;
+  forkedFromMessageId?: string;
+  archived: boolean;
+  createdAt: number;
+  updatedAt: number;
+  nextSeq: number;
+  completedSeq: number;
+};
+
+export type Message = Item & {
+  botId: string;
+  sessionId: string;
+  seq: number;
+  role: 'user' | 'assistant' | 'system';
+  text: string;
+  runId?: string;
+  createdAt: number;
+  completedSeq?: number;
+  userMessageId?: string;
+  steered?: boolean;
+  attachments?: AttachmentMeta[];
+  replyToMessageId?: string;
+  replyPreview?: string;
+  uiBlocks?: UiBlock[];
+  kind?: 'compaction';
+  compaction?: { beforeTokens: number; afterTokens: number; coveredUntilSeq: number; auto?: boolean };
+};
+
+type ConversationRequest = Item & { fingerprint: string; sessionId: string; messageId: string; runId: string };
+type MemorySnapshot = {
+  epoch: number;
+  items: Array<{ id: string; version?: number; text: string; tier?: 'essential' | 'searchable' }>;
+  essentialItems?: Array<{ id: string; version?: number; text: string }>;
+  searchableCount?: number;
+};
+
+function normalizeWorkspacePath(value: unknown): string | undefined {
+  if (value === undefined || value === null || value === '') return undefined;
+  const raw = text(value, 'workspacePath', 4096);
+  if (!isAbsolute(raw)) throw new HostError('INVALID_FIELD', { field: 'workspacePath' });
+  try {
+    const resolved = realpathSync(raw);
+    if (!statSync(resolved).isDirectory()) throw new HostError('INVALID_DIRECTORY');
+    return resolved;
+  } catch (error) {
+    if (error instanceof HostError) throw error;
+    throw new HostError('INVALID_DIRECTORY');
+  }
+}
+
+function normalizePermissionPolicy(value: unknown): BotPermissionPolicy {
+  if (value === undefined || value === null || value === '') return 'workspace_auto';
+  if (typeof value === 'string' && PERMISSION_POLICIES.has(value as BotPermissionPolicy)) {
+    return value as BotPermissionPolicy;
+  }
+  throw new HostError('INVALID_FIELD', { field: 'permissionPolicy' });
+}
+
+function normalizeAvatarColor(value: unknown): string | undefined {
+  if (value === undefined || value === null || value === '') return undefined;
+  if (typeof value === 'string' && AVATAR_COLORS.has(value)) return value;
+  throw new HostError('INVALID_FIELD', { field: 'avatarColor' });
+}
+
+function normalizeAutoCompactThreshold(value: unknown): number | undefined {
+  if (value === undefined || value === null || value === '') return undefined;
+  if (typeof value === 'number' && Number.isFinite(value) && value >= 0.6 && value <= 0.9) {
+    return Math.round(value * 100) / 100;
+  }
+  throw new HostError('INVALID_FIELD', { field: 'autoCompactThreshold' });
+}
+
+function normalizeStarterPrompts(value: unknown): string[] | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (!Array.isArray(value)) throw new HostError('INVALID_FIELD', { field: 'starterPrompts' });
+  const cleaned: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of value) {
+    if (typeof raw !== 'string') throw new HostError('INVALID_FIELD', { field: 'starterPrompts' });
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    if (trimmed.length > 120) throw new HostError('INVALID_FIELD', { field: 'starterPrompts' });
+    if (seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    cleaned.push(trimmed);
+    if (cleaned.length >= 4) break;
+  }
+  return cleaned.length ? cleaned : undefined;
+}
+
+function parseHistoryAfterBound(raw?: string): number | undefined {
+  if (!raw) return undefined;
+  const trimmed = raw.trim();
+  const rel = /^(\d{1,4})([mhdw])$/i.exec(trimmed);
+  if (rel) {
+    const amount = Number.parseInt(rel[1]!, 10);
+    const unit = rel[2]!.toLowerCase();
+    const mult = unit === 'm' ? 60_000 : unit === 'h' ? 3_600_000 : unit === 'd' ? 86_400_000 : 604_800_000;
+    return Date.now() - amount * mult;
+  }
+  const parsed = Date.parse(trimmed);
+  return Number.isFinite(parsed) ? parsed : undefined;
+}
+
+function redactSecretTokens(raw: string): string {
+  return raw.replace(/\b(?:sk-[a-zA-Z0-9_-]{16,}|ghp_[a-zA-Z0-9]{20,}|xox[baprs]-[a-zA-Z0-9-]{10,}|Bearer\s+[a-zA-Z0-9._-]{16,})\b/g, '[REDACTED]');
+}
+
+export function createBots(
+  store: Store,
+  runs: Runs,
+  memory: (botId: string) => MemorySnapshot,
+  invalidateSources: (botId: string, sourceIds: string[]) => void,
+  attachments?: Attachments,
+  extras?: {
+    previewMemoryRemoval?: (botId: string, sourceIds: string[]) => { memoryIds: string[]; candidateIds: string[] };
+    turnChanges?: TurnChanges;
+    dataRoot?: string;
+    aclStore?: RemoteAclStore;
+    onScheduleChanged?: (scheduleId: string) => void;
+  },
+) {
+  const autoCompactFailures = new Map<string, number>();
+  const get = (botId: string) => read<Bot>(store, 'bots', botId, 'BOT_NOT_FOUND');
+
+  // DEC-01 Option A: smoothly migrate legacy non-archived BOTs that use an isolated default
+  // sandbox directory and never had an explicit `permissionPolicy` set from `ask` -> `workspace_auto`.
+  // BOTs bound to custom external directories or dedicated family principals remain untouched.
+  if (extras?.dataRoot) {
+    const migrationFlag = store.get<Item>('host_migrations', 'bot-default-policy-v1');
+    if (!migrationFlag) {
+      store.transaction(() => {
+        for (const bot of store.list<Bot>('bots')) {
+          if (
+            !bot.archived &&
+            !bot.dedicatedPrincipalId &&
+            bot.permissionPolicy === 'ask' &&
+            bot.permissionPolicyExplicit !== true &&
+            isDefaultBotWorkspace(extras.dataRoot!, bot.id, bot.workspacePath)
+          ) {
+            store.put<Bot>('bots', {
+              ...bot,
+              permissionPolicy: 'workspace_auto',
+              version: bot.version + 1,
+              updatedAt: Date.now(),
+            });
+          }
+        }
+        store.put('host_migrations', { id: 'bot-default-policy-v1', appliedAt: Date.now() });
+      });
+    }
+  }
+
+  function active(botId: string) {
+    const bot = get(botId);
+    if (bot.archived) throw new HostError('BOT_ARCHIVED', { id: botId });
+    return bot;
+  }
+
+  function getSession(botId: string, sessionId: string, requireActive = false) {
+    const session = store.get<Session>('bot_sessions', sessionId);
+    if (!session || session.botId !== botId) throw new HostError('CONVERSATION_NOT_FOUND', { id: sessionId });
+    if (requireActive && session.archived) throw new HostError('CONVERSATION_ARCHIVED', { id: sessionId });
+    return session;
+  }
+
+  function sessionMessages(botId: string, sessionId: string) {
+    return queryAllSessionMessages<Message>(store, botId, sessionId);
+  }
+
+  function createSession(
+    botId: string,
+    title: string,
+    purpose: Session['purpose'] = 'chat',
+    purposeRef?: string,
+    ownership?: { ownerPrincipalId?: string; visibility?: 'private' | 'shared' },
+  ) {
+    active(botId);
+    const now = Date.now();
+    const ownerPrincipalId =
+      typeof ownership?.ownerPrincipalId === 'string' && ownership.ownerPrincipalId.trim()
+        ? ownership.ownerPrincipalId.trim()
+        : OWNER_PRINCIPAL_ID;
+    const visibility: 'private' | 'shared' = ownership?.visibility === 'shared' ? 'shared' : 'private';
+    return store.put<Session>('bot_sessions', {
+      id: id(), version: 1, botId, title, purpose, purposeRef,
+      ownerPrincipalId, visibility,
+      archived: false, createdAt: now, updatedAt: now, nextSeq: 1, completedSeq: 0,
+    });
+  }
+
+  function ensureSession(botId: string, purpose: 'schedule' | 'call', purposeRef: string) {
+    return store.transaction(() => {
+      active(botId);
+      const existing = store.list<Session>('bot_sessions')
+        .find(row => row.botId === botId && row.purpose === purpose && row.purposeRef === purposeRef);
+      return (existing ? getSession(botId, existing.id, true) : createSession(
+        botId, purpose === 'schedule' ? 'Scheduled conversation' : 'Flow conversation', purpose, purposeRef,
+      )).id;
+    });
+  }
+
+  function writeMessage(session: Session, role: Message['role'], body: string, fields: Partial<Message> = {}) {
+    const completedSeq = fields.completedSeq ?? session.completedSeq;
+    store.put<Session>('bot_sessions', { ...session, nextSeq: session.nextSeq + 1, completedSeq, updatedAt: Date.now() });
+    return store.put<Message>('messages', {
+      ...fields, id: fields.id ?? id(), botId: session.botId, sessionId: session.id,
+      seq: session.nextSeq, role, text: body, createdAt: Date.now(),
+    });
+  }
+
+  function latestSessionReportedTokens(botId: string, sessionId: string): number | undefined {
+    const db = (store as Store & { db?: import('node:sqlite').DatabaseSync }).db;
+    if (db) {
+      const row = db
+        .prepare(
+          `SELECT body FROM records
+           WHERE scope = 'runs'
+             AND json_extract(body, '$.request.executor.kind') = 'bot'
+             AND json_extract(body, '$.request.executor.id') = ?
+             AND json_extract(body, '$.request.target.sessionId') = ?
+             AND json_extract(body, '$.status') = 'succeeded'
+           ORDER BY COALESCE(json_extract(body, '$.endedAt'), json_extract(body, '$.createdAt')) DESC
+           LIMIT 1`,
+        )
+        .get(botId, sessionId) as { body?: string } | undefined;
+      if (!row?.body) return undefined;
+      const recent = JSON.parse(row.body) as Run;
+      return extractReportedContextTokens(recent?.usage ?? (recent?.result?.usage as Data | undefined));
+    }
+    const recent = store.list<Run>('runs')
+      .filter(r => r.request.executor.kind === 'bot' && r.request.executor.id === botId
+        && r.request.target.sessionId === sessionId && r.status === 'succeeded')
+      .sort((a, b) => (b.endedAt ?? b.createdAt) - (a.endedAt ?? a.createdAt))[0];
+    return extractReportedContextTokens(recent?.usage ?? (recent?.result?.usage as Data | undefined));
+  }
+
+  function submit(input: Data, retry?: Run) {
+    const botId = text(input.botId, 'botId', 200);
+    const key = requestId(input);
+    const rawAttachments = Array.isArray(input.attachmentIds)
+      ? input.attachmentIds.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+      : retry?.request.inputRefs ?? [];
+    const rawText = retry ? optionalText(retry.request.input?.text, 'text') : optionalText(input.text, 'text');
+    if (!rawText && !rawAttachments.length) throw new HostError('INVALID_FIELD', { field: 'text' });
+    const messageText = rawText ?? (rawAttachments.length ? 'Please inspect the attached files.' : '');
+    const requestedSession = optionalText(input.sessionId, 'sessionId', 200);
+    const replyToMessageId = retry
+      ? optionalText(retry.request.input?.replyToMessageId, 'replyToMessageId', 200)
+      : optionalText(input.replyToMessageId, 'replyToMessageId', 200);
+    const modelOverride = Object.hasOwn(input, 'modelOverride') ? selection(input.modelOverride) : undefined;
+    const explicitOrigin = input.origin && typeof input.origin === 'object' && !Array.isArray(input.origin)
+      ? input.origin as Data
+      : undefined;
+    const callerPrincipalId = typeof explicitOrigin?.principalId === 'string' && explicitOrigin.principalId.trim()
+      ? explicitOrigin.principalId.trim()
+      : OWNER_PRINCIPAL_ID;
+    const requestedVisibility: 'private' | 'shared' = input.visibility === 'shared' ? 'shared' : 'private';
+    const fingerprint = digest({ requestedSession, messageText, retry: retry?.id, modelOverride, rawAttachments, replyToMessageId });
+
+    return store.transaction(() => {
+      const previous = store.get<ConversationRequest>('conversation_requests', botId + ':' + key);
+      if (previous) {
+        if (previous.fingerprint !== fingerprint) throw new HostError('REQUEST_CONFLICT');
+        return { sessionId: previous.sessionId, messageId: previous.messageId, runId: previous.runId };
+      }
+      active(botId);
+      const session = requestedSession
+        ? getSession(botId, requestedSession, true)
+        : createSession(
+            botId,
+            optionalText(input.sessionTitle, 'sessionTitle', 120) ?? heading(messageText, 'New conversation'),
+            'chat',
+            undefined,
+            { ownerPrincipalId: callerPrincipalId, visibility: requestedVisibility },
+          );
+      const oldMessageId = retry?.request.input?.messageId;
+      if (retry && (typeof oldMessageId !== 'string' ||
+          !sessionMessages(botId, session.id).some(message => message.id === oldMessageId && message.role === 'user'))) {
+        throw new HostError('MESSAGE_NOT_FOUND');
+      }
+      let replyPreview: string | undefined;
+      if (replyToMessageId) {
+        const target = sessionMessages(botId, session.id).find(msg => msg.id === replyToMessageId);
+        if (!target) throw new HostError('MESSAGE_NOT_FOUND');
+        replyPreview = target.text.replace(/\s+/g, ' ').trim().slice(0, 180);
+      }
+      const boundAttachments = rawAttachments.length && attachments
+        ? attachments.bindToSession(botId, session.id, rawAttachments)
+        : [];
+      const messageId = typeof oldMessageId === 'string' ? oldMessageId : id();
+      const runOrigin: Data | undefined = retry
+        ? { ...(explicitOrigin ?? {}), retryOf: retry.id, ...(modelOverride ? { switchOnce: true } : {}) }
+        : explicitOrigin;
+      const run = runs.start({
+        requestId: 'conversation:' + botId + ':' + key,
+        trigger: 'bot_message',
+        executor: { kind: 'bot', id: botId },
+        target: { sessionId: session.id },
+        input: {
+          text: messageText,
+          messageId,
+          ...(replyToMessageId ? { replyToMessageId, replyPreview } : {}),
+        },
+        ...(boundAttachments.length ? { inputRefs: boundAttachments.map(item => item.id) } : {}),
+        ...(modelOverride ? { modelOverride } : {}),
+        origin: runOrigin,
+      });
+      if (!retry) {
+        writeMessage(session, 'user', messageText, {
+          id: messageId,
+          runId: run.id,
+          ...(boundAttachments.length ? { attachments: boundAttachments } : {}),
+          ...(replyToMessageId ? { replyToMessageId, replyPreview } : {}),
+        });
+      }
+      const result = { sessionId: session.id, messageId, runId: run.id };
+      store.put<ConversationRequest>('conversation_requests', { id: botId + ':' + key, fingerprint, ...result });
+      return result;
+    });
+  }
+
+  function submitChannelMessage(params: {
+    botId: string;
+    sessionKey: string;
+    sessionTitle: string;
+    requestId: string;
+    text: string;
+    origin: Data;
+  }) {
+    const messageText = text(params.text, 'text');
+    return store.transaction(() => {
+      active(params.botId);
+      const existing = store.list<Session>('bot_sessions')
+        .find(row => row.botId === params.botId && row.purpose === 'channel' && row.purposeRef === params.sessionKey && !row.archived);
+      const session = existing ?? createSession(params.botId, params.sessionTitle.slice(0, 120), 'channel', params.sessionKey);
+      const key = `${params.botId}:${params.requestId}`;
+      const fingerprint = digest({ sessionId: session.id, messageText });
+      const previous = store.get<ConversationRequest>('conversation_requests', key);
+      if (previous) {
+        if (previous.fingerprint !== fingerprint) throw new HostError('REQUEST_CONFLICT');
+        return { sessionId: previous.sessionId, messageId: previous.messageId, runId: previous.runId };
+      }
+      const messageId = id();
+      const run = runs.start({
+        requestId: 'channel:' + params.botId + ':' + params.requestId,
+        trigger: 'bot_message',
+        executor: { kind: 'bot', id: params.botId },
+        target: { sessionId: session.id },
+        input: { text: messageText, messageId },
+        origin: params.origin,
+      });
+      writeMessage(session, 'user', messageText, { id: messageId, runId: run.id });
+      const result = { sessionId: session.id, messageId, runId: run.id };
+      store.put<ConversationRequest>('conversation_requests', { id: key, fingerprint, ...result });
+      return result;
+    });
+  }
+
+  function changeBot(input: Data, archived: boolean) {
+    return store.transaction(() => {
+      const row = get(text(input.id ?? input.botId, 'botId', 200));
+      version(row, input.expectedVersion);
+      return store.put<Bot>('bots', { ...row, archived, version: row.version + 1, updatedAt: Date.now() });
+    });
+  }
+
+  function changeSession(input: Data, update: (row: Session) => Partial<Session>) {
+    return store.transaction(() => {
+      const row = getSession(text(input.botId, 'botId', 200), text(input.sessionId ?? input.id, 'sessionId', 200));
+      version(row, input.expectedVersion);
+      return store.put<Session>('bot_sessions', { ...row, ...update(row), version: row.version + 1, updatedAt: Date.now() });
+    });
+  }
+
+  function sourceIds(botId: string, sessionId: string) {
+    return [sessionId, ...sessionMessages(botId, sessionId).map(message => message.id)];
+  }
+
+  function ensureNoActiveRunForSession(sessionId: string) {
+    const db = (store as Store & { db?: import('node:sqlite').DatabaseSync }).db;
+    if (db) {
+      const row = db
+        .prepare(
+          `SELECT 1 AS busy FROM records
+           WHERE scope = 'runs'
+             AND json_extract(body, '$.request.target.sessionId') = ?
+             AND json_extract(body, '$.status') NOT IN ('succeeded', 'partial', 'failed', 'cancelled', 'interrupted')
+           LIMIT 1`,
+        )
+        .get(sessionId) as { busy?: number } | undefined;
+      if (row?.busy) throw new HostError('CONVERSATION_BUSY');
+      return;
+    }
+    const busy = store.list<Run>('runs').some(run => run.request.target.sessionId === sessionId && !terminal.has(run.status));
+    if (busy) throw new HostError('CONVERSATION_BUSY');
+  }
+
+  const handlers: Handlers = {
+    'bots.list': input => store.list<Bot>('bots').filter(row => input.includeArchived === true || !row.archived)
+      .sort((a, b) => b.updatedAt - a.updatedAt),
+    'bots.get': input => get(text(input.id ?? input.botId, 'botId', 200)),
+    'bots.save': input => {
+      let createdDefaultDir: string | undefined;
+      try {
+        return store.transaction(() => {
+          const botId = optionalText(input.id ?? input.botId, 'botId', 200);
+          const previous = botId ? get(botId) : undefined;
+          if (previous) version(previous, input.expectedVersion);
+          const nextId = previous?.id ?? id();
+          const now = Date.now();
+          const summary = Object.hasOwn(input, 'summary') ? optionalText(input.summary, 'summary', 240) : previous?.summary;
+          const avatarColor = Object.hasOwn(input, 'avatarColor') ? normalizeAvatarColor(input.avatarColor) : previous?.avatarColor;
+          let workspacePath = Object.hasOwn(input, 'workspacePath')
+            ? normalizeWorkspacePath(input.workspacePath)
+            : previous?.workspacePath;
+          // Auto-provision `<dataRoot>/bots/<botId>` for newly created BOTs when no explicit workspace is given.
+          if (!previous && !workspacePath && extras?.dataRoot) {
+            const provisioned = ensureDefaultBotWorkspace(extras.dataRoot, nextId);
+            workspacePath = provisioned.path;
+            if (provisioned.created) createdDefaultDir = provisioned.path;
+          }
+          const explicitPolicy = Object.hasOwn(input, 'permissionPolicy') && input.permissionPolicy !== undefined && input.permissionPolicy !== '';
+          const permissionPolicy = explicitPolicy
+            ? normalizePermissionPolicy(input.permissionPolicy)
+            : (previous?.permissionPolicy ?? 'workspace_auto');
+          const permissionPolicyExplicit = explicitPolicy || previous?.permissionPolicyExplicit === true;
+          const allowWebSearch = Object.hasOwn(input, 'allowWebSearch')
+            ? input.allowWebSearch === true
+            : (previous?.allowWebSearch ?? false);
+          const allowShell = Object.hasOwn(input, 'allowShell')
+            ? input.allowShell === true
+            : (previous?.allowShell ?? false);
+          const browserProfile = Object.hasOwn(input, 'browserProfile')
+            ? (input.browserProfile === null || input.browserProfile === undefined
+              ? undefined
+              : normalizeBrowserProfileBinding(input.browserProfile))
+            : previous?.browserProfile;
+          const autoCompactThreshold = Object.hasOwn(input, 'autoCompactThreshold')
+            ? normalizeAutoCompactThreshold(input.autoCompactThreshold)
+            : previous?.autoCompactThreshold;
+          const starterPrompts = Object.hasOwn(input, 'starterPrompts')
+            ? normalizeStarterPrompts(input.starterPrompts)
+            : previous?.starterPrompts;
+          const dedicatedPrincipalId = Object.hasOwn(input, 'dedicatedPrincipalId')
+            ? optionalText(input.dedicatedPrincipalId, 'dedicatedPrincipalId', 128)
+            : previous?.dedicatedPrincipalId;
+          const groupId = Object.hasOwn(input, 'groupId')
+            ? optionalText(input.groupId, 'groupId', 200)
+            : previous?.groupId;
+          return store.put<Bot>('bots', {
+            id: nextId,
+            version: (previous?.version ?? 0) + 1,
+            name: text(input.name, 'name', 120),
+            role: text(input.role ?? input.instructions, 'role'),
+            ...(summary !== undefined ? { summary } : {}),
+            ...(avatarColor !== undefined ? { avatarColor } : {}),
+            ...(workspacePath !== undefined ? { workspacePath } : {}),
+            permissionPolicy,
+            ...(permissionPolicyExplicit ? { permissionPolicyExplicit: true } : {}),
+            ...(allowWebSearch ? { allowWebSearch: true } : {}),
+            ...(allowShell ? { allowShell: true } : {}),
+            ...(browserProfile !== undefined ? { browserProfile } : {}),
+            ...(autoCompactThreshold !== undefined ? { autoCompactThreshold } : {}),
+            ...(starterPrompts !== undefined ? { starterPrompts } : {}),
+            ...(dedicatedPrincipalId !== undefined ? { dedicatedPrincipalId } : {}),
+            ...(groupId !== undefined ? { groupId } : {}),
+            selection: Object.hasOwn(input, 'selection') ? selection(input.selection) : previous?.selection,
+            archived: previous?.archived ?? false,
+            historyEpoch: previous?.historyEpoch ?? 0,
+            createdAt: previous?.createdAt ?? now,
+            updatedAt: now,
+          });
+        });
+      } catch (error) {
+        if (createdDefaultDir) rollbackCreatedBotWorkspace(createdDefaultDir);
+        throw error;
+      }
+    },
+    'bots.setAllowWebSearch': input => store.transaction(() => {
+      const bot = active(text(input.id ?? input.botId, 'botId', 200));
+      if (input.expectedVersion !== undefined) version(bot, input.expectedVersion);
+      const allowWebSearch = input.allowWebSearch === true;
+      const next: Bot = {
+        ...bot,
+        version: bot.version + 1,
+        updatedAt: Date.now(),
+      };
+      if (allowWebSearch) next.allowWebSearch = true;
+      else delete next.allowWebSearch;
+      return store.put<Bot>('bots', next);
+    }),
+    'bots.setAllowShell': input => store.transaction(() => {
+      const bot = active(text(input.id ?? input.botId, 'botId', 200));
+      if (input.expectedVersion !== undefined) version(bot, input.expectedVersion);
+      const allowShell = input.allowShell === true;
+      const next: Bot = {
+        ...bot,
+        version: bot.version + 1,
+        updatedAt: Date.now(),
+      };
+      if (allowShell) next.allowShell = true;
+      else delete next.allowShell;
+      return store.put<Bot>('bots', next);
+    }),
+    'bots.ensureDefaultWorkspace': input => {
+      if (!extras?.dataRoot) throw new HostError('STORAGE_UNAVAILABLE');
+      const dataRoot = extras.dataRoot;
+      let createdDefaultDir: string | undefined;
+      try {
+        return store.transaction(() => {
+          const bot = active(text(input.id ?? input.botId, 'botId', 200));
+          if (input.expectedVersion !== undefined) version(bot, input.expectedVersion);
+          const needsProvision = input.resetToDefault === true || !bot.workspacePath || !existsSync(bot.workspacePath);
+          if (!needsProvision) return bot;
+          const provisioned = ensureDefaultBotWorkspace(dataRoot, bot.id);
+          if (provisioned.created) createdDefaultDir = provisioned.path;
+          if (bot.workspacePath === provisioned.path) return bot;
+          return store.put<Bot>('bots', {
+            ...bot,
+            workspacePath: provisioned.path,
+            version: bot.version + 1,
+            updatedAt: Date.now(),
+          });
+        });
+      } catch (error) {
+        if (createdDefaultDir) rollbackCreatedBotWorkspace(createdDefaultDir);
+        throw error;
+      }
+    },
+    'bots.archive': input => changeBot(input, true),
+    'bots.restore': input => changeBot(input, false),
+    'bots.deletePreview': input => {
+      const botId = text(input.id ?? input.botId, 'botId', 200);
+      const bot = get(botId);
+      const sessionCount = store.list<Session>('bot_sessions').filter(s => s.botId === botId).length;
+      const messageCount = store.list<Message>('bot_messages').filter(m => m.botId === botId).length;
+      const activeRunCount = store.list<Run>('runs').filter(
+        run => run.request.executor.kind === 'bot' && run.request.executor.id === botId && !terminal.has(run.status),
+      ).length;
+      const scheduleCount = store.list<Item & { owner?: { kind?: string; id?: string } }>('schedules').filter(
+        s => s.owner?.kind === 'bot' && s.owner?.id === botId,
+      ).length;
+      const groupChatCount = store.list<Item & { memberBotIds?: string[] }>('group_chats').filter(
+        gc => Array.isArray(gc.memberBotIds) && gc.memberBotIds.includes(botId),
+      ).length;
+      const hasDefaultWorkspace = Boolean(
+        extras?.dataRoot && bot.workspacePath && isDefaultBotWorkspace(extras.dataRoot, bot.id, bot.workspacePath),
+      );
+      const isExternalWorkspace = Boolean(bot.workspacePath && !hasDefaultWorkspace);
+      return {
+        botId: bot.id,
+        name: bot.name,
+        archived: bot.archived,
+        sessionCount,
+        messageCount,
+        activeRunCount,
+        scheduleCount,
+        groupChatCount,
+        hasDefaultWorkspace,
+        isExternalWorkspace,
+      };
+    },
+    'bots.delete': input => {
+      const botId = text(input.id ?? input.botId, 'botId', 200);
+      const wantDeleteDefaultWorkspace = input.deleteDefaultWorkspace === true;
+      let removedBot: Bot | undefined;
+      const removedScheduleIds = new Set<string>();
+      store.transaction(() => {
+        const row = get(botId);
+        if (input.expectedVersion !== undefined) version(row, input.expectedVersion);
+        const busy = store.list<Run>('runs').some(
+          run => run.request.executor.kind === 'bot' && run.request.executor.id === botId && !terminal.has(run.status),
+        );
+        if (busy) throw new HostError('BOT_BUSY', { id: botId });
+
+        for (const msg of store.list<Message>('bot_messages')) {
+          if (msg.botId === botId) store.remove('bot_messages', msg.id);
+        }
+        for (const sess of store.list<Session>('bot_sessions')) {
+          if (sess.botId === botId) store.remove('bot_sessions', sess.id);
+        }
+        for (const table of ['memories', 'memory_candidates', 'follow_ups', 'compactions'] as const) {
+          for (const rec of store.list<Item & { botId?: string }>(table)) {
+            if (rec.botId === botId) store.remove(table, rec.id);
+          }
+        }
+        for (const sched of store.list<Item & { owner?: { kind?: string; id?: string } }>('schedules')) {
+          if (sched.owner?.kind === 'bot' && sched.owner?.id === botId) {
+            removedScheduleIds.add(sched.id);
+            store.remove('schedules', sched.id);
+          }
+        }
+        if (removedScheduleIds.size > 0) {
+          for (const occ of store.list<Item & { scheduleId?: string }>('schedule_occurrences')) {
+            if (occ.scheduleId && removedScheduleIds.has(occ.scheduleId)) {
+              store.remove('schedule_occurrences', occ.id);
+            }
+          }
+        }
+        for (const table of ['skill_bindings', 'mcp_server_optouts', 'grants'] as const) {
+          for (const rec of store.list<Item & { executor?: { kind?: string; id?: string } }>(table)) {
+            if (rec.executor?.kind === 'bot' && rec.executor?.id === botId) {
+              store.remove(table, rec.id);
+            }
+          }
+        }
+        for (const pref of store.list<Item & {
+          pins?: Array<{ kind?: string; id?: string }>;
+          itemOrder?: Array<{ kind?: string; id?: string }>;
+          version?: number;
+        }>('sidebar_preferences')) {
+          const nextPins = Array.isArray(pref.pins)
+            ? pref.pins.filter(p => !(p.kind === 'bot' && p.id === botId))
+            : pref.pins;
+          const nextOrder = Array.isArray(pref.itemOrder)
+            ? pref.itemOrder.filter(p => !(p.kind === 'bot' && p.id === botId))
+            : pref.itemOrder;
+          if (nextPins?.length !== pref.pins?.length || nextOrder?.length !== pref.itemOrder?.length) {
+            store.put('sidebar_preferences', {
+              ...pref,
+              ...(nextPins ? { pins: nextPins } : {}),
+              ...(nextOrder ? { itemOrder: nextOrder } : {}),
+              version: (pref.version ?? 0) + 1,
+              updatedAt: Date.now(),
+            });
+          }
+        }
+        const desktopSettings = store.get<Item & { sidebarPins?: Array<{ kind?: string; id?: string }>; version?: number }>('settings', 'desktop');
+        if (desktopSettings && Array.isArray(desktopSettings.sidebarPins)) {
+          const nextPins = desktopSettings.sidebarPins.filter(p => !(p.kind === 'bot' && p.id === botId));
+          if (nextPins.length !== desktopSettings.sidebarPins.length) {
+            store.put('settings', {
+              ...desktopSettings,
+              sidebarPins: nextPins,
+              version: (desktopSettings.version ?? 0) + 1,
+            });
+          }
+        }
+        // Detach deleted BOT from any group chats and reassign leadBotId if needed.
+        for (const gc of store.list<Item & {
+          memberBotIds?: string[];
+          leadBotId?: string;
+          archived?: boolean;
+          version?: number;
+        }>('group_chats')) {
+          if (!Array.isArray(gc.memberBotIds) || !gc.memberBotIds.includes(botId)) continue;
+          const remaining = gc.memberBotIds.filter(idVal => idVal !== botId);
+          const nextLead = gc.leadBotId === botId ? (remaining[0] ?? '') : gc.leadBotId;
+          store.put('group_chats', {
+            ...gc,
+            memberBotIds: remaining,
+            leadBotId: nextLead,
+            archived: remaining.length === 0 ? true : gc.archived,
+            version: (gc.version ?? 0) + 1,
+            updatedAt: Date.now(),
+          });
+        }
+        store.remove('bots', botId);
+        removedBot = row;
+      });
+
+      for (const schedId of removedScheduleIds) {
+        extras?.onScheduleChanged?.(schedId);
+      }
+
+      let deletedDefaultWorkspace = false;
+      if (
+        wantDeleteDefaultWorkspace &&
+        removedBot?.workspacePath &&
+        extras?.dataRoot &&
+        isDefaultBotWorkspace(extras.dataRoot, botId, removedBot.workspacePath)
+      ) {
+        rollbackCreatedBotWorkspace(removedBot.workspacePath);
+        deletedDefaultWorkspace = true;
+      }
+      return { deleted: true, id: botId, deletedDefaultWorkspace };
+    },
+    'conversations.list': input => {
+      const botId = text(input.botId, 'botId', 200);
+      get(botId);
+      return queryBotSessions<Session>(store, botId, input.includeArchived === true);
+    },
+    'conversations.page': input => {
+      const botId = text(input.botId, 'botId', 200);
+      const sessionId = text(input.sessionId, 'sessionId', 200);
+      getSession(botId, sessionId);
+      const limit = input.limit === undefined ? 50 : integer(input.limit, 'limit', 1, 200);
+      const beforeSeq = input.beforeSeq === undefined ? Infinity : integer(input.beforeSeq, 'beforeSeq', 1, Number.MAX_SAFE_INTEGER);
+      return querySessionMessagesPage<Message>(store, botId, sessionId, beforeSeq, limit);
+    },
+    'conversations.create': input => {
+      const origin = input.origin && typeof input.origin === 'object' && !Array.isArray(input.origin)
+        ? input.origin as Data
+        : undefined;
+      const ownerPrincipalId = typeof origin?.principalId === 'string' && origin.principalId.trim()
+        ? origin.principalId.trim()
+        : OWNER_PRINCIPAL_ID;
+      const visibility: 'private' | 'shared' = input.visibility === 'shared' ? 'shared' : 'private';
+      return createSession(
+        text(input.botId, 'botId', 200),
+        optionalText(input.title, 'title', 120) ?? 'New conversation',
+        'chat',
+        undefined,
+        { ownerPrincipalId, visibility },
+      );
+    },
+    'conversations.rename': input => changeSession(input, () => ({ title: text(input.title, 'title', 120) })),
+    'conversations.archive': input => changeSession(input, () => ({ archived: true })),
+    'conversations.restore': input => changeSession(input, row => { active(row.botId); return { archived: false }; }),
+    'conversations.search': input => {
+      const botId = text(input.botId, 'botId', 200);
+      const query = text(input.query, 'query', 200);
+      get(botId);
+      const scope = new Map(store.list<Session>('bot_sessions')
+        .filter(row => row.botId === botId && (input.includeArchived === true || !row.archived))
+        .map(row => [row.id, row]));
+      const titles = lookupText<Session>(store, 'bot_sessions', botId, query, 'title')
+        .filter(row => scope.has(row.id)).map(session => ({ session }));
+      const messages = lookupText<Message>(store, 'messages', botId, query, 'text')
+        .filter(row => scope.has(row.sessionId) && row.botId === botId)
+        .map(message => ({ session: scope.get(message.sessionId), message }));
+      return [...titles, ...messages].slice(0, 100);
+    },
+    'conversations.deletePreview': input => {
+      const row = getSession(text(input.botId, 'botId', 200), text(input.sessionId, 'sessionId', 200));
+      const sources = new Set(sourceIds(row.botId, row.id));
+      const memories = store.list('memories').filter(item => item.botId === row.botId &&
+        Array.isArray(item.sourceRefs) && item.sourceRefs.some(ref => sources.has(ref)));
+      const schedules = store.list('schedules').filter(item => item.sessionId === row.id);
+      return {
+        sessionId: row.id, version: row.version, messages: sources.size - 1,
+        memoryIds: memories.map(item => item.id), scheduleIds: schedules.map(item => item.id),
+      };
+    },
+    'conversations.delete': input => store.transaction(() => {
+      const botId = text(input.botId, 'botId', 200);
+      const row = getSession(botId, text(input.sessionId, 'sessionId', 200));
+      version(row, input.expectedVersion);
+      if (input.confirmed !== true) throw new HostError('CONFIRM_REQUIRED');
+      const relatedRuns = store.list<Run>('runs').filter(run => run.request.target.sessionId === row.id);
+      if (relatedRuns.some(run => !terminal.has(run.status))) throw new HostError('CONVERSATION_BUSY');
+      const ids = sourceIds(botId, row.id);
+      invalidateSources(botId, ids);
+      invalidateCompactions(store, botId, ids);
+      attachments?.removeSessionAttachments(botId, row.id);
+      extras?.turnChanges?.removeForSession(botId, row.id);
+      for (const message of sessionMessages(botId, row.id)) store.remove('messages', message.id);
+      for (const run of relatedRuns) {
+        store.put<Run>('runs', {
+          ...run, request: { ...run.request, input: undefined, inputRefs: undefined },
+          text: '', reasoning: undefined, steps: undefined, result: undefined,
+        });
+        (store as Store & { redactRunEvents?(runId: string): void }).redactRunEvents?.(run.id);
+      }
+      for (const item of store.list('schedule_open_items')) {
+        if (item.sessionId === row.id || item.id.startsWith(row.id + ':')) store.remove('schedule_open_items', item.id);
+      }
+      const bot = get(botId);
+      store.put<Bot>('bots', { ...bot, historyEpoch: bot.historyEpoch + 1 });
+      store.remove('bot_sessions', row.id);
+      return { sessionId: row.id };
+    }),
+    'conversations.deleteMessage': input => store.transaction(() => {
+      const botId = text(input.botId, 'botId', 200);
+      const sessionId = text(input.sessionId, 'sessionId', 200);
+      const messageId = text(input.messageId, 'messageId', 200);
+      active(botId);
+      getSession(botId, sessionId, true);
+      ensureNoActiveRunForSession(sessionId);
+      const target = store.get<Message>('messages', messageId);
+      if (!target || target.botId !== botId || target.sessionId !== sessionId) throw new HostError('MESSAGE_NOT_FOUND');
+      invalidateSources(botId, [messageId]);
+      invalidateCompactions(store, botId, [messageId]);
+      store.remove('messages', messageId);
+      const bot = get(botId);
+      store.put<Bot>('bots', { ...bot, historyEpoch: bot.historyEpoch + 1, updatedAt: Date.now() });
+      return { messageId };
+    }),
+    'conversations.editAndResend': input => store.transaction(() => {
+      const botId = text(input.botId, 'botId', 200);
+      const sessionId = text(input.sessionId, 'sessionId', 200);
+      const messageId = text(input.messageId, 'messageId', 200);
+      const nextText = text(input.text, 'text');
+      const key = requestId(input);
+      active(botId);
+      const session = getSession(botId, sessionId, true);
+      ensureNoActiveRunForSession(sessionId);
+      const messages = sessionMessages(botId, sessionId);
+      const targetUser = messages.find(msg => msg.id === messageId && msg.role === 'user');
+      if (!targetUser) throw new HostError('MESSAGE_NOT_FOUND');
+
+      // Remove all messages generated after this user message (supports editing both the latest
+      // and earlier historical user turns cleanly, truncating downstream turns & invalidating memories).
+      const toRemove = messages.filter(msg => msg.seq > targetUser.seq);
+      const invalidated = [messageId, ...toRemove.map(msg => msg.id)];
+      invalidateSources(botId, invalidated);
+      invalidateCompactions(store, botId, invalidated);
+      for (const msg of toRemove) store.remove('messages', msg.id);
+
+      const attachmentIds = Array.isArray(input.attachmentIds)
+        ? input.attachmentIds.filter((item): item is string => typeof item === 'string')
+        : (targetUser.attachments?.map(a => a.id) ?? []);
+      const boundAttachments = attachmentIds.length && attachments
+        ? attachments.bindToSession(botId, sessionId, attachmentIds)
+        : (targetUser.attachments ?? []);
+
+      const editOrigin = input.origin && typeof input.origin === 'object' && !Array.isArray(input.origin)
+        ? input.origin as Data
+        : undefined;
+      const run = runs.start({
+        requestId: 'conversation:edit:' + botId + ':' + key,
+        trigger: 'bot_message',
+        executor: { kind: 'bot', id: botId },
+        target: { sessionId },
+        input: {
+          text: nextText,
+          messageId,
+          ...(targetUser.replyToMessageId ? { replyToMessageId: targetUser.replyToMessageId, replyPreview: targetUser.replyPreview } : {}),
+        },
+        ...(boundAttachments.length ? { inputRefs: boundAttachments.map(item => item.id) } : {}),
+        origin: { ...(editOrigin ?? {}), editedMessageId: messageId },
+      });
+      store.put<Message>('messages', {
+        ...targetUser,
+        text: nextText,
+        runId: run.id,
+        ...(boundAttachments.length ? { attachments: boundAttachments } : {}),
+      });
+      store.put<Session>('bot_sessions', { ...session, updatedAt: Date.now() });
+      const bot = get(botId);
+      store.put<Bot>('bots', { ...bot, historyEpoch: bot.historyEpoch + 1, updatedAt: Date.now() });
+      return { sessionId, messageId, runId: run.id, truncatedCount: toRemove.length };
+    }),
+    'conversations.context': input => {
+      const botId = text(input.botId, 'botId', 200);
+      const bot = get(botId);
+      const sessionId = optionalText(input.sessionId, 'sessionId', 200);
+      const messages = sessionId ? (getSession(botId, sessionId), sessionMessages(botId, sessionId)) : [];
+      const remembered = memory(botId);
+      return inspectSessionContext(store, {
+        botId,
+        sessionId,
+        botName: bot.name,
+        botRole: bot.role,
+        workspacePath: bot.workspacePath,
+        selection: bot.selection,
+        memories: remembered.essentialItems ?? remembered.items,
+        messages,
+        lastReportedContextTokens: sessionId ? latestSessionReportedTokens(botId, sessionId) : undefined,
+      });
+    },
+    'conversations.compact': input => store.transaction(() => {
+      const botId = text(input.botId, 'botId', 200);
+      const sessionId = text(input.sessionId, 'sessionId', 200);
+      const instructions = optionalText(input.instructions, 'instructions', 500);
+      const bot = active(botId);
+      const session = getSession(botId, sessionId, true);
+      ensureNoActiveRunForSession(sessionId);
+      const messages = sessionMessages(botId, sessionId);
+      const remembered = memory(botId);
+      const before = inspectSessionContext(store, {
+        botId,
+        sessionId,
+        botName: bot.name,
+        botRole: bot.role,
+        workspacePath: bot.workspacePath,
+        selection: bot.selection,
+        memories: remembered.essentialItems ?? remembered.items,
+        messages,
+        lastReportedContextTokens: latestSessionReportedTokens(botId, sessionId),
+      });
+      const compaction = persistCompaction(store, {
+        botId,
+        sessionId,
+        messages,
+        beforeTokens: before.usedTokens,
+        instructions,
+      });
+      writeMessage(session, 'system', compaction.summary, {
+        kind: 'compaction',
+        compaction: {
+          beforeTokens: compaction.beforeTokens,
+          afterTokens: compaction.afterTokens,
+          coveredUntilSeq: compaction.coveredUntilSeq,
+        },
+      });
+      store.put<Bot>('bots', { ...bot, historyEpoch: bot.historyEpoch + 1, updatedAt: Date.now() });
+      autoCompactFailures.delete(sessionId);
+      return compaction;
+    }),
+    'conversations.fork': input => store.transaction(() => {
+      const botId = text(input.botId, 'botId', 200);
+      const sourceSessionId = text(input.sessionId, 'sessionId', 200);
+      const fromMessageId = text(input.fromMessageId, 'fromMessageId', 200);
+      active(botId);
+      const source = getSession(botId, sourceSessionId);
+      const messages = sessionMessages(botId, sourceSessionId);
+      const target = messages.find(msg => msg.id === fromMessageId);
+      if (!target) throw new HostError('MESSAGE_NOT_FOUND');
+
+      const title = optionalText(input.title, 'title', 120) ?? heading(`${source.title} (Fork)`, 'Forked conversation');
+      const now = Date.now();
+      const slice = messages.filter(msg => msg.seq <= target.seq);
+      const forkedId = id();
+      const idMap = new Map<string, string>();
+      const seqMap = new Map<number, number>();
+      let completedSeq = 0;
+      let nextSeq = 1;
+
+      for (const msg of slice) {
+        const clonedId = id();
+        idMap.set(msg.id, clonedId);
+        seqMap.set(msg.seq, nextSeq);
+        const mappedReplyTo = msg.replyToMessageId ? idMap.get(msg.replyToMessageId) : undefined;
+        const mappedUserMsg = msg.userMessageId ? idMap.get(msg.userMessageId) : undefined;
+        const nextCompleted = msg.completedSeq !== undefined ? ++completedSeq : undefined;
+        store.put<Message>('messages', {
+          id: clonedId,
+          botId,
+          sessionId: forkedId,
+          seq: nextSeq,
+          role: msg.role,
+          text: msg.text,
+          createdAt: msg.createdAt,
+          ...(nextCompleted !== undefined ? { completedSeq: nextCompleted } : {}),
+          ...(mappedUserMsg ? { userMessageId: mappedUserMsg } : {}),
+          ...(msg.attachments?.length ? { attachments: msg.attachments } : {}),
+          ...(mappedReplyTo ? { replyToMessageId: mappedReplyTo, replyPreview: msg.replyPreview } : {}),
+          ...(msg.uiBlocks?.length ? { uiBlocks: msg.uiBlocks } : {}),
+          ...(msg.kind ? { kind: msg.kind } : {}),
+          ...(msg.compaction ? {
+            compaction: {
+              ...msg.compaction,
+              coveredUntilSeq: seqMap.get(msg.compaction.coveredUntilSeq) ?? nextSeq - 1,
+            },
+          } : {}),
+        });
+        nextSeq++;
+      }
+
+      const priorCompaction = latestCompaction(store, botId, sourceSessionId);
+      if (priorCompaction && priorCompaction.coveredUntilSeq <= target.seq) {
+        const mappedBoundary = seqMap.get(priorCompaction.coveredUntilSeq) ?? 0;
+        if (mappedBoundary > 0) {
+          store.put('session_compactions', {
+            ...priorCompaction,
+            id: id(),
+            sessionId: forkedId,
+            coveredUntilSeq: mappedBoundary,
+            sourceIds: [forkedId, ...priorCompaction.sourceIds.map(ref => idMap.get(ref)).filter((v): v is string => !!v)],
+            createdAt: now,
+          });
+        }
+      }
+
+      const forkOrigin = input.origin && typeof input.origin === 'object' && !Array.isArray(input.origin)
+        ? input.origin as Data
+        : undefined;
+      const forkOwner = typeof forkOrigin?.principalId === 'string' && forkOrigin.principalId.trim()
+        ? forkOrigin.principalId.trim()
+        : OWNER_PRINCIPAL_ID;
+      return store.put<Session>('bot_sessions', {
+        id: forkedId,
+        version: 1,
+        botId,
+        title,
+        purpose: 'chat',
+        ownerPrincipalId: forkOwner,
+        visibility: 'private',
+        forkedFromSessionId: sourceSessionId,
+        forkedFromMessageId: fromMessageId,
+        archived: false,
+        createdAt: now,
+        updatedAt: now,
+        nextSeq,
+        completedSeq,
+      });
+    }),
+    'conversations.exportMarkdown': input => {
+      const botId = text(input.botId, 'botId', 200);
+      const sessionId = text(input.sessionId, 'sessionId', 200);
+      const includeSteps = input.includeSteps === true;
+      const bot = get(botId);
+      const session = getSession(botId, sessionId);
+      const messages = sessionMessages(botId, sessionId);
+      const lines: string[] = [
+        `# ${session.title}`,
+        '',
+        `- **BOT**: ${bot.name}`,
+        `- **Exported**: ${new Date().toISOString()}`,
+        ...(session.forkedFromSessionId ? [`- **Forked from session**: \`${session.forkedFromSessionId}\``] : []),
+        '',
+        '---',
+        '',
+      ];
+      for (const msg of messages) {
+        if (msg.kind === 'compaction') {
+          lines.push(`> *Context compacted (${msg.compaction?.beforeTokens ?? 0} → ${msg.compaction?.afterTokens ?? 0} tokens)*`, '');
+          continue;
+        }
+        const speaker = msg.role === 'user' ? 'User' : msg.role === 'assistant' ? bot.name : 'System';
+        lines.push(`## ${speaker} (${new Date(msg.createdAt).toLocaleString()})`, '');
+        if (msg.attachments?.length) {
+          lines.push(`*Attachments*: ${msg.attachments.map(a => `\`${a.name}\``).join(', ')}`, '');
+        }
+        if (includeSteps && msg.runId) {
+          const run = runs.get(msg.runId);
+          if (run?.reasoning) {
+            lines.push('<details><summary>Reasoning</summary>', '', run.reasoning, '', '</details>', '');
+          }
+          if (run?.steps?.length) {
+            lines.push('**Steps**:', ...run.steps.map(s => `- [${s.status}] ${s.label}`), '');
+          }
+        }
+        lines.push(msg.text, '');
+      }
+      const slug = session.title.replace(/[^a-zA-Z0-9\u4e00-\u9fa5_-]+/g, '-').replace(/^-|-$/g, '').slice(0, 48) || 'conversation';
+      return {
+        fileName: `${slug}.md`,
+        markdown: lines.join('\n'),
+      };
+    },
+    'conversations.send': input => submit(input),
+    'conversations.rewindPreview': input => {
+      const botId = text(input.botId, 'botId', 200);
+      const sessionId = text(input.sessionId, 'sessionId', 200);
+      const targetMessageId = text(input.targetMessageId ?? input.messageId, 'targetMessageId', 200);
+      active(botId);
+      getSession(botId, sessionId, true);
+      ensureNoActiveRunForSession(sessionId);
+      const messages = sessionMessages(botId, sessionId);
+      const target = messages.find(msg => msg.id === targetMessageId);
+      if (!target) throw new HostError('MESSAGE_NOT_FOUND');
+      if (target.role !== 'user') throw new HostError('REWIND_TARGET_MUST_BE_USER_MESSAGE');
+
+      const toRemove = messages.filter(msg => msg.seq >= target.seq);
+      const removedIds = toRemove.map(msg => msg.id);
+      const removedSet = new Set(removedIds);
+      const filePreview = extras?.turnChanges
+        ? extras.turnChanges.previewRewindFiles(botId, sessionId, removedSet)
+        : { affectedChangeSets: [], filesToRevert: [], hasConflicts: false };
+      const memoryPreview = extras?.previewMemoryRemoval
+        ? extras.previewMemoryRemoval(botId, removedIds)
+        : { memoryIds: [], candidateIds: [] };
+
+      return {
+        botId,
+        sessionId,
+        targetMessageId: target.id,
+        targetMessageSeq: target.seq,
+        targetMessageText: target.text,
+        removedMessageCount: toRemove.length,
+        removedUserTurns: toRemove.filter(msg => msg.role === 'user').length,
+        affectedChangeSets: filePreview.affectedChangeSets,
+        filesToRevert: filePreview.filesToRevert,
+        hasConflicts: filePreview.hasConflicts,
+        affectedMemoryIds: memoryPreview.memoryIds,
+        affectedCandidateIds: memoryPreview.candidateIds,
+      } satisfies RewindPreview;
+    },
+    'conversations.rewindCommit': input => {
+      const botId = text(input.botId, 'botId', 200);
+      const sessionId = text(input.sessionId, 'sessionId', 200);
+      const targetMessageId = text(input.targetMessageId ?? input.messageId, 'targetMessageId', 200);
+      const restoreFiles = input.restoreFiles !== false;
+      active(botId);
+      getSession(botId, sessionId, true);
+      ensureNoActiveRunForSession(sessionId);
+
+      const initialMessages = sessionMessages(botId, sessionId);
+      const target = initialMessages.find(msg => msg.id === targetMessageId);
+      if (!target) throw new HostError('MESSAGE_NOT_FOUND');
+      if (target.role !== 'user') throw new HostError('REWIND_TARGET_MUST_BE_USER_MESSAGE');
+      const toRemove = initialMessages.filter(msg => msg.seq >= target.seq);
+      const removedIds = toRemove.map(msg => msg.id);
+      const removedSet = new Set(removedIds);
+
+      // Revert workspace files first (outside SQLite transaction) with pre-rollback safety snapshot.
+      const fileOutcome = restoreFiles && extras?.turnChanges
+        ? extras.turnChanges.revertForRewind(botId, sessionId, removedSet)
+        : { revertedChangeSetCount: 0, revertedFileCount: 0, preRollbackSnapshotId: undefined };
+
+      return store.transaction(() => {
+        ensureNoActiveRunForSession(sessionId);
+        const session = getSession(botId, sessionId, true);
+        const currentMessages = sessionMessages(botId, sessionId);
+        const currentRemove = currentMessages.filter(msg => msg.seq >= target.seq);
+        const currentIds = currentRemove.map(msg => msg.id);
+        const currentSet = new Set(currentIds);
+        const memPreview = extras?.previewMemoryRemoval
+          ? extras.previewMemoryRemoval(botId, currentIds)
+          : { memoryIds: [], candidateIds: [] };
+
+        invalidateSources(botId, currentIds);
+        invalidateCompactions(store, botId, currentIds);
+        extras?.turnChanges?.removeForMessages(botId, sessionId, currentSet);
+        for (const msg of currentRemove) store.remove('messages', msg.id);
+
+        const remaining = currentMessages.filter(msg => msg.seq < target.seq);
+        const maxSeq = remaining.at(-1)?.seq ?? 0;
+        const maxCompleted = remaining.reduce((max, msg) => Math.max(max, msg.completedSeq ?? 0), 0);
+        store.put<Session>('bot_sessions', {
+          ...session,
+          nextSeq: maxSeq + 1,
+          completedSeq: maxCompleted,
+          updatedAt: Date.now(),
+        });
+        const bot = get(botId);
+        store.put<Bot>('bots', { ...bot, historyEpoch: bot.historyEpoch + 1, updatedAt: Date.now() });
+
+        return {
+          sessionId,
+          targetMessageId: target.id,
+          targetMessageText: target.text,
+          removedMessageCount: currentRemove.length,
+          revertedChangeSetCount: fileOutcome.revertedChangeSetCount,
+          revertedFileCount: fileOutcome.revertedFileCount,
+          invalidatedMemoryCount: memPreview.memoryIds.length,
+          ...(fileOutcome.preRollbackSnapshotId ? { preRollbackSnapshotId: fileOutcome.preRollbackSnapshotId } : {}),
+        } satisfies RewindCommitResult;
+      });
+    },
+    'conversations.retry': input => {
+      const original = runs.get(text(input.runId, 'runId', 200));
+      if (!original || original.request.trigger !== 'bot_message' || !terminal.has(original.status) ||
+          !original.request.target.sessionId) throw new HostError('RUN_NOT_RETRYABLE');
+      if (original.needsVerification && Object.hasOwn(input, 'modelOverride')) throw new HostError('RUN_NEEDS_VERIFICATION');
+      if (input.botId !== original.request.executor.id) throw new HostError('BOT_NOT_FOUND');
+      return submit({ ...input, sessionId: original.request.target.sessionId }, original);
+    },
+  };
+
+  function prepare(run: Run): PreparedRun {
+    const bot = active(run.request.executor.id);
+    const session = getSession(bot.id, text(run.request.target.sessionId, 'sessionId', 200), true);
+    const remembered = memory(bot.id);
+    const input = run.request.input ?? {};
+    const messages = sessionMessages(bot.id, session.id);
+    const ownMessage = messages.find(message => message.id === input.messageId);
+    const attemptTime = run.createdAt;
+    const isSchedule = run.request.trigger === 'schedule' || run.request.trigger === 'schedule_trial';
+    const historyScope = input.historyScope;
+    const maxMessages = historyScope === 'none'
+      ? 0
+      : typeof historyScope === 'number'
+        ? Math.max(0, Math.min(80, Math.trunc(historyScope)))
+        : undefined;
+
+    const byId = new Map(messages.map(message => [message.id, message]));
+    const answered = new Set(messages.flatMap(message => message.userMessageId ? [message.userMessageId] : []));
+    const prior = messages.filter(message => {
+      if (message.role === 'system') return false;
+      const authorMessage = message.userMessageId ? byId.get(message.userMessageId) : undefined;
+      const position = authorMessage ?? message;
+      if (ownMessage && position.seq >= ownMessage.seq) return false;
+      if (!ownMessage && position.createdAt > attemptTime) return false;
+      return message.role === 'assistant' || answered.has(message.id);
+    });
+
+    const openItem = isSchedule && typeof run.request.origin?.scheduleId === 'string'
+      ? store.get<Item & { text: string }>('schedule_open_items', session.id + ':' + run.request.origin.scheduleId)
+      : undefined;
+
+    // Self-heal if this BOT's default managed workspace folder was removed externally.
+    if (bot.workspacePath && extras?.dataRoot && !existsSync(bot.workspacePath)
+      && isDefaultBotWorkspace(extras.dataRoot, bot.id, bot.workspacePath)) {
+      ensureDefaultBotWorkspace(extras.dataRoot, bot.id);
+    }
+
+    const workspaceDoc = readWorkspaceInstructions(bot.workspacePath);
+    const callerPolicy = extras?.aclStore?.resolvePolicy(resolveRunPrincipalId(run));
+    const memoryAllowed = !callerPolicy || canAccessBotMemory(callerPolicy, bot.id);
+    const nonOwnerRun = Boolean(callerPolicy && !isOwnerPolicy(callerPolicy));
+    const essentialPool = memoryAllowed
+      ? (remembered.essentialItems ?? remembered.items.filter(item => item.tier !== 'searchable'))
+      : [];
+    const selectedMemories = memoryAllowed ? selectMemoriesForBudget(essentialPool) : [];
+    const system = ['You are ' + bot.name + '.', bot.role];
+    const handoffSystem = system.join('\n');
+    if (bot.workspacePath) {
+      const policy = nonOwnerRun ? 'ask' : (bot.permissionPolicy ?? 'ask');
+      const workspaceTools = 'list_files, search_files, read_file, write_file, and edit_file';
+      const policyGuidance = policy === 'ask'
+        ? 'Read/list/search calls inside this workspace execute directly; write and edit calls prompt the user for confirmation before executing.'
+        : 'Read, list, search, write, and edit calls inside this workspace execute directly without additional prompts.';
+      system.push(
+        `Bound workspace directory: ${bot.workspacePath}`,
+        `Workspace file access: You can work with files strictly inside this bound workspace using TideHand host tools (${workspaceTools}) with relative paths or absolute paths inside the workspace. ${policyGuidance} Never assume this bound workspace is read-only; call write_file or edit_file directly when asked to create or update workspace files.`,
+      );
+    }
+    const readGrants = nonOwnerRun
+      ? []
+      : store.list<Item & {
+          executor?: { kind?: string; id?: string };
+          toolName?: string;
+          resourcePath?: string;
+          revoked?: boolean;
+          expiresAt?: number;
+        }>('grants').filter(grant =>
+          !grant.revoked
+          && (!grant.expiresAt || grant.expiresAt > attemptTime)
+          && grant.executor?.kind === 'bot'
+          && grant.executor?.id === bot.id
+          && grant.toolName === 'read_file'
+          && typeof grant.resourcePath === 'string'
+          && grant.resourcePath.length > 0,
+        );
+    if (readGrants.length > 0) {
+      const uniqueDirs = [...new Set(readGrants.map(grant => grant.resourcePath!))];
+      system.push(`Authorized read-only folders: ${uniqueDirs.join(', ')}`);
+    }
+    if (workspaceDoc) {
+      system.push(`Workspace instructions (${workspaceDoc.fileName}):\n${workspaceDoc.content}`);
+    }
+    if (selectedMemories.length) {
+      system.push('User-confirmed preferences:', ...selectedMemories.map(item => item.text));
+    }
+    if (memoryAllowed && ((remembered.searchableCount ?? 0) > 0 || run.request.trigger === 'bot_message')) {
+      system.push('You can call read-only tools memory_search, memory_list, and session_history_search to retrieve additional confirmed memories or past conversation snippets on demand.');
+    } else if (!memoryAllowed && run.request.trigger === 'bot_message') {
+      system.push('You can call read-only tool session_history_search to retrieve snippets from your own past conversations on demand.');
+    }
+    if (run.request.trigger === 'bot_message') {
+      system.push(BOT_CAPABILITY_PROMPT);
+    }
+    const workspaceRoster = run.request.trigger !== 'follow_up'
+      ? formatWorkspaceRosterPrompt(store, bot.id, callerPolicy)
+      : { fingerprint: 'follow_up' };
+    if (workspaceRoster.text) {
+      system.push(workspaceRoster.text);
+    }
+    if (openItem) system.push('Open item from the prior scheduled run:', openItem.text);
+
+    const activeSelection = run.request.modelOverride ?? bot.selection;
+    const windowTokens = resolveContextWindow(store, activeSelection);
+    const compaction = historyScope === 'none' ? undefined : latestCompaction(store, bot.id, session.id);
+
+    const instruction = input.text ?? input.instruction ?? input.request;
+    let current = typeof instruction === 'string' ? text(instruction, 'instruction') : JSON.stringify(input);
+    if (typeof input.replyPreview === 'string' && input.replyPreview.trim()) {
+      current = `Replying to earlier message: "${input.replyPreview.trim()}"\n\n${current}`;
+    }
+
+    const attachmentIds = run.request.inputRefs ?? ownMessage?.attachments?.map(a => a.id) ?? [];
+    const resolvedAttachments = attachments
+      ? attachments.resolveForPrompt(bot.id, attachmentIds)
+      : { parts: [] as PromptPart[], hasImages: false, textSummary: '' };
+    if (resolvedAttachments.textSummary) {
+      current = `${current}\n\n${resolvedAttachments.textSummary}`;
+    }
+    const currentParts: PromptPart[] | undefined = resolvedAttachments.parts.length
+      ? [{ type: 'text', text: current }, ...resolvedAttachments.parts]
+      : undefined;
+
+    const fixedTokens = estimateTokens(system.join('\n')) + estimateTokens(current);
+    const selectedHistory = selectHistoryWithinBudget(prior, compaction, windowTokens, fixedTokens, maxMessages);
+    if (selectedHistory.summary) {
+      system.push(selectedHistory.summary);
+    }
+
+    return {
+      messages: [
+        { role: 'system', content: system.join('\n') },
+        ...selectedHistory.history.map(message => ({
+          role: message.role as 'user' | 'assistant',
+          content: message.text,
+        })),
+        { role: 'user', content: current, ...(currentParts ? { parts: currentParts } : {}) },
+      ],
+      selection: activeSelection,
+      sessionMode: isSchedule || run.request.trigger === 'follow_up' ? 'new_ephemeral' : 'resume_owned',
+      sessionRef: session.id,
+      contextFingerprint: digest({
+        botId: bot.id,
+        version: bot.version,
+        history: bot.historyEpoch,
+        memory: remembered.epoch,
+        compaction: compaction?.id,
+        roster: workspaceRoster.fingerprint,
+      }),
+      metadata: {
+        botId: bot.id,
+        botVersion: bot.version,
+        historyEpoch: bot.historyEpoch,
+        sessionId: session.id,
+        handoffSystem,
+        userMessageId: ownMessage?.id,
+        historyIds: selectedHistory.history.map(message => message.id),
+        memoryIds: selectedMemories.map(item => item.id),
+        memoryEpoch: remembered.epoch,
+        // Web search is a foundational default-on capability for normal BOT runs
+        // and disabled only for non-interactive follow-up evaluations.
+        ...(run.request.trigger !== 'follow_up' ? { allowWebSearch: true } : {}),
+        ...(run.request.trigger === 'bot_message' && activeSelection?.kind === 'direct' ? { explicitModelSwitch: true } : {}),
+        ...(resolvedAttachments.hasImages ? { hasImages: true } : {}),
+        ...(compaction ? { compactionId: compaction.id } : {}),
+      },
+    };
+  }
+
+  function validatePrepared(run: Run, prepared: PreparedRun) {
+    const bot = active(run.request.executor.id);
+    const sessionId = text(run.request.target.sessionId, 'sessionId', 200);
+    getSession(bot.id, sessionId, true);
+    if (prepared.metadata?.botVersion !== bot.version || prepared.metadata?.historyEpoch !== bot.historyEpoch ||
+      prepared.metadata?.memoryEpoch !== memory(bot.id).epoch) throw new HostError('BOT_CONTEXT_CHANGED');
+  }
+
+  function maybeAutoCompact(bot: Bot, session: Session, completedRun?: Run) {
+    const failures = autoCompactFailures.get(session.id) ?? 0;
+    if (failures >= 3) return;
+    try {
+      const messages = sessionMessages(bot.id, session.id);
+      const remembered = memory(bot.id);
+      const reported = extractReportedContextTokens(completedRun?.usage ?? (completedRun?.result?.usage as Data | undefined))
+        ?? latestSessionReportedTokens(bot.id, session.id);
+      const breakdown = inspectSessionContext(store, {
+        botId: bot.id,
+        sessionId: session.id,
+        botName: bot.name,
+        botRole: bot.role,
+        workspacePath: bot.workspacePath,
+        selection: bot.selection,
+        memories: remembered.essentialItems ?? remembered.items,
+        messages,
+        lastReportedContextTokens: reported,
+      });
+      const threshold = bot.autoCompactThreshold ?? 0.8;
+      if (breakdown.windowTokens <= 0) return;
+      if (breakdown.usedTokens / breakdown.windowTokens < threshold) return;
+      if (breakdown.messageCount < 6) return;
+
+      const latest = latestCompaction(store, bot.id, session.id);
+      const uncompacted = latest ? messages.filter(m => m.seq > latest.coveredUntilSeq) : messages;
+      const compaction = persistCompaction(store, {
+        botId: bot.id,
+        sessionId: session.id,
+        messages: uncompacted,
+        beforeTokens: breakdown.usedTokens,
+        keepRecent: 2,
+        minReductionRatio: 0.15,
+      });
+      const freshSession = store.get<Session>('bot_sessions', session.id) ?? session;
+      writeMessage(freshSession, 'system', compaction.summary, {
+        kind: 'compaction',
+        compaction: {
+          beforeTokens: compaction.beforeTokens,
+          afterTokens: compaction.afterTokens,
+          coveredUntilSeq: compaction.coveredUntilSeq,
+          auto: true,
+        },
+      });
+      store.put<Bot>('bots', { ...bot, historyEpoch: bot.historyEpoch + 1, updatedAt: Date.now() });
+      autoCompactFailures.delete(session.id);
+    } catch {
+      autoCompactFailures.set(session.id, failures + 1);
+    }
+  }
+
+  function settle(run: Run, prepared: PreparedRun | undefined) {
+    const noUpdateStage = store.get<Item & { reason?: string }>('flow_no_update_stage', run.id);
+    if (noUpdateStage) {
+      store.remove('flow_no_update_stage', run.id);
+    }
+    if (noUpdateStage && run.request.trigger === 'schedule' && run.status === 'succeeded') {
+      store.put<Run>('runs', {
+        ...run,
+        result: {
+          ...(run.result ?? {}),
+          noUpdate: true,
+          ...(noUpdateStage.reason ? { noUpdateReason: noUpdateStage.reason } : {}),
+        },
+      });
+      return;
+    }
+    const sessionId = run.request.target.sessionId;
+    const session = sessionId ? store.get<Session>('bot_sessions', sessionId) : undefined;
+    const stagedAttachments = consumeRunDeliverableAttachments(store, run.id);
+    if (!session || session.botId !== run.request.executor.id || (!run.text && !(run.uiBlocks?.length) && !stagedAttachments.length) || store.get('messages', 'run:' + run.id)) return;
+    const messageId = prepared?.metadata?.userMessageId;
+    const completed = run.request.trigger === 'bot_message' && run.status === 'succeeded' && typeof messageId === 'string';
+    writeMessage(session, 'assistant', run.text, {
+      id: 'run:' + run.id,
+      runId: run.id,
+      userMessageId: typeof messageId === 'string' ? messageId : undefined,
+      completedSeq: completed ? session.completedSeq + 1 : undefined,
+      ...(run.uiBlocks?.length ? { uiBlocks: run.uiBlocks } : {}),
+      ...(stagedAttachments.length ? { attachments: stagedAttachments } : {}),
+    });
+    if (completed) {
+      const bot = store.get<Bot>('bots', session.botId);
+      if (bot && !bot.archived) maybeAutoCompact(bot, session, run);
+    }
+    const scheduleId = run.request.origin?.scheduleId;
+    const openItem = run.result?.openItem;
+    if ((run.request.trigger === 'schedule' || run.request.trigger === 'schedule_trial') &&
+        typeof scheduleId === 'string' && run.status === 'succeeded') {
+      const key = session.id + ':' + scheduleId;
+      if (typeof openItem === 'string' && openItem.trim()) {
+        store.put('schedule_open_items', { id: key, text: openItem.slice(0, 4000), runId: run.id });
+      } else if (openItem === null) store.remove('schedule_open_items', key);
+    }
+  }
+
+  /**
+   * Read-only FTS5 history search across a BOT's conversations, strictly enforcing botId isolation,
+   * excluding deleted messages and compaction markers, redacting tokens, and capping response bytes.
+   */
+  function searchSessionHistory(
+    botId: string,
+    query: string,
+    options?: {
+      sessionId?: string;
+      excludeSessionId?: string;
+      after?: string;
+      limit?: number;
+      principalPolicy?: PrincipalAclPolicy;
+    },
+  ) {
+    get(botId);
+    const needle = query.trim().slice(0, 200);
+    if (!needle) return { matches: [], hasMore: false };
+    const cap = Math.max(1, Math.min(10, Math.trunc(options?.limit ?? 6)));
+    const afterMs = parseHistoryAfterBound(options?.after);
+    const principalPolicy = options?.principalPolicy;
+    const botMode = principalPolicy ? getBotGrantMode(principalPolicy, botId) : 'chat_shared';
+    const sessions = new Map(
+      store.list<Session>('bot_sessions')
+        .filter(row => row.botId === botId && !row.archived)
+        .filter(row => !principalPolicy || canAccessSession(principalPolicy, botMode, row))
+        .map(row => [row.id, row]),
+    );
+    const hits = lookupText<Message>(store, 'messages', botId, needle, 'text')
+      .filter(msg => {
+        if (msg.botId !== botId || msg.kind === 'compaction' || msg.role === 'system') return false;
+        if (!sessions.has(msg.sessionId)) return false;
+        if (options?.sessionId && msg.sessionId !== options.sessionId) return false;
+        if (options?.excludeSessionId && msg.sessionId === options.excludeSessionId) return false;
+        if (afterMs !== undefined && msg.createdAt < afterMs) return false;
+        return true;
+      })
+      .sort((a, b) => b.createdAt - a.createdAt || b.seq - a.seq);
+
+    const results: Array<{
+      sessionId: string;
+      sessionTitle: string;
+      messageId: string;
+      role: 'user' | 'assistant';
+      createdAt: number;
+      excerpt: string;
+    }> = [];
+    let hasMore = hits.length > cap;
+    const lowerNeedle = needle.toLowerCase();
+    for (const msg of hits.slice(0, cap)) {
+      const clean = redactSecretTokens(msg.text);
+      const pos = clean.toLowerCase().indexOf(lowerNeedle);
+      const start = pos >= 0 ? Math.max(0, pos - 120) : 0;
+      const excerpt = clean.slice(start, start + 420);
+      const item = {
+        sessionId: msg.sessionId,
+        sessionTitle: sessions.get(msg.sessionId)?.title ?? 'Conversation',
+        messageId: msg.id,
+        role: msg.role as 'user' | 'assistant',
+        createdAt: msg.createdAt,
+        excerpt,
+      };
+      if (Buffer.byteLength(JSON.stringify({ matches: [...results, item], hasMore: true }), 'utf8') > 8_192) {
+        hasMore = true;
+        break;
+      }
+      results.push(item);
+    }
+    return { matches: results, hasMore };
+  }
+
+  /**
+   * Read-only paginated reader for a specific conversation of this BOT.
+   * Enforces botId + SEC-02 principal isolation, redacts secrets, and caps payload at 16 KB.
+   */
+  function readSessionHistory(
+    botId: string,
+    sessionId: string,
+    options?: {
+      aroundMessageId?: string;
+      offset?: number;
+      limit?: number;
+      principalPolicy?: PrincipalAclPolicy;
+    },
+  ) {
+    get(botId);
+    const session = store.get<Session>('bot_sessions', sessionId);
+    if (!session || session.botId !== botId || session.archived) {
+      throw new HostError('SESSION_NOT_FOUND');
+    }
+    if (options?.principalPolicy) {
+      const botMode = getBotGrantMode(options.principalPolicy, botId);
+      if (!canAccessSession(options.principalPolicy, botMode, session)) {
+        throw new HostError('SESSION_NOT_FOUND');
+      }
+    }
+    const all = sessionMessages(botId, sessionId).filter(
+      msg => msg.kind !== 'compaction' && (msg.role === 'user' || msg.role === 'assistant'),
+    );
+    const limit = Math.max(1, Math.min(30, Math.trunc(options?.limit ?? 12)));
+    let start = Math.max(0, Math.trunc(options?.offset ?? Math.max(0, all.length - limit)));
+    if (options?.aroundMessageId) {
+      const idx = all.findIndex(msg => msg.id === options.aroundMessageId);
+      if (idx >= 0) {
+        start = Math.max(0, idx - Math.floor(limit / 2));
+      }
+    }
+    const slice = all.slice(start, start + limit);
+    const messages: Array<{
+      id: string;
+      seq: number;
+      role: 'user' | 'assistant';
+      createdAt: number;
+      text: string;
+    }> = [];
+    let truncated = false;
+    for (const msg of slice) {
+      const clean = redactSecretTokens(msg.text).slice(0, 4_000);
+      const item = {
+        id: msg.id,
+        seq: msg.seq,
+        role: msg.role as 'user' | 'assistant',
+        createdAt: msg.createdAt,
+        text: clean,
+      };
+      if (Buffer.byteLength(JSON.stringify({ messages: [...messages, item] }), 'utf8') > 16_384 && messages.length > 0) {
+        truncated = true;
+        break;
+      }
+      messages.push(item);
+    }
+    const hasMore = truncated || start + messages.length < all.length;
+    return {
+      sessionId: session.id,
+      sessionTitle: session.title,
+      total: all.length,
+      offset: start,
+      hasMore,
+      messages,
+    };
+  }
+
+  /**
+   * Appends a visible steered user message to an active session without creating a duplicate Run.
+   */
+  function appendSteeredMessage(botId: string, sessionId: string, runId: string, body: string, attachmentIds?: string[]) {
+    return store.transaction(() => {
+      active(botId);
+      const session = getSession(botId, sessionId, true);
+      const boundAttachments = attachmentIds?.length && attachments
+        ? attachments.bindToSession(botId, sessionId, attachmentIds)
+        : [];
+      return writeMessage(session, 'user', body, {
+        runId,
+        steered: true,
+        ...(boundAttachments.length ? { attachments: boundAttachments } : {}),
+      });
+    });
+  }
+
+  return {
+    handlers,
+    get,
+    active,
+    getSession,
+    ensureSession,
+    submit,
+    submitChannelMessage,
+    prepare,
+    validatePrepared,
+    settle,
+    sessionMessages,
+    searchSessionHistory,
+    readSessionHistory,
+    appendSteeredMessage,
+  };
+}
+
+export type Bots = ReturnType<typeof createBots>;

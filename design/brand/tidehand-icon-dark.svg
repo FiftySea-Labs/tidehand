@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <title>TideHand App Icon Dark (Clasp Tide)</title>
+  <rect width="1024" height="1024" fill="#141312" />
+  <g fill="none" stroke-width="84" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M 272 592 L 272 432 A 160 160 0 0 1 592 432 L 592 592" stroke="#EB654D" />
+    <path d="M 752 432 L 752 592 A 160 160 0 0 1 432 592 L 432 432" stroke="#FAF9F7" />
+  </g>
+</svg>

@@ -1,0 +1,98 @@
+import type { RemoteTopic } from '@tidehand/remote-protocol';
+
+export interface RemoteTopicEventSummary {
+  topic: RemoteTopic;
+  seq: number;
+  type: string;
+  payload: Record<string, unknown>;
+}
+
+export interface RemoteRendererDispatch {
+  /** Scoped query invalidations to send through `notifyRenderer({ scopes })`. */
+  scopes?: string[];
+  /** Ephemeral runtime streaming event forwarded via `broadcastToWindows({ runtime })` without triggering query refetches. */
+  runtime?: {
+    kind: 'remote_run_event';
+    hostId: string;
+    topic: RemoteTopic;
+    seq: number;
+    type: string;
+    payload: Record<string, unknown>;
+  };
+}
+
+const STREAMING_RUN_EVENT_TYPES: ReadonlySet<string> = new Set([
+  'run.delta',
+  'run.reasoning',
+  'run.step',
+  'run.dagSteps',
+  'run.uiBlock',
+  'run.status',
+]);
+
+/**
+ * Maps an incoming remote host `topic.event` into minimal scoped renderer
+ * invalidations and/or ephemeral streaming runtime events so desktop remote
+ * mode never triggers unscoped full-app refetch storms.
+ */
+export function mapRemoteTopicEventToRendererDispatch(
+  hostId: string,
+  event: RemoteTopicEventSummary,
+): RemoteRendererDispatch {
+  if (STREAMING_RUN_EVENT_TYPES.has(event.type)) {
+    return {
+      runtime: {
+        kind: 'remote_run_event',
+        hostId,
+        topic: event.topic,
+        seq: event.seq,
+        type: event.type,
+        payload: event.payload,
+      },
+    };
+  }
+
+  if (event.type === 'run.settled') {
+    return {
+      scopes: ['runs', 'messages', 'bot_sessions', 'turn_change_sets', 'control_actions'],
+      runtime: {
+        kind: 'remote_run_event',
+        hostId,
+        topic: event.topic,
+        seq: event.seq,
+        type: event.type,
+        payload: event.payload,
+      },
+    };
+  }
+
+  if (event.topic === 'attention:inbox' || event.type.startsWith('attention.')) {
+    return { scopes: ['attention_requests', 'attention_responses'] };
+  }
+
+  if (event.type === 'sessions.changed') {
+    return { scopes: ['bot_sessions', 'messages'] };
+  }
+
+  if (event.type === 'group.sessions.changed') {
+    return { scopes: ['group_sessions', 'group_messages', 'group_rounds'] };
+  }
+
+  if (event.type === 'sidebar.changed') {
+    return { scopes: ['bots', 'bot_groups', 'sidebar_prefs', 'group_chats'] };
+  }
+
+  if (event.type === 'flow.run.changed' || event.type === 'schedule.changed') {
+    return { scopes: ['flows', 'schedules', 'runs'] };
+  }
+
+  if (event.type === 'acl.updated') {
+    return { scopes: ['remote_clients', 'bots', 'flows', 'group_chats'] };
+  }
+
+  if (event.type === 'host.state') {
+    return { scopes: ['remote_clients'] };
+  }
+
+  return {};
+}

@@ -1,0 +1,479 @@
+import { RELAY_CLOSE_DEVICE_REMOVED, RELAY_CLOSE_VERSION_MISMATCH, type TransportMode } from './transport';
+
+export const APP_BACKGROUND_FAST_PROBE_MS = 25_000;
+export const APP_BACKGROUND_KEEP_MS = 120_000;
+export const FOREGROUND_PROBE_TIMEOUT_MS = 2_000;
+export const FOREGROUND_SOFT_PROBE_TIMEOUT_MS = 1_500;
+export const MAX_BACKOFF_MS = 30_000;
+export const HOST_OFFLINE_BASE_BACKOFF_MS = 5_000;
+export const HOST_OFFLINE_MAX_BACKOFF_MS = 5 * 60_000;
+export const MAX_RETRY_AFTER_MS = 10 * 60 * 1000;
+
+/**
+ * Computes exponential backoff with +/-20% jitter to prevent thundering-herd
+ * reconnect storms across desktop and mobile fleets after a relay restart.
+ */
+export function computeJitteredBackoffMs(
+  baseMs: number,
+  attempt: number,
+  maxMs = MAX_BACKOFF_MS,
+  random: () => number = Math.random,
+): number {
+  const safeBase = Math.max(50, baseMs);
+  const exp = Math.min(maxMs, safeBase * Math.pow(2, Math.max(0, Math.min(attempt, 10))));
+  const jitterFactor = 0.8 + Math.min(1, Math.max(0, random())) * 0.4;
+  return Math.max(50, Math.round(exp * jitterFactor));
+}
+
+export type MobileAppState = 'active' | 'inactive' | 'background';
+export type MobileNetworkKind = 'wifi' | 'cellular' | 'none';
+
+export type ConnectionState =
+  | { kind: 'unpaired' }
+  | { kind: 'connecting'; attempt: number }
+  | { kind: 'online'; route: TransportMode; connectedAt: number }
+  | { kind: 'reconnecting'; attempt: number; nextRetryAt: number; reason?: string }
+  | { kind: 'host_offline'; reason: 'offline' | 'sleeping' | 'remote_disabled' }
+  | { kind: 'network_offline' }
+  | {
+      kind: 'protocol_incompatible';
+      hostVersion?: string;
+      minClientVersion?: string;
+      direction?: 'upgrade_mobile' | 'upgrade_desktop';
+      requiredVersion?: string;
+    }
+  | { kind: 'revoked' };
+
+export interface RecoveryHooks {
+  connect(reason: 'initial' | 'retry' | 'foreground' | 'network_moved', signal?: AbortSignal): Promise<{ route: TransportMode }>;
+  disconnect(reason: string): void;
+  probeAlive?(timeoutMs: number): Promise<boolean>;
+  onStateChange?(state: ConnectionState): void;
+  onRevoked?(): void | Promise<void>;
+  now?: () => number;
+  monotonicNow?: () => number;
+  random?: () => number;
+}
+
+/**
+ * Mobile connection recovery state machine (M15).
+ *
+ * Implements:
+ * - iOS `inactive` no-op, `background` pause, `<25s` foreground ping probe vs
+ *   `>=25s` immediate rebuild;
+ * - Immediate `networkMoved` rebuild on Wi-Fi <-> Cellular interface transitions;
+ * - Jittered exponential backoff (1s..30s) + dual wall/monotonic clock Retry-After;
+ * - Permanent stop and cache wipe trigger on 4410 (`revoked`) or version mismatch.
+ */
+export class ConnectionRecoveryController {
+  private state: ConnectionState = { kind: 'unpaired' };
+  private appState: MobileAppState = 'active';
+  private network: MobileNetworkKind = 'wifi';
+  private backgroundedAt: number | null = null;
+  private backgroundDisconnectPending = false;
+  private attempt = 0;
+  private retryTimer: ReturnType<typeof setTimeout> | undefined;
+  private retryAfterWallDeadline = 0;
+  private retryAfterMonoDeadline = 0;
+  private connecting = false;
+  private connectAbort: AbortController | undefined;
+  private connectEpoch = 0;
+  private stopped = true;
+  private inHostOfflineStandby = false;
+
+  private readonly now: () => number;
+  private readonly mono: () => number;
+  private readonly random: () => number;
+
+  constructor(private readonly hooks: RecoveryHooks) {
+    this.now = hooks.now ?? Date.now;
+    this.mono = hooks.monotonicNow ?? (() => performance.now());
+    this.random = hooks.random ?? Math.random;
+  }
+
+  get currentState(): ConnectionState {
+    return this.state;
+  }
+
+  private setState(next: ConnectionState): void {
+    this.state = next;
+    this.hooks.onStateChange?.(next);
+  }
+
+  private clearRetryTimer(): void {
+    if (this.retryTimer) {
+      clearTimeout(this.retryTimer);
+      this.retryTimer = undefined;
+    }
+  }
+
+  /** Records a server Retry-After deadline bounded by both wall and monotonic clocks. */
+  applyRetryAfter(delayMs: number): void {
+    const clamped = Math.min(Math.max(delayMs, 0), MAX_RETRY_AFTER_MS);
+    this.retryAfterWallDeadline = Math.max(this.retryAfterWallDeadline, this.now() + clamped);
+    this.retryAfterMonoDeadline = Math.max(this.retryAfterMonoDeadline, this.mono() + clamped);
+  }
+
+  private remainingRetryAfterMs(): number {
+    const wallRem = this.retryAfterWallDeadline - this.now();
+    const monoRem = this.retryAfterMonoDeadline - this.mono();
+    // Dual-clock minimum prevents system clock rollback from stalling reconnection.
+    const effective = Math.min(wallRem, monoRem);
+    return effective > 0 ? effective : 0;
+  }
+
+  private abortInFlightConnect(): void {
+    this.connectEpoch++;
+    if (this.connectAbort) {
+      const active = this.connectAbort;
+      this.connectAbort = undefined;
+      if (!active.signal.aborted) {
+        active.abort();
+      }
+    }
+    this.connecting = false;
+  }
+
+  start(): void {
+    this.stopped = false;
+    this.inHostOfflineStandby = false;
+    this.attempt = 0;
+    this.clearRetryTimer();
+    if (this.network === 'none') {
+      this.setState({ kind: 'network_offline' });
+      return;
+    }
+    void this.runConnect('initial');
+  }
+
+  stop(nextState: ConnectionState = { kind: 'unpaired' }): void {
+    this.stopped = true;
+    this.inHostOfflineStandby = false;
+    this.clearRetryTimer();
+    this.abortInFlightConnect();
+    this.hooks.disconnect('stopped');
+    this.setState(nextState);
+  }
+
+  /**
+   * Aborts an in-flight connection attempt immediately (e.g. when the user escapes
+   * back to local mode) and transitions out of `connecting` into backoff/offline without
+   * blocking the UI or holding onto stale sockets.
+   */
+  cancelInFlightConnect(reason = 'connect_cancelled'): void {
+    if (!this.connecting && !this.connectAbort) return;
+    this.abortInFlightConnect();
+    this.clearRetryTimer();
+    this.hooks.disconnect(reason);
+    if (!this.stopped && !this.isTerminalState() && this.state.kind === 'connecting') {
+      this.scheduleRetry(reason);
+    }
+  }
+
+  /**
+   * Called by a hibernated relay standby socket when the target host reconnects
+   * and broadcasts `presence { online: true }`, triggering an immediate reconnect.
+   */
+  notifyHostOnline(): void {
+    if (this.stopped || this.isTerminalState() || this.appState === 'background' || this.network === 'none') {
+      return;
+    }
+    this.inHostOfflineStandby = false;
+    this.clearRetryTimer();
+    this.attempt = 0;
+    void this.runConnect('retry');
+  }
+
+  /** Handles AppState transitions (`active` / `inactive` / `background`). */
+  async onAppStateChange(next: MobileAppState): Promise<void> {
+    const prev = this.appState;
+    this.appState = next;
+    if (this.stopped || this.isTerminalState()) return;
+
+    // iOS `inactive` (notification shade / app switcher preview) leaves healthy links alone.
+    if (next === 'inactive') return;
+
+    if (next === 'background') {
+      this.backgroundedAt = this.mono();
+      this.clearRetryTimer();
+      if (this.inHostOfflineStandby) {
+        this.inHostOfflineStandby = false;
+        this.backgroundDisconnectPending = true;
+        this.hooks.disconnect('background_standby');
+      }
+      return;
+    }
+
+    if (next === 'active' && prev === 'background') {
+      const awayMs = this.backgroundedAt !== null ? this.mono() - this.backgroundedAt : Infinity;
+      this.backgroundedAt = null;
+      const hadBgDrop = this.backgroundDisconnectPending;
+      this.backgroundDisconnectPending = false;
+
+      if (this.network === 'none') {
+        this.setState({ kind: 'network_offline' });
+        return;
+      }
+
+      if (!hadBgDrop && this.state.kind === 'online' && awayMs < APP_BACKGROUND_KEEP_MS) {
+        const probeTimeoutMs =
+          awayMs < APP_BACKGROUND_FAST_PROBE_MS
+            ? FOREGROUND_PROBE_TIMEOUT_MS
+            : FOREGROUND_SOFT_PROBE_TIMEOUT_MS;
+        const alive = this.hooks.probeAlive ? await this.hooks.probeAlive(probeTimeoutMs).catch(() => false) : true;
+        if (alive) return;
+      }
+
+      // Away >= 120s, dropped in background, or failed ping probe: rebuild immediately.
+      this.inHostOfflineStandby = false;
+      this.abortInFlightConnect();
+      this.hooks.disconnect('foreground_rebuild');
+      this.attempt = 0;
+      await this.runConnect('foreground');
+    }
+  }
+
+  /** Handles OS network interface transitions (`wifi` / `cellular` / `none`). */
+  async onNetworkChange(next: MobileNetworkKind): Promise<void> {
+    const prev = this.network;
+    this.network = next;
+    if (this.stopped || this.isTerminalState()) return;
+
+    if (next === 'none') {
+      this.inHostOfflineStandby = false;
+      this.clearRetryTimer();
+      this.abortInFlightConnect();
+      this.hooks.disconnect('network_offline');
+      this.setState({ kind: 'network_offline' });
+      return;
+    }
+
+    if (prev !== next) {
+      // Wi-Fi <-> Cellular or Offline -> Online: skip backoff and rebuild immediately.
+      const wasStandby = this.inHostOfflineStandby;
+      this.inHostOfflineStandby = false;
+      this.clearRetryTimer();
+      this.abortInFlightConnect();
+      if (wasStandby || prev === 'wifi' || prev === 'cellular') {
+        this.hooks.disconnect('network_moved');
+      }
+      if (this.appState === 'background') {
+        this.backgroundDisconnectPending = true;
+        return;
+      }
+      this.attempt = 0;
+      await this.runConnect('network_moved');
+      return;
+    }
+
+    // Same-kind interface transition (e.g., home Wi-Fi -> external/hotspot Wi-Fi):
+    // probe existing online link and rebuild immediately if stale, or cut backoff short.
+    if (this.appState === 'background') return;
+    if (this.state.kind === 'online') {
+      const alive = this.hooks.probeAlive
+        ? await this.hooks.probeAlive(FOREGROUND_PROBE_TIMEOUT_MS).catch(() => false)
+        : true;
+      if (alive || this.stopped || this.isTerminalState() || this.network === 'none') return;
+      this.hooks.disconnect('network_moved');
+      this.attempt = 0;
+      await this.runConnect('network_moved');
+      return;
+    }
+    if (this.state.kind === 'reconnecting' && this.remainingRetryAfterMs() === 0 && !this.connecting) {
+      this.clearRetryTimer();
+      this.attempt = 0;
+      await this.runConnect('network_moved');
+    }
+  }
+
+  /** Reports an unexpected transport close or host presence transition. */
+  onTransportClosed(code: number, reason = ''): void {
+    if (this.stopped || this.isTerminalState()) return;
+    const wasStandby = this.inHostOfflineStandby;
+    this.inHostOfflineStandby = false;
+
+    if (code === RELAY_CLOSE_DEVICE_REMOVED || reason === 'DEVICE_REVOKED') {
+      this.stopped = true;
+      this.clearRetryTimer();
+      this.setState({ kind: 'revoked' });
+      void this.hooks.onRevoked?.();
+      return;
+    }
+
+    if (code === RELAY_CLOSE_VERSION_MISMATCH || reason === 'PROTOCOL_VERSION_MISMATCH') {
+      this.stopped = true;
+      this.clearRetryTimer();
+      this.setState({ kind: 'protocol_incompatible' });
+      return;
+    }
+
+    if (reason === 'REMOTE_DISABLED') {
+      this.setState({ kind: 'host_offline', reason: 'remote_disabled' });
+      this.scheduleRetry('remote_disabled');
+      return;
+    }
+
+    if (reason === 'host_offline' || reason === 'host_sleeping') {
+      this.setState({ kind: 'host_offline', reason: reason === 'host_sleeping' ? 'sleeping' : 'offline' });
+      this.scheduleRetry(reason);
+      return;
+    }
+
+    if (this.appState === 'background') {
+      this.backgroundDisconnectPending = true;
+      return;
+    }
+
+    if (this.network === 'none') {
+      this.setState({ kind: 'network_offline' });
+      return;
+    }
+
+    if (wasStandby) {
+      // Standby link dropped while waiting for an offline host; retry with gentle host-offline backoff.
+      this.setState({ kind: 'host_offline', reason: 'offline' });
+      this.scheduleRetry('host_offline');
+      return;
+    }
+
+    this.scheduleRetry(reason || `close_${code}`);
+  }
+
+  private isTerminalState(): boolean {
+    return this.state.kind === 'revoked' || this.state.kind === 'protocol_incompatible';
+  }
+
+  private async runConnect(reason: 'initial' | 'retry' | 'foreground' | 'network_moved'): Promise<void> {
+    if (this.stopped || this.connecting || this.isTerminalState()) return;
+    const retryWait = this.remainingRetryAfterMs();
+    if (retryWait > 0) {
+      this.scheduleRetry('rate_limited', retryWait);
+      return;
+    }
+
+    this.connecting = true;
+    const epoch = ++this.connectEpoch;
+    const abort = new AbortController();
+    this.connectAbort = abort;
+    this.attempt++;
+    this.setState({ kind: 'connecting', attempt: this.attempt });
+    try {
+      const result = await this.hooks.connect(reason, abort.signal);
+      if (this.stopped || epoch !== this.connectEpoch || abort.signal.aborted) {
+        this.hooks.disconnect('stale_connect');
+        return;
+      }
+      this.attempt = 0;
+      this.setState({ kind: 'online', route: result.route, connectedAt: this.now() });
+    } catch (error) {
+      if (this.stopped || epoch !== this.connectEpoch || abort.signal.aborted) return;
+      const errObj = error as { code?: string; retryAfterMs?: number; details?: Record<string, unknown> } | undefined;
+      if (errObj?.code === 'DEVICE_REVOKED') {
+        this.stopped = true;
+        this.setState({ kind: 'revoked' });
+        void this.hooks.onRevoked?.();
+        return;
+      }
+      if (
+        errObj?.code === 'PROTOCOL_VERSION_MISMATCH' ||
+        errObj?.code === 'CLIENT_UPGRADE_REQUIRED' ||
+        errObj?.code === 'HOST_UPGRADE_REQUIRED'
+      ) {
+        this.stopped = true;
+        const direction =
+          errObj.details?.direction === 'upgrade_desktop' || errObj.code === 'HOST_UPGRADE_REQUIRED'
+            ? 'upgrade_desktop'
+            : 'upgrade_mobile';
+        this.setState({
+          kind: 'protocol_incompatible',
+          hostVersion: typeof errObj.details?.hostVersion === 'string' ? errObj.details.hostVersion : undefined,
+          minClientVersion:
+            typeof errObj.details?.minClientVersion === 'string' ? errObj.details.minClientVersion : undefined,
+          direction,
+          requiredVersion:
+            typeof errObj.details?.requiredVersion === 'string'
+              ? errObj.details.requiredVersion
+              : typeof errObj.details?.minHostVersion === 'string'
+                ? errObj.details.minHostVersion
+                : typeof errObj.details?.minClientVersion === 'string'
+                  ? errObj.details.minClientVersion
+                  : undefined,
+        });
+        return;
+      }
+      if (errObj?.code === 'REMOTE_DISABLED') {
+        this.setState({ kind: 'host_offline', reason: 'remote_disabled' });
+        this.scheduleRetry('remote_disabled');
+        return;
+      }
+      if (errObj?.code === 'HOST_OFFLINE') {
+        this.setState({ kind: 'host_offline', reason: 'offline' });
+        if (errObj.details?.standbyActive === true) {
+          if (this.appState === 'background') {
+            this.backgroundDisconnectPending = true;
+            this.hooks.disconnect('background_standby');
+            return;
+          }
+          // A hibernated relay standby socket is already listening for `presence { online: true }`.
+          // Do not schedule periodic reconnect timers that would repeatedly wake the Durable Object.
+          this.inHostOfflineStandby = true;
+          this.attempt = 0;
+          this.clearRetryTimer();
+          return;
+        }
+        this.scheduleRetry('host_offline');
+        return;
+      }
+      if (typeof errObj?.retryAfterMs === 'number' && errObj.retryAfterMs > 0) {
+        this.applyRetryAfter(errObj.retryAfterMs);
+      }
+      this.scheduleRetry(errObj?.code ?? 'connect_failed');
+    } finally {
+      if (epoch === this.connectEpoch) {
+        this.connecting = false;
+        if (this.connectAbort === abort) {
+          this.connectAbort = undefined;
+        }
+      }
+    }
+  }
+
+  private scheduleRetry(reason: string, explicitWaitMs?: number): void {
+    if (this.stopped || this.appState === 'background' || this.network === 'none') return;
+    this.clearRetryTimer();
+    const keepHostOffline = reason === 'remote_disabled' || reason === 'host_offline' || reason === 'host_sleeping';
+    // Use a gentler exponential cap (5s..5m) when the host itself is offline/disabled so
+    // fallback polling without standby never hammers Cloudflare Durable Objects every 30s.
+    const baseMs = keepHostOffline
+      ? Math.min(HOST_OFFLINE_MAX_BACKOFF_MS, HOST_OFFLINE_BASE_BACKOFF_MS * 2 ** Math.min(Math.max(this.attempt - 1, 0), 6))
+      : Math.min(MAX_BACKOFF_MS, 1_000 * 2 ** Math.min(Math.max(this.attempt - 1, 0), 5));
+    const jittered = Math.round(baseMs * (0.8 + this.random() * 0.4));
+    const retryAfter = this.remainingRetryAfterMs();
+    const delayMs = Math.max(explicitWaitMs ?? 0, retryAfter > 0 ? retryAfter + Math.round(jittered * 0.25) : jittered);
+    const nextRetryAt = this.now() + delayMs;
+    if (!keepHostOffline || this.state.kind !== 'host_offline') {
+      this.setState({ kind: 'reconnecting', attempt: this.attempt, nextRetryAt, reason });
+    }
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = undefined;
+      void this.runConnect('retry');
+    }, delayMs);
+    this.retryTimer.unref?.();
+  }
+}
+
+/**
+ * Ordered 3-beat post-reconnect reconciliation (M15 §3):
+ * Beat 1: host summary + attention inbox;
+ * Beat 2: active visible run cursor catch-up (`afterSeq`);
+ * Beat 3: background entity lists refresh.
+ */
+export async function reconcileAfterReconnect(hooks: {
+  syncSummaryAndAttention: () => Promise<void>;
+  catchUpActiveView?: () => Promise<void>;
+  refreshBackgroundLists?: () => Promise<void>;
+}): Promise<void> {
+  await hooks.syncSummaryAndAttention();
+  if (hooks.catchUpActiveView) await hooks.catchUpActiveView();
+  if (hooks.refreshBackgroundLists) await hooks.refreshBackgroundLists();
+}

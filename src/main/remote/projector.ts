@@ -1,0 +1,489 @@
+import { basename } from 'node:path';
+import { redactOutboundText } from '../channels/redact';
+
+/**
+ * Keys that must never leave the Mac host over the remote protocol because they
+ * contain credentials, local filesystem paths, or internal secret references.
+ */
+const STRIPPED_KEYS: ReadonlySet<string> = new Set([
+  'apiKey',
+  'api_key',
+  'secretId',
+  'secretRef',
+  'secret',
+  'tokenHash',
+  'relayTokenHash',
+  'accessToken',
+  'refreshToken',
+  'password',
+  'headers',
+  'env',
+  'sensitiveEnv',
+  'executable',
+  'discoveryPath',
+  'dataRoot',
+  'cwd',
+  'filePath',
+  'localPath',
+  'nativeSessionId',
+  'sessionRef',
+]);
+
+// Matches POSIX/macOS/Windows absolute paths embedded inside free-form strings.
+const HOST_ABS_PATH_PATTERN = /(?:\/(?:Users|private|var|Volumes|Applications|opt|etc|home|tmp)\/[^\s"'`<>|)\]]+|[A-Za-z]:\\[^\s"'`<>|)\]]+)/g;
+
+function sanitizeFreeText(value: string): string {
+  const redacted = redactOutboundText(value);
+  return redacted.replace(HOST_ABS_PATH_PATTERN, (match) => {
+    const leaf = basename(match.replace(/\\/g, '/'));
+    return leaf ? `<host>/${leaf}` : '<host-path>';
+  });
+}
+
+function projectBot(bot: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  const botId = typeof bot.id === 'string' ? bot.id.trim() : '';
+  for (const [key, value] of Object.entries(bot)) {
+    if (key === 'workspacePath') {
+      if (typeof value === 'string' && value.trim()) {
+        out.hasWorkspace = true;
+        const leaf = basename(value.trim());
+        // Never project an auto-provisioned default `<dataRoot>/bots/<botId>` folder name as a display label.
+        if (leaf && leaf !== botId) {
+          out.workspaceLabel = leaf;
+        }
+      } else {
+        out.hasWorkspace = false;
+      }
+      continue;
+    }
+    if (STRIPPED_KEYS.has(key)) continue;
+    out[key] = sanitizeGenericValue(value);
+  }
+  if (!Object.hasOwn(out, 'hasWorkspace')) out.hasWorkspace = false;
+  return out;
+}
+
+function sanitizeGenericValue(value: unknown, depth = 0): unknown {
+  if (depth > 20 || value === null || value === undefined) return value;
+  if (typeof value === 'string') return sanitizeFreeText(value);
+  if (typeof value === 'number' || typeof value === 'boolean') return value;
+  if (Array.isArray(value)) return value.map((item) => sanitizeGenericValue(item, depth + 1));
+  if (typeof value !== 'object') return undefined;
+
+  const out: Record<string, unknown> = {};
+  for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+    if (STRIPPED_KEYS.has(key)) continue;
+    if (key === 'workspacePath' && typeof item === 'string') {
+      out.hasWorkspace = Boolean(item.trim());
+      if (item.trim()) out.workspaceLabel = basename(item.trim()) || 'workspace';
+      continue;
+    }
+    if (key === 'path' && typeof item === 'string' && (item.startsWith('/') || /^[A-Za-z]:\\/.test(item))) {
+      out.path = basename(item.replace(/\\/g, '/')) || '<file>';
+      continue;
+    }
+    out[key] = sanitizeGenericValue(item, depth + 1);
+  }
+  return out;
+}
+
+/**
+ * Projects a desktop host action return value into a safe remote DTO (M01):
+ * strips absolute macOS paths, strips credential/env fields, and redacts any
+ * secret tokens embedded in summaries, attention details, or error strings.
+ */
+function stripUrlQuery(rawUrl: unknown): string | undefined {
+  if (typeof rawUrl !== 'string' || !rawUrl.trim()) return undefined;
+  try {
+    const parsed = new URL(rawUrl);
+    return `${parsed.origin}${parsed.pathname}`;
+  } catch {
+    return undefined;
+  }
+}
+
+function projectMcpServer(raw: unknown): unknown {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw;
+  const item = raw as Record<string, unknown>;
+  const disabledSet = new Set(Array.isArray(item.disabledTools) ? item.disabledTools.map(String) : []);
+  const holdsSecrets = Boolean(
+    item.secretRef ||
+      item.oauthRef ||
+      (Array.isArray(item.secretNames) && item.secretNames.length > 0) ||
+      (Array.isArray(item.secretHeaderNames) && item.secretHeaderNames.length > 0) ||
+      item.oauthStatus === 'signed_in',
+  );
+  const tools = Array.isArray(item.tools)
+    ? item.tools.slice(0, 80).map((entry) => {
+        if (!entry || typeof entry !== 'object') return entry;
+        const t = entry as Record<string, unknown>;
+        const name = typeof t.name === 'string' ? t.name : '';
+        const qualifiedName = typeof t.qualifiedName === 'string' ? t.qualifiedName : name;
+        return {
+          name: sanitizeFreeText(name),
+          qualifiedName: sanitizeFreeText(qualifiedName),
+          description: typeof t.description === 'string' ? sanitizeFreeText(t.description.slice(0, 200)) : undefined,
+          disabled: disabledSet.has(name) || disabledSet.has(qualifiedName),
+        };
+      })
+    : [];
+  const safeUrl = stripUrlQuery(item.url);
+  return {
+    id: item.id,
+    version: item.version,
+    name: typeof item.name === 'string' ? sanitizeFreeText(item.name) : item.name,
+    transport: item.transport,
+    ...(safeUrl ? { url: safeUrl } : {}),
+    enabled: item.enabled === true,
+    status: typeof item.status === 'string' ? sanitizeFreeText(item.status) : item.status,
+    holdsSecrets,
+    progressiveDiscovery: item.progressiveDiscovery ?? 'auto',
+    trustReadOnlyHint: item.trustReadOnlyHint === true,
+    disabledTools: [...disabledSet],
+    tools,
+    updatedAt: item.updatedAt,
+  };
+}
+
+function projectSkill(raw: unknown): unknown {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw;
+  const item = raw as Record<string, unknown>;
+  const safeSourceUrl = stripUrlQuery(item.sourceUrl);
+  return {
+    id: item.id,
+    version: item.version,
+    name: typeof item.name === 'string' ? sanitizeFreeText(item.name) : item.name,
+    enabled: item.enabled === true,
+    status: typeof item.status === 'string' ? sanitizeFreeText(item.status) : item.status,
+    ...(safeSourceUrl ? { sourceUrl: safeSourceUrl } : {}),
+    bindings: Array.isArray(item.bindings) ? item.bindings : [],
+    updatedAt: item.updatedAt,
+  };
+}
+
+function projectWorkspaceTree(raw: unknown): unknown {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw;
+  const obj = raw as Record<string, unknown>;
+  const items = Array.isArray(obj.items)
+    ? obj.items.map((entry) => {
+        if (!entry || typeof entry !== 'object') return entry;
+        const row = entry as Record<string, unknown>;
+        return {
+          displayPath: row.displayPath,
+          name: row.name,
+          rootLabel: row.rootLabel,
+          size: row.size,
+          kind: row.kind,
+          depth: row.depth,
+          writable: row.writable,
+        };
+      })
+    : [];
+  return {
+    roots: Array.isArray(obj.roots) ? obj.roots : [],
+    items,
+    truncated: obj.truncated === true,
+  };
+}
+
+const ACTIVE_RUN_STATUSES: ReadonlySet<string> = new Set([
+  'queued',
+  'running',
+  'waiting_approval',
+  'waiting_input',
+]);
+const ACTIVE_RUN_TEXT_MAX_CHARS = 64 * 1024;
+const ACTIVE_RUN_REASONING_MAX_CHARS = 8 * 1024;
+const SETTLED_RUN_TEXT_MAX_CHARS = 400;
+const SETTLED_RUN_PROMPT_MAX_CHARS = 400;
+const RUN_STEP_FIELD_MAX_CHARS = 1_024;
+const RUN_UI_BLOCK_HTML_MAX_CHARS = 16 * 1024;
+
+function truncateSanitizedText(value: unknown, maxChars: number): string {
+  if (typeof value !== 'string') return '';
+  const sanitized = sanitizeFreeText(value);
+  return sanitized.length > maxChars ? `${sanitized.slice(0, maxChars)}…` : sanitized;
+}
+
+function projectRunStepCompact(step: unknown): unknown {
+  if (!step || typeof step !== 'object' || Array.isArray(step)) return step;
+  const raw = step as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(raw)) {
+    if (STRIPPED_KEYS.has(key)) continue;
+    if ((key === 'input' || key === 'output' || key === 'result' || key === 'args' || key === 'detail') && value !== undefined) {
+      if (typeof value === 'string') {
+        out[key] = truncateSanitizedText(value, RUN_STEP_FIELD_MAX_CHARS);
+      } else {
+        const sanitized = sanitizeGenericValue(value);
+        try {
+          const serialized = JSON.stringify(sanitized);
+          if (serialized && serialized.length <= RUN_STEP_FIELD_MAX_CHARS) {
+            out[key] = sanitized;
+          }
+        } catch {
+          // Omit non-serializable bulky step fields in list summary.
+        }
+      }
+      continue;
+    }
+    out[key] = sanitizeGenericValue(value);
+  }
+  return out;
+}
+
+function projectRunRequestForList(request: unknown, isActive: boolean): unknown {
+  if (!request || typeof request !== 'object' || Array.isArray(request)) {
+    return sanitizeGenericValue(request);
+  }
+  const raw = request as Record<string, unknown>;
+  const sanitized = sanitizeGenericValue(raw) as Record<string, unknown>;
+  if (!isActive && typeof sanitized.prompt === 'string' && sanitized.prompt.length > SETTLED_RUN_PROMPT_MAX_CHARS) {
+    sanitized.prompt = `${sanitized.prompt.slice(0, SETTLED_RUN_PROMPT_MAX_CHARS)}…`;
+  }
+  return sanitized;
+}
+
+function projectRunResultForList(result: unknown, isActive: boolean): unknown {
+  if (!result || typeof result !== 'object' || Array.isArray(result)) {
+    return isActive ? sanitizeGenericValue(result) : undefined;
+  }
+  const raw = result as Record<string, unknown>;
+  if (isActive) {
+    return sanitizeGenericValue(raw);
+  }
+  const compact: Record<string, unknown> = {};
+  if (raw.noUpdate !== undefined) compact.noUpdate = raw.noUpdate;
+  if (raw.outputMode !== undefined) compact.outputMode = raw.outputMode;
+  if (raw.summary !== undefined && typeof raw.summary === 'string') {
+    compact.summary = truncateSanitizedText(raw.summary, SETTLED_RUN_TEXT_MAX_CHARS);
+  }
+  if (raw.stepResults && typeof raw.stepResults === 'object' && !Array.isArray(raw.stepResults)) {
+    const compactSteps: Record<string, unknown> = {};
+    for (const [stepId, entry] of Object.entries(raw.stepResults as Record<string, unknown>)) {
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+      const item = entry as Record<string, unknown>;
+      compactSteps[stepId] = {
+        ...(item.status !== undefined ? { status: item.status } : {}),
+        ...(item.startedAt !== undefined ? { startedAt: item.startedAt } : {}),
+        ...(item.endedAt !== undefined ? { endedAt: item.endedAt } : {}),
+        ...(typeof item.error === 'string' ? { error: truncateSanitizedText(item.error, 240) } : {}),
+      };
+    }
+    compact.stepResults = compactSteps;
+  }
+  return Object.keys(compact).length > 0 ? compact : undefined;
+}
+
+/**
+ * Projects a single Run record for `runs.list` so historical settled runs never
+ * bloat list RPCs past the 700 KiB relay frame budget while keeping active runs
+ * rich enough for live desktop/mobile rendering. Full details remain available
+ * via `runs.get`.
+ */
+export function projectRunSummary(raw: unknown): unknown {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw;
+  const run = raw as Record<string, unknown>;
+  const status = typeof run.status === 'string' ? run.status : '';
+  const isActive = ACTIVE_RUN_STATUSES.has(status);
+
+  const out: Record<string, unknown> = {
+    id: run.id,
+    version: run.version,
+    status: run.status,
+    lastSeq: run.lastSeq,
+    createdAt: run.createdAt,
+    request: projectRunRequestForList(run.request, isActive),
+    text: truncateSanitizedText(run.text, isActive ? ACTIVE_RUN_TEXT_MAX_CHARS : SETTLED_RUN_TEXT_MAX_CHARS),
+  };
+
+  if (run.queueOrder !== undefined) out.queueOrder = run.queueOrder;
+  if (run.editLockedAt !== undefined) out.editLockedAt = run.editLockedAt;
+  if (run.startedAt !== undefined) out.startedAt = run.startedAt;
+  if (run.endedAt !== undefined) out.endedAt = run.endedAt;
+  if (run.updatedAt !== undefined) out.updatedAt = run.updatedAt;
+  if (run.usage !== undefined) out.usage = sanitizeGenericValue(run.usage);
+  if (run.timing !== undefined) out.timing = sanitizeGenericValue(run.timing);
+  if (typeof run.error === 'string') out.error = truncateSanitizedText(run.error, 500);
+  if (run.errorDetail !== undefined) out.errorDetail = sanitizeGenericValue(run.errorDetail);
+  if (run.modelRetryAt !== undefined) out.modelRetryAt = run.modelRetryAt;
+  if (run.needsVerification !== undefined) out.needsVerification = run.needsVerification;
+  if (run.actualModel !== undefined) out.actualModel = sanitizeGenericValue(run.actualModel);
+  if (run.switchOffer !== undefined) out.switchOffer = sanitizeGenericValue(run.switchOffer);
+  if (Array.isArray(run.steeredInputs) && run.steeredInputs.length > 0) {
+    out.steeredInputs = sanitizeGenericValue(run.steeredInputs);
+  }
+
+  if (isActive) {
+    if (typeof run.reasoning === 'string' && run.reasoning.length > 0) {
+      out.reasoning = truncateSanitizedText(run.reasoning, ACTIVE_RUN_REASONING_MAX_CHARS);
+    }
+    if (Array.isArray(run.steps)) {
+      out.steps = run.steps.map(projectRunStepCompact);
+    }
+    if (Array.isArray(run.uiBlocks)) {
+      out.uiBlocks = run.uiBlocks.map((block) => {
+        if (!block || typeof block !== 'object' || Array.isArray(block)) return block;
+        const b = sanitizeGenericValue(block) as Record<string, unknown>;
+        if (typeof b.html === 'string' && b.html.length > RUN_UI_BLOCK_HTML_MAX_CHARS) {
+          b.html = b.html.slice(0, RUN_UI_BLOCK_HTML_MAX_CHARS);
+        }
+        return b;
+      });
+    }
+  }
+
+  const projectedResult = projectRunResultForList(run.result, isActive);
+  if (projectedResult !== undefined) {
+    out.result = projectedResult;
+  }
+
+  return out;
+}
+
+export function projectRemoteResult(action: string, value: unknown): unknown {
+  if (value === null || value === undefined) return value;
+
+  // Binary chunk transfer payload is verified by SHA-256 and must not be truncated by text redaction.
+  if (action === 'remote.transferPullChunk') return value;
+
+  if (action === 'runs.list' && Array.isArray(value)) {
+    return value.map(projectRunSummary);
+  }
+
+  if (action === 'conversations.openBot' && value && typeof value === 'object' && !Array.isArray(value)) {
+    const obj = value as Record<string, unknown>;
+    return {
+      ...sanitizeGenericValue({
+        activeSessionId: obj.activeSessionId,
+        etag: obj.etag,
+      }) as Record<string, unknown>,
+      sessions: projectRemoteResult('conversations.list', obj.sessions ?? []),
+      page: obj.page ? projectRemoteResult('conversations.page', obj.page) : null,
+      activeRuns: Array.isArray(obj.activeRuns) ? obj.activeRuns.map(projectRunSummary) : [],
+      turnChanges: projectRemoteResult('turnChanges.list', obj.turnChanges ?? []),
+      controlActions: projectRemoteResult('controlActions.list', obj.controlActions ?? []),
+    };
+  }
+
+  if (action === 'bots.list' && Array.isArray(value)) {
+    return value.map((item) =>
+      item && typeof item === 'object' ? projectBot(item as Record<string, unknown>) : item,
+    );
+  }
+
+  if (
+    (action === 'bots.get' ||
+      action === 'remote.botCreate' ||
+      action === 'remote.botUpdate' ||
+      action === 'remote.botArchive' ||
+      action === 'remote.botRestore') &&
+    value &&
+    typeof value === 'object' &&
+    !Array.isArray(value)
+  ) {
+    return projectBot(value as Record<string, unknown>);
+  }
+
+  if (action === 'models.list' && value && typeof value === 'object' && !Array.isArray(value)) {
+    const raw = value as Record<string, unknown>;
+    const rawConnections = Array.isArray(raw.connections) ? raw.connections : [];
+    const activeConnectionIds = new Set<string>();
+    const connections = rawConnections.flatMap((conn) => {
+          if (!conn || typeof conn !== 'object') return [];
+          const item = conn as Record<string, unknown>;
+          if (item.removed === true || item.disconnected === true || item.enabled === false) {
+            return [];
+          }
+          if (typeof item.id === 'string' && item.id) {
+            activeConnectionIds.add(item.id);
+          }
+          return [
+            {
+              id: item.id,
+              name: item.name,
+              kind: item.kind,
+              presetId: item.presetId,
+              protocol: item.protocol,
+              providerKey: item.providerKey,
+              enabled: item.enabled !== false,
+              disconnected: item.disconnected === true,
+              removed: item.removed === true,
+              hasCredential: item.hasCredential === true,
+              status: item.status,
+              configStatus: item.configStatus,
+              authMode: item.authMode,
+              authStatus: item.authStatus,
+              catalogStatus: item.catalogStatus,
+              poolMode: item.poolMode,
+              acceptNewTasks: item.acceptNewTasks,
+              maxConcurrency: item.maxConcurrency,
+              allowPaidOverflow: item.allowPaidOverflow,
+              subscription: item.subscription,
+              reportsQuota: item.reportsQuota,
+              quota: sanitizeGenericValue(item.quota),
+            },
+          ];
+        });
+    // Non-owner M18 ACL responses intentionally scrub `connections` to `[]` after filtering models
+    // against active host connections, so only require `activeConnectionIds` membership when
+    // connections were supplied in the payload.
+    const filterByActiveConnection = rawConnections.length > 0;
+    const filteredModels = Array.isArray(raw.models)
+      ? raw.models.filter((entry) => {
+          if (!entry || typeof entry !== 'object') return false;
+          const m = entry as Record<string, unknown>;
+          if (filterByActiveConnection && (typeof m.connectionId !== 'string' || !activeConnectionIds.has(m.connectionId))) {
+            return false;
+          }
+          if (m.disabled === true || m.hidden === true || m.available === false) return false;
+          return true;
+        })
+      : [];
+    const filteredRoutes = Array.isArray(raw.routes)
+      ? raw.routes.filter((entry) => {
+          if (!entry || typeof entry !== 'object') return false;
+          const r = entry as Record<string, unknown>;
+          if (r.enabled === false || r.available === false) return false;
+          if (Array.isArray(r.connectionIds) && r.connectionIds.length > 0) {
+            return r.connectionIds.some((id) => typeof id === 'string' && activeConnectionIds.has(id));
+          }
+          if (Array.isArray(r.targets) && r.targets.length > 0) {
+            return r.targets.some((t) => {
+              if (!t || typeof t !== 'object') return false;
+              const connId = (t as Record<string, unknown>).connectionId;
+              return typeof connId === 'string' && activeConnectionIds.has(connId);
+            });
+          }
+          return true;
+        })
+      : [];
+    return {
+      connections,
+      models: sanitizeGenericValue(filteredModels),
+      routes: sanitizeGenericValue(filteredRoutes),
+      selection: sanitizeGenericValue(raw.selection),
+      botSelection: sanitizeGenericValue(raw.botSelection),
+      botInheritsFlow: raw.botInheritsFlow,
+    };
+  }
+
+  if (action === 'tools.list' && Array.isArray(value)) {
+    return value.map(projectMcpServer);
+  }
+  if (action === 'tools.setEnabled' && value && typeof value === 'object' && !Array.isArray(value)) {
+    return projectMcpServer(value);
+  }
+  if (action === 'skills.list' && Array.isArray(value)) {
+    return value.map(projectSkill);
+  }
+  if (action === 'skills.setEnabled' && value && typeof value === 'object' && !Array.isArray(value)) {
+    return projectSkill(value);
+  }
+  if (action === 'workspace.tree') {
+    return projectWorkspaceTree(value);
+  }
+
+  return sanitizeGenericValue(value);
+}

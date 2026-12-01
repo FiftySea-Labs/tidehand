@@ -1,0 +1,91 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "tidehand-push-cf",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-06-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "observability": {
+    "enabled": true,
+    "head_sampling_rate": 0.1,
+    "logs": {
+      "enabled": true,
+      "invocation_logs": false
+    }
+  },
+  "routes": [
+    {
+      "pattern": "push.tidehand.app",
+      "custom_domain": true
+    }
+  ],
+  "ratelimits": [
+    {
+      "name": "RL_BLIND_IP",
+      "namespace_id": "2026112821",
+      "simple": { "limit": 60, "period": 60 }
+    },
+    {
+      "name": "RL_BLIND_HOST",
+      "namespace_id": "2026112822",
+      "simple": { "limit": 30, "period": 60 }
+    },
+    {
+      "name": "RL_BLIND_TOKEN",
+      "namespace_id": "2026112823",
+      "simple": { "limit": 20, "period": 60 }
+    },
+    {
+      "name": "RL_DISPATCH_IP",
+      "namespace_id": "2026112824",
+      "simple": { "limit": 60, "period": 60 }
+    }
+  ],
+  "vars": {
+    "PUSH_ENV": "production",
+    "APNS_TOPIC": "com.fiftysea.tidehand.mobile",
+    "APNS_DEFAULT_ENV": "production",
+    "BLIND_PUSH_ENABLED": "true"
+  },
+  "env": {
+    "staging": {
+      "name": "tidehand-push-cf-staging",
+      "workers_dev": false,
+      "preview_urls": false,
+      "routes": [
+        {
+          "pattern": "push-staging.tidehand.app",
+          "custom_domain": true
+        }
+      ],
+      "ratelimits": [
+        {
+          "name": "RL_BLIND_IP",
+          "namespace_id": "2026112831",
+          "simple": { "limit": 120, "period": 60 }
+        },
+        {
+          "name": "RL_BLIND_HOST",
+          "namespace_id": "2026112832",
+          "simple": { "limit": 60, "period": 60 }
+        },
+        {
+          "name": "RL_BLIND_TOKEN",
+          "namespace_id": "2026112833",
+          "simple": { "limit": 40, "period": 60 }
+        },
+        {
+          "name": "RL_DISPATCH_IP",
+          "namespace_id": "2026112834",
+          "simple": { "limit": 120, "period": 60 }
+        }
+      ],
+      "vars": {
+        "PUSH_ENV": "staging",
+        "APNS_TOPIC": "com.fiftysea.tidehand.mobile",
+        "APNS_DEFAULT_ENV": "development",
+        "BLIND_PUSH_ENABLED": "true"
+      }
+    }
+  }
+}

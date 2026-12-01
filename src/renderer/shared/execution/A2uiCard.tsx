@@ -1,0 +1,418 @@
+import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
+import type { JSX } from '@solidjs/web';
+import type { A2uiSurfaceBlock, Data } from '../../../shared/host';
+import { usePreferences } from '../../i18n/preferences';
+import { Icon } from '../../ui/icons';
+import { RemoteImageGate } from './RemoteImageGate';
+import {
+  buildA2uiSurface,
+  extractBindingPath,
+  resolveActionPayload,
+  resolveBoundValue,
+  setPointer,
+  type A2uiComponentNode,
+  type A2uiUserAction,
+} from './a2ui';
+
+function safeImageUrl(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (trimmed.startsWith('data:image/')) return trimmed;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'https:') return parsed.href;
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
+function formatSummaryValue(value: unknown): string {
+  if (typeof value === 'string') return value;
+  if (Array.isArray(value)) {
+    const clean = value.filter(item => item !== undefined && item !== null && item !== '').map(String);
+    return clean.length === 1 ? clean[0]! : clean.join(', ');
+  }
+  return JSON.stringify(value);
+}
+
+function summarizeAction(action: A2uiUserAction): string {
+  const entries = Object.entries(action.context)
+    .filter(([, v]) => v !== undefined && v !== null && v !== '' && !(Array.isArray(v) && v.length === 0))
+    .slice(0, 6)
+    .map(([k, v]) => `${k}=${formatSummaryValue(v)}`);
+  return entries.length ? `${action.name} (${entries.join(', ')})` : action.name;
+}
+
+function isEmptyFieldValue(value: unknown): boolean {
+  if (value === undefined || value === null) return true;
+  if (typeof value === 'string') return value.trim().length === 0;
+  if (Array.isArray(value)) return value.length === 0;
+  return false;
+}
+
+/**
+ * Native SolidJS Google A2UI (v0.8 & v0.9) declarative interactive card renderer.
+ * Zero raw HTML or script execution; every allowlisted component maps onto TideHand's semantic tokens.
+ */
+export function A2uiCard(props: {
+  block: A2uiSurfaceBlock;
+  disabled?: boolean;
+  onAction?: (action: A2uiUserAction, summary: string, blockId: string) => void;
+}) {
+  const { tr } = usePreferences();
+  const surface = createMemo(() => buildA2uiSurface(props.block.messages, props.block.surfaceId));
+  const [model, setModel] = createSignal<Record<string, unknown>>({});
+  const [submitted, setSubmitted] = createSignal(props.block.submittedAction);
+  const [validationError, setValidationError] = createSignal<string>();
+  let initializedBlockId: string | undefined;
+
+  function hydrateModel(initial: Record<string, unknown>, submittedValues?: Record<string, unknown>): Record<string, unknown> {
+    let next = structuredClone(initial);
+    if (submittedValues) {
+      for (const [key, value] of Object.entries(submittedValues)) {
+        next = setPointer(next, `/fields/${key}`, value);
+      }
+    }
+    return next;
+  }
+
+  createEffect(
+    () => ({ blockId: props.block.id, initial: surface().dataModel, persisted: props.block.submittedAction }),
+    ({ blockId, initial, persisted }) => {
+      if (persisted) setSubmitted(persisted);
+      if (initializedBlockId !== blockId) {
+        initializedBlockId = blockId;
+        setModel(hydrateModel(initial, persisted?.values));
+        setValidationError(undefined);
+      } else if (persisted?.values) {
+        setModel(current => hydrateModel(current, persisted.values));
+      }
+    },
+  );
+
+  const locked = () => props.disabled === true || !!submitted();
+
+  function updateField(path: string | undefined, value: unknown) {
+    if (!path || locked()) return;
+    setValidationError(undefined);
+    setModel(current => setPointer(current, path, value));
+  }
+
+  function findMissingRequiredLabels(): string[] {
+    const missing: string[] = [];
+    const currentModel = model();
+    for (const node of surface().components.values()) {
+      if (node.props.required !== true) continue;
+      let spec: unknown;
+      if (node.type === 'TextField') spec = node.props.text ?? node.props.value;
+      else if (node.type === 'DateTimeInput') spec = node.props.value;
+      else if (node.type === 'MultipleChoice' || node.type === 'ChoicePicker') spec = node.props.selections ?? node.props.value;
+      else continue;
+      const val = resolveBoundValue(spec, currentModel);
+      if (isEmptyFieldValue(val)) {
+        const label = String(resolveBoundValue(node.props.label ?? node.props.description, currentModel) ?? node.id);
+        missing.push(label);
+      }
+    }
+    return missing;
+  }
+
+  function triggerButton(node: A2uiComponentNode) {
+    if (locked()) return;
+    if (node.props.validates === true) {
+      const missing = findMissingRequiredLabels();
+      if (missing.length > 0) {
+        setValidationError(
+          tr(`Please complete required fields: ${missing.join(', ')}`, `请先填写必填项：${missing.join('、')}`),
+        );
+        return;
+      }
+    }
+    setValidationError(undefined);
+    const rawAction = node.props.action && typeof node.props.action === 'object'
+      ? node.props.action as Data
+      : { name: typeof node.props.action === 'string' ? node.props.action : node.id };
+    const payload = resolveActionPayload(rawAction, surface().surfaceId, node.id, model());
+    const summary = summarizeAction(payload);
+    setSubmitted({ name: payload.name, submittedAt: Date.now(), summary });
+    props.onAction?.(payload, summary, props.block.id);
+  }
+
+  function renderNode(nodeId: string, depth = 0): JSX.Element {
+    if (depth > 16) return null;
+    const node = surface().components.get(nodeId);
+    if (!node) return null;
+    const p = node.props;
+    const kind = node.type;
+
+    if (kind === 'Column' || kind === 'List') {
+      return (
+        <div class="a2ui-col">
+          <For each={node.childrenIds}>{(childId) => renderNode(childId, depth + 1)}</For>
+        </div>
+      );
+    }
+
+    if (kind === 'Row') {
+      return (
+        <div class="a2ui-row">
+          <For each={node.childrenIds}>{(childId) => renderNode(childId, depth + 1)}</For>
+        </div>
+      );
+    }
+
+    if (kind === 'Card') {
+      return (
+        <div class="a2ui-subcard">
+          <For each={node.childrenIds}>{(childId) => renderNode(childId, depth + 1)}</For>
+        </div>
+      );
+    }
+
+    if (kind === 'Divider') {
+      return <hr class="a2ui-divider" />;
+    }
+
+    if (kind === 'Text') {
+      const value = () => String(resolveBoundValue(p.text ?? p.value, model()) ?? '');
+      const hint = typeof p.usageHint === 'string' ? p.usageHint : typeof p.variant === 'string' ? p.variant : 'body';
+      if (hint === 'h1' || hint === 'h2') return <h4 class="a2ui-heading">{value()}</h4>;
+      if (hint === 'h3' || hint === 'h4') return <strong class="a2ui-subheading">{value()}</strong>;
+      if (hint === 'caption' || hint === 'muted') return <p class="a2ui-caption muted">{value()}</p>;
+      return <p class="a2ui-text">{value()}</p>;
+    }
+
+    if (kind === 'Badge' || kind === 'Chip') {
+      const label = () => String(resolveBoundValue(p.label ?? p.text, model()) ?? '');
+      return <span class="a2ui-badge">{label()}</span>;
+    }
+
+    if (kind === 'Image') {
+      const src = () => safeImageUrl(resolveBoundValue(p.url ?? p.src, model()));
+      const alt = () => String(resolveBoundValue(p.alt, model()) ?? '');
+      return (
+        <Show when={src()}>{(url) => (
+          <RemoteImageGate class="a2ui-image" src={url()} alt={alt()} />
+        )}</Show>
+      );
+    }
+
+    if (kind === 'TextField') {
+      const label = () => String(resolveBoundValue(p.label, model()) ?? '');
+      const placeholder = () => String(resolveBoundValue(p.placeholder, model()) ?? '');
+      const path = extractBindingPath(p.text ?? p.value) ?? `/fields/${node.id}`;
+      const val = () => String(resolveBoundValue(p.text ?? p.value, model()) ?? '');
+      const multiline = p.textFieldType === 'longText' || p.multiline === true;
+      return (
+        <label class="a2ui-field">
+          <Show when={label()}>
+            <span>{label()}<Show when={p.required === true}><em class="a2ui-required" aria-hidden="true">*</em></Show></span>
+          </Show>
+          <Show when={multiline} fallback={
+            <input
+              type={p.textFieldType === 'number' ? 'number' : 'text'}
+              value={val()}
+              placeholder={placeholder()}
+              disabled={locked()}
+              onInput={(e) => updateField(path, e.currentTarget.value)}
+            />
+          }>
+            <textarea
+              rows={3}
+              value={val()}
+              placeholder={placeholder()}
+              disabled={locked()}
+              onInput={(e) => updateField(path, e.currentTarget.value)}
+            />
+          </Show>
+        </label>
+      );
+    }
+
+    if (kind === 'DateTimeInput') {
+      const label = () => String(resolveBoundValue(p.label, model()) ?? '');
+      const path = extractBindingPath(p.value) ?? `/fields/${node.id}`;
+      const val = () => String(resolveBoundValue(p.value, model()) ?? '');
+      const inputType = p.enableTime && !p.enableDate ? 'time' : p.enableTime ? 'datetime-local' : 'date';
+      return (
+        <label class="a2ui-field">
+          <Show when={label()}>
+            <span>{label()}<Show when={p.required === true}><em class="a2ui-required" aria-hidden="true">*</em></Show></span>
+          </Show>
+          <input
+            type={inputType}
+            value={val()}
+            disabled={locked()}
+            onInput={(e) => updateField(path, e.currentTarget.value)}
+          />
+        </label>
+      );
+    }
+
+    if (kind === 'CheckBox') {
+      const label = () => String(resolveBoundValue(p.label, model()) ?? '');
+      const path = extractBindingPath(p.value) ?? `/fields/${node.id}`;
+      const checked = () => Boolean(resolveBoundValue(p.value, model()));
+      return (
+        <label class="a2ui-checkbox">
+          <input
+            type="checkbox"
+            checked={checked()}
+            disabled={locked()}
+            onChange={(e) => updateField(path, e.currentTarget.checked)}
+          />
+          <span>{label()}</span>
+        </label>
+      );
+    }
+
+    if (kind === 'Slider') {
+      const label = () => String(resolveBoundValue(p.label, model()) ?? '');
+      const path = extractBindingPath(p.value) ?? `/fields/${node.id}`;
+      const min = typeof p.minValue === 'number' ? p.minValue : typeof p.min === 'number' ? p.min : 0;
+      const max = typeof p.maxValue === 'number' ? p.maxValue : typeof p.max === 'number' ? p.max : 100;
+      const val = () => Number(resolveBoundValue(p.value, model()) ?? min);
+      return (
+        <label class="a2ui-field">
+          <div class="a2ui-slider-head">
+            <span>{label()}</span>
+            <strong>{val()}</strong>
+          </div>
+          <input
+            type="range"
+            min={min}
+            max={max}
+            value={val()}
+            disabled={locked()}
+            onInput={(e) => updateField(path, Number(e.currentTarget.value))}
+          />
+        </label>
+      );
+    }
+
+    if (kind === 'MultipleChoice' || kind === 'ChoicePicker') {
+      const label = () => String(resolveBoundValue(p.label ?? p.description, model()) ?? '');
+      const path = extractBindingPath(p.selections ?? p.value) ?? `/fields/${node.id}`;
+      const multi = (typeof p.maxAllowedSelections === 'number' && p.maxAllowedSelections > 1) || p.variant === 'multipleSelection';
+      const options = Array.isArray(p.options)
+        ? (p.options as Data[]).map(opt => ({
+          value: String(opt.value ?? ''),
+          label: String(resolveBoundValue(opt.label, model()) ?? opt.value ?? ''),
+        })).filter(opt => opt.value)
+        : [];
+      const current = () => {
+        const raw = resolveBoundValue(p.selections ?? p.value, model());
+        if (Array.isArray(raw)) return raw.map(String);
+        if (typeof raw === 'string' && raw) return [raw];
+        return [] as string[];
+      };
+
+      function toggleOption(optionValue: string) {
+        if (locked()) return;
+        if (multi) {
+          const set = new Set(current());
+          if (set.has(optionValue)) set.delete(optionValue);
+          else set.add(optionValue);
+          updateField(path, [...set]);
+        } else {
+          updateField(path, [optionValue]);
+        }
+      }
+
+      return (
+        <div class="a2ui-field">
+          <Show when={label()}>
+            <span>{label()}<Show when={p.required === true}><em class="a2ui-required" aria-hidden="true">*</em></Show></span>
+          </Show>
+          <div class="a2ui-choices" role="group">
+            <For each={options}>{(opt) => {
+              const selected = () => current().includes(opt.value);
+              return (
+                <button
+                  type="button"
+                  class={['a2ui-choice-chip', { 'is-selected': selected() }]}
+                  aria-pressed={selected() ? 'true' : 'false'}
+                  disabled={locked()}
+                  onClick={() => toggleOption(opt.value)}
+                >
+                  <Show when={selected()}><Icon name="check" /></Show>
+                  <span>{opt.label}</span>
+                </button>
+              );
+            }}</For>
+          </div>
+        </div>
+      );
+    }
+
+    if (kind === 'Button') {
+      const isPrimary = p.primary === true || p.variant === 'primary';
+      const isDanger = p.variant === 'danger';
+      const childText = node.childrenIds.length ? undefined : String(resolveBoundValue(p.label ?? p.text, model()) ?? node.id);
+      return (
+        <button
+          type="button"
+          class={['a2ui-btn', { 'is-primary': isPrimary, 'is-danger': isDanger }]}
+          disabled={locked()}
+          onClick={() => triggerButton(node)}
+        >
+          <Show when={node.childrenIds.length > 0} fallback={<span>{childText}</span>}>
+            <For each={node.childrenIds}>{(childId) => renderNode(childId, depth + 1)}</For>
+          </Show>
+        </button>
+      );
+    }
+
+    if (kind === 'Tabs') {
+      const tabItems = Array.isArray(p.tabItems) ? (p.tabItems as Data[]) : [];
+      const [activeIdx, setActiveIdx] = createSignal(0);
+      return (
+        <div class="a2ui-tabs">
+          <div class="a2ui-tab-bar" role="tablist">
+            <For each={tabItems}>{(tab, idx) => (
+              <button
+                type="button"
+                role="tab"
+                class={['a2ui-tab-btn', { 'is-active': activeIdx() === idx() }]}
+                aria-selected={activeIdx() === idx() ? 'true' : 'false'}
+                onClick={() => setActiveIdx(idx())}
+              >
+                {String(resolveBoundValue(tab.title, model()) ?? `Tab ${idx() + 1}`)}
+              </button>
+            )}</For>
+          </div>
+          <Show when={tabItems[activeIdx()]?.child}>{(childId) => renderNode(String(childId()), depth + 1)}</Show>
+        </div>
+      );
+    }
+
+    // Fail closed on unknown component types without executing untrusted markup.
+    return null;
+  }
+
+  return (
+    <section class="a2ui-card" aria-label={surface().title ?? tr('Interactive card', '交互卡片')}>
+      <div class="a2ui-card-head">
+        <span class="a2ui-card-tag">
+          <Icon name="sparkles" />
+          <span>{surface().title ?? tr('Interactive card', '交互卡片')}</span>
+        </span>
+        <Show when={submitted()}>{(done) => (
+          <span class="a2ui-submitted-pill">
+            <Icon name="check" />
+            <span>{tr('Submitted', '已提交')} · {done().name}</span>
+          </span>
+        )}</Show>
+      </div>
+      <div class="a2ui-card-body">
+        <Show when={surface().rootId} fallback={<p class="muted">{tr('Waiting for card layout…', '正在加载卡片布局…')}</p>}>
+          {(rootId) => renderNode(rootId())}
+        </Show>
+        <Show when={validationError()}>{(msg) => (
+          <p class="a2ui-error" role="alert">{msg()}</p>
+        )}</Show>
+      </div>
+    </section>
+  );
+}

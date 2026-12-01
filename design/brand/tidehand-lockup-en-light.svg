@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 160" width="640" height="160">
+  <title>TideHand Lockup (Light Surface)</title>
+  <g transform="translate(32 32)">
+    <rect width="96" height="96" rx="22" fill="#1C1B1A" />
+    <g transform="scale(0.09375)" fill="none" stroke-width="84" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M 272 592 L 272 432 A 160 160 0 0 1 592 432 L 592 592" stroke="#E35A42" />
+      <path d="M 752 432 L 752 592 A 160 160 0 0 1 432 592 L 432 432" stroke="#FAF9F7" />
+    </g>
+  </g>
+  <text x="156" y="100" fill="#181818" font-family="'Geist Variable', 'Geist', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif" font-size="60" font-weight="600" letter-spacing="-1.6">TideHand</text>
+</svg>

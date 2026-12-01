@@ -1,0 +1,1249 @@
+import {
+  isLoopbackHostname,
+  MIN_SUPPORTED_MOBILE_VERSION,
+  signBlindPushDispatch,
+} from '@tidehand/remote-protocol';
+import { nodeCryptoProvider } from '@tidehand/remote-protocol/node';
+import { findAppCatalogEntry } from '../../shared/app-catalog';
+import { providerPreset } from '../../shared/provider-presets';
+import { oauthAllowedHosts } from '../../shared/provider-oauth';
+import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { monitorEventLoopDelay } from 'node:perf_hooks';
+import {
+  HostError,
+  type AttachmentMeta,
+  type Data,
+  type Domains,
+  type HostChangeDetail,
+  type Models,
+  type ObjectRef,
+  type Runs,
+  type Store,
+} from '../../shared/host';
+import { createDiagnosticsService, type DiagnosticsDesktopHooks } from '../diagnostics';
+import { resolveMainBuildCommit } from './build-info';
+import { createLogger } from '../diagnostics/logger';
+import { classifyAttachment } from '../domains/attachments';
+import { createDictation } from '../domains/dictation';
+import { createSideQuestion } from '../domains/side-question';
+import { openWorkspace } from '../storage/sqlite';
+import { countRunsByStatuses } from '../storage/indexed-queries';
+import { createArtifacts } from '../storage/artifacts';
+import { createRuntime } from '../runtime/runs';
+import { createProcessRegistry, type TrackProcess } from '../runtime/process-registry';
+import { createChannels } from '../channels';
+import { createLocalAgentApi } from '../local-agent';
+import type { CreateComputerUseOptions, MacPermissionsSnapshot } from '../integrations/computer-use';
+import type { RuntimeFetch } from '../models/runtimes/download';
+import { fetchRuntimeAssetNode } from '../models/runtimes/node-fetch';
+import { createScheduler } from '../schedules';
+import { createActions } from '../desktop/actions';
+import { createProviderImport } from '../models/provider-import';
+import { createUsageService } from '../usage';
+import {
+  createRemoteAclStore,
+  createRemoteAuditStore,
+  createRemoteEventBus,
+  createRemoteGateway,
+  createRemotePushService,
+  createRemoteService,
+  createHostIdentityService,
+  DEFAULT_RELAY_HTTP_URL,
+  isDesktopTestBuild,
+  isOwnerPolicy,
+  type OutboundPushDispatch,
+  type PowerBlocker,
+  type RemoteAclStore,
+} from '../remote';
+import type { AppearanceService } from '../appearance';
+import type { RedactedModelSummary, SettingsBridge } from '../domains/settings-tools';
+import type { ChannelBridge } from '../domains/channel-outbound-tools';
+import type { EngineeringCapabilities } from '../domains/engineering-tools';
+import { registerArtifactView } from '../desktop/artifact-sandbox';
+import type { LoginItemService } from '../desktop/login-item';
+import { registerMcpAppView } from '../desktop/mcp-sandbox';
+import { evaluateRunNotification, type FlowNotifyPolicy } from '../desktop/notification-policy';
+import { createUpdateService, type UpdateBackend } from '../desktop/updater';
+import { createCoreSecrets, type SecretBackend } from './secrets';
+import { createCoreSettings, type CoreSettingsHooks, type DesktopBehavior } from './settings';
+
+export type CoreSecrets = ReturnType<typeof createCoreSecrets>;
+
+export type ChannelCapableDomains = Domains & {
+  setScheduleChangeHook?(fn: (scheduleId: string, exemptRunId?: string) => void): void;
+  setScheduleRunNowHook?(fn: (scheduleId: string, requestId: string) => { id?: string; runId?: string }): void;
+  setCodexSearchDelegate?(fn: (query: string, signal: AbortSignal) => Promise<{
+    query: string;
+    provider: string;
+    answer?: string;
+    results: Array<{ title: string; url: string; snippet: string }>;
+  } | null>): void;
+  setSettingsBridge?(bridge: SettingsBridge): void;
+  setChannelBridge?(bridge: ChannelBridge): void;
+  setEngineeringCapabilities?(caps: EngineeringCapabilities): void;
+  submitChannelMessage?(params: {
+    botId: string;
+    sessionKey: string;
+    sessionTitle: string;
+    requestId: string;
+    text: string;
+    origin: Data;
+  }): { runId: string; sessionId: string; messageId: string };
+  startFlowWithOrigin?(input: Data, origin: Data): { runId: string };
+  attachmentPath?(ownerOrBotId: ObjectRef | string, attachmentId: string): { path?: string; dangerous?: boolean };
+  stageAttachmentBuffer?(params: { owner: ObjectRef; name: string; mimeType?: string; bytes: Buffer }): AttachmentMeta;
+  readAttachmentBytes?(
+    attachmentId: string,
+    owner?: ObjectRef,
+  ): { name: string; mimeType: string; bytes: Buffer; owner: ObjectRef };
+  startComputerUseIfEnabled?(): Promise<void>;
+};
+
+export interface CoreHostPlatformHooks {
+  secretBackend: SecretBackend;
+  fetchRuntimeAsset?: RuntimeFetch;
+  powerBlocker?: PowerBlocker;
+  settingsHooks?: Pick<CoreSettingsHooks, 'revealData' | 'notify'>;
+  openExternalUrl?: (url: string) => Promise<void>;
+  openPath?: (targetPath: string) => Promise<boolean>;
+  showItemInFolder?: (targetPath: string) => void;
+  copyToClipboard?: (text: string) => boolean;
+  showOpenDialog?: (options: {
+    kind: 'file' | 'directory';
+    multiSelections?: boolean;
+    filters?: Array<{ name: string; extensions: string[] }>;
+  }) => Promise<string[] | undefined>;
+  showSaveDialog?: (options: {
+    defaultPath: string;
+    filters?: Array<{ name: string; extensions: string[] }>;
+  }) => Promise<string | undefined>;
+  probeMacPermissions?: () => MacPermissionsSnapshot;
+  probeMicPermission?: () => 'granted' | 'denied' | 'not-determined' | 'unsupported';
+  requestMicPermission?: () => Promise<'granted' | 'denied' | 'unsupported'>;
+  computerSafety?: CreateComputerUseOptions['safety'];
+}
+
+export interface CoreHostRemoteOptions {
+  lanHost?: string;
+  lanPort?: number;
+  advertiseMdns?: boolean;
+  trustProxy?: boolean;
+  trustedProxyCidrs?: readonly string[];
+  defaultRelayUrl?: string;
+  resolveSystemProxy?: (url: string) => Promise<string | undefined>;
+}
+
+export type CoreHostAdapters = {
+  domains(
+    store: Store,
+    runs: Runs,
+    secrets: CoreSecrets,
+    track: TrackProcess,
+    options?: {
+      root?: string;
+      browserProfileRoot?: string;
+      computerOptions?: CreateComputerUseOptions;
+      aclStore?: RemoteAclStore;
+      onBrowserChanged?: () => void;
+      onBotGroupsChanged?: () => void;
+      onGroupChatChanged?: (groupChatId: string, groupSessionId?: string) => void;
+    },
+  ): ChannelCapableDomains;
+  models(store: Store, secrets: CoreSecrets, track: TrackProcess): Models;
+  platform: CoreHostPlatformHooks;
+  remoteOptions?: CoreHostRemoteOptions;
+  appearance?: AppearanceService;
+  loginItem?: LoginItemService;
+  isWindowFocused?: () => boolean;
+  onBehaviorChange?: (behavior: DesktopBehavior) => void;
+  onLanguageChange?: (language: 'en' | 'zh-CN') => void;
+  updateBackend?: UpdateBackend;
+  updateHooks?: {
+    beforeInstall?: (targetVersion: string) => Promise<void>;
+    isMacApplicationsFolderOk?: () => boolean;
+    getSystemIdle?: () => { state: 'active' | 'idle' | 'locked' | 'unknown'; idleSeconds: number };
+    previousFailedVersion?: string | null;
+    autoInstallSuppressed?: boolean;
+    officialMirrorUrl?: string;
+    policyBaseUrl?: string;
+  };
+  pushGatewayDeliver?: (payload: OutboundPushDispatch) => Promise<{ unregistered?: boolean } | void>;
+  diagnostics?: {
+    logDir: string;
+    crashDumpsDir: string;
+    appVersion: string;
+    gitCommit?: string;
+    isPackaged: boolean;
+    hooks?: Partial<DiagnosticsDesktopHooks>;
+  };
+};
+
+const unsupportedPermissions = (): MacPermissionsSnapshot => ({
+  screenRecording: 'unsupported',
+  accessibility: 'unsupported',
+});
+
+/**
+ * Platform-agnostic TideHand Host core (zero Electron imports).
+ * Shared by Electron Desktop (`src/main/desktop/host.ts`) and headless server (`src/main/server/`).
+ */
+export function createCoreHost(
+  root: string,
+  adapters: CoreHostAdapters,
+  onChange: (detail?: HostChangeDetail) => void,
+  navigate: (path: string) => void,
+) {
+  const platform = adapters.platform;
+  const fetchRuntime = platform.fetchRuntimeAsset ?? fetchRuntimeAssetNode;
+
+  let updateTimer: ReturnType<typeof setTimeout> | undefined;
+  let closed = false;
+  let awake = false;
+  let recoveryTimer: ReturnType<typeof setTimeout> | undefined;
+  let retentionInitTimer: ReturnType<typeof setTimeout> | undefined;
+  let retentionIntervalTimer: ReturnType<typeof setInterval> | undefined;
+  let recoveryPending = false;
+  let pendingNotification = false;
+  let pendingScopes = new Set<string>();
+  let pendingUnscoped = false;
+  let settings: ReturnType<typeof createCoreSettings>;
+
+  const store = openWorkspace(root, (notify, scopes) => {
+    pendingNotification ||= notify;
+    if (scopes && scopes.length > 0) {
+      for (const scope of scopes) pendingScopes.add(scope);
+    } else {
+      pendingUnscoped = true;
+    }
+    if (closed || updateTimer) return;
+    updateTimer = setTimeout(() => {
+      updateTimer = undefined;
+      if (closed) return;
+      const detail: HostChangeDetail | undefined = pendingUnscoped
+        ? undefined
+        : pendingScopes.size > 0
+          ? { scopes: [...pendingScopes] }
+          : undefined;
+      pendingScopes = new Set<string>();
+      pendingUnscoped = false;
+      if (awake && pendingNotification) {
+        pendingNotification = false;
+        settings.deliver();
+      }
+      onChange(detail);
+    }, 50);
+  });
+
+  const eventLoop = monitorEventLoopDelay({ resolution: 20 });
+  eventLoop.enable();
+  const hostLog = createLogger('lifecycle');
+
+  const buildCommit = resolveMainBuildCommit({
+    override: adapters.diagnostics?.gitCommit,
+    isPackaged: adapters.diagnostics?.isPackaged ?? false,
+  });
+
+  const diagnostics = createDiagnosticsService({
+    root,
+    logDir: adapters.diagnostics?.logDir ?? join(root, 'logs'),
+    crashDumpsDir: adapters.diagnostics?.crashDumpsDir ?? join(root, 'crash-dumps'),
+    store,
+    appVersion: adapters.diagnostics?.appVersion ?? process.env.npm_package_version ?? '0.1.0',
+    gitCommit: buildCommit,
+    isPackaged: adapters.diagnostics?.isPackaged ?? false,
+    hooks: {
+      saveZipFile: async (defaultFileName, bytes) => {
+        if (!platform.showSaveDialog) return { saved: false };
+        const filePath = await platform.showSaveDialog({
+          defaultPath: defaultFileName,
+          filters: [{ name: 'ZIP Archive', extensions: ['zip'] }],
+        });
+        if (!filePath) return { saved: false };
+        await writeFile(filePath, bytes, { mode: 0o600 });
+        platform.showItemInFolder?.(filePath);
+        return { saved: true, path: filePath };
+      },
+      openPath: async targetPath => (platform.openPath ? platform.openPath(targetPath) : false),
+      openExternalUrl: async url => {
+        const parsed = new URL(url);
+        if (parsed.protocol !== 'https:') throw new HostError('LINK_NOT_ALLOWED');
+        if (!platform.openExternalUrl) throw new HostError('ACTION_UNSUPPORTED');
+        await platform.openExternalUrl(parsed.href);
+        return true;
+      },
+      copyToClipboard: text => (platform.copyToClipboard ? platform.copyToClipboard(text) : false),
+      getEventLoopDelayMs: () => ({
+        p50: Math.round(eventLoop.percentile(50) / 1e6),
+        p95: Math.round(eventLoop.percentile(95) / 1e6),
+        max: Math.round(eventLoop.max / 1e6),
+      }),
+      ...(adapters.diagnostics?.hooks ?? {}),
+    },
+  });
+
+  const runtime = createRuntime(store);
+  const secrets = createCoreSecrets(store, platform.secretBackend);
+  const processes = createProcessRegistry(store);
+  const remoteAcl = createRemoteAclStore(store);
+  let onBotGroupsChangedHook: (() => void) | undefined;
+  let onGroupChatChangedHook: ((groupChatId: string, groupSessionId?: string) => void) | undefined;
+
+  const domains = adapters.domains(store, runtime.runs, secrets, processes.track, {
+    root,
+    browserProfileRoot: root,
+    aclStore: remoteAcl,
+    onBrowserChanged: onChange,
+    onBotGroupsChanged: () => onBotGroupsChangedHook?.(),
+    onGroupChatChanged: (groupChatId, groupSessionId) => onGroupChatChangedHook?.(groupChatId, groupSessionId),
+    computerOptions: {
+      fetchAsset: fetchRuntime,
+      probePermissions: platform.probeMacPermissions ?? unsupportedPermissions,
+      ...(platform.computerSafety ? { safety: platform.computerSafety } : {}),
+      onChange,
+    },
+  });
+
+  const models = adapters.models(store, secrets, processes.track);
+  domains.setCodexSearchDelegate?.((query, signal) =>
+    models.searchWebWithCodex ? models.searchWebWithCodex(query, signal) : Promise.resolve(null),
+  );
+  runtime.configure(domains, models);
+
+  const sideQuestion = createSideQuestion(store, models);
+  const dictation = createDictation(store, secrets, models, {
+    root,
+    fetchRuntime,
+    onChange,
+    probeMicPermission: platform.probeMicPermission ?? (() => 'unsupported'),
+    requestMicPermission: platform.requestMicPermission ?? (async () => 'unsupported'),
+  });
+
+  const usage = createUsageService(store, {
+    root,
+    refreshConnectionQuota: async (connectionId, force = true) => {
+      await models.handlers['models.refreshQuota']?.({ connectionId, force });
+    },
+    saveExportFile: async (defaultFileName, content, format) => {
+      if (!platform.showSaveDialog) return { saved: false };
+      const filePath = await platform.showSaveDialog({
+        defaultPath: defaultFileName,
+        filters: [
+          format === 'json'
+            ? { name: 'JSON', extensions: ['json'] }
+            : { name: 'CSV', extensions: ['csv'] },
+        ],
+      });
+      if (!filePath) return { saved: false };
+      await writeFile(filePath, content, { encoding: 'utf8', mode: 0o600 });
+      platform.showItemInFolder?.(filePath);
+      return { saved: true, path: filePath };
+    },
+  });
+  usage.backfill();
+
+  const channels = createChannels(store, runtime.runs, secrets, {
+    submitBotMessage: (params) => {
+      if (!domains.submitChannelMessage) throw new HostError('ACTION_UNSUPPORTED');
+      return domains.submitChannelMessage(params);
+    },
+    respondAttention: (input) => runtime.handlers['attention.respond']?.(input),
+    getAttention: (attentionId) => runtime.getAttention(attentionId),
+  });
+  domains.setChannelBridge?.(channels.outboundBridge);
+
+  const localApi = createLocalAgentApi(store, runtime.runs, root, {
+    submitBotMessage: (params) => {
+      if (!domains.submitChannelMessage) throw new HostError('ACTION_UNSUPPORTED');
+      return domains.submitChannelMessage(params);
+    },
+    startFlow: (input, origin) => {
+      if (!domains.startFlowWithOrigin) throw new HostError('ACTION_UNSUPPORTED');
+      return domains.startFlowWithOrigin(input, origin);
+    },
+    onChange,
+  });
+
+  const remoteIdentity = createHostIdentityService(store, secrets);
+  const remoteEventBus = createRemoteEventBus({ store, aclStore: remoteAcl });
+  const remoteAudit = createRemoteAuditStore(store);
+  const remoteLog = createLogger('remote');
+  let invoke!: ReturnType<typeof createActions>;
+  let remoteService!: ReturnType<typeof createRemoteService>;
+
+  const getRemoteHostIdentity = async () => {
+    const id = await remoteIdentity.ensure();
+    const configuredName = store.get<{ id: string; hostName?: string }>('remote_settings', 'remote-mobile')?.hostName;
+    return { hostId: id.hostId, hostName: configuredName || id.hostName };
+  };
+
+  const PUSH_GATEWAY_TIMEOUT_MS = 12_000;
+
+  const deliverSealedPush = async (
+    payload: OutboundPushDispatch,
+  ): Promise<{ unregistered?: boolean; forwarded?: boolean; outcome?: string; error?: string } | void> => {
+    if (adapters.pushGatewayDeliver) {
+      return await adapters.pushGatewayDeliver(payload);
+    }
+    const remoteSettings = remoteService?.devices.getSettings();
+    if (remoteSettings && (!remoteSettings.enabled || (remoteSettings.pushDeliveryMode ?? 'auto') === 'disabled')) {
+      return { forwarded: false, outcome: 'disabled' };
+    }
+
+    const configuredGateway = process.env.TIDEHAND_PUSH_GATEWAY_URL?.trim();
+    try {
+      let endpoint: URL;
+      const headers: Record<string, string> = { 'content-type': 'application/json' };
+      let requestBody: Record<string, unknown>;
+
+      if (configuredGateway) {
+        if (remoteSettings?.relayMode === 'lan_only' && (remoteSettings.pushDeliveryMode ?? 'auto') === 'auto') {
+          return { forwarded: false, outcome: 'lan_only_disabled' };
+        }
+        endpoint = new URL(configuredGateway);
+        requestBody = {
+          deviceId: payload.deviceId,
+          platform: payload.platform,
+          pushToken: payload.pushToken,
+          ...(payload.apnsEnvironment ? { apnsEnvironment: payload.apnsEnvironment } : {}),
+          collapseId: payload.collapseId,
+          sealedPayload: payload.sealedPayload,
+        };
+      } else {
+        const target = await remoteService?.resolvePushDeliveryTarget();
+        if (!target || target.mode === 'disabled') return { forwarded: false, outcome: 'disabled' };
+        if (target.mode === 'blind_proxy') {
+          endpoint = new URL(target.endpointUrl);
+          const identity = await remoteIdentity.ensure();
+          const seed = await identity.getSeed();
+          try {
+            requestBody = signBlindPushDispatch(nodeCryptoProvider, seed, {
+              hostId: identity.hostId,
+              hostPubKey: identity.hostPubKeyB64u,
+              ts: Date.now(),
+              deviceId: payload.deviceId,
+              platform: payload.platform,
+              pushToken: payload.pushToken,
+              ...(payload.apnsEnvironment ? { apnsEnvironment: payload.apnsEnvironment } : {}),
+              collapseId: payload.collapseId,
+              sealedPayload: payload.sealedPayload,
+            }) as unknown as Record<string, unknown>;
+          } finally {
+            seed.fill(0);
+          }
+        } else {
+          endpoint = new URL('/v1/push/dispatch', target.httpUrl);
+          if (target.hostToken) {
+            headers.authorization = `Bearer ${target.hostToken}`;
+          }
+          requestBody = {
+            deviceId: payload.deviceId,
+            platform: payload.platform,
+            pushToken: payload.pushToken,
+            ...(payload.apnsEnvironment ? { apnsEnvironment: payload.apnsEnvironment } : {}),
+            collapseId: payload.collapseId,
+            sealedPayload: payload.sealedPayload,
+          };
+        }
+      }
+
+      const isLoopback = isLoopbackHostname(endpoint.hostname);
+      if (endpoint.protocol !== 'https:' && !(endpoint.protocol === 'http:' && isLoopback)) {
+        return { forwarded: false, outcome: 'invalid_endpoint' };
+      }
+
+      const serializedBody = JSON.stringify(requestBody);
+      let res: Response | undefined;
+      let lastError: unknown;
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        try {
+          res = await fetch(endpoint, {
+            method: 'POST',
+            headers,
+            body: serializedBody,
+            signal: AbortSignal.timeout(PUSH_GATEWAY_TIMEOUT_MS),
+          });
+          break;
+        } catch (err) {
+          lastError = err;
+          if (attempt === 0) {
+            await new Promise((resolve) => setTimeout(resolve, 500));
+          }
+        }
+      }
+      if (!res) {
+        remoteLog.warn('Sealed push gateway delivery failed', {
+          deviceId: payload.deviceId,
+          endpoint: endpoint.origin + endpoint.pathname,
+          error: lastError,
+        });
+        return {
+          forwarded: false,
+          error: lastError instanceof Error ? lastError.message : 'PUSH_GATEWAY_TIMEOUT',
+        };
+      }
+      if (!res.ok) {
+        remoteLog.warn('Sealed push gateway rejected dispatch', {
+          status: res.status,
+          deviceId: payload.deviceId,
+          endpoint: endpoint.origin + endpoint.pathname,
+        });
+        return { forwarded: false, error: `HTTP_${res.status}` };
+      }
+      const body = (await res.json().catch(() => null)) as {
+        unregistered?: boolean;
+        forwarded?: boolean;
+        outcome?: string;
+      } | null;
+      if (body?.unregistered === true) {
+        remoteLog.info('Pruned unregistered mobile push token', { deviceId: payload.deviceId });
+        return { unregistered: true, forwarded: false, outcome: 'unregistered' };
+      }
+      if (body?.forwarded === false) {
+        remoteLog.warn('Sealed push gateway accepted dispatch but did not forward to APNs/FCM', {
+          deviceId: payload.deviceId,
+          outcome: body.outcome ?? 'unforwarded',
+          endpoint: endpoint.origin + endpoint.pathname,
+        });
+      }
+      return {
+        forwarded: body?.forwarded !== false,
+        ...(body?.outcome ? { outcome: body.outcome } : {}),
+      };
+    } catch (error) {
+      remoteLog.warn('Sealed push gateway delivery failed', { deviceId: payload.deviceId, error });
+      return {
+        forwarded: false,
+        error: error instanceof Error ? error.message : 'PUSH_DELIVERY_FAILED',
+      };
+    }
+  };
+
+  const remotePush = createRemotePushService({
+    store,
+    secrets,
+    aclStore: remoteAcl,
+    getHostIdentity: getRemoteHostIdentity,
+    isDesktopFocusedAndActive: () => adapters.isWindowFocused?.() ?? false,
+    getPushNotificationLevel: () => remoteService?.devices.getSettings().pushNotificationLevel ?? 'needs_me',
+    deliverToGateway: deliverSealedPush,
+  });
+
+  const ACTIVE_RUN_STATUSES = ['running', 'queued', 'preparing', 'dispatching'] as const;
+  const UPDATE_BLOCKING_RUN_STATUSES = [
+    'running',
+    'queued',
+    'preparing',
+    'dispatching',
+    'waiting_approval',
+    'waiting_input',
+    'cancelling',
+  ] as const;
+  const EXECUTING_RUN_STATUSES = ['running', 'preparing', 'dispatching'] as const;
+
+  const countActiveRuns = () => countRunsByStatuses(store, ACTIVE_RUN_STATUSES);
+  const countUpdateBlockingRuns = () => countRunsByStatuses(store, UPDATE_BLOCKING_RUN_STATUSES);
+  const countExecutingRuns = () => countRunsByStatuses(store, EXECUTING_RUN_STATUSES);
+
+  let runPowerBlockerId: number | undefined;
+  const releaseRunPowerBlocker = () => {
+    if (runPowerBlockerId === undefined || !platform.powerBlocker) return;
+    try {
+      if (platform.powerBlocker.isStarted(runPowerBlockerId)) {
+        platform.powerBlocker.stop(runPowerBlockerId);
+      }
+    } catch {
+      // Ignore power blocker errors in headless/test runs.
+    }
+    runPowerBlockerId = undefined;
+  };
+  const reconcileRunPowerBlocker = () => {
+    if (!platform.powerBlocker) return;
+    const preventSleep = settings?.getBehavior().preventSleepDuringRuns ?? true;
+    const shouldHold = !closed && awake && preventSleep && countExecutingRuns() > 0;
+    if (shouldHold) {
+      try {
+        if (runPowerBlockerId === undefined || !platform.powerBlocker.isStarted(runPowerBlockerId)) {
+          runPowerBlockerId = platform.powerBlocker.start('prevent-app-suspension');
+        }
+      } catch {
+        // Ignore power blocker errors in headless/test runs.
+      }
+    } else {
+      releaseRunPowerBlocker();
+    }
+  };
+
+  const defaultRelayEnvUrl =
+    adapters.remoteOptions?.defaultRelayUrl?.trim() ||
+    (process.env.TIDEHAND_DEFAULT_RELAY_URL || process.env.TIDEHAND_RELAY_URL)?.trim();
+  const officialRelayAllowed =
+    adapters.diagnostics?.isPackaged === true && process.env.TIDEHAND_DISABLE_DEFAULT_RELAY !== '1';
+  const resolvedDefaultRelayUrl = defaultRelayEnvUrl || (officialRelayAllowed ? DEFAULT_RELAY_HTTP_URL : undefined);
+  const defaultRelayEnvToken = process.env.TIDEHAND_DEFAULT_RELAY_TOKEN?.trim();
+  const envRelayConfig = defaultRelayEnvUrl && defaultRelayEnvToken
+    ? {
+        httpUrl: defaultRelayEnvUrl,
+        wsUrl: defaultRelayEnvUrl.replace(/^http/i, 'ws').replace(/\/+$/, '') + '/v1/ws',
+        hostToken: defaultRelayEnvToken,
+      }
+    : undefined;
+
+  const remoteGateway = createRemoteGateway({
+    store,
+    aclStore: remoteAcl,
+    hostVersion: adapters.diagnostics?.appVersion ?? process.env.npm_package_version ?? '0.1.0',
+    hostCommit: buildCommit,
+    minClientVersion: MIN_SUPPORTED_MOBILE_VERSION,
+    stagingRoot: root,
+    pushService: remotePush,
+    audit: remoteAudit,
+    readArtifactBytes: (runId, artifactId) => {
+      const { artifact, bytes } = artifacts.read(artifactId, runId);
+      const { mimeType } = classifyAttachment(artifact.name);
+      return { name: artifact.name, mimeType, bytes };
+    },
+    readAttachmentBytes: domains.readAttachmentBytes
+      ? (attachmentId, owner) => domains.readAttachmentBytes!(attachmentId, owner)
+      : undefined,
+    getHostIdentity: getRemoteHostIdentity,
+    getLanHints: () => remoteService?.getActiveLanHints() ?? [],
+    getOverlayHints: (policy) => (isOwnerPolicy(policy) ? remoteService?.getActiveOverlayHints() ?? [] : []),
+    isEnabled: () => store.get<{ id: string; enabled?: boolean }>('remote_settings', 'remote-mobile')?.enabled === true,
+    invokeHostAction: (action, input) => invoke(action, input),
+    stageAttachmentBuffer: domains.stageAttachmentBuffer
+      ? (params) => domains.stageAttachmentBuffer!(params)
+      : undefined,
+    eventBus: remoteEventBus,
+  });
+
+  onBotGroupsChangedHook = () => {
+    remoteGateway.bumpSyncRevision();
+    remoteEventBus.emitSidebarChanged();
+  };
+  onGroupChatChangedHook = (groupChatId, groupSessionId) => {
+    remoteGateway.bumpSyncRevision();
+    remoteEventBus.emitGroupSessionsChanged(groupChatId, groupSessionId);
+  };
+
+  const desktopTestBuild = isDesktopTestBuild({
+    isPackaged: adapters.diagnostics?.isPackaged ?? false,
+    appVersion: adapters.diagnostics?.appVersion ?? process.env.npm_package_version,
+    env: process.env,
+  });
+
+  remoteService = createRemoteService({
+    store,
+    secrets,
+    aclStore: remoteAcl,
+    getIdentity: () => remoteIdentity.ensure(),
+    gateway: remoteGateway,
+    pushService: remotePush,
+    audit: remoteAudit,
+    powerBlocker: platform.powerBlocker,
+    lanHost: adapters.remoteOptions?.lanHost,
+    lanPort: adapters.remoteOptions?.lanPort,
+    advertiseMdns: adapters.remoteOptions?.advertiseMdns,
+    trustProxy: adapters.remoteOptions?.trustProxy,
+    trustedProxyCidrs: adapters.remoteOptions?.trustedProxyCidrs,
+    resolveSystemProxy: adapters.remoteOptions?.resolveSystemProxy,
+    localRelayDataDir: join(root, 'local-relay'),
+    testEntryEnabled: desktopTestBuild,
+    ...(resolvedDefaultRelayUrl ? { defaultRelayUrl: resolvedDefaultRelayUrl } : {}),
+    ...(envRelayConfig ? { relayConfig: envRelayConfig } : {}),
+    hasActiveRuns: () => countActiveRuns() > 0,
+    onChange,
+  });
+
+  const updates = createUpdateService({
+    store,
+    currentVersion: adapters.diagnostics?.appVersion ?? process.env.npm_package_version ?? '0.1.0',
+    isPackaged: adapters.diagnostics?.isPackaged ?? false,
+    getActiveRunCount: countUpdateBlockingRuns,
+    getActiveFileTransferCount: () => remoteGateway.transfers.activeTransferCount(),
+    isRemoteInteractiveActive: () => {
+      const connected = new Set<string>([
+        ...(remoteService.lanServer?.activeDeviceIds() ?? []),
+        ...(remoteService.relayClient?.activeDeviceIds() ?? []),
+      ]);
+      return connected.size > 0;
+    },
+    isMacApplicationsFolderOk: adapters.updateHooks?.isMacApplicationsFolderOk,
+    getSystemIdle: adapters.updateHooks?.getSystemIdle,
+    beforeInstall: adapters.updateHooks?.beforeInstall,
+    previousFailedVersion: adapters.updateHooks?.previousFailedVersion,
+    autoInstallSuppressed: adapters.updateHooks?.autoInstallSuppressed,
+    officialMirrorUrl: adapters.updateHooks?.officialMirrorUrl,
+    policyBaseUrl: adapters.updateHooks?.policyBaseUrl,
+    openExternalUrl: async url => {
+      const parsed = new URL(url);
+      if (parsed.protocol !== 'https:') throw new HostError('LINK_NOT_ALLOWED');
+      if (!platform.openExternalUrl) throw new HostError('ACTION_UNSUPPORTED');
+      await platform.openExternalUrl(parsed.href);
+    },
+    backend: adapters.updateBackend,
+    onChange,
+  });
+
+  runtime.onAttention({
+    onCreated: (record) => {
+      channels.onAttentionCreated(record);
+      remoteEventBus.emitAttention('attention.created', record as unknown as Data);
+      if (record.kind === 'approval' || record.kind === 'input') {
+        void remotePush.onAttentionCreated({
+          id: record.id,
+          runId: record.runId,
+          kind: record.kind,
+          details: (record.details ?? {}) as Data,
+        }).catch(error => {
+          remoteLog.warn('Failed to dispatch sealed attention push', { attentionId: record.id, error });
+        });
+      }
+    },
+    onSettled: (record) => {
+      channels.onAttentionSettled(record);
+      remoteEventBus.emitAttention('attention.settled', record as unknown as Data);
+      remotePush.onAttentionSettled(record.id);
+    },
+  });
+
+  runtime.onEvent((event, run) => {
+    remoteEventBus.emitRunEvent(event.runId, event.seq, event.type, event.payload);
+    if (run.request.trigger === 'group_message' && run.request.target.groupChatId && event.type === 'settled') {
+      remoteEventBus.emitGroupSessionsChanged(run.request.target.groupChatId, run.request.target.groupSessionId);
+    } else if (run.request.executor.kind === 'bot' && event.type === 'settled') {
+      remoteEventBus.emitBotSessionsChanged(run.request.executor.id, run.request.target.sessionId);
+    } else if (run.request.executor.kind === 'flow' && (event.type === 'started' || event.type === 'settled')) {
+      remoteEventBus.emitFlowsOverview('flow.run.changed', { flowId: run.request.executor.id, runId: run.id, status: run.status });
+    }
+    if (event.type === 'started' || event.type === 'settled') {
+      remoteService.reconcilePowerBlocker();
+      reconcileRunPowerBlocker();
+    }
+  });
+
+  runtime.onSettled((run) => {
+    usage.onRunSettled(run);
+    if (run.startedAt && run.endedAt && run.endedAt >= run.startedAt) {
+      diagnostics.trace.record({
+        category: 'run',
+        name: `${run.request.executor.kind}:${run.request.trigger}`,
+        durationMs: run.endedAt - run.startedAt,
+        ok: run.status === 'succeeded' || run.status === 'partial',
+        errorCode: run.error,
+      });
+    }
+    channels.onRunSettled(run);
+    const flowRecord = run.request.executor.kind === 'flow'
+      ? store.get<{ id: string; name?: string; notifyPolicy?: FlowNotifyPolicy }>('flows', run.request.executor.id)
+      : undefined;
+    const botRecord = run.request.executor.kind === 'bot'
+      ? store.get<{ id: string; name?: string }>('bots', run.request.executor.id)
+      : undefined;
+    const decision = evaluateRunNotification(run, flowRecord?.notifyPolicy);
+    if (decision.deliver && (run.status === 'succeeded' || run.status === 'failed' || run.status === 'partial')) {
+      const groupRecord = run.request.target.groupChatId
+        ? store.get<{ id: string; name?: string }>('group_chats', run.request.target.groupChatId)
+        : undefined;
+      const entityName = groupRecord?.name || flowRecord?.name || botRecord?.name || (run.request.executor.kind === 'flow' ? 'Flow' : 'BOT');
+      const failureText = run.status === 'failed' && typeof run.error === 'string' && run.error.trim()
+        ? run.error.trim().slice(0, 180)
+        : undefined;
+      void remotePush.onRunSettled({
+        runId: run.id,
+        sessionId: run.request.target.sessionId,
+        groupChatId: run.request.target.groupChatId,
+        groupSessionId: run.request.target.groupSessionId,
+        groupRoundId: run.request.target.groupRoundId,
+        entityName,
+        status: run.status,
+        summary: typeof run.text === 'string' && run.text.trim() ? run.text.trim().slice(0, 180) : failureText,
+        noUpdate: run.noUpdate === true,
+      }).catch(error => {
+        remoteLog.warn('Failed to dispatch sealed run push', { runId: run.id, error });
+      });
+    }
+  });
+
+  const providerImport = createProviderImport(async () => {
+    if (!platform.showOpenDialog) return undefined;
+    const paths = await platform.showOpenDialog({
+      kind: 'file',
+      filters: [{ name: 'JSON', extensions: ['json'] }],
+    });
+    return paths?.[0];
+  }, models.handlers['models.saveConnection']);
+
+  const scheduler = createScheduler(store, runtime, domains);
+  domains.setScheduleChangeHook?.((scheduleId, exemptRunId) => scheduler.onExternalChange(scheduleId, exemptRunId));
+  domains.setScheduleRunNowHook?.((scheduleId, requestId) =>
+    scheduler.handlers['schedules.runNow']({ scheduleId, requestId }) as { id?: string; runId?: string });
+  const artifacts = createArtifacts(root, store);
+
+  settings = createCoreSettings(root, store, () => awake, navigate, {
+    loginItem: adapters.loginItem,
+    onBehaviorChange(behavior) {
+      reconcileRunPowerBlocker();
+      adapters.onBehaviorChange?.(behavior);
+    },
+    onLanguageChange(language) {
+      adapters.onLanguageChange?.(language);
+    },
+    ...platform.settingsHooks,
+  });
+
+  domains.setSettingsBridge?.({
+    ...(adapters.appearance
+      ? {
+          getAppearance: () => adapters.appearance!.getSnapshot(),
+          updateAppearance: (patch) => adapters.appearance!.handlers['appearance.update']({ patch }) as ReturnType<AppearanceService['getSnapshot']>,
+          resetAppearance: () => adapters.appearance!.handlers['appearance.reset']({}) as ReturnType<AppearanceService['getSnapshot']>,
+        }
+      : {}),
+    getDesktopSettings: () => settings.snapshot(),
+    setLanguage: (language, expectedVersion) => settings.applyLanguage(language, expectedVersion),
+    updateNotifications: (patch, expectedVersion) => settings.updateNotifications(patch, expectedVersion),
+    updateShortcuts: (shortcuts, merge, expectedVersion) => settings.updateShortcuts(shortcuts, merge, expectedVersion),
+    updateBehavior: (patch, expectedVersion) => settings.updateBehavior(patch, expectedVersion),
+    resetDesktopSection: (section, expectedVersion) => settings.resetSection(section, expectedVersion),
+    listModelsRedacted: (): RedactedModelSummary => {
+      const raw = (models.handlers['models.list']?.({}) ?? {}) as Data;
+      const connections = Array.isArray(raw.connections)
+        ? (raw.connections as Data[]).map(conn => ({
+            id: String(conn.id ?? ''),
+            name: String(conn.name ?? ''),
+            provider: String(conn.provider ?? ''),
+            ...(typeof conn.harness === 'string' ? { harness: conn.harness } : {}),
+            enabled: conn.enabled !== false,
+            models: Array.isArray(conn.models)
+              ? (conn.models as Data[]).slice(0, 50).map(m => ({
+                  id: String(m.id ?? ''),
+                  ...(typeof m.name === 'string' ? { name: m.name } : {}),
+                }))
+              : [],
+          }))
+        : [];
+      const routes = Array.isArray(raw.routes)
+        ? (raw.routes as Data[]).map(route => ({
+            id: String(route.id ?? ''),
+            name: String(route.name ?? ''),
+            kind: String(route.kind ?? 'modelRoute'),
+          }))
+        : [];
+      const defaultSelection = raw.defaultSelection && typeof raw.defaultSelection === 'object'
+        ? (raw.defaultSelection as RedactedModelSummary['defaultSelection'])
+        : undefined;
+      return { connections, routes, ...(defaultSelection ? { defaultSelection } : {}) };
+    },
+  });
+
+  let session: Promise<void> | undefined;
+  let awakeEpoch = 0;
+  const pendingLoginUrls = new Map<string, { expiresAt: number; kind: 'model' | 'mcp' }>();
+
+  function rememberExternalAuthUrl(url: unknown, kind: 'model' | 'mcp') {
+    if (typeof url !== 'string') return;
+    const now = Date.now();
+    for (const [key, entry] of pendingLoginUrls) if (entry.expiresAt <= now) pendingLoginUrls.delete(key);
+    pendingLoginUrls.set(url, { expiresAt: now + (kind === 'mcp' ? 600_000 : 300_000), kind });
+  }
+  async function login(input: Data) {
+    const result = await models.handlers['models.login']?.(input) as Data | undefined;
+    rememberExternalAuthUrl(result?.authUrl, 'model');
+    return result;
+  }
+  async function startOAuth(input: Data) {
+    const result = await models.handlers['models.startOAuth']?.(input) as Data | undefined;
+    rememberExternalAuthUrl(result?.authUrl, 'model');
+    rememberExternalAuthUrl(result?.verificationUrl, 'model');
+    return result;
+  }
+  async function oauthStatus(input: Data) {
+    const result = await models.handlers['models.oauthStatus']?.(input) as Data | undefined;
+    rememberExternalAuthUrl(result?.authUrl, 'model');
+    rememberExternalAuthUrl(result?.verificationUrl, 'model');
+    return result;
+  }
+  async function startMcpOAuth(input: Data) {
+    const result = await domains.handlers['tools.oauthStart']?.(input) as Data | undefined;
+    rememberExternalAuthUrl(result?.authorizeUrl, 'mcp');
+    return result;
+  }
+
+  invoke = createActions({
+    ...runtime.handlers,
+    ...domains.handlers,
+    ...sideQuestion.handlers,
+    ...dictation.handlers,
+    ...channels.handlers,
+    ...localApi.handlers,
+    ...remoteService.handlers,
+    ...updates.handlers,
+    ...models.handlers,
+    ...usage.handlers,
+    ...diagnostics.handlers,
+    'models.previewProviderImport': providerImport.preview,
+    'models.commitProviderImport': providerImport.save,
+    'models.cancelProviderImport': providerImport.cancel,
+    ...scheduler.handlers,
+    ...settings.handlers,
+    ...(adapters.appearance?.handlers ?? {}),
+    'settings.get': input => ({ ...settings.handlers['settings.get'](input) as Data, recoveryPending }),
+    'models.login': login,
+    'models.startOAuth': startOAuth,
+    'models.oauthStatus': oauthStatus,
+    'tools.oauthStart': startMcpOAuth,
+    'apps.openDocs': async input => {
+      const link = typeof input.id === 'string' ? findAppCatalogEntry(input.id)?.docsUrl : undefined;
+      if (!link || new URL(link).protocol !== 'https:') throw new HostError('LINK_NOT_ALLOWED');
+      if (!platform.openExternalUrl) throw new HostError('ACTION_UNSUPPORTED');
+      await platform.openExternalUrl(link);
+    },
+    'apps.openMacAutomation': async () => {
+      if (process.platform !== 'darwin' || !platform.openExternalUrl) throw new HostError('ACTION_UNSUPPORTED');
+      await platform.openExternalUrl('x-apple.systempreferences:com.apple.preference.security?Privacy_Automation');
+      return { opened: true };
+    },
+    'apps.openMacPrivacy': async input => {
+      if (process.platform !== 'darwin' || !platform.openExternalUrl) throw new HostError('ACTION_UNSUPPORTED');
+      const area = typeof input.area === 'string' ? input.area : 'automation';
+      const paneMap: Record<string, string> = {
+        automation: 'Privacy_Automation',
+        screen: 'Privacy_ScreenCapture',
+        accessibility: 'Privacy_Accessibility',
+        microphone: 'Privacy_Microphone',
+      };
+      const pane = paneMap[area];
+      if (!pane) throw new HostError('INVALID_FIELD', { field: 'area' });
+      await platform.openExternalUrl(`x-apple.systempreferences:com.apple.preference.security?${pane}`);
+      return { opened: true, area };
+    },
+    'models.openProviderDocs': async input => {
+      const link = typeof input.id === 'string' ? providerPreset(input.id)?.docsUrl : undefined;
+      if (!link || new URL(link).protocol !== 'https:') throw new HostError('LINK_NOT_ALLOWED');
+      if (!platform.openExternalUrl) throw new HostError('ACTION_UNSUPPORTED');
+      await platform.openExternalUrl(link);
+    },
+    'links.open': async input => {
+      const entry = typeof input.url === 'string' ? pendingLoginUrls.get(input.url) : undefined;
+      if (!entry || entry.expiresAt <= Date.now()) {
+        throw new HostError('LINK_NOT_ALLOWED');
+      }
+      const url = new URL(input.url as string);
+      if (entry.kind === 'mcp') {
+        const loopback = url.hostname === '127.0.0.1' || url.hostname === 'localhost';
+        if (url.username || url.password || (url.protocol !== 'https:' && !(url.protocol === 'http:' && loopback))) {
+          throw new HostError('LINK_NOT_ALLOWED');
+        }
+      } else if (url.protocol !== 'https:' || url.port || url.username || url.password ||
+          !oauthAllowedHosts.has(url.hostname)) {
+        throw new HostError('LINK_NOT_ALLOWED');
+      }
+      if (!platform.openExternalUrl) throw new HostError('ACTION_UNSUPPORTED');
+      await platform.openExternalUrl(url.href);
+    },
+    'settings.diagnostics': () => ({
+      version: process.versions.electron ?? 'headless',
+      node: process.versions.node,
+      architecture: process.arch,
+      eventLoopP95Ms: Math.round(eventLoop.percentile(95) / 1e6),
+      eventLoopMaxMs: Math.round(eventLoop.max / 1e6),
+    }),
+    'files.select': async input => {
+      if (!platform.showOpenDialog) throw new HostError('ACTION_UNSUPPORTED');
+      const paths = await platform.showOpenDialog({
+        kind: input.kind === 'directory' ? 'directory' : 'file',
+      });
+      return paths?.[0];
+    },
+    'bots.revealWorkspace': async input => {
+      if (!platform.openPath) throw new HostError('ACTION_UNSUPPORTED');
+      if (typeof input.botId !== 'string' || !input.botId.trim()) throw new HostError('INVALID_INPUT');
+      const bot = store.get<{ id: string; workspacePath?: string }>('bots', input.botId.trim());
+      if (!bot) throw new HostError('BOT_NOT_FOUND');
+      if (!bot.workspacePath) throw new HostError('WORKSPACE_NOT_BOUND');
+      const { existsSync, statSync } = await import('node:fs');
+      if (!existsSync(bot.workspacePath) || !statSync(bot.workspacePath).isDirectory()) {
+        throw new HostError('INVALID_DIRECTORY');
+      }
+      await platform.openPath(bot.workspacePath);
+      return { revealed: true };
+    },
+    'files.selectMultiple': async () => {
+      if (!platform.showOpenDialog) throw new HostError('ACTION_UNSUPPORTED');
+      return (await platform.showOpenDialog({ kind: 'file', multiSelections: true })) ?? [];
+    },
+    'files.saveText': async input => {
+      if (!platform.showSaveDialog) throw new HostError('ACTION_UNSUPPORTED');
+      const rawName = typeof input.defaultName === 'string' ? input.defaultName : 'export.md';
+      const safeName = rawName.replace(/[\/\\\0]/g, '_').slice(0, 120) || 'export.md';
+      const content = typeof input.content === 'string' ? input.content : '';
+      if (Buffer.byteLength(content, 'utf8') > 20_000_000) throw new HostError('FILE_TOO_LARGE');
+      const filePath = await platform.showSaveDialog({ defaultPath: safeName });
+      if (!filePath) return { saved: false };
+      await writeFile(filePath, content, { encoding: 'utf8', mode: 0o600 });
+      return { saved: true, path: filePath };
+    },
+    'mcpApps.registerView': input => {
+      if (typeof input.html !== 'string') throw new HostError('MCP_RESOURCE_UNAVAILABLE');
+      return registerMcpAppView(input.html);
+    },
+    'artifactSandbox.registerView': input => {
+      if (typeof input.html !== 'string') throw new HostError('ARTIFACT_UNAVAILABLE');
+      const themeCss = typeof input.themeCss === 'string' ? input.themeCss : undefined;
+      return registerArtifactView(input.html, themeCss);
+    },
+    'artifactSandbox.openLink': async input => {
+      if (typeof input.url !== 'string') throw new HostError('LINK_NOT_ALLOWED');
+      let parsed: URL;
+      try {
+        parsed = new URL(input.url);
+      } catch {
+        throw new HostError('LINK_NOT_ALLOWED');
+      }
+      if ((parsed.protocol !== 'https:' && parsed.protocol !== 'http:') || parsed.username || parsed.password) {
+        throw new HostError('LINK_NOT_ALLOWED');
+      }
+      if (!platform.openExternalUrl) throw new HostError('ACTION_UNSUPPORTED');
+      await platform.openExternalUrl(parsed.href);
+      return { opened: true };
+    },
+    'mcpApps.openLink': async input => {
+      if (typeof input.url !== 'string') throw new HostError('LINK_NOT_ALLOWED');
+      let parsed: URL;
+      try {
+        parsed = new URL(input.url);
+      } catch {
+        throw new HostError('LINK_NOT_ALLOWED');
+      }
+      if ((parsed.protocol !== 'https:' && parsed.protocol !== 'http:') || parsed.username || parsed.password) {
+        throw new HostError('LINK_NOT_ALLOWED');
+      }
+      if (!platform.openExternalUrl) throw new HostError('ACTION_UNSUPPORTED');
+      await platform.openExternalUrl(parsed.href);
+      return { opened: true };
+    },
+    'attachments.reveal': async input => {
+      if (!platform.showItemInFolder) throw new HostError('ACTION_UNSUPPORTED');
+      if (typeof input.attachmentId !== 'string') throw new HostError('INVALID_INPUT');
+      let owner: ObjectRef | string | undefined;
+      if (input.owner && typeof input.owner === 'object' && !Array.isArray(input.owner)) {
+        const raw = input.owner as Data;
+        if ((raw.kind === 'bot' || raw.kind === 'flow') && typeof raw.id === 'string') {
+          owner = { kind: raw.kind, id: raw.id };
+        }
+      } else if (typeof input.botId === 'string') {
+        owner = input.botId;
+      }
+      if (!owner) throw new HostError('INVALID_INPUT');
+      const resolved = domains.attachmentPath?.(owner, input.attachmentId);
+      if (!resolved?.path) throw new HostError('ATTACHMENT_UNAVAILABLE');
+      platform.showItemInFolder(resolved.path);
+      return { revealed: true };
+    },
+    'artifacts.list': input => {
+      if (typeof input.runId !== 'string' || !runtime.runs.get(input.runId)) throw new HostError('NOT_FOUND');
+      return store.list('artifacts').filter(artifact => artifact.runId === input.runId);
+    },
+    'artifacts.read': input => {
+      if (typeof input.artifactId !== 'string' || typeof input.runId !== 'string' || !runtime.runs.get(input.runId)) {
+        throw new HostError('INVALID_INPUT');
+      }
+      const { artifact, bytes } = artifacts.read(input.artifactId, input.runId);
+      const { kind, mimeType, dangerous } = classifyAttachment(artifact.name);
+      const meta = {
+        id: artifact.id,
+        botId: '',
+        runId: artifact.runId,
+        name: artifact.name,
+        mimeType,
+        bytes: artifact.bytes,
+        kind,
+        ...(dangerous ? { dangerous: true } : {}),
+        sha256: artifact.sha256,
+        createdAt: Date.now(),
+      };
+      const maxTextPreview = 128_000;
+      const maxBinaryPreview = 15 * 1024 * 1024;
+      if (kind === 'text') {
+        const truncated = bytes.length > maxTextPreview;
+        return {
+          meta,
+          text: bytes.subarray(0, maxTextPreview).toString('utf8'),
+          truncated,
+        };
+      }
+      if ((kind === 'image' || kind === 'pdf') && bytes.length <= maxBinaryPreview) {
+        return {
+          meta,
+          base64: bytes.toString('base64'),
+          dataUrl: `data:${mimeType};base64,${bytes.toString('base64')}`,
+        };
+      }
+      return { meta };
+    },
+    'artifacts.saveResult': input => {
+      if (typeof input.runId !== 'string') throw new HostError('INVALID_INPUT');
+      const run = runtime.runs.get(input.runId);
+      if (!run || (run.status !== 'succeeded' && run.status !== 'partial') || !run.text) throw new HostError('RESULT_UNAVAILABLE');
+      const existing = store.list('artifacts').find(item => item.runId === run.id && item.name === 'result.txt');
+      if (existing) return existing;
+      return artifacts.publish(run.id, 'result.txt', Buffer.from(run.text));
+    },
+    'artifacts.export': async input => {
+      if (!platform.showSaveDialog) throw new HostError('ACTION_UNSUPPORTED');
+      if (typeof input.artifactId !== 'string' || typeof input.runId !== 'string' || !runtime.runs.get(input.runId)) {
+        throw new HostError('INVALID_INPUT');
+      }
+      const { artifact, bytes } = artifacts.read(input.artifactId, input.runId);
+      const safeName = artifact.name.replace(/[\/\\\0]/g, '_');
+      const filePath = await platform.showSaveDialog({ defaultPath: safeName });
+      if (!filePath) return false;
+      await writeFile(filePath, bytes, { mode: 0o600 });
+      return true;
+    },
+    'remote.getPushPreferences': () => {
+      const s = remoteService.devices.getSettings();
+      return {
+        pushNotificationLevel: s.pushNotificationLevel ?? 'needs_me',
+        pushDeliveryMode: s.pushDeliveryMode ?? 'auto',
+      };
+    },
+    'remote.testPush': async input => {
+      const targetDeviceId = typeof input.deviceId === 'string' && input.deviceId.trim() ? input.deviceId.trim() : undefined;
+      return remotePush.sendTestPush(targetDeviceId);
+    },
+  }, {
+    onTrace: span => diagnostics.trace.record(span),
+  });
+
+  function pause() {
+    awake = false;
+    awakeEpoch++;
+    if (recoveryTimer) clearTimeout(recoveryTimer);
+    hostLog.info('Host pausing');
+    releaseRunPowerBlocker();
+    scheduler.pause();
+    runtime.pause();
+    void channels.close();
+    void localApi.close();
+    void remoteService.pause();
+  }
+
+  function scheduleRetentionPruner() {
+    if (!store.pruneRetention || closed || retentionInitTimer || retentionIntervalTimer) return;
+    const runPrune = () => {
+      if (closed) return;
+      try {
+        const res = store.pruneRetention?.();
+        if (res && (res.prunedRuns > 0 || res.deletedEvents > 0)) {
+          hostLog.info('Pruned expired run_events retention batch', res);
+        }
+      } catch (error) {
+        hostLog.warn('Retention pruner pass failed', { error });
+      }
+    };
+    retentionInitTimer = setTimeout(() => {
+      retentionInitTimer = undefined;
+      runPrune();
+    }, 15_000);
+    retentionInitTimer.unref();
+    retentionIntervalTimer = setInterval(runPrune, 24 * 60 * 60 * 1000);
+    retentionIntervalTimer.unref();
+  }
+
+  function resume(cold = false) {
+    const epoch = ++awakeEpoch;
+    if (closed || awake) return;
+    hostLog.info('Host resuming', { cold });
+    if (cold) {
+      runtime.recover();
+      scheduleRetentionPruner();
+    }
+    recoveryPending = processes.blocksRecovery();
+    if (recoveryPending) {
+      recoveryTimer = setTimeout(() => resume(), 1500);
+      onChange();
+      return;
+    }
+    scheduler.reconcile(true);
+    if (epoch !== awakeEpoch || closed) return;
+    awake = true;
+    scheduler.resume();
+    runtime.resume();
+    reconcileRunPowerBlocker();
+    void channels.startAll();
+    void localApi.startIfEnabled();
+    void remoteService.resume();
+    void domains.startComputerUseIfEnabled?.();
+    settings.deliver();
+    onChange();
+  }
+
+  return {
+    invoke,
+    store,
+    setLanguage: settings.setLanguage,
+    pause,
+    resume,
+    diagnostics,
+    updates,
+    remote: { identity: remoteIdentity, gateway: remoteGateway, service: remoteService, push: remotePush },
+    getBehavior: () => settings.getBehavior(),
+    getTrayStatus: () => {
+      const connected = new Set<string>([
+        ...(remoteService.lanServer?.activeDeviceIds() ?? []),
+        ...(remoteService.relayClient?.activeDeviceIds() ?? []),
+      ]);
+      const usageSummary = usage.getTraySummary();
+      return {
+        activeRunCount: countActiveRuns(),
+        scheduleRunning: awake,
+        remoteConnectedCount: connected.size,
+        todayTokens: usageSummary.todayTokens,
+        todayApiCostUsd: usageSummary.todayApiCostUsd,
+        ...(usageSummary.lowestQuotaRemainingPercent !== undefined
+          ? { lowestQuotaRemainingPercent: usageSummary.lowestQuotaRemainingPercent }
+          : {}),
+      };
+    },
+    isAwake: () => awake,
+    getRelayProxyMode: () => remoteService.devices.getSettings().relayProxyMode ?? 'auto',
+    prepareModels: () => models.prepareConfiguredRuntimes?.(),
+    shutdown() {
+      return session ??= (async () => {
+        hostLog.info('Host shutting down');
+        diagnostics.markShutdownBegin('host-shutdown');
+        pause();
+        closed = true;
+        if (updateTimer) clearTimeout(updateTimer);
+        if (retentionInitTimer) clearTimeout(retentionInitTimer);
+        if (retentionIntervalTimer) clearInterval(retentionIntervalTimer);
+        retentionInitTimer = undefined;
+        retentionIntervalTimer = undefined;
+        releaseRunPowerBlocker();
+        updates.dispose();
+        remotePush.close();
+        await remoteService.close();
+        remoteGateway.close();
+        settings.close();
+        const shutdown = runtime.shutdown();
+        await Promise.allSettled([
+          channels.close(),
+          localApi.close(),
+          domains.close?.(),
+          models.close?.(),
+          Promise.resolve(dictation.close()),
+        ]);
+        await shutdown;
+        eventLoop.disable();
+        processes.close();
+        secrets.clearCache();
+        await diagnostics.close();
+        store.close();
+      })();
+    },
+  };
+}
+
+export type CoreHost = ReturnType<typeof createCoreHost>;

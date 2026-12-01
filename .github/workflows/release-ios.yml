@@ -1,0 +1,87 @@
+name: Release iOS to TestFlight
+
+on:
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: EAS build profile
+        required: true
+        default: production
+        type: choice
+        options:
+          - production
+          - preview
+      submit:
+        description: Upload IPA to App Store Connect / TestFlight
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-ios
+  cancel-in-progress: false
+
+jobs:
+  build-ios:
+    runs-on: macos-15
+    timeout-minutes: 90
+    environment: release-ios
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Install mobile dependencies & run checks
+        working-directory: apps/mobile
+        run: |
+          npm ci
+          npm run typecheck
+          npm test
+      - name: Build signed iOS IPA locally via EAS CLI
+        working-directory: apps/mobile
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+          EXPO_PUBLIC_GIT_COMMIT: ${{ github.sha }}
+          TIDEHAND_APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          EAS_PROJECT_ID: ${{ vars.EAS_PROJECT_ID }}
+          EAS_OWNER: ${{ vars.EAS_OWNER }}
+        run: |
+          npx --yes eas-cli build \
+            --platform ios \
+            --profile "${{ inputs.profile }}" \
+            --local \
+            --non-interactive \
+            --output "$RUNNER_TEMP/tidehand-${{ inputs.profile }}.ipa"
+      - name: Verify IPA bundle IDs, entitlements, extension & OTA baseline
+        run: |
+          EXPECTED_OTA="https://ota.tidehand.app/manifest"
+          if [ "${{ inputs.profile }}" = "preview" ]; then
+            EXPECTED_OTA="https://ota-staging.tidehand.app/manifest"
+          fi
+          node scripts/verify-ios-release.mjs \
+            --ipa "$RUNNER_TEMP/tidehand-${{ inputs.profile }}.ipa" \
+            --expected-aps production \
+            --require-ota \
+            --expected-ota-url "$EXPECTED_OTA"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tidehand-ios-${{ inputs.profile }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/tidehand-${{ inputs.profile }}.ipa
+          retention-days: 7
+      - name: Submit to TestFlight (opt-in)
+        if: ${{ inputs.submit == true }}
+        working-directory: apps/mobile
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+        run: |
+          npx --yes eas-cli submit \
+            --platform ios \
+            --profile production \
+            --path "$RUNNER_TEMP/tidehand-${{ inputs.profile }}.ipa" \
+            --non-interactive

@@ -1,0 +1,89 @@
+import type { MobileNetworkKind } from '@tidehand/remote-protocol';
+import { portableCompressionProvider } from '@tidehand/remote-protocol/noble';
+import {
+  connectPairedHost as connectSharedPairedHost,
+  type ConnectedHostSession,
+  type RelayStandbyHandle,
+  type WebSocketFactory,
+} from '@tidehand/remote-client';
+import { mobileCryptoProvider } from './mobileCrypto';
+import type { PairedHostCredential } from './secureStore';
+
+export type { ConnectedHostSession, RelayStandbyHandle };
+
+/**
+ * Authoritative list of protocol capabilities advertised by the TideHand mobile client.
+ * Kept as a single source of truth so both initial connections and silent Relay->LAN
+ * upgrades negotiate the same allowlisted actions without omitting newly added features.
+ */
+export const MOBILE_REMOTE_CAPABILITIES = [
+  'diff-v1',
+  'push-seal-v1',
+  'voice-host-stt-v1',
+  'sync-v1',
+  'compress-v1',
+  'no-redundant-ack-v1',
+  'delta-sync-v1',
+  'bot-groups-v1',
+  'group-chat-v1',
+  'mobile-manage-v1',
+  'attachment-download-v1',
+  'search-v1',
+  'usage-v1',
+  'capabilities-manage-v1',
+] as const;
+
+export interface ConnectPairedHostOptions {
+  cred: PairedHostCredential;
+  dynamicLanHint?: string;
+  dynamicLanHints?: readonly string[];
+  dynamicOverlayHints?: readonly string[];
+  filterOverlayHint?: (hint: string) => boolean;
+  networkKind: MobileNetworkKind;
+  appVersion?: string;
+  capabilities?: readonly string[];
+  lanTimeoutMs?: number;
+  lanHeadStartMs?: number;
+  overlayTimeoutMs?: number;
+  overlayHeadStartMs?: number;
+  handshakeTimeoutMs?: number;
+  forceLanOnly?: boolean;
+  forceOverlayOnly?: boolean;
+  createSocket?: WebSocketFactory;
+  onRetryAfter?: (delayMs: number) => void;
+  onHostOfflineStandby?: (standby: RelayStandbyHandle) => void;
+  onRpcTimeout?: (info: { action: string; id: string }) => void;
+  onClosed?: (code: number, reason: string) => void;
+}
+
+/**
+ * Mobile thin wrapper over `@tidehand/remote-client` Happy Eyeballs + M05 E2EE handshake (M02 / M05 / M19).
+ */
+export async function connectPairedHost(
+  options: ConnectPairedHostOptions,
+): Promise<ConnectedHostSession> {
+  return connectSharedPairedHost({
+    crypto: mobileCryptoProvider,
+    compression: portableCompressionProvider,
+    cred: options.cred,
+    dynamicLanHint: options.dynamicLanHint,
+    dynamicLanHints: options.dynamicLanHints,
+    dynamicOverlayHints: options.dynamicOverlayHints,
+    filterOverlayHint: options.filterOverlayHint,
+    networkKind: options.networkKind,
+    appVersion: options.appVersion,
+    capabilities: options.capabilities ?? MOBILE_REMOTE_CAPABILITIES,
+    lanTimeoutMs: options.lanTimeoutMs,
+    lanHeadStartMs: options.lanHeadStartMs,
+    overlayTimeoutMs: options.overlayTimeoutMs,
+    overlayHeadStartMs: options.overlayHeadStartMs,
+    handshakeTimeoutMs: options.handshakeTimeoutMs,
+    forceLanOnly: options.forceLanOnly,
+    forceOverlayOnly: options.forceOverlayOnly,
+    createSocket: options.createSocket,
+    onRetryAfter: options.onRetryAfter,
+    onHostOfflineStandby: options.onHostOfflineStandby,
+    onRpcTimeout: options.onRpcTimeout,
+    onClosed: options.onClosed,
+  });
+}

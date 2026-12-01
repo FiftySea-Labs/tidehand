@@ -1,0 +1,72 @@
+import { randomUUID } from 'node:crypto';
+import { HostError, type Data, type Handlers, type HostResponse } from '../../shared/host';
+import { buildErrorRef, extractErrorDiagnostic } from '../diagnostics/error-ref';
+import { createLogger } from '../diagnostics/logger';
+
+const log = createLogger('ipc');
+const SLOW_ACTION_MS = 300;
+const QUIET_ACTIONS = new Set(['diagnostics.tail', 'diagnostics.getState']);
+
+const DEFAULT_MAX_STRING_CHARS = 800_000;
+// Base64 encoding expands 50 MiB raw attachments by 4/3 (~70 MB of characters).
+const ATTACHMENT_DATA_MAX_STRING_CHARS = Math.ceil(50 * 1024 * 1024 * 1.4) + 16_384;
+
+function valid(value: unknown, depth: number, state: { nodes: number; size: number; maxSize: number }): boolean {
+  if (++state.nodes > 15_000 || depth > 16) return false;
+  if (value === null || typeof value === 'boolean') return true;
+  if (typeof value === 'number') return Number.isFinite(value);
+  if (typeof value === 'string') {
+    state.size += value.length;
+    return state.size <= state.maxSize;
+  }
+  if (Array.isArray(value)) return value.every(item => valid(item, depth + 1, state));
+  if (typeof value !== 'object' || !value || Object.getPrototypeOf(value) !== Object.prototype) return false;
+  return Object.entries(value).every(([key, item]) =>
+    key.length < 160 && key !== '__proto__' && key !== 'constructor' && (item === undefined || valid(item, depth + 1, state)));
+}
+
+export interface CreateActionsOptions {
+  onTrace?: (span: { category: 'ipc'; name: string; durationMs: number; ok: boolean; errorCode?: string }) => void;
+}
+
+export function createActions(handlers: Handlers, options: CreateActionsOptions = {}) {
+  return async (name: unknown, input: unknown = {}): Promise<HostResponse> => {
+    const reqId = randomUUID().slice(0, 8);
+    if (typeof name !== 'string' || !Object.hasOwn(handlers, name)) {
+      log.warn('Action unavailable', { action: String(name) }, { reqId, errRef: 'ipc/ACTION_UNAVAILABLE' });
+      return { ok: false, error: { code: 'ACTION_UNAVAILABLE' } };
+    }
+    const maxSize = name === 'attachments.stageFromData' ? ATTACHMENT_DATA_MAX_STRING_CHARS : DEFAULT_MAX_STRING_CHARS;
+    if (!input || Array.isArray(input) || typeof input !== 'object' || !valid(input, 0, { nodes: 0, size: 0, maxSize })) {
+      log.warn('Invalid action input', { action: name }, { reqId, errRef: 'ipc/INVALID_INPUT' });
+      return { ok: false, error: { code: 'INVALID_INPUT' } };
+    }
+    const startedAt = Date.now();
+    const runId = typeof (input as Data).runId === 'string' ? (input as Data).runId as string : undefined;
+    try {
+      const value = await handlers[name](input as Data);
+      const durationMs = Date.now() - startedAt;
+      if (!QUIET_ACTIONS.has(name)) {
+        if (durationMs >= SLOW_ACTION_MS) {
+          log.warn(`Slow IPC action: ${name}`, { action: name, durationMs }, { reqId, runId });
+          options.onTrace?.({ category: 'ipc', name, durationMs, ok: true });
+        } else {
+          log.trace(`IPC ok: ${name}`, { action: name, durationMs }, { reqId, runId });
+        }
+      }
+      return { ok: true, value };
+    } catch (error) {
+      const durationMs = Date.now() - startedAt;
+      const diag = extractErrorDiagnostic(error, 'ipc', { action: name, durationMs });
+      if (error instanceof HostError) {
+        log.warn(`IPC host error: ${name} -> ${error.code}`, diag.details, { reqId, runId, errRef: diag.errRef });
+        options.onTrace?.({ category: 'ipc', name, durationMs, ok: false, errorCode: error.code });
+        return { ok: false, error: { code: error.code, details: error.details } };
+      }
+      const errRef = buildErrorRef(error, 'ipc');
+      log.error(`IPC unexpected failure: ${name}`, { action: name, durationMs, error }, { reqId, runId, errRef });
+      options.onTrace?.({ category: 'ipc', name, durationMs, ok: false, errorCode: 'APPLICATION_ERROR' });
+      return { ok: false, error: { code: 'APPLICATION_ERROR', details: { errRef } } };
+    }
+  };
+}

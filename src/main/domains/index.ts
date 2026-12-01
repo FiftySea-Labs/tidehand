@@ -1,0 +1,499 @@
+import type { TrackProcess } from '../runtime/process-registry';
+import { HostError, type Data, type Domains, type ObjectRef, type PreparedRun, type Run, type Runs, type Store } from '../../shared/host';
+import { createControlledBrowser, defaultBrowserProfileRoot } from '../integrations/browser';
+import {
+  createComputerUse,
+  defaultComputerProfileRoot,
+  type CreateComputerUseOptions,
+} from '../integrations/computer-use';
+import { createAttachments } from './attachments';
+import { createApprovalRules } from './approval-rules';
+import { createBotGroups } from './bot-groups';
+import { createControlActions } from './control-actions';
+import { createBots, type Bots } from './bots';
+import { createGroupChats } from './group-chats';
+import { createFlows, type Flows } from './flows';
+import { executeDagFlow } from './flow-dag-runner';
+import { createMemory } from './memory';
+import { createFollowUps } from './follow-ups';
+import { createReviews } from './memory-reviews';
+import { createSkills } from './skills';
+import { createMcp, type DomainSecrets } from './mcp';
+import { createMcpApps } from './mcp-apps';
+import { createCalls } from './object-calls';
+import { createTools } from './tools';
+import { restoreMcpControlAction, restoreSkillControlAction } from './capability-settings-tools';
+import { restoreBotLifecycleControlAction } from './bot-lifecycle-tools';
+import { restoreSkillLifecycleControlAction } from './skill-lifecycle-tools';
+import { restoreFlowUpdateControlAction } from './flow-lifecycle-tools';
+import type { SettingsBridge } from './settings-tools';
+import type { ChannelBridge } from './channel-outbound-tools';
+import type { EngineeringCapabilities, EngineeringCommandRunner } from './engineering-tools';
+import { createWebSearch, type CodexSearchDelegate } from './web-search';
+import { createTurnChanges } from './turn-changes';
+import { createGlobalSearch } from './global-search';
+import { createGitWorktreeHandlers } from './git-worktrees';
+import { createRegistryHandlers } from './registry';
+import { createSkillRegistryHandlers } from './skill-registry';
+import { createVault } from './vault';
+import { createInboundWebhooks } from './webhooks';
+import { createPortability } from './portability';
+import { createWorkspaceFiles } from './workspace-files';
+import { createRemoteAclStore, type RemoteAclStore } from '../remote/acl';
+
+export interface CreateDomainsOptions {
+  root?: string;
+  browserProfileRoot?: string;
+  computerOptions?: CreateComputerUseOptions;
+  aclStore?: RemoteAclStore;
+  channelBridge?: ChannelBridge;
+  engineeringCapabilities?: EngineeringCapabilities;
+  engineeringCommandRunner?: EngineeringCommandRunner;
+  onBrowserChanged?: () => void;
+  onBotGroupsChanged?: () => void;
+  onGroupChatChanged?: (groupChatId: string, groupSessionId?: string) => void;
+}
+
+export function createDomains(
+  store: Store,
+  runs: Runs,
+  secrets?: DomainSecrets,
+  track?: TrackProcess,
+  optionsOrRoot?: CreateDomainsOptions | string,
+): Domains & {
+  close(): Promise<void>;
+  validatePrepared(run: Run, prepared: PreparedRun): void;
+  setScheduleChangeHook(fn: (scheduleId: string, exemptRunId?: string) => void): void;
+  setScheduleRunNowHook(fn: (scheduleId: string, requestId: string) => { id?: string; runId?: string }): void;
+  setCodexSearchDelegate(fn: CodexSearchDelegate): void;
+  setSettingsBridge(bridge: SettingsBridge): void;
+  setChannelBridge(bridge: ChannelBridge): void;
+  setEngineeringCapabilities(caps: EngineeringCapabilities): void;
+  submitChannelMessage(params: {
+    botId: string;
+    sessionKey: string;
+    sessionTitle: string;
+    requestId: string;
+    text: string;
+    origin: Data;
+  }): { runId: string; sessionId: string; messageId: string };
+  startFlowWithOrigin(input: Data, origin: Data): { runId: string };
+  attachmentPath(ownerOrBotId: ObjectRef | string, attachmentId: string): { path?: string; dangerous?: boolean };
+  stageAttachmentBuffer(params: { owner: ObjectRef; name: string; mimeType?: string; bytes: Buffer }): import('../../shared/host').AttachmentMeta;
+  readAttachmentBytes(
+    attachmentId: string,
+    owner?: ObjectRef,
+  ): { name: string; mimeType: string; bytes: Buffer; owner: ObjectRef };
+  startComputerUseIfEnabled(): Promise<void>;
+} {
+  const options: CreateDomainsOptions = typeof optionsOrRoot === 'string' ? { root: optionsOrRoot } : (optionsOrRoot ?? {});
+  const root = options.root ?? options.browserProfileRoot;
+  const aclStore = options.aclStore ?? createRemoteAclStore(store);
+  let bots: Bots;
+  let flows: Flows;
+  let scheduleChangeHook: ((scheduleId: string, exemptRunId?: string) => void) | undefined;
+  let scheduleRunNowHook: ((scheduleId: string, requestId: string) => { id?: string; runId?: string }) | undefined;
+  let codexSearchDelegate: CodexSearchDelegate | undefined;
+  let settingsBridge: SettingsBridge | undefined;
+  let channelBridge: ChannelBridge | undefined = options.channelBridge;
+  let engineeringCapabilities: EngineeringCapabilities = {
+    ssh: options.engineeringCapabilities?.ssh === true,
+    android: options.engineeringCapabilities?.android === true,
+  };
+  const memory = createMemory(store, () => bots);
+  const attachments = createAttachments(store, root, owner => {
+    if (owner.kind === 'bot') bots.active(owner.id);
+    else flows.active(owner.id);
+  });
+  const turnChanges = createTurnChanges(
+    store,
+    root,
+    (botId, sessionId) => {
+      if (store.get('group_sessions', sessionId)) return;
+      bots.getSession(botId, sessionId);
+    },
+    flowId => { flows.get(flowId); },
+  );
+  bots = createBots(store, runs, memory.snapshot, (botId, sourceIds) => {
+    memory.invalidate(botId, sourceIds);
+    followUps.invalidate(botId, sourceIds);
+  }, attachments, {
+    previewMemoryRemoval: memory.previewSourceRemoval,
+    turnChanges,
+    dataRoot: root,
+    aclStore,
+    onScheduleChanged: scheduleId => scheduleChangeHook?.(scheduleId),
+  });
+  const botGroups = createBotGroups(store, {
+    onChanged: options.onBotGroupsChanged,
+  });
+  const groupChats = createGroupChats(store, runs, memory.snapshot, attachments, {
+    aclStore,
+    onGroupChanged: options.onGroupChatChanged,
+  });
+  flows = createFlows(store, runs, input => bots.submit(input), attachments, turnChanges, root);
+  const followUps = createFollowUps(store, runs, bots);
+  const reviews = createReviews(store, runs, bots, memory);
+  const skills = createSkills(store, flows, { dataRoot: root });
+  const mcp = createMcp(store, secrets, track);
+  const browser = createControlledBrowser(store, options?.browserProfileRoot ?? defaultBrowserProfileRoot(), track, {
+    onChange: options?.onBrowserChanged,
+  });
+  const computer = createComputerUse(store, options?.browserProfileRoot ?? defaultComputerProfileRoot(), {
+    track,
+    ...options?.computerOptions,
+  });
+  const calls = createCalls(store, runs, bots, flows, aclStore);
+  const webSearch = createWebSearch(store, secrets, {
+    codexSearchDelegate: (query, signal) => (codexSearchDelegate ? codexSearchDelegate(query, signal) : Promise.resolve(null)),
+  });
+  const approvalRules = createApprovalRules(store);
+  const controlActions = createControlActions(store, {
+    onScheduleChanged: (scheduleId, exemptRunId) => scheduleChangeHook?.(scheduleId, exemptRunId),
+    restoreMemory: (botId, memoryId, expectedVersion) => {
+      memory.restoreEffective(botId, memoryId, expectedVersion);
+    },
+    restoreAppearance: (beforeSnapshot, expectedAfterSnapshot) => {
+      if (!settingsBridge?.getAppearance || !settingsBridge?.updateAppearance) {
+        throw new HostError('CONTROL_ACTION_UNSUPPORTED');
+      }
+      if (expectedAfterSnapshot) {
+        const currentPref = settingsBridge.getAppearance().preference;
+        const { version: _ignored, ...currentWithoutVersion } = currentPref;
+        if (JSON.stringify(currentWithoutVersion) !== JSON.stringify(expectedAfterSnapshot)) {
+          throw new HostError('CONTROL_ACTION_STALE', {
+            reason: 'Appearance settings were modified again and cannot be undone here.',
+          });
+        }
+      }
+      settingsBridge.updateAppearance(beforeSnapshot);
+    },
+    restoreDesktopSettings: (section, beforeSnapshot, expectedVersion) => {
+      if (!settingsBridge) throw new HostError('CONTROL_ACTION_UNSUPPORTED');
+      if (section === 'language' && settingsBridge.setLanguage) {
+        const prevLang = beforeSnapshot.language;
+        if (prevLang !== 'en' && prevLang !== 'zh-CN') throw new HostError('CONTROL_ACTION_STALE');
+        settingsBridge.setLanguage(prevLang, expectedVersion);
+        return;
+      }
+      if (section === 'notifications' && settingsBridge.updateNotifications) {
+        const prev = beforeSnapshot.notifications;
+        if (!prev || typeof prev !== 'object') throw new HostError('CONTROL_ACTION_STALE');
+        settingsBridge.updateNotifications(prev as Record<string, boolean>, expectedVersion);
+        return;
+      }
+      if (section === 'shortcuts' && settingsBridge.updateShortcuts) {
+        const prev = beforeSnapshot.shortcuts;
+        if (!prev || typeof prev !== 'object' || Array.isArray(prev)) throw new HostError('CONTROL_ACTION_STALE');
+        settingsBridge.updateShortcuts(prev as Record<string, unknown>, false, expectedVersion);
+        return;
+      }
+      if (section === 'desktop_behavior' && settingsBridge.updateBehavior) {
+        const prev = beforeSnapshot.behavior;
+        if (!prev || typeof prev !== 'object') throw new HostError('CONTROL_ACTION_STALE');
+        settingsBridge.updateBehavior(prev as Record<string, boolean>, expectedVersion);
+        return;
+      }
+      throw new HostError('CONTROL_ACTION_UNSUPPORTED');
+    },
+    restoreBotSettings: (botId, beforeSnapshot, expectedVersion) => {
+      const current = bots.get(botId) as Data & { version: number; name: string; role: string };
+      if (current.version !== expectedVersion) {
+        throw new HostError('VERSION_CONFLICT');
+      }
+      const nextPayload: Data = {
+        id: botId,
+        expectedVersion,
+        name: typeof beforeSnapshot.name === 'string' ? beforeSnapshot.name : current.name,
+        role: current.role,
+      };
+      if (Object.hasOwn(beforeSnapshot, 'summary')) {
+        nextPayload.summary = typeof beforeSnapshot.summary === 'string' ? beforeSnapshot.summary : '';
+      }
+      if (Object.hasOwn(beforeSnapshot, 'permissionPolicy')) {
+        nextPayload.permissionPolicy = beforeSnapshot.permissionPolicy;
+      }
+      if (Object.hasOwn(beforeSnapshot, 'allowShell')) {
+        nextPayload.allowShell = beforeSnapshot.allowShell === true;
+      }
+      if (Object.hasOwn(beforeSnapshot, 'selection')) {
+        nextPayload.selection = beforeSnapshot.selection ?? undefined;
+      }
+      bots.handlers['bots.save'](nextPayload);
+    },
+    restoreMcpSettings: (serverId, beforeSnapshot, expectedVersion) => {
+      restoreMcpControlAction(
+        {
+          store,
+          mcp,
+          bindMcpServer: (bindInput) => tools.handlers['tools.bindServer'](bindInput) as Data,
+          unbindMcpServer: (unbindInput) => tools.handlers['tools.unbindServer'](unbindInput) as Data,
+        },
+        serverId,
+        beforeSnapshot,
+        expectedVersion,
+      );
+    },
+    restoreSkillSettings: (skillId, beforeSnapshot, expectedVersion) => {
+      restoreSkillControlAction({ store, skills }, skillId, beforeSnapshot, expectedVersion);
+    },
+    restoreBotLifecycle: (kind, targetId, beforeSnapshot, expectedVersion) => {
+      restoreBotLifecycleControlAction({
+        store,
+        bots,
+        botGroups,
+        kind,
+        targetId,
+        beforeSnapshot,
+        afterVersion: expectedVersion,
+        onScheduleChanged: (scheduleId) => scheduleChangeHook?.(scheduleId),
+      });
+    },
+    restoreSkillLifecycle: (kind, targetId, beforeSnapshot, expectedVersion) => {
+      restoreSkillLifecycleControlAction({
+        store,
+        skills,
+        kind,
+        targetId,
+        beforeSnapshot,
+        afterVersion: expectedVersion,
+        dataRoot: root,
+      });
+    },
+    restoreFlowUpdate: (targetId, beforeSnapshot, expectedVersion) => {
+      restoreFlowUpdateControlAction({
+        store,
+        flows,
+        skills,
+        targetId,
+        beforeSnapshot,
+        afterVersion: expectedVersion,
+      });
+    },
+  });
+  const vault = createVault(store, secrets);
+  const tools = createTools(store, runs, mcp, calls, reviews, browser, computer, {
+    memory,
+    bots: () => bots,
+    botGroups,
+    groupChats,
+    flows: () => flows,
+    turnChanges,
+    webSearch,
+    aclStore,
+    dataRoot: root,
+    approvalRules,
+    controlActions,
+    skills,
+    vault,
+    getChannelBridge: () => channelBridge,
+    getEngineeringCapabilities: () => engineeringCapabilities,
+    engineeringCommandRunner: options.engineeringCommandRunner,
+    stageRunAttachment: (run, params) => attachments.stageBytes(
+      run.request.executor,
+      params.name,
+      params.bytes,
+      params.mimeType,
+      {
+        sessionId: run.request.target.sessionId,
+        runId: run.id,
+      },
+    ),
+    getSettingsBridge: () => ({
+      ...(settingsBridge ?? {}),
+      getBrowserSettings: () => browser.settingsView(),
+    }),
+    scheduleHooks: {
+      onScheduleChanged: (scheduleId, exemptRunId) => scheduleChangeHook?.(scheduleId, exemptRunId),
+      onRunNow: (scheduleId, requestId) => {
+        if (!scheduleRunNowHook) throw new HostError('TOOL_NOT_AVAILABLE', { toolName: 'schedule_run_now' });
+        return scheduleRunNowHook(scheduleId, requestId);
+      },
+    },
+  });
+  const workspaceFiles = createWorkspaceFiles(store, botId => bots.active(botId));
+  const globalSearch = createGlobalSearch(store, aclStore);
+  const portability = createPortability(store, bots, flows);
+  const mcpApps = createMcpApps(store, mcp);
+  const worktreeHandlers = createGitWorktreeHandlers();
+  const registryHandlers = createRegistryHandlers();
+  const skillRegistryHandlers = createSkillRegistryHandlers();
+  const webhooks = createInboundWebhooks(store, secrets, {
+    onWebhookTriggered: ({ webhook, rawBody, parsedJson, requestId }) => {
+      const summaryText = typeof parsedJson?.text === 'string' && parsedJson.text.trim()
+        ? parsedJson.text.trim()
+        : `[Webhook · ${webhook.name}]\n${rawBody.slice(0, 4000)}`;
+      if (webhook.target.kind === 'bot') {
+        const res = bots.submitChannelMessage({
+          botId: webhook.target.id,
+          sessionKey: `webhook:${webhook.id}`,
+          sessionTitle: `Webhook · ${webhook.name}`,
+          requestId,
+          text: summaryText,
+          origin: { kind: 'webhook', webhookId: webhook.id },
+        });
+        return { runId: res.runId };
+      }
+      const res = flows.start({
+        flowId: webhook.target.id,
+        requestId,
+        input: parsedJson ?? { payload: rawBody },
+        origin: { kind: 'webhook', webhookId: webhook.id },
+      }) as { id?: string; runId?: string };
+      return { runId: res.runId ?? res.id };
+    },
+  });
+  return {
+    handlers: {
+      ...bots.handlers, ...botGroups.handlers, ...groupChats.handlers, ...attachments.handlers, ...workspaceFiles.handlers, ...globalSearch.handlers, ...portability.handlers, ...mcpApps.handlers,
+      ...worktreeHandlers, ...registryHandlers, ...skillRegistryHandlers, ...vault.handlers, ...webhooks.handlers,
+      ...turnChanges.handlers,
+      ...approvalRules.handlers,
+      ...controlActions.handlers,
+      ...flows.handlers, ...memory.handlers, ...followUps.handlers, ...reviews.handlers,
+      ...skills.handlers, ...mcp.handlers, ...browser.handlers, ...computer.handlers, ...webSearch.handlers, ...calls.handlers, ...tools.handlers,
+    },
+    setScheduleChangeHook(fn) {
+      scheduleChangeHook = fn;
+    },
+    setScheduleRunNowHook(fn) {
+      scheduleRunNowHook = fn;
+    },
+    setCodexSearchDelegate(fn) {
+      codexSearchDelegate = fn;
+    },
+    setSettingsBridge(bridge) {
+      settingsBridge = bridge;
+    },
+    setChannelBridge(bridge) {
+      channelBridge = bridge;
+    },
+    setEngineeringCapabilities(caps) {
+      engineeringCapabilities = {
+        ssh: caps.ssh === true,
+        android: caps.android === true,
+      };
+    },
+    ensureSession: bots.ensureSession,
+    submitChannelMessage: bots.submitChannelMessage,
+    appendSteeredMessage: bots.appendSteeredMessage,
+    startFlowWithOrigin: flows.start,
+    startComputerUseIfEnabled: computer.startIfEnabled,
+    async close() {
+      skills.close();
+      mcp.close();
+      await Promise.allSettled([browser.close(), computer.close()]);
+    },
+    attachmentPath(ownerOrBotId, attachmentId) {
+      const { meta, path } = attachments.readAttachmentFilePath(ownerOrBotId, attachmentId);
+      return { path, dangerous: meta.dangerous };
+    },
+    stageAttachmentBuffer(params) {
+      return attachments.stageBytes(params.owner, params.name, params.bytes, params.mimeType);
+    },
+    readAttachmentBytes(attachmentId, owner) {
+      const meta = store.get<import('../../shared/host').AttachmentMeta>('attachments', attachmentId);
+      if (!meta) throw new HostError('ATTACHMENT_NOT_FOUND');
+      const resolvedOwner: ObjectRef = meta.owner ?? { kind: 'bot', id: meta.botId };
+      if (owner && (resolvedOwner.kind !== owner.kind || resolvedOwner.id !== owner.id)) {
+        throw new HostError('ATTACHMENT_NOT_FOUND');
+      }
+      const bytes = attachments.readBlob(meta);
+      return {
+        name: meta.name,
+        mimeType: meta.mimeType,
+        bytes,
+        owner: resolvedOwner,
+      };
+    },
+    stageRunAttachment(run, params) {
+      return attachments.stageBytes(
+        run.request.executor,
+        params.name,
+        params.bytes,
+        params.mimeType,
+        {
+          sessionId: run.request.target.sessionId,
+          runId: run.id,
+        },
+      );
+    },
+    tick(now) {
+      followUps.tick(now);
+      reviews.tick(now);
+    },
+    prepare(run) {
+      if (run.request.trigger === 'memory_review') return reviews.prepare(run);
+      if (run.request.trigger === 'follow_up') followUps.check(run);
+      const prepared =
+        run.request.trigger === 'group_message'
+          ? groupChats.prepare(run)
+          : run.request.executor.kind === 'bot'
+            ? bots.prepare(run)
+            : flows.prepare(run);
+      if (run.request.trigger !== 'follow_up') skills.decorate(run, prepared);
+      tools.decorate(run, prepared);
+      if (
+        run.request.executor.kind === 'bot' &&
+        (run.request.trigger === 'bot_message' || run.request.trigger === 'group_message') &&
+        run.request.target.sessionId
+      ) {
+        const bot = bots.get(run.request.executor.id);
+        turnChanges.beginTurn({
+          botId: bot.id,
+          sessionId: run.request.target.sessionId,
+          runId: run.id,
+          anchorMessageId:
+            typeof prepared.metadata?.userMessageId === 'string'
+              ? prepared.metadata.userMessageId
+              : typeof prepared.metadata?.triggerMessageId === 'string'
+                ? prepared.metadata.triggerMessageId
+                : undefined,
+          workspacePath: bot.workspacePath,
+        });
+      }
+      return prepared;
+    },
+    validatePrepared(run, prepared) {
+      if (run.request.trigger === 'memory_review') {
+        reviews.validatePrepared(run, prepared);
+        return;
+      }
+      if (run.request.trigger === 'follow_up') followUps.check(run);
+      tools.validatePrepared(run, prepared);
+      if (run.startedAt) return;
+      if (run.request.trigger === 'group_message') groupChats.validatePrepared(run, prepared);
+      else if (run.request.executor.kind === 'bot') bots.validatePrepared(run, prepared);
+      else if (flows.active(run.request.executor.id).version !== prepared.metadata?.definitionVersion) {
+        throw new HostError('FLOW_DEFINITION_CHANGED');
+      }
+      skills.validatePrepared(run, prepared);
+    },
+    settle(run, prepared) {
+      if (run.request.trigger === 'memory_review') {
+        reviews.settle(run, prepared);
+        return;
+      }
+      if (run.request.trigger === 'follow_up') {
+        const published = followUps.settle(run);
+        if (published) bots.settle(run, prepared);
+        else {
+          store.put<Run>('runs', { ...run, text: '', result: { followUpPublished: false } });
+          (store as Store & { redactRunEvents?(runId: string): void }).redactRunEvents?.(run.id);
+        }
+        return;
+      }
+      if (run.request.trigger === 'group_message') {
+        turnChanges.finalizeTurn(run);
+        groupChats.settle(run, prepared);
+      } else if (run.request.executor.kind === 'bot') {
+        turnChanges.finalizeTurn(run);
+        bots.settle(run, prepared);
+      } else flows.settle(run, prepared);
+      tools.settle(run);
+    },
+    callTool: tools.callTool,
+    executeDagFlow: (execution, executeModelStep) =>
+      executeDagFlow({ store, runs, execution, executeModelStep }),
+  };
+}

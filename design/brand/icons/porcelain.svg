@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <title>TideHand App Icon — Porcelain Light (Clasp Tide)</title>
+  <defs>
+    <linearGradient id="porcelain-bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FAF9F6" />
+      <stop offset="100%" stop-color="#EEEBE4" />
+    </linearGradient>
+  </defs>
+  <rect data-bg="true" width="1024" height="1024" fill="url(#porcelain-bg)" />
+  <g fill="none" stroke-width="84" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M 272 592 L 272 432 A 160 160 0 0 1 592 432 L 592 592" stroke="#D94B34" />
+    <path d="M 752 432 L 752 592 A 160 160 0 0 1 432 592 L 432 432" stroke="#1C1B1A" />
+  </g>
+</svg>

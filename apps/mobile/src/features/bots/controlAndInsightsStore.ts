@@ -1,0 +1,335 @@
+/**
+ * Client-side DTOs and helpers for already-allowlisted Host RPCs unlocked in
+ * Mobile Capability Alignment Phase 0:
+ * - AI Product Settings Control Plane receipts (`controlActions.list/undo`)
+ * - BOT Follow-Ups (`followUps.list/respond/ignore/close`)
+ * - BOT Memory read/search/budget (`memory.list/search/budget`)
+ * - Conversation Context / Compact / Fork / Rewind (`conversations.*`)
+ * - Historical Run step & reasoning inspection (`runs.get`)
+ */
+
+export interface MobileControlActionRecord {
+  id: string;
+  version: number;
+  runId: string;
+  botId: string;
+  sessionId?: string;
+  kind: string;
+  targetId: string;
+  targetName: string;
+  summary: string;
+  settingsPath?: string;
+  afterVersion: number;
+  undone: boolean;
+  undoneAt?: number;
+  createdAt: number;
+}
+
+export interface MobileFollowUpRecord {
+  id: string;
+  version: number;
+  botId: string;
+  sessionId: string;
+  title: string;
+  reason?: string;
+  condition: 'time' | 'blocked' | 'missing_input';
+  dueAt?: number;
+  status: 'pending' | 'queued' | 'awaiting' | 'responded' | 'ignored' | 'closed' | 'failed';
+  runId?: string;
+  updatedAt: number;
+}
+
+export interface MobileMemoryItem {
+  id: string;
+  version: number;
+  botId: string;
+  text: string;
+  tier: 'essential' | 'searchable';
+  enabled: boolean;
+  updatedAt: number;
+}
+
+export interface MobileMemoryBudget {
+  essentialBytes: number;
+  essentialLimit: number;
+  essentialCount: number;
+  searchableCount: number;
+  totalActiveCount: number;
+}
+
+export interface MobileMemoryCandidate {
+  id: string;
+  version: number;
+  botId: string;
+  text: string;
+  status: 'pending' | 'accepted' | 'rejected' | 'invalidated';
+  targetMemoryId?: string;
+  targetVersion?: number;
+  createdAt: number;
+}
+
+export interface MobileFlowTemplate {
+  id: string;
+  name: string;
+  description?: string;
+  category?: string;
+  goal: string;
+  steps: Array<{ id?: string; instruction: string; kind?: 'instruction' | 'object_call' | 'tool'; required?: boolean }>;
+  inputFields?: Array<Record<string, unknown>>;
+  output?: string;
+  completion?: string;
+  outputMode?: 'markdown' | 'json' | 'table';
+}
+
+export interface MobileSideQuestionResult {
+  answer: string;
+  model?: string;
+}
+
+export type MobileGlobalSearchKind = 'bot' | 'group_chat' | 'flow' | 'session' | 'message' | 'schedule' | 'memory';
+
+export interface MobileGlobalSearchHit {
+  kind: MobileGlobalSearchKind;
+  id: string;
+  title: string;
+  snippet: string;
+  path: string;
+  botId?: string;
+  groupChatId?: string;
+  sessionId?: string;
+  messageId?: string;
+  updatedAt?: number;
+}
+
+export interface MobileUsageSummary {
+  todayKey?: string;
+  range?: string;
+  preferences?: { currency?: 'USD' | 'CNY' };
+  totals?: {
+    todayTokens?: number;
+    totalTokens?: number;
+    inputTokens?: number;
+    outputTokens?: number;
+    cacheHitRate?: number | null;
+    apiCostUsd?: number;
+    todayApiCostUsd?: number;
+    runCount?: number;
+    succeededCount?: number;
+    failedCount?: number;
+    successRate?: number | null;
+    modelCount?: number;
+  };
+  budgetStatus?: {
+    dailySpentUsd?: number;
+    monthlySpentUsd?: number;
+    dailyBudgetUsd?: number | null;
+    monthlyBudgetUsd?: number | null;
+    dailyState?: 'ok' | 'warning' | 'exceeded';
+    monthlyState?: 'ok' | 'warning' | 'exceeded';
+  };
+}
+
+export interface MobileUsageBreakdownRow {
+  key: string;
+  label: string;
+  sublabel?: string;
+  tokens: number;
+  apiCostUsd?: number;
+  runs: number;
+  sharePercent?: number;
+}
+
+/**
+ * Normalizes host `UsageBreakdownRow` (`totalTokens`, `share`, `secondary`) into
+ * `MobileUsageBreakdownRow` with finite numeric guarantees so charts never emit NaN widths.
+ */
+export function normalizeUsageBreakdownRows(raw: unknown): MobileUsageBreakdownRow[] {
+  if (!Array.isArray(raw)) return [];
+  const out: MobileUsageBreakdownRow[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const row = item as Record<string, unknown>;
+    const key = typeof row.key === 'string' && row.key.trim() ? row.key : String(row.label ?? '');
+    if (!key) continue;
+    const rawTokens = row.totalTokens ?? row.tokens;
+    const tokens = typeof rawTokens === 'number' && Number.isFinite(rawTokens) && rawTokens >= 0 ? rawTokens : 0;
+    const rawRuns = row.runs;
+    const runs = typeof rawRuns === 'number' && Number.isFinite(rawRuns) && rawRuns >= 0 ? rawRuns : 0;
+    const rawCost = row.apiCostUsd;
+    const apiCostUsd = typeof rawCost === 'number' && Number.isFinite(rawCost) ? rawCost : undefined;
+    const sharePercent =
+      typeof row.sharePercent === 'number' && Number.isFinite(row.sharePercent)
+        ? row.sharePercent
+        : typeof row.share === 'number' && Number.isFinite(row.share)
+          ? Math.round(row.share * 1000) / 10
+          : undefined;
+    const sublabel =
+      typeof row.sublabel === 'string' && row.sublabel.trim()
+        ? row.sublabel
+        : typeof row.secondary === 'string' && row.secondary.trim()
+          ? row.secondary
+          : undefined;
+    out.push({
+      key,
+      label: typeof row.label === 'string' && row.label.trim() ? row.label : key,
+      ...(sublabel ? { sublabel } : {}),
+      tokens,
+      ...(apiCostUsd !== undefined ? { apiCostUsd } : {}),
+      runs,
+      ...(sharePercent !== undefined ? { sharePercent } : {}),
+    });
+  }
+  return out;
+}
+
+export type MobileUsageQuotasResult =
+  | {
+      scope: 'owner';
+      connections: Array<{
+        connectionId: string;
+        connectionName: string;
+        harness: string;
+        accountLabel?: string;
+        reportsQuota?: boolean;
+        blocked?: boolean;
+        windows: Array<{
+          label: string;
+          remaining: number;
+          resetsAt?: number;
+          paceRemainingPercent?: number | null;
+        }>;
+      }>;
+    }
+  | {
+      scope: 'member';
+      principalId: string;
+      displayName: string;
+      dailyTokensUsed: number;
+      dailyTokenLimit: number | null;
+      monthlyUsdSpent: number;
+      monthlyUsdSoftCap: number | null;
+      monthlyUsdHardCap: number | null;
+    };
+
+export interface MobileMcpServerSummary {
+  id: string;
+  version: number;
+  name: string;
+  transport: string;
+  url?: string;
+  enabled: boolean;
+  status: string;
+  holdsSecrets?: boolean;
+  progressiveDiscovery?: string;
+  trustReadOnlyHint?: boolean;
+  disabledTools?: string[];
+  tools: Array<{
+    name: string;
+    qualifiedName: string;
+    description?: string;
+    disabled?: boolean;
+  }>;
+  updatedAt?: number;
+}
+
+export interface MobileMcpOptOut {
+  id: string;
+  executor: { kind: 'bot' | 'flow'; id: string };
+  serverId: string;
+  disabledAt?: number;
+}
+
+export interface MobileSkillSummary {
+  id: string;
+  version: number;
+  name: string;
+  enabled: boolean;
+  status: string;
+  sourceUrl?: string;
+  bindings: Array<{ kind: 'bot' | 'flow'; id: string }>;
+  updatedAt?: number;
+}
+
+export interface MobileWorkspaceTreeEntry {
+  displayPath: string;
+  name: string;
+  rootLabel?: string;
+  size: number;
+  kind: 'file' | 'directory';
+  depth?: number;
+  writable?: boolean;
+}
+
+export interface MobileSessionContextSnapshot {
+  usedTokens: number;
+  windowTokens: number;
+  percent: number;
+  messageCount?: number;
+  compactionCount?: number;
+  recommendedCompact?: boolean;
+}
+
+export interface MobileRewindPreview {
+  botId: string;
+  sessionId: string;
+  targetMessageId: string;
+  targetMessageSeq: number;
+  targetMessageText: string;
+  removedMessageCount: number;
+  removedUserTurns: number;
+  filesToRevert: Array<{
+    path: string;
+    status: 'added' | 'modified' | 'deleted';
+    conflict?: boolean;
+    conflictReason?: string;
+  }>;
+  hasConflicts: boolean;
+  affectedMemoryIds: string[];
+  affectedCandidateIds: string[];
+}
+
+export interface MobileRunInspectDetail {
+  id: string;
+  status: string;
+  text?: string;
+  reasoning?: string;
+  error?: string;
+  steps?: Array<{
+    id: string;
+    kind?: string;
+    name?: string;
+    label?: string;
+    title?: string;
+    status: string;
+    summary?: string;
+    error?: string;
+  }>;
+  timing?: {
+    durationMs?: number;
+    ttftMs?: number;
+    tokensPerSec?: number;
+  };
+  usage?: {
+    inputTokens?: number;
+    outputTokens?: number;
+    totalTokens?: number;
+    reportedCostUsd?: number;
+  };
+}
+
+/**
+ * Resolves a desktop `settingsPath` (e.g. `settings/appearance`, `settings/models`)
+ * emitted by `open_settings_link` into either a mobile route or a clear desktop-only hint.
+ */
+export function resolveMobileSettingsTarget(
+  settingsPath: string | undefined,
+): { kind: 'mobile_settings'; route: '/(tabs)/settings' } | { kind: 'desktop_only'; page: string } | null {
+  if (!settingsPath || typeof settingsPath !== 'string') return null;
+  const cleaned = settingsPath.trim().replace(/^#?\/?/, '');
+  if (!cleaned.startsWith('settings')) return null;
+  const page = cleaned.split('/')[1] ?? 'general';
+  if (page === 'appearance' || page === 'general' || page === 'remote' || page === 'updates') {
+    return { kind: 'mobile_settings', route: '/(tabs)/settings' };
+  }
+  return { kind: 'desktop_only', page };
+}

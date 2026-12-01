@@ -1,0 +1,75 @@
+/**
+ * Binary encoding & artifact preview classification utilities for Mobile (M12 / P1-2).
+ */
+
+export type ArtifactPreviewKind = 'image' | 'pdf' | 'html' | 'text' | 'binary';
+
+const BASE64_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+
+/**
+ * Pure-TS chunked Uint8Array -> standard Base64 encoder that avoids
+ * O(n^2) per-byte string concatenation and `String.fromCharCode(...bytes)`
+ * stack overflows on large artifacts (up to 20 MiB).
+ */
+export function uint8ArrayToBase64(bytes: Uint8Array): string {
+  const len = bytes.byteLength;
+  if (len === 0) return '';
+  const parts: string[] = [];
+  const CHUNK_TRIPLETS = 8_192; // 24 KiB per chunk (multiple of 3)
+  const chunkSize = CHUNK_TRIPLETS * 3;
+
+  for (let offset = 0; offset < len; offset += chunkSize) {
+    const end = Math.min(offset + chunkSize, len);
+    let out = '';
+    let i = offset;
+    for (; i + 2 < end; i += 3) {
+      const n = (bytes[i]! << 16) | (bytes[i + 1]! << 8) | bytes[i + 2]!;
+      out +=
+        BASE64_ALPHABET[(n >> 18) & 63]! +
+        BASE64_ALPHABET[(n >> 12) & 63]! +
+        BASE64_ALPHABET[(n >> 6) & 63]! +
+        BASE64_ALPHABET[n & 63]!;
+    }
+    const rem = end - i;
+    if (rem === 1) {
+      const n = bytes[i]! << 16;
+      out += BASE64_ALPHABET[(n >> 18) & 63]! + BASE64_ALPHABET[(n >> 12) & 63]! + '==';
+    } else if (rem === 2) {
+      const n = (bytes[i]! << 16) | (bytes[i + 1]! << 8);
+      out +=
+        BASE64_ALPHABET[(n >> 18) & 63]! +
+        BASE64_ALPHABET[(n >> 12) & 63]! +
+        BASE64_ALPHABET[(n >> 6) & 63]! +
+        '=';
+    }
+    parts.push(out);
+  }
+  return parts.join('');
+}
+
+export function classifyArtifactPreviewKind(name: string, mimeType?: string): ArtifactPreviewKind {
+  const lowerMime = (mimeType ?? '').toLowerCase();
+  const lowerName = name.toLowerCase();
+
+  if (lowerMime.startsWith('image/') || /\.(png|jpe?g|gif|webp|bmp|heic|svg)$/i.test(lowerName)) {
+    return 'image';
+  }
+  if (lowerMime === 'application/pdf' || /\.pdf$/i.test(lowerName)) {
+    return 'pdf';
+  }
+  if (lowerMime === 'text/html' || /\.html?$/i.test(lowerName)) {
+    return 'html';
+  }
+  if (
+    lowerMime.startsWith('text/') ||
+    lowerMime.includes('json') ||
+    lowerMime.includes('xml') ||
+    lowerMime.includes('yaml') ||
+    /\.(md|markdown|txt|json|csv|tsv|log|ts|tsx|js|jsx|mjs|cjs|py|swift|kt|java|go|rs|rb|sh|zsh|bash|yml|yaml|toml|sql|css|scss|xml)$/i.test(
+      lowerName,
+    )
+  ) {
+    return 'text';
+  }
+  return 'binary';
+}

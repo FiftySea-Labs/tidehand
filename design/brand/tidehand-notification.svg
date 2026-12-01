@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <title>TideHand Android Notification Monochrome</title>
+  <g transform="translate(512 512) scale(1.26) translate(-512 -512)" fill="none" stroke="#FFFFFF" stroke-width="88" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M 272 592 L 272 432 A 160 160 0 0 1 592 432 L 592 592" />
+    <path d="M 752 432 L 752 592 A 160 160 0 0 1 432 592 L 432 432" />
+  </g>
+</svg>

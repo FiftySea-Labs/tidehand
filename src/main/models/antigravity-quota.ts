@@ -1,0 +1,550 @@
+/**
+ * Controlled quota reader for Google Antigravity via the official CLI headless
+ * command `antigravity -p /usage --output-format json --print-timeout 15s`.
+ *
+ * Security & anti-ban guardrails:
+ * - Strictly invokes only the official Antigravity CLI binary; never calls
+ *   private HTTP endpoints (`cloudcode-pa.googleapis.com`, `daily-cloudcode-pa.googleapis.com`)
+ *   or custom Google OAuth refresh flows.
+ * - Enforces strict multi-account isolation so an isolated `subscription`
+ *   profile never falls back to the host's global macOS Keychain account.
+ * - Deduplicates concurrent probes per profile (single-flight), suppresses
+ *   interactive browser popups, aborts immediately on `Authentication required`,
+ *   and terminates hung child process groups on timeout or host shutdown.
+ */
+
+import type { ChildProcessWithoutNullStreams } from 'node:child_process';
+import { access, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { homedir, tmpdir } from 'node:os';
+import { delimiter, dirname, join, resolve } from 'node:path';
+import { HostError } from '../../shared/host';
+import type { RateWindow, RouteQuota } from '../../shared/model-routing';
+import { ANTIGRAVITY_TOKEN_FILE, type antigravityProfiles } from './antigravity-profile';
+import { processEnv, terminate, type ChildProcesses } from './process';
+import { record, str, type Connection } from './types';
+
+export const ANTIGRAVITY_WSL_ENV_VALUE = 'TideHand';
+export const ANTIGRAVITY_QUOTA_ARGS = [
+  '-p',
+  '/usage',
+  '--output-format',
+  'json',
+  '--print-timeout',
+  '15s',
+] as const;
+
+export const ANTIGRAVITY_QUOTA_TIMEOUT_MS = 18_000;
+export const ANTIGRAVITY_QUOTA_CACHE_TTL_MS = 15 * 60_000;
+export const ANTIGRAVITY_AUTO_REFRESH_TTL_MS = 10 * 60_000;
+export const ANTIGRAVITY_MIN_MANUAL_REFRESH_MS = 60_000;
+
+const MAX_STDOUT_BYTES = 512 * 1024;
+const MAX_STDERR_BYTES = 64 * 1024;
+const AUTH_REQUIRED_RE = /\b(?:authentication required|please visit the url to log in|you are not logged into antigravity|not signed in|unauthenticated)\b/iu;
+const RATE_LIMIT_RE = /\b(?:resource_exhausted|429|rate[ _-]?limit|too many requests)\b/iu;
+// Strip ANSI CSI and OSC escape sequences from plain-text CLI outputs.
+const ANSI_ESCAPE_RE = /\x1B(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1B]*(?:\x07|\x1B\\))/gu;
+const PROXY_ENV_KEYS = [
+  'HTTP_PROXY',
+  'HTTPS_PROXY',
+  'ALL_PROXY',
+  'NO_PROXY',
+  'http_proxy',
+  'https_proxy',
+  'all_proxy',
+  'no_proxy',
+  'SSL_CERT_FILE',
+  'NODE_EXTRA_CA_CERTS',
+  'USER',
+  'LOGNAME',
+] as const;
+
+export type AntigravityProfiles = ReturnType<typeof antigravityProfiles>;
+
+export type AntigravityQuotaTarget =
+  | {
+      mode: 'file-isolated';
+      scopeKey: string;
+      appDataSourceDir: string;
+    }
+  | {
+      mode: 'system-default';
+      scopeKey: string;
+      homeDir: string;
+    };
+
+function clampPct(value: number): number {
+  return Math.max(0, Math.min(100, Math.round(value * 10) / 10));
+}
+
+/**
+ * Strips ANSI terminal escape codes so plain-text fallback parsing stays resilient
+ * across CLI versions and terminal color settings.
+ */
+export function stripAnsi(raw: string): string {
+  return raw.replace(ANSI_ESCAPE_RE, '');
+}
+
+function parseResetTimeMs(raw: unknown): number | undefined {
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) {
+    return raw > 10_000_000_000 ? Math.round(raw) : Math.round(raw * 1_000);
+  }
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed === '-' || trimmed.toLowerCase() === 'none' || trimmed.toLowerCase() === 'n/a') {
+    return undefined;
+  }
+  const parsed = Date.parse(trimmed);
+  // Antigravity emits 1970-01-01T00:00:00Z (epoch 0) for untouched 100% buckets with no active timer.
+  if (!Number.isFinite(parsed) || parsed <= 0) return undefined;
+  return parsed;
+}
+
+function inferWindowMinutes(hint: string): number | undefined {
+  const lower = hint.toLowerCase();
+  if (/\b(?:5h|5-hour|5\s*hours?|five\s*hour|rolling)\b/u.test(lower)) return 300;
+  if (/\b(?:weekly|week|7d|7-day|7\s*days?)\b/u.test(lower)) return 10_080;
+  if (/\b(?:daily|day|24h|1d)\b/u.test(lower)) return 1_440;
+  if (/\b(?:monthly|month|30d)\b/u.test(lower)) return 43_200;
+  const match = lower.match(/\b(\d+)\s*(m|min|mins|minute|minutes|h|hr|hrs|hour|hours|d|day|days)\b/u);
+  if (!match) return undefined;
+  const amount = Number(match[1]);
+  const unit = match[2] ?? '';
+  if (!Number.isFinite(amount) || amount <= 0) return undefined;
+  if (unit.startsWith('d')) return amount * 1_440;
+  if (unit.startsWith('h')) return amount * 60;
+  return amount;
+}
+
+function shortWindowLabel(minutes?: number): string {
+  if (!minutes) return 'Limit';
+  if (minutes < 120) return `${minutes}m`;
+  if (minutes < 1_440) return `${Math.round(minutes / 60)}h`;
+  return `${Math.round(minutes / 1_440)}d`;
+}
+
+function normalizeGroupPrefix(groupName?: string): string | undefined {
+  const trimmed = groupName?.trim();
+  if (!trimmed) return undefined;
+  const lower = trimmed.toLowerCase();
+  if (lower.includes('gemini')) return 'Gemini';
+  if (lower.includes('claude') && lower.includes('gpt')) return 'Claude/GPT';
+  if (lower.includes('claude')) return 'Claude';
+  if (lower.includes('gpt')) return 'GPT';
+  if (lower.includes('3p') || lower.includes('third-party') || lower.includes('third party')) return 'Claude/GPT';
+  return trimmed.length <= 18 ? trimmed : `${trimmed.slice(0, 17)}…`;
+}
+
+type ParsedBucket = {
+  groupOrder: number;
+  groupPrefix?: string;
+  window: RateWindow;
+};
+
+function finalizeBuckets(buckets: ParsedBucket[], observedAt: number): RouteQuota | null {
+  if (buckets.length === 0) return null;
+  const distinctGroups = new Set(buckets.map(b => b.groupPrefix).filter(Boolean));
+  const includePrefix = distinctGroups.size > 1;
+  buckets.sort((a, b) =>
+    a.groupOrder - b.groupOrder
+    || (a.window.minutes ?? Number.MAX_SAFE_INTEGER) - (b.window.minutes ?? Number.MAX_SAFE_INTEGER));
+
+  const windows: RateWindow[] = buckets.map(({ groupPrefix, window }) => {
+    const duration = shortWindowLabel(window.minutes);
+    const label = includePrefix && groupPrefix ? `${groupPrefix} ${duration}` : duration;
+    return {
+      ...window,
+      label,
+    };
+  });
+
+  return {
+    windows,
+    observedAt,
+    credits: false,
+    blocked: windows.some(w => w.remaining <= 0),
+  };
+}
+
+/**
+ * Parses plain-text or TSV output from `agy -p /usage` (including ANSI-colored output).
+ * Expected TSV format: `<group>\t<bucketName>\t<pct>%\t<isoResetTime?>`
+ */
+export function parseAntigravityUsageText(rawText: string, observedAt = Date.now()): RouteQuota | null {
+  const cleaned = stripAnsi(rawText).replace(/\r\n/gu, '\n');
+  const lines = cleaned.split('\n').map(line => line.trim()).filter(Boolean);
+  if (lines.length === 0) return null;
+
+  const groupIndex = new Map<string, number>();
+  const buckets: ParsedBucket[] = [];
+
+  for (const line of lines) {
+    let cols = line.split('\t').map(part => part.trim()).filter(Boolean);
+    if (cols.length < 2) {
+      cols = line.split(/\s{2,}/u).map(part => part.trim()).filter(Boolean);
+    }
+    if (cols.length < 2) continue;
+
+    const pctIdx = cols.findIndex(col => /\b\d+(?:\.\d+)?%/u.test(col) || /^\d+(?:\.\d+)?%$/u.test(col));
+    if (pctIdx < 0) continue;
+    const pctMatch = cols[pctIdx]!.match(/(\d+(?:\.\d+)?)%/u);
+    if (!pctMatch) continue;
+    const rawPct = Number(pctMatch[1]);
+    if (!Number.isFinite(rawPct)) continue;
+
+    let groupName: string | undefined;
+    let bucketHint: string;
+    if (pctIdx >= 2) {
+      groupName = cols[0];
+      bucketHint = cols.slice(1, pctIdx).join(' ');
+    } else {
+      bucketHint = cols[0] ?? '';
+    }
+
+    const hintLower = bucketHint.toLowerCase();
+    const isUsedOnly = /\bused\b/u.test(hintLower) && !/\bremaining\b/u.test(hintLower);
+    const remaining = clampPct(isUsedOnly ? 100 - rawPct : rawPct);
+    const minutes = inferWindowMinutes(bucketHint);
+    const resetsAt = cols.slice(pctIdx + 1).map(parseResetTimeMs).find(v => v !== undefined);
+
+    const groupPrefix = normalizeGroupPrefix(groupName);
+    const groupKey = groupPrefix ?? '__default__';
+    if (!groupIndex.has(groupKey)) groupIndex.set(groupKey, groupIndex.size);
+
+    buckets.push({
+      groupOrder: groupIndex.get(groupKey)!,
+      groupPrefix,
+      window: {
+        remaining,
+        ...(minutes ? { minutes } : {}),
+        ...(resetsAt ? { resetsAt } : {}),
+      },
+    });
+  }
+
+  return finalizeBuckets(buckets, observedAt);
+}
+
+function tryParseJsonPayload(raw: string): Record<string, unknown> | null {
+  const trimmed = stripAnsi(raw).trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = JSON.parse(trimmed);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>;
+    }
+  } catch {
+    // Fall through to scan for a trailing JSON line if stdout included warnings.
+  }
+  const lines = trimmed.split(/\r?\n/u).map(l => l.trim()).filter(Boolean);
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i]!;
+    if (!line.startsWith('{') || !line.endsWith('}')) continue;
+    try {
+      const parsed = JSON.parse(line);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return parsed as Record<string, unknown>;
+      }
+    } catch {
+      // Keep scanning.
+    }
+  }
+  return null;
+}
+
+/**
+ * Parses output from `antigravity -p /usage --output-format json` (primary) with
+ * automatic fallback to `response` text or raw TSV/plain-text output.
+ */
+export function parseAntigravityUsageOutput(stdout: string, observedAt = Date.now()): RouteQuota | null {
+  const json = tryParseJsonPayload(stdout);
+  if (json) {
+    const status = str(json.status)?.toUpperCase();
+    if (status && status !== 'SUCCESS' && status !== 'OK') {
+      return null;
+    }
+
+    const command = record(json.command);
+    const data = record(command.data);
+    const groups = Array.isArray(data.groups) ? data.groups : [];
+    if (groups.length > 0) {
+      const buckets: ParsedBucket[] = [];
+      groups.forEach((rawGroup, groupOrder) => {
+        const group = record(rawGroup);
+        const groupPrefix = normalizeGroupPrefix(str(group.name));
+        const rawBuckets = Array.isArray(group.buckets) ? group.buckets : [];
+        for (const rawBucket of rawBuckets) {
+          const bucket = record(rawBucket);
+          let remaining: number | undefined;
+          if (typeof bucket.remaining_fraction === 'number' && Number.isFinite(bucket.remaining_fraction)) {
+            remaining = clampPct(bucket.remaining_fraction * 100);
+          } else if (typeof bucket.remaining_percent === 'number' && Number.isFinite(bucket.remaining_percent)) {
+            remaining = clampPct(bucket.remaining_percent);
+          } else if (typeof bucket.used_fraction === 'number' && Number.isFinite(bucket.used_fraction)) {
+            remaining = clampPct((1 - bucket.used_fraction) * 100);
+          } else if (typeof bucket.used_percent === 'number' && Number.isFinite(bucket.used_percent)) {
+            remaining = clampPct(100 - bucket.used_percent);
+          }
+          if (remaining === undefined) continue;
+
+          const hint = [str(bucket.window), str(bucket.id), str(bucket.name)].filter(Boolean).join(' ');
+          const minutes = inferWindowMinutes(hint);
+          const resetsAt = parseResetTimeMs(bucket.reset_time ?? bucket.resets_at ?? bucket.resetsAt);
+          buckets.push({
+            groupOrder,
+            groupPrefix,
+            window: {
+              remaining,
+              ...(minutes ? { minutes } : {}),
+              ...(resetsAt ? { resetsAt } : {}),
+            },
+          });
+        }
+      });
+
+      const parsed = finalizeBuckets(buckets, observedAt);
+      if (parsed) return parsed;
+    }
+
+    const responseText = str(json.response);
+    if (responseText) {
+      return parseAntigravityUsageText(responseText, observedAt);
+    }
+    return null;
+  }
+
+  return parseAntigravityUsageText(stdout, observedAt);
+}
+
+async function fileExists(path: string): Promise<boolean> {
+  try {
+    await access(path);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Resolves how `agy -p /usage` should locate credentials for a connection while
+ * guaranteeing zero cross-account leakage onto the global Keychain.
+ */
+export async function resolveAntigravityQuotaTarget(
+  connection: Connection,
+  profiles: AntigravityProfiles,
+  localHomeOverride?: string,
+): Promise<AntigravityQuotaTarget> {
+  if (connection.kind !== 'antigravity' || connection.authMode === 'api-key') {
+    throw new HostError('MODEL_QUOTA_UNAVAILABLE');
+  }
+
+  if (connection.authMode === 'local') {
+    const geminiHome = profiles.localGeminiHome();
+    const token = await profiles.detectLocalToken();
+    if (token.found && !token.legacy && token.tokenPath) {
+      const sourceDir = join(geminiHome, token.appDataDir);
+      return {
+        mode: 'file-isolated',
+        scopeKey: `local-file:${sourceDir}`,
+        appDataSourceDir: sourceDir,
+      };
+    }
+
+    // Allow system-default Keychain lookup only when pointing at the host's default ~/.gemini.
+    const defaultGeminiHome = resolve(homedir(), '.gemini');
+    const isDefaultHostHome = !localHomeOverride && resolve(geminiHome) === defaultGeminiHome;
+    if (!isDefaultHostHome) {
+      throw new HostError('MODEL_QUOTA_UNAVAILABLE');
+    }
+    return {
+      mode: 'system-default',
+      scopeKey: `local-default:${homedir()}`,
+      homeDir: homedir(),
+    };
+  }
+
+  // Isolated subscription profile: require an on-disk token file inside the profile's
+  // `antigravity-acp` folder so we never fall back to the host's global Keychain.
+  const state = await profiles.prepare(connection);
+  const sourceDir = join(state.geminiDir, state.appDataDir);
+  const tokenFile = join(sourceDir, ANTIGRAVITY_TOKEN_FILE);
+  if (!await fileExists(tokenFile)) {
+    throw new HostError('MODEL_QUOTA_UNAVAILABLE');
+  }
+  return {
+    mode: 'file-isolated',
+    scopeKey: `subscription:${sourceDir}`,
+    appDataSourceDir: sourceDir,
+  };
+}
+
+function inheritedNetworkEnv(): NodeJS.ProcessEnv {
+  const out: NodeJS.ProcessEnv = {};
+  for (const key of PROXY_ENV_KEYS) {
+    const value = process.env[key];
+    if (value) out[key] = value;
+  }
+  return out;
+}
+
+export interface AntigravityQuotaReaderOptions {
+  processes: ChildProcesses;
+  profiles: AntigravityProfiles;
+  resolveBinary: (connection: Connection, signal?: AbortSignal) => Promise<string>;
+  localHome?: string;
+  timeoutMs?: number;
+}
+
+/**
+ * Creates a single-flight, isolated CLI quota reader for Antigravity connections.
+ */
+export function createAntigravityQuotaReader(options: AntigravityQuotaReaderOptions) {
+  const timeoutMs = options.timeoutMs ?? ANTIGRAVITY_QUOTA_TIMEOUT_MS;
+  const inFlight = new Map<string, Promise<RouteQuota>>();
+  const activeChildren = new Set<ChildProcessWithoutNullStreams>();
+
+  async function executeProbe(connection: Connection, target: AntigravityQuotaTarget): Promise<RouteQuota> {
+    const binary = await options.resolveBinary(connection);
+    const scratchDir = await mkdtemp(join(tmpdir(), 'tidehand-agy-quota-'));
+    const cwd = join(scratchDir, 'work');
+    const noopBin = join(scratchDir, 'noop-bin');
+
+    try {
+      await mkdir(cwd, { recursive: true, mode: 0o700 });
+      await mkdir(noopBin, { recursive: true, mode: 0o700 });
+      // Block any interactive browser popup if the CLI decides auth has expired.
+      const noopScript = '#!/bin/sh\nexit 1\n';
+      await writeFile(join(noopBin, 'open'), noopScript, { mode: 0o700 });
+      await writeFile(join(noopBin, 'xdg-open'), noopScript, { mode: 0o700 });
+
+      let homeDir: string;
+      const extraEnv: NodeJS.ProcessEnv = {
+        ...inheritedNetworkEnv(),
+        AGY_CLI_DISABLE_AUTO_UPDATE: 'true',
+      };
+
+      if (target.mode === 'file-isolated') {
+        homeDir = join(scratchDir, 'home');
+        const geminiDir = join(homeDir, '.gemini');
+        await mkdir(geminiDir, { recursive: true, mode: 0o700 });
+        await symlink(target.appDataSourceDir, join(geminiDir, 'antigravity-cli'), 'dir');
+        extraEnv.HOME = homeDir;
+        extraEnv.WSL_DISTRO_NAME = ANTIGRAVITY_WSL_ENV_VALUE;
+      } else {
+        homeDir = target.homeDir;
+        extraEnv.HOME = homeDir;
+        // Explicitly clear WSL_DISTRO_NAME so macOS default local accounts can read Keychain.
+        delete extraEnv.WSL_DISTRO_NAME;
+      }
+
+      const baseEnv = processEnv(homeDir, binary, extraEnv);
+      const pathValue = [noopBin, baseEnv.PATH, dirname(process.execPath)].filter(Boolean).join(delimiter);
+      const env: NodeJS.ProcessEnv = { ...baseEnv, PATH: pathValue };
+      if (target.mode === 'system-default') {
+        delete env.WSL_DISTRO_NAME;
+      }
+
+      return await new Promise<RouteQuota>((resolveQuota, rejectQuota) => {
+        let child: ChildProcessWithoutNullStreams;
+        try {
+          child = options.processes.start(binary, [...ANTIGRAVITY_QUOTA_ARGS], cwd, env);
+        } catch (error) {
+          rejectQuota(error);
+          return;
+        }
+
+        activeChildren.add(child);
+        child.stdin.end();
+
+        let settled = false;
+        let authRequired = false;
+        let timedOut = false;
+        let stdout = '';
+        let stderr = '';
+
+        const finish = (err?: unknown, quota?: RouteQuota) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          activeChildren.delete(child);
+          if (err) rejectQuota(err);
+          else if (quota) resolveQuota(quota);
+          else rejectQuota(new HostError('MODEL_QUOTA_UNAVAILABLE'));
+        };
+
+        const timer = setTimeout(() => {
+          timedOut = true;
+          terminate(child);
+          finish(new HostError('MODEL_QUOTA_UNAVAILABLE'));
+        }, timeoutMs);
+        timer.unref?.();
+
+        child.stdout.on('data', (chunk: Buffer | string) => {
+          if (stdout.length >= MAX_STDOUT_BYTES) return;
+          stdout += chunk.toString('utf8').slice(0, MAX_STDOUT_BYTES - stdout.length);
+        });
+
+        child.stderr.on('data', (chunk: Buffer | string) => {
+          if (stderr.length < MAX_STDERR_BYTES) {
+            stderr += chunk.toString('utf8').slice(0, MAX_STDERR_BYTES - stderr.length);
+          }
+          if (!authRequired && AUTH_REQUIRED_RE.test(stderr)) {
+            authRequired = true;
+            terminate(child);
+          }
+        });
+
+        child.once('error', () => {
+          finish(new HostError('MODEL_RUNTIME_MISSING'));
+        });
+
+        child.once('close', (code) => {
+          if (settled) return;
+          if (authRequired || AUTH_REQUIRED_RE.test(stderr)) {
+            finish(new HostError('MODEL_AUTH_REQUIRED'));
+            return;
+          }
+          if (timedOut) {
+            finish(new HostError('MODEL_QUOTA_UNAVAILABLE'));
+            return;
+          }
+          const parsed = parseAntigravityUsageOutput(stdout);
+          if (parsed) {
+            finish(undefined, parsed);
+            return;
+          }
+          if (code !== 0 && RATE_LIMIT_RE.test(stderr)) {
+            finish(new HostError('MODEL_RATE_LIMITED'));
+            return;
+          }
+          finish(new HostError('MODEL_QUOTA_UNAVAILABLE'));
+        });
+      });
+    } finally {
+      await rm(scratchDir, { recursive: true, force: true }).catch(() => {});
+    }
+  }
+
+  async function read(connection: Connection): Promise<RouteQuota> {
+    const target = await resolveAntigravityQuotaTarget(connection, options.profiles, options.localHome);
+    const existing = inFlight.get(target.scopeKey);
+    if (existing) return existing;
+
+    const promise = executeProbe(connection, target).finally(() => {
+      if (inFlight.get(target.scopeKey) === promise) {
+        inFlight.delete(target.scopeKey);
+      }
+    });
+    inFlight.set(target.scopeKey, promise);
+    return promise;
+  }
+
+  function close(): void {
+    for (const child of activeChildren) {
+      terminate(child);
+    }
+    activeChildren.clear();
+  }
+
+  return { read, close };
+}

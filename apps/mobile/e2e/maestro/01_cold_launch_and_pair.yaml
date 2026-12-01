@@ -1,0 +1,25 @@
+appId: ${APP_ID:-app.tidehand.mobile}
+---
+- launchApp:
+    clearState: true
+- extendedWaitUntil:
+    visible:
+      id: "pair.screen"
+    timeout: 10000
+- assertVisible:
+    id: "pair.scanButton"
+- assertVisible:
+    id: "pair.pasteButton"
+- takeScreenshot:
+    path: visual-pair-initial
+- tapOn:
+    id: "pair.pasteButton"
+- assertVisible:
+    id: "pair.uriInput"
+- tapOn:
+    id: "pair.uriInput"
+- inputText: "invalid-pair-uri"
+- tapOn:
+    id: "pair.connectButton"
+- takeScreenshot:
+    path: visual-pair-invalid-uri

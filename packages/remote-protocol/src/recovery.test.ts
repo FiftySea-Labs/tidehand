@@ -1,0 +1,332 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+  APP_BACKGROUND_KEEP_MS,
+  ConnectionRecoveryController,
+  HOST_OFFLINE_BASE_BACKOFF_MS,
+  HOST_OFFLINE_MAX_BACKOFF_MS,
+  reconcileAfterReconnect,
+  RELAY_CLOSE_DEVICE_REMOVED,
+  RELAY_CLOSE_VERSION_MISMATCH,
+  RemoteProtocolError,
+  WORKSPACE_CACHE_TTL_MS,
+  WorkspaceFrameCache,
+  type ConnectionState,
+} from './index';
+
+function createMemoryKv() {
+  const map = new Map<string, string>();
+  return {
+    map,
+    getItem: (k: string) => map.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      map.set(k, v);
+    },
+    removeItem: (k: string) => {
+      map.delete(k);
+    },
+  };
+}
+
+test('AC-M15-1 & AC-M15-2: Wi-Fi <-> 5G rapid switches, <25s foreground probe reuse vs >=25s rebuild, and 3-beat reconciliation', async () => {
+  let wall = 1_760_000_000_000;
+  let mono = 10_000;
+  let connectReasons: string[] = [];
+  let probeCalls = 0;
+  const states: ConnectionState[] = [];
+
+  const controller = new ConnectionRecoveryController({
+    connect: async (reason) => {
+      connectReasons.push(reason);
+      return { route: reason === 'network_moved' ? 'relay' : 'lan' };
+    },
+    disconnect: () => {},
+    probeAlive: async () => {
+      probeCalls++;
+      return true;
+    },
+    onStateChange: (s) => states.push(s),
+    now: () => wall,
+    monotonicNow: () => mono,
+    random: () => 0.5,
+  });
+
+  controller.start();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(controller.currentState.kind, 'online');
+  assert.equal(connectReasons.length, 1);
+
+  // iOS inactive does nothing.
+  await controller.onAppStateChange('inactive');
+  assert.equal(connectReasons.length, 1);
+
+  // Away < 25s -> probes alive and reuses socket without reconnecting.
+  await controller.onAppStateChange('background');
+  mono += 10_000;
+  await controller.onAppStateChange('active');
+  assert.equal(probeCalls, 1);
+  assert.equal(connectReasons.length, 1);
+
+  // Away >= 25s -> skips probe and immediately rebuilds.
+  await controller.onAppStateChange('background');
+  mono += APP_BACKGROUND_KEEP_MS + 5_000;
+  await controller.onAppStateChange('active');
+  assert.equal(connectReasons.at(-1), 'foreground');
+
+  // 5 consecutive Wi-Fi <-> Cellular switches rebuild immediately without backoff stall.
+  for (let i = 0; i < 5; i++) {
+    await controller.onNetworkChange(i % 2 === 0 ? 'cellular' : 'wifi');
+    assert.equal(controller.currentState.kind, 'online');
+    assert.equal(connectReasons.at(-1), 'network_moved');
+  }
+
+  // Ordered 3-beat reconciliation runs sequentially.
+  const order: string[] = [];
+  await reconcileAfterReconnect({
+    syncSummaryAndAttention: async () => {
+      order.push('beat1:summary+attention');
+    },
+    catchUpActiveView: async () => {
+      order.push('beat2:active-afterSeq');
+    },
+    refreshBackgroundLists: async () => {
+      order.push('beat3:lists');
+    },
+  });
+  assert.deepEqual(order, ['beat1:summary+attention', 'beat2:active-afterSeq', 'beat3:lists']);
+
+  controller.stop();
+});
+
+test('AC-M15-3 & AC-M15-4: distinguishes all 5 failure states, resists wall-clock rollback on Retry-After, and atomically wipes cache on 4410', async () => {
+  let wall = 1_760_000_000_000;
+  let mono = 1_000;
+  const kv = createMemoryKv();
+  const cache = new WorkspaceFrameCache(kv, () => wall);
+
+  await cache.saveSkeleton('host-1', {
+    bots: [{ id: 'b1', name: 'Helper' }],
+    flows: [{ id: 'f1', name: 'Daily Brief' }],
+  });
+  await cache.saveSessionSnapshot('host-1', {
+    botId: 'b1',
+    sessionId: 's1',
+    lastSeq: 12,
+    updatedAt: wall,
+    messages: [{ id: 'm1', role: 'user', text: 'hi', createdAt: wall }],
+  });
+  assert.ok(await cache.read('host-1'));
+
+  let revokedCalled = false;
+  const controller = new ConnectionRecoveryController({
+    connect: async () => ({ route: 'relay' }),
+    disconnect: () => {},
+    onRevoked: async () => {
+      revokedCalled = true;
+      await cache.wipeHost('host-1');
+    },
+    now: () => wall,
+    monotonicNow: () => mono,
+    random: () => 0.5,
+  });
+
+  controller.start();
+  await new Promise((r) => setTimeout(r, 10));
+
+  // 1. Network offline.
+  await controller.onNetworkChange('none');
+  assert.equal(controller.currentState.kind, 'network_offline');
+
+  // 2. Host remote disabled.
+  await controller.onNetworkChange('wifi');
+  controller.onTransportClosed(1000, 'REMOTE_DISABLED');
+  assert.deepEqual(controller.currentState, { kind: 'host_offline', reason: 'remote_disabled' });
+
+  // 3. Host sleeping.
+  controller.onTransportClosed(1000, 'host_sleeping');
+  assert.deepEqual(controller.currentState, { kind: 'host_offline', reason: 'sleeping' });
+
+  // 4. Retry-After respects monotonic clock even if wall clock rolls back 1 hour.
+  controller.applyRetryAfter(60_000);
+  wall -= 3_600_000; // simulate 1-hour wall-clock rollback
+  mono += 65_000; // monotonic clock already passed 60s
+  controller.onTransportClosed(1006, 'drop');
+  const retryState = ((): ConnectionState => controller.currentState)();
+  assert.equal(retryState.kind, 'reconnecting');
+  if (retryState.kind === 'reconnecting') {
+    // Wait must NOT be stretched by the 1-hour rollback!
+    assert.ok(retryState.nextRetryAt - wall <= 35_000);
+  }
+
+  // 5. Revocation (4410) enters terminal revoked state and wipes offline cache atomically.
+  controller.onTransportClosed(RELAY_CLOSE_DEVICE_REMOVED, 'revoked');
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(controller.currentState.kind, 'revoked');
+  assert.equal(revokedCalled, true);
+  assert.equal(await cache.read('host-1'), null);
+  assert.equal(kv.map.size, 0);
+
+  // Protocol mismatch also enters terminal state.
+  const c2 = new ConnectionRecoveryController({
+    connect: async () => ({ route: 'relay' }),
+    disconnect: () => {},
+    now: () => wall,
+    monotonicNow: () => mono,
+  });
+  c2.start();
+  await new Promise((r) => setTimeout(r, 10));
+  c2.onTransportClosed(RELAY_CLOSE_VERSION_MISMATCH, 'PROTOCOL_VERSION_MISMATCH');
+  assert.equal(c2.currentState.kind, 'protocol_incompatible');
+
+  // Cache 30-day expiry.
+  await cache.saveSkeleton('host-old', { bots: [{ id: 'b2', name: 'Old' }] });
+  wall += WORKSPACE_CACHE_TTL_MS + 1000;
+  assert.equal(await cache.read('host-old'), null);
+});
+
+test('AC-CF-GOV-1 & AC-CF-GOV-2: host_offline standby avoids polling wakeups, wakes on notifyHostOnline, and uses 5m fallback backoff', async () => {
+  let wall = 1_760_000_000_000;
+  let mono = 10_000;
+  let connectAttempts = 0;
+  let hostIsOnline = false;
+  const disconnectReasons: string[] = [];
+
+  const controller = new ConnectionRecoveryController({
+    connect: async () => {
+      connectAttempts++;
+      if (!hostIsOnline) {
+        throw new RemoteProtocolError('HOST_OFFLINE', { standbyActive: true });
+      }
+      return { route: 'relay' };
+    },
+    disconnect: (reason) => disconnectReasons.push(reason),
+    now: () => wall,
+    monotonicNow: () => mono,
+    random: () => 0.5,
+  });
+
+  // 1. Entering standby shows host_offline and schedules ZERO retry timers.
+  controller.start();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.deepEqual(controller.currentState, { kind: 'host_offline', reason: 'offline' });
+  assert.equal(connectAttempts, 1);
+
+  // Backgrounding tears down standby cleanly; returning foreground rebuilds once.
+  await controller.onAppStateChange('background');
+  assert.equal(disconnectReasons.at(-1), 'background_standby');
+  mono += 5_000;
+  await controller.onAppStateChange('active');
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(connectAttempts, 2);
+  assert.deepEqual(controller.currentState, { kind: 'host_offline', reason: 'offline' });
+
+  // 2. Host comes online -> notifyHostOnline immediately connects with zero timer delay.
+  hostIsOnline = true;
+  controller.notifyHostOnline();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(connectAttempts, 3);
+  assert.equal(controller.currentState.kind, 'online');
+
+  controller.stop();
+
+  // 3. Fallback without standby uses gentle host-offline backoff (5s -> 5m cap).
+  let scheduledDelayMs: number | undefined;
+  const origSetTimeout = globalThis.setTimeout;
+  const capturedDelays: number[] = [];
+  (globalThis as unknown as { setTimeout: typeof setTimeout }).setTimeout = ((
+    fn: (...args: unknown[]) => void,
+    delay?: number,
+    ...args: unknown[]
+  ) => {
+    if (typeof delay === 'number' && delay >= HOST_OFFLINE_BASE_BACKOFF_MS * 0.5) {
+      capturedDelays.push(delay);
+      scheduledDelayMs = delay;
+      return { unref() {} } as unknown as ReturnType<typeof setTimeout>;
+    }
+    return origSetTimeout(fn, delay, ...args);
+  }) as typeof setTimeout;
+
+  try {
+    const fallback = new ConnectionRecoveryController({
+      connect: async () => {
+        throw new RemoteProtocolError('HOST_OFFLINE');
+      },
+      disconnect: () => {},
+      now: () => wall,
+      monotonicNow: () => mono,
+      random: () => 0.5,
+    });
+    fallback.start();
+    await new Promise((r) => origSetTimeout(r, 10));
+    assert.equal(scheduledDelayMs, HOST_OFFLINE_BASE_BACKOFF_MS);
+
+    // Simulate repeated host_offline failures to verify the 5-minute cap.
+    for (let i = 0; i < 8; i++) {
+      (fallback as unknown as { attempt: number; scheduleRetry: (r: string) => void }).attempt = i + 1;
+      (fallback as unknown as { scheduleRetry: (r: string) => void }).scheduleRetry('host_offline');
+    }
+    assert.equal(capturedDelays.at(-1), HOST_OFFLINE_MAX_BACKOFF_MS);
+    fallback.stop();
+  } finally {
+    globalThis.setTimeout = origSetTimeout;
+  }
+});
+
+test('AC-M15-5: same-kind Wi-Fi -> Wi-Fi switch probes liveness, rebuilds immediately if stale, and cuts backoff short when reconnecting', async () => {
+  let wall = 1_760_000_000_000;
+  let mono = 10_000;
+  let probeAliveResult = true;
+  let probeCalls = 0;
+  let shouldFailConnect = false;
+  const connectReasons: string[] = [];
+  const disconnectReasons: string[] = [];
+
+  const controller = new ConnectionRecoveryController({
+    connect: async (reason) => {
+      connectReasons.push(reason);
+      if (shouldFailConnect) {
+        throw new RemoteProtocolError('RELAY_CONNECT_TIMEOUT');
+      }
+      return { route: reason === 'network_moved' ? 'relay' : 'lan' };
+    },
+    disconnect: (reason) => disconnectReasons.push(reason),
+    probeAlive: async () => {
+      probeCalls++;
+      return probeAliveResult;
+    },
+    now: () => wall,
+    monotonicNow: () => mono,
+    random: () => 0.5,
+  });
+
+  controller.start();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(controller.currentState.kind, 'online');
+  assert.equal(connectReasons.length, 1);
+
+  // 1. Same-kind 'wifi' event while link is still healthy -> probe succeeds, no reconnect.
+  probeAliveResult = true;
+  await controller.onNetworkChange('wifi');
+  assert.equal(probeCalls, 1);
+  assert.equal(connectReasons.length, 1);
+  assert.equal(controller.currentState.kind, 'online');
+
+  // 2. Same-kind 'wifi' event when switching to external Wi-Fi -> probe fails, immediate rebuild.
+  probeAliveResult = false;
+  await controller.onNetworkChange('wifi');
+  assert.equal(probeCalls, 2);
+  assert.equal(disconnectReasons.at(-1), 'network_moved');
+  assert.equal(connectReasons.at(-1), 'network_moved');
+  assert.equal(controller.currentState.kind, 'online');
+
+  // 3. While waiting in backoff (`reconnecting`), a fresh network event immediately retries.
+  shouldFailConnect = true;
+  controller.onTransportClosed(1006, 'drop');
+  assert.equal((controller.currentState as ConnectionState).kind, 'reconnecting');
+  shouldFailConnect = false;
+  await controller.onNetworkChange('wifi');
+  assert.equal((controller.currentState as ConnectionState).kind, 'online');
+  assert.equal(connectReasons.at(-1), 'network_moved');
+
+  controller.stop();
+});

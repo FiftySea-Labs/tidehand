@@ -1,0 +1,421 @@
+import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
+import { access, mkdir, mkdtemp, rm, stat } from 'node:fs/promises';
+import { closeSync, constants, openSync, readSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { HostError, type Data } from '../../shared/host';
+import { buildErrorRef } from '../diagnostics/error-ref';
+import { createLogger, logProtocolTrace } from '../diagnostics/logger';
+import { redactText } from '../diagnostics/redact';
+import { createDiagnosticStream, type DiagnosticStream } from '../diagnostics/stderr-stream';
+import { record } from './types';
+import type { TrackProcess } from '../runtime/process-registry';
+
+const modelProcLog = createLogger('models:process');
+const modelStderrLog = createLogger('child:model', { stream: 'runtime', proc: 'child' });
+const STDERR_WARN_RE = /\b(error|err|fail|failed|fatal|panic|exception|denied|unauthorized|forbidden|timeout|timed out)\b/i;
+
+export const MAX_INBOUND_FRAME = 64 * 1024 * 1024;
+export const MAX_OUTBOUND_FRAME = 16 * 1024 * 1024;
+const DEFAULT_TIMEOUT = 20_000;
+export type Protocol = 'jsonrpc' | 'pi';
+export type Notify = (data: Data) => void;
+export type Request = (method: string, params: Data) => Promise<Data>;
+export type ProtocolClientOptions = {
+  maxInboundFrame?: number;
+  maxOutboundFrame?: number;
+};
+
+function isNodeLauncher(path: string) {
+  let file: number | undefined;
+  try {
+    file = openSync(path, 'r');
+    const buffer = Buffer.alloc(160);
+    const length = readSync(file, buffer, 0, buffer.length, 0);
+    const shebang = buffer.subarray(0, length).toString('utf8').split(/\r?\n/, 1)[0];
+    return /^#!\s*(?:\/usr\/bin\/env\s+node|[^\s]*\/node)\s*$/.test(shebang);
+  } catch {
+    return false;
+  } finally {
+    if (file !== undefined) closeSync(file);
+  }
+}
+export class ProtocolError extends HostError {
+  constructor(readonly method: string, readonly protocolCode?: number, readonly protocolMessage?: string) {
+    super('MODEL_PROTOCOL_ERROR', {
+      method,
+      ...(protocolCode !== undefined ? { protocolCode } : {}),
+      ...(protocolMessage ? { protocolMessage: redactText(protocolMessage, { maxLength: 512 }) } : {}),
+    });
+  }
+}
+export class ChildProcesses {
+  private readonly children = new Set<ChildProcessWithoutNullStreams>();
+  private closed = false;
+  constructor(private readonly track?: TrackProcess) {}
+
+  start(executable: string, args: string[], cwd: string, env: NodeJS.ProcessEnv) {
+    if (this.closed) throw new HostError('MODEL_HOST_CLOSED');
+    const bundledNode = !!process.versions.electron && isNodeLauncher(executable);
+    const program = bundledNode ? process.execPath : executable;
+    const parameters = bundledNode ? [executable, ...args] : args;
+    const environment = bundledNode ? { ...env, ELECTRON_RUN_AS_NODE: '1' } : env;
+    const child = spawn(program, parameters, { cwd, env: environment, stdio: ['pipe', 'pipe', 'pipe'], shell: false, detached: true });
+    this.track?.('model', child);
+    this.children.add(child);
+    child.once('close', () => this.children.delete(child));
+    return child;
+  }
+
+  async close(): Promise<void> {
+    this.closed = true;
+    await Promise.all([...this.children].map(child => new Promise<void>(resolve => {
+      child.once('close', () => resolve());
+      terminate(child);
+    })));
+  }
+}
+
+function stopGroup(child: ChildProcessWithoutNullStreams, signal: NodeJS.Signals) {
+  if (!child.pid) return;
+  try { process.kill(-child.pid, signal); } catch { child.kill(signal); }
+}
+
+export function terminate(child: ChildProcessWithoutNullStreams): void {
+  child.stdin.end();
+  if (child.exitCode != null || child.signalCode != null) return;
+  stopGroup(child, 'SIGTERM');
+  const timer = setTimeout(() => {
+    if (child.exitCode == null && child.signalCode == null) stopGroup(child, 'SIGKILL');
+  }, 2_000);
+  timer.unref();
+  child.once('close', () => clearTimeout(timer));
+}
+
+export function processEnv(dir: string, executable: string, values: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
+  const location = dirname(executable);
+  const paths = [location, dirname(process.execPath), '/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin'];
+  if (basename(executable) === 'codex') paths.splice(1, 0, join(location, '..', 'codex-path'));
+  return {
+    HOME: dir,
+    TMPDIR: tmpdir(),
+    PATH: paths.join(':'),
+    LANG: 'en_US.UTF-8',
+    NO_COLOR: '1',
+    ...values,
+  };
+}
+
+function developmentExecutable(command: string): string | undefined {
+  if (process.versions.electron && !process.defaultApp) return undefined;
+  const modules = resolve('node_modules');
+  if (command === 'codex' && process.platform === 'darwin') {
+    const packageName = 'codex-darwin-' + process.arch;
+    const target = process.arch === 'arm64' ? 'aarch64' : 'x86_64';
+    return join(modules, '@openai', packageName, 'vendor', target + '-apple-darwin', 'bin', 'codex');
+  }
+  if (command === 'pi') return join(modules, '@earendil-works', 'pi-coding-agent', 'dist', 'bundle', 'cli.js');
+  return undefined;
+}
+
+export async function executablePath(explicit: string | undefined, command: string): Promise<string> {
+  const development = developmentExecutable(command);
+  const locations = ['/opt/homebrew/bin', '/usr/local/bin', dirname(process.execPath)];
+  const candidates = explicit ? [explicit] : [
+    ...(development ? [development] : []),
+    ...locations.map(dir => join(dir, command)),
+  ];
+  for (const path of candidates) {
+    try {
+      if (!isAbsolute(path) || !(await stat(path)).isFile()) continue;
+      await access(path, constants.X_OK);
+      return path;
+    } catch {
+      // Keep checking the standard installation paths.
+    }
+  }
+  throw new HostError('MODEL_RUNTIME_MISSING');
+}
+
+export async function workspace<T>(run: (dir: string) => Promise<T>): Promise<T> {
+  const dir = await mkdtemp(join(tmpdir(), 'tidehand-model-'));
+  try {
+    await mkdir(join(dir, 'work'), { mode: 0o700 });
+    return await run(dir);
+  } finally {
+    await rm(dir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+export class ProtocolClient {
+  private counter = 0;
+  private queue = Buffer.alloc(0);
+  private pending = new Map<string, { method: string; resolve(data: Data): void; reject(error: unknown): void; timer: NodeJS.Timeout }>();
+  private failure?: HostError;
+  private readonly stderrStream: DiagnosticStream;
+  private readonly maxInboundFrame: number;
+  private readonly maxOutboundFrame: number;
+  notify?: Notify;
+  request?: Request;
+  disconnect?: (error: HostError) => void;
+
+  constructor(private child: ChildProcessWithoutNullStreams, private protocol: Protocol, options?: ProtocolClientOptions) {
+    this.maxInboundFrame = options?.maxInboundFrame ?? MAX_INBOUND_FRAME;
+    this.maxOutboundFrame = options?.maxOutboundFrame ?? MAX_OUTBOUND_FRAME;
+    this.stderrStream = createDiagnosticStream({
+      emit: line => {
+        if (STDERR_WARN_RE.test(line)) modelStderrLog.warn(line, { protocol: this.protocol, pid: child.pid });
+        else modelStderrLog.debug(line, { protocol: this.protocol, pid: child.pid });
+      },
+    });
+    child.stdout.on('data', (data: Buffer) => {
+      if (this.failure) return;
+      try {
+        this.receive(data);
+      } catch (err) {
+        this.queue = Buffer.alloc(0);
+        const stderrTail = this.stderrStream.recentLines(5);
+        const isFrameTooLarge = err instanceof HostError && err.code === 'MODEL_FRAME_TOO_LARGE';
+        const failure = isFrameTooLarge
+          ? new HostError('MODEL_FRAME_TOO_LARGE', { ...(err.details ?? {}), stderrTail })
+          : new HostError('MODEL_PROTOCOL_ERROR', { stderrTail });
+        modelProcLog.error('Model protocol frame parse failure', { protocol: this.protocol, error: err, stderrTail }, {
+          errRef: isFrameTooLarge ? 'model/FRAME_TOO_LARGE' : 'model/PROTOCOL_ERROR',
+        });
+        this.fail(failure);
+        this.close();
+      }
+    });
+    child.stderr.on('data', (chunk: Buffer) => this.stderrStream.push(chunk));
+    child.stderr.once('end', () => this.stderrStream.flush());
+    child.stdin.on('error', err => {
+      modelProcLog.warn('Model stdin write error', { protocol: this.protocol, error: err }, { errRef: 'model/RUNTIME_DISCONNECTED' });
+      this.fail(new HostError('MODEL_RUNTIME_DISCONNECTED', { stderrTail: this.stderrStream.recentLines(5) }));
+    });
+    child.once('error', err => {
+      modelProcLog.error('Model child process error', { protocol: this.protocol, error: err }, { errRef: 'model/RUNTIME_MISSING' });
+      this.fail(new HostError('MODEL_RUNTIME_MISSING'));
+    });
+    child.once('close', (code, signal) => {
+      this.stderrStream.flush();
+      const stderrTail = this.stderrStream.recentLines(5);
+      if (code !== 0 && code !== null) {
+        modelProcLog.warn('Model child process exited abnormally', { protocol: this.protocol, exitCode: code, signal, stderrTail }, { errRef: `model/EXIT_${code}` });
+      }
+      this.fail(new HostError('MODEL_RUNTIME_DISCONNECTED', stderrTail.length ? { exitCode: code, stderrTail } : undefined));
+    });
+  }
+
+  recentStderr(limit = 10): string[] {
+    return this.stderrStream.recentLines(limit);
+  }
+
+  private fail(error: HostError): void {
+    if (this.failure) return;
+    this.failure = error;
+    for (const entry of this.pending.values()) {
+      clearTimeout(entry.timer);
+      entry.reject(error);
+    }
+    this.pending.clear();
+    this.disconnect?.(error);
+  }
+
+  private receive(chunk: Buffer): void {
+    this.queue = Buffer.concat([this.queue, chunk]);
+    let end;
+    while ((end = this.queue.indexOf(10)) !== -1) {
+      if (end > this.maxInboundFrame) {
+        throw new HostError('MODEL_FRAME_TOO_LARGE', { actualBytes: end, maxBytes: this.maxInboundFrame });
+      }
+      const raw = this.queue.subarray(0, end).toString('utf8').trim();
+      this.queue = this.queue.subarray(end + 1);
+      if (raw) this.dispatch(record(JSON.parse(raw)));
+    }
+    if (this.queue.length > this.maxInboundFrame) {
+      throw new HostError('MODEL_FRAME_TOO_LARGE', { actualBytes: this.queue.length, maxBytes: this.maxInboundFrame });
+    }
+  }
+
+  private dispatch(frame: Data): void {
+    if (this.protocol === 'jsonrpc' && typeof frame.method === 'string' && frame.id != null) {
+      const method = frame.method;
+      const id = frame.id;
+      void Promise.resolve().then(() => this.request?.(method, record(frame.params)) ?? {}).then(
+        result => this.write({ jsonrpc: '2.0', id, result }),
+        () => this.write({ jsonrpc: '2.0', id, error: { code: -32000, message: 'Request refused' } }),
+      ).catch(() => {});
+      return;
+    }
+    const isResponse = this.protocol === 'pi' ? frame.type === 'response' : frame.result !== undefined || frame.error != null;
+    if (!isResponse) return this.notify?.(frame);
+    const id = String(frame.id);
+    const entry = this.pending.get(id);
+    if (!entry) return;
+    this.pending.delete(id);
+    clearTimeout(entry.timer);
+    if (frame.error != null || frame.success === false) {
+      const errObj = record(frame.error);
+      const code = errObj.code;
+      const msg = typeof errObj.message === 'string' ? errObj.message.slice(0, 512) : undefined;
+      const protocolError = new ProtocolError(entry.method, typeof code === 'number' ? code : undefined, msg);
+      modelProcLog.warn('Model protocol error response', {
+        protocol: this.protocol,
+        method: entry.method,
+        protocolCode: typeof code === 'number' ? code : undefined,
+        protocolMessage: msg,
+        stderrTail: this.stderrStream.recentLines(5),
+      }, { errRef: buildErrorRef(protocolError, this.protocol) });
+      entry.reject(protocolError);
+    } else {
+      entry.resolve(record(frame.result ?? frame.data));
+    }
+  }
+
+  private write(frame: Data): void {
+    if (this.failure) throw this.failure;
+    const line = JSON.stringify(frame) + '\n';
+    const bytes = Buffer.byteLength(line);
+    if (bytes > this.maxOutboundFrame) {
+      throw new HostError('MODEL_FRAME_TOO_LARGE', { actualBytes: bytes, maxBytes: this.maxOutboundFrame });
+    }
+    this.child.stdin.write(line);
+  }
+
+  tell(method: string, params: Data = {}): void {
+    this.write(this.protocol === 'pi' ? { type: method, ...params } : { jsonrpc: '2.0', method, params });
+  }
+
+  call(method: string, params: Data = {}, timeout = DEFAULT_TIMEOUT): Promise<Data> {
+    const id = ++this.counter;
+    const startedAt = Date.now();
+    logProtocolTrace('models:protocol', `RPC -> ${method}`, { protocol: this.protocol, method, id });
+    return new Promise((resolve, reject) => {
+      const finishResolve = (value: Data) => {
+        logProtocolTrace('models:protocol', `RPC <- ${method} ok`, { protocol: this.protocol, method, id, durationMs: Date.now() - startedAt });
+        resolve(value);
+      };
+      const finishReject = (error: unknown) => {
+        const code = error instanceof HostError ? error.code : 'RPC_ERROR';
+        logProtocolTrace('models:protocol', `RPC <- ${method} err`, { protocol: this.protocol, method, id, durationMs: Date.now() - startedAt, code });
+        reject(error);
+      };
+      const timer = setTimeout(() => {
+        this.pending.delete(String(id));
+        finishReject(new HostError('MODEL_PROTOCOL_TIMEOUT', { method }));
+      }, timeout);
+      this.pending.set(String(id), { method, resolve: finishResolve, reject: finishReject, timer });
+      try {
+        this.write(this.protocol === 'pi'
+          ? { type: method, id: String(id), ...params }
+          : { jsonrpc: '2.0', method, id, params });
+      } catch (error) {
+        this.pending.delete(String(id));
+        clearTimeout(timer);
+        finishReject(error);
+      }
+    });
+  }
+
+  close(): void {
+    this.fail(new HostError('MODEL_RUNTIME_DISCONNECTED'));
+    terminate(this.child);
+  }
+}
+
+export const DEFAULT_IDLE_TIMEOUT_MS = 120_000;
+export const DEFAULT_MAX_RUN_TIMEOUT_MS = 30 * 60_000;
+
+export function completion<T>(
+  signal: AbortSignal,
+  stop: () => void,
+  timeout = DEFAULT_IDLE_TIMEOUT_MS,
+  maxTimeout = Math.max(timeout, DEFAULT_MAX_RUN_TIMEOUT_MS),
+) {
+  let resolve!: (value: T) => void;
+  let reject!: (error: unknown) => void;
+  let settled = false;
+  let holdCount = 0;
+  let stopTimer: NodeJS.Timeout | undefined;
+  let idleTimer: NodeJS.Timeout | undefined;
+  let totalTimer: NodeJS.Timeout | undefined;
+
+  const cleanupTimers = () => {
+    if (idleTimer) { clearTimeout(idleTimer); idleTimer = undefined; }
+    if (totalTimer) { clearTimeout(totalTimer); totalTimer = undefined; }
+    if (stopTimer) { clearTimeout(stopTimer); stopTimer = undefined; }
+  };
+
+  const finishResolve = (value: T) => {
+    if (settled) return;
+    settled = true;
+    cleanupTimers();
+    resolve(value);
+  };
+
+  const finishReject = (error: unknown) => {
+    if (settled) return;
+    settled = true;
+    cleanupTimers();
+    reject(error);
+  };
+
+  const triggerTimeout = (timeoutKind: 'idle' | 'total', timeoutMs: number) => {
+    if (settled) return;
+    try { stop(); } catch { /* Best-effort stop before settling timeout error. */ }
+    finishReject(new HostError('MODEL_PROTOCOL_TIMEOUT', { timeoutKind, timeoutMs }));
+  };
+
+  const armIdleTimer = () => {
+    if (idleTimer) { clearTimeout(idleTimer); idleTimer = undefined; }
+    if (settled || holdCount > 0) return;
+    idleTimer = setTimeout(() => triggerTimeout('idle', timeout), timeout);
+  };
+
+  const abort = () => {
+    if (settled) return;
+    if (idleTimer) { clearTimeout(idleTimer); idleTimer = undefined; }
+    if (totalTimer) { clearTimeout(totalTimer); totalTimer = undefined; }
+    stopTimer = setTimeout(() => finishReject(new HostError('MODEL_STOP_UNCONFIRMED')), 5_000);
+    try { stop(); } catch { finishReject(new HostError('MODEL_STOP_UNCONFIRMED')); }
+  };
+
+  armIdleTimer();
+  totalTimer = setTimeout(() => triggerTimeout('total', maxTimeout), maxTimeout);
+  const promise = new Promise<T>((good, bad) => { resolve = good; reject = bad; });
+  void promise.catch(() => {});
+  signal.addEventListener('abort', abort, { once: true });
+  if (signal.aborted) abort();
+  return {
+    promise,
+    resolve: finishResolve,
+    reject: finishReject,
+    /**
+     * Resets the inactivity watchdog when the runtime reports observable progress
+     * (streaming tokens, reasoning updates, or turn lifecycle notifications).
+     */
+    touch() {
+      armIdleTimer();
+    },
+    /**
+     * Suspends the inactivity watchdog while host-side tool execution or user approval
+     * is pending, and re-arms a fresh idle window once all active holds release.
+     */
+    hold() {
+      holdCount++;
+      if (idleTimer) { clearTimeout(idleTimer); idleTimer = undefined; }
+      let released = false;
+      return () => {
+        if (released) return;
+        released = true;
+        holdCount = Math.max(0, holdCount - 1);
+        armIdleTimer();
+      };
+    },
+    clear() {
+      settled = true;
+      cleanupTimers();
+      signal.removeEventListener('abort', abort);
+    },
+  };
+}

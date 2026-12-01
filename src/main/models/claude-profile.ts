@@ -1,0 +1,150 @@
+import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { access, mkdir, rm } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { isAbsolute, join } from 'node:path';
+import { promisify } from 'node:util';
+import { HostError } from '../../shared/host';
+import { discoverLocalCli } from './acp-bridge';
+import { processEnv, type ChildProcesses } from './process';
+import { record, str, type Connection } from './types';
+
+const execute = promisify(execFile);
+
+export type ClaudeLoginStatus = {
+  loggedIn: boolean;
+  email?: string;
+  accountId?: string;
+  subscriptionType?: string;
+  planDisplayName?: string;
+  notSubscription?: boolean;
+};
+
+export function claudeProfiles(root: string, localHome?: string) {
+  const localConfigDir = () => {
+    const envDir = process.env.CLAUDE_CONFIG_DIR;
+    if (envDir && isAbsolute(envDir)) return envDir;
+    return localHome ?? join(homedir(), '.claude');
+  };
+
+  function profileDir(connection: Connection): string {
+    if (connection.authMode === 'local') return localConfigDir();
+    const id = connection.profileId;
+    if (!id || !/^[0-9a-f-]{36}$/u.test(id)) throw new HostError('MODEL_AUTH_REQUIRED');
+    return join(root, id);
+  }
+
+  async function detectExecutable(override?: string): Promise<string | undefined> {
+    const home = homedir();
+    return discoverLocalCli('claude', [
+      join(home, '.claude', 'local', 'claude'),
+      join(home, '.local', 'bin', 'claude'),
+      '/opt/homebrew/bin/claude',
+      '/usr/local/bin/claude',
+    ], override);
+  }
+
+  async function readCliStatus(binary: string, configDir: string, signal?: AbortSignal): Promise<ClaudeLoginStatus> {
+    const env = processEnv(configDir, binary, { CLAUDE_CONFIG_DIR: configDir });
+    try {
+      const { stdout } = await execute(binary, ['auth', 'status', '--json'], {
+        cwd: homedir(),
+        env,
+        timeout: 8_000,
+        signal,
+      });
+      const parsed = record(JSON.parse(stdout.trim() || '{}'));
+      const loggedIn = parsed.loggedIn === true || parsed.authenticated === true;
+      const authMethod = str(parsed.authMethod)?.toLowerCase();
+      const notSubscription = authMethod === 'api_key' || authMethod === 'apikey';
+      return {
+        loggedIn: loggedIn && !notSubscription,
+        email: str(parsed.email),
+        accountId: str(parsed.accountId) ?? str(parsed.orgId),
+        subscriptionType: str(parsed.subscriptionType) ?? str(parsed.plan),
+        planDisplayName: str(parsed.planDisplayName),
+        notSubscription,
+      };
+    } catch {
+      return { loggedIn: false };
+    }
+  }
+
+  async function inspectLocal(override?: string): Promise<{ available: boolean; executable?: string; label?: string; detail?: string }> {
+    const configDir = localConfigDir();
+    const binary = await detectExecutable(override);
+    if (!binary) {
+      const hasDir = await access(configDir).then(() => true, () => false);
+      return { available: false, detail: hasDir ? 'CLI_MISSING' : 'NOT_FOUND' };
+    }
+    const status = await readCliStatus(binary, configDir);
+    if (status.loggedIn) {
+      const label = [status.email, status.planDisplayName ?? status.subscriptionType].filter(Boolean).join(' · ') || 'Claude Code';
+      return { available: true, executable: binary, label };
+    }
+    return { available: false, executable: binary, detail: status.notSubscription ? 'NOT_SUBSCRIPTION' : 'NOT_SIGNED_IN' };
+  }
+
+  async function prepare(connection: Connection): Promise<string> {
+    const dir = profileDir(connection);
+    if (connection.authMode !== 'local') {
+      await mkdir(dir, { recursive: true, mode: 0o700 });
+    }
+    return dir;
+  }
+
+  async function forget(connection: Connection): Promise<void> {
+    if (connection.authMode === 'local') return;
+    const id = connection.profileId;
+    if (!id || !/^[0-9a-f-]{36}$/u.test(id)) return;
+    await rm(join(root, id), { recursive: true, force: true });
+  }
+
+  function fingerprintFromStatus(status: ClaudeLoginStatus, fallbackSeed: string): string {
+    const seed = status.accountId ?? status.email?.toLowerCase() ?? fallbackSeed;
+    return createHash('sha256').update(`claude:${seed}`).digest('hex');
+  }
+
+  async function startCliLogin(
+    processes: ChildProcesses,
+    connection: Connection,
+    binary: string,
+    signal: AbortSignal,
+  ): Promise<{ ok: boolean; authUrl?: string; reason?: string }> {
+    const configDir = await prepare(connection);
+    const child = processes.start(binary, ['auth', 'login'], configDir, processEnv(configDir, binary, {
+      CLAUDE_CONFIG_DIR: configDir,
+    }));
+    let authUrl: string | undefined;
+    const abort = () => { child.kill('SIGTERM'); };
+    signal.addEventListener('abort', abort, { once: true });
+    try {
+      const code = await new Promise<number | null>((resolve, reject) => {
+        const scan = (chunk: Buffer | string) => {
+          const match = String(chunk).match(/https:\/\/(?:claude\.ai|console\.anthropic\.com)\/[^\s"'<>]+/u);
+          if (match) authUrl ??= match[0];
+        };
+        child.stdout?.on('data', scan);
+        child.stderr?.on('data', scan);
+        child.once('error', reject);
+        child.once('close', exitCode => resolve(exitCode));
+      });
+      if (signal.aborted) return { ok: false, reason: 'MODEL_LOGIN_CANCELLED' };
+      return code === 0 ? { ok: true, authUrl } : { ok: false, authUrl, reason: 'MODEL_AUTH_FAILED' };
+    } finally {
+      signal.removeEventListener('abort', abort);
+    }
+  }
+
+  return {
+    localConfigDir,
+    profileDir,
+    detectExecutable,
+    readCliStatus,
+    inspectLocal,
+    prepare,
+    forget,
+    fingerprintFromStatus,
+    startCliLogin,
+  };
+}

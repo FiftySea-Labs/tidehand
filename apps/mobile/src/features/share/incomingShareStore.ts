@@ -1,0 +1,192 @@
+/**
+ * Ephemeral in-memory inbox for incoming OS share intents (`tidehand://share`)
+ * with per-file UUID directory isolation.
+ *
+ * Security & correctness invariants:
+ * - Separate destination chooser (`/incoming-share`) from upload pipeline: selecting
+ *   a BOT binds `destinationBotId` and hands off to the BOT composer's existing
+ *   chunked E2EE uploader (`bulk.chunk`).
+ * - Every shared file is assigned its own UUID-isolated subdirectory so repeated
+ *   shares with identical names (e.g. `image.jpg`) never overwrite each other.
+ * - Pure TypeScript (no React Native imports) so it runs under Node unit tests.
+ */
+
+export interface IncomingShareFile {
+  id: string;
+  name: string;
+  mimeType: string;
+  uri: string;
+  isImage: boolean;
+  isolatedDir?: string;
+}
+
+export interface IncomingShareBatch {
+  id: string;
+  createdAt: number;
+  text?: string;
+  url?: string;
+  files: IncomingShareFile[];
+  destinationBotId?: string;
+}
+
+let currentBatch: IncomingShareBatch | null = null;
+const listeners = new Set<() => void>();
+
+function notify(): void {
+  for (const fn of listeners) {
+    try {
+      fn();
+    } catch {
+      // Ignore subscriber errors.
+    }
+  }
+}
+
+export function generateShareUuid(): string {
+  const bytes = new Uint8Array(16);
+  if (typeof globalThis.crypto?.getRandomValues === 'function') {
+    globalThis.crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < 16; i++) bytes[i] = Math.floor(Math.random() * 256);
+  }
+  bytes[6] = (bytes[6]! & 0x0f) | 0x40;
+  bytes[8] = (bytes[8]! & 0x3f) | 0x80;
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+export function sanitizeSharedFileName(rawName: string, fallback = 'shared-file'): string {
+  const base = rawName.split(/[\\/]/).pop()?.trim() ?? '';
+  const cleaned = base.replace(/[^a-zA-Z0-9._\-\u4e00-\u9fa5]/g, '_').replace(/^\.+/, '');
+  return cleaned.slice(0, 120) || fallback;
+}
+
+/**
+ * Computes a collision-free UUID-isolated cache directory and file path for an
+ * incoming shared file so duplicate filenames in one batch never collide.
+ */
+export function allocateShareFileSlot(
+  cacheRoot: string,
+  batchId: string,
+  originalName: string,
+  fileId = generateShareUuid(),
+): { fileId: string; dir: string; path: string; safeName: string } {
+  const normalizedRoot = cacheRoot.endsWith('/') ? cacheRoot : `${cacheRoot}/`;
+  const safeBatch = batchId.replace(/[^a-zA-Z0-9-]/g, '');
+  const safeName = sanitizeSharedFileName(originalName);
+  const dir = `${normalizedRoot}tidehand-share-${safeBatch}/${fileId}/`;
+  return {
+    fileId,
+    dir,
+    path: `${dir}${safeName}`,
+    safeName,
+  };
+}
+
+export function isImageMimeOrName(mimeType: string, name: string): boolean {
+  if (mimeType.toLowerCase().startsWith('image/')) return true;
+  return /\.(png|jpe?g|gif|webp|heic|heif|bmp)$/i.test(name);
+}
+
+/**
+ * Parses `tidehand://share?text=...&url=...&file=...&name=...&mime=...` into a
+ * normalized share batch. Supports repeated `file` query params.
+ */
+export function parseIncomingShareUri(uri: string, now = Date.now): IncomingShareBatch | null {
+  const trimmed = uri.trim();
+  if (!/^tidehand:\/\/share(?:\?|$)/i.test(trimmed)) return null;
+
+  let query = '';
+  const qIdx = trimmed.indexOf('?');
+  if (qIdx >= 0) query = trimmed.slice(qIdx + 1);
+
+  const params = new URLSearchParams(query);
+  const text = params.get('text')?.trim() || undefined;
+  const url = params.get('url')?.trim() || undefined;
+  const fileUris = params.getAll('file').map((v) => v.trim()).filter(Boolean);
+  const names = params.getAll('name');
+  const mimes = params.getAll('mime');
+
+  const files: IncomingShareFile[] = fileUris.map((fileUri, idx) => {
+    const rawName = names[idx]?.trim() || fileUri.split('/').pop() || `shared-${idx + 1}`;
+    const safeName = sanitizeSharedFileName(rawName, `shared-${idx + 1}`);
+    const mimeType = mimes[idx]?.trim() || 'application/octet-stream';
+    return {
+      id: generateShareUuid(),
+      name: safeName,
+      mimeType,
+      uri: fileUri,
+      isImage: isImageMimeOrName(mimeType, safeName),
+    };
+  });
+
+  if (!text && !url && files.length === 0) return null;
+
+  return {
+    id: generateShareUuid(),
+    createdAt: now(),
+    text,
+    url,
+    files,
+  };
+}
+
+export function formatIncomingShareText(batch: Pick<IncomingShareBatch, 'text' | 'url'>): string {
+  const parts: string[] = [];
+  if (batch.text?.trim()) parts.push(batch.text.trim());
+  if (batch.url?.trim() && !batch.text?.includes(batch.url.trim())) {
+    parts.push(batch.url.trim());
+  }
+  return parts.join('\n');
+}
+
+export function setIncomingShareBatch(batch: IncomingShareBatch | null): void {
+  currentBatch = batch;
+  notify();
+}
+
+export function ingestIncomingShareUri(uri: string, now = Date.now): IncomingShareBatch | null {
+  const parsed = parseIncomingShareUri(uri, now);
+  if (parsed) {
+    currentBatch = parsed;
+    notify();
+  }
+  return parsed;
+}
+
+export function getIncomingShareBatch(): IncomingShareBatch | null {
+  return currentBatch;
+}
+
+export function selectIncomingShareBot(batchId: string, botId: string): boolean {
+  if (!currentBatch || currentBatch.id !== batchId || !botId.trim()) return false;
+  currentBatch = { ...currentBatch, destinationBotId: botId.trim() };
+  notify();
+  return true;
+}
+
+/**
+ * One-shot claim by the target BOT composer. Only consumes the batch when
+ * `destinationBotId` matches `botId`, preventing cross-BOT leakage.
+ */
+export function consumeIncomingShareForBot(botId: string): IncomingShareBatch | null {
+  if (!currentBatch || currentBatch.destinationBotId !== botId) return null;
+  const claimed = currentBatch;
+  currentBatch = null;
+  notify();
+  return claimed;
+}
+
+export function clearIncomingShareBatch(batchId?: string): IncomingShareBatch | null {
+  if (!currentBatch) return null;
+  if (batchId && currentBatch.id !== batchId) return null;
+  const removed = currentBatch;
+  currentBatch = null;
+  notify();
+  return removed;
+}
+
+export function subscribeIncomingShare(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}

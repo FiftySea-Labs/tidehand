@@ -1,0 +1,10 @@
+# Local source-build override for TideHand developers working inside the monorepo.
+# Usage (from `packages/remote-relay`):
+#   docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
+
+services:
+  tidehand-relay:
+    image: "${TIDEHAND_RELAY_IMAGE:-tidehand-relay:local}"
+    build:
+      context: ../..
+      dockerfile: packages/remote-relay/Dockerfile

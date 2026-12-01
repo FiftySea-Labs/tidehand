@@ -1,0 +1,345 @@
+import { createRequire } from 'node:module';
+import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { HostError, type Data } from '../../shared/host';
+import { normalizeAnthropicUsage } from '../usage/normalize';
+import { createControlledToolBridge, wrapPromptEnvelope } from './acp-bridge';
+import { claudeProfiles } from './claude-profile';
+import { completion, executablePath, processEnv, ProtocolClient, workspace, type ChildProcesses } from './process';
+import { record, RunError, str, type Connection, type ListedModel, type Runtime, type RuntimeOutput } from './types';
+
+const DEFAULT_CLAUDE_MODELS: ListedModel[] = [
+  { modelId: 'claude-opus-5', name: 'Claude Opus 5', modelKey: 'anthropic/claude-opus-5', contextWindow: 1_000_000, efforts: ['low', 'medium', 'high'], tools: true },
+  { modelId: 'claude-sonnet-5', name: 'Claude Sonnet 5', modelKey: 'anthropic/claude-sonnet-5', contextWindow: 1_000_000, efforts: ['low', 'medium', 'high'], tools: true },
+  { modelId: 'claude-haiku-4-5', name: 'Claude Haiku 4.5', modelKey: 'anthropic/claude-haiku-4-5', contextWindow: 200_000, efforts: ['low', 'medium'], tools: true },
+];
+
+// Isolated worker script hosting Claude Agent SDK with strict permission isolation:
+// native built-in tools are disabled (`tools: []`), project/user settings are ignored
+// (`settingSources: []`), and only TideHand's per-run controlled MCP bridge is permitted.
+const worker = `
+import { createInterface } from 'node:readline';
+import { pathToFileURL } from 'node:url';
+
+const emit = value => process.stdout.write(JSON.stringify(value) + '\\n');
+let query;
+let running = false;
+let pushSteer;
+let closePrompt;
+const sdk = await import(pathToFileURL(process.argv[2]).href);
+const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });
+
+lines.on('line', async line => {
+  let frame;
+  try { frame = JSON.parse(line); } catch { return; }
+  const reply = (success, data) => emit({ type: 'response', id: frame.id, success, data });
+  if (frame.type === 'ready') return reply(typeof sdk.query === 'function', {});
+  if (frame.type === 'stop') {
+    closePrompt?.();
+    try { if (query) await query.interrupt(); reply(true, {}); } catch { reply(false, {}); }
+    return;
+  }
+  if (frame.type === 'steer') {
+    if (!running || !pushSteer || typeof frame.prompt !== 'string') return reply(false, {});
+    pushSteer(frame.prompt);
+    return reply(true, {});
+  }
+  if (frame.type !== 'start' || running) return reply(false, {});
+  running = true;
+  reply(true, {});
+  try {
+    const allowWebSearch = frame.allowWebSearch === true;
+    const allowedTools = new Set(Array.isArray(frame.allowedTools) ? frame.allowedTools : []);
+    if (allowWebSearch) allowedTools.add('WebSearch');
+    const mcpServers = frame.mcpScript
+      ? { tidehand: { command: process.execPath, args: [frame.mcpScript] } }
+      : {};
+    const pendingPrompts = [frame.prompt];
+    let waitingResolve;
+    let promptClosed = false;
+    pushSteer = (text) => {
+      if (promptClosed) return;
+      if (waitingResolve) {
+        const resolve = waitingResolve;
+        waitingResolve = undefined;
+        resolve(text);
+      } else {
+        pendingPrompts.push(text);
+      }
+    };
+    closePrompt = () => {
+      promptClosed = true;
+      if (waitingResolve) {
+        const resolve = waitingResolve;
+        waitingResolve = undefined;
+        resolve(null);
+      }
+    };
+    async function* prompt() {
+      while (true) {
+        if (pendingPrompts.length > 0) {
+          const next = pendingPrompts.shift();
+          yield { type: 'user', message: { role: 'user', content: next }, parent_tool_use_id: null };
+          continue;
+        }
+        if (promptClosed) break;
+        const next = await new Promise(resolve => { waitingResolve = resolve; });
+        if (next === null) break;
+        yield { type: 'user', message: { role: 'user', content: next }, parent_tool_use_id: null };
+      }
+    }
+    query = sdk.query({
+      prompt: prompt(),
+      options: {
+        cwd: process.cwd(),
+        model: frame.model,
+        env: process.env,
+        includePartialMessages: true,
+        persistSession: frame.persist === true,
+        resume: frame.resume || undefined,
+        effort: frame.effort || undefined,
+        ...(typeof frame.systemPrompt === 'string' && frame.systemPrompt.length > 0
+          ? { systemPrompt: { type: 'preset', preset: 'claude_code', append: frame.systemPrompt } }
+          : {}),
+        settingSources: [],
+        strictMcpConfig: true,
+        tools: allowWebSearch ? ['WebSearch'] : [],
+        mcpServers,
+        permissionMode: 'dontAsk',
+        canUseTool: async (toolName) => {
+          if (typeof toolName === 'string' && allowedTools.has(toolName)) {
+            return { behavior: 'allow' };
+          }
+          return { behavior: 'deny', message: 'Tool unavailable outside TideHand controlled bridge' };
+        },
+      },
+    });
+    for await (const message of query) {
+      if (message.type === 'system' && message.subtype === 'init') {
+        emit({ type: 'session', id: message.session_id });
+      } else if (message.type === 'stream_event' && message.event?.delta?.type === 'text_delta') {
+        emit({ type: 'delta', text: message.event.delta.text });
+      } else if (message.type === 'stream_event' && message.event?.delta?.type === 'thinking_delta') {
+        emit({ type: 'reasoning', text: message.event.delta.thinking });
+      } else if (message.type === 'result') {
+        closePrompt?.();
+        emit({
+          type: 'completed',
+          success: message.subtype === 'success' && !message.is_error,
+          text: message.result,
+          usage: message.usage,
+          totalCostUsd: typeof message.total_cost_usd === 'number' ? message.total_cost_usd : undefined,
+        });
+      }
+    }
+    closePrompt?.();
+    emit({ type: 'ended' });
+  } catch (error) {
+    emit({ type: 'failed', error: error instanceof Error ? error.message : 'SDK failed' });
+  }
+});
+`;
+
+function sdkPath(override: string | undefined): string {
+  if (override && (override.endsWith('.mjs') || override.endsWith('.js') || override.endsWith('.cjs'))) {
+    return override;
+  }
+  try {
+    const requirePackage = createRequire(join(process.cwd(), 'package.json'));
+    return requirePackage.resolve('@anthropic-ai/claude-agent-sdk');
+  } catch {
+    throw new HostError('MODEL_CLAUDE_SDK_MISSING');
+  }
+}
+
+export function createClaude(processes: ChildProcesses, root?: string, localHome?: string): Runtime {
+  const profiles = claudeProfiles(root ?? join(process.cwd(), '.tidehand-claude-profiles'), localHome);
+  const activeLogins = new Map<string, AbortController>();
+
+  async function inspectAccount(connection: Connection) {
+    if (connection.authMode === 'api-key' || (!connection.authMode && connection.secretId)) {
+      return {
+        fingerprint: connection.accountFingerprint ?? `anthropic-key:${connection.id}`,
+        models: DEFAULT_CLAUDE_MODELS,
+      };
+    }
+    const binary = await profiles.detectExecutable(connection.executable);
+    if (!binary) throw new HostError('MODEL_RUNTIME_MISSING');
+    const configDir = await profiles.prepare(connection);
+    const status = await profiles.readCliStatus(binary, configDir);
+    if (!status.loggedIn) {
+      throw new HostError(status.notSubscription ? 'MODEL_AUTH_REQUIRED' : 'MODEL_LOCAL_ACCOUNT_REAUTHORIZE');
+    }
+    const fingerprint = profiles.fingerprintFromStatus(status, configDir);
+    if (connection.accountFingerprint && connection.accountFingerprint !== fingerprint) {
+      throw new HostError('MODEL_ACCOUNT_CHANGED');
+    }
+    const label = [status.email, status.planDisplayName ?? status.subscriptionType].filter(Boolean).join(' · ') || 'Claude Code';
+    return { fingerprint, label, models: DEFAULT_CLAUDE_MODELS };
+  }
+
+  return {
+    tools: true,
+    inspectAccount,
+    forgetProfile: profiles.forget,
+    async hasLocalAccount() {
+      return (await profiles.inspectLocal()).available;
+    },
+    inspectLocal: () => profiles.inspectLocal(),
+    cancelLogin(connection) {
+      activeLogins.get(connection.id)?.abort();
+      activeLogins.delete(connection.id);
+    },
+    async login(connection) {
+      if (connection.authMode === 'local') throw new HostError('MODEL_LOCAL_ACCOUNT_REAUTHORIZE');
+      const binary = await profiles.detectExecutable(connection.executable);
+      if (!binary) throw new HostError('MODEL_RUNTIME_MISSING');
+      activeLogins.get(connection.id)?.abort();
+      const controller = new AbortController();
+      activeLogins.set(connection.id, controller);
+      const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(5 * 60_000)]);
+      void profiles.startCliLogin(processes, connection, binary, signal).finally(() => {
+        if (activeLogins.get(connection.id) === controller) activeLogins.delete(connection.id);
+      });
+      return { started: true, authUrl: 'https://claude.ai/login' } satisfies Data;
+    },
+    async catalog(connection) {
+      if (connection.authMode === 'local' || connection.authMode === 'subscription') {
+        return (await inspectAccount(connection)).models;
+      }
+      return DEFAULT_CLAUDE_MODELS;
+    },
+    async run(input) {
+      const subscription = input.connection.authMode === 'local' || input.connection.authMode === 'subscription';
+      if (!subscription && (!input.credentials.apiKey || input.credentials.headers)) {
+        throw new HostError('MODEL_AUTH_REQUIRED');
+      }
+      return workspace(async dir => {
+        const node = await executablePath(undefined, 'node');
+        const script = join(dir, 'adapter.mjs');
+        await writeFile(script, worker, { mode: 0o600 });
+        let activeComplete: ReturnType<typeof completion<RuntimeOutput>> | undefined;
+        const bridgedInput: typeof input = {
+          ...input,
+          async callTool(callId, name, args) {
+            const releaseIdle = activeComplete?.hold();
+            try {
+              return await input.callTool(callId, name, args);
+            } finally {
+              releaseIdle?.();
+            }
+          },
+        };
+        const bridge = input.tools.length ? await createControlledToolBridge(dir, bridgedInput) : undefined;
+        let extraEnv: NodeJS.ProcessEnv = {
+          // Disable Claude Code native auto-memory so TideHand remains the single memory source of truth.
+          CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1',
+          CLAUDE_CODE_DISABLE_AUTO_DREAM: '1',
+        };
+        if (subscription) {
+          const configDir = await profiles.prepare(input.connection);
+          extraEnv = { ...extraEnv, CLAUDE_CONFIG_DIR: configDir };
+        } else {
+          extraEnv = { ...extraEnv, ANTHROPIC_API_KEY: input.credentials.apiKey };
+        }
+        const client = new ProtocolClient(
+          processes.start(node, [script, sdkPath(input.connection.executable)], join(dir, 'work'),
+            processEnv(dir, node, extraEnv)),
+          'pi',
+        );
+        try {
+          await client.call('ready');
+          let text = '';
+          let handle: string | undefined;
+          let stopRequested = false;
+          const complete = completion<RuntimeOutput>(input.signal, () => {
+            stopRequested = true;
+            void client.call('stop').catch(() => {});
+          });
+          activeComplete = complete;
+          client.disconnect = complete.reject;
+          client.notify = event => {
+            complete.touch();
+            if (event.type === 'session') handle = str(event.id);
+            if (event.type === 'delta' && typeof event.text === 'string') {
+              input.accepted();
+              text += event.text;
+              input.delta(event.text);
+            }
+            if (event.type === 'reasoning' && typeof event.text === 'string') {
+              input.accepted();
+              input.reasoningDelta?.(event.text);
+            }
+            if (event.type === 'completed') {
+              if (event.success === true) {
+                input.accepted();
+                const reportedCost = !subscription && typeof event.totalCostUsd === 'number' ? event.totalCostUsd : undefined;
+                const usage = normalizeAnthropicUsage(event.usage, reportedCost);
+                complete.resolve({
+                  text: text || str(event.text),
+                  handle: input.sessionMode === 'new_ephemeral' ? undefined : handle,
+                  ...(usage ? { usage } : {}),
+                  accountFingerprint: input.connection.accountFingerprint,
+                });
+              } else if (!stopRequested) {
+                complete.reject(new RunError('MODEL_PROVIDER_FAILED', 'failed'));
+              }
+            }
+            if (event.type === 'ended' || event.type === 'failed') {
+              complete.reject(new HostError('MODEL_RUNTIME_DISCONNECTED'));
+            }
+          };
+          try {
+            if (input.signal.aborted) throw new RunError('EXECUTION_CANCELLED', 'cancelled');
+            const allowedTools = bridge
+              ? [...bridge.exposedNames].flatMap(name => [name, `mcp__tidehand__${name}`])
+              : [];
+            const persist = input.sessionMode !== 'new_ephemeral';
+            const resume = input.sessionMode === 'resume_owned' && input.handle ? input.handle : undefined;
+            input.sent();
+            input.onSteerReady?.(async (steered) => {
+              if (input.signal.aborted || stopRequested) return false;
+              try {
+                await client.call('steer', { prompt: steered.content });
+                return true;
+              } catch {
+                return false;
+              }
+            });
+            const systemPrompt = input.messages
+              .filter(message => message.role === 'system')
+              .map(message => message.content.trim())
+              .filter(Boolean)
+              .join('\n\n') || undefined;
+            const nonSystemMessages = input.messages.filter(message => message.role !== 'system');
+            const promptMessages = resume
+              ? (nonSystemMessages.length ? nonSystemMessages.slice(-1) : input.messages.slice(-1))
+              : (nonSystemMessages.length ? nonSystemMessages : input.messages);
+            await client.call('start', {
+              prompt: wrapPromptEnvelope(promptMessages),
+              systemPrompt,
+              model: input.modelId,
+              effort: input.effort,
+              persist,
+              resume,
+              allowWebSearch: input.allowWebSearch === true,
+              mcpScript: bridge?.scriptPath,
+              allowedTools,
+            });
+            return await complete.promise;
+          } finally {
+            input.onSteerReady?.(undefined);
+            complete.clear();
+          }
+        } finally {
+          client.close();
+          bridge?.close();
+        }
+      });
+    },
+    close() {
+      for (const controller of activeLogins.values()) controller.abort();
+      activeLogins.clear();
+    },
+  };
+}

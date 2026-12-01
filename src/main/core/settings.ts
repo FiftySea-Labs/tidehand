@@ -1,0 +1,504 @@
+import { HostError, type Data, type Handlers, type Item, type Run, type Store } from '../../shared/host';
+import {
+  ALLOWED_SHORTCUT_IDS,
+  DEFAULT_DESKTOP_BEHAVIOR,
+  DEFAULT_DESKTOP_NOTIFICATIONS,
+  type DesktopBehavior,
+  type DesktopLanguage,
+  type DesktopNotificationPreferences,
+  type ShortcutOverrides,
+} from '../../shared/settings-places';
+import { defaultBotWorkspacesRoot } from '../domains/bot-workspace';
+import { redactOutboundText } from '../channels/redact';
+import type { LoginItemService } from '../desktop/login-item';
+import { evaluateRunNotification, type FlowNotifyPolicy } from '../desktop/notification-policy';
+
+type Preferences = DesktopNotificationPreferences;
+export {
+  ALLOWED_SHORTCUT_IDS,
+  DEFAULT_DESKTOP_BEHAVIOR,
+  DEFAULT_DESKTOP_NOTIFICATIONS,
+  type DesktopBehavior,
+  type DesktopLanguage,
+  type DesktopNotificationPreferences,
+  type ShortcutOverrides,
+};
+export type SidebarPin = { kind: 'bot' | 'flow'; id: string };
+type Settings = Item & {
+  version: number;
+  language?: DesktopLanguage;
+  notifications: Preferences;
+  behavior?: DesktopBehavior;
+  sidebarPins?: SidebarPin[];
+  shortcuts?: ShortcutOverrides;
+};
+type AttentionSummary = Item & { runId: string; kind: string; status: string; details?: Data; createdAt: number };
+
+const MAX_SIDEBAR_PINS = 20;
+
+export interface NotificationPlatformAdapter {
+  isSupported(): boolean;
+  show(options: {
+    title: string;
+    body: string;
+    silent: boolean;
+    onShow: () => void;
+    onFailed: () => void;
+    onClose: () => void;
+    onClick: () => void;
+  }): () => void;
+}
+
+export interface CoreSettingsHooks {
+  loginItem?: LoginItemService;
+  onBehaviorChange?: (behavior: DesktopBehavior) => void;
+  onLanguageChange?: (language: DesktopLanguage) => void;
+  revealData?: (root: string) => void;
+  notify?: NotificationPlatformAdapter;
+}
+
+/**
+ * Platform-agnostic settings store and notification policy coordinator.
+ * Shared by Electron desktop (`src/main/desktop/settings.ts`) and headless server.
+ */
+export function createCoreSettings(
+  root: string,
+  store: Store,
+  isRunning: () => boolean,
+  navigate: (path: string) => void,
+  hooks: CoreSettingsHooks = {},
+) {
+  const activeClosers = new Set<() => void>();
+  let primed = false;
+  let runtimeLanguage: DesktopLanguage = 'en';
+
+  const get = (): Settings => {
+    const stored = store.get<Settings>('settings', 'desktop');
+    const storedLanguage: DesktopLanguage | undefined =
+      stored?.language === 'zh-CN' || stored?.language === 'en' ? stored.language : undefined;
+    return {
+      id: 'desktop',
+      version: stored?.version ?? 0,
+      ...(storedLanguage ? { language: storedLanguage } : {}),
+      notifications: {
+        approval: stored?.notifications?.approval ?? DEFAULT_DESKTOP_NOTIFICATIONS.approval,
+        completion: stored?.notifications?.completion ?? DEFAULT_DESKTOP_NOTIFICATIONS.completion,
+        failure: stored?.notifications?.failure ?? DEFAULT_DESKTOP_NOTIFICATIONS.failure,
+        sound: stored?.notifications?.sound ?? DEFAULT_DESKTOP_NOTIFICATIONS.sound,
+        summarize: stored?.notifications?.summarize ?? DEFAULT_DESKTOP_NOTIFICATIONS.summarize,
+      },
+      behavior: {
+        keepRunningInBackground: stored?.behavior?.keepRunningInBackground ?? DEFAULT_DESKTOP_BEHAVIOR.keepRunningInBackground,
+        preventSleepDuringRuns: stored?.behavior?.preventSleepDuringRuns ?? DEFAULT_DESKTOP_BEHAVIOR.preventSleepDuringRuns,
+        remoteChatContentEnabled: stored?.behavior?.remoteChatContentEnabled ?? DEFAULT_DESKTOP_BEHAVIOR.remoteChatContentEnabled,
+      },
+      sidebarPins: Array.isArray(stored?.sidebarPins) ? stored.sidebarPins : [],
+      shortcuts: stored?.shortcuts && typeof stored.shortcuts === 'object' ? stored.shortcuts : {},
+    };
+  };
+
+  const getBehavior = (): DesktopBehavior => get().behavior ?? DEFAULT_DESKTOP_BEHAVIOR;
+  const getLanguage = (): DesktopLanguage => get().language ?? runtimeLanguage;
+
+  const snapshot = () => {
+    const { version, language, notifications, sidebarPins, shortcuts } = get();
+    const behavior = getBehavior();
+    const loginItem = hooks.loginItem?.getState() ?? { supported: false, enabled: false };
+    return {
+      version,
+      ...(language ? { language } : {}),
+      effectiveLanguage: language ?? runtimeLanguage,
+      dataPath: root,
+      botWorkspacesRoot: defaultBotWorkspacesRoot(root),
+      notifications,
+      behavior,
+      sidebarPins: sidebarPins ?? [],
+      shortcuts: shortcuts ?? {},
+      loginItem,
+      scheduleRunning: isRunning(),
+    };
+  };
+
+  function applyLanguage(next: DesktopLanguage, expectedVersion?: number) {
+    const current = get();
+    if (typeof expectedVersion === 'number' && expectedVersion !== current.version) {
+      throw new HostError('VERSION_CONFLICT');
+    }
+    runtimeLanguage = next;
+    store.put<Settings>('settings', {
+      ...current,
+      version: current.version + 1,
+      language: next,
+    });
+    hooks.onLanguageChange?.(next);
+    return snapshot();
+  }
+
+  function updateNotifications(patch: Partial<Preferences>, expectedVersion?: number) {
+    const current = get();
+    if (typeof expectedVersion === 'number' && expectedVersion !== current.version) {
+      throw new HostError('VERSION_CONFLICT');
+    }
+    const nextNotifications: Preferences = {
+      approval: typeof patch.approval === 'boolean' ? patch.approval : current.notifications.approval,
+      completion: typeof patch.completion === 'boolean' ? patch.completion : current.notifications.completion,
+      failure: typeof patch.failure === 'boolean' ? patch.failure : current.notifications.failure,
+      sound: typeof patch.sound === 'boolean' ? patch.sound : (current.notifications.sound ?? true),
+      summarize: typeof patch.summarize === 'boolean' ? patch.summarize : (current.notifications.summarize ?? true),
+    };
+    store.put<Settings>('settings', {
+      ...current,
+      version: current.version + 1,
+      notifications: nextNotifications,
+    });
+    return snapshot();
+  }
+
+  function updateShortcuts(raw: Record<string, unknown>, merge = false, expectedVersion?: number) {
+    const current = get();
+    if (typeof expectedVersion === 'number' && expectedVersion !== current.version) {
+      throw new HostError('VERSION_CONFLICT');
+    }
+    const next: ShortcutOverrides = merge ? { ...(current.shortcuts ?? {}) } : {};
+    for (const [key, val] of Object.entries(raw)) {
+      if (!ALLOWED_SHORTCUT_IDS.has(key)) continue;
+      if (val === null) {
+        next[key] = null;
+      } else if (typeof val === 'string' && val.trim().length > 0 && val.trim().length <= 40) {
+        next[key] = val.trim();
+      }
+    }
+    store.put<Settings>('settings', { ...current, version: current.version + 1, shortcuts: next });
+    return snapshot();
+  }
+
+  function updateBehavior(patch: Partial<DesktopBehavior>, expectedVersion?: number) {
+    const current = get();
+    if (typeof expectedVersion === 'number' && expectedVersion !== current.version) {
+      throw new HostError('VERSION_CONFLICT');
+    }
+    const currentBehavior = getBehavior();
+    const nextBehavior: DesktopBehavior = {
+      keepRunningInBackground: typeof patch.keepRunningInBackground === 'boolean'
+        ? patch.keepRunningInBackground
+        : currentBehavior.keepRunningInBackground,
+      preventSleepDuringRuns: typeof patch.preventSleepDuringRuns === 'boolean'
+        ? patch.preventSleepDuringRuns
+        : currentBehavior.preventSleepDuringRuns,
+      remoteChatContentEnabled: typeof patch.remoteChatContentEnabled === 'boolean'
+        ? patch.remoteChatContentEnabled
+        : (currentBehavior.remoteChatContentEnabled ?? false),
+    };
+    store.put<Settings>('settings', {
+      ...current,
+      version: current.version + 1,
+      behavior: nextBehavior,
+    });
+    hooks.onBehaviorChange?.(nextBehavior);
+    return snapshot();
+  }
+
+  function resetSection(section: 'notifications' | 'shortcuts', expectedVersion?: number) {
+    if (section === 'notifications') {
+      return updateNotifications({ ...DEFAULT_DESKTOP_NOTIFICATIONS }, expectedVersion);
+    }
+    return updateShortcuts({}, false, expectedVersion);
+  }
+
+  const handlers: Handlers = {
+    'settings.get': snapshot,
+    'settings.setLanguage': input => {
+      const next = input.language;
+      if (next !== 'en' && next !== 'zh-CN') throw new HostError('INVALID_INPUT');
+      return applyLanguage(next, typeof input.expectedVersion === 'number' ? input.expectedVersion : undefined);
+    },
+    'settings.updateNotifications': input => {
+      const current = get();
+      if (input.expectedVersion !== current.version) throw new HostError('VERSION_CONFLICT');
+      const notifications = input.notifications as Data | undefined;
+      if (!notifications || typeof notifications.approval !== 'boolean' ||
+          typeof notifications.completion !== 'boolean' || typeof notifications.failure !== 'boolean') {
+        throw new HostError('INVALID_INPUT');
+      }
+      return updateNotifications({
+        approval: notifications.approval,
+        completion: notifications.completion,
+        failure: notifications.failure,
+        sound: typeof notifications.sound === 'boolean' ? notifications.sound : undefined,
+        summarize: typeof notifications.summarize === 'boolean' ? notifications.summarize : undefined,
+      }, current.version);
+    },
+    'settings.toggleSidebarPin': input => {
+      const current = get();
+      const kind = input.kind;
+      const entityId = typeof input.id === 'string' ? input.id.trim() : '';
+      if ((kind !== 'bot' && kind !== 'flow') || !entityId || entityId.length > 200) {
+        throw new HostError('INVALID_INPUT');
+      }
+      const pins = [...(current.sidebarPins ?? [])];
+      const existingIdx = pins.findIndex((p) => p.kind === kind && p.id === entityId);
+      if (existingIdx >= 0) {
+        pins.splice(existingIdx, 1);
+      } else {
+        pins.unshift({ kind, id: entityId });
+        if (pins.length > MAX_SIDEBAR_PINS) pins.length = MAX_SIDEBAR_PINS;
+      }
+      store.put<Settings>('settings', { ...current, version: current.version + 1, sidebarPins: pins });
+      return snapshot();
+    },
+    'settings.updateShortcuts': input => {
+      const raw = input.shortcuts;
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new HostError('INVALID_INPUT');
+      return updateShortcuts(
+        raw as Record<string, unknown>,
+        false,
+        typeof input.expectedVersion === 'number' ? input.expectedVersion : undefined,
+      );
+    },
+    'settings.updateBehavior': input => {
+      const raw = input.behavior as Data | undefined;
+      if (!raw || typeof raw !== 'object') throw new HostError('INVALID_INPUT');
+      return updateBehavior(
+        {
+          keepRunningInBackground: typeof raw.keepRunningInBackground === 'boolean' ? raw.keepRunningInBackground : undefined,
+          preventSleepDuringRuns: typeof raw.preventSleepDuringRuns === 'boolean' ? raw.preventSleepDuringRuns : undefined,
+          remoteChatContentEnabled: typeof raw.remoteChatContentEnabled === 'boolean' ? raw.remoteChatContentEnabled : undefined,
+        },
+        typeof input.expectedVersion === 'number' ? input.expectedVersion : undefined,
+      );
+    },
+    'settings.setLaunchAtLogin': input => {
+      if (typeof input.enabled !== 'boolean') throw new HostError('INVALID_INPUT');
+      if (!hooks.loginItem) return snapshot();
+      hooks.loginItem.setEnabled(input.enabled);
+      return snapshot();
+    },
+    'settings.revealData': () => {
+      if (!hooks.revealData) throw new HostError('ACTION_UNSUPPORTED');
+      hooks.revealData(root);
+    },
+    'settings.testNotification': () => {
+      const supported = Boolean(hooks.notify?.isSupported());
+      if (!supported || !hooks.notify) {
+        return { supported: false, shown: false };
+      }
+      const prefs = get().notifications;
+      const language = getLanguage();
+      const title = language === 'en' ? 'TideHand · Test Notification' : '搭把手 · 测试通知';
+      const body =
+        prefs.summarize !== false
+          ? (language === 'en'
+            ? 'Desktop notifications and detailed previews are working.'
+            : '桌面通知与详情摘要展示已正常工作。')
+          : (language === 'en'
+            ? 'Desktop notifications are working (summary previews are off).'
+            : '桌面通知已正常工作（当前已关闭详情摘要）。');
+      let dispose: (() => void) | undefined;
+      dispose = hooks.notify.show({
+        title,
+        body,
+        silent: prefs.sound === false,
+        onShow: () => {},
+        onFailed: () => {
+          if (dispose) activeClosers.delete(dispose);
+        },
+        onClose: () => {
+          if (dispose) activeClosers.delete(dispose);
+        },
+        onClick: () => {
+          if (dispose) activeClosers.delete(dispose);
+          navigate('settings/notifications');
+        },
+      });
+      activeClosers.add(dispose);
+      return { supported: true, shown: true };
+    },
+  };
+
+  function resolveEntityName(run?: Run): string | undefined {
+    if (!run) return undefined;
+    if (run.request.trigger === 'group_message' && run.request.target.groupChatId) {
+      const gc = store.get<Item & { name?: string }>('group_chats', run.request.target.groupChatId);
+      if (gc?.name) return gc.name;
+    }
+    const entityTable = run.request.executor.kind === 'flow' ? 'flows' : 'bots';
+    const entity = store.get<Item & { name?: string }>(entityTable, run.request.executor.id);
+    return entity?.name;
+  }
+
+  function resolveAttentionPath(run?: Run): string {
+    if (!run) return 'inbox';
+    if (run.request.trigger === 'group_message' && run.request.target.groupChatId) {
+      return run.request.target.groupSessionId
+        ? `groups/${run.request.target.groupChatId}/${run.request.target.groupSessionId}`
+        : `groups/${run.request.target.groupChatId}`;
+    }
+    if (run.request.executor.kind === 'bot') {
+      return run.request.target.sessionId
+        ? `bots/${run.request.executor.id}/${run.request.target.sessionId}`
+        : `bots/${run.request.executor.id}`;
+    }
+    if (run.request.executor.kind === 'flow') {
+      return `flows/${run.request.executor.id}/runs/${run.id}`;
+    }
+    return 'inbox';
+  }
+
+  function buildAttentionNotificationCopy(record: AttentionSummary, language: DesktopLanguage): {
+    title: string;
+    summaryBody?: string;
+    path: string;
+  } {
+    const run = store.get<Run>('runs', record.runId);
+    const entityName = resolveEntityName(run);
+    const details = record.details && typeof record.details === 'object' ? record.details : undefined;
+    const toolLabel =
+      typeof details?.toolName === 'string' && details.toolName.trim()
+        ? details.toolName.trim()
+        : typeof details?.toolLabel === 'string' && details.toolLabel.trim()
+          ? details.toolLabel.trim()
+          : typeof details?.tool === 'string' && details.tool.trim()
+            ? details.tool.trim()
+            : undefined;
+    const detailText =
+      typeof details?.summary === 'string' && details.summary.trim()
+        ? details.summary.trim()
+        : typeof details?.question === 'string' && details.question.trim()
+          ? details.question.trim()
+          : typeof details?.prompt === 'string' && details.prompt.trim()
+            ? details.prompt.trim()
+            : typeof details?.target === 'string' && details.target.trim()
+              ? details.target.trim()
+              : undefined;
+    const isInput = record.kind === 'input';
+    const actionTag =
+      language === 'en'
+        ? (isInput ? 'Input needed' : 'Approval needed')
+        : (isInput ? '等待输入' : '需要授权');
+    const title = entityName
+      ? `${entityName} · ${actionTag}`
+      : (language === 'en' ? `TideHand · ${actionTag}` : `搭把手 · ${actionTag}`);
+    const parts = [toolLabel, detailText].filter((v): v is string => Boolean(v));
+    const summaryBody = parts.length > 0
+      ? parts.join(': ')
+      : entityName
+        ? (language === 'en'
+          ? (isInput ? `${entityName} is waiting for your reply.` : `${entityName} is waiting for approval.`)
+          : (isInput ? `${entityName} 正在等待你的补充回复。` : `${entityName} 正在等待你的授权确认。`))
+        : undefined;
+    return { title, summaryBody, path: resolveAttentionPath(run) };
+  }
+
+  function show(
+    id: string,
+    kind: 'approval' | 'completion' | 'failure',
+    path: string,
+    summaryBody?: string,
+    customTitle?: string,
+  ) {
+    if (store.get('notification_deliveries', id)) return;
+    const prefs = get().notifications;
+    const allowed = primed && prefs[kind] && Boolean(hooks.notify?.isSupported());
+    const record = store.put('notification_deliveries', { id, kind, status: allowed ? 'requested' : 'skipped' });
+    if (!allowed || !hooks.notify) return;
+    const language = getLanguage();
+    const english = { approval: 'Needs your attention', completion: 'Run finished', failure: 'Run needs review' };
+    const chinese = { approval: '有待处理事项', completion: '运行已完成', failure: '运行需要检查' };
+    const baseBody = (language === 'en' ? english : chinese)[kind];
+    const includeSummary = prefs.summarize !== false;
+    const cleanSummary = includeSummary && summaryBody
+      ? redactOutboundText(summaryBody).replace(/\s+/g, ' ').trim().slice(0, 140)
+      : '';
+    const title = includeSummary && customTitle
+      ? redactOutboundText(customTitle).slice(0, 80)
+      : (language === 'en' ? 'TideHand' : '搭把手');
+    const body = cleanSummary || baseBody;
+    let dispose: (() => void) | undefined;
+    dispose = hooks.notify.show({
+      title,
+      body,
+      silent: prefs.sound === false,
+      onShow: () => {
+        store.put('notification_deliveries', { ...record, status: 'shown' });
+      },
+      onFailed: () => {
+        store.put('notification_deliveries', { ...record, status: 'failed' });
+        if (dispose) activeClosers.delete(dispose);
+      },
+      onClose: () => {
+        if (dispose) activeClosers.delete(dispose);
+      },
+      onClick: () => {
+        if (dispose) activeClosers.delete(dispose);
+        navigate(path);
+      },
+    });
+    activeClosers.add(dispose);
+  }
+
+  function deliver() {
+    const language = getLanguage();
+    for (const record of store.list<AttentionSummary>('attention_requests')) {
+      if (record.status === 'pending') {
+        const copy = buildAttentionNotificationCopy(record, language);
+        show(`attention:${record.id}`, 'approval', copy.path, copy.summaryBody, copy.title);
+      }
+    }
+    for (const run of store.list<Run>('runs')) {
+      const entityTable = run.request.executor.kind === 'flow' ? 'flows' : 'bots';
+      const entity = store.get<Item & { name?: string; notifyPolicy?: FlowNotifyPolicy }>(entityTable, run.request.executor.id);
+      const flowPolicy = run.request.executor.kind === 'flow' ? entity?.notifyPolicy : undefined;
+      const decision = evaluateRunNotification(run, flowPolicy);
+      if (!decision.deliver || !decision.kind) continue;
+      const entityName = resolveEntityName(run) ?? entity?.name;
+      const snippet = run.text?.replace(/\s+/g, ' ').trim().slice(0, 120);
+      const errorText = typeof run.error === 'string' && run.error.trim() ? run.error.trim() : undefined;
+      const statusLabel =
+        decision.kind === 'failure'
+          ? (language === 'en' ? 'Run failed' : '运行失败')
+          : (language === 'en' ? 'Run finished' : '运行完成');
+      const customTitle = entityName ? `${entityName} · ${statusLabel}` : undefined;
+      const summaryBody =
+        decision.kind === 'failure'
+          ? (errorText
+            ? (language === 'en' ? `Error: ${errorText}` : `原因：${errorText}`)
+            : snippet || (language === 'en' ? 'Tap to inspect error details.' : '点击查看失败详情。'))
+          : (snippet || (entityName
+            ? (language === 'en' ? `${entityName} finished.` : `${entityName} 已完成运行。`)
+            : undefined));
+      const targetPath =
+        run.request.executor.kind === 'bot' && run.request.target.sessionId
+          ? `bots/${run.request.executor.id}/${run.request.target.sessionId}`
+          : `runs/${run.id}`;
+      show(`run:${run.id}`, decision.kind, targetPath, summaryBody, customTitle);
+    }
+    primed = true;
+  }
+
+  return {
+    handlers,
+    deliver,
+    get,
+    snapshot,
+    getBehavior,
+    getLanguage,
+    setLanguage(next: DesktopLanguage) {
+      runtimeLanguage = next;
+    },
+    applyLanguage,
+    updateNotifications,
+    updateShortcuts,
+    updateBehavior,
+    resetSection,
+    close() {
+      for (const closeFn of activeClosers) {
+        try {
+          closeFn();
+        } catch {
+          // Ignore platform notification cleanup errors on shutdown.
+        }
+      }
+      activeClosers.clear();
+    },
+  };
+}

@@ -1,0 +1,98 @@
+import type { ModelPrice, RouteQuota, RouteStrategy, RouteWindow } from '../../../shared/model-routing';
+import type { ModelProtocol } from '../../../shared/provider-presets';
+import type { ModelSelection } from '../../../shared/host';
+
+export interface PluginCapabilitiesView {
+  tools?: boolean;
+  permissionGate?: boolean;
+  sameTurnSteer?: boolean;
+  efforts?: boolean;
+  models?: boolean;
+}
+
+export interface ModelConnection {
+  id: string;
+  version: number;
+  name: string;
+  kind: 'codex' | 'pi' | 'opencode' | 'claude' | 'antigravity' | 'acp-plugin';
+  baseUrl?: string;
+  protocol?: ModelProtocol;
+  executable?: string;
+  executableArgs?: string[];
+  authMode?: 'local' | 'subscription' | 'oauth' | 'api-key' | 'free';
+  poolMode?: 'pooled' | 'standalone';
+  acceptTasks?: boolean;
+  accountLabel?: string;
+  subscription?: boolean;
+  pluginEngineId?: string;
+  pluginCapabilities?: PluginCapabilitiesView;
+  presetId?: string;
+  enabled: boolean;
+  identityEpoch: number;
+  hasCredential: boolean;
+  disconnected?: boolean;
+  removed?: boolean;
+  concurrency?: number;
+  allowCredits?: boolean;
+  providerKey?: string;
+  quota?: RouteQuota;
+  reportsQuota?: boolean;
+  configStatus?: string;
+  catalogStatus?: string;
+  authStatus?: string;
+}
+
+export interface ModelChoice {
+  id: string;
+  connectionId: string;
+  name: string;
+  modelKey: string;
+  available?: boolean;
+  verified?: boolean;
+  hidden?: boolean;
+  disabled?: boolean;
+  defaultEffort?: string;
+  contextWindow?: number;
+  maxOutput?: number;
+  images?: boolean;
+  overrides?: { name?: string; images?: boolean; contextWindow?: number; maxOutput?: number };
+  tools?: boolean;
+  efforts?: string[];
+  fast?: boolean;
+  price?: ModelPrice;
+}
+
+export interface ModelRoute {
+  id: string;
+  version: number;
+  name: string;
+  kind: 'modelRoute' | 'providerRoute';
+  strategy: RouteStrategy | 'ordered' | 'auto';
+  automatic?: boolean;
+  accountPool?: boolean;
+  removed?: boolean;
+  preferImages?: boolean;
+  windows?: RouteWindow[];
+  effort?: string;
+  autoFallback: boolean;
+  enabled: boolean;
+  candidates: { connectionId: string; modelId?: string; enabled?: boolean; weight?: number; effort?: string }[];
+}
+
+export interface PickerPrefs {
+  favorites: ModelSelection[];
+  recent: ModelSelection[];
+}
+
+export interface ModelDirectory {
+  connections: ModelConnection[];
+  models: ModelChoice[];
+  routes: ModelRoute[];
+  selection?: ModelSelection;
+  botSelection?: ModelSelection;
+  botInheritsFlow?: boolean;
+  pickerPrefs?: PickerPrefs;
+  runtimes?: unknown[];
+  roleDefaults?: { version: number; subagent?: ModelSelection | null; auxiliary?: Array<ModelSelection | null> };
+  routingCapabilities?: { remoteDevices: boolean; images: boolean };
+}

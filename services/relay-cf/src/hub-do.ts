@@ -1,0 +1,839 @@
+import { DurableObject } from 'cloudflare:workers';
+import {
+  formatSelfRoutingRequestId,
+  isValidRelayHostId,
+  MAX_ADMIT_BATCH_PEERS,
+  MAX_FRAME_BYTES,
+  RELAY_CLOSE_CONGESTED,
+  RELAY_CLOSE_DEVICE_REMOVED,
+  RELAY_CLOSE_REPLACED,
+  RELAY_CLOSE_TOO_MANY_CONNECTIONS,
+  RELAY_CLOSE_VERSION_MISMATCH,
+  RELAY_PING_FRAME,
+  RELAY_PONG_FRAME,
+  RELAY_TOKEN_HASH_PATTERN,
+  REMOTE_PROTOCOL_VERSION,
+  validatePushDispatchBody,
+  type DeviceCert,
+  type RelayEnvelope,
+} from '@tidehand/remote-protocol';
+import {
+  extractBearerToken,
+  mintHostToken,
+  randomBase64Url,
+  randomHex,
+  safeEqualHex,
+  sha256Hex,
+  verifyEd25519HostRegistration,
+} from './auth';
+import { RelayHostStorage, type PendingPairPublicView, type StoredPeer } from './storage';
+import {
+  INTERNAL_HOST_ID_HEADER,
+  MAX_HTTP_BODY_BYTES,
+  POLL_TOKEN_HEADER,
+  RelayHttpError,
+  type Env,
+  type RelaySocketAttachment,
+} from './types';
+
+const DEFAULT_PAIR_TTL_MS = 5 * 60 * 1000;
+const MAX_ACTIVE_JOIN_CODES = 3;
+const MAX_PENDING_REQUESTS = 5;
+const MAX_LONG_POLL_WAIT_MS = 25_000;
+const DEFAULT_MAX_CONNECTIONS_PER_HOST = 10;
+
+// Per-socket active-window burst guard (resets naturally after hibernation).
+const BURST_WINDOW_MS = 1_000;
+const MAX_BULK_FRAMES_PER_SEC = 60;
+const MAX_HARD_FRAMES_PER_SEC = 200;
+
+const encoder = new TextEncoder();
+const decoder = new TextDecoder();
+
+function peerTag(peerId: string): string {
+  return `p:${peerId}`;
+}
+
+function roleTag(role: 'host' | 'device'): string {
+  return `r:${role}`;
+}
+
+function jsonResponse(status: number, body: unknown, extraHeaders?: Record<string, string>): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: {
+      'content-type': 'application/json; charset=utf-8',
+      'cache-control': 'no-store',
+      ...extraHeaders,
+    },
+  });
+}
+
+async function readJsonBody(request: Request): Promise<Record<string, unknown>> {
+  const text = await request.text();
+  if (encoder.encode(text).byteLength > MAX_HTTP_BODY_BYTES) {
+    throw new RelayHttpError(413, 'PAYLOAD_TOO_LARGE');
+  }
+  if (!text.trim()) return {};
+  try {
+    const parsed = JSON.parse(text);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new RelayHttpError(400, 'INVALID_INPUT');
+    }
+    return parsed as Record<string, unknown>;
+  } catch (err) {
+    if (err instanceof RelayHttpError) throw err;
+    throw new RelayHttpError(400, 'INVALID_INPUT');
+  }
+}
+
+/**
+ * Per-host sharded Durable Object implementing TideHand's zero-knowledge
+ * WebSocket relay and pairing exchange using Cloudflare WebSocket Hibernation.
+ *
+ * Hibernation invariants:
+ * - Static keepalive (`{"v":1,"kind":"ping"}` -> `{"v":1,"kind":"pong"}`) is
+ *   answered directly by Cloudflare's edge via `setWebSocketAutoResponse`
+ *   with zero DO wakeups and zero GB-s duration charges.
+ * - Per-socket metadata lives in `ws.serializeAttachment()` and live sockets
+ *   are queried through `ctx.getWebSockets(tag)`, never authoritative in-memory Maps.
+ * - Hot-path `forward` frames perform zero SQLite reads and zero SQLite writes.
+ */
+export class RelayHostHub extends DurableObject<Env> {
+  private readonly storage: RelayHostStorage;
+  /** Ephemeral in-memory long-poll wakeups (pairing state itself lives in SQLite). */
+  private readonly pollWaiters = new Map<string, Set<() => void>>();
+  /** Ephemeral active-window frame rate buckets (cleared naturally on hibernation). */
+  private readonly burstBuckets = new Map<string, { windowStart: number; count: number; bulkCount: number }>();
+  /** Non-production diagnostic counters used to verify zero-wakeup auto-responses. */
+  private messageHandledCount = 0;
+
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    // Register static keepalive auto-response on every isolate construction/wakeup.
+    this.ctx.setWebSocketAutoResponse(
+      new WebSocketRequestResponsePair(RELAY_PING_FRAME, RELAY_PONG_FRAME),
+    );
+    this.storage = new RelayHostStorage(this.ctx.storage.sql);
+    this.ctx.blockConcurrencyWhile(async () => {
+      this.storage.initSchema();
+    });
+  }
+
+  private maxConnections(): number {
+    const raw = Number.parseInt(this.env.MAX_CONNECTIONS_PER_HOST ?? '', 10);
+    return Number.isInteger(raw) && raw >= 2 && raw <= 64 ? raw : DEFAULT_MAX_CONNECTIONS_PER_HOST;
+  }
+
+  private getAttachment(ws: WebSocket): RelaySocketAttachment | null {
+    const raw = ws.deserializeAttachment() as Partial<RelaySocketAttachment> | null;
+    if (!raw || raw.v !== 1 || typeof raw.peerId !== 'string' || typeof raw.hostId !== 'string') {
+      return null;
+    }
+    return raw as RelaySocketAttachment;
+  }
+
+  private async requireHost(request: Request, expectedHostId: string): Promise<StoredPeer> {
+    const token = extractBearerToken(request);
+    if (!token) throw new RelayHttpError(401, 'UNAUTHORIZED');
+    const hash = await sha256Hex(token);
+    const peer = this.storage.findActivePeerByTokenHash(hash);
+    if (!peer || peer.role !== 'host' || peer.peerId !== expectedHostId) {
+      throw new RelayHttpError(401, 'UNAUTHORIZED');
+    }
+    return peer;
+  }
+
+  private async scheduleExpiryAlarm(): Promise<void> {
+    const next = this.storage.nextExpiryTimestamp();
+    if (next !== null) {
+      await this.ctx.storage.setAlarm(Math.max(next, Date.now() + 1_000));
+    }
+  }
+
+  private wakePollers(requestId: string): void {
+    const set = this.pollWaiters.get(requestId);
+    if (!set) return;
+    this.pollWaiters.delete(requestId);
+    for (const done of [...set]) done();
+  }
+
+  private sendEnvelope(ws: WebSocket, envelope: RelayEnvelope): boolean {
+    try {
+      ws.send(JSON.stringify(envelope));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private broadcastPresence(
+    changedPeerId: string,
+    online: boolean,
+    reason?: string,
+    excludeConnId?: string,
+  ): void {
+    const payload: Record<string, unknown> = {
+      peerId: changedPeerId,
+      online,
+      ...(reason ? { reason } : {}),
+    };
+    const envelope: RelayEnvelope = { v: 1, kind: 'presence', payload };
+    for (const socket of this.ctx.getWebSockets()) {
+      const att = this.getAttachment(socket);
+      if (!att || att.replaced) continue;
+      if (att.peerId === changedPeerId || (excludeConnId && att.connId === excludeConnId)) continue;
+      this.sendEnvelope(socket, envelope);
+    }
+  }
+
+  private notifyHost(payload: Record<string, unknown>): void {
+    const envelope: RelayEnvelope = { v: 1, kind: 'presence', payload };
+    for (const socket of this.ctx.getWebSockets(roleTag('host'))) {
+      const att = this.getAttachment(socket);
+      if (!att || att.replaced) continue;
+      this.sendEnvelope(socket, envelope);
+    }
+  }
+
+  private disconnectPeer(peerId: string, code: number, reason: string, broadcastReason?: string): void {
+    let disconnected = false;
+    for (const socket of this.ctx.getWebSockets(peerTag(peerId))) {
+      const att = this.getAttachment(socket);
+      if (att && !att.replaced) {
+        socket.serializeAttachment({ ...att, replaced: true } satisfies RelaySocketAttachment);
+        disconnected = true;
+      }
+      try {
+        socket.close(code, reason);
+      } catch {
+        // Ignore already-closed sockets.
+      }
+    }
+    if (disconnected && broadcastReason) {
+      this.broadcastPresence(peerId, false, broadcastReason);
+    }
+  }
+
+  async fetch(request: Request): Promise<Response> {
+    const url = new URL(request.url);
+    const method = request.method.toUpperCase();
+    const pathname = url.pathname;
+    const hostId = request.headers.get(INTERNAL_HOST_ID_HEADER)?.trim() ?? '';
+
+    try {
+      // Non-production hibernation diagnostics for automated staging verification (AC-CF-2).
+      if (method === 'GET' && pathname === '/v1/_diag/hibernation' && this.env.RELAY_ENV !== 'production') {
+        const sockets = this.ctx.getWebSockets();
+        const autoResponseTimestamps = sockets.map((ws) => ({
+          peerId: this.getAttachment(ws)?.peerId ?? 'unknown',
+          lastAutoResponseAt: this.ctx.getWebSocketAutoResponseTimestamp(ws)?.getTime() ?? null,
+        }));
+        return jsonResponse(200, {
+          hostId,
+          activeSockets: sockets.length,
+          messageHandledCount: this.messageHandledCount,
+          peerCount: this.storage.peerCount(),
+          autoResponseTimestamps,
+        });
+      }
+
+      if (!isValidRelayHostId(hostId)) {
+        throw new RelayHttpError(400, 'INVALID_INPUT');
+      }
+
+      if (pathname === '/v1/ws') {
+        return await this.handleWebSocketUpgrade(request, url, hostId);
+      }
+
+      if (method === 'POST' && pathname === '/v1/hosts/register') {
+        const body = await readJsonBody(request);
+        const bodyHostId = typeof body.hostId === 'string' ? body.hostId.trim() : '';
+        if (bodyHostId !== hostId) {
+          throw new RelayHttpError(400, 'INVALID_INPUT');
+        }
+        const hasProofFields = 'hostPubKey' in body || 'sig' in body || 'ts' in body;
+        const requireSig = this.env.REQUIRE_REGISTER_SIGNATURE === 'true';
+        let verifiedPubKeyHash: string | null = null;
+        if (hasProofFields || requireSig) {
+          const verified = await verifyEd25519HostRegistration(hostId, body, Date.now());
+          if (!verified) {
+            throw new RelayHttpError(400, 'INVALID_SIGNATURE');
+          }
+          verifiedPubKeyHash = verified.pubKeyHash;
+        }
+
+        const existing = this.storage.getPeer(hostId);
+        if (existing) {
+          const token = extractBearerToken(request);
+          const tokenHash = token ? await sha256Hex(token) : null;
+          if (!tokenHash || existing.revoked || !safeEqualHex(existing.tokenHash, tokenHash)) {
+            throw new RelayHttpError(403, 'FORBIDDEN');
+          }
+          return jsonResponse(200, { hostId, registered: true });
+        }
+
+        const minted = await mintHostToken(hostId);
+        this.storage.upsertPeerIfChanged({
+          peerId: hostId,
+          role: 'host',
+          tokenHash: minted.tokenHash,
+          pubKeyHash: verifiedPubKeyHash,
+          now: Date.now(),
+        });
+        return jsonResponse(201, { hostId, hostToken: minted.token });
+      }
+
+      if (method === 'POST' && pathname === '/v1/pair/create') {
+        await this.requireHost(request, hostId);
+        const now = Date.now();
+        for (const expiredId of this.storage.pruneExpired(now)) this.wakePollers(expiredId);
+
+        const body = await readJsonBody(request);
+        const joinCodeHash = typeof body.joinCodeHash === 'string' ? body.joinCodeHash.trim().toLowerCase() : '';
+        if (!RELAY_TOKEN_HASH_PATTERN.test(joinCodeHash)) {
+          throw new RelayHttpError(400, 'INVALID_INPUT', 'joinCodeHash must be 64-char sha256 hex');
+        }
+        if (this.storage.countActiveJoinCodes(now) >= MAX_ACTIVE_JOIN_CODES) {
+          throw new RelayHttpError(429, 'RATE_LIMITED', 'too many active join codes', 30);
+        }
+        const ttlRaw = typeof body.ttlMs === 'number' ? body.ttlMs : DEFAULT_PAIR_TTL_MS;
+        const clampedTtl = Math.min(Math.max(ttlRaw, 10_000), DEFAULT_PAIR_TTL_MS);
+        const expiresAt = now + clampedTtl;
+        this.storage.insertJoinCode(joinCodeHash, expiresAt);
+        await this.scheduleExpiryAlarm();
+        return jsonResponse(200, { expiresAt });
+      }
+
+      if (method === 'POST' && pathname === '/v1/pair/submit') {
+        const now = Date.now();
+        for (const expiredId of this.storage.pruneExpired(now)) this.wakePollers(expiredId);
+
+        const body = await readJsonBody(request);
+        const bodyHostId = typeof body.hostId === 'string' ? body.hostId.trim() : '';
+        const joinCode = typeof body.joinCode === 'string' ? body.joinCode.trim() : '';
+        const deviceId = typeof body.deviceId === 'string' ? body.deviceId.trim() : '';
+        const deviceName = typeof body.deviceName === 'string' ? body.deviceName.trim().slice(0, 80) : '';
+        const platform = typeof body.platform === 'string' ? body.platform.trim().slice(0, 32) : 'unknown';
+        const devicePubKey = typeof body.devicePubKey === 'string' ? body.devicePubKey.trim() : '';
+        const proof = typeof body.proof === 'string' ? body.proof.trim() : '';
+
+        if (bodyHostId !== hostId || !joinCode || !deviceId || !deviceName || !devicePubKey || !proof) {
+          throw new RelayHttpError(400, 'INVALID_INPUT');
+        }
+
+        const codeHash = await sha256Hex(joinCode);
+        const consumed = this.storage.consumeJoinCode(codeHash, now);
+        if (consumed === 'invalid') throw new RelayHttpError(400, 'PAIR_CODE_INVALID');
+        if (consumed === 'expired') throw new RelayHttpError(410, 'PAIR_EXPIRED');
+
+        if (this.storage.countPendingPairRequests(now) >= MAX_PENDING_REQUESTS) {
+          throw new RelayHttpError(429, 'RATE_LIMITED', 'too many pending pairing requests', 30);
+        }
+
+        const requestId = formatSelfRoutingRequestId(hostId, randomHex(12));
+        const pollToken = randomBase64Url(24);
+        const pollTokenHash = await sha256Hex(pollToken);
+        const expiresAt = now + DEFAULT_PAIR_TTL_MS;
+
+        this.storage.insertPairRequest({
+          requestId,
+          pollTokenHash,
+          deviceId,
+          deviceName,
+          platform,
+          devicePubKey,
+          proof,
+          status: 'pending',
+          certJson: null,
+          oneTimeToken: null,
+          createdAt: now,
+          expiresAt,
+        });
+        await this.scheduleExpiryAlarm();
+
+        const view: PendingPairPublicView = {
+          requestId,
+          hostId,
+          deviceId,
+          deviceName,
+          platform,
+          devicePubKey,
+          proof,
+          createdAt: now,
+          expiresAt,
+        };
+        this.notifyHost({ event: 'pair.submitted', request: view });
+        return jsonResponse(202, { requestId, pollToken, expiresAt });
+      }
+
+      if (method === 'GET' && pathname === '/v1/pair/pending') {
+        await this.requireHost(request, hostId);
+        const now = Date.now();
+        for (const expiredId of this.storage.pruneExpired(now)) this.wakePollers(expiredId);
+        return jsonResponse(200, { requests: this.storage.listPendingPairRequests(hostId, now) });
+      }
+
+      if (method === 'POST' && pathname === '/v1/pair/decide') {
+        await this.requireHost(request, hostId);
+        const now = Date.now();
+        for (const expiredId of this.storage.pruneExpired(now)) this.wakePollers(expiredId);
+
+        const body = await readJsonBody(request);
+        const requestId = typeof body.requestId === 'string' ? body.requestId : '';
+        const approve = body.approve === true;
+        const cert = body.cert as DeviceCert | undefined;
+        const relayToken = typeof body.relayToken === 'string' ? body.relayToken : undefined;
+
+        const entry = this.storage.getPairRequest(requestId);
+        if (!entry || entry.status !== 'pending') {
+          throw new RelayHttpError(404, 'PAIR_REQUEST_NOT_FOUND');
+        }
+        if (approve) {
+          if (!cert || cert.deviceId !== entry.deviceId || cert.hostId !== hostId) {
+            throw new RelayHttpError(400, 'INVALID_INPUT', 'approval requires matching device cert');
+          }
+          if (relayToken) {
+            this.storage.upsertPeerIfChanged({
+              peerId: entry.deviceId,
+              role: 'device',
+              tokenHash: await sha256Hex(relayToken),
+              now,
+            });
+          }
+        }
+
+        this.storage.decidePairRequest({
+          requestId,
+          approve,
+          cert: approve ? cert : undefined,
+          oneTimeToken: approve ? relayToken : undefined,
+          expiresAt: now + DEFAULT_PAIR_TTL_MS,
+        });
+        await this.scheduleExpiryAlarm();
+        this.wakePollers(requestId);
+        return jsonResponse(200, { ok: true });
+      }
+
+      const pollMatch = /^\/v1\/pair\/poll\/([A-Za-z0-9_-]+)$/.exec(pathname);
+      if (method === 'GET' && pollMatch) {
+        const requestId = pollMatch[1]!;
+        const pollToken = request.headers.get(POLL_TOKEN_HEADER)?.trim() ?? '';
+        const waitParam = Number(url.searchParams.get('waitMs') ?? '0');
+        const waitMs = Number.isFinite(waitParam) && waitParam > 0 ? Math.min(waitParam, MAX_LONG_POLL_WAIT_MS) : 0;
+
+        const now = Date.now();
+        for (const expiredId of this.storage.pruneExpired(now)) this.wakePollers(expiredId);
+
+        const entry = this.storage.getPairRequest(requestId);
+        if (!entry) return jsonResponse(200, { status: 'expired' });
+        if (!pollToken || !safeEqualHex(await sha256Hex(pollToken), entry.pollTokenHash)) {
+          throw new RelayHttpError(403, 'FORBIDDEN');
+        }
+
+        if (entry.status === 'pending' && waitMs > 0) {
+          await new Promise<void>((resolve) => {
+            const timer = setTimeout(done, waitMs);
+            let set = this.pollWaiters.get(requestId);
+            if (!set) {
+              set = new Set();
+              this.pollWaiters.set(requestId, set);
+            }
+            function done() {
+              clearTimeout(timer);
+              set?.delete(done);
+              resolve();
+            }
+            set.add(done);
+          });
+        }
+
+        for (const expiredId of this.storage.pruneExpired(Date.now())) this.wakePollers(expiredId);
+        const current = this.storage.getPairRequest(requestId);
+        if (!current) return jsonResponse(200, { status: 'expired' });
+        if (current.status === 'pending') {
+          return jsonResponse(200, { status: 'pending', expiresAt: current.expiresAt });
+        }
+
+        // One-time retrieval: remove pairing row immediately after delivering decision.
+        this.storage.deletePairRequest(requestId);
+        if (current.status === 'rejected') {
+          return jsonResponse(200, { status: 'rejected' });
+        }
+
+        const cert = current.certJson ? (JSON.parse(current.certJson) as DeviceCert) : undefined;
+        return jsonResponse(200, {
+          status: 'approved',
+          cert,
+          deviceId: current.deviceId,
+          ...(current.oneTimeToken ? { relayToken: current.oneTimeToken } : {}),
+        });
+      }
+
+      if (method === 'POST' && pathname === '/v1/peers/admit') {
+        await this.requireHost(request, hostId);
+        const body = await readJsonBody(request);
+        const deviceId = typeof body.deviceId === 'string' ? body.deviceId.trim() : '';
+        const tokenHash = typeof body.tokenHash === 'string' ? body.tokenHash.trim().toLowerCase() : '';
+        if (!deviceId || deviceId.length > 128 || !RELAY_TOKEN_HASH_PATTERN.test(tokenHash)) {
+          throw new RelayHttpError(400, 'INVALID_INPUT');
+        }
+        this.storage.upsertPeerIfChanged({
+          peerId: deviceId,
+          role: 'device',
+          tokenHash,
+          now: Date.now(),
+        });
+        return jsonResponse(200, { admitted: true });
+      }
+
+      if (method === 'POST' && pathname === '/v1/peers/admit-batch') {
+        await this.requireHost(request, hostId);
+        const body = await readJsonBody(request);
+        if (!Array.isArray(body.peers) || body.peers.length > MAX_ADMIT_BATCH_PEERS) {
+          throw new RelayHttpError(400, 'INVALID_INPUT');
+        }
+        const validated: Array<{ deviceId: string; tokenHash: string }> = [];
+        for (const item of body.peers) {
+          if (!item || typeof item !== 'object' || Array.isArray(item)) {
+            throw new RelayHttpError(400, 'INVALID_INPUT');
+          }
+          const rec = item as Record<string, unknown>;
+          const deviceId = typeof rec.deviceId === 'string' ? rec.deviceId.trim() : '';
+          const tokenHash = typeof rec.tokenHash === 'string' ? rec.tokenHash.trim().toLowerCase() : '';
+          if (!deviceId || deviceId.length > 128 || !RELAY_TOKEN_HASH_PATTERN.test(tokenHash)) {
+            throw new RelayHttpError(400, 'INVALID_INPUT');
+          }
+          validated.push({ deviceId, tokenHash });
+        }
+        const now = Date.now();
+        let updated = 0;
+        for (const entry of validated) {
+          if (
+            this.storage.upsertPeerIfChanged({
+              peerId: entry.deviceId,
+              role: 'device',
+              tokenHash: entry.tokenHash,
+              now,
+            })
+          ) {
+            updated++;
+          }
+        }
+        return jsonResponse(200, { admitted: validated.length, updated });
+      }
+
+      if (method === 'POST' && pathname === '/v1/peers/revoke') {
+        await this.requireHost(request, hostId);
+        const body = await readJsonBody(request);
+        const deviceId = typeof body.deviceId === 'string' ? body.deviceId.trim() : '';
+        if (!deviceId) throw new RelayHttpError(400, 'INVALID_INPUT');
+        this.storage.revokePeer(deviceId, Date.now());
+        this.disconnectPeer(deviceId, RELAY_CLOSE_DEVICE_REMOVED, 'device revoked', 'revoked');
+        return jsonResponse(200, { revoked: true });
+      }
+
+      if (method === 'POST' && pathname === '/v1/push/dispatch') {
+        await this.requireHost(request, hostId);
+        const body = await readJsonBody(request);
+        const validated = validatePushDispatchBody(body);
+        if (!validated.ok) {
+          throw new RelayHttpError(validated.code === 'PAYLOAD_TOO_LARGE' ? 413 : 400, validated.code);
+        }
+        const { deviceId, platform, pushToken, collapseId, sealedPayload, apnsEnvironment } = validated.value;
+        const peer = this.storage.getPeer(deviceId);
+        if (!peer || peer.role !== 'device' || peer.revoked) {
+          throw new RelayHttpError(403, 'PEER_NOT_ADMITTED');
+        }
+        let forwarded = false;
+        let unregistered = false;
+        let outcome: string | undefined;
+        if (this.env.PUSH_GATEWAY) {
+          const upstreamRes = await this.env.PUSH_GATEWAY.fetch('https://push-gateway.internal/v1/push/dispatch', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              hostId,
+              deviceId,
+              platform,
+              pushToken,
+              collapseId,
+              sealedPayload,
+              ...(apnsEnvironment ? { apnsEnvironment } : {}),
+            }),
+          });
+          if (upstreamRes.ok) {
+            try {
+              const upstreamBody = (await upstreamRes.json()) as {
+                forwarded?: boolean;
+                unregistered?: boolean;
+                outcome?: string;
+              };
+              forwarded = upstreamBody.forwarded === true;
+              unregistered = upstreamBody.unregistered === true;
+              outcome = typeof upstreamBody.outcome === 'string' ? upstreamBody.outcome : undefined;
+            } catch {
+              forwarded = true;
+            }
+          }
+        }
+        return jsonResponse(202, {
+          accepted: true,
+          forwarded,
+          ...(unregistered ? { unregistered: true } : {}),
+          ...(outcome ? { outcome } : {}),
+        });
+      }
+
+      return jsonResponse(404, { error: { code: 'NOT_FOUND' } });
+    } catch (error) {
+      if (error instanceof RelayHttpError) {
+        return jsonResponse(
+          error.status,
+          { error: { code: error.code, message: error.message } },
+          error.retryAfterSec ? { 'retry-after': String(error.retryAfterSec) } : undefined,
+        );
+      }
+      return jsonResponse(500, { error: { code: 'INTERNAL_ERROR' } });
+    }
+  }
+
+  private async handleWebSocketUpgrade(request: Request, url: URL, hostId: string): Promise<Response> {
+    if (request.headers.get('upgrade')?.toLowerCase() !== 'websocket') {
+      throw new RelayHttpError(426, 'UPGRADE_REQUIRED');
+    }
+    const token = extractBearerToken(request) ?? url.searchParams.get('token')?.trim() ?? null;
+    if (!token) throw new RelayHttpError(401, 'UNAUTHORIZED');
+
+    const tokenHash = await sha256Hex(token);
+    const peer = this.storage.findActivePeerByTokenHash(tokenHash);
+    if (!peer) throw new RelayHttpError(401, 'UNAUTHORIZED');
+
+    const existingSamePeer = this.ctx.getWebSockets(peerTag(peer.peerId));
+    const allSockets = this.ctx.getWebSockets();
+    const activeNonReplacedCount = allSockets.filter((s) => !this.getAttachment(s)?.replaced).length;
+    if (activeNonReplacedCount >= this.maxConnections() && existingSamePeer.length === 0) {
+      const pair = new WebSocketPair();
+      const [client, server] = Object.values(pair) as [WebSocket, WebSocket];
+      this.ctx.acceptWebSocket(server, [peerTag(peer.peerId), roleTag(peer.role)]);
+      server.serializeAttachment({
+        v: 1,
+        peerId: peer.peerId,
+        hostId,
+        role: peer.role,
+        connId: crypto.randomUUID(),
+        connectedAt: Date.now(),
+        replaced: true,
+      } satisfies RelaySocketAttachment);
+      server.close(RELAY_CLOSE_TOO_MANY_CONNECTIONS, 'too many connections');
+      return new Response(null, { status: 101, webSocket: client });
+    }
+
+    const connId = crypto.randomUUID();
+    // Mark and close older connections for the same peerId BEFORE accepting the replacement
+    // so `webSocketClose` never broadcasts a spurious offline presence event.
+    for (const oldSocket of existingSamePeer) {
+      const oldAtt = this.getAttachment(oldSocket);
+      if (oldAtt && !oldAtt.replaced) {
+        oldSocket.serializeAttachment({ ...oldAtt, replaced: true } satisfies RelaySocketAttachment);
+      }
+      try {
+        oldSocket.close(RELAY_CLOSE_REPLACED, 'replaced by newer connection');
+      } catch {
+        // Ignore already-closed sockets.
+      }
+    }
+
+    const pair = new WebSocketPair();
+    const [client, server] = Object.values(pair) as [WebSocket, WebSocket];
+    this.ctx.acceptWebSocket(server, [peerTag(peer.peerId), roleTag(peer.role)]);
+    const attachment: RelaySocketAttachment = {
+      v: 1,
+      peerId: peer.peerId,
+      hostId,
+      role: peer.role,
+      connId,
+      connectedAt: Date.now(),
+      replaced: false,
+    };
+    server.serializeAttachment(attachment);
+
+    const hostOnline = this.ctx
+      .getWebSockets(roleTag('host'))
+      .some((s) => !this.getAttachment(s)?.replaced);
+
+    this.sendEnvelope(server, {
+      v: 1,
+      kind: 'registered',
+      payload: {
+        peerId: peer.peerId,
+        hostId,
+        role: peer.role,
+        protocolVersion: REMOTE_PROTOCOL_VERSION,
+        hostOnline,
+      },
+    });
+
+    this.broadcastPresence(peer.peerId, true, undefined, connId);
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  /**
+   * Hibernation WebSocket message handler.
+   * Only woken for non-keepalive business frames; static `RELAY_PING_FRAME`
+   * never triggers this callback.
+   */
+  async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
+    this.messageHandledCount++;
+    const sender = this.getAttachment(ws);
+    if (!sender || sender.replaced) return;
+
+    const byteLength = typeof message === 'string' ? encoder.encode(message).byteLength : message.byteLength;
+    if (byteLength > MAX_FRAME_BYTES) {
+      this.sendEnvelope(ws, {
+        v: 1,
+        kind: 'error',
+        payload: { code: 'PAYLOAD_TOO_LARGE', maxBytes: MAX_FRAME_BYTES },
+      });
+      return;
+    }
+
+    const text = typeof message === 'string' ? message : decoder.decode(message);
+    let env: RelayEnvelope;
+    try {
+      env = JSON.parse(text) as RelayEnvelope;
+    } catch {
+      this.sendEnvelope(ws, { v: 1, kind: 'error', payload: { code: 'BAD_REQUEST' } });
+      return;
+    }
+
+    if (!env || typeof env !== 'object' || env.v !== 1 || typeof env.kind !== 'string') {
+      ws.close(RELAY_CLOSE_VERSION_MISMATCH, 'unsupported protocol version');
+      return;
+    }
+
+    // Legacy compatibility for older clients sending dynamic `msgId` pings.
+    if (env.kind === 'ping') {
+      this.sendEnvelope(ws, {
+        v: 1,
+        kind: 'pong',
+        ...(env.msgId ? { msgId: env.msgId } : {}),
+      });
+      return;
+    }
+
+    if (env.kind !== 'forward') return;
+
+    const lane = env.lane === 'bulk' ? 'bulk' : 'control';
+    const now = Date.now();
+    let bucket = this.burstBuckets.get(sender.connId);
+    if (!bucket || now - bucket.windowStart >= BURST_WINDOW_MS) {
+      bucket = { windowStart: now, count: 0, bulkCount: 0 };
+      this.burstBuckets.set(sender.connId, bucket);
+    }
+    bucket.count++;
+    if (lane === 'bulk') bucket.bulkCount++;
+    if (bucket.count > MAX_HARD_FRAMES_PER_SEC) {
+      ws.close(RELAY_CLOSE_CONGESTED, 'relay congested');
+      return;
+    }
+    if (lane === 'bulk' && bucket.bulkCount > MAX_BULK_FRAMES_PER_SEC) {
+      this.sendEnvelope(ws, {
+        v: 1,
+        kind: 'error',
+        msgId: env.msgId,
+        to: typeof env.to === 'string' ? env.to : undefined,
+        payload: { code: 'BULK_CONGESTED' },
+      });
+      return;
+    }
+
+    const targetId = typeof env.to === 'string' ? env.to : '';
+    const targetSocket = targetId
+      ? this.ctx
+          .getWebSockets(peerTag(targetId))
+          .find((s) => {
+            const att = this.getAttachment(s);
+            return Boolean(att && !att.replaced && att.hostId === sender.hostId);
+          })
+      : undefined;
+
+    if (!targetSocket) {
+      this.sendEnvelope(ws, {
+        v: 1,
+        kind: 'error',
+        msgId: env.msgId,
+        to: targetId || undefined,
+        payload: { code: 'PEER_OFFLINE' },
+      });
+      return;
+    }
+
+    if (typeof env.ciphertext !== 'string' || env.ciphertext.length === 0) {
+      this.sendEnvelope(ws, {
+        v: 1,
+        kind: 'error',
+        msgId: env.msgId,
+        payload: { code: 'BAD_REQUEST' },
+      });
+      return;
+    }
+
+    // Authoritatively overwrite `from` from the authenticated socket attachment.
+    const outbound: RelayEnvelope = {
+      v: 1,
+      kind: 'forward',
+      from: sender.peerId,
+      to: targetId,
+      ...(env.msgId ? { msgId: env.msgId } : {}),
+      lane,
+      ciphertext: env.ciphertext,
+    };
+
+    if (!this.sendEnvelope(targetSocket, outbound)) {
+      targetSocket.close(RELAY_CLOSE_CONGESTED, 'relay congested');
+    }
+  }
+
+  private handleSocketDisconnect(ws: WebSocket): void {
+    const att = this.getAttachment(ws);
+    if (!att) return;
+    this.burstBuckets.delete(att.connId);
+    if (att.replaced) return;
+
+    const stillActive = this.ctx.getWebSockets(peerTag(att.peerId)).some((other) => {
+      if (other === ws) return false;
+      const otherAtt = this.getAttachment(other);
+      return Boolean(otherAtt && !otherAtt.replaced);
+    });
+    if (stillActive) return;
+
+    this.broadcastPresence(
+      att.peerId,
+      false,
+      att.role === 'host' ? 'host_offline' : 'device_offline',
+      att.connId,
+    );
+  }
+
+  async webSocketClose(ws: WebSocket, _code: number, _reason: string, _wasClean: boolean): Promise<void> {
+    this.handleSocketDisconnect(ws);
+  }
+
+  async webSocketError(ws: WebSocket, _error: unknown): Promise<void> {
+    this.handleSocketDisconnect(ws);
+  }
+
+  async alarm(): Promise<void> {
+    const now = Date.now();
+    for (const expiredId of this.storage.pruneExpired(now)) {
+      this.wakePollers(expiredId);
+    }
+    const next = this.storage.nextExpiryTimestamp();
+    if (next !== null) {
+      await this.ctx.storage.setAlarm(Math.max(next, now + 1_000));
+    } else if (this.ctx.getWebSockets().length === 0 && this.storage.peerCount() === 0) {
+      await this.ctx.storage.deleteAll();
+    }
+  }
+}

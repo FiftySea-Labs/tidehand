@@ -1,0 +1,164 @@
+import { createMemo, createSignal, For, Show } from 'solid-js';
+import { createHostAction, invoke } from '../../app/host';
+import { usePreferences } from '../../i18n/preferences';
+import { Action, Empty, IconButton } from '../../ui/components';
+import { Icon } from '../../ui/icons';
+import { ErrorNotice, SwitchControl } from '../../ui/live';
+import { isFreeOpenCodeModel } from '../../../shared/opencode-models';
+import { ModelDetailModal } from './ModelDetailModal';
+import type { ModelChoice, ModelConnection } from './model-types';
+
+function formatTokens(count?: number): string | undefined {
+  if (!count || count <= 0) return undefined;
+  if (count >= 1_000_000) return `${(count / 1_000_000).toFixed(count % 1_000_000 === 0 ? 0 : 1)}M`;
+  if (count >= 1_000) return `${Math.round(count / 1_000)}K`;
+  return String(count);
+}
+
+/**
+ * Direct-manipulation model catalogue for a provider connection.
+ * Displays visible models first and hidden models in a dedicated group below,
+ * with inline picker visibility switches and a unified Model Settings dialog.
+ */
+export function ModelCatalogPanel(props: {
+  connection: ModelConnection;
+  models: ModelChoice[];
+  onAddModel: () => void;
+}) {
+  const { t, tr } = usePreferences();
+  const [query, setQuery] = createSignal('');
+  const [editing, setEditing] = createSignal<string>();
+  const [feedback, setFeedback] = createSignal('');
+  const action = createHostAction();
+
+  const filtered = createMemo(() => {
+    const term = query().trim().toLocaleLowerCase();
+    return props.models.filter(model =>
+      !term || (model.name + ' ' + model.id).toLocaleLowerCase().includes(term));
+  });
+
+  const shownModels = createMemo(() => filtered().filter(model => !model.hidden));
+  const hiddenModels = createMemo(() => filtered().filter(model => model.hidden));
+  const activeModel = createMemo(() => props.models.find(model => model.id === editing()));
+
+  function run(command: string, input: Record<string, unknown> = {}) {
+    setFeedback('');
+    void action.execute(
+      () => invoke(command, { connectionId: props.connection.id, ...input }),
+      () => setFeedback(tr('Completed', '已完成')),
+    );
+  }
+
+  const renderRow = (model: ModelChoice) => {
+    const tokens = formatTokens(model.contextWindow);
+    return (
+      <li class={['catalogue-row', { 'is-muted': model.hidden || model.disabled }]}>
+        <button type="button" class="catalogue-row-main" onClick={() => setEditing(model.id)}>
+          <div class="catalogue-row-title">
+            <strong>{model.name}</strong>
+            <span class="catalogue-row-chips">
+              <Show when={props.connection.kind === 'opencode' && isFreeOpenCodeModel(model.id)}>
+                <span class="status-chip">{tr('Free', '免费')}</span>
+              </Show>
+              <Show when={model.disabled}>
+                <span class="status-chip">{t('paused')}</span>
+              </Show>
+              <Show when={model.verified && !model.disabled}>
+                <span class="status-chip passed">{tr('Verified', '已验证')}</span>
+              </Show>
+            </span>
+          </div>
+          <div class="catalogue-row-meta muted">
+            <Show when={model.name !== model.id}><span>{model.id}</span></Show>
+            <Show when={tokens}><span>{tokens}</span></Show>
+            <Show when={model.images}><span>{tr('Images', '图片')}</span></Show>
+            <Show when={model.price && (model.price.input > 0 || model.price.output > 0)}>
+              <span>${model.price!.input}/${model.price!.output}</span>
+            </Show>
+          </div>
+        </button>
+        <div class="catalogue-row-controls">
+          <div class="row-secondary">
+            <IconButton icon="sliders" label={tr('Model details', '模型设置')} onClick={() => setEditing(model.id)} />
+          </div>
+          <SwitchControl
+            label={tr('Show in model picker', '在选择器显示') + ' · ' + model.name}
+            checked={!model.hidden}
+            disabled={action.pending()}
+            onChange={visible => run('models.editModel', { modelId: model.id, hidden: !visible })}
+          />
+        </div>
+      </li>
+    );
+  };
+
+  return (
+    <div class="catalogue-panel">
+      <div class="catalogue-toolbar">
+        <label class="search-field compact-search">
+          <Icon name="search" />
+          <input
+            type="search"
+            aria-label={tr('Search models', '搜索模型')}
+            placeholder={tr('Search models', '搜索模型')}
+            value={query()}
+            onInput={event => setQuery(event.currentTarget.value)}
+          />
+        </label>
+        <div class="actions">
+          <Action icon="refresh" disabled={action.pending() || !props.connection.enabled} onClick={() => run('models.refreshCatalog')}>
+            {tr('Refresh catalogue', '刷新目录')}
+          </Action>
+          <Show when={props.connection.kind !== 'codex'}>
+            <Action icon="plus" onClick={props.onAddModel}>{tr('Add model ID', '添加模型 ID')}</Action>
+          </Show>
+        </div>
+      </div>
+
+      <Show when={feedback()}><p class="muted" role="status">{feedback()}</p></Show>
+      <ErrorNotice error={action.error()} />
+
+      <Show
+        when={props.models.length > 0}
+        fallback={<Empty icon="cpu" compact label={tr('No models in catalogue yet', '目录中暂无模型')} />}
+      >
+        <Show
+          when={filtered().length > 0}
+          fallback={<p class="muted">{tr('No matching models', '没有匹配的模型')}</p>}
+        >
+          <Show when={shownModels().length > 0}>
+            <div class="catalogue-group">
+              <div class="catalogue-group-head">
+                <span>{tr('Shown in picker', '选择器中显示')} · {shownModels().length}</span>
+              </div>
+              <ul class="catalogue-list" aria-label={t('model')}>
+                <For each={shownModels()}>{renderRow}</For>
+              </ul>
+            </div>
+          </Show>
+
+          <Show when={hiddenModels().length > 0}>
+            <div class="catalogue-group">
+              <div class="catalogue-group-head">
+                <span>{tr('Hidden', '已隐藏')} · {hiddenModels().length}</span>
+              </div>
+              <ul class="catalogue-list" aria-label={tr('Hidden models', '已隐藏模型')}>
+                <For each={hiddenModels()}>{renderRow}</For>
+              </ul>
+            </div>
+          </Show>
+        </Show>
+      </Show>
+
+      <Show when={activeModel()}>
+        {model => (
+          <ModelDetailModal
+            model={model()}
+            connectionEnabled={props.connection.enabled}
+            onClose={() => setEditing(undefined)}
+          />
+        )}
+      </Show>
+    </div>
+  );
+}

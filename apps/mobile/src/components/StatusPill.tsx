@@ -1,0 +1,101 @@
+import React from 'react';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
+import type { ConnectionState } from '@tidehand/remote-protocol';
+import { translateMobile, type MobileLanguage } from '../i18n';
+import { useMobileTheme } from '../theme/ThemeProvider';
+
+export function StatusPill(props: {
+  state: ConnectionState;
+  language: MobileLanguage;
+  onRetry?: () => void;
+  onRepair?: () => void;
+}) {
+  const { theme } = useMobileTheme();
+  const { state, language } = props;
+
+  // Stay unobtrusive when healthy online or unpaired (dedicated pairing screen handles unpaired).
+  if (state.kind === 'online' || state.kind === 'unpaired') return null;
+
+  let label = translateMobile(language, 'statusConnecting');
+  let bg = theme.colors.quiet;
+  let fg = theme.colors.text;
+  let actionLabel: string | undefined;
+  let onAction: (() => void) | undefined;
+
+  switch (state.kind) {
+    case 'connecting':
+      label = translateMobile(language, 'statusConnecting');
+      break;
+    case 'reconnecting':
+      label = translateMobile(language, 'statusReconnecting');
+      actionLabel = translateMobile(language, 'retryNow');
+      onAction = props.onRetry;
+      break;
+    case 'host_offline':
+      label =
+        state.reason === 'remote_disabled'
+          ? translateMobile(language, 'statusRemoteDisabled')
+          : state.reason === 'sleeping'
+            ? translateMobile(language, 'statusHostSleeping')
+            : translateMobile(language, 'statusHostOffline');
+      bg = theme.colors.warningBg;
+      fg = theme.colors.warningFg;
+      actionLabel = translateMobile(language, 'retryNow');
+      onAction = props.onRetry;
+      break;
+    case 'network_offline':
+      label = translateMobile(language, 'statusNetworkOffline');
+      bg = theme.colors.warningBg;
+      fg = theme.colors.warningFg;
+      break;
+    case 'protocol_incompatible':
+      if (state.direction === 'upgrade_desktop' && state.requiredVersion) {
+        label = translateMobile(language, 'statusIncompatibleDesktop').replace('{version}', state.requiredVersion);
+      } else if (state.requiredVersion) {
+        label = translateMobile(language, 'statusIncompatibleMobile').replace('{version}', state.requiredVersion);
+      } else {
+        label = translateMobile(language, 'statusIncompatible');
+      }
+      bg = theme.colors.dangerBg;
+      fg = theme.colors.dangerFg;
+      break;
+    case 'revoked':
+      label = translateMobile(language, 'statusRevoked');
+      bg = theme.colors.dangerBg;
+      fg = theme.colors.dangerFg;
+      actionLabel = translateMobile(language, 'repairAction');
+      onAction = props.onRepair;
+      break;
+  }
+
+  return (
+    <View style={[styles.pill, { backgroundColor: bg, borderRadius: theme.radius.pill, paddingHorizontal: theme.space.md, paddingVertical: theme.space.sm }]}>
+      <Text style={[styles.label, { color: fg, fontSize: theme.typography.caption, fontFamily: theme.typography.fontMedium }]} numberOfLines={1}>
+        {label}
+      </Text>
+      {actionLabel && onAction ? (
+        <Pressable onPress={onAction} hitSlop={8}>
+          <Text style={[styles.action, { color: theme.colors.accent, fontSize: theme.typography.caption, fontFamily: theme.typography.fontSemiBold }]}>
+            {actionLabel}
+          </Text>
+        </Pressable>
+      ) : null}
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  pill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
+    alignSelf: 'stretch',
+  },
+  label: {
+    flex: 1,
+  },
+  action: {
+    flexShrink: 0,
+  },
+});

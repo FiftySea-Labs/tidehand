@@ -1,0 +1,222 @@
+/**
+ * Authoritative fallback CSS design tokens for TideHand (Stone Light / Stone Dark).
+ *
+ * This is the ONLY renderer stylesheet allowed to contain raw color literals.
+ * At runtime, `src/renderer/theme/apply.ts` injects `<style id="tidehand-theme-vars">`
+ * synchronously before first paint to override these defaults with the active preset,
+ * accent, font-size, density, contrast, and motion tokens.
+ */
+
+:root {
+  color-scheme: light;
+  --font-sans: 'Geist Variable', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  --font-mono: 'SF Mono', ui-monospace, Menlo, Monaco, 'Cascadia Code', monospace;
+  --text-base: 14px;
+  --text-heading: 18px;
+  --text-code: 13px;
+  --text-chat: 14.5px;
+  --density-scale: 1;
+  --space-row-min: 60px;
+  --space-chat-gap: 18px;
+  --space-page-top: 52px;
+  --workspace-measure: 700px;
+  --motion-scale: 1;
+  --duration-fast: 120ms;
+  --duration-normal: 140ms;
+  --duration-panel: 260ms;
+
+  /* 1. Surface */
+  --surface: #ffffff;
+  --sidebar: #f5f3f0;
+  --inspector: #faf9f7;
+  --raised: #ffffff;
+  --quiet: #f2f0ec;
+  --hover: #eae7e2;
+  --selected: #ebe8e3;
+  --overlay: rgba(24, 20, 18, 0.24);
+  --shadow: rgba(24, 20, 18, 0.06);
+  --shadow-soft: 0 1px 3px rgba(24, 20, 18, 0.05), 0 1px 2px rgba(24, 20, 18, 0.03);
+  --shadow-float: 0 4px 16px rgba(24, 20, 18, 0.07), 0 1px 3px rgba(24, 20, 18, 0.04);
+
+  /* 2. Text */
+  --text: #181818;
+  --text-secondary: #3d3a37;
+  --muted: #6a6a6a;
+  --text-disabled: #8d8882;
+  --on-action: #ffffff;
+  --on-status: #ffffff;
+  --toggle-thumb: #ffffff;
+
+  /* 3. Border & Focus */
+  --line: rgba(24, 24, 24, 0.08);
+  --field-line: #dedad4;
+  --field-line-focus: rgba(24, 24, 24, 0.24);
+  --focus: #c23e28;
+
+  /* 4. Accent & Action */
+  --accent: #c23e28;
+  --accent-outline: #d8553e;
+  --accent-wash: #fdece8;
+  --action: #c94630;
+  --action-hover: #b33b27;
+  --action-shadow: 0 2px 6px rgba(201, 70, 48, 0.22);
+  --brand-arm-accent: #c94630;
+  --brand-arm-ink: var(--text);
+
+  /* 5. Status (host-owned semantic exemptions) */
+  --status-success: #1f7a4c;
+  --status-success-bg: #e7f5ee;
+  --status-success-fg: #165f3a;
+  --status-warning: #a86209;
+  --status-warning-bg: #fbf1e0;
+  --status-warning-fg: #854c06;
+  --status-danger: #c52d28;
+  --status-danger-bg: #fdeceb;
+  --status-danger-fg: #9e211d;
+  --status-info: #1d5fd6;
+  --status-info-bg: #eaf1fe;
+  --status-info-fg: #174aa8;
+
+  /* 6. Code, Syntax & Diff */
+  --code-bg: #f6f4f0;
+  --code-header-bg: #efece6;
+  --code-border: rgba(24, 24, 24, 0.09);
+  --code-text: #1f1d1b;
+  --syntax-keyword: #b53d2a;
+  --syntax-string: #1e6e48;
+  --syntax-number: #96560d;
+  --syntax-comment: #666b73;
+  --syntax-function: #245896;
+  --syntax-type: #6444b8;
+  --syntax-operator: #475569;
+  --syntax-punctuation: #5a6270;
+  --diff-add-bg: #e7f6ed;
+  --diff-add-fg: #165f3a;
+  --diff-del-bg: #fdeceb;
+  --diff-del-fg: #9e211d;
+
+  /* 7. Chart & Bot Avatar Tones */
+  --chart-1: #2563eb;
+  --chart-2: #1f7a4c;
+  --chart-3: #b86b0d;
+  --chart-4: #6e4ec7;
+  --chart-5: #0e7490;
+  --chart-6: #be3c5d;
+  --chart-grid: rgba(24, 24, 24, 0.1);
+  --chart-axis: #6a6a6a;
+  --tone-coral-bg: rgba(201, 70, 48, 0.13);
+  --tone-coral-fg: #b83c27;
+  --tone-coral-swatch: #d8553e;
+  --tone-slate-swatch: #64748b;
+  --tone-sage-bg: rgba(31, 122, 76, 0.13);
+  --tone-sage-fg: #1a6a42;
+  --tone-sage-swatch: #238654;
+  --tone-amber-bg: rgba(184, 107, 13, 0.14);
+  --tone-amber-fg: #925309;
+  --tone-amber-swatch: #c47616;
+  --tone-ink-swatch: #262524;
+
+  /* QR Pairing quiet-zone surface (always high contrast in light & dark mode) */
+  --qr-bg: #ffffff;
+  --qr-fg: #111111;
+
+  /* Geometry */
+  --radius-row: 12px;
+  --radius-panel: 18px;
+  --radius-pill: 32px;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --surface: #151413;
+  --sidebar: #1c1b1a;
+  --inspector: #191817;
+  --raised: #22201f;
+  --quiet: #262422;
+  --hover: #2e2b29;
+  --selected: #2d2a27;
+  --overlay: rgba(0, 0, 0, 0.52);
+  --shadow: rgba(0, 0, 0, 0.32);
+  --shadow-soft: 0 1px 3px rgba(0, 0, 0, 0.28);
+  --shadow-float: 0 6px 20px rgba(0, 0, 0, 0.4);
+  --text: #f4f2ef;
+  --text-secondary: #d8d3cd;
+  --muted: #a69f99;
+  --text-disabled: #7c7670;
+  --on-action: #ffffff;
+  --on-status: #0b120e;
+  --toggle-thumb: #ffffff;
+  --line: rgba(255, 255, 255, 0.08);
+  --field-line: rgba(255, 255, 255, 0.14);
+  --field-line-focus: rgba(255, 255, 255, 0.26);
+  --focus: #ff9e8b;
+  --accent: #ff9480;
+  --accent-outline: #e47f6d;
+  --accent-wash: rgba(228, 127, 109, 0.18);
+  --action: #c94630;
+  --action-hover: #d8523b;
+  --action-shadow: 0 2px 8px rgba(0, 0, 0, 0.36);
+  --brand-arm-accent: #e85c43;
+  --brand-arm-ink: var(--text);
+  --status-success: #5cd095;
+  --status-success-bg: #193426;
+  --status-success-fg: #96e6bc;
+  --status-warning: #f2b458;
+  --status-warning-bg: #362712;
+  --status-warning-fg: #f9cf89;
+  --status-danger: #ff817a;
+  --status-danger-bg: #3a1c1b;
+  --status-danger-fg: #ffb2ad;
+  --status-info: #7eb6ff;
+  --status-info-bg: #192a42;
+  --status-info-fg: #b2d4ff;
+  --code-bg: #1c1a19;
+  --code-header-bg: #23201e;
+  --code-border: rgba(255, 255, 255, 0.1);
+  --code-text: #efece8;
+  --syntax-keyword: #ff9480;
+  --syntax-string: #83dcb0;
+  --syntax-number: #f2be6b;
+  --syntax-comment: #959ba6;
+  --syntax-function: #85b8f5;
+  --syntax-type: #c2a8ff;
+  --syntax-operator: #b4becd;
+  --syntax-punctuation: #9aa4b4;
+  --diff-add-bg: #173224;
+  --diff-add-fg: #96e6bc;
+  --diff-del-bg: #3a1c1b;
+  --diff-del-fg: #ffb2ad;
+  --chart-1: #6ba8ff;
+  --chart-2: #66d49c;
+  --chart-3: #f2b458;
+  --chart-4: #b89eff;
+  --chart-5: #56c6db;
+  --chart-6: #f486a5;
+  --chart-grid: rgba(255, 255, 255, 0.1);
+  --chart-axis: #a69f99;
+  --tone-coral-bg: rgba(228, 127, 109, 0.18);
+  --tone-coral-fg: #ff9a87;
+  --tone-coral-swatch: #e8664e;
+  --tone-slate-swatch: #94a3b8;
+  --tone-sage-bg: rgba(111, 214, 160, 0.16);
+  --tone-sage-fg: #8adab2;
+  --tone-sage-swatch: #38a86c;
+  --tone-amber-bg: rgba(242, 180, 88, 0.16);
+  --tone-amber-fg: #f3c375;
+  --tone-amber-swatch: #e09f3e;
+  --tone-ink-swatch: #d4d4dc;
+}
+
+:root[data-contrast="high"] :focus-visible {
+  outline-width: 2.5px;
+  outline-offset: 2px;
+}
+
+:root[data-motion="reduce"] *,
+:root[data-motion="reduce"] *::before,
+:root[data-motion="reduce"] *::after {
+  transition-duration: 0ms !important;
+  animation-duration: 0.001ms !important;
+  animation-iteration-count: 1 !important;
+  scroll-behavior: auto !important;
+}

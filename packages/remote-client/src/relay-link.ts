@@ -1,0 +1,472 @@
+import {
+  RELAY_CLOSE_DEVICE_REMOVED,
+  RELAY_PING_FRAME,
+  RemoteProtocolError,
+  validateRelayBaseUrl,
+  type RelayEnvelope,
+  type RemoteLane,
+  type TransportLink,
+} from '@tidehand/remote-protocol';
+import type { WebSocketFactory, WebSocketLike } from './types';
+
+const DEFAULT_RELAY_HEARTBEAT_MS = 15_000;
+const DEFAULT_PONG_MISS_LIMIT = 2;
+const DEFAULT_CONNECT_TIMEOUT_MS = 8_000;
+const DEFAULT_HOST_OFFLINE_GRACE_MS = 5_000;
+const RELAY_CLOSE_HEARTBEAT_TIMEOUT = 4000;
+
+export interface RelayTransportLink extends TransportLink {
+  readonly hostOnline: boolean;
+  probeAlive(timeoutMs?: number): Promise<boolean>;
+}
+
+/**
+ * Hibernation-friendly standby handle kept open when a relay reports
+ * `hostOnline: false`. Static `RELAY_PING_FRAME` keepalives are answered by
+ * Cloudflare's edge with zero Durable Object wakeups until the host reconnects
+ * and broadcasts `presence { online: true }`.
+ */
+export interface RelayStandbyHandle {
+  onHostOnline(fn: () => void): () => void;
+  onClose(fn: (code: number, reason: string) => void): () => void;
+  close(code?: number, reason?: string): void;
+}
+
+export interface CreateRelayTransportLinkOptions {
+  relayUrl: string;
+  relayToken: string;
+  hostId: string;
+  connectTimeoutMs?: number;
+  /** Interval for static `RELAY_PING_FRAME` keepalives (default 20s). */
+  heartbeatIntervalMs?: number;
+  /** Consecutive heartbeat intervals without any inbound frame before tearing down a zombie socket (default 2). */
+  pongMissLimit?: number;
+  /**
+   * Grace window to keep an active relay socket open across transient
+   * `host_offline` blips (e.g. proxy/NAT 300s drops where the host reconnects
+   * in ~1s). Explicit sleep/disable reasons still close immediately. Default 5s.
+   */
+  hostOfflineGraceMs?: number;
+  signal?: AbortSignal;
+  createSocket?: WebSocketFactory;
+  onRetryAfter?: (delayMs: number) => void;
+  /**
+   * Invoked when the host returns (`presence { online: true }`) within the
+   * transient `host_offline` grace window so upper layers can verify session liveness.
+   */
+  onHostRecovered?: () => void;
+  /**
+   * When supplied and the relay reports `hostOnline: false`, keeps the
+   * authenticated WebSocket open in zero-wakeup standby instead of closing and
+   * polling every 30s, passing a standby handle before rejecting `HOST_OFFLINE`
+   * with `{ standbyActive: true }`.
+   */
+  onHostOfflineStandby?: (standby: RelayStandbyHandle) => void;
+}
+
+function isImmediateHostOfflineReason(reason: string): boolean {
+  return reason === 'host_sleeping' || reason === 'REMOTE_DISABLED' || reason === 'host_closed';
+}
+
+/**
+ * Converts an HTTP(S)/WS(S) relay base URL into a `/v1/ws?token=...&hostId=...`
+ * endpoint compatible with both Node `ws` and React Native WebSocket.
+ */
+export function buildRelayWsUrl(relayUrl: string, relayToken: string, hostId?: string): string {
+  const normalizedBase = validateRelayBaseUrl(relayUrl);
+  const parsed = new URL(normalizedBase);
+  if (parsed.protocol === 'https:') parsed.protocol = 'wss:';
+  else if (parsed.protocol === 'http:') parsed.protocol = 'ws:';
+  parsed.pathname = '/v1/ws';
+  parsed.search = '';
+  parsed.searchParams.set('token', relayToken);
+  if (hostId) {
+    parsed.searchParams.set('hostId', hostId);
+  }
+  return parsed.toString();
+}
+
+function readSocketText(data: unknown): string {
+  if (typeof data === 'string') return data;
+  if (typeof Buffer !== 'undefined' && Buffer.isBuffer(data)) return data.toString('utf8');
+  if (data instanceof ArrayBuffer) return new TextDecoder().decode(new Uint8Array(data));
+  if (ArrayBuffer.isView(data)) {
+    return new TextDecoder().decode(new Uint8Array(data.buffer, data.byteOffset, data.byteLength));
+  }
+  return '';
+}
+
+/**
+ * Client TransportLink over the zero-knowledge WebSocket Relay (M02 / M19).
+ */
+export async function createRelayTransportLink(
+  options: CreateRelayTransportLinkOptions,
+): Promise<RelayTransportLink> {
+  if (!options.relayToken) {
+    throw new RemoteProtocolError('DEVICE_REVOKED', { reason: 'missing_relay_token' });
+  }
+  if (options.signal?.aborted) {
+    throw new RemoteProtocolError('TRANSPORT_ABORTED');
+  }
+
+  const heartbeatIntervalMs = options.heartbeatIntervalMs ?? DEFAULT_RELAY_HEARTBEAT_MS;
+  const pongMissLimit = options.pongMissLimit ?? DEFAULT_PONG_MISS_LIMIT;
+  const hostOfflineGraceMs = options.hostOfflineGraceMs ?? DEFAULT_HOST_OFFLINE_GRACE_MS;
+
+  const wsUrl = buildRelayWsUrl(options.relayUrl, options.relayToken, options.hostId);
+  const factory: WebSocketFactory =
+    options.createSocket ?? ((url) => new WebSocket(url) as unknown as WebSocketLike);
+  const ws = factory(wsUrl);
+
+  const openListeners = new Set<() => void>();
+  const frameListeners = new Set<(data: string) => void>();
+  const drainListeners = new Set<() => void>();
+  const closeListeners = new Set<(code: number, reason: string) => void>();
+  const standbyHostOnlineListeners = new Set<() => void>();
+  const standbyCloseListeners = new Set<(code: number, reason: string) => void>();
+  const pendingPongs = new Map<string, () => void>();
+  const pendingProbeWaiters = new Set<() => void>();
+
+  let hostOnline = true;
+  let closed = false;
+  let standbyMode = false;
+  let missedHeartbeats = 0;
+  let heartbeatTimer: ReturnType<typeof setInterval> | undefined;
+  let hostOfflineGraceTimer: ReturnType<typeof setTimeout> | undefined;
+
+  function clearHeartbeat(): void {
+    if (heartbeatTimer) {
+      clearInterval(heartbeatTimer);
+      heartbeatTimer = undefined;
+    }
+  }
+
+  function clearHostOfflineGrace(): void {
+    if (hostOfflineGraceTimer) {
+      clearTimeout(hostOfflineGraceTimer);
+      hostOfflineGraceTimer = undefined;
+    }
+  }
+
+  function closeStandbyQuietly(code = 1000, reason = 'standby_closed'): void {
+    if (closed) return;
+    closed = true;
+    standbyMode = false;
+    clearHeartbeat();
+    clearHostOfflineGrace();
+    standbyHostOnlineListeners.clear();
+    standbyCloseListeners.clear();
+    if (ws.readyState === 0 || ws.readyState === 1) {
+      ws.close(code, reason);
+    }
+  }
+
+  function emitClose(code: number, reason: string): void {
+    if (closed) return;
+    closed = true;
+    clearHeartbeat();
+    clearHostOfflineGrace();
+    pendingPongs.clear();
+    pendingProbeWaiters.clear();
+    if (standbyMode) {
+      standbyMode = false;
+      const listeners = [...standbyCloseListeners];
+      standbyHostOnlineListeners.clear();
+      standbyCloseListeners.clear();
+      for (const fn of listeners) fn(code, reason);
+      return;
+    }
+    for (const fn of closeListeners) fn(code, reason);
+  }
+
+  function sendEnvelope(env: RelayEnvelope): void {
+    if (closed || ws.readyState !== 1) throw new Error('WS_NOT_OPEN');
+    ws.send(JSON.stringify(env));
+    if (ws.bufferedAmount === 0) {
+      for (const fn of drainListeners) fn();
+    }
+  }
+
+  await new Promise<void>((resolve, reject) => {
+    let settled = false;
+    const timeoutMs = options.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      cleanupAbort();
+      ws.close(1000, 'connect_timeout');
+      reject(new RemoteProtocolError('RELAY_CONNECT_TIMEOUT'));
+    }, timeoutMs);
+    timer.unref?.();
+
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      ws.close(1000, 'aborted');
+      reject(new RemoteProtocolError('TRANSPORT_ABORTED'));
+    };
+
+    const cleanupAbort = () => {
+      options.signal?.removeEventListener('abort', onAbort);
+    };
+    options.signal?.addEventListener('abort', onAbort, { once: true });
+
+    ws.onopen = () => {
+      missedHeartbeats = 0;
+      if (heartbeatIntervalMs > 0) {
+        heartbeatTimer = setInterval(() => {
+          if (closed || ws.readyState !== 1) return;
+          if (pongMissLimit > 0 && missedHeartbeats >= pongMissLimit) {
+            ws.close(RELAY_CLOSE_HEARTBEAT_TIMEOUT, 'heartbeat_timeout');
+            emitClose(RELAY_CLOSE_HEARTBEAT_TIMEOUT, 'heartbeat_timeout');
+            return;
+          }
+          missedHeartbeats++;
+          try {
+            ws.send(RELAY_PING_FRAME);
+          } catch {
+            // Close handler drives recovery.
+          }
+        }, heartbeatIntervalMs);
+        heartbeatTimer.unref?.();
+      }
+    };
+
+    ws.onerror = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      cleanupAbort();
+      reject(new RemoteProtocolError('RELAY_CONNECT_ERROR'));
+    };
+
+    ws.onclose = (ev) => {
+      const code = typeof ev?.code === 'number' ? ev.code : 1006;
+      const reason = typeof ev?.reason === 'string' ? ev.reason : '';
+      if (!settled) {
+        settled = true;
+        clearTimeout(timer);
+        cleanupAbort();
+        if (code === RELAY_CLOSE_DEVICE_REMOVED || reason === 'DEVICE_REVOKED') {
+          reject(new RemoteProtocolError('DEVICE_REVOKED', { code, reason }));
+        } else {
+          reject(new RemoteProtocolError('RELAY_CLOSED', { code, reason }));
+        }
+        return;
+      }
+      emitClose(code, reason);
+    };
+
+    ws.onmessage = (ev) => {
+      const text = readSocketText(ev?.data);
+      if (!text) return;
+      // Any inbound frame proves the WebSocket transport path is alive.
+      missedHeartbeats = 0;
+      let env: RelayEnvelope;
+      try {
+        env = JSON.parse(text) as RelayEnvelope;
+      } catch {
+        return;
+      }
+
+      if (env.kind === 'registered') {
+        hostOnline = env.payload?.hostOnline !== false;
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          cleanupAbort();
+          if (!hostOnline) {
+            if (options.onHostOfflineStandby) {
+              // Keep the authenticated socket open in zero-wakeup standby so static
+              // pings are answered by Cloudflare's edge without waking the DO until
+              // the host reconnects and broadcasts `presence { online: true }`.
+              standbyMode = true;
+              const standbyHandle: RelayStandbyHandle = {
+                onHostOnline(fn) {
+                  standbyHostOnlineListeners.add(fn);
+                  return () => standbyHostOnlineListeners.delete(fn);
+                },
+                onClose(fn) {
+                  standbyCloseListeners.add(fn);
+                  return () => standbyCloseListeners.delete(fn);
+                },
+                close(code = 1000, reason = 'standby_closed') {
+                  closeStandbyQuietly(code, reason);
+                },
+              };
+              options.onHostOfflineStandby(standbyHandle);
+              reject(new RemoteProtocolError('HOST_OFFLINE', { standbyActive: true }));
+              return;
+            }
+            ws.close(1001, 'host_offline');
+            reject(new RemoteProtocolError('HOST_OFFLINE'));
+            return;
+          }
+          for (const fn of openListeners) fn();
+          resolve();
+        }
+        return;
+      }
+
+      if (env.kind === 'pong') {
+        if (typeof env.msgId === 'string') {
+          const cb = pendingPongs.get(env.msgId);
+          if (cb) {
+            pendingPongs.delete(env.msgId);
+            cb();
+          }
+        }
+        if (pendingProbeWaiters.size > 0) {
+          const waiters = [...pendingProbeWaiters];
+          pendingProbeWaiters.clear();
+          for (const done of waiters) done();
+        }
+        return;
+      }
+
+      if (env.kind === 'presence' && env.payload?.peerId === options.hostId) {
+        const nextOnline = env.payload.online === true;
+        if (standbyMode) {
+          hostOnline = nextOnline;
+          if (hostOnline) {
+            const listeners = [...standbyHostOnlineListeners];
+            closeStandbyQuietly(1000, 'host_online');
+            for (const fn of listeners) fn();
+          }
+          return;
+        }
+        if (nextOnline) {
+          const wasInGrace = Boolean(hostOfflineGraceTimer);
+          clearHostOfflineGrace();
+          hostOnline = true;
+          if (wasInGrace) {
+            options.onHostRecovered?.();
+          }
+          return;
+        }
+        hostOnline = false;
+        const reason =
+          typeof env.payload.reason === 'string' && env.payload.reason
+            ? env.payload.reason
+            : 'host_offline';
+        if (hostOfflineGraceMs <= 0 || isImmediateHostOfflineReason(reason)) {
+          ws.close(1001, reason);
+          emitClose(1001, reason);
+          return;
+        }
+        if (!hostOfflineGraceTimer) {
+          hostOfflineGraceTimer = setTimeout(() => {
+            hostOfflineGraceTimer = undefined;
+            if (!closed && !hostOnline) {
+              ws.close(1001, reason);
+              emitClose(1001, reason);
+            }
+          }, hostOfflineGraceMs);
+          hostOfflineGraceTimer.unref?.();
+        }
+        return;
+      }
+
+      if (standbyMode) {
+        return;
+      }
+
+      if (env.kind === 'error') {
+        const code = typeof env.payload?.code === 'string' ? env.payload.code : '';
+        if (code === 'PEER_OFFLINE') {
+          hostOnline = false;
+          // Reuse the same transient host-offline grace window as `presence { online: false }`
+          // so a brief host relay reconnect does not unnecessarily tear down the client link.
+          if (hostOfflineGraceMs > 0) {
+            if (!hostOfflineGraceTimer) {
+              hostOfflineGraceTimer = setTimeout(() => {
+                hostOfflineGraceTimer = undefined;
+                if (!closed && !hostOnline) {
+                  ws.close(1001, 'host_offline');
+                  emitClose(1001, 'host_offline');
+                }
+              }, hostOfflineGraceMs);
+              hostOfflineGraceTimer.unref?.();
+            }
+            return;
+          }
+          ws.close(1001, 'host_offline');
+          emitClose(1001, 'host_offline');
+        } else if (code === 'RATE_LIMITED' && typeof env.payload?.retryAfterMs === 'number') {
+          options.onRetryAfter?.(env.payload.retryAfterMs);
+        }
+        return;
+      }
+
+      if (env.kind === 'forward' && typeof env.ciphertext === 'string') {
+        for (const fn of frameListeners) fn(env.ciphertext);
+      }
+    };
+  });
+
+  return {
+    mode: 'relay',
+    get hostOnline() {
+      return hostOnline;
+    },
+    send(lane: RemoteLane, data: string) {
+      sendEnvelope({
+        v: 1,
+        kind: 'forward',
+        to: options.hostId,
+        lane,
+        ciphertext: data,
+      });
+    },
+    bufferedAmount() {
+      return ws.bufferedAmount;
+    },
+    async probeAlive(timeoutMs = 2_000): Promise<boolean> {
+      if (closed || ws.readyState !== 1) return false;
+      return new Promise<boolean>((resolve) => {
+        const done = () => {
+          clearTimeout(timer);
+          pendingProbeWaiters.delete(done);
+          resolve(true);
+        };
+        const timer = setTimeout(() => {
+          pendingProbeWaiters.delete(done);
+          resolve(false);
+        }, timeoutMs);
+        timer.unref?.();
+        pendingProbeWaiters.add(done);
+        try {
+          ws.send(RELAY_PING_FRAME);
+        } catch {
+          clearTimeout(timer);
+          pendingProbeWaiters.delete(done);
+          resolve(false);
+        }
+      });
+    },
+    close(code = 1000, reason = '') {
+      clearHostOfflineGrace();
+      if (ws.readyState === 0 || ws.readyState === 1) {
+        ws.close(code, reason);
+      }
+      emitClose(code, reason);
+    },
+    onOpen(fn) {
+      openListeners.add(fn);
+      return () => openListeners.delete(fn);
+    },
+    onFrame(fn) {
+      frameListeners.add(fn);
+      return () => frameListeners.delete(fn);
+    },
+    onDrain(fn) {
+      drainListeners.add(fn);
+      return () => drainListeners.delete(fn);
+    },
+    onClose(fn) {
+      closeListeners.add(fn);
+      return () => closeListeners.delete(fn);
+    },
+  };
+}

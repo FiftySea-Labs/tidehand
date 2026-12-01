@@ -1,0 +1,419 @@
+import { HostError, type Data } from '../../shared/host';
+
+export const MAX_MCP_HTTP_RESPONSE_BYTES = 4 * 1024 * 1024;
+const MAX_REDIRECTS = 3;
+const DEFAULT_HTTP_REQUEST_TIMEOUT_MS = 30_000;
+
+export function isLoopbackHostname(hostname: string): boolean {
+  const normalized = hostname.toLowerCase();
+  return normalized === '127.0.0.1' || normalized === 'localhost' || normalized === '[::1]' || normalized === '::1';
+}
+
+function isBlockedPrivateIp(hostname: string): boolean {
+  const host = hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  if (isLoopbackHostname(host)) return false;
+  if (/^10\.\d+\.\d+\.\d+$/.test(host)) return true;
+  if (/^192\.168\.\d+\.\d+$/.test(host)) return true;
+  if (/^169\.254\.\d+\.\d+$/.test(host)) return true;
+  if (/^0\.\d+\.\d+\.\d+$/.test(host)) return true;
+  const match172 = /^172\.(\d+)\.\d+\.\d+$/.exec(host);
+  if (match172) {
+    const second = Number(match172[1]);
+    if (second >= 16 && second <= 31) return true;
+  }
+  if (host.startsWith('fe80:') || host.startsWith('fc') || host.startsWith('fd')) return true;
+  return false;
+}
+
+/**
+ * Validates and normalizes an HTTP MCP endpoint URL. Strips any local multi-account
+ * fragment (e.g. `#account-2`) from the upstream request URL while preserving a
+ * stable `accountKey` for per-account credential isolation.
+ */
+export function normalizeRemoteMcpUrl(rawUrl: string): { upstreamUrl: string; accountKey: string } {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl.trim());
+  } catch {
+    throw new HostError('MCP_URL_INVALID');
+  }
+  if (parsed.username || parsed.password) throw new HostError('MCP_URL_INVALID');
+  const loopback = isLoopbackHostname(parsed.hostname);
+  if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && loopback)) {
+    throw new HostError('MCP_URL_INVALID');
+  }
+  if (isBlockedPrivateIp(parsed.hostname)) {
+    throw new HostError('MCP_URL_INVALID');
+  }
+  const accountKey = parsed.href;
+  parsed.hash = '';
+  return { upstreamUrl: parsed.href, accountKey };
+}
+
+/**
+ * Returns a log-safe representation of a remote URL (origin + pathname only,
+ * stripping credentials, query strings, and fragments).
+ */
+export function sanitizeUrlForLog(rawUrl: string | undefined): string | undefined {
+  if (!rawUrl) return undefined;
+  try {
+    const parsed = new URL(rawUrl);
+    return `${parsed.origin}${parsed.pathname}`;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Reads a bounded UTF-8 response body to prevent memory exhaustion from
+ * misbehaving remote endpoints.
+ */
+export async function readBoundedText(response: Response, limit = MAX_MCP_HTTP_RESPONSE_BYTES): Promise<string> {
+  const reader = response.body?.getReader();
+  if (!reader) return '';
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > limit) throw new HostError('MCP_FRAME_TOO_LARGE');
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return new TextDecoder('utf-8', { fatal: false }).decode(Buffer.concat(chunks, total));
+}
+
+/**
+ * Follows at most 3 same-origin 307/308 redirects so credentials never leak
+ * across origins on redirect.
+ */
+export async function fetchSameOriginSafe(
+  url: string,
+  init: RequestInit,
+  fetchImpl: typeof fetch = fetch,
+): Promise<Response> {
+  const initialOrigin = new URL(url).origin;
+  let current = url;
+  for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+    const response = await fetchImpl(current, { ...init, redirect: 'manual' });
+    if (response.status === 307 || response.status === 308) {
+      const location = response.headers.get('location');
+      if (!location) return response;
+      const next = new URL(location, current);
+      if (next.origin !== initialOrigin) {
+        throw new HostError('MCP_CONNECTION_FAILED', { reason: 'cross_origin_redirect' });
+      }
+      current = next.href;
+      continue;
+    }
+    return response;
+  }
+  throw new HostError('MCP_CONNECTION_FAILED', { reason: 'redirect_limit' });
+}
+
+function parseSseEventBlock(block: string): Data[] {
+  const dataLines: string[] = [];
+  for (const line of block.split(/\r?\n/)) {
+    if (line.startsWith('data:')) {
+      dataLines.push(line.slice(5).trimStart());
+    }
+  }
+  if (!dataLines.length) return [];
+  const payload = dataLines.join('\n').trim();
+  if (!payload || payload === '[DONE]') return [];
+  try {
+    const parsed: unknown = JSON.parse(payload);
+    if (Array.isArray(parsed)) {
+      return parsed.filter((item): item is Data => Boolean(item) && typeof item === 'object' && !Array.isArray(item));
+    }
+    if (parsed && typeof parsed === 'object') {
+      return [parsed as Data];
+    }
+  } catch {
+    // Ignore non-JSON SSE comments or keep-alive payloads.
+  }
+  return [];
+}
+
+function extractSseJsonRpcFrames(body: string): Data[] {
+  const frames: Data[] = [];
+  for (const event of body.split(/\r?\n\r?\n/)) {
+    frames.push(...parseSseEventBlock(event));
+  }
+  return frames;
+}
+
+function frameMatchesId(frame: Data, id: number): boolean {
+  if (frame.id === id) return true;
+  if (typeof frame.id === 'string' && frame.id === String(id)) return true;
+  return false;
+}
+
+function sanitizeRpcMessage(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const cleaned = raw.replace(/\s+/g, ' ').trim();
+  if (!cleaned) return undefined;
+  return cleaned.slice(0, 240);
+}
+
+/**
+ * Incrementally parses a `text/event-stream` response until the JSON-RPC
+ * response matching `id` arrives (or EOF), preventing hangs when remote MCP
+ * servers keep the SSE stream open after emitting the response frame.
+ */
+async function readSseResponseUntilId(
+  response: Response,
+  id: number,
+  onNotification: (frame: Data) => void,
+  limit = MAX_MCP_HTTP_RESPONSE_BYTES,
+): Promise<Data | undefined> {
+  const reader = response.body?.getReader();
+  if (!reader) return undefined;
+  const decoder = new TextDecoder('utf-8', { fatal: false });
+  let buffer = '';
+  let totalBytes = 0;
+  let matched: Data | undefined;
+
+  const drainEvents = (flushAll: boolean) => {
+    for (;;) {
+      const match = /\r?\n\r?\n/.exec(buffer);
+      if (!match) break;
+      const block = buffer.slice(0, match.index);
+      buffer = buffer.slice(match.index + match[0].length);
+      for (const frame of parseSseEventBlock(block)) {
+        if (typeof frame.method === 'string') onNotification(frame);
+        if (frameMatchesId(frame, id)) matched = frame;
+      }
+      if (matched) return;
+    }
+    if (flushAll && buffer.trim()) {
+      for (const frame of parseSseEventBlock(buffer)) {
+        if (typeof frame.method === 'string') onNotification(frame);
+        if (frameMatchesId(frame, id)) matched = frame;
+      }
+      buffer = '';
+    }
+  };
+
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) {
+        buffer += decoder.decode();
+        drainEvents(true);
+        break;
+      }
+      totalBytes += value.byteLength;
+      if (totalBytes > limit) throw new HostError('MCP_FRAME_TOO_LARGE');
+      buffer += decoder.decode(value, { stream: true });
+      drainEvents(false);
+      if (matched) {
+        await reader.cancel().catch(() => {});
+        break;
+      }
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return matched;
+}
+
+export interface McpTransport {
+  directoryVersion: number;
+  setProtocolVersion?(version: string): void;
+  notify(method: string, params?: Data): void | Promise<void>;
+  request(method: string, params?: Data, timeout?: number): Promise<Data>;
+  stop(reason?: string): void;
+}
+
+/**
+ * Streamable HTTP MCP transport (spec 2025-03-26 / 2025-06-18 / 2025-11-25)
+ * supporting both direct JSON responses and incremental text/event-stream responses.
+ */
+export class HttpMcpConnection implements McpTransport {
+  directoryVersion = 0;
+  private nextId = 1;
+  private sessionId?: string;
+  private protocolVersion?: string;
+  private readonly controller = new AbortController();
+  private readonly externalSignal?: AbortSignal;
+
+  constructor(
+    private readonly url: string,
+    private readonly headers: Record<string, string>,
+    signal?: AbortSignal,
+    private readonly fetchImpl: typeof fetch = fetch,
+  ) {
+    if (signal?.aborted) throw new HostError('RUN_CANCELLED');
+    this.externalSignal = signal;
+    signal?.addEventListener('abort', this.abort, { once: true });
+  }
+
+  private abort = () => {
+    this.stop('RUN_CANCELLED');
+  };
+
+  setProtocolVersion(version: string): void {
+    this.protocolVersion = version;
+  }
+
+  private buildHeaders(): Record<string, string> {
+    return {
+      'content-type': 'application/json',
+      accept: 'application/json, text/event-stream',
+      'user-agent': 'TideHand/0.1',
+      ...this.headers,
+      ...(this.sessionId ? { 'mcp-session-id': this.sessionId } : {}),
+      ...(this.protocolVersion ? { 'mcp-protocol-version': this.protocolVersion } : {}),
+    };
+  }
+
+  private handleNotification(frame: Data): void {
+    if (frame.method === 'notifications/tools/list_changed') {
+      this.directoryVersion++;
+    }
+  }
+
+  async notify(method: string, params?: Data): Promise<void> {
+    if (this.controller.signal.aborted) return;
+    try {
+      const response = await fetchSameOriginSafe(
+        this.url,
+        {
+          method: 'POST',
+          headers: this.buildHeaders(),
+          body: JSON.stringify({ jsonrpc: '2.0', method, ...(params !== undefined ? { params } : {}) }),
+          signal: this.controller.signal,
+        },
+        this.fetchImpl,
+      );
+      await response.body?.cancel().catch(() => {});
+    } catch {
+      // Notifications are best-effort over HTTP.
+    }
+  }
+
+  async request(method: string, params?: Data, timeout = DEFAULT_HTTP_REQUEST_TIMEOUT_MS): Promise<Data> {
+    if (this.controller.signal.aborted) throw new HostError('RUN_CANCELLED');
+    const id = this.nextId++;
+    const timeoutController = new AbortController();
+    const onParentAbort = () => timeoutController.abort();
+    this.controller.signal.addEventListener('abort', onParentAbort, { once: true });
+    const timer = setTimeout(() => timeoutController.abort(), timeout);
+    try {
+      const response = await fetchSameOriginSafe(
+        this.url,
+        {
+          method: 'POST',
+          headers: this.buildHeaders(),
+          body: JSON.stringify({ jsonrpc: '2.0', id, method, ...(params !== undefined ? { params } : {}) }),
+          signal: timeoutController.signal,
+        },
+        this.fetchImpl,
+      );
+      const nextSession = response.headers.get('mcp-session-id');
+      if (nextSession) this.sessionId = nextSession;
+      if (response.status === 401) {
+        const wwwAuthenticate = response.headers.get('www-authenticate') ?? undefined;
+        await response.body?.cancel().catch(() => {});
+        throw new HostError('MCP_AUTH_REQUIRED', wwwAuthenticate ? { wwwAuthenticate } : undefined);
+      }
+      if (response.status === 403) {
+        await response.body?.cancel().catch(() => {});
+        throw new HostError('MCP_AUTH_FAILED', { status: 403 });
+      }
+      if (!response.ok) {
+        await response.body?.cancel().catch(() => {});
+        throw new HostError(
+          method === 'tools/call' ? 'MCP_RESULT_UNKNOWN' : 'MCP_CONNECTION_FAILED',
+          method === 'tools/call' ? { needsVerification: true, status: response.status, method } : { status: response.status, method },
+        );
+      }
+      const contentType = (response.headers.get('content-type') ?? '').toLowerCase();
+      let matched: Data | undefined;
+      if (contentType.includes('text/event-stream')) {
+        matched = await readSseResponseUntilId(response, id, (frame) => this.handleNotification(frame));
+      } else {
+        const bodyText = await readBoundedText(response);
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(bodyText);
+        } catch {
+          // Some remote servers emit SSE events without a text/event-stream header.
+          if (/(?:^|\n)data:/m.test(bodyText)) {
+            const frames = extractSseJsonRpcFrames(bodyText);
+            for (const frame of frames) {
+              if (typeof frame.method === 'string') this.handleNotification(frame);
+              if (frameMatchesId(frame, id)) matched = frame;
+            }
+          } else {
+            throw new HostError(
+              method === 'tools/call' ? 'MCP_RESULT_UNKNOWN' : 'MCP_INVALID_FRAME',
+              method === 'tools/call' ? { needsVerification: true, method } : { method, contentType: contentType.slice(0, 80) },
+            );
+          }
+        }
+        if (parsed !== undefined) {
+          if (Array.isArray(parsed)) {
+            matched = parsed.find((item) => item && typeof item === 'object' && frameMatchesId(item as Data, id)) as Data | undefined;
+          } else if (parsed && typeof parsed === 'object') {
+            matched = parsed as Data;
+          }
+        }
+      }
+      if (!matched || matched.jsonrpc !== '2.0') {
+        throw new HostError(
+          method === 'tools/call' ? 'MCP_RESULT_UNKNOWN' : 'MCP_INVALID_FRAME',
+          method === 'tools/call' ? { needsVerification: true, method } : { method, reason: 'missing_jsonrpc_frame' },
+        );
+      }
+      if (matched.error) {
+        const errObj = typeof matched.error === 'object' && matched.error ? matched.error as Data : undefined;
+        const rpcCode = typeof errObj?.code === 'number' ? errObj.code : undefined;
+        const rpcMessage = sanitizeRpcMessage(errObj?.message);
+        if (rpcCode === -32001) {
+          throw new HostError(rpcMessage === 'MCP_AUTH_EXPIRED' ? 'MCP_AUTH_EXPIRED' : 'MCP_AUTH_REQUIRED');
+        }
+        throw new HostError(
+          method === 'tools/call' ? 'MCP_RESULT_UNKNOWN' : 'MCP_PROTOCOL_ERROR',
+          method === 'tools/call'
+            ? { needsVerification: true, method, ...(rpcCode !== undefined ? { rpcCode } : {}) }
+            : { method, ...(rpcCode !== undefined ? { rpcCode } : {}), ...(rpcMessage ? { rpcMessage } : {}) },
+        );
+      }
+      if (!matched.result || typeof matched.result !== 'object' || Array.isArray(matched.result)) {
+        throw new HostError(
+          method === 'tools/call' ? 'MCP_RESULT_UNKNOWN' : 'MCP_INVALID_FRAME',
+          method === 'tools/call' ? { needsVerification: true, method } : { method, reason: 'missing_result_object' },
+        );
+      }
+      return matched.result as Data;
+    } catch (error) {
+      if (error instanceof HostError) throw error;
+      if (this.controller.signal.aborted) throw new HostError('RUN_CANCELLED');
+      if (timeoutController.signal.aborted) {
+        throw new HostError(
+          method === 'tools/call' ? 'MCP_RESULT_UNKNOWN' : 'MCP_TIMEOUT',
+          method === 'tools/call' ? { needsVerification: true, method } : { method },
+        );
+      }
+      throw new HostError(
+        method === 'tools/call' ? 'MCP_RESULT_UNKNOWN' : 'MCP_CONNECTION_FAILED',
+        method === 'tools/call' ? { needsVerification: true, method } : { method },
+      );
+    } finally {
+      clearTimeout(timer);
+      this.controller.signal.removeEventListener('abort', onParentAbort);
+    }
+  }
+
+  stop(_reason?: string): void {
+    if (this.controller.signal.aborted) return;
+    this.controller.abort();
+    this.externalSignal?.removeEventListener('abort', this.abort);
+  }
+}

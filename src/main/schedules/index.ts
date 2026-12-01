@@ -1,0 +1,228 @@
+import { randomUUID } from 'node:crypto';
+import { HostError, type Data, type Domains, type Handlers, type Item, type ModelSelection, type ObjectRef, type Run, type RunRequest, type Store } from '../../shared/host';
+import { terminal, type Runtime } from '../runtime/runs';
+import { nextPoint, readTiming, type TimePoint, type Timing } from './calendar';
+
+type Rule = Item & Timing & {
+  version: number; owner: ObjectRef; name: string; mode: 'bot' | 'flow'; targetId: string; sessionId?: string;
+  instruction?: string; historyScope?: 'recent' | 'none'; input?: Data; enabled: boolean; deleted?: boolean;
+  catchUp?: boolean; modelOverride?: ModelSelection; nextAt?: number; point?: TimePoint;
+};
+
+type Occurrence = Item & {
+  scheduleId: string; scheduleVersion: number; scheduledForUtc?: number; nominalLocal: string;
+  status: 'claimed' | 'skipped' | 'missed' | 'blocked'; actualStartedAt?: number; reason?: string; runId?: string;
+};
+
+const tolerance = 90_000;
+const oneDay = 86_400_000;
+const object = (value: unknown): Data | undefined => value && typeof value === 'object' && !Array.isArray(value) ? value as Data : undefined;
+
+function identifier(value: unknown) {
+  if (typeof value !== 'string' || !value || value.length > 180) throw new HostError('INVALID_INPUT');
+  return value;
+}
+
+export function createScheduler(store: Store, runtime: Runtime, domains: Domains, now = Date.now) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let enabled = false;
+  function requireObject(ref: ObjectRef) {
+    const resource = store.get(ref.kind === 'bot' ? 'bots' : 'flows', ref.id);
+    if (!resource || resource.archived === true) throw new HostError('SCHEDULE_TARGET_UNAVAILABLE');
+    return resource;
+  }
+  function requireSession(botId: string, id: string) {
+    const session = store.get('bot_sessions', id);
+    if (!session || session.botId !== botId || session.archived === true || session.deleted === true) {
+      throw new HostError('SCHEDULE_SESSION_UNAVAILABLE');
+    }
+  }
+  function current(input: Data): Rule {
+    const rule = store.get<Rule>('schedules', identifier(input.id));
+    if (!rule || rule.deleted) throw new HostError('NOT_FOUND');
+    if (input.expectedVersion !== rule.version) throw new HostError('VERSION_CONFLICT');
+    return rule;
+  }
+  function savePoint(rule: Rule, point: TimePoint | undefined) {
+    return store.put<Rule>('schedules', { ...rule, point, nextAt: point?.at });
+  }
+  function draft(input: Data, id: string, version: number): Rule {
+    const timing = readTiming(input);
+    const owner = object(input.owner);
+    if (owner?.kind !== 'bot' && owner?.kind !== 'flow') throw new HostError('INVALID_INPUT');
+    const ownerRef: ObjectRef = { kind: owner.kind, id: identifier(owner.id) };
+    requireObject(ownerRef);
+    if (input.mode !== 'bot' && input.mode !== 'flow') throw new HostError('INVALID_INPUT');
+    const targetId = identifier(input.targetId);
+    if ((input.mode === 'bot' && (ownerRef.kind !== 'bot' || ownerRef.id !== targetId)) ||
+        (ownerRef.kind === 'flow' && ownerRef.id !== targetId)) throw new HostError('INVALID_SCHEDULE_TARGET');
+    requireObject({ kind: input.mode, id: targetId });
+    const sessionId = input.mode === 'bot' && input.sessionId ? identifier(input.sessionId) : undefined;
+    if (sessionId) requireSession(targetId, sessionId);
+    const name = typeof input.name === 'string' ? input.name.trim().slice(0, 160) : '';
+    if (!name) throw new HostError('INVALID_INPUT');
+    const instruction = typeof input.instruction === 'string' ? input.instruction.trim() : undefined;
+    if (input.mode === 'bot' && (!instruction || instruction.length > 16_000)) throw new HostError('MISSING_SCHEDULE_INSTRUCTION');
+    const selection = object(input.modelOverride);
+    if (selection && !['direct', 'modelRoute', 'providerRoute'].includes(String(selection.kind))) {
+      throw new HostError('INVALID_MODEL_SELECTION');
+    }
+    return { id, name, version, owner: ownerRef, mode: input.mode, targetId, sessionId, instruction,
+      input: input.mode === 'flow' ? object(input.input) ?? {} : undefined,
+      enabled: input.enabled !== false, catchUp: input.catchUp === true && timing.frequency === 'once',
+      historyScope: input.historyScope === 'none' ? 'none' : 'recent',
+      modelOverride: selection as ModelSelection | undefined, ...timing };
+  }
+  function request(rule: Rule, requestId: string, occurrence?: Occurrence, readOnlyCatchUp = false): RunRequest {
+    requireObject(rule.owner);
+    requireObject({ kind: rule.mode, id: rule.targetId });
+    const trigger = occurrence ? 'schedule' : 'schedule_trial';
+    const base = { requestId, trigger, executor: { kind: rule.mode, id: rule.targetId },
+      origin: { scheduleId: rule.id, scheduleVersion: rule.version, occurrenceId: occurrence?.id, creator: rule.owner, readOnlyCatchUp },
+      modelOverride: rule.modelOverride } satisfies Omit<RunRequest, 'target'>;
+    if (rule.mode === 'flow') return { ...base, target: { flowId: rule.targetId }, input: rule.input };
+    const sessionId = rule.sessionId ?? domains.ensureSession(rule.targetId, 'schedule', rule.id);
+    requireSession(rule.targetId, sessionId);
+    return { ...base, target: { sessionId }, input: { instruction: rule.instruction, historyScope: rule.historyScope } };
+  }
+  function claim(ruleId: string, timestamp: number, cold: boolean) {
+    store.transaction(() => {
+      const rule = store.get<Rule>('schedules', ruleId);
+      const point = rule?.point;
+      if (!rule?.enabled || rule.deleted || !point || point.at > timestamp) return;
+      savePoint(rule, nextPoint(rule, point.at));
+      const key = point.scheduledForUtc === undefined ? `${rule.timeZone}:${point.nominalLocal}` : String(point.scheduledForUtc);
+      const id = `${rule.id}:${key}`;
+      if (store.get('schedule_occurrences', id)) return;
+      const occurrence: Occurrence = { id, scheduleId: rule.id, scheduleVersion: rule.version,
+        scheduledForUtc: point.scheduledForUtc, nominalLocal: point.nominalLocal, status: 'skipped' };
+      if (point.scheduledForUtc === undefined) {
+        store.put('schedule_occurrences', { ...occurrence, reason: 'DST_GAP' });
+        return;
+      }
+      const late = timestamp - point.at;
+      const missed = late > tolerance || (cold && late > 0);
+      const catchUp = missed && rule.frequency === 'once' && rule.catchUp === true && late <= oneDay;
+      if (missed && !catchUp) {
+        store.put('schedule_occurrences', { ...occurrence, status: 'missed', reason: 'APP_UNAVAILABLE' });
+        return;
+      }
+      const unfinished = store.list<Run>('runs').some(run => run.request.origin?.scheduleId === rule.id &&
+        run.request.trigger === 'schedule' && !terminal(run.status));
+      if (unfinished) {
+        store.put('schedule_occurrences', { ...occurrence, reason: 'PREVIOUS_RUN_ACTIVE' });
+        return;
+      }
+      try {
+        store.transaction(() => {
+          const runRequest = request(rule, `schedule:${id}`, occurrence, catchUp);
+          if (catchUp && !runtime.permitsReadOnlyCatchUp(runRequest)) throw new HostError('READ_ONLY_UNVERIFIED');
+          if (runtime.isBusy(runRequest)) throw new HostError('RESOURCE_BUSY');
+          const run = runtime.runs.start(runRequest);
+          store.put('schedule_occurrences', { ...occurrence, status: 'claimed', runId: run.id });
+        });
+      } catch (error) {
+        if (!(error instanceof HostError)) throw error;
+        store.put('schedule_occurrences', { ...occurrence,
+          status: error.code === 'RESOURCE_BUSY' ? 'skipped' : error.code === 'READ_ONLY_UNVERIFIED' ? 'missed' : 'blocked', reason: error.code });
+      }
+    });
+  }
+
+  function reconcile(cold = false) {
+    const timestamp = now();
+    for (const rule of store.list<Rule>('schedules')) {
+      for (let count = 0; count < 64; count++) {
+        const currentRule = store.get<Rule>('schedules', rule.id);
+        if (!currentRule?.enabled || currentRule.deleted || !currentRule.point || currentRule.point.at > timestamp) break;
+        claim(rule.id, timestamp, cold);
+      }
+    }
+    domains.tick?.(timestamp);
+    runtime.expire();
+  }
+
+  function plan() {
+    if (timer) clearTimeout(timer);
+    if (!enabled) return;
+    const next = Math.min(...store.list<Rule>('schedules').filter(rule => rule.enabled && !rule.deleted)
+      .map(rule => rule.nextAt ?? Infinity));
+    const delay = Math.max(100, Math.min(Number.isFinite(next) ? next - now() : 30_000, 30_000));
+    timer = setTimeout(() => {
+      try { reconcile(); }
+      catch (error) { console.error('Schedule reconciliation failed', error instanceof HostError ? error.code : 'SCHEDULE_FAILED'); }
+      finally { plan(); }
+    }, delay);
+  }
+
+  const handlers: Handlers = {
+    'schedules.list': () => ({
+      rules: store.list<Rule>('schedules').filter(rule => !rule.deleted).sort((a, b) => (a.nextAt ?? Infinity) - (b.nextAt ?? Infinity)),
+      occurrences: store.list<Occurrence>('schedule_occurrences').sort((a, b) => b.nominalLocal.localeCompare(a.nominalLocal))
+        .slice(0, 300).map(item => ({ ...item, actualStartedAt: item.runId ? runtime.runs.get(item.runId)?.startedAt : undefined })),
+    }),
+    'schedules.occurrences': input => {
+      const scheduleId = identifier(input.scheduleId ?? input.id);
+      const limit = typeof input.limit === 'number' ? Math.max(1, Math.min(50, Math.floor(input.limit))) : 10;
+      return store.list<Occurrence>('schedule_occurrences')
+        .filter(item => item.scheduleId === scheduleId)
+        .sort((a, b) => b.nominalLocal.localeCompare(a.nominalLocal))
+        .slice(0, limit)
+        .map(item => ({
+          ...item,
+          actualStartedAt: item.runId ? runtime.runs.get(item.runId)?.startedAt : undefined,
+          runStatus: item.runId ? runtime.runs.get(item.runId)?.status : undefined,
+        }));
+    },
+    'schedules.preview': input => {
+      const timing = readTiming(input);
+      const next: number[] = [];
+      let point = nextPoint(timing, now());
+      for (let i = 0; i < 12 && point && next.length < 4; i++) {
+        if (point.scheduledForUtc !== undefined) next.push(point.scheduledForUtc);
+        point = nextPoint(timing, point.at);
+      }
+      return { nextAt: next[0], next };
+    },
+    'schedules.save': input => {
+      const previous = input.id ? current(input) : undefined;
+      const rule = draft(input, previous?.id ?? randomUUID(), (previous?.version ?? 0) + 1);
+      const next = rule.enabled ? nextPoint(rule, now()) : undefined;
+      if (rule.enabled && rule.frequency === 'once' && !next) throw new HostError('SCHEDULE_DATE_PASSED');
+      const value = savePoint(rule, next);
+      if (previous) runtime.invalidateSchedule(rule.id);
+      plan();
+      return value;
+    },
+    'schedules.setEnabled': input => {
+      const rule = current(input);
+      if (typeof input.enabled !== 'boolean') throw new HostError('INVALID_INPUT');
+      if (rule.enabled === input.enabled) return rule;
+      const nextRule = { ...rule, enabled: input.enabled, version: rule.version + 1 };
+      const value = savePoint(nextRule, nextRule.enabled ? nextPoint(nextRule, now()) : undefined);
+      runtime.invalidateSchedule(rule.id);
+      plan();
+      return value;
+    },
+    'schedules.delete': input => {
+      const rule = current(input);
+      const value = savePoint({ ...rule, enabled: false, deleted: true, version: rule.version + 1 }, undefined);
+      runtime.invalidateSchedule(rule.id);
+      plan();
+      return value;
+    },
+    'schedules.runNow': input => {
+      const rule = current(input);
+      return store.transaction(() => runtime.runs.start(request(rule, identifier(input.requestId))));
+    },
+  };
+  return {
+    handlers, reconcile,
+    onExternalChange(scheduleId: string, exemptRunId?: string) {
+      runtime.invalidateSchedule(scheduleId, exemptRunId);
+      plan();
+    },
+    pause() { enabled = false; if (timer) clearTimeout(timer); },
+    resume() { enabled = true; plan(); },
+  };
+}

@@ -1,0 +1,416 @@
+import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { readdir, realpath, stat } from 'node:fs/promises';
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { HostError, type Handlers, type Item, type Store } from '../../shared/host';
+import { integer, optionalText, text } from './common';
+import { within } from './skills';
+import { isSensitiveWorkspacePath } from './turn-changes';
+
+const IGNORED_NAMES = new Set([
+  '.git',
+  'node_modules',
+  'dist',
+  'out',
+  '.vite',
+  '.next',
+  '.worktree',
+  '.DS_Store',
+  '.turbo',
+  'coverage',
+]);
+const MAX_DEPTH = 4;
+const MAX_SCAN_ENTRIES = 250;
+const MAX_LIGHT_EDIT_BYTES = 256 * 1024;
+
+export type WorkspaceFileEntry = {
+  path: string;
+  displayPath: string;
+  name: string;
+  rootLabel: string;
+  size: number;
+  kind: 'file' | 'directory';
+  depth?: number;
+  writable?: boolean;
+};
+
+type GrantRow = Item & {
+  executor?: { kind?: string; id?: string };
+  toolName?: string;
+  resourcePath?: string;
+  revoked?: boolean;
+};
+
+async function resolveApprovedRootsAsync(
+  store: Store,
+  botId: string,
+  workspacePath?: string,
+): Promise<Array<{ root: string; label: string; writable: boolean }>> {
+  const seen = new Set<string>();
+  const roots: Array<{ root: string; label: string; writable: boolean }> = [];
+
+  const pushRoot = async (candidate: string | undefined, writable: boolean) => {
+    if (!candidate) return;
+    try {
+      const real = await realpath(candidate);
+      const info = await stat(real);
+      if (!info.isDirectory()) return;
+      if (seen.has(real)) return;
+      seen.add(real);
+      roots.push({ root: real, label: basename(real) || real, writable });
+    } catch {
+      // Ignore inaccessible or deleted directories.
+    }
+  };
+
+  await pushRoot(workspacePath, true);
+  for (const grant of store.list<GrantRow>('grants')) {
+    if (grant.revoked) continue;
+    if (grant.executor?.kind === 'bot' && grant.executor?.id === botId && grant.toolName === 'read_file') {
+      await pushRoot(grant.resourcePath, false);
+    }
+  }
+  return roots;
+}
+
+function resolveApprovedRoots(
+  store: Store,
+  botId: string,
+  workspacePath?: string,
+): Array<{ root: string; label: string; writable: boolean }> {
+  const seen = new Set<string>();
+  const roots: Array<{ root: string; label: string; writable: boolean }> = [];
+
+  const pushRoot = (candidate: string | undefined, writable: boolean) => {
+    if (!candidate) return;
+    try {
+      const real = realpathSync(candidate);
+      if (!statSync(real).isDirectory()) return;
+      if (seen.has(real)) return;
+      seen.add(real);
+      roots.push({ root: real, label: basename(real) || real, writable });
+    } catch {
+      // Ignore inaccessible or deleted directories.
+    }
+  };
+
+  pushRoot(workspacePath, true);
+  for (const grant of store.list<GrantRow>('grants')) {
+    if (grant.revoked) continue;
+    if (grant.executor?.kind === 'bot' && grant.executor?.id === botId && grant.toolName === 'read_file') {
+      pushRoot(grant.resourcePath, false);
+    }
+  }
+  return roots;
+}
+
+function resolveTargetInRoots(
+  requestedPath: string,
+  roots: ReadonlyArray<{ root: string; label: string; writable: boolean }>,
+  requireWritable: boolean,
+): { realPath: string; relPath: string; matchedRoot: { root: string; label: string; writable: boolean } } {
+  const primary = roots[0];
+  let candidate: string;
+  if (isAbsolute(requestedPath)) {
+    candidate = resolve(requestedPath);
+  } else {
+    if (!primary) throw new HostError('RESOURCE_OUT_OF_SCOPE');
+    candidate = resolve(primary.root, requestedPath);
+  }
+
+  let realPath: string;
+  if (existsSync(candidate)) {
+    try {
+      realPath = realpathSync(candidate);
+    } catch {
+      throw new HostError('RESOURCE_UNREADABLE');
+    }
+  } else if (requireWritable) {
+    let probe = dirname(candidate);
+    while (!existsSync(probe)) {
+      const parent = dirname(probe);
+      if (parent === probe) break;
+      probe = parent;
+    }
+    let realProbe: string;
+    try {
+      realProbe = realpathSync(probe);
+    } catch {
+      throw new HostError('RESOURCE_OUT_OF_SCOPE');
+    }
+    const primaryMatch = roots.find((r) => r.writable && within(r.root, realProbe));
+    if (!primaryMatch || !within(primaryMatch.root, candidate)) {
+      throw new HostError('RESOURCE_OUT_OF_SCOPE');
+    }
+    realPath = candidate;
+  } else {
+    throw new HostError('RESOURCE_UNREADABLE');
+  }
+
+  const matchedRoot = roots.find((entry) => within(entry.root, realPath));
+  if (!matchedRoot) throw new HostError('RESOURCE_OUT_OF_SCOPE');
+  if (requireWritable && !matchedRoot.writable) throw new HostError('RESOURCE_OUT_OF_SCOPE');
+
+  const relPath = relative(matchedRoot.root, realPath).replace(/\\/g, '/');
+  if (!relPath || relPath.startsWith('..') || isSensitiveWorkspacePath(relPath)) {
+    throw new HostError('SENSITIVE_PATH_BLOCKED');
+  }
+  return { realPath, relPath, matchedRoot };
+}
+
+/**
+ * Enumerates, previews, and light-edits files strictly within a BOT's bound
+ * workspace and explicitly authorized read_file folders, blocking symlink
+ * escapes and sensitive credential paths.
+ */
+const ENTRY_STAT_CONCURRENCY = 8;
+
+type ResolvedDirEntry = {
+  name: string;
+  real: string;
+  rel: string;
+  isDirectory: boolean;
+  isFile: boolean;
+  size: number;
+};
+
+/** Resolves `realpath` + `stat` for visible directory entries with bounded concurrency, preserving input order. */
+async function resolveEntriesConcurrently(
+  root: string,
+  currentDir: string,
+  entries: Array<{ name: string }>,
+): Promise<ResolvedDirEntry[]> {
+  const visible = entries.filter((entry) => !IGNORED_NAMES.has(entry.name) && !entry.name.startsWith('.'));
+  if (!visible.length) return [];
+  const results: Array<ResolvedDirEntry | null> = new Array(visible.length).fill(null);
+  let cursor = 0;
+  const workerCount = Math.min(ENTRY_STAT_CONCURRENCY, visible.length);
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (cursor < visible.length) {
+        const idx = cursor++;
+        const entry = visible[idx]!;
+        const candidate = join(currentDir, entry.name);
+        try {
+          const real = await realpath(candidate);
+          if (!within(root, real)) continue;
+          const info = await stat(real);
+          const rel = relative(root, real).replace(/\\/g, '/');
+          if (!rel || rel.startsWith('..') || isSensitiveWorkspacePath(rel)) continue;
+          results[idx] = {
+            name: entry.name,
+            real,
+            rel,
+            isDirectory: info.isDirectory(),
+            isFile: info.isFile(),
+            size: info.size,
+          };
+        } catch {
+          // Skip broken symlinks or inaccessible entries.
+        }
+      }
+    }),
+  );
+  return results.filter((entry): entry is ResolvedDirEntry => entry !== null);
+}
+
+export function createWorkspaceFiles(
+  store: Store,
+  getBot: (botId: string) => { id: string; workspacePath?: string },
+) {
+  const handlers: Handlers = {
+    'workspace.listFiles': async (input) => {
+      const botId = text(input.botId, 'botId', 200);
+      const bot = getBot(botId);
+      const query = (optionalText(input.query, 'query', 160) ?? '').toLowerCase();
+      const limit = input.limit === undefined ? 40 : integer(input.limit, 'limit', 1, 100);
+      const roots = await resolveApprovedRootsAsync(store, botId, bot.workspacePath);
+      if (!roots.length) return { roots: [], items: [] as WorkspaceFileEntry[] };
+
+      const items: WorkspaceFileEntry[] = [];
+      let scanned = 0;
+
+      const walk = async (root: string, rootLabel: string, writable: boolean, currentDir: string, depth: number) => {
+        if (depth > MAX_DEPTH || scanned >= MAX_SCAN_ENTRIES) return;
+        let entries;
+        try {
+          entries = await readdir(currentDir, { withFileTypes: true });
+        } catch {
+          return;
+        }
+        entries.sort((a, b) => a.name.localeCompare(b.name));
+        const resolved = await resolveEntriesConcurrently(root, currentDir, entries);
+        for (const entry of resolved) {
+          if (scanned >= MAX_SCAN_ENTRIES) break;
+          scanned++;
+          if (entry.isDirectory) {
+            if (depth < MAX_DEPTH) await walk(root, rootLabel, writable, entry.real, depth + 1);
+            continue;
+          }
+          if (!entry.isFile) continue;
+          const displayPath = roots.length > 1 ? `${rootLabel}/${entry.rel}` : entry.rel;
+          if (!query || displayPath.toLowerCase().includes(query) || entry.name.toLowerCase().includes(query)) {
+            items.push({
+              path: entry.real,
+              displayPath,
+              name: entry.name,
+              rootLabel,
+              size: entry.size,
+              kind: 'file',
+              writable,
+            });
+          }
+        }
+      };
+
+      for (const entry of roots) await walk(entry.root, entry.label, entry.writable, entry.root, 0);
+      items.sort((a, b) => {
+        if (query) {
+          const aExact = a.name.toLowerCase().startsWith(query) ? 0 : 1;
+          const bExact = b.name.toLowerCase().startsWith(query) ? 0 : 1;
+          if (aExact !== bExact) return aExact - bExact;
+        }
+        return a.displayPath.localeCompare(b.displayPath);
+      });
+
+      return {
+        roots: roots.map(r => r.label),
+        items: items.slice(0, limit),
+      };
+    },
+
+    'workspace.tree': async (input) => {
+      const botId = text(input.botId, 'botId', 200);
+      const bot = getBot(botId);
+      const query = (optionalText(input.query, 'query', 160) ?? '').toLowerCase();
+      const maxDepth = input.maxDepth === undefined ? 3 : integer(input.maxDepth, 'maxDepth', 1, MAX_DEPTH);
+      const limit = input.limit === undefined ? 120 : integer(input.limit, 'limit', 1, 250);
+      const roots = await resolveApprovedRootsAsync(store, botId, bot.workspacePath);
+      if (!roots.length) return { roots: [], items: [] as WorkspaceFileEntry[], truncated: false };
+
+      const items: WorkspaceFileEntry[] = [];
+      let scanned = 0;
+      let truncated = false;
+
+      const walk = async (root: string, rootLabel: string, writable: boolean, currentDir: string, depth: number) => {
+        if (depth > maxDepth || scanned >= MAX_SCAN_ENTRIES || items.length >= limit) {
+          if (scanned >= MAX_SCAN_ENTRIES || items.length >= limit) truncated = true;
+          return;
+        }
+        let entries;
+        try {
+          entries = await readdir(currentDir, { withFileTypes: true });
+        } catch {
+          return;
+        }
+        // Directories first, then alphabetical files.
+        entries.sort((a, b) => {
+          const aDir = a.isDirectory() ? 0 : 1;
+          const bDir = b.isDirectory() ? 0 : 1;
+          return aDir - bDir || a.name.localeCompare(b.name);
+        });
+        const resolved = await resolveEntriesConcurrently(root, currentDir, entries);
+        for (const entry of resolved) {
+          if (scanned >= MAX_SCAN_ENTRIES || items.length >= limit) {
+            truncated = true;
+            break;
+          }
+          scanned++;
+          const displayPath = roots.length > 1 ? `${rootLabel}/${entry.rel}` : entry.rel;
+          const matches = !query || displayPath.toLowerCase().includes(query) || entry.name.toLowerCase().includes(query);
+          if (entry.isDirectory) {
+            if (matches) {
+              items.push({
+                path: entry.real,
+                displayPath,
+                name: entry.name,
+                rootLabel,
+                size: 0,
+                kind: 'directory',
+                depth,
+                writable,
+              });
+            }
+            if (depth < maxDepth) await walk(root, rootLabel, writable, entry.real, depth + 1);
+            continue;
+          }
+          if (!entry.isFile) continue;
+          if (matches) {
+            items.push({
+              path: entry.real,
+              displayPath,
+              name: entry.name,
+              rootLabel,
+              size: entry.size,
+              kind: 'file',
+              depth,
+              writable,
+            });
+          }
+        }
+      };
+
+      for (const entry of roots) await walk(entry.root, entry.label, entry.writable, entry.root, 0);
+      return {
+        roots: roots.map(r => r.label),
+        items,
+        truncated,
+      };
+    },
+
+    'workspace.readFile': (input) => {
+      const botId = text(input.botId, 'botId', 200);
+      const requested = text(input.path, 'path', 4096);
+      const bot = getBot(botId);
+      const roots = resolveApprovedRoots(store, botId, bot.workspacePath);
+      if (!roots.length) throw new HostError('WORKSPACE_NOT_BOUND');
+      const { realPath, relPath, matchedRoot } = resolveTargetInRoots(requested, roots, false);
+      let info;
+      try {
+        info = statSync(realPath);
+      } catch {
+        throw new HostError('RESOURCE_UNREADABLE');
+      }
+      if (!info.isFile()) throw new HostError('RESOURCE_UNREADABLE');
+      if (info.size > MAX_LIGHT_EDIT_BYTES) {
+        throw new HostError('FILE_TOO_LARGE', { maxBytes: MAX_LIGHT_EDIT_BYTES });
+      }
+      const buf = readFileSync(realPath);
+      if (buf.subarray(0, Math.min(buf.length, 512)).includes(0)) {
+        throw new HostError('BINARY_FILE_UNSUPPORTED');
+      }
+      const content = new TextDecoder('utf-8', { fatal: true }).decode(buf);
+      return {
+        path: realPath,
+        displayPath: relPath,
+        name: basename(realPath),
+        text: content,
+        bytes: buf.length,
+        writable: matchedRoot.writable,
+      };
+    },
+
+    'workspace.writeFile': (input) => {
+      const botId = text(input.botId, 'botId', 200);
+      const requested = text(input.path, 'path', 4096);
+      if (typeof input.content !== 'string') throw new HostError('INVALID_FIELD', { field: 'content' });
+      const bytes = Buffer.byteLength(input.content, 'utf8');
+      if (bytes > MAX_LIGHT_EDIT_BYTES) {
+        throw new HostError('FILE_TOO_LARGE', { maxBytes: MAX_LIGHT_EDIT_BYTES });
+      }
+      const bot = getBot(botId);
+      const roots = resolveApprovedRoots(store, botId, bot.workspacePath);
+      if (!roots.length) throw new HostError('WORKSPACE_NOT_BOUND');
+      const { realPath, relPath } = resolveTargetInRoots(requested, roots, true);
+      mkdirSync(dirname(realPath), { recursive: true });
+      writeFileSync(realPath, input.content, 'utf8');
+      return {
+        ok: true,
+        path: realPath,
+        displayPath: relPath,
+        bytes,
+      };
+    },
+  };
+
+  return { handlers };
+}

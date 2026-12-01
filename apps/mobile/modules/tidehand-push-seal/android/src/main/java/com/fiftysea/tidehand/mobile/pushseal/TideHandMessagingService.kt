@@ -1,0 +1,125 @@
+package com.fiftysea.tidehand.mobile.pushseal
+
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import androidx.core.app.NotificationCompat
+import com.google.firebase.messaging.FirebaseMessagingService
+import com.google.firebase.messaging.RemoteMessage
+
+/**
+ * Intercepts high-priority sealed FCM data messages, decrypts them locally via
+ * Android Keystore backed `pushSealSecret`, and posts a local notification with
+ * deep-link routing (`tidehand://host/...`) while respecting high-risk unlock rules.
+ */
+class TideHandMessagingService : FirebaseMessagingService() {
+  override fun onMessageReceived(message: RemoteMessage) {
+    val sealedJson = message.data["sealedPayload"] ?: return
+    val prefs = PushSealPreferences.open(applicationContext)
+    var opened: OpenedSealedPush? = null
+
+    if (prefs != null) {
+      for ((_, rawVal) in prefs.all) {
+        val b64 = rawVal as? String ?: continue
+        val secret = TideHandPushSealCrypto.decodeBase64Url(b64) ?: continue
+        val candidate = TideHandPushSealCrypto.open(secret, sealedJson)
+        secret.fill(0)
+        if (candidate != null) {
+          opened = candidate
+          break
+        }
+      }
+    }
+
+    val title = opened?.title ?: "TideHand"
+    val body = opened?.body ?: "TideHand has a new pending item"
+    val deepLink = opened?.deepLink ?: "tidehand://inbox"
+    val isAttention = opened?.kind?.startsWith("attention.") == true
+    val channelId = if (isAttention) CHANNEL_ATTENTION else CHANNEL_RUNS
+
+    ensureChannels()
+
+    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(deepLink)).apply {
+      setPackage(packageName)
+      flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+    }
+    val pendingIntent = PendingIntent.getActivity(
+      this,
+      (opened?.collapseId ?: deepLink).hashCode(),
+      intent,
+      PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+    )
+
+    val smallIconRes = resources.getIdentifier("notification_icon", "drawable", packageName)
+      .takeIf { it != 0 } ?: applicationInfo.icon
+
+    val builder = NotificationCompat.Builder(this, channelId)
+      .setSmallIcon(smallIconRes)
+      .setContentTitle(title)
+      .setContentText(body)
+      .setAutoCancel(true)
+      .setContentIntent(pendingIntent)
+      .setPriority(if (isAttention) NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_DEFAULT)
+
+    if (opened?.requiresUnlock == true) {
+      // AC-M14-4: Hide sensitive details on lock screen for high-risk L1 approvals.
+      builder.setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+    } else if (opened?.kind == "attention.approval" && !opened.attentionId.isNullOrBlank()) {
+      // Attach low-risk L2 quick actions via host-scoped deep link (AC-M14-4 preserves L1 unlock guard).
+      val sep = if (deepLink.contains("?")) "&" else "?"
+      val allowIntent = Intent(Intent.ACTION_VIEW, Uri.parse("${deepLink}${sep}quickAction=allow_once")).apply {
+        setPackage(packageName)
+        flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+      }
+      val denyIntent = Intent(Intent.ACTION_VIEW, Uri.parse("${deepLink}${sep}quickAction=deny")).apply {
+        setPackage(packageName)
+        flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+      }
+      val baseReqCode = (opened.collapseId ?: deepLink).hashCode()
+      val allowPi = PendingIntent.getActivity(
+        this,
+        baseReqCode + 1,
+        allowIntent,
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+      )
+      val denyPi = PendingIntent.getActivity(
+        this,
+        baseReqCode + 2,
+        denyIntent,
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+      )
+      builder.addAction(0, "Allow once", allowPi)
+      builder.addAction(0, "Decline", denyPi)
+    }
+
+    val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+    val notificationId = (opened?.collapseId ?: message.messageId ?: System.currentTimeMillis().toString()).hashCode()
+    manager.notify(notificationId, builder.build())
+  }
+
+  private fun ensureChannels() {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+    val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+    val attention = NotificationChannel(
+      CHANNEL_ATTENTION,
+      "Approvals & Input",
+      NotificationManager.IMPORTANCE_HIGH,
+    )
+    val runs = NotificationChannel(
+      CHANNEL_RUNS,
+      "Flow & BOT Updates",
+      NotificationManager.IMPORTANCE_DEFAULT,
+    )
+    manager.createNotificationChannel(attention)
+    manager.createNotificationChannel(runs)
+  }
+
+  companion object {
+    const val CHANNEL_ATTENTION = "tidehand_attention"
+    const val CHANNEL_RUNS = "tidehand_runs"
+  }
+}

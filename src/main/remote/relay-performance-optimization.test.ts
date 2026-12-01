@@ -1,0 +1,808 @@
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import net from 'node:net';
+import test from 'node:test';
+import { WebSocketServer } from 'ws';
+import {
+  APP_BACKGROUND_FAST_PROBE_MS,
+  APP_BACKGROUND_KEEP_MS,
+  ConnectionRecoveryController,
+  createClientHandshake,
+  createHostHandshake,
+  encodeBase64Url,
+  FOREGROUND_SOFT_PROBE_TIMEOUT_MS,
+  RemoteProtocolError,
+  RemoteRpcClient,
+  signDeviceCert,
+  type EncryptedFrame,
+  type RelayEnvelope,
+  type RemoteLane,
+  type RemoteMessage,
+  type TransportLink,
+  type WirePacket,
+} from '@tidehand/remote-protocol';
+import { portableCompressionProvider } from '@tidehand/remote-protocol/noble';
+import { nodeCompressionProvider, nodeCryptoProvider } from '@tidehand/remote-protocol/node';
+import { createRelayTransportLink } from '@tidehand/remote-client';
+import type { Item, Store } from '../../shared/host';
+import { mapRemoteTopicEventToRendererDispatch } from '../desktop/remote-event-router';
+import { downloadArtifactFromRemoteHost } from '../remote-client/transfers';
+import { inferWatchedScopes, shouldRefreshForScopes } from '../../renderer/app/query-stabilizer';
+import { createRemoteDeviceStore } from './devices';
+import { createRemoteEventBus } from './event-bus';
+import { createRemoteGateway } from './gateway';
+import {
+  createRelayProxyAgent,
+  parsePacProxyDirective,
+  parseScutilProxyOutput,
+  resolveSystemProxyForUrl,
+} from './proxy-agent';
+import { createRelayProxyDiagnostics } from './proxy-diagnostics';
+import { createHostRelayClient } from './relay-client';
+import { attachHostSessionRunner } from './session-runner';
+import { createRemoteService } from './service';
+
+function createMemoryStore(): Store {
+  const tables = new Map<string, Map<string, Item>>();
+  const tableFor = (scope: string) => {
+    let t = tables.get(scope);
+    if (!t) {
+      t = new Map();
+      tables.set(scope, t);
+    }
+    return t;
+  };
+  return {
+    get: <T extends Item>(scope: string, id: string) => tableFor(scope).get(id) as T | undefined,
+    list: <T extends Item>(scope: string) => [...tableFor(scope).values()] as T[],
+    put: <T extends Item>(scope: string, item: T) => {
+      tableFor(scope).set(item.id, item);
+      return item;
+    },
+    remove: (scope: string, id: string) => tableFor(scope).delete(id),
+    transaction: <T>(fn: () => T) => fn(),
+  };
+}
+
+function createMemoryPairLink(): {
+  clientLink: TransportLink;
+  hostLink: TransportLink;
+  sentByClient: Array<{ lane: RemoteLane; raw: string }>;
+  sentByHost: Array<{ lane: RemoteLane; raw: string }>;
+} {
+  const clientFrameListeners = new Set<(data: string) => void>();
+  const hostFrameListeners = new Set<(data: string) => void>();
+  const clientCloseListeners = new Set<(code: number, reason: string) => void>();
+  const hostCloseListeners = new Set<(code: number, reason: string) => void>();
+  const sentByClient: Array<{ lane: RemoteLane; raw: string }> = [];
+  const sentByHost: Array<{ lane: RemoteLane; raw: string }> = [];
+  let closed = false;
+
+  const clientLink: TransportLink = {
+    mode: 'relay',
+    send(lane, data) {
+      if (closed) return;
+      sentByClient.push({ lane, raw: data });
+      queueMicrotask(() => {
+        if (!closed) {
+          for (const fn of hostFrameListeners) fn(data);
+        }
+      });
+    },
+    bufferedAmount: () => 0,
+    close(code = 1000, reason = '') {
+      if (closed) return;
+      closed = true;
+      for (const fn of clientCloseListeners) fn(code, reason);
+      for (const fn of hostCloseListeners) fn(code, reason);
+    },
+    onOpen: () => () => {},
+    onFrame(fn) {
+      clientFrameListeners.add(fn);
+      return () => clientFrameListeners.delete(fn);
+    },
+    onDrain: () => () => {},
+    onClose(fn) {
+      clientCloseListeners.add(fn);
+      return () => clientCloseListeners.delete(fn);
+    },
+  };
+
+  const hostLink: TransportLink = {
+    mode: 'relay',
+    send(lane, data) {
+      if (closed) return;
+      sentByHost.push({ lane, raw: data });
+      queueMicrotask(() => {
+        if (!closed) {
+          for (const fn of clientFrameListeners) fn(data);
+        }
+      });
+    },
+    bufferedAmount: () => 0,
+    close(code = 1000, reason = '') {
+      clientLink.close(code, reason);
+    },
+    onOpen: () => () => {},
+    onFrame(fn) {
+      hostFrameListeners.add(fn);
+      return () => hostFrameListeners.delete(fn);
+    },
+    onDrain: () => () => {},
+    onClose(fn) {
+      hostCloseListeners.add(fn);
+      return () => hostCloseListeners.delete(fn);
+    },
+  };
+
+  return { clientLink, hostLink, sentByClient, sentByHost };
+}
+
+function makeHandshakeSessions() {
+  const hostSeed = nodeCryptoProvider.randomBytes(32);
+  const hostPub = nodeCryptoProvider.ed25519PublicKey(hostSeed);
+  const devSeed = nodeCryptoProvider.randomBytes(32);
+  const devPub = nodeCryptoProvider.ed25519PublicKey(devSeed);
+  const cert = signDeviceCert(nodeCryptoProvider, hostSeed, {
+    hostId: 'host-rp',
+    deviceId: 'dev-rp',
+    devicePubKey: encodeBase64Url(devPub),
+    authEpoch: 1,
+    issuedAt: Date.now(),
+  });
+  const clientHs = createClientHandshake({
+    crypto: nodeCryptoProvider,
+    hostId: 'host-rp',
+    hostPubKey: hostPub,
+    deviceId: 'dev-rp',
+    deviceSeed: devSeed,
+    cert,
+  });
+  const hostHs = createHostHandshake({
+    crypto: nodeCryptoProvider,
+    hostId: 'host-rp',
+    hostSeed,
+    hostPubKey: hostPub,
+    lookupDevice: () => ({ status: 'active', authEpoch: 1 }),
+  });
+  const accepted = hostHs.accept(clientHs.initMessage);
+  const completed = clientHs.complete(accepted.acceptMessage);
+  const hostSession = accepted.verifyConfirm(completed.confirmMessage);
+  return { clientSession: completed.session, hostSession, hostSeed, hostPub, devSeed, devPub, cert };
+}
+
+test('AC-RP-1: compress-v1 shrinks compressible payloads >75% across Node <-> fflate, skips small/random data, binds AAD, and blocks >2 MiB decompression bombs', () => {
+  const { clientSession, hostSession } = makeHandshakeSessions();
+  clientSession.enableCompression(portableCompressionProvider);
+  hostSession.enableCompression(nodeCompressionProvider);
+
+  // 1. Large repetitive JSON payload compresses dramatically across fflate -> node:zlib and node:zlib -> fflate.
+  const largeText = 'TideHand relay performance optimization payload block.\n'.repeat(1800);
+  const largeMsg: RemoteMessage = {
+    kind: 'rpc.result',
+    id: 'rpc-large',
+    ok: true,
+    value: { text: largeText, items: Array.from({ length: 40 }, (_, i) => ({ id: `r-${i}`, status: 'completed' })) },
+  };
+  const plainBytes = Buffer.byteLength(JSON.stringify(largeMsg), 'utf8');
+  const frameH2C = hostSession.encrypt('control', largeMsg);
+  assert.equal(frameH2C.z, 1);
+  const wireCtBytes = Buffer.byteLength(frameH2C.ct, 'utf8');
+  assert.ok(wireCtBytes < plainBytes * 0.25, `expected >75% shrinkage (plain=${plainBytes}, ct=${wireCtBytes})`);
+  const decodedOnClient = clientSession.decrypt(frameH2C);
+  assert.deepEqual(decodedOnClient.message, largeMsg);
+
+  // Reverse direction: fflate -> node:zlib.
+  const frameC2H = clientSession.encrypt('control', largeMsg);
+  assert.equal(frameC2H.z, 1);
+  assert.deepEqual(hostSession.decrypt(frameC2H).message, largeMsg);
+
+  // 2. Small payloads (<1024B) skip compression (`z` omitted).
+  const smallMsg: RemoteMessage = { kind: 'rpc.invoke', id: 'rpc-small', action: 'remote.hostSummary', input: {} };
+  const smallFrame = clientSession.encrypt('control', smallMsg);
+  assert.equal(smallFrame.z, undefined);
+  assert.deepEqual(hostSession.decrypt(smallFrame).message, smallMsg);
+
+  // 3. Tampering with `z` flag fails AEAD AAD authentication.
+  const tampered: EncryptedFrame = { ...hostSession.encrypt('control', largeMsg), z: undefined };
+  assert.throws(() => clientSession.decrypt(tampered), (err: unknown) => {
+    return err instanceof RemoteProtocolError && err.code === 'E2EE_DECRYPT_FAILED';
+  });
+
+  // 4. Zip bomb (>2 MiB decompressed) is rejected by BOTH Node and fflate providers.
+  const bombPlain = new Uint8Array(3 * 1024 * 1024); // 3 MiB zeros compresses to ~3 KB
+  const bombDeflated = nodeCompressionProvider.deflateRaw(bombPlain);
+  assert.ok(bombDeflated.byteLength < 10_000);
+  assert.throws(() => nodeCompressionProvider.inflateRaw(bombDeflated, 2 * 1024 * 1024));
+  assert.throws(() => portableCompressionProvider.inflateRaw(bombDeflated, 2 * 1024 * 1024));
+
+  clientSession.close();
+  hostSession.close();
+});
+
+test('AC-RP-2 & AC-RP-3: no-redundant-ack-v1 eliminates wire ACKs, runs.list trims settled runs, touchDevice avoids SQLite reads, and transferPullChunk routes to bulk lane', async () => {
+  const store = createMemoryStore();
+  let getCallsOnDevices = 0;
+  const instrumentedStore: Store = {
+    ...store,
+    get(scope, id) {
+      if (scope === 'remote_devices') getCallsOnDevices++;
+      return store.get(scope, id);
+    },
+  };
+
+  let clock = 1_760_000_000_000;
+  const devices = createRemoteDeviceStore(instrumentedStore, () => clock);
+  const hostSeed = nodeCryptoProvider.randomBytes(32);
+  const hostPub = nodeCryptoProvider.ed25519PublicKey(hostSeed);
+  const devSeed = nodeCryptoProvider.randomBytes(32);
+  const devPub = nodeCryptoProvider.ed25519PublicKey(devSeed);
+  devices.admitDevice({
+    deviceId: 'dev-ack',
+    name: 'Test Mac',
+    platform: 'macos',
+    clientKind: 'desktop',
+    publicKey: Buffer.from(devPub).toString('base64url'),
+  });
+  const cert = signDeviceCert(nodeCryptoProvider, hostSeed, {
+    hostId: 'host-ack',
+    deviceId: 'dev-ack',
+    devicePubKey: encodeBase64Url(devPub),
+    authEpoch: 1,
+    issuedAt: clock,
+  });
+
+  // Seed 80 runs: 1 active + 79 settled with bulky text/reasoning/steps.
+  const allRuns = Array.from({ length: 80 }, (_, idx) => ({
+    id: `run-${idx}`,
+    version: 1,
+    status: idx === 0 ? 'running' : 'completed',
+    lastSeq: 12,
+    createdAt: clock - idx * 1000,
+    startedAt: clock - idx * 1000,
+    endedAt: idx === 0 ? undefined : clock - idx * 500,
+    request: {
+      executor: { kind: 'bot', id: 'bot-1' },
+      target: { sessionId: 'sess-1' },
+      prompt: 'Prompt '.repeat(200),
+    },
+    text: idx === 0 ? 'Streaming live output...' : 'Bulky settled run output. '.repeat(400),
+    reasoning: 'Internal chain of thought. '.repeat(250),
+    steps: [{ id: 's1', name: 'tool', status: 'completed', output: 'X'.repeat(4000) }],
+  }));
+
+  let lastRunsListLimit: number | undefined;
+  const gateway = createRemoteGateway({
+    store: instrumentedStore,
+    hostVersion: '0.2.0',
+    getHostIdentity: async () => ({ hostId: 'host-ack', hostName: 'Host Ack' }),
+    isEnabled: () => true,
+    readArtifactBytes: () => ({
+      name: 'bundle.bin',
+      mimeType: 'application/octet-stream',
+      bytes: Buffer.alloc(1024 * 600, 0xab), // 3 chunks at 256 KiB
+    }),
+    invokeHostAction: async (action, input = {}) => {
+      if (action === 'runs.list') {
+        lastRunsListLimit = typeof input.limit === 'number' ? input.limit : undefined;
+        const lim = lastRunsListLimit ?? 300;
+        return { ok: true, value: allRuns.slice(0, lim) };
+      }
+      return { ok: true, value: [] };
+    },
+    now: () => clock,
+  });
+
+  const { clientLink, hostLink, sentByClient, sentByHost } = createMemoryPairLink();
+  const runner = attachHostSessionRunner({
+    getIdentity: async () => ({
+      hostId: 'host-ack',
+      hostName: 'Host Ack',
+      hostPubKey: hostPub,
+      hostPubKeyB64u: Buffer.from(hostPub).toString('base64url'),
+      fingerprint: 'fp',
+      getSeed: async () => new Uint8Array(hostSeed),
+      signCertificate: async (deviceId, devicePubKey, authEpoch, issuedAt = clock) =>
+        signDeviceCert(nodeCryptoProvider, hostSeed, { hostId: 'host-ack', deviceId, devicePubKey, authEpoch, issuedAt }),
+    }),
+    devices,
+    gateway,
+    link: hostLink,
+    now: () => clock,
+  });
+
+  // Run handshake.
+  const hs = createClientHandshake({
+    crypto: nodeCryptoProvider,
+    hostId: 'host-ack',
+    hostPubKey: hostPub,
+    deviceId: 'dev-ack',
+    deviceSeed: devSeed,
+    cert,
+    now: () => clock,
+  });
+  const clientSession = await new Promise<ReturnType<typeof hs.complete>['session']>((resolve, reject) => {
+    const off = clientLink.onFrame((raw) => {
+      const pkt = JSON.parse(raw) as WirePacket;
+      if (pkt.kind === 'handshake' && pkt.message.kind === 'e2ee.host.accept') {
+        off();
+        const done = hs.complete(pkt.message);
+        clientLink.send('control', JSON.stringify({ kind: 'handshake', message: done.confirmMessage }));
+        resolve(done.session);
+      }
+    });
+    clientLink.send('control', JSON.stringify({ kind: 'handshake', message: hs.initMessage }));
+    setTimeout(() => reject(new Error('HS_TIMEOUT')), 2000).unref?.();
+  });
+
+  const rpc = new RemoteRpcClient({
+    session: clientSession,
+    link: clientLink,
+    compression: portableCompressionProvider,
+    capabilities: ['compress-v1', 'no-redundant-ack-v1', 'delta-sync-v1', 'sync-v1'],
+  });
+
+  const ready = await rpc.hello();
+  assert.ok(ready.capabilities.includes('compress-v1'));
+  assert.ok(ready.capabilities.includes('no-redundant-ack-v1'));
+  assert.equal(clientSession.isCompressionEnabled(), true);
+
+  // Verify touchDevice memory write-throttle executes <=1 SQLite read across 50 rapid frames.
+  getCallsOnDevices = 0;
+  for (let i = 0; i < 50; i++) {
+    devices.touchDevice('dev-ack');
+  }
+  assert.ok(getCallsOnDevices <= 1, `touchDevice should avoid per-frame SQLite reads (got ${getCallsOnDevices})`);
+
+  sentByClient.length = 0;
+  sentByHost.length = 0;
+
+  // Send 20 RPCs and assert ZERO `kind: 'ack'` packets in either direction.
+  for (let i = 0; i < 20; i++) {
+    await rpc.invoke('remote.hostSummary', {});
+  }
+  const clientAcks = sentByClient.filter((p) => (JSON.parse(p.raw) as WirePacket).kind === 'ack');
+  const hostAcks = sentByHost.filter((p) => (JSON.parse(p.raw) as WirePacket).kind === 'ack');
+  assert.equal(clientAcks.length, 0, 'Client should emit 0 redundant ACKs with no-redundant-ack-v1');
+  assert.equal(hostAcks.length, 0, 'Host should emit 0 redundant ACKs with no-redundant-ack-v1');
+
+  // Verify runs.list defaults to limit=60 and projects settled runs compactly.
+  const projectedRuns = await rpc.invoke<Array<Record<string, unknown>>>('runs.list', {});
+  assert.equal(lastRunsListLimit, 60);
+  assert.equal(projectedRuns.length, 60);
+  const activeRun = projectedRuns[0]!;
+  const settledRun = projectedRuns[1]!;
+  assert.equal(activeRun.status, 'running');
+  assert.equal(activeRun.text, 'Streaming live output...');
+  assert.ok(Array.isArray(activeRun.steps));
+  assert.equal(settledRun.status, 'completed');
+  assert.ok(String(settledRun.text).length <= 401);
+  assert.equal(settledRun.reasoning, undefined);
+  assert.equal(settledRun.steps, undefined);
+  const rawRunsBytes = Buffer.byteLength(JSON.stringify(allRuns.slice(0, 60)), 'utf8');
+  const projectedBytes = Buffer.byteLength(JSON.stringify(projectedRuns), 'utf8');
+  assert.ok(projectedBytes < rawRunsBytes * 0.1, `Expected >90% runs.list reduction (raw=${rawRunsBytes}, proj=${projectedBytes})`);
+
+  // Verify transferPullChunk responses travel on the `bulk` lane and download concurrently.
+  sentByHost.length = 0;
+  const downloaded = await downloadArtifactFromRemoteHost(rpc, { runId: 'run-1', artifactId: 'art-1' });
+  assert.equal(downloaded.bytes.byteLength, 1024 * 600);
+  const bulkHostFrames = sentByHost.filter((f) => f.lane === 'bulk');
+  assert.equal(bulkHostFrames.length, 3, 'All 3 transferPullChunk replies should be routed to the bulk lane');
+
+  rpc.close();
+  runner.close();
+  gateway.close();
+});
+
+test('AC-RP-4: desktop remote topic router routes streaming events to runtime channel with zero query refetches and keeps remoteClients scoped', () => {
+  const deltaDispatch = mapRemoteTopicEventToRendererDispatch('host-1', {
+    topic: 'run:r1',
+    seq: 5,
+    type: 'run.delta',
+    payload: { runId: 'r1', text: 'hello' },
+  });
+  assert.equal(deltaDispatch.scopes, undefined);
+  assert.equal(deltaDispatch.runtime?.kind, 'remote_run_event');
+  assert.equal(shouldRefreshForScopes(inferWatchedScopes('runs.list'), { runtime: deltaDispatch.runtime }), false);
+  assert.equal(shouldRefreshForScopes(inferWatchedScopes('bots.list'), { runtime: deltaDispatch.runtime }), false);
+
+  // `remoteClients.getState` change scopes only refresh `remoteClients.*`, never `runs.list` or `bots.list`.
+  const clientScope = { scopes: ['remote_clients'] };
+  assert.equal(shouldRefreshForScopes(inferWatchedScopes('remoteClients.getState'), clientScope), true);
+  assert.equal(shouldRefreshForScopes(inferWatchedScopes('runs.list'), clientScope), false);
+  assert.equal(shouldRefreshForScopes(inferWatchedScopes('bots.list'), clientScope), false);
+  assert.equal(shouldRefreshForScopes(inferWatchedScopes('conversations.page'), clientScope), false);
+
+  // `run.settled` only refreshes conversation/run scopes, not `flows.list` or `models.list`.
+  const settledDispatch = mapRemoteTopicEventToRendererDispatch('host-1', {
+    topic: 'run:r1',
+    seq: 9,
+    type: 'run.settled',
+    payload: { runId: 'r1' },
+  });
+  assert.equal(shouldRefreshForScopes(inferWatchedScopes('runs.list'), { scopes: settledDispatch.scopes }), true);
+  assert.equal(shouldRefreshForScopes(inferWatchedScopes('conversations.page'), { scopes: settledDispatch.scopes }), true);
+  assert.equal(shouldRefreshForScopes(inferWatchedScopes('flows.list'), { scopes: settledDispatch.scopes }), false);
+  assert.equal(shouldRefreshForScopes(inferWatchedScopes('models.list'), { scopes: settledDispatch.scopes }), false);
+});
+
+test('AC-RP-5: conversations.openBot composite RPC, conversations.page ETag 304, and implicit run:<runId> subscription on write', async () => {
+  const store = createMemoryStore();
+  let pageMessages = [{ id: 'm1', seq: 1, role: 'user', text: 'hello', createdAt: 100 }];
+  const emittedEvents: RemoteMessage[] = [];
+  const eventBus = createRemoteEventBus({ store });
+
+  const gateway = createRemoteGateway({
+    store,
+    eventBus,
+    hostVersion: '0.2.0',
+    getHostIdentity: async () => ({ hostId: 'host-delta', hostName: 'Host Delta' }),
+    isEnabled: () => true,
+    invokeHostAction: async (action, input = {}) => {
+      if (action === 'conversations.list') {
+        return { ok: true, value: [{ id: 's1', botId: input.botId, title: 'Main Chat', updatedAt: 100 }] };
+      }
+      if (action === 'conversations.page') {
+        return { ok: true, value: { items: pageMessages, hasMore: false } };
+      }
+      if (action === 'runs.list') {
+        return { ok: true, value: [] };
+      }
+      if (action === 'turnChanges.list' || action === 'controlActions.list') {
+        return { ok: true, value: [] };
+      }
+      if (action === 'conversations.send') {
+        return { ok: true, value: { runId: 'run-auto-1', messageId: 'm2' } };
+      }
+      return { ok: true, value: {} };
+    },
+  });
+
+  const device = {
+    deviceId: 'dev-delta',
+    deviceName: 'Phone',
+    platform: 'ios',
+    clientKind: 'mobile' as const,
+    principalId: 'owner',
+    transportMode: 'relay' as const,
+    capabilities: new Set(['delta-sync-v1', 'sync-v1']),
+  };
+  eventBus.registerSink(device.deviceId, (ev) => emittedEvents.push(ev), 'relay');
+
+  // 1. Single composite openBot RPC returns sessions + page + etag and auto-subscribes bot:<id>:sessions.
+  const opened = await gateway.dispatchInvoke(device, 'conversations.openBot', { botId: 'bot-1' });
+  assert.equal(opened.ok, true);
+  const val = opened.value as {
+    sessions: unknown[];
+    activeSessionId: string;
+    etag: string;
+    page: { items: unknown[] };
+  };
+  assert.equal(val.sessions.length, 1);
+  assert.equal(val.activeSessionId, 's1');
+  assert.equal(val.page.items.length, 1);
+  assert.ok(typeof val.etag === 'string' && val.etag.length >= 8);
+  assert.equal(eventBus.subscriberCount('bot:bot-1:sessions'), 1);
+
+  // 2. conversations.page with matching ifNoneMatch returns unchanged:true (304).
+  const notModified = await gateway.dispatchInvoke(device, 'conversations.page', {
+    botId: 'bot-1',
+    sessionId: 's1',
+    ifNoneMatch: val.etag,
+  });
+  assert.equal(notModified.ok, true);
+  assert.deepEqual(notModified.value, { unchanged: true, etag: val.etag });
+
+  // After a new message arrives, ETag changes and full page returns.
+  pageMessages = [...pageMessages, { id: 'm2', seq: 2, role: 'assistant', text: 'world', createdAt: 200 }];
+  const modified = await gateway.dispatchInvoke(device, 'conversations.page', {
+    botId: 'bot-1',
+    sessionId: 's1',
+    ifNoneMatch: val.etag,
+  });
+  assert.equal(modified.ok, true);
+  const modVal = modified.value as { items: unknown[]; etag: string };
+  assert.equal(modVal.items.length, 2);
+  assert.notEqual(modVal.etag, val.etag);
+
+  // 3. conversations.send implicitly subscribes `run:run-auto-1` without an extra subscribe RTT.
+  const sent = await gateway.dispatchInvoke(device, 'conversations.send', {
+    botId: 'bot-1',
+    sessionId: 's1',
+    text: 'ping',
+    requestId: 'req-1',
+  });
+  assert.equal(sent.ok, true);
+  assert.equal(eventBus.subscriberCount('run:run-auto-1'), 1);
+
+  eventBus.emitRunEvent('run-auto-1', 1, 'delta', { text: 'streamed' });
+  await new Promise((r) => setTimeout(r, 140));
+  assert.ok(emittedEvents.some((ev) => ev.kind === 'topic.event' && ev.topic === 'run:run-auto-1'));
+
+  gateway.close();
+});
+
+test('AC-RP-6: client relay-link preserves link across PEER_OFFLINE grace window and host relay-client tears down stale peer on PEER_OFFLINE', async () => {
+  // Part A: Client relay-link receives PEER_OFFLINE before presence offline -> stays open during grace and recovers on presence online.
+  let serverSocket: import('ws').WebSocket | undefined;
+  const wss = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  await new Promise<void>((resolve) => wss.once('listening', () => resolve()));
+  const addr = wss.address() as { port: number };
+  wss.on('connection', (ws) => {
+    serverSocket = ws;
+    ws.send(JSON.stringify({ v: 1, kind: 'registered', payload: { hostOnline: true } } satisfies RelayEnvelope));
+  });
+
+  try {
+    let closed = false;
+    let recoveredCount = 0;
+    const link = await createRelayTransportLink({
+      relayUrl: `http://127.0.0.1:${addr.port}`,
+      relayToken: 'tok-1',
+      hostId: 'host-1',
+      hostOfflineGraceMs: 400,
+      onHostRecovered: () => {
+        recoveredCount++;
+      },
+    });
+    link.onClose(() => {
+      closed = true;
+    });
+
+    serverSocket!.send(
+      JSON.stringify({ v: 1, kind: 'error', payload: { code: 'PEER_OFFLINE' } } satisfies RelayEnvelope),
+    );
+    await new Promise((r) => setTimeout(r, 80));
+    assert.equal(closed, false, 'Client relay link should stay alive during PEER_OFFLINE grace window');
+
+    serverSocket!.send(
+      JSON.stringify({
+        v: 1,
+        kind: 'presence',
+        payload: { peerId: 'host-1', online: true },
+      } satisfies RelayEnvelope),
+    );
+    await new Promise((r) => setTimeout(r, 50));
+    assert.equal(closed, false);
+    assert.equal(recoveredCount, 1);
+
+    link.close();
+  } finally {
+    await new Promise<void>((resolve) => wss.close(() => resolve()));
+  }
+
+  // Part B: Host relay-client immediately closes stale peer runner upon PEER_OFFLINE error envelope.
+  let hostServerSocket: import('ws').WebSocket | undefined;
+  const wssHost = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  await new Promise<void>((resolve) => wssHost.once('listening', () => resolve()));
+  const hostAddr = wssHost.address() as { port: number };
+  wssHost.on('connection', (ws) => {
+    hostServerSocket = ws;
+  });
+
+  const store = createMemoryStore();
+  const devices = createRemoteDeviceStore(store);
+  const hostSeed = nodeCryptoProvider.randomBytes(32);
+  const hostPub = nodeCryptoProvider.ed25519PublicKey(hostSeed);
+  const gateway = createRemoteGateway({
+    store,
+    hostVersion: '0.2.0',
+    getHostIdentity: async () => ({ hostId: 'host-storm', hostName: 'Host Storm' }),
+    isEnabled: () => true,
+    invokeHostAction: async () => ({ ok: true, value: [] }),
+  });
+
+  let connChanges = 0;
+  const hostRelay = createHostRelayClient({
+    relayHttpUrl: `http://127.0.0.1:${hostAddr.port}`,
+    relayWsUrl: `ws://127.0.0.1:${hostAddr.port}/v1/ws`,
+    hostToken: 'htok',
+    getIdentity: async () => ({
+      hostId: 'host-storm',
+      hostName: 'Host Storm',
+      hostPubKey: hostPub,
+      hostPubKeyB64u: Buffer.from(hostPub).toString('base64url'),
+      fingerprint: 'fp',
+      getSeed: async () => new Uint8Array(hostSeed),
+      signCertificate: async (deviceId, devicePubKey, authEpoch, issuedAt = Date.now()) =>
+        signDeviceCert(nodeCryptoProvider, hostSeed, { hostId: 'host-storm', deviceId, devicePubKey, authEpoch, issuedAt }),
+    }),
+    devices,
+    gateway,
+    onConnectionChange: () => {
+      connChanges++;
+    },
+  });
+  hostRelay.start();
+  await hostRelay.waitOnline(2_000);
+
+  // Inject an inbound frame to create a peerRunner, then simulate PEER_OFFLINE error from Relay.
+  hostServerSocket!.send(
+    JSON.stringify({
+      v: 1,
+      kind: 'forward',
+      from: 'stale-peer-1',
+      ciphertext: JSON.stringify({ kind: 'ack', ackSeq: 1, lane: 'control' }),
+    } satisfies RelayEnvelope),
+  );
+  await new Promise((r) => setTimeout(r, 40));
+  hostServerSocket!.send(
+    JSON.stringify({
+      v: 1,
+      kind: 'error',
+      to: 'stale-peer-1',
+      payload: { code: 'PEER_OFFLINE' },
+    } satisfies RelayEnvelope),
+  );
+  await new Promise((r) => setTimeout(r, 40));
+  assert.ok(connChanges >= 1, 'PEER_OFFLINE should close stale peer runner and notify connection change');
+
+  hostRelay.close();
+  gateway.close();
+  await new Promise<void>((resolve) => wssHost.close(() => resolve()));
+});
+
+test('AC-RP-7: system proxy parsing, HTTP CONNECT tunnel agent, diagnostics, relayProxyMode setting, and mobile 25s-120s soft background probe', async () => {
+  // 1. Parse macOS scutil --proxy and PAC directives.
+  const scutilSample = `
+<dictionary> {
+  ExceptionsList : <array> {
+    0 : 127.0.0.1
+    1 : *.local
+    2 : intranet.corp
+  }
+  HTTPEnable : 1
+  HTTPPort : 7897
+  HTTPProxy : 127.0.0.1
+  HTTPSEnable : 1
+  HTTPSPort : 7897
+  HTTPSProxy : 127.0.0.1
+}`;
+  const parsed = parseScutilProxyOutput(scutilSample);
+  assert.equal(parsed.httpsProxy, 'http://127.0.0.1:7897/');
+  assert.equal(parsed.httpProxy, 'http://127.0.0.1:7897/');
+  assert.deepEqual(parsed.exceptions, ['127.0.0.1', '*.local', 'intranet.corp']);
+
+  assert.equal(parsePacProxyDirective('PROXY 127.0.0.1:7897; DIRECT'), 'http://127.0.0.1:7897/');
+  assert.equal(parsePacProxyDirective('DIRECT'), undefined);
+
+  // Public relay resolves system proxy; private LAN and exception hosts always bypass proxy.
+  assert.equal(
+    await resolveSystemProxyForUrl('wss://relay.tidehand.app/v1/ws', { env: {}, scutilOutput: scutilSample }),
+    'http://127.0.0.1:7897/',
+  );
+  assert.equal(
+    await resolveSystemProxyForUrl('ws://192.168.1.50:49218/ws', { env: {}, scutilOutput: scutilSample }),
+    undefined,
+  );
+  assert.equal(
+    await resolveSystemProxyForUrl('wss://intranet.corp/v1/ws', { env: {}, scutilOutput: scutilSample }),
+    undefined,
+  );
+
+  // 2. Real WebSocket connection over HttpConnectTunnelAgent through a local HTTP CONNECT proxy.
+  const targetWss = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  await new Promise<void>((resolve) => targetWss.once('listening', () => resolve()));
+  const targetPort = (targetWss.address() as { port: number }).port;
+  targetWss.on('connection', (ws) => {
+    ws.send('hello-via-connect-proxy');
+  });
+
+  let connectRequests = 0;
+  const proxyServer = http.createServer();
+  proxyServer.on('connect', (req, clientSocket, head) => {
+    connectRequests++;
+    const [host, portStr] = (req.url ?? '').split(':');
+    const upstream = net.connect(Number(portStr), host, () => {
+      clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+      if (head.length > 0) upstream.write(head);
+      upstream.pipe(clientSocket);
+      clientSocket.pipe(upstream);
+    });
+    upstream.on('error', () => clientSocket.destroy());
+  });
+  await new Promise<void>((resolve) => proxyServer.listen(0, '127.0.0.1', () => resolve()));
+  const proxyPort = (proxyServer.address() as { port: number }).port;
+
+  const { default: WebSocket } = await import('ws');
+  const agent = createRelayProxyAgent(`http://127.0.0.1:${proxyPort}`, `ws://127.0.0.1:${targetPort}/v1/ws`);
+  try {
+    const receivedMsg = await new Promise<string>((resolve, reject) => {
+      const ws = new WebSocket(`ws://127.0.0.1:${targetPort}/v1/ws`, { agent });
+      ws.on('message', (data) => {
+        ws.close();
+        resolve(data.toString('utf8'));
+      });
+      ws.on('error', reject);
+    });
+    assert.equal(receivedMsg, 'hello-via-connect-proxy');
+    assert.equal(connectRequests, 1);
+  } finally {
+    await new Promise<void>((resolve) => proxyServer.close(() => resolve()));
+    await new Promise<void>((resolve) => targetWss.close(() => resolve()));
+  }
+
+  // 3. Proxy diagnostics surfaces system proxy detection.
+  const diag = createRelayProxyDiagnostics({
+    detectProxy: () => false,
+    detectSystemProxy: () => true,
+  });
+  const summary = diag.getSummary();
+  assert.equal(summary.proxyTunDetected, true);
+  assert.equal(summary.systemProxyDetected, true);
+
+  // 4. `remote.setRelayProxyMode` persists in RemoteService and rejects invalid values.
+  const store = createMemoryStore();
+  const hostSeed = nodeCryptoProvider.randomBytes(32);
+  const hostPub = nodeCryptoProvider.ed25519PublicKey(hostSeed);
+  const gateway = createRemoteGateway({
+    store,
+    hostVersion: '0.2.0',
+    getHostIdentity: async () => ({ hostId: 'host-proxy', hostName: 'Host Proxy' }),
+    isEnabled: () => false,
+    invokeHostAction: async () => ({ ok: true, value: [] }),
+  });
+  const service = createRemoteService({
+    store,
+    gateway,
+    advertiseMdns: false,
+    getIdentity: async () => ({
+      hostId: 'host-proxy',
+      hostName: 'Host Proxy',
+      hostPubKey: hostPub,
+      hostPubKeyB64u: Buffer.from(hostPub).toString('base64url'),
+      fingerprint: 'fp',
+      getSeed: async () => new Uint8Array(hostSeed),
+      signCertificate: async (deviceId, devicePubKey, authEpoch, issuedAt = Date.now()) =>
+        signDeviceCert(nodeCryptoProvider, hostSeed, { hostId: 'host-proxy', deviceId, devicePubKey, authEpoch, issuedAt }),
+    }),
+  });
+  const initial = await service.getState();
+  assert.equal(initial.relay.proxyMode, 'auto');
+  const updated = (await service.handlers['remote.setRelayProxyMode']!({
+    relayProxyMode: 'system',
+  })) as { relay: { proxyMode: string }; settings: { relayProxyMode: string } };
+  assert.equal(updated.relay.proxyMode, 'system');
+  assert.equal(updated.settings.relayProxyMode, 'system');
+  await service.close();
+  gateway.close();
+
+  // 5. Mobile ConnectionRecoveryController 25s..120s soft probe reuse vs dead rebuild.
+  let mono = 10_000;
+  let connectCount = 0;
+  const probeTimeouts: number[] = [];
+  let probeOk = true;
+  const recovery = new ConnectionRecoveryController({
+    connect: async () => {
+      connectCount++;
+      return { route: 'relay' };
+    },
+    disconnect: () => {},
+    probeAlive: async (timeoutMs) => {
+      probeTimeouts.push(timeoutMs);
+      return probeOk;
+    },
+    monotonicNow: () => mono,
+  });
+  recovery.start();
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(connectCount, 1);
+
+  // Away 60s (between 25s and 120s) with healthy link -> soft probe (1500ms) succeeds, zero reconnect.
+  await recovery.onAppStateChange('background');
+  mono += APP_BACKGROUND_FAST_PROBE_MS + 35_000;
+  assert.ok(APP_BACKGROUND_FAST_PROBE_MS + 35_000 < APP_BACKGROUND_KEEP_MS);
+  await recovery.onAppStateChange('active');
+  assert.equal(probeTimeouts.at(-1), FOREGROUND_SOFT_PROBE_TIMEOUT_MS);
+  assert.equal(connectCount, 1);
+
+  // Away 60s with dead socket -> soft probe fails, immediately rebuilds.
+  probeOk = false;
+  await recovery.onAppStateChange('background');
+  mono += 60_000;
+  await recovery.onAppStateChange('active');
+  assert.equal(connectCount, 2);
+
+  recovery.stop();
+});

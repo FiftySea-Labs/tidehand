@@ -1,0 +1,51 @@
+services:
+  tidehand-server:
+    build:
+      context: ../..
+      dockerfile: deploy/server/Dockerfile
+    image: tidehand-server:local
+    restart: unless-stopped
+    environment:
+      TIDEHAND_DATA_DIR: /data
+      TIDEHAND_SERVER_HOST: 0.0.0.0
+      TIDEHAND_SERVER_PORT: "49218"
+      # Set your public HTTPS domain (e.g. https://tidehand.example.com) for zero-relay direct access:
+      TIDEHAND_PUBLIC_URL: ${TIDEHAND_PUBLIC_URL:-}
+      TIDEHAND_HOST_NAME: ${TIDEHAND_HOST_NAME:-TideHand VPS}
+      # lan_only = strictly zero relay; custom = use TIDEHAND_RELAY_URL; default = official relay
+      TIDEHAND_RELAY_MODE: ${TIDEHAND_RELAY_MODE:-lan_only}
+      TIDEHAND_RELAY_URL: ${TIDEHAND_RELAY_URL:-}
+      # disabled = zero official traffic; official_blind_proxy = sealed E2EE APNs/FCM lock-screen alerts
+      TIDEHAND_PUSH_MODE: ${TIDEHAND_PUSH_MODE:-disabled}
+      TIDEHAND_TRUST_PROXY: "1"
+      # Trust loopback and Docker bridge/RFC1918 subnets so Caddy container X-Forwarded-* headers apply
+      TIDEHAND_TRUSTED_PROXIES: ${TIDEHAND_TRUSTED_PROXIES:-127.0.0.0/8,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16}
+      # Optional: supply your own 32-byte hex/base64url master key (otherwise auto-generated in /data/master.key)
+      # TIDEHAND_MASTER_KEY: ""
+    ports:
+      # Bind loopback by default when using Caddy/Nginx on the same host.
+      - "${TIDEHAND_BIND_ADDR:-127.0.0.1}:49218:49218"
+    volumes:
+      - tidehand_data:/data
+    stop_grace_period: 15s
+
+  caddy:
+    image: caddy:2-alpine
+    profiles: ["caddy"]
+    restart: unless-stopped
+    depends_on:
+      - tidehand-server
+    environment:
+      TIDEHAND_DOMAIN: ${TIDEHAND_DOMAIN:?Set TIDEHAND_DOMAIN when using --profile caddy}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  tidehand_data:
+  caddy_data:
+  caddy_config:

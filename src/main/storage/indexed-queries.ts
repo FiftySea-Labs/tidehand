@@ -1,0 +1,381 @@
+import type { DatabaseSync } from 'node:sqlite';
+import type { ControlActionRecord, Item, Run, Store, TurnChangeSetSummary } from '../../shared/host';
+
+type StoreWithDb = Store & { readonly db?: DatabaseSync };
+
+function getDb(store: Store): DatabaseSync | undefined {
+  return (store as StoreWithDb).db;
+}
+
+/**
+ * Queries a page of BOT conversation messages using the partial expression index
+ * `idx_records_messages_session_seq` (O(log N + limit) instead of full-table scan).
+ */
+export function querySessionMessagesPage<T extends Item & { botId: string; sessionId: string; seq: number }>(
+  store: Store,
+  botId: string,
+  sessionId: string,
+  beforeSeq: number,
+  limit: number,
+): { items: T[]; nextBeforeSeq?: number } {
+  const db = getDb(store);
+  if (db) {
+    const fetchCount = limit + 1;
+    const rows = (Number.isFinite(beforeSeq)
+      ? db
+          .prepare(
+            `SELECT body FROM records
+             WHERE scope = 'messages'
+               AND json_extract(body, '$.botId') = ?
+               AND json_extract(body, '$.sessionId') = ?
+               AND json_extract(body, '$.seq') < ?
+             ORDER BY json_extract(body, '$.seq') DESC
+             LIMIT ?`,
+          )
+          .all(botId, sessionId, beforeSeq, fetchCount)
+      : db
+          .prepare(
+            `SELECT body FROM records
+             WHERE scope = 'messages'
+               AND json_extract(body, '$.botId') = ?
+               AND json_extract(body, '$.sessionId') = ?
+             ORDER BY json_extract(body, '$.seq') DESC
+             LIMIT ?`,
+          )
+          .all(botId, sessionId, fetchCount)) as Array<{ body: string }>;
+
+    const hasMore = rows.length > limit;
+    const sliced = hasMore ? rows.slice(0, limit) : rows;
+    const items = sliced.map((row) => JSON.parse(row.body) as T).reverse();
+    return {
+      items,
+      nextBeforeSeq: hasMore ? items[0]?.seq : undefined,
+    };
+  }
+
+  const matches = store
+    .list<T>('messages')
+    .filter((m) => m.botId === botId && m.sessionId === sessionId && (Number.isFinite(beforeSeq) ? m.seq < beforeSeq : true))
+    .sort((a, b) => a.seq - b.seq);
+  const items = matches.slice(-limit);
+  return { items, nextBeforeSeq: matches.length > items.length ? items[0]?.seq : undefined };
+}
+
+/** Queries all messages for one BOT session ordered ascending by `seq`. */
+export function queryAllSessionMessages<T extends Item & { botId: string; sessionId: string; seq: number }>(
+  store: Store,
+  botId: string,
+  sessionId: string,
+): T[] {
+  const db = getDb(store);
+  if (db) {
+    const rows = db
+      .prepare(
+        `SELECT body FROM records
+         WHERE scope = 'messages'
+           AND json_extract(body, '$.botId') = ?
+           AND json_extract(body, '$.sessionId') = ?
+         ORDER BY json_extract(body, '$.seq') ASC`,
+      )
+      .all(botId, sessionId) as Array<{ body: string }>;
+    return rows.map((row) => JSON.parse(row.body) as T);
+  }
+  return store
+    .list<T>('messages')
+    .filter((m) => m.botId === botId && m.sessionId === sessionId)
+    .sort((a, b) => a.seq - b.seq);
+}
+
+/** Queries sessions for one BOT ordered descending by `updatedAt`. */
+export function queryBotSessions<T extends Item & { botId: string; archived?: boolean; updatedAt: number }>(
+  store: Store,
+  botId: string,
+  includeArchived: boolean,
+): T[] {
+  const db = getDb(store);
+  if (db) {
+    const rows = db
+      .prepare(
+        `SELECT body FROM records
+         WHERE scope = 'bot_sessions'
+           AND json_extract(body, '$.botId') = ?
+         ORDER BY json_extract(body, '$.updatedAt') DESC`,
+      )
+      .all(botId) as Array<{ body: string }>;
+    const parsed = rows.map((row) => JSON.parse(row.body) as T);
+    return includeArchived ? parsed : parsed.filter((row) => !row.archived);
+  }
+  return store
+    .list<T>('bot_sessions')
+    .filter((row) => row.botId === botId && (includeArchived || !row.archived))
+    .sort((a, b) => b.updatedAt - a.updatedAt);
+}
+
+/** Queries messages for one group session ordered ascending by `seq`. */
+export function queryGroupSessionMessages<
+  T extends Item & { groupChatId: string; groupSessionId: string; seq: number },
+>(store: Store, groupChatId: string, groupSessionId: string): T[] {
+  const db = getDb(store);
+  if (db) {
+    const rows = db
+      .prepare(
+        `SELECT body FROM records
+         WHERE scope = 'group_messages'
+           AND json_extract(body, '$.groupChatId') = ?
+           AND json_extract(body, '$.groupSessionId') = ?
+         ORDER BY json_extract(body, '$.seq') ASC`,
+      )
+      .all(groupChatId, groupSessionId) as Array<{ body: string }>;
+    return rows.map((row) => JSON.parse(row.body) as T);
+  }
+  return store
+    .list<T>('group_messages')
+    .filter((m) => m.groupChatId === groupChatId && m.groupSessionId === groupSessionId)
+    .sort((a, b) => a.seq - b.seq);
+}
+
+/** Queries run history for a single Flow using `idx_records_runs_executor_created`. */
+export function queryFlowHistory(
+  store: Store,
+  flowId: string,
+  beforeRun: Run | undefined,
+  limit: number,
+): Run[] {
+  const db = getDb(store);
+  if (db) {
+    const rows = (beforeRun
+      ? db
+          .prepare(
+            `SELECT body FROM records
+             WHERE scope = 'runs'
+               AND json_extract(body, '$.request.executor.kind') = 'flow'
+               AND json_extract(body, '$.request.executor.id') = ?
+               AND (
+                 json_extract(body, '$.createdAt') < ?
+                 OR (json_extract(body, '$.createdAt') = ? AND id < ?)
+               )
+             ORDER BY json_extract(body, '$.createdAt') DESC, id DESC
+             LIMIT ?`,
+          )
+          .all(flowId, beforeRun.createdAt, beforeRun.createdAt, beforeRun.id, limit)
+      : db
+          .prepare(
+            `SELECT body FROM records
+             WHERE scope = 'runs'
+               AND json_extract(body, '$.request.executor.kind') = 'flow'
+               AND json_extract(body, '$.request.executor.id') = ?
+             ORDER BY json_extract(body, '$.createdAt') DESC, id DESC
+             LIMIT ?`,
+          )
+          .all(flowId, limit)) as Array<{ body: string }>;
+    return rows.map((row) => JSON.parse(row.body) as Run);
+  }
+  return store
+    .list<Run>('runs')
+    .filter((run) => run.request.executor.kind === 'flow' && run.request.executor.id === flowId)
+    .sort((a, b) => b.createdAt - a.createdAt || b.id.localeCompare(a.id))
+    .filter(
+      (run) =>
+        !beforeRun ||
+        run.createdAt < beforeRun.createdAt ||
+        (run.createdAt === beforeRun.createdAt && run.id.localeCompare(beforeRun.id) < 0),
+    )
+    .slice(0, limit);
+}
+
+/** Queries only currently queued runs via `idx_records_runs_status_created`. */
+export function queryQueuedRuns(store: Store): Run[] {
+  const db = getDb(store);
+  if (db) {
+    const rows = db
+      .prepare(
+        `SELECT body FROM records
+         WHERE scope = 'runs'
+           AND json_extract(body, '$.status') = 'queued'
+         ORDER BY json_extract(body, '$.createdAt') ASC`,
+      )
+      .all() as Array<{ body: string }>;
+    return rows.map((row) => JSON.parse(row.body) as Run);
+  }
+  return store.list<Run>('runs').filter((row) => row.status === 'queued');
+}
+
+/** Counts runs matching any status in `statuses` without JSON parsing. */
+export function countRunsByStatuses(store: Store, statuses: readonly string[]): number {
+  if (statuses.length === 0) return 0;
+  const db = getDb(store);
+  if (db) {
+    const placeholders = statuses.map(() => '?').join(',');
+    const row = db
+      .prepare(
+        `SELECT COUNT(*) AS cnt FROM records
+         WHERE scope = 'runs'
+           AND json_extract(body, '$.status') IN (${placeholders})`,
+      )
+      .get(...statuses) as { cnt?: number } | undefined;
+    return Number(row?.cnt ?? 0);
+  }
+  const set = new Set(statuses);
+  return store.list<{ id: string; status?: string }>('runs').filter((r) => r.status && set.has(r.status)).length;
+}
+
+/** Queries turn change sets for one BOT session ordered ascending by `createdAt`. */
+export function queryTurnChangesForSession(
+  store: Store,
+  botId: string,
+  sessionId: string,
+): TurnChangeSetSummary[] {
+  const db = getDb(store);
+  if (db) {
+    const rows = db
+      .prepare(
+        `SELECT body FROM records
+         WHERE scope = 'turn_change_sets'
+           AND json_extract(body, '$.botId') = ?
+           AND json_extract(body, '$.sessionId') = ?
+         ORDER BY json_extract(body, '$.createdAt') ASC`,
+      )
+      .all(botId, sessionId) as Array<{ body: string }>;
+    return rows.map((row) => JSON.parse(row.body) as TurnChangeSetSummary);
+  }
+  return store
+    .list<TurnChangeSetSummary>('turn_change_sets')
+    .filter((row) => row.botId === botId && row.sessionId === sessionId)
+    .sort((a, b) => a.createdAt - b.createdAt);
+}
+
+/** Queries turn change sets for one Flow ordered descending by `createdAt`. */
+export function queryTurnChangesForFlow(
+  store: Store,
+  flowId: string,
+  runId?: string,
+): TurnChangeSetSummary[] {
+  const key = `flow:${flowId}`;
+  const db = getDb(store);
+  if (db) {
+    const rows = (runId
+      ? db
+          .prepare(
+            `SELECT body FROM records
+             WHERE scope = 'turn_change_sets'
+               AND json_extract(body, '$.botId') = ?
+               AND json_extract(body, '$.runId') = ?
+             ORDER BY json_extract(body, '$.createdAt') DESC`,
+          )
+          .all(key, runId)
+      : db
+          .prepare(
+            `SELECT body FROM records
+             WHERE scope = 'turn_change_sets'
+               AND json_extract(body, '$.botId') = ?
+             ORDER BY json_extract(body, '$.createdAt') DESC`,
+          )
+          .all(key)) as Array<{ body: string }>;
+    return rows.map((row) => JSON.parse(row.body) as TurnChangeSetSummary);
+  }
+  return store
+    .list<TurnChangeSetSummary>('turn_change_sets')
+    .filter((row) => row.botId === key && (!runId || row.runId === runId))
+    .sort((a, b) => b.createdAt - a.createdAt);
+}
+
+/** Queries control actions filtered by botId/sessionId/runId ordered ascending by `createdAt`. */
+export function queryControlActions(
+  store: Store,
+  filter?: { botId?: string; sessionId?: string; runId?: string },
+): ControlActionRecord[] {
+  const db = getDb(store);
+  if (db && (filter?.botId || filter?.sessionId || filter?.runId)) {
+    const conds = ["scope = 'control_actions'"];
+    const params: Array<string | number> = [];
+    if (filter.botId) {
+      conds.push("json_extract(body, '$.botId') = ?");
+      params.push(filter.botId);
+    }
+    if (filter.sessionId) {
+      conds.push("json_extract(body, '$.sessionId') = ?");
+      params.push(filter.sessionId);
+    }
+    if (filter.runId) {
+      conds.push("json_extract(body, '$.runId') = ?");
+      params.push(filter.runId);
+    }
+    const rows = db
+      .prepare(
+        `SELECT body FROM records WHERE ${conds.join(' AND ')} ORDER BY json_extract(body, '$.createdAt') ASC`,
+      )
+      .all(...params) as Array<{ body: string }>;
+    return rows.map((row) => JSON.parse(row.body) as ControlActionRecord);
+  }
+  return store
+    .list<ControlActionRecord>('control_actions')
+    .filter((row) => {
+      if (filter?.botId && row.botId !== filter.botId) return false;
+      if (filter?.sessionId && row.sessionId !== filter.sessionId) return false;
+      if (filter?.runId && row.runId !== filter.runId) return false;
+      return true;
+    })
+    .sort((a, b) => a.createdAt - b.createdAt);
+}
+
+/**
+ * Queries attention records ordered descending by `createdAt`.
+ * Guarantees that ALL `pending` items are always returned even when total history exceeds `limit`,
+ * then fills remaining slots up to `limit` with the most recent non-pending history records.
+ */
+export function queryAttentionRecords<T extends Item & { status: string; createdAt: number }>(
+  store: Store,
+  limit = 200,
+): T[] {
+  const db = getDb(store);
+  if (db) {
+    const pendingRows = db
+      .prepare(
+        `SELECT body FROM records
+         WHERE scope = 'attention_requests'
+           AND json_extract(body, '$.status') = 'pending'
+         ORDER BY json_extract(body, '$.createdAt') DESC`,
+      )
+      .all() as Array<{ body: string }>;
+    const pending = pendingRows.map((row) => JSON.parse(row.body) as T);
+    const remaining = Math.max(0, limit - pending.length);
+    if (remaining === 0) return pending;
+
+    const historyRows = db
+      .prepare(
+        `SELECT body FROM records
+         WHERE scope = 'attention_requests'
+           AND (json_extract(body, '$.status') IS NULL OR json_extract(body, '$.status') != 'pending')
+         ORDER BY json_extract(body, '$.createdAt') DESC
+         LIMIT ?`,
+      )
+      .all(remaining) as Array<{ body: string }>;
+    const history = historyRows.map((row) => JSON.parse(row.body) as T);
+    return [...pending, ...history].sort((a, b) => b.createdAt - a.createdAt);
+  }
+  const all = store.list<T>('attention_requests').sort((a, b) => b.createdAt - a.createdAt);
+  const pending = all.filter((item) => item.status === 'pending');
+  const remaining = Math.max(0, limit - pending.length);
+  if (remaining === 0) return pending;
+  const history = all.filter((item) => item.status !== 'pending').slice(0, remaining);
+  return [...pending, ...history].sort((a, b) => b.createdAt - a.createdAt);
+}
+
+/** Queries pending attention records only using `idx_records_attention_status_created`. */
+export function queryPendingAttentionRecords<T extends Item & { status: string; createdAt: number }>(
+  store: Store,
+): T[] {
+  const db = getDb(store);
+  if (db) {
+    const rows = db
+      .prepare(
+        `SELECT body FROM records
+         WHERE scope = 'attention_requests'
+           AND json_extract(body, '$.status') = 'pending'
+         ORDER BY json_extract(body, '$.createdAt') DESC`,
+      )
+      .all() as Array<{ body: string }>;
+    return rows.map((row) => JSON.parse(row.body) as T);
+  }
+  return store.list<T>('attention_requests').filter((row) => row.status === 'pending');
+}

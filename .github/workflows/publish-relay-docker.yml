@@ -1,0 +1,375 @@
+name: Publish Relay Docker Image
+
+# Publishes multi-architecture (`linux/amd64`, `linux/arm64`) images of
+# `@tidehand/remote-relay` exclusively to Docker Hub (`docker.io`).
+#
+# Repository configuration (organization-portable; no personal handle hardcoded):
+#   Secrets:
+#     DOCKERHUB_USERNAME          - Docker Hub login username (required to push)
+#     DOCKERHUB_TOKEN             - Docker Hub Read & Write access token (required to push)
+#   Variables (optional):
+#     DOCKERHUB_NAMESPACE         - Target Docker Hub org/namespace (defaults to DOCKERHUB_USERNAME)
+#     DOCKERHUB_RELAY_REPOSITORY  - Target Docker Hub repo name (defaults to `tidehand-relay`)
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - 'relay-v*'
+      - 'v*.*.*'
+    paths:
+      - 'packages/remote-relay/**'
+      - 'packages/remote-protocol/**'
+      - '.github/workflows/publish-relay-docker.yml'
+      - '.dockerignore'
+  pull_request:
+    paths:
+      - 'packages/remote-relay/**'
+      - 'packages/remote-protocol/**'
+      - '.github/workflows/publish-relay-docker.yml'
+      - '.dockerignore'
+  workflow_dispatch:
+    inputs:
+      push:
+        description: Push multi-arch image to Docker Hub (false = test & smoke-test only)
+        required: false
+        default: false
+        type: boolean
+      tag:
+        description: Optional custom version tag (e.g. v0.1.0 or 0.1.0)
+        required: false
+        default: ''
+        type: string
+      publish_latest:
+        description: Also update the Docker Hub :latest tag (applies only when push=true)
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-relay-docker-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    name: Test & Bundle Relay
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install workspace dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Run @tidehand/remote-protocol tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -t protocol_tests < <(find packages/remote-protocol/src -name '*.test.ts' | sort)
+          if [ "${#protocol_tests[@]}" -eq 0 ]; then
+            echo "No @tidehand/remote-protocol test files found" >&2
+            exit 1
+          fi
+          node --import tsx --test "${protocol_tests[@]}"
+
+      - name: Run @tidehand/remote-relay tests
+        run: pnpm --filter @tidehand/remote-relay test
+
+      - name: Build @tidehand/remote-relay standalone bundle
+        run: pnpm --filter @tidehand/remote-relay build
+
+  smoke-test:
+    name: Container Smoke Test (linux/amd64)
+    needs: [test]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build local linux/amd64 test image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: packages/remote-relay/Dockerfile
+          platforms: linux/amd64
+          load: true
+          push: false
+          tags: tidehand-relay:smoke
+          cache-from: type=gha,scope=relay-docker
+          cache-to: type=gha,mode=max,scope=relay-docker
+
+      - name: Boot container & verify /v1/health, /v1/info, non-root /data, and SIGTERM
+        shell: bash
+        run: |
+          set -euo pipefail
+          volume_name="tidehand-relay-smoke-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          container_name="tidehand-relay-smoke"
+
+          cleanup() {
+            docker rm -f "$container_name" >/dev/null 2>&1 || true
+            docker volume rm "$volume_name" >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+
+          docker volume create "$volume_name" >/dev/null
+          docker run -d \
+            --name "$container_name" \
+            --read-only \
+            --security-opt no-new-privileges:true \
+            -p 127.0.0.1:18443:8443 \
+            -v "${volume_name}:/data" \
+            tidehand-relay:smoke
+
+          # Wait for the relay HTTP health endpoint to respond.
+          ready=0
+          for _ in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:18443/v1/health >/tmp/relay-health.json 2>/dev/null; then
+              ready=1
+              break
+            fi
+            sleep 1
+          done
+          if [ "$ready" -ne 1 ]; then
+            echo "::error::Relay container failed to become healthy within 30s"
+            docker logs "$container_name" || true
+            exit 1
+          fi
+
+          curl -fsS http://127.0.0.1:18443/v1/info >/tmp/relay-info.json
+          cat /tmp/relay-info.json
+
+          jq -e '.ok == true and .product == "TideHand-Relay" and .protocolVersion == 1' /tmp/relay-health.json >/dev/null
+          jq -e '.ok == true and .product == "TideHand-Relay" and .protocolVersion == 1 and (.capabilities | index("static-ping-v1") != null) and (.capabilities | index("admit-batch-v1") != null)' /tmp/relay-info.json >/dev/null
+
+          # Verify non-root runtime user (UID 1000) and persistent config file under /data.
+          runtime_uid=$(docker exec "$container_name" id -u)
+          test "$runtime_uid" = "1000"
+          docker exec "$container_name" test -s /data/config.json
+
+          # Verify graceful SIGTERM shutdown exits with code 0.
+          docker stop --time 15 "$container_name" >/dev/null
+          exit_code=$(docker inspect "$container_name" --format '{{.State.ExitCode}}')
+          test "$exit_code" = "0"
+
+  publish:
+    name: Publish Multi-Arch Image to Docker Hub
+    needs: [test, smoke-test]
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.push == true)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve Docker Hub target, tags, and OCI labels
+        id: config
+        shell: bash
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+          DOCKERHUB_NAMESPACE: ${{ vars.DOCKERHUB_NAMESPACE }}
+          DOCKERHUB_RELAY_REPOSITORY: ${{ vars.DOCKERHUB_RELAY_REPOSITORY }}
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_PUBLISH_LATEST: ${{ inputs.publish_latest }}
+        run: |
+          set -euo pipefail
+
+          # Check credentials: fail loudly on release tags or explicit manual push;
+          # skip gracefully on `main` pushes before Docker Hub secrets are provisioned.
+          if [ -z "$DOCKERHUB_USERNAME" ] || [ -z "$DOCKERHUB_TOKEN" ]; then
+            if [ "${GITHUB_REF_TYPE}" = "tag" ] || [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
+              echo "::error::Missing DOCKERHUB_USERNAME or DOCKERHUB_TOKEN repository secret. See docs/relay-ops-sop.md."
+              exit 1
+            fi
+            echo "::notice::Skipping Docker Hub push on main because DOCKERHUB_USERNAME / DOCKERHUB_TOKEN secrets are not configured yet."
+            echo "should_push=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # Prefer explicit organization namespace variable; fall back to login username.
+          raw_namespace="${DOCKERHUB_NAMESPACE:-$DOCKERHUB_USERNAME}"
+          namespace=$(printf '%s' "$raw_namespace" | tr '[:upper:]' '[:lower:]')
+          repository=$(printf '%s' "${DOCKERHUB_RELAY_REPOSITORY:-tidehand-relay}" | tr '[:upper:]' '[:lower:]')
+
+          if ! [[ "$namespace" =~ ^[a-z0-9][a-z0-9._-]*$ ]]; then
+            echo "::error::Invalid Docker Hub namespace: $namespace"
+            exit 1
+          fi
+          if ! [[ "$repository" =~ ^[a-z0-9][a-z0-9._-]*$ ]]; then
+            echo "::error::Invalid Docker Hub repository name: $repository"
+            exit 1
+          fi
+
+          image="${namespace}/${repository}"
+          short_sha="${GITHUB_SHA::7}"
+          tags=("${image}:sha-${short_sha}")
+          oci_version="sha-${short_sha}"
+
+          add_semver_tags() {
+            local raw="$1"
+            local allow_latest="$2"
+            local stripped="${raw#relay-}"
+            stripped="${stripped#v}"
+
+            if ! [[ "$stripped" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)(-[0-9A-Za-z.-]+)?$ ]]; then
+              echo "::error::Expected SemVer tag (e.g. v0.1.0 or relay-v0.1.0), got: $raw"
+              exit 1
+            fi
+
+            local major="${BASH_REMATCH[1]}"
+            local minor="${BASH_REMATCH[2]}"
+            local prerelease="${BASH_REMATCH[4]:-}"
+
+            tags+=("${image}:${stripped}" "${image}:v${stripped}")
+            oci_version="${stripped}"
+
+            # Only stable SemVer releases publish floating minor and `:latest` tags.
+            if [ -z "$prerelease" ]; then
+              tags+=("${image}:${major}.${minor}")
+              if [ "$allow_latest" = "true" ]; then
+                tags+=("${image}:latest")
+              fi
+            fi
+          }
+
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            add_semver_tags "${GITHUB_REF_NAME}" "true"
+          elif [ "${GITHUB_EVENT_NAME}" = "push" ] && [ "${GITHUB_REF_NAME}" = "main" ]; then
+            tags+=("${image}:main")
+            oci_version="main-${short_sha}"
+          elif [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
+            if [ -n "$INPUT_TAG" ]; then
+              if [[ "$INPUT_TAG" =~ ^(relay-)?v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+                add_semver_tags "$INPUT_TAG" "$INPUT_PUBLISH_LATEST"
+              elif [[ "$INPUT_TAG" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$ ]]; then
+                tags+=("${image}:${INPUT_TAG}")
+                oci_version="${INPUT_TAG}"
+                if [ "$INPUT_PUBLISH_LATEST" = "true" ]; then
+                  tags+=("${image}:latest")
+                fi
+              else
+                echo "::error::Invalid custom Docker tag: $INPUT_TAG"
+                exit 1
+              fi
+            elif [ "$INPUT_PUBLISH_LATEST" = "true" ]; then
+              tags+=("${image}:latest")
+            fi
+          fi
+
+          # Deduplicate tags while preserving order.
+          unique_tags=()
+          for candidate in "${tags[@]}"; do
+            seen=0
+            for existing in "${unique_tags[@]:-}"; do
+              if [ "$existing" = "$candidate" ]; then
+                seen=1
+                break
+              fi
+            done
+            if [ "$seen" -eq 0 ]; then
+              unique_tags+=("$candidate")
+            fi
+          done
+
+          created_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          repo_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}"
+
+          {
+            echo "should_push=true"
+            echo "image=${image}"
+            echo "verify_tag=${image}:sha-${short_sha}"
+            echo "tags<<EOF_TAGS"
+            printf '%s\n' "${unique_tags[@]}"
+            echo "EOF_TAGS"
+            echo "labels<<EOF_LABELS"
+            echo "org.opencontainers.image.title=TideHand Relay"
+            echo "org.opencontainers.image.description=Zero-knowledge encrypted WebSocket relay and pairing exchange for TideHand"
+            echo "org.opencontainers.image.source=${repo_url}"
+            echo "org.opencontainers.image.url=${repo_url}"
+            echo "org.opencontainers.image.documentation=${repo_url}/blob/main/docs/self-hosted-relay.md"
+            echo "org.opencontainers.image.revision=${GITHUB_SHA}"
+            echo "org.opencontainers.image.created=${created_at}"
+            echo "org.opencontainers.image.version=${oci_version}"
+            echo "EOF_LABELS"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Set up QEMU
+        if: steps.config.outputs.should_push == 'true'
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        if: steps.config.outputs.should_push == 'true'
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to Docker Hub
+        if: steps.config.outputs.should_push == 'true'
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Build and push multi-arch image to Docker Hub
+        id: build
+        if: steps.config.outputs.should_push == 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: packages/remote-relay/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.config.outputs.tags }}
+          labels: ${{ steps.config.outputs.labels }}
+          cache-from: type=gha,scope=relay-docker
+          cache-to: type=gha,mode=max,scope=relay-docker
+          provenance: true
+          sbom: true
+
+      - name: Verify anonymous multi-arch manifest on Docker Hub
+        if: steps.config.outputs.should_push == 'true'
+        shell: bash
+        env:
+          VERIFY_TAG: ${{ steps.config.outputs.verify_tag }}
+        run: |
+          set -euo pipefail
+          anonymous_config=$(mktemp -d)
+          trap 'rm -rf "$anonymous_config"' EXIT
+
+          if ! docker --config "$anonymous_config" manifest inspect "$VERIFY_TAG" > "$anonymous_config/manifest.json"; then
+            echo "::error::Cannot inspect $VERIFY_TAG anonymously. Ensure the Docker Hub repository visibility is set to Public."
+            exit 1
+          fi
+
+          jq -e '[.manifests[].platform | select(.os == "linux" and (.architecture == "amd64" or .architecture == "arm64")) | .architecture] | unique | sort == ["amd64", "arm64"]' \
+            "$anonymous_config/manifest.json" >/dev/null
+
+      - name: Write publish summary
+        if: steps.config.outputs.should_push == 'true'
+        shell: bash
+        env:
+          IMAGE: ${{ steps.config.outputs.image }}
+          TAGS: ${{ steps.config.outputs.tags }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          {
+            echo "### TideHand Relay Docker Hub Publish Summary"
+            echo ""
+            echo "- **Registry**: Docker Hub (\`docker.io\`)"
+            echo "- **Image**: \`${IMAGE}\`"
+            echo "- **Platforms**: \`linux/amd64\`, \`linux/arm64\`"
+            echo "- **Digest**: \`${DIGEST}\`"
+            echo "- **Tags**:"
+            while IFS= read -r tag; do
+              [ -n "$tag" ] && echo "  - \`${tag}\`"
+            done <<< "$TAGS"
+          } >> "$GITHUB_STEP_SUMMARY"

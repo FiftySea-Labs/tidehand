@@ -1,0 +1,519 @@
+import type { ImageAnnotationSummary } from './image-annotation';
+
+export type Data = Record<string, unknown>;
+export type Item = Data & { id: string; version?: number };
+export type ObjectRef = { kind: 'bot' | 'flow'; id: string };
+
+export interface Store {
+  get<T extends Item = Item>(table: string, id: string): T | undefined;
+  list<T extends Item = Item>(table: string): T[];
+  search?<T extends Item = Item>(table: string, ownerId: string, query: string): T[];
+  searchGlobal?(query: string, limit?: number): Array<{ scope: string; id: string; ownerId?: string; body: Item }>;
+  put<T extends Item>(table: string, item: T): T;
+  remove(table: string, id: string): void;
+  redactRunEvents?(runId: string): void;
+  emitScopeChange?(scope: string, notify?: boolean): void;
+  transaction<T>(write: () => T): T;
+}
+
+export type HostChangeDetail = {
+  scopes?: string[];
+};
+
+export class HostError extends Error {
+  constructor(public readonly code: string, public readonly details?: Data) {
+    super(code);
+  }
+}
+
+export type Handler = (input: Data) => unknown | Promise<unknown>;
+export type Handlers = Record<string, Handler>;
+
+export type ExecutorPermissionPolicy = 'ask' | 'workspace_auto' | 'trusted';
+export type BotPermissionPolicy = ExecutorPermissionPolicy;
+export type CrossProviderHandoffPolicy =
+  | 'ask_on_cross_provider'
+  | 'trust_configured_routes'
+  | 'strict_always_ask';
+
+export type ControlActionKind =
+  | 'schedule_create'
+  | 'schedule_update'
+  | 'schedule_set_enabled'
+  | 'create_flow'
+  | 'flow_update'
+  | 'delete_flow'
+  | 'bot_create'
+  | 'bot_update'
+  | 'bot_archive'
+  | 'bot_group_manage'
+  | 'skill_create'
+  | 'skill_update'
+  | 'forget_memory'
+  | 'app_settings_update'
+  | 'app_settings_reset'
+  | 'bot_settings_update'
+  | 'mcp_settings_update'
+  | 'skill_settings_update'
+  | 'settings_link';
+
+export type ControlActionRecord = Item & {
+  id: string;
+  version: number;
+  runId: string;
+  botId: string;
+  sessionId?: string;
+  kind: ControlActionKind;
+  targetId: string;
+  targetName: string;
+  summary: string;
+  settingsPath?: string;
+  targetRoute?: string;
+  beforeSnapshot?: Data;
+  afterSnapshot?: Data;
+  afterVersion: number;
+  undone: boolean;
+  undoneAt?: number;
+  createdAt: number;
+};
+
+export type ControlActionUndoResult = {
+  ok: true;
+  alreadyUndone?: boolean;
+  action: ControlActionRecord;
+};
+
+export type ApprovalRuleRecord = Item & {
+  id: string;
+  version: number;
+  executor: ObjectRef;
+  scopeKey: string;
+  scopeLabel: string;
+  toolName: string;
+  createdAt: number;
+};
+
+export type MemoryTier = 'essential' | 'searchable';
+export type SteerMode = 'native' | 'reported' | 'queue-only';
+
+export type SteerDeliveryResult =
+  | { delivery: 'steered'; runId: string; messageId?: string }
+  | {
+    delivery: 'queued';
+    runId: string;
+    messageId?: string;
+    reason: 'NO_ACTIVE_TURN' | 'STEER_UNSUPPORTED' | 'INPUT_BOUNDARY_BUSY';
+  };
+
+export type TurnChangeIncompleteReason =
+  | 'opaque-tool'
+  | 'outside-workspace'
+  | 'file-too-large'
+  | 'binary-file'
+  | 'sensitive-file'
+  | 'read-failed'
+  | 'diff-too-large'
+  | 'git-state-blocked'
+  | 'concurrent-workspace';
+
+export type TurnChangeFileSummary = {
+  path: string;
+  status: 'added' | 'modified' | 'deleted';
+  additions: number;
+  deletions: number;
+  beforeSha256?: string;
+  afterSha256?: string;
+};
+
+export type TurnChangeSetSummary = Item & {
+  id: string;
+  botId: string;
+  sessionId: string;
+  runId: string;
+  anchorMessageId: string;
+  cwd: string;
+  source: 'controlled-cow' | 'git-shadow' | 'hybrid';
+  state: 'complete' | 'partial';
+  workspaceState: 'applied' | 'undone';
+  isReversible: boolean;
+  incompleteReasons: TurnChangeIncompleteReason[];
+  files: TurnChangeFileSummary[];
+  fileCount: number;
+  additions: number;
+  deletions: number;
+  createdAt: number;
+  completedAt: number;
+};
+
+export type TurnChangeDiffLine = {
+  type: 'context' | 'add' | 'del';
+  oldLine?: number;
+  newLine?: number;
+  text: string;
+};
+
+export type TurnChangeDiffHunk = {
+  header: string;
+  oldStart: number;
+  oldLines: number;
+  newStart: number;
+  newLines: number;
+  lines: TurnChangeDiffLine[];
+};
+
+export type TurnChangeFileDiff = TurnChangeFileSummary & {
+  hunks: TurnChangeDiffHunk[];
+  unifiedDiff: string;
+};
+
+export type TurnChangeSetDetail = TurnChangeSetSummary & {
+  unifiedDiff: string;
+  diffs: TurnChangeFileDiff[];
+};
+
+export type TurnChangeActionResult = {
+  action: 'undo' | 'reapply';
+  changed: boolean;
+  summary: TurnChangeSetSummary;
+};
+
+export type RewindPreview = {
+  botId: string;
+  sessionId: string;
+  targetMessageId: string;
+  targetMessageSeq: number;
+  targetMessageText: string;
+  removedMessageCount: number;
+  removedUserTurns: number;
+  affectedChangeSets: TurnChangeSetSummary[];
+  filesToRevert: Array<{ path: string; status: 'added' | 'modified' | 'deleted'; conflict?: boolean; conflictReason?: string }>;
+  hasConflicts: boolean;
+  affectedMemoryIds: string[];
+  affectedCandidateIds: string[];
+};
+
+export type RewindCommitResult = {
+  sessionId: string;
+  targetMessageId: string;
+  targetMessageText: string;
+  removedMessageCount: number;
+  revertedChangeSetCount: number;
+  revertedFileCount: number;
+  invalidatedMemoryCount: number;
+  preRollbackSnapshotId?: string;
+};
+
+export type AttachmentKind = 'image' | 'pdf' | 'text' | 'file';
+
+export type AttachmentMeta = Item & {
+  id: string;
+  botId: string;
+  owner?: ObjectRef;
+  sessionId?: string;
+  runId?: string;
+  name: string;
+  mimeType: string;
+  bytes: number;
+  kind: AttachmentKind;
+  width?: number;
+  height?: number;
+  dangerous?: boolean;
+  sha256: string;
+  createdAt: number;
+  originalAttachmentId?: string;
+  annotationSummary?: ImageAnnotationSummary;
+};
+
+export type ModelSelection = { effort?: string; fast?: boolean } & (
+  | { kind: 'direct'; connectionId: string; modelId: string }
+  | { kind: 'modelRoute'; routeId: string }
+  | { kind: 'providerRoute'; routeId: string; modelKey: string });
+
+export type RunStatus =
+  | 'queued' | 'preparing' | 'dispatching' | 'running'
+  | 'waiting_input' | 'waiting_approval' | 'cancelling'
+  | 'succeeded' | 'partial' | 'failed' | 'cancelled' | 'interrupted';
+
+export interface RunRequest {
+  requestId: string;
+  trigger: 'bot_message' | 'group_message' | 'flow_manual' | 'object_call' | 'schedule' | 'schedule_trial' | 'follow_up' | 'memory_review';
+  executor: ObjectRef;
+  target: {
+    sessionId?: string;
+    flowId?: string;
+    reviewId?: string;
+    groupChatId?: string;
+    groupSessionId?: string;
+    groupRoundId?: string;
+  };
+  input?: Data;
+  inputRefs?: string[];
+  origin?: Data;
+  parentRunId?: string;
+  /** When true, parent run exit or cancellation does not cascade-cancel this child run. */
+  detachFromParent?: boolean;
+  modelOverride?: ModelSelection;
+}
+
+export type SwitchOfferCandidate = {
+  connectionId: string;
+  connectionName: string;
+  modelId: string;
+  modelName: string;
+  harness: string;
+  selection: ModelSelection;
+  crossConnection: boolean;
+  requiresHandoff: boolean;
+};
+
+export type SwitchOffer = {
+  routeId: string;
+  routeName: string;
+  fromLabel?: string;
+  reason?: string;
+  candidate: SwitchOfferCandidate;
+  alternatives?: SwitchOfferCandidate[];
+};
+
+export type RunStep = {
+  id: string;
+  kind: 'tool' | 'child_run' | 'memory';
+  name: string;
+  label: string;
+  status: 'running' | 'confirmed' | 'failed' | 'unknown';
+  startedAt: number;
+  endedAt?: number;
+  summary?: string;
+  error?: string;
+  errorDetail?: string;
+};
+
+export type RunUsage = {
+  inputTokens?: number;
+  outputTokens?: number;
+  cacheReadTokens?: number;
+  cacheWriteTokens?: number;
+  reasoningTokens?: number;
+  cachedTokens?: number;
+  totalTokens?: number;
+  contextTokens?: number;
+  reportedCostUsd?: number;
+  incomplete?: boolean;
+};
+
+export type RunTiming = {
+  queuedMs?: number;
+  ttftMs?: number;
+  durationMs?: number;
+  generationMs?: number;
+  tokensPerSec?: number;
+};
+
+export type McpAppUiBlock = {
+  id: string;
+  kind: 'mcp_app';
+  serverId: string;
+  serverName: string;
+  toolName: string;
+  toolLabel: string;
+  resourceUri: string;
+  mimeType: string;
+  html: string;
+  toolInput?: Data;
+  toolResult?: Data;
+};
+
+export type A2uiSurfaceBlock = {
+  id: string;
+  kind: 'a2ui';
+  surfaceId: string;
+  messages: Data[];
+  submittedAction?: {
+    name: string;
+    submittedAt: number;
+    summary?: string;
+    values?: Record<string, unknown>;
+  };
+};
+
+export type HtmlArtifactUiBlock = {
+  id: string;
+  kind: 'html_artifact';
+  title: string;
+  html: string;
+  height?: number;
+  source?: 'tool' | 'fence';
+};
+
+export type ImageGenerationAspectRatio = 'square' | 'landscape' | 'portrait';
+
+export type ImageGenerationUiBlock = {
+  id: string;
+  kind: 'image_generation';
+  status: 'generating' | 'completed' | 'failed' | 'interrupted';
+  prompt?: string;
+  aspectRatio?: ImageGenerationAspectRatio;
+  width?: number;
+  height?: number;
+  attachment?: AttachmentMeta;
+  error?: string;
+  startedAt?: number;
+  completedAt?: number;
+};
+
+export type UiBlock = McpAppUiBlock | A2uiSurfaceBlock | HtmlArtifactUiBlock | ImageGenerationUiBlock;
+
+export type RunErrorCandidate = {
+  connectionName?: string;
+  modelId?: string;
+  reason?: string;
+};
+
+export type RunErrorDetail = {
+  reason?: string;
+  errRef?: string;
+  protocolCode?: number;
+  protocolMessage?: string;
+  field?: string;
+  stderrTail?: string[];
+  candidates?: RunErrorCandidate[];
+};
+
+export type Run = Item & {
+  id: string;
+  request: RunRequest;
+  status: RunStatus;
+  lastSeq: number;
+  createdAt: number;
+  queueOrder?: number;
+  editLockedAt?: number;
+  startedAt?: number;
+  endedAt?: number;
+  text: string;
+  reasoning?: string;
+  steps?: RunStep[];
+  uiBlocks?: UiBlock[];
+  steeredInputs?: Array<{ id: string; text: string; createdAt: number }>;
+  usage?: RunUsage;
+  timing?: RunTiming;
+  error?: string;
+  errorDetail?: RunErrorDetail;
+  modelRetryAt?: number;
+  needsVerification?: boolean;
+  actualModel?: Data;
+  switchOffer?: SwitchOffer;
+  result?: Data;
+};
+
+export type RunEvent = { runId: string; seq: number; type: string; payload: Data };
+export interface Runs {
+  start(request: RunRequest): Run;
+  get(runId: string): Run | undefined;
+  events(runId: string, afterSeq: number, limit?: number): RunEvent[];
+  wait(runId: string, signal?: AbortSignal): Promise<Run>;
+  cancel(runId: string): Run;
+}
+
+export type PromptPart =
+  | { type: 'text'; text: string }
+  | { type: 'image'; attachmentId: string; path: string; mimeType: string; name: string }
+  | { type: 'file'; attachmentId: string; path: string; mimeType: string; name: string; inlineExcerpt?: string };
+
+export type PromptMessage = { role: 'system' | 'user' | 'assistant'; content: string; parts?: PromptPart[] };
+export type ToolAnnotations = {
+  readOnlyHint?: boolean;
+  destructiveHint?: boolean;
+  idempotentHint?: boolean;
+  openWorldHint?: boolean;
+};
+export type ToolApprovalTier = 'L0_auto' | 'L1_policy' | 'L2_confirm' | 'L3_destructive';
+export type ToolExposureTier = 'direct' | 'deferred';
+export type ToolDefinition = {
+  name: string;
+  description?: string;
+  inputSchema: Data;
+  annotations?: ToolAnnotations;
+};
+export type PreparedRun = {
+  messages: PromptMessage[];
+  selection?: ModelSelection;
+  sessionMode: 'new_owned' | 'resume_owned' | 'new_ephemeral';
+  sessionRef?: string;
+  contextFingerprint?: string;
+  tools?: ToolDefinition[];
+  requiresTools?: boolean;
+  resourceKeys?: Array<{ path: string; write: boolean }>;
+  metadata?: Data;
+};
+
+export type AttemptPhase = 'prepared' | 'send_intent' | 'accepted' | 'rejected_unexecuted' | 'unknown' | 'terminal';
+
+export interface Execution {
+  run: Run;
+  prepared: PreparedRun;
+  signal: AbortSignal;
+  attempt(source: Data): string;
+  phase(attemptId: string, phase: AttemptPhase, evidence?: Data): void;
+  delta(text: string): void;
+  reasoningDelta?(text: string): void;
+  recordStep?(step: RunStep): void;
+  recordDagSteps?(stepResults: Data): void;
+  recordUiBlock?(block: UiBlock): void;
+  stageGeneratedImage?(params: { name: string; mimeType?: string; bytes: Buffer }): AttachmentMeta;
+  callTool(attemptId: string, callId: string, name: string, input: Data): Promise<unknown>;
+  ask(kind: 'input' | 'approval', details: Data): Promise<Data>;
+}
+export type ExecutionResult = { text?: string; status?: 'succeeded' | 'partial' | 'failed'; error?: string; data?: Data };
+
+export interface Domains {
+  handlers: Handlers;
+  prepare(run: Run): PreparedRun | Promise<PreparedRun>;
+  validatePrepared?(run: Run, prepared: PreparedRun): void;
+  settle(run: Run, prepared: PreparedRun | undefined): void;
+  callTool(execution: Execution, attemptId: string, callId: string, name: string, input: Data): Promise<unknown>;
+  executeDagFlow?(
+    execution: Execution,
+    executeModelStep: (execution: Execution) => Promise<ExecutionResult>,
+  ): Promise<ExecutionResult>;
+  stageRunAttachment?(run: Run, params: { name: string; mimeType?: string; bytes: Buffer }): AttachmentMeta;
+  ensureSession(botId: string, purpose: 'schedule' | 'call', purposeRef: string): string;
+  appendSteeredMessage?(botId: string, sessionId: string, runId: string, text: string, attachmentIds?: string[]): Item;
+  tick?(now: number): void;
+  close?(): void | Promise<void>;
+}
+
+export interface Models {
+  handlers: Handlers;
+  execute(execution: Execution): Promise<ExecutionResult>;
+  steer?(runId: string, message: PromptMessage): Promise<'steered' | 'unsupported' | 'no_active_turn'>;
+  steerCapability?(selection?: ModelSelection, scope?: ObjectRef['kind']): SteerMode;
+  prepareConfiguredRuntimes?(): void;
+  supportsReadOnly?(selection?: ModelSelection, scope?: ObjectRef['kind']): boolean;
+  searchWebWithCodex?(query: string, signal: AbortSignal): Promise<{
+    query: string;
+    provider: string;
+    answer?: string;
+    results: Array<{ title: string; url: string; snippet: string }>;
+  } | null>;
+  close?(): void | Promise<void>;
+}
+
+export type HostResponse = { ok: true; value: unknown } | { ok: false; error: { code: string; details?: Data } };
+
+export interface TideHandBridge {
+  setPresentation(language: 'en' | 'zh-CN', theme: 'auto' | 'light' | 'dark'): void;
+  getAppearanceBootstrap(): import('./appearance').AppearanceBootstrapSnapshot | undefined;
+  invoke(action: string, input?: Data): Promise<HostResponse>;
+  logBatch?(entries: import('./diagnostics').RendererLogEntry[]): void;
+  subscribe(listener: (event: {
+    runId?: string;
+    seq?: number;
+    scopes?: string[];
+    navigate?: string;
+    pairUri?: string;
+    hostContextChanged?: boolean;
+    language?: 'en' | 'zh-CN';
+    runtime?: import('./model-runtimes').RuntimeStatus;
+    appearance?: import('./appearance').AppearanceSnapshot;
+  }) => void): () => void;
+}

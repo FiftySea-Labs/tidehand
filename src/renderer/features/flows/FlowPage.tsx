@@ -1,0 +1,496 @@
+import { createSignal, createUniqueId, For, Show } from 'solid-js';
+import { resolveFlowGraph, type FlowEdge, type FlowStepExecutionState, type FlowViewport } from '../../../shared/flow-graph';
+import type { Data, Run } from '../../../shared/host';
+import { activeRunStatuses, createHostAction, createHostQuery, invoke, refreshHostViews, requestId } from '../../app/host';
+import { go, href } from '../../app/navigation';
+import { WorkspaceLayout, type WorkspacePanel } from '../../app/workspace/WorkspaceLayout';
+import { usePreferences } from '../../i18n/preferences';
+import { Action, ChoiceGroup, Empty, Field, IconButton, Modal, PageHead } from '../../ui/components';
+import { Icon } from '../../ui/icons';
+import { CommandButton, ErrorNotice, Loading } from '../../ui/live';
+import { InlineAttentionCard } from '../../shared/execution/InlineAttentionCard';
+import { FlowCanvas } from './canvas/FlowCanvas';
+import { FlowEditor } from './FlowEditor';
+import { FlowHandoffModal } from './FlowHandoffModal';
+import { FlowInspector } from './FlowInspector';
+import { FlowRunList } from './FlowRunList';
+import { FlowRunViewport } from './FlowRunViewport';
+import { FlowStartModal } from './FlowStartModal';
+import type { Flow, FlowStep } from './live-types';
+import '../../shared/execution/execution.css';
+import './flows.css';
+
+export function DesktopFlowCatalog(props: { flows: Flow[]; onNew: () => void; initial?: 'active' | 'archived' }) {
+  const { t } = usePreferences();
+  const [view, setView] = createSignal<'active' | 'archived'>(props.initial ?? 'active');
+  const visible = () => props.flows.filter((flow) => flow.archived === (view() === 'archived'));
+  return <section class="page">
+    <PageHead title={t('flows')} actions={<Action primary icon="plus" onClick={props.onNew}>{t('newFlow')}</Action>} />
+    <ChoiceGroup label={t('flows')} items={[{ value: 'active', label: t('active') }, { value: 'archived', label: t('archived') }]}
+      value={view()} onChange={setView} />
+    <Show when={visible().length} fallback={<Empty icon="checklist" label={t(view() === 'archived' ? 'noArchivedFlows' : 'noFlows')} />}>
+      <div class="entry-list"><For each={visible()}>{(flow) => <a class="entry" href={href(`flows/${flow.id}`)}>
+        <span class="item-mark"><Icon name="checklist" /></span>
+        <span class="entry-copy"><strong>{flow.name}</strong><span>{flow.goal}</span></span><Icon name="next" />
+      </a>}</For></div>
+    </Show>
+  </section>;
+}
+
+export function FlowPage(props: { flow: Flow; panel: WorkspacePanel; runId?: string; reuseRunId?: string }) {
+  const { t, tr } = usePreferences();
+  const [surface, setSurface] = createSignal<'canvas' | 'runs'>(props.runId ? 'runs' : 'canvas');
+  const [selectedStepId, setSelectedStepId] = createSignal<string | undefined>();
+  const [starting, setStarting] = createSignal(false);
+  const [startStepOptions, setStartStepOptions] = createSignal<{ fromStepId?: string; onlyStepId?: string } | undefined>();
+  const [rerunTarget, setRerunTarget] = createSignal<Run>();
+  const [handoffTarget, setHandoffTarget] = createSignal<Run>();
+  const [editing, setEditing] = createSignal(false);
+  const [importing, setImporting] = createSignal(false);
+  const [importText, setImportText] = createSignal('');
+  const [archiveConfirm, setArchiveConfirm] = createSignal(false);
+  const [notice, setNotice] = createSignal<string>();
+  const [graphSaveError, setGraphSaveError] = createSignal<unknown>();
+  const quickAction = createHostAction();
+  let commitChain: Promise<void> = Promise.resolve();
+  let queuedGraphState: { flowId: string; version: number; steps: FlowStep[]; edges: FlowEdge[] } | undefined;
+  const moreMenuId = createUniqueId();
+  let moreMenuRef: HTMLDivElement | undefined;
+
+  const history = createHostQuery<Run[]>('flows.history', () => ({ flowId: props.flow.id }), true);
+  const fromHistory = () => history.data()?.find((item) => item.id === props.runId);
+  const requested = createHostQuery<Run>('runs.get',
+    () => props.runId && !fromHistory() ? { runId: props.runId } : undefined, true);
+  const prior = createHostQuery<Run>('runs.get', () => props.reuseRunId ? { runId: props.reuseRunId } : undefined);
+  const owns = (item?: Run) => item?.request.executor.kind === 'flow' && item.request.executor.id === props.flow.id;
+  const selected = () => props.runId
+    ? fromHistory() ?? (owns(requested.data()) ? requested.data() : undefined)
+    : history.data()?.[0];
+  const activeRun = () => (history.data() ?? []).find(run => activeRunStatuses.has(run.status) && run.status !== 'queued');
+  const flowPath = () => `flows/${props.flow.id}`;
+
+  function showNotice(text: string) {
+    setNotice(text);
+    setTimeout(() => { if (notice() === text) setNotice(undefined); }, 3200);
+  }
+
+  function showRun(runId: string) {
+    setStarting(false);
+    setStartStepOptions(undefined);
+    setRerunTarget(undefined);
+    refreshHostViews();
+    go(`${flowPath()}/runs/${runId}`);
+  }
+
+  function handlePrimaryRunClick() {
+    if (props.flow.archived) return;
+    setStartStepOptions(undefined);
+    // Zero-field Flows start immediately with one click; parameterized Flows open the input form.
+    if (props.flow.inputFields.length === 0) {
+      void quickAction.execute(
+        () => invoke<{ runId: string }>('flows.start', { flowId: props.flow.id, requestId: requestId(), input: {} }),
+        (res) => showRun(res.runId),
+      );
+      return;
+    }
+    setStarting(true);
+  }
+
+  function cancelRun(runId: string) {
+    void quickAction.execute(() => invoke('runs.cancel', { runId }), refreshHostViews);
+  }
+
+  const stepResults = () => (selected()?.result?.stepResults as Record<string, FlowStepExecutionState> | undefined);
+
+  function handleSelectStep(stepId: string | undefined) {
+    setSelectedStepId(stepId);
+    if (stepId && !props.panel.open) {
+      props.panel.toggle();
+    }
+  }
+
+  function currentGraph(): { steps: FlowStep[]; edges: FlowEdge[] } {
+    if (queuedGraphState && queuedGraphState.flowId === props.flow.id && queuedGraphState.version >= props.flow.version) {
+      return { steps: queuedGraphState.steps, edges: queuedGraphState.edges };
+    }
+    const resolved = resolveFlowGraph(
+      props.flow.steps.map(s => ({ ...s, kind: s.kind ?? 'instruction' })),
+      props.flow.edges,
+    );
+    return { steps: resolved.steps, edges: resolved.edges };
+  }
+
+  function commitGraph(next: { steps: FlowStep[]; edges: FlowEdge[]; layout?: { viewport: FlowViewport } }) {
+    if (props.flow.archived) return;
+    const flowId = props.flow.id;
+    const layout = next.layout ?? props.flow.layout;
+    const baseVersion =
+      queuedGraphState && queuedGraphState.flowId === flowId
+        ? Math.max(queuedGraphState.version, props.flow.version)
+        : props.flow.version;
+    queuedGraphState = { flowId, version: baseVersion, steps: next.steps, edges: next.edges };
+
+    commitChain = commitChain
+      .catch(() => {})
+      .then(async () => {
+        setGraphSaveError(undefined);
+        const expectedVersion =
+          queuedGraphState && queuedGraphState.flowId === flowId
+            ? Math.max(queuedGraphState.version, props.flow.version)
+            : props.flow.version;
+        try {
+          const saved = await invoke<Flow>('flows.save', {
+            id: flowId,
+            expectedVersion,
+            name: props.flow.name,
+            goal: props.flow.goal,
+            steps: next.steps,
+            edges: next.edges,
+            ...(layout ? { layout } : {}),
+            executionMode: 'dag',
+            inputFields: props.flow.inputFields,
+            output: props.flow.output,
+            completion: props.flow.completion,
+          });
+          if (queuedGraphState && queuedGraphState.flowId === flowId) {
+            queuedGraphState = { ...queuedGraphState, version: saved.version };
+          }
+          refreshHostViews();
+        } catch (err) {
+          if (queuedGraphState && queuedGraphState.flowId === flowId) {
+            queuedGraphState = undefined;
+          }
+          setGraphSaveError(err);
+        }
+      });
+  }
+
+  function updateSelectedStep(stepId: string, patch: Partial<FlowStep>) {
+    if (props.flow.archived) return;
+    const graph = currentGraph();
+    const nextSteps = graph.steps.map(s => (s.id === stepId ? { ...s, ...patch } : s));
+    commitGraph({ steps: nextSteps, edges: graph.edges });
+  }
+
+  function deleteSelectedStep(stepId: string) {
+    if (props.flow.archived) return;
+    const graph = currentGraph();
+    if (graph.steps.length <= 1) return;
+    setSelectedStepId(undefined);
+    const nextSteps = graph.steps.filter(s => s.id !== stepId);
+    const nextEdges = graph.edges.filter(e => e.from !== stepId && e.to !== stepId);
+    commitGraph({ steps: nextSteps, edges: nextEdges });
+  }
+
+  function needsRequiredInputPrompt(): boolean {
+    if (selected()) return false;
+    return props.flow.inputFields.some(f => f.required && (f.defaultValue === undefined || f.defaultValue === ''));
+  }
+
+  function runFromStep(stepId: string) {
+    if (props.flow.archived) return;
+    if (needsRequiredInputPrompt()) {
+      setStartStepOptions({ fromStepId: stepId });
+      setStarting(true);
+      return;
+    }
+    void quickAction.execute(
+      () => invoke<{ runId: string }>('flows.start', {
+        flowId: props.flow.id,
+        requestId: requestId(),
+        input: selected()?.request.input ?? {},
+        fromStepId: stepId,
+      }),
+      () => {
+        refreshHostViews();
+        showNotice(tr(`Started from step "${stepId}"`, `已从节点「${stepId}」启动`));
+      },
+    );
+  }
+
+  function runSoloStep(stepId: string) {
+    if (props.flow.archived) return;
+    if (needsRequiredInputPrompt()) {
+      setStartStepOptions({ onlyStepId: stepId });
+      setStarting(true);
+      return;
+    }
+    void quickAction.execute(
+      () => invoke<{ runId: string }>('flows.start', {
+        flowId: props.flow.id,
+        requestId: requestId(),
+        input: selected()?.request.input ?? {},
+        onlyStepId: stepId,
+      }),
+      () => {
+        refreshHostViews();
+        showNotice(tr(`Running step "${stepId}" solo`, `正在单步试跑「${stepId}」`));
+      },
+    );
+  }
+
+  function togglePaused() {
+    if (props.flow.archived) return;
+    void quickAction.execute(
+      () => invoke('flows.setPaused', {
+        flowId: props.flow.id,
+        expectedVersion: props.flow.version,
+        paused: !props.flow.paused,
+      }),
+      () => {
+        refreshHostViews();
+        showNotice(props.flow.paused ? tr('Flow resumed', '已恢复流程调度') : tr('Flow paused', '已暂停流程调度'));
+      },
+    );
+  }
+
+  function exportFlowFile() {
+    void quickAction.execute(
+      () => invoke<Data>('flows.exportFile', { flowId: props.flow.id }),
+      (bundle) => {
+        const json = JSON.stringify(bundle, null, 2);
+        void navigator.clipboard?.writeText(json).catch(() => {});
+        try {
+          const blob = new Blob([json], { type: 'application/json' });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = `${props.flow.name.replace(/[^a-zA-Z0-9_-]+/g, '-').toLowerCase() || 'flow'}.flow.json`;
+          a.click();
+          URL.revokeObjectURL(url);
+        } catch {
+          // Clipboard fallback already succeeded.
+        }
+        showNotice(tr('Exported .flow.json (secrets checked & stripped)', '已导出脱敏 .flow.json（已复制到剪贴板）'));
+      },
+    );
+  }
+
+  function submitImport() {
+    let parsed: Data;
+    try {
+      parsed = JSON.parse(importText()) as Data;
+    } catch {
+      showNotice(tr('Invalid JSON format', 'JSON 格式无效'));
+      return;
+    }
+    void quickAction.execute(
+      () => invoke<{ flow: Flow }>('flows.importFile', { payload: parsed }),
+      (res) => {
+        setImporting(false);
+        setImportText('');
+        refreshHostViews();
+        go(`flows/${res.flow.id}`);
+        showNotice(tr('Imported Flow (paused by default)', '已导入流程（默认暂停调度）'));
+      },
+    );
+  }
+
+  return <>
+    <WorkspaceLayout
+      panel={props.panel}
+      name={props.flow.name}
+      inspectorLabel={t('flowDetails')}
+      mark={<span class="item-mark"><Icon name="checklist" /></span>}
+      inspectorActions={<>
+        <IconButton class="outlined" icon="edit" label={t('edit')} onClick={() => setEditing(true)} />
+        <div class="inspector-more-wrap">
+          <button type="button" class="icon-button outlined" popovertarget={moreMenuId} aria-label={tr('More actions', '更多操作')} title={tr('More actions', '更多操作')}>
+            <Icon name="more" />
+          </button>
+          <div ref={moreMenuRef} id={moreMenuId} popover="auto" class="action-popover inspector-more-menu">
+            <button type="button" class="nav-link" onClick={() => { moreMenuRef?.hidePopover?.(); setEditing(true); }}>
+              <Icon name="edit" /><span>{t('edit')}</span>
+            </button>
+            <button type="button" class="nav-link danger-link" onClick={() => { moreMenuRef?.hidePopover?.(); setArchiveConfirm(true); }}>
+              <Icon name="trash" /><span>{props.flow.archived ? tr('Restore flow', '恢复流程') : tr('Archive flow', '归档流程')}</span>
+            </button>
+          </div>
+        </div>
+      </>}
+      inspector={
+        <Show when={props.panel.open}>
+          <FlowInspector
+            flow={props.flow}
+            selectedStepId={selectedStepId()}
+            stepResults={stepResults()}
+            onSelectStep={setSelectedStepId}
+            onUpdateStep={updateSelectedStep}
+            onDeleteStep={deleteSelectedStep}
+            onRunFromStep={runFromStep}
+            onRunSoloStep={runSoloStep}
+          />
+        </Show>
+      }
+    >
+      <div class="flow-runs flow-workspace-shell">
+        <Show when={notice()}>{(msg) => <div class="chat-toast" role="status">{msg()}</div>}</Show>
+
+        <div class="flow-workspace-topbar">
+          <div class="flow-workspace-topbar-left">
+            <ChoiceGroup
+              label={tr('Flow View', '流程视图')}
+              items={[
+                { value: 'canvas', label: tr('Canvas', '画布') },
+                { value: 'runs', label: t('runHistory') },
+              ]}
+              value={surface()}
+              onChange={setSurface}
+            />
+            <Show when={props.flow.paused}>
+              <span class="flow-paused-badge">{tr('Paused', '已暂停')}</span>
+            </Show>
+          </div>
+          <div class="flow-header-actions">
+            <Show when={activeRun()} fallback={<>
+              <Show when={props.flow.inputFields.length === 0 && !props.flow.archived}>
+                <Action icon="sliders" onClick={() => setStarting(true)}>{tr('Options', '选项')}</Action>
+              </Show>
+              <Action icon="play" primary disabled={props.flow.archived || quickAction.pending()} onClick={handlePrimaryRunClick}>
+                {t('run')}
+              </Action>
+            </>}>
+              {(running) => (
+                <Action
+                  icon="close"
+                  disabled={running().status === 'cancelling' || quickAction.pending()}
+                  onClick={() => cancelRun(running().id)}
+                >
+                  {running().status === 'cancelling' ? tr('Stopping…', '正在停止…') : tr('Stop', '停止')}
+                </Action>
+              )}
+            </Show>
+          </div>
+        </div>
+
+        <ErrorNotice error={graphSaveError() ?? quickAction.error()} />
+
+        <Show when={surface() === 'canvas'}>
+          <InlineAttentionCard runs={selected() ? [selected()!] : []} executorKind="flow" />
+          <FlowCanvas
+            flow={props.flow}
+            selectedStepId={selectedStepId()}
+            stepResults={stepResults()}
+            readOnly={props.flow.archived}
+            onSelectStep={handleSelectStep}
+            onCommitGraph={commitGraph}
+            onRunFromStep={runFromStep}
+            onRunSoloStep={runSoloStep}
+            onTogglePaused={togglePaused}
+            onExportFlow={exportFlowFile}
+            onImportFlow={() => setImporting(true)}
+          />
+        </Show>
+
+        <Show when={surface() === 'runs'}>
+        <Loading active={history.loading()} />
+        <ErrorNotice error={history.error()} onRetry={history.refresh} />
+
+        <Show when={history.data()}>
+          {(list) => (
+            <FlowRunList
+              flowId={props.flow.id}
+              runs={list()}
+              selectedId={selected()?.id}
+              onCancelQueued={cancelRun}
+            />
+          )}
+        </Show>
+
+        <Loading active={requested.loading()} />
+        <ErrorNotice error={requested.error()} onRetry={requested.refresh} />
+
+        <Show when={selected()}>{(run) => (
+          <FlowRunViewport
+            flow={props.flow}
+            run={run()}
+            onSelectRun={showRun}
+            onRerun={(target) => setRerunTarget(target)}
+            onHandoff={(target) => setHandoffTarget(target)}
+            onNotice={showNotice}
+          />
+        )}</Show>
+
+        <Show when={props.reuseRunId && !props.flow.archived}>
+          <Loading active={prior.loading()} />
+          <ErrorNotice error={prior.error()} onRetry={prior.refresh} />
+        </Show>
+        </Show>
+      </div>
+    </WorkspaceLayout>
+
+    <Show when={importing()}>
+      <Modal title={tr('Import Flow (.flow.json)', '导入流程（.flow.json）')} onClose={() => setImporting(false)}>
+        <div class="live-stack">
+          <Field
+            label={tr('Paste exported Flow JSON', '粘贴导出的流程 JSON')}
+            multiline
+            value={importText()}
+            onInput={setImportText}
+          />
+          <div class="dialog-footer-actions">
+            <Action onClick={() => setImporting(false)}>{t('cancel')}</Action>
+            <Action primary disabled={!importText().trim() || quickAction.pending()} onClick={submitImport}>
+              {tr('Import (Paused)', '导入（默认暂停）')}
+            </Action>
+          </div>
+        </div>
+      </Modal>
+    </Show>
+
+    <Show when={starting()}>
+      <FlowStartModal
+        flow={props.flow}
+        fromStepId={startStepOptions()?.fromStepId}
+        onlyStepId={startStepOptions()?.onlyStepId}
+        onClose={() => { setStarting(false); setStartStepOptions(undefined); }}
+        onStart={showRun}
+      />
+    </Show>
+    <Show when={rerunTarget()}>{(target) => (
+      <FlowStartModal
+        flow={props.flow}
+        previousRunId={target().id}
+        previousInput={target().request.input}
+        onClose={() => setRerunTarget(undefined)}
+        onStart={showRun}
+      />
+    )}</Show>
+    <Show when={props.reuseRunId && !props.flow.archived && owns(prior.data())}>
+      <FlowStartModal
+        flow={props.flow}
+        previousRunId={props.reuseRunId}
+        previousInput={prior.data()?.request.input}
+        onClose={() => go(flowPath())}
+        onStart={showRun}
+      />
+    </Show>
+    <Show when={handoffTarget()}>{(target) => (
+      <FlowHandoffModal flow={props.flow} run={target()} onClose={() => setHandoffTarget(undefined)} />
+    )}</Show>
+    <Show when={editing()}>
+      <Modal title={t('edit')} onClose={() => setEditing(false)}>
+        <FlowEditor flow={props.flow} onSave={() => { setEditing(false); refreshHostViews(); }} />
+      </Modal>
+    </Show>
+    <Show when={archiveConfirm()}>
+      <Modal title={props.flow.archived ? tr('Restore flow', '恢复流程') : tr('Archive flow', '归档流程')} onClose={() => setArchiveConfirm(false)}>
+        <div class="live-stack">
+          <p>{props.flow.archived
+            ? tr('Restore this flow to active workspace navigation?', '将此流程恢复到使用中列表？')
+            : tr('Archive this flow and stop its future triggers?', '归档此流程并停止它后续的触发？')}</p>
+          <div class="dialog-footer-actions">
+            <Action onClick={() => setArchiveConfirm(false)}>{t('cancel')}</Action>
+            <CommandButton
+              primary
+              action={props.flow.archived ? 'flows.restore' : 'flows.archive'}
+              label={props.flow.archived ? tr('Restore flow', '恢复流程') : tr('Archive flow', '归档流程')}
+              input={() => ({ id: props.flow.id, expectedVersion: props.flow.version })}
+              onSuccess={() => { setArchiveConfirm(false); if (props.flow.archived) go('flows/archived'); }}
+            />
+          </div>
+        </div>
+      </Modal>
+    </Show>
+  </>;
+}

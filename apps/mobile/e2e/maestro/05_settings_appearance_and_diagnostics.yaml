@@ -1,0 +1,22 @@
+appId: ${APP_ID:-app.tidehand.mobile}
+---
+- tapOn:
+    id: "tab.settings"
+- extendedWaitUntil:
+    visible:
+      id: "settings.screen"
+    timeout: 10000
+- tapOn:
+    id: "settings.density.compact"
+- tapOn:
+    id: "settings.highContrastToggle"
+- tapOn:
+    id: "settings.reduceMotionToggle"
+- takeScreenshot:
+    path: visual-settings-accessibility
+- tapOn:
+    id: "settings.density.standard"
+- tapOn:
+    id: "settings.highContrastToggle"
+- tapOn:
+    id: "settings.reduceMotionToggle"
