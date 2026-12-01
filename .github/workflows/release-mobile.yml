@@ -291,6 +291,14 @@ jobs:
           npm run typecheck
           npm test
 
+      - name: Select newest available Xcode (prefer Xcode 26 SDK for Liquid Glass)
+        run: |
+          newest_xcode=$(ls -d /Applications/Xcode_26*.app /Applications/Xcode.app 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -n "$newest_xcode" ]; then
+            sudo xcode-select -s "${newest_xcode}/Contents/Developer"
+          fi
+          xcodebuild -version
+
       - name: Build unsigned iOS app via Xcode (no Apple certificate required)
         if: inputs.ios_build_mode == 'unsigned-ipa'
         working-directory: apps/mobile

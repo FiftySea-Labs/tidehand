@@ -166,6 +166,7 @@ public final class TideHandGlassView: ExpoView {
 
     effectView.backgroundColor = .clear
 
+    #if compiler(>=6.2)
     if #available(iOS 26.0, *) {
       let style: UIGlassEffect.Style = glassStyle == "clear" ? .clear : .regular
       let glass = UIGlassEffect(style: style)
@@ -180,6 +181,12 @@ public final class TideHandGlassView: ExpoView {
         : .systemChromeMaterialLight
       effectView.effect = UIBlurEffect(style: blurStyle)
     }
+    #else
+    let blurStyle: UIBlurEffect.Style = colorScheme == "dark"
+      ? .systemChromeMaterialDark
+      : .systemChromeMaterialLight
+    effectView.effect = UIBlurEffect(style: blurStyle)
+    #endif
   }
 }
 
