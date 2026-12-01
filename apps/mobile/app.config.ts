@@ -51,7 +51,7 @@ export default {
     name: 'TideHand',
     slug: easSlug,
     ...(easOwner ? { owner: easOwner } : {}),
-    version: '0.1.0',
+    version: '0.1.1',
     scheme: 'tidehand',
     icon: './assets/icons/app-icon.png',
     splash: {
@@ -68,7 +68,7 @@ export default {
     updates: updatesConfig,
     ios: {
       bundleIdentifier: BUNDLE_ID,
-      buildNumber: '16',
+      buildNumber: '17',
       supportsTablet: true,
       ...(appleTeamId ? { appleTeamId } : {}),
       entitlements: {
@@ -109,7 +109,7 @@ export default {
     },
     android: {
       package: ANDROID_PACKAGE,
-      versionCode: 3,
+      versionCode: 4,
       edgeToEdgeEnabled: true,
       softwareKeyboardLayoutMode: 'resize',
       ...(googleServicesFile ? { googleServicesFile } : {}),
