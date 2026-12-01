@@ -252,6 +252,9 @@ jobs:
         working-directory: apps/mobile
         env:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+          EAS_PROJECT_ID: ${{ secrets.EAS_PROJECT_ID || vars.EAS_PROJECT_ID }}
+          EAS_OWNER: ${{ secrets.EAS_OWNER || vars.EAS_OWNER }}
+          EAS_SLUG: ${{ vars.EAS_SLUG }}
         run: |
           npx --yes eas-cli submit --platform android --profile production --path "$ANDROID_ARTIFACT_PATH" --non-interactive
 
@@ -369,6 +372,7 @@ jobs:
           TIDEHAND_APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           EAS_PROJECT_ID: ${{ secrets.EAS_PROJECT_ID || vars.EAS_PROJECT_ID }}
           EAS_OWNER: ${{ secrets.EAS_OWNER || vars.EAS_OWNER }}
+          EAS_SLUG: ${{ vars.EAS_SLUG }}
         run: |
           npx --yes eas-cli build \
             --platform ios \
@@ -435,6 +439,9 @@ jobs:
         working-directory: apps/mobile
         env:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+          EAS_PROJECT_ID: ${{ secrets.EAS_PROJECT_ID || vars.EAS_PROJECT_ID }}
+          EAS_OWNER: ${{ secrets.EAS_OWNER || vars.EAS_OWNER }}
+          EAS_SLUG: ${{ vars.EAS_SLUG }}
         run: |
           npx --yes eas-cli submit \
             --platform ios \
