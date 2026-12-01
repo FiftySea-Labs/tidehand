@@ -33,7 +33,7 @@ const PROFILE_COLORS: readonly { value: BrowserProfileColor; labelEn: string; la
 ];
 
 const ALL_SCOPES: { value: LocalApiScope; labelEn: string; labelZh: string }[] = [
-  { value: 'bots:read', labelEn: 'Read BOTs', labelZh: '读取 BOT' },
+  { value: 'bots:read', labelEn: 'Read BOTs', labelZh: '读取助手' },
   { value: 'flows:read', labelEn: 'Read Flows', labelZh: '读取流程' },
   { value: 'runs:write', labelEn: 'Start & cancel runs', labelZh: '发起与取消运行' },
 ];
@@ -384,7 +384,7 @@ export function LocalCapabilitiesSettings() {
                     )
                   : tr(
                       'Allow local CLI scripts, Raycast, or editors to call BOTs and Flows after approval.',
-                      '允许本机 CLI、Raycast 或编辑器经授权调用 BOT 与流程，不对外网暴露。',
+                      '允许本机 CLI、Raycast 或编辑器经授权调用助手与流程，不对外网暴露。',
                     )
               }
               checked={Boolean(localApi.data()?.enabled)}

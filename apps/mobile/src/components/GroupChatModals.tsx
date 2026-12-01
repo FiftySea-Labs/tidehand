@@ -132,10 +132,10 @@ export function GroupCreateModal(props: {
         <Text style={{ color: theme.colors.text, fontSize: 16, fontWeight: '700', flex: 1 }}>
           {props.sourceBotId
             ? props.language === 'zh-CN'
-              ? '拉入其他 BOT 发起群聊'
+              ? '拉入其他助手发起群聊'
               : 'Start group chat with this BOT'
             : props.language === 'zh-CN'
-              ? '新建多 BOT 群聊'
+              ? '新建多助手群聊'
               : 'New multi-BOT group chat'}
         </Text>
         <Pressable onPress={props.onClose} hitSlop={8}>
@@ -214,7 +214,7 @@ export function GroupCreateModal(props: {
         {selectedBots.length > 1 ? (
           <View style={{ gap: 8 }}>
             <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-              {props.language === 'zh-CN' ? '主持 BOT' : 'Lead BOT'}
+              {props.language === 'zh-CN' ? '主持助手' : 'Lead BOT'}
             </Text>
             <View style={styles.chipRow}>
               {selectedBots.map((bot) => {
@@ -326,7 +326,7 @@ export function GroupCreateModal(props: {
 
         <View style={{ gap: 6 }}>
           <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-            {props.language === 'zh-CN' ? '群共享说明（对 BOT 只读）' : 'Shared group notes (read-only)'}
+            {props.language === 'zh-CN' ? '群共享说明（对助手只读）' : 'Shared group notes (read-only)'}
           </Text>
           <TextInput
             multiline
@@ -473,7 +473,7 @@ export function GroupInspectorModal(props: {
                 'members',
                 props.language === 'zh-CN' ? `成员 (${memberBots.length})` : `Members (${memberBots.length})`,
               ],
-              ['sessions', props.language === 'zh-CN' ? '会话' : 'Sessions'],
+              ['sessions', props.language === 'zh-CN' ? '对话' : 'Sessions'],
             ] as const
           ).map(([key, label]) => {
             const active = tab === key;
@@ -627,7 +627,7 @@ export function GroupInspectorModal(props: {
 
             <View style={{ gap: 6 }}>
               <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-                {props.language === 'zh-CN' ? '群共享说明（对 BOT 只读）' : 'Shared group notes (read-only)'}
+                {props.language === 'zh-CN' ? '群共享说明（对助手只读）' : 'Shared group notes (read-only)'}
               </Text>
               <TextInput
                 editable={props.canManage && !gc.archived}
@@ -752,7 +752,7 @@ export function GroupInspectorModal(props: {
             {props.canManage && !gc.archived && availableToAdd.length > 0 && memberBots.length < 8 ? (
               <View style={{ gap: 8 }}>
                 <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-                  {props.language === 'zh-CN' ? '添加 BOT 成员' : 'Add BOT member'}
+                  {props.language === 'zh-CN' ? '添加助手成员' : 'Add BOT member'}
                 </Text>
                 <View style={styles.chipRow}>
                   {availableToAdd.map((bot) => (

@@ -89,7 +89,7 @@ export function GroupManageForm(props: {
       <Show when={!props.existing && (activeBots().length > 0 || activeGroupChats().length > 0)}>
         <div class="group-picker-block">
           <div class="group-picker-label">
-            {tr('Include BOTs or group chats (optional)', '加入 BOT 或群聊（可选）')}
+            {tr('Include BOTs or group chats (optional)', '加入助手或群聊（可选）')}
           </div>
           <div class="group-picker-list">
             <For each={activeBots()}>
@@ -121,7 +121,7 @@ export function GroupManageForm(props: {
                     <GroupAvatar members={members} size="small" />
                     <span class="group-picker-copy">
                       <strong>{gc.name}</strong>
-                      <span>{tr(`${gc.memberBotIds.length} BOTs`, `${gc.memberBotIds.length} 位 BOT`)}</span>
+                      <span>{tr(`${gc.memberBotIds.length} BOTs`, `${gc.memberBotIds.length} 位助手`)}</span>
                     </span>
                   </label>
                 );

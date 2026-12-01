@@ -1125,6 +1125,7 @@ export function createTools(
         if (
           extras?.flows &&
           (run.request.trigger === 'bot_message' ||
+            run.request.trigger === 'group_message' ||
             run.request.trigger === 'schedule' ||
             run.request.trigger === 'schedule_trial')
         ) {

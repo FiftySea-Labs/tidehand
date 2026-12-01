@@ -58,6 +58,7 @@ import {
   useSessionMessages,
 } from '../../../src/stores/remoteStores';
 import type {
+  MobileAsyncBotTask,
   MobileChatAttachment,
   MobileChatMessage,
   MobileConversationItem,
@@ -222,6 +223,8 @@ export default function BotChatScreen() {
     saveSchedule,
     askSideQuestion,
     deleteConversationMessage,
+    listBotTasks,
+    cancelBotTask,
     createGroupChatFromBot,
     respondAttention,
     submitA2uiAction,
@@ -253,6 +256,8 @@ export default function BotChatScreen() {
   const [showSessions, setShowSessions] = useState(false);
   const [showModels, setShowModels] = useState(false);
   const [showWorkspaceFiles, setShowWorkspaceFiles] = useState(false);
+  const [activeDelegations, setActiveDelegations] = useState<MobileAsyncBotTask[]>([]);
+  const [delegationsExpanded, setDelegationsExpanded] = useState(false);
   const [showHeaderMenu, setShowHeaderMenu] = useState(false);
   const [showInspector, setShowInspector] = useState(false);
   const [showCapabilities, setShowCapabilities] = useState(false);
@@ -374,7 +379,14 @@ export default function BotChatScreen() {
   const allowWriteMemory = canWriteBotMemoryOnHost(effectiveAcl, botId, hostCapabilities);
   const allowManageV1 = hostCapabilities.has('mobile-manage-v1');
   const conversations = useBotConversations(botId);
-  const resolvedSessionId = sessionId ?? initialSessionParam ?? conversations[0]?.id;
+  const defaultChatSessionId = useMemo(
+    () =>
+      conversations.find((c) => !c.archived && (!c.purpose || c.purpose === 'chat'))?.id ??
+      conversations.find((c) => !c.archived)?.id ??
+      conversations[0]?.id,
+    [conversations],
+  );
+  const resolvedSessionId = sessionId ?? initialSessionParam ?? defaultChatSessionId;
   const activeConversation = useMemo(
     () => conversations.find((c) => c.id === resolvedSessionId),
     [conversations, resolvedSessionId],
@@ -395,6 +407,20 @@ export default function BotChatScreen() {
   );
   const activeStreamRunId = activeStreamMeta.runId;
   const isStreaming = activeStreamMeta.isStreaming;
+
+  useEffect(() => {
+    if (!botId || !resolvedSessionId || !allowManageV1) {
+      setActiveDelegations([]);
+      return;
+    }
+    let cancelled = false;
+    void listBotTasks(botId, resolvedSessionId, false).then((rows) => {
+      if (!cancelled) setActiveDelegations(rows);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [allowManageV1, botId, isStreaming, listBotTasks, messages.length, resolvedSessionId]);
 
   const readyAttachmentIds = useMemo(
     () => attachments.filter((a) => a.status === 'ready' && a.attachmentId).map((a) => a.attachmentId!),
@@ -1437,6 +1463,88 @@ export default function BotChatScreen() {
                 </View>
               ) : null}
 
+              {/* Compact active background delegations pill above composer */}
+              {activeDelegations.length > 0 ? (
+                <View style={{ marginBottom: 6, gap: 6 }}>
+                  <Pressable
+                    onPress={() => setDelegationsExpanded((v) => !v)}
+                    style={[
+                      styles.composerStatusPill,
+                      {
+                        alignSelf: 'flex-start',
+                        backgroundColor: theme.colors.surface,
+                        borderColor: theme.colors.border,
+                      },
+                    ]}
+                  >
+                    <View
+                      style={{
+                        width: 6,
+                        height: 6,
+                        borderRadius: 999,
+                        backgroundColor: theme.colors.accent,
+                      }}
+                    />
+                    <Text style={{ color: theme.colors.text, fontSize: 12, fontWeight: '500' }}>
+                      {language === 'zh-CN'
+                        ? `后台委派中 (${activeDelegations.length})`
+                        : `Delegations running (${activeDelegations.length})`}
+                    </Text>
+                    <Reicon
+                      name={delegationsExpanded ? 'chevronDown' : 'chevronRight'}
+                      color={theme.colors.muted}
+                      size={12}
+                      boxSize={14}
+                    />
+                  </Pressable>
+                  {delegationsExpanded ? (
+                    <View
+                      style={{
+                        borderRadius: 14,
+                        borderWidth: StyleSheet.hairlineWidth,
+                        borderColor: theme.colors.border,
+                        backgroundColor: theme.colors.surface,
+                        paddingHorizontal: 12,
+                        paddingVertical: 6,
+                      }}
+                    >
+                      {activeDelegations.map((task, idx) => (
+                        <View
+                          key={task.id}
+                          style={{
+                            flexDirection: 'row',
+                            alignItems: 'center',
+                            gap: 8,
+                            paddingVertical: 6,
+                            borderTopWidth: idx > 0 ? StyleSheet.hairlineWidth : 0,
+                            borderTopColor: theme.colors.border,
+                          }}
+                        >
+                          <Text
+                            style={{ color: theme.colors.text, fontSize: 12.5, flex: 1 }}
+                            numberOfLines={1}
+                          >
+                            {task.targetBotName} · {task.requestSummary}
+                          </Text>
+                          <Pressable
+                            onPress={() => {
+                              void cancelBotTask(task.id)
+                                .then(() => {
+                                  setActiveDelegations((prev) => prev.filter((t) => t.id !== task.id));
+                                })
+                                .catch(() => {});
+                            }}
+                            hitSlop={6}
+                          >
+                            <Reicon name="x" color={theme.colors.dangerFg} size={14} boxSize={16} />
+                          </Pressable>
+                        </View>
+                      ))}
+                    </View>
+                  ) : null}
+                </View>
+              ) : null}
+
               {/* Slim model & context status strip shown directly above the active composer */}
               {showComposerStatusStrip ? (
                 <View style={styles.composerStatusRow} testID="bot.composerModelContextStrip">
@@ -2197,6 +2305,8 @@ export default function BotChatScreen() {
           language={language}
           bots={bots}
           flows={flows}
+          sessions={conversations}
+          defaultSessionId={resolvedSessionId}
           defaultTarget={botId ? { mode: 'bot', targetId: botId } : undefined}
           onPreview={previewSchedule}
           onSave={saveSchedule}

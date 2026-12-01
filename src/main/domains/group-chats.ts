@@ -1080,7 +1080,7 @@ export function createGroupChats(
             itemOrder?: Array<{ kind?: string; id?: string }>;
             version?: number;
           }
-        >('sidebar_preferences')) {
+        >('sidebar_prefs')) {
           const nextPins = Array.isArray(pref.pins)
             ? pref.pins.filter((p) => !(p.kind === 'group' && p.id === groupChatId))
             : pref.pins;
@@ -1088,7 +1088,7 @@ export function createGroupChats(
             ? pref.itemOrder.filter((p) => !(p.kind === 'group' && p.id === groupChatId))
             : pref.itemOrder;
           if (nextPins?.length !== pref.pins?.length || nextOrder?.length !== pref.itemOrder?.length) {
-            store.put('sidebar_preferences', {
+            store.put('sidebar_prefs', {
               ...pref,
               ...(nextPins ? { pins: nextPins } : {}),
               ...(nextOrder ? { itemOrder: nextOrder } : {}),

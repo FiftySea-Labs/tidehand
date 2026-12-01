@@ -713,6 +713,14 @@ export function createCoreHost(
       remoteEventBus.emitGroupSessionsChanged(run.request.target.groupChatId, run.request.target.groupSessionId);
     } else if (run.request.executor.kind === 'bot' && event.type === 'settled') {
       remoteEventBus.emitBotSessionsChanged(run.request.executor.id, run.request.target.sessionId);
+      if (run.request.trigger === 'object_call' && run.request.origin?.asyncTask === true) {
+        const caller = run.request.origin.caller as { kind?: string; id?: string } | undefined;
+        const parentSessionId =
+          typeof run.request.origin.parentSessionId === 'string' ? run.request.origin.parentSessionId : undefined;
+        if (caller?.kind === 'bot' && typeof caller.id === 'string' && caller.id) {
+          remoteEventBus.emitBotSessionsChanged(caller.id, parentSessionId);
+        }
+      }
     } else if (run.request.executor.kind === 'flow' && (event.type === 'started' || event.type === 'settled')) {
       remoteEventBus.emitFlowsOverview('flow.run.changed', {
         flowId: run.request.executor.id,

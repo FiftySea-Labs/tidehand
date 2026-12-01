@@ -153,7 +153,7 @@ export function GroupCreateForm(props: {
 
       <Show when={selectedBots().length > 1}>
         <label class="field">
-          <span>{tr('Lead BOT', '主持 BOT')}</span>
+          <span>{tr('Lead BOT', '主持助手')}</span>
           <select value={effectiveLeadId()} onChange={(e) => setLeadBotId(e.currentTarget.value)}>
             <For each={selectedBots()}>{(bot) => <option value={bot.id}>{bot.name}</option>}</For>
           </select>
@@ -184,7 +184,7 @@ export function GroupCreateForm(props: {
       </Show>
 
       <label class="field">
-        <span>{tr('Shared group notes (read-only for BOTs)', '群共享说明（对 BOT 只读）')}</span>
+        <span>{tr('Shared group notes (read-only for BOTs)', '群共享说明（对助手只读）')}</span>
         <textarea
           rows={3}
           maxlength={4000}

@@ -381,7 +381,7 @@ export const AttentionCard = React.memo(function AttentionCard(props: {
                 style={[styles.btn, { backgroundColor: theme.colors.quiet, borderRadius: theme.radius.pill }]}
               >
                 <Text style={{ color: theme.colors.accent, fontSize: 13, fontWeight: '600' }}>
-                  {language === 'zh-CN' ? '本会话允许' : 'For session'}
+                  {language === 'zh-CN' ? '本对话允许' : 'For session'}
                 </Text>
               </Pressable>
             ) : null}

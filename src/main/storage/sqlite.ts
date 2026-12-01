@@ -225,6 +225,78 @@ const migrations: Array<string | ((db: DatabaseSync) => void)> = [
   CREATE INDEX IF NOT EXISTS idx_records_attention_created
     ON records(json_extract(body, '$.createdAt'))
     WHERE scope = 'attention_requests';`,
+  // Migration 9: Extend FTS5 full-text search triggers and index backfill to cover multi-BOT group chats and group messages.
+  `DROP TRIGGER IF EXISTS records_search_insert;
+  DROP TRIGGER IF EXISTS records_search_update;
+  DROP TRIGGER IF EXISTS records_search_delete;
+  CREATE TRIGGER records_search_insert AFTER INSERT ON records
+  WHEN new.scope IN ('bot_sessions','messages','memories','bots','flows','schedules','group_chats','group_messages') BEGIN
+    INSERT INTO records_fts (scope,item_id,owner_id,content) VALUES (
+      new.scope,
+      new.id,
+      coalesce(json_extract(new.body,'$.botId'), json_extract(new.body,'$.groupChatId'), new.id),
+      trim(
+        coalesce(json_extract(new.body,'$.text'), '') || ' ' ||
+        coalesce(json_extract(new.body,'$.title'), '') || ' ' ||
+        coalesce(json_extract(new.body,'$.name'), '') || ' ' ||
+        coalesce(json_extract(new.body,'$.role'), '') || ' ' ||
+        coalesce(json_extract(new.body,'$.goal'), '') || ' ' ||
+        coalesce(json_extract(new.body,'$.summary'), '') || ' ' ||
+        coalesce(json_extract(new.body,'$.instructions'), '')
+      )
+    );
+  END;
+  CREATE TRIGGER records_search_update AFTER UPDATE ON records
+  WHEN new.scope IN ('bot_sessions','messages','memories','bots','flows','schedules','group_chats','group_messages')
+    AND (
+      coalesce(json_extract(old.body,'$.botId'), json_extract(old.body,'$.groupChatId'), old.id)
+        IS NOT coalesce(json_extract(new.body,'$.botId'), json_extract(new.body,'$.groupChatId'), new.id)
+      OR coalesce(json_extract(old.body,'$.text'), '') IS NOT coalesce(json_extract(new.body,'$.text'), '')
+      OR coalesce(json_extract(old.body,'$.title'), '') IS NOT coalesce(json_extract(new.body,'$.title'), '')
+      OR coalesce(json_extract(old.body,'$.name'), '') IS NOT coalesce(json_extract(new.body,'$.name'), '')
+      OR coalesce(json_extract(old.body,'$.role'), '') IS NOT coalesce(json_extract(new.body,'$.role'), '')
+      OR coalesce(json_extract(old.body,'$.goal'), '') IS NOT coalesce(json_extract(new.body,'$.goal'), '')
+      OR coalesce(json_extract(old.body,'$.summary'), '') IS NOT coalesce(json_extract(new.body,'$.summary'), '')
+      OR coalesce(json_extract(old.body,'$.instructions'), '') IS NOT coalesce(json_extract(new.body,'$.instructions'), '')
+    )
+  BEGIN
+    DELETE FROM records_fts WHERE scope=old.scope AND item_id=old.id;
+    INSERT INTO records_fts (scope,item_id,owner_id,content) VALUES (
+      new.scope,
+      new.id,
+      coalesce(json_extract(new.body,'$.botId'), json_extract(new.body,'$.groupChatId'), new.id),
+      trim(
+        coalesce(json_extract(new.body,'$.text'), '') || ' ' ||
+        coalesce(json_extract(new.body,'$.title'), '') || ' ' ||
+        coalesce(json_extract(new.body,'$.name'), '') || ' ' ||
+        coalesce(json_extract(new.body,'$.role'), '') || ' ' ||
+        coalesce(json_extract(new.body,'$.goal'), '') || ' ' ||
+        coalesce(json_extract(new.body,'$.summary'), '') || ' ' ||
+        coalesce(json_extract(new.body,'$.instructions'), '')
+      )
+    );
+  END;
+  CREATE TRIGGER records_search_delete AFTER DELETE ON records
+  WHEN old.scope IN ('bot_sessions','messages','memories','bots','flows','schedules','group_chats','group_messages') BEGIN
+    DELETE FROM records_fts WHERE scope=old.scope AND item_id=old.id;
+  END;
+  DELETE FROM records_fts WHERE scope IN ('group_chats','group_messages');
+  INSERT INTO records_fts (scope,item_id,owner_id,content)
+  SELECT
+    scope,
+    id,
+    coalesce(json_extract(body,'$.botId'), json_extract(body,'$.groupChatId'), id),
+    trim(
+      coalesce(json_extract(body,'$.text'), '') || ' ' ||
+      coalesce(json_extract(body,'$.title'), '') || ' ' ||
+      coalesce(json_extract(body,'$.name'), '') || ' ' ||
+      coalesce(json_extract(body,'$.role'), '') || ' ' ||
+      coalesce(json_extract(body,'$.goal'), '') || ' ' ||
+      coalesce(json_extract(body,'$.summary'), '') || ' ' ||
+      coalesce(json_extract(body,'$.instructions'), '')
+    )
+  FROM records
+  WHERE scope IN ('group_chats','group_messages');`,
 ];
 
 export function openWorkspace(

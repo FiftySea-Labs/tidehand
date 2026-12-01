@@ -106,7 +106,7 @@ const GroupLiveStreamFooter = React.memo(function GroupLiveStreamFooter(props: {
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flex: 1 }}>
                 <View style={[styles.liveDot, { backgroundColor: theme.colors.accent }]} />
                 <Text style={{ color: theme.colors.text, fontSize: 13.5, fontWeight: '700' }} numberOfLines={1}>
-                  {speaker ?? (props.language === 'zh-CN' ? 'BOT 正在回复…' : 'BOT responding…')}
+                  {speaker ?? (props.language === 'zh-CN' ? '助手正在回复…' : 'BOT responding…')}
                 </Text>
               </View>
               <Pressable

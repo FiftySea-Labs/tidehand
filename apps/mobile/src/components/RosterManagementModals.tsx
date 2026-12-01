@@ -384,7 +384,7 @@ export function ManageGroupsAndSortModal(props: {
         {props.ownerAccess ? (
           <View style={{ gap: 10 }}>
             <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-              {props.language === 'zh-CN' ? 'BOT 分组管理' : 'Manage BOT groups'}
+              {props.language === 'zh-CN' ? '助手分组管理' : 'Manage BOT groups'}
             </Text>
 
             <View style={{ flexDirection: 'row', gap: 8 }}>
@@ -428,7 +428,7 @@ export function ManageGroupsAndSortModal(props: {
             {props.botGroups.length === 0 ? (
               <Text style={{ color: theme.colors.muted, fontSize: 13 }}>
                 {props.language === 'zh-CN'
-                  ? '还没有分组。新建后可长按任意 BOT 或群聊归入分组。'
+                  ? '还没有分组。新建后可长按任意助手或群聊归入分组。'
                   : 'No groups yet. Create one and long-press any BOT or group chat to organize it.'}
               </Text>
             ) : (
@@ -536,7 +536,7 @@ export function ManageGroupsAndSortModal(props: {
 
             <Text style={{ color: theme.colors.muted, fontSize: 11.5, lineHeight: 16 }}>
               {props.language === 'zh-CN'
-                ? '删除分组不会删除其中的 BOT 或群聊，它们会自动回到「未分组」。'
+                ? '删除分组不会删除其中的助手或群聊，它们会自动回到「未分组」。'
                 : 'Deleting a group never removes BOTs or group chats — they return to Ungrouped.'}
             </Text>
           </View>
@@ -574,7 +574,7 @@ export function RosterCreateActionSheet(props: {
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
             <Reicon name="plus" color={theme.colors.accent} size={17} boxSize={20} />
             <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '600' }}>
-              {props.language === 'zh-CN' ? '新建 BOT' : 'New BOT'}
+              {props.language === 'zh-CN' ? '新建助手' : 'New BOT'}
             </Text>
           </View>
           <Reicon name="chevronRight" color={theme.colors.muted} size={15} boxSize={18} />
@@ -597,7 +597,7 @@ export function RosterCreateActionSheet(props: {
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
             <Reicon name="bots" color={theme.colors.accent} size={17} boxSize={20} />
             <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '600' }}>
-              {props.language === 'zh-CN' ? '发起多 BOT 群聊' : 'New multi-BOT group chat'}
+              {props.language === 'zh-CN' ? '发起多助手群聊' : 'New multi-BOT group chat'}
             </Text>
           </View>
           <Reicon name="chevronRight" color={theme.colors.muted} size={15} boxSize={18} />

@@ -77,6 +77,7 @@ export function Sidebar(props: {
   selectedGroupChat?: string;
   selectedFlow?: string;
   pinnedKeys?: ReadonlySet<string>;
+  waitingKeys?: ReadonlySet<string>;
   pinOrder?: readonly SidebarItemRef[];
   itemOrder?: readonly SidebarItemRef[];
   sortMode?: SidebarSortMode;
@@ -172,6 +173,8 @@ export function Sidebar(props: {
 
   const isPinned = (entityKind: 'bot' | 'group' | 'flow', id: string) =>
     Boolean(props.pinnedKeys?.has(`${entityKind}:${id}`));
+  const isWaiting = (entityKind: 'bot' | 'group' | 'flow', id: string) =>
+    Boolean(props.waitingKeys?.has(`${entityKind}:${id}`));
 
   const botsById = createMemo(() => new Map(props.bots.map((b) => [b.id, b])));
   const manualRank = createMemo(() => {
@@ -234,10 +237,12 @@ export function Sidebar(props: {
     return list.sort((a, b) => b.updatedAt - a.updatedAt);
   }
 
+  const waitingRoster = createMemo(() => sortItems(allRosterItems().filter((item) => isWaiting(item.kind, item.id))));
+
   const pinnedRoster = createMemo(() => {
     const ranks = pinRank();
     return allRosterItems()
-      .filter((item) => isPinned(item.kind, item.id))
+      .filter((item) => isPinned(item.kind, item.id) && !isWaiting(item.kind, item.id))
       .sort((a, b) => {
         const ra = ranks.get(`${a.kind}:${a.id}`) ?? Number.MAX_SAFE_INTEGER;
         const rb = ranks.get(`${b.kind}:${b.id}`) ?? Number.MAX_SAFE_INTEGER;
@@ -245,7 +250,9 @@ export function Sidebar(props: {
       });
   });
 
-  const regularRoster = createMemo(() => sortItems(allRosterItems().filter((item) => !isPinned(item.kind, item.id))));
+  const regularRoster = createMemo(() =>
+    sortItems(allRosterItems().filter((item) => !isPinned(item.kind, item.id) && !isWaiting(item.kind, item.id))),
+  );
 
   const validGroupIds = createMemo(() => new Set(botGroups().map((g) => g.id)));
   const hasGroups = () => botGroups().length > 0;
@@ -261,8 +268,9 @@ export function Sidebar(props: {
     regularRoster().filter((item) => !item.groupId || !validGroupIds().has(item.groupId)),
   );
 
-  const pinnedFlows = () => props.flows.filter((item) => isPinned('flow', item.id));
-  const regularFlows = () => props.flows.filter((item) => !isPinned('flow', item.id));
+  const waitingFlows = () => props.flows.filter((item) => isWaiting('flow', item.id));
+  const pinnedFlows = () => props.flows.filter((item) => isPinned('flow', item.id) && !isWaiting('flow', item.id));
+  const regularFlows = () => props.flows.filter((item) => !isPinned('flow', item.id) && !isWaiting('flow', item.id));
 
   let menu!: HTMLDivElement;
   let hostMenu!: HTMLDivElement;
@@ -427,6 +435,9 @@ export function Sidebar(props: {
           <span class="entry-copy">
             <span class="sidebar-entry-title-row">
               <strong>{item.name}</strong>
+              <Show when={isWaiting(item.kind, item.id)}>
+                <span class="sidebar-waiting-dot" title={tr('Waiting for you', '等待你处理')} aria-label={tr('Waiting for you', '等待你处理')} />
+              </Show>
               <Show when={item.kind === 'group'}>
                 <span class="sidebar-group-badge">
                   {(item as Extract<UnifiedRosterItem, { kind: 'group' }>).groupChat.memberBotIds.length}
@@ -544,6 +555,38 @@ export function Sidebar(props: {
           when={props.kind === 'bots'}
           fallback={
             <Show when={props.flows.length} fallback={<p class="sidebar-empty">{t('noFlows')}</p>}>
+              <Show when={waitingFlows().length > 0}>
+                <div class="sidebar-group-label sidebar-group-label-waiting">
+                  {tr(`Waiting for you (${waitingFlows().length})`, `等待你处理 (${waitingFlows().length})`)}
+                </div>
+                <For each={waitingFlows()}>
+                  {(flow) => (
+                    <div class="sidebar-row-wrap">
+                      <a
+                        class="sidebar-row"
+                        href={href(`flows/${flow.id}`)}
+                        aria-current={props.selectedFlow === flow.id ? 'page' : undefined}
+                        onClick={props.onNavigate}
+                      >
+                        <span class="item-mark">
+                          <Icon name="checklist" />
+                        </span>
+                        <span class="entry-copy">
+                          <span class="sidebar-entry-title-row">
+                            <strong>{flow.name}</strong>
+                            <span
+                              class="sidebar-waiting-dot"
+                              title={tr('Waiting for you', '等待你处理')}
+                              aria-label={tr('Waiting for you', '等待你处理')}
+                            />
+                          </span>
+                          <span>{flow.title}</span>
+                        </span>
+                      </a>
+                    </div>
+                  )}
+                </For>
+              </Show>
               <Show when={pinnedFlows().length > 0}>
                 <div class="sidebar-group-label">{tr('Pinned', '置顶')}</div>
                 <For each={pinnedFlows()}>
@@ -622,12 +665,23 @@ export function Sidebar(props: {
           }
         >
           <Show when={allRosterItems().length > 0 || hasGroups()} fallback={<p class="sidebar-empty">{t('noBots')}</p>}>
+            {/* Waiting for user section */}
+            <Show when={waitingRoster().length > 0}>
+              <div class="sidebar-group-label sidebar-group-label-waiting">
+                {tr(`Waiting for you (${waitingRoster().length})`, `等待你处理 (${waitingRoster().length})`)}
+              </div>
+              <For each={waitingRoster()}>{(item) => renderRosterRow(item, isPinned(item.kind, item.id))}</For>
+              <Show when={pinnedRoster().length === 0 && !hasGroups() && regularRoster().length > 0}>
+                <div class="sidebar-group-label">{tr('All BOTs', '全部助手')}</div>
+              </Show>
+            </Show>
+
             {/* Pinned Section */}
             <Show when={pinnedRoster().length > 0}>
               <div class="sidebar-group-label">{tr('Pinned', '置顶')}</div>
               <For each={pinnedRoster()}>{(item) => renderRosterRow(item, true)}</For>
               <Show when={!hasGroups() && regularRoster().length > 0}>
-                <div class="sidebar-group-label">{tr('All BOTs', '全部 BOT')}</div>
+                <div class="sidebar-group-label">{tr('All BOTs', '全部助手')}</div>
               </Show>
             </Show>
 

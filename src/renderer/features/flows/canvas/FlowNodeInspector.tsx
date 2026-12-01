@@ -119,7 +119,7 @@ export function FlowNodeInspector(props: {
 
   const kindOptions = () => [
     { value: 'instruction', label: tr('Instruction / LLM', '指令 / 模型步骤') },
-    { value: 'object_call', label: tr('Call BOT', '调用 BOT') },
+    { value: 'object_call', label: tr('Call BOT', '调用助手') },
     { value: 'tool', label: tr('Tool Step', '调用工具') },
     { value: 'condition', label: tr('Condition Branch', '条件分支') },
     { value: 'approval', label: tr('Human Approval', '人工审批节点') },
@@ -217,9 +217,9 @@ export function FlowNodeInspector(props: {
 
       <Show when={kind() === 'object_call'}>
         <SelectField
-          label={tr('Target BOT', '目标 BOT')}
+          label={tr('Target BOT', '目标助手')}
           value={props.step.targetBotId ?? ''}
-          items={[{ value: '', label: tr('Select a BOT…', '选择 BOT…') }, ...botOptions()]}
+          items={[{ value: '', label: tr('Select a BOT…', '选择助手…') }, ...botOptions()]}
           onChange={(val) => {
             if (!props.readOnly) {
               flushPendingPatch();

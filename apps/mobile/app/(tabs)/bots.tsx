@@ -393,9 +393,9 @@ export default function BotsTab() {
   const confirmDeleteArchivedBot = useCallback(
     (bot: MobileBotSummary) => {
       Alert.alert(
-        language === 'zh-CN' ? '永久删除 BOT' : 'Delete BOT permanently',
+        language === 'zh-CN' ? '永久删除助手' : 'Delete BOT permanently',
         language === 'zh-CN'
-          ? `确定永久删除「${bot.name}」及其会话与定时记录？此操作不可恢复（外部绑定文件夹不会被删）。`
+          ? `确定永久删除「${bot.name}」及其对话与定时记录？此操作不可恢复（外部绑定文件夹不会被删）。`
           : `Permanently delete "${bot.name}" and its conversations/schedules? This cannot be undone.`,
         [
           { text: language === 'zh-CN' ? '取消' : 'Cancel', style: 'cancel' },
@@ -419,7 +419,7 @@ export default function BotsTab() {
       Alert.alert(
         language === 'zh-CN' ? '永久删除群聊' : 'Delete group chat permanently',
         language === 'zh-CN'
-          ? `确定永久删除群聊「${gc.name}」及其群聊历史？成员 BOT 不会被删除。`
+          ? `确定永久删除群聊「${gc.name}」及其群聊历史？成员助手不会被删除。`
           : `Permanently delete group chat "${gc.name}" and its history? Member BOTs stay intact.`,
         [
           { text: language === 'zh-CN' ? '取消' : 'Cancel', style: 'cancel' },
@@ -534,7 +534,7 @@ export default function BotsTab() {
                   .map((m) => m.name)
                   .join(' · ')
               : language === 'zh-CN'
-                ? '多 BOT 群聊'
+                ? '多助手群聊'
                 : 'Group chat';
           rows.push({
             key: `${sectionKey}:group:${gc.id}`,
@@ -628,7 +628,7 @@ export default function BotsTab() {
           rows.push({
             key: 'archived:empty',
             kind: 'archivedHint',
-            text: language === 'zh-CN' ? '暂无已归档的 BOT 或群聊' : 'No archived BOTs or group chats',
+            text: language === 'zh-CN' ? '暂无已归档的助手或群聊' : 'No archived BOTs or group chats',
           });
         } else {
           for (const bot of archivedBots) {
@@ -733,7 +733,7 @@ export default function BotsTab() {
                 boxSize={16}
               />
               <Text style={[styles.sectionTitle, { color: theme.colors.muted }]}>
-                {language === 'zh-CN' ? '已归档 BOT 与群聊' : 'Archived BOTs & groups'}
+                {language === 'zh-CN' ? '已归档助手与群聊' : 'Archived BOTs & groups'}
               </Text>
               {item.open && !item.loading ? (
                 <Text style={{ color: theme.colors.muted, fontSize: 12 }}>{item.count}</Text>
@@ -987,7 +987,7 @@ export default function BotsTab() {
               accessibilityLabel={
                 showPlusHeaderAction
                   ? language === 'zh-CN'
-                    ? '新建 BOT、群聊或管理分组'
+                    ? '新建助手、群聊或管理分组'
                     : 'Create BOT, group chat, or manage groups'
                   : language === 'zh-CN'
                     ? '排序方式'

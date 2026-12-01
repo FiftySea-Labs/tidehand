@@ -165,7 +165,7 @@ export function BotComposer(props: {
           id: 'cmd-new',
           kind: 'command',
           title: '/new',
-          subtitle: tr('Start a fresh conversation', '开启新会话'),
+          subtitle: tr('Start a fresh conversation', '开启新对话'),
           icon: 'plus',
           payload: 'new',
         },
@@ -189,7 +189,7 @@ export function BotComposer(props: {
           id: 'cmd-export',
           kind: 'command',
           title: '/export',
-          subtitle: tr('Export this conversation as Markdown', '导出当前会话为 Markdown'),
+          subtitle: tr('Export this conversation as Markdown', '导出当前对话为 Markdown'),
           icon: 'upload',
           payload: 'export',
         },
@@ -200,6 +200,14 @@ export function BotComposer(props: {
           subtitle: tr('Ask a stateless side question without polluting main chat', '发起不污染主对话的无状态侧问'),
           icon: 'help',
           payload: 'side',
+        },
+        {
+          id: 'cmd-to-flow',
+          kind: 'command',
+          title: '/to-flow',
+          subtitle: tr('Promote this conversation into a reusable Flow', '将当前对话沉淀为可复用流程'),
+          icon: 'checklist',
+          payload: 'to-flow',
         },
         {
           id: 'cmd-help',
@@ -403,7 +411,13 @@ export function BotComposer(props: {
       else if (item.payload === 'model') setModelPopoverOpen(true);
       else if (item.payload === 'export') props.onExport?.();
       else if (item.payload === 'side') props.onSideQuestion?.();
-      else if (item.payload === 'help') setHelpOpen(true);
+      else if (item.payload === 'to-flow') {
+        const promptText = tr(
+          'Please distill the workflow we just worked through in this conversation into a reusable Flow using create_flow (with clear goal, input fields, ordered steps, and output format).',
+          '请把我们刚才在当前对话里验证好的做法沉淀成一个可复用的流程（调用 create_flow），明确目标、输入参数、执行步骤与输出格式。',
+        );
+        props.onSend(promptText, []);
+      } else if (item.payload === 'help') setHelpOpen(true);
       return;
     }
     if (item.kind === 'skill') {
@@ -466,6 +480,15 @@ export function BotComposer(props: {
       if (cmd === '/side') {
         props.setDraft('');
         props.onSideQuestion?.(arg || undefined);
+        return;
+      }
+      if (cmd === '/to-flow') {
+        props.setDraft('');
+        const base = tr(
+          'Please distill the workflow we just worked through in this conversation into a reusable Flow using create_flow (with clear goal, input fields, ordered steps, and output format).',
+          '请把我们刚才在当前对话里验证好的做法沉淀成一个可复用的流程（调用 create_flow），明确目标、输入参数、执行步骤与输出格式。',
+        );
+        props.onSend(arg ? `${base}\n\n${tr('Focus:', '重点要求：')} ${arg}` : base, []);
         return;
       }
       if (cmd === '/help') {
@@ -1084,7 +1107,7 @@ export function BotComposer(props: {
               <dt>
                 <code>/new</code>
               </dt>
-              <dd>{tr('Start a new conversation', '开启新会话')}</dd>
+              <dd>{tr('Start a new conversation', '开启新对话')}</dd>
             </div>
             <div>
               <dt>
@@ -1102,13 +1125,19 @@ export function BotComposer(props: {
               <dt>
                 <code>/export</code>
               </dt>
-              <dd>{tr('Export conversation to Markdown', '导出会话为 Markdown')}</dd>
+              <dd>{tr('Export conversation to Markdown', '导出对话为 Markdown')}</dd>
             </div>
             <div>
               <dt>
                 <code>/side [question]</code>
               </dt>
               <dd>{tr('Ask an ephemeral side question in the right rail', '在右侧栏发起不污染主上下文的临时侧问')}</dd>
+            </div>
+            <div>
+              <dt>
+                <code>/to-flow [focus]</code>
+              </dt>
+              <dd>{tr('Promote this conversation into a reusable Flow', '将当前对话沉淀为可复用流程')}</dd>
             </div>
             <div>
               <dt>
@@ -1126,7 +1155,7 @@ export function BotComposer(props: {
               <dt>
                 <kbd>⌘F</kbd>
               </dt>
-              <dd>{tr('Find within current conversation', '在当前会话内查找')}</dd>
+              <dd>{tr('Find within current conversation', '在当前对话内查找')}</dd>
             </div>
             <div>
               <dt>

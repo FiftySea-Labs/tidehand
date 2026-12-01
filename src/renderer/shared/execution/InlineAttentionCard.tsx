@@ -172,7 +172,7 @@ export function InlineAttentionCard(props: {
                 .map((category) => {
                   switch (category) {
                     case 'bot_identity':
-                      return tr('BOT identity', 'BOT 身份');
+                      return tr('BOT identity', '助手身份');
                     case 'flow_definition':
                       return tr('Flow definition', '流程定义');
                     case 'current_input':
@@ -261,7 +261,7 @@ export function InlineAttentionCard(props: {
                                       ? tr('Approval required', '需要你的授权确认')
                                       : props.executorKind === 'flow'
                                         ? tr('Flow needs your input', '流程需要你补充信息')
-                                        : tr('BOT needs your input', 'BOT 需要你补充信息')}
+                                        : tr('BOT needs your input', '助手需要你补充信息')}
                     </strong>
                   </span>
                   <span class="muted inline-attention-expiry">
@@ -308,7 +308,7 @@ export function InlineAttentionCard(props: {
                         disabled={action.pending()}
                         onClick={() => respond(item, 'allow', { rememberForSession: true, rememberRule: true })}
                       >
-                        {tr('Always allow for this BOT', '为此 BOT 长期记住')}
+                        {tr('Always allow for this BOT', '为此助手长期记住')}
                       </button>
                     </Show>
                     <Show when={canUpgradeWorkspaceAuto()}>
@@ -342,8 +342,8 @@ export function InlineAttentionCard(props: {
                         onClick={() => respond(item, 'allow', { rememberForSession: true })}
                       >
                         {scopeLabel()
-                          ? tr(`Allow ${scopeLabel()} for session`, `本会话允许「${scopeLabel()}」`)
-                          : tr('Allow for session', '本会话均允许')}
+                          ? tr(`Allow ${scopeLabel()} for session`, `本对话允许「${scopeLabel()}」`)
+                          : tr('Allow for session', '本对话均允许')}
                       </Action>
                     </Show>
                     <Action

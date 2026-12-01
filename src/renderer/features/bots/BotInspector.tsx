@@ -6,6 +6,7 @@ import { usePreferences } from '../../i18n/preferences';
 import { Action, ChoiceGroup, Modal } from '../../ui/components';
 import { ErrorNotice } from '../../ui/live';
 import { EntitySchedules } from '../operations/EntitySchedules';
+import { EntityWebhooks } from '../operations/EntityWebhooks';
 import { GroupCreateForm } from '../groups/GroupCreateModal';
 import type { BotGroup } from '../groups/live-types';
 import { InspectorCapabilities } from '../../shared/inspector/InspectorCapabilities';
@@ -121,18 +122,23 @@ export function BotInspector(props: { bot: Bot; session?: Conversation }) {
           hasWorkspace={botHasWorkspace()}
           onToggleShell={(allowShell) => saveBotPatch({ allowShell })}
         />
-        <EntitySchedules owner={executor()} archived={props.bot.archived} />
+        <EntitySchedules
+          owner={executor()}
+          defaultSessionId={props.session?.purpose === 'chat' ? props.session.id : undefined}
+          archived={props.bot.archived}
+        />
+        <EntityWebhooks target={executor()} archived={props.bot.archived} />
         <Show when={!props.bot.archived && (allBots.data() ?? []).length >= 2}>
           <div class="group-inspector-section">
             <Action icon="plus" onClick={() => setInviteOpen(true)}>
-              {tr('Start group chat with this BOT…', '拉入其他 BOT 发起群聊…')}
+              {tr('Start group chat with this BOT…', '拉入其他助手发起群聊…')}
             </Action>
           </div>
         </Show>
       </Show>
 
       <Show when={inviteOpen()}>
-        <Modal title={tr('Start group chat', '拉入其他 BOT 发起群聊')} onClose={() => setInviteOpen(false)}>
+        <Modal title={tr('Start group chat', '拉入其他助手发起群聊')} onClose={() => setInviteOpen(false)}>
           <GroupCreateForm
             bots={allBots.data() ?? []}
             botGroups={botGroups.data() ?? []}

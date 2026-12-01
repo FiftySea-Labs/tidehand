@@ -40,7 +40,7 @@ function kindLabel(kind: GlobalSearchHit['kind'], tr: (en: string, zh: string) =
     case 'flow':
       return tr('Flow', '流程');
     case 'session':
-      return tr('Session', '会话');
+      return tr('Session', '对话');
     case 'message':
       return tr('Message', '消息');
     case 'schedule':
@@ -137,7 +137,7 @@ export function SearchDialog(props: {
           type="search"
           placeholder={tr(
             'Search BOTs, Flows, messages, sessions, schedules…',
-            '搜索 BOT、流程、聊天正文、历史会话、定时…',
+            '搜索助手、流程、聊天正文、历史对话、定时…',
           )}
           aria-label={t('searchHint')}
           onInput={(event) => setQuery(event.currentTarget.value)}

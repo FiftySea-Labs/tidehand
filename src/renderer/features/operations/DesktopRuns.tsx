@@ -14,13 +14,44 @@ import { SwitchOfferBanner } from './SwitchOfferBanner';
 import { FeedbackBundleModal } from '../diagnostics/FeedbackBundleModal';
 import { formatCompactTokens, formatDurationMs, formatUsd } from '../usage/usage-format';
 
+function formatRunTrigger(
+  trigger: Run['request']['trigger'],
+  t: ReturnType<typeof usePreferences>['t'],
+  tr: ReturnType<typeof usePreferences>['tr'],
+): string {
+  switch (trigger) {
+    case 'bot_message':
+      return t('chat');
+    case 'group_message':
+      return tr('Group chat', '群聊');
+    case 'flow_manual':
+      return t('manual');
+    case 'object_call':
+      return tr('Delegation', '后台委派');
+    case 'schedule':
+      return t('scheduled');
+    case 'schedule_trial':
+      return tr('Schedule trial', '定时试跑');
+    case 'follow_up':
+      return t('followUps');
+    case 'memory_review':
+      return tr('Experience review', '经验回顾');
+  }
+}
+
+const NOISE_TRIGGERS = new Set<Run['request']['trigger']>(['bot_message', 'group_message', 'memory_review']);
+
 export function DesktopRuns(props: { runId?: string; bots: Bot[]; flows: Flow[] }) {
   const { t, tr, language } = usePreferences();
-  const [view, setView] = createSignal<'all' | 'live'>('all');
+  const [view, setView] = createSignal<'background' | 'live' | 'all'>('background');
   const item = createHostQuery<Run>('runs.get', () => (props.runId ? { runId: props.runId } : undefined), true);
   const history = createHostQuery<Run[]>('runs.list', () => (props.runId ? undefined : {}), true);
   const visible = createMemo(() =>
-    (history.data() ?? []).filter((run) => view() === 'all' || activeRunStatuses.has(run.status)),
+    (history.data() ?? []).filter((run) => {
+      if (view() === 'live') return activeRunStatuses.has(run.status);
+      if (view() === 'background') return !NOISE_TRIGGERS.has(run.request.trigger);
+      return true;
+    }),
   );
   const botNamesById = createMemo(() => new Map(props.bots.map((b) => [b.id, b.name])));
   const flowNamesById = createMemo(() => new Map(props.flows.map((f) => [f.id, f.name])));
@@ -37,8 +68,9 @@ export function DesktopRuns(props: { runId?: string; bots: Bot[]; flows: Flow[] 
           <ChoiceGroup
             label={t('runs')}
             items={[
-              { value: 'all', label: t('all') },
+              { value: 'background', label: tr('Automation & background', '自动化与后台') },
               { value: 'live', label: tr('In progress', '进行中') },
+              { value: 'all', label: t('all') },
             ]}
             value={view()}
             onChange={setView}
@@ -62,7 +94,9 @@ export function DesktopRuns(props: { runId?: string; bots: Bot[]; flows: Flow[] 
                     </span>
                     <span class="entry-copy">
                       <strong>{executorName(run)}</strong>
-                      <span>{timestamp(run.createdAt, language())}</span>
+                      <span>
+                        {formatRunTrigger(run.request.trigger, t, tr)} · {timestamp(run.createdAt, language())}
+                      </span>
                     </span>
                     <Status value={run.status} />
                     <Icon name="next" />
@@ -127,7 +161,15 @@ function DesktopRunDetail(props: { run: Run; name: string }) {
   const { t, tr, language } = usePreferences();
   const [diagOpen, setDiagOpen] = createSignal(false);
   const origin = () => props.run.request.origin;
-  const sessionUrl = () => `bots/${props.run.request.executor.id}/${props.run.request.target.sessionId ?? ''}`;
+  const sessionUrl = () => {
+    const target = props.run.request.target;
+    if (props.run.request.trigger === 'group_message' && target.groupChatId) {
+      return target.groupSessionId
+        ? `groups/${target.groupChatId}/${target.groupSessionId}`
+        : `groups/${target.groupChatId}`;
+    }
+    return `bots/${props.run.request.executor.id}/${target.sessionId ?? ''}`;
+  };
   const model = () => props.run.actualModel;
   const source = () =>
     ['modelId', 'connectionName', 'harness']
@@ -144,24 +186,7 @@ function DesktopRunDetail(props: { run: Run; name: string }) {
       .filter(Boolean)
       .join(' · ');
   };
-  const trigger = () => {
-    switch (props.run.request.trigger) {
-      case 'bot_message':
-        return t('chat');
-      case 'flow_manual':
-        return t('manual');
-      case 'object_call':
-        return tr('Object call', '对象调用');
-      case 'schedule':
-        return t('scheduled');
-      case 'schedule_trial':
-        return tr('Schedule trial', '定时试跑');
-      case 'follow_up':
-        return t('followUps');
-      case 'memory_review':
-        return tr('Experience review', '经验回顾');
-    }
-  };
+  const trigger = () => formatRunTrigger(props.run.request.trigger, t, tr);
   const usageSummary = () => {
     const u = props.run.usage;
     if (!u) return '';

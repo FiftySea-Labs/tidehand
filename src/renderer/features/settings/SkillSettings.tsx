@@ -220,7 +220,7 @@ function SkillRegistryModal(props: { onInstalled: () => void; onClose: () => voi
       setInstalledNotice(
         tr(
           `Installed "${entry.name}". Bind it to a BOT or Flow to activate.`,
-          `已安装「${entry.name}」，绑定到 BOT 或流程后即可生效。`,
+          `已安装「${entry.name}」，绑定到助手或流程后即可生效。`,
         ),
       );
       props.onInstalled();

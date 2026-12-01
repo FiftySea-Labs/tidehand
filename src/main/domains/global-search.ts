@@ -1,6 +1,7 @@
 import type { Handlers, Item, Store } from '../../shared/host';
 import {
   canAccessBotMemory,
+  canAccessGroupSession,
   canAccessSession,
   filterAuthorizedGroupMembers,
   getBotGrantMode,
@@ -225,6 +226,66 @@ export function createGlobalSearch(store: Store, aclStore?: RemoteAclStore) {
             path: `bots/${botId}`,
             botId,
             updatedAt: typeof body.updatedAt === 'number' ? body.updatedAt : undefined,
+          });
+        } else if (row.scope === 'group_chats') {
+          if (body.archived === true) continue;
+          if (nonOwner && policy) {
+            if (!isGroupReadable(getGroupGrantMode(policy, row.id))) continue;
+            const visibleMembers = filterAuthorizedGroupMembers(
+              policy,
+              Array.isArray(body.memberBotIds) ? (body.memberBotIds as string[]) : [],
+              false,
+            );
+            if (visibleMembers.length === 0) continue;
+          }
+          const key = `group_chat:${row.id}`;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          hits.push({
+            kind: 'group_chat',
+            id: row.id,
+            title: String(body.name ?? row.id),
+            snippet: buildSnippet(String(body.instructions ?? ''), query),
+            path: `groups/${row.id}`,
+            groupChatId: row.id,
+            updatedAt: typeof body.updatedAt === 'number' ? body.updatedAt : undefined,
+          });
+        } else if (row.scope === 'group_messages') {
+          const groupChatId = typeof body.groupChatId === 'string' ? body.groupChatId : '';
+          const groupSessionId = typeof body.groupSessionId === 'string' ? body.groupSessionId : '';
+          if (!groupChatId || !groupSessionId) continue;
+          const gc = store.get<
+            Item & { name?: string; memberBotIds?: string[]; archived?: boolean }
+          >('group_chats', groupChatId);
+          if (!gc || gc.archived === true) continue;
+          const session = store.get<
+            Item & { title?: string; archived?: boolean; ownerPrincipalId?: string; visibility?: 'private' | 'shared' }
+          >('group_sessions', groupSessionId);
+          if (!session || session.archived === true) continue;
+          if (nonOwner && policy) {
+            const groupMode = getGroupGrantMode(policy, groupChatId);
+            if (!isGroupReadable(groupMode)) continue;
+            const visibleMembers = filterAuthorizedGroupMembers(
+              policy,
+              Array.isArray(gc.memberBotIds) ? gc.memberBotIds : [],
+              false,
+            );
+            if (visibleMembers.length === 0) continue;
+            if (!canAccessGroupSession(policy, groupMode, session)) continue;
+          }
+          const key = `group_message:${row.id}`;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          hits.push({
+            kind: 'message',
+            id: row.id,
+            title: `${String(gc.name ?? 'Group chat')} · ${String(session.title ?? 'Chat')}`,
+            snippet: buildSnippet(String(body.text ?? ''), query),
+            path: `groups/${groupChatId}/${groupSessionId}`,
+            groupChatId,
+            sessionId: groupSessionId,
+            messageId: row.id,
+            updatedAt: typeof body.createdAt === 'number' ? body.createdAt : undefined,
           });
         }
       }

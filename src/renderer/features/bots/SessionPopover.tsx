@@ -24,6 +24,7 @@ export function SessionPopover(props: {
   let wrapRef: HTMLDivElement | undefined;
   const [open, setOpen] = createSignal(false);
   const [query, setQuery] = createSignal('');
+  const [showSystem, setShowSystem] = createSignal(false);
   const [showArchived, setShowArchived] = createSignal(false);
   const [renaming, setRenaming] = createSignal<Conversation>();
   const [titleDraft, setTitleDraft] = createSignal('');
@@ -116,7 +117,7 @@ export function SessionPopover(props: {
               <input
                 type="search"
                 aria-label={t('search')}
-                placeholder={tr('Search conversations…', '搜索会话或消息…')}
+                placeholder={tr('Search conversations…', '搜索对话或消息…')}
                 value={query()}
                 onInput={(e) => setQuery(e.currentTarget.value)}
               />
@@ -158,29 +159,32 @@ export function SessionPopover(props: {
                   </Show>
 
                   <Show when={activeSystemSessions().length}>
-                    <div class="session-group-label">{tr('Schedules & calls', '定时与调用')}</div>
-                    <For each={activeSystemSessions()}>
-                      {(item) => (
-                        <SessionRow
-                          botId={props.bot.id}
-                          session={item}
-                          current={item.id === props.selected}
-                          canSplit={props.canSplit && item.id !== props.selected && !item.archived}
-                          isSecondary={item.id === props.secondarySessionId}
-                          onSelect={() => choose(item.id)}
-                          onOpenSplit={
-                            props.onOpenSplit
-                              ? () => {
-                                  setOpen(false);
-                                  props.onOpenSplit?.(item.id);
-                                }
-                              : undefined
-                          }
-                          onRename={() => startRename(item)}
-                          onDelete={() => startDelete(item)}
-                        />
-                      )}
-                    </For>
+                    <button
+                      type="button"
+                      class="session-archive-toggle"
+                      aria-expanded={showSystem() ? 'true' : 'false'}
+                      onClick={() => setShowSystem((v) => !v)}
+                    >
+                      <span>
+                        {tr('Automation & source records', '自动化与来源记录')} ({activeSystemSessions().length})
+                      </span>
+                      <Icon name={showSystem() ? 'up' : 'down'} />
+                    </button>
+                    <Show when={showSystem()}>
+                      <For each={activeSystemSessions()}>
+                        {(item) => (
+                          <SessionRow
+                            botId={props.bot.id}
+                            session={item}
+                            current={item.id === props.selected}
+                            systemRecord
+                            onSelect={() => choose(item.id)}
+                            onRename={() => startRename(item)}
+                            onDelete={() => startDelete(item)}
+                          />
+                        )}
+                      </For>
+                    </Show>
                   </Show>
 
                   <Show when={archivedSessions().length}>
@@ -247,7 +251,7 @@ export function SessionPopover(props: {
 
       <Show when={renaming()} keyed>
         {(session) => (
-          <Modal title={tr('Rename conversation', '重命名会话')} onClose={() => setRenaming(undefined)}>
+          <Modal title={tr('Rename conversation', '重命名对话')} onClose={() => setRenaming(undefined)}>
             <LiveForm
               disabled={!titleDraft().trim()}
               onSubmit={() =>
@@ -291,6 +295,7 @@ function SessionRow(props: {
   botId: string;
   session: Conversation;
   current: boolean;
+  systemRecord?: boolean;
   canSplit?: boolean;
   isSecondary?: boolean;
   onSelect: () => void;
@@ -299,6 +304,13 @@ function SessionRow(props: {
   onDelete: () => void;
 }) {
   const { t, tr, language } = usePreferences();
+  const isSystem = () => props.systemRecord === true || props.session.purpose !== 'chat';
+  const sourceBadge = () => {
+    if (props.session.purpose === 'schedule') return tr('Schedule', '定时');
+    if (props.session.purpose === 'call') return tr('Delegation', '委派');
+    if (props.session.purpose === 'channel') return tr('Channel', '渠道');
+    return undefined;
+  };
   return (
     <div class={['session-row', { 'is-current': props.current }]}>
       <button
@@ -311,6 +323,7 @@ function SessionRow(props: {
         <span class="session-row-copy">
           <span class="session-row-title-line">
             <strong>{props.session.title}</strong>
+            <Show when={sourceBadge()}>{(badge) => <span class="session-fork-badge">{badge()}</span>}</Show>
             <Show when={props.session.forkedFromSessionId}>
               <span class="session-fork-badge">{tr('Fork', '分叉')}</span>
             </Show>
@@ -322,7 +335,7 @@ function SessionRow(props: {
         </span>
       </button>
       <div class="session-row-actions">
-        <Show when={props.canSplit && props.onOpenSplit}>
+        <Show when={!isSystem() && props.canSplit && props.onOpenSplit}>
           <button
             type="button"
             class="mini-icon-btn"
@@ -333,16 +346,18 @@ function SessionRow(props: {
             <Icon name="split" />
           </button>
         </Show>
-        <Show when={!props.session.archived}>
+        <Show when={!isSystem() && !props.session.archived}>
           <button type="button" class="mini-icon-btn" title={t('edit')} aria-label={t('edit')} onClick={props.onRename}>
             <Icon name="edit" />
           </button>
         </Show>
-        <CommandButton
-          action={props.session.archived ? 'conversations.restore' : 'conversations.archive'}
-          label={props.session.archived ? tr('Restore', '恢复') : tr('Archive', '归档')}
-          input={() => ({ botId: props.botId, sessionId: props.session.id, expectedVersion: props.session.version })}
-        />
+        <Show when={!isSystem() || props.session.archived}>
+          <CommandButton
+            action={props.session.archived ? 'conversations.restore' : 'conversations.archive'}
+            label={props.session.archived ? tr('Restore', '恢复') : tr('Archive', '归档')}
+            input={() => ({ botId: props.botId, sessionId: props.session.id, expectedVersion: props.session.version })}
+          />
+        </Show>
         <Show when={props.session.archived}>
           <button
             type="button"
@@ -371,7 +386,7 @@ function DeleteSessionModal(props: {
     () => ({ botId: props.botId, sessionId: props.session.id }),
   );
   return (
-    <Modal title={tr('Delete conversation', '删除会话')} onClose={props.onCancel}>
+    <Modal title={tr('Delete conversation', '删除对话')} onClose={props.onCancel}>
       <Loading active={impact.loading()} />
       <ErrorNotice error={impact.error()} onRetry={impact.refresh} />
       <Show when={impact.data()}>
@@ -392,7 +407,7 @@ function DeleteSessionModal(props: {
               <CommandButton
                 primary
                 action="conversations.delete"
-                label={tr('Delete conversation', '删除会话')}
+                label={tr('Delete conversation', '删除对话')}
                 input={() => ({
                   botId: props.botId,
                   sessionId: props.session.id,

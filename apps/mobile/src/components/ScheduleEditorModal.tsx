@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { formatRemoteScheduleHuman } from '@tidehand/remote-protocol';
-import type { MobileBotSummary } from '../features/bots/botChatStore';
+import type { MobileBotSummary, MobileConversationItem } from '../features/bots/botChatStore';
 import type { MobileFlowSummary, MobileScheduleSummary } from '../features/flows/flowStore';
 import { formatRemoteErrorMessage } from '../features/security/aclPermissions';
 import type { MobileLanguage } from '../i18n';
@@ -40,6 +40,8 @@ export function ScheduleEditorModal(props: {
   rule?: MobileScheduleSummary | null;
   bots: readonly MobileBotSummary[];
   flows: readonly MobileFlowSummary[];
+  sessions?: readonly MobileConversationItem[];
+  defaultSessionId?: string;
   defaultTarget?: { mode: 'bot' | 'flow'; targetId: string };
   onPreview: (timing: Record<string, unknown>) => Promise<{ nextAt?: number; next: number[] }>;
   onSave: (input: Record<string, unknown>) => Promise<MobileScheduleSummary | undefined>;
@@ -51,6 +53,8 @@ export function ScheduleEditorModal(props: {
   const [name, setName] = useState('');
   const [mode, setMode] = useState<'bot' | 'flow'>('flow');
   const [targetId, setTargetId] = useState('');
+  const [deliveryMode, setDeliveryMode] = useState<'conversation' | 'background'>('background');
+  const [sessionId, setSessionId] = useState('');
   const [instruction, setInstruction] = useState('');
   const [frequency, setFrequency] = useState<ScheduleFrequency>('weekdays');
   const [time, setTime] = useState('09:00');
@@ -76,6 +80,9 @@ export function ScheduleEditorModal(props: {
       setName(props.rule.name);
       setMode(props.rule.mode ?? 'flow');
       setTargetId(props.rule.targetId ?? '');
+      const existingSess = (props.rule as { sessionId?: string }).sessionId ?? '';
+      setDeliveryMode(existingSess ? 'conversation' : 'background');
+      setSessionId(existingSess);
       setInstruction('');
       setFrequency((props.rule.frequency as ScheduleFrequency) || 'daily');
       setTime(props.rule.time ?? '09:00');
@@ -90,9 +97,12 @@ export function ScheduleEditorModal(props: {
       const defMode = props.defaultTarget?.mode ?? (props.flows.length > 0 ? 'flow' : 'bot');
       const defTarget =
         props.defaultTarget?.targetId ?? (defMode === 'flow' ? (props.flows[0]?.id ?? '') : (props.bots[0]?.id ?? ''));
+      const defSess = defMode === 'bot' ? (props.defaultSessionId ?? '') : '';
       setName('');
       setMode(defMode);
       setTargetId(defTarget);
+      setDeliveryMode(defSess ? 'conversation' : 'background');
+      setSessionId(defSess);
       setInstruction('');
       setFrequency('weekdays');
       setTime('09:00');
@@ -189,7 +199,12 @@ export function ScheduleEditorModal(props: {
         mode,
         targetId,
         enabled: props.rule ? props.rule.enabled : true,
-        ...(mode === 'bot' ? { instruction: instruction.trim() || name.trim() } : { input: {} }),
+        ...(mode === 'bot'
+          ? {
+              instruction: instruction.trim() || name.trim(),
+              sessionId: deliveryMode === 'conversation' && sessionId ? sessionId : undefined,
+            }
+          : { input: {} }),
         ...timingPayload,
       };
       await props.onSave(payload);
@@ -291,8 +306,8 @@ export function ScheduleEditorModal(props: {
             <View style={[styles.segTrack, { backgroundColor: theme.colors.quiet }]}>
               {(
                 [
-                  ['flow', props.language === 'zh-CN' ? '流程 (Flow)' : 'Flow'],
-                  ['bot', 'BOT'],
+                  ['flow', props.language === 'zh-CN' ? '流程' : 'Flow'],
+                  ['bot', props.language === 'zh-CN' ? '助手' : 'BOT'],
                 ] as const
               ).map(([m, label]) => {
                 const active = mode === m;
@@ -344,29 +359,103 @@ export function ScheduleEditorModal(props: {
         ) : null}
 
         {mode === 'bot' ? (
-          <View style={{ gap: 6 }}>
-            <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-              {props.language === 'zh-CN' ? '触发时发送给 BOT 的指令 *' : 'Prompt sent to BOT *'}
-            </Text>
-            <TextInput
-              multiline
-              value={instruction}
-              onChangeText={setInstruction}
-              placeholder={
-                props.language === 'zh-CN' ? '例如：汇总昨日待办并给出今日优先级' : 'e.g. Summarize pending work'
-              }
-              placeholderTextColor={theme.colors.muted}
-              style={[
-                styles.input,
-                {
-                  minHeight: 72,
-                  textAlignVertical: 'top',
-                  backgroundColor: theme.colors.background,
-                  borderColor: theme.colors.border,
-                  color: theme.colors.text,
-                },
-              ]}
-            />
+          <View style={{ gap: 10 }}>
+            {(props.sessions ?? []).filter((s) => !s.archived && (!s.purpose || s.purpose === 'chat')).length > 0 ? (
+              <View style={{ gap: 8 }}>
+                <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
+                  {props.language === 'zh-CN' ? '结果去向' : 'Result delivery'}
+                </Text>
+                <View style={[styles.segTrack, { backgroundColor: theme.colors.quiet }]}>
+                  {(
+                    [
+                      ['conversation', props.language === 'zh-CN' ? '发到指定对话' : 'Conversation'],
+                      ['background', props.language === 'zh-CN' ? '独立后台运行' : 'Background'],
+                    ] as const
+                  ).map(([dm, label]) => {
+                    const active = deliveryMode === dm;
+                    return (
+                      <Pressable
+                        key={dm}
+                        onPress={() => {
+                          setDeliveryMode(dm);
+                          if (dm === 'conversation' && !sessionId) {
+                            const chatList = (props.sessions ?? []).filter(
+                              (s) => !s.archived && (!s.purpose || s.purpose === 'chat'),
+                            );
+                            setSessionId(props.defaultSessionId ?? chatList[0]?.id ?? '');
+                          }
+                        }}
+                        style={[styles.segBtn, { backgroundColor: active ? theme.colors.surface : 'transparent' }]}
+                      >
+                        <Text
+                          style={{
+                            color: active ? theme.colors.text : theme.colors.muted,
+                            fontSize: 13,
+                            fontWeight: active ? '600' : '500',
+                          }}
+                        >
+                          {label}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+                {deliveryMode === 'conversation' ? (
+                  <View style={styles.chipRow}>
+                    {(props.sessions ?? [])
+                      .filter((s) => !s.archived && (!s.purpose || s.purpose === 'chat'))
+                      .slice(0, 8)
+                      .map((sess) => {
+                        const active = sessionId === sess.id;
+                        return (
+                          <Pressable
+                            key={sess.id}
+                            onPress={() => setSessionId(sess.id)}
+                            style={[
+                              styles.chip,
+                              {
+                                backgroundColor: active ? theme.colors.selected : theme.colors.quiet,
+                                borderColor: active ? theme.colors.accent : 'transparent',
+                              },
+                            ]}
+                          >
+                            <Text
+                              style={{ color: active ? theme.colors.accent : theme.colors.text, fontSize: 12 }}
+                              numberOfLines={1}
+                            >
+                              {sess.title}
+                            </Text>
+                          </Pressable>
+                        );
+                      })}
+                  </View>
+                ) : null}
+              </View>
+            ) : null}
+            <View style={{ gap: 6 }}>
+              <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
+                {props.language === 'zh-CN' ? '触发时发送给助手的指令 *' : 'Prompt sent to BOT *'}
+              </Text>
+              <TextInput
+                multiline
+                value={instruction}
+                onChangeText={setInstruction}
+                placeholder={
+                  props.language === 'zh-CN' ? '例如：汇总昨日待办并给出今日优先级' : 'e.g. Summarize pending work'
+                }
+                placeholderTextColor={theme.colors.muted}
+                style={[
+                  styles.input,
+                  {
+                    minHeight: 72,
+                    textAlignVertical: 'top',
+                    backgroundColor: theme.colors.background,
+                    borderColor: theme.colors.border,
+                    color: theme.colors.text,
+                  },
+                ]}
+              />
+            </View>
           </View>
         ) : null}
 

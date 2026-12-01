@@ -314,7 +314,7 @@ export function FeedbackBundleModal(props: {
                 </p>
                 <ul class="diag-exclusions">
                   <li>
-                    {tr('Conversation messages, assistant replies, and BOT memories', '对话正文、助手回复与 BOT 记忆')}
+                    {tr('Conversation messages, assistant replies, and BOT memories', '对话正文、助手回复与助手记忆')}
                   </li>
                   <li>
                     {tr(

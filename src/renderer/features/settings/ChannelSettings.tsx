@@ -207,8 +207,8 @@ export function ChannelSettings() {
                   </div>
                   <p class="muted app-server-target">
                     {botName(item.defaultBotId)
-                      ? tr(`Default BOT: ${botName(item.defaultBotId)}`, `默认 BOT：${botName(item.defaultBotId)}`)
-                      : tr('No default BOT selected', '未绑定默认 BOT')}
+                      ? tr(`Default BOT: ${botName(item.defaultBotId)}`, `默认助手：${botName(item.defaultBotId)}`)
+                      : tr('No default BOT selected', '未绑定默认助手')}
                     {' · '}
                     {item.groupPolicy === 'mention_only'
                       ? tr('Group @mention (Owner DM approval)', '群聊 @触发（非只读审批仅发主人私聊）')
@@ -585,7 +585,7 @@ function ChannelEditorModal(props: {
         </Show>
 
         <SelectField
-          label={tr('Default BOT', '默认响应 BOT')}
+          label={tr('Default BOT', '默认响应助手')}
           value={defaultBotId()}
           onChange={setDefaultBotId}
           items={[
@@ -611,7 +611,7 @@ function ChannelEditorModal(props: {
           label={tr('Push scheduled run summaries', '推送定时结果')}
           description={tr(
             'Send redacted results to owner DM when bound BOT schedules finish.',
-            '绑定的 BOT 定时执行完成时向主人私聊发送脱敏摘要。',
+            '绑定的助手定时执行完成时向主人私聊发送脱敏摘要。',
           )}
           checked={pushSchedules()}
           onChange={setPushSchedules}
@@ -626,7 +626,7 @@ function ChannelEditorModal(props: {
           onChange={setPushScheduleApprovals}
         />
         <SwitchField
-          label={tr('Push BOT follow-ups', '推送 BOT 主动跟进')}
+          label={tr('Push BOT follow-ups', '推送助手主动跟进')}
           checked={pushFollowUps()}
           onChange={setPushFollowUps}
         />

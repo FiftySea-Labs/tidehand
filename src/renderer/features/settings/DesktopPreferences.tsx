@@ -162,7 +162,7 @@ export function DataSettings() {
       setPortabilityNotice(
         tr(
           `Imported ${res.kind.toUpperCase()} "${res.entity.name}"`,
-          `已导入 ${res.kind === 'bot' ? 'BOT' : '流程'}「${res.entity.name}」`,
+          `已导入 ${res.kind === 'bot' ? '助手' : '流程'}「${res.entity.name}」`,
         ),
       );
     });
@@ -381,7 +381,7 @@ export function DataSettings() {
                 label={tr('Prevent system sleep during active runs', '运行期间阻止系统自动休眠')}
                 description={tr(
                   'Allows the display to dim and lock normally while keeping active BOT or Flow runs uninterrupted.',
-                  '仅在 BOT 或流程执行期间阻止系统休眠，屏幕仍可正常熄屏锁屏。',
+                  '仅在助手或流程执行期间阻止系统休眠，屏幕仍可正常熄屏锁屏。',
                 )}
                 checked={settings().behavior?.preventSleepDuringRuns ?? true}
                 disabled={action.pending()}
@@ -562,11 +562,11 @@ export function DataSettings() {
               </div>
             </Show>
 
-            <h3>{tr('Portable packages (.zip)', 'BOT / 流程便携导入导出（.zip）')}</h3>
+            <h3>{tr('Portable packages (.zip)', '助手/ 流程便携导入导出（.zip）')}</h3>
             <RemoteLockBox>
               <div class="setting-row">
                 <div class="setting-label">
-                  <span>{tr('Export BOT or Flow', '导出 BOT 或流程')}</span>
+                  <span>{tr('Export BOT or Flow', '导出助手或流程')}</span>
                   <small class="muted">
                     {tr(
                       'Strips local paths, model IDs, and credentials automatically.',
@@ -577,7 +577,7 @@ export function DataSettings() {
                 <div class="live-actions setting-inline-control">
                   <select
                     class="setting-select portable-export-select"
-                    aria-label={tr('Select BOT or Flow to export', '选择要导出的 BOT 或流程')}
+                    aria-label={tr('Select BOT or Flow to export', '选择要导出的助手或流程')}
                     value={exportTarget()}
                     onChange={(e) => setExportTarget(e.currentTarget.value)}
                   >
@@ -620,7 +620,7 @@ export function DataSettings() {
                 [t('dataLocation'), settings().dataPath],
                 ...(settings().botWorkspacesRoot
                   ? [
-                      [tr('Default BOT workspaces', '默认 BOT 工作区目录'), settings().botWorkspacesRoot!] as [
+                      [tr('Default BOT workspaces', '默认助手工作区目录'), settings().botWorkspacesRoot!] as [
                         string,
                         string,
                       ],
@@ -656,13 +656,13 @@ export function DesktopNotifications() {
       description: () =>
         tr(
           'Notify when a BOT or Flow waits for tool approval or your answer.',
-          '当 BOT 或流程等待工具授权或提问输入时提醒。',
+          '当助手或流程等待工具授权或提问输入时提醒。',
         ),
     },
     {
       key: 'completion',
       label: () => tr('Successful runs', '运行成功'),
-      description: () => tr('Notify when a BOT or Flow finishes a run.', '当 BOT 或流程运行完成时提醒。'),
+      description: () => tr('Notify when a BOT or Flow finishes a run.', '当助手或流程运行完成时提醒。'),
     },
     {
       key: 'failure',
@@ -675,7 +675,7 @@ export function DesktopNotifications() {
       description: () =>
         tr(
           'Show the entity name and a redacted summary in notification banners.',
-          '在通知横幅中显示 BOT/流程名称与脱敏后的详情摘要。',
+          '在通知横幅中显示助手/流程名称与脱敏后的详情摘要。',
         ),
     },
     {

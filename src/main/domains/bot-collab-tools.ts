@@ -15,14 +15,16 @@ import {
   HostError,
   type Data,
   type Execution,
+  type Handlers,
   type Item,
   type ObjectRef,
+  type Run,
   type Runs,
   type Store,
 } from '../../shared/host';
 import { getBotGrantMode, isBotWritable, isOwnerPolicy, type PrincipalAclPolicy } from '../remote/acl';
 import type { Bots } from './bots';
-import { digest, id, terminal } from './common';
+import { digest, id, optionalText, terminal, text } from './common';
 import type { createGroupChats } from './group-chats';
 import type { createCalls } from './object-calls';
 import { assertNoSecretFields, assertOwnerSettingsWrite } from './settings-tools';
@@ -33,6 +35,7 @@ const ASYNC_TASKS_TABLE = 'async_bot_tasks';
 export type AsyncBotTaskRecord = Item & {
   id: string;
   parentBotId: string;
+  parentSessionId?: string;
   parentRunId: string;
   targetBotId: string;
   targetBotName: string;
@@ -41,6 +44,11 @@ export type AsyncBotTaskRecord = Item & {
   status: string;
   createdAt: number;
   updatedAt: number;
+  endedAt?: number;
+  durationMs?: number;
+  resultExcerpt?: string;
+  error?: string;
+  reportedToSession?: boolean;
 };
 
 export const startBotTaskSchema = z.strictObject({
@@ -275,21 +283,31 @@ export async function executeBotCollabTool(deps: ExecuteBotCollabDeps): Promise<
         name,
         { botId: targetBot.id, botName: targetBot.name, requestPreview: parsed.request.slice(0, 360) },
         {
-          destinationOverride: `Background Task · ${targetBot.name}`,
+          destinationOverride: `Background Delegation · ${targetBot.name}`,
           riskLevel: 'medium',
           approvalType: 'bot_collab',
           sessionScopeKey: `object_call:bot:${targetBot.id}`,
-          sessionScopeLabel: `Call BOT · ${targetBot.name}`,
+          sessionScopeLabel: `Delegate to BOT · ${targetBot.name}`,
         },
       );
     }
 
     intent();
+    const callerBotRecord = store.get<Item & { name?: string }>('bots', callerBotId);
+    const callerBotName =
+      typeof callerBotRecord?.name === 'string' && callerBotRecord.name.trim()
+        ? callerBotRecord.name.trim()
+        : callerBotId;
     const parentOrigin = run.request.origin ?? {};
+    const parentSessionId =
+      typeof run.request.target.sessionId === 'string' && run.request.target.sessionId.trim()
+        ? run.request.target.sessionId.trim()
+        : undefined;
     const propagatedOrigin: Data = {
       callId: key,
       asyncTask: true,
       caller: run.request.executor,
+      ...(parentSessionId ? { parentSessionId } : {}),
       ...(typeof parentOrigin.principalId === 'string' ? { principalId: parentOrigin.principalId } : {}),
       ...(typeof parentOrigin.deviceId === 'string' ? { deviceId: parentOrigin.deviceId } : {}),
       ...(typeof parentOrigin.deviceName === 'string' ? { deviceName: parentOrigin.deviceName } : {}),
@@ -300,7 +318,7 @@ export async function executeBotCollabTool(deps: ExecuteBotCollabDeps): Promise<
       requestId: `async-task:${digest(key)}`,
       trigger: 'object_call',
       executor: childRef,
-      target: { sessionId: bots().ensureSession(targetBot.id, 'call', callerBotId) },
+      target: { sessionId: bots().ensureSession(targetBot.id, 'call', callerBotId, `Delegation · ${callerBotName}`) },
       input: { text: parsed.request },
       parentRunId: run.id,
       detachFromParent: true,
@@ -315,6 +333,7 @@ export async function executeBotCollabTool(deps: ExecuteBotCollabDeps): Promise<
       store.put<AsyncBotTaskRecord>(ASYNC_TASKS_TABLE, {
         id: `task_${id()}`,
         parentBotId: callerBotId,
+        ...(parentSessionId ? { parentSessionId } : {}),
         parentRunId: run.id,
         targetBotId: targetBot.id,
         targetBotName: targetBot.name,
@@ -496,4 +515,127 @@ export async function executeBotCollabTool(deps: ExecuteBotCollabDeps): Promise<
     text: parsed.text,
   }) as Data;
   return { ok: true, action: 'send', groupChatId: parsed.groupChatId, result: sent };
+}
+
+/**
+ * Host RPC and run-settlement manager for asynchronous background BOT delegations (`async_bot_tasks`).
+ * Automatically writes an idempotent inline result card back into the parent conversation when
+ * a background delegation run settles.
+ */
+export function createBotTasksDomain(store: Store, runs: Runs, bots: Bots) {
+  function settleRun(run: Run): void {
+    if (run.request.trigger !== 'object_call' || !terminal.has(run.status)) return;
+    const matches = store
+      .list<AsyncBotTaskRecord>(ASYNC_TASKS_TABLE)
+      .filter((row) => row.childRunId === run.id);
+    if (!matches.length) return;
+
+    const now = Date.now();
+    const endedAt = run.endedAt ?? now;
+    const resultExcerpt = run.text?.trim() ? run.text.trim().slice(0, 600) : undefined;
+    const error = typeof run.error === 'string' && run.error.trim() ? run.error.trim() : undefined;
+
+    for (const task of matches) {
+      const durationMs = Math.max(0, endedAt - task.createdAt);
+      let reportedToSession = task.reportedToSession === true;
+      if (task.parentSessionId && !reportedToSession) {
+        bots.appendDelegationResult(task.parentBotId, task.parentSessionId, {
+          taskId: task.id,
+          childRunId: task.childRunId,
+          targetBotId: task.targetBotId,
+          targetBotName: task.targetBotName,
+          status: run.status,
+          requestSummary: task.requestSummary,
+          ...(resultExcerpt ? { resultExcerpt } : {}),
+          durationMs,
+          ...(error ? { error } : {}),
+        });
+        reportedToSession = true;
+      }
+      store.put<AsyncBotTaskRecord>(ASYNC_TASKS_TABLE, {
+        ...task,
+        status: run.status,
+        updatedAt: now,
+        endedAt,
+        durationMs,
+        ...(resultExcerpt ? { resultExcerpt } : {}),
+        ...(error ? { error } : {}),
+        ...(reportedToSession ? { reportedToSession: true } : {}),
+      });
+    }
+  }
+
+  const handlers: Handlers = {
+    'botTasks.list': (input) => {
+      const botId = text(input.botId, 'botId', 200);
+      const sessionId = optionalText(input.sessionId, 'sessionId', 200);
+      const includeTerminal = input.includeTerminal === true;
+      const rawLimit = typeof input.limit === 'number' && Number.isFinite(input.limit) ? Math.trunc(input.limit) : 20;
+      const limit = Math.max(1, Math.min(50, rawLimit));
+
+      return store
+        .list<AsyncBotTaskRecord>(ASYNC_TASKS_TABLE)
+        .filter((row) => row.parentBotId === botId && (!sessionId || row.parentSessionId === sessionId))
+        .map((task) => {
+          const liveRun = runs.get(task.childRunId);
+          const status = liveRun?.status ?? task.status;
+          const endedAt = liveRun?.endedAt ?? task.endedAt;
+          const durationMs =
+            endedAt !== undefined ? Math.max(0, endedAt - task.createdAt) : task.durationMs;
+          const resultExcerpt =
+            liveRun && terminal.has(liveRun.status) && liveRun.text?.trim()
+              ? liveRun.text.trim().slice(0, 600)
+              : task.resultExcerpt;
+          const error = liveRun?.error ?? task.error;
+          return {
+            ...task,
+            status,
+            ...(endedAt !== undefined ? { endedAt } : {}),
+            ...(durationMs !== undefined ? { durationMs } : {}),
+            ...(resultExcerpt ? { resultExcerpt } : {}),
+            ...(error ? { error } : {}),
+          };
+        })
+        .filter((task) => includeTerminal || !terminal.has(task.status))
+        .sort((a, b) => b.createdAt - a.createdAt)
+        .slice(0, limit);
+    },
+    'botTasks.cancel': (input) => {
+      const taskId = text(input.taskId ?? input.id, 'taskId', 200);
+      const task = store.get<AsyncBotTaskRecord>(ASYNC_TASKS_TABLE, taskId);
+      if (!task) throw new HostError('RUN_NOT_FOUND', { taskId });
+      const liveRun = runs.get(task.childRunId);
+      if (liveRun && terminal.has(liveRun.status)) {
+        settleRun(liveRun);
+        return {
+          cancelled: false,
+          alreadyTerminal: true,
+          taskId: task.id,
+          childRunId: task.childRunId,
+          status: liveRun.status,
+        };
+      }
+      const cancelled = runs.cancel(task.childRunId);
+      if (terminal.has(cancelled.status)) {
+        settleRun(cancelled);
+      } else {
+        store.put<AsyncBotTaskRecord>(ASYNC_TASKS_TABLE, {
+          ...task,
+          status: cancelled.status,
+          updatedAt: Date.now(),
+        });
+      }
+      return {
+        cancelled: true,
+        taskId: task.id,
+        childRunId: task.childRunId,
+        status: cancelled.status,
+      };
+    },
+  };
+
+  return {
+    handlers,
+    settleRun,
+  };
 }

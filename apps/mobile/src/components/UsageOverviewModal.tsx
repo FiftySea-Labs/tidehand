@@ -391,7 +391,7 @@ export function UsageOverviewModal(props: {
                   style={[styles.section, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
                 >
                   <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '600' }}>
-                    {props.language === 'zh-CN' ? '按 BOT / 流程分布' : 'By BOT / Flow'}
+                    {props.language === 'zh-CN' ? '按助手/ 流程分布' : 'By BOT / Flow'}
                   </Text>
                   {breakdown.executor.slice(0, 8).map((row) => (
                     <View key={row.key} style={{ gap: 4 }}>

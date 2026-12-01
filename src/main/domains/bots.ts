@@ -105,6 +105,18 @@ export type Session = Item & {
   completedSeq: number;
 };
 
+export type DelegationResultMeta = {
+  taskId: string;
+  childRunId: string;
+  targetBotId: string;
+  targetBotName: string;
+  status: string;
+  requestSummary: string;
+  resultExcerpt?: string;
+  durationMs?: number;
+  error?: string;
+};
+
 export type Message = Item & {
   botId: string;
   sessionId: string;
@@ -120,8 +132,9 @@ export type Message = Item & {
   replyToMessageId?: string;
   replyPreview?: string;
   uiBlocks?: UiBlock[];
-  kind?: 'compaction';
+  kind?: 'compaction' | 'delegation_result';
   compaction?: { beforeTokens: number; afterTokens: number; coveredUntilSeq: number; auto?: boolean };
+  delegation?: DelegationResultMeta;
 };
 
 type ConversationRequest = Item & { fingerprint: string; sessionId: string; messageId: string; runId: string };
@@ -300,22 +313,29 @@ export function createBots(
     });
   }
 
-  function ensureSession(botId: string, purpose: 'schedule' | 'call', purposeRef: string) {
+  const LEGACY_SYSTEM_SESSION_TITLES = new Set(['Scheduled conversation', 'Flow conversation']);
+
+  function ensureSession(botId: string, purpose: 'schedule' | 'call', purposeRef: string, customTitle?: string) {
     return store.transaction(() => {
       active(botId);
+      const preferredTitle = customTitle?.trim().slice(0, 120);
+      const fallbackTitle = purpose === 'schedule' ? 'Schedule run' : 'Delegation';
       const existing = store
         .list<Session>('bot_sessions')
         .find((row) => row.botId === botId && row.purpose === purpose && row.purposeRef === purposeRef);
-      return (
-        existing
-          ? getSession(botId, existing.id, true)
-          : createSession(
-              botId,
-              purpose === 'schedule' ? 'Scheduled conversation' : 'Flow conversation',
-              purpose,
-              purposeRef,
-            )
-      ).id;
+      if (existing) {
+        const loaded = getSession(botId, existing.id, true);
+        if (preferredTitle && LEGACY_SYSTEM_SESSION_TITLES.has(loaded.title) && loaded.title !== preferredTitle) {
+          store.put<Session>('bot_sessions', {
+            ...loaded,
+            title: preferredTitle,
+            version: loaded.version + 1,
+            updatedAt: Date.now(),
+          });
+        }
+        return loaded.id;
+      }
+      return createSession(botId, preferredTitle || fallbackTitle, purpose, purposeRef).id;
     });
   }
 
@@ -708,7 +728,7 @@ export function createBots(
       const botId = text(input.id ?? input.botId, 'botId', 200);
       const bot = get(botId);
       const sessionCount = store.list<Session>('bot_sessions').filter((s) => s.botId === botId).length;
-      const messageCount = store.list<Message>('bot_messages').filter((m) => m.botId === botId).length;
+      const messageCount = store.list<Message>('messages').filter((m) => m.botId === botId).length;
       const activeRunCount = store
         .list<Run>('runs')
         .filter(
@@ -716,8 +736,14 @@ export function createBots(
             run.request.executor.kind === 'bot' && run.request.executor.id === botId && !terminal.has(run.status),
         ).length;
       const scheduleCount = store
-        .list<Item & { owner?: { kind?: string; id?: string } }>('schedules')
-        .filter((s) => s.owner?.kind === 'bot' && s.owner?.id === botId).length;
+        .list<Item & { owner?: { kind?: string; id?: string }; mode?: string; targetId?: string; deleted?: boolean }>(
+          'schedules',
+        )
+        .filter(
+          (s) =>
+            !s.deleted &&
+            ((s.mode === 'bot' && s.targetId === botId) || (s.owner?.kind === 'bot' && s.owner?.id === botId)),
+        ).length;
       const groupChatCount = store
         .list<Item & { memberBotIds?: string[] }>('group_chats')
         .filter((gc) => Array.isArray(gc.memberBotIds) && gc.memberBotIds.includes(botId)).length;
@@ -743,6 +769,7 @@ export function createBots(
       const wantDeleteDefaultWorkspace = input.deleteDefaultWorkspace === true;
       let removedBot: Bot | undefined;
       const removedScheduleIds = new Set<string>();
+      const removedSessionIds = new Set<string>();
       store.transaction(() => {
         const row = get(botId);
         if (input.expectedVersion !== undefined) version(row, input.expectedVersion);
@@ -754,19 +781,43 @@ export function createBots(
           );
         if (busy) throw new HostError('BOT_BUSY', { id: botId });
 
-        for (const msg of store.list<Message>('bot_messages')) {
-          if (msg.botId === botId) store.remove('bot_messages', msg.id);
+        for (const msg of store.list<Message>('messages')) {
+          if (msg.botId === botId) store.remove('messages', msg.id);
         }
         for (const sess of store.list<Session>('bot_sessions')) {
-          if (sess.botId === botId) store.remove('bot_sessions', sess.id);
+          if (sess.botId === botId) {
+            removedSessionIds.add(sess.id);
+            store.remove('bot_sessions', sess.id);
+          }
         }
-        for (const table of ['memories', 'memory_candidates', 'follow_ups', 'compactions'] as const) {
+        for (const table of [
+          'memories',
+          'memory_candidates',
+          'memory_revisions',
+          'memory_reviews',
+          'follow_ups',
+          'session_compactions',
+          'turn_change_sets',
+          'control_actions',
+        ] as const) {
           for (const rec of store.list<Item & { botId?: string }>(table)) {
             if (rec.botId === botId) store.remove(table, rec.id);
           }
         }
-        for (const sched of store.list<Item & { owner?: { kind?: string; id?: string } }>('schedules')) {
-          if (sched.owner?.kind === 'bot' && sched.owner?.id === botId) {
+        for (const keyedTable of [
+          'memory_epochs',
+          'memory_review_settings',
+          'memory_review_cursors',
+          'follow_up_settings',
+        ] as const) {
+          if (store.get(keyedTable, botId)) store.remove(keyedTable, botId);
+        }
+        for (const sched of store.list<
+          Item & { owner?: { kind?: string; id?: string }; mode?: string; targetId?: string }
+        >('schedules')) {
+          const targetsBot = sched.mode === 'bot' && sched.targetId === botId;
+          const ownedByBotOnly = sched.owner?.kind === 'bot' && sched.owner?.id === botId && sched.mode !== 'bot';
+          if (targetsBot || ownedByBotOnly) {
             removedScheduleIds.add(sched.id);
             store.remove('schedules', sched.id);
           }
@@ -778,11 +829,36 @@ export function createBots(
             }
           }
         }
-        for (const table of ['skill_bindings', 'mcp_server_optouts', 'grants'] as const) {
+        if (removedSessionIds.size > 0 || removedScheduleIds.size > 0) {
+          for (const openItem of store.list<Item>('schedule_open_items')) {
+            const [sessPart, schedPart] = openItem.id.split(':');
+            if ((sessPart && removedSessionIds.has(sessPart)) || (schedPart && removedScheduleIds.has(schedPart))) {
+              store.remove('schedule_open_items', openItem.id);
+            }
+          }
+        }
+        for (const table of ['capability_refs', 'mcp_server_optouts', 'grants', 'approval_rules'] as const) {
           for (const rec of store.list<Item & { executor?: { kind?: string; id?: string } }>(table)) {
             if (rec.executor?.kind === 'bot' && rec.executor?.id === botId) {
               store.remove(table, rec.id);
             }
+          }
+        }
+        for (const att of store.list<Item & { botId?: string; owner?: { kind?: string; id?: string } }>(
+          'attachments',
+        )) {
+          if (att.botId === botId || (att.owner?.kind === 'bot' && att.owner?.id === botId)) {
+            store.remove('attachments', att.id);
+          }
+        }
+        for (const task of store.list<Item & { parentBotId?: string; targetBotId?: string }>('async_bot_tasks')) {
+          if (task.parentBotId === botId || task.targetBotId === botId) {
+            store.remove('async_bot_tasks', task.id);
+          }
+        }
+        for (const hook of store.list<Item & { target?: { kind?: string; id?: string } }>('inbound_webhooks')) {
+          if (hook.target?.kind === 'bot' && hook.target?.id === botId) {
+            store.remove('inbound_webhooks', hook.id);
           }
         }
         for (const pref of store.list<
@@ -791,7 +867,7 @@ export function createBots(
             itemOrder?: Array<{ kind?: string; id?: string }>;
             version?: number;
           }
-        >('sidebar_preferences')) {
+        >('sidebar_prefs')) {
           const nextPins = Array.isArray(pref.pins)
             ? pref.pins.filter((p) => !(p.kind === 'bot' && p.id === botId))
             : pref.pins;
@@ -799,7 +875,7 @@ export function createBots(
             ? pref.itemOrder.filter((p) => !(p.kind === 'bot' && p.id === botId))
             : pref.itemOrder;
           if (nextPins?.length !== pref.pins?.length || nextOrder?.length !== pref.itemOrder?.length) {
-            store.put('sidebar_preferences', {
+            store.put('sidebar_prefs', {
               ...pref,
               ...(nextPins ? { pins: nextPins } : {}),
               ...(nextOrder ? { itemOrder: nextOrder } : {}),
@@ -1495,6 +1571,25 @@ export function createBots(
     const activeSelection = run.request.modelOverride ?? bot.selection;
     const windowTokens = resolveContextWindow(store, activeSelection);
     const compaction = historyScope === 'none' ? undefined : latestCompaction(store, bot.id, session.id);
+    const recentDelegations = messages
+      .filter(
+        (message) =>
+          message.kind === 'delegation_result' &&
+          message.delegation &&
+          message.createdAt <= attemptTime &&
+          (!compaction || message.seq > compaction.coveredUntilSeq),
+      )
+      .slice(-5);
+    if (recentDelegations.length > 0) {
+      system.push(
+        'Recent background delegation results in this conversation:',
+        ...recentDelegations.map((message) => {
+          const d = message.delegation!;
+          const outcome = d.resultExcerpt || d.error || d.requestSummary;
+          return `- ${d.targetBotName} (${d.status}): ${outcome.slice(0, 800)}`;
+        }),
+      );
+    }
 
     const instruction = input.text ?? input.instruction ?? input.request;
     let current = typeof instruction === 'string' ? text(instruction, 'instruction') : JSON.stringify(input);
@@ -1849,6 +1944,30 @@ export function createBots(
     });
   }
 
+  /**
+   * Appends an idempotent system result card for a settled background BOT delegation
+   * into the parent conversation so users see outcomes inline without hunting through Runs.
+   */
+  function appendDelegationResult(botId: string, sessionId: string, payload: DelegationResultMeta) {
+    return store.transaction(() => {
+      const bot = store.get<Bot>('bots', botId);
+      if (!bot) return undefined;
+      const session = store.get<Session>('bot_sessions', sessionId);
+      if (!session || session.botId !== botId) return undefined;
+      const existing = sessionMessages(botId, sessionId).find(
+        (msg) => msg.kind === 'delegation_result' && msg.delegation?.taskId === payload.taskId,
+      );
+      if (existing) return existing;
+      const summary = payload.resultExcerpt?.trim() || payload.error?.trim() || payload.requestSummary;
+      const body = `[${payload.targetBotName} · ${payload.status}] ${summary}`.slice(0, 1200);
+      return writeMessage(session, 'system', body, {
+        kind: 'delegation_result',
+        delegation: payload,
+        runId: payload.childRunId,
+      });
+    });
+  }
+
   return {
     handlers,
     get,
@@ -1864,6 +1983,7 @@ export function createBots(
     searchSessionHistory,
     readSessionHistory,
     appendSteeredMessage,
+    appendDelegationResult,
   };
 }
 

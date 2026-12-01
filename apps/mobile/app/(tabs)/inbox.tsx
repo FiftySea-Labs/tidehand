@@ -51,8 +51,8 @@ function formatResolvedAttentionTitle(
       schedule_create: '创建定时规则',
       schedule_update: '更新定时规则',
       schedule_delete: '删除定时规则',
-      bot_create: '创建 BOT',
-      bot_update: '更新 BOT 配置',
+      bot_create: '创建助手',
+      bot_update: '更新助手配置',
       run_shell: '执行终端命令',
       write_file: '写入工作区文件',
     };

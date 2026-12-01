@@ -1,9 +1,9 @@
-import { createSignal, For, Show } from 'solid-js';
+import { createEffect, createSignal, For, Show } from 'solid-js';
 import type { ModelSelection, ObjectRef } from '../../../shared/host';
 import { formatScheduleHuman, type ScheduleFrequency } from '../../../shared/schedule-human';
 import { createHostAction, createHostQuery, invoke } from '../../app/host';
 import { usePreferences } from '../../i18n/preferences';
-import { Action, Field } from '../../ui/components';
+import { Action, ChoiceGroup, Field } from '../../ui/components';
 import { CheckField, ErrorNotice, LiveForm, SelectField, timestamp } from '../../ui/live';
 import type { Bot, Conversation } from '../bots/live-types';
 import { ModelPicker } from '../settings/ModelPicker';
@@ -27,16 +27,22 @@ export function ScheduleEditor(props: {
   flows: Flow[];
   existing?: Schedule;
   owner?: ObjectRef;
+  defaultSessionId?: string;
   lockOwner?: boolean;
   onSave: (rule: Schedule) => void;
 }) {
   const { t, tr, language } = usePreferences();
-  const initialOwner = props.existing?.owner ?? props.owner;
+  // Enforce strict owner === target: normalize legacy cross-owned schedules to their actual target.
+  const initialOwner: ObjectRef | undefined = props.existing
+    ? { kind: props.existing.mode, id: props.existing.targetId }
+    : props.owner;
+  const initialSessionId = props.existing ? (props.existing.sessionId ?? '') : (props.defaultSessionId ?? '');
   const [name, setName] = createSignal(props.existing?.name ?? '');
   const [ownerKey, setOwnerKey] = createSignal(initialOwner ? refKey(initialOwner) : '');
-  const [mode, setMode] = createSignal<Schedule['mode']>(props.existing?.mode ?? initialOwner?.kind ?? 'bot');
-  const [flowId, setFlowId] = createSignal(props.existing?.mode === 'flow' ? props.existing.targetId : '');
-  const [sessionId, setSessionId] = createSignal(props.existing?.sessionId ?? '');
+  const [deliveryMode, setDeliveryMode] = createSignal<'conversation' | 'background'>(
+    props.existing ? (props.existing.sessionId ? 'conversation' : 'background') : initialSessionId ? 'conversation' : 'background',
+  );
+  const [sessionId, setSessionId] = createSignal(initialSessionId);
   const [instruction, setInstruction] = createSignal(props.existing?.instruction ?? '');
   const [values, setValues] = createSignal<Record<string, string>>(
     Object.fromEntries(Object.entries(props.existing?.input ?? {}).map(([key, value]) => [key, encodeInput(value)])),
@@ -62,10 +68,19 @@ export function ScheduleEditor(props: {
   const flowOwner = () => props.flows.find((flow) => refKey({ kind: 'flow', id: flow.id }) === ownerKey());
   const owner = (): ObjectRef | undefined =>
     botOwner() ? { kind: 'bot', id: botOwner()!.id } : flowOwner() ? { kind: 'flow', id: flowOwner()!.id } : undefined;
-  const selectedFlow = () => flowOwner() ?? props.flows.find((flow) => flow.id === flowId());
-  const targetId = () => (mode() === 'bot' ? botOwner()?.id : selectedFlow()?.id);
+  const mode = (): Schedule['mode'] => owner()?.kind ?? 'bot';
+  const selectedFlow = () => flowOwner();
+  const targetId = () => owner()?.id;
   const sessions = createHostQuery<Conversation[]>('conversations.list', () =>
     mode() === 'bot' && botOwner() ? { botId: botOwner()!.id } : undefined,
+  );
+  const activeChatSessions = () => (sessions.data() ?? []).filter((s) => !s.archived && s.purpose === 'chat');
+
+  createEffect(
+    () => (mode() === 'bot' && deliveryMode() === 'conversation' && !sessionId() ? activeChatSessions()[0]?.id : undefined),
+    (fallback) => {
+      if (fallback) setSessionId(fallback);
+    },
   );
 
   const timeData = () => {
@@ -143,13 +158,12 @@ export function ScheduleEditor(props: {
     (!needsClock() || !!time()) &&
     (frequency() !== 'once' || !!date()) &&
     (frequency() !== 'cron' || cronExpr().trim().split(/\s+/).length === 5) &&
-    (mode() !== 'bot' || !!instruction().trim());
+    (mode() !== 'bot' || (!!instruction().trim() && (deliveryMode() !== 'conversation' || !!sessionId())));
 
   function changeOwner(key: string) {
     setOwnerKey(key);
-    setMode(key.startsWith('flow:') ? 'flow' : 'bot');
-    setFlowId('');
     setSessionId('');
+    setDeliveryMode('background');
     setValues({});
   }
 
@@ -164,7 +178,7 @@ export function ScheduleEditor(props: {
           owner: owner(),
           mode: mode(),
           targetId: targetId(),
-          sessionId: mode() === 'bot' ? sessionId() || undefined : undefined,
+          sessionId: mode() === 'bot' && deliveryMode() === 'conversation' ? sessionId() || undefined : undefined,
           instruction: mode() === 'bot' ? instruction().trim() : undefined,
           enabled: enabled(),
           ...timeData(),
@@ -178,7 +192,7 @@ export function ScheduleEditor(props: {
       <Field label={t('name')} value={name()} onInput={setName} required />
       <Show when={!props.lockOwner}>
         <SelectField
-          label={tr('Created for', '归属对象')}
+          label={tr('Executor', '执行对象')}
           required
           value={ownerKey()}
           onChange={changeOwner}
@@ -201,59 +215,53 @@ export function ScheduleEditor(props: {
           ]}
         />
       </Show>
-      <Show when={botOwner() && !props.lockOwner}>
-        <SelectField
-          label={t('mode')}
-          value={mode()}
-          items={[
-            { value: 'bot', label: t('botMode') },
-            { value: 'flow', label: t('flowMode') },
-          ]}
-          onChange={(value) => setMode(value as Schedule['mode'])}
-        />
-      </Show>
       <Show when={mode() === 'bot' && botOwner()}>
-        <SelectField
-          label={t('session')}
-          value={sessionId()}
-          onChange={setSessionId}
+        <ChoiceGroup<'conversation' | 'background'>
+          label={tr('Result delivery', '结果去向')}
+          value={deliveryMode()}
           items={[
-            { value: '', label: t('dedicatedSession') },
-            ...(sessions.data() ?? [])
-              .filter((session) => !session.archived)
-              .map((session) => ({
+            { value: 'conversation', label: tr('Send to conversation', '发到指定对话') },
+            { value: 'background', label: tr('Background only', '独立后台运行') },
+          ]}
+          onChange={(next) => {
+            setDeliveryMode(next);
+            if (next === 'conversation' && !sessionId()) {
+              const fallback = props.defaultSessionId || activeChatSessions()[0]?.id || '';
+              setSessionId(fallback);
+            }
+          }}
+        />
+        <Show when={deliveryMode() === 'conversation'}>
+          <SelectField
+            label={tr('Target conversation', '目标对话')}
+            required
+            value={sessionId()}
+            onChange={setSessionId}
+            items={[
+              ...(activeChatSessions().length === 0 && !sessionId()
+                ? [{ value: '', label: tr('No active conversation yet', '暂无可用对话') }]
+                : []),
+              ...activeChatSessions().map((session) => ({
                 value: session.id,
                 label: session.title,
               })),
-            ...(sessionId() && sessions.data() && !sessions.data()?.some((session) => session.id === sessionId())
-              ? [{ value: sessionId(), label: tr('Unavailable conversation', '会话已不可用') }]
-              : []),
-          ]}
-        />
+              ...(sessionId() && !activeChatSessions().some((session) => session.id === sessionId())
+                ? [
+                    {
+                      value: sessionId(),
+                      label:
+                        sessions.data()?.find((session) => session.id === sessionId())?.title ??
+                        tr('Unavailable conversation', '对话已不可用'),
+                    },
+                  ]
+                : []),
+            ]}
+          />
+        </Show>
         <ErrorNotice error={sessions.error()} onRetry={sessions.refresh} />
         <Field label={t('instructions')} required multiline value={instruction()} onInput={setInstruction} />
       </Show>
       <Show when={mode() === 'flow'}>
-        <Show when={!flowOwner()}>
-          <SelectField
-            label={t('executor')}
-            required
-            value={flowId()}
-            items={[
-              empty(),
-              ...props.flows
-                .filter((flow) => !flow.archived)
-                .map((flow) => ({
-                  value: flow.id,
-                  label: flow.name,
-                })),
-            ]}
-            onChange={(value) => {
-              setFlowId(value);
-              setValues({});
-            }}
-          />
-        </Show>
         <FlowInputFields
           flowId={selectedFlow()?.id}
           fields={selectedFlow()?.inputFields ?? []}

@@ -399,7 +399,7 @@ export function GroupChatPage(props: {
                         <button
                           type="button"
                           class="msg-action-btn"
-                          title={tr('Reply to this BOT', '引用回复该 BOT')}
+                          title={tr('Reply to this BOT', '引用回复该助手')}
                           onClick={() => setReplyTo(msg)}
                         >
                           <Icon name="chat" />

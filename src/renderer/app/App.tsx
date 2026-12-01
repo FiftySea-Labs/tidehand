@@ -418,6 +418,36 @@ export function App() {
     desktop
       ? (liveAttention.data()?.filter(isPending).length ?? 0)
       : runs().filter((item) => item.status === 'waiting').length;
+  const waitingKeys = createMemo<ReadonlySet<string>>(() => {
+    const keys = new Set<string>();
+    if (!desktop) return keys;
+    const runsById = new Map((liveRuns.data() ?? []).map((run) => [run.id, run]));
+    for (const item of liveAttention.data() ?? []) {
+      if (!isPending(item)) continue;
+      const run = item.runId ? runsById.get(item.runId) : undefined;
+      if (run?.request.trigger === 'group_message' && typeof run.request.target.groupChatId === 'string') {
+        keys.add(`group:${run.request.target.groupChatId}`);
+        continue;
+      }
+      if (run?.request.executor.kind === 'bot') {
+        keys.add(`bot:${run.request.executor.id}`);
+        continue;
+      }
+      if (run?.request.executor.kind === 'flow') {
+        keys.add(`flow:${run.request.executor.id}`);
+        continue;
+      }
+      const details = item.details as Record<string, unknown> | undefined;
+      if (typeof details?.groupChatId === 'string' && details.groupChatId) {
+        keys.add(`group:${details.groupChatId}`);
+      } else if (typeof details?.botId === 'string' && details.botId) {
+        keys.add(`bot:${details.botId}`);
+      } else if (typeof details?.flowId === 'string' && details.flowId) {
+        keys.add(`flow:${details.flowId}`);
+      }
+    }
+    return keys;
+  });
   const recognized = () =>
     page() === 'home' ||
     page() === 'groups' ||
@@ -557,6 +587,7 @@ export function App() {
           selectedGroupChat={selectedGroupChat()}
           selectedFlow={selectedFlow()}
           pinnedKeys={pinnedKeys()}
+          waitingKeys={waitingKeys()}
           pinOrder={liveSidebarPrefs.data()?.pins}
           itemOrder={liveSidebarPrefs.data()?.itemOrder}
           sortMode={liveSidebarPrefs.data()?.sortMode}

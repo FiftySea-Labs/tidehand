@@ -778,6 +778,15 @@ export function recordFlowStep(
 }
 
 type BotSubmitter = (input: Data) => { sessionId: string; messageId: string; runId: string };
+type GroupSubmitter = (input: Data) => Data;
+
+export interface FlowRunHandoffLink {
+  targetKind: 'bot' | 'group';
+  targetId: string;
+  targetName: string;
+  sessionId: string;
+  createdAt: number;
+}
 
 export function createFlows(
   store: Store,
@@ -786,6 +795,7 @@ export function createFlows(
   attachments?: Attachments,
   turnChanges?: TurnChanges,
   dataRoot?: string,
+  submitToGroup?: GroupSubmitter,
 ) {
   const get = (flowId: string) => read<Flow>(store, 'flows', flowId, 'FLOW_NOT_FOUND');
   function active(flowId: string) {
@@ -1373,12 +1383,14 @@ export function createFlows(
       };
     },
     'flows.handoffToBot': (input) => {
-      if (!submitToBot) throw new HostError('ACTION_UNSUPPORTED');
+      const targetKind: 'bot' | 'group' = input.targetKind === 'group' ? 'group' : 'bot';
+      const sessionMode: 'new' | 'latest' = input.sessionMode === 'latest' ? 'latest' : 'new';
+      if (targetKind === 'bot' && !submitToBot) throw new HostError('ACTION_UNSUPPORTED');
+      if (targetKind === 'group' && !submitToGroup) throw new HostError('ACTION_UNSUPPORTED');
       const runId = text(input.runId, 'runId', 200);
-      const botId = text(input.botId, 'botId', 200);
       const key = requestId(input);
       const note = optionalText(input.note, 'note', 4000);
-      const sessionId = optionalText(input.sessionId, 'sessionId', 200);
+      const explicitSessionId = optionalText(input.sessionId, 'sessionId', 200);
       const run = runs.get(runId);
       if (!run || run.request.executor.kind !== 'flow') throw new HostError('RUN_NOT_FOUND');
       const flow = get(run.request.executor.id);
@@ -1408,21 +1420,142 @@ export function createFlows(
         input.origin && typeof input.origin === 'object' && !Array.isArray(input.origin)
           ? (input.origin as Data)
           : undefined;
-      const handoffResult = submitToBot({
+      const handoffOrigin: Data = {
+        ...(callerOrigin ?? {}),
+        kind: 'flow_handoff',
+        handoffFromFlowId: flow.id,
+        handoffFromRunId: run.id,
+        definitionVersion: defVer,
+      };
+
+      const recordHandoffBacklink = (entry: FlowRunHandoffLink) => {
+        const latestRun = store.get<Run>('runs', run.id) ?? run;
+        const prevResult = (latestRun.result ?? {}) as Data;
+        const existing = Array.isArray(prevResult.handoffs)
+          ? (prevResult.handoffs as FlowRunHandoffLink[])
+          : [];
+        if (
+          existing.some(
+            (item) =>
+              item.targetKind === entry.targetKind &&
+              item.targetId === entry.targetId &&
+              item.sessionId === entry.sessionId,
+          )
+        ) {
+          return;
+        }
+        store.put<Run>('runs', {
+          ...latestRun,
+          result: {
+            ...prevResult,
+            handoffs: [...existing.slice(-19), entry],
+          },
+        });
+      };
+
+      if (targetKind === 'group') {
+        const groupChatId = text(input.groupChatId, 'groupChatId', 200);
+        const gc = store.get<Item & { name?: string; archived?: boolean }>('group_chats', groupChatId);
+        if (!gc || gc.archived === true) throw new HostError('GROUP_CHAT_NOT_FOUND');
+        const callerPrincipalId =
+          typeof callerOrigin?.principalId === 'string' && callerOrigin.principalId.trim()
+            ? callerOrigin.principalId.trim()
+            : undefined;
+        let resolvedGroupSessionId = explicitSessionId;
+        if (!resolvedGroupSessionId && sessionMode === 'latest') {
+          const latestGroupSession = store
+            .list<
+              Item & {
+                groupChatId?: string;
+                archived?: boolean;
+                updatedAt?: number;
+                ownerPrincipalId?: string;
+                visibility?: string;
+              }
+            >('group_sessions')
+            .filter(
+              (sess) =>
+                sess.groupChatId === groupChatId &&
+                sess.archived !== true &&
+                (!callerPrincipalId ||
+                  callerPrincipalId === 'owner' ||
+                  sess.ownerPrincipalId === callerPrincipalId ||
+                  sess.visibility === 'shared'),
+            )
+            .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))[0];
+          resolvedGroupSessionId = latestGroupSession?.id;
+        }
+        const groupResult = submitToGroup!({
+          groupChatId,
+          ...(resolvedGroupSessionId ? { groupSessionId: resolvedGroupSessionId } : {}),
+          requestId: `handoff:${run.id}:${key}`,
+          text: sections.join('\n\n'),
+          origin: handoffOrigin,
+        });
+        const outSessionId =
+          typeof groupResult.groupSessionId === 'string'
+            ? groupResult.groupSessionId
+            : (resolvedGroupSessionId ?? '');
+        if (outSessionId) {
+          recordHandoffBacklink({
+            targetKind: 'group',
+            targetId: groupChatId,
+            targetName: typeof gc.name === 'string' && gc.name.trim() ? gc.name : groupChatId,
+            sessionId: outSessionId,
+            createdAt: Date.now(),
+          });
+        }
+        return { targetKind: 'group', groupChatId, sessionId: outSessionId, ...groupResult };
+      }
+
+      const botId = text(input.botId, 'botId', 200);
+      const botRecord = store.get<Item & { name?: string }>('bots', botId);
+      const callerPrincipalId =
+        typeof callerOrigin?.principalId === 'string' && callerOrigin.principalId.trim()
+          ? callerOrigin.principalId.trim()
+          : undefined;
+      let resolvedSessionId = explicitSessionId;
+      if (!resolvedSessionId && sessionMode === 'latest') {
+        const latestChatSession = store
+          .list<
+            Item & {
+              botId?: string;
+              purpose?: string;
+              archived?: boolean;
+              updatedAt?: number;
+              ownerPrincipalId?: string;
+              visibility?: string;
+            }
+          >('bot_sessions')
+          .filter(
+            (sess) =>
+              sess.botId === botId &&
+              sess.archived !== true &&
+              sess.purpose === 'chat' &&
+              (!callerPrincipalId ||
+                callerPrincipalId === 'owner' ||
+                sess.ownerPrincipalId === callerPrincipalId ||
+                sess.visibility === 'shared'),
+          )
+          .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))[0];
+        resolvedSessionId = latestChatSession?.id;
+      }
+      const handoffResult = submitToBot!({
         botId,
-        ...(sessionId ? { sessionId } : {}),
+        ...(resolvedSessionId ? { sessionId: resolvedSessionId } : {}),
         sessionTitle: `${versioned.name} · Follow-up`,
         requestId: `handoff:${run.id}:${key}`,
         text: sections.join('\n\n'),
-        origin: {
-          ...(callerOrigin ?? {}),
-          kind: 'flow_handoff',
-          handoffFromFlowId: flow.id,
-          handoffFromRunId: run.id,
-          definitionVersion: defVer,
-        },
+        origin: handoffOrigin,
       });
-      return { botId, ...handoffResult };
+      recordHandoffBacklink({
+        targetKind: 'bot',
+        targetId: botId,
+        targetName: typeof botRecord?.name === 'string' && botRecord.name.trim() ? botRecord.name : botId,
+        sessionId: handoffResult.sessionId,
+        createdAt: Date.now(),
+      });
+      return { targetKind: 'bot', botId, ...handoffResult };
     },
   };
 

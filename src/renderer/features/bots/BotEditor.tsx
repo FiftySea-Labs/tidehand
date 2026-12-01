@@ -88,7 +88,7 @@ export function BotEditor(props: { bot?: Bot; onSave: (bot: Bot) => void }) {
         onInput={setSummary}
         placeholder={tr(
           'Optional short description shown in sidebar and visible to peer BOTs',
-          '可选，显示在侧栏与详情，并供其他 BOT 了解职责',
+          '可选，显示在侧栏与详情，并供其他助手了解职责',
         )}
       />
       <Field label={tr('Instructions', '人设与指令')} required multiline rows={4} value={role()} onInput={setRole} />
@@ -193,7 +193,7 @@ export function DeleteBotModal(props: { bot: Bot; onClose: () => void; onDeleted
   }
 
   return (
-    <Modal title={tr('Delete BOT permanently', '永久删除 BOT')} onClose={props.onClose}>
+    <Modal title={tr('Delete BOT permanently', '永久删除助手')} onClose={props.onClose}>
       <div class="live-stack">
         <p>
           {tr(
@@ -208,7 +208,7 @@ export function DeleteBotModal(props: { bot: Bot; onClose: () => void; onDeleted
               <p class="muted">
                 {tr(
                   `Will remove ${info().sessionCount} conversation(s), ${info().messageCount} message(s), and ${info().scheduleCount} schedule(s).`,
-                  `将一并清理 ${info().sessionCount} 个会话、${info().messageCount} 条消息与 ${info().scheduleCount} 条定时规则。`,
+                  `将一并清理 ${info().sessionCount} 个对话、${info().messageCount} 条消息与 ${info().scheduleCount} 条定时规则。`,
                 )}
                 {info().groupChatCount > 0
                   ? tr(
@@ -239,7 +239,7 @@ export function DeleteBotModal(props: { bot: Bot; onClose: () => void; onDeleted
                 <p class="muted">
                   {tr(
                     'Your manually bound local folder on disk will NOT be deleted.',
-                    '该 BOT 绑定的本机外部项目文件夹不会被删除。',
+                    '该助手绑定的本机外部项目文件夹不会被删除。',
                   )}
                 </p>
               </Show>
@@ -370,7 +370,7 @@ export function DesktopBotCatalog(props: {
                         <span class="sidebar-group-badge">{gc.memberBotIds.length}</span>
                       </span>
                       <span>
-                        {tr('Group chat', '多 BOT 群聊')} ·{' '}
+                        {tr('Group chat', '多助手群聊')} ·{' '}
                         {members()
                           .map((b) => b.name)
                           .join('、') || tr('No active members', '无活跃成员')}
@@ -414,7 +414,7 @@ export function DesktopBotCatalog(props: {
               <p>
                 {tr(
                   `Permanently delete group chat "${gc.name}" and all of its group conversations? Member BOTs themselves will not be deleted.`,
-                  `确定永久删除群聊「${gc.name}」及其全部群聊历史？群内各个 BOT 本身不会被删除。`,
+                  `确定永久删除群聊「${gc.name}」及其全部群聊历史？群内各个助手本身不会被删除。`,
                 )}
               </p>
               <ErrorNotice error={rowAction.error()} />

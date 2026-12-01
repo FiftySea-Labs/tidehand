@@ -21,7 +21,7 @@ function resolveActionNavigation(
   }
   if (ENTITY_ROUTE_RE.test(candidate)) {
     if (candidate.startsWith('bots/')) {
-      return { path: candidate, labelEn: 'Open BOT', labelZh: '打开 BOT' };
+      return { path: candidate, labelEn: 'Open BOT', labelZh: '打开助手' };
     }
     if (candidate.startsWith('flows/')) {
       return { path: candidate, labelEn: 'Open Flow', labelZh: '打开 Flow' };

@@ -94,7 +94,7 @@ export function chartColorVar(colorIndex: number): string {
 export function triggerLabel(trigger: string, tr: (en: string, zh: string) => string): string {
   switch (trigger) {
     case 'bot_message':
-      return tr('BOT chat', 'BOT 对话');
+      return tr('BOT chat', '助手对话');
     case 'flow_manual':
       return tr('Flow manual', '手动流程');
     case 'object_call':

@@ -2,22 +2,25 @@ import { createSignal, For, Show } from 'solid-js';
 import type { Run } from '../../../shared/host';
 import { createHostQuery, invoke, requestId } from '../../app/host';
 import { href } from '../../app/navigation';
-import { useRemoteContext } from '../../app/remote-context';
 import { usePreferences } from '../../i18n/preferences';
 import { Action, Field, Modal } from '../../ui/components';
-import { CommandButton, ErrorNotice, LiveForm, SelectField, Status, timestamp } from '../../ui/live';
+import { CommandButton, ErrorNotice, LiveForm, Status, timestamp } from '../../ui/live';
 import type { Bot, Conversation, FollowUp } from './live-types';
 
+const OPEN_FOLLOW_UP_STATUSES = new Set(['pending', 'queued', 'awaiting', 'failed']);
+
+/**
+ * Activity panel for the BOT inspector.
+ * Legacy Follow-Up creation has been retired in favor of one-shot BOT schedules;
+ * existing open Follow-Up items are rendered only when present so users can close them cleanly.
+ */
 export function FollowUpPanel(props: { bot: Bot; session?: Conversation }) {
   const { t, tr, language } = usePreferences();
-  const remote = useRemoteContext();
-  const [editor, setEditor] = createSignal(false);
   const [response, setResponse] = createSignal<FollowUp>();
-  const settings = createHostQuery<{ enabled: boolean; version?: number }>('followUps.settings', () =>
-    remote.isRemote() ? undefined : { botId: props.bot.id },
-  );
   const items = createHostQuery<FollowUp[]>('followUps.list', () => ({ botId: props.bot.id }), true);
   const history = createHostQuery<Run[]>('runs.list', () => ({}), true);
+  const openLegacyFollowUps = () =>
+    (items.data() ?? []).filter((item) => OPEN_FOLLOW_UP_STATUSES.has(item.status));
   const botActivity = () =>
     history
       .data()
@@ -26,50 +29,28 @@ export function FollowUpPanel(props: { bot: Bot; session?: Conversation }) {
 
   return (
     <>
-      <section class="detail-section">
-        <h3>{t('followUps')}</h3>
-        <ErrorNotice
-          error={items.error() ?? settings.error()}
-          onRetry={() => {
-            items.refresh();
-            settings.refresh();
-          }}
-        />
-        <div class="live-actions">
-          <Show when={settings.data()}>
-            {(state) => (
-              <CommandButton
-                action="followUps.setEnabled"
-                label={state().enabled ? tr('Pause follow-ups', '暂停跟进') : tr('Enable follow-ups', '启用跟进')}
-                input={() => ({ botId: props.bot.id, enabled: !state().enabled, expectedVersion: state().version })}
-              />
-            )}
-          </Show>
-          <Show when={props.session && !props.session?.archived && !props.bot.archived}>
-            <Action icon="plus" onClick={() => setEditor(true)}>
-              {tr('Add follow-up', '添加跟进')}
-            </Action>
-          </Show>
-        </div>
-        <ul class="live-rows">
-          <For each={items.data()}>
-            {(item) => (
-              <li class="live-row">
-                <strong>{item.title}</strong>
-                <p>{item.reason}</p>
-                <Status value={item.status} />
-                <Show when={item.dueAt}>
-                  <time class="muted">{timestamp(item.dueAt, language())}</time>
-                </Show>
-                <a class="text-link" href={href(`bots/${props.bot.id}/${item.sessionId}`)}>
-                  {t('session')}
-                </a>
-                <Show when={item.runId}>
-                  <a class="text-link" href={href(`runs/${item.runId}`)}>
-                    {t('runDetails')}
+      <Show when={openLegacyFollowUps().length > 0}>
+        <section class="detail-section">
+          <h3>{tr('Legacy follow-ups', '历史待处理跟进')}</h3>
+          <ErrorNotice error={items.error()} onRetry={items.refresh} />
+          <ul class="live-rows">
+            <For each={openLegacyFollowUps()}>
+              {(item) => (
+                <li class="live-row">
+                  <strong>{item.title}</strong>
+                  <p>{item.reason}</p>
+                  <Status value={item.status} />
+                  <Show when={item.dueAt}>
+                    <time class="muted">{timestamp(item.dueAt, language())}</time>
+                  </Show>
+                  <a class="text-link" href={href(`bots/${props.bot.id}/${item.sessionId}`)}>
+                    {t('session')}
                   </a>
-                </Show>
-                <Show when={['pending', 'queued', 'awaiting', 'failed'].includes(item.status)}>
+                  <Show when={item.runId}>
+                    <a class="text-link" href={href(`runs/${item.runId}`)}>
+                      {t('runDetails')}
+                    </a>
+                  </Show>
                   <div class="live-actions row-secondary">
                     <Show when={item.status === 'awaiting'}>
                       <Action onClick={() => setResponse(item)}>{tr('Answer', '回答')}</Action>
@@ -85,12 +66,12 @@ export function FollowUpPanel(props: { bot: Bot; session?: Conversation }) {
                       input={() => ({ botId: props.bot.id, id: item.id, expectedVersion: item.version })}
                     />
                   </div>
-                </Show>
-              </li>
-            )}
-          </For>
-        </ul>
-      </section>
+                </li>
+              )}
+            </For>
+          </ul>
+        </section>
+      </Show>
       <section class="detail-section">
         <h3>{t('activity')}</h3>
         <ErrorNotice error={history.error()} onRetry={history.refresh} />
@@ -109,81 +90,10 @@ export function FollowUpPanel(props: { bot: Bot; session?: Conversation }) {
           </For>
         </Show>
       </section>
-      <Show when={editor() && props.session} keyed>
-        {(session) => (
-          <FollowUpEditor
-            botId={props.bot.id}
-            sessionId={session.id}
-            sourceRuns={botActivity().filter((run) => run.request.target.sessionId === session.id)}
-            onClose={() => setEditor(false)}
-          />
-        )}
-      </Show>
       <Show when={response()} keyed>
         {(item) => <FollowUpResponse botId={props.bot.id} item={item} onClose={() => setResponse(undefined)} />}
       </Show>
     </>
-  );
-}
-
-function FollowUpEditor(props: { botId: string; sessionId: string; sourceRuns: Run[]; onClose: () => void }) {
-  const { t, tr, language } = usePreferences();
-  const [title, setTitle] = createSignal('');
-  const [reason, setReason] = createSignal('');
-  const [condition, setCondition] = createSignal<FollowUp['condition']>('time');
-  const [due, setDue] = createSignal('');
-  const [sourceRunId, setSourceRunId] = createSignal('');
-  return (
-    <Modal title={tr('Add follow-up', '添加跟进')} onClose={props.onClose}>
-      <LiveForm
-        disabled={!title().trim() || (condition() === 'time' ? !due() : !sourceRunId())}
-        onSubmit={() =>
-          invoke('followUps.save', {
-            botId: props.botId,
-            sessionId: props.sessionId,
-            title: title().trim(),
-            reason: reason().trim(),
-            condition: condition(),
-            dueAt: condition() === 'time' ? new Date(due()).getTime() : undefined,
-            sourceRunId: sourceRunId() || undefined,
-          })
-        }
-        onSuccess={props.onClose}
-      >
-        <Field label={t('name')} required value={title()} onInput={setTitle} />
-        <Field label={tr('Reason', '原因')} multiline value={reason()} onInput={setReason} />
-        <SelectField
-          label={t('trigger')}
-          value={condition()}
-          items={[
-            { value: 'time', label: tr('Agreed time', '约定时间') },
-            { value: 'blocked', label: tr('On a blocker', '遇到障碍') },
-            { value: 'missing_input', label: tr('Missing input', '缺少输入') },
-          ]}
-          onChange={(value) => setCondition(value as FollowUp['condition'])}
-        />
-        <Show
-          when={condition() === 'time'}
-          fallback={
-            <SelectField
-              label={tr('Source run', '来源运行')}
-              required
-              value={sourceRunId()}
-              items={[
-                { value: '', label: '—' },
-                ...props.sourceRuns.map((run) => ({
-                  value: run.id,
-                  label: timestamp(run.createdAt, language()),
-                })),
-              ]}
-              onChange={setSourceRunId}
-            />
-          }
-        >
-          <Field label={t('time')} type="datetime-local" required value={due()} onInput={setDue} />
-        </Show>
-      </LiveForm>
-    </Modal>
   );
 }
 

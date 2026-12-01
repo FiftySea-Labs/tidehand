@@ -348,6 +348,107 @@
   line-height: 1.55;
 }
 
+/* Inline background delegation result card */
+.delegation-result-card {
+  width: min(var(--workspace-measure), 100%);
+  margin-inline: auto;
+  padding: 12px 16px;
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  background: var(--quiet);
+  display: grid;
+  gap: 8px;
+}
+.delegation-result-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 13px;
+}
+.delegation-result-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.delegation-result-title .icon {
+  width: 16px;
+  height: 16px;
+  color: var(--muted);
+}
+.delegation-result-link {
+  font-size: 12px;
+  color: var(--muted);
+  text-decoration: none;
+  flex: none;
+}
+.delegation-result-link:hover {
+  color: var(--text);
+}
+.delegation-result-body {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--text);
+}
+.delegation-result-body.is-error {
+  color: var(--danger);
+}
+.delegation-result-toggle {
+  justify-self: start;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font-size: 12px;
+  color: var(--muted);
+  cursor: pointer;
+}
+.delegation-result-toggle:hover {
+  color: var(--text);
+}
+
+/* Compact active background delegations pill above composer */
+.delegations-strip {
+  width: min(var(--workspace-measure), 100%);
+  margin: 0 auto 8px;
+  display: grid;
+  gap: 6px;
+}
+.delegations-strip-pill {
+  justify-self: start;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 12px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--line);
+  background: var(--raised);
+  color: var(--text);
+  font-size: 12px;
+  cursor: pointer;
+}
+.delegations-strip-pill:hover {
+  background: var(--quiet);
+}
+.delegations-strip-pill .icon {
+  width: 14px;
+  height: 14px;
+  color: var(--muted);
+}
+.delegations-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-pill);
+  background: var(--accent);
+}
+.delegations-list {
+  padding: 6px 12px;
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  background: var(--quiet);
+}
+
 /* Floating Pill Composer — minimalist aesthetic */
 .composer-wrap {
   padding: 8px var(--workspace-inset) 18px;

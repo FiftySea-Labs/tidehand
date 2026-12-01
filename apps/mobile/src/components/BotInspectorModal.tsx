@@ -229,7 +229,7 @@ export function BotInspectorModal(props: {
   if (props.canEditBot && props.onEditBot) {
     actionRows.push({
       key: 'edit',
-      label: props.language === 'zh-CN' ? '编辑 BOT 资料与安全策略' : 'Edit BOT profile & safety',
+      label: props.language === 'zh-CN' ? '编辑助手资料与安全策略' : 'Edit BOT profile & safety',
       testID: 'botInspector.editBot',
       onPress: () => {
         props.onClose();
@@ -251,7 +251,7 @@ export function BotInspectorModal(props: {
   if (props.canCreateSchedule && props.onCreateSchedule) {
     actionRows.push({
       key: 'schedule',
-      label: props.language === 'zh-CN' ? '为此 BOT 添加定时' : 'Add schedule for this BOT',
+      label: props.language === 'zh-CN' ? '为此助手添加定时' : 'Add schedule for this BOT',
       onPress: () => {
         props.onClose();
         props.onCreateSchedule?.();
@@ -261,7 +261,7 @@ export function BotInspectorModal(props: {
   if (props.canStartGroupChat) {
     actionRows.push({
       key: 'group',
-      label: props.language === 'zh-CN' ? '拉入其他 BOT 发起群聊…' : 'Start group chat with this BOT…',
+      label: props.language === 'zh-CN' ? '拉入其他助手发起群聊…' : 'Start group chat with this BOT…',
       accent: true,
       testID: 'botInspector.startGroupChat',
       onPress: () => {
@@ -415,7 +415,7 @@ export function BotInspectorModal(props: {
                     <ContextRing percent={contextPercent} size={16} strokeWidth={2.1} />
                     <View style={{ flex: 1 }}>
                       <Text style={{ color: theme.colors.muted, fontSize: 11.5, fontWeight: '600' }}>
-                        {props.language === 'zh-CN' ? '当前会话上下文' : 'Session context'}
+                        {props.language === 'zh-CN' ? '当前对话上下文' : 'Session context'}
                       </Text>
                       <Text style={{ color: theme.colors.text, fontSize: 13, fontWeight: '600' }} numberOfLines={1}>
                         {formatCompactTokens(contextSnap.usedTokens)} / {formatCompactTokens(contextSnap.windowTokens)}{' '}
@@ -505,7 +505,7 @@ export function BotInspectorModal(props: {
           {props.archivedConversations.length > 0 && props.canChat ? (
             <View style={{ gap: 8 }}>
               <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-                {props.language === 'zh-CN' ? '已归档会话' : 'Archived conversations'}
+                {props.language === 'zh-CN' ? '已归档对话' : 'Archived conversations'}
               </Text>
               <View
                 style={[styles.panel, { borderColor: theme.colors.border, backgroundColor: theme.colors.background }]}
@@ -529,7 +529,7 @@ export function BotInspectorModal(props: {
                       onPress={() =>
                         void run(
                           () => props.onRestoreConversation(bot.id, conv.id, conv.version),
-                          props.language === 'zh-CN' ? '已恢复会话' : 'Conversation restored',
+                          props.language === 'zh-CN' ? '已恢复对话' : 'Conversation restored',
                         )
                       }
                       hitSlop={6}
@@ -594,7 +594,7 @@ export function BotInspectorModal(props: {
               <TextInput
                 value={memoryQuery}
                 onChangeText={handleMemoryQueryChange}
-                placeholder={props.language === 'zh-CN' ? '检索本 BOT 记忆…' : 'Search BOT memories…'}
+                placeholder={props.language === 'zh-CN' ? '检索本助手记忆…' : 'Search BOT memories…'}
                 placeholderTextColor={theme.colors.muted}
                 style={[
                   styles.input,
@@ -789,20 +789,30 @@ export function BotInspectorModal(props: {
           maxToRenderPerBatch={12}
           windowSize={7}
           sections={[
-            {
-              key: 'followups',
-              title: props.language === 'zh-CN' ? '待跟进事项 (Follow-Ups)' : 'Follow-Ups',
-              data:
-                openFollowUps.length > 0
-                  ? openFollowUps.map((item) => ({ kind: 'followup' as const, item }))
-                  : [{ kind: 'empty_followups' as const }],
-            },
+            ...(openFollowUps.length > 0
+              ? [
+                  {
+                    key: 'followups',
+                    title: props.language === 'zh-CN' ? '历史待处理跟进' : 'Legacy follow-ups',
+                    data: openFollowUps.map((item) => ({ kind: 'followup' as const, item })),
+                  },
+                ]
+              : []),
             ...(botSchedules.length > 0
               ? [
                   {
                     key: 'schedules',
                     title: props.language === 'zh-CN' ? '关联定时' : 'Linked schedules',
                     data: botSchedules.map((item) => ({ kind: 'schedule' as const, item })),
+                  },
+                ]
+              : []),
+            ...(openFollowUps.length === 0 && botSchedules.length === 0
+              ? [
+                  {
+                    key: 'empty',
+                    title: props.language === 'zh-CN' ? '动态' : 'Activity',
+                    data: [{ kind: 'empty_followups' as const }],
                   },
                 ]
               : []),

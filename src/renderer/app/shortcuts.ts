@@ -13,8 +13,8 @@ export interface AppShortcutDefinition {
 export const APP_SHORTCUT_DEFINITIONS: readonly AppShortcutDefinition[] = [
   { id: 'search', labelEn: 'Global search', labelZh: '全局全文搜索', defaultChord: 'Mod+K' },
   { id: 'toggleSidebar', labelEn: 'Toggle sidebar', labelZh: '收起/展开侧边栏', defaultChord: 'Mod+\\' },
-  { id: 'newItem', labelEn: 'New BOT or Flow', labelZh: '新建 BOT 或流程', defaultChord: 'Mod+N' },
-  { id: 'findInChat', labelEn: 'Find in conversation', labelZh: '会话内查找', defaultChord: 'Mod+F' },
+  { id: 'newItem', labelEn: 'New BOT or Flow', labelZh: '新建助手或流程', defaultChord: 'Mod+N' },
+  { id: 'findInChat', labelEn: 'Find in conversation', labelZh: '对话内查找', defaultChord: 'Mod+F' },
   { id: 'switchHost', labelEn: 'Switch remote computer', labelZh: '切换远程电脑', defaultChord: 'Mod+Shift+H' },
 ];
 

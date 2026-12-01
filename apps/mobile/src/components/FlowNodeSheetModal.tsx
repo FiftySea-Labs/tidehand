@@ -35,7 +35,7 @@ function stepKindName(kind: FlowStepKindShared, lang: MobileLanguage): string {
   const zh = lang === 'zh-CN';
   switch (kind) {
     case 'object_call':
-      return zh ? '调用 BOT' : 'BOT';
+      return zh ? '调用助手' : 'BOT';
     case 'flow_call':
       return zh ? '子 Flow' : 'Sub-Flow';
     case 'tool':
@@ -392,7 +392,7 @@ export function FlowNodeSheetModal(props: {
           {kind === 'object_call' ? (
             <View style={{ gap: 6 }}>
               <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-                {zh ? '目标 BOT' : 'Target BOT'}
+                {zh ? '目标助手' : 'Target BOT'}
               </Text>
               <View style={styles.chipRow}>
                 {props.bots.map((bot) => {

@@ -18,6 +18,7 @@ type Rule = Item &
   Timing & {
     version: number;
     owner: ObjectRef;
+    createdBy?: ObjectRef;
     name: string;
     mode: 'bot' | 'flow';
     targetId: string;
@@ -77,20 +78,35 @@ export function createScheduler(store: Store, runtime: Runtime, domains: Domains
   function savePoint(rule: Rule, point: TimePoint | undefined) {
     return store.put<Rule>('schedules', { ...rule, point, nextAt: point?.at });
   }
-  function draft(input: Data, id: string, version: number): Rule {
+  function draft(input: Data, id: string, version: number, previous?: Rule): Rule {
     const timing = readTiming(input);
-    const owner = object(input.owner);
-    if (owner?.kind !== 'bot' && owner?.kind !== 'flow') throw new HostError('INVALID_INPUT');
-    const ownerRef: ObjectRef = { kind: owner.kind, id: identifier(owner.id) };
-    requireObject(ownerRef);
     if (input.mode !== 'bot' && input.mode !== 'flow') throw new HostError('INVALID_INPUT');
     const targetId = identifier(input.targetId);
-    if (
-      (input.mode === 'bot' && (ownerRef.kind !== 'bot' || ownerRef.id !== targetId)) ||
-      (ownerRef.kind === 'flow' && ownerRef.id !== targetId)
-    )
-      throw new HostError('INVALID_SCHEDULE_TARGET');
-    requireObject({ kind: input.mode, id: targetId });
+    const canonicalOwner: ObjectRef = { kind: input.mode, id: targetId };
+    requireObject(canonicalOwner);
+
+    // Enforce owner === target invariant while gracefully normalizing legacy cross-entity rules.
+    const rawOwner = object(input.owner);
+    let createdBy: ObjectRef | undefined = previous?.createdBy;
+    if (rawOwner) {
+      if (rawOwner.kind !== 'bot' && rawOwner.kind !== 'flow') throw new HostError('INVALID_INPUT');
+      const suppliedOwner: ObjectRef = { kind: rawOwner.kind, id: identifier(rawOwner.id) };
+      const matchesTarget = suppliedOwner.kind === canonicalOwner.kind && suppliedOwner.id === canonicalOwner.id;
+      if (!matchesTarget) {
+        const legacyUpdate =
+          Boolean(previous) && previous!.owner.kind === suppliedOwner.kind && previous!.owner.id === suppliedOwner.id;
+        const legacyBotOwnsFlow = input.mode === 'flow' && suppliedOwner.kind === 'bot';
+        if (!legacyUpdate && !legacyBotOwnsFlow) {
+          throw new HostError('INVALID_SCHEDULE_TARGET');
+        }
+        createdBy = createdBy ?? suppliedOwner;
+      }
+    }
+    const rawCreatedBy = object(input.createdBy);
+    if (rawCreatedBy && (rawCreatedBy.kind === 'bot' || rawCreatedBy.kind === 'flow')) {
+      createdBy = { kind: rawCreatedBy.kind, id: identifier(rawCreatedBy.id) };
+    }
+
     const sessionId = input.mode === 'bot' && input.sessionId ? identifier(input.sessionId) : undefined;
     if (sessionId) requireSession(targetId, sessionId);
     const name = typeof input.name === 'string' ? input.name.trim().slice(0, 160) : '';
@@ -106,7 +122,10 @@ export function createScheduler(store: Store, runtime: Runtime, domains: Domains
       id,
       name,
       version,
-      owner: ownerRef,
+      owner: canonicalOwner,
+      ...(createdBy && (createdBy.kind !== canonicalOwner.kind || createdBy.id !== canonicalOwner.id)
+        ? { createdBy }
+        : {}),
       mode: input.mode,
       targetId,
       sessionId,
@@ -120,24 +139,24 @@ export function createScheduler(store: Store, runtime: Runtime, domains: Domains
     };
   }
   function request(rule: Rule, requestId: string, occurrence?: Occurrence, readOnlyCatchUp = false): RunRequest {
-    requireObject(rule.owner);
-    requireObject({ kind: rule.mode, id: rule.targetId });
+    const targetRef: ObjectRef = { kind: rule.mode, id: rule.targetId };
+    requireObject(targetRef);
     const trigger = occurrence ? 'schedule' : 'schedule_trial';
     const base = {
       requestId,
       trigger,
-      executor: { kind: rule.mode, id: rule.targetId },
+      executor: targetRef,
       origin: {
         scheduleId: rule.id,
         scheduleVersion: rule.version,
         occurrenceId: occurrence?.id,
-        creator: rule.owner,
+        creator: rule.createdBy ?? targetRef,
         readOnlyCatchUp,
       },
       modelOverride: rule.modelOverride,
     } satisfies Omit<RunRequest, 'target'>;
     if (rule.mode === 'flow') return { ...base, target: { flowId: rule.targetId }, input: rule.input };
-    const sessionId = rule.sessionId ?? domains.ensureSession(rule.targetId, 'schedule', rule.id);
+    const sessionId = rule.sessionId ?? domains.ensureSession(rule.targetId, 'schedule', rule.id, `Schedule · ${rule.name}`);
     requireSession(rule.targetId, sessionId);
     return {
       ...base,
@@ -280,7 +299,7 @@ export function createScheduler(store: Store, runtime: Runtime, domains: Domains
     },
     'schedules.save': (input) => {
       const previous = input.id ? current(input) : undefined;
-      const rule = draft(input, previous?.id ?? randomUUID(), (previous?.version ?? 0) + 1);
+      const rule = draft(input, previous?.id ?? randomUUID(), (previous?.version ?? 0) + 1, previous);
       const next = rule.enabled ? nextPoint(rule, now()) : undefined;
       if (rule.enabled && rule.frequency === 'once' && !next) throw new HostError('SCHEDULE_DATE_PASSED');
       const value = savePoint(rule, next);

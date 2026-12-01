@@ -17,7 +17,7 @@ import { ScheduleEditor } from './ScheduleEditor';
  * Supports creating/editing rules in a modal, toggling enabled state, triggering manual trial runs,
  * and inspecting recent trigger history without leaving the current entity.
  */
-export function EntitySchedules(props: { owner: ObjectRef; archived: boolean }) {
+export function EntitySchedules(props: { owner: ObjectRef; defaultSessionId?: string; archived: boolean }) {
   const { t, tr, language } = usePreferences();
   const schedules = createHostQuery<ScheduleListResult>('schedules.list', () => ({}), true);
   const bots = createHostQuery<Bot[]>('bots.list', () => ({}));
@@ -188,6 +188,7 @@ export function EntitySchedules(props: { owner: ObjectRef; archived: boolean }) 
             bots={bots.data() ?? []}
             flows={flows.data() ?? []}
             owner={props.owner}
+            defaultSessionId={props.defaultSessionId}
             lockOwner
             onSave={() => {
               setCreating(false);

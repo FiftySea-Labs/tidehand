@@ -41,6 +41,7 @@ import { SessionPopover } from './SessionPopover';
 import { SideQuestionView, type SideQuestionEntry } from './SideQuestionView';
 import { TurnDiffModal } from '../../shared/execution/TurnDiffModal';
 import type {
+  AsyncBotTaskItem,
   AttachmentMeta,
   Bot,
   Conversation,
@@ -96,9 +97,15 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
     () => (selected() ? { botId: props.bot.id, sessionId: selected() } : undefined),
     true,
   );
+  const activeDelegations = createHostQuery<AsyncBotTaskItem[]>(
+    'botTasks.list',
+    () => (selected() ? { botId: props.bot.id, sessionId: selected(), includeTerminal: false } : undefined),
+    true,
+  );
   const models = createHostQuery<ModelDirectory>('models.list');
   const action = createHostAction();
   const loadOlder = createHostAction();
+  const [delegationsOpen, setDelegationsOpen] = createSignal(false);
 
   const [draft, setDraft] = createSignal('');
   const [stagedAttachments, setStagedAttachments] = createSignal<AttachmentMeta[]>([]);
@@ -703,7 +710,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
         refreshHostViews();
         selectSession(forked.id);
         showNotice(
-          tr(`Forked into "${forked.title}"`, `已分叉至新会话「${forked.title}」`),
+          tr(`Forked into "${forked.title}"`, `已分叉至新对话「${forked.title}」`),
           canSplit()
             ? { label: tr('Compare side by side', '并排对照'), onClick: () => openSplitSession(sid) }
             : undefined,
@@ -746,7 +753,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
         showNotice(tr(`Exported ${data.fileName}`, `已导出 ${data.fileName}`));
       } else {
         await navigator.clipboard?.writeText(data.markdown).catch(() => {});
-        showNotice(tr('Copied Markdown transcript to clipboard', '已复制 Markdown 会话记录到剪贴板'));
+        showNotice(tr('Copied Markdown transcript to clipboard', '已复制 Markdown 对话记录到剪贴板'));
       }
     });
   }
@@ -838,6 +845,64 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
         )}
       </Show>
       <InlineAttentionCard sessionRuns={sessionRuns()} bot={props.bot} />
+      <Show when={(activeDelegations.data()?.length ?? 0) > 0}>
+        <div class="delegations-strip">
+          <button
+            type="button"
+            class="delegations-strip-pill"
+            aria-expanded={delegationsOpen() ? 'true' : 'false'}
+            onClick={() => setDelegationsOpen((open) => !open)}
+          >
+            <span class="delegations-dot" aria-hidden="true" />
+            <span>
+              {tr(
+                `Delegations running (${activeDelegations.data()?.length ?? 0})`,
+                `后台委派中 (${activeDelegations.data()?.length ?? 0})`,
+              )}
+            </span>
+            <Icon name={delegationsOpen() ? 'up' : 'down'} />
+          </button>
+          <Show when={delegationsOpen()}>
+            <ul class="queue-list delegations-list">
+              <For each={activeDelegations.data() ?? []}>
+                {(task) => (
+                  <li class="queue-item">
+                    <span class="queue-item-text">
+                      <strong>{task.targetBotName}</strong> · {task.requestSummary}
+                    </span>
+                    <div class="queue-item-actions">
+                      <a
+                        class="mini-icon-btn"
+                        href={href(`runs/${task.childRunId}`)}
+                        title={tr('View details', '查看详情')}
+                      >
+                        <Icon name="next" />
+                      </a>
+                      <button
+                        type="button"
+                        class="mini-icon-btn danger"
+                        disabled={action.pending()}
+                        title={tr('Stop delegation', '停止委派')}
+                        onClick={() =>
+                          void action.execute(
+                            () => invoke('botTasks.cancel', { taskId: task.id }),
+                            () => {
+                              activeDelegations.refresh();
+                              refreshHostViews();
+                            },
+                          )
+                        }
+                      >
+                        <Icon name="close" />
+                      </button>
+                    </div>
+                  </li>
+                )}
+              </For>
+            </ul>
+          </Show>
+        </div>
+      </Show>
       <BotComposer
         bot={props.bot}
         session={session()}
@@ -884,7 +949,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
             <span>
               {tr(
                 'Connect an AI model provider to start chatting with your BOTs.',
-                '接入任意 AI 模型供应商后，即可开始与 BOT 对话和运行流程。',
+                '接入任意 AI 模型供应商后，即可开始与助手对话和运行流程。',
               )}
             </span>
           </span>
@@ -894,12 +959,12 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
         </div>
       </Show>
       <Show when={findOpen()}>
-        <div class="chat-find-bar" role="search" aria-label={tr('Find in conversation', '会话内查找')}>
+        <div class="chat-find-bar" role="search" aria-label={tr('Find in conversation', '对话内查找')}>
           <Icon name="search" />
           <input
             ref={findInput}
             type="search"
-            placeholder={tr('Find in conversation…', '查找当前会话…')}
+            placeholder={tr('Find in conversation…', '查找当前对话…')}
             value={findQuery()}
             onInput={(e) => setFindQuery(e.currentTarget.value)}
             onKeyDown={(e) => {
@@ -1225,7 +1290,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
                     }}
                   >
                     <Icon name="history" />
-                    <span>{props.bot.archived ? tr('Restore BOT', '恢复 BOT') : tr('Archive BOT', '归档 BOT')}</span>
+                    <span>{props.bot.archived ? tr('Restore BOT', '恢复助手') : tr('Archive BOT', '归档助手')}</span>
                   </button>
                   <button
                     type="button"
@@ -1236,7 +1301,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
                     }}
                   >
                     <Icon name="trash" />
-                    <span>{tr('Delete BOT permanently', '永久删除 BOT')}</span>
+                    <span>{tr('Delete BOT permanently', '永久删除助手')}</span>
                   </button>
                 </div>
               </div>
@@ -1283,7 +1348,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
               <section
                 class={['bot-split-pane bot-split-primary', { 'is-focused': focusedPane() === 'primary' }]}
                 style={{ width: `${splitRatio()}%` }}
-                aria-label={tr('Primary conversation pane', '主会话分屏')}
+                aria-label={tr('Primary conversation pane', '主对话分屏')}
                 onPointerDown={() => setFocusedPane('primary')}
                 onFocusIn={() => setFocusedPane('primary')}
               >
@@ -1425,21 +1490,21 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
 
       <Show when={archiveConfirm()}>
         <Modal
-          title={props.bot.archived ? tr('Restore BOT', '恢复 BOT') : tr('Archive BOT', '归档 BOT')}
+          title={props.bot.archived ? tr('Restore BOT', '恢复助手') : tr('Archive BOT', '归档助手')}
           onClose={() => setArchiveConfirm(false)}
         >
           <div class="live-stack">
             <p>
               {props.bot.archived
-                ? tr('Restore this BOT to active workspace navigation?', '将此 BOT 恢复到使用中列表？')
-                : tr('Archive this BOT and stop its future triggers?', '归档 BOT 并停止它后续的触发？')}
+                ? tr('Restore this BOT to active workspace navigation?', '将此助手恢复到使用中列表？')
+                : tr('Archive this BOT and stop its future triggers?', '归档助手并停止它后续的触发？')}
             </p>
             <div class="dialog-footer-actions">
               <Action onClick={() => setArchiveConfirm(false)}>{t('cancel')}</Action>
               <CommandButton
                 primary
                 action={props.bot.archived ? 'bots.restore' : 'bots.archive'}
-                label={props.bot.archived ? tr('Restore BOT', '恢复 BOT') : tr('Archive BOT', '归档 BOT')}
+                label={props.bot.archived ? tr('Restore BOT', '恢复助手') : tr('Archive BOT', '归档助手')}
                 input={() => ({ id: props.bot.id, expectedVersion: props.bot.version })}
                 onSuccess={() => {
                   setArchiveConfirm(false);

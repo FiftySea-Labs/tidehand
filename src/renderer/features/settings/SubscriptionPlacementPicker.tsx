@@ -81,7 +81,7 @@ export function SubscriptionPlacementPicker(props: {
             <span class="muted">
               {tr(
                 'Appears as its own connection in the model picker so you can pin it to specific BOTs or flows without auto-rotation.',
-                '作为单独的一条连接显示在模型选择器中，方便为指定 BOT 或流程固定使用该账号，不参与自动轮换。',
+                '作为单独的一条连接显示在模型选择器中，方便为指定助手或流程固定使用该账号，不参与自动轮换。',
               )}
             </span>
           </span>

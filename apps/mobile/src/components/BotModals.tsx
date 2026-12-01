@@ -32,6 +32,20 @@ export function SessionSwitcherModal(props: {
   const [editTitle, setEditTitle] = useState('');
   const [busyId, setBusyId] = useState<string | null>(null);
   const [errorText, setErrorText] = useState<string | null>(null);
+  const [showSystem, setShowSystem] = useState(false);
+
+  const chatConversations = useMemo(
+    () => props.conversations.filter((c) => !c.purpose || c.purpose === 'chat'),
+    [props.conversations],
+  );
+  const systemConversations = useMemo(
+    () => props.conversations.filter((c) => Boolean(c.purpose && c.purpose !== 'chat')),
+    [props.conversations],
+  );
+  const visibleConversations = useMemo(
+    () => (showSystem ? [...chatConversations, ...systemConversations] : chatConversations),
+    [chatConversations, showSystem, systemConversations],
+  );
 
   useEffect(() => {
     if (!props.visible) {
@@ -39,6 +53,7 @@ export function SessionSwitcherModal(props: {
       setEditTitle('');
       setBusyId(null);
       setErrorText(null);
+      setShowSystem(false);
     }
   }, [props.visible]);
 
@@ -79,6 +94,21 @@ export function SessionSwitcherModal(props: {
       const active = conv.id === props.activeSessionId;
       const isEditing = editingId === conv.id;
       const isBusy = busyId === conv.id;
+      const isSystem = Boolean(conv.purpose && conv.purpose !== 'chat');
+      const sourceTag =
+        conv.purpose === 'schedule'
+          ? props.language === 'zh-CN'
+            ? '定时'
+            : 'Schedule'
+          : conv.purpose === 'call'
+            ? props.language === 'zh-CN'
+              ? '委派'
+              : 'Delegation'
+            : conv.purpose === 'channel'
+              ? props.language === 'zh-CN'
+                ? '渠道'
+                : 'Channel'
+              : null;
       return (
         <View
           style={[
@@ -150,12 +180,14 @@ export function SessionSwitcherModal(props: {
                   }}
                   numberOfLines={1}
                 >
+                  {sourceTag ? `[${sourceTag}] ` : ''}
                   {conv.title || conv.id}
                 </Text>
                 {active ? <Reicon name="check" color={theme.colors.accent} size={15} boxSize={18} /> : null}
               </Pressable>
-              {props.allowCreate !== false &&
-              (props.onRename || (props.onArchive && props.conversations.length > 1)) ? (
+              {!isSystem &&
+              props.allowCreate !== false &&
+              (props.onRename || (props.onArchive && chatConversations.length > 1)) ? (
                 <View style={styles.sessionRowActions}>
                   {props.onRename ? (
                     <Pressable
@@ -175,7 +207,7 @@ export function SessionSwitcherModal(props: {
                       </Text>
                     </Pressable>
                   ) : null}
-                  {props.onArchive && props.conversations.length > 1 ? (
+                  {props.onArchive && chatConversations.length > 1 ? (
                     <Pressable
                       testID={`sessionSwitcher.archive.${conv.id}`}
                       accessibilityRole="button"
@@ -196,7 +228,7 @@ export function SessionSwitcherModal(props: {
         </View>
       );
     },
-    [busyId, editTitle, editingId, props, theme],
+    [busyId, chatConversations.length, editTitle, editingId, props, theme],
   );
 
   if (!props.visible) return null;
@@ -232,7 +264,7 @@ export function SessionSwitcherModal(props: {
       ) : null}
 
       <FlatList
-        data={props.conversations}
+        data={visibleConversations}
         extraData={`${props.activeSessionId ?? ''}:${editingId ?? ''}:${busyId ?? ''}:${editTitle}`}
         keyExtractor={keyExtractor}
         renderItem={renderConversationRow}
@@ -241,6 +273,34 @@ export function SessionSwitcherModal(props: {
         initialNumToRender={12}
         maxToRenderPerBatch={10}
         windowSize={5}
+        ListFooterComponent={
+          systemConversations.length > 0 ? (
+            <Pressable
+              onPress={() => setShowSystem((prev) => !prev)}
+              style={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                paddingHorizontal: 18,
+                paddingVertical: 12,
+                borderTopWidth: StyleSheet.hairlineWidth,
+                borderTopColor: theme.colors.border,
+              }}
+            >
+              <Text style={{ color: theme.colors.muted, fontSize: 12.5, fontWeight: '600' }}>
+                {props.language === 'zh-CN'
+                  ? `自动化与来源记录（${systemConversations.length}）`
+                  : `Automation & source records (${systemConversations.length})`}
+              </Text>
+              <Reicon
+                name={showSystem ? 'chevronDown' : 'chevronRight'}
+                color={theme.colors.muted}
+                size={14}
+                boxSize={16}
+              />
+            </Pressable>
+          ) : null
+        }
       />
     </KeyboardAwareBottomSheet>
   );
@@ -308,7 +368,7 @@ export function ModelPickerModal(props: {
   if (resolved.source === 'workspace') {
     currentMetaParts.push(props.language === 'zh-CN' ? '跟随工作区默认' : 'Workspace default');
   } else if (resolved.source === 'bot') {
-    currentMetaParts.push(props.language === 'zh-CN' ? '当前 BOT 指定' : 'BOT override');
+    currentMetaParts.push(props.language === 'zh-CN' ? '当前助手指定' : 'BOT override');
   }
 
   const routes = activeCatalog?.routes ?? [];
