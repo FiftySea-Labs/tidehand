@@ -157,7 +157,9 @@ jobs:
           cache: pnpm
 
       - name: Install dependencies
-        run: pnpm install --frozen-lockfile
+        run: |
+          pnpm install --frozen-lockfile
+          npm --prefix apps/mobile ci
 
       - name: Run desktop & workspace unit tests
         run: pnpm test

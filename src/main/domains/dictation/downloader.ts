@@ -482,8 +482,10 @@ export async function extractVerifiedTarBz2(params: {
         detail: `disallowed-entry-type:${modeChar}`,
       });
     }
-    // BSD tar `-tvjf` format: mode links user group size mon day time/year path...
-    const match = /^[-d]\S+\s+\d+\s+\S+\s+\S+\s+(\d+)\s+\S+\s+\S+\s+\S+\s+(.+)$/.exec(line);
+    // Support both BSD tar (`mode links user group size mon day time path`) and GNU tar (`mode owner/group size YYYY-MM-DD HH:MM path`).
+    const match =
+      /^[-d]\S+\s+\d+\s+\S+\s+\S+\s+(\d+)\s+\S+\s+\S+\s+\S+\s+(.+)$/.exec(line) ??
+      /^[-d]\S+\s+\S+\/\S+\s+(\d+)\s+\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}(?::\d{2})?\s+(.+)$/.exec(line);
     if (!match) {
       throw new HostError('DICTATION_EXTRACT_FAILED', { stage: 'extracting', detail: 'unparseable-tar-listing' });
     }
