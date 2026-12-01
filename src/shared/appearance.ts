@@ -43,9 +43,6 @@ export type MotionMode = (typeof MOTION_MODES)[number];
 export const CHAT_WIDTH_PRESETS = ['standard', 'wide'] as const;
 export type ChatWidthPreset = (typeof CHAT_WIDTH_PRESETS)[number];
 
-export const CHAT_STYLE_PRESETS = ['bubble', 'document'] as const;
-export type ChatStylePreset = (typeof CHAT_STYLE_PRESETS)[number];
-
 export const APP_FONT_FAMILY_PATTERN = /^[^\p{Cc}"\\;{}<>]{1,96}$/u;
 
 export type ColorScheme = 'light' | 'dark';
@@ -63,7 +60,6 @@ export interface AppearancePreference {
   interfaceFont: string | null;
   codeFont: string | null;
   chatWidth: ChatWidthPreset;
-  chatStyle: ChatStylePreset;
   sidebarVibrancy: boolean;
 }
 
@@ -172,7 +168,6 @@ export const DEFAULT_APPEARANCE_PREFERENCE: AppearancePreference = {
   interfaceFont: null,
   codeFont: null,
   chatWidth: 'standard',
-  chatStyle: 'document',
   sidebarVibrancy: false,
 };
 
@@ -786,10 +781,6 @@ export function isChatWidthPreset(value: unknown): value is ChatWidthPreset {
   return typeof value === 'string' && (CHAT_WIDTH_PRESETS as readonly string[]).includes(value);
 }
 
-export function isChatStylePreset(value: unknown): value is ChatStylePreset {
-  return typeof value === 'string' && (CHAT_STYLE_PRESETS as readonly string[]).includes(value);
-}
-
 export function isThemeId(value: unknown): value is ThemeId {
   return isBuiltinThemePresetId(value) || (typeof value === 'string' && isCustomThemeId(value));
 }
@@ -818,7 +809,6 @@ export function normalizeAppearancePreference(raw: unknown): AppearancePreferenc
     interfaceFont: isSafeFontFamily(value.interfaceFont) ? value.interfaceFont : null,
     codeFont: isSafeFontFamily(value.codeFont) ? value.codeFont : null,
     chatWidth: isChatWidthPreset(value.chatWidth) ? value.chatWidth : DEFAULT_APPEARANCE_PREFERENCE.chatWidth,
-    chatStyle: isChatStylePreset(value.chatStyle) ? value.chatStyle : DEFAULT_APPEARANCE_PREFERENCE.chatStyle,
     sidebarVibrancy: value.sidebarVibrancy === true,
   };
 }
@@ -836,7 +826,6 @@ export function isAppearanceCustomized(preference: AppearancePreference): boolea
     preference.interfaceFont !== null ||
     preference.codeFont !== null ||
     preference.chatWidth !== DEFAULT_APPEARANCE_PREFERENCE.chatWidth ||
-    preference.chatStyle !== DEFAULT_APPEARANCE_PREFERENCE.chatStyle ||
     preference.sidebarVibrancy !== DEFAULT_APPEARANCE_PREFERENCE.sidebarVibrancy
   );
 }

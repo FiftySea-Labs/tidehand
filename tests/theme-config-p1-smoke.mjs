@@ -125,13 +125,12 @@ try {
     'Single-variant dark-only theme should display variant tag',
   );
 
-  // Select Nord Calm + Dark + JetBrains Mono + Wide + Document style
+  // Select Nord Calm + Dark + JetBrains Mono + Wide
   await first.page.locator('.mode-thumb-btn[data-mode="dark"]').click();
   await first.page.locator('.theme-preset-pill[data-preset-id="custom:nord-calm"]').click();
   await first.page.getByLabel('界面字体').selectOption('Inter');
   await first.page.getByLabel('代码字体').selectOption('JetBrains Mono');
   await first.page.getByRole('button', { name: '宽屏', exact: true }).click();
-  await first.page.getByRole('button', { name: '文档流', exact: true }).click();
   await first.page.waitForTimeout(350);
 
   await first.page.screenshot({
@@ -196,7 +195,6 @@ try {
       theme: root.dataset.theme,
       preset: root.dataset.preset,
       chatWidth: root.dataset.chatWidth,
-      chatStyle: root.dataset.chatStyle,
       sidebar: style.getPropertyValue('--sidebar').trim(),
       fontSans: style.getPropertyValue('--font-sans').trim(),
       fontMono: style.getPropertyValue('--font-mono').trim(),
@@ -206,7 +204,6 @@ try {
   assert.equal(coldState.theme, 'dark');
   assert.equal(coldState.preset, 'custom:nord-calm');
   assert.equal(coldState.chatWidth, 'wide');
-  assert.equal(coldState.chatStyle, 'document');
   assert.equal(coldState.sidebar, '#232833');
   assert.ok(coldState.fontSans.startsWith('"Inter"'));
   assert.ok(coldState.fontMono.startsWith('"JetBrains Mono"'));

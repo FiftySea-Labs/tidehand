@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -172,14 +172,13 @@ test('appearance service supports import/autoFix/export/delete, single-variant l
     assert.equal(exportedParsed.ok, true);
     assert.equal(exportedParsed.issues.filter((i) => i.severity === 'error').length, 0);
 
-    // Font, chatWidth, chatStyle, and vibrancy updates & injection rejection
+    // Font, chatWidth, and vibrancy updates & injection rejection
     service.update({
       expectedVersion: service.getPreference().version,
       patch: {
         interfaceFont: 'Inter',
         codeFont: 'JetBrains Mono',
         chatWidth: 'wide',
-        chatStyle: 'document',
         sidebarVibrancy: true,
       },
     });
@@ -187,14 +186,23 @@ test('appearance service supports import/autoFix/export/delete, single-variant l
     assert.match(styled.tokens['--font-sans'], /^"Inter", /);
     assert.match(styled.tokens['--font-mono'], /^"JetBrains Mono", /);
     assert.equal(styled.tokens['--workspace-measure'], '940px');
-    assert.equal(styled.preference.chatStyle, 'document');
     assert.equal(styled.preference.sidebarVibrancy, true);
+    assert.equal('chatStyle' in styled.preference, false);
     assert.equal(styled.tokens['--motion-instant'], '80ms');
     assert.equal(styled.tokens['--motion-fast'], '150ms');
     assert.equal(styled.tokens['--motion-base'], '220ms');
     assert.equal(styled.tokens['--motion-enter'], '260ms');
     assert.equal(styled.tokens['--motion-exit'], '140ms');
     assert.equal(styled.tokens['--ease-out'], 'cubic-bezier(0.16, 1, 0.3, 1)');
+
+    // Legacy persisted chatStyle keys on disk are silently ignored on reload
+    const persistedPath = join(workspaceRoot, 'appearance.json');
+    const persistedWithLegacy = { ...JSON.parse(readFileSync(persistedPath, 'utf8')), chatStyle: 'bubble' };
+    writeFileSync(persistedPath, JSON.stringify(persistedWithLegacy, null, 2));
+    const reloaded = createAppearanceService(workspaceRoot, root, { watchFiles: false });
+    assert.equal('chatStyle' in reloaded.getPreference(), false);
+    assert.equal(reloaded.getPreference().chatWidth, 'wide');
+    reloaded.close();
 
     const reduced = service.getBootstrapSnapshot({ dark: false, highContrast: false, reducedMotion: true });
     assert.equal(reduced.tokens['--motion-instant'], '0ms');

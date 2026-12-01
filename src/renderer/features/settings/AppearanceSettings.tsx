@@ -4,7 +4,6 @@ import {
   ACCENT_PRESET_IDS,
   APPEARANCE_MODES,
   BUILTIN_THEME_PRESETS,
-  CHAT_STYLE_PRESETS,
   CHAT_WIDTH_PRESETS,
   CONTRAST_MODES,
   DENSITY_PRESETS,
@@ -15,7 +14,6 @@ import {
   type AccentPresetId,
   type AppearanceMode,
   type BuiltinThemePresetId,
-  type ChatStylePreset,
   type ChatWidthPreset,
   type ContrastMode,
   type DensityPreset,
@@ -186,12 +184,6 @@ export function AppearanceSettings() {
       label: value === 'standard' ? tr('Standard', '标准') : tr('Wide', '宽屏'),
     }));
 
-  const chatStyleItems = () =>
-    CHAT_STYLE_PRESETS.map((value: ChatStylePreset) => ({
-      value,
-      label: value === 'bubble' ? tr('Bubble', '气泡') : tr('Document', '文档流'),
-    }));
-
   const contrastItems = () =>
     CONTRAST_MODES.map((value: ContrastMode) => ({
       value,
@@ -327,7 +319,7 @@ export function AppearanceSettings() {
         </div>
         <div class="preview-stage">
           <div class="preview-msg-user">{tr('Summarize the theme tokens', '整理一下主题语义变量')}</div>
-          <div class={['preview-msg-bot', { 'is-document': pref().chatStyle === 'document' }]}>
+          <div class="preview-msg-bot">
             <p class="preview-msg-copy">
               {tr('Status colors stay independent from ', '状态语义色与强调色保持独立，代码使用 ')}
               <code>--syntax-*</code>
@@ -565,16 +557,6 @@ export function AppearanceSettings() {
             items={chatWidthItems()}
             value={pref().chatWidth}
             onChange={(chatWidth) => appearance.update({ chatWidth })}
-          />
-        </div>
-
-        <div class="setting-row">
-          <span>{tr('Chat style', '对话形态')}</span>
-          <ChoiceGroup
-            label={tr('Chat style', '对话形态')}
-            items={chatStyleItems()}
-            value={pref().chatStyle}
-            onChange={(chatStyle) => appearance.update({ chatStyle })}
           />
         </div>
 
