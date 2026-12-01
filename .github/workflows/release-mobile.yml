@@ -322,7 +322,10 @@ jobs:
           scheme=$(xcodebuild -list -json -workspace "$workspace" | node -e '
             const data = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
             const schemes = data.workspace?.schemes || [];
-            const preferred = schemes.find((s) => /tidehand/i.test(s) && !/notification/i.test(s)) || schemes[0];
+            const preferred =
+              schemes.find((s) => /^tidehand$/i.test(s)) ||
+              schemes.find((s) => /tidehand/i.test(s) && !/^pods-/i.test(s) && !/notification|glass|icon|push/i.test(s)) ||
+              schemes[0];
             if (!preferred) process.exit(1);
             console.log(preferred);
           ')
