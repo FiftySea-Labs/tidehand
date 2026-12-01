@@ -218,10 +218,12 @@ test('release workflows enforce human-triggered policy, valid syntax, English he
     assert.match(content, /make_latest:\s*false/, `${name} must not override desktop Latest release badge`);
   }
 
-  // Mobile release uploads unsigned iOS IPA using our stripping/packaging script.
+  // Mobile release uploads unsigned iOS IPA using our stripping/packaging script and guards TestFlight profile.
   const mobileRelease = readWf('release-mobile.yml');
   assert.match(mobileRelease, /package-unsigned-ios-ipa\.mjs/);
   assert.match(mobileRelease, /unsigned\.ipa/);
+  assert.match(mobileRelease, /TestFlight submission requires profile=production/);
+  assert.match(mobileRelease, /EAS_SLUG:\s*\$\{\{\s*vars\.EAS_SLUG\s*\}\}/);
 });
 
 test('materializeAppleApiKey decodes raw PEM and base64 secrets to a 0600 file and validates completeness', () => {

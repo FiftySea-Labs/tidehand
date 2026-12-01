@@ -46,8 +46,8 @@ TideHand 全部发布与线上部署均采用**人工点击触发**机制（在 
   - `production`：`tidehand-mobile-<version>-android-production.aab` + `.sha256`（勾选 `submit_stores: true` 可同步提交 Google Play 内测轨道）
 - **iOS 上传至 `mobile-vX.Y.Z` 的产物**：
   - 始终上传纯净**未签名 IPA**（`tidehand-mobile-<version>-ios-<profile>-unsigned.ipa` + `.sha256`），不含任何 Apple 证书或描述文件：
-    - `ios_build_mode: unsigned-ipa`（默认）：直接通过 Xcode `CODE_SIGNING_ALLOWED=NO` 构建并打包，无需 Apple 签名证书。
-    - `ios_build_mode: signed-eas`：执行 EAS 签名构建（可选提交 TestFlight），同时自动剥离副本中的 `_CodeSignature` 与 `embedded.mobileprovision` 后上传至 GitHub Release。
+    - `ios_build_mode: unsigned-ipa`（默认）：直接通过 Xcode `CODE_SIGNING_ALLOWED=NO` 构建并打包，无需 Apple 签名证书（`preview` 与 `production` 均可用）。
+    - `ios_build_mode: signed-eas`：执行 EAS 签名构建并自动剥离副本中的 `_CodeSignature` 与 `embedded.mobileprovision` 后上传至 GitHub Release。**发 TestFlight / App Store（`submit_stores: true`）必须选择 `profile: production`**（`preview` 对应 Apple Ad Hoc 设备直装分发，无法上传 TestFlight）。
 
 ### 移动端 OTA（`Mobile OTA Release` — `.github/workflows/mobile-ota.yml`）
 
