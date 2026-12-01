@@ -25,7 +25,7 @@ export interface AppIconPickerProps {
 }
 
 export function AppIconPicker(props: AppIconPickerProps) {
-  const { tr } = usePreferences();
+  const { i18nT } = usePreferences();
   const { t: ti } = useI18n();
 
   function handleKeyDown(event: KeyboardEvent, currentIndex: number) {
@@ -45,7 +45,7 @@ export function AppIconPicker(props: AppIconPickerProps) {
   }
 
   return (
-    <div class="app-icon-picker" role="radiogroup" aria-label={tr('App icon', '应用图标')}>
+    <div class="app-icon-picker" role="radiogroup" aria-label={i18nT('desktop.settingsGeneral.appIcon')}>
       <For each={APP_ICON_CATALOG}>
         {(item, index) => {
           const selected = () => props.value === item.id;

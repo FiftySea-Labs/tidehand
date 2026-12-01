@@ -32,7 +32,7 @@ export function InlineAttentionCard(props: {
   executorKind?: 'bot' | 'flow';
   bot?: Bot;
 }) {
-  const { t, tr, language } = usePreferences();
+  const { t, language, i18nT } = usePreferences();
   const items = createHostQuery<AttentionItem[]>('attention.list', () => ({}), true);
   const action = createHostAction();
   const [answer, setAnswer] = createSignal('');
@@ -172,15 +172,15 @@ export function InlineAttentionCard(props: {
                 .map((category) => {
                   switch (category) {
                     case 'bot_identity':
-                      return tr('BOT identity', '助手身份');
+                      return i18nT('desktop.operations.botIdentity');
                     case 'flow_definition':
-                      return tr('Flow definition', '流程定义');
+                      return i18nT('desktop.operations.flowDefinition');
                     case 'current_input':
-                      return tr('Current input', '本轮输入');
+                      return i18nT('desktop.operations.currentInput');
                     case 'recent_conversation':
-                      return tr('Recent conversation', '近期对话');
+                      return i18nT('desktop.operations.recentConversation');
                     case 'tool_descriptions':
-                      return tr('Tool descriptions', '工具描述');
+                      return i18nT('desktop.operations.toolDescriptions');
                     default:
                       return typeof category === 'string' ? category : '';
                   }
@@ -189,7 +189,7 @@ export function InlineAttentionCard(props: {
                 .join(' · ');
             };
             const toolLabel = () =>
-              formatAttentionToolLabel(item.details.toolLabel ?? item.details.toolName ?? item.details.tool, tr);
+              formatAttentionToolLabel(item.details.toolLabel ?? item.details.toolName ?? item.details.tool, i18nT);
             const isAskUser = () => item.details.type === 'ask_user';
             const isSecretHandoff = () => item.details.type === 'secret_handoff';
             const isMcpSetup = () => item.details.type === 'mcp_setup';
@@ -242,46 +242,46 @@ export function InlineAttentionCard(props: {
                     <Icon name={isBrowserHandoff() ? 'globe' : isApproval() ? 'shield' : 'chat'} />
                     <strong>
                       {isBrowserHandoff()
-                        ? tr('Complete action in Built-in Browser', '请在内置浏览器中完成操作')
+                        ? i18nT('desktop.operations.completeActionInBuiltIn')
                         : isSecretHandoff()
-                          ? tr('Save credential to Vault', '安全保存凭据到保险库')
+                          ? i18nT('desktop.operations.saveCredentialToVault')
                           : isMcpSetup()
-                            ? tr('Connect MCP server', '确认连接 MCP 服务')
+                            ? i18nT('desktop.operations.connectMcpServer')
                             : isAskUser()
                               ? typeof item.details.title === 'string' && item.details.title
                                 ? item.details.title
-                                : tr('Quick clarification', '补充确认以下信息')
+                                : i18nT('desktop.operations.quickClarification')
                               : isFlowApproval()
-                                ? tr('Flow approval checkpoint', '流程人工审批节点')
+                                ? i18nT('desktop.operations.flowApprovalCheckpoint')
                                 : isHandoff()
-                                  ? tr('Approve transfer to another model', '授权传给另一模型')
+                                  ? i18nT('desktop.operations.approveTransferToAnotherModel')
                                   : isHighRisk()
-                                    ? tr('High-risk approval required', '高风险操作 · 需要确认')
+                                    ? i18nT('desktop.execution.highRiskApprovalRequired')
                                     : isApproval()
-                                      ? tr('Approval required', '需要你的授权确认')
+                                      ? i18nT('desktop.execution.approvalRequired')
                                       : props.executorKind === 'flow'
-                                        ? tr('Flow needs your input', '流程需要你补充信息')
-                                        : tr('BOT needs your input', '助手需要你补充信息')}
+                                        ? i18nT('desktop.execution.flowNeedsYourInput')
+                                        : i18nT('desktop.execution.botNeedsYourInput')}
                     </strong>
                   </span>
                   <span class="muted inline-attention-expiry">
-                    {tr('Expires', '截止')} {timestamp(item.expiresAt, language())}
+                    {i18nT('desktop.execution.expires')} {timestamp(item.expiresAt, language())}
                   </span>
                 </div>
                 <Show when={question()}>{(copy) => <p class="inline-attention-copy">{copy()}</p>}</Show>
                 <KeyValues
                   items={[
-                    ...(!isBrowserHandoff() && toolLabel() ? [[tr('Tool', '工具'), toolLabel()!] as const] : []),
+                    ...(!isBrowserHandoff() && toolLabel() ? [[i18nT('desktop.flows.tool'), toolLabel()!] as const] : []),
                     ...(destination() ? [[t('destination'), destination()] as const] : []),
                     ...(isBrowserHandoff() && typeof item.details.url === 'string' && item.details.url
-                      ? [[tr('Page', '页面'), item.details.url] as const]
+                      ? [[i18nT('desktop.operations.page'), item.details.url] as const]
                       : []),
-                    ...(handoffCategories() ? [[tr('Data to send', '发送范围'), handoffCategories()] as const] : []),
+                    ...(handoffCategories() ? [[i18nT('desktop.execution.dataToSend'), handoffCategories()] as const] : []),
                     ...(typeof dataObj()?.messages === 'number'
-                      ? [[tr('Messages', '消息数'), String(dataObj()?.messages)] as const]
+                      ? [[i18nT('desktop.operations.messages'), String(dataObj()?.messages)] as const]
                       : []),
                     ...(summary()
-                      ? [[tr('Arguments', '参数摘要'), <pre class="inline-attention-code">{summary()}</pre>] as const]
+                      ? [[i18nT('desktop.operations.arguments'), <pre class="inline-attention-code">{summary()}</pre>] as const]
                       : []),
                   ]}
                 />
@@ -289,7 +289,7 @@ export function InlineAttentionCard(props: {
                   <Show
                     when={isStructuredInputAttention(item)}
                     fallback={
-                      <Field label={tr('Your answer', '你的回答')} multiline value={answer()} onInput={setAnswer} />
+                      <Field label={i18nT('desktop.execution.yourAnswer')} multiline value={answer()} onInput={setAnswer} />
                     }
                   >
                     <AttentionStructuredInput
@@ -308,7 +308,7 @@ export function InlineAttentionCard(props: {
                         disabled={action.pending()}
                         onClick={() => respond(item, 'allow', { rememberForSession: true, rememberRule: true })}
                       >
-                        {tr('Always allow for this BOT', '为此助手长期记住')}
+                        {i18nT('desktop.execution.alwaysAllowForThisBot')}
                       </button>
                     </Show>
                     <Show when={canUpgradeWorkspaceAuto()}>
@@ -318,7 +318,7 @@ export function InlineAttentionCard(props: {
                         disabled={action.pending()}
                         onClick={() => upgradeToWorkspaceAutoAndAllow(item)}
                       >
-                        {tr('Switch to Workspace auto', '改为工作区自动')}
+                        {i18nT('desktop.execution.switchToWorkspaceAuto')}
                       </button>
                     </Show>
                   </div>
@@ -330,11 +330,11 @@ export function InlineAttentionCard(props: {
                           void invoke('browser.openWindow', { profileKey: browserProfileKey() }).catch(() => {})
                         }
                       >
-                        {tr('Open browser', '打开浏览器')}
+                        {i18nT('desktop.operations.openBrowser')}
                       </Action>
                     </Show>
                     <Action disabled={action.pending()} onClick={() => respond(item, 'deny')}>
-                      {isBrowserHandoff() ? tr('Cancel', '取消') : t('deny')} <kbd>Esc</kbd>
+                      {isBrowserHandoff() ? i18nT('common.action.cancel') : t('deny')} <kbd>Esc</kbd>
                     </Action>
                     <Show when={canRememberForSession()}>
                       <Action
@@ -342,8 +342,8 @@ export function InlineAttentionCard(props: {
                         onClick={() => respond(item, 'allow', { rememberForSession: true })}
                       >
                         {scopeLabel()
-                          ? tr(`Allow ${scopeLabel()} for session`, `本对话允许「${scopeLabel()}」`)
-                          : tr('Allow for session', '本对话均允许')}
+                          ? i18nT('desktop.execution.allowForSession', { p0: scopeLabel() ?? '' })
+                          : i18nT('desktop.operations.allowForSession')}
                       </Action>
                     </Show>
                     <Action
@@ -352,14 +352,14 @@ export function InlineAttentionCard(props: {
                       onClick={() => respond(item, 'allow')}
                     >
                       {isBrowserHandoff()
-                        ? tr('Continue', '已完成，继续')
+                        ? i18nT('desktop.operations.continue')
                         : isSecretHandoff()
-                          ? tr('Save to Vault', '保存到保险库')
+                          ? i18nT('desktop.operations.saveToVault')
                           : isMcpSetup()
-                            ? tr('Connect MCP', '确认并连接')
+                            ? i18nT('desktop.operations.connectMcp')
                             : isApproval()
                               ? t('allow')
-                              : tr('Send answer', '发送回答')}
+                              : i18nT('desktop.operations.sendAnswer')}
                       <Show when={isApproval()}>
                         <kbd>{approveShortcutLabel}</kbd>
                       </Show>

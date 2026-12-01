@@ -20,7 +20,7 @@ export function TurnChangesCard(props: {
   disabled?: boolean;
   onInspectDiff: (changeSet: TurnChangeSetSummary, initialFile?: string) => void;
 }) {
-  const { tr } = usePreferences();
+  const { tr, i18nT } = usePreferences();
   const [expanded, setExpanded] = createSignal(false);
   const action = createHostAction();
 
@@ -43,16 +43,13 @@ export function TurnChangesCard(props: {
   return (
     <section
       class={['turn-changes-card', { 'is-undone': isUndone() }]}
-      aria-label={tr('Workspace file changes', '工作区文件改动')}
+      aria-label={i18nT('desktop.execution.workspaceFileChanges')}
     >
       <div class="turn-changes-head">
         <div class="turn-changes-meta">
           <Icon name="file" />
           <span class="turn-changes-title">
-            {tr(
-              `${props.changeSet.fileCount} file${props.changeSet.fileCount === 1 ? '' : 's'} changed`,
-              `本次改动 ${props.changeSet.fileCount} 个文件`,
-            )}
+            {i18nT('desktop.execution.filesChanged', { count: props.changeSet.fileCount })}
           </span>
           <span class="turn-changes-stats">
             <Show when={props.changeSet.additions > 0}>
@@ -63,11 +60,11 @@ export function TurnChangesCard(props: {
             </Show>
           </span>
           <Show when={isUndone()}>
-            <span class="turn-changes-badge">{tr('Undone', '已撤销')}</span>
+            <span class="turn-changes-badge">{i18nT('desktop.execution.undone')}</span>
           </Show>
           <Show when={props.changeSet.state === 'partial'}>
             <span class="turn-changes-badge is-warning" title={props.changeSet.incompleteReasons.join(', ')}>
-              {tr('Partial', '部分记录')}
+              {i18nT('desktop.execution.partial')}
             </span>
           </Show>
         </div>
@@ -75,10 +72,10 @@ export function TurnChangesCard(props: {
         <div class="turn-changes-actions">
           <Show when={props.changeSet.isReversible && !props.disabled}>
             <Action disabled={action.pending()} onClick={toggleUndoReapply}>
-              {isUndone() ? tr('Reapply', '重新应用') : tr('Undo', '撤销改动')}
+              {isUndone() ? i18nT('desktop.execution.reapply') : i18nT('desktop.execution.undo')}
             </Action>
           </Show>
-          <Action onClick={() => props.onInspectDiff(props.changeSet)}>{tr('Diff', '查看 Diff')}</Action>
+          <Action onClick={() => props.onInspectDiff(props.changeSet)}>{i18nT('desktop.execution.diff')}</Action>
         </div>
       </div>
 
@@ -115,7 +112,7 @@ export function TurnChangesCard(props: {
 
       <Show when={hiddenCount() > 0}>
         <button type="button" class="turn-changes-more" onClick={() => setExpanded((v) => !v)}>
-          {expanded() ? tr('Show less', '收起') : tr(`Show ${hiddenCount()} more`, `展开其余 ${hiddenCount()} 个文件`)}
+          {expanded() ? i18nT('desktop.bots.showLess') : i18nT('desktop.execution.showMore', { p0: hiddenCount() })}
           <Icon name={expanded() ? 'up' : 'down'} />
         </button>
       </Show>

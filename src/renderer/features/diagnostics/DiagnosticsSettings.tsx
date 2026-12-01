@@ -29,7 +29,7 @@ function formatBytes(bytes: number): string {
 }
 
 export function DiagnosticsSettings(props: { desktop?: boolean }) {
-  const { tr } = usePreferences();
+  const { i18nT } = usePreferences();
   const stateQuery = createHostQuery<DiagnosticsState>(
     'diagnostics.getState',
     () => (props.desktop ? {} : undefined),
@@ -85,36 +85,36 @@ export function DiagnosticsSettings(props: { desktop?: boolean }) {
     if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
       void navigator.clipboard.writeText(text).catch(() => {});
     }
-    setToast(tr('Build version copied.', '已复制版本号与 Commit。'));
+    setToast(i18nT('desktop.usage.buildVersionCopied'));
     setTimeout(() => setToast(''), 2_000);
   }
 
   function formatRemoteRoute(host: RemoteHostPublicEntry): string {
     if (host.connectionState.kind === 'online') {
-      if (host.connectionState.route === 'lan') return tr('LAN direct', '局域网直连');
-      if (host.connectionState.route === 'overlay') return tr('Overlay direct', '虚拟内网直连');
-      return tr('E2EE relay', '加密中继');
+      if (host.connectionState.route === 'lan') return i18nT('desktop.usage.lanDirect');
+      if (host.connectionState.route === 'overlay') return i18nT('desktop.usage.overlayDirect');
+      return i18nT('desktop.usage.e2eeRelay');
     }
-    return tr('Offline', '离线');
+    return i18nT('desktop.nav.offline');
   }
 
   function formatRemoteHostVersionText(host: RemoteHostPublicEntry): string {
     const hostLabel = host.alias || host.hostName;
-    const versionPart = host.hostVersion ? formatAppVersion(host.hostVersion) : tr('Version pending', '等待连接同步');
+    const versionPart = host.hostVersion ? formatAppVersion(host.hostVersion) : i18nT('desktop.usage.versionPending');
     return `${hostLabel} · ${versionPart} · ${formatRemoteRoute(host)}`;
   }
 
   const levelChoices = () => [
     { value: 'warn' as LogLevel, label: 'Warn' },
-    { value: 'info' as LogLevel, label: tr('Info (Default)', 'Info（默认）') },
+    { value: 'info' as LogLevel, label: i18nT('desktop.usage.infoDefault') },
     { value: 'debug' as LogLevel, label: 'Debug' },
     { value: 'trace' as LogLevel, label: 'Trace' },
   ];
 
   const retentionChoices = () => [
-    { value: '7', label: tr('7 days', '7 天') },
-    { value: '14', label: tr('14 days', '14 天') },
-    { value: '30', label: tr('30 days', '30 天') },
+    { value: '7', label: i18nT('desktop.usage.7Days') },
+    { value: '14', label: i18nT('desktop.usage.14Days') },
+    { value: '30', label: i18nT('desktop.usage.30Days') },
   ];
 
   function patchConfig(patch: Record<string, unknown>) {
@@ -123,7 +123,7 @@ export function DiagnosticsSettings(props: { desktop?: boolean }) {
       () => invoke<DiagnosticsState>('diagnostics.updateConfig', patch),
       () => {
         stateQuery.refresh();
-        setToast(tr('Diagnostics preferences saved.', '诊断配置已保存。'));
+        setToast(i18nT('desktop.usage.diagnosticsPreferencesSaved'));
         setTimeout(() => setToast(''), 2_000);
       },
     );
@@ -131,18 +131,18 @@ export function DiagnosticsSettings(props: { desktop?: boolean }) {
 
   function exitReportSummary(current: DiagnosticsState) {
     const report = current.lastExitReport;
-    if (!report) return tr('Clean', '正常');
+    if (!report) return i18nT('desktop.usage.clean');
     switch (report.kind) {
       case 'clean':
-        return tr('Clean exit', '上次正常退出');
+        return i18nT('desktop.usage.cleanExit');
       case 'sleep-os-reboot':
-        return tr('OS rebooted during sleep', '休眠期间系统重启');
+        return i18nT('desktop.usage.osRebootedDuringSleep');
       case 'shutdown-incomplete':
-        return tr('Previous shutdown did not finish', '上次退出未完整结束');
+        return i18nT('desktop.usage.previousShutdownDidNotFinish');
       case 'abnormal-crash-or-hang':
-        return tr('Previous session exited unexpectedly', '上次运行异常中断或卡死');
+        return i18nT('desktop.usage.previousSessionExitedUnexpectedly');
       case 'still-running':
-        return tr('Another instance detected', '检测到并存实例');
+        return i18nT('desktop.usage.anotherInstanceDetected');
     }
   }
 
@@ -158,7 +158,7 @@ export function DiagnosticsSettings(props: { desktop?: boolean }) {
       () => invoke('diagnostics.createBackup', {}),
       () => {
         backupsQuery.refresh();
-        setToast(tr('Local workspace backup created.', '已创建本地数据快照备份。'));
+        setToast(i18nT('desktop.usage.localWorkspaceBackupCreated'));
         setTimeout(() => setToast(''), 2_500);
       },
     );
@@ -172,14 +172,14 @@ export function DiagnosticsSettings(props: { desktop?: boolean }) {
   return (
     <div class="diag-page">
       <PageHead
-        title={tr('Diagnostics & logs', '诊断与日志')}
+        title={i18nT('desktop.usage.diagnosticsLogs')}
         actions={
           <>
             <Action icon="folder" disabled={!props.desktop} onClick={() => void openLogsFolder()}>
-              {tr('Open logs folder', '打开日志目录')}
+              {i18nT('desktop.usage.openLogsFolder')}
             </Action>
             <Action icon="upload" primary onClick={() => setFeedbackOpen(true)}>
-              {tr('Report issue / Export bundle', '反馈与导出诊断包')}
+              {i18nT('desktop.usage.reportIssueExportBundle')}
             </Action>
           </>
         }
@@ -195,29 +195,23 @@ export function DiagnosticsSettings(props: { desktop?: boolean }) {
             <Show when={current().lastExitReport?.kind === 'abnormal-crash-or-hang'}>
               <div class="diag-banner danger" role="status">
                 <span>
-                  {tr(
-                    'TideHand exited unexpectedly in the previous session. You can export a sanitized diagnostic bundle to investigate.',
-                    '检测到搭把手上一次运行意外中断，可一键导出脱敏诊断包辅助排查。',
-                  )}
+                  {i18nT('desktop.usage.tidehandExitedUnexpectedlyInThe')}
                 </span>
-                <Action onClick={() => setFeedbackOpen(true)}>{tr('Export diagnostics', '导出诊断包')}</Action>
+                <Action onClick={() => setFeedbackOpen(true)}>{i18nT('desktop.usage.exportDiagnostics')}</Action>
               </div>
             </Show>
 
             <Show when={current().rosettaTranslated}>
               <div class="diag-banner" role="status">
                 <span>
-                  {tr(
-                    'Running x64 build under Rosetta translation on Apple Silicon — install the native arm64 build for best performance.',
-                    '当前正在 Apple Silicon 上通过 Rosetta 转译运行 x64 版本，建议改用原生 arm64 安装包以获得最佳性能。',
-                  )}
+                  {i18nT('desktop.usage.runningX64BuildUnderRosetta')}
                 </span>
               </div>
             </Show>
 
             <div class="diag-section">
               <div class="diag-section-head">
-                <h3>{tr('Health & local storage', '运行状态与日志留存')}</h3>
+                <h3>{i18nT('desktop.usage.healthLocalStorage')}</h3>
                 <Show when={toast()}>
                   <span class="diag-status-note">{toast()}</span>
                 </Show>
@@ -233,7 +227,7 @@ export function DiagnosticsSettings(props: { desktop?: boolean }) {
                   const remote = activeRemoteHost();
                   const buildRows: [string, JSX.Element][] = [
                     [
-                      remote ? tr('Local client', '本机客户端') : tr('Version', '版本'),
+                      remote ? i18nT('desktop.usage.localClient') : i18nT('desktop.usage.version'),
                       <span class="diag-build-value">
                         <span>
                           {formatAppVersion(cur.appVersion)} · {cur.platform}/{cur.arch}
@@ -241,7 +235,7 @@ export function DiagnosticsSettings(props: { desktop?: boolean }) {
                         <button
                           type="button"
                           class="diag-ref-pill"
-                          title={tr(`Copy ${localBuildCopy}`, `复制 ${localBuildCopy}`)}
+                          title={i18nT('desktop.usage.copy', { localBuildCopy })}
                           onClick={() => copyBuildIdentifier(localBuildCopy)}
                         >
                           {localCommit}
@@ -258,7 +252,7 @@ export function DiagnosticsSettings(props: { desktop?: boolean }) {
                         })
                       : undefined;
                     buildRows.push([
-                      tr('Remote host', '远端宿主'),
+                      i18nT('desktop.usage.remoteHost'),
                       <span class="diag-build-value">
                         <span>{formatRemoteHostVersionText(remote)}</span>
                         <Show when={remoteCopyText}>
@@ -266,7 +260,7 @@ export function DiagnosticsSettings(props: { desktop?: boolean }) {
                             <button
                               type="button"
                               class="diag-ref-pill"
-                              title={tr(`Copy ${copyText()}`, `复制 ${copyText()}`)}
+                              title={i18nT('desktop.usage.copy2', { p0: copyText() })}
                               onClick={() => copyBuildIdentifier(copyText())}
                             >
                               {remoteCommit ?? UNKNOWN_GIT_COMMIT}
@@ -278,22 +272,22 @@ export function DiagnosticsSettings(props: { desktop?: boolean }) {
                   }
                   return [
                     ...buildRows,
-                    [tr('Previous exit', '上次退出状态'), exitReportSummary(cur)],
+                    [i18nT('desktop.usage.previousExit'), exitReportSummary(cur)],
                     [
-                      tr('Effective log level', '当前生效级别'),
+                      i18nT('desktop.usage.effectiveLogLevel'),
                       <span class="diag-badge info">{cur.effectiveLevel}</span>,
                     ],
                     [
-                      tr('Log storage', '日志占用'),
-                      `${cur.fileCount} ${tr('files', '个文件')} · ${formatBytes(cur.diskUsageBytes)} / ${cur.config.maxTotalMb} MB`,
+                      i18nT('desktop.usage.logStorage'),
+                      `${cur.fileCount} ${i18nT('desktop.usage.files')} · ${formatBytes(cur.diskUsageBytes)} / ${cur.config.maxTotalMb} MB`,
                     ],
                     [
-                      tr('Local crash dumps', '本地崩溃转储 (.dmp)'),
+                      i18nT('desktop.usage.localCrashDumps'),
                       cur.recentCrashDumps.length > 0
-                        ? `${cur.recentCrashDumps.length} ${tr('recent (not exported by default)', '份（默认不随诊断包导出）')}`
-                        : tr('None in last 14 days', '近 14 天无记录'),
+                        ? `${cur.recentCrashDumps.length} ${i18nT('desktop.usage.recentNotExportedByDefault')}`
+                        : i18nT('desktop.usage.noneInLast14Days'),
                     ],
-                    [tr('Logs folder', '日志目录'), cur.logDir],
+                    [i18nT('desktop.usage.logsFolder'), cur.logDir],
                   ];
                 })()}
               />
@@ -301,15 +295,12 @@ export function DiagnosticsSettings(props: { desktop?: boolean }) {
 
             <div class="diag-section">
               <div class="diag-section-head">
-                <h3>{tr('Logging preferences', '日志与调试设置')}</h3>
+                <h3>{i18nT('desktop.usage.loggingPreferences')}</h3>
                 <Show when={props.desktop}>
                   <CommandButton
                     action="diagnostics.clearLogs"
-                    label={tr('Clear old logs', '清理历史日志')}
-                    confirm={tr(
-                      'Delete historical log files (active files are kept)?',
-                      '确认清理历史日志文件（保留当前活跃文件）？',
-                    )}
+                    label={i18nT('desktop.usage.clearOldLogs')}
+                    confirm={i18nT('desktop.usage.deleteHistoricalLogFilesActive')}
                     onSuccess={() => stateQuery.refresh()}
                     input={() => ({})}
                   />
@@ -318,29 +309,26 @@ export function DiagnosticsSettings(props: { desktop?: boolean }) {
 
               <div class="settings-rows">
                 <div class="setting-row">
-                  <span>{tr('Log level', '日志级别')}</span>
+                  <span>{i18nT('desktop.usage.logLevel')}</span>
                   <ChoiceGroup
-                    label={tr('Log level', '日志级别')}
+                    label={i18nT('desktop.usage.logLevel')}
                     items={levelChoices()}
                     value={current().config.level}
                     onChange={(level) => patchConfig({ level })}
                   />
                 </div>
                 <div class="setting-row">
-                  <span>{tr('Retention period', '保留天数')}</span>
+                  <span>{i18nT('desktop.usage.retentionPeriod')}</span>
                   <ChoiceGroup
-                    label={tr('Retention period', '保留天数')}
+                    label={i18nT('desktop.usage.retentionPeriod')}
                     items={retentionChoices()}
                     value={String(current().config.retentionDays)}
                     onChange={(days) => patchConfig({ retentionDays: Number(days) as RetentionDays })}
                   />
                 </div>
                 <SwitchField
-                  label={tr('Developer diagnostics mode', '开发者诊断模式')}
-                  description={tr(
-                    'Keep verbose troubleshooting controls visible in run details and error notices.',
-                    '在运行详情与错误提示中常驻展开参考码与诊断排障操作。',
-                  )}
+                  label={i18nT('desktop.usage.developerDiagnosticsMode')}
+                  description={i18nT('desktop.usage.keepVerboseTroubleshootingControlsVisible')}
                   checked={current().config.developerMode}
                   disabled={!props.desktop || update.pending()}
                   onChange={(developerMode) => patchConfig({ developerMode })}
@@ -348,16 +336,10 @@ export function DiagnosticsSettings(props: { desktop?: boolean }) {
                 <SwitchField
                   label={
                     current().protocolTraceActive
-                      ? tr(
-                          `Protocol wire trace (auto-off in ${protocolTraceMinutesLeft(current())}m)`,
-                          `协议详细抓包（${protocolTraceMinutesLeft(current())} 分钟后自动关闭）`,
-                        )
-                      : tr('Protocol wire trace (30m auto-off)', '协议详细抓包（30 分钟自动关闭）')
+                      ? i18nT('desktop.usage.protocolWireTraceAutoOff', { p0: protocolTraceMinutesLeft(current()) })
+                      : i18nT('desktop.usage.protocolWireTrace30mAuto')
                   }
-                  description={tr(
-                    'Records local-only sanitized model/MCP protocol frames for troubleshooting. Strictly stripped from exported diagnostic bundles.',
-                    '仅在本机记录脱敏后的模型/MCP 协议元信息，自动在 30 分钟后关闭，导出诊断包时强制剥离。',
-                  )}
+                  description={i18nT('desktop.usage.recordsLocalOnlySanitizedModel')}
                   checked={current().protocolTraceActive}
                   disabled={!props.desktop || update.pending()}
                   onChange={(enabled) => patchConfig({ protocolTraceEnabled: enabled, protocolTraceMinutes: 30 })}
@@ -367,10 +349,10 @@ export function DiagnosticsSettings(props: { desktop?: boolean }) {
 
             <div class="diag-section">
               <div class="diag-section-head">
-                <h3>{tr('Local workspace backups', '本地数据快照备份')}</h3>
+                <h3>{i18nT('desktop.usage.localWorkspaceBackups')}</h3>
                 <Show when={props.desktop}>
                   <Action disabled={backupAction.pending()} onClick={createBackupNow}>
-                    {tr('Create backup now', '立即创建备份')}
+                    {i18nT('desktop.usage.createBackupNow')}
                   </Action>
                 </Show>
               </div>
@@ -384,10 +366,7 @@ export function DiagnosticsSettings(props: { desktop?: boolean }) {
                 when={(backupsQuery.data() ?? []).length > 0}
                 fallback={
                   <p class="muted">
-                    {tr(
-                      'No local snapshots yet. Snapshots are created automatically before schema upgrades or on demand here (up to 15 retained).',
-                      '暂无本地备份。数据库升级前会自动创建快照，也可随时在此手动备份（自动轮转保留最新 15 份）。',
-                    )}
+                    {i18nT('desktop.usage.noLocalSnapshotsYetSnapshots')}
                   </p>
                 }
               >
@@ -397,23 +376,17 @@ export function DiagnosticsSettings(props: { desktop?: boolean }) {
                       <div class="setting-row">
                         <span>
                           {new Date(item.createdAt).toLocaleString()} ·{' '}
-                          {item.kind === 'manual' ? tr('Manual', '手动') : tr('Migration', '升级前')} ·{' '}
+                          {item.kind === 'manual' ? i18nT('desktop.usage.manual') : i18nT('desktop.usage.migration')} ·{' '}
                           {formatBytes(item.sqliteBytes)}
                         </span>
                         <CommandButton
                           action="diagnostics.restoreBackup"
-                          label={tr('Restore', '还原')}
-                          confirm={tr(
-                            'Restore this snapshot? Your current workspace will be archived under pre-restore backups, and a restart is required.',
-                            '确认还原此快照？当前数据会先自动归档到 pre-restore 备份目录，还原后需重启应用生效。',
-                          )}
+                          label={i18nT('desktop.usage.restore')}
+                          confirm={i18nT('desktop.usage.restoreThisSnapshotYourCurrent')}
                           onSuccess={() => {
                             backupsQuery.refresh();
                             setRestoreNotice(
-                              tr(
-                                'Backup restored. Please quit and reopen TideHand to load the restored workspace.',
-                                '备份已还原，请退出并重新打开搭把手以加载还原后的数据。',
-                              ),
+                              i18nT('desktop.usage.backupRestoredPleaseQuitAnd'),
                             );
                           }}
                           input={() => ({ backupId: item.id })}

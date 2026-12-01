@@ -15,7 +15,7 @@ const OPEN_FOLLOW_UP_STATUSES = new Set(['pending', 'queued', 'awaiting', 'faile
  * existing open Follow-Up items are rendered only when present so users can close them cleanly.
  */
 export function FollowUpPanel(props: { bot: Bot; session?: Conversation }) {
-  const { t, tr, language } = usePreferences();
+  const { t, language, i18nT } = usePreferences();
   const [response, setResponse] = createSignal<FollowUp>();
   const items = createHostQuery<FollowUp[]>('followUps.list', () => ({ botId: props.bot.id }), true);
   const history = createHostQuery<Run[]>('runs.list', () => ({}), true);
@@ -30,7 +30,7 @@ export function FollowUpPanel(props: { bot: Bot; session?: Conversation }) {
     <>
       <Show when={openLegacyFollowUps().length > 0}>
         <section class="detail-section">
-          <h3>{tr('Legacy follow-ups', '历史待处理跟进')}</h3>
+          <h3>{i18nT('desktop.bots.legacyFollowUps')}</h3>
           <ErrorNotice error={items.error()} onRetry={items.refresh} />
           <ul class="live-rows">
             <For each={openLegacyFollowUps()}>
@@ -52,16 +52,16 @@ export function FollowUpPanel(props: { bot: Bot; session?: Conversation }) {
                   </Show>
                   <div class="live-actions row-secondary">
                     <Show when={item.status === 'awaiting'}>
-                      <Action onClick={() => setResponse(item)}>{tr('Answer', '回答')}</Action>
+                      <Action onClick={() => setResponse(item)}>{i18nT('desktop.bots.answer')}</Action>
                     </Show>
                     <CommandButton
                       action="followUps.ignore"
-                      label={tr('Ignore', '忽略')}
+                      label={i18nT('desktop.bots.ignore')}
                       input={() => ({ botId: props.bot.id, id: item.id, expectedVersion: item.version })}
                     />
                     <CommandButton
                       action="followUps.close"
-                      label={tr('End', '结束')}
+                      label={i18nT('desktop.bots.end')}
                       input={() => ({ botId: props.bot.id, id: item.id, expectedVersion: item.version })}
                     />
                   </div>
@@ -97,10 +97,10 @@ export function FollowUpPanel(props: { bot: Bot; session?: Conversation }) {
 }
 
 function FollowUpResponse(props: { botId: string; item: FollowUp; onClose: () => void }) {
-  const { t, tr } = usePreferences();
+  const { t, i18nT } = usePreferences();
   const [body, setBody] = createSignal('');
   return (
-    <Modal title={tr('Answer follow-up', '回答跟进')} onClose={props.onClose}>
+    <Modal title={i18nT('desktop.bots.answerFollowUp')} onClose={props.onClose}>
       <LiveForm
         disabled={!body().trim()}
         label={t('send')}

@@ -1,3 +1,4 @@
+import type { DesktopTranslate } from '@tidehand/i18n/desktop';
 import { createEffect, createSignal, For, Show } from 'solid-js';
 import type { AttentionItem } from '../../features/operations/live-types';
 import { usePreferences } from '../../i18n/preferences';
@@ -23,70 +24,70 @@ export function isStructuredInputAttention(item: AttentionItem): boolean {
   return kind === 'ask_user' || kind === 'secret_handoff' || kind === 'mcp_setup';
 }
 
-export function formatAttentionToolLabel(value: unknown, tr: (en: string, zh: string) => string): string | undefined {
+export function formatAttentionToolLabel(value: unknown, i18nT: DesktopTranslate): string | undefined {
   if (typeof value !== 'string' || !value) return undefined;
   switch (value) {
     case 'create_flow':
-      return tr('Create a flow definition', '创建流程定义');
+      return i18nT('desktop.execution.createAFlowDefinition');
     case 'update_flow':
-      return tr('Update a flow definition', '更新流程定义');
+      return i18nT('desktop.execution.updateAFlowDefinition');
     case 'delete_flow':
-      return tr('Delete a flow definition', '删除流程定义');
+      return i18nT('desktop.execution.deleteAFlowDefinition');
     case 'invoke_flow':
-      return tr('Run another flow', '运行其他流程');
+      return i18nT('desktop.execution.runAnotherFlow');
     case 'flow_request_approval':
-      return tr('Flow approval checkpoint', '流程审批检查点');
+      return i18nT('desktop.execution.flowApprovalCheckpoint');
     case 'invoke_bot':
-      return tr('Call another BOT', '调用其他助手');
+      return i18nT('desktop.execution.callAnotherBot');
     case 'delegate_to_bot':
-      return tr('Delegate task to BOT', '委托任务给其他助手');
+      return i18nT('desktop.execution.delegateTaskToBot');
     case 'start_bot_task':
-      return tr('Start background BOT task', '启动后台助手任务');
+      return i18nT('desktop.execution.startBackgroundBotTask');
     case 'manage_group_chat':
-      return tr('Manage BOT group chat', '管理多助手群聊');
+      return i18nT('desktop.execution.manageBotGroupChat');
     case 'create_bot':
-      return tr('Create a BOT', '创建助手');
+      return i18nT('desktop.execution.createABot');
     case 'update_bot':
-      return tr('Update a BOT', '更新助手');
+      return i18nT('desktop.execution.updateABot');
     case 'archive_bot':
-      return tr('Archive a BOT', '归档助手');
+      return i18nT('desktop.execution.archiveABot');
     case 'manage_bot_group':
-      return tr('Manage BOT group', '管理助手分组');
+      return i18nT('desktop.execution.manageBotGroup');
     case 'create_skill':
-      return tr('Create a local skill', '创建本地 Skill');
+      return i18nT('desktop.execution.createALocalSkill');
     case 'update_skill':
-      return tr('Update a local skill', '更新本地 Skill');
+      return i18nT('desktop.execution.updateALocalSkill');
     case 'bind_skill':
-      return tr('Bind or unbind skill', '绑定 / 解绑 Skill');
+      return i18nT('desktop.execution.bindOrUnbindSkill');
     case 'channel_send_message':
-      return tr('Send external IM message', '向外部 IM 发送消息');
+      return i18nT('desktop.execution.sendExternalImMessage');
     case 'ask_user':
-      return tr('Clarification questions', '澄清问题');
+      return i18nT('desktop.execution.clarificationQuestions');
     case 'request_secret_handoff':
-      return tr('Save credential to Vault', '保存凭据到保险库');
+      return i18nT('desktop.execution.saveCredentialToVault');
     case 'request_mcp_setup':
-      return tr('Connect MCP server', '连接 MCP 服务');
+      return i18nT('desktop.execution.connectMcpServer');
     case 'ssh_manage_host':
-      return tr('Manage SSH host', '管理 SSH 主机');
+      return i18nT('desktop.execution.manageSshHost');
     case 'ssh_exec':
-      return tr('Run SSH command', '执行远程 SSH 命令');
+      return i18nT('desktop.execution.runSshCommand');
     case 'android_act':
-      return tr('Control Android device', '操作 Android 设备');
+      return i18nT('desktop.execution.controlAndroidDevice');
     case 'run_shell':
-      return tr('Controlled shell command', '受控 Shell 命令');
+      return i18nT('desktop.execution.controlledShellCommand');
     case 'write_file':
     case 'edit_file':
-      return tr('Edit workspace file', '编辑工作区文件');
+      return i18nT('desktop.execution.editWorkspaceFile');
     case 'browser_upload':
-      return tr('Upload local file in browser', '在浏览器中上传本地文件');
+      return i18nT('desktop.execution.uploadLocalFileInBrowser');
     case 'browser_fill_secret':
-      return tr('Fill Vault credential in browser', '在浏览器中注入保险库凭据');
+      return i18nT('desktop.execution.fillVaultCredentialInBrowser');
     case 'browser_run_script':
-      return tr('Run sandboxed browser script', '运行受限浏览器脚本');
+      return i18nT('desktop.execution.runSandboxedBrowserScript');
     case 'browser_export_pdf':
-      return tr('Export browser page to PDF', '导出网页为 PDF');
+      return i18nT('desktop.execution.exportBrowserPageToPdf');
     case 'browser_handoff':
-      return tr('Continue after browser action', '浏览器人工接管');
+      return i18nT('desktop.execution.continueAfterBrowserAction');
     default:
       return value;
   }
@@ -143,7 +144,7 @@ export function AttentionStructuredInput(props: {
   item: AttentionItem;
   onChange: (payload: { answer: string; canSubmit: boolean }) => void;
 }) {
-  const { tr } = usePreferences();
+  const { i18nT } = usePreferences();
   const type = () => props.item.details.type;
 
   // ask_user state
@@ -266,7 +267,7 @@ export function AttentionStructuredInput(props: {
                         aria-pressed={singleValues()[q.id] === '__other__' ? 'true' : 'false'}
                         onClick={() => setSingleValues((prev) => ({ ...prev, [q.id]: '__other__' }))}
                       >
-                        <span class="attention-choice-label">{tr('Other', '其他')}</span>
+                        <span class="attention-choice-label">{i18nT('desktop.usage.other')}</span>
                       </button>
                     </Show>
                   </div>
@@ -274,7 +275,7 @@ export function AttentionStructuredInput(props: {
                     <input
                       class="attention-text-input"
                       type="text"
-                      placeholder={tr('Enter your preference…', '输入你的自定义内容…')}
+                      placeholder={i18nT('desktop.execution.enterYourPreference')}
                       value={otherText()[q.id] ?? ''}
                       onInput={(e) => setOtherText((prev) => ({ ...prev, [q.id]: e.currentTarget.value }))}
                     />
@@ -310,7 +311,7 @@ export function AttentionStructuredInput(props: {
                         aria-pressed={(multiValues()[q.id] ?? []).includes('__other__') ? 'true' : 'false'}
                         onClick={() => toggleMulti(q.id, '__other__')}
                       >
-                        <span class="attention-choice-label">{tr('Other', '其他')}</span>
+                        <span class="attention-choice-label">{i18nT('desktop.usage.other')}</span>
                       </button>
                     </Show>
                   </div>
@@ -318,7 +319,7 @@ export function AttentionStructuredInput(props: {
                     <input
                       class="attention-text-input"
                       type="text"
-                      placeholder={tr('Enter additional option…', '补充其他选项…')}
+                      placeholder={i18nT('desktop.execution.enterAdditionalOption')}
                       value={otherText()[q.id] ?? ''}
                       onInput={(e) => setOtherText((prev) => ({ ...prev, [q.id]: e.currentTarget.value }))}
                     />
@@ -328,7 +329,7 @@ export function AttentionStructuredInput(props: {
                   <input
                     class="attention-text-input"
                     type="text"
-                    placeholder={tr('Type your answer…', '输入回答…')}
+                    placeholder={i18nT('desktop.execution.typeYourAnswer')}
                     value={textValues()[q.id] ?? ''}
                     onInput={(e) => setTextValues((prev) => ({ ...prev, [q.id]: e.currentTarget.value }))}
                   />
@@ -357,16 +358,13 @@ export function AttentionStructuredInput(props: {
             placeholder={
               typeof props.item.details.placeholder === 'string' && props.item.details.placeholder
                 ? props.item.details.placeholder
-                : tr('Paste secret value…', '粘贴密钥或凭据…')
+                : i18nT('desktop.execution.pasteSecretValue')
             }
             value={secretValue()}
             onInput={(e) => setSecretValue(e.currentTarget.value)}
           />
           <p class="attention-privacy-note">
-            {tr(
-              'Saved directly to the encrypted local Vault — never exposed to the model or chat history.',
-              '将直接写入本机加密保险库，绝不回传给模型或写入聊天记录。',
-            )}
+            {i18nT('desktop.execution.savedDirectlyToTheEncrypted')}
           </p>
         </div>
       </Show>
@@ -386,18 +384,12 @@ export function AttentionStructuredInput(props: {
             type="password"
             autocomplete="off"
             spellcheck={false}
-            placeholder={tr(
-              `Optional ${typeof props.item.details.headerName === 'string' ? props.item.details.headerName : 'Authorization'} token (leave empty if public)`,
-              `可选 ${typeof props.item.details.headerName === 'string' ? props.item.details.headerName : 'Authorization'} 令牌（无需鉴权可留空）`,
-            )}
+            placeholder={i18nT('desktop.execution.optionalTokenLeaveEmptyIf', { p0: typeof props.item.details.headerName === 'string' ? props.item.details.headerName : 'Authorization' })}
             value={secretValue()}
             onInput={(e) => setSecretValue(e.currentTarget.value)}
           />
           <p class="attention-privacy-note">
-            {tr(
-              'Token is stored in the local encrypted Vault and injected only by the host.',
-              '令牌仅保存在本机加密保险库并由宿主注入，模型不可见。',
-            )}
+            {i18nT('desktop.execution.tokenIsStoredInThe')}
           </p>
         </div>
       </Show>

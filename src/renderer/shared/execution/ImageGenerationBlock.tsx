@@ -58,7 +58,7 @@ export function ImageGenerationBlock(props: {
   botId?: string;
   onPreviewAttachment?: (attachment: AttachmentMeta) => void;
 }) {
-  const { tr } = usePreferences();
+  const { i18nT } = usePreferences();
   const [imageError, setImageError] = createSignal(false);
   const [naturalSize, setNaturalSize] = createSignal<{ width: number; height: number }>();
   const [localPreview, setLocalPreview] = createSignal(false);
@@ -126,12 +126,12 @@ export function ImageGenerationBlock(props: {
 
   const failureText = () => {
     if (props.block.status === 'interrupted') {
-      return tr('Image generation was interrupted.', '图片生成已中断。');
+      return i18nT('desktop.execution.imageGenerationWasInterrupted');
     }
     if (imageError() || (props.block.status === 'completed' && !dataUrl())) {
-      return tr('Generated image preview is unavailable.', '生成的图片暂无法预览。');
+      return i18nT('desktop.execution.generatedImagePreviewIsUnavailable');
     }
-    return props.block.error || tr('Image generation failed.', '图片生成失败。');
+    return props.block.error || i18nT('desktop.execution.imageGenerationFailed');
   };
 
   function openPreview() {
@@ -173,7 +173,7 @@ export function ImageGenerationBlock(props: {
           aria-busy={isGenerating() || isCompletedLoading() ? 'true' : undefined}
         >
           <Show when={isGenerating() || isCompletedLoading()}>
-            <div class="img-gen-placeholder" role="status" aria-label={tr('Generating image', '正在生成图片')}>
+            <div class="img-gen-placeholder" role="status" aria-label={i18nT('desktop.execution.generatingImage')}>
               <div class="img-gen-dot-grid" aria-hidden="true">
                 <For each={MATRIX_DOTS}>
                   {(dot) => (
@@ -188,8 +188,8 @@ export function ImageGenerationBlock(props: {
                 <span class="img-gen-pulse-dot" aria-hidden="true" />
                 <span class="img-gen-pill-text">
                   {isCompletedLoading()
-                    ? tr('Loading image…', '正在加载图片…')
-                    : tr('Generating image…', '正在生成图片…')}
+                    ? i18nT('desktop.execution.loadingImage')
+                    : i18nT('desktop.execution.generatingImage2')}
                 </span>
                 <Show when={isGenerating() && elapsedSeconds() > 0}>
                   <span class="img-gen-elapsed">{formatElapsed(elapsedSeconds())}</span>
@@ -202,13 +202,13 @@ export function ImageGenerationBlock(props: {
             <button
               type="button"
               class="img-gen-preview-btn"
-              aria-label={tr('Preview generated image', '预览生成的图片')}
+              aria-label={i18nT('desktop.execution.previewGeneratedImage')}
               onClick={openPreview}
             >
               <img
                 class="img-gen-image"
                 src={dataUrl()!}
-                alt={props.block.prompt || props.block.attachment?.name || tr('Generated image', '生成的图片')}
+                alt={props.block.prompt || props.block.attachment?.name || i18nT('desktop.execution.generatedImage')}
                 onLoad={(e) => {
                   const el = e.currentTarget;
                   if (el.naturalWidth > 0 && el.naturalHeight > 0) {
@@ -222,8 +222,8 @@ export function ImageGenerationBlock(props: {
               <button
                 type="button"
                 class="img-gen-action-btn"
-                title={tr('Preview & annotate', '预览与标注')}
-                aria-label={tr('Preview & annotate', '预览与标注')}
+                title={i18nT('desktop.execution.previewAnnotate')}
+                aria-label={i18nT('desktop.execution.previewAnnotate')}
                 onClick={openPreview}
               >
                 <Icon name="eye" />
@@ -231,9 +231,9 @@ export function ImageGenerationBlock(props: {
               <button
                 type="button"
                 class="img-gen-action-btn"
-                title={remote.isRemote() ? tr('Save to this Mac', '保存到本机') : tr('Show in Finder', '在访达中显示')}
+                title={remote.isRemote() ? i18nT('desktop.execution.saveToThisMac') : i18nT('desktop.execution.showInFinder')}
                 aria-label={
-                  remote.isRemote() ? tr('Save to this Mac', '保存到本机') : tr('Show in Finder', '在访达中显示')
+                  remote.isRemote() ? i18nT('desktop.execution.saveToThisMac') : i18nT('desktop.execution.showInFinder')
                 }
                 onClick={revealInFinder}
               >

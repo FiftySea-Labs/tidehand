@@ -30,7 +30,7 @@ export function ImageAnnotator(props: {
   onCommit: (items: ImageAnnotationItem[]) => void;
   onCancel: () => void;
 }) {
-  const { tr } = usePreferences();
+  const { i18nT } = usePreferences();
   const [tool, setTool] = createSignal<AnnotationTool>('freehand');
   const [color, setColor] = createSignal<AnnotationColor>('red');
   const [items, setItems] = createSignal<ImageAnnotationItem[]>(props.initialItems ? [...props.initialItems] : []);
@@ -236,10 +236,10 @@ export function ImageAnnotator(props: {
   }
 
   const toolButtons: Array<{ id: AnnotationTool; label: () => string }> = [
-    { id: 'freehand', label: () => tr('Pen', '画笔') },
-    { id: 'rect', label: () => tr('Box', '框选') },
-    { id: 'arrow', label: () => tr('Arrow', '箭头') },
-    { id: 'text', label: () => tr('Text', '文字') },
+    { id: 'freehand', label: () => i18nT('desktop.execution.pen') },
+    { id: 'rect', label: () => i18nT('desktop.execution.box') },
+    { id: 'arrow', label: () => i18nT('desktop.execution.arrow') },
+    { id: 'text', label: () => i18nT('desktop.execution.text') },
   ];
 
   return (
@@ -302,7 +302,7 @@ export function ImageAnnotator(props: {
                   ref={textInputRef}
                   type="text"
                   maxlength={80}
-                  placeholder={tr('Add short note…', '输入简短说明…')}
+                  placeholder={i18nT('desktop.execution.addShortNote')}
                   value={pt().value}
                   onInput={(e) => setPendingText({ ...pt(), value: e.currentTarget.value })}
                   onKeyDown={(e) => {
@@ -319,8 +319,8 @@ export function ImageAnnotator(props: {
         </div>
       </div>
 
-      <div class="annotator-toolbar" role="toolbar" aria-label={tr('Annotation tools', '标注工具条')}>
-        <div class="annotator-tool-group" role="group" aria-label={tr('Drawing tool', '绘图工具')}>
+      <div class="annotator-toolbar" role="toolbar" aria-label={i18nT('desktop.execution.annotationTools')}>
+        <div class="annotator-tool-group" role="group" aria-label={i18nT('desktop.execution.drawingTool')}>
           <For each={toolButtons}>
             {(btn) => (
               <button
@@ -337,7 +337,7 @@ export function ImageAnnotator(props: {
 
         <span class="annotator-sep" aria-hidden="true" />
 
-        <div class="annotator-color-group" role="radiogroup" aria-label={tr('Ink color', '标注颜色')}>
+        <div class="annotator-color-group" role="radiogroup" aria-label={i18nT('desktop.execution.inkColor')}>
           <For each={ANNOTATION_COLORS}>
             {(swatch) => (
               <button
@@ -356,18 +356,18 @@ export function ImageAnnotator(props: {
 
         <div class="annotator-history-group">
           <button type="button" class="annotator-tool-btn" disabled={!undoStack().length} onClick={undo}>
-            {tr('Undo', '撤销')}
+            {i18nT('desktop.flows.undo')}
           </button>
           <button type="button" class="annotator-tool-btn" disabled={!redoStack().length} onClick={redo}>
-            {tr('Redo', '重做')}
+            {i18nT('desktop.flows.redo')}
           </button>
           <button type="button" class="annotator-tool-btn" disabled={!items().length} onClick={clearAll}>
-            {tr('Clear', '清空')}
+            {i18nT('common.action.clear')}
           </button>
         </div>
 
         <div class="annotator-commit-group">
-          <Action onClick={props.onCancel}>{tr('Cancel', '取消')}</Action>
+          <Action onClick={props.onCancel}>{i18nT('common.action.cancel')}</Action>
           <Action primary disabled={props.committing} onClick={() => props.onCommit(items())}>
             {props.commitLabel}
           </Action>

@@ -46,7 +46,7 @@ export function McpAppFrame(props: {
   block: McpAppUiBlock;
   onUserMessage?: (text: string) => void;
 }) {
-  const { tr, language } = usePreferences();
+  const { language, i18nT } = usePreferences();
   const resolvedExecutor = (): ObjectRef | undefined =>
     props.executor ?? (props.botId ? { kind: 'bot', id: props.botId } : undefined);
   const { resolved: appearanceResolved, themeSignature } = useResolvedTheme();
@@ -208,14 +208,8 @@ export function McpAppFrame(props: {
           const isFlow = resolvedExecutor()?.kind === 'flow';
           setStatusNote(
             isFlow
-              ? tr(
-                  'This app action requires explicit approval. Switch the Flow permission policy or trigger a new run with F10 confirmation.',
-                  '该应用操作需要显式授权确认，请调整流程权限策略或通过新运行经 F10 审批卡确认。',
-                )
-              : tr(
-                  'This app action requires explicit approval. Ask the BOT in chat to run it with F10 confirmation.',
-                  '该应用操作需要显式授权确认，请通过对话让助手发起并经 F10 审批卡确认。',
-                ),
+              ? i18nT('desktop.execution.thisAppActionRequiresExplicit')
+              : i18nT('desktop.execution.thisAppActionRequiresExplicit2'),
           );
           replyError(-32001, 'APPROVAL_REQUIRED');
         } else {
@@ -238,7 +232,7 @@ export function McpAppFrame(props: {
         </span>
         <div class="mcp-app-actions">
           <span class="mcp-app-badge">MCP App</span>
-          <IconButton icon="eye" label={tr('Expand app view', '放大查看应用视图')} onClick={() => setExpanded(true)} />
+          <IconButton icon="eye" label={i18nT('desktop.execution.expandAppView')} onClick={() => setExpanded(true)} />
         </div>
       </div>
 

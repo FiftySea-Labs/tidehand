@@ -1,3 +1,4 @@
+import type { DesktopTranslate } from '@tidehand/i18n/desktop';
 import { createEffect, createSignal, For, onCleanup, Show } from 'solid-js';
 import { usePreferences } from '../i18n/preferences';
 import { Modal } from '../ui/components';
@@ -33,20 +34,20 @@ function kindIcon(kind: GlobalSearchHit['kind']): IconName {
   }
 }
 
-function kindLabel(kind: GlobalSearchHit['kind'], tr: (en: string, zh: string) => string): string {
+function kindLabel(kind: GlobalSearchHit['kind'], i18nT: DesktopTranslate): string {
   switch (kind) {
     case 'bot':
       return 'BOT';
     case 'flow':
-      return tr('Flow', '流程');
+      return i18nT('desktop.nav.flow');
     case 'session':
-      return tr('Session', '对话');
+      return i18nT('desktop.nav.session');
     case 'message':
-      return tr('Message', '消息');
+      return i18nT('desktop.nav.message');
     case 'schedule':
-      return tr('Schedule', '定时');
+      return i18nT('desktop.nav.schedule');
     case 'memory':
-      return tr('Memory', '记忆');
+      return i18nT('desktop.nav.memory');
   }
 }
 
@@ -55,7 +56,7 @@ export function SearchDialog(props: {
   flows: readonly { id: string; name: string; goal: string }[];
   onClose: () => void;
 }) {
-  const { t, tr } = usePreferences();
+  const { t, i18nT } = usePreferences();
   const [query, setQuery] = createSignal('');
   const [ftsHits, setFtsHits] = createSignal<GlobalSearchHit[]>([]);
   const [searching, setSearching] = createSignal(false);
@@ -135,10 +136,7 @@ export function SearchDialog(props: {
         <input
           autofocus
           type="search"
-          placeholder={tr(
-            'Search BOTs, Flows, messages, sessions, schedules…',
-            '搜索助手、流程、聊天正文、历史对话、定时…',
-          )}
+          placeholder={i18nT('desktop.nav.searchBotsFlowsMessagesSessions')}
           aria-label={t('searchHint')}
           onInput={(event) => setQuery(event.currentTarget.value)}
           onKeyDown={(event) => {
@@ -164,7 +162,7 @@ export function SearchDialog(props: {
         </Show>
         <Show when={query().trim() && (ftsHits().length > 0 || searching())}>
           <div class="search-section-label muted">
-            {searching() ? tr('Searching full-text index…', '正在检索全文索引…') : tr('Full-text matches', '全文匹配')}
+            {searching() ? i18nT('desktop.nav.searchingFullTextIndex') : i18nT('desktop.nav.fullTextMatches')}
           </div>
           <For each={ftsHits()}>
             {(hit) => (
@@ -173,7 +171,7 @@ export function SearchDialog(props: {
                 <span class="search-fts-copy">
                   <span class="search-fts-head">
                     <strong>{hit.title}</strong>
-                    <span class="status-chip">{kindLabel(hit.kind, tr)}</span>
+                    <span class="status-chip">{kindLabel(hit.kind, i18nT)}</span>
                   </span>
                   <Show when={hit.snippet}>
                     <span class="muted search-fts-snippet">{hit.snippet}</span>

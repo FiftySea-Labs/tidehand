@@ -36,7 +36,7 @@ import './usage.css';
 type PresetRange = 'today' | '7d' | '30d' | 'all';
 
 export function UsageSettings(props: { desktop?: boolean }) {
-  const { tr, language } = usePreferences();
+  const { tr, language, i18nT } = usePreferences();
   const remote = useRemoteContext();
   const [range, setRange] = createSignal<UsageRange>('30d');
   const [metric, setMetric] = createSignal<UsageMetric>('tokens');
@@ -150,19 +150,15 @@ export function UsageSettings(props: { desktop?: boolean }) {
       dashboard.refresh();
       if (res.error) {
         flashMessage(
-          tr(
-            `Pricing sync unavailable (${res.error}); using offline catalog.`,
-            `价目同步不可用（${res.error}），继续使用离线参考价。`,
-          ),
+          i18nT('desktop.usage.pricingSyncUnavailableUsingOffline', { error: res.error }),
         );
       } else if (res.notModified) {
-        flashMessage(tr('Pricing catalog is already up to date.', '开源价目表已是最新。'));
+        flashMessage(i18nT('desktop.usage.pricingCatalogIsAlreadyUp'));
       } else {
         flashMessage(
-          tr(
-            `Pricing catalog synced${res.repricedRuns > 0 ? ` · repriced ${res.repricedRuns} runs` : ''}.`,
-            `开源价目表已同步${res.repricedRuns > 0 ? ` · 已补算 ${res.repricedRuns} 条未定价记录` : ''}。`,
-          ),
+          res.repricedRuns > 0
+            ? i18nT('desktop.usage.pricingSyncedRepriced', { count: res.repricedRuns })
+            : i18nT('desktop.usage.pricingSynced'),
         );
       }
     } finally {
@@ -182,10 +178,7 @@ export function UsageSettings(props: { desktop?: boolean }) {
       });
       if (res.saved) {
         flashMessage(
-          tr(
-            `Exported ${res.rows} rows to ${format.toUpperCase()}.`,
-            `已导出 ${res.rows} 条脱敏记录（${format.toUpperCase()}）。`,
-          ),
+          i18nT('desktop.usage.exportedRowsTo', { rows: res.rows, p1: format.toUpperCase() }),
         );
       }
     } finally {
@@ -194,8 +187,8 @@ export function UsageSettings(props: { desktop?: boolean }) {
   }
 
   const rowPrimaryLabel = (row: UsageBreakdownRow) => {
-    if (breakdownTab() === 'trigger') return triggerLabel(row.label, tr);
-    if (breakdownTab() === 'harness') return harnessLabel(row.label, tr);
+    if (breakdownTab() === 'trigger') return triggerLabel(row.label, i18nT);
+    if (breakdownTab() === 'harness') return harnessLabel(row.label, i18nT);
     return row.label;
   };
 
@@ -209,20 +202,20 @@ export function UsageSettings(props: { desktop?: boolean }) {
     <div class="usage-page">
       <header class="usage-header">
         <div class="usage-header-top">
-          <h2>{tr('Usage & analytics', '用量与分析')}</h2>
+          <h2>{i18nT('desktop.usage.usageAnalytics')}</h2>
           <div class="usage-header-controls">
             <ChoiceGroup
-              label={tr('Primary metric', '统计口径')}
+              label={i18nT('desktop.usage.primaryMetric')}
               value={metric()}
               onChange={setMetric}
               items={[
-                { value: 'tokens', label: tr('Tokens', 'Token') },
-                { value: 'cost', label: tr('Est. cost', '估算费用') },
+                { value: 'tokens', label: i18nT('desktop.usage.tokens') },
+                { value: 'cost', label: i18nT('desktop.usage.estCost') },
               ]}
             />
             <Show when={props.desktop}>
               <ChoiceGroup<UsageDisplayCurrency>
-                label={tr('Display currency', '显示币种')}
+                label={i18nT('desktop.usage.displayCurrency')}
                 value={currency()}
                 onChange={(next) => void updateUsagePreferences({ currency: next })}
                 items={[
@@ -235,8 +228,8 @@ export function UsageSettings(props: { desktop?: boolean }) {
               type="button"
               class="icon-button outlined"
               disabled={dashboard.loading()}
-              aria-label={tr('Refresh usage', '刷新用量')}
-              title={tr('Refresh usage', '刷新用量')}
+              aria-label={i18nT('desktop.usage.refreshUsage')}
+              title={i18nT('desktop.usage.refreshUsage')}
               onClick={() => dashboard.refresh()}
             >
               <Icon name="refresh" />
@@ -246,21 +239,21 @@ export function UsageSettings(props: { desktop?: boolean }) {
 
         <div class="usage-filter-bar">
           <ChoiceGroup
-            label={tr('Time range', '时间范围')}
+            label={i18nT('desktop.usage.timeRange')}
             value={presetValue()}
             onChange={(next) => {
               setRange(next);
               setRunLimit(20);
             }}
             items={[
-              { value: 'today', label: tr('Today', '今天') },
-              { value: '7d', label: tr('7d', '7 天') },
-              { value: '30d', label: tr('30d', '30 天') },
-              { value: 'all', label: tr('All', '全部') },
+              { value: 'today', label: i18nT('common.time.today') },
+              { value: '7d', label: i18nT('desktop.usage.7d') },
+              { value: '30d', label: i18nT('desktop.usage.30d') },
+              { value: 'all', label: i18nT('desktop.settingsRemote.all') },
             ]}
           />
           <label class="usage-date-picker">
-            <span class="sr-only">{tr('Exact date', '指定日期')}</span>
+            <span class="sr-only">{i18nT('desktop.usage.exactDate')}</span>
             <input
               type="date"
               value={selectedDay() ?? ''}
@@ -279,28 +272,28 @@ export function UsageSettings(props: { desktop?: boolean }) {
             </button>
           </Show>
           <ChoiceGroup
-            label={tr('Executor scope', '对象范围')}
+            label={i18nT('desktop.usage.executorScope')}
             value={executorKind()}
             onChange={(next) => {
               setExecutorKind(next);
               setRunLimit(20);
             }}
             items={[
-              { value: 'all', label: tr('All', '全部') },
+              { value: 'all', label: i18nT('desktop.settingsRemote.all') },
               { value: 'bot', label: 'BOT' },
-              { value: 'flow', label: tr('Flow', '流程') },
+              { value: 'flow', label: i18nT('desktop.nav.flow') },
             ]}
           />
           <Show when={(dashboard.data()?.availableHarnesses.length ?? 0) > 1}>
             <select
               class="usage-select"
-              aria-label={tr('Engine filter', '引擎筛选')}
+              aria-label={i18nT('desktop.usage.engineFilter')}
               value={harness()}
               onChange={(e) => setHarness(e.currentTarget.value)}
             >
-              <option value="">{tr('All engines', '全部引擎')}</option>
+              <option value="">{i18nT('desktop.usage.allEngines')}</option>
               <For each={dashboard.data()?.availableHarnesses ?? []}>
-                {(item) => <option value={item}>{harnessLabel(item, tr)}</option>}
+                {(item) => <option value={item}>{harnessLabel(item, i18nT)}</option>}
               </For>
             </select>
           </Show>
@@ -313,7 +306,7 @@ export function UsageSettings(props: { desktop?: boolean }) {
           <Empty
             icon="chart"
             compact
-            label={tr('Connect the desktop host to inspect local usage.', '连接桌面宿主后可查看本机用量与分析。')}
+            label={i18nT('desktop.usage.connectTheDesktopHostTo')}
           />
         }
       >
@@ -337,71 +330,56 @@ export function UsageSettings(props: { desktop?: boolean }) {
                 >
                   <span>
                     {data().budgetStatus.dailyState !== 'ok' && data().budgetStatus.dailyBudgetUsd
-                      ? tr(
-                          `Daily API spend ${formatUsd(data().budgetStatus.dailySpentUsd, false, currency())} / ${formatUsd(data().budgetStatus.dailyBudgetUsd, false, currency())}.`,
-                          `今日 API 估算支出 ${formatUsd(data().budgetStatus.dailySpentUsd, false, currency())} / 预算 ${formatUsd(data().budgetStatus.dailyBudgetUsd, false, currency())}。`,
-                        )
+                      ? i18nT('desktop.usage.dailyApiSpend', { p0: formatUsd(data().budgetStatus.dailySpentUsd, false, currency()), p1: formatUsd(data().budgetStatus.dailyBudgetUsd, false, currency()) })
                       : ''}{' '}
                     {data().budgetStatus.monthlyState !== 'ok' && data().budgetStatus.monthlyBudgetUsd
-                      ? tr(
-                          `Monthly API spend ${formatUsd(data().budgetStatus.monthlySpentUsd, false, currency())} / ${formatUsd(data().budgetStatus.monthlyBudgetUsd, false, currency())}.`,
-                          `本月 API 估算支出 ${formatUsd(data().budgetStatus.monthlySpentUsd, false, currency())} / 预算 ${formatUsd(data().budgetStatus.monthlyBudgetUsd, false, currency())}。`,
-                        )
+                      ? i18nT('desktop.usage.monthlyApiSpend', { p0: formatUsd(data().budgetStatus.monthlySpentUsd, false, currency()), p1: formatUsd(data().budgetStatus.monthlyBudgetUsd, false, currency()) })
                       : ''}
                   </span>
                 </div>
               </Show>
 
               {/* 5-cell KPI overview strip */}
-              <section class="usage-kpi-strip" aria-label={tr('Overview metrics', '核心总览指标')}>
+              <section class="usage-kpi-strip" aria-label={i18nT('desktop.usage.overviewMetrics')}>
                 <div class="usage-kpi-cell">
-                  <span class="usage-kpi-label">{tr('Total tokens', '区间总 Token')}</span>
+                  <span class="usage-kpi-label">{i18nT('desktop.usage.totalTokens')}</span>
                   <strong class="usage-kpi-value">{formatCompactTokens(data().totals.totalTokens)}</strong>
                   <span class="usage-kpi-sub">
-                    {tr('Today', '今日')} {formatCompactTokens(data().totals.todayTokens)}
+                    {i18nT('desktop.usage.today')} {formatCompactTokens(data().totals.todayTokens)}
                   </span>
                 </div>
 
                 <div class="usage-kpi-cell">
-                  <span class="usage-kpi-label">{tr('API estimate', 'API 估算费用')}</span>
+                  <span class="usage-kpi-label">{i18nT('desktop.usage.apiEstimate')}</span>
                   <strong class="usage-kpi-value">{formatUsd(data().totals.apiCostUsd, false, currency())}</strong>
                   <span class="usage-kpi-sub">
                     <Show
                       when={data().totals.subscriptionValueUsd > 0}
-                      fallback={`${tr('Today', '今日')} ${formatUsd(data().totals.todayApiCostUsd, false, currency())}`}
+                      fallback={`${i18nT('desktop.usage.today')} ${formatUsd(data().totals.todayApiCostUsd, false, currency())}`}
                     >
-                      {tr(
-                        `Plan ≈${formatUsd(data().totals.subscriptionValueUsd, false, currency())}`,
-                        `订阅折算 ≈${formatUsd(data().totals.subscriptionValueUsd, false, currency())}`,
-                      )}
+                      {i18nT('desktop.usage.plan', { p0: formatUsd(data().totals.subscriptionValueUsd, false, currency()) })}
                     </Show>
                   </span>
                 </div>
 
                 <div class="usage-kpi-cell">
-                  <span class="usage-kpi-label">{tr('Cache hit rate', '缓存命中率')}</span>
+                  <span class="usage-kpi-label">{i18nT('desktop.usage.cacheHitRate')}</span>
                   <strong class="usage-kpi-value">{formatPercent(data().totals.cacheHitRate)}</strong>
                   <span class="usage-kpi-sub">
-                    {tr(
-                      `Streak ${data().totals.streak.current}d (best ${data().totals.streak.longest}d)`,
-                      `连续 ${data().totals.streak.current} 天（最长 ${data().totals.streak.longest}）`,
-                    )}
+                    {i18nT('desktop.usage.streakDBestD', { current: data().totals.streak.current, longest: data().totals.streak.longest })}
                   </span>
                 </div>
 
                 <div class="usage-kpi-cell">
-                  <span class="usage-kpi-label">{tr('Success rate', '成功率')}</span>
+                  <span class="usage-kpi-label">{i18nT('desktop.usage.successRate')}</span>
                   <strong class="usage-kpi-value">{formatPercent(data().totals.successRate)}</strong>
                   <span class="usage-kpi-sub">
-                    {tr(
-                      `${data().totals.runCount} runs · ${data().totals.modelCount} models`,
-                      `${data().totals.runCount} 次 · ${data().totals.modelCount} 模型`,
-                    )}
+                    {i18nT('desktop.usage.runsModels', { runCount: data().totals.runCount, modelCount: data().totals.modelCount })}
                   </span>
                 </div>
 
                 <div class="usage-kpi-cell">
-                  <span class="usage-kpi-label">{tr('TTFT (P50)', '首字延迟 P50')}</span>
+                  <span class="usage-kpi-label">{i18nT('desktop.usage.ttftP50')}</span>
                   <strong class="usage-kpi-value">
                     {formatDurationMs(data().totals.p50TtftMs ?? data().totals.avgTtftMs)}
                   </strong>
@@ -422,10 +400,7 @@ export function UsageSettings(props: { desktop?: boolean }) {
                   <Empty
                     icon="chart"
                     compact
-                    label={tr(
-                      'No completed runs yet. Usage appears here automatically after your first BOT or Flow run.',
-                      '尚无已完成的运行记录。首次运行助手或流程后，用量与分析将自动出现在这里。',
-                    )}
+                    label={i18nT('desktop.usage.noCompletedRunsYetUsage')}
                   />
                 }
               >
@@ -451,19 +426,19 @@ export function UsageSettings(props: { desktop?: boolean }) {
                 {/* Multi-dimensional breakdown */}
                 <section class="usage-section">
                   <header class="usage-section-head">
-                    <h3>{tr('Breakdown', '分组拆解')}</h3>
+                    <h3>{i18nT('desktop.usage.breakdown')}</h3>
                     <ChoiceGroup
-                      label={tr('Breakdown dimension', '分组维度')}
+                      label={i18nT('desktop.usage.breakdownDimension')}
                       value={breakdownTab()}
                       onChange={setBreakdownTab}
                       items={[
-                        { value: 'model', label: tr('Model', '模型') },
-                        { value: 'provider', label: tr('Provider', '供应商') },
-                        { value: 'harness', label: tr('Engine', '引擎') },
-                        { value: 'executor', label: tr('BOT / Flow', '助手/ 流程') },
-                        { value: 'trigger', label: tr('Source', '来源') },
-                        { value: 'routing', label: tr('Routing', '路由可靠性') },
-                        { value: 'tools', label: tr('Tools', '工具与耗时') },
+                        { value: 'model', label: i18nT('desktop.usage.model') },
+                        { value: 'provider', label: i18nT('desktop.usage.provider') },
+                        { value: 'harness', label: i18nT('desktop.usage.engine') },
+                        { value: 'executor', label: i18nT('desktop.usage.botFlow') },
+                        { value: 'trigger', label: i18nT('desktop.settingsCapabilities.source') },
+                        { value: 'routing', label: i18nT('desktop.usage.routing') },
+                        { value: 'tools', label: i18nT('desktop.usage.tools') },
                       ]}
                     />
                   </header>
@@ -472,7 +447,7 @@ export function UsageSettings(props: { desktop?: boolean }) {
                     when={activeRows().length > 0}
                     fallback={
                       <p class="muted usage-empty-inline">
-                        {tr('No matching records in this range.', '该时间范围内暂无匹配记录。')}
+                        {i18nT('desktop.usage.noMatchingRecordsInThis')}
                       </p>
                     }
                   >
@@ -494,25 +469,25 @@ export function UsageSettings(props: { desktop?: boolean }) {
                       <table class="usage-table">
                         <thead>
                           <tr>
-                            <th class="col-name">{tr('Name', '名称')}</th>
-                            <th>{breakdownTab() === 'tools' ? tr('Calls', '调用') : tr('Runs', '运行')}</th>
+                            <th class="col-name">{i18nT('desktop.usage.name')}</th>
+                            <th>{breakdownTab() === 'tools' ? i18nT('desktop.usage.calls') : i18nT('desktop.usage.runs')}</th>
                             <th>
                               {breakdownTab() === 'tools'
-                                ? tr('Success', '成功率')
+                                ? i18nT('desktop.usage.success')
                                 : metric() === 'cost'
-                                  ? tr('API cost', 'API 费用')
-                                  : tr('Tokens', '总 Token')}
+                                  ? i18nT('desktop.usage.apiCost')
+                                  : i18nT('desktop.usage.tokens2')}
                             </th>
-                            <th>{tr('Share', '占比')}</th>
-                            <th>{tr('Input', '输入')}</th>
-                            <th>{tr('Output', '输出')}</th>
-                            <th>{tr('Reasoning', '推理')}</th>
-                            <th>{tr('Cache', '缓存读/写')}</th>
-                            <th>{metric() === 'cost' ? tr('Tokens', '总 Token') : tr('Est. cost', '估算费用')}</th>
+                            <th>{i18nT('desktop.usage.share')}</th>
+                            <th>{i18nT('desktop.settingsModels.input')}</th>
+                            <th>{i18nT('desktop.settingsModels.output')}</th>
+                            <th>{i18nT('desktop.usage.reasoning')}</th>
+                            <th>{i18nT('desktop.usage.cache')}</th>
+                            <th>{metric() === 'cost' ? i18nT('desktop.usage.tokens2') : i18nT('desktop.usage.estCost')}</th>
                             <th>
                               {breakdownTab() === 'tools'
-                                ? tr('P50 / P95', 'P50 / P95 耗时')
-                                : tr('TTFT P50/P95', 'TTFT P50/P95')}
+                                ? i18nT('desktop.usage.p50P95')
+                                : i18nT('desktop.usage.ttftP50P95')}
                             </th>
                           </tr>
                         </thead>
@@ -544,7 +519,7 @@ export function UsageSettings(props: { desktop?: boolean }) {
                                             {[
                                               row.secondary,
                                               row.harness && row.harness !== row.secondary
-                                                ? harnessLabel(row.harness, tr)
+                                                ? harnessLabel(row.harness, i18nT)
                                                 : undefined,
                                             ]
                                               .filter(Boolean)
@@ -619,12 +594,9 @@ export function UsageSettings(props: { desktop?: boolean }) {
                 <section class="usage-section">
                   <header class="usage-section-head">
                     <div class="usage-section-title">
-                      <h3>{tr('Run drilldown', '运行级明细')}</h3>
+                      <h3>{i18nT('desktop.usage.runDrilldown')}</h3>
                       <span class="muted">
-                        {tr(
-                          `Showing ${data().runs.items.length} of ${data().runs.total}`,
-                          `展示 ${data().runs.items.length} / ${data().runs.total} 条`,
-                        )}
+                        {i18nT('desktop.usage.showingOf', { count: data().runs.items.length, total: data().runs.total })}
                       </span>
                     </div>
                   </header>
@@ -632,26 +604,26 @@ export function UsageSettings(props: { desktop?: boolean }) {
                   <Show
                     when={data().runs.items.length > 0}
                     fallback={
-                      <p class="muted usage-empty-inline">{tr('No runs in this range.', '该范围内暂无运行记录。')}</p>
+                      <p class="muted usage-empty-inline">{i18nT('desktop.usage.noRunsInThisRange')}</p>
                     }
                   >
                     <div class="usage-table-wrap">
                       <table class="usage-table usage-runs-table">
                         <thead>
                           <tr>
-                            <th class="col-name">{tr('Object & model', '对象与模型')}</th>
-                            <th>{tr('Source', '来源')}</th>
-                            <th>{tr('Status', '状态')}</th>
-                            <th>{tr('Tokens', 'Token')}</th>
-                            <th>{tr('Cost', '费用')}</th>
-                            <th>{tr('TTFT / Duration', 'TTFT / 耗时')}</th>
-                            <th class="col-actions">{tr('Jump', '定位')}</th>
+                            <th class="col-name">{i18nT('desktop.usage.objectModel')}</th>
+                            <th>{i18nT('desktop.settingsCapabilities.source')}</th>
+                            <th>{i18nT('desktop.usage.status')}</th>
+                            <th>{i18nT('desktop.usage.tokens')}</th>
+                            <th>{i18nT('desktop.usage.cost')}</th>
+                            <th>{i18nT('desktop.usage.ttftDuration')}</th>
+                            <th class="col-actions">{i18nT('desktop.usage.jump')}</th>
                           </tr>
                         </thead>
                         <tbody>
                           <For each={data().runs.items}>
                             {(run) => {
-                              const cost = () => formatRunCost(run.costKind, run.costUsd, tr, currency());
+                              const cost = () => formatRunCost(run.costKind, run.costUsd, i18nT, currency());
                               const entityHref = () =>
                                 run.executorKind === 'bot'
                                   ? href(`bots/${run.executorId}${run.sessionId ? `/${run.sessionId}` : ''}`)
@@ -667,7 +639,7 @@ export function UsageSettings(props: { desktop?: boolean }) {
                                           run.connectionName,
                                           run.routeName
                                             ? run.dispatchDecision === 'fallback'
-                                              ? `${run.routeName} · ${tr('Fallback', '已回退')}`
+                                              ? `${run.routeName} · ${i18nT('desktop.usage.fallback')}`
                                               : run.routeName
                                             : undefined,
                                           timestamp(run.occurredAt, language()),
@@ -677,7 +649,7 @@ export function UsageSettings(props: { desktop?: boolean }) {
                                       </span>
                                     </div>
                                   </td>
-                                  <td class="muted">{triggerLabel(run.triggerKind, tr)}</td>
+                                  <td class="muted">{triggerLabel(run.triggerKind, i18nT)}</td>
                                   <td>
                                     <Status value={run.status} />
                                   </td>
@@ -692,10 +664,10 @@ export function UsageSettings(props: { desktop?: boolean }) {
                                       <span class="muted usage-cell-sub">
                                         {[
                                           run.reasoningTokens && run.reasoningTokens > 0
-                                            ? `${tr('Reason', '推理')} ${formatCompactTokens(run.reasoningTokens)}`
+                                            ? `${i18nT('desktop.usage.reason')} ${formatCompactTokens(run.reasoningTokens)}`
                                             : undefined,
                                           run.cacheReadTokens && run.cacheReadTokens > 0
-                                            ? `${tr('Cache', '缓存')} ${formatCompactTokens(run.cacheReadTokens)}`
+                                            ? `${i18nT('desktop.operations.cache')} ${formatCompactTokens(run.cacheReadTokens)}`
                                             : undefined,
                                         ]
                                           .filter(Boolean)
@@ -720,10 +692,10 @@ export function UsageSettings(props: { desktop?: boolean }) {
                                   <td class="col-actions">
                                     <div class="usage-row-actions">
                                       <a class="text-link" href={entityHref()}>
-                                        {run.executorKind === 'bot' ? tr('Chat', '对话') : tr('Flow', '流程')}
+                                        {run.executorKind === 'bot' ? i18nT('desktop.usage.chat') : i18nT('desktop.nav.flow')}
                                       </a>
                                       <a class="text-link" href={href(`runs/${run.runId}`)}>
-                                        {tr('Evidence', '证据')}
+                                        {i18nT('desktop.usage.evidence')}
                                       </a>
                                     </div>
                                   </td>
@@ -737,7 +709,7 @@ export function UsageSettings(props: { desktop?: boolean }) {
                     <Show when={data().runs.total > data().runs.items.length}>
                       <div class="usage-load-more">
                         <button type="button" class="action" onClick={() => setRunLimit((n) => n + 25)}>
-                          {tr('Load more runs', '加载更多运行')}
+                          {i18nT('desktop.usage.loadMoreRuns')}
                         </button>
                       </div>
                     </Show>
@@ -748,7 +720,7 @@ export function UsageSettings(props: { desktop?: boolean }) {
                 <RemoteLockBox>
                   <section class="usage-section">
                     <header class="usage-section-head">
-                      <h3>{tr('Pricing, budgets & data', '价目表、预算与数据治理')}</h3>
+                      <h3>{i18nT('desktop.usage.pricingBudgetsData')}</h3>
                       <Show when={actionMessage()}>
                         <span class="muted">{actionMessage()}</span>
                       </Show>
@@ -757,43 +729,40 @@ export function UsageSettings(props: { desktop?: boolean }) {
                       <div class="setting-row">
                         <span>
                           {data().pricingStatus.source === 'cached'
-                            ? tr(
-                                `models.dev catalog (${data().pricingStatus.modelCount} models)`,
-                                `models.dev 开源价目缓存（${data().pricingStatus.modelCount} 个模型）`,
-                              )
-                            : tr('Bundled offline pricing baseline', '内置离线参考价目基线')}
+                            ? i18nT('desktop.usage.modelsDevCatalogModels', { modelCount: data().pricingStatus.modelCount })
+                            : i18nT('desktop.usage.bundledOfflinePricingBaseline')}
                         </span>
                         <Action disabled={pricingSyncing()} onClick={() => void syncPricingCatalog()}>
-                          {pricingSyncing() ? tr('Syncing…', '同步中…') : tr('Sync models.dev', '同步 models.dev')}
+                          {pricingSyncing() ? i18nT('desktop.usage.syncing') : i18nT('desktop.usage.syncModelsDev')}
                         </Action>
                       </div>
                       <div class="setting-row">
-                        <span>{tr('Retention period', '账本保留周期')}</span>
+                        <span>{i18nT('desktop.usage.retentionPeriod2')}</span>
                         <ChoiceGroup
-                          label={tr('Retention period', '账本保留周期')}
+                          label={i18nT('desktop.usage.retentionPeriod2')}
                           value={String(data().preferences.retentionDays)}
                           onChange={(val) =>
                             void updateUsagePreferences(
                               { retentionDays: Number(val) as UsageRetentionDays },
-                              tr('Usage retention updated.', '用量保留策略已更新。'),
+                              i18nT('desktop.usage.usageRetentionUpdated'),
                             )
                           }
                           items={[
-                            { value: '30', label: tr('30d', '30 天') },
-                            { value: '90', label: tr('90d', '90 天') },
-                            { value: '365', label: tr('1y', '1 年') },
-                            { value: '0', label: tr('Forever', '永久') },
+                            { value: '30', label: i18nT('desktop.usage.30d') },
+                            { value: '90', label: i18nT('desktop.usage.90d') },
+                            { value: '365', label: i18nT('desktop.usage.1y') },
+                            { value: '0', label: i18nT('desktop.usage.forever') },
                           ]}
                         />
                       </div>
                       <div class="setting-row">
-                        <span>{tr('Soft API budget alerts (USD)', 'API 估算费用软预算提醒（USD）')}</span>
+                        <span>{i18nT('desktop.usage.softApiBudgetAlertsUsd')}</span>
                         <div class="usage-budget-inputs">
                           <input
                             type="number"
                             min="0"
                             step="1"
-                            placeholder={tr('Daily $', '日预算 $')}
+                            placeholder={i18nT('desktop.usage.daily')}
                             value={dailyBudgetInput()}
                             onInput={(e) => setDailyBudgetInput(e.currentTarget.value)}
                           />
@@ -801,7 +770,7 @@ export function UsageSettings(props: { desktop?: boolean }) {
                             type="number"
                             min="0"
                             step="5"
-                            placeholder={tr('Monthly $', '月预算 $')}
+                            placeholder={i18nT('desktop.usage.monthly')}
                             value={monthlyBudgetInput()}
                             onInput={(e) => setMonthlyBudgetInput(e.currentTarget.value)}
                           />
@@ -812,33 +781,30 @@ export function UsageSettings(props: { desktop?: boolean }) {
                                   dailyBudgetUsd: dailyBudgetInput().trim() ? Number(dailyBudgetInput()) : null,
                                   monthlyBudgetUsd: monthlyBudgetInput().trim() ? Number(monthlyBudgetInput()) : null,
                                 },
-                                tr('Budget alerts saved.', '预算提醒已保存。'),
+                                i18nT('desktop.usage.budgetAlertsSaved'),
                               )
                             }
                           >
-                            {tr('Save', '保存')}
+                            {i18nT('common.action.save')}
                           </Action>
                         </div>
                       </div>
                       <div class="setting-row">
-                        <span>{tr('Export & reset local ledger', '脱敏导出与清空本地账本')}</span>
+                        <span>{i18nT('desktop.usage.exportResetLocalLedger')}</span>
                         <div class="usage-gov-actions">
                           <Action disabled={exporting()} onClick={() => void exportUsage('csv')}>
-                            {tr('Export CSV', '导出 CSV')}
+                            {i18nT('desktop.usage.exportCsv')}
                           </Action>
                           <Action disabled={exporting()} onClick={() => void exportUsage('json')}>
-                            {tr('Export JSON', '导出 JSON')}
+                            {i18nT('desktop.usage.exportJson')}
                           </Action>
                           <CommandButton
                             action="usage.clear"
-                            label={tr('Clear ledger', '清空用量')}
-                            confirm={tr(
-                              'Clear local usage statistics? Your BOTs, Flows, conversations, and run history will NOT be affected.',
-                              '确认清空本机用量统计账本？此操作不会删除任何助手、流程、聊天记录或运行历史。',
-                            )}
+                            label={i18nT('desktop.usage.clearLedger')}
+                            confirm={i18nT('desktop.usage.clearLocalUsageStatisticsYour')}
                             onSuccess={() => {
                               dashboard.refresh();
-                              flashMessage(tr('Local usage ledger cleared.', '本机用量账本已清空。'));
+                              flashMessage(i18nT('desktop.usage.localUsageLedgerCleared'));
                             }}
                             input={() => ({})}
                           />
@@ -853,34 +819,22 @@ export function UsageSettings(props: { desktop?: boolean }) {
                   <span>
                     {data().integrity.pricingSourceLabel}
                     {data().integrity.overrideCount > 0
-                      ? tr(
-                          ` (${data().integrity.overrideCount} custom overrides)`,
-                          `（含 ${data().integrity.overrideCount} 项自定义单价）`,
-                        )
+                      ? i18nT('desktop.usage.customOverrides', { overrideCount: data().integrity.overrideCount })
                       : ''}
                   </span>
                   <Show when={data().integrity.unpricedCount > 0}>
                     <span>
-                      {tr(
-                        `${data().integrity.unpricedCount} unpriced runs (shown as —)`,
-                        `${data().integrity.unpricedCount} 条未定价运行（记为 —）`,
-                      )}
+                      {i18nT('desktop.usage.unpricedRunsShownAs', { unpricedCount: data().integrity.unpricedCount })}
                     </span>
                   </Show>
                   <Show when={data().integrity.incompleteCount > 0}>
                     <span>
-                      {tr(
-                        `${data().integrity.incompleteCount} runs with partial token fields`,
-                        `${data().integrity.incompleteCount} 条运行上游未上报完整 Token 分项`,
-                      )}
+                      {i18nT('desktop.usage.runsWithPartialTokenFields', { incompleteCount: data().integrity.incompleteCount })}
                     </span>
                   </Show>
                   <Show when={data().integrity.backfilledCount > 0}>
                     <span>
-                      {tr(
-                        `${data().integrity.backfilledCount} historical runs backfilled on upgrade`,
-                        `含 ${data().integrity.backfilledCount} 条升级回填历史运行`,
-                      )}
+                      {i18nT('desktop.usage.historicalRunsBackfilledOnUpgrade', { backfilledCount: data().integrity.backfilledCount })}
                     </span>
                   </Show>
                 </footer>

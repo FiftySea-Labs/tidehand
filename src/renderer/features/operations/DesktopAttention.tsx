@@ -16,7 +16,7 @@ export function isPending(item: AttentionItem) {
 }
 
 export function DesktopAttention() {
-  const { t } = usePreferences();
+  const { t, i18nT } = usePreferences();
   const [view, setView] = createSignal<'pending' | 'resolved'>('pending');
   const items = createHostQuery<AttentionItem[]>('attention.list', () => ({}), true);
   const visible = () => (items.data() ?? []).filter((item) => isPending(item) === (view() === 'pending'));
@@ -57,7 +57,7 @@ function objectDetails(value: unknown): Record<string, unknown> | undefined {
 }
 
 function AttentionRow(props: { item: AttentionItem }) {
-  const { t, tr, language } = usePreferences();
+  const { t, language, i18nT } = usePreferences();
   const [answer, setAnswer] = createSignal('');
   const [structuredPayload, setStructuredPayload] = createSignal<{ answer: string; canSubmit: boolean }>({
     answer: '',
@@ -91,15 +91,15 @@ function AttentionRow(props: { item: AttentionItem }) {
           .map((category) => {
             switch (category) {
               case 'bot_identity':
-                return tr('BOT identity', '助手身份');
+                return i18nT('desktop.operations.botIdentity');
               case 'flow_definition':
-                return tr('Flow definition', '流程定义');
+                return i18nT('desktop.operations.flowDefinition');
               case 'current_input':
-                return tr('Current input', '本轮输入');
+                return i18nT('desktop.operations.currentInput');
               case 'recent_conversation':
-                return tr('Recent conversation', '近期对话');
+                return i18nT('desktop.operations.recentConversation');
               case 'tool_descriptions':
-                return tr('Tool descriptions', '工具描述');
+                return i18nT('desktop.operations.toolDescriptions');
               default:
                 return typeof category === 'string' ? category : '';
             }
@@ -123,10 +123,7 @@ function AttentionRow(props: { item: AttentionItem }) {
   const description = () => {
     if (isAskUser()) return undefined;
     if (localTool())
-      return tr(
-        'This local program can read or change data allowed by its permissions.',
-        '此本机程序可读取或更改其权限范围内的数据。',
-      );
+      return i18nT('desktop.operations.thisLocalProgramCanRead');
     return ['handoffNote', 'question', 'message', 'summary']
       .map((key) => props.item.details[key])
       .find((value) => typeof value === 'string') as string | undefined;
@@ -134,48 +131,48 @@ function AttentionRow(props: { item: AttentionItem }) {
   const tool = () =>
     formatAttentionToolLabel(
       props.item.details.toolLabel ?? props.item.details.toolName ?? props.item.details.tool,
-      tr,
+      i18nT,
     );
   return (
     <li class="live-row">
       <div class="live-step-head">
         <h2>
           {browserHandoff()
-            ? tr('Complete action in Built-in Browser', '请在内置浏览器中完成操作')
+            ? i18nT('desktop.operations.completeActionInBuiltIn')
             : isSecretHandoff()
-              ? tr('Save credential to Vault', '安全保存凭据到保险库')
+              ? i18nT('desktop.operations.saveCredentialToVault')
               : isMcpSetup()
-                ? tr('Connect MCP server', '确认连接 MCP 服务')
+                ? i18nT('desktop.operations.connectMcpServer')
                 : isAskUser()
                   ? typeof props.item.details.title === 'string' && props.item.details.title
                     ? props.item.details.title
-                    : tr('Quick clarification', '补充确认以下信息')
+                    : i18nT('desktop.operations.quickClarification')
                   : isFlowApproval()
-                    ? tr('Flow approval checkpoint', '流程人工审批节点')
+                    ? i18nT('desktop.operations.flowApprovalCheckpoint')
                     : handoff()
-                      ? tr('Approve transfer to another model', '授权传给另一模型')
+                      ? i18nT('desktop.operations.approveTransferToAnotherModel')
                       : approval()
                         ? t('request')
-                        : tr('Input requested', '需要输入')}
+                        : i18nT('desktop.operations.inputRequested')}
         </h2>
         <Status value={props.item.status} />
       </div>
       <Show when={description()}>{(copy) => <p>{copy()}</p>}</Show>
       <KeyValues
         items={[
-          [tr('Requested', '请求时间'), timestamp(props.item.createdAt, language())],
-          [tr('Expires', '到期时间'), timestamp(props.item.expiresAt, language())],
-          ...(typeof tool() === 'string' ? ([[tr('Tool', '工具'), tool() as string]] as const) : []),
+          [i18nT('desktop.operations.requested'), timestamp(props.item.createdAt, language())],
+          [i18nT('desktop.operations.expires'), timestamp(props.item.expiresAt, language())],
+          ...(typeof tool() === 'string' ? ([[i18nT('desktop.flows.tool'), tool() as string]] as const) : []),
           ...(typeof destination() === 'string' ? ([[t('destination'), destination() as string]] as const) : []),
           ...(browserHandoff() && typeof props.item.details.url === 'string' && props.item.details.url
-            ? ([[tr('Page', '页面'), props.item.details.url]] as const)
+            ? ([[i18nT('desktop.operations.page'), props.item.details.url]] as const)
             : []),
-          ...(categories() ? ([[tr('Data to be sent', '将发送的数据'), categories()]] as const) : []),
+          ...(categories() ? ([[i18nT('desktop.operations.dataToBeSent'), categories()]] as const) : []),
           ...(typeof data()?.messages === 'number'
-            ? ([[tr('Messages', '消息数'), String(data()?.messages)]] as const)
+            ? ([[i18nT('desktop.operations.messages'), String(data()?.messages)]] as const)
             : []),
           ...(argumentSummary()
-            ? ([[tr('Arguments', '参数摘要'), <pre class="live-code">{argumentSummary()}</pre>]] as const)
+            ? ([[i18nT('desktop.operations.arguments'), <pre class="live-code">{argumentSummary()}</pre>]] as const)
             : []),
         ]}
       />
@@ -187,17 +184,17 @@ function AttentionRow(props: { item: AttentionItem }) {
           <LiveForm
             label={
               isSecretHandoff()
-                ? tr('Save to Vault', '保存到保险库')
+                ? i18nT('desktop.operations.saveToVault')
                 : isMcpSetup()
-                  ? tr('Connect MCP', '确认并连接')
-                  : tr('Send answer', '发送回答')
+                  ? i18nT('desktop.operations.connectMcp')
+                  : i18nT('desktop.operations.sendAnswer')
             }
             disabled={isStructured() ? !structuredPayload().canSubmit : !answer().trim()}
             onSubmit={() => invoke('attention.respond', actionInput('allow'))}
           >
             <Show
               when={isStructured()}
-              fallback={<Field label={tr('Answer', '回答')} required multiline value={answer()} onInput={setAnswer} />}
+              fallback={<Field label={i18nT('desktop.bots.answer')} required multiline value={answer()} onInput={setAnswer} />}
             >
               <AttentionStructuredInput item={props.item} onChange={setStructuredPayload} />
             </Show>
@@ -207,14 +204,14 @@ function AttentionRow(props: { item: AttentionItem }) {
           <Show when={browserHandoff()}>
             <CommandButton
               action="browser.openWindow"
-              label={tr('Open browser', '打开浏览器')}
+              label={i18nT('desktop.operations.openBrowser')}
               input={() => ({ profileKey: browserProfileKey() })}
             />
           </Show>
           <Show when={approval()}>
             <CommandButton
               action="attention.respond"
-              label={browserHandoff() ? tr('Continue', '已完成，继续') : t('allow')}
+              label={browserHandoff() ? i18nT('desktop.operations.continue') : t('allow')}
               input={() => actionInput('allow')}
               disabled={
                 (handoff() && (!destination() || !categories())) ||
@@ -225,14 +222,14 @@ function AttentionRow(props: { item: AttentionItem }) {
             <Show when={canRememberForSession() && !browserHandoff()}>
               <CommandButton
                 action="attention.respond"
-                label={tr('Allow for session', '本对话均允许')}
+                label={i18nT('desktop.operations.allowForSession')}
                 input={() => actionInput('allow', true)}
               />
             </Show>
           </Show>
           <CommandButton
             action="attention.respond"
-            label={browserHandoff() ? tr('Cancel', '取消') : t('deny')}
+            label={browserHandoff() ? i18nT('common.action.cancel') : t('deny')}
             input={() => actionInput('deny')}
           />
         </div>

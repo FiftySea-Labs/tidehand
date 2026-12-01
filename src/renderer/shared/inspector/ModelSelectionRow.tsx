@@ -18,7 +18,7 @@ export function ModelSelectionRow(props: {
   archived?: boolean;
   onSave: (next: ModelSelection | null) => void;
 }) {
-  const { t, tr } = usePreferences();
+  const { t, i18nT } = usePreferences();
   const [open, setOpen] = createSignal(false);
   const catalog = createHostQuery<ModelDirectory>('models.list');
 
@@ -51,7 +51,7 @@ export function ModelSelectionRow(props: {
       </section>
 
       <Show when={open()}>
-        <Modal title={tr('Model & reasoning', '模型与思考强度')} class="modal-wide" onClose={() => setOpen(false)}>
+        <Modal title={i18nT('desktop.bots.modelReasoning')} class="modal-wide" onClose={() => setOpen(false)}>
           <div class="live-stack">
             <ModelPicker
               label={t('model')}
@@ -62,10 +62,10 @@ export function ModelSelectionRow(props: {
             />
             <div class="dialog-footer-actions">
               <a class="text-link" href={routingHref()} onClick={() => setOpen(false)}>
-                {tr('Open smart routing settings', '打开智能路由设置')} <Icon name="next" />
+                {i18nT('desktop.bots.openSmartRoutingSettings')} <Icon name="next" />
               </a>
               <Action primary onClick={() => setOpen(false)}>
-                {tr('Done', '完成')}
+                {i18nT('common.action.done')}
               </Action>
             </div>
           </div>

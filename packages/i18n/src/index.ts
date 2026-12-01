@@ -4,9 +4,11 @@ export {
   isSupportedLocale,
   type LanguagePreference,
   normalizeLocale,
+  resolveCatalogDisplayName,
   resolveLocale,
   SUPPORTED_LOCALES,
   type SupportedLocale,
+  weekdayOrder,
 } from './locale';
 export {
   createTranslate,

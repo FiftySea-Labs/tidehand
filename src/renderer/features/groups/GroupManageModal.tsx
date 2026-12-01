@@ -18,7 +18,7 @@ export function GroupManageForm(props: {
   onDone: (group: BotGroup) => void;
   onCancel?: () => void;
 }) {
-  const { t, tr } = usePreferences();
+  const { t, i18nT } = usePreferences();
   const [name, setName] = createSignal(props.existing?.name ?? '');
   const [selectedRefs, setSelectedRefs] = createSignal<SidebarItemRef[]>([]);
   const action = createHostAction();
@@ -75,12 +75,12 @@ export function GroupManageForm(props: {
     <form class="form group-manage-form" onSubmit={submit}>
       <ErrorNotice error={action.error()} />
       <label class="field">
-        <span>{tr('Group name', '分组名称')}</span>
+        <span>{i18nT('desktop.nav.groupName2')}</span>
         <input
           type="text"
           maxlength={40}
           value={name()}
-          placeholder={tr('e.g. Engineering, Writing, Family', '例如：研发、写作、家庭')}
+          placeholder={i18nT('desktop.nav.eGEngineeringWritingFamily')}
           onInput={(e) => setName(e.currentTarget.value)}
           autofocus
         />
@@ -88,7 +88,7 @@ export function GroupManageForm(props: {
 
       <Show when={!props.existing && (activeBots().length > 0 || activeGroupChats().length > 0)}>
         <div class="group-picker-block">
-          <div class="group-picker-label">{tr('Include BOTs or group chats (optional)', '加入助手或群聊（可选）')}</div>
+          <div class="group-picker-label">{i18nT('desktop.nav.includeBotsOrGroupChats')}</div>
           <div class="group-picker-list">
             <For each={activeBots()}>
               {(bot) => (
@@ -119,7 +119,7 @@ export function GroupManageForm(props: {
                     <GroupAvatar members={members} size="small" />
                     <span class="group-picker-copy">
                       <strong>{gc.name}</strong>
-                      <span>{tr(`${gc.memberBotIds.length} BOTs`, `${gc.memberBotIds.length} 位助手`)}</span>
+                      <span>{i18nT('desktop.nav.bots', { count: gc.memberBotIds.length })}</span>
                     </span>
                   </label>
                 );
@@ -134,7 +134,7 @@ export function GroupManageForm(props: {
           <Action onClick={() => props.onCancel?.()}>{t('cancel')}</Action>
         </Show>
         <Action primary disabled={!name().trim() || action.pending()} onClick={submit}>
-          {props.existing ? t('save') : tr('Create group', '创建分组')}
+          {props.existing ? t('save') : i18nT('desktop.nav.createGroup')}
         </Action>
       </div>
     </form>

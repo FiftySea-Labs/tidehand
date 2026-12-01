@@ -46,7 +46,7 @@ export function AttachmentPreviewModal(props: {
   onQuoteAnnotatedAttachment?: (attachment: AttachmentMeta) => void;
   onClose: () => void;
 }) {
-  const { tr } = usePreferences();
+  const { i18nT } = usePreferences();
   const resolvedOwner = (): ObjectRef | undefined =>
     props.owner ?? (props.botId ? { kind: 'bot', id: props.botId } : undefined);
   const isArtifact = () => !!props.artifact;
@@ -106,7 +106,7 @@ export function AttachmentPreviewModal(props: {
     const owner = resolvedOwner();
     const dataUrl = payload().data()?.dataUrl;
     if (!owner || !dataUrl) {
-      setAnnotateError(tr('Original image unavailable for burn-in.', '原图不可用，无法烧录标注。'));
+      setAnnotateError(i18nT('desktop.execution.originalImageUnavailableForBurn'));
       return;
     }
     setBurning(true);
@@ -124,7 +124,7 @@ export function AttachmentPreviewModal(props: {
       props.onQuoteAnnotatedAttachment(staged);
       props.onClose();
     } catch {
-      setAnnotateError(tr('Failed to render annotated image. Please retry.', '烧录标注图片失败，请重试。'));
+      setAnnotateError(i18nT('desktop.execution.failedToRenderAnnotatedImage'));
     } finally {
       setBurning(false);
     }
@@ -147,24 +147,21 @@ export function AttachmentPreviewModal(props: {
                   setAnnotating((v) => !v);
                 }}
               >
-                {annotating() ? tr('Exit annotate', '退出标注') : tr('Annotate', '标注')}
+                {annotating() ? i18nT('desktop.execution.exitAnnotate') : i18nT('desktop.execution.annotate')}
               </Action>
             </Show>
             <Action icon={isArtifact() || remote.isRemote() ? 'upload' : 'folder'} onClick={revealOrExport}>
               {isArtifact()
-                ? tr('Export file', '导出文件')
+                ? i18nT('desktop.execution.exportFile')
                 : remote.isRemote()
-                  ? tr('Save to this Mac', '保存到本机')
-                  : tr('Show in Finder', '在访达中显示')}
+                  ? i18nT('desktop.execution.saveToThisMac')
+                  : i18nT('desktop.execution.showInFinder')}
             </Action>
           </div>
         </div>
         <Show when={displayMeta()?.dangerous}>
           <p class="attachment-danger-note">
-            {tr(
-              'Executable file: direct launch is disabled for safety.',
-              '可执行文件：出于安全考虑，禁止在应用内直接运行。',
-            )}
+            {i18nT('desktop.execution.executableFileDirectLaunchIs')}
           </p>
         </Show>
         <Show when={annotateError()}>
@@ -193,7 +190,7 @@ export function AttachmentPreviewModal(props: {
                     alt={data().meta.name}
                     initialItems={props.initialAnnotations}
                     committing={burning()}
-                    commitLabel={props.isDraftAttachment ? tr('Done', '完成') : tr('Quote to composer', '引用至输入框')}
+                    commitLabel={props.isDraftAttachment ? i18nT('common.action.done') : i18nT('desktop.execution.quoteToComposer')}
                     onCommit={(items) => void handleAnnotationCommit(items)}
                     onCancel={() => setAnnotating(false)}
                   />
@@ -204,7 +201,7 @@ export function AttachmentPreviewModal(props: {
                   <code>{data().text}</code>
                 </pre>
                 <Show when={data().truncated}>
-                  <p class="muted">{tr('Preview truncated for display.', '文件内容较长，已截断预览。')}</p>
+                  <p class="muted">{i18nT('desktop.execution.previewTruncatedForDisplay')}</p>
                 </Show>
               </Show>
               <Show when={data().meta.kind === 'pdf' && data().dataUrl}>
@@ -213,14 +210,8 @@ export function AttachmentPreviewModal(props: {
               <Show when={data().meta.kind === 'file' || (!data().dataUrl && data().text === undefined)}>
                 <p class="muted">
                   {isArtifact()
-                    ? tr(
-                        'Inline preview is not available for this file type. Use Export file to inspect it locally.',
-                        '此文件类型暂不支持内联预览，可点击「导出文件」保存到本地查看。',
-                      )
-                    : tr(
-                        'Inline preview is not available for this file type. Use Show in Finder to inspect it.',
-                        '此文件类型暂不支持内联预览，可点击「在访达中显示」查看原件。',
-                      )}
+                    ? i18nT('desktop.execution.inlinePreviewIsNotAvailable')
+                    : i18nT('desktop.execution.inlinePreviewIsNotAvailable2')}
                 </p>
               </Show>
             </>

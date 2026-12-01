@@ -52,7 +52,7 @@ export function createRuntimePreparation(kind: ManagedRuntime) {
 }
 
 export function RuntimeProgress(props: { status: RuntimeStatus; onCancel?: () => void }) {
-  const { tr } = usePreferences();
+  const { tr, i18nT } = usePreferences();
   const phase = () => props.status.phase;
   const label = () => {
     const kind =
@@ -65,13 +65,13 @@ export function RuntimeProgress(props: { status: RuntimeStatus; onCancel?: () =>
             : 'Pi';
     switch (phase()) {
       case 'downloading':
-        return tr('Downloading ' + kind, '正在下载 ' + kind);
+        return i18nT('desktop.settingsGeneral.runtimeDownloading', { kind });
       case 'verifying':
-        return tr('Verifying ' + kind, '正在校验 ' + kind);
+        return i18nT('desktop.settingsGeneral.runtimeVerifying', { kind });
       case 'installing':
-        return tr('Installing ' + kind, '正在安装 ' + kind);
+        return i18nT('desktop.settingsGeneral.runtimeInstalling', { kind });
       default:
-        return tr('Preparing ' + kind, '正在准备 ' + kind);
+        return i18nT('desktop.settingsGeneral.runtimePreparing', { kind });
     }
   };
   const megabytes = (bytes: number) => (bytes / 1_000_000).toFixed(1);
@@ -85,7 +85,7 @@ export function RuntimeProgress(props: { status: RuntimeStatus; onCancel?: () =>
         </span>
       </Show>
       <Show when={props.onCancel}>
-        <Action onClick={() => props.onCancel?.()}>{tr('Cancel', '取消')}</Action>
+        <Action onClick={() => props.onCancel?.()}>{i18nT('common.action.cancel')}</Action>
       </Show>
     </div>
   );

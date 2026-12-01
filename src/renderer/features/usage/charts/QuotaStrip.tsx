@@ -11,7 +11,7 @@ export function QuotaStrip(props: {
   refreshing: boolean;
   onRefresh: () => void;
 }) {
-  const { tr } = usePreferences();
+  const { i18nT } = usePreferences();
   const now = () => Date.now();
 
   function errorLabel(code?: string): string | undefined {
@@ -20,31 +20,31 @@ export function QuotaStrip(props: {
       case 'MODEL_AUTH_REQUIRED':
       case 'MODEL_AUTH_FAILED':
       case 'MODEL_ACCOUNT_CHANGED':
-        return tr('Sign-in expired — renew account in Providers', '登录态已失效，请在模型供应商页续登');
+        return i18nT('desktop.usage.signInExpiredRenewAccount');
       case 'MODEL_RUNTIME_MISSING':
-        return tr('CLI runtime unavailable', '未检测到 CLI 运行时');
+        return i18nT('desktop.usage.cliRuntimeUnavailable');
       case 'MODEL_RATE_LIMITED':
-        return tr('Rate limited — try again shortly', '触发限流，请稍后再试');
+        return i18nT('desktop.usage.rateLimitedTryAgainShortly');
       default:
-        return tr('Quota refresh failed — try again', '额度刷新失败，请稍后重试');
+        return i18nT('desktop.usage.quotaRefreshFailedTryAgain');
     }
   }
 
   return (
     <Show when={props.quotas.length > 0}>
-      <section class="usage-section usage-quota-section" aria-label={tr('Account quotas', '订阅与账号额度')}>
+      <section class="usage-section usage-quota-section" aria-label={i18nT('desktop.usage.accountQuotas')}>
         <header class="usage-section-head">
-          <h3>{tr('Account quotas', '订阅与账号额度')}</h3>
+          <h3>{i18nT('desktop.usage.accountQuotas')}</h3>
           <div class="usage-section-actions">
             <a class="text-link usage-subtle-link" href={href('settings/models')}>
-              {tr('Manage providers', '管理供应商')}
+              {i18nT('desktop.usage.manageProviders')}
             </a>
             <button
               type="button"
               class="icon-button outlined"
               disabled={props.refreshing}
-              aria-label={tr('Refresh quotas', '刷新额度')}
-              title={tr('Refresh quotas', '刷新额度')}
+              aria-label={i18nT('desktop.usage.refreshQuotas')}
+              title={i18nT('desktop.usage.refreshQuotas')}
               onClick={props.onRefresh}
             >
               <Icon name="refresh" />
@@ -61,7 +61,7 @@ export function QuotaStrip(props: {
                     <span class="muted">{item.accountLabel}</span>
                   </Show>
                   <Show when={item.blocked}>
-                    <span class="usage-badge danger">{tr('Limit reached', '额度已满')}</span>
+                    <span class="usage-badge danger">{i18nT('desktop.usage.limitReached')}</span>
                   </Show>
                 </div>
                 <Show
@@ -76,8 +76,8 @@ export function QuotaStrip(props: {
                     >
                       {errorLabel(props.errors?.[item.connectionId] ?? props.errors?.__all__ ?? item.refreshError) ??
                         (item.reportsQuota
-                          ? tr('Click refresh to read live quota', '点击刷新读取实时额度')
-                          : tr('Quota not reported', '未上报额度'))}
+                          ? i18nT('desktop.usage.clickRefreshToReadLive')
+                          : i18nT('desktop.usage.quotaNotReported'))}
                     </span>
                   }
                 >
@@ -98,13 +98,13 @@ export function QuotaStrip(props: {
                                 <span
                                   class="usage-quota-pace"
                                   style={{ left: `${win.paceRemainingPercent}%` }}
-                                  title={tr('Linear time-remaining marker', '线性时间剩余参考线')}
+                                  title={i18nT('desktop.usage.linearTimeRemainingMarker')}
                                 />
                               </Show>
                             </span>
                             <strong class="usage-quota-pct">{Math.round(win.remaining)}%</strong>
                             <Show when={win.resetsAt}>
-                              <span class="muted usage-quota-reset">{formatResetIn(win.resetsAt, now(), tr)}</span>
+                              <span class="muted usage-quota-reset">{formatResetIn(win.resetsAt, now(), i18nT)}</span>
                             </Show>
                           </div>
                         );

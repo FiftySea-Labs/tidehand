@@ -67,7 +67,7 @@ function fileToBase64(file: File): Promise<string> {
 }
 
 export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspacePanel }) {
-  const { t, tr } = usePreferences();
+  const { t, i18nT } = usePreferences();
   const remote = useRemoteContext();
   const sessions = createHostQuery<Conversation[]>(
     'conversations.list',
@@ -577,10 +577,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
         } catch {
           setStarterSending(false);
           showNotice(
-            tr(
-              'Failed to render image annotations — send aborted so no marks are lost. Please retry.',
-              '图片标注烧录失败，已中止发送以保留全部草稿与标注，请重试。',
-            ),
+            i18nT('desktop.bots.failedToRenderImageAnnotations'),
           );
           throw new Error('ANNOTATION_BURN_FAILED');
         }
@@ -615,10 +612,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
           finalIds = await resolveAttachmentsWithBurnIn(attachmentIds);
         } catch {
           showNotice(
-            tr(
-              'Failed to render image annotations — steer aborted so no marks are lost. Please retry.',
-              '图片标注烧录失败，已中止插话以保留全部标注，请重试。',
-            ),
+            i18nT('desktop.bots.failedToRenderImageAnnotations2'),
           );
           throw new Error('ANNOTATION_BURN_FAILED');
         }
@@ -636,13 +630,10 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
         setReplyTo(undefined);
         refreshHostViews();
         if (result.delivery === 'steered') {
-          showNotice(tr('Steered active turn', '已原地插话至当前运行'));
+          showNotice(i18nT('desktop.bots.steeredActiveTurn2'));
         } else {
           showNotice(
-            tr(
-              'Engine does not support mid-turn steer — queued first for next turn',
-              '当前引擎不支持同轮插话，已置顶为下一轮优先发送',
-            ),
+            i18nT('desktop.bots.engineDoesNotSupportMid'),
           );
         }
       },
@@ -712,9 +703,9 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
         refreshHostViews();
         selectSession(forked.id);
         showNotice(
-          tr(`Forked into "${forked.title}"`, `已分叉至新对话「${forked.title}」`),
+          i18nT('desktop.bots.forkedInto', { title: forked.title }),
           canSplit()
-            ? { label: tr('Compare side by side', '并排对照'), onClick: () => openSplitSession(sid) }
+            ? { label: i18nT('desktop.bots.compareSideBySide'), onClick: () => openSplitSession(sid) }
             : undefined,
         );
       },
@@ -733,7 +724,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
         }),
       () => {
         refreshHostViews();
-        showNotice(tr('Context compacted', '已完成上下文压缩'));
+        showNotice(i18nT('desktop.bots.contextCompacted'));
       },
     );
   }
@@ -752,10 +743,10 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
         content: data.markdown,
       }).catch(() => ({ saved: false }));
       if (saved.saved) {
-        showNotice(tr(`Exported ${data.fileName}`, `已导出 ${data.fileName}`));
+        showNotice(i18nT('desktop.bots.exported', { fileName: data.fileName }));
       } else {
         await navigator.clipboard?.writeText(data.markdown).catch(() => {});
-        showNotice(tr('Copied Markdown transcript to clipboard', '已复制 Markdown 对话记录到剪贴板'));
+        showNotice(i18nT('desktop.bots.copiedMarkdownTranscriptToClipboard'));
       }
     });
   }
@@ -857,10 +848,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
           >
             <span class="delegations-dot" aria-hidden="true" />
             <span>
-              {tr(
-                `Delegations running (${activeDelegations.data()?.length ?? 0})`,
-                `后台委派中 (${activeDelegations.data()?.length ?? 0})`,
-              )}
+              {i18nT('desktop.bots.delegationsRunning', { length0: activeDelegations.data()?.length ?? 0 })}
             </span>
             <Icon name={delegationsOpen() ? 'up' : 'down'} />
           </button>
@@ -876,7 +864,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
                       <a
                         class="mini-icon-btn"
                         href={href(`runs/${task.childRunId}`)}
-                        title={tr('View details', '查看详情')}
+                        title={i18nT('desktop.bots.viewDetails')}
                       >
                         <Icon name="next" />
                       </a>
@@ -884,7 +872,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
                         type="button"
                         class="mini-icon-btn danger"
                         disabled={action.pending()}
-                        title={tr('Stop delegation', '停止委派')}
+                        title={i18nT('desktop.bots.stopDelegation')}
                         onClick={() =>
                           void action.execute(
                             () => invoke('botTasks.cancel', { taskId: task.id }),
@@ -949,24 +937,21 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
           <span class="cold-start-copy">
             <Icon name="cpu" />
             <span>
-              {tr(
-                'Connect an AI model provider to start chatting with your BOTs.',
-                '接入任意 AI 模型供应商后，即可开始与助手对话和运行流程。',
-              )}
+              {i18nT('desktop.bots.connectAnAiModelProvider')}
             </span>
           </span>
           <a class="action primary" href={href('settings/models')}>
-            {tr('Configure model', '配置模型')}
+            {i18nT('desktop.bots.configureModel')}
           </a>
         </div>
       </Show>
       <Show when={findOpen()}>
-        <div class="chat-find-bar" role="search" aria-label={tr('Find in conversation', '对话内查找')}>
+        <div class="chat-find-bar" role="search" aria-label={i18nT('desktop.bots.findInConversation')}>
           <Icon name="search" />
           <input
             ref={findInput}
             type="search"
-            placeholder={tr('Find in conversation…', '查找当前对话…')}
+            placeholder={i18nT('desktop.bots.findInConversation2')}
             value={findQuery()}
             onInput={(e) => setFindQuery(e.currentTarget.value)}
             onKeyDown={(e) => {
@@ -989,7 +974,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
             type="button"
             class="mini-icon-btn"
             disabled={!findMatches().length}
-            title={tr('Previous match', '上一条')}
+            title={i18nT('desktop.bots.previousMatch')}
             onClick={() => setFindIndex((i) => (i - 1 + findMatches().length) % findMatches().length)}
           >
             <Icon name="up" />
@@ -998,7 +983,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
             type="button"
             class="mini-icon-btn"
             disabled={!findMatches().length}
-            title={tr('Next match', '下一条')}
+            title={i18nT('desktop.bots.nextMatch')}
             onClick={() => setFindIndex((i) => (i + 1) % findMatches().length)}
           >
             <Icon name="down" />
@@ -1029,7 +1014,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
         <Loading active={messages.loading() || sessions.loading()} />
         <Show when={cursor() !== undefined}>
           <Action disabled={loadOlder.pending()} onClick={showOlder}>
-            {tr('Load older messages', '加载更早消息')}
+            {i18nT('desktop.bots.loadOlderMessages')}
           </Action>
         </Show>
         <ErrorNotice error={loadOlder.error()} />
@@ -1045,7 +1030,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
                 <div class="starter-empty">
                   <Avatar bot={props.bot} size="large" />
                   <h2>{props.bot.name}</h2>
-                  <div class="starter-prompts" role="group" aria-label={tr('Starter prompts', '快捷开场白')}>
+                  <div class="starter-prompts" role="group" aria-label={i18nT('desktop.bots.starterPrompts')}>
                     <For each={props.bot.starterPrompts}>
                       {(prompt) => (
                         <button
@@ -1186,7 +1171,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
             <Show when={latestRun()?.id}>
               {(runId) => (
                 <Action icon="refresh" onClick={() => retryRun(runId())}>
-                  {tr('Retry', '重试')}
+                  {i18nT('common.action.retry')}
                 </Action>
               )}
             </Show>
@@ -1199,7 +1184,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
                 }
               }}
             >
-              {tr('Reuse last message', '复用上条消息')}
+              {i18nT('desktop.bots.reuseLastMessage')}
             </Action>
           </div>
         </Show>
@@ -1228,7 +1213,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
           splitBody={splitActive()}
           mainRef={bindMainHost}
           name={props.bot.name}
-          inspectorLabel={rightRailMode() === 'side_question' ? tr('Side question', '无状态侧问') : t('details')}
+          inspectorLabel={rightRailMode() === 'side_question' ? i18nT('desktop.bots.sideQuestion') : t('details')}
           mark={<Avatar bot={props.bot} size="small" />}
           actions={
             <>
@@ -1237,7 +1222,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
                   .filter(Boolean)
                   .join(' ')}
                 icon="help"
-                label={tr('Side question', '无状态侧问')}
+                label={i18nT('desktop.bots.sideQuestion')}
                 onClick={() => {
                   if (props.panel.open && rightRailMode() === 'side_question') {
                     props.panel.toggle();
@@ -1257,10 +1242,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
                 onExport={(sid) => exportSession(sid)}
                 onPromoteToFlow={() => {
                   setDraft(
-                    tr(
-                      'Please distill the workflow we just worked through in this conversation into a reusable Flow using create_flow (with clear goal, input fields, ordered steps, and output format).',
-                      '请把我们刚才在当前对话里验证好的做法沉淀成一个可复用的流程（调用 create_flow），明确目标、输入参数、执行步骤与输出格式。',
-                    ),
+                    i18nT('desktop.bots.pleaseDistillTheWorkflowWe'),
                   );
                   queueMicrotask(() => input?.focus());
                 }}
@@ -1275,8 +1257,8 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
                   type="button"
                   class="icon-button outlined"
                   popovertarget={moreMenuId}
-                  aria-label={tr('More actions', '更多操作')}
-                  title={tr('More actions', '更多操作')}
+                  aria-label={i18nT('common.action.moreActions')}
+                  title={i18nT('common.action.moreActions')}
                 >
                   <Icon name="more" />
                 </button>
@@ -1301,7 +1283,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
                     }}
                   >
                     <Icon name="history" />
-                    <span>{props.bot.archived ? tr('Restore BOT', '恢复助手') : tr('Archive BOT', '归档助手')}</span>
+                    <span>{props.bot.archived ? i18nT('desktop.bots.restoreBot') : i18nT('desktop.bots.archiveBot')}</span>
                   </button>
                   <button
                     type="button"
@@ -1312,7 +1294,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
                     }}
                   >
                     <Icon name="trash" />
-                    <span>{tr('Delete BOT permanently', '永久删除助手')}</span>
+                    <span>{i18nT('desktop.bots.deleteBotPermanently')}</span>
                   </button>
                 </div>
               </div>
@@ -1359,7 +1341,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
               <section
                 class={['bot-split-pane bot-split-primary', { 'is-focused': focusedPane() === 'primary' }]}
                 style={{ width: `${splitRatio()}%` }}
-                aria-label={tr('Primary conversation pane', '主对话分屏')}
+                aria-label={i18nT('desktop.bots.primaryConversationPane')}
                 onPointerDown={() => setFocusedPane('primary')}
                 onFocusIn={() => setFocusedPane('primary')}
               >
@@ -1382,7 +1364,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
               <button
                 type="button"
                 class={['bot-split-divider', { 'is-dragging': draggingSplit() }]}
-                aria-label={tr('Resize split panes', '拖拽调整分屏比例')}
+                aria-label={i18nT('desktop.bots.resizeSplitPanes')}
                 onPointerDown={startSplitResize}
               />
               <SecondarySessionPane
@@ -1416,7 +1398,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
           <div class="drop-overlay" aria-hidden="true">
             <div class="drop-overlay-card">
               <Icon name="attachment" />
-              <strong>{tr('Drop files to attach', '松开以添加附件')}</strong>
+              <strong>{i18nT('desktop.bots.dropFilesToAttach')}</strong>
             </div>
           </div>
         </Show>
@@ -1435,11 +1417,11 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
               onSaveDraftAnnotations={(attId, items) => {
                 saveDraftAnnotations(attId, items);
                 if (items.length)
-                  showNotice(tr(`Saved ${items.length} annotation marks`, `已保存 ${items.length} 处图片标注`));
+                  showNotice(i18nT('desktop.bots.savedAnnotationMarks', { count: items.length }));
               }}
               onQuoteAnnotatedAttachment={(annotatedMeta) => {
                 setStagedAttachments((list) => [...list, annotatedMeta]);
-                showNotice(tr('Annotated copy attached to composer', '已将带标注副本引用至输入框'));
+                showNotice(i18nT('desktop.bots.annotatedCopyAttachedToComposer'));
                 queueMicrotask(() => input?.focus());
               }}
               onClose={() => setPreviewTarget(undefined)}
@@ -1473,14 +1455,8 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
               queueMicrotask(() => input?.focus());
               showNotice(
                 result.revertedFileCount > 0
-                  ? tr(
-                      `Rewound ${result.removedMessageCount} message(s) and reverted ${result.revertedFileCount} file(s)`,
-                      `已回退 ${result.removedMessageCount} 条消息并撤销 ${result.revertedFileCount} 个文件改动`,
-                    )
-                  : tr(
-                      `Rewound ${result.removedMessageCount} message(s)`,
-                      `已回退 ${result.removedMessageCount} 条消息`,
-                    ),
+                  ? i18nT('desktop.bots.rewoundMessageSAndReverted', { removedMessageCount: result.removedMessageCount, revertedFileCount: result.revertedFileCount })
+                  : i18nT('desktop.bots.rewoundMessageS', { removedMessageCount: result.removedMessageCount }),
               );
             }}
           />
@@ -1501,21 +1477,21 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
 
       <Show when={archiveConfirm()}>
         <Modal
-          title={props.bot.archived ? tr('Restore BOT', '恢复助手') : tr('Archive BOT', '归档助手')}
+          title={props.bot.archived ? i18nT('desktop.bots.restoreBot') : i18nT('desktop.bots.archiveBot')}
           onClose={() => setArchiveConfirm(false)}
         >
           <div class="live-stack">
             <p>
               {props.bot.archived
-                ? tr('Restore this BOT to active workspace navigation?', '将此助手恢复到使用中列表？')
-                : tr('Archive this BOT and stop its future triggers?', '归档助手并停止它后续的触发？')}
+                ? i18nT('desktop.bots.restoreThisBotToActive')
+                : i18nT('desktop.bots.archiveThisBotAndStop')}
             </p>
             <div class="dialog-footer-actions">
               <Action onClick={() => setArchiveConfirm(false)}>{t('cancel')}</Action>
               <CommandButton
                 primary
                 action={props.bot.archived ? 'bots.restore' : 'bots.archive'}
-                label={props.bot.archived ? tr('Restore BOT', '恢复助手') : tr('Archive BOT', '归档助手')}
+                label={props.bot.archived ? i18nT('desktop.bots.restoreBot') : i18nT('desktop.bots.archiveBot')}
                 input={() => ({ id: props.bot.id, expectedVersion: props.bot.version })}
                 onSuccess={() => {
                   setArchiveConfirm(false);

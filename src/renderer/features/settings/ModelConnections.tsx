@@ -19,7 +19,7 @@ import type { ModelConnection, ModelDirectory } from './model-types';
  * Move Up / Move Down actions in the detail menu.
  */
 export function ModelConnections(_props: { page?: string }) {
-  const { t, tr } = usePreferences();
+  const { t, i18nT } = usePreferences();
   const remote = useRemoteContext();
   const catalog = createHostQuery<ModelDirectory>('models.list', undefined, true);
   const [editor, setEditor] = createSignal<ModelConnection>();
@@ -127,8 +127,8 @@ export function ModelConnections(_props: { page?: string }) {
           <span
             class="drag-handle row-secondary"
             role="presentation"
-            title={tr('Drag to reorder', '拖拽排序')}
-            aria-label={tr('Drag to reorder', '拖拽排序') + ' · ' + row.name}
+            title={i18nT('desktop.settingsModels.dragToReorder')}
+            aria-label={i18nT('desktop.settingsModels.dragToReorder') + ' · ' + row.name}
             onPointerDown={(event) => beginDrag(event, row.id)}
           >
             <Icon name="menu" />
@@ -147,7 +147,7 @@ export function ModelConnections(_props: { page?: string }) {
           <small class="provider-link-meta">
             <Show
               when={row.enabled && !row.disconnected}
-              fallback={row.disconnected ? tr('Disconnected', '已断开') : t('paused')}
+              fallback={row.disconnected ? i18nT('desktop.settingsModels.disconnected') : t('paused')}
             >
               {count}
             </Show>
@@ -164,10 +164,10 @@ export function ModelConnections(_props: { page?: string }) {
         actions={
           <RemoteLockBox inline>
             <Action icon="cpu" onClick={() => setLocalServersOpen(true)}>
-              {tr('Local servers', '本地模型')}
+              {i18nT('desktop.settingsModels.localServers')}
             </Action>
             <Action icon="upload" onClick={() => setImportMode('local')}>
-              {tr('Import', '导入配置')}
+              {i18nT('desktop.settingsModels.import')}
             </Action>
             <Action primary icon="plus" onClick={() => setAdding(true)}>
               {t('addConnection')}
@@ -191,8 +191,8 @@ export function ModelConnections(_props: { page?: string }) {
               <Icon name="search" />
               <input
                 type="search"
-                aria-label={tr('Search connections', '搜索连接')}
-                placeholder={tr('Search', '搜索')}
+                aria-label={i18nT('desktop.settingsModels.searchConnections')}
+                placeholder={i18nT('common.action.search')}
                 value={query()}
                 onInput={(event) => setQuery(event.currentTarget.value)}
               />
@@ -200,7 +200,7 @@ export function ModelConnections(_props: { page?: string }) {
             <div class="provider-nav-list" role="group" aria-label={t('providers')}>
               <Show
                 when={visible().length > 0}
-                fallback={<p class="muted">{tr('No matching connections', '没有匹配的连接')}</p>}
+                fallback={<p class="muted">{i18nT('desktop.settingsModels.noMatchingConnections')}</p>}
               >
                 <For each={activeRows()}>{(row) => renderConnectionRow(row, true)}</For>
                 <Show when={inactiveRows().length > 0}>
@@ -212,7 +212,7 @@ export function ModelConnections(_props: { page?: string }) {
                   >
                     <Icon name={showPaused() ? 'down' : 'next'} />
                     <span>
-                      {tr('Paused', '已停用')} · {inactiveRows().length}
+                      {i18nT('desktop.settingsModels.paused')} · {inactiveRows().length}
                     </span>
                   </button>
                   <Show when={showPaused()}>
@@ -261,7 +261,7 @@ export function ModelConnections(_props: { page?: string }) {
 }
 
 function ConnectionEditor(props: { connection: ModelConnection; onClose: () => void }) {
-  const { t, tr } = usePreferences();
+  const { t, i18nT } = usePreferences();
   const kind = () => props.connection.kind;
   const [name, setName] = createSignal(props.connection?.name ?? '');
   const [baseUrl, setBaseUrl] = createSignal(props.connection?.baseUrl ?? '');
@@ -329,7 +329,7 @@ function ConnectionEditor(props: { connection: ModelConnection; onClose: () => v
         </Show>
         <Show when={kind() === 'pi'}>
           <SelectField
-            label={tr('API format', 'API 格式')}
+            label={i18nT('desktop.settingsModels.apiFormat')}
             value={protocol()}
             items={modelProtocols.map((value) => ({ value, label: value }))}
             onChange={(value) => setProtocol(value as ModelProtocol)}
@@ -350,23 +350,23 @@ function ConnectionEditor(props: { connection: ModelConnection; onClose: () => v
           />
           <Show when={kind() !== 'antigravity' && !(kind() === 'opencode' && !props.connection.baseUrl)}>
             <Field
-              label={tr('Replacement request headers (JSON)', '替换请求头（JSON）')}
+              label={i18nT('desktop.settingsModels.replacementRequestHeadersJson')}
               type="password"
               value={headers()}
               onInput={setHeaders}
             />
           </Show>
           <Show when={props.connection?.hasCredential}>
-            <CheckField label={tr('Clear stored credentials', '清除已存凭据')} checked={clear()} onChange={setClear} />
+            <CheckField label={i18nT('desktop.settingsModels.clearStoredCredentials')} checked={clear()} onChange={setClear} />
           </Show>
         </Show>
         <Show when={props.connection.executable || (kind() === 'opencode' && !props.connection.baseUrl)}>
           <details class="live-disclosure">
-            <summary>{tr('Advanced', '高级')}</summary>
+            <summary>{i18nT('desktop.settingsModels.advanced')}</summary>
             <Show when={kind() === 'opencode' && !props.connection.baseUrl}>
               <Field label={t('endpoint')} type="url" value={baseUrl()} onInput={setBaseUrl} />
               <Field
-                label={tr('Replacement request headers (JSON)', '替换请求头（JSON）')}
+                label={i18nT('desktop.settingsModels.replacementRequestHeadersJson')}
                 type="password"
                 value={headers()}
                 onInput={setHeaders}
@@ -374,7 +374,7 @@ function ConnectionEditor(props: { connection: ModelConnection; onClose: () => v
             </Show>
             <Show when={props.connection.executable}>
               <LocalPathField
-                label={tr('Runtime override', '运行时覆盖')}
+                label={i18nT('desktop.settingsModels.runtimeOverride')}
                 value={executable()}
                 onChange={setExecutable}
                 choices={['file']}
@@ -384,10 +384,7 @@ function ConnectionEditor(props: { connection: ModelConnection; onClose: () => v
         </Show>
         <Show when={needsConfirm()}>
           <p class="muted">
-            {tr(
-              'Enter credentials for the new destination, or clear the stored credentials.',
-              '请为新目的地填写凭据，或清除已存凭据。',
-            )}
+            {i18nT('desktop.settingsModels.enterCredentialsForTheNew')}
           </p>
         </Show>
       </LiveForm>
@@ -396,11 +393,11 @@ function ConnectionEditor(props: { connection: ModelConnection; onClose: () => v
 }
 
 function ManualModelEditor(props: { connection: ModelConnection; onClose: () => void }) {
-  const { t, tr } = usePreferences();
+  const { t, i18nT } = usePreferences();
   const [modelId, setModelId] = createSignal('');
   const [name, setName] = createSignal('');
   return (
-    <Modal title={tr('Add model ID', '添加模型 ID')} onClose={props.onClose}>
+    <Modal title={i18nT('desktop.settingsModels.addModelId')} onClose={props.onClose}>
       <LiveForm
         disabled={!modelId().trim()}
         onSubmit={() =>
@@ -431,7 +428,7 @@ interface LocalServerEntry {
 }
 
 function LocalServersModal(props: { onClose: () => void; onConnected: () => void }) {
-  const { tr } = usePreferences();
+  const { i18nT } = usePreferences();
   const discovery = createHostQuery<{ servers: LocalServerEntry[] }>('models.discoverLocalServers', undefined, false);
   const [busyId, setBusyId] = createSignal<string>();
   const [error, setError] = createSignal<unknown>();
@@ -466,7 +463,7 @@ function LocalServersModal(props: { onClose: () => void; onConnected: () => void
   }
 
   return (
-    <Modal title={tr('Local model servers', '本地模型服务')} onClose={props.onClose}>
+    <Modal title={i18nT('desktop.settingsModels.localModelServers')} onClose={props.onClose}>
       <div class="live-stack">
         <Loading active={discovery.loading()} />
         <ErrorNotice error={discovery.error() ?? error()} onRetry={discovery.refresh} />
@@ -480,8 +477,8 @@ function LocalServersModal(props: { onClose: () => void; onConnected: () => void
                     <strong>{server.name}</strong>
                     <span class="local-server-status">
                       {server.reachable
-                        ? tr(`${server.models.length} models`, `${server.models.length} 个模型`)
-                        : tr('Not running', '未运行')}
+                        ? i18nT('desktop.settingsModels.models', { count: server.models.length })
+                        : i18nT('desktop.settingsModels.notRunning')}
                     </span>
                   </div>
                   <small class="muted local-server-url">{server.baseUrl}</small>
@@ -499,14 +496,14 @@ function LocalServersModal(props: { onClose: () => void; onConnected: () => void
                 <div class="local-server-action">
                   <Show
                     when={!server.alreadyConnected}
-                    fallback={<span class="live-status">{tr('Connected', '已接入')}</span>}
+                    fallback={<span class="live-status">{i18nT('desktop.settingsCapabilities.connected')}</span>}
                   >
                     <Action
                       primary={server.reachable}
                       disabled={!server.reachable || busyId() === server.id}
                       onClick={() => void connectServer(server)}
                     >
-                      {busyId() === server.id ? tr('Connecting…', '接入中…') : tr('Connect', '一键接入')}
+                      {busyId() === server.id ? i18nT('desktop.settingsModels.connecting') : i18nT('desktop.settingsModels.connect')}
                     </Action>
                   </Show>
                 </div>
@@ -516,7 +513,7 @@ function LocalServersModal(props: { onClose: () => void; onConnected: () => void
         </div>
         <div class="live-actions">
           <Action icon="refresh" onClick={discovery.refresh}>
-            {tr('Rescan', '重新探测')}
+            {i18nT('desktop.settingsModels.rescan')}
           </Action>
         </div>
       </div>

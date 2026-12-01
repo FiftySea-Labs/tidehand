@@ -18,7 +18,7 @@ const plan = [
 ] as const;
 
 export function BotWorkspace(props: { bot: ExampleBot; panel: WorkspacePanel; schedules: readonly ExampleSchedule[] }) {
-  const { t, language } = usePreferences();
+  const { t, i18nT } = usePreferences();
   const [dialog, setDialog] = createSignal<Dialog>();
   const [draftConversation, setDraftConversation] = createSignal(false);
   let draft!: HTMLTextAreaElement;
@@ -31,7 +31,7 @@ export function BotWorkspace(props: { bot: ExampleBot; panel: WorkspacePanel; sc
     queueMicrotask(() => draft.focus());
   }
 
-  const atTime = () => (language() === 'zh-CN' ? props.bot.time : `${props.bot.time} AM`);
+  const atTime = () => i18nT('desktop.bots.exampleTime', { time: props.bot.time });
 
   return (
     <>

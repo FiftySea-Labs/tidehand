@@ -50,7 +50,7 @@ export function WorkspaceFilesPanel(props: {
   sessionId?: string;
   archived?: boolean;
 }) {
-  const { t, tr } = usePreferences();
+  const { t, i18nT } = usePreferences();
   const remote = useRemoteContext();
   const [query, setQuery] = createSignal('');
   const [debouncedQuery, setDebouncedQuery] = createSignal('');
@@ -154,9 +154,9 @@ export function WorkspaceFilesPanel(props: {
   return (
     <section class="detail-section workspace-files-panel">
       <div class="inspector-section-head">
-        <h3>{tr('Workspace files', '工作区文件')}</h3>
+        <h3>{i18nT('desktop.bots.workspaceFiles')}</h3>
         <button type="button" class="text-link" onClick={() => tree.refresh()}>
-          {tr('Refresh', '刷新')}
+          {i18nT('common.action.refresh')}
         </button>
       </div>
       <div class="search-field compact-search">
@@ -164,8 +164,8 @@ export function WorkspaceFilesPanel(props: {
         <input
           type="search"
           value={query()}
-          placeholder={tr('Filter files…', '筛选文件…')}
-          aria-label={tr('Filter workspace files', '筛选工作区文件')}
+          placeholder={i18nT('desktop.bots.filterFiles')}
+          aria-label={i18nT('desktop.bots.filterWorkspaceFiles')}
           onInput={(e) => setQuery(e.currentTarget.value)}
         />
       </div>
@@ -175,7 +175,7 @@ export function WorkspaceFilesPanel(props: {
         when={(tree.data()?.items.length ?? 0) > 0}
         fallback={
           <Show when={!tree.loading()}>
-            <Empty icon="folder" compact label={tr('No files in workspace', '工作区暂无文件')} />
+            <Empty icon="folder" compact label={i18nT('desktop.bots.noFilesInWorkspace')} />
           </Show>
         }
       >
@@ -206,17 +206,17 @@ export function WorkspaceFilesPanel(props: {
       <Show when={props.workspacePath && !worktrees.error()}>
         <div class="worktree-strip">
           <div class="inspector-section-head">
-            <h3>{tr('Git worktrees', '隔离工作树')}</h3>
+            <h3>{i18nT('desktop.bots.gitWorktrees')}</h3>
             <Show when={!props.archived}>
               <button type="button" class="text-link" disabled={wtBusy()} onClick={() => void createWorktree()}>
-                {wtBusy() ? tr('Working…', '处理中…') : tr('New', '新建')}
+                {wtBusy() ? i18nT('desktop.bots.working') : i18nT('common.action.new')}
               </button>
             </Show>
           </div>
           <ErrorNotice error={wtError()} showCode={false} />
           <Show
             when={(worktrees.data()?.length ?? 0) > 0}
-            fallback={<p class="muted worktree-empty">{tr('No active session worktrees', '暂无隔离工作树')}</p>}
+            fallback={<p class="muted worktree-empty">{i18nT('desktop.bots.noActiveSessionWorktrees')}</p>}
           >
             <ul class="worktree-list">
               <For each={worktrees.data() ?? []}>
@@ -234,7 +234,7 @@ export function WorkspaceFilesPanel(props: {
                       disabled={wtBusy()}
                       onClick={() => void removeWorktree(item)}
                     >
-                      {tr('Remove', '移除')}
+                      {i18nT('common.action.remove')}
                     </button>
                   </li>
                 )}
@@ -249,11 +249,11 @@ export function WorkspaceFilesPanel(props: {
           <Modal title={file.displayPath} onClose={() => setOpened(undefined)}>
             <div class="workspace-editor-meta">
               <span class="status-chip">
-                {file.writable && !props.archived ? tr('Editable', '可编辑') : tr('Read-only', '只读')}
+                {file.writable && !props.archived ? i18nT('desktop.bots.editable') : i18nT('common.state.readOnly')}
               </span>
               <span class="muted">{formatFileSize(file.bytes)}</span>
               <Show when={savedFlag()}>
-                <span class="status-chip passed">{tr('Saved', '已保存')}</span>
+                <span class="status-chip passed">{i18nT('desktop.bots.saved')}</span>
               </Show>
             </div>
             <ErrorNotice error={saveAction.error()} showCode={false} />
@@ -272,7 +272,7 @@ export function WorkspaceFilesPanel(props: {
               <Action onClick={() => setOpened(undefined)}>{t('close')}</Action>
               <Show when={file.writable && !props.archived}>
                 <Action primary disabled={saveAction.pending() || draft() === file.text} onClick={saveOpenedFile}>
-                  {saveAction.pending() ? tr('Saving…', '保存中…') : t('save')}
+                  {saveAction.pending() ? i18nT('desktop.bots.saving') : t('save')}
                 </Action>
               </Show>
             </div>

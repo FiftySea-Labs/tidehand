@@ -12,7 +12,7 @@ export function LocalPathField(props: {
   required?: boolean;
   placeholder?: string;
 }) {
-  const { tr } = usePreferences();
+  const { i18nT } = usePreferences();
   const pick = createHostAction();
   return (
     <div class="path-field">
@@ -37,7 +37,7 @@ export function LocalPathField(props: {
                 )
               }
             >
-              {kind === 'directory' ? tr('Choose folder', '选择目录') : tr('Choose file', '选择文件')}
+              {kind === 'directory' ? i18nT('desktop.flows.chooseFolder') : i18nT('desktop.flows.chooseFile')}
             </Action>
           )}
         </For>

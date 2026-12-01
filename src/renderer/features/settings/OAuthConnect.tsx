@@ -20,7 +20,7 @@ export function OAuthConnect(props: {
   onClose: () => void;
   onApi?: () => void;
 }) {
-  const { tr, language } = usePreferences();
+  const { language, i18nT } = usePreferences();
   const action = createHostAction();
   const commitAction = createHostAction();
   const [session, setSession] = createSignal<OAuthSessionStatus>();
@@ -125,19 +125,13 @@ export function OAuthConnect(props: {
             <span class="connect-option-copy">
               <strong>
                 {session()?.phase === 'failed' || session()?.phase === 'cancelled'
-                  ? tr('Retry sign-in', '重试登录')
+                  ? i18nT('desktop.settingsModels.retrySignIn')
                   : label()}
               </strong>
               <span class="muted">
                 {isDeviceFlow()
-                  ? tr(
-                      'Authorize with a one-time device code in your browser.',
-                      '获取一次性设备验证码并在浏览器中完成授权。',
-                    )
-                  : tr(
-                      'Authorize via official browser OAuth without copying API keys.',
-                      '通过官方浏览器 OAuth 授权，无需手动复制 API Key。',
-                    )}
+                  ? i18nT('desktop.settingsModels.authorizeWithAOneTime')
+                  : i18nT('desktop.settingsModels.authorizeViaOfficialBrowserOauth')}
               </span>
             </span>
             <Icon name="next" />
@@ -149,9 +143,9 @@ export function OAuthConnect(props: {
                 <Icon name="key" />
               </span>
               <span class="connect-option-copy">
-                <strong>{tr('Use an API key', '使用 API Key')}</strong>
+                <strong>{i18nT('desktop.settingsModels.useAnApiKey')}</strong>
                 <span class="muted">
-                  {tr('Connect with a static API key billed by usage.', '填写该供应商的 API 密钥，按调用量计费。')}
+                  {i18nT('desktop.settingsModels.connectWithAStaticApi')}
                 </span>
               </span>
               <Icon name="next" />
@@ -163,8 +157,8 @@ export function OAuthConnect(props: {
       <Show when={session()?.phase === 'device-code'}>
         <div class="oauth-device-panel" role="status">
           <div class="oauth-device-header">
-            <strong>{tr('Enter this verification code', '请在授权页面输入下方设备码')}</strong>
-            <span class="muted">{tr('Waiting for browser authorization…', '等待浏览器完成授权…')}</span>
+            <strong>{i18nT('desktop.settingsModels.enterThisVerificationCode')}</strong>
+            <span class="muted">{i18nT('desktop.settingsModels.waitingForBrowserAuthorization')}</span>
           </div>
           <div class="oauth-code-row">
             <code class="oauth-user-code">{session()?.userCode}</code>
@@ -179,34 +173,34 @@ export function OAuthConnect(props: {
                 );
               }}
             >
-              {copied() ? tr('Copied', '已复制') : tr('Copy code', '复制验证码')}
+              {copied() ? i18nT('common.action.copied') : i18nT('desktop.settingsModels.copyCode')}
             </Action>
           </div>
           <div class="actions">
             <Show when={session()?.verificationUrl}>
               {(url) => (
                 <Action primary onClick={() => void action.execute(() => invoke('links.open', { url: url() }))}>
-                  {tr('Open verification page', '打开验证页面')}
+                  {i18nT('desktop.settingsModels.openVerificationPage')}
                 </Action>
               )}
             </Show>
-            <Action onClick={cancelFlow}>{tr('Cancel', '取消')}</Action>
+            <Action onClick={cancelFlow}>{i18nT('common.action.cancel')}</Action>
           </div>
         </div>
       </Show>
 
       <Show when={session()?.phase === 'pending'}>
         <div class="provider-login" role="status">
-          <p>{tr('Finish signing in in your browser. Waiting for callback…', '请在浏览器中完成登录，等待回调确认…')}</p>
+          <p>{i18nT('desktop.settingsModels.finishSigningInInYour')}</p>
           <div class="actions">
             <Show when={session()?.authUrl}>
               {(url) => (
                 <Action primary onClick={() => void action.execute(() => invoke('links.open', { url: url() }))}>
-                  {tr('Open sign-in page', '打开登录页')}
+                  {i18nT('desktop.settingsModels.openSignInPage')}
                 </Action>
               )}
             </Show>
-            <Action onClick={cancelFlow}>{tr('Cancel', '取消')}</Action>
+            <Action onClick={cancelFlow}>{i18nT('common.action.cancel')}</Action>
           </div>
         </div>
       </Show>
@@ -214,16 +208,16 @@ export function OAuthConnect(props: {
       <Show when={session()?.phase === 'authorized'}>
         <div class="provider-connect" role="status">
           <div class="oauth-authorized-head">
-            <span class="status-chip passed">{tr('Authorized', '已授权')}</span>
+            <span class="status-chip passed">{i18nT('desktop.settingsModels.authorized')}</span>
             <strong>{session()?.accountLabel ?? props.preset.name}</strong>
           </div>
           <Show
             when={!props.connectionId && session()?.hasExistingPoolPeers}
             fallback={
               <div class="dialog-footer-actions">
-                <Action onClick={props.onClose}>{tr('Cancel', '取消')}</Action>
+                <Action onClick={props.onClose}>{i18nT('common.action.cancel')}</Action>
                 <Action primary disabled={commitAction.pending()} onClick={finishConnection}>
-                  {commitAction.pending() ? tr('Saving…', '正在保存…') : tr('Save connection', '保存连接')}
+                  {commitAction.pending() ? i18nT('common.action.saving') : i18nT('desktop.settingsModels.saveConnection')}
                 </Action>
               </div>
             }
@@ -233,8 +227,8 @@ export function OAuthConnect(props: {
               value={poolMode()}
               onChange={setPoolMode}
               pending={commitAction.pending()}
-              backLabel={tr('Cancel', '取消')}
-              confirmLabel={commitAction.pending() ? tr('Saving…', '正在保存…') : tr('Save connection', '保存连接')}
+              backLabel={i18nT('common.action.cancel')}
+              confirmLabel={commitAction.pending() ? i18nT('common.action.saving') : i18nT('desktop.settingsModels.saveConnection')}
               onBack={props.onClose}
               onConfirm={finishConnection}
             />

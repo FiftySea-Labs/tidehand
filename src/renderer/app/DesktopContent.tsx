@@ -37,7 +37,7 @@ export function DesktopContent(props: {
   canManage?: boolean;
   setting: SettingsPage;
 }) {
-  const { t, tr } = usePreferences();
+  const { t, i18nT } = usePreferences();
   const bot = () =>
     props.page === 'home'
       ? props.bots.find((value) => !value.archived)
@@ -125,7 +125,7 @@ export function DesktopContent(props: {
                         </a>
                         <Show when={props.onConnectRemoteHost}>
                           <Action icon="monitor" onClick={() => props.onConnectRemoteHost?.()}>
-                            {tr('Connect to an existing TideHand computer', '连接到已有搭把手电脑')}
+                            {i18nT('desktop.nav.connectToAnExistingTidehand')}
                           </Action>
                         </Show>
                       </Show>

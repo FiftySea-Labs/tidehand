@@ -1,3 +1,4 @@
+import { translateForDesktop } from '@tidehand/i18n/desktop';
 import { createMemo, createSignal, For, Match, Show, Switch } from 'solid-js';
 import { providerOAuthDescriptor } from '../../../shared/provider-oauth';
 import { providerPresets, type ProviderPreset } from '../../../shared/provider-presets';
@@ -36,7 +37,7 @@ type ActiveChoice = ProviderPreset | 'custom' | 'antigravity' | 'opencode' | 'ac
  * cloud/local guidance flows.
  */
 export function ProviderWizard(props: { onClose: () => void }) {
-  const { t, tr, language } = usePreferences();
+  const { t, language, i18nT } = usePreferences();
   const { t: ti } = useI18n();
   const [query, setQuery] = createSignal('');
   const [active, setActive] = createSignal<ActiveChoice>();
@@ -44,30 +45,32 @@ export function ProviderWizard(props: { onClose: () => void }) {
   const guidance = createHostQuery<CloudGuidanceInfo>('models.cloudGuidance');
   const term = () => query().trim().toLocaleLowerCase();
   const official = (item: ProviderPreset) => Object.hasOwn(subscriptions, item.id);
+  const antigravitySearchIndex = `${translateForDesktop('en')('desktop.settingsModels.antigravitySearchKeywords')} ${translateForDesktop('zh-CN')('desktop.settingsModels.antigravitySearchKeywords')}`.toLocaleLowerCase();
+  const opencodeSearchIndex = `${translateForDesktop('en')('desktop.settingsModels.opencodeSearchKeywords')} ${translateForDesktop('zh-CN')('desktop.settingsModels.opencodeSearchKeywords')}`.toLocaleLowerCase();
   const shown = createMemo(() =>
     providerPresets.filter((item) =>
-      [item.id, item.name, item.nameEn, subscriptions[item.id]].join(' ').toLocaleLowerCase().includes(term()),
+      [item.id, item.name, item.englishName, subscriptions[item.id]].join(' ').toLocaleLowerCase().includes(term()),
     ),
   );
 
   const showAntigravityOfficial = createMemo(() => {
     const search = term();
     if (!search) return true;
-    return 'antigravity google gemini agy acp 谷歌'.includes(search);
+    return antigravitySearchIndex.includes(search);
   });
 
   const showOpenCodeOfficial = createMemo(() => {
     const search = term();
     if (!search) return true;
-    return 'opencode zen go free acp 免费 免账号'.includes(search);
+    return opencodeSearchIndex.includes(search);
   });
 
   const harnessEntries = createMemo(() => {
     const items: Array<{ id: 'acp-plugin'; name: string; subtitle: string; icon: IconName }> = [
       {
         id: 'acp-plugin',
-        name: tr('ACP Plugin Engine', 'ACP 插件引擎'),
-        subtitle: tr('Standalone local ACP · Explicit capabilities', '单机本地 ACP · 显式能力边界'),
+        name: i18nT('desktop.settingsModels.acpPluginEngine'),
+        subtitle: i18nT('desktop.settingsModels.standaloneLocalAcpExplicitCapabilities'),
         icon: 'plug',
       },
     ];
@@ -78,28 +81,28 @@ export function ProviderWizard(props: { onClose: () => void }) {
 
   const name = () => {
     const item = active();
-    if (item === 'custom') return tr('Custom provider', '自定义供应商');
+    if (item === 'custom') return i18nT('desktop.settingsModels.customProvider');
     if (item === 'antigravity') return 'Antigravity';
     if (item === 'opencode') return 'OpenCode';
-    if (item === 'acp-plugin') return tr('Standalone ACP Plugin Engine', '单机 ACP 插件引擎');
+    if (item === 'acp-plugin') return i18nT('desktop.settingsModels.standaloneAcpPluginEngine');
     return item ? presetLabel(item, language()) : t('addConnection');
   };
 
   const categoryIcon = (item: ProviderPreset): IconName => (item.local ? 'cpu' : official(item) ? 'user' : 'cloud');
 
   const capabilityBadge = (item: ProviderPreset) => {
-    if (!item.available) return tr('Guidance', '配置说明');
-    if (item.id === 'openai-api') return tr('Codex · API key', 'Codex · API Key');
-    if (item.id === 'anthropic-api') return tr('Claude Code · API key', 'Claude Code · API Key');
-    if (item.id === 'xai-api') return tr('SuperGrok OAuth · API key', 'SuperGrok 登录 · API Key');
+    if (!item.available) return i18nT('desktop.settingsModels.guidance');
+    if (item.id === 'openai-api') return i18nT('desktop.settingsModels.codexApiKey');
+    if (item.id === 'anthropic-api') return i18nT('desktop.settingsModels.claudeCodeApiKey');
+    if (item.id === 'xai-api') return i18nT('desktop.settingsModels.supergrokOauthApiKey');
     const oauth = providerOAuthDescriptor(item.id);
-    if (oauth?.flow === 'pkce') return tr('OAuth · API key', 'OAuth · API Key');
+    if (oauth?.flow === 'pkce') return i18nT('desktop.settingsModels.oauthApiKey');
     if (oauth?.flow === 'device-code') {
       return item.id === 'github-copilot'
-        ? tr('Device code', '设备码登录')
-        : tr('Device code · API key', '设备码 · API Key');
+        ? i18nT('desktop.settingsModels.deviceCode')
+        : i18nT('desktop.settingsModels.deviceCodeApiKey');
     }
-    if (item.local) return tr('Local', '本机');
+    if (item.local) return i18nT('desktop.settingsModels.local');
     return 'API key';
   };
 
@@ -127,20 +130,20 @@ export function ProviderWizard(props: { onClose: () => void }) {
               <Icon name="search" />
               <input
                 type="search"
-                aria-label={tr('Search providers', '搜索供应商')}
-                placeholder={tr('Search providers…', '搜索供应商…')}
+                aria-label={i18nT('desktop.settingsModels.searchProviders')}
+                placeholder={i18nT('desktop.settingsModels.searchProviders2')}
                 value={query()}
                 onInput={(event) => setQuery(event.currentTarget.value)}
               />
             </label>
             <Action icon="plug" onClick={() => setActive('custom')}>
-              {tr('Custom provider', '自定义供应商')}
+              {i18nT('desktop.settingsModels.customProvider')}
             </Action>
           </div>
           <div class="provider-list">
             <Show when={shown().filter(official).length > 0 || showAntigravityOfficial() || showOpenCodeOfficial()}>
               <section>
-                <h3>{tr('Official providers', '官方供应商')}</h3>
+                <h3>{i18nT('desktop.settingsModels.officialProviders')}</h3>
                 <div class="provider-grid">
                   <For each={shown().filter(official)}>
                     {(item) => (
@@ -167,7 +170,7 @@ export function ProviderWizard(props: { onClose: () => void }) {
                       </span>
                       <span class="entry-copy">
                         <strong>Antigravity</strong>
-                        <span>{tr('Google · API key', 'Google 登录 · API Key')}</span>
+                        <span>{i18nT('desktop.settingsModels.googleApiKey')}</span>
                       </span>
                       <Icon name="next" />
                     </button>
@@ -179,7 +182,7 @@ export function ProviderWizard(props: { onClose: () => void }) {
                       </span>
                       <span class="entry-copy">
                         <strong>OpenCode</strong>
-                        <span>{tr('Free models · No account', '免费模型 · 免账号')}</span>
+                        <span>{i18nT('desktop.settingsModels.freeModelsNoAccount')}</span>
                       </span>
                       <Icon name="next" />
                     </button>
@@ -191,10 +194,10 @@ export function ProviderWizard(props: { onClose: () => void }) {
             <For
               each={[
                 {
-                  label: tr('API & Subscription providers', 'API 与订阅供应商'),
+                  label: i18nT('desktop.settingsModels.apiSubscriptionProviders'),
                   items: shown().filter((item) => !official(item) && !item.local && item.id !== 'opencode'),
                 },
-                { label: tr('Local services', '本机服务'), items: shown().filter((item) => item.local) },
+                { label: i18nT('desktop.settingsModels.localServices'), items: shown().filter((item) => item.local) },
               ]}
             >
               {(group) => (
@@ -228,7 +231,7 @@ export function ProviderWizard(props: { onClose: () => void }) {
 
             <Show when={harnessEntries().length > 0}>
               <section>
-                <h3>{tr('Local harnesses & ACP engines', '本机 Harness 与 ACP 引擎')}</h3>
+                <h3>{i18nT('desktop.settingsModels.localHarnessesAcpEngines')}</h3>
                 <div class="provider-grid harness-grid">
                   <For each={harnessEntries()}>
                     {(entry) => (
@@ -294,19 +297,19 @@ export function ProviderWizard(props: { onClose: () => void }) {
             <Match when={activePreset() && !activePreset()!.available}>
               <div class="cloud-guidance-card">
                 <div class="cloud-guidance-head">
-                  <span class="status-chip warn">{tr('Requires compatible gateway', '需通过兼容网关接入')}</span>
+                  <span class="status-chip warn">{i18nT('desktop.settingsModels.requiresCompatibleGateway')}</span>
                   <Show when={activePreset()?.guidance?.kind === 'aws-bedrock'}>
                     <span class={`status-chip ${guidance.data()?.awsCredentialsDetected ? 'passed' : 'muted'}`}>
                       {guidance.data()?.awsCredentialsDetected
-                        ? tr('Local AWS credentials detected', '检测到本机 AWS 凭据')
-                        : tr('No local AWS credentials detected', '未检测到本机 AWS 凭据')}
+                        ? i18nT('desktop.settingsModels.localAwsCredentialsDetected')
+                        : i18nT('desktop.settingsModels.noLocalAwsCredentialsDetected')}
                     </span>
                   </Show>
                   <Show when={activePreset()?.guidance?.kind === 'google-vertex'}>
                     <span class={`status-chip ${guidance.data()?.gcpAdcDetected ? 'passed' : 'muted'}`}>
                       {guidance.data()?.gcpAdcDetected
-                        ? tr('Local GCP ADC detected', '检测到本机 GCP ADC 凭据')
-                        : tr('No local GCP ADC detected', '未检测到本机 GCP ADC 凭据')}
+                        ? i18nT('desktop.settingsModels.localGcpAdcDetected')
+                        : i18nT('desktop.settingsModels.noLocalGcpAdcDetected')}
                     </span>
                   </Show>
                 </div>
@@ -314,11 +317,11 @@ export function ProviderWizard(props: { onClose: () => void }) {
                 <Show when={activePreset()?.guidance}>{(g) => <p class="muted">{ti(g().credentialNoteKey)}</p>}</Show>
                 <div class="actions">
                   <Action primary icon="plug" onClick={() => setActive('custom')}>
-                    {tr('Connect compatible gateway', '通过自定义供应商接入')}
+                    {i18nT('desktop.settingsModels.connectCompatibleGateway')}
                   </Action>
                   <Show when={activePreset()?.docsUrl}>
                     <Action onClick={() => void invoke('models.openProviderDocs', { id: activePreset()?.id })}>
-                      {tr('Provider documentation', '查看官方文档')}
+                      {i18nT('desktop.settingsModels.providerDocumentation')}
                     </Action>
                   </Show>
                 </div>

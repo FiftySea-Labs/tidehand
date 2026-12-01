@@ -18,10 +18,10 @@ import { UsageSettings } from '../usage/UsageSettings';
 import { DiagnosticsSettings } from '../diagnostics/DiagnosticsSettings';
 import './settings.css';
 
-const languages: readonly { value: Language; label: string }[] = [
-  { value: 'en', label: 'English' },
-  { value: 'zh-CN', label: '简体中文' },
-];
+const LANGUAGE_OPTIONS = [
+  { value: 'en' as Language, labelKey: 'common.language.english' as const },
+  { value: 'zh-CN' as Language, labelKey: 'common.language.zhCN' as const },
+] as const;
 const setup = {
   models: { title: 'addConnection', empty: 'noConnections', icon: 'link' },
   routes: { title: 'newRoute', empty: 'noRoutes', icon: 'layers' },
@@ -152,14 +152,19 @@ export function Settings(props: {
 }
 
 function GeneralSettings() {
-  const { t, language, setLanguage } = usePreferences();
+  const { t, i18nT, language, setLanguage } = usePreferences();
   return (
     <>
       <h2>{t('general')}</h2>
       <div class="settings-rows">
         <div class="setting-row">
           <span>{t('language')}</span>
-          <ChoiceGroup label={t('language')} items={languages} value={language()} onChange={setLanguage} />
+          <ChoiceGroup
+            label={t('language')}
+            items={LANGUAGE_OPTIONS.map((item) => ({ value: item.value, label: i18nT(item.labelKey) }))}
+            value={language()}
+            onChange={setLanguage}
+          />
         </div>
       </div>
     </>

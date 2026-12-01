@@ -26,24 +26,24 @@ export function ComposerPalette(props: {
   onHover: (index: number) => void;
   onSelect: (item: PaletteItem) => void;
 }) {
-  const { tr } = usePreferences();
+  const { i18nT } = usePreferences();
 
   return (
     <div
       class="action-popover composer-palette"
       role="listbox"
-      aria-label={props.mode === 'slash' ? tr('Slash commands', '斜杠命令') : tr('Workspace files', '工作区文件')}
+      aria-label={props.mode === 'slash' ? i18nT('desktop.bots.slashCommands') : i18nT('desktop.bots.workspaceFiles')}
     >
       <div class="composer-palette-head">
         <span>
-          {props.mode === 'slash' ? tr('Commands & skills', '命令与技能') : tr('Workspace files', '引用工作区文件')}
+          {props.mode === 'slash' ? i18nT('desktop.bots.commandsSkills') : i18nT('desktop.bots.workspaceFiles2')}
         </span>
         <kbd>↑↓ · ↵</kbd>
       </div>
-      <Show when={!props.loading} fallback={<p class="composer-palette-empty muted">{tr('Searching…', '搜索中…')}</p>}>
+      <Show when={!props.loading} fallback={<p class="composer-palette-empty muted">{i18nT('desktop.bots.searching')}</p>}>
         <Show
           when={props.items.length > 0}
-          fallback={<p class="composer-palette-empty muted">{props.emptyText ?? tr('No matches', '无匹配项')}</p>}
+          fallback={<p class="composer-palette-empty muted">{props.emptyText ?? i18nT('desktop.bots.noMatches')}</p>}
         >
           <div class="composer-palette-list">
             <For each={props.items}>

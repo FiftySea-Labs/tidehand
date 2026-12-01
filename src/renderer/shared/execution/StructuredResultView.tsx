@@ -106,7 +106,7 @@ export function StructuredResultView(props: {
   filePrefix?: string;
   onNotice?: (msg: string) => void;
 }) {
-  const { tr } = usePreferences();
+  const { i18nT } = usePreferences();
   const rows = createMemo(() => extractTabularRows(props.data));
   const hasTable = () => rows().length > 0;
   const columns = createMemo(() => {
@@ -203,26 +203,26 @@ export function StructuredResultView(props: {
       saved: false,
     }));
     if (saved.saved) {
-      props.onNotice?.(tr(`Exported ${fileName}`, `已导出 ${fileName}`));
+      props.onNotice?.(i18nT('desktop.bots.exported', { fileName }));
     } else {
       await navigator.clipboard?.writeText(content).catch(() => {});
-      props.onNotice?.(tr(`Copied ${ext.toUpperCase()} to clipboard`, `已复制 ${ext.toUpperCase()} 到剪贴板`));
+      props.onNotice?.(i18nT('desktop.execution.copiedToClipboard', { p0: ext.toUpperCase() }));
     }
   }
 
   const tabs = () => [
     ...(hasTable()
-      ? [{ value: 'table' as const, label: tr(`Table (${rows().length})`, `表格 (${rows().length})`) }]
+      ? [{ value: 'table' as const, label: i18nT('desktop.execution.table', { count: rows().length }) }]
       : []),
     { value: 'json' as const, label: 'JSON' },
-    ...(props.rawText?.trim() ? [{ value: 'raw' as const, label: tr('Raw', '原文') }] : []),
+    ...(props.rawText?.trim() ? [{ value: 'raw' as const, label: i18nT('desktop.execution.raw') }] : []),
   ];
 
   return (
     <div class="structured-result">
       <div class="structured-result-bar">
         <ChoiceGroup<ViewMode>
-          label={tr('Result view mode', '结果视图切换')}
+          label={i18nT('desktop.execution.resultViewMode')}
           value={mode()}
           items={tabs()}
           onChange={setMode}
@@ -232,7 +232,7 @@ export function StructuredResultView(props: {
             <input
               type="search"
               class="structured-search"
-              placeholder={tr('Filter rows…', '筛选行…')}
+              placeholder={i18nT('desktop.execution.filterRows')}
               value={query()}
               onInput={(e) => {
                 setQuery(e.currentTarget.value);

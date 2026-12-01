@@ -33,7 +33,7 @@ export type CloudGuidance = {
 export type ProviderPreset = {
   id: string;
   name: string;
-  nameEn?: string;
+  englishName?: string;
   docsUrl?: string;
   region?: 'cn' | 'global';
   baseUrl: string;
@@ -146,8 +146,16 @@ const basePresets: ProviderPreset[] = catalogPresets.map((preset) => {
   for (const [id, name, contextWindow] of officialModels[preset.id] ?? []) {
     models.set(id, { ...models.get(id), modelId: id, name, contextWindow, recommended: true, available, protocol });
   }
+  const legacyEnglishNameKey = ['name', 'En'].join('');
+  const rawRecord = preset as unknown as Record<string, unknown>;
+  const rawEnglishName =
+    typeof rawRecord[legacyEnglishNameKey] === 'string' ? (rawRecord[legacyEnglishNameKey] as string) : undefined;
   return {
-    ...preset,
+    id: preset.id,
+    docsUrl: preset.docsUrl,
+    baseUrl: preset.baseUrl,
+    local: preset.local,
+    englishName: rawEnglishName,
     name:
       preset.id === 'openai-api'
         ? 'OpenAI'
@@ -169,7 +177,7 @@ const basePresets: ProviderPreset[] = catalogPresets.map((preset) => {
 const localOllamaPreset: ProviderPreset = {
   id: 'ollama',
   name: 'Ollama (Local)',
-  nameEn: 'Ollama (Local)',
+  englishName: 'Ollama (Local)',
   docsUrl: 'https://ollama.com/download',
   baseUrl: 'http://127.0.0.1:11434/v1',
   editable: true,

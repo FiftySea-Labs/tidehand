@@ -24,20 +24,17 @@ export function WorkspaceFolderSection(props: {
   onSaveWorkspace: (path: string) => void;
   onUseDefaultWorkspace?: () => void;
 }) {
-  const { tr } = usePreferences();
+  const { i18nT } = usePreferences();
   const remote = useRemoteContext();
   const remoteWorkspaceReason = () =>
-    tr(
-      'Workspace folders and directory grants can only be changed on the host computer.',
-      '工作区与目录授权暂不支持中继模式修改，请在被控主机本机操作。',
-    );
+    i18nT('desktop.execution.workspaceFoldersAndDirectoryGrants');
   const grants = createHostQuery<Grant[]>('grants.list', () => (remote.isRemote() ? undefined : {}), true);
   const action = createHostAction();
   const hasBoundWorkspace = () => Boolean(props.workspacePath || props.hasWorkspace);
   const displayWorkspaceLabel = () => {
     if (props.workspacePath) return shortFolderName(props.workspacePath);
-    if (props.hasWorkspace) return props.workspaceLabel?.trim() || tr('Default workspace', '默认隔离工作区');
-    return tr('No workspace bound', '未绑定工作区');
+    if (props.hasWorkspace) return props.workspaceLabel?.trim() || i18nT('desktop.execution.defaultWorkspace');
+    return i18nT('desktop.execution.noWorkspaceBound');
   };
 
   const folderGrants = () =>
@@ -88,11 +85,11 @@ export function WorkspaceFolderSection(props: {
   return (
     <section class="detail-section">
       <div class="inspector-section-head">
-        <h3>{tr('Workspace & folders', '工作区与目录')}</h3>
+        <h3>{i18nT('desktop.execution.workspaceFolders')}</h3>
         <Show when={!props.archived}>
           <RemoteLockBox inline reason={remoteWorkspaceReason()}>
             <button type="button" class="text-link" onClick={() => void addAuthorizedFolder()}>
-              {tr('+ Read-only', '+ 只读目录')}
+              {i18nT('desktop.execution.readOnly')}
             </button>
           </RemoteLockBox>
         </Show>
@@ -113,7 +110,7 @@ export function WorkspaceFolderSection(props: {
               <button
                 type="button"
                 class="inspector-path-link"
-                title={tr(`Open ${props.workspacePath} in Finder`, `在 Finder 中打开 ${props.workspacePath}`)}
+                title={i18nT('desktop.execution.openInFinder', { workspacePath: props.workspacePath ?? '' })}
                 onClick={revealWorkspace}
               >
                 {shortFolderName(props.workspacePath!)}
@@ -124,17 +121,17 @@ export function WorkspaceFolderSection(props: {
             <RemoteLockBox inline class="inspector-inline-actions" reason={remoteWorkspaceReason()}>
               <Show when={!hasBoundWorkspace() && props.onUseDefaultWorkspace}>
                 <button type="button" class="text-link" onClick={() => props.onUseDefaultWorkspace?.()}>
-                  {tr('Default', '使用默认')}
+                  {i18nT('desktop.execution.default')}
                 </button>
               </Show>
               <button type="button" class="text-link" onClick={() => void pickWorkspace()}>
-                {hasBoundWorkspace() ? tr('Change', '更换') : tr('Bind', '绑定')}
+                {hasBoundWorkspace() ? i18nT('desktop.execution.change') : i18nT('desktop.execution.bind')}
               </button>
               <Show when={hasBoundWorkspace()}>
                 <button
                   type="button"
                   class="mini-icon-btn"
-                  title={tr('Clear workspace', '解绑工作区')}
+                  title={i18nT('desktop.execution.clearWorkspace')}
                   onClick={() => props.onSaveWorkspace('')}
                 >
                   <Icon name="close" />
@@ -151,13 +148,13 @@ export function WorkspaceFolderSection(props: {
                 <span class="inspector-path-copy" title={grant.resourcePath}>
                   {shortFolderName(grant.resourcePath ?? '')}
                 </span>
-                <span class="inspector-path-tag">{tr('Read-only', '只读')}</span>
+                <span class="inspector-path-tag">{i18nT('common.state.readOnly')}</span>
               </span>
               <Show when={!props.archived}>
                 <button
                   type="button"
                   class="mini-icon-btn danger"
-                  title={tr('Revoke folder', '移除授权')}
+                  title={i18nT('desktop.execution.revokeFolder')}
                   onClick={() => revokeFolder(grant)}
                 >
                   <Icon name="close" />

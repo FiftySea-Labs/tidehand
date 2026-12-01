@@ -21,7 +21,7 @@ export function SessionPopover(props: {
   onExport?: (sessionId: string) => void;
   onPromoteToFlow?: (sessionId: string) => void;
 }) {
-  const { t, tr, language } = usePreferences();
+  const { t, language, i18nT } = usePreferences();
   let wrapRef: HTMLDivElement | undefined;
   const [open, setOpen] = createSignal(false);
   const [query, setQuery] = createSignal('');
@@ -103,8 +103,8 @@ export function SessionPopover(props: {
                 <button
                   type="button"
                   class="icon-button outlined session-export-btn"
-                  title={tr('Save as Flow', '沉淀为流程')}
-                  aria-label={tr('Save as Flow', '沉淀为流程')}
+                  title={i18nT('desktop.bots.saveAsFlow')}
+                  aria-label={i18nT('desktop.bots.saveAsFlow')}
                   onClick={() => {
                     setOpen(false);
                     props.onPromoteToFlow?.(props.selected!);
@@ -117,8 +117,8 @@ export function SessionPopover(props: {
                 <button
                   type="button"
                   class="icon-button outlined session-export-btn"
-                  title={tr('Export Markdown', '导出 Markdown')}
-                  aria-label={tr('Export Markdown', '导出 Markdown')}
+                  title={i18nT('desktop.bots.exportMarkdown')}
+                  aria-label={i18nT('desktop.bots.exportMarkdown')}
                   onClick={() => {
                     setOpen(false);
                     props.onExport?.(props.selected!);
@@ -133,7 +133,7 @@ export function SessionPopover(props: {
               <input
                 type="search"
                 aria-label={t('search')}
-                placeholder={tr('Search conversations…', '搜索对话或消息…')}
+                placeholder={i18nT('desktop.bots.searchConversations')}
                 value={query()}
                 onInput={(e) => setQuery(e.currentTarget.value)}
               />
@@ -149,7 +149,7 @@ export function SessionPopover(props: {
                     when={activeChatSessions().length}
                     fallback={<Empty icon="chat" compact label={t('noConversation')} />}
                   >
-                    <div class="session-group-label">{tr('Conversations', '对话')}</div>
+                    <div class="session-group-label">{i18nT('desktop.bots.conversations')}</div>
                     <For each={activeChatSessions()}>
                       {(item) => (
                         <SessionRow
@@ -182,7 +182,7 @@ export function SessionPopover(props: {
                       onClick={() => setShowSystem((v) => !v)}
                     >
                       <span>
-                        {tr('Automation & source records', '自动化与来源记录')} ({activeSystemSessions().length})
+                        {i18nT('desktop.bots.automationSourceRecords')} ({activeSystemSessions().length})
                       </span>
                       <Icon name={showSystem() ? 'up' : 'down'} />
                     </button>
@@ -267,7 +267,7 @@ export function SessionPopover(props: {
 
       <Show when={renaming()} keyed>
         {(session) => (
-          <Modal title={tr('Rename conversation', '重命名对话')} onClose={() => setRenaming(undefined)}>
+          <Modal title={i18nT('desktop.bots.renameConversation')} onClose={() => setRenaming(undefined)}>
             <LiveForm
               disabled={!titleDraft().trim()}
               onSubmit={() =>
@@ -319,13 +319,13 @@ function SessionRow(props: {
   onRename: () => void;
   onDelete: () => void;
 }) {
-  const { t, tr, language } = usePreferences();
+  const { t, language, i18nT } = usePreferences();
   const isSystem = () =>
     props.systemRecord === true || Boolean(props.session.purpose && props.session.purpose !== 'chat');
   const sourceBadge = () => {
-    if (props.session.purpose === 'schedule') return tr('Schedule', '定时');
-    if (props.session.purpose === 'call') return tr('Delegation', '委派');
-    if (props.session.purpose === 'channel') return tr('Channel', '渠道');
+    if (props.session.purpose === 'schedule') return i18nT('desktop.nav.schedule');
+    if (props.session.purpose === 'call') return i18nT('desktop.bots.delegation');
+    if (props.session.purpose === 'channel') return i18nT('desktop.bots.channel');
     return undefined;
   };
   return (
@@ -342,10 +342,10 @@ function SessionRow(props: {
             <strong>{props.session.title}</strong>
             <Show when={sourceBadge()}>{(badge) => <span class="session-fork-badge">{badge()}</span>}</Show>
             <Show when={props.session.forkedFromSessionId}>
-              <span class="session-fork-badge">{tr('Fork', '分叉')}</span>
+              <span class="session-fork-badge">{i18nT('desktop.bots.fork')}</span>
             </Show>
             <Show when={props.isSecondary}>
-              <span class="session-fork-badge">{tr('Split', '分屏中')}</span>
+              <span class="session-fork-badge">{i18nT('desktop.bots.split')}</span>
             </Show>
           </span>
           <small class="muted">{timestamp(props.session.updatedAt, language())}</small>
@@ -356,8 +356,8 @@ function SessionRow(props: {
           <button
             type="button"
             class="mini-icon-btn"
-            title={tr('Open side by side', '在右侧并排打开')}
-            aria-label={tr('Open side by side', '在右侧并排打开')}
+            title={i18nT('desktop.bots.openSideBySide')}
+            aria-label={i18nT('desktop.bots.openSideBySide')}
             onClick={props.onOpenSplit}
           >
             <Icon name="split" />
@@ -371,7 +371,7 @@ function SessionRow(props: {
         <Show when={!isSystem() || props.session.archived}>
           <CommandButton
             action={props.session.archived ? 'conversations.restore' : 'conversations.archive'}
-            label={props.session.archived ? tr('Restore', '恢复') : tr('Archive', '归档')}
+            label={props.session.archived ? i18nT('common.action.restore') : i18nT('common.action.archive')}
             input={() => ({ botId: props.botId, sessionId: props.session.id, expectedVersion: props.session.version })}
           />
         </Show>
@@ -379,8 +379,8 @@ function SessionRow(props: {
           <button
             type="button"
             class="mini-icon-btn danger"
-            title={tr('Delete', '删除')}
-            aria-label={tr('Delete', '删除')}
+            title={i18nT('common.action.delete')}
+            aria-label={i18nT('common.action.delete')}
             onClick={props.onDelete}
           >
             <Icon name="trash" />
@@ -397,26 +397,23 @@ function DeleteSessionModal(props: {
   onCancel: () => void;
   onDelete: () => void;
 }) {
-  const { t, tr } = usePreferences();
+  const { t, i18nT } = usePreferences();
   const impact = createHostQuery<{ version: number; messages: number; memoryIds: string[]; scheduleIds: string[] }>(
     'conversations.deletePreview',
     () => ({ botId: props.botId, sessionId: props.session.id }),
   );
   return (
-    <Modal title={tr('Delete conversation', '删除对话')} onClose={props.onCancel}>
+    <Modal title={i18nT('desktop.bots.deleteConversation')} onClose={props.onCancel}>
       <Loading active={impact.loading()} />
       <ErrorNotice error={impact.error()} onRetry={impact.refresh} />
       <Show when={impact.data()}>
         {(preview) => (
           <div class="live-stack">
             <p>
-              {tr(
-                'This permanently deletes messages and invalidates linked memory sources.',
-                '这会永久删除消息，并让关联的记忆来源和压缩摘要失效。',
-              )}
+              {i18nT('desktop.bots.thisPermanentlyDeletesMessagesAnd')}
             </p>
             <p class="muted">
-              {preview().messages} {tr('messages', '条消息')} · {preview().memoryIds.length} {t('memory')} ·{' '}
+              {preview().messages} {i18nT('desktop.bots.messages2')} · {preview().memoryIds.length} {t('memory')} ·{' '}
               {preview().scheduleIds.length} {t('schedules')}
             </p>
             <div class="dialog-footer-actions">
@@ -424,7 +421,7 @@ function DeleteSessionModal(props: {
               <CommandButton
                 primary
                 action="conversations.delete"
-                label={tr('Delete conversation', '删除对话')}
+                label={i18nT('desktop.bots.deleteConversation')}
                 input={() => ({
                   botId: props.botId,
                   sessionId: props.session.id,

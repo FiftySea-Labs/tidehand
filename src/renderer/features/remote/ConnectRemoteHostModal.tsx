@@ -15,7 +15,7 @@ export function ConnectRemoteHostModal(props: {
   onPaired?: (hostId: string) => void;
   onClose: () => void;
 }) {
-  const { t, tr } = usePreferences();
+  const { t, i18nT } = usePreferences();
   const [pairUri, setPairUri] = createSignal(props.initialUri ?? '');
   const [alias, setAlias] = createSignal('');
   const [setStartup, setSetStartup] = createSignal(Boolean(props.defaultStartupTarget));
@@ -67,13 +67,13 @@ export function ConnectRemoteHostModal(props: {
 
   return (
     <Modal
-      title={tr('Connect remote computer', '连接远程电脑')}
+      title={i18nT('desktop.nav.connectRemoteComputer2')}
       class="remote-connect-modal"
       onClose={() => void handleClose()}
     >
       <form class="remote-connect-form" onSubmit={(e) => void handleSubmit(e)}>
         <div class="remote-connect-field">
-          <label for="remote-pair-uri">{tr('Pairing link', '配对链接')}</label>
+          <label for="remote-pair-uri">{i18nT('desktop.nav.pairingLink')}</label>
           <textarea
             id="remote-pair-uri"
             class="setting-textarea"
@@ -85,22 +85,19 @@ export function ConnectRemoteHostModal(props: {
             onInput={(e) => setPairUri(e.currentTarget.value)}
           />
           <p class="muted remote-device-meta">
-            {tr(
-              'On the host computer, open Settings → Remote & Mobile → Pair device and copy the pairing link.',
-              '在目标电脑打开「设置 → 远程连接 → 配对设备」，点击「复制配对链接」后粘贴到此处。',
-            )}
+            {i18nT('desktop.nav.onTheHostComputerOpen')}
           </p>
         </div>
 
         <div class="remote-connect-field">
-          <label for="remote-host-alias">{tr('Display name (optional)', '备注名称（可选）')}</label>
+          <label for="remote-host-alias">{i18nT('desktop.nav.displayNameOptional')}</label>
           <input
             id="remote-host-alias"
             type="text"
             class="setting-input"
             maxlength={80}
             disabled={submitting()}
-            placeholder={tr('e.g. Study Mac mini', '例如：书房 Mac mini')}
+            placeholder={i18nT('desktop.nav.eGStudyMacMini')}
             value={alias()}
             onInput={(e) => setAlias(e.currentTarget.value)}
           />
@@ -114,7 +111,7 @@ export function ConnectRemoteHostModal(props: {
             onChange={(e) => setSetStartup(e.currentTarget.checked)}
           />
           <span>
-            {tr('Open this computer automatically when TideHand launches', '启动搭把手时自动默认进入这台电脑')}
+            {i18nT('desktop.nav.openThisComputerAutomaticallyWhen')}
           </span>
         </label>
 
@@ -122,7 +119,7 @@ export function ConnectRemoteHostModal(props: {
           <div class="remote-nearby-list">
             <div class="remote-nearby-head">
               <Icon name="monitor" />
-              <span>{tr('Nearby on this network', '同一局域网发现的搭把手电脑')}</span>
+              <span>{i18nT('desktop.nav.nearbyOnThisNetwork')}</span>
             </div>
             <ul class="remote-nearby-rows">
               <For each={unpairedNearby()}>
@@ -142,8 +139,8 @@ export function ConnectRemoteHostModal(props: {
           <div class="remote-verify-box" role="status">
             <span class="muted">
               {props.pendingPairing?.verifyCode
-                ? tr('Confirm this 6-digit code on the host computer:', '请在目标电脑上核对 6 位确认码并点击允许：')
-                : tr('Sending pairing request…', '正在发送配对请求…')}
+                ? i18nT('desktop.nav.confirmThis6DigitCode')
+                : i18nT('desktop.nav.sendingPairingRequest')}
             </span>
             <Show when={props.pendingPairing?.verifyCode}>
               <code class="remote-verify-code">{props.pendingPairing?.verifyCode}</code>
@@ -156,7 +153,7 @@ export function ConnectRemoteHostModal(props: {
         <div class="remote-connect-actions">
           <Action onClick={() => void handleClose()}>{t('cancel')}</Action>
           <button type="submit" class="action primary" disabled={submitting() || !pairUri().trim()}>
-            {submitting() ? tr('Waiting for approval…', '等待对方确认…') : tr('Connect', '连接')}
+            {submitting() ? i18nT('desktop.nav.waitingForApproval') : i18nT('desktop.nav.connect')}
           </button>
         </div>
       </form>

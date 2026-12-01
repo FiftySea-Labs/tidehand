@@ -1,3 +1,4 @@
+import type { DesktopTranslate } from '@tidehand/i18n/desktop';
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
 import {
   FLOW_NODE_WIDTH,
@@ -52,21 +53,21 @@ function kindIcon(kind?: FlowStepKindShared): IconName {
 
 function statusLabel(
   status: FlowStepExecutionState['status'] | undefined,
-  tr: (en: string, zh: string) => string,
+  i18nT: DesktopTranslate,
 ): string | undefined {
   switch (status) {
     case 'running':
-      return tr('Running', '运行中');
+      return i18nT('domain.status.running');
     case 'waiting_approval':
-      return tr('Approval', '待审批');
+      return i18nT('desktop.flows.approval');
     case 'succeeded':
-      return tr('Done', '完成');
+      return i18nT('common.action.done');
     case 'cached':
-      return tr('Cached', '缓存');
+      return i18nT('desktop.flows.cached');
     case 'failed':
-      return tr('Failed', '失败');
+      return i18nT('domain.status.failed');
     case 'skipped':
-      return tr('Skipped', '跳过');
+      return i18nT('desktop.flows.skipped');
     default:
       return undefined;
   }
@@ -97,7 +98,7 @@ export function FlowCanvas(props: {
   onExportFlow: () => void;
   onImportFlow: () => void;
 }) {
-  const { tr } = usePreferences();
+  const { i18nT } = usePreferences();
   let hostRef: HTMLDivElement | undefined;
 
   const initialResolved = resolveFlowGraph(
@@ -226,20 +227,20 @@ export function FlowCanvas(props: {
       : { x: 80, y: 80 };
 
     const defaultTitles: Record<FlowStepKindShared, string> = {
-      instruction: tr('Instruction Step', '指令步骤'),
-      object_call: tr('Call BOT', '调用助手'),
-      tool: tr('Tool Step', '调用工具'),
-      condition: tr('Condition', '条件分支'),
-      approval: tr('Human Approval', '人工审批'),
-      flow_call: tr('Sub-Flow', '子流程'),
+      instruction: i18nT('desktop.flows.instructionStep'),
+      object_call: i18nT('desktop.flows.callBot'),
+      tool: i18nT('desktop.flows.toolStep'),
+      condition: i18nT('desktop.flows.condition'),
+      approval: i18nT('desktop.flows.humanApproval'),
+      flow_call: i18nT('desktop.flows.subFlow'),
     };
     const defaultInstructions: Record<FlowStepKindShared, string> = {
-      instruction: tr('Process the input and produce a clear result.', '处理上游输入并生成清晰结果。'),
-      object_call: tr('Delegate this sub-task to the selected BOT.', '将此子任务委托给指定助手处理。'),
-      tool: tr('Run the required tool and capture its output.', '调用指定工具并记录输出结果。'),
-      condition: tr('Evaluate condition and route yes/no branch.', '评估条件并路由 Yes/No 分支。'),
-      approval: tr('Wait for human approval before proceeding.', '等待人工审批确认后再继续。'),
-      flow_call: tr('Run the linked sub-Flow with current inputs.', '使用当前输入调用关联的子 Flow。'),
+      instruction: i18nT('desktop.flows.processTheInputAndProduce'),
+      object_call: i18nT('desktop.flows.delegateThisSubTaskTo'),
+      tool: i18nT('desktop.flows.runTheRequiredToolAnd'),
+      condition: i18nT('desktop.flows.evaluateConditionAndRouteYes'),
+      approval: i18nT('desktop.flows.waitForHumanApprovalBefore'),
+      flow_call: i18nT('desktop.flows.runTheLinkedSubFlow'),
     };
 
     const newStep: FlowStep = {
@@ -249,7 +250,7 @@ export function FlowCanvas(props: {
       instruction: defaultInstructions[kind],
       required: true,
       ...(kind === 'condition' ? { conditionExpr: 'score >= 80' } : {}),
-      ...(kind === 'approval' ? { approvalPrompt: tr('Approve continuing this Flow?', '确认继续执行此流程？') } : {}),
+      ...(kind === 'approval' ? { approvalPrompt: i18nT('desktop.flows.approveContinuingThisFlow') } : {}),
       position: basePos,
     };
     const nextSteps = [...steps(), newStep];
@@ -475,12 +476,12 @@ export function FlowCanvas(props: {
   }
 
   const addMenuKinds: Array<{ kind: FlowStepKindShared; label: string }> = [
-    { kind: 'instruction', label: tr('Instruction / LLM', '指令 / 模型步骤') },
-    { kind: 'object_call', label: tr('Call BOT', '调用助手') },
-    { kind: 'tool', label: tr('Tool Step', '调用工具') },
-    { kind: 'condition', label: tr('Condition Branch', '条件分支') },
-    { kind: 'approval', label: tr('Human Approval', '人工审批节点') },
-    { kind: 'flow_call', label: tr('Sub-Flow', '调用子 Flow') },
+    { kind: 'instruction', label: i18nT('desktop.flows.instructionLlm') },
+    { kind: 'object_call', label: i18nT('desktop.flows.callBot') },
+    { kind: 'tool', label: i18nT('desktop.flows.toolStep') },
+    { kind: 'condition', label: i18nT('desktop.flows.conditionBranch') },
+    { kind: 'approval', label: i18nT('desktop.flows.humanApproval2') },
+    { kind: 'flow_call', label: i18nT('desktop.flows.subFlow2') },
   ];
 
   return (
@@ -590,12 +591,12 @@ export function FlowCanvas(props: {
                   }}
                   title={
                     selectedEdgeId() === edge.id
-                      ? tr('Click again or press Delete to remove edge', '再次点击或按 Delete 删除连线')
+                      ? i18nT('desktop.flows.clickAgainOrPressDelete')
                       : undefined
                   }
                 >
                   {selectedEdgeId() === edge.id
-                    ? tr('Remove ×', '删除 ×')
+                    ? i18nT('desktop.flows.remove')
                     : edge.branch === 'yes'
                       ? isLoop()
                         ? 'Yes ↻'
@@ -616,7 +617,7 @@ export function FlowCanvas(props: {
           {(step) => {
             const state = () => props.stepResults?.[step().id];
             const status = () => state()?.status;
-            const badge = () => statusLabel(status(), tr);
+            const badge = () => statusLabel(status(), i18nT);
             const dualPorts = () => hasDualBranchPorts(step().kind);
             const fieldCount = () => parseFlowAnswerSpec(step().answerSpec).fields.length;
             const isDeterministic = () => step().kind === 'condition' && parseFlowCheck(step().conditionExpr) !== null;
@@ -645,7 +646,7 @@ export function FlowCanvas(props: {
                     }}
                   >
                     <Icon name="play" />
-                    <span>{tr('From here', '从这跑')}</span>
+                    <span>{i18nT('desktop.flows.fromHere')}</span>
                   </button>
                   <button
                     type="button"
@@ -656,12 +657,12 @@ export function FlowCanvas(props: {
                       props.onRunSoloStep(step().id);
                     }}
                   >
-                    <span>{tr('Solo', '单步')}</span>
+                    <span>{i18nT('desktop.flows.solo')}</span>
                   </button>
                 </div>
 
                 {/* Input Port */}
-                <div class="flow-port flow-port-in" title={tr('Input', '输入端口')} />
+                <div class="flow-port flow-port-in" title={i18nT('desktop.flows.input')} />
 
                 <div class="flow-node-head">
                   <span class="flow-node-icon">
@@ -688,15 +689,15 @@ export function FlowCanvas(props: {
 
                 <div class="flow-node-meta">
                   <Show when={isDeterministic()}>
-                    <span class="flow-node-tag">{tr('0-token check', '零成本判定')}</span>
+                    <span class="flow-node-tag">{i18nT('desktop.flows.0TokenCheck')}</span>
                   </Show>
                   <Show when={fieldCount() > 0}>
                     <span class="flow-node-tag">
-                      {fieldCount()} {tr('fields', '字段')}
+                      {fieldCount()} {i18nT('desktop.flows.fields')}
                     </span>
                   </Show>
                   <Show when={!step().required}>
-                    <span class="flow-node-tag">{tr('optional', '可选')}</span>
+                    <span class="flow-node-tag">{i18nT('desktop.flows.optional')}</span>
                   </Show>
                 </div>
 
@@ -706,21 +707,21 @@ export function FlowCanvas(props: {
                   fallback={
                     <div
                       class="flow-port flow-port-out"
-                      title={tr('Drag to connect', '拖拽连线')}
+                      title={i18nT('desktop.flows.dragToConnect')}
                       onPointerDown={(e) => onPortPointerDown(step(), undefined, e)}
                     />
                   }
                 >
-                  <span class="flow-port-badge is-yes">Yes</span>
+                  <span class="flow-port-badge is-yes">{i18nT('common.state.yes')}</span>
                   <div
                     class="flow-port flow-port-out is-yes"
-                    title={tr('Drag Yes branch', '拖拽 Yes 分支')}
+                    title={i18nT('desktop.flows.dragYesBranch')}
                     onPointerDown={(e) => onPortPointerDown(step(), 'yes', e)}
                   />
-                  <span class="flow-port-badge is-no">No</span>
+                  <span class="flow-port-badge is-no">{i18nT('common.state.no')}</span>
                   <div
                     class="flow-port flow-port-out is-no"
-                    title={tr('Drag No branch', '拖拽 No 分支')}
+                    title={i18nT('desktop.flows.dragNoBranch')}
                     onPointerDown={(e) => onPortPointerDown(step(), 'no', e)}
                   />
                 </Show>
@@ -731,12 +732,12 @@ export function FlowCanvas(props: {
       </div>
 
       {/* Bottom Floating Pill Toolbar */}
-      <div class="flow-canvas-toolbar" role="toolbar" aria-label={tr('Flow canvas tools', '流程画布工具')}>
+      <div class="flow-canvas-toolbar" role="toolbar" aria-label={i18nT('desktop.flows.flowCanvasTools')}>
         <Show when={!props.readOnly}>
           <div style={{ position: 'relative' }}>
             <button type="button" class="flow-toolbar-btn is-primary" onClick={() => setAddMenuOpen((v) => !v)}>
               <Icon name="plus" />
-              <span>{tr('Add step', '添加节点')}</span>
+              <span>{i18nT('desktop.flows.addStep2')}</span>
             </button>
             <Show when={addMenuOpen()}>
               <div class="flow-add-menu">
@@ -751,9 +752,9 @@ export function FlowCanvas(props: {
               </div>
             </Show>
           </div>
-          <button type="button" class="flow-toolbar-btn" onClick={handleTidy} title={tr('Auto layout', '一键自动排版')}>
+          <button type="button" class="flow-toolbar-btn" onClick={handleTidy} title={i18nT('desktop.flows.autoLayout')}>
             <Icon name="split" />
-            <span>{tr('Tidy', '整理')}</span>
+            <span>{i18nT('desktop.flows.tidy')}</span>
           </button>
           <button
             type="button"
@@ -762,7 +763,7 @@ export function FlowCanvas(props: {
             onClick={handleUndo}
             title="⌘Z"
           >
-            {tr('Undo', '撤销')}
+            {i18nT('desktop.flows.undo')}
           </button>
           <button
             type="button"
@@ -771,7 +772,7 @@ export function FlowCanvas(props: {
             onClick={handleRedo}
             title="⇧⌘Z"
           >
-            {tr('Redo', '重做')}
+            {i18nT('desktop.flows.redo')}
           </button>
           <span class="flow-toolbar-sep" />
         </Show>
@@ -780,7 +781,7 @@ export function FlowCanvas(props: {
           type="button"
           class="flow-toolbar-btn"
           onClick={() => setViewport((vp) => ({ ...vp, scale: clampZoom(vp.scale - 0.15) }))}
-          aria-label={tr('Zoom out', '缩小')}
+          aria-label={i18nT('desktop.flows.zoomOut')}
         >
           −
         </button>
@@ -789,7 +790,7 @@ export function FlowCanvas(props: {
           type="button"
           class="flow-toolbar-btn"
           onClick={() => setViewport((vp) => ({ ...vp, scale: clampZoom(vp.scale + 0.15) }))}
-          aria-label={tr('Zoom in', '放大')}
+          aria-label={i18nT('desktop.flows.zoomIn')}
         >
           +
         </button>
@@ -797,33 +798,33 @@ export function FlowCanvas(props: {
           type="button"
           class="flow-toolbar-btn"
           onClick={() => fitToView()}
-          title={tr('Fit to view', '适配全图')}
+          title={i18nT('desktop.flows.fitToView')}
         >
-          {tr('Fit', '居中')}
+          {i18nT('desktop.flows.fit')}
         </button>
 
         <span class="flow-toolbar-sep" />
 
         <button type="button" class="flow-toolbar-btn" onClick={props.onTogglePaused}>
-          {props.flow.paused ? tr('Resume', '恢复调度') : tr('Pause', '暂停调度')}
+          {props.flow.paused ? i18nT('desktop.flows.resume') : i18nT('desktop.flows.pause')}
         </button>
         <button
           type="button"
           class="flow-toolbar-btn"
           onClick={props.onExportFlow}
-          title={tr('Export .flow.json', '导出流程 JSON')}
+          title={i18nT('desktop.flows.exportFlowJson')}
         >
           <Icon name="copy" />
-          <span>{tr('Export', '导出')}</span>
+          <span>{i18nT('common.action.export')}</span>
         </button>
         <button
           type="button"
           class="flow-toolbar-btn"
           onClick={props.onImportFlow}
-          title={tr('Import .flow.json', '导入流程 JSON')}
+          title={i18nT('desktop.flows.importFlowJson')}
         >
           <Icon name="upload" />
-          <span>{tr('Import', '导入')}</span>
+          <span>{i18nT('common.action.import')}</span>
         </button>
       </div>
     </div>

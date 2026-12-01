@@ -105,7 +105,7 @@ export function Sidebar(props: {
   onToggleExamples: () => void;
   onNavigate: () => void;
 }) {
-  const { t, tr } = usePreferences();
+  const { t, i18nT } = usePreferences();
   const attention = () => props.attentionCount;
   const remoteHosts = () => props.remoteHosts ?? [];
   const activeHostId = () => props.activeHostId ?? 'local';
@@ -206,7 +206,7 @@ export function Sidebar(props: {
               .slice(0, 3)
               .map((m) => m.name)
               .join(' · ')
-          : tr('Group chat', '群聊');
+          : i18nT('desktop.nav.groupChat');
       return {
         kind: 'group',
         id: gc.id,
@@ -288,26 +288,26 @@ export function Sidebar(props: {
 
   function roleTag(entry: RemoteHostPublicEntry): string {
     const preset = entry.effectiveAcl?.preset;
-    if (preset === 'family') return tr('Family', '家人共享');
-    if (preset === 'viewer') return tr('Read-only', '只读');
-    return tr('Owner', '本人');
+    if (preset === 'family') return i18nT('desktop.nav.family');
+    if (preset === 'viewer') return i18nT('common.state.readOnly');
+    return i18nT('desktop.nav.owner');
   }
 
   function routeTag(entry: RemoteHostPublicEntry): string {
     if (entry.connectionState.kind === 'online') {
       return entry.route === 'lan'
-        ? tr('LAN', '局域网')
+        ? i18nT('desktop.nav.lan')
         : entry.route === 'overlay'
-          ? tr('Virtual LAN', '虚拟内网')
-          : tr('Relay', '中继');
+          ? i18nT('desktop.nav.virtualLan')
+          : i18nT('desktop.nav.relay');
     }
     if (entry.connectionState.kind === 'connecting') {
-      return tr('Connecting', '连接中');
+      return i18nT('domain.status.connecting');
     }
     if (entry.connectionState.kind === 'reconnecting') {
-      return tr('Reconnecting', '重连中');
+      return i18nT('desktop.nav.reconnecting');
     }
-    return tr('Offline', '离线');
+    return i18nT('desktop.nav.offline');
   }
 
   function openRowMenu(event: MouseEvent, item: UnifiedRosterItem) {
@@ -438,8 +438,8 @@ export function Sidebar(props: {
               <Show when={isWaiting(item.kind, item.id)}>
                 <span
                   class="sidebar-waiting-dot"
-                  title={tr('Waiting for you', '等待你处理')}
-                  aria-label={tr('Waiting for you', '等待你处理')}
+                  title={i18nT('desktop.nav.waitingForYou')}
+                  aria-label={i18nT('desktop.nav.waitingForYou')}
                 />
               </Show>
               <Show when={item.kind === 'group'}>
@@ -457,8 +457,8 @@ export function Sidebar(props: {
             <button
               type="button"
               class="sidebar-row-menu-btn"
-              aria-label={tr('More actions', '更多操作')}
-              title={tr('Organize', '整理')}
+              aria-label={i18nT('common.action.moreActions')}
+              title={i18nT('desktop.nav.organize')}
               onClick={(e) => openRowMenu(e, item)}
             >
               <Icon name="more" />
@@ -468,8 +468,8 @@ export function Sidebar(props: {
             <button
               type="button"
               class={['sidebar-pin-btn', pinnedSection ? 'is-pinned' : 'row-secondary']}
-              aria-label={pinnedSection ? tr('Unpin', '取消置顶') : tr('Pin to top', '置顶')}
-              title={pinnedSection ? tr('Unpin', '取消置顶') : tr('Pin to top', '置顶')}
+              aria-label={pinnedSection ? i18nT('common.action.unpin') : i18nT('desktop.nav.pinToTop')}
+              title={pinnedSection ? i18nT('common.action.unpin') : i18nT('desktop.nav.pinToTop')}
               onClick={(e) => {
                 e.stopPropagation();
                 props.onTogglePin?.(item.kind, item.id);
@@ -545,11 +545,11 @@ export function Sidebar(props: {
           <button
             type="button"
             class="sidebar-sort-btn"
-            title={tr('Toggle sort order', '切换排序方式')}
+            title={i18nT('desktop.nav.toggleSortOrder')}
             onClick={() => props.onSetSortMode?.(sortMode() === 'recent' ? 'manual' : 'recent')}
           >
             <Icon name="sliders" />
-            <span>{sortMode() === 'manual' ? tr('Manual', '手动排序') : tr('Recent', '最近活跃')}</span>
+            <span>{sortMode() === 'manual' ? i18nT('desktop.nav.manual') : i18nT('desktop.nav.recent')}</span>
           </button>
         </div>
       </Show>
@@ -561,7 +561,7 @@ export function Sidebar(props: {
             <Show when={props.flows.length} fallback={<p class="sidebar-empty">{t('noFlows')}</p>}>
               <Show when={waitingFlows().length > 0}>
                 <div class="sidebar-group-label sidebar-group-label-waiting">
-                  {tr(`Waiting for you (${waitingFlows().length})`, `等待你处理 (${waitingFlows().length})`)}
+                  {i18nT('desktop.nav.waitingForYou2', { count: waitingFlows().length })}
                 </div>
                 <For each={waitingFlows()}>
                   {(flow) => (
@@ -580,8 +580,8 @@ export function Sidebar(props: {
                             <strong>{flow.name}</strong>
                             <span
                               class="sidebar-waiting-dot"
-                              title={tr('Waiting for you', '等待你处理')}
-                              aria-label={tr('Waiting for you', '等待你处理')}
+                              title={i18nT('desktop.nav.waitingForYou')}
+                              aria-label={i18nT('desktop.nav.waitingForYou')}
                             />
                           </span>
                           <span>{flow.title}</span>
@@ -592,7 +592,7 @@ export function Sidebar(props: {
                 </For>
               </Show>
               <Show when={pinnedFlows().length > 0}>
-                <div class="sidebar-group-label">{tr('Pinned', '置顶')}</div>
+                <div class="sidebar-group-label">{i18nT('desktop.nav.pinned')}</div>
                 <For each={pinnedFlows()}>
                   {(flow) => (
                     <div class="sidebar-row-wrap">
@@ -614,8 +614,8 @@ export function Sidebar(props: {
                         <button
                           type="button"
                           class="sidebar-pin-btn is-pinned"
-                          aria-label={tr('Unpin', '取消置顶')}
-                          title={tr('Unpin', '取消置顶')}
+                          aria-label={i18nT('common.action.unpin')}
+                          title={i18nT('common.action.unpin')}
                           onClick={(e) => {
                             e.stopPropagation();
                             props.onTogglePin?.('flow', flow.id);
@@ -628,7 +628,7 @@ export function Sidebar(props: {
                   )}
                 </For>
                 <Show when={regularFlows().length > 0}>
-                  <div class="sidebar-group-label">{tr('All flows', '全部流程')}</div>
+                  <div class="sidebar-group-label">{i18nT('desktop.nav.allFlows')}</div>
                 </Show>
               </Show>
               <For each={regularFlows()}>
@@ -652,8 +652,8 @@ export function Sidebar(props: {
                       <button
                         type="button"
                         class="sidebar-pin-btn row-secondary"
-                        aria-label={tr('Pin to top', '置顶')}
-                        title={tr('Pin to top', '置顶')}
+                        aria-label={i18nT('desktop.nav.pinToTop')}
+                        title={i18nT('desktop.nav.pinToTop')}
                         onClick={(e) => {
                           e.stopPropagation();
                           props.onTogglePin?.('flow', flow.id);
@@ -672,20 +672,20 @@ export function Sidebar(props: {
             {/* Waiting for user section */}
             <Show when={waitingRoster().length > 0}>
               <div class="sidebar-group-label sidebar-group-label-waiting">
-                {tr(`Waiting for you (${waitingRoster().length})`, `等待你处理 (${waitingRoster().length})`)}
+                {i18nT('desktop.nav.waitingForYou2', { count: waitingRoster().length })}
               </div>
               <For each={waitingRoster()}>{(item) => renderRosterRow(item, isPinned(item.kind, item.id))}</For>
               <Show when={pinnedRoster().length === 0 && !hasGroups() && regularRoster().length > 0}>
-                <div class="sidebar-group-label">{tr('All BOTs', '全部助手')}</div>
+                <div class="sidebar-group-label">{i18nT('desktop.nav.allBots')}</div>
               </Show>
             </Show>
 
             {/* Pinned Section */}
             <Show when={pinnedRoster().length > 0}>
-              <div class="sidebar-group-label">{tr('Pinned', '置顶')}</div>
+              <div class="sidebar-group-label">{i18nT('desktop.nav.pinned')}</div>
               <For each={pinnedRoster()}>{(item) => renderRosterRow(item, true)}</For>
               <Show when={!hasGroups() && regularRoster().length > 0}>
-                <div class="sidebar-group-label">{tr('All BOTs', '全部助手')}</div>
+                <div class="sidebar-group-label">{i18nT('desktop.nav.allBots')}</div>
               </Show>
             </Show>
 
@@ -748,7 +748,7 @@ export function Sidebar(props: {
                             <button
                               type="button"
                               class="sidebar-folder-action-btn"
-                              title={tr('Rename group', '重命名分组')}
+                              title={i18nT('desktop.nav.renameGroup')}
                               onClick={() => props.onRenameGroup?.(section.group)}
                             >
                               <Icon name="edit" />
@@ -756,7 +756,7 @@ export function Sidebar(props: {
                             <button
                               type="button"
                               class="sidebar-folder-action-btn danger"
-                              title={tr('Delete group', '删除分组')}
+                              title={i18nT('desktop.nav.deleteGroup')}
                               onClick={() => props.onDeleteGroup?.(section.group)}
                             >
                               <Icon name="trash" />
@@ -797,7 +797,7 @@ export function Sidebar(props: {
                       onClick={() => toggleCollapsed('__ungrouped__')}
                     >
                       <Icon name={collapsedIds().has('__ungrouped__') ? 'next' : 'down'} />
-                      <span class="sidebar-folder-name">{tr('Ungrouped', '未分组')}</span>
+                      <span class="sidebar-folder-name">{i18nT('desktop.nav.ungrouped')}</span>
                       <span class="sidebar-folder-count">{ungroupedItems().length}</span>
                     </button>
                   </div>
@@ -817,7 +817,7 @@ export function Sidebar(props: {
                 onClick={props.onNavigate}
               >
                 <Icon name="history" />
-                <span>{tr('Archived', '已归档')}</span>
+                <span>{i18nT('common.state.archived')}</span>
                 <span class="sidebar-folder-count">{props.archivedRosterCount}</span>
               </a>
             </div>
@@ -844,13 +844,13 @@ export function Sidebar(props: {
               >
                 <Icon name="star" />
                 <span>
-                  {isPinned(ctx().item.kind, ctx().item.id) ? tr('Unpin', '取消置顶') : tr('Pin to top', '置顶')}
+                  {isPinned(ctx().item.kind, ctx().item.id) ? i18nT('common.action.unpin') : i18nT('desktop.nav.pinToTop')}
                 </span>
               </button>
             </Show>
             <Show when={canManageGroups()}>
               <div class="sidebar-context-divider" role="separator" />
-              <div class="sidebar-context-section">{tr('Move to group', '移至分组')}</div>
+              <div class="sidebar-context-section">{i18nT('desktop.nav.moveToGroup')}</div>
               <For each={botGroups()}>
                 {(grp) => (
                   <button
@@ -880,7 +880,7 @@ export function Sidebar(props: {
                   }}
                 >
                   <Icon name="close" />
-                  <span>{tr('Move to Ungrouped', '移出至未分组')}</span>
+                  <span>{i18nT('desktop.nav.moveToUngrouped')}</span>
                 </button>
               </Show>
               <Show when={props.onCreateGroup}>
@@ -893,7 +893,7 @@ export function Sidebar(props: {
                   }}
                 >
                   <Icon name="plus" />
-                  <span>{tr('New group…', '新建分组…')}</span>
+                  <span>{i18nT('desktop.nav.newGroup')}</span>
                 </button>
               </Show>
             </Show>
@@ -911,10 +911,10 @@ export function Sidebar(props: {
             type="button"
             popovertarget="host-switcher-popover"
             aria-keyshortcuts="Meta+Shift+H Control+Shift+H"
-            title={tr('Switch computer (⌘⇧H)', '切换电脑（⌘⇧H）')}
+            title={i18nT('desktop.nav.switchComputerH')}
           >
             <span class={hostDotClass(activeRemoteHost())} aria-hidden="true" />
-            <span class="host-switcher-label">{activeRemoteHost()?.alias ?? tr('This Mac', '本机')}</span>
+            <span class="host-switcher-label">{activeRemoteHost()?.alias ?? i18nT('desktop.nav.thisMac')}</span>
             <Show when={activeRemoteHost() && activeRemoteHost()!.connectionState.kind !== 'online'}>
               <span class="host-switcher-state">{routeTag(activeRemoteHost()!)}</span>
             </Show>
@@ -933,8 +933,8 @@ export function Sidebar(props: {
             >
               <span class="host-dot host-dot-local" aria-hidden="true" />
               <span class="host-option-copy">
-                <strong>{tr('This Mac', '本机')}</strong>
-                <span>{tr('Local workspace', '本地工作区')}</span>
+                <strong>{i18nT('desktop.nav.thisMac')}</strong>
+                <span>{i18nT('desktop.nav.localWorkspace')}</span>
               </span>
               <Show when={activeHostId() === 'local'}>
                 <Icon name="check" />
@@ -974,7 +974,7 @@ export function Sidebar(props: {
               }}
             >
               <Icon name="plus" />
-              <span>{tr('Connect remote computer…', '连接远程电脑…')}</span>
+              <span>{i18nT('desktop.nav.connectRemoteComputer')}</span>
             </button>
           </div>
         </div>
@@ -1032,7 +1032,7 @@ export function Sidebar(props: {
               }}
             >
               <Icon name="split" />
-              <span>{tr('New window', '新建窗口')}</span>
+              <span>{i18nT('desktop.nav.newWindow')}</span>
             </button>
           </Show>
           <Show when={!props.desktop}>

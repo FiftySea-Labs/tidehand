@@ -24,7 +24,7 @@ import type { Bot, Conversation } from './live-types';
  * centered identity, neutral segmented tabs, shared Model/Workspace/Permission/Capabilities, and Schedules.
  */
 export function BotInspector(props: { bot: Bot; session?: Conversation }) {
-  const { t, tr } = usePreferences();
+  const { t, i18nT } = usePreferences();
   const [tab, setTab] = createSignal<'overview' | 'files' | 'memory' | 'activity'>('overview');
   const [inviteOpen, setInviteOpen] = createSignal(false);
   const allBots = createHostQuery<Bot[]>('bots.list', () => ({ includeArchived: false }));
@@ -82,7 +82,7 @@ export function BotInspector(props: { bot: Bot; session?: Conversation }) {
         label={t('details')}
         items={[
           { value: 'overview', label: t('overview') },
-          ...(botHasWorkspace() ? [{ value: 'files' as const, label: tr('Files', '文件') }] : []),
+          ...(botHasWorkspace() ? [{ value: 'files' as const, label: i18nT('desktop.bots.files') }] : []),
           { value: 'memory', label: t('memory') },
           { value: 'activity', label: t('activity') },
         ]}
@@ -133,14 +133,14 @@ export function BotInspector(props: { bot: Bot; session?: Conversation }) {
         <Show when={!props.bot.archived && (allBots.data() ?? []).length >= 2}>
           <div class="group-inspector-section">
             <Action icon="plus" onClick={() => setInviteOpen(true)}>
-              {tr('Start group chat with this BOT…', '拉入其他助手发起群聊…')}
+              {i18nT('desktop.bots.startGroupChatWithThis')}
             </Action>
           </div>
         </Show>
       </Show>
 
       <Show when={inviteOpen()}>
-        <Modal title={tr('Start group chat', '拉入其他助手发起群聊')} onClose={() => setInviteOpen(false)}>
+        <Modal title={i18nT('desktop.bots.startGroupChat')} onClose={() => setInviteOpen(false)}>
           <GroupCreateForm
             bots={allBots.data() ?? []}
             botGroups={botGroups.data() ?? []}

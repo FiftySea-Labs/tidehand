@@ -72,7 +72,7 @@ function ModeThumbnail(props: { palette: ModeThumbnailPalette }) {
 }
 
 export function AppearanceSettings() {
-  const { t, tr } = usePreferences();
+  const { t, i18nT } = usePreferences();
   const appearance = useAppearance();
   const pref = () => appearance.preference();
   const resolved = () => appearance.resolved();
@@ -84,21 +84,21 @@ export function AppearanceSettings() {
   const [busyImport, setBusyImport] = createSignal(false);
 
   const presetLabels: Record<BuiltinThemePresetId, () => string> = {
-    stone: () => tr('Stone', '暖石'),
-    paper: () => tr('Paper', '纸墨'),
-    slate: () => tr('Slate', '雾岩'),
-    sage: () => tr('Sage', '温纸'),
-    'high-contrast': () => tr('High Contrast', '高对比'),
+    stone: () => i18nT('domain.appearance.preset.stone'),
+    paper: () => i18nT('desktop.settingsGeneral.paper'),
+    slate: () => i18nT('desktop.settingsGeneral.slate'),
+    sage: () => i18nT('desktop.settingsGeneral.sage'),
+    'high-contrast': () => i18nT('domain.appearance.preset.highContrast'),
   };
 
   const accentLabels: Record<AccentPresetId, () => string> = {
-    theme: () => tr('Theme', '跟随主题'),
-    coral: () => tr('Coral', '珊瑚红'),
-    cobalt: () => tr('Cobalt', '钴蓝'),
-    forest: () => tr('Forest', '苔绿'),
-    amber: () => tr('Amber', '琥珀'),
-    violet: () => tr('Violet', '鸢尾紫'),
-    graphite: () => tr('Graphite', '墨灰'),
+    theme: () => i18nT('desktop.settingsGeneral.theme'),
+    coral: () => i18nT('desktop.settingsGeneral.coral'),
+    cobalt: () => i18nT('domain.appearance.accent.cobalt'),
+    forest: () => i18nT('desktop.settingsGeneral.forest'),
+    amber: () => i18nT('domain.appearance.accent.amber'),
+    violet: () => i18nT('desktop.settingsGeneral.violet'),
+    graphite: () => i18nT('desktop.settingsGeneral.graphite'),
   };
 
   const modeLabels: Record<AppearanceMode, () => string> = {
@@ -161,12 +161,12 @@ export function AppearanceSettings() {
       value,
       label:
         value === 'small'
-          ? tr('Small', '小')
+          ? i18nT('domain.appearance.font.small')
           : value === 'default'
-            ? tr('Default', '标准')
+            ? i18nT('domain.appearance.font.default')
             : value === 'large'
-              ? tr('Large', '大')
-              : tr('Extra large', '超大'),
+              ? i18nT('domain.appearance.font.large')
+              : i18nT('desktop.settingsGeneral.extraLarge'),
     }));
 
   const densityItems = () =>
@@ -174,22 +174,22 @@ export function AppearanceSettings() {
       value,
       label:
         value === 'compact'
-          ? tr('Compact', '紧凑')
+          ? i18nT('domain.appearance.density.compact')
           : value === 'comfortable'
-            ? tr('Standard', '标准')
-            : tr('Spacious', '舒展'),
+            ? i18nT('domain.appearance.density.standard')
+            : i18nT('desktop.settingsGeneral.spacious'),
     }));
 
   const chatWidthItems = () =>
     CHAT_WIDTH_PRESETS.map((value: ChatWidthPreset) => ({
       value,
-      label: value === 'standard' ? tr('Standard', '标准') : tr('Wide', '宽屏'),
+      label: value === 'standard' ? i18nT('domain.appearance.density.standard') : i18nT('desktop.settingsGeneral.wide'),
     }));
 
   const chatStyleItems = () =>
     CHAT_STYLE_PRESETS.map((value: ChatStylePreset) => ({
       value,
-      label: value === 'bubble' ? tr('Bubble', '气泡') : tr('Document', '文档流'),
+      label: value === 'bubble' ? i18nT('desktop.settingsGeneral.bubble') : i18nT('desktop.settingsGeneral.document'),
     }));
 
   const contrastItems = () =>
@@ -197,17 +197,17 @@ export function AppearanceSettings() {
       value,
       label:
         value === 'auto'
-          ? tr('System', '跟随系统')
+          ? i18nT('desktop.settingsGeneral.system')
           : value === 'standard'
-            ? tr('Standard', '标准')
-            : tr('Enhanced', '增强'),
+            ? i18nT('domain.appearance.density.standard')
+            : i18nT('desktop.settingsGeneral.enhanced'),
     }));
 
   const motionItems = () =>
     MOTION_MODES.map((value: MotionMode) => ({
       value,
       label:
-        value === 'auto' ? tr('System', '跟随系统') : value === 'reduce' ? tr('Reduce', '开启') : tr('Normal', '关闭'),
+        value === 'auto' ? i18nT('desktop.settingsGeneral.system') : value === 'reduce' ? i18nT('desktop.settingsGeneral.reduce') : i18nT('desktop.settingsGeneral.normal'),
     }));
 
   const defaultAccentSwatch = () => {
@@ -230,11 +230,11 @@ export function AppearanceSettings() {
           tone: 'info',
           text:
             strippedCount > 0
-              ? tr(
-                  `Imported "${result.name}" (${strippedCount} protected status tokens kept by host).`,
-                  `已导入「${result.name}」（已按语义豁免保留 ${strippedCount} 项状态色）。`,
-                )
-              : tr(`Imported "${result.name}".`, `已导入并应用「${result.name}」。`),
+              ? i18nT('desktop.settingsGeneral.importedProtectedStatusTokensKept', {
+                  name: result.name ?? '',
+                  strippedCount,
+                })
+              : i18nT('desktop.settingsGeneral.imported', { name: result.name ?? '' }),
         });
         return;
       }
@@ -249,7 +249,7 @@ export function AppearanceSettings() {
       }
       setNotice({
         tone: 'error',
-        text: result.error ?? tr('Theme file is not valid.', '主题文件格式或明暗极性校验未通过。'),
+        text: result.error ?? i18nT('desktop.settingsGeneral.themeFileIsNotValid'),
       });
     } finally {
       setBusyImport(false);
@@ -266,15 +266,12 @@ export function AppearanceSettings() {
       if (result.status === 'imported') {
         setNotice({
           tone: 'info',
-          text: tr(
-            `Auto-calibrated contrast and imported "${result.name}".`,
-            `已自动校准对比度并导入「${result.name}」。`,
-          ),
+          text: i18nT('desktop.settingsGeneral.autoCalibratedContrastAndImported', { name: result.name ?? '' }),
         });
       } else {
         setNotice({
           tone: 'error',
-          text: result.error ?? tr('Auto-calibration failed.', '对比度自动校准失败。'),
+          text: result.error ?? i18nT('desktop.settingsGeneral.autoCalibrationFailed'),
         });
       }
     } finally {
@@ -288,7 +285,7 @@ export function AppearanceSettings() {
     if (result.exported) {
       setNotice({
         tone: 'info',
-        text: tr('Exported current theme JSON.', '已导出当前主题 JSON 文件。'),
+        text: i18nT('desktop.settingsGeneral.exportedCurrentThemeJson'),
       });
     }
   }
@@ -299,7 +296,7 @@ export function AppearanceSettings() {
     if (ok) {
       setNotice({
         tone: 'info',
-        text: tr(`Removed "${themeLabel(item)}".`, `已移除自定义主题「${themeLabel(item)}」。`),
+        text: i18nT('desktop.settingsGeneral.removed', { themeLabelitem: themeLabel(item) }),
       });
     }
   }
@@ -310,13 +307,13 @@ export function AppearanceSettings() {
         <h2>{t('appearance')}</h2>
         <Show when={appearance.customized()}>
           <button type="button" class="text-link appearance-reset-btn" onClick={() => appearance.reset()}>
-            {tr('Restore defaults', '恢复默认外观')}
+            {i18nT('desktop.settingsGeneral.restoreDefaults')}
           </button>
         </Show>
       </header>
 
       {/* Live Preview Strip — zero-latency visual feedback inside Settings */}
-      <div class="appearance-preview" aria-label={tr('Live theme preview', '实时外观预览')}>
+      <div class="appearance-preview" aria-label={i18nT('desktop.settingsGeneral.liveThemePreview')}>
         <div class="preview-sidebar" aria-hidden="true">
           <div class="preview-brand">
             <span class="preview-brand-dot" />
@@ -326,10 +323,10 @@ export function AppearanceSettings() {
           <div class="preview-nav-item">{t('atlas')}</div>
         </div>
         <div class="preview-stage">
-          <div class="preview-msg-user">{tr('Summarize the theme tokens', '整理一下主题语义变量')}</div>
+          <div class="preview-msg-user">{i18nT('desktop.settingsGeneral.summarizeTheThemeTokens')}</div>
           <div class={['preview-msg-bot', { 'is-document': pref().chatStyle === 'document' }]}>
             <p class="preview-msg-copy">
-              {tr('Status colors stay independent from ', '状态语义色与强调色保持独立，代码使用 ')}
+              {i18nT('desktop.settingsGeneral.statusColorsStayIndependentFrom')}
               <code>--syntax-*</code>
             </p>
             <div class="preview-code-line">
@@ -338,19 +335,19 @@ export function AppearanceSettings() {
             </div>
           </div>
           <div class="preview-footer-row">
-            <span class="preview-cta">{tr('Primary action', '主操作')}</span>
+            <span class="preview-cta">{i18nT('desktop.settingsGeneral.primaryAction')}</span>
             <span class="status-chip passed">
               <span class="status-dot active" />
-              {tr('Connected', '已连接')}
+              {i18nT('domain.status.connected')}
             </span>
-            <span class="status-chip warn">{tr('Pending', '待确认')}</span>
+            <span class="status-chip warn">{i18nT('desktop.settingsGeneral.pending')}</span>
           </div>
         </div>
       </div>
 
       <Show when={appearance.error()}>
         <p class="inline-feedback" role="alert">
-          {tr('Failed to save appearance settings.', '保存外观设置失败，已恢复上次设置。')}
+          {i18nT('desktop.settingsGeneral.failedToSaveAppearanceSettings')}
         </p>
       </Show>
       <Show when={notice()}>
@@ -365,13 +362,13 @@ export function AppearanceSettings() {
         {/* Appearance mode */}
         <div class="setting-row appearance-mode-row">
           <div class="setting-label">
-            <span>{tr('Appearance mode', '外观模式')}</span>
+            <span>{i18nT('desktop.settingsGeneral.appearanceMode')}</span>
             <Show when={lockedScheme()}>
               {(only) => (
                 <small class="muted">
                   {only() === 'dark'
-                    ? tr('This theme provides dark appearance only.', '当前自定义主题仅提供深色方案。')
-                    : tr('This theme provides light appearance only.', '当前自定义主题仅提供浅色方案。')}
+                    ? i18nT('desktop.settingsGeneral.thisThemeProvidesDarkAppearance')
+                    : i18nT('desktop.settingsGeneral.thisThemeProvidesLightAppearance')}
                 </small>
               )}
             </Show>
@@ -379,7 +376,7 @@ export function AppearanceSettings() {
           <div
             class="mode-thumb-group"
             role="radiogroup"
-            aria-label={tr('Appearance mode', '外观模式')}
+            aria-label={i18nT('desktop.settingsGeneral.appearanceMode')}
             aria-disabled={lockedScheme() ? 'true' : undefined}
           >
             <For each={orderedModes}>
@@ -417,8 +414,8 @@ export function AppearanceSettings() {
 
         {/* Color theme presets + local custom themes */}
         <div class="setting-row appearance-preset-row">
-          <span>{tr('Color theme', '配色主题')}</span>
-          <div class="theme-preset-grid" role="radiogroup" aria-label={tr('Color theme', '配色主题')}>
+          <span>{i18nT('desktop.settingsGeneral.colorTheme')}</span>
+          <div class="theme-preset-grid" role="radiogroup" aria-label={i18nT('desktop.settingsGeneral.colorTheme')}>
             <For each={appearance.themes()}>
               {(item) => {
                 const selected = () => pref().themeId === item.id;
@@ -443,7 +440,7 @@ export function AppearanceSettings() {
                       <Show when={singleOnly()}>
                         {(only) => (
                           <span class="theme-variant-tag">
-                            {only() === 'dark' ? tr('Dark', '仅深') : tr('Light', '仅浅')}
+                            {only() === 'dark' ? i18nT('desktop.settingsGeneral.dark') : i18nT('desktop.settingsGeneral.light')}
                           </span>
                         )}
                       </Show>
@@ -452,8 +449,8 @@ export function AppearanceSettings() {
                       <button
                         type="button"
                         class="theme-delete-btn row-secondary"
-                        aria-label={tr(`Remove ${themeLabel(item)}`, `移除 ${themeLabel(item)}`)}
-                        title={tr('Remove theme', '移除主题')}
+                        aria-label={i18nT('desktop.settingsGeneral.remove', { themeLabelitem: themeLabel(item) })}
+                        title={i18nT('desktop.settingsGeneral.removeTheme')}
                         onClick={() => void handleDeleteCustom(item)}
                       >
                         <Icon name="close" />
@@ -468,8 +465,8 @@ export function AppearanceSettings() {
 
         {/* Accent color override */}
         <div class="setting-row appearance-accent-row">
-          <span>{tr('Accent color', '强调色')}</span>
-          <div class="accent-picker" role="radiogroup" aria-label={tr('Accent color', '强调色')}>
+          <span>{i18nT('desktop.settingsGeneral.accentColor')}</span>
+          <div class="accent-picker" role="radiogroup" aria-label={i18nT('desktop.settingsGeneral.accentColor')}>
             <For each={ACCENT_PRESET_IDS}>
               {(accentId) => {
                 const selected = () => pref().accent === accentId;
@@ -503,16 +500,16 @@ export function AppearanceSettings() {
 
         {/* App icon selector */}
         <div class="setting-row appearance-icon-row">
-          <span>{tr('App icon', '应用图标')}</span>
+          <span>{i18nT('desktop.settingsGeneral.appIcon')}</span>
           <AppIconPicker value={pref().appIcon} onChange={(appIcon) => appearance.update({ appIcon })} />
         </div>
 
-        <h3>{tr('Typography & layout', '排版与布局')}</h3>
+        <h3>{i18nT('desktop.settingsGeneral.typographyLayout')}</h3>
 
         <div class="setting-row">
-          <span>{tr('Font size', '界面字号')}</span>
+          <span>{i18nT('desktop.settingsGeneral.fontSize')}</span>
           <ChoiceGroup
-            label={tr('Font size', '界面字号')}
+            label={i18nT('desktop.settingsGeneral.fontSize')}
             items={fontSizeItems()}
             value={pref().fontSize}
             onChange={(fontSize) => appearance.update({ fontSize })}
@@ -520,9 +517,9 @@ export function AppearanceSettings() {
         </div>
 
         <div class="setting-row">
-          <span>{tr('Layout density', '布局密度')}</span>
+          <span>{i18nT('desktop.settingsGeneral.layoutDensity')}</span>
           <ChoiceGroup
-            label={tr('Layout density', '布局密度')}
+            label={i18nT('desktop.settingsGeneral.layoutDensity')}
             items={densityItems()}
             value={pref().density}
             onChange={(density) => appearance.update({ density })}
@@ -530,38 +527,38 @@ export function AppearanceSettings() {
         </div>
 
         <div class="setting-row">
-          <span>{tr('Interface font', '界面字体')}</span>
+          <span>{i18nT('desktop.settingsGeneral.interfaceFont')}</span>
           <select
             class="setting-select"
-            aria-label={tr('Interface font', '界面字体')}
+            aria-label={i18nT('desktop.settingsGeneral.interfaceFont')}
             value={pref().interfaceFont ?? ''}
             onChange={(e) => appearance.update({ interfaceFont: e.currentTarget.value || null })}
           >
-            <option value="">{tr('Geist (Default)', 'Geist（默认）')}</option>
+            <option value="">{i18nT('desktop.settingsGeneral.geistDefault')}</option>
             <For each={appearance.fonts().interfaceFonts}>{(font) => <option value={font}>{font}</option>}</For>
           </select>
         </div>
 
         <div class="setting-row appearance-code-font-row">
           <div class="setting-label">
-            <span>{tr('Code font', '代码字体')}</span>
+            <span>{i18nT('desktop.settingsGeneral.codeFont')}</span>
             <code class="code-font-sample">// 0O 1lI =&gt; !==</code>
           </div>
           <select
             class="setting-select"
-            aria-label={tr('Code font', '代码字体')}
+            aria-label={i18nT('desktop.settingsGeneral.codeFont')}
             value={pref().codeFont ?? ''}
             onChange={(e) => appearance.update({ codeFont: e.currentTarget.value || null })}
           >
-            <option value="">{tr('System monospace (Default)', '系统等宽（默认）')}</option>
+            <option value="">{i18nT('desktop.settingsGeneral.systemMonospaceDefault')}</option>
             <For each={appearance.fonts().codeFonts}>{(font) => <option value={font}>{font}</option>}</For>
           </select>
         </div>
 
         <div class="setting-row">
-          <span>{tr('Chat width', '对话栏宽')}</span>
+          <span>{i18nT('desktop.settingsGeneral.chatWidth')}</span>
           <ChoiceGroup
-            label={tr('Chat width', '对话栏宽')}
+            label={i18nT('desktop.settingsGeneral.chatWidth')}
             items={chatWidthItems()}
             value={pref().chatWidth}
             onChange={(chatWidth) => appearance.update({ chatWidth })}
@@ -569,21 +566,21 @@ export function AppearanceSettings() {
         </div>
 
         <div class="setting-row">
-          <span>{tr('Chat style', '对话形态')}</span>
+          <span>{i18nT('desktop.settingsGeneral.chatStyle')}</span>
           <ChoiceGroup
-            label={tr('Chat style', '对话形态')}
+            label={i18nT('desktop.settingsGeneral.chatStyle')}
             items={chatStyleItems()}
             value={pref().chatStyle}
             onChange={(chatStyle) => appearance.update({ chatStyle })}
           />
         </div>
 
-        <h3>{tr('Accessibility & window', '无障碍与窗口')}</h3>
+        <h3>{i18nT('desktop.settingsGeneral.accessibilityWindow')}</h3>
 
         <div class="setting-row">
-          <span>{tr('High contrast', '高对比度增强')}</span>
+          <span>{i18nT('desktop.settingsGeneral.highContrast')}</span>
           <ChoiceGroup
-            label={tr('High contrast', '高对比度增强')}
+            label={i18nT('desktop.settingsGeneral.highContrast')}
             items={contrastItems()}
             value={pref().contrast}
             onChange={(contrast) => appearance.update({ contrast })}
@@ -591,9 +588,9 @@ export function AppearanceSettings() {
         </div>
 
         <div class="setting-row">
-          <span>{tr('Reduce motion', '减少动态效果')}</span>
+          <span>{i18nT('desktop.settingsGeneral.reduceMotion')}</span>
           <ChoiceGroup
-            label={tr('Reduce motion', '减少动态效果')}
+            label={i18nT('desktop.settingsGeneral.reduceMotion')}
             items={motionItems()}
             value={pref().motion}
             onChange={(motion) => appearance.update({ motion })}
@@ -602,31 +599,31 @@ export function AppearanceSettings() {
 
         <Show when={appearance.supportsVibrancy()}>
           <div class="setting-row">
-            <span>{tr('Sidebar translucency', '侧栏微透材质')}</span>
+            <span>{i18nT('desktop.settingsGeneral.sidebarTranslucency')}</span>
             <button
               type="button"
               class="switch-control"
               role="switch"
-              aria-label={tr('Sidebar translucency', '侧栏微透材质')}
+              aria-label={i18nT('desktop.settingsGeneral.sidebarTranslucency')}
               aria-checked={pref().sidebarVibrancy ? 'true' : 'false'}
               onClick={() => appearance.update({ sidebarVibrancy: !pref().sidebarVibrancy })}
             />
           </div>
         </Show>
 
-        <h3>{tr('Custom themes', '自定义主题')}</h3>
+        <h3>{i18nT('desktop.settingsGeneral.customThemes')}</h3>
 
         <div class="setting-row appearance-custom-row">
-          <span>{tr('Theme JSON / VSCode theme', '主题 JSON / VSCode 主题')}</span>
+          <span>{i18nT('desktop.settingsGeneral.themeJsonVscodeTheme')}</span>
           <div class="actions">
             <Action icon="upload" disabled={busyImport()} onClick={() => void handleImport()}>
-              {tr('Import JSON / VSCode', '导入 JSON / VSCode')}
+              {i18nT('desktop.settingsGeneral.importJsonVscode')}
             </Action>
             <Action icon="copy" onClick={() => void handleExport()}>
-              {tr('Export current', '导出当前')}
+              {i18nT('desktop.settingsGeneral.exportCurrent')}
             </Action>
             <Action icon="folder" onClick={() => void appearance.openThemesDir()}>
-              {tr('Open folder', '打开目录')}
+              {i18nT('desktop.settingsGeneral.openFolder')}
             </Action>
           </div>
         </div>
@@ -635,13 +632,10 @@ export function AppearanceSettings() {
       {/* Contrast guardrail review modal when imported JSON fails WCAG AA */}
       <Show when={pendingReview()}>
         {(review) => (
-          <Modal title={tr('Contrast check needed', '主题对比度未达标')} onClose={() => setPendingReview(undefined)}>
+          <Modal title={i18nT('desktop.settingsGeneral.contrastCheckNeeded')} onClose={() => setPendingReview(undefined)}>
             <div class="contrast-review-modal">
               <p>
-                {tr(
-                  `"${review().name}" has contrast pairs below WCAG AA (4.5:1). TideHand can adjust lightness while preserving hues before importing.`,
-                  `「${review().name}」包含低于 WCAG AA（4.5:1）的色对。搭把手可在保持色相的前提下自动校准亮度并导入。`,
-                )}
+                {i18nT('desktop.settingsGeneral.hasContrastPairsBelowWcag', { name: review().name })}
               </p>
               <ul class="contrast-issue-list">
                 <For each={review().issues}>
@@ -657,16 +651,13 @@ export function AppearanceSettings() {
               </ul>
               <Show when={review().strippedProtectedKeys.length > 0}>
                 <p class="muted">
-                  {tr(
-                    `Protected status tokens ignored: ${review().strippedProtectedKeys.join(', ')}`,
-                    `已豁免忽略的状态语义色：${review().strippedProtectedKeys.join(', ')}`,
-                  )}
+                  {i18nT('desktop.settingsGeneral.protectedStatusTokensIgnored', { join: review().strippedProtectedKeys.join(', ') })}
                 </p>
               </Show>
               <footer class="dialog-footer-actions">
                 <Action onClick={() => setPendingReview(undefined)}>{t('cancel')}</Action>
                 <Action primary disabled={busyImport()} onClick={() => void handleConfirmAutoFix()}>
-                  {tr('Auto-adjust & import', '自动校准并导入')}
+                  {i18nT('desktop.settingsGeneral.autoAdjustImport')}
                 </Action>
               </footer>
             </div>

@@ -13,8 +13,15 @@ import type { Flow } from '../flows/live-types';
 import { ScheduleEditor } from './ScheduleEditor';
 import type { Schedule, ScheduleListResult } from './live-types';
 
-const WEEKDAY_HEADERS_EN = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-const WEEKDAY_HEADERS_ZH = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
+const WEEKDAY_HEADER_KEYS = [
+  'schedule.weekday.short.0',
+  'schedule.weekday.short.1',
+  'schedule.weekday.short.2',
+  'schedule.weekday.short.3',
+  'schedule.weekday.short.4',
+  'schedule.weekday.short.5',
+  'schedule.weekday.short.6',
+] as const;
 
 export function DesktopSchedules(props: {
   id?: string;
@@ -23,7 +30,7 @@ export function DesktopSchedules(props: {
   flows: Flow[];
   onNew: () => void;
 }) {
-  const { t, tr, language } = usePreferences();
+  const { t, language, i18nT } = usePreferences();
   const list = createHostQuery<ScheduleListResult>('schedules.list', () => ({}), true);
   const rules = () => {
     const listRules = list.data()?.rules;
@@ -60,7 +67,7 @@ export function DesktopSchedules(props: {
 
   const monthHeading = () => {
     const d = new Date(cursor().year, cursor().month, 1);
-    return new Intl.DateTimeFormat(language() === 'zh-CN' ? 'zh-CN' : 'en-US', {
+    return new Intl.DateTimeFormat(i18nT('desktop.operations.enUs'), {
       year: 'numeric',
       month: 'long',
     }).format(d);
@@ -79,17 +86,17 @@ export function DesktopSchedules(props: {
               actions={
                 <>
                   <ChoiceGroup
-                    label={tr('Schedule view', '视图切换')}
+                    label={i18nT('desktop.operations.scheduleView')}
                     value={viewMode()}
                     onChange={setViewMode}
                     items={[
-                      { value: 'list', label: tr('List', '列表') },
-                      { value: 'calendar', label: tr('Calendar', '日历') },
+                      { value: 'list', label: i18nT('desktop.operations.list') },
+                      { value: 'calendar', label: i18nT('desktop.operations.calendar') },
                     ]}
                   />
                   <Show when={rules().length > 0}>
                     <Action icon="calendar" onClick={exportIcs}>
-                      {tr('Export .ics', '导出日历')}
+                      {i18nT('desktop.operations.exportIcs')}
                     </Action>
                   </Show>
                   <Action primary icon="plus" onClick={props.onNew}>
@@ -113,16 +120,16 @@ export function DesktopSchedules(props: {
                     <div class="schedule-cal-bar">
                       <strong class="schedule-cal-month">{monthHeading()}</strong>
                       <div class="schedule-cal-nav">
-                        <Action onClick={() => stepMonth(-1)}>{tr('Prev', '上月')}</Action>
-                        <Action onClick={resetToday}>{tr('Today', '本月')}</Action>
-                        <Action onClick={() => stepMonth(1)}>{tr('Next', '下月')}</Action>
+                        <Action onClick={() => stepMonth(-1)}>{i18nT('desktop.operations.prev')}</Action>
+                        <Action onClick={resetToday}>{i18nT('desktop.operations.today')}</Action>
+                        <Action onClick={() => stepMonth(1)}>{i18nT('desktop.operations.next')}</Action>
                       </div>
                     </div>
                     <div class="schedule-cal-grid" role="grid" aria-label={monthHeading()}>
-                      <For each={language() === 'zh-CN' ? WEEKDAY_HEADERS_ZH : WEEKDAY_HEADERS_EN}>
-                        {(label) => (
+                      <For each={WEEKDAY_HEADER_KEYS}>
+                        {(key) => (
                           <div class="schedule-cal-weekday" role="columnheader">
-                            {label}
+                            {i18nT(key)}
                           </div>
                         )}
                       </For>
@@ -205,7 +212,7 @@ export function DesktopSchedules(props: {
 }
 
 function ScheduleDetail(props: { rule: Schedule; items: ScheduleListResult; bots: Bot[]; flows: Flow[] }) {
-  const { t, tr, language } = usePreferences();
+  const { t, language, i18nT } = usePreferences();
   const [editing, setEditing] = createSignal(false);
   const runs = createHostQuery<Run[]>('runs.list', () => ({}), true);
   const name = (kind: 'bot' | 'flow', id: string) =>
@@ -231,7 +238,7 @@ function ScheduleDetail(props: { rule: Schedule; items: ScheduleListResult; bots
             <CommandButton
               primary
               action="schedules.runNow"
-              label={tr('Run now', '立即试跑')}
+              label={i18nT('desktop.operations.runNow')}
               input={() => ({ ...input(), requestId: requestId() })}
               onSuccess={(result) => {
                 const runId = (result as { runId?: string; id?: string })?.runId ?? (result as { id?: string })?.id;
@@ -245,7 +252,7 @@ function ScheduleDetail(props: { rule: Schedule; items: ScheduleListResult; bots
       <KeyValues
         items={[
           [t('status'), t(props.rule.enabled ? 'enabled' : 'paused')],
-          [tr('Created for', '归属对象'), name(props.rule.owner.kind, props.rule.owner.id)],
+          [i18nT('desktop.operations.createdFor'), name(props.rule.owner.kind, props.rule.owner.id)],
           [t('mode'), t(props.rule.mode === 'bot' ? 'botMode' : 'flowMode')],
           [
             t('executor'),
@@ -314,7 +321,7 @@ function ScheduleDetail(props: { rule: Schedule; items: ScheduleListResult; bots
                 {(run) => (
                   <li class="live-row">
                     <a class="text-link" href={href(`runs/${run.id}`)}>
-                      {tr('Trial', '试跑')} · {timestamp(run.createdAt, language())}
+                      {i18nT('desktop.flows.trial')} · {timestamp(run.createdAt, language())}
                     </a>
                     <Status value={run.status} />
                   </li>
@@ -327,13 +334,13 @@ function ScheduleDetail(props: { rule: Schedule; items: ScheduleListResult; bots
         <div class="live-actions">
           <CommandButton
             action="schedules.setEnabled"
-            label={props.rule.enabled ? tr('Pause', '暂停') : tr('Resume', '恢复')}
+            label={props.rule.enabled ? i18nT('common.action.pause') : i18nT('desktop.operations.resume')}
             input={() => ({ ...input(), enabled: !props.rule.enabled })}
           />
           <CommandButton
             action="schedules.delete"
-            label={tr('Delete', '删除')}
-            confirm={tr('Delete this schedule?', '删除这条定时规则？')}
+            label={i18nT('common.action.delete')}
+            confirm={i18nT('desktop.operations.deleteThisSchedule')}
             input={input}
             onSuccess={() => go('schedules')}
           />

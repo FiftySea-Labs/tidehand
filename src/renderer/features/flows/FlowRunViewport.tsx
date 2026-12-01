@@ -58,7 +58,7 @@ export function FlowRunViewport(props: {
   onHandoff: (run: Run) => void;
   onNotice: (text: string) => void;
 }) {
-  const { t, tr, language } = usePreferences();
+  const { t, language, i18nT } = usePreferences();
   const action = createHostAction();
   const [copied, setCopied] = createSignal(false);
   const [showInputs, setShowInputs] = createSignal(false);
@@ -147,10 +147,10 @@ export function FlowRunViewport(props: {
         content: data.markdown,
       }).catch(() => ({ saved: false }));
       if (saved.saved) {
-        props.onNotice(tr(`Exported ${data.fileName}`, `已导出 ${data.fileName}`));
+        props.onNotice(i18nT('desktop.bots.exported', { fileName: data.fileName }));
       } else {
         await navigator.clipboard?.writeText(data.markdown).catch(() => {});
-        props.onNotice(tr('Copied Markdown report to clipboard', '已复制 Markdown 报告到剪贴板'));
+        props.onNotice(i18nT('desktop.flows.copiedMarkdownReportToClipboard'));
       }
     });
   }
@@ -160,7 +160,7 @@ export function FlowRunViewport(props: {
       () => invoke('artifacts.saveResult', { runId: props.run.id }),
       () => {
         artifacts.refresh();
-        props.onNotice(tr('Saved result file', '已保存结果文件'));
+        props.onNotice(i18nT('desktop.flows.savedResultFile'));
       },
     );
   }
@@ -177,7 +177,7 @@ export function FlowRunViewport(props: {
         .then(() => refreshHostViews())
         .catch(() => {});
     }
-    props.onNotice(tr(`Recorded action: ${summary}`, `已记录交互：${summary}`));
+    props.onNotice(i18nT('desktop.flows.recordedAction', { summary }));
   }
 
   return (
@@ -196,7 +196,7 @@ export function FlowRunViewport(props: {
           <div class="flow-result-header-actions">
             <Show when={inputJson()}>
               <button type="button" class="text-link" onClick={() => setShowInputs((v) => !v)}>
-                {showInputs() ? tr('Hide inputs', '收起输入') : tr('Inputs', '查看输入')}
+                {showInputs() ? i18nT('desktop.flows.hideInputs') : i18nT('desktop.flows.inputs')}
               </button>
             </Show>
             <a class="message-meta-link" href={href(`runs/${props.run.id}`)}>
@@ -213,10 +213,7 @@ export function FlowRunViewport(props: {
 
         <Show when={props.run.needsVerification}>
           <p class="inline-feedback" role="status">
-            {tr(
-              'External side effects could not be confirmed. Verify recorded receipts before running again.',
-              '无法确认外部动作是否完成，再次运行前请先核实已记录的回执。',
-            )}
+            {i18nT('desktop.flows.externalSideEffectsCouldNot')}
           </p>
         </Show>
 
@@ -242,10 +239,7 @@ export function FlowRunViewport(props: {
               <p class="flow-quiet-banner" role="status">
                 <Icon name="check" />
                 <span>
-                  {tr(
-                    'No substantive update recorded — completion alerts stayed quiet.',
-                    '本轮无实质更新，已静默跳过通知并保留审计记录。',
-                  )}
+                  {i18nT('desktop.flows.noSubstantiveUpdateRecordedCompletion')}
                   <Show when={typeof props.run.result?.noUpdateReason === 'string'}>
                     {' · '}
                     {props.run.result!.noUpdateReason as string}
@@ -258,10 +252,7 @@ export function FlowRunViewport(props: {
           <p class="flow-quiet-banner" role="status">
             <Icon name="check" />
             <span>
-              {tr(
-                'Pre-run guard skipped model execution (0 tokens used).',
-                '前置守卫命中：本次已零 Token 跳过模型调用并保留审计记录。',
-              )}
+              {i18nT('desktop.flows.preRunGuardSkippedModel')}
               <Show when={typeof props.run.result?.noUpdateReason === 'string'}>
                 {' · '}
                 {props.run.result!.noUpdateReason as string}
@@ -283,7 +274,7 @@ export function FlowRunViewport(props: {
                 <div class="flow-result-placeholder">
                   <Status value={props.run.status} />
                   <Show when={isActive()}>
-                    <span class="muted">{tr('Running with isolated context…', '正在独立上下文中执行…')}</span>
+                    <span class="muted">{i18nT('desktop.flows.runningWithIsolatedContext')}</span>
                   </Show>
                 </div>
               }
@@ -407,7 +398,7 @@ export function FlowRunViewport(props: {
               }
             >
               <button type="button" class="text-link" disabled={action.pending()} onClick={saveResultArtifact}>
-                {tr('+ Save result file', '+ 保存结果文件')}
+                {i18nT('desktop.flows.saveResultFile')}
               </button>
             </Show>
           </div>
@@ -427,7 +418,7 @@ export function FlowRunViewport(props: {
                 >
                   <Icon name="chat" />
                   <span class="attachment-chip-name">
-                    {tr(`Continued in ${link.targetName}`, `已转交至 ${link.targetName}`)}
+                    {i18nT('desktop.flows.continuedIn', { targetName: link.targetName })}
                   </span>
                   <Icon name="next" />
                 </a>
@@ -446,24 +437,24 @@ export function FlowRunViewport(props: {
                   disabled={!props.run.text && !props.run.result}
                   onClick={() => void copyResult()}
                 >
-                  {copied() ? tr('Copied', '已复制') : tr('Copy', '复制')}
+                  {copied() ? i18nT('common.action.copied') : i18nT('common.action.copy')}
                 </Action>
                 <Action icon="upload" disabled={action.pending()} onClick={exportMarkdown}>
-                  {tr('Export', '导出')}
+                  {i18nT('common.action.export')}
                 </Action>
                 <Show when={!props.flow.archived}>
                   <Action icon="refresh" onClick={() => props.onRerun(props.run)}>
-                    {tr('Run again', '微调重跑')}
+                    {i18nT('desktop.flows.runAgain')}
                   </Action>
                   <Action icon="chat" onClick={() => props.onHandoff(props.run)}>
-                    {tr('Continue in BOT', '转给助手继续聊')}
+                    {i18nT('desktop.flows.continueInBot')}
                   </Action>
                 </Show>
               </>
             }
           >
             <Action icon="close" disabled={props.run.status === 'cancelling' || action.pending()} onClick={cancelRun}>
-              {props.run.status === 'cancelling' ? tr('Stopping…', '正在停止…') : tr('Stop run', '停止运行')}
+              {props.run.status === 'cancelling' ? i18nT('desktop.flows.stopping') : i18nT('desktop.flows.stopRun')}
             </Action>
           </Show>
         </div>

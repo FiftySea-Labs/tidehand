@@ -28,7 +28,7 @@ const DEFAULT_API_KEY_MODELS = [
  * Google account via ACP browser OAuth, or connecting with a Gemini API key.
  */
 export function AntigravityConnect(props: { onClose: () => void }) {
-  const { t, tr } = usePreferences();
+  const { t, i18nT } = usePreferences();
   const local = createHostQuery<LocalAntigravityInfo>('models.localAntigravity');
   const action = createHostAction();
   const runtime = createRuntimePreparation('antigravity');
@@ -76,17 +76,14 @@ export function AntigravityConnect(props: { onClose: () => void }) {
         } else {
           setWaiting(undefined);
           setStatus(
-            tr(
-              'Sign-in has not finished. Retry to launch Google sign-in again.',
-              '登录尚未完成，请重试以再次打开 Google 登录页。',
-            ),
+            i18nT('desktop.settingsModels.signInHasNotFinished'),
           );
         }
       })
       .catch(() => {
         if (generation === attempt) {
           setWaiting(undefined);
-          setStatus(tr('Could not verify Antigravity sign-in. Try again.', '无法核验 Antigravity 登录态，请重试。'));
+          setStatus(i18nT('desktop.settingsModels.couldNotVerifyAntigravitySign'));
         }
       });
   }
@@ -138,13 +135,10 @@ export function AntigravityConnect(props: { onClose: () => void }) {
         <div class="provider-connect">
           <div class="guidance-note">
             <span class="status-chip">
-              {tr('Gemini API Key · Antigravity ACP', 'Gemini API Key · Antigravity ACP')}
+              {i18nT('desktop.settingsModels.geminiApiKeyAntigravityAcp')}
             </span>
             <p class="muted">
-              {tr(
-                'Your Gemini API key is stored in macOS Keychain and injected only into the isolated Antigravity process.',
-                '你的 Gemini API Key 仅保存在 macOS 钥匙串中，只在隔离的 Antigravity 子进程内按需注入。',
-              )}
+              {i18nT('desktop.settingsModels.yourGeminiApiKeyIs')}
             </p>
           </div>
           <LiveForm
@@ -178,7 +172,7 @@ export function AntigravityConnect(props: { onClose: () => void }) {
           </Show>
           <div class="actions">
             <Action onClick={() => setApiKeyMode(false)}>
-              {tr('Other Antigravity sign-in options', '返回其他 Antigravity 登录方式')}
+              {i18nT('desktop.settingsModels.otherAntigravitySignInOptions')}
             </Action>
           </div>
         </div>
@@ -188,20 +182,17 @@ export function AntigravityConnect(props: { onClose: () => void }) {
         <Show when={local.data()?.hasExistingPoolPeers}>
           <div class="pool-placement-bar">
             <div class="setting-label">
-              <span>{tr('Account placement', '账号归属方式')}</span>
+              <span>{i18nT('desktop.settingsModels.accountPlacement')}</span>
               <small class="muted">
-                {tr(
-                  'Choose whether this account joins your Antigravity account pool or stays standalone.',
-                  '选择该账号加入 Antigravity 账号池，或作为独立连接保留。',
-                )}
+                {i18nT('desktop.settingsModels.chooseWhetherThisAccountJoins')}
               </small>
             </div>
             <ChoiceGroup
-              label={tr('Account placement', '账号归属方式')}
+              label={i18nT('desktop.settingsModels.accountPlacement')}
               value={poolMode()}
               items={[
-                { value: 'pooled', label: tr('Join account pool', '加入账号池') },
-                { value: 'standalone', label: tr('Standalone connection', '作为独立连接') },
+                { value: 'pooled', label: i18nT('desktop.settingsModels.joinAccountPool') },
+                { value: 'standalone', label: i18nT('desktop.settingsModels.standaloneConnection') },
               ]}
               onChange={setPoolMode}
             />
@@ -220,23 +211,17 @@ export function AntigravityConnect(props: { onClose: () => void }) {
             </span>
             <span class="connect-option-copy">
               <strong>
-                {tr('Use existing Antigravity sign-in', '复用本机已有 Antigravity 登录')}
+                {i18nT('desktop.settingsModels.useExistingAntigravitySignIn')}
                 <Show when={localReady()}>
-                  <span class="status-chip picked">{tr('Detected', '已检测到')}</span>
+                  <span class="status-chip picked">{i18nT('desktop.settingsModels.detected')}</span>
                 </Show>
               </strong>
               <span class="muted">
                 {localReady()
                   ? local.data()?.label
-                    ? `${tr('Reuse', '复用')} · ${local.data()?.label}`
-                    : tr(
-                        'Reuse the Antigravity Google login already active on this Mac.',
-                        '自动复用这台 Mac 上已登录的 Antigravity 账号。',
-                      )
-                  : tr(
-                      'Auto-detect local Antigravity CLI login without entering paths.',
-                      '自动探测本机 Antigravity CLI 登录态，无需手填路径。',
-                    )}
+                    ? `${i18nT('desktop.settingsModels.reuse')} · ${local.data()?.label}`
+                    : i18nT('desktop.settingsModels.reuseTheAntigravityGoogleLogin')
+                  : i18nT('desktop.settingsModels.autoDetectLocalAntigravityCli')}
               </span>
             </span>
             <Icon name="next" />
@@ -254,14 +239,11 @@ export function AntigravityConnect(props: { onClose: () => void }) {
             <span class="connect-option-copy">
               <strong>
                 {waiting()
-                  ? tr('Restart Google sign-in', '重新登录 Google')
-                  : tr('Sign in with Google', '使用 Google 账号登录')}
+                  ? i18nT('desktop.settingsModels.restartGoogleSignIn')
+                  : i18nT('desktop.settingsModels.signInWithGoogle')}
               </strong>
               <span class="muted">
-                {tr(
-                  'Sign in with Google in an isolated Antigravity profile on this Mac (runtime prepared on demand).',
-                  '在本机隔离目录中通过浏览器登录 Google Antigravity 账号（运行时按需自动准备）。',
-                )}
+                {i18nT('desktop.settingsModels.signInWithGoogleIn')}
               </span>
             </span>
             <Icon name="next" />
@@ -272,12 +254,9 @@ export function AntigravityConnect(props: { onClose: () => void }) {
               <Icon name="key" />
             </span>
             <span class="connect-option-copy">
-              <strong>{tr('Use a Gemini API key', '使用 Gemini API Key')}</strong>
+              <strong>{i18nT('desktop.settingsModels.useAGeminiApiKey')}</strong>
               <span class="muted">
-                {tr(
-                  'Connect Antigravity ACP with your own Gemini API key.',
-                  '使用个人 Gemini API Key 接入 Antigravity 引擎。',
-                )}
+                {i18nT('desktop.settingsModels.connectAntigravityAcpWithYour')}
               </span>
             </span>
             <Icon name="next" />
@@ -287,12 +266,12 @@ export function AntigravityConnect(props: { onClose: () => void }) {
         <Show when={waiting()}>
           {(url) => (
             <div class="provider-login" role="status">
-              <p>{tr('Finish Google authorization in your browser.', '请在浏览器中完成 Google 账号授权登录。')}</p>
+              <p>{i18nT('desktop.settingsModels.finishGoogleAuthorizationInYour')}</p>
               <div class="actions">
                 <Action onClick={() => void action.execute(() => invoke('links.open', { url: url() }))}>
-                  {tr('Open sign-in page', '打开登录页')}
+                  {i18nT('desktop.settingsModels.openSignInPage')}
                 </Action>
-                <Action onClick={cancelLogin}>{tr('Cancel', '取消')}</Action>
+                <Action onClick={cancelLogin}>{i18nT('common.action.cancel')}</Action>
               </div>
             </div>
           )}

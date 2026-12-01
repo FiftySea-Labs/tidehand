@@ -55,7 +55,7 @@ export function SecondarySessionPane(props: {
   onSideQuestion: (quote?: string) => void;
   onNotice: (text: string) => void;
 }) {
-  const { t, tr } = usePreferences();
+  const { t, i18nT } = usePreferences();
   const [draft, setDraft] = createSignal('');
   const [stagedAttachments, setStagedAttachments] = createSignal<AttachmentMeta[]>([]);
   const [stagedAnnotations, setStagedAnnotations] = createSignal<Record<string, ImageAnnotationItem[]>>({});
@@ -233,8 +233,8 @@ export function SecondarySessionPane(props: {
         refreshHostViews();
         props.onNotice(
           res.delivery === 'steered'
-            ? tr('Steered active turn', '已原地插话至当前运行')
-            : tr('Queued first for next turn', '已置顶为下一轮优先发送'),
+            ? i18nT('desktop.bots.steeredActiveTurn2')
+            : i18nT('desktop.bots.queuedFirstForNextTurn'),
         );
       },
     );
@@ -262,7 +262,7 @@ export function SecondarySessionPane(props: {
   return (
     <section
       class={['bot-split-pane bot-split-secondary', { 'is-focused': props.focused }]}
-      aria-label={tr('Comparison conversation pane', '对照对话分屏')}
+      aria-label={i18nT('desktop.bots.comparisonConversationPane')}
       onPointerDown={props.onFocus}
       onFocusIn={props.onFocus}
     >
@@ -271,7 +271,7 @@ export function SecondarySessionPane(props: {
           <Icon name="split" />
           <select
             class="split-pane-select"
-            aria-label={tr('Select comparison conversation', '选择对照对话')}
+            aria-label={i18nT('desktop.bots.selectComparisonConversation')}
             value={props.sessionId}
             onChange={(e) => props.onSelectSession(e.currentTarget.value)}
           >
@@ -279,8 +279,8 @@ export function SecondarySessionPane(props: {
           </select>
         </div>
         <div class="split-pane-actions">
-          <IconButton icon="refresh" label={tr('Swap panes', '交换主副分屏')} onClick={props.onSwapWithPrimary} />
-          <IconButton icon="close" label={tr('Close split view', '关闭并排分屏')} onClick={props.onClose} />
+          <IconButton icon="refresh" label={i18nT('desktop.bots.swapPanes')} onClick={props.onSwapWithPrimary} />
+          <IconButton icon="close" label={i18nT('desktop.bots.closeSplitView')} onClick={props.onClose} />
         </div>
       </div>
 
@@ -329,7 +329,7 @@ export function SecondarySessionPane(props: {
                       (forked) => {
                         refreshHostViews();
                         props.onSelectSession(forked.id);
-                        props.onNotice(tr(`Forked into "${forked.title}"`, `已分叉至「${forked.title}」`));
+                        props.onNotice(i18nT('desktop.bots.forkedInto2', { title: forked.title }));
                       },
                     );
                   }}

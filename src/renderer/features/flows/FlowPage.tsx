@@ -33,7 +33,7 @@ import '../../shared/execution/execution.css';
 import './flows.css';
 
 export function DesktopFlowCatalog(props: { flows: Flow[]; onNew: () => void; initial?: 'active' | 'archived' }) {
-  const { t } = usePreferences();
+  const { t, i18nT } = usePreferences();
   const [view, setView] = createSignal<'active' | 'archived'>(props.initial ?? 'active');
   const visible = () => props.flows.filter((flow) => flow.archived === (view() === 'archived'));
   return (
@@ -81,7 +81,7 @@ export function DesktopFlowCatalog(props: { flows: Flow[]; onNew: () => void; in
 }
 
 export function FlowPage(props: { flow: Flow; panel: WorkspacePanel; runId?: string; reuseRunId?: string }) {
-  const { t, tr } = usePreferences();
+  const { t, i18nT } = usePreferences();
   const [surface, setSurface] = createSignal<'canvas' | 'runs'>(props.runId ? 'runs' : 'canvas');
   const [selectedStepId, setSelectedStepId] = createSignal<string | undefined>();
   const [starting, setStarting] = createSignal(false);
@@ -258,7 +258,7 @@ export function FlowPage(props: { flow: Flow; panel: WorkspacePanel; runId?: str
         }),
       () => {
         refreshHostViews();
-        showNotice(tr(`Started from step "${stepId}"`, `已从节点「${stepId}」启动`));
+        showNotice(i18nT('desktop.flows.startedFromStep', { stepId }));
       },
     );
   }
@@ -280,7 +280,7 @@ export function FlowPage(props: { flow: Flow; panel: WorkspacePanel; runId?: str
         }),
       () => {
         refreshHostViews();
-        showNotice(tr(`Running step "${stepId}" solo`, `正在单步试跑「${stepId}」`));
+        showNotice(i18nT('desktop.flows.runningStepSolo', { stepId }));
       },
     );
   }
@@ -296,7 +296,7 @@ export function FlowPage(props: { flow: Flow; panel: WorkspacePanel; runId?: str
         }),
       () => {
         refreshHostViews();
-        showNotice(props.flow.paused ? tr('Flow resumed', '已恢复流程调度') : tr('Flow paused', '已暂停流程调度'));
+        showNotice(props.flow.paused ? i18nT('desktop.flows.flowResumed') : i18nT('desktop.flows.flowPaused'));
       },
     );
   }
@@ -318,7 +318,7 @@ export function FlowPage(props: { flow: Flow; panel: WorkspacePanel; runId?: str
         } catch {
           // Clipboard fallback already succeeded.
         }
-        showNotice(tr('Exported .flow.json (secrets checked & stripped)', '已导出脱敏 .flow.json（已复制到剪贴板）'));
+        showNotice(i18nT('desktop.flows.exportedFlowJsonSecretsChecked'));
       },
     );
   }
@@ -328,7 +328,7 @@ export function FlowPage(props: { flow: Flow; panel: WorkspacePanel; runId?: str
     try {
       parsed = JSON.parse(importText()) as Data;
     } catch {
-      showNotice(tr('Invalid JSON format', 'JSON 格式无效'));
+      showNotice(i18nT('desktop.flows.invalidJsonFormat'));
       return;
     }
     void quickAction.execute(
@@ -338,7 +338,7 @@ export function FlowPage(props: { flow: Flow; panel: WorkspacePanel; runId?: str
         setImportText('');
         refreshHostViews();
         go(`flows/${res.flow.id}`);
-        showNotice(tr('Imported Flow (paused by default)', '已导入流程（默认暂停调度）'));
+        showNotice(i18nT('desktop.flows.importedFlowPausedByDefault'));
       },
     );
   }
@@ -362,8 +362,8 @@ export function FlowPage(props: { flow: Flow; panel: WorkspacePanel; runId?: str
                 type="button"
                 class="icon-button outlined"
                 popovertarget={moreMenuId}
-                aria-label={tr('More actions', '更多操作')}
-                title={tr('More actions', '更多操作')}
+                aria-label={i18nT('common.action.moreActions')}
+                title={i18nT('common.action.moreActions')}
               >
                 <Icon name="more" />
               </button>
@@ -388,7 +388,7 @@ export function FlowPage(props: { flow: Flow; panel: WorkspacePanel; runId?: str
                   }}
                 >
                   <Icon name="trash" />
-                  <span>{props.flow.archived ? tr('Restore flow', '恢复流程') : tr('Archive flow', '归档流程')}</span>
+                  <span>{props.flow.archived ? i18nT('desktop.flows.restoreFlow') : i18nT('desktop.flows.archiveFlow')}</span>
                 </button>
               </div>
             </div>
@@ -421,16 +421,16 @@ export function FlowPage(props: { flow: Flow; panel: WorkspacePanel; runId?: str
           <div class="flow-workspace-topbar">
             <div class="flow-workspace-topbar-left">
               <ChoiceGroup
-                label={tr('Flow View', '流程视图')}
+                label={i18nT('desktop.flows.flowView')}
                 items={[
-                  { value: 'canvas', label: tr('Canvas', '画布') },
+                  { value: 'canvas', label: i18nT('desktop.flows.canvas') },
                   { value: 'runs', label: t('runHistory') },
                 ]}
                 value={surface()}
                 onChange={setSurface}
               />
               <Show when={props.flow.paused}>
-                <span class="flow-paused-badge">{tr('Paused', '已暂停')}</span>
+                <span class="flow-paused-badge">{i18nT('common.state.paused')}</span>
               </Show>
             </div>
             <div class="flow-header-actions">
@@ -440,7 +440,7 @@ export function FlowPage(props: { flow: Flow; panel: WorkspacePanel; runId?: str
                   <>
                     <Show when={props.flow.inputFields.length === 0 && !props.flow.archived}>
                       <Action icon="sliders" onClick={() => setStarting(true)}>
-                        {tr('Options', '选项')}
+                        {i18nT('desktop.flows.options')}
                       </Action>
                     </Show>
                     <Action
@@ -460,7 +460,7 @@ export function FlowPage(props: { flow: Flow; panel: WorkspacePanel; runId?: str
                     disabled={running().status === 'cancelling' || quickAction.pending()}
                     onClick={() => cancelRun(running().id)}
                   >
-                    {running().status === 'cancelling' ? tr('Stopping…', '正在停止…') : tr('Stop', '停止')}
+                    {running().status === 'cancelling' ? i18nT('desktop.flows.stopping') : i18nT('common.action.stop')}
                   </Action>
                 )}
               </Show>
@@ -526,10 +526,10 @@ export function FlowPage(props: { flow: Flow; panel: WorkspacePanel; runId?: str
       </WorkspaceLayout>
 
       <Show when={importing()}>
-        <Modal title={tr('Import Flow (.flow.json)', '导入流程（.flow.json）')} onClose={() => setImporting(false)}>
+        <Modal title={i18nT('desktop.flows.importFlowFlowJson')} onClose={() => setImporting(false)}>
           <div class="live-stack">
             <Field
-              label={tr('Paste exported Flow JSON', '粘贴导出的流程 JSON')}
+              label={i18nT('desktop.flows.pasteExportedFlowJson')}
               multiline
               value={importText()}
               onInput={setImportText}
@@ -537,7 +537,7 @@ export function FlowPage(props: { flow: Flow; panel: WorkspacePanel; runId?: str
             <div class="dialog-footer-actions">
               <Action onClick={() => setImporting(false)}>{t('cancel')}</Action>
               <Action primary disabled={!importText().trim() || quickAction.pending()} onClick={submitImport}>
-                {tr('Import (Paused)', '导入（默认暂停）')}
+                {i18nT('desktop.flows.importPaused')}
               </Action>
             </div>
           </div>
@@ -592,21 +592,21 @@ export function FlowPage(props: { flow: Flow; panel: WorkspacePanel; runId?: str
       </Show>
       <Show when={archiveConfirm()}>
         <Modal
-          title={props.flow.archived ? tr('Restore flow', '恢复流程') : tr('Archive flow', '归档流程')}
+          title={props.flow.archived ? i18nT('desktop.flows.restoreFlow') : i18nT('desktop.flows.archiveFlow')}
           onClose={() => setArchiveConfirm(false)}
         >
           <div class="live-stack">
             <p>
               {props.flow.archived
-                ? tr('Restore this flow to active workspace navigation?', '将此流程恢复到使用中列表？')
-                : tr('Archive this flow and stop its future triggers?', '归档此流程并停止它后续的触发？')}
+                ? i18nT('desktop.flows.restoreThisFlowToActive')
+                : i18nT('desktop.flows.archiveThisFlowAndStop')}
             </p>
             <div class="dialog-footer-actions">
               <Action onClick={() => setArchiveConfirm(false)}>{t('cancel')}</Action>
               <CommandButton
                 primary
                 action={props.flow.archived ? 'flows.restore' : 'flows.archive'}
-                label={props.flow.archived ? tr('Restore flow', '恢复流程') : tr('Archive flow', '归档流程')}
+                label={props.flow.archived ? i18nT('desktop.flows.restoreFlow') : i18nT('desktop.flows.archiveFlow')}
                 input={() => ({ id: props.flow.id, expectedVersion: props.flow.version })}
                 onSuccess={() => {
                   setArchiveConfirm(false);

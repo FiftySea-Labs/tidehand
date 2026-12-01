@@ -79,7 +79,7 @@ function readStoredSidebarWidth(): number | null {
 }
 
 export function App() {
-  const { t, tr, language } = usePreferences();
+  const { t, language, i18nT } = usePreferences();
   const [sidebarWidth, setSidebarWidth] = createSignal<number | null>(readStoredSidebarWidth());
   const [resizingSidebar, setResizingSidebar] = createSignal(false);
 
@@ -363,7 +363,7 @@ export function App() {
           {
             id: 'grp-preview-work',
             version: 1,
-            name: tr('Workspace', '核心工作组'),
+            name: i18nT('desktop.nav.workspace'),
             order: 0,
             createdAt: 1,
             updatedAt: 1,
@@ -377,7 +377,7 @@ export function App() {
           {
             id: 'gchat-preview-1',
             version: 1,
-            name: tr('Product Review', '方案评审群'),
+            name: i18nT('desktop.nav.productReview'),
             groupId: 'grp-preview-work',
             memberBotIds: ['harbor', 'atlas', 'quill'],
             leadBotId: 'harbor',
@@ -635,11 +635,11 @@ export function App() {
           class="sidebar-resizer"
           role="separator"
           aria-orientation="vertical"
-          aria-label={tr('Resize sidebar (double-click to reset)', '拖动调整侧栏宽度（双击恢复默认）')}
+          aria-label={i18nT('desktop.nav.resizeSidebarDoubleClickTo')}
           aria-valuemin={SIDEBAR_MIN_WIDTH}
           aria-valuemax={SIDEBAR_MAX_WIDTH}
           aria-valuenow={sidebarWidth() ?? SIDEBAR_DEFAULT_WIDTH}
-          title={tr('Drag to resize sidebar (double-click to reset)', '拖动调整侧栏宽度（双击恢复默认）')}
+          title={i18nT('desktop.nav.dragToResizeSidebarDouble')}
           tabindex={0}
           onPointerDown={startSidebarResize}
           onDblClick={() => persistSidebarWidth(null)}
@@ -649,10 +649,7 @@ export function App() {
           <Show when={showCrashBanner()}>
             <div class="crash-recovery-banner" role="status">
               <span>
-                {tr(
-                  'TideHand exited unexpectedly in the previous session.',
-                  '搭把手上一次运行意外中断，可导出脱敏诊断包辅助排查。',
-                )}
+                {i18nT('desktop.nav.tidehandExitedUnexpectedlyInThe')}
               </span>
               <div class="crash-recovery-actions">
                 <Action
@@ -661,7 +658,7 @@ export function App() {
                     go('settings/diagnostics');
                   }}
                 >
-                  {tr('Diagnostics', '查看诊断')}
+                  {i18nT('desktop.nav.diagnostics')}
                 </Action>
                 <button
                   type="button"
@@ -741,7 +738,7 @@ export function App() {
                               icon="monitor"
                               onClick={() => setConnectModal({ open: true, defaultStartup: true })}
                             >
-                              {tr('Connect to an existing TideHand computer', '连接到已有搭把手电脑')}
+                              {i18nT('desktop.nav.connectToAnExistingTidehand')}
                             </Action>
                           </div>
                         </Empty>
@@ -789,11 +786,11 @@ export function App() {
           <Icon name="sidebarLeft" />
         </button>
         <Show when={showWindowControls()}>
-          <div class="desktop-window-controls" role="group" aria-label={tr('Window controls', '窗口控制')}>
+          <div class="desktop-window-controls" role="group" aria-label={i18nT('desktop.nav.windowControls')}>
             <button
               type="button"
               class="desktop-win-btn"
-              aria-label={tr('Minimize', '最小化')}
+              aria-label={i18nT('desktop.nav.minimize')}
               onClick={() => void invoke('window.control', { op: 'minimize' })}
             >
               <span aria-hidden="true">&#x2212;</span>
@@ -801,7 +798,7 @@ export function App() {
             <button
               type="button"
               class="desktop-win-btn"
-              aria-label={tr('Maximize', '最大化')}
+              aria-label={i18nT('desktop.nav.maximize')}
               onClick={() => void invoke('window.control', { op: 'toggleMaximize' })}
             >
               <span aria-hidden="true">&#x25A1;</span>
@@ -809,7 +806,7 @@ export function App() {
             <button
               type="button"
               class="desktop-win-btn is-close"
-              aria-label={tr('Close', '关闭')}
+              aria-label={i18nT('common.action.close')}
               onClick={() => void invoke('window.control', { op: 'close' })}
             >
               <Icon name="close" />
@@ -838,7 +835,7 @@ export function App() {
         </Show>
         <Show when={renamingGroup()}>
           {(grp) => (
-            <Modal title={tr('Rename group', '重命名分组')} onClose={() => setRenamingGroup(undefined)}>
+            <Modal title={i18nT('desktop.nav.renameGroup')} onClose={() => setRenamingGroup(undefined)}>
               <GroupManageForm
                 existing={grp()}
                 onCancel={() => setRenamingGroup(undefined)}

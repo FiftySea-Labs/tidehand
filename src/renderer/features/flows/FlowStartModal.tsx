@@ -21,7 +21,7 @@ export function FlowStartModal(props: {
   onClose: () => void;
   onStart: (runId: string) => void;
 }) {
-  const { t, tr } = usePreferences();
+  const { t, i18nT } = usePreferences();
   const [values, setValues] = createSignal<Record<string, string>>(
     Object.fromEntries(Object.entries(props.previousInput ?? {}).map(([key, value]) => [key, encodeInput(value)])),
   );
@@ -41,7 +41,7 @@ export function FlowStartModal(props: {
   });
 
   return (
-    <Modal title={props.previousRunId ? tr('Run again', '再次运行') : t('run')} onClose={props.onClose}>
+    <Modal title={props.previousRunId ? i18nT('desktop.flows.runAgain2') : t('run')} onClose={props.onClose}>
       <LiveForm
         label={t('run')}
         onSubmit={() => {
@@ -68,21 +68,18 @@ export function FlowStartModal(props: {
         <Show when={props.fromStepId || props.onlyStepId}>
           <p class="muted">
             {props.onlyStepId
-              ? tr(`Solo test step: ${props.onlyStepId}`, `单步试跑节点：${props.onlyStepId}`)
-              : tr(`Start from step: ${props.fromStepId}`, `从节点开始运行：${props.fromStepId}`)}
+              ? i18nT('desktop.flows.soloTestStep', { onlyStepId: props.onlyStepId })
+              : i18nT('desktop.flows.startFromStep', { fromStepId: props.fromStepId ?? '' })}
           </p>
         </Show>
         <Show when={props.previousInput}>
           <p class="muted">
-            {tr(
-              'Review or tweak the previous inputs before starting a new isolated run.',
-              '核对或微调上次输入后，将发起一次全新独立运行。',
-            )}
+            {i18nT('desktop.flows.reviewOrTweakThePrevious')}
           </p>
         </Show>
         <Show when={(props.flow.inputPresets?.length ?? 0) > 0}>
           <div class="flow-preset-bar">
-            <span class="muted">{tr('Presets', '快捷预设')}</span>
+            <span class="muted">{i18nT('desktop.flows.presets')}</span>
             <div class="flow-preset-chips">
               <For each={props.flow.inputPresets}>
                 {(preset) => (
@@ -113,8 +110,8 @@ export function FlowStartModal(props: {
         <div class="flow-start-override">
           <button type="button" class="text-link" onClick={() => setShowOverride((v) => !v)}>
             {showOverride()
-              ? tr('Hide model override', '收起本次模型覆盖')
-              : tr('Override model for this run', '仅本次覆盖模型')}
+              ? i18nT('desktop.flows.hideModelOverride')
+              : i18nT('desktop.flows.overrideModelForThisRun')}
           </button>
           <Show when={showOverride()}>
             <ModelPicker

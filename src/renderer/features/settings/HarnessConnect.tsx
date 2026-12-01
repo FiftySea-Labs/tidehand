@@ -16,7 +16,7 @@ type OpenCodeSetupView = 'picker' | 'api-key' | 'advanced';
  * setup for Zen/Go, and advanced compatible/direct profile configuration.
  */
 export function OpenCodeConnect(props: { onClose: () => void }) {
-  const { t, tr } = usePreferences();
+  const { t, i18nT } = usePreferences();
   const local = createHostQuery<LocalOpenCodeInfo>('models.localOpenCode');
   const action = createHostAction();
   const runtime = createRuntimePreparation('opencode');
@@ -61,22 +61,16 @@ export function OpenCodeConnect(props: { onClose: () => void }) {
               </span>
               <span class="connect-option-copy">
                 <strong>
-                  {tr('Use free models (no account needed)', '免账号使用免费模型')}
-                  <span class="status-chip picked">{tr('Free', '免费')}</span>
+                  {i18nT('desktop.settingsModels.useFreeModelsNoAccount')}
+                  <span class="status-chip picked">{i18nT('desktop.settingsModels.free')}</span>
                   <Show when={localReady()}>
-                    <span class="status-chip passed">{tr('CLI detected', '已检测到 CLI')}</span>
+                    <span class="status-chip passed">{i18nT('desktop.settingsModels.cliDetected')}</span>
                   </Show>
                 </strong>
                 <span class="muted">
                   {localReady()
-                    ? tr(
-                        'Start immediately using your local OpenCode CLI and Zen free models.',
-                        '直接使用本机已安装的 OpenCode CLI 接入 Zen 免费模型，无需登录。',
-                      )
-                    : tr(
-                        'Downloads the official signed OpenCode CLI on demand (~106 MB) and connects Zen free models with no sign-in.',
-                        '按需下载官方签名的 OpenCode CLI（约 106 MB），免登录直接启用 Zen 免费模型。',
-                      )}
+                    ? i18nT('desktop.settingsModels.startImmediatelyUsingYourLocal')
+                    : i18nT('desktop.settingsModels.downloadsTheOfficialSignedOpencode')}
                 </span>
               </span>
               <Icon name="next" />
@@ -92,12 +86,9 @@ export function OpenCodeConnect(props: { onClose: () => void }) {
                 <Icon name="key" />
               </span>
               <span class="connect-option-copy">
-                <strong>{tr('Use an OpenCode API key', '使用 OpenCode API Key')}</strong>
+                <strong>{i18nT('desktop.settingsModels.useAnOpencodeApiKey')}</strong>
                 <span class="muted">
-                  {tr(
-                    'Unlock OpenCode Go subscriptions and zero-retention paid Zen models.',
-                    '填入个人 OpenCode API Key，解锁 OpenCode Go 订阅与零留存付费 Zen 模型。',
-                  )}
+                  {i18nT('desktop.settingsModels.unlockOpencodeGoSubscriptionsAnd')}
                 </span>
               </span>
               <Icon name="next" />
@@ -113,12 +104,9 @@ export function OpenCodeConnect(props: { onClose: () => void }) {
                 <Icon name="terminal" />
               </span>
               <span class="connect-option-copy">
-                <strong>{tr('Custom endpoint or provider profile', '自定义兼容端点或内置供应商')}</strong>
+                <strong>{i18nT('desktop.settingsModels.customEndpointOrProviderProfile')}</strong>
                 <span class="muted">
-                  {tr(
-                    'Route OpenCode ACP through a TideHand-managed compatible endpoint or OpenAI/Anthropic key.',
-                    '通过 TideHand 托管兼容端点或自有 OpenAI / Anthropic 密钥运行 OpenCode ACP。',
-                  )}
+                  {i18nT('desktop.settingsModels.routeOpencodeAcpThroughA')}
                 </span>
               </span>
               <Icon name="next" />
@@ -126,12 +114,9 @@ export function OpenCodeConnect(props: { onClose: () => void }) {
           </div>
 
           <div class="guidance-note">
-            <span class="status-chip warn">{tr('Free tier notice', '免费模型隐私与限流提示')}</span>
+            <span class="status-chip warn">{i18nT('desktop.settingsModels.freeTierNotice')}</span>
             <p class="muted">
-              {tr(
-                'Free models are served by OpenCode Zen with dynamic rate limits. Prompts sent to free models may be retained by upstream providers to improve models—avoid sending sensitive or confidential data.',
-                '免费模型由 OpenCode Zen 提供并有动态速率限制；请求内容可能被上游留存用于模型改进，请勿发送敏感或机密信息。',
-              )}
+              {i18nT('desktop.settingsModels.freeModelsAreServedBy')}
             </p>
           </div>
 
@@ -145,12 +130,9 @@ export function OpenCodeConnect(props: { onClose: () => void }) {
       <Match when={view() === 'api-key'}>
         <div class="provider-connect">
           <div class="guidance-note">
-            <span class="status-chip">{tr('OpenCode Zen / Go · Keychain', 'OpenCode Zen / Go · 钥匙串加密')}</span>
+            <span class="status-chip">{i18nT('desktop.settingsModels.opencodeZenGoKeychain')}</span>
             <p class="muted">
-              {tr(
-                'Your OpenCode API key is stored in macOS Keychain and injected only into the isolated OpenCode process.',
-                '你的 OpenCode API Key 仅存储在 macOS 钥匙串中，仅在隔离的 OpenCode 子进程内按需注入。',
-              )}
+              {i18nT('desktop.settingsModels.yourOpencodeApiKeyIs')}
             </p>
           </div>
           <LiveForm
@@ -186,7 +168,7 @@ export function OpenCodeConnect(props: { onClose: () => void }) {
           </Show>
           <div class="actions">
             <Action onClick={() => setView('picker')}>
-              {tr('Other OpenCode options', '返回其他 OpenCode 接入方式')}
+              {i18nT('desktop.settingsModels.otherOpencodeOptions')}
             </Action>
           </div>
         </div>
@@ -212,25 +194,22 @@ export function OpenCodeConnect(props: { onClose: () => void }) {
             <div class="guidance-note">
               <span class={`status-chip ${localReady() ? 'passed' : 'muted'}`}>
                 {localReady()
-                  ? tr('OpenCode CLI detected', '已检测到本机 OpenCode CLI')
-                  : tr('OpenCode CLI prepared on demand', '按需自动准备 OpenCode CLI')}
+                  ? i18nT('desktop.settingsModels.opencodeCliDetected')
+                  : i18nT('desktop.settingsModels.opencodeCliPreparedOnDemand')}
               </span>
               <p class="muted">
-                {tr(
-                  'TideHand isolates OpenCode workspaces, disables project plugins/skills, and bridges only authorized tools.',
-                  '搭把手会隔离 OpenCode 工作区、禁用项目插件与规则，并仅桥接当前运行获准的工具。',
-                )}
+                {i18nT('desktop.settingsModels.tidehandIsolatesOpencodeWorkspacesDisables')}
               </p>
             </div>
             <Field label={t('name')} required value={name()} onInput={setName} />
             <SelectField
-              label={tr('Connection mode', '接入模式')}
+              label={i18nT('desktop.settingsModels.connectionMode')}
               value={mode()}
               items={[
-                { value: 'compatible', label: tr('TideHand-managed compatible endpoint', 'TideHand 托管兼容端点') },
+                { value: 'compatible', label: i18nT('desktop.settingsModels.tidehandManagedCompatibleEndpoint') },
                 {
                   value: 'direct',
-                  label: tr('OpenCode built-in provider (provider/model)', 'OpenCode 内置供应商（provider/model）'),
+                  label: i18nT('desktop.settingsModels.opencodeBuiltInProviderProvider'),
                 },
               ]}
               onChange={(value) => {
@@ -268,7 +247,7 @@ export function OpenCodeConnect(props: { onClose: () => void }) {
           </Show>
           <div class="actions">
             <Action onClick={() => setView('picker')}>
-              {tr('Other OpenCode options', '返回其他 OpenCode 接入方式')}
+              {i18nT('desktop.settingsModels.otherOpencodeOptions')}
             </Action>
           </div>
         </div>
@@ -282,7 +261,7 @@ export function OpenCodeConnect(props: { onClose: () => void }) {
  * Declares local manifest metadata and explicit capability boundaries (fail-closed).
  */
 export function AcpPluginConnect(props: { onClose: () => void }) {
-  const { t, tr } = usePreferences();
+  const { t, i18nT } = usePreferences();
   const [name, setName] = createSignal('');
   const [pluginId, setPluginId] = createSignal('');
   const [engineId, setEngineId] = createSignal('');
@@ -319,31 +298,28 @@ export function AcpPluginConnect(props: { onClose: () => void }) {
       onSuccess={props.onClose}
     >
       <div class="guidance-note">
-        <span class="status-chip">{tr('Standalone local ACP only', '仅单机本地 ACP 引擎')}</span>
+        <span class="status-chip">{i18nT('desktop.settingsModels.standaloneLocalAcpOnly')}</span>
         <p class="muted">
-          {tr(
-            'Undeclared capabilities fail closed and never silently fall back to Claude Code or Pi.',
-            '未声明的能力会显式 fail-closed 拒绝，绝不静默回落到其他引擎。',
-          )}
+          {i18nT('desktop.settingsModels.undeclaredCapabilitiesFailClosedAnd')}
         </p>
       </div>
       <Field
         label={t('name')}
         required
         value={name()}
-        placeholder={tr('e.g. Local ACP Harness', '例如：本机 ACP 引擎')}
+        placeholder={i18nT('desktop.settingsModels.eGLocalAcpHarness')}
         onInput={setName}
       />
       <div class="provider-headers">
         <Field
-          label={tr('Plugin ID', '插件 ID')}
+          label={i18nT('desktop.settingsModels.pluginId')}
           required
           value={pluginId()}
           placeholder="my-plugin"
           onInput={setPluginId}
         />
         <Field
-          label={tr('Engine ID', '引擎 ID')}
+          label={i18nT('desktop.settingsModels.engineId')}
           required
           value={engineId()}
           placeholder="default"
@@ -351,37 +327,37 @@ export function AcpPluginConnect(props: { onClose: () => void }) {
         />
       </div>
       <Field
-        label={tr('Local executable path', '本机插件入口路径')}
+        label={i18nT('desktop.settingsModels.localExecutablePath')}
         required
         value={command()}
         placeholder="/usr/local/bin/my-acp-agent"
         onInput={setCommand}
       />
       <Field
-        label={tr('Arguments (optional)', '启动参数（可选）')}
+        label={i18nT('desktop.settingsModels.argumentsOptional')}
         value={argsText()}
         placeholder="--acp"
         onInput={setArgsText}
       />
       <Field
-        label={tr('Initial model IDs (comma-separated, optional)', '初始模型 ID（逗号分隔，可选）')}
+        label={i18nT('desktop.settingsModels.initialModelIdsCommaSeparated')}
         value={modelsText()}
         placeholder="agent-default"
         onInput={setModelsText}
       />
       <div class="acp-cap-checks">
         <CheckField
-          label={tr('Declares controlled tools (MCP)', '声明支持受控工具调用（MCP）')}
+          label={i18nT('desktop.settingsModels.declaresControlledToolsMcp')}
           checked={capTools()}
           onChange={setCapTools}
         />
         <CheckField
-          label={tr('Declares per-turn permission gate', '声明支持每轮权限闸')}
+          label={i18nT('desktop.settingsModels.declaresPerTurnPermissionGate')}
           checked={capGate()}
           onChange={setCapGate}
         />
         <CheckField
-          label={tr('Declares reasoning efforts', '声明支持推理强度')}
+          label={i18nT('desktop.settingsModels.declaresReasoningEfforts')}
           checked={capEfforts()}
           onChange={setCapEfforts}
         />

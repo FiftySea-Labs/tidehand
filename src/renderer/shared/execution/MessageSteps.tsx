@@ -1,3 +1,4 @@
+import type { DesktopTranslate } from '@tidehand/i18n/desktop';
 import { createSignal, For, Show } from 'solid-js';
 import type { FlowStepKindShared } from '../../../shared/flow-graph';
 import type { Run, RunStep } from '../../../shared/host';
@@ -45,49 +46,49 @@ function declaredStepIcon(status?: string): 'check' | 'close' | 'clock' | 'check
 function formatStepError(
   error: string | undefined,
   errorDetail: string | undefined,
-  tr: (en: string, zh: string) => string,
+  i18nT: DesktopTranslate,
 ): string {
   if (!error) return '';
   let label = error;
   switch (error) {
     case 'INVALID_FIELD':
-      label = tr('Invalid parameter', '参数无效');
+      label = i18nT('desktop.execution.invalidParameter');
       break;
     case 'FLOW_INPUT_REQUIRED':
-      label = tr('Missing required input', '缺少必填输入');
+      label = i18nT('desktop.execution.missingRequiredInput');
       break;
     case 'INVALID_FLOW_INPUT':
-      label = tr('Invalid Flow input', '流程输入无效');
+      label = i18nT('desktop.execution.invalidFlowInput');
       break;
     case 'MCP_INVALID_TOOL_INPUT':
-      label = tr('Invalid tool arguments', '工具参数不匹配');
+      label = i18nT('domain.status.MCP_INVALID_TOOL_INPUT');
       break;
     case 'TOOL_APPROVAL_DENIED':
-      label = tr('Approval declined', '未获得用户批准');
+      label = i18nT('desktop.execution.approvalDeclined');
       break;
     case 'TOOL_PERMISSION_REQUIRED':
-      label = tr('Permission required', '缺少工具权限');
+      label = i18nT('desktop.execution.permissionRequired');
       break;
     case 'RESOURCE_OUT_OF_SCOPE':
-      label = tr('Path outside allowed scope', '路径超出授权范围');
+      label = i18nT('desktop.execution.pathOutsideAllowedScope');
       break;
     case 'SENSITIVE_PATH_BLOCKED':
-      label = tr('Protected path blocked', '敏感路径已拦截');
+      label = i18nT('desktop.execution.protectedPathBlocked');
       break;
     case 'WORKSPACE_NOT_BOUND':
-      label = tr('Workspace not bound', '未绑定工作区');
+      label = i18nT('desktop.execution.workspaceNotBound');
       break;
     case 'EDIT_TARGET_NOT_FOUND':
-      label = tr('Target text not found', '未找到待替换文本');
+      label = i18nT('desktop.execution.targetTextNotFound');
       break;
     case 'INVALID_DIRECTORY':
-      label = tr('Invalid directory', '目录无效');
+      label = i18nT('desktop.execution.invalidDirectory');
       break;
     case 'OBJECT_CALL_CYCLE':
-      label = tr('Call cycle blocked', '已拦截循环调用');
+      label = i18nT('desktop.execution.callCycleBlocked');
       break;
     case 'OBJECT_CALL_DEPTH':
-      label = tr('Max call depth exceeded', '超出最大调用深度');
+      label = i18nT('desktop.execution.maxCallDepthExceeded');
       break;
     default:
       break;
@@ -106,7 +107,7 @@ export function MessageSteps(props: {
   stepResults?: Record<string, StepOutcomeRecord>;
   defaultOpen?: boolean;
 }) {
-  const { t, tr } = usePreferences();
+  const { t, tr, i18nT } = usePreferences();
   const [open, setOpen] = createSignal(props.defaultOpen ?? false);
 
   const reasoning = () => props.run?.reasoning?.trim() ?? '';
@@ -120,8 +121,10 @@ export function MessageSteps(props: {
     if (reasoning()) {
       parts.push(
         props.active
-          ? tr('Thinking…', '正在思考…')
-          : tr(duration() ? `Thought for ${duration()}` : 'Thought', duration() ? `已思考 ${duration()}` : '思考过程'),
+          ? i18nT('desktop.execution.thinking')
+          : duration()
+            ? i18nT('desktop.execution.thoughtFor', { duration: duration() })
+            : i18nT('desktop.execution.thought'),
       );
     }
     if (steps().length > 0) {
@@ -129,12 +132,10 @@ export function MessageSteps(props: {
       if (props.active && running) {
         parts.push(running.label);
       } else {
-        parts.push(tr(`${steps().length} step${steps().length > 1 ? 's' : ''}`, `${steps().length} 个执行步骤`));
+        parts.push(i18nT('desktop.execution.stepsCount', { count: steps().length }));
       }
     } else if (declared().length > 0) {
-      parts.push(
-        tr(`${declared().length} planned step${declared().length > 1 ? 's' : ''}`, `${declared().length} 个计划步骤`),
-      );
+      parts.push(i18nT('desktop.execution.plannedStepsCount', { count: declared().length }));
     }
     if (!reasoning() && !props.active && duration()) {
       parts.push(duration());
@@ -177,7 +178,7 @@ export function MessageSteps(props: {
                           <strong>
                             {index() + 1}. {item.instruction}
                             <Show when={!item.required}>
-                              <span class="muted"> · {tr('Optional', '可选')}</span>
+                              <span class="muted"> · {i18nT('common.state.optional')}</span>
                             </Show>
                           </strong>
                           <Show when={outcome()?.error}>
@@ -212,7 +213,7 @@ export function MessageSteps(props: {
                           <small class="muted">{step.summary}</small>
                         </Show>
                         <Show when={step.error}>
-                          <small class="step-error">{formatStepError(step.error, step.errorDetail, tr)}</small>
+                          <small class="step-error">{formatStepError(step.error, step.errorDetail, i18nT)}</small>
                         </Show>
                       </span>
                     </li>

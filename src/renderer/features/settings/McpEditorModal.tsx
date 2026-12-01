@@ -48,7 +48,7 @@ function parseArgLines(raw: string): string[] {
  * servers and local stdio commands with automatic runtime resolution.
  */
 export function McpEditorModal(props: { server?: McpServer; onClose: () => void }) {
-  const { t, tr } = usePreferences();
+  const { t, i18nT } = usePreferences();
   const [transport, setTransport] = createSignal<McpTransportKind>(props.server?.transport ?? 'http');
   const [name, setName] = createSignal(props.server?.name ?? '');
   const [accountLabel, setAccountLabel] = createSignal(props.server?.accountLabel ?? '');
@@ -95,7 +95,7 @@ export function McpEditorModal(props: { server?: McpServer; onClose: () => void 
 
   return (
     <Modal
-      title={props.server ? tr('Edit MCP server', '编辑 MCP 服务') : tr('Add custom MCP', '添加自定义 MCP')}
+      title={props.server ? i18nT('desktop.settingsCapabilities.editMcpServer') : i18nT('desktop.settingsCapabilities.addCustomMcp')}
       onClose={props.onClose}
     >
       <LiveForm
@@ -141,14 +141,14 @@ export function McpEditorModal(props: { server?: McpServer; onClose: () => void 
       >
         <Show when={!props.server}>
           <div class="field">
-            <span>{tr('Connection type', '连接方式')}</span>
+            <span>{i18nT('desktop.settingsCapabilities.connectionType')}</span>
             <ChoiceGroup
-              label={tr('Connection type', '连接方式')}
+              label={i18nT('desktop.settingsCapabilities.connectionType')}
               value={transport()}
               onChange={setTransport}
               items={[
-                { value: 'http', label: tr('Remote HTTP', '远程 HTTP') },
-                { value: 'stdio', label: tr('Local command', '本机命令 (stdio)') },
+                { value: 'http', label: i18nT('desktop.settingsCapabilities.remoteHttp') },
+                { value: 'stdio', label: i18nT('desktop.settingsCapabilities.localCommand') },
               ]}
             />
           </div>
@@ -159,7 +159,7 @@ export function McpEditorModal(props: { server?: McpServer; onClose: () => void 
           required
           value={name()}
           onInput={setName}
-          placeholder={tr('e.g. Notion Workspace', '例如：Notion 工作区')}
+          placeholder={i18nT('desktop.settingsCapabilities.eGNotionWorkspace')}
         />
 
         <Show
@@ -170,7 +170,7 @@ export function McpEditorModal(props: { server?: McpServer; onClose: () => void 
                 <LocalPathField
                   label={t('command')}
                   required
-                  placeholder={tr('Command name (npx, uvx) or path', '命令名（如 npx、uvx）或可执行路径')}
+                  placeholder={i18nT('desktop.settingsCapabilities.commandNameNpxUvxOr')}
                   value={command()}
                   onChange={(value) => {
                     setCommand(value);
@@ -179,27 +179,27 @@ export function McpEditorModal(props: { server?: McpServer; onClose: () => void 
                   }}
                   choices={['file']}
                 />
-                <Action onClick={() => void resolveRuntime()}>{tr('Locate', '定位路径')}</Action>
+                <Action onClick={() => void resolveRuntime()}>{i18nT('desktop.settingsCapabilities.locate')}</Action>
               </div>
               <Show when={resolvedPath()}>
                 <p class="muted runtime-resolved">{resolvedPath()}</p>
               </Show>
               <ErrorNotice error={resolveError()} />
               <Field
-                label={tr('Arguments (one per line)', '启动参数（每行一项）')}
+                label={i18nT('desktop.settingsCapabilities.argumentsOnePerLine')}
                 multiline
                 value={argsText()}
                 onInput={setArgsText}
                 placeholder={'-y\nmcp-icloud@2.1.4'}
               />
               <LocalPathField
-                label={tr('Working directory', '工作目录')}
+                label={i18nT('desktop.settingsCapabilities.workingDirectory')}
                 value={cwd()}
                 onChange={setCwd}
                 choices={['directory']}
               />
               <details class="live-disclosure">
-                <summary>{tr('Environment variables', '环境变量')}</summary>
+                <summary>{i18nT('desktop.settingsCapabilities.environmentVariables')}</summary>
                 <div class="kv-editor">
                   <For each={envRows()}>
                     {(row, index) => (
@@ -214,7 +214,7 @@ export function McpEditorModal(props: { server?: McpServer; onClose: () => void 
                           class="setting-input"
                           type={row.secret ? 'password' : 'text'}
                           value={row.value}
-                          placeholder={row.secret ? tr('Secret value', '敏感值（留空保持不变）') : tr('Value', '值')}
+                          placeholder={row.secret ? i18nT('desktop.settingsCapabilities.secretValue') : i18nT('desktop.settingsCapabilities.value')}
                           onInput={(e) => updateRow(envRows, setEnvRows, index(), { value: e.currentTarget.value })}
                         />
                         <label class="kv-secret-check">
@@ -225,19 +225,19 @@ export function McpEditorModal(props: { server?: McpServer; onClose: () => void 
                               updateRow(envRows, setEnvRows, index(), { secret: e.currentTarget.checked })
                             }
                           />
-                          <span>{tr('Secret', '加密')}</span>
+                          <span>{i18nT('desktop.settingsCapabilities.secret')}</span>
                         </label>
-                        <Action onClick={() => removeRow(envRows, setEnvRows, index())}>{tr('Remove', '删除')}</Action>
+                        <Action onClick={() => removeRow(envRows, setEnvRows, index())}>{i18nT('desktop.settingsGeneral.remove2')}</Action>
                       </div>
                     )}
                   </For>
                   <Action icon="plus" onClick={() => setEnvRows([...envRows(), { key: '', value: '', secret: false }])}>
-                    {tr('Add variable', '添加变量')}
+                    {i18nT('desktop.settingsCapabilities.addVariable')}
                   </Action>
                 </div>
                 <Show when={props.server?.secretNames?.length}>
                   <CheckField
-                    label={tr('Clear saved secret variables', '清除已保存的加密变量')}
+                    label={i18nT('desktop.settingsCapabilities.clearSavedSecretVariables')}
                     checked={clearSecretEnv()}
                     onChange={setClearSecretEnv}
                   />
@@ -254,39 +254,36 @@ export function McpEditorModal(props: { server?: McpServer; onClose: () => void 
             placeholder="https://mcp.example.com/mcp"
           />
           <Field
-            label={tr('Account label (optional)', '账号标签（可选）')}
+            label={i18nT('desktop.settingsCapabilities.accountLabelOptional')}
             value={accountLabel()}
             onInput={setAccountLabel}
-            placeholder={tr('e.g. Work or Personal', '例如：工作 / 个人')}
+            placeholder={i18nT('desktop.settingsCapabilities.eGWorkOrPersonal')}
           />
           <div class="field">
-            <span>{tr('Authentication', '认证方式')}</span>
+            <span>{i18nT('desktop.settingsCapabilities.authentication')}</span>
             <ChoiceGroup
-              label={tr('Authentication', '认证方式')}
+              label={i18nT('desktop.settingsCapabilities.authentication')}
               value={authKind()}
               onChange={setAuthKind}
               items={[
-                { value: 'oauth', label: tr('Browser OAuth', '浏览器 OAuth') },
-                { value: 'headers', label: tr('API Key / Header', 'API Key / 请求头') },
-                { value: 'none', label: tr('None', '免登录') },
+                { value: 'oauth', label: i18nT('desktop.settingsCapabilities.browserOauth') },
+                { value: 'headers', label: i18nT('desktop.settingsCapabilities.apiKeyHeader') },
+                { value: 'none', label: i18nT('desktop.settingsCapabilities.none') },
               ]}
             />
           </div>
 
           <Show when={authKind() === 'oauth'}>
             <details class="live-disclosure">
-              <summary>{tr('Custom OAuth app (optional)', '自定义 OAuth 应用（可选）')}</summary>
+              <summary>{i18nT('desktop.settingsCapabilities.customOauthAppOptional2')}</summary>
               <Field
-                label={tr('Client ID', '客户端 ID (Client ID)')}
+                label={i18nT('desktop.settingsCapabilities.clientId2')}
                 value={oauthClientId()}
                 onInput={setOauthClientId}
-                placeholder={tr(
-                  'Only needed if server does not support dynamic registration',
-                  '仅当服务端不支持动态注册时填写',
-                )}
+                placeholder={i18nT('desktop.settingsCapabilities.onlyNeededIfServerDoes')}
               />
               <p class="muted">
-                {tr('Callback URL: http://127.0.0.1:28417/callback', '回调地址：http://127.0.0.1:28417/callback')}
+                {i18nT('desktop.settingsCapabilities.callbackUrlHttp1270')}
               </p>
             </details>
           </Show>
@@ -307,7 +304,7 @@ export function McpEditorModal(props: { server?: McpServer; onClose: () => void 
                       type={row.secret ? 'password' : 'text'}
                       value={row.value}
                       placeholder={
-                        row.secret ? tr('Bearer ...', '敏感值（留空保持不变）') : tr('Header value', '请求头值')
+                        row.secret ? i18nT('desktop.settingsCapabilities.bearer') : i18nT('desktop.settingsCapabilities.headerValue')
                       }
                       onInput={(e) => updateRow(headerRows, setHeaderRows, index(), { value: e.currentTarget.value })}
                     />
@@ -319,10 +316,10 @@ export function McpEditorModal(props: { server?: McpServer; onClose: () => void 
                           updateRow(headerRows, setHeaderRows, index(), { secret: e.currentTarget.checked })
                         }
                       />
-                      <span>{tr('Secret', '加密')}</span>
+                      <span>{i18nT('desktop.settingsCapabilities.secret')}</span>
                     </label>
                     <Action onClick={() => removeRow(headerRows, setHeaderRows, index())}>
-                      {tr('Remove', '删除')}
+                      {i18nT('desktop.settingsGeneral.remove2')}
                     </Action>
                   </div>
                 )}
@@ -331,12 +328,12 @@ export function McpEditorModal(props: { server?: McpServer; onClose: () => void 
                 icon="plus"
                 onClick={() => setHeaderRows([...headerRows(), { key: '', value: '', secret: true }])}
               >
-                {tr('Add header', '添加请求头')}
+                {i18nT('desktop.settingsCapabilities.addHeader')}
               </Action>
             </div>
             <Show when={props.server?.secretHeaderNames?.length}>
               <CheckField
-                label={tr('Clear saved secret headers', '清除已保存的加密请求头')}
+                label={i18nT('desktop.settingsCapabilities.clearSavedSecretHeaders')}
                 checked={clearSecretHeaders()}
                 onChange={setClearSecretHeaders}
               />

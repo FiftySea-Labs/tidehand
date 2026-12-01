@@ -353,8 +353,8 @@ function formatCountdown(ms: number): string {
 }
 
 export function RemoteSettings(props: { desktop?: boolean }) {
-  const { t, tr, language } = usePreferences();
-  const locale = () => (language() === 'zh-CN' ? 'zh-CN' : 'en-US');
+  const { t, tr, language, i18nT } = usePreferences();
+  const locale = () => (i18nT('desktop.operations.enUs'));
   const query = props.desktop ? createHostQuery<RemoteDesktopState>('remote.getState', () => ({}), true) : undefined;
   const auditQuery = props.desktop
     ? createHostQuery<RemoteAuditRow[]>('remote.listAuditLogs', () => ({ limit: 20 }), true)
@@ -421,18 +421,15 @@ export function RemoteSettings(props: { desktop?: boolean }) {
 
   function describeDevicePrincipal(device: RemoteDeviceView): string {
     const policy = principalsById().get(device.principalId);
-    if (!policy || policy.id === 'owner') return tr('Owner', '本人设备');
+    if (!policy || policy.id === 'owner') return i18nT('desktop.settingsRemote.owner');
     const roleLabel =
       policy.preset === 'viewer'
-        ? tr('Read-only', '只读')
+        ? i18nT('common.state.readOnly')
         : policy.preset === 'custom'
-          ? tr('Custom', '自定义')
-          : tr('Family', '家人共享');
+          ? i18nT('desktop.settingsGeneral.custom')
+          : i18nT('desktop.nav.family');
     const botCount = Object.values(policy.bots.grants).filter((m) => m !== 'none').length;
-    return tr(
-      `${policy.displayName} · ${roleLabel} · ${botCount} BOT`,
-      `${policy.displayName} · ${roleLabel} · ${botCount} 个助手`,
-    );
+    return i18nT('desktop.settingsRemote.bot', { displayName: policy.displayName, roleLabel, botCount });
   }
 
   const [hostNameDraft, setHostNameDraft] = createSignal('');
@@ -497,18 +494,18 @@ export function RemoteSettings(props: { desktop?: boolean }) {
   const statusBadge = createMemo(() => {
     const current = state();
     if (!current || !current.settings.enabled) {
-      return { tone: 'paused', chip: '', label: tr('Paused', '已暂停') };
+      return { tone: 'paused', chip: '', label: i18nT('common.state.paused') };
     }
     if (current.relay.status === 'online') {
-      return { tone: 'active', chip: 'passed', label: tr('Encrypted relay online', '加密中继在线') };
+      return { tone: 'active', chip: 'passed', label: i18nT('desktop.settingsRemote.encryptedRelayOnline') };
     }
     if (current.lan.listening) {
-      return { tone: 'active', chip: 'passed', label: tr('LAN ready', '局域网就绪') };
+      return { tone: 'active', chip: 'passed', label: i18nT('desktop.settingsRemote.lanReady') };
     }
     if (current.relay.status === 'error') {
-      return { tone: 'warn', chip: 'warn', label: tr('Relay error', '中继异常') };
+      return { tone: 'warn', chip: 'warn', label: i18nT('desktop.settingsRemote.relayError') };
     }
-    return { tone: '', chip: '', label: tr('Connecting', '连接中') };
+    return { tone: '', chip: '', label: i18nT('domain.status.connecting') };
   });
 
   async function toggleEnabled(enabled: boolean) {
@@ -629,7 +626,7 @@ export function RemoteSettings(props: { desktop?: boolean }) {
     if (!props.desktop) {
       setTestPushFeedback({
         ok: true,
-        text: tr('Preview mode: test push simulated.', '预览模式：已模拟发送测试推送。'),
+        text: i18nT('desktop.settingsRemote.previewModeTestPushSimulated'),
       });
       return;
     }
@@ -650,28 +647,19 @@ export function RemoteSettings(props: { desktop?: boolean }) {
       if (res.attempted === 0) {
         setTestPushFeedback({
           ok: false,
-          text: tr(
-            'No mobile device has registered a push token yet. Open the TideHand mobile app and connect once first.',
-            '尚未检测到已注册推送令牌的手机设备；请先在手机 App 连入本机一次并允许通知权限。',
-          ),
+          text: i18nT('desktop.settingsRemote.noMobileDeviceHasRegistered'),
         });
       } else if (res.forwarded > 0) {
         setTestPushFeedback({
           ok: true,
-          text: tr(
-            `Test push forwarded to ${res.forwarded}/${res.attempted} device(s).`,
-            `测试推送已投递至 ${res.forwarded}/${res.attempted} 台设备。`,
-          ),
+          text: i18nT('desktop.settingsRemote.testPushForwardedToDevice', { forwarded: res.forwarded, attempted: res.attempted }),
         });
       } else {
         const first = res.results[0];
         const reason = first?.error || first?.outcome || 'not_forwarded';
         setTestPushFeedback({
           ok: false,
-          text: tr(
-            `Push gateway did not forward to APNs/FCM (${reason}). Check network/proxy or push gateway credentials.`,
-            `推送网关未成功转发至 APNs/FCM（原因：${reason}），请检查本机网络/代理或推送网关配置。`,
-          ),
+          text: i18nT('desktop.settingsRemote.pushGatewayDidNotForward', { reason }),
         });
       }
       return res;
@@ -744,7 +732,7 @@ export function RemoteSettings(props: { desktop?: boolean }) {
         },
       }));
       setCustomDirectDirty(false);
-      setDirectFeedback({ ok: true, text: tr('Saved', '已保存') });
+      setDirectFeedback({ ok: true, text: i18nT('desktop.bots.saved') });
       return;
     }
     const version = state()?.settings.version;
@@ -754,15 +742,12 @@ export function RemoteSettings(props: { desktop?: boolean }) {
         ...(version !== undefined ? { expectedVersion: version } : {}),
       });
       setCustomDirectDirty(false);
-      setDirectFeedback({ ok: true, text: tr('Direct endpoints saved', '直连地址已保存') });
+      setDirectFeedback({ ok: true, text: i18nT('desktop.settingsRemote.directEndpointsSaved') });
       refreshHostViews();
     } catch {
       setDirectFeedback({
         ok: false,
-        text: tr(
-          'Invalid endpoint format. Use host:port (e.g. mac.tail.ts.net:49218) or wss:// URL.',
-          '地址格式无效，请使用 host:port（如 mac.tail.ts.net:49218）或 wss:// 地址。',
-        ),
+        text: i18nT('desktop.settingsRemote.invalidEndpointFormatUseHost'),
       });
     }
   }
@@ -771,7 +756,7 @@ export function RemoteSettings(props: { desktop?: boolean }) {
     const url = customRelayDraft().trim();
     if (!url) return;
     if (!props.desktop) {
-      setProbeFeedback({ ok: true, text: tr('Reachable · Protocol v1 · 18 ms', '连通正常 · 协议 v1 · 18 ms') });
+      setProbeFeedback({ ok: true, text: i18nT('desktop.settingsRemote.reachableProtocolV118Ms') });
       return;
     }
     try {
@@ -786,24 +771,22 @@ export function RemoteSettings(props: { desktop?: boolean }) {
         const missing = (res.missingRecommendedCapabilities ?? []).join(', ');
         setProbeFeedback({
           ok: true,
-          text: tr(
-            `Reachable · v${res.protocolVersion} · ${res.latencyMs} ms · Relay upgrade recommended (${missing || 'older build'})`,
-            `连通正常 · 协议 v${res.protocolVersion} · ${res.latencyMs} ms · 建议升级自建中继（docker compose pull && up -d）`,
-          ),
+          text: i18nT('desktop.settingsRemote.relayUpgradeRecommended', {
+            version: res.protocolVersion ?? '',
+            latencyMs: res.latencyMs ?? 0,
+            detail: missing || i18nT('desktop.settingsRemote.relayOlderBuild'),
+          }),
         });
       } else {
         setProbeFeedback({
           ok: true,
-          text: tr(
-            `Reachable · Protocol v${res.protocolVersion} · ${res.latencyMs} ms`,
-            `连通正常 · 协议 v${res.protocolVersion} · ${res.latencyMs} ms`,
-          ),
+          text: i18nT('desktop.settingsRemote.reachableProtocolVMs', { protocolVersion: res.protocolVersion, latencyMs: res.latencyMs }),
         });
       }
     } catch {
       setProbeFeedback({
         ok: false,
-        text: tr('Cannot reach relay /v1/info (HTTPS required)', '无法连通中继 /v1/info，请检查 HTTPS 证书与地址'),
+        text: i18nT('desktop.settingsRemote.cannotReachRelayV1Info'),
       });
     }
   }
@@ -835,7 +818,7 @@ export function RemoteSettings(props: { desktop?: boolean }) {
   async function probeActiveOfficialEnv(env: RelayEnvironment) {
     const url = OFFICIAL_RELAY_URLS[env];
     if (!props.desktop) {
-      setEnvProbeFeedback({ ok: true, text: tr(`Reachable · v1 · 24 ms (${url})`, `连通正常 · v1 · 24 ms (${url})`) });
+      setEnvProbeFeedback({ ok: true, text: i18nT('desktop.settingsRemote.reachableV124Ms', { url }) });
       return;
     }
     try {
@@ -844,15 +827,12 @@ export function RemoteSettings(props: { desktop?: boolean }) {
       });
       setEnvProbeFeedback({
         ok: true,
-        text: tr(
-          `Reachable · v${res.protocolVersion} · ${res.latencyMs} ms`,
-          `连通正常 · v${res.protocolVersion} · ${res.latencyMs} ms`,
-        ),
+        text: i18nT('desktop.settingsRemote.reachableVMs', { protocolVersion: res.protocolVersion, latencyMs: res.latencyMs }),
       });
     } catch {
       setEnvProbeFeedback({
         ok: false,
-        text: tr(`Cannot reach ${url}/v1/info`, `无法连通 ${url}/v1/info`),
+        text: i18nT('desktop.settingsRemote.cannotReachV1Info', { url }),
       });
     }
   }
@@ -1210,7 +1190,7 @@ export function RemoteSettings(props: { desktop?: boolean }) {
               disabled={!state()?.settings.enabled || action.pending()}
               onClick={() => void openQrPairing()}
             >
-              {tr('Connect new phone', '连接新手机')}
+              {i18nT('desktop.settingsRemote.connectNewPhone')}
             </Action>
           </div>
         </div>
@@ -1227,7 +1207,7 @@ export function RemoteSettings(props: { desktop?: boolean }) {
             <div class="settings-rows">
               <div class="setting-row">
                 <SwitchField
-                  label={tr('Allow phone remote access', '允许手机远程连接本机')}
+                  label={i18nT('desktop.settingsRemote.allowPhoneRemoteAccess')}
                   checked={current().settings.enabled}
                   disabled={action.pending()}
                   onChange={(checked) => void toggleEnabled(checked)}
@@ -1237,9 +1217,9 @@ export function RemoteSettings(props: { desktop?: boolean }) {
               {/* Section 2: Host Name, Power & Transport Options */}
               <div class="setting-row">
                 <div class="setting-label">
-                  <span>{tr('Host display name', '本机显示名称')}</span>
+                  <span>{i18nT('desktop.settingsRemote.hostDisplayName')}</span>
                   <small class="muted">
-                    {tr('Fingerprint', '主机指纹')} {current().identity.fingerprint}
+                    {i18nT('desktop.settingsRemote.fingerprint')} {current().identity.fingerprint}
                   </small>
                 </div>
                 <div class="setting-inline-control">
@@ -1248,7 +1228,7 @@ export function RemoteSettings(props: { desktop?: boolean }) {
                     class="setting-input"
                     value={hostNameDraft()}
                     maxlength={64}
-                    aria-label={tr('Host display name', '本机显示名称')}
+                    aria-label={i18nT('desktop.settingsRemote.hostDisplayName')}
                     onInput={(e) => {
                       setHostNameDraft(e.currentTarget.value);
                       setHostNameDirty(true);
@@ -1265,11 +1245,8 @@ export function RemoteSettings(props: { desktop?: boolean }) {
 
               <div class="setting-row">
                 <SwitchField
-                  label={tr('Keep Mac awake while connected', '连接活跃时保持 Mac 不自动休眠')}
-                  description={tr(
-                    'Prevents idle system sleep while a phone is connected or a run is active; display can still dim and lock.',
-                    '仅在有手机在线或运行期间阻止系统自动休眠，屏幕仍可正常熄屏锁屏。',
-                  )}
+                  label={i18nT('desktop.settingsRemote.keepMacAwakeWhileConnected')}
+                  description={i18nT('desktop.settingsRemote.preventsIdleSystemSleepWhile')}
                   checked={current().settings.keepAwakeWhileConnected}
                   disabled={action.pending()}
                   onChange={(checked) => void toggleKeepAwake(checked)}
@@ -1278,20 +1255,20 @@ export function RemoteSettings(props: { desktop?: boolean }) {
 
               <div class="setting-row">
                 <div class="setting-label">
-                  <span>{tr('Connection path', '连接通道模式')}</span>
+                  <span>{i18nT('desktop.settingsRemote.connectionPath')}</span>
                   <small class="muted">
                     {current().lan.listening && current().lan.lanHint
-                      ? tr(`LAN ${current().lan.lanHint}`, `局域网 ${current().lan.lanHint}`)
-                      : tr('Encrypted relay fallback when off Wi-Fi', '离开局域网自动切换零知识加密中继')}
+                      ? i18nT('desktop.settingsRemote.lan', { lanHint: current().lan.lanHint ?? '' })
+                      : i18nT('desktop.settingsRemote.encryptedRelayFallbackWhenOff')}
                   </small>
                 </div>
                 <ChoiceGroup
-                  label={tr('Connection path', '连接通道模式')}
+                  label={i18nT('desktop.settingsRemote.connectionPath')}
                   value={relayModeDraft() ?? current().settings.relayMode}
                   items={[
-                    { value: 'default', label: tr('Default relay', '默认加密中继') },
-                    { value: 'custom', label: tr('Custom relay', '自建中继') },
-                    { value: 'lan_only', label: tr('LAN only', '仅局域网') },
+                    { value: 'default', label: i18nT('desktop.settingsRemote.defaultRelay') },
+                    { value: 'custom', label: i18nT('desktop.settingsRemote.customRelay') },
+                    { value: 'lan_only', label: i18nT('desktop.settingsRemote.lanOnly') },
                   ]}
                   onChange={(mode) => {
                     setRelayModeDraft(mode);
@@ -1308,15 +1285,15 @@ export function RemoteSettings(props: { desktop?: boolean }) {
               <Show when={(relayModeDraft() ?? current().settings.relayMode) !== 'lan_only'}>
                 <div class="setting-row" data-testid="relay-proxy-mode-row">
                   <div class="setting-label">
-                    <span>{tr('Relay network proxy', '中继网络代理')}</span>
+                    <span>{i18nT('desktop.settingsRemote.relayNetworkProxy')}</span>
                   </div>
                   <ChoiceGroup
-                    label={tr('Relay network proxy', '中继网络代理')}
+                    label={i18nT('desktop.settingsRemote.relayNetworkProxy')}
                     value={current().settings.relayProxyMode ?? current().relay.proxyMode ?? 'auto'}
                     items={[
-                      { value: 'auto', label: tr('Auto', '自动') },
-                      { value: 'direct', label: tr('Direct', '直连') },
-                      { value: 'system', label: tr('System proxy', '系统代理') },
+                      { value: 'auto', label: i18nT('domain.appearance.auto') },
+                      { value: 'direct', label: i18nT('desktop.settingsRemote.direct') },
+                      { value: 'system', label: i18nT('desktop.settingsRemote.systemProxy') },
                     ]}
                     onChange={(mode) => void changeRelayProxyMode(mode)}
                   />
@@ -1326,15 +1303,12 @@ export function RemoteSettings(props: { desktop?: boolean }) {
               <Show when={(relayModeDraft() ?? current().settings.relayMode) === 'custom'}>
                 <div class="setting-row">
                   <div class="setting-label">
-                    <span>{tr('Self-hosted relay URL', '自建中继地址')}</span>
+                    <span>{i18nT('desktop.settingsRemote.selfHostedRelayUrl')}</span>
                     <Show
                       when={probeFeedback()}
                       fallback={
                         <small class="muted">
-                          {tr(
-                            'Zero requests are sent to the default relay in custom mode.',
-                            '启用自建中继后，桌面端与手机端对官方中继零请求。',
-                          )}
+                          {i18nT('desktop.settingsRemote.zeroRequestsAreSentTo')}
                         </small>
                       }
                     >
@@ -1347,7 +1321,7 @@ export function RemoteSettings(props: { desktop?: boolean }) {
                       class="setting-input"
                       placeholder="https://relay.example.com"
                       value={customRelayDraft()}
-                      aria-label={tr('Self-hosted relay URL', '自建中继地址')}
+                      aria-label={i18nT('desktop.settingsRemote.selfHostedRelayUrl')}
                       onInput={(e) => {
                         setCustomRelayDraft(e.currentTarget.value);
                         setProbeFeedback(undefined);
@@ -1357,7 +1331,7 @@ export function RemoteSettings(props: { desktop?: boolean }) {
                       disabled={!customRelayDraft().trim() || action.pending()}
                       onClick={() => void probeCustomRelay()}
                     >
-                      {tr('Test', '探测')}
+                      {i18nT('desktop.settingsRemote.test')}
                     </Action>
                     <Action
                       primary
@@ -1370,20 +1344,11 @@ export function RemoteSettings(props: { desktop?: boolean }) {
                 </div>
                 <div class="setting-row" data-testid="custom-relay-blind-push-row">
                   <SwitchField
-                    label={tr(
-                      'Allow encrypted offline push via TideHand blind proxy',
-                      '允许经官方盲转通道发送加密离线推送',
-                    )}
+                    label={i18nT('desktop.settingsRemote.allowEncryptedOfflinePushVia')}
                     description={
                       (current().settings.pushDeliveryMode ?? 'auto') !== 'disabled'
-                        ? tr(
-                            'Chat and files stay 100% on your self-hosted relay. Only end-to-end encrypted wakeup payloads are forwarded to APNs/FCM with zero plaintext.',
-                            '对话与文件 100% 走自建中继；仅将端侧加密后的密文唤醒包盲转至 APNs/FCM，官方零明文、零存储。',
-                          )
-                        : tr(
-                            'Zero network requests to *.tidehand.app. Use Feishu/Telegram channels or foreground refresh for alerts.',
-                            '当前对 *.tidehand.app 严格零网络请求；离线提醒可改用飞书 / Telegram 渠道或手机前台查看。',
-                          )
+                        ? i18nT('desktop.settingsRemote.chatAndFilesStay100')
+                        : i18nT('desktop.settingsRemote.zeroNetworkRequestsToTidehand')
                     }
                     checked={(current().settings.pushDeliveryMode ?? 'auto') !== 'disabled'}
                     disabled={action.pending()}
@@ -1395,7 +1360,7 @@ export function RemoteSettings(props: { desktop?: boolean }) {
               <Show when={current().relay.testEntryEnabled}>
                 <div class="setting-row" data-testid="desktop-test-env-entry">
                   <div class="setting-label">
-                    <span>{tr('Test entry · Relay environment', '测试入口 · 中继环境')}</span>
+                    <span>{i18nT('desktop.settingsRemote.testEntryRelayEnvironment')}</span>
                     <Show
                       when={envProbeFeedback()}
                       fallback={<small class="muted">{OFFICIAL_RELAY_URLS[current().relay.env]}</small>}
@@ -1405,11 +1370,11 @@ export function RemoteSettings(props: { desktop?: boolean }) {
                   </div>
                   <div class="setting-inline-control">
                     <ChoiceGroup
-                      label={tr('Test entry · Relay environment', '测试入口 · 中继环境')}
+                      label={i18nT('desktop.settingsRemote.testEntryRelayEnvironment')}
                       value={current().relay.env}
                       items={[
-                        { value: 'production' as RelayEnvironment, label: tr('Production', '线上环境') },
-                        { value: 'staging' as RelayEnvironment, label: tr('Staging', 'Staging 环境') },
+                        { value: 'production' as RelayEnvironment, label: i18nT('desktop.settingsRemote.production') },
+                        { value: 'staging' as RelayEnvironment, label: i18nT('desktop.settingsRemote.staging') },
                       ]}
                       onChange={(nextEnv) => void changeRelayEnv(nextEnv)}
                     />
@@ -1417,7 +1382,7 @@ export function RemoteSettings(props: { desktop?: boolean }) {
                       disabled={action.pending()}
                       onClick={() => void probeActiveOfficialEnv(current().relay.env)}
                     >
-                      {tr('Test', '探测')}
+                      {i18nT('desktop.settingsRemote.test')}
                     </Action>
                   </div>
                 </div>
@@ -1426,29 +1391,17 @@ export function RemoteSettings(props: { desktop?: boolean }) {
               <Show when={current().relay.diagnostics?.suspectedProxyCut && current().relay.mode !== 'lan_only'}>
                 <div class="setting-row" data-testid="remote-proxy-diagnostics-row">
                   <div class="setting-label">
-                    <span>{tr('Proxy stability notice', '代理长连接诊断提示')}</span>
+                    <span>{i18nT('desktop.settingsRemote.proxyStabilityNotice')}</span>
                     <small class="danger-link">
                       {current().relay.diagnostics?.periodicCutIntervalSec
-                        ? tr(
-                            `Detected repeated relay drops around every ${current().relay.diagnostics!.periodicCutIntervalSec}s. Consider setting ${(() => {
+                        ? i18nT('desktop.settingsRemote.detectedRepeatedRelayDropsAround', { p0: current().relay.diagnostics?.periodicCutIntervalSec ?? 0, p1: (() => {
                               try {
                                 return new URL(current().relay.url).host;
                               } catch {
                                 return 'relay.tidehand.app';
                               }
-                            })()} to Direct or a long-lived proxy node.`,
-                            `检测到中继连接约每 ${current().relay.diagnostics!.periodicCutIntervalSec} 秒规律断开。建议在本机代理规则中将 ${(() => {
-                              try {
-                                return new URL(current().relay.url).host;
-                              } catch {
-                                return 'relay.tidehand.app';
-                              }
-                            })()} 设为直连或换用长连接稳定节点。`,
-                          )
-                        : tr(
-                            'Detected repeated relay handshake timeouts while a local proxy or TUN interface is active. Consider bypassing the proxy for the relay domain.',
-                            '检测到本机代理/TUN 环境下中继握手多次超时，建议将中继域名加入直连分流规则。',
-                          )}
+                            })() })
+                        : i18nT('desktop.settingsRemote.detectedRepeatedRelayHandshakeTimeouts')}
                     </small>
                   </div>
                 </div>
@@ -1456,15 +1409,12 @@ export function RemoteSettings(props: { desktop?: boolean }) {
 
               <div class="setting-row" data-testid="remote-push-level-row">
                 <div class="setting-label">
-                  <span>{tr('Mobile push notifications', '手机离线推送策略')}</span>
+                  <span>{i18nT('desktop.settingsRemote.mobilePushNotifications')}</span>
                   <Show
                     when={testPushFeedback()}
                     fallback={
                       <small class="muted">
-                        {tr(
-                          'Default sends only approvals, input requests, and failures, and pauses while this Mac window is active.',
-                          '默认仅在需要授权、提问输入或运行失败时推送，且本机窗口处于前台时自动抑制打扰。',
-                        )}
+                        {i18nT('desktop.settingsRemote.defaultSendsOnlyApprovalsInput')}
                       </small>
                     }
                   >
@@ -1473,34 +1423,28 @@ export function RemoteSettings(props: { desktop?: boolean }) {
                 </div>
                 <div class="setting-inline-control">
                   <ChoiceGroup
-                    label={tr('Mobile push notifications', '手机离线推送策略')}
+                    label={i18nT('desktop.settingsRemote.mobilePushNotifications')}
                     value={(current().settings.pushNotificationLevel ?? 'needs_me') as PushNotificationLevel}
                     items={[
-                      { value: 'needs_me' as PushNotificationLevel, label: tr('Needs me', '仅需介入') },
-                      { value: 'all' as PushNotificationLevel, label: tr('All', '全部') },
-                      { value: 'off' as PushNotificationLevel, label: tr('Off', '关闭') },
+                      { value: 'needs_me' as PushNotificationLevel, label: i18nT('desktop.settingsRemote.needsMe') },
+                      { value: 'all' as PushNotificationLevel, label: i18nT('desktop.settingsRemote.all') },
+                      { value: 'off' as PushNotificationLevel, label: i18nT('common.state.off') },
                     ]}
                     onChange={(next) => void changePushNotificationLevel(next)}
                   />
                   <Action disabled={action.pending()} onClick={() => void sendTestMobilePush()}>
-                    {tr('Send test push', '发送测试推送')}
+                    {i18nT('desktop.settingsRemote.sendTestPush')}
                   </Action>
                 </div>
               </div>
 
               <div class="setting-row" data-testid="remote-overlay-direct-row">
                 <SwitchField
-                  label={tr('Virtual LAN direct (Tailscale / WireGuard)', '虚拟内网直连（Tailscale / WireGuard）')}
+                  label={i18nT('desktop.settingsRemote.virtualLanDirectTailscaleWireguard')}
                   description={
                     (current().overlay?.endpoints.length ?? 0) > 0
-                      ? tr(
-                          `Owner devices can connect directly off Wi-Fi (${current().overlay!.endpoints[0]}). Never shared with family/guest devices.`,
-                          `本人设备离开局域网也可优先直连（${current().overlay!.endpoints[0]}），绝不向家人/访客设备暴露。`,
-                        )
-                      : tr(
-                          'Automatically uses Tailscale MagicDNS or WireGuard/ZeroTier when installed, keeping inner E2EE enforced.',
-                          '本机安装 Tailscale / WireGuard / ZeroTier 时自动优先直连，内层仍全程 E2EE 加密。',
-                        )
+                      ? i18nT('desktop.settingsRemote.ownerDevicesCanConnectDirectly', { endpoints0: current().overlay!.endpoints[0] })
+                      : i18nT('desktop.settingsRemote.automaticallyUsesTailscaleMagicdnsOr')
                   }
                   checked={current().settings.allowOverlayDirect !== false}
                   disabled={action.pending()}
@@ -1511,15 +1455,12 @@ export function RemoteSettings(props: { desktop?: boolean }) {
               <Show when={current().settings.allowOverlayDirect !== false}>
                 <div class="setting-row" data-testid="remote-custom-direct-row">
                   <div class="setting-label">
-                    <span>{tr('Custom direct endpoints', '自定义直连地址（可选）')}</span>
+                    <span>{i18nT('desktop.settingsRemote.customDirectEndpoints')}</span>
                     <Show
                       when={directFeedback()}
                       fallback={
                         <small class="muted">
-                          {tr(
-                            'Optional comma-separated host:port or wss:// URLs (e.g. mac.tail1234.ts.net:49218).',
-                            '可选，逗号分隔的 host:port 或 wss:// 地址（例如 mac.tail1234.ts.net:49218）。',
-                          )}
+                          {i18nT('desktop.settingsRemote.optionalCommaSeparatedHostPort')}
                         </small>
                       }
                     >
@@ -1532,7 +1473,7 @@ export function RemoteSettings(props: { desktop?: boolean }) {
                       class="setting-input"
                       placeholder="mac.tail1234.ts.net:49218"
                       value={customDirectDraft()}
-                      aria-label={tr('Custom direct endpoints', '自定义直连地址')}
+                      aria-label={i18nT('desktop.settingsRemote.customDirectEndpoints2')}
                       onInput={(e) => {
                         setCustomDirectDraft(e.currentTarget.value);
                         setCustomDirectDirty(true);
@@ -1551,17 +1492,11 @@ export function RemoteSettings(props: { desktop?: boolean }) {
 
               <div class="setting-row">
                 <SwitchField
-                  label={tr('Embedded local relay', '本机内置中继')}
+                  label={i18nT('desktop.settingsRemote.embeddedLocalRelay')}
                   description={
                     current().relay.localRelay?.running && current().relay.localRelay?.httpUrl
-                      ? tr(
-                          `Running on ${current().relay.localRelay!.httpUrl}`,
-                          `运行中：${current().relay.localRelay!.httpUrl}`,
-                        )
-                      : tr(
-                          'Start a lightweight loopback relay on this Mac for local verification or self-hosted routing.',
-                          '在本机回环地址启动轻量零知识中继，便于局域网/自建验证。',
-                        )
+                      ? i18nT('desktop.settingsRemote.runningOn', { httpUrl: current().relay.localRelay?.httpUrl ?? '' })
+                      : i18nT('desktop.settingsRemote.startALightweightLoopbackRelay')
                   }
                   checked={current().relay.localRelay?.running === true}
                   disabled={action.pending()}
@@ -1574,7 +1509,7 @@ export function RemoteSettings(props: { desktop?: boolean }) {
             <Show when={current().pendingPairings.length > 0}>
               <section class="remote-section">
                 <div class="remote-section-head">
-                  <h3>{tr('Pending pairing confirmation', '待确认配对申请')}</h3>
+                  <h3>{i18nT('desktop.settingsRemote.pendingPairingConfirmation')}</h3>
                 </div>
                 <ul class="live-rows">
                   <For each={current().pendingPairings}>
@@ -1599,22 +1534,22 @@ export function RemoteSettings(props: { desktop?: boolean }) {
                               <strong>{req.deviceName}</strong>
                               <span class="status-chip">{req.platform.toUpperCase()}</span>
                               <Show when={req.replacesExisting}>
-                                <span class="status-chip warn">{tr('Re-pairing', '覆盖旧配对')}</span>
+                                <span class="status-chip warn">{i18nT('desktop.settingsRemote.rePairing')}</span>
                               </Show>
                             </div>
                             <div class="remote-verify-line">
-                              <span class="muted">{tr('Verify code', '核对码')}</span>
+                              <span class="muted">{i18nT('desktop.settingsRemote.verifyCode')}</span>
                               <code class="remote-verify-code">{req.verifyCode}</code>
                             </div>
 
                             <div class="remote-pending-acl">
                               <ChoiceGroup
-                                label={tr('Access role', '访问角色')}
+                                label={i18nT('desktop.settingsRemote.accessRole')}
                                 value={draft().role}
                                 items={[
-                                  { value: 'owner' as const, label: tr('Owner (Default)', '本人设备（默认）') },
-                                  { value: 'family' as const, label: tr('Family', '家人共享') },
-                                  { value: 'viewer' as const, label: tr('Read-only', '只读') },
+                                  { value: 'owner' as const, label: i18nT('desktop.settingsRemote.ownerDefault') },
+                                  { value: 'family' as const, label: i18nT('desktop.nav.family') },
+                                  { value: 'viewer' as const, label: i18nT('common.state.readOnly') },
                                 ]}
                                 onChange={(role) => updatePairingDraft(req.requestId, { role })}
                               />
@@ -1624,13 +1559,13 @@ export function RemoteSettings(props: { desktop?: boolean }) {
                                   <div class="remote-pending-acl-row">
                                     <select
                                       class="setting-select"
-                                      aria-label={tr('Member', '所属成员')}
+                                      aria-label={i18nT('desktop.settingsRemote.member')}
                                       value={draft().targetPrincipalId}
                                       onChange={(e) =>
                                         updatePairingDraft(req.requestId, { targetPrincipalId: e.currentTarget.value })
                                       }
                                     >
-                                      <option value="__new__">{tr('Create new member', '新建成员')}</option>
+                                      <option value="__new__">{i18nT('desktop.settingsRemote.createNewMember')}</option>
                                       <For each={familyPrincipals()}>
                                         {(p) => <option value={p.id}>{p.displayName}</option>}
                                       </For>
@@ -1640,7 +1575,7 @@ export function RemoteSettings(props: { desktop?: boolean }) {
                                         type="text"
                                         class="setting-input"
                                         maxlength={64}
-                                        placeholder={tr('Member name (e.g. Mom)', '成员名称（如：妈妈）')}
+                                        placeholder={i18nT('desktop.settingsRemote.memberNameEGMom')}
                                         value={draft().newMemberName}
                                         onInput={(e) =>
                                           updatePairingDraft(req.requestId, { newMemberName: e.currentTarget.value })
@@ -1651,7 +1586,7 @@ export function RemoteSettings(props: { desktop?: boolean }) {
 
                                   <Show when={draft().targetPrincipalId === '__new__' && availableBots().length > 0}>
                                     <div class="remote-pending-bot-checks">
-                                      <span class="muted">{tr('Share BOTs:', '授权可访问的助手：')}</span>
+                                      <span class="muted">{i18nT('desktop.settingsRemote.shareBots')}</span>
                                       <For each={availableBots()}>
                                         {(bot) => (
                                           <label class="remote-bot-check">
@@ -1671,10 +1606,7 @@ export function RemoteSettings(props: { desktop?: boolean }) {
                                     <p class="remote-acl-warn">
                                       <Icon name="shield" />
                                       <span>
-                                        {tr(
-                                          'Selected BOT binds a local directory or trusted policy; tool calls will require your confirmation and block global MCP.',
-                                          '所选助手绑定了本地目录或自动授权策略，家人使用时将强制需要你确认工具操作并屏蔽全局 MCP。',
-                                        )}
+                                        {i18nT('desktop.settingsRemote.selectedBotBindsALocal')}
                                       </span>
                                     </p>
                                   </Show>
@@ -1687,14 +1619,14 @@ export function RemoteSettings(props: { desktop?: boolean }) {
                               disabled={action.pending()}
                               onClick={() => void decidePairing(req.requestId, false)}
                             >
-                              {tr('Decline', '拒绝')}
+                              {i18nT('desktop.settingsCapabilities.decline')}
                             </Action>
                             <Action
                               primary
                               disabled={action.pending()}
                               onClick={() => void decidePairing(req.requestId, true)}
                             >
-                              {tr('Allow', '允许')}
+                              {i18nT('desktop.settingsRemote.allow')}
                             </Action>
                           </div>
                         </li>
@@ -1708,10 +1640,10 @@ export function RemoteSettings(props: { desktop?: boolean }) {
             {/* Section 4: Paired Devices List */}
             <section class="remote-section">
               <div class="remote-section-head">
-                <h3>{tr('Paired devices', '已配对设备')}</h3>
+                <h3>{i18nT('desktop.settingsRemote.pairedDevices')}</h3>
                 <Show when={current().activeConnections.length > 0}>
                   <Action disabled={action.pending()} onClick={() => void disconnectAll()}>
-                    {tr('Disconnect all', '全部断开')}
+                    {i18nT('desktop.settingsRemote.disconnectAll')}
                   </Action>
                 </Show>
               </div>
@@ -1722,7 +1654,7 @@ export function RemoteSettings(props: { desktop?: boolean }) {
                   <Empty
                     icon="devices"
                     compact
-                    label={tr('No phones or computers paired yet', '暂未配对任何手机或电脑')}
+                    label={i18nT('desktop.settingsRemote.noPhonesOrComputersPaired')}
                   />
                 }
               >
@@ -1770,16 +1702,16 @@ export function RemoteSettings(props: { desktop?: boolean }) {
                                 {(r) => (
                                   <span class="status-chip passed">
                                     {r() === 'lan'
-                                      ? tr('LAN', '局域网')
+                                      ? i18nT('desktop.nav.lan')
                                       : r() === 'overlay'
-                                        ? tr('Virtual LAN', '虚拟内网')
-                                        : tr('Encrypted relay', '加密中继')}
+                                        ? i18nT('desktop.nav.virtualLan')
+                                        : i18nT('desktop.settingsRemote.encryptedRelay')}
                                   </span>
                                 )}
                               </Show>
                               <span class="status-chip">{describeDevicePrincipal(device)}</span>
                               <Show when={!route() && device.status === 'disabled'}>
-                                <span class="status-chip warn">{tr('Paused', '已暂停')}</span>
+                                <span class="status-chip warn">{i18nT('common.state.paused')}</span>
                               </Show>
                             </div>
                             <p class="muted remote-device-meta">
@@ -1787,10 +1719,10 @@ export function RemoteSettings(props: { desktop?: boolean }) {
                               device.platform === 'macos' ||
                               device.platform === 'windows' ||
                               device.platform === 'linux'
-                                ? `${tr('Desktop', '电脑端')} · ${device.platform.toUpperCase()}`
+                                ? `${i18nT('desktop.settingsRemote.desktop')} · ${device.platform.toUpperCase()}`
                                 : device.platform.toUpperCase()}
                               {' · '}
-                              {tr('Last active', '最近活跃')}{' '}
+                              {i18nT('desktop.settingsRemote.lastActive')}{' '}
                               {timestamp(device.lastSeenAt ?? device.pairedAt, locale())}
                             </p>
                           </div>
@@ -1800,18 +1732,18 @@ export function RemoteSettings(props: { desktop?: boolean }) {
                             fallback={
                               <div class="live-actions">
                                 <span class="muted">
-                                  {tr('Remove device and wipe cache?', '移除并清空手机离线缓存？')}
+                                  {i18nT('desktop.settingsRemote.removeDeviceAndWipeCache')}
                                 </span>
                                 <Action onClick={() => setConfirmRevokeId(undefined)}>{t('cancel')}</Action>
                                 <Action primary onClick={() => void revokeDevice(device)}>
-                                  {tr('Remove', '确认移除')}
+                                  {i18nT('desktop.settingsRemote.remove')}
                                 </Action>
                               </div>
                             }
                           >
                             <div class="live-actions row-secondary">
                               <Action onClick={() => setAclDrawerDeviceId(device.id)}>
-                                {tr('Permissions', '权限')}
+                                {i18nT('desktop.settingsRemote.permissions2')}
                               </Action>
                               <Action
                                 onClick={() => {
@@ -1819,13 +1751,13 @@ export function RemoteSettings(props: { desktop?: boolean }) {
                                   setRenameDraft(device.name);
                                 }}
                               >
-                                {tr('Rename', '重命名')}
+                                {i18nT('common.action.rename')}
                               </Action>
                               <Action disabled={action.pending()} onClick={() => void toggleDeviceEnabled(device)}>
-                                {device.status === 'active' ? tr('Pause', '暂停') : tr('Resume', '恢复')}
+                                {device.status === 'active' ? i18nT('common.action.pause') : i18nT('desktop.operations.resume')}
                               </Action>
                               <Action disabled={action.pending()} onClick={() => setConfirmRevokeId(device.id)}>
-                                <span class="danger-link">{tr('Remove', '移除')}</span>
+                                <span class="danger-link">{i18nT('common.action.remove')}</span>
                               </Action>
                             </div>
                           </Show>
@@ -1839,9 +1771,9 @@ export function RemoteSettings(props: { desktop?: boolean }) {
             {/* Section 5: Connected Remote Computers (Client Mode — M19) */}
             <section class="remote-section" data-testid="remote-client-hosts-section">
               <div class="remote-section-head">
-                <h3>{tr('Connected remote computers', '已连接的远程电脑')}</h3>
+                <h3>{i18nT('desktop.settingsRemote.connectedRemoteComputers')}</h3>
                 <Action icon="plus" onClick={() => setConnectHostOpen(true)}>
-                  {tr('Connect computer', '连接远程电脑')}
+                  {i18nT('desktop.settingsRemote.connectComputer')}
                 </Action>
               </div>
 
@@ -1851,16 +1783,16 @@ export function RemoteSettings(props: { desktop?: boolean }) {
                   <Empty
                     icon="monitor"
                     compact
-                    label={tr('Not connected to any remote TideHand computer yet', '暂未连接其他搭把手电脑')}
+                    label={i18nT('desktop.settingsRemote.notConnectedToAnyRemote')}
                   />
                 }
               >
                 <div class="settings-rows remote-client-startup-row">
                   <div class="setting-row">
-                    <span>{tr('Default workspace on launch', '启动时默认进入')}</span>
+                    <span>{i18nT('desktop.settingsRemote.defaultWorkspaceOnLaunch')}</span>
                     <select
                       class="setting-select"
-                      aria-label={tr('Default workspace on launch', '启动时默认进入')}
+                      aria-label={i18nT('desktop.settingsRemote.defaultWorkspaceOnLaunch')}
                       value={
                         clientState()?.startupTarget.mode === 'host'
                           ? `host:${(clientState()?.startupTarget as { mode: 'host'; hostId: string } | undefined)?.hostId ?? ''}`
@@ -1881,8 +1813,8 @@ export function RemoteSettings(props: { desktop?: boolean }) {
                         void action.execute(() => invoke('remoteClients.setStartupTarget', next));
                       }}
                     >
-                      <option value="local">{tr('This Mac (Local)', '本机')}</option>
-                      <option value="last_used">{tr('Remember last used', '记住上次使用的电脑')}</option>
+                      <option value="local">{i18nT('desktop.settingsRemote.thisMacLocal')}</option>
+                      <option value="last_used">{i18nT('desktop.settingsRemote.rememberLastUsed')}</option>
                       <For each={clientState()?.hosts ?? []}>
                         {(h) => <option value={`host:${h.hostId}`}>{h.alias}</option>}
                       </For>
@@ -1899,9 +1831,9 @@ export function RemoteSettings(props: { desktop?: boolean }) {
                       const isOnline = () => remoteHost.connectionState.kind === 'online';
                       const roleLabel = () => {
                         const preset = remoteHost.effectiveAcl?.preset;
-                        if (preset === 'family') return tr('Family', '家人共享');
-                        if (preset === 'viewer') return tr('Read-only', '只读');
-                        return tr('Owner', '本人');
+                        if (preset === 'family') return i18nT('desktop.nav.family');
+                        if (preset === 'viewer') return i18nT('common.state.readOnly');
+                        return i18nT('desktop.nav.owner');
                       };
 
                       return (
@@ -1958,22 +1890,22 @@ export function RemoteSettings(props: { desktop?: boolean }) {
                                 fallback={
                                   <span class="status-chip warn">
                                     {remoteHost.connectionState.kind === 'connecting'
-                                      ? tr('Connecting', '连接中')
-                                      : tr('Reconnecting', '重连中')}
+                                      ? i18nT('domain.status.connecting')
+                                      : i18nT('desktop.nav.reconnecting')}
                                   </span>
                                 }
                               >
                                 <span class="status-chip passed">
                                   {remoteHost.route === 'lan'
-                                    ? tr('LAN', '局域网')
+                                    ? i18nT('desktop.nav.lan')
                                     : remoteHost.route === 'overlay'
-                                      ? tr('Virtual LAN', '虚拟内网')
-                                      : tr('Encrypted relay', '加密中继')}
+                                      ? i18nT('desktop.nav.virtualLan')
+                                      : i18nT('desktop.settingsRemote.encryptedRelay')}
                                 </span>
                               </Show>
                               <span class="status-chip">{roleLabel()}</span>
                               <Show when={isActive()}>
-                                <span class="status-chip">{tr('Active', '当前')}</span>
+                                <span class="status-chip">{i18nT('desktop.settingsRemote.active')}</span>
                               </Show>
                             </div>
                             <p class="muted remote-device-meta">
@@ -1997,7 +1929,7 @@ export function RemoteSettings(props: { desktop?: boolean }) {
                             fallback={
                               <div class="live-actions">
                                 <span class="muted">
-                                  {tr('Disconnect and erase local cache?', '解绑并清空本地离线缓存？')}
+                                  {i18nT('desktop.settingsRemote.disconnectAndEraseLocalCache')}
                                 </span>
                                 <Action onClick={() => setConfirmRemoveRemoteHostId(undefined)}>{t('cancel')}</Action>
                                 <Action
@@ -2019,7 +1951,7 @@ export function RemoteSettings(props: { desktop?: boolean }) {
                                     );
                                   }}
                                 >
-                                  {tr('Remove', '确认移除')}
+                                  {i18nT('desktop.settingsRemote.remove')}
                                 </Action>
                               </div>
                             }
@@ -2043,7 +1975,7 @@ export function RemoteSettings(props: { desktop?: boolean }) {
                                   void action.execute(() => invoke('remoteClients.selectHost', { hostId: nextId }));
                                 }}
                               >
-                                {isActive() ? tr('Switch to This Mac', '切回本机') : tr('Switch', '切换')}
+                                {isActive() ? i18nT('desktop.settingsRemote.switchToThisMac') : i18nT('desktop.settingsRemote.switch')}
                               </Action>
                               <Action
                                 onClick={() => {
@@ -2051,13 +1983,13 @@ export function RemoteSettings(props: { desktop?: boolean }) {
                                   setRenameRemoteHostDraft(remoteHost.alias);
                                 }}
                               >
-                                {tr('Rename', '重命名')}
+                                {i18nT('common.action.rename')}
                               </Action>
                               <Action
                                 disabled={action.pending()}
                                 onClick={() => setConfirmRemoveRemoteHostId(remoteHost.hostId)}
                               >
-                                <span class="danger-link">{tr('Remove', '移除')}</span>
+                                <span class="danger-link">{i18nT('common.action.remove')}</span>
                               </Action>
                             </div>
                           </Show>
@@ -2072,9 +2004,9 @@ export function RemoteSettings(props: { desktop?: boolean }) {
             {/* Section 6: Read-Only Remote Audit Log (M16 P2) */}
             <section class="remote-section">
               <div class="remote-section-head">
-                <h3>{tr('Remote activity log', '远程操作审计日志')}</h3>
+                <h3>{i18nT('desktop.settingsRemote.remoteActivityLog')}</h3>
                 <Action onClick={() => setShowAuditLog((v) => !v)}>
-                  {showAuditLog() ? tr('Hide', '收起') : tr('View log', '查看日志')}
+                  {showAuditLog() ? i18nT('desktop.settingsRemote.hide') : i18nT('desktop.settingsRemote.viewLog')}
                 </Action>
               </div>
               <Show when={showAuditLog()}>
@@ -2082,7 +2014,7 @@ export function RemoteSettings(props: { desktop?: boolean }) {
                   when={auditRows().length > 0}
                   fallback={
                     <p class="muted remote-device-meta">
-                      {tr('No remote activity recorded yet.', '暂无远程操作记录。')}
+                      {i18nT('desktop.settingsRemote.noRemoteActivityRecordedYet')}
                     </p>
                   }
                 >
@@ -2150,7 +2082,7 @@ export function RemoteSettings(props: { desktop?: boolean }) {
         {(modal) => (
           <Modal
             title={
-              modalPendingPairing() ? tr('Confirm pairing', '确认配对请求') : tr('Connect new phone', '扫码连接新手机')
+              modalPendingPairing() ? i18nT('desktop.settingsRemote.confirmPairing') : i18nT('desktop.settingsRemote.connectNewPhone2')
             }
             class="remote-qr-modal"
             onClose={() => void closeQrPairing()}
@@ -2159,25 +2091,22 @@ export function RemoteSettings(props: { desktop?: boolean }) {
               when={modalPendingPairing()}
               fallback={
                 <div class="remote-qr-body">
-                  <div class="remote-qr-frame" aria-label={tr('Pairing QR code', '配对二维码')}>
+                  <div class="remote-qr-frame" aria-label={i18nT('desktop.settingsRemote.pairingQrCode')}>
                     <div class="remote-qr-svg" innerHTML={modal().qrSvg} />
                   </div>
 
                   <div class="remote-qr-meta">
                     <span class="muted">
                       {remainingQrMs() > 0
-                        ? tr(
-                            `Expires in ${formatCountdown(remainingQrMs())}`,
-                            `有效期剩余 ${formatCountdown(remainingQrMs())}`,
-                          )
-                        : tr('QR code expired', '二维码已过期')}
+                        ? i18nT('desktop.settingsRemote.expiresIn', { p0: formatCountdown(remainingQrMs()) })
+                        : i18nT('desktop.settingsRemote.qrCodeExpired')}
                     </span>
                     <div class="live-actions">
                       <Action icon="refresh" disabled={action.pending()} onClick={() => void openQrPairing()}>
-                        {tr('Refresh', '刷新')}
+                        {i18nT('common.action.refresh')}
                       </Action>
                       <Action icon="copy" onClick={() => void copyPairingLink()}>
-                        {copiedLink() ? tr('Copied', '已复制') : tr('Copy link', '复制配对链接')}
+                        {copiedLink() ? i18nT('common.action.copied') : i18nT('desktop.settingsRemote.copyLink')}
                       </Action>
                     </div>
                   </div>
@@ -2204,23 +2133,23 @@ export function RemoteSettings(props: { desktop?: boolean }) {
                       <strong>{req().deviceName}</strong>
                       <span class="status-chip">{req().platform.toUpperCase()}</span>
                       <Show when={req().replacesExisting}>
-                        <span class="status-chip warn">{tr('Re-pairing', '覆盖旧配对')}</span>
+                        <span class="status-chip warn">{i18nT('desktop.settingsRemote.rePairing')}</span>
                       </Show>
                     </div>
 
                     <div class="remote-verify-line">
-                      <span class="muted">{tr('Verify code', '核对码')}</span>
+                      <span class="muted">{i18nT('desktop.settingsRemote.verifyCode')}</span>
                       <code class="remote-verify-code">{req().verifyCode}</code>
                     </div>
 
                     <div class="remote-pending-acl">
                       <ChoiceGroup
-                        label={tr('Access role', '访问角色')}
+                        label={i18nT('desktop.settingsRemote.accessRole')}
                         value={draft().role}
                         items={[
-                          { value: 'owner' as const, label: tr('Owner (Default)', '本人设备（默认）') },
-                          { value: 'family' as const, label: tr('Family', '家人共享') },
-                          { value: 'viewer' as const, label: tr('Read-only', '只读') },
+                          { value: 'owner' as const, label: i18nT('desktop.settingsRemote.ownerDefault') },
+                          { value: 'family' as const, label: i18nT('desktop.nav.family') },
+                          { value: 'viewer' as const, label: i18nT('common.state.readOnly') },
                         ]}
                         onChange={(role) => updatePairingDraft(req().requestId, { role })}
                       />
@@ -2230,13 +2159,13 @@ export function RemoteSettings(props: { desktop?: boolean }) {
                           <div class="remote-pending-acl-row">
                             <select
                               class="setting-select"
-                              aria-label={tr('Member', '所属成员')}
+                              aria-label={i18nT('desktop.settingsRemote.member')}
                               value={draft().targetPrincipalId}
                               onChange={(e) =>
                                 updatePairingDraft(req().requestId, { targetPrincipalId: e.currentTarget.value })
                               }
                             >
-                              <option value="__new__">{tr('Create new member', '新建成员')}</option>
+                              <option value="__new__">{i18nT('desktop.settingsRemote.createNewMember')}</option>
                               <For each={familyPrincipals()}>
                                 {(p) => <option value={p.id}>{p.displayName}</option>}
                               </For>
@@ -2246,7 +2175,7 @@ export function RemoteSettings(props: { desktop?: boolean }) {
                                 type="text"
                                 class="setting-input"
                                 maxlength={64}
-                                placeholder={tr('Member name (e.g. Mom)', '成员名称（如：妈妈）')}
+                                placeholder={i18nT('desktop.settingsRemote.memberNameEGMom')}
                                 value={draft().newMemberName}
                                 onInput={(e) =>
                                   updatePairingDraft(req().requestId, { newMemberName: e.currentTarget.value })
@@ -2257,7 +2186,7 @@ export function RemoteSettings(props: { desktop?: boolean }) {
 
                           <Show when={draft().targetPrincipalId === '__new__' && availableBots().length > 0}>
                             <div class="remote-pending-bot-checks">
-                              <span class="muted">{tr('Share BOTs:', '授权可访问的助手：')}</span>
+                              <span class="muted">{i18nT('desktop.settingsRemote.shareBots')}</span>
                               <For each={availableBots()}>
                                 {(bot) => (
                                   <label class="remote-bot-check">
@@ -2277,10 +2206,7 @@ export function RemoteSettings(props: { desktop?: boolean }) {
                             <p class="remote-acl-warn">
                               <Icon name="shield" />
                               <span>
-                                {tr(
-                                  'Selected BOT binds a local directory or trusted policy; tool calls will require your confirmation and block global MCP.',
-                                  '所选助手绑定了本地目录或自动授权策略，家人使用时将强制需要你确认工具操作并屏蔽全局 MCP。',
-                                )}
+                                {i18nT('desktop.settingsRemote.selectedBotBindsALocal')}
                               </span>
                             </p>
                           </Show>
@@ -2296,7 +2222,7 @@ export function RemoteSettings(props: { desktop?: boolean }) {
                           await closeQrPairing(true);
                         }}
                       >
-                        {tr('Decline', '拒绝')}
+                        {i18nT('desktop.settingsCapabilities.decline')}
                       </Action>
                       <Action
                         primary
@@ -2306,7 +2232,7 @@ export function RemoteSettings(props: { desktop?: boolean }) {
                           await closeQrPairing(true);
                         }}
                       >
-                        {tr('Allow', '确认允许')}
+                        {i18nT('desktop.settingsRemote.allow2')}
                       </Action>
                     </div>
                   </div>

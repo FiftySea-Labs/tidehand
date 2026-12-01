@@ -1,3 +1,4 @@
+import type { DesktopTranslate } from '@tidehand/i18n/desktop';
 import { strategyLabel } from '../settings/route-labels';
 import { createMemo, createSignal, For, Show } from 'solid-js';
 import type { Run } from '../../../shared/host';
@@ -17,32 +18,32 @@ import { formatCompactTokens, formatDurationMs, formatUsd } from '../usage/usage
 function formatRunTrigger(
   trigger: Run['request']['trigger'],
   t: ReturnType<typeof usePreferences>['t'],
-  tr: ReturnType<typeof usePreferences>['tr'],
+  i18nT: DesktopTranslate,
 ): string {
   switch (trigger) {
     case 'bot_message':
       return t('chat');
     case 'group_message':
-      return tr('Group chat', '群聊');
+      return i18nT('desktop.nav.groupChat');
     case 'flow_manual':
       return t('manual');
     case 'object_call':
-      return tr('Delegation', '后台委派');
+      return i18nT('desktop.operations.delegation');
     case 'schedule':
       return t('scheduled');
     case 'schedule_trial':
-      return tr('Schedule trial', '定时试跑');
+      return i18nT('desktop.operations.scheduleTrial');
     case 'follow_up':
       return t('followUps');
     case 'memory_review':
-      return tr('Experience review', '经验回顾');
+      return i18nT('desktop.bots.experienceReview');
   }
 }
 
 const NOISE_TRIGGERS = new Set<Run['request']['trigger']>(['bot_message', 'group_message', 'memory_review']);
 
 export function DesktopRuns(props: { runId?: string; bots: Bot[]; flows: Flow[] }) {
-  const { t, tr, language } = usePreferences();
+  const { t, language, i18nT } = usePreferences();
   const [view, setView] = createSignal<'background' | 'live' | 'all'>('background');
   const item = createHostQuery<Run>('runs.get', () => (props.runId ? { runId: props.runId } : undefined), true);
   const history = createHostQuery<Run[]>('runs.list', () => (props.runId ? undefined : {}), true);
@@ -68,8 +69,8 @@ export function DesktopRuns(props: { runId?: string; bots: Bot[]; flows: Flow[] 
           <ChoiceGroup
             label={t('runs')}
             items={[
-              { value: 'background', label: tr('Automation & background', '自动化与后台') },
-              { value: 'live', label: tr('In progress', '进行中') },
+              { value: 'background', label: i18nT('desktop.operations.automationBackground') },
+              { value: 'live', label: i18nT('desktop.flows.inProgress') },
               { value: 'all', label: t('all') },
             ]}
             value={view()}
@@ -95,7 +96,7 @@ export function DesktopRuns(props: { runId?: string; bots: Bot[]; flows: Flow[] 
                     <span class="entry-copy">
                       <strong>{executorName(run)}</strong>
                       <span>
-                        {formatRunTrigger(run.request.trigger, t, tr)} · {timestamp(run.createdAt, language())}
+                        {formatRunTrigger(run.request.trigger, t, i18nT)} · {timestamp(run.createdAt, language())}
                       </span>
                     </span>
                     <Status value={run.status} />
@@ -124,14 +125,14 @@ export function DesktopRuns(props: { runId?: string; bots: Bot[]; flows: Flow[] 
 type Artifact = { id: string; name?: string; fileName?: string; label?: string };
 
 function RunArtifacts(props: { run: Run }) {
-  const { tr } = usePreferences();
+  const { i18nT } = usePreferences();
   const artifacts = createHostQuery<Artifact[]>('artifacts.list', () => ({ runId: props.run.id }));
   return (
     <>
       <div class="live-actions">
         <CommandButton
           action="artifacts.saveResult"
-          label={tr('Save result file', '保存结果文件')}
+          label={i18nT('desktop.operations.saveResultFile')}
           disabled={!['succeeded', 'partial'].includes(props.run.status) || !props.run.text}
           input={() => ({ runId: props.run.id })}
         />
@@ -145,7 +146,7 @@ function RunArtifacts(props: { run: Run }) {
                 <span>{artifact.name ?? artifact.fileName ?? artifact.label ?? artifact.id}</span>
                 <CommandButton
                   action="artifacts.export"
-                  label={tr('Export', '导出')}
+                  label={i18nT('common.action.export')}
                   input={() => ({ runId: props.run.id, artifactId: artifact.id })}
                 />
               </div>
@@ -158,7 +159,7 @@ function RunArtifacts(props: { run: Run }) {
 }
 
 function DesktopRunDetail(props: { run: Run; name: string }) {
-  const { t, tr, language } = usePreferences();
+  const { t, language, i18nT } = usePreferences();
   const [diagOpen, setDiagOpen] = createSignal(false);
   const origin = () => props.run.request.origin;
   const sessionUrl = () => {
@@ -180,13 +181,13 @@ function DesktopRunDetail(props: { run: Run; name: string }) {
     const reason = model()?.routingReason;
     const route = model()?.routeName;
     const effective = model()?.effectiveRoute;
-    const fallback = model()?.decision === 'fallback' ? tr('Source switched', '已切换来源') : undefined;
+    const fallback = model()?.decision === 'fallback' ? i18nT('desktop.operations.sourceSwitched') : undefined;
     if (typeof route !== 'string' || typeof reason !== 'string') return '';
-    return [route, effective !== route ? effective : undefined, strategyLabel(reason, tr), fallback]
+    return [route, effective !== route ? effective : undefined, strategyLabel(reason, i18nT), fallback]
       .filter(Boolean)
       .join(' · ');
   };
-  const trigger = () => formatRunTrigger(props.run.request.trigger, t, tr);
+  const trigger = () => formatRunTrigger(props.run.request.trigger, t, i18nT);
   const usageSummary = () => {
     const u = props.run.usage;
     if (!u) return '';
@@ -200,12 +201,12 @@ function DesktopRunDetail(props: { run: Run; name: string }) {
     if (total <= 0) return '';
     const parts = [formatCompactTokens(total)];
     const detail: string[] = [];
-    if (u.inputTokens !== undefined) detail.push(`${tr('In', '输入')} ${formatCompactTokens(u.inputTokens)}`);
-    if (u.outputTokens !== undefined) detail.push(`${tr('Out', '输出')} ${formatCompactTokens(u.outputTokens)}`);
+    if (u.inputTokens !== undefined) detail.push(`${i18nT('desktop.operations.in')} ${formatCompactTokens(u.inputTokens)}`);
+    if (u.outputTokens !== undefined) detail.push(`${i18nT('desktop.operations.out')} ${formatCompactTokens(u.outputTokens)}`);
     const cacheRead = u.cacheReadTokens ?? u.cachedTokens;
-    if (cacheRead && cacheRead > 0) detail.push(`${tr('Cache', '缓存')} ${formatCompactTokens(cacheRead)}`);
+    if (cacheRead && cacheRead > 0) detail.push(`${i18nT('desktop.operations.cache')} ${formatCompactTokens(cacheRead)}`);
     if (u.reasoningTokens && u.reasoningTokens > 0)
-      detail.push(`${tr('Think', '思考')} ${formatCompactTokens(u.reasoningTokens)}`);
+      detail.push(`${i18nT('desktop.operations.think')} ${formatCompactTokens(u.reasoningTokens)}`);
     if (detail.length) parts.push(`(${detail.join(' · ')})`);
     if (typeof u.reportedCostUsd === 'number' && u.reportedCostUsd > 0) parts.push(formatUsd(u.reportedCostUsd));
     return parts.join(' ');
@@ -230,18 +231,18 @@ function DesktopRunDetail(props: { run: Run; name: string }) {
             <Show when={activeRunStatuses.has(props.run.status)}>
               <CommandButton
                 action="runs.cancel"
-                label={tr('Stop', '停止')}
+                label={i18nT('common.action.stop')}
                 disabled={props.run.status === 'cancelling'}
                 input={() => ({ runId: props.run.id })}
               />
             </Show>
             <Show when={!activeRunStatuses.has(props.run.status) && props.run.request.executor.kind === 'flow'}>
               <a class="action" href={href(`flows/${props.run.request.executor.id}/reuse/${props.run.id}`)}>
-                {tr('Run again', '再次运行')}
+                {i18nT('desktop.flows.runAgain2')}
               </a>
             </Show>
             <Action icon="upload" onClick={() => setDiagOpen(true)}>
-              {tr('Export diagnostics', '导出此次诊断')}
+              {i18nT('desktop.operations.exportDiagnostics')}
             </Action>
           </>
         }
@@ -251,14 +252,14 @@ function DesktopRunDetail(props: { run: Run; name: string }) {
           [t('status'), <Status value={props.run.status} />],
           [t('trigger'), trigger()],
           [t('started'), timestamp(props.run.startedAt ?? props.run.createdAt, language())],
-          [tr('Finished', '结束时间'), timestamp(props.run.endedAt, language())],
+          [i18nT('desktop.operations.finished'), timestamp(props.run.endedAt, language())],
           [t('modelUsed'), source() || '—'],
-          ...(routed() ? [[tr('Routing', '路由'), routed()] as [string, string]] : []),
-          ...(usageSummary() ? [[tr('Usage', 'Token 用量'), usageSummary()] as [string, string]] : []),
-          ...(timingSummary() ? [[tr('Latency', '耗时与吞吐'), timingSummary()] as [string, string]] : []),
+          ...(routed() ? [[i18nT('desktop.operations.routing'), routed()] as [string, string]] : []),
+          ...(usageSummary() ? [[i18nT('desktop.operations.usage'), usageSummary()] as [string, string]] : []),
+          ...(timingSummary() ? [[i18nT('desktop.operations.latency'), timingSummary()] as [string, string]] : []),
           ...(props.run.modelRetryAt
             ? [
-                [tr('Earliest quota reset', '最早额度重置'), timestamp(props.run.modelRetryAt, language())] as [
+                [i18nT('desktop.operations.earliestQuotaReset'), timestamp(props.run.modelRetryAt, language())] as [
                   string,
                   string,
                 ],
@@ -285,7 +286,7 @@ function DesktopRunDetail(props: { run: Run; name: string }) {
           </Show>
           <Show when={props.run.request.parentRunId}>
             <a class="text-link" href={href(`runs/${props.run.request.parentRunId}`)}>
-              {tr('Parent run', '父运行')}
+              {i18nT('desktop.operations.parentRun')}
             </a>
           </Show>
           <Show when={['waiting_input', 'waiting_approval'].includes(props.run.status)}>
@@ -296,13 +297,13 @@ function DesktopRunDetail(props: { run: Run; name: string }) {
         </div>
         <Show when={props.run.needsVerification}>
           <p class="inline-feedback" role="status">
-            {tr('Check the recorded outcome before running again.', '再次运行前请核实已记录的结果。')}
+            {i18nT('desktop.operations.checkTheRecordedOutcomeBefore')}
           </p>
         </Show>
         <ErrorNotice error={props.run.error} detail={props.run.errorDetail} />
         <Show when={props.run.errorDetail?.protocolMessage || props.run.errorDetail?.stderrTail?.length}>
           <details>
-            <summary class="text-link">{tr('Diagnostic details', '诊断明细')}</summary>
+            <summary class="text-link">{i18nT('desktop.operations.diagnosticDetails')}</summary>
             <pre class="live-code">
               {[
                 props.run.errorDetail?.errRef ? `Error Ref: ${props.run.errorDetail.errRef}` : undefined,

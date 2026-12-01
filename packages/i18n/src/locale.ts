@@ -38,3 +38,22 @@ export function resolveLocale(preference: LanguagePreference | unknown, systemLo
   }
   return DEFAULT_LOCALE;
 }
+
+/**
+ * Returns the locale-conventional weekday order (0 = Sunday .. 6 = Saturday).
+ */
+export function weekdayOrder(locale: SupportedLocale): readonly number[] {
+  return locale === 'en' ? [0, 1, 2, 3, 4, 5, 6] : [1, 2, 3, 4, 5, 6, 0];
+}
+
+/**
+ * Picks the display name from an external catalog item that carries an optional
+ * English alternate alongside its primary name.
+ */
+export function resolveCatalogDisplayName(
+  locale: SupportedLocale,
+  primaryName: string,
+  englishAlternate?: string,
+): string {
+  return locale === 'en' ? (englishAlternate ?? primaryName) : primaryName;
+}
