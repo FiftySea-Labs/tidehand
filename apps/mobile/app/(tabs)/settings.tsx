@@ -437,10 +437,10 @@ export default function SettingsTab() {
                       : 'Full management'
                     : effectiveAcl?.capabilities?.canCreateDedicatedBot
                       ? language === 'zh-CN'
-                        ? `专属 BOT 额度剩余 ${effectiveAcl.capabilities.remainingDedicatedBotSlots ?? 0}`
+                        ? `专属助手额度剩余 ${effectiveAcl.capabilities.remainingDedicatedBotSlots ?? 0}`
                         : `Dedicated BOT slots: ${effectiveAcl.capabilities.remainingDedicatedBotSlots ?? 0}`
                       : language === 'zh-CN'
-                        ? '仅限授权 BOT'
+                        ? '仅限授权助手'
                         : 'Granted BOTs only',
                   effectiveAcl?.capabilities?.canApproveTools === 'full'
                     ? language === 'zh-CN'
@@ -464,7 +464,7 @@ export default function SettingsTab() {
                       : 'Full memory'
                     : effectiveAcl?.capabilities?.memoryAccess === 'dedicated_only'
                       ? language === 'zh-CN'
-                        ? '仅专属 BOT 记忆'
+                        ? '仅专属助手记忆'
                         : 'Dedicated memory'
                       : null,
                 ]

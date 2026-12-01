@@ -4,7 +4,7 @@ import { href } from '../../app/navigation';
 import { usePreferences } from '../../i18n/preferences';
 import { Action } from '../../ui/components';
 import { Icon } from '../../ui/icons';
-import { timestamp } from '../../ui/live';
+import { Status, timestamp } from '../../ui/live';
 import { formatBytes } from '../../shared/execution/AttachmentPreviewModal';
 import { A2uiCard } from '../../shared/execution/A2uiCard';
 import { AppliedActionList } from '../../shared/execution/AppliedActionLine';
@@ -56,6 +56,7 @@ export function MessageItem(props: {
   const [editing, setEditing] = createSignal(false);
   const [editText, setEditText] = createSignal('');
   const [showCompactionSummary, setShowCompactionSummary] = createSignal(false);
+  const [delegationExpanded, setDelegationExpanded] = createSignal(false);
 
   async function copyMessage() {
     try {
@@ -78,6 +79,43 @@ export function MessageItem(props: {
     if (!next) return;
     setEditing(false);
     props.onEditResend(props.message, next);
+  }
+
+  if (props.message.kind === 'delegation_result' && props.message.delegation) {
+    const d = props.message.delegation;
+    const summaryText = d.resultExcerpt?.trim() || d.error?.trim() || d.requestSummary;
+    const isLong = summaryText.length > 220;
+    const durationLabel =
+      typeof d.durationMs === 'number'
+        ? d.durationMs < 1000
+          ? `${d.durationMs}ms`
+          : `${Math.round(d.durationMs / 1000)}s`
+        : undefined;
+    return (
+      <div class="delegation-result-card" data-message-id={props.message.id}>
+        <div class="delegation-result-head">
+          <div class="delegation-result-title">
+            <Icon name="sparkles" />
+            <strong>{d.targetBotName}</strong>
+            <Status value={d.status} />
+            <Show when={durationLabel}>{(dur) => <span class="muted">{dur()}</span>}</Show>
+          </div>
+          <a class="delegation-result-link" href={href(`runs/${d.childRunId}`)}>
+            {tr('Details', '查看详情')}
+          </a>
+        </div>
+        <Show when={summaryText}>
+          <p class={['delegation-result-body live-wrap', { 'is-error': Boolean(d.error && !d.resultExcerpt) }]}>
+            {isLong && !delegationExpanded() ? `${summaryText.slice(0, 220)}…` : summaryText}
+          </p>
+        </Show>
+        <Show when={isLong}>
+          <button type="button" class="delegation-result-toggle" onClick={() => setDelegationExpanded((v) => !v)}>
+            {delegationExpanded() ? tr('Show less', '收起') : tr('Show more', '展开全部')}
+          </button>
+        </Show>
+      </div>
+    );
   }
 
   if (props.message.kind === 'compaction' || props.message.role === 'system') {

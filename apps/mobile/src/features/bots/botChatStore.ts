@@ -25,6 +25,8 @@ export interface MobileConversationItem {
   id: string;
   botId: string;
   title: string;
+  purpose?: 'chat' | 'schedule' | 'call' | 'channel';
+  purposeRef?: string;
   version?: number;
   updatedAt?: number;
   archived?: boolean;
@@ -39,6 +41,36 @@ export interface MobileChatAttachment {
   localUri?: string;
 }
 
+export interface MobileDelegationResultMeta {
+  taskId: string;
+  childRunId: string;
+  targetBotId: string;
+  targetBotName: string;
+  status: string;
+  requestSummary: string;
+  resultExcerpt?: string;
+  durationMs?: number;
+  error?: string;
+}
+
+export interface MobileAsyncBotTask {
+  id: string;
+  parentBotId: string;
+  parentSessionId?: string;
+  parentRunId: string;
+  targetBotId: string;
+  targetBotName: string;
+  childRunId: string;
+  requestSummary: string;
+  status: string;
+  createdAt: number;
+  updatedAt: number;
+  endedAt?: number;
+  durationMs?: number;
+  resultExcerpt?: string;
+  error?: string;
+}
+
 export interface MobileChatMessage {
   id: string;
   seq?: number;
@@ -51,6 +83,8 @@ export interface MobileChatMessage {
   attachmentIds?: string[];
   attachments?: MobileChatAttachment[];
   uiBlocks?: Array<Record<string, unknown>>;
+  kind?: 'compaction' | 'delegation_result';
+  delegation?: MobileDelegationResultMeta;
 }
 
 export interface MobileModelCatalog {

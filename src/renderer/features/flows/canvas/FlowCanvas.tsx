@@ -227,7 +227,7 @@ export function FlowCanvas(props: {
 
     const defaultTitles: Record<FlowStepKindShared, string> = {
       instruction: tr('Instruction Step', '指令步骤'),
-      object_call: tr('Call BOT', '调用 BOT'),
+      object_call: tr('Call BOT', '调用助手'),
       tool: tr('Tool Step', '调用工具'),
       condition: tr('Condition', '条件分支'),
       approval: tr('Human Approval', '人工审批'),
@@ -235,7 +235,7 @@ export function FlowCanvas(props: {
     };
     const defaultInstructions: Record<FlowStepKindShared, string> = {
       instruction: tr('Process the input and produce a clear result.', '处理上游输入并生成清晰结果。'),
-      object_call: tr('Delegate this sub-task to the selected BOT.', '将此子任务委托给指定 BOT 处理。'),
+      object_call: tr('Delegate this sub-task to the selected BOT.', '将此子任务委托给指定助手处理。'),
       tool: tr('Run the required tool and capture its output.', '调用指定工具并记录输出结果。'),
       condition: tr('Evaluate condition and route yes/no branch.', '评估条件并路由 Yes/No 分支。'),
       approval: tr('Wait for human approval before proceeding.', '等待人工审批确认后再继续。'),
@@ -476,7 +476,7 @@ export function FlowCanvas(props: {
 
   const addMenuKinds: Array<{ kind: FlowStepKindShared; label: string }> = [
     { kind: 'instruction', label: tr('Instruction / LLM', '指令 / 模型步骤') },
-    { kind: 'object_call', label: tr('Call BOT', '调用 BOT') },
+    { kind: 'object_call', label: tr('Call BOT', '调用助手') },
     { kind: 'tool', label: tr('Tool Step', '调用工具') },
     { kind: 'condition', label: tr('Condition Branch', '条件分支') },
     { kind: 'approval', label: tr('Human Approval', '人工审批节点') },

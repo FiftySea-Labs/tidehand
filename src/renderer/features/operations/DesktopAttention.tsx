@@ -91,7 +91,7 @@ function AttentionRow(props: { item: AttentionItem }) {
           .map((category) => {
             switch (category) {
               case 'bot_identity':
-                return tr('BOT identity', 'BOT 身份');
+                return tr('BOT identity', '助手身份');
               case 'flow_definition':
                 return tr('Flow definition', '流程定义');
               case 'current_input':
@@ -225,7 +225,7 @@ function AttentionRow(props: { item: AttentionItem }) {
             <Show when={canRememberForSession() && !browserHandoff()}>
               <CommandButton
                 action="attention.respond"
-                label={tr('Allow for session', '本会话均允许')}
+                label={tr('Allow for session', '本对话均允许')}
                 input={() => actionInput('allow', true)}
               />
             </Show>

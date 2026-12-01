@@ -7,6 +7,7 @@ import { Action, ChoiceGroup } from '../../ui/components';
 import { Icon } from '../../ui/icons';
 import { ErrorNotice, SelectField, SwitchControl } from '../../ui/live';
 import { EntitySchedules } from '../operations/EntitySchedules';
+import { EntityWebhooks } from '../operations/EntityWebhooks';
 import { InspectorCapabilities } from '../../shared/inspector/InspectorCapabilities';
 import { ModelSelectionRow } from '../../shared/inspector/ModelSelectionRow';
 import { PermissionPolicySection } from '../../shared/inspector/PermissionPolicySection';
@@ -165,7 +166,7 @@ export function FlowInspector(props: {
                           <li>
                             <span class="live-wrap">{step.instruction}</span>
                             <Show when={step.kind === 'object_call'}>
-                              <span class="muted"> · {tr('BOT call', 'BOT 调用')}</span>
+                              <span class="muted"> · {tr('BOT call', '助手调用')}</span>
                             </Show>
                             <Show when={step.kind === 'tool'}>
                               <span class="muted"> · {tr('Tool', '工具')}</span>
@@ -265,6 +266,7 @@ export function FlowInspector(props: {
               onToggleShell={(allowShell) => saveFlowPatch({ allowShell })}
             />
             <EntitySchedules owner={executor()} archived={props.flow.archived} />
+            <EntityWebhooks target={executor()} archived={props.flow.archived} />
             <section class="detail-section">
               <h3>{tr('Notifications & quiet mode', '通知与静默策略')}</h3>
               <ChoiceGroup<FlowNotifyPolicy>

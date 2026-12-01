@@ -460,7 +460,7 @@ export function FlowEditor(props: { flow?: Flow; onSave: (flow: Flow) => void })
                   value={item().kind ?? 'instruction'}
                   items={[
                     { value: 'instruction', label: tr('Instruction', '指令') },
-                    { value: 'object_call', label: tr('Call a BOT', '调用 BOT') },
+                    { value: 'object_call', label: tr('Call a BOT', '调用助手') },
                     { value: 'tool', label: tr('Use a tool', '使用工具') },
                   ]}
                   onChange={(kind) =>
@@ -469,13 +469,13 @@ export function FlowEditor(props: { flow?: Flow; onSave: (flow: Flow) => void })
                 />
                 <Show when={item().kind === 'object_call'}>
                   <SelectField
-                    label={tr('Target BOT', '目标 BOT')}
+                    label={tr('Target BOT', '目标助手')}
                     value={item().targetBotId ?? ''}
                     items={[
                       { value: '', label: tr('Choose at run time', '运行时选择') },
                       ...(bots.data() ?? []).map((bot) => ({ value: bot.id, label: bot.name })),
                       ...(item().targetBotId && !(bots.data() ?? []).some((bot) => bot.id === item().targetBotId)
-                        ? [{ value: item().targetBotId!, label: tr('Unavailable BOT', '目标 BOT 不可用') }]
+                        ? [{ value: item().targetBotId!, label: tr('Unavailable BOT', '目标助手不可用') }]
                         : []),
                     ]}
                     onChange={(value) => update({ targetBotId: value || undefined })}

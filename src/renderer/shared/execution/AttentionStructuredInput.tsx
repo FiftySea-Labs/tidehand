@@ -37,21 +37,21 @@ export function formatAttentionToolLabel(value: unknown, tr: (en: string, zh: st
     case 'flow_request_approval':
       return tr('Flow approval checkpoint', '流程审批检查点');
     case 'invoke_bot':
-      return tr('Call another BOT', '调用其他 BOT');
+      return tr('Call another BOT', '调用其他助手');
     case 'delegate_to_bot':
-      return tr('Delegate task to BOT', '委托任务给其他 BOT');
+      return tr('Delegate task to BOT', '委托任务给其他助手');
     case 'start_bot_task':
-      return tr('Start background BOT task', '启动后台 BOT 任务');
+      return tr('Start background BOT task', '启动后台助手任务');
     case 'manage_group_chat':
-      return tr('Manage BOT group chat', '管理多 BOT 群聊');
+      return tr('Manage BOT group chat', '管理多助手群聊');
     case 'create_bot':
-      return tr('Create a BOT', '创建 BOT');
+      return tr('Create a BOT', '创建助手');
     case 'update_bot':
-      return tr('Update a BOT', '更新 BOT');
+      return tr('Update a BOT', '更新助手');
     case 'archive_bot':
-      return tr('Archive a BOT', '归档 BOT');
+      return tr('Archive a BOT', '归档助手');
     case 'manage_bot_group':
-      return tr('Manage BOT group', '管理 BOT 分组');
+      return tr('Manage BOT group', '管理助手分组');
     case 'create_skill':
       return tr('Create a local skill', '创建本地 Skill');
     case 'update_skill':

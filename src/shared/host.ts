@@ -504,7 +504,7 @@ export interface Domains {
     executeModelStep: (execution: Execution) => Promise<ExecutionResult>,
   ): Promise<ExecutionResult>;
   stageRunAttachment?(run: Run, params: { name: string; mimeType?: string; bytes: Buffer }): AttachmentMeta;
-  ensureSession(botId: string, purpose: 'schedule' | 'call', purposeRef: string): string;
+  ensureSession(botId: string, purpose: 'schedule' | 'call', purposeRef: string, title?: string): string;
   appendSteeredMessage?(botId: string, sessionId: string, runId: string, text: string, attachmentIds?: string[]): Item;
   tick?(now: number): void;
   close?(): void | Promise<void>;

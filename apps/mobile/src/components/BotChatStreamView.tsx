@@ -29,6 +29,8 @@ import { TurnChangesCard } from './TurnChangesAndDiff';
 const messageKeyExtractor = (item: MobileChatMessage) => item.id;
 
 const messageItemType = (item: MobileChatMessage): string => {
+  if (item.kind === 'delegation_result') return 'delegation-result';
+  if (item.role === 'system') return 'system-marker';
   if (item.role === 'user') {
     return item.attachments?.length ? 'user-media' : 'user-text';
   }
@@ -60,6 +62,99 @@ const BotChatMessageRow = React.memo(function BotChatMessageRow(props: {
 }) {
   const { theme } = useMobileTheme();
   const { msg, language } = props;
+
+  if (msg.kind === 'delegation_result' && msg.delegation) {
+    const d = msg.delegation;
+    const isErr = Boolean(d.error && !d.resultExcerpt);
+    const summaryText = d.resultExcerpt?.trim() || d.error?.trim() || d.requestSummary;
+    const durLabel =
+      typeof d.durationMs === 'number'
+        ? d.durationMs < 1000
+          ? `${d.durationMs}ms`
+          : `${Math.round(d.durationMs / 1000)}s`
+        : undefined;
+    const statusText =
+      d.status === 'succeeded'
+        ? language === 'zh-CN'
+          ? '已完成'
+          : 'Done'
+        : d.status === 'cancelled'
+          ? language === 'zh-CN'
+            ? '已取消'
+            : 'Cancelled'
+          : d.status === 'failed'
+            ? language === 'zh-CN'
+              ? '失败'
+              : 'Failed'
+            : d.status;
+    return (
+      <Pressable onLongPress={() => props.onLongPress(msg)} style={styles.messageRow}>
+        <View
+          style={{
+            borderRadius: 14,
+            borderWidth: StyleSheet.hairlineWidth,
+            borderColor: theme.colors.border,
+            backgroundColor: theme.colors.quiet,
+            paddingHorizontal: 14,
+            paddingVertical: 10,
+            gap: 6,
+          }}
+        >
+          <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flex: 1 }}>
+              <Reicon name="bots" color={theme.colors.muted} size={14} boxSize={16} />
+              <Text style={{ color: theme.colors.text, fontSize: 13, fontWeight: '600' }} numberOfLines={1}>
+                {d.targetBotName}
+              </Text>
+              <Text
+                style={{
+                  color: isErr ? theme.colors.dangerFg : theme.colors.muted,
+                  fontSize: 11.5,
+                  fontWeight: '500',
+                }}
+              >
+                · {statusText}
+                {durLabel ? ` · ${durLabel}` : ''}
+              </Text>
+            </View>
+          </View>
+          {summaryText ? (
+            <Text
+              style={{
+                color: isErr ? theme.colors.dangerFg : theme.colors.textSecondary,
+                fontSize: 13,
+                lineHeight: 19,
+              }}
+              numberOfLines={6}
+            >
+              {summaryText}
+            </Text>
+          ) : null}
+        </View>
+      </Pressable>
+    );
+  }
+
+  if (msg.role === 'system') {
+    return (
+      <View style={[styles.messageRow, { alignItems: 'center' }]}>
+        <View
+          style={{
+            paddingHorizontal: 12,
+            paddingVertical: 4,
+            borderRadius: 999,
+            borderWidth: StyleSheet.hairlineWidth,
+            borderColor: theme.colors.border,
+            backgroundColor: theme.colors.surface,
+          }}
+        >
+          <Text style={{ color: theme.colors.muted, fontSize: 12 }} numberOfLines={1}>
+            {msg.kind === 'compaction' ? (language === 'zh-CN' ? '已压缩上下文' : 'Context compacted') : msg.text}
+          </Text>
+        </View>
+      </View>
+    );
+  }
 
   if (msg.role === 'user') {
     return (

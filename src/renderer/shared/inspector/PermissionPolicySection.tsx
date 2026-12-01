@@ -66,7 +66,7 @@ export function PermissionPolicySection(props: {
                   )
                 : tr(
                     'Trusted mode allows this BOT to invoke its explicitly enabled non-destructive MCP tools without asking each time. Destructive tools and cross-model data handoffs still require your approval.',
-                    '高信任模式允许此 BOT 免逐次确认调用其已启用的非破坏性 MCP 工具；涉及删除类危险工具或跨模型数据交接时仍会强制请求你的审批。',
+                    '高信任模式允许此助手免逐次确认调用其已启用的非破坏性 MCP 工具；涉及删除类危险工具或跨模型数据交接时仍会强制请求你的审批。',
                   )}
             </p>
             <div class="dialog-footer-actions">

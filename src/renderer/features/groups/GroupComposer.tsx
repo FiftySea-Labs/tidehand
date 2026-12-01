@@ -207,7 +207,7 @@ export function GroupComposer(props: {
 
       <div class="group-composer-wrap">
         <Show when={mentionChoices().length > 0}>
-          <div class="group-mention-palette" role="listbox" aria-label={tr('Mention a BOT', '点名 BOT')}>
+          <div class="group-mention-palette" role="listbox" aria-label={tr('Mention a BOT', '点名助手')}>
             <For each={mentionChoices()}>
               {(choice, idx) => (
                 <button
@@ -273,7 +273,7 @@ export function GroupComposer(props: {
             placeholder={
               props.readOnly
                 ? tr('Read-only access', '当前为只读权限')
-                : tr('Message the group… (type @ to mention BOTs or @all)', '在群里发消息…（输入 @ 点名 BOT 或 @all）')
+                : tr('Message the group… (type @ to mention BOTs or @all)', '在群里发消息…（输入 @ 点名助手或 @all）')
             }
             onInput={(e) => {
               setDraft(e.currentTarget.value);

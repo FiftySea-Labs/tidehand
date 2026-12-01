@@ -211,7 +211,7 @@ export function ContextGauge(props: {
                         props.onNewConversation();
                       }}
                     >
-                      {tr('New chat', '新建会话')}
+                      {tr('New chat', '新建对话')}
                     </Action>
                   </div>
                 </div>

@@ -424,7 +424,7 @@ export function UsageSettings(props: { desktop?: boolean }) {
                     compact
                     label={tr(
                       'No completed runs yet. Usage appears here automatically after your first BOT or Flow run.',
-                      '尚无已完成的运行记录。首次运行 BOT 或流程后，用量与分析将自动出现在这里。',
+                      '尚无已完成的运行记录。首次运行助手或流程后，用量与分析将自动出现在这里。',
                     )}
                   />
                 }
@@ -460,7 +460,7 @@ export function UsageSettings(props: { desktop?: boolean }) {
                         { value: 'model', label: tr('Model', '模型') },
                         { value: 'provider', label: tr('Provider', '供应商') },
                         { value: 'harness', label: tr('Engine', '引擎') },
-                        { value: 'executor', label: tr('BOT / Flow', 'BOT / 流程') },
+                        { value: 'executor', label: tr('BOT / Flow', '助手/ 流程') },
                         { value: 'trigger', label: tr('Source', '来源') },
                         { value: 'routing', label: tr('Routing', '路由可靠性') },
                         { value: 'tools', label: tr('Tools', '工具与耗时') },
@@ -834,7 +834,7 @@ export function UsageSettings(props: { desktop?: boolean }) {
                             label={tr('Clear ledger', '清空用量')}
                             confirm={tr(
                               'Clear local usage statistics? Your BOTs, Flows, conversations, and run history will NOT be affected.',
-                              '确认清空本机用量统计账本？此操作不会删除任何 BOT、流程、聊天记录或运行历史。',
+                              '确认清空本机用量统计账本？此操作不会删除任何助手、流程、聊天记录或运行历史。',
                             )}
                             onSuccess={() => {
                               dashboard.refresh();

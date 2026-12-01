@@ -262,7 +262,7 @@ export function SecondarySessionPane(props: {
   return (
     <section
       class={['bot-split-pane bot-split-secondary', { 'is-focused': props.focused }]}
-      aria-label={tr('Comparison conversation pane', '对照会话分屏')}
+      aria-label={tr('Comparison conversation pane', '对照对话分屏')}
       onPointerDown={props.onFocus}
       onFocusIn={props.onFocus}
     >
@@ -271,7 +271,7 @@ export function SecondarySessionPane(props: {
           <Icon name="split" />
           <select
             class="split-pane-select"
-            aria-label={tr('Select comparison conversation', '选择对照会话')}
+            aria-label={tr('Select comparison conversation', '选择对照对话')}
             value={props.sessionId}
             onChange={(e) => props.onSelectSession(e.currentTarget.value)}
           >

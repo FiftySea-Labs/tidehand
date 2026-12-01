@@ -298,6 +298,7 @@ export default function FlowDetailScreen() {
   } | null>(null);
   const [artifactPreview, setArtifactPreview] = useState<MobileArtifactPreviewPayload | null>(null);
   const [showDefinitionModal, setShowDefinitionModal] = useState(false);
+  const [handoffSessionMode, setHandoffSessionMode] = useState<'new' | 'latest'>('new');
   const [showMoreMenu, setShowMoreMenu] = useState(false);
   const [showEditFlow, setShowEditFlow] = useState(false);
   const [showAddSchedule, setShowAddSchedule] = useState(false);
@@ -635,7 +636,7 @@ export default function FlowDetailScreen() {
     if (!handoffRunId) return;
     const runId = handoffRunId;
     setHandoffRunId(null);
-    const res = await handoffFlowToBot(runId, botId).catch(() => undefined);
+    const res = await handoffFlowToBot(runId, botId, { sessionMode: handoffSessionMode }).catch(() => undefined);
     router.push({
       pathname: '/bots/[botId]',
       params: { botId, ...(res?.sessionId ? { sessionId: res.sessionId } : {}) },
@@ -1125,6 +1126,49 @@ export default function FlowDetailScreen() {
                 <Pressable onPress={() => setHandoffRunId(null)} hitSlop={8}>
                   <Reicon name="x" color={theme.colors.muted} size={17} />
                 </Pressable>
+              </View>
+              <View
+                style={{
+                  flexDirection: 'row',
+                  padding: 3,
+                  borderRadius: 10,
+                  marginHorizontal: 14,
+                  marginTop: 10,
+                  marginBottom: 4,
+                  backgroundColor: theme.colors.quiet,
+                }}
+              >
+                {(
+                  [
+                    ['new', language === 'zh-CN' ? '新建对话' : 'New conversation'],
+                    ['latest', language === 'zh-CN' ? '追加到最近对话' : 'Latest conversation'],
+                  ] as const
+                ).map(([sm, label]) => {
+                  const active = handoffSessionMode === sm;
+                  return (
+                    <Pressable
+                      key={sm}
+                      onPress={() => setHandoffSessionMode(sm)}
+                      style={{
+                        flex: 1,
+                        alignItems: 'center',
+                        paddingVertical: 7,
+                        borderRadius: 8,
+                        backgroundColor: active ? theme.colors.surface : 'transparent',
+                      }}
+                    >
+                      <Text
+                        style={{
+                          color: active ? theme.colors.text : theme.colors.muted,
+                          fontSize: 12.5,
+                          fontWeight: active ? '600' : '500',
+                        }}
+                      >
+                        {label}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
               </View>
               <ScrollView style={{ maxHeight: 320 }}>
                 {bots.map((b, idx) => (

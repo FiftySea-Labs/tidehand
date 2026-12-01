@@ -182,10 +182,10 @@ export function BotEditorModal(props: {
         <Text style={{ color: theme.colors.text, fontSize: 16, fontWeight: '700', flex: 1 }}>
           {isEdit
             ? props.language === 'zh-CN'
-              ? '编辑 BOT'
+              ? '编辑助手'
               : 'Edit BOT'
             : props.language === 'zh-CN'
-              ? '新建 BOT'
+              ? '新建助手'
               : 'New BOT'}
         </Text>
         <Pressable onPress={props.onClose} hitSlop={8}>
@@ -229,7 +229,7 @@ export function BotEditorModal(props: {
             onChangeText={setRole}
             placeholder={
               props.language === 'zh-CN'
-                ? '描述这个 BOT 负责什么、偏好风格与输出要求…'
+                ? '描述这个助手负责什么、偏好风格与输出要求…'
                 : 'Describe what this BOT owns, its style, and output format…'
             }
             placeholderTextColor={theme.colors.muted}
@@ -451,7 +451,7 @@ export function BotEditorModal(props: {
                   ? '保存修改'
                   : 'Save changes'
                 : props.language === 'zh-CN'
-                  ? '创建 BOT'
+                  ? '创建助手'
                   : 'Create BOT'}
           </Text>
         </Pressable>
@@ -466,10 +466,10 @@ export function BotEditorModal(props: {
             <Text style={{ color: theme.colors.dangerFg, fontSize: 14, fontWeight: '600' }}>
               {confirmArchive
                 ? props.language === 'zh-CN'
-                  ? '再次点击确认归档此 BOT'
+                  ? '再次点击确认归档此助手'
                   : 'Tap again to confirm archive'
                 : props.language === 'zh-CN'
-                  ? '归档此 BOT'
+                  ? '归档此助手'
                   : 'Archive BOT'}
             </Text>
           </Pressable>

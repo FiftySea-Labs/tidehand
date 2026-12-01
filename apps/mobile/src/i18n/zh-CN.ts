@@ -2,7 +2,7 @@ import type { MobileMessageKey } from './en';
 
 export const zhCN: Record<MobileMessageKey, string> = {
   appName: '搭把手',
-  tabBots: 'BOT',
+  tabBots: '助手',
   tabFlows: '流程',
   tabInbox: '待处理',
   tabSettings: '设置',
@@ -46,7 +46,7 @@ export const zhCN: Record<MobileMessageKey, string> = {
   settingsRouteLan: '局域网直连',
   settingsRouteOverlay: '虚拟内网直连',
   settingsRouteRelay: '加密中继',
-  emptyBots: '暂未同步 BOT',
+  emptyBots: '暂未同步助手',
   emptyFlows: '暂未同步流程',
   emptySchedules: '暂未配置定时规则',
   emptyInbox: '没有待处理事项',
@@ -88,7 +88,7 @@ export const zhCN: Record<MobileMessageKey, string> = {
   flowsSegmentSchedules: '定时',
   flowRunNow: '运行流程',
   flowRerun: '重新运行',
-  flowHandoffBot: '交给 BOT 继续处理',
+  flowHandoffBot: '交给助手继续处理',
   flowMissingField: '请填写必填项',
   flowInputsTitle: '运行参数',
   flowHistoryTitle: '最近运行记录',

@@ -151,7 +151,7 @@ export function PermissionPolicyPill(props: { bot: Bot; sessionId?: string; disa
               <div class="composer-policy-divider" />
               <div class="composer-policy-session-row">
                 <span class="muted">
-                  {tr(`Session grants (${scopeList().length})`, `本会话临时许可 (${scopeList().length})`)}
+                  {tr(`Session grants (${scopeList().length})`, `本对话临时许可 (${scopeList().length})`)}
                 </span>
                 <button type="button" class="text-link" disabled={action.pending()} onClick={clearSessionApprovals}>
                   {tr('Clear', '清空')}
@@ -168,7 +168,7 @@ export function PermissionPolicyPill(props: { bot: Bot; sessionId?: string; disa
             <p>
               {tr(
                 'Trusted mode allows this BOT to run sandboxed workspace shell commands and explicitly bound non-destructive MCP tools without asking each time. Destructive tools, network shell, and unauthorized cross-provider handoffs still require your approval.',
-                '高信任模式允许此 BOT 免逐次确认执行沙箱内工作区命令与已启用的非破坏性 MCP 工具；涉及删除类危险工具、联网命令或未预授权的跨供应商交接时仍会强制请求你的审批。',
+                '高信任模式允许此助手免逐次确认执行沙箱内工作区命令与已启用的非破坏性 MCP 工具；涉及删除类危险工具、联网命令或未预授权的跨供应商交接时仍会强制请求你的审批。',
               )}
             </p>
             <div class="dialog-footer-actions">

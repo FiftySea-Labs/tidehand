@@ -33,7 +33,7 @@ function kindLabel(kind: 'all' | MobileGlobalSearchKind, lang: MobileLanguage): 
   if (kind === 'bot') return 'BOT';
   if (kind === 'group_chat') return lang === 'zh-CN' ? '群聊' : 'Groups';
   if (kind === 'flow') return lang === 'zh-CN' ? '流程' : 'Flows';
-  if (kind === 'session') return lang === 'zh-CN' ? '会话' : 'Sessions';
+  if (kind === 'session') return lang === 'zh-CN' ? '对话' : 'Sessions';
   if (kind === 'message') return lang === 'zh-CN' ? '消息' : 'Messages';
   if (kind === 'memory') return lang === 'zh-CN' ? '记忆' : 'Memory';
   return lang === 'zh-CN' ? '定时' : 'Schedules';
@@ -184,7 +184,7 @@ export function GlobalSearchModal(props: {
               onChangeText={setQuery}
               placeholder={
                 props.language === 'zh-CN'
-                  ? '搜索 BOT、群聊、流程、消息或记忆…'
+                  ? '搜索助手、群聊、流程、消息或记忆…'
                   : 'Search BOTs, groups, flows, messages, memory…'
               }
               placeholderTextColor={theme.colors.muted}

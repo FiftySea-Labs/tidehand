@@ -321,7 +321,7 @@ export function PrincipalAclDrawer(props: {
                 <small class="muted">
                   {tr(
                     'Devices under the same member share their isolated sessions and permissions.',
-                    '归入同一成员的手机和电脑共用该成员的独立会话与权限策略。',
+                    '归入同一成员的手机和电脑共用该成员的独立对话与权限策略。',
                   )}
                 </small>
               </div>
@@ -348,7 +348,7 @@ export function PrincipalAclDrawer(props: {
               <p class="muted remote-acl-note">
                 {tr(
                   'Owner devices have full access to all BOTs, Flows, memories, and tool approvals on this host.',
-                  '本人设备拥有本机全部 BOT、流程、记忆与工具审批的完整访问权。',
+                  '本人设备拥有本机全部助手、流程、记忆与工具审批的完整访问权。',
                 )}
               </p>
             </Show>
@@ -392,15 +392,15 @@ export function PrincipalAclDrawer(props: {
             {/* Authorized BOTs */}
             <div class="remote-acl-section">
               <div class="remote-acl-section-head">
-                <h4>{tr('Allowed BOTs', '可访问的 BOT')}</h4>
+                <h4>{tr('Allowed BOTs', '可访问的助手')}</h4>
                 <small class="muted">
-                  {tr('Default-deny: newly created BOTs remain invisible.', '默认拒绝：后续新建的 BOT 不会自动可见。')}
+                  {tr('Default-deny: newly created BOTs remain invisible.', '默认拒绝：后续新建的助手不会自动可见。')}
                 </small>
               </div>
               <Show
                 when={props.bots.length > 0}
                 fallback={
-                  <p class="muted remote-acl-note">{tr('No active BOTs on this host.', '本机暂无可用 BOT。')}</p>
+                  <p class="muted remote-acl-note">{tr('No active BOTs on this host.', '本机暂无可用助手。')}</p>
                 }
               >
                 <ul class="remote-acl-list">
@@ -421,10 +421,10 @@ export function PrincipalAclDrawer(props: {
                               <option value="none">{tr('No access', '不可见')}</option>
                               <option value="read_only">{tr('Read only', '仅查看')}</option>
                               <option value="chat_isolated">
-                                {tr('Chat · Private sessions', '对话 · 私有会话隔离')}
+                                {tr('Chat · Private sessions', '对话 · 私有对话隔离')}
                               </option>
-                              <option value="chat_shared">{tr('Chat · Shared sessions', '对话 · 协作共享会话')}</option>
-                              <option value="dedicated">{tr('Dedicated BOT', '专属 BOT')}</option>
+                              <option value="chat_shared">{tr('Chat · Shared sessions', '对话 · 协作共享对话')}</option>
+                              <option value="dedicated">{tr('Dedicated BOT', '专属助手')}</option>
                             </select>
                           </div>
                           <Show when={sensitive()}>
@@ -433,7 +433,7 @@ export function PrincipalAclDrawer(props: {
                               <span>
                                 {tr(
                                   'This BOT has a local directory or trusted policy; family runs still require your approval for tools and block global MCP.',
-                                  '该 BOT 绑定了本地目录或自动授权策略，家人使用时仍强制由你确认工具操作并屏蔽全局 MCP。',
+                                  '该助手绑定了本地目录或自动授权策略，家人使用时仍强制由你确认工具操作并屏蔽全局 MCP。',
                                 )}
                               </span>
                             </p>
@@ -450,11 +450,11 @@ export function PrincipalAclDrawer(props: {
             <Show when={(props.groupChats ?? []).length > 0}>
               <div class="remote-acl-section">
                 <div class="remote-acl-section-head">
-                  <h4>{tr('Allowed Group Chats', '可访问的多 BOT 群聊')}</h4>
+                  <h4>{tr('Allowed Group Chats', '可访问的多助手群聊')}</h4>
                   <small class="muted">
                     {tr(
                       'Only member BOTs also authorized above can respond inside a shared group.',
-                      '仅上方同时授权的成员 BOT 可在共享群聊中可见并响应，防止越权调用。',
+                      '仅上方同时授权的成员助手可在共享群聊中可见并响应，防止越权调用。',
                     )}
                   </small>
                 </div>
@@ -477,9 +477,9 @@ export function PrincipalAclDrawer(props: {
                               <option value="none">{tr('No access', '不可见')}</option>
                               <option value="read_only">{tr('Read only', '仅查看')}</option>
                               <option value="chat_isolated">
-                                {tr('Chat · Private sessions', '对话 · 私有会话隔离')}
+                                {tr('Chat · Private sessions', '对话 · 私有对话隔离')}
                               </option>
-                              <option value="chat_shared">{tr('Chat · Shared sessions', '对话 · 协作共享会话')}</option>
+                              <option value="chat_shared">{tr('Chat · Shared sessions', '对话 · 协作共享对话')}</option>
                             </select>
                           </div>
                         </li>
@@ -574,7 +574,7 @@ export function PrincipalAclDrawer(props: {
 
               <div class="setting-row">
                 <SwitchField
-                  label={tr('Allow switching BOT model', '允许切换 BOT 模型')}
+                  label={tr('Allow switching BOT model', '允许切换助手模型')}
                   checked={capabilities().canSelectBotModel}
                   onChange={(checked) => setCapabilities((prev) => ({ ...prev, canSelectBotModel: checked }))}
                 />

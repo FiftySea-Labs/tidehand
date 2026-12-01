@@ -107,9 +107,7 @@ export function GroupInspector(props: {
       <div class="inspector-identity">
         <GroupAvatar members={memberBots()} size="large" />
         <h2>{props.groupChat.name}</h2>
-        <span class="live-wrap">
-          {tr(`${memberBots().length} BOTs in group`, `${memberBots().length} 位 BOT 成员`)}
-        </span>
+        <span class="live-wrap">{tr(`${memberBots().length} BOTs in group`, `${memberBots().length} 位助手成员`)}</span>
       </div>
 
       <ChoiceGroup
@@ -117,7 +115,7 @@ export function GroupInspector(props: {
         items={[
           { value: 'overview' as const, label: t('overview') },
           { value: 'members' as const, label: tr('Members', '成员') },
-          { value: 'activity' as const, label: tr('Sessions', '会话') },
+          { value: 'activity' as const, label: tr('Sessions', '对话') },
         ]}
         value={tab()}
         onChange={setTab}
@@ -172,7 +170,7 @@ export function GroupInspector(props: {
 
         <div class="group-inspector-section">
           <label class="group-inspector-label">
-            {tr('Shared group notes (read-only for BOTs)', '群共享说明（对 BOT 只读）')}
+            {tr('Shared group notes (read-only for BOTs)', '群共享说明（对助手只读）')}
           </label>
           <textarea
             rows={4}
@@ -264,7 +262,7 @@ export function GroupInspector(props: {
                 value={addingMemberId()}
                 onChange={(e) => setAddingMemberId(e.currentTarget.value)}
               >
-                <option value="">{tr('Add a BOT…', '添加 BOT 成员…')}</option>
+                <option value="">{tr('Add a BOT…', '添加助手成员…')}</option>
                 <For each={availableToAdd()}>{(bot) => <option value={bot.id}>{bot.name}</option>}</For>
               </select>
               <Action
@@ -311,7 +309,7 @@ export function GroupInspector(props: {
             <p>
               {tr(
                 `Permanently delete "${props.groupChat.name}"? This removes all group conversations and cannot be undone. Member BOTs themselves remain intact.`,
-                `确定永久删除群聊「${props.groupChat.name}」？群内所有话题与消息将被彻底清理且不可恢复；各 BOT 成员本身不会受影响。`,
+                `确定永久删除群聊「${props.groupChat.name}」？群内所有话题与消息将被彻底清理且不可恢复；各助手成员本身不会受影响。`,
               )}
             </p>
             <Loading active={deletePreview.loading()} />

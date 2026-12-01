@@ -70,6 +70,24 @@ export function FlowRunViewport(props: {
     const raw = props.run.result?.attachments;
     return Array.isArray(raw) ? (raw as AttachmentMeta[]) : [];
   };
+  const handoffLinks = (): Array<{
+    targetKind: 'bot' | 'group';
+    targetId: string;
+    targetName: string;
+    sessionId: string;
+    createdAt: number;
+  }> => {
+    const raw = props.run.result?.handoffs;
+    return Array.isArray(raw)
+      ? (raw as Array<{
+          targetKind: 'bot' | 'group';
+          targetId: string;
+          targetName: string;
+          sessionId: string;
+          createdAt: number;
+        }>)
+      : [];
+  };
 
   const isActive = () => activeRunStatuses.has(props.run.status);
   const defVersion = () =>
@@ -395,6 +413,29 @@ export function FlowRunViewport(props: {
           </div>
         </Show>
 
+        <Show when={handoffLinks().length > 0}>
+          <div class="flow-artifacts">
+            <For each={handoffLinks()}>
+              {(link) => (
+                <a
+                  class="attachment-chip"
+                  href={href(
+                    link.targetKind === 'group'
+                      ? `groups/${link.targetId}/${link.sessionId}`
+                      : `bots/${link.targetId}/${link.sessionId}`,
+                  )}
+                >
+                  <Icon name="chat" />
+                  <span class="attachment-chip-name">
+                    {tr(`Continued in ${link.targetName}`, `已转交至 ${link.targetName}`)}
+                  </span>
+                  <Icon name="next" />
+                </a>
+              )}
+            </For>
+          </div>
+        </Show>
+
         <div class="flow-result-actions">
           <Show
             when={isActive()}
@@ -415,7 +456,7 @@ export function FlowRunViewport(props: {
                     {tr('Run again', '微调重跑')}
                   </Action>
                   <Action icon="chat" onClick={() => props.onHandoff(props.run)}>
-                    {tr('Continue in BOT', '转给 BOT 继续聊')}
+                    {tr('Continue in BOT', '转给助手继续聊')}
                   </Action>
                 </Show>
               </>

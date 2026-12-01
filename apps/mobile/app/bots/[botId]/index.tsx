@@ -58,6 +58,7 @@ import {
   useSessionMessages,
 } from '../../../src/stores/remoteStores';
 import type {
+  MobileAsyncBotTask,
   MobileChatAttachment,
   MobileChatMessage,
   MobileConversationItem,
@@ -222,6 +223,8 @@ export default function BotChatScreen() {
     saveSchedule,
     askSideQuestion,
     deleteConversationMessage,
+    listBotTasks,
+    cancelBotTask,
     createGroupChatFromBot,
     respondAttention,
     submitA2uiAction,
@@ -253,6 +256,8 @@ export default function BotChatScreen() {
   const [showSessions, setShowSessions] = useState(false);
   const [showModels, setShowModels] = useState(false);
   const [showWorkspaceFiles, setShowWorkspaceFiles] = useState(false);
+  const [activeDelegations, setActiveDelegations] = useState<MobileAsyncBotTask[]>([]);
+  const [delegationsExpanded, setDelegationsExpanded] = useState(false);
   const [showHeaderMenu, setShowHeaderMenu] = useState(false);
   const [showInspector, setShowInspector] = useState(false);
   const [showCapabilities, setShowCapabilities] = useState(false);
@@ -374,7 +379,14 @@ export default function BotChatScreen() {
   const allowWriteMemory = canWriteBotMemoryOnHost(effectiveAcl, botId, hostCapabilities);
   const allowManageV1 = hostCapabilities.has('mobile-manage-v1');
   const conversations = useBotConversations(botId);
-  const resolvedSessionId = sessionId ?? initialSessionParam ?? conversations[0]?.id;
+  const defaultChatSessionId = useMemo(
+    () =>
+      conversations.find((c) => !c.archived && (!c.purpose || c.purpose === 'chat'))?.id ??
+      conversations.find((c) => !c.archived)?.id ??
+      conversations[0]?.id,
+    [conversations],
+  );
+  const resolvedSessionId = sessionId ?? initialSessionParam ?? defaultChatSessionId;
   const activeConversation = useMemo(
     () => conversations.find((c) => c.id === resolvedSessionId),
     [conversations, resolvedSessionId],
@@ -395,6 +407,20 @@ export default function BotChatScreen() {
   );
   const activeStreamRunId = activeStreamMeta.runId;
   const isStreaming = activeStreamMeta.isStreaming;
+
+  useEffect(() => {
+    if (!botId || !resolvedSessionId || !allowManageV1) {
+      setActiveDelegations([]);
+      return;
+    }
+    let cancelled = false;
+    void listBotTasks(botId, resolvedSessionId, false).then((rows) => {
+      if (!cancelled) setActiveDelegations(rows);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [allowManageV1, botId, isStreaming, listBotTasks, messages.length, resolvedSessionId]);
 
   const readyAttachmentIds = useMemo(
     () => attachments.filter((a) => a.status === 'ready' && a.attachmentId).map((a) => a.attachmentId!),
@@ -1083,7 +1109,7 @@ export default function BotChatScreen() {
     if (!canChat) {
       flashNotice(
         language === 'zh-CN'
-          ? '当前共享角色仅可只读查看此 BOT 对话'
+          ? '当前共享角色仅可只读查看此助手对话'
           : 'Your shared access role is read-only for this BOT',
       );
       return;
@@ -1437,6 +1463,85 @@ export default function BotChatScreen() {
                 </View>
               ) : null}
 
+              {/* Compact active background delegations pill above composer */}
+              {activeDelegations.length > 0 ? (
+                <View style={{ marginBottom: 6, gap: 6 }}>
+                  <Pressable
+                    onPress={() => setDelegationsExpanded((v) => !v)}
+                    style={[
+                      styles.composerStatusPill,
+                      {
+                        alignSelf: 'flex-start',
+                        backgroundColor: theme.colors.surface,
+                        borderColor: theme.colors.border,
+                      },
+                    ]}
+                  >
+                    <View
+                      style={{
+                        width: 6,
+                        height: 6,
+                        borderRadius: 999,
+                        backgroundColor: theme.colors.accent,
+                      }}
+                    />
+                    <Text style={{ color: theme.colors.text, fontSize: 12, fontWeight: '500' }}>
+                      {language === 'zh-CN'
+                        ? `后台委派中 (${activeDelegations.length})`
+                        : `Delegations running (${activeDelegations.length})`}
+                    </Text>
+                    <Reicon
+                      name={delegationsExpanded ? 'chevronDown' : 'chevronRight'}
+                      color={theme.colors.muted}
+                      size={12}
+                      boxSize={14}
+                    />
+                  </Pressable>
+                  {delegationsExpanded ? (
+                    <View
+                      style={{
+                        borderRadius: 14,
+                        borderWidth: StyleSheet.hairlineWidth,
+                        borderColor: theme.colors.border,
+                        backgroundColor: theme.colors.surface,
+                        paddingHorizontal: 12,
+                        paddingVertical: 6,
+                      }}
+                    >
+                      {activeDelegations.map((task, idx) => (
+                        <View
+                          key={task.id}
+                          style={{
+                            flexDirection: 'row',
+                            alignItems: 'center',
+                            gap: 8,
+                            paddingVertical: 6,
+                            borderTopWidth: idx > 0 ? StyleSheet.hairlineWidth : 0,
+                            borderTopColor: theme.colors.border,
+                          }}
+                        >
+                          <Text style={{ color: theme.colors.text, fontSize: 12.5, flex: 1 }} numberOfLines={1}>
+                            {task.targetBotName} · {task.requestSummary}
+                          </Text>
+                          <Pressable
+                            onPress={() => {
+                              void cancelBotTask(task.id)
+                                .then(() => {
+                                  setActiveDelegations((prev) => prev.filter((t) => t.id !== task.id));
+                                })
+                                .catch(() => {});
+                            }}
+                            hitSlop={6}
+                          >
+                            <Reicon name="x" color={theme.colors.dangerFg} size={14} boxSize={16} />
+                          </Pressable>
+                        </View>
+                      ))}
+                    </View>
+                  ) : null}
+                </View>
+              ) : null}
+
               {/* Slim model & context status strip shown directly above the active composer */}
               {showComposerStatusStrip ? (
                 <View style={styles.composerStatusRow} testID="bot.composerModelContextStrip">
@@ -1530,7 +1635,7 @@ export default function BotChatScreen() {
                   <Reicon name="lock" color={theme.colors.muted} size={15} boxSize={18} />
                   <Text style={{ color: theme.colors.textSecondary, fontSize: 13.5, flex: 1 }}>
                     {language === 'zh-CN'
-                      ? '主机主人已将你对此 BOT 的权限设为只读'
+                      ? '主机主人已将你对此助手的权限设为只读'
                       : 'Read-only access to this BOT (set by host owner)'}
                   </Text>
                 </LiquidGlassSurface>
@@ -1823,7 +1928,7 @@ export default function BotChatScreen() {
                               }
                             })
                             .catch(() => {});
-                          flashNotice(language === 'zh-CN' ? '已从此消息分支出新会话' : 'Forked into new conversation');
+                          flashNotice(language === 'zh-CN' ? '已从此消息分支出新对话' : 'Forked into new conversation');
                         }
                       })
                       .catch((err) => {
@@ -1837,7 +1942,7 @@ export default function BotChatScreen() {
                   ]}
                 >
                   <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
-                    {language === 'zh-CN' ? '从此处分支新会话' : 'Fork conversation here'}
+                    {language === 'zh-CN' ? '从此处分支新对话' : 'Fork conversation here'}
                   </Text>
                 </Pressable>
               ) : null}
@@ -1931,7 +2036,7 @@ export default function BotChatScreen() {
                   value={searchQuery}
                   onChangeText={handleSearchQueryChange}
                   returnKeyType="search"
-                  placeholder={language === 'zh-CN' ? '搜索本 BOT 历史消息…' : 'Search BOT messages…'}
+                  placeholder={language === 'zh-CN' ? '搜索本助手历史消息…' : 'Search BOT messages…'}
                   placeholderTextColor={theme.colors.muted}
                   style={[styles.searchInputField, { color: theme.colors.text }]}
                 />
@@ -1951,7 +2056,7 @@ export default function BotChatScreen() {
             {searchQuery.trim().length === 0 ? (
               <Text style={{ color: theme.colors.muted, fontSize: 13.5, textAlign: 'center', marginTop: 32 }}>
                 {language === 'zh-CN'
-                  ? '输入关键词搜索会话标题与历史消息'
+                  ? '输入关键词搜索对话标题与历史消息'
                   : 'Type a keyword to search sessions and messages'}
               </Text>
             ) : searchResults.length === 0 ? (
@@ -2042,7 +2147,7 @@ export default function BotChatScreen() {
                 {
                   key: 'inspector',
                   icon: 'bots' as const,
-                  label: language === 'zh-CN' ? 'BOT 详情与记忆' : 'BOT details & memory',
+                  label: language === 'zh-CN' ? '助手详情与记忆' : 'BOT details & memory',
                   visible: true,
                   onPress: () => {
                     setShowHeaderMenu(false);
@@ -2197,6 +2302,8 @@ export default function BotChatScreen() {
           language={language}
           bots={bots}
           flows={flows}
+          sessions={conversations}
+          defaultSessionId={resolvedSessionId}
           defaultTarget={botId ? { mode: 'bot', targetId: botId } : undefined}
           onPreview={previewSchedule}
           onSave={saveSchedule}

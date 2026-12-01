@@ -431,7 +431,7 @@ export function RemoteSettings(props: { desktop?: boolean }) {
     const botCount = Object.values(policy.bots.grants).filter((m) => m !== 'none').length;
     return tr(
       `${policy.displayName} · ${roleLabel} · ${botCount} BOT`,
-      `${policy.displayName} · ${roleLabel} · ${botCount} 个 BOT`,
+      `${policy.displayName} · ${roleLabel} · ${botCount} 个助手`,
     );
   }
 
@@ -1651,7 +1651,7 @@ export function RemoteSettings(props: { desktop?: boolean }) {
 
                                   <Show when={draft().targetPrincipalId === '__new__' && availableBots().length > 0}>
                                     <div class="remote-pending-bot-checks">
-                                      <span class="muted">{tr('Share BOTs:', '授权可访问的 BOT：')}</span>
+                                      <span class="muted">{tr('Share BOTs:', '授权可访问的助手：')}</span>
                                       <For each={availableBots()}>
                                         {(bot) => (
                                           <label class="remote-bot-check">
@@ -1673,7 +1673,7 @@ export function RemoteSettings(props: { desktop?: boolean }) {
                                       <span>
                                         {tr(
                                           'Selected BOT binds a local directory or trusted policy; tool calls will require your confirmation and block global MCP.',
-                                          '所选 BOT 绑定了本地目录或自动授权策略，家人使用时将强制需要你确认工具操作并屏蔽全局 MCP。',
+                                          '所选助手绑定了本地目录或自动授权策略，家人使用时将强制需要你确认工具操作并屏蔽全局 MCP。',
                                         )}
                                       </span>
                                     </p>
@@ -2257,7 +2257,7 @@ export function RemoteSettings(props: { desktop?: boolean }) {
 
                           <Show when={draft().targetPrincipalId === '__new__' && availableBots().length > 0}>
                             <div class="remote-pending-bot-checks">
-                              <span class="muted">{tr('Share BOTs:', '授权可访问的 BOT：')}</span>
+                              <span class="muted">{tr('Share BOTs:', '授权可访问的助手：')}</span>
                               <For each={availableBots()}>
                                 {(bot) => (
                                   <label class="remote-bot-check">
@@ -2279,7 +2279,7 @@ export function RemoteSettings(props: { desktop?: boolean }) {
                               <span>
                                 {tr(
                                   'Selected BOT binds a local directory or trusted policy; tool calls will require your confirmation and block global MCP.',
-                                  '所选 BOT 绑定了本地目录或自动授权策略，家人使用时将强制需要你确认工具操作并屏蔽全局 MCP。',
+                                  '所选助手绑定了本地目录或自动授权策略，家人使用时将强制需要你确认工具操作并屏蔽全局 MCP。',
                                 )}
                               </span>
                             </p>

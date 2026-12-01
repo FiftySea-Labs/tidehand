@@ -148,7 +148,10 @@ export const REMOTE_CAPABILITY_ACTIONS: Readonly<Record<string, { capability: st
   'memory.applyCandidate': { capability: 'mobile-manage-v1', kind: 'write' },
   'memory.rejectCandidate': { capability: 'mobile-manage-v1', kind: 'write' },
   'conversations.askSideQuestion': { capability: 'mobile-manage-v1', kind: 'write' },
+  'conversations.delete': { capability: 'mobile-manage-v1', kind: 'write' },
   'conversations.deleteMessage': { capability: 'mobile-manage-v1', kind: 'write' },
+  'botTasks.list': { capability: 'mobile-manage-v1', kind: 'read' },
+  'botTasks.cancel': { capability: 'mobile-manage-v1', kind: 'write' },
   // Global cross-entity search with M18 ACL filtering (search-v1)
   'search.global': { capability: 'search-v1', kind: 'read' },
   // Read-only usage analytics & personal quota inspection (usage-v1)

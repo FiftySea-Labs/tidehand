@@ -214,7 +214,7 @@ export function McpAppFrame(props: {
                 )
               : tr(
                   'This app action requires explicit approval. Ask the BOT in chat to run it with F10 confirmation.',
-                  '该应用操作需要显式授权确认，请通过对话让 BOT 发起并经 F10 审批卡确认。',
+                  '该应用操作需要显式授权确认，请通过对话让助手发起并经 F10 审批卡确认。',
                 ),
           );
           replyError(-32001, 'APPROVAL_REQUIRED');

@@ -175,9 +175,9 @@ export function CapabilitiesOverviewModal(props: {
   function handleToggleMcpBinding(server: MobileMcpServerSummary, currentlyBound: boolean) {
     if (!currentlyBound) {
       confirmL1Action(
-        props.language === 'zh-CN' ? `为当前 BOT 绑定「${server.name}」` : `Bind "${server.name}" to this BOT`,
+        props.language === 'zh-CN' ? `为当前助手绑定「${server.name}」` : `Bind "${server.name}" to this BOT`,
         props.language === 'zh-CN'
-          ? '绑定后该 BOT 将可在对话中调用此 MCP 服务的工具。'
+          ? '绑定后该助手将可在对话中调用此 MCP 服务的工具。'
           : 'This BOT will be allowed to invoke tools exposed by this MCP server.',
         () => executeToggleMcpBinding(server, false),
       );
