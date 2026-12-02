@@ -281,7 +281,18 @@ export function createMcpApps(store: Store, mcp: McpApi) {
           args,
           controller.signal,
           () => {
-            const current = matchingGrants(executor, found).map((g) => [g.id, g.version]);
+            if (store.get('mcp_server_optouts', `${executor.kind}:${executor.id}:${found.server.id}`)) {
+              throw new HostError('TOOL_GRANT_CHANGED');
+            }
+            const latestFound = mcp.find(found.tool.qualifiedName);
+            if (
+              !latestFound ||
+              latestFound.server.environmentIdentity !== found.server.environmentIdentity ||
+              latestFound.tool.schemaDigest !== found.tool.schemaDigest
+            ) {
+              throw new HostError('TOOL_GRANT_CHANGED');
+            }
+            const current = matchingGrants(executor, latestFound).map((g) => [g.id, g.version]);
             if (digest(approvedGrants) !== digest(current)) throw new HostError('TOOL_GRANT_CHANGED');
             store.put('tool_receipts', { ...receiptBase, status: 'intent', updatedAt: Date.now() });
           },

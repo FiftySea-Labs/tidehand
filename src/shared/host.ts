@@ -498,10 +498,15 @@ export type ExecutionResult = {
   data?: Data;
 };
 
+export type ValidatePreparedContext = {
+  toolName?: string;
+  input?: Data;
+};
+
 export interface Domains {
   handlers: Handlers;
   prepare(run: Run): PreparedRun | Promise<PreparedRun>;
-  validatePrepared?(run: Run, prepared: PreparedRun): void;
+  validatePrepared?(run: Run, prepared: PreparedRun, context?: ValidatePreparedContext): void;
   settle(run: Run, prepared: PreparedRun | undefined): void;
   callTool(execution: Execution, attemptId: string, callId: string, name: string, input: Data): Promise<unknown>;
   executeDagFlow?(

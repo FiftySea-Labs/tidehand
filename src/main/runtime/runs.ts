@@ -702,7 +702,7 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
         callTool(attemptId, callId, name, input) {
           if (signal.aborted || paused || ending) throw new HostError('EXECUTION_CANCELLED');
           validateRule(run.request, run.id);
-          domains.validatePrepared?.(get(run.id)!, execution.prepared);
+          domains.validatePrepared?.(get(run.id)!, execution.prepared, { toolName: name, input });
           if (catchUp && name !== 'read_file') throw new HostError('READ_ONLY_TOOL_REQUIRED');
           return domains.callTool(execution, attemptId, callId, name, input);
         },

@@ -76,7 +76,7 @@ export function createDomains(
   optionsOrRoot?: CreateDomainsOptions | string,
 ): Domains & {
   close(): Promise<void>;
-  validatePrepared(run: Run, prepared: PreparedRun): void;
+  validatePrepared(run: Run, prepared: PreparedRun, context?: { toolName?: string; input?: Data }): void;
   setScheduleChangeHook(fn: (scheduleId: string, exemptRunId?: string) => void): void;
   setScheduleRunNowHook(fn: (scheduleId: string, requestId: string) => { id?: string; runId?: string }): void;
   setCodexSearchDelegate(fn: CodexSearchDelegate): void;
@@ -563,13 +563,13 @@ export function createDomains(
       }
       return prepared;
     },
-    validatePrepared(run, prepared) {
+    validatePrepared(run, prepared, context) {
       if (run.request.trigger === 'memory_review') {
         reviews.validatePrepared(run, prepared);
         return;
       }
       if (run.request.trigger === 'follow_up') followUps.check(run);
-      tools.validatePrepared(run, prepared);
+      tools.validatePrepared(run, prepared, context);
       if (run.startedAt) return;
       if (run.request.trigger === 'group_message') groupChats.validatePrepared(run, prepared);
       else if (run.request.executor.kind === 'bot') bots.validatePrepared(run, prepared);

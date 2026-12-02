@@ -272,6 +272,22 @@ function normalizeServerRow(row: McpServerRecord): McpServerRecord {
   return { ...row, transport };
 }
 
+function toolsFingerprint(tools: McpToolEntry[]): string {
+  return digest(
+    [...tools]
+      .sort((a, b) => a.name.localeCompare(b.name))
+      .map((tool) => [
+        tool.name,
+        tool.qualifiedName,
+        tool.schemaDigest,
+        tool.description ?? null,
+        tool.inputSchema ?? null,
+        tool.annotations ?? null,
+        tool.uiResourceUri ?? null,
+      ]),
+  );
+}
+
 export interface CreateMcpOptions {
   fetchImpl?: typeof fetch;
   oauthCallbackPort?: number;
@@ -740,6 +756,15 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
         if (latest.environmentIdentity !== server.environmentIdentity || !latest.enabled) {
           throw new HostError('MCP_SERVER_CHANGED');
         }
+        // Keep storage version stable when a connection probe confirms no material
+        // change in readiness, negotiated protocol, or discovered tool schemas.
+        if (
+          latest.status === 'ready' &&
+          latest.protocol === found.protocol &&
+          toolsFingerprint(latest.tools) === toolsFingerprint(found.tools)
+        ) {
+          return publicView(latest);
+        }
         return publicView(
           store.put<McpServerRecord>(table, {
             ...latest,
@@ -753,7 +778,12 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
         logMcpDiagnostic('testConnection', server, error);
         const failure = error instanceof HostError ? error : new HostError('MCP_CONNECTION_FAILED');
         const latest = store.get<McpServerRecord>(table, server.id);
-        if (latest && latest.status !== 'removed' && latest.environmentIdentity === server.environmentIdentity) {
+        if (
+          latest &&
+          latest.status !== 'removed' &&
+          latest.environmentIdentity === server.environmentIdentity &&
+          latest.status !== failure.code
+        ) {
           store.put<McpServerRecord>(table, {
             ...latest,
             status: failure.code,
