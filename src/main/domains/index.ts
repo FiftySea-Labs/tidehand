@@ -192,7 +192,7 @@ export function createDomains(
   );
   const followUps = createFollowUps(store, runs, bots);
   const reviews = createReviews(store, runs, bots, memory);
-  const skills = createSkills(store, flows, { dataRoot: root });
+  const skills = createSkills(store, flows, { dataRoot: root, aclStore });
   const mcp = createMcp(store, secrets, track);
   const browser = createControlledBrowser(store, options?.browserProfileRoot ?? defaultBrowserProfileRoot(), track, {
     onChange: options?.onBrowserChanged,
@@ -580,7 +580,10 @@ export function createDomains(
           : undefined;
         const alreadyBoundSkillIds = new Set<string>(
           Array.isArray(prepared.metadata?.skills)
-            ? (prepared.metadata.skills as Array<{ id?: string }>)
+            ? (prepared.metadata.skills as Array<{ id?: string; mode?: 'inline' | 'catalog' }>)
+                // Only treat inline-injected skills as already present in the system prompt;
+                // catalog-only opt-out skills still need full content loaded when explicitly @mentioned.
+                .filter((s) => s.mode !== 'catalog')
                 .map((s) => s.id)
                 .filter((v): v is string => typeof v === 'string')
             : [],

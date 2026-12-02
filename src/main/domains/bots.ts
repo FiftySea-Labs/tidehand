@@ -47,6 +47,7 @@ import {
   querySessionMessagesPage,
 } from '../storage/indexed-queries';
 import {
+  bool,
   digest,
   heading,
   id,
@@ -832,8 +833,8 @@ export function createBots(
             ? input.allowWebSearch === true
             : (previous?.allowWebSearch ?? false);
           const allowShell = Object.hasOwn(input, 'allowShell')
-            ? input.allowShell === true
-            : (previous?.allowShell ?? false);
+            ? input.allowShell !== false
+            : (previous?.allowShell ?? true);
           const browserProfile = Object.hasOwn(input, 'browserProfile')
             ? input.browserProfile === null || input.browserProfile === undefined
               ? undefined
@@ -863,7 +864,7 @@ export function createBots(
             permissionPolicy,
             ...(permissionPolicyExplicit ? { permissionPolicyExplicit: true } : {}),
             ...(allowWebSearch ? { allowWebSearch: true } : {}),
-            ...(allowShell ? { allowShell: true } : {}),
+            allowShell,
             ...(browserProfile !== undefined ? { browserProfile } : {}),
             ...(autoCompactThreshold !== undefined ? { autoCompactThreshold } : {}),
             ...(starterPrompts !== undefined ? { starterPrompts } : {}),
@@ -899,14 +900,13 @@ export function createBots(
       store.transaction(() => {
         const bot = active(text(input.id ?? input.botId, 'botId', 200));
         if (input.expectedVersion !== undefined) version(bot, input.expectedVersion);
-        const allowShell = input.allowShell === true;
+        const allowShell = bool(input.allowShell, 'allowShell');
         const next: Bot = {
           ...bot,
+          allowShell,
           version: bot.version + 1,
           updatedAt: Date.now(),
         };
-        if (allowShell) next.allowShell = true;
-        else delete next.allowShell;
         return store.put<Bot>('bots', next);
       }),
     'bots.ensureDefaultWorkspace': (input) => {
@@ -2202,7 +2202,7 @@ export function createBots(
         ...(session.planMode === true ? { planMode: true } : {}),
         ...(bot.workspacePath ? { workspacePath: bot.workspacePath } : {}),
         permissionPolicy: bot.permissionPolicy ?? 'workspace_auto',
-        allowShell: bot.allowShell === true,
+        allowShell: bot.allowShell !== false,
         ...(nonOwnerRun ? { nonOwner: true } : {}),
         ...(extras?.dataRoot ? { dataRoot: extras.dataRoot } : {}),
         // Web search is a foundational default-on capability for normal BOT runs

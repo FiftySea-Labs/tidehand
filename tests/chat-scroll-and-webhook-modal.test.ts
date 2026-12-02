@@ -60,7 +60,7 @@ test('desktop chat scroll cancels pending initial settle when user interrupts ma
 
 test('webhook and group modals use canonical live-form and footer layout without unstyled form classes', () => {
   const files = [
-    'src/renderer/features/operations/EntityWebhooks.tsx',
+    'src/renderer/features/operations/EntityAutomationSection.tsx',
     'src/renderer/features/groups/GroupManageModal.tsx',
     'src/renderer/features/groups/GroupCreateModal.tsx',
   ];

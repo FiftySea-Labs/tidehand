@@ -71,7 +71,7 @@ export function stabilizeQueryData<T>(prev: T | undefined, next: T): T {
     const out: Record<string, unknown> = {};
     for (let i = 0; i < nextKeys.length; i++) {
       const k = nextKeys[i]!;
-      const hasPrev = Object.prototype.hasOwnProperty.call(prev, k);
+      const hasPrev = Object.hasOwn(prev, k);
       const stabilized = hasPrev ? stabilizeQueryData(prev[k], next[k]) : next[k];
       out[k] = stabilized;
       if (allIdentical && (!hasPrev || stabilized !== prev[k])) {
@@ -177,7 +177,7 @@ export function inferWatchedScopes(action: string): readonly string[] | null {
     return ['inbound_webhooks'];
   }
   if (action.startsWith('skills.')) {
-    return ['skills', 'capability_refs'];
+    return ['skills', 'skill_optouts', 'capability_refs'];
   }
   if (action.startsWith('channels.')) {
     return ['channels', 'channel_approval_cards', 'bots'];
@@ -203,7 +203,7 @@ export function inferWatchedScopes(action: string): readonly string[] | null {
     return ['web_search_settings', 'model_connections'];
   }
   if (action.startsWith('computer.')) {
-    return ['computer_use_settings'];
+    return ['computer_use_settings', 'computer_use_optouts', 'grants'];
   }
   if (action.startsWith('dictation.')) {
     return ['dictation_settings', 'connections'];

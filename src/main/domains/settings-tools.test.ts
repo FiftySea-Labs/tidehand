@@ -292,7 +292,7 @@ test('Tier-1 settings direct-apply with persistent SQLite Undo and stale-conflic
     };
     assert.equal(updatedBot.name, 'Renamed Helper');
     assert.equal(updatedBot.permissionPolicy, 'ask');
-    assert.equal(updatedBot.allowShell, undefined);
+    assert.equal(updatedBot.allowShell, false);
 
     const actions = harness.domains.handlers['controlActions.list']({
       botId: bot.id,
@@ -869,12 +869,13 @@ test('P1-4 Skills settings: discovery, owner-UI-only install block, asymmetric c
       (a) => a.kind === 'skill_settings_update' && a.beforeSnapshot?.operation === 'unbind',
     )!;
 
-    // Undo disable re-enables skill, then undo unbind restores binding on current BOT.
+    // Undo disable re-enables skill, then undo unbind removes opt-out on current BOT.
     harness.domains.handlers['controlActions.undo']({ actionId: disableAction.id });
     assert.equal(harness.store.get<{ id: string; enabled: boolean }>('skills', addedSkillId)?.enabled, true);
 
+    assert.ok(harness.store.get('skill_optouts', `bot:${bot.id}:${addedSkillId}`));
     harness.domains.handlers['controlActions.undo']({ actionId: unbindAction.id });
-    assert.ok(harness.store.get('capability_refs', `${addedSkillId}:bot:${bot.id}`));
+    assert.equal(harness.store.get('skill_optouts', `bot:${bot.id}:${addedSkillId}`), undefined);
   } finally {
     await harness.cleanup();
     rmSync(dir, { recursive: true, force: true });
