@@ -176,6 +176,16 @@ export const REMOTE_CAPABILITY_ACTIONS: Readonly<Record<string, { capability: st
   'skills.unbind': { capability: 'capabilities-manage-v1', kind: 'write' },
   'skills.setEnabled': { capability: 'capabilities-manage-v1', kind: 'write' },
   'workspace.tree': { capability: 'capabilities-manage-v1', kind: 'read' },
+  // Unified composer @ mentions & per-conversation status/actions (composer-ux-v1)
+  'composer.mentionCatalog': { capability: 'composer-ux-v1', kind: 'read' },
+  'conversations.setPinned': { capability: 'composer-ux-v1', kind: 'write' },
+  'conversations.markRead': { capability: 'composer-ux-v1', kind: 'write' },
+  'groupChats.sessions.rename': { capability: 'composer-ux-v1', kind: 'write' },
+  'groupChats.sessions.setPinned': { capability: 'composer-ux-v1', kind: 'write' },
+  'groupChats.sessions.markRead': { capability: 'composer-ux-v1', kind: 'write' },
+  'groupChats.sessions.archive': { capability: 'composer-ux-v1', kind: 'write' },
+  'groupChats.sessions.restore': { capability: 'composer-ux-v1', kind: 'write' },
+  'groupChats.sessions.delete': { capability: 'composer-ux-v1', kind: 'write' },
 };
 
 /**
@@ -272,6 +282,7 @@ export const COALESCABLE_READ_ACTIONS: ReadonlySet<string> = new Set([
   'tools.list',
   'skills.list',
   'workspace.tree',
+  'composer.mentionCatalog',
 ]);
 
 export const DEFAULT_REMOTE_RPC_TIMEOUT_MS = 20_000;

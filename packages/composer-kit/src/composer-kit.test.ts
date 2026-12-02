@@ -1,0 +1,224 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+  applyMobileTextChangeWithAtomicMentions,
+  buildAssistantFoldSummary,
+  collectUniqueContextRefs,
+  detectComposerTrigger,
+  estimateVisualLines,
+  filterSlashCommands,
+  formatMentionToken,
+  handleAtomicMentionBackspace,
+  insertTrackedMention,
+  isAssistantMessageCollapsible,
+  matchesSessionFilter,
+  mergeLocalDraftIntoRuntimeState,
+  parseMentionTokens,
+  parseSlashInvocation,
+  rankMentionCandidates,
+  reconcileTrackedDraftEdit,
+  renderMentionDisplayText,
+  resolveConversationRuntimeState,
+  serializeDraftToWire,
+  shouldAutoCollapseUserMessage,
+  splitDraftDisplaySegments,
+  splitMentionSegments,
+  type MentionCandidate,
+} from './index';
+
+test('wire format round-trips all 7 mention kinds including URI-encoded paths and legacy bot tokens', () => {
+  const bot = formatMentionToken('bot', 'bot_arch', '架构师');
+  assert.equal(bot, '@[架构师](bot:bot_arch)');
+
+  const file = formatMentionToken('file', 'docs/my spec (v2).md', 'my spec (v2).md');
+  assert.ok(file.includes('(file+uri:'));
+
+  const dir = formatMentionToken('dir', 'src/renderer/features/bots', 'features/bots/');
+  const skill = formatMentionToken('skill', 'skill_cr', 'review-code');
+  const flow = formatMentionToken('flow', 'flow_daily', '每日巡检');
+  const session = formatMentionToken('session', 'sess_42', '昨天接口排查');
+  const all = formatMentionToken('all', '__all__', 'all');
+  assert.equal(all, '@all');
+
+  const combined = `请 ${bot} 看 ${file} 与 ${dir}，用 ${skill} 跑 ${flow} 参考 ${session}，抄送 ${all}`;
+  const parsed = parseMentionTokens(combined);
+  assert.equal(parsed.length, 6);
+  assert.deepEqual(
+    parsed.map((p) => [p.kind, p.id, p.label]),
+    [
+      ['bot', 'bot_arch', '架构师'],
+      ['file', 'docs/my spec (v2).md', 'my spec (v2).md'],
+      ['dir', 'src/renderer/features/bots', 'features/bots/'],
+      ['skill', 'skill_cr', 'review-code'],
+      ['flow', 'flow_daily', '每日巡检'],
+      ['session', 'sess_42', '昨天接口排查'],
+    ],
+  );
+
+  const display = renderMentionDisplayText(combined);
+  assert.equal(
+    display,
+    '请 @架构师 看 @my spec (v2).md 与 @features/bots/，用 @review-code 跑 @每日巡检 参考 @昨天接口排查，抄送 @all',
+  );
+
+  const segments = splitMentionSegments(combined, { highlightAllBroadcast: true });
+  const mentionKinds = segments.filter((s) => s.kind === 'mention').map((s) => s.mentionKind);
+  assert.deepEqual(mentionKinds, ['bot', 'file', 'dir', 'skill', 'flow', 'session', 'all']);
+
+  const refs = collectUniqueContextRefs(combined, [{ kind: 'file', id: 'docs/my spec (v2).md', label: 'dup' }]);
+  assert.equal(refs.length, 6);
+});
+
+test('trigger detection supports mid-sentence caret, full-width ＠, doc-start 、, and blocks emails', () => {
+  // Mid-sentence trigger
+  const mid = detectComposerTrigger('请让@jg帮忙看看后面文字', 5, 5);
+  assert.deepEqual(mid, { mode: 'mention', query: 'jg', start: 2, end: 5 });
+
+  // Full-width CJK ＠
+  const wide = detectComposerTrigger('帮我看下＠arc', 8, 8);
+  assert.deepEqual(wide, { mode: 'mention', query: 'arc', start: 4, end: 8, fullWidth: true });
+
+  // Email never triggers
+  assert.equal(detectComposerTrigger('contact foo@example.com', 16, 16), undefined);
+
+  // Doc-start slash and Chinese dunhao 、
+  assert.deepEqual(detectComposerTrigger('/comp', 5, 5), { mode: 'slash', query: 'comp', start: 0, end: 5 });
+  assert.deepEqual(detectComposerTrigger('、new', 4, 4), {
+    mode: 'slash',
+    query: 'new',
+    start: 0,
+    end: 4,
+    alias: 'dunhao',
+  });
+  // Mid-sentence dunhao must NOT trigger slash
+  assert.equal(detectComposerTrigger('甲、乙', 3, 3), undefined);
+
+  // Already tracked mention span must NOT re-open palette
+  const suppressed = detectComposerTrigger('@架构师', 4, 4, { trackedSpans: [{ start: 0, end: 4 }] });
+  assert.equal(suppressed, undefined);
+});
+
+test('two-step atomic backspace and mobile text-change reconciliation protect picked chips', () => {
+  const step1 = insertTrackedMention(
+    '请让 @jg 看下',
+    [],
+    { start: 3, end: 6 },
+    { kind: 'bot', id: 'b1', label: '架构师' },
+  );
+  assert.equal(step1.text, '请让 @架构师 看下');
+  assert.equal(step1.caret, 8);
+  assert.equal(step1.tracked.length, 1);
+
+  // Step 1 Backspace: deletes trailing space only
+  const bs1 = handleAtomicMentionBackspace(step1.text, 8, step1.tracked);
+  assert.equal(bs1.handled, true);
+  if (bs1.handled) {
+    assert.equal(bs1.step, 'space');
+    assert.equal(bs1.text, '请让 @架构师看下');
+    assert.equal(bs1.caret, 7);
+    assert.equal(bs1.tracked.length, 1);
+
+    // Step 2 Backspace: atomically removes entire chip
+    const bs2 = handleAtomicMentionBackspace(bs1.text, bs1.caret, bs1.tracked);
+    assert.equal(bs2.handled, true);
+    if (bs2.handled) {
+      assert.equal(bs2.step, 'chip');
+      assert.equal(bs2.text, '请让 看下');
+      assert.equal(bs2.caret, 3);
+      assert.equal(bs2.tracked.length, 0);
+    }
+  }
+
+  // Mobile onChangeText single-char deletion of chip tail promotes to atomic deletion
+  const mob = applyMobileTextChangeWithAtomicMentions('请让 @架构师看下', '请让 @架构看下', [
+    { kind: 'bot', id: 'b1', label: '架构师', displayText: '@架构师', start: 3, end: 7 },
+  ]);
+  assert.equal(mob.text, '请让 看下');
+  assert.equal(mob.tracked.length, 0);
+  assert.deepEqual(mob.selection, { start: 3, end: 3 });
+
+  // Prefix typing shifts tracked mention cleanly
+  const shifted = reconcileTrackedDraftEdit(step1.text, `你好，${step1.text}`, step1.tracked, { start: 0, end: 0 });
+  assert.equal(shifted[0]?.start, 6);
+  assert.equal(shifted[0]?.end, 10);
+
+  const wire = serializeDraftToWire(`你好，${step1.text}`, shifted, [{ kind: 'file', id: 'src/a.ts', label: 'a.ts' }]);
+  assert.equal(wire.wireText, '你好，请让 @[架构师](bot:b1) 看下');
+  assert.equal(wire.contextRefs.length, 2);
+
+  const segs = splitDraftDisplaySegments(`你好，${step1.text}`, shifted);
+  assert.equal(segs.length, 3);
+  assert.equal(segs[1]?.kind, 'mention');
+});
+
+test('CJK pinyin initials, fuzzy ranking, and frecency work identically without external deps', () => {
+  const candidates: MentionCandidate[] = [
+    { kind: 'bot', id: 'b1', label: '架构师', subtitle: '系统架构' },
+    { kind: 'bot', id: 'b2', label: '前端搭档', subtitle: 'UI 组件' },
+    {
+      kind: 'file',
+      id: 'src/renderer/BotComposer.tsx',
+      label: 'BotComposer.tsx',
+      relPath: 'src/renderer/BotComposer.tsx',
+    },
+    { kind: 'skill', id: 's1', label: 'review-code', subtitle: '代码审查' },
+  ];
+
+  const pyHits = rankMentionCandidates(candidates, 'jgs');
+  assert.equal(pyHits[0]?.item.id, 'b1');
+  assert.deepEqual(pyHits[0]?.matchRanges, [[0, 3]]);
+
+  const fuzzyFile = rankMentionCandidates(candidates, 'bcmp');
+  assert.equal(fuzzyFile[0]?.item.id, 'src/renderer/BotComposer.tsx');
+
+  const now = 1_700_000_000_000;
+  const emptyWithRecency = rankMentionCandidates(candidates, '', {
+    now,
+    recencyMap: { 'skill:s1': now - 10_000 },
+  });
+  assert.equal(emptyWithRecency[0]?.item.id, 's1');
+});
+
+test('slash command catalog, long-message heuristics, and 6-state status arbiter enforce contracts', () => {
+  const mobileSlash = filterSlashCommands('', { platform: 'mobile' });
+  assert.ok(mobileSlash.some((c) => c.id === 'compact'));
+  assert.ok(mobileSlash.some((c) => c.id === 'plan'));
+  assert.deepEqual(parseSlashInvocation('/compact keep errors'), { id: 'compact', arg: 'keep errors' });
+
+  const longUser = Array.from({ length: 12 }, (_, i) => `Line ${i + 1}: detailed requirement text`).join('\n');
+  assert.equal(shouldAutoCollapseUserMessage(longUser, { platform: 'desktop' }).shouldCollapse, true);
+  assert.equal(shouldAutoCollapseUserMessage('short hello', { platform: 'mobile' }).shouldCollapse, false);
+  assert.ok(estimateVisualLines(longUser, 'desktop') >= 12);
+
+  const longAssistant =
+    '# Architecture Review\n\n' + 'Details about dual-platform sync.\n'.repeat(60) + '```ts\nconst x = 1;\n```\n';
+  assert.equal(isAssistantMessageCollapsible(longAssistant), true);
+  const summary = buildAssistantFoldSummary(longAssistant);
+  assert.equal(summary.headline, 'Architecture Review');
+  assert.equal(summary.codeBlockCount, 1);
+
+  assert.equal(
+    resolveConversationRuntimeState({
+      pendingAttentionCount: 1,
+      hasRecentError: true,
+      isRunning: true,
+      unreadDone: true,
+      hasLocalDraft: true,
+    }),
+    'awaiting',
+  );
+  assert.equal(resolveConversationRuntimeState({ hasRecentError: true, isRunning: true }), 'error');
+  assert.equal(resolveConversationRuntimeState({ isRunning: true, unreadDone: true }), 'running');
+  assert.equal(resolveConversationRuntimeState({ unreadDone: true, hasLocalDraft: true }), 'unread_done');
+  assert.equal(mergeLocalDraftIntoRuntimeState(undefined, true), 'draft');
+  assert.equal(
+    matchesSessionFilter(
+      {
+        archived: false,
+        runtimeSummary: { state: 'awaiting', queuedCount: 0, pendingAttentionCount: 1, unreadDone: false },
+      },
+      'attention',
+    ),
+    true,
+  );
+});

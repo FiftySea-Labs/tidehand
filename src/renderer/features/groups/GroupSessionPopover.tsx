@@ -1,0 +1,381 @@
+import { matchesSessionFilter, type ConversationRuntimeState, type SessionFilterTab } from '@tidehand/composer-kit';
+import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
+import { createHostAction, invoke, refreshHostViews } from '../../app/host';
+import { usePreferences } from '../../i18n/preferences';
+import { Action, Empty, Field, Modal } from '../../ui/components';
+import { Icon } from '../../ui/icons';
+import { LiveForm } from '../../ui/live';
+import { formatCompactSessionTime } from '../bots/session-grouping';
+import type { GroupChat, GroupSession } from './live-types';
+
+/**
+ * Top-bar session switcher popover for Multi-BOT Group Chats, providing 1:1
+ * parity with single-BOT `SessionPopover` (status filters, Pinned group, 6-state
+ * indicator dots, Stop/Pin/Rename/Archive/Restore/Direct Delete).
+ */
+export function GroupSessionPopover(props: {
+  groupChat: GroupChat;
+  sessions: GroupSession[];
+  selected?: string;
+  readOnly?: boolean;
+  onSelect: (sessionId: string) => void;
+  onCreate: () => void;
+}) {
+  const { t } = usePreferences();
+  let wrapRef: HTMLDivElement | undefined;
+  const [open, setOpen] = createSignal(false);
+  const [query, setQuery] = createSignal('');
+  const [filterTab, setFilterTab] = createSignal<SessionFilterTab>('all');
+  const [menuSessionId, setMenuSessionId] = createSignal<string>();
+  const [renaming, setRenaming] = createSignal<GroupSession>();
+  const [titleDraft, setTitleDraft] = createSignal('');
+  const [deleting, setDeleting] = createSignal<GroupSession>();
+  const action = createHostAction();
+
+  const onPointerDown = (event: PointerEvent) => {
+    if (!open()) return;
+    if (wrapRef && !wrapRef.contains(event.target as Node)) {
+      setOpen(false);
+      setMenuSessionId(undefined);
+    }
+  };
+  const onKeyDown = (event: KeyboardEvent) => {
+    if (open() && event.key === 'Escape') {
+      event.preventDefault();
+      if (menuSessionId()) setMenuSessionId(undefined);
+      else setOpen(false);
+    }
+  };
+  document.addEventListener('pointerdown', onPointerDown);
+  document.addEventListener('keydown', onKeyDown);
+  onCleanup(() => {
+    document.removeEventListener('pointerdown', onPointerDown);
+    document.removeEventListener('keydown', onKeyDown);
+  });
+
+  createEffect(open, (isOpen) => {
+    if (!isOpen) setMenuSessionId(undefined);
+  });
+
+  const activeSessions = createMemo(() => props.sessions.filter((s) => !s.archived));
+  const archivedSessions = createMemo(() => props.sessions.filter((s) => s.archived));
+
+  const counts = createMemo(() => {
+    let active = 0;
+    let attention = 0;
+    for (const s of activeSessions()) {
+      const st = s.runtimeSummary?.state ?? 'idle';
+      if (st === 'running') active += 1;
+      if (st === 'awaiting' || st === 'error') attention += 1;
+    }
+    return { all: activeSessions().length, active, attention, archived: archivedSessions().length };
+  });
+
+  const triggerBadgeState = createMemo<ConversationRuntimeState>(() => {
+    let best: ConversationRuntimeState = 'idle';
+    for (const s of activeSessions()) {
+      const st = s.runtimeSummary?.state ?? 'idle';
+      if (st === 'awaiting') return 'awaiting';
+      if (st === 'error') best = 'error';
+      else if (st === 'running' && best !== 'error') best = 'running';
+      else if (st === 'unread_done' && best === 'idle') best = 'unread_done';
+    }
+    return best;
+  });
+
+  const visibleSessions = createMemo(() => {
+    const q = query().trim().toLowerCase();
+    const tab = filterTab();
+    const base =
+      tab === 'archived'
+        ? archivedSessions()
+        : activeSessions().filter((s) =>
+            matchesSessionFilter({ archived: s.archived, state: s.runtimeSummary?.state ?? 'idle' }, tab),
+          );
+    const filtered = q ? base.filter((s) => s.title.toLowerCase().includes(q)) : base;
+    return [...filtered].sort((a, b) => {
+      const pa = a.pinned ? 1 : 0;
+      const pb = b.pinned ? 1 : 0;
+      if (pa !== pb) return pb - pa;
+      return b.updatedAt - a.updatedAt;
+    });
+  });
+
+  const compactTimeLabels = () => ({
+    justNow: t('format.relative.justNow'),
+    yesterday: t('common.time.yesterday'),
+  });
+
+  const filterTabs = (): Array<{ id: SessionFilterTab; label: string; count: number }> => [
+    { id: 'all', label: t('common.session.filterAll'), count: counts().all },
+    { id: 'active', label: t('common.session.filterActive'), count: counts().active },
+    { id: 'attention', label: t('common.session.filterAttention'), count: counts().attention },
+    { id: 'archived', label: t('common.session.filterArchived'), count: counts().archived },
+  ];
+
+  function togglePin(sess: GroupSession) {
+    setMenuSessionId(undefined);
+    void action.execute(
+      () =>
+        invoke('groupChats.sessions.setPinned', {
+          groupChatId: props.groupChat.id,
+          groupSessionId: sess.id,
+          pinned: !sess.pinned,
+        }),
+      () => refreshHostViews(),
+    );
+  }
+
+  function toggleArchive(sess: GroupSession) {
+    setMenuSessionId(undefined);
+    const rpc = sess.archived ? 'groupChats.sessions.restore' : 'groupChats.sessions.archive';
+    void action.execute(
+      () =>
+        invoke(rpc, {
+          groupChatId: props.groupChat.id,
+          groupSessionId: sess.id,
+        }),
+      () => refreshHostViews(),
+    );
+  }
+
+  function confirmDelete(sess: GroupSession) {
+    void action.execute(
+      () =>
+        invoke('groupChats.sessions.delete', {
+          groupChatId: props.groupChat.id,
+          groupSessionId: sess.id,
+        }),
+      () => {
+        setDeleting(undefined);
+        refreshHostViews();
+      },
+    );
+  }
+
+  return (
+    <div ref={wrapRef} class="session-popover-wrap">
+      <button
+        type="button"
+        class={['icon-button outlined session-trigger-btn', { 'is-active': open() }]}
+        aria-expanded={open() ? 'true' : 'false'}
+        aria-haspopup="dialog"
+        aria-label={t('desktop.base.conversations')}
+        title={t('desktop.base.conversations')}
+        onClick={() => setOpen((v) => !v)}
+      >
+        <Icon name="history" />
+        <Show when={triggerBadgeState() !== 'idle'}>
+          <span class={`session-trigger-dot is-${triggerBadgeState()}`} aria-hidden="true" />
+        </Show>
+      </button>
+
+      <Show when={open()}>
+        <div role="dialog" aria-label={t('desktop.base.conversations')} class="action-popover session-popover">
+          <div class="session-popover-head">
+            <label class="session-popover-search">
+              <Icon name="search" />
+              <input
+                type="search"
+                aria-label={t('desktop.base.search')}
+                placeholder={t('desktop.bots.searchConversations')}
+                value={query()}
+                onInput={(e) => setQuery(e.currentTarget.value)}
+              />
+            </label>
+            <button
+              type="button"
+              class="session-new-btn"
+              disabled={props.readOnly}
+              title={t('desktop.base.newConversation')}
+              onClick={() => {
+                setOpen(false);
+                props.onCreate();
+              }}
+            >
+              <Icon name="plus" />
+              <span>{t('desktop.base.new')}</span>
+            </button>
+          </div>
+
+          <div class="session-filter-tabs" role="tablist">
+            <For each={filterTabs()}>
+              {(tab) => (
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={filterTab() === tab.id ? 'true' : 'false'}
+                  class={['session-filter-tab', { 'is-active': filterTab() === tab.id }]}
+                  onClick={() => setFilterTab(tab.id)}
+                >
+                  <span>{tab.label}</span>
+                  <Show when={tab.count > 0}>
+                    <span class="session-filter-count">{tab.count}</span>
+                  </Show>
+                </button>
+              )}
+            </For>
+          </div>
+
+          <div class="session-popover-list">
+            <Show
+              when={visibleSessions().length > 0}
+              fallback={<Empty icon="chat" compact label={t('desktop.base.noConversation')} />}
+            >
+              <For each={visibleSessions()}>
+                {(sess) => {
+                  const st = () => sess.runtimeSummary?.state ?? 'idle';
+                  const isCurrent = () => sess.id === props.selected;
+                  const menuOpen = () => menuSessionId() === sess.id;
+                  return (
+                    <div
+                      class={['session-row', { 'is-current': isCurrent(), 'is-menu-open': menuOpen() }]}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        setMenuSessionId((cur) => (cur === sess.id ? undefined : sess.id));
+                      }}
+                    >
+                      <button
+                        type="button"
+                        class="session-row-btn"
+                        aria-current={isCurrent() ? 'true' : undefined}
+                        onClick={() => {
+                          setOpen(false);
+                          props.onSelect(sess.id);
+                        }}
+                      >
+                        <Show when={st() !== 'idle'}>
+                          <span class={`session-state-dot is-${st()}`} aria-hidden="true" />
+                        </Show>
+                        <span class="session-row-title-line">
+                          <Show when={isCurrent() && st() === 'idle'}>
+                            <span class="session-current-dot" aria-hidden="true" />
+                          </Show>
+                          <strong>{sess.title}</strong>
+                          <Show when={sess.pinned}>
+                            <span class="session-fork-badge">{t('common.session.groupPinned')}</span>
+                          </Show>
+                        </span>
+                        <span class="session-row-time">
+                          {formatCompactSessionTime(sess.updatedAt, Date.now(), compactTimeLabels())}
+                        </span>
+                      </button>
+
+                      <Show when={!props.readOnly}>
+                        <div class="session-row-actions">
+                          <button
+                            type="button"
+                            class="mini-icon-btn"
+                            aria-expanded={menuOpen() ? 'true' : 'false'}
+                            aria-haspopup="menu"
+                            title={t('common.action.moreActions')}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setMenuSessionId((cur) => (cur === sess.id ? undefined : sess.id));
+                            }}
+                          >
+                            <Icon name="more" />
+                          </button>
+                        </div>
+                      </Show>
+
+                      <Show when={menuOpen()}>
+                        <div
+                          role="menu"
+                          class="action-popover session-row-more-menu"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <Show when={!sess.archived}>
+                            <button type="button" role="menuitem" class="nav-link" onClick={() => togglePin(sess)}>
+                              <Icon name="pin" />
+                              <span>
+                                {sess.pinned ? t('common.session.actionUnpin') : t('common.session.actionPin')}
+                              </span>
+                            </button>
+                            <button
+                              type="button"
+                              role="menuitem"
+                              class="nav-link"
+                              onClick={() => {
+                                setOpen(false);
+                                setMenuSessionId(undefined);
+                                setRenaming(sess);
+                                setTitleDraft(sess.title);
+                              }}
+                            >
+                              <Icon name="edit" />
+                              <span>{t('common.session.actionRename')}</span>
+                            </button>
+                          </Show>
+                          <button type="button" role="menuitem" class="nav-link" onClick={() => toggleArchive(sess)}>
+                            <Icon name="history" />
+                            <span>
+                              {sess.archived ? t('common.session.actionRestore') : t('common.session.actionArchive')}
+                            </span>
+                          </button>
+                          <div class="msg-more-divider" />
+                          <button
+                            type="button"
+                            role="menuitem"
+                            class="nav-link danger-link"
+                            onClick={() => {
+                              setOpen(false);
+                              setMenuSessionId(undefined);
+                              setDeleting(sess);
+                            }}
+                          >
+                            <Icon name="trash" />
+                            <span>{t('common.session.actionDelete')}</span>
+                          </button>
+                        </div>
+                      </Show>
+                    </div>
+                  );
+                }}
+              </For>
+            </Show>
+          </div>
+        </div>
+      </Show>
+
+      <Show when={renaming()} keyed>
+        {(sess) => (
+          <Modal title={t('desktop.bots.renameConversation')} onClose={() => setRenaming(undefined)}>
+            <LiveForm
+              disabled={!titleDraft().trim()}
+              onSubmit={() =>
+                invoke('groupChats.sessions.rename', {
+                  groupChatId: props.groupChat.id,
+                  groupSessionId: sess.id,
+                  title: titleDraft().trim(),
+                })
+              }
+              onSuccess={() => {
+                setRenaming(undefined);
+                refreshHostViews();
+              }}
+            >
+              <Field label={t('desktop.base.name')} required value={titleDraft()} onInput={setTitleDraft} />
+            </LiveForm>
+          </Modal>
+        )}
+      </Show>
+
+      <Show when={deleting()} keyed>
+        {(sess) => (
+          <Modal title={t('desktop.bots.deleteConversation')} onClose={() => setDeleting(undefined)}>
+            <div class="live-form">
+              <p>{t('desktop.bots.thisPermanentlyDeletesMessagesAnd')}</p>
+              <footer>
+                <Action onClick={() => setDeleting(undefined)}>{t('desktop.base.cancel')}</Action>
+                <Action primary disabled={action.pending()} onClick={() => confirmDelete(sess)}>
+                  {t('desktop.bots.deleteConversation')}
+                </Action>
+              </footer>
+            </div>
+          </Modal>
+        )}
+      </Show>
+    </div>
+  );
+}

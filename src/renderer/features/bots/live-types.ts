@@ -1,4 +1,5 @@
 import type { EntityAvatarConfig } from '@tidehand/avatar-kit';
+import type { ConversationRuntimeSummary } from '@tidehand/composer-kit';
 import type { BrowserProfileBinding } from '../../../shared/browser';
 import type {
   A2uiSurfaceBlock,
@@ -64,6 +65,11 @@ export interface Conversation {
   purpose: 'chat' | 'schedule' | 'call' | 'channel';
   forkedFromSessionId?: string;
   forkedFromMessageId?: string;
+  planMode?: boolean;
+  pinned?: boolean;
+  lastReadAt?: number;
+  lastAssistantMessageAt?: number;
+  runtimeSummary?: ConversationRuntimeSummary;
   archived: boolean;
   updatedAt: number;
 }

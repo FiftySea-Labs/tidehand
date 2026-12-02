@@ -8,6 +8,7 @@ import {
   Platform,
   Pressable,
   ScrollView,
+  Share,
   StyleSheet,
   Text,
   TextInput,
@@ -25,6 +26,7 @@ import { useLocalSearchParams, useRouter } from 'expo-router';
 import { KeyboardStickyView } from 'react-native-keyboard-controller';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useShallow } from 'zustand/react/shallow';
+import { renderMentionDisplayText, type MentionCandidate, type SlashCommandSpec } from '@tidehand/composer-kit';
 import { AnchoredHeaderMenu } from '../../../src/components/AnchoredHeaderMenu';
 import { ArtifactPreviewModal, type MobileArtifactPreviewPayload } from '../../../src/components/ArtifactPreviewModal';
 import { BotChatMessageList } from '../../../src/components/BotChatStreamView';
@@ -46,12 +48,14 @@ import { ContextRing } from '../../../src/components/ContextRing';
 import { GroupCreateModal } from '../../../src/components/GroupChatModals';
 import { KeyboardAwareBottomSheet, useKeyboardHeight } from '../../../src/components/KeyboardAwareBottomSheet';
 import { LiquidGlassSurface } from '../../../src/components/LiquidGlassSurface';
+import { MobileMentionPalette } from '../../../src/components/MobileMentionPalette';
 import { Reicon } from '../../../src/components/Reicon';
 import { RichMessageContent } from '../../../src/components/RichMessageContent';
 import { SafeModal, useRetainedModalValue } from '../../../src/components/SafeModal';
 import { ScheduleEditorModal } from '../../../src/components/ScheduleEditorModal';
 import { UnifiedDiffModal, WorkspaceFilesModal } from '../../../src/components/TurnChangesAndDiff';
 import { useRemoteActions } from '../../../src/context/RemoteAppContext';
+import { useMobileComposerKit } from '../../../src/features/composer/useMobileComposerKit';
 import { createModalTransitionController } from '../../../src/features/ui/modalTransition';
 import {
   useAttentionStore,
@@ -168,12 +172,13 @@ export default function BotChatScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const { theme, setMode } = useMobileTheme();
-  const { language, connectionState, effectiveAcl, hostCapabilities } = useHostSessionStore(
+  const { language, connectionState, effectiveAcl, hostCapabilities, activeHostId } = useHostSessionStore(
     useShallow((s) => ({
       language: s.language,
       connectionState: s.connectionState,
       effectiveAcl: s.effectiveAcl,
       hostCapabilities: s.hostCapabilities,
+      activeHostId: s.activeHost?.hostId,
     })),
   );
   const { bots, botGroups } = useRosterStore(
@@ -194,6 +199,12 @@ export default function BotChatScreen() {
     createBotConversation,
     renameBotConversation,
     archiveBotConversation,
+    setConversationPinned,
+    markConversationRead,
+    setConversationPlanMode,
+    exportConversationMarkdown,
+    deleteConversation,
+    getMentionCatalog,
     searchBotConversations,
     sendBotMessage,
     retryBotMessage,
@@ -439,12 +450,61 @@ export default function BotChatScreen() {
     };
   }, [allowManageV1, botId, isStreaming, listBotTasks, messages.length, resolvedSessionId]);
 
+  const fallbackMentionItems = useMemo<MentionCandidate[]>(() => {
+    const out: MentionCandidate[] = [];
+    for (const peer of bots) {
+      if (peer.archived || peer.id === botId) continue;
+      out.push({ kind: 'bot', id: peer.id, label: peer.name, subtitle: peer.summary || peer.role });
+    }
+    for (const flow of flows) {
+      if (flow.archived) continue;
+      out.push({ kind: 'flow', id: flow.id, label: flow.name });
+    }
+    for (const conv of conversations.slice(0, 10)) {
+      if (conv.archived || conv.id === resolvedSessionId) continue;
+      out.push({ kind: 'session', id: conv.id, label: conv.title, updatedAt: conv.updatedAt });
+    }
+    return out;
+  }, [bots, botId, flows, conversations, resolvedSessionId]);
+
+  const composerKit = useMobileComposerKit({
+    hostId: activeHostId ?? undefined,
+    botId,
+    isGroupChat: false,
+    draft,
+    setDraft,
+    fallbackItems: fallbackMentionItems,
+    fetchCatalog: getMentionCatalog,
+  });
+
+  // Automatically clear unread-done status dot when opening/viewing a completed conversation.
+  useEffect(() => {
+    if (!botId || !resolvedSessionId || !activeConversation?.runtimeSummary?.unreadDone) return;
+    void markConversationRead(botId, resolvedSessionId);
+  }, [botId, resolvedSessionId, activeConversation?.runtimeSummary?.unreadDone, markConversationRead]);
+
+  // Preload archived conversations when opening the session switcher sheet so the Archived tab is populated.
+  useEffect(() => {
+    if (!showSessions || !botId) return;
+    let cancelled = false;
+    void listArchivedConversations(botId)
+      .then((rows) => {
+        if (!cancelled) setArchivedConversations(rows);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [showSessions, botId, listArchivedConversations]);
+
   const readyAttachmentIds = useMemo(
     () => attachments.filter((a) => a.status === 'ready' && a.attachmentId).map((a) => a.attachmentId!),
     [attachments],
   );
   const hasUploadingAttachment = attachments.some((a) => a.status === 'preparing' || a.status === 'uploading');
-  const canSend = (draft.trim().length > 0 || readyAttachmentIds.length > 0) && !hasUploadingAttachment;
+  const canSend =
+    (draft.trim().length > 0 || readyAttachmentIds.length > 0 || composerKit.trayContextRefs.length > 0) &&
+    !hasUploadingAttachment;
 
   const inlineAttentions = useMemo(() => {
     const knownRunIds = new Set<string>();
@@ -1197,6 +1257,86 @@ export default function BotChatScreen() {
     }
   }
 
+  async function executeSlashCommand(cmdId: SlashCommandSpec['id'], arg = '') {
+    if (!botId) return;
+    if (cmdId === 'new') {
+      setDraft('');
+      composerKit.clearComposerState();
+      const created = await createBotConversation(botId).catch(() => undefined);
+      if (created?.id) setSessionId(created.id);
+      return;
+    }
+    if (cmdId === 'model') {
+      setDraft('');
+      composerKit.clearComposerState();
+      Keyboard.dismiss();
+      void handleOpenModelPicker();
+      return;
+    }
+    if (cmdId === 'compact') {
+      if (!resolvedSessionId) return;
+      setDraft('');
+      composerKit.clearComposerState();
+      await compactConversation(botId, resolvedSessionId);
+      flashNotice(tMobile(language, 'mobile.bots.contextCompacted'));
+      return;
+    }
+    if (cmdId === 'plan') {
+      if (!resolvedSessionId) return;
+      setDraft('');
+      composerKit.clearComposerState();
+      const nextEnabled = !activeConversation?.planMode;
+      await setConversationPlanMode(botId, resolvedSessionId, nextEnabled);
+      flashNotice(tMobile(language, nextEnabled ? 'common.session.planModeOn' : 'common.session.planModeOff'));
+      return;
+    }
+    if (cmdId === 'export') {
+      if (!resolvedSessionId) return;
+      setDraft('');
+      composerKit.clearComposerState();
+      const exported = await exportConversationMarkdown(botId, resolvedSessionId).catch(() => undefined);
+      if (exported?.markdown) {
+        await Share.share({ message: exported.markdown, title: exported.fileName }).catch(async () => {
+          await Clipboard.setStringAsync(exported.markdown).catch(() => {});
+          flashNotice(tMobile(language, 'mobile.bots.messageCopied'));
+        });
+      }
+      return;
+    }
+    if (cmdId === 'side') {
+      setDraft('');
+      composerKit.clearComposerState();
+      const anchor = messages[messages.length - 1] ?? {
+        id: 'side-anchor',
+        role: 'assistant' as const,
+        text: activeConversation?.title ?? bot?.name ?? '',
+        createdAt: Date.now(),
+      };
+      setSideQuestionAnchor(anchor);
+      setSideQuestionInput(arg);
+      setSideQuestionAnswer(null);
+      return;
+    }
+    if (cmdId === 'to-flow') {
+      setDraft(tMobile(language, 'common.composer.slash.toFlow'));
+      return;
+    }
+    if (cmdId === 'help') {
+      setDraft('');
+      composerKit.clearComposerState();
+      flashNotice('/new · /compact · /model · /plan · /export · /side · /to-flow · @');
+    }
+  }
+
+  function handleSelectSlashCommand(cmd: SlashCommandSpec) {
+    if (cmd.id === 'compact' || cmd.id === 'side') {
+      // Execute immediately on tap (with optional argument when typed directly).
+      void executeSlashCommand(cmd.id).catch((err) => flashNotice(formatRemoteErrorMessage(err, language)));
+      return;
+    }
+    void executeSlashCommand(cmd.id).catch((err) => flashNotice(formatRemoteErrorMessage(err, language)));
+  }
+
   async function handleSend() {
     if (!botId) return;
     if (!canChat) {
@@ -1204,6 +1344,12 @@ export default function BotChatScreen() {
       return;
     }
     try {
+      const { wireText, contextRefs, slashInvocation } = composerKit.serializeForSend();
+      if (slashInvocation && readyAttachmentIds.length === 0) {
+        await executeSlashCommand(slashInvocation.id, slashInvocation.arg);
+        return;
+      }
+
       let targetSessionId: string | undefined = resolvedSessionId;
       if (!targetSessionId) {
         const guard = sessionGuardRef.current!;
@@ -1226,10 +1372,10 @@ export default function BotChatScreen() {
         void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
       }
 
-      const rawText = draft;
+      const rawText = wireText;
       const quoteLabel = quotedMessage
         ? quotedMessage.text.trim()
-          ? quotedMessage.text.split('\n')[0]!.slice(0, 160)
+          ? renderMentionDisplayText(quotedMessage.text).split('\n')[0]!.slice(0, 160)
           : quotedMessage.imageName
             ? `[${tMobile(language, 'mobile.bots.image')}: ${quotedMessage.imageName}]`
             : ''
@@ -1248,6 +1394,7 @@ export default function BotChatScreen() {
       const editTargetId = editingMessageId;
       const locationToSend = attachedLocation ?? undefined;
       setDraft('');
+      composerKit.clearComposerState();
       setAttachments([]);
       setAttachedLocation(null);
       setQuotedMessage(null);
@@ -1260,7 +1407,7 @@ export default function BotChatScreen() {
         return;
       }
 
-      if (isStreaming && attachmentIds.length === 0 && !locationToSend && text.trim()) {
+      if (isStreaming && attachmentIds.length === 0 && !locationToSend && contextRefs.length === 0 && text.trim()) {
         const res = await steerOrQueueBotMessage(botId, targetSessionId, activeStreamRunId, text);
         flashNotice(translateMobile(language, res.delivery === 'steered' ? 'chatSteeredHint' : 'chatQueuedHint'));
         return;
@@ -1273,6 +1420,7 @@ export default function BotChatScreen() {
         attachmentIds.length ? attachmentIds : undefined,
         attachmentPreviews.length ? attachmentPreviews : undefined,
         locationToSend,
+        contextRefs.length ? contextRefs : undefined,
       );
     } catch (err) {
       flashNotice(formatRemoteErrorMessage(err, language));
@@ -1380,17 +1528,46 @@ export default function BotChatScreen() {
                 tintColor={theme.scheme === 'dark' ? 'rgba(28, 27, 26, 0.78)' : 'rgba(255, 255, 255, 0.82)'}
                 contentStyle={styles.titlePillContent}
               >
-                <View
-                  style={[styles.titleDot, { backgroundColor: isOnline ? theme.colors.success : theme.colors.muted }]}
-                />
-                <Text
-                  style={{ color: theme.colors.text, fontSize: 14, fontWeight: '600', flexShrink: 1 }}
-                  numberOfLines={1}
-                >
-                  {activeConversation?.title && conversations.length > 1
-                    ? `${bot?.name ?? 'BOT'} · ${activeConversation.title}`
-                    : (bot?.name ?? botId ?? 'BOT')}
-                </Text>
+                {(() => {
+                  let runningCount = 0;
+                  let hasAwaiting = false;
+                  let hasErr = false;
+                  for (const c of conversations) {
+                    if (c.archived) continue;
+                    const st = c.runtimeSummary?.state;
+                    if (st === 'awaiting') hasAwaiting = true;
+                    else if (st === 'error') hasErr = true;
+                    else if (st === 'running') runningCount += 1;
+                  }
+                  if (isStreaming && runningCount === 0) runningCount = 1;
+                  const dotBg = !isOnline
+                    ? theme.colors.muted
+                    : hasAwaiting
+                      ? theme.colors.warning
+                      : hasErr
+                        ? theme.colors.danger
+                        : runningCount > 0
+                          ? theme.colors.accent
+                          : theme.colors.success;
+                  return (
+                    <>
+                      <View style={[styles.titleDot, { backgroundColor: dotBg }]} />
+                      <Text
+                        style={{ color: theme.colors.text, fontSize: 14, fontWeight: '600', flexShrink: 1 }}
+                        numberOfLines={1}
+                      >
+                        {activeConversation?.title && conversations.length > 1
+                          ? `${bot?.name ?? 'BOT'} · ${activeConversation.title}`
+                          : (bot?.name ?? botId ?? 'BOT')}
+                      </Text>
+                      {runningCount > 0 ? (
+                        <Text style={{ color: theme.colors.accent, fontSize: 11.5, fontWeight: '600' }}>
+                          · {tMobile(language, 'common.session.runningCount', { count: runningCount })}
+                        </Text>
+                      ) : null}
+                    </>
+                  );
+                })()}
                 <Reicon name="chevronDown" color={theme.colors.muted} size={13} boxSize={15} />
               </LiquidGlassSurface>
             </Pressable>
@@ -1664,6 +1841,56 @@ export default function BotChatScreen() {
                 </View>
               ) : null}
 
+              {canChat && composerKit.trigger ? (
+                <MobileMentionPalette
+                  mode={composerKit.trigger.mode}
+                  isGroupChat={false}
+                  hasWorkspace={composerKit.hasWorkspace}
+                  language={language}
+                  category={composerKit.category}
+                  onCategoryChange={composerKit.setCategory}
+                  drillDir={composerKit.drillDir}
+                  onStepBackDir={composerKit.stepBackDir}
+                  onDrillDir={composerKit.setDrillDir}
+                  mentionItems={composerKit.mentionItems}
+                  slashItems={composerKit.slashItems}
+                  loading={composerKit.loading}
+                  onSelectMention={composerKit.selectMention}
+                  onSelectSlash={handleSelectSlashCommand}
+                  onDismiss={composerKit.dismissPalette}
+                />
+              ) : null}
+
+              {canChat && composerKit.trayContextRefs.length > 0 ? (
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  keyboardShouldPersistTaps="always"
+                  contentContainerStyle={styles.contextTray}
+                >
+                  {composerKit.trayContextRefs.map((ctx) => (
+                    <View
+                      key={`${ctx.kind}:${ctx.id}`}
+                      style={[
+                        styles.contextTrayChip,
+                        { backgroundColor: theme.colors.surface, borderColor: theme.colors.border },
+                      ]}
+                    >
+                      <Reicon name="fileText" color={theme.colors.textSecondary} size={13} boxSize={16} />
+                      <Text
+                        style={{ color: theme.colors.text, fontSize: 12, fontWeight: '500', maxWidth: 160 }}
+                        numberOfLines={1}
+                      >
+                        {ctx.label}
+                      </Text>
+                      <Pressable onPress={() => composerKit.removeTrayRef(ctx.kind, ctx.id)} hitSlop={6}>
+                        <Reicon name="x" color={theme.colors.muted} size={12} boxSize={14} />
+                      </Pressable>
+                    </View>
+                  ))}
+                </ScrollView>
+              ) : null}
+
               {/* Slim model & context status strip shown directly above the active composer */}
               {showComposerStatusStrip ? (
                 <View style={styles.composerStatusRow} testID="bot.composerModelContextStrip">
@@ -1782,11 +2009,27 @@ export default function BotChatScreen() {
                     </Pressable>
                   ) : null}
 
+                  <Pressable
+                    testID="bot.mentionButton"
+                    accessibilityLabel={tMobile(language, 'common.composer.mention.title')}
+                    onPress={() => {
+                      void Haptics.selectionAsync().catch(() => {});
+                      composerKit.insertAtTrigger();
+                      inputRef.current?.focus();
+                    }}
+                    style={[styles.attachBtn, { backgroundColor: theme.colors.quiet }]}
+                  >
+                    <Text style={{ color: theme.colors.accent, fontSize: 15, fontWeight: '700' }}>@</Text>
+                  </Pressable>
+
                   <TextInput
                     testID="bot.composerInput"
                     ref={inputRef}
-                    value={draft}
-                    onChangeText={setDraft}
+                    onChangeText={composerKit.onChangeText}
+                    onSelectionChange={(e) => {
+                      const { start, end } = e.nativeEvent.selection;
+                      composerKit.onSelectionChange(start, end);
+                    }}
                     onFocus={() => setComposerFocused(true)}
                     onBlur={() => setComposerFocused(false)}
                     multiline
@@ -1797,7 +2040,42 @@ export default function BotChatScreen() {
                     }
                     placeholderTextColor={voiceListening ? theme.colors.accent : theme.colors.muted}
                     style={[styles.input, { color: theme.colors.text, fontSize: theme.typography.base + 1 }]}
-                  />
+                  >
+                    {composerKit.trackedMentions.length > 0
+                      ? composerKit.draftSegments.map((seg, idx) =>
+                          seg.kind === 'mention' ? (
+                            <Text
+                              key={idx}
+                              style={{
+                                color:
+                                  seg.mention.kind === 'skill'
+                                    ? theme.avatarTones.violet.fg
+                                    : seg.mention.kind === 'flow'
+                                      ? theme.avatarTones.amber.fg
+                                      : seg.mention.kind === 'session'
+                                        ? theme.avatarTones.teal.fg
+                                        : theme.colors.accent,
+                                backgroundColor:
+                                  seg.mention.kind === 'skill'
+                                    ? theme.avatarTones.violet.bg
+                                    : seg.mention.kind === 'flow'
+                                      ? theme.avatarTones.amber.bg
+                                      : seg.mention.kind === 'session'
+                                        ? theme.avatarTones.teal.bg
+                                        : theme.colors.accentWash,
+                                fontWeight: '600',
+                              }}
+                            >
+                              {seg.text}
+                            </Text>
+                          ) : (
+                            <Text key={idx} style={{ color: theme.colors.text }}>
+                              {seg.text}
+                            </Text>
+                          ),
+                        )
+                      : draft}
+                  </TextInput>
 
                   <Pressable
                     testID="bot.voiceButton"
@@ -1910,14 +2188,64 @@ export default function BotChatScreen() {
         visible={showSessions}
         language={language}
         conversations={conversations}
+        archivedConversations={archivedConversations}
         activeSessionId={resolvedSessionId}
+        draftSessionId={draft.trim() ? resolvedSessionId : undefined}
         allowCreate={canCreateSession}
         onSelect={(sid) => void handleSelectSession(sid)}
         onCreateNew={() => void handleCreateSession()}
+        onStop={async (sid) => {
+          const stream = useRunStreamStore.getState().activeRunsBySession[sid];
+          if (stream?.runId) {
+            await cancelRun(stream.runId);
+          }
+        }}
+        onTogglePin={async (sid, nextPinned) => {
+          if (!botId) return;
+          await setConversationPinned(botId, sid, nextPinned);
+        }}
         onRename={(sid, title) => (botId ? renameBotConversation(botId, sid, title) : undefined)}
+        onCompact={async (sid) => {
+          if (!botId) return;
+          await compactConversation(botId, sid);
+          flashNotice(tMobile(language, 'mobile.bots.contextCompacted'));
+        }}
+        onExport={async (sid) => {
+          if (!botId) return;
+          const exported = await exportConversationMarkdown(botId, sid);
+          if (exported?.markdown) {
+            await Share.share({ message: exported.markdown, title: exported.fileName }).catch(async () => {
+              await Clipboard.setStringAsync(exported.markdown).catch(() => {});
+              flashNotice(tMobile(language, 'mobile.bots.messageCopied'));
+            });
+          }
+        }}
+        onSaveAsFlow={() => {
+          setShowSessions(false);
+          setDraft(tMobile(language, 'common.composer.slash.toFlow'));
+        }}
         onArchive={async (sid) => {
           if (!botId) return;
           await archiveBotConversation(botId, sid);
+          if (sid === resolvedSessionId) {
+            const nextConv = conversations.find((c) => c.id !== sid);
+            if (nextConv) {
+              void handleSelectSession(nextConv.id);
+            } else {
+              sessionGuardRef.current?.beginManualSwitch();
+              setSessionId(undefined);
+            }
+          }
+        }}
+        onRestore={async (sid) => {
+          if (!botId) return;
+          await restoreConversation(botId, sid);
+          setArchivedConversations((prev) => prev.filter((c) => c.id !== sid));
+        }}
+        onDelete={async (sid) => {
+          if (!botId) return;
+          await deleteConversation(botId, sid);
+          setArchivedConversations((prev) => prev.filter((c) => c.id !== sid));
           if (sid === resolvedSessionId) {
             const nextConv = conversations.find((c) => c.id !== sid);
             if (nextConv) {
@@ -2796,6 +3124,23 @@ const styles = StyleSheet.create({
     gap: 10,
     paddingHorizontal: 16,
     paddingVertical: 13,
+  },
+  contextTray: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 14,
+    paddingBottom: 6,
+  },
+  contextTrayChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingLeft: 8,
+    paddingRight: 6,
+    paddingVertical: 5,
+    borderRadius: 10,
+    borderWidth: StyleSheet.hairlineWidth,
   },
   composerInner: {
     flexDirection: 'row',

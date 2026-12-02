@@ -38,6 +38,7 @@
     "@solidjs/web": "2.0.4",
     "@speed-highlight/core": "^2.2.3",
     "@tidehand/avatar-kit": "workspace:*",
+    "@tidehand/composer-kit": "workspace:*",
     "@tidehand/i18n": "workspace:*",
     "@tidehand/remote-client": "workspace:*",
     "@tidehand/remote-protocol": "workspace:*",

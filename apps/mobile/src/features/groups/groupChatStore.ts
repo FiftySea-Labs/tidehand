@@ -1,3 +1,10 @@
+import {
+  formatMentionToken,
+  renderMentionDisplayText,
+  splitMentionSegments,
+  type ConversationRuntimeSummary,
+} from '@tidehand/composer-kit';
+
 export interface MobileBotGroup {
   id: string;
   version: number;
@@ -39,6 +46,9 @@ export interface MobileGroupSession {
   groupChatId: string;
   title: string;
   updatedAt?: number;
+  pinned?: boolean;
+  archived?: boolean;
+  runtimeSummary?: ConversationRuntimeSummary;
 }
 
 export interface MobileGroupRound {
@@ -69,13 +79,12 @@ export interface MobileGroupMessage {
   createdAt: number;
 }
 
-const WIRE_MENTION_RE = /@\[([^\]]{1,120})\]\(bot:([A-Za-z0-9._:-]{1,128})\)/g;
-
 export function formatMobileBotMentionToken(bot: { id: string; name: string }): string {
-  const safeName = bot.name.replace(/[\[\]()]/g, '').trim() || bot.id;
-  return `@[${safeName}](bot:${bot.id})`;
+  return formatMentionToken('bot', bot.id, bot.name);
 }
 
 export function renderMobileMentionText(raw: string): string {
-  return raw.replace(WIRE_MENTION_RE, (_, displayName: string) => `@${displayName}`);
+  return renderMentionDisplayText(raw);
 }
+
+export { splitMentionSegments };

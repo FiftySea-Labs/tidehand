@@ -19,10 +19,21 @@ import { useLocalSearchParams, useRouter } from 'expo-router';
 import { KeyboardStickyView } from 'react-native-keyboard-controller';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useShallow } from 'zustand/react/shallow';
+import {
+  buildAssistantFoldSummary,
+  COLLAPSED_USER_LINES_MOBILE,
+  isAssistantMessageCollapsible,
+  LONG_USER_LINES_MOBILE,
+  shouldAutoCollapseUserMessage,
+  type MentionCandidate,
+  type SlashCommandSpec,
+} from '@tidehand/composer-kit';
 import { AttentionCard, InteractiveUiBlockCard } from '../../../src/components/AttentionCard';
 import { GroupInspectorModal } from '../../../src/components/GroupChatModals';
 import { useKeyboardHeight } from '../../../src/components/KeyboardAwareBottomSheet';
 import { LiquidGlassSurface } from '../../../src/components/LiquidGlassSurface';
+import { MobileMentionPalette } from '../../../src/components/MobileMentionPalette';
+import { MobileMentionText } from '../../../src/components/MobileMentionText';
 import { Reicon } from '../../../src/components/Reicon';
 import { RichMessageContent } from '../../../src/components/RichMessageContent';
 import { RunActivityPanel } from '../../../src/components/RunActivityPanel';
@@ -30,11 +41,8 @@ import { SafeModal, useRetainedModalValue } from '../../../src/components/SafeMo
 import { useRemoteActions } from '../../../src/context/RemoteAppContext';
 import { createModalTransitionController } from '../../../src/features/ui/modalTransition';
 import type { MobileBotSummary } from '../../../src/features/bots/botChatStore';
-import {
-  formatMobileBotMentionToken,
-  renderMobileMentionText,
-  type MobileGroupMessage,
-} from '../../../src/features/groups/groupChatStore';
+import { useMobileComposerKit } from '../../../src/features/composer/useMobileComposerKit';
+import { renderMobileMentionText, type MobileGroupMessage } from '../../../src/features/groups/groupChatStore';
 import { startSystemVoiceDictation, type VoiceDictationSession } from '../../../src/features/media/voiceInput';
 import {
   canChatInGroup,
@@ -176,6 +184,9 @@ const GroupChatMessageRow = React.memo(function GroupChatMessageRow(props: {
 }) {
   const { theme } = useMobileTheme();
   const { msg, language } = props;
+  const [userExpanded, setUserExpanded] = useState(false);
+  const [measuredUserLines, setMeasuredUserLines] = useState<number | undefined>(undefined);
+  const [botFolded, setBotFolded] = useState(false);
 
   if (msg.sender.kind === 'system') {
     return (
@@ -187,6 +198,11 @@ const GroupChatMessageRow = React.memo(function GroupChatMessageRow(props: {
     );
   }
   if (msg.sender.kind === 'user') {
+    const foldInfo = shouldAutoCollapseUserMessage(renderMobileMentionText(msg.text), { platform: 'mobile' });
+    const actualLines = measuredUserLines ?? foldInfo.estimatedLines;
+    const canFoldUser =
+      foldInfo.shouldCollapse || (measuredUserLines !== undefined && measuredUserLines > LONG_USER_LINES_MOBILE);
+    const isUserCollapsed = canFoldUser && !userExpanded;
     return (
       <Pressable onLongPress={() => props.onLongPress(msg)} style={styles.userRow}>
         <View style={[styles.userBubble, { backgroundColor: theme.colors.selected }]}>
@@ -195,27 +211,130 @@ const GroupChatMessageRow = React.memo(function GroupChatMessageRow(props: {
               {msg.replyPreview}
             </Text>
           ) : null}
-          <Text style={{ color: theme.colors.text, fontSize: theme.typography.base + 1, lineHeight: 22 }}>
-            {renderMobileMentionText(msg.text)}
-          </Text>
+          <MobileMentionText
+            text={msg.text}
+            numberOfLines={isUserCollapsed ? COLLAPSED_USER_LINES_MOBILE : undefined}
+            onTextLayout={(e) => {
+              const count = e.nativeEvent.lines?.length ?? 0;
+              if (count > 0 && measuredUserLines === undefined && !isUserCollapsed) {
+                setMeasuredUserLines(count);
+              }
+            }}
+            style={{ color: theme.colors.text, fontSize: theme.typography.base + 1, lineHeight: 22 }}
+          />
+          {canFoldUser ? (
+            <Pressable
+              onPress={() => setUserExpanded((v) => !v)}
+              hitSlop={6}
+              style={{
+                alignSelf: 'flex-end',
+                marginTop: 6,
+                paddingHorizontal: 10,
+                paddingVertical: 4,
+                borderRadius: 999,
+                borderWidth: StyleSheet.hairlineWidth,
+                borderColor: theme.colors.border,
+                backgroundColor: theme.colors.raised,
+              }}
+            >
+              <Text style={{ color: theme.colors.textSecondary, fontSize: 11.5, fontWeight: '600' }}>
+                {userExpanded
+                  ? tMobile(language, 'common.longMsg.collapse')
+                  : tMobile(language, 'common.longMsg.expandAll', { lines: actualLines })}
+              </Text>
+            </Pressable>
+          ) : null}
         </View>
       </Pressable>
     );
   }
 
   const uiBlocks = (msg as MobileGroupMessage & { uiBlocks?: Array<Record<string, unknown>> }).uiBlocks ?? [];
+  const canFoldBot = isAssistantMessageCollapsible(msg.text);
+  const botSummary = canFoldBot && botFolded ? buildAssistantFoldSummary(msg.text) : undefined;
 
   return (
     <Pressable onLongPress={() => props.onLongPress(msg)} style={styles.botFlow}>
-      <View style={styles.botHeader}>
-        <Text style={{ color: theme.colors.text, fontSize: 13.5, fontWeight: '700' }}>{msg.sender.displayName}</Text>
-        {msg.routingMeta?.reason === 'lead' ? (
-          <Text style={{ color: theme.colors.muted, fontSize: 11.5 }}>{tMobile(language, 'mobile.bots.lead')}</Text>
-        ) : msg.routingMeta?.reason === 'mention' ? (
-          <Text style={{ color: theme.colors.accent, fontSize: 11.5 }}>@</Text>
-        ) : null}
-      </View>
-      <RichMessageContent text={msg.text} language={language} />
+      {botSummary ? (
+        <View
+          style={{
+            flexDirection: 'row',
+            alignItems: 'center',
+            gap: 10,
+            paddingHorizontal: 14,
+            paddingVertical: 11,
+            borderRadius: 14,
+            borderWidth: StyleSheet.hairlineWidth,
+            borderColor: theme.colors.border,
+            backgroundColor: theme.colors.quiet,
+          }}
+        >
+          <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+            <Text style={{ color: theme.colors.text, fontSize: 13.5, fontWeight: '600' }} numberOfLines={1}>
+              {msg.sender.displayName} · {botSummary.headline}
+            </Text>
+            <Text style={{ color: theme.colors.muted, fontSize: 11.5 }} numberOfLines={1}>
+              {botSummary.codeBlockCount > 0
+                ? tMobile(language, 'common.longMsg.foldedMetaWithCode', {
+                    chars: botSummary.charCount.toLocaleString(),
+                    blocks: botSummary.codeBlockCount,
+                  })
+                : tMobile(language, 'common.longMsg.foldedMeta', {
+                    chars: botSummary.charCount.toLocaleString(),
+                  })}
+            </Text>
+          </View>
+          <Pressable
+            onPress={() => setBotFolded(false)}
+            hitSlop={6}
+            style={{
+              paddingHorizontal: 10,
+              paddingVertical: 5,
+              borderRadius: 999,
+              borderWidth: StyleSheet.hairlineWidth,
+              borderColor: theme.colors.border,
+              backgroundColor: theme.colors.raised,
+            }}
+          >
+            <Text style={{ color: theme.colors.text, fontSize: 12, fontWeight: '600' }}>
+              {tMobile(language, 'common.longMsg.expandReply')}
+            </Text>
+          </Pressable>
+        </View>
+      ) : (
+        <>
+          <View style={styles.botHeader}>
+            <Text style={{ color: theme.colors.text, fontSize: 13.5, fontWeight: '700' }}>
+              {msg.sender.displayName}
+            </Text>
+            {msg.routingMeta?.reason === 'lead' ? (
+              <Text style={{ color: theme.colors.muted, fontSize: 11.5 }}>{tMobile(language, 'mobile.bots.lead')}</Text>
+            ) : msg.routingMeta?.reason === 'mention' ? (
+              <Text style={{ color: theme.colors.accent, fontSize: 11.5 }}>@</Text>
+            ) : null}
+            {canFoldBot ? (
+              <Pressable
+                onPress={() => setBotFolded(true)}
+                hitSlop={6}
+                style={{
+                  marginLeft: 'auto',
+                  paddingHorizontal: 9,
+                  paddingVertical: 3,
+                  borderRadius: 999,
+                  borderWidth: StyleSheet.hairlineWidth,
+                  borderColor: theme.colors.border,
+                  backgroundColor: theme.colors.surface,
+                }}
+              >
+                <Text style={{ color: theme.colors.muted, fontSize: 11, fontWeight: '600' }}>
+                  {tMobile(language, 'common.longMsg.collapseReply')}
+                </Text>
+              </Pressable>
+            ) : null}
+          </View>
+          <RichMessageContent text={msg.text} language={language} />
+        </>
+      )}
       {uiBlocks.map((block, idx) => (
         <InteractiveUiBlockCard
           key={`${msg.id}-ui-${idx}`}
@@ -246,12 +365,13 @@ export default function GroupChatScreen() {
   const insets = useSafeAreaInsets();
   const { theme } = useMobileTheme();
   const { height: windowHeight } = useWindowDimensions();
-  const { language, connectionState, effectiveAcl, hostCapabilities } = useHostSessionStore(
+  const { language, connectionState, effectiveAcl, hostCapabilities, activeHostId } = useHostSessionStore(
     useShallow((s) => ({
       language: s.language,
       connectionState: s.connectionState,
       effectiveAcl: s.effectiveAcl,
       hostCapabilities: s.hostCapabilities,
+      activeHostId: s.activeHost?.hostId,
     })),
   );
   const { bots, botGroups, groupChats } = useRosterStore(
@@ -264,6 +384,8 @@ export default function GroupChatScreen() {
   const {
     loadGroupConversation,
     sendGroupMessage,
+    getMentionCatalog,
+    markGroupSessionRead,
     cancelGroupRound,
     cancelGroupMemberRun,
     retryGroupMemberRun,
@@ -272,6 +394,11 @@ export default function GroupChatScreen() {
     archiveGroupChat,
     restoreGroupChat,
     createGroupSession,
+    renameGroupSession,
+    setGroupSessionPinned,
+    archiveGroupSession,
+    restoreGroupSession,
+    deleteGroupSession,
     respondAttention,
     respondSwitchOffer,
     submitA2uiAction,
@@ -282,7 +409,6 @@ export default function GroupChatScreen() {
   const groupChat = useMemo(() => groupChats.find((g) => g.id === decodedId), [groupChats, decodedId]);
   const [sessionId, setSessionId] = useState<string | undefined>();
   const [draft, setDraft] = useState('');
-  const [pickedMentions, setPickedMentions] = useState<Array<{ label: string; botId: string }>>([]);
   const [replyTo, setReplyTo] = useState<MobileGroupMessage | null>(null);
   const [actionMsg, setActionMsg] = useState<MobileGroupMessage | null>(null);
   const [showInspector, setShowInspector] = useState(false);
@@ -353,31 +479,62 @@ export default function GroupChatScreen() {
     activeSessionId ? s.activeRunsByGroupSession[activeSessionId]?.find((entry) => entry.roundId)?.roundId : undefined,
   );
 
-  const mentionQuery = useMemo(() => {
-    const match = /(?:^|\s)@([^\s]*)$/.exec(draft);
-    return match ? (match[1] ?? '').toLowerCase() : null;
-  }, [draft]);
+  const fallbackMentionItems = useMemo<MentionCandidate[]>(() => {
+    const out: MentionCandidate[] = [{ kind: 'all', id: '__all__', label: 'all', subtitle: String(memberBots.length) }];
+    for (const bot of memberBots) {
+      out.push({
+        kind: 'bot',
+        id: bot.id,
+        label: bot.name,
+        subtitle: bot.summary || bot.role,
+        groupMember: true,
+        lead: groupChat?.leadBotId === bot.id,
+      });
+    }
+    return out;
+  }, [memberBots, groupChat?.leadBotId]);
 
-  const mentionSuggestions = useMemo(() => {
-    if (mentionQuery === null) return [];
-    return memberBots.filter((b) => !mentionQuery || b.name.toLowerCase().includes(mentionQuery));
-  }, [mentionQuery, memberBots]);
+  const composerKit = useMobileComposerKit({
+    hostId: activeHostId ?? undefined,
+    groupChatId: decodedId,
+    isGroupChat: true,
+    draft,
+    setDraft,
+    fallbackItems: fallbackMentionItems,
+    fetchCatalog: getMentionCatalog,
+  });
+
+  // Automatically mark unread completed group sessions as read when viewed.
+  useEffect(() => {
+    if (!decodedId || !activeSessionId || !activeSession?.runtimeSummary?.unreadDone) return;
+    void markGroupSessionRead(decodedId, activeSessionId);
+  }, [decodedId, activeSessionId, activeSession?.runtimeSummary?.unreadDone, markGroupSessionRead]);
 
   function flashNotice(text: string) {
     setNotice(text);
     setTimeout(() => setNotice((cur) => (cur === text ? null : cur)), 2_400);
   }
 
-  function insertMention(bot?: MobileBotSummary) {
-    const replacement = bot ? `@${bot.name} ` : '@all ';
-    setDraft((prev) => prev.replace(/(^|\s)@[^\s]*$/, `$1${replacement}`));
-    if (bot) {
-      setPickedMentions((prev) =>
-        prev.some((p) => p.botId === bot.id && p.label === bot.name)
-          ? prev
-          : [...prev, { label: bot.name, botId: bot.id }],
-      );
+  function handleSelectSlashCommand(cmd: SlashCommandSpec) {
+    if (cmd.id === 'new') {
+      setDraft('');
+      composerKit.clearComposerState();
+      if (decodedId) {
+        void createGroupSession(decodedId)
+          .then((created) => {
+            if (created) setSessionId(created.id);
+          })
+          .catch((err) => flashNotice(formatRemoteErrorMessage(err, language)));
+      }
+      return;
     }
+    if (cmd.id === 'help') {
+      setDraft('');
+      composerKit.clearComposerState();
+      flashNotice('/new · /help · @');
+      return;
+    }
+    setDraft(`/${cmd.id} `);
   }
 
   async function handleRefresh() {
@@ -419,24 +576,28 @@ export default function GroupChatScreen() {
   }
 
   async function handleSend() {
-    if (!writable || sending || !draft.trim()) return;
-    let wire = draft.trim();
-    const sorted = [...pickedMentions].sort((a, b) => b.label.length - a.label.length);
-    for (const pick of sorted) {
-      const token = formatMobileBotMentionToken({ id: pick.botId, name: pick.label });
-      const escaped = pick.label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      wire = wire.replace(new RegExp(`@${escaped}(?=$|[\\s,，.。!！?？:：;；)）\\]】])`, 'g'), token);
+    const hasContent = draft.trim().length > 0 || composerKit.trayContextRefs.length > 0;
+    if (!writable || sending || !hasContent) return;
+    const { wireText, contextRefs, slashInvocation } = composerKit.serializeForSend();
+    if (slashInvocation) {
+      const matched = composerKit.slashItems.find((c) => c.id === slashInvocation.id);
+      if (matched) {
+        handleSelectSlashCommand(matched);
+        return;
+      }
     }
+    const wire = wireText.trim();
+    if (!wire && contextRefs.length === 0) return;
     setSending(true);
     setDraft('');
-    setPickedMentions([]);
+    composerKit.clearComposerState();
     const replyId = replyTo?.id;
     setReplyTo(null);
     try {
       if (Platform.OS === 'ios') {
         void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
       }
-      await sendGroupMessage(decodedId, activeSessionId, wire, replyId);
+      await sendGroupMessage(decodedId, activeSessionId, wire, replyId, contextRefs.length ? contextRefs : undefined);
       setTimeout(() => listRef.current?.scrollToEnd({ animated: true }), 80);
     } catch (err) {
       flashNotice(formatRemoteErrorMessage(err, language));
@@ -699,29 +860,52 @@ export default function GroupChatScreen() {
             </View>
           ) : null}
 
-          {mentionQuery !== null && writable ? (
+          {composerKit.trigger && writable ? (
+            <MobileMentionPalette
+              mode={composerKit.trigger.mode}
+              isGroupChat
+              hasWorkspace={composerKit.hasWorkspace}
+              language={language}
+              category={composerKit.category}
+              onCategoryChange={composerKit.setCategory}
+              drillDir={composerKit.drillDir}
+              onStepBackDir={composerKit.stepBackDir}
+              onDrillDir={composerKit.setDrillDir}
+              mentionItems={composerKit.mentionItems}
+              slashItems={composerKit.slashItems}
+              loading={composerKit.loading}
+              onSelectMention={composerKit.selectMention}
+              onSelectSlash={handleSelectSlashCommand}
+              onDismiss={composerKit.dismissPalette}
+            />
+          ) : null}
+
+          {composerKit.trayContextRefs.length > 0 && writable ? (
             <ScrollView
               horizontal
               showsHorizontalScrollIndicator={false}
-              contentContainerStyle={[
-                styles.mentionBar,
-                { borderColor: theme.colors.border, backgroundColor: theme.colors.surface },
-              ]}
+              keyboardShouldPersistTaps="always"
+              contentContainerStyle={styles.contextTray}
             >
-              <Pressable
-                onPress={() => insertMention(undefined)}
-                style={[styles.mentionChip, { backgroundColor: theme.colors.quiet }]}
-              >
-                <Text style={{ color: theme.colors.accent, fontSize: 13, fontWeight: '600' }}>@all</Text>
-              </Pressable>
-              {mentionSuggestions.map((bot) => (
-                <Pressable
-                  key={bot.id}
-                  onPress={() => insertMention(bot)}
-                  style={[styles.mentionChip, { backgroundColor: theme.colors.quiet }]}
+              {composerKit.trayContextRefs.map((ctx) => (
+                <View
+                  key={`${ctx.kind}:${ctx.id}`}
+                  style={[
+                    styles.contextTrayChip,
+                    { backgroundColor: theme.colors.surface, borderColor: theme.colors.border },
+                  ]}
                 >
-                  <Text style={{ color: theme.colors.text, fontSize: 13, fontWeight: '500' }}>@{bot.name}</Text>
-                </Pressable>
+                  <Reicon name="fileText" color={theme.colors.textSecondary} size={13} boxSize={16} />
+                  <Text
+                    style={{ color: theme.colors.text, fontSize: 12, fontWeight: '500', maxWidth: 160 }}
+                    numberOfLines={1}
+                  >
+                    {ctx.label}
+                  </Text>
+                  <Pressable onPress={() => composerKit.removeTrayRef(ctx.kind, ctx.id)} hitSlop={6}>
+                    <Reicon name="x" color={theme.colors.muted} size={12} boxSize={14} />
+                  </Pressable>
+                </View>
               ))}
             </ScrollView>
           ) : null}
@@ -770,11 +954,26 @@ export default function GroupChatScreen() {
             </LiquidGlassSurface>
           ) : (
             <LiquidGlassSurface cornerRadius={28} glassStyle="regular" interactive contentStyle={styles.composerInner}>
+              <Pressable
+                onPress={() => {
+                  void Haptics.selectionAsync().catch(() => {});
+                  composerKit.insertAtTrigger();
+                  inputRef.current?.focus();
+                }}
+                accessibilityLabel={tMobile(language, 'common.composer.mention.title')}
+                style={[styles.iconBtn, { backgroundColor: theme.colors.quiet }]}
+              >
+                <Text style={{ color: theme.colors.accent, fontSize: 15, fontWeight: '700' }}>@</Text>
+              </Pressable>
+
               <TextInput
                 ref={inputRef}
                 style={[styles.input, { color: theme.colors.text, fontSize: theme.typography.base + 1 }]}
-                value={draft}
-                onChangeText={setDraft}
+                onChangeText={composerKit.onChangeText}
+                onSelectionChange={(e) => {
+                  const { start, end } = e.nativeEvent.selection;
+                  composerKit.onSelectionChange(start, end);
+                }}
                 multiline
                 placeholder={
                   voiceListening
@@ -782,7 +981,42 @@ export default function GroupChatScreen() {
                     : tMobile(language, 'mobile.bots.messageGroupToMention')
                 }
                 placeholderTextColor={voiceListening ? theme.colors.accent : theme.colors.muted}
-              />
+              >
+                {composerKit.trackedMentions.length > 0
+                  ? composerKit.draftSegments.map((seg, idx) =>
+                      seg.kind === 'mention' ? (
+                        <Text
+                          key={idx}
+                          style={{
+                            color:
+                              seg.mention.kind === 'skill'
+                                ? theme.avatarTones.violet.fg
+                                : seg.mention.kind === 'flow'
+                                  ? theme.avatarTones.amber.fg
+                                  : seg.mention.kind === 'session'
+                                    ? theme.avatarTones.teal.fg
+                                    : theme.colors.accent,
+                            backgroundColor:
+                              seg.mention.kind === 'skill'
+                                ? theme.avatarTones.violet.bg
+                                : seg.mention.kind === 'flow'
+                                  ? theme.avatarTones.amber.bg
+                                  : seg.mention.kind === 'session'
+                                    ? theme.avatarTones.teal.bg
+                                    : theme.colors.accentWash,
+                            fontWeight: '600',
+                          }}
+                        >
+                          {seg.text}
+                        </Text>
+                      ) : (
+                        <Text key={idx} style={{ color: theme.colors.text }}>
+                          {seg.text}
+                        </Text>
+                      ),
+                    )
+                  : draft}
+              </TextInput>
 
               <Pressable
                 onPress={() => void handleVoiceToggle()}
@@ -796,7 +1030,7 @@ export default function GroupChatScreen() {
                 />
               </Pressable>
 
-              {!draft.trim() && activeRoundId ? (
+              {!draft.trim() && composerKit.trayContextRefs.length === 0 && activeRoundId ? (
                 <Pressable
                   onPress={() => void cancelGroupRound(activeRoundId)}
                   style={[styles.sendCircle, { backgroundColor: theme.colors.text }]}
@@ -806,15 +1040,24 @@ export default function GroupChatScreen() {
               ) : (
                 <Pressable
                   onPress={() => void handleSend()}
-                  disabled={sending || !draft.trim()}
+                  disabled={sending || (!draft.trim() && composerKit.trayContextRefs.length === 0)}
                   style={[
                     styles.sendCircle,
-                    { backgroundColor: draft.trim() ? theme.colors.action : theme.colors.quiet },
+                    {
+                      backgroundColor:
+                        draft.trim() || composerKit.trayContextRefs.length > 0
+                          ? theme.colors.action
+                          : theme.colors.quiet,
+                    },
                   ]}
                 >
                   <Reicon
                     name="arrowUp"
-                    color={draft.trim() ? theme.colors.onAction : theme.colors.muted}
+                    color={
+                      draft.trim() || composerKit.trayContextRefs.length > 0
+                        ? theme.colors.onAction
+                        : theme.colors.muted
+                    }
                     size={16}
                     boxSize={20}
                   />
@@ -847,7 +1090,7 @@ export default function GroupChatScreen() {
                 <Pressable
                   onPress={async () => {
                     if (menuMsg?.text) {
-                      await Clipboard.setStringAsync(menuMsg.text).catch(() => {});
+                      await Clipboard.setStringAsync(renderMobileMentionText(menuMsg.text)).catch(() => {});
                       flashNotice(tMobile(language, 'mobile.bots.messageCopied'));
                     }
                     setActionMsg(null);
@@ -958,6 +1201,25 @@ export default function GroupChatScreen() {
             flashNotice(formatRemoteErrorMessage(err, language));
           }
         }}
+        onRenameSession={async (sid, title) => {
+          await renameGroupSession(decodedId, sid, title);
+        }}
+        onTogglePinSession={async (sid, nextPinned) => {
+          await setGroupSessionPinned(decodedId, sid, nextPinned);
+        }}
+        onArchiveSession={async (sid) => {
+          await archiveGroupSession(decodedId, sid);
+        }}
+        onRestoreSession={async (sid) => {
+          await restoreGroupSession(decodedId, sid);
+        }}
+        onDeleteSession={async (sid) => {
+          await deleteGroupSession(decodedId, sid);
+          if (sid === activeSessionId) {
+            const nextSess = sessions.find((s) => s.id !== sid && !s.archived);
+            setSessionId(nextSess?.id);
+          }
+        }}
         onClose={() => setShowInspector(false)}
       />
     </View>
@@ -1060,19 +1322,22 @@ const styles = StyleSheet.create({
     borderRadius: 999,
     borderWidth: StyleSheet.hairlineWidth,
   },
-  mentionBar: {
+  contextTray: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    borderRadius: 18,
-    borderWidth: StyleSheet.hairlineWidth,
+    gap: 6,
+    paddingHorizontal: 4,
+    paddingBottom: 2,
   },
-  mentionChip: {
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 999,
+  contextTrayChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingLeft: 8,
+    paddingRight: 6,
+    paddingVertical: 5,
+    borderRadius: 10,
+    borderWidth: StyleSheet.hairlineWidth,
   },
   composerInner: {
     flexDirection: 'row',

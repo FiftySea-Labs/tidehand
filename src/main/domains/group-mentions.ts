@@ -7,6 +7,13 @@
  * rejecting ambiguous hand-typed names rather than broadcasting silently.
  */
 
+import {
+  formatMentionToken,
+  parseMentionTokens,
+  renderMentionDisplayText as renderComposerMentionDisplayText,
+  WIRE_MENTION_TOKEN_RE,
+} from '@tidehand/composer-kit';
+
 export interface MentionableMember {
   id: string;
   name: string;
@@ -18,7 +25,6 @@ export interface ParsedGroupMentions {
   ambiguousNames: string[];
 }
 
-const WIRE_MENTION_RE = /@\[([^\]]{1,120})\]\(bot:([A-Za-z0-9._:-]{1,128})\)/g;
 const ALL_MENTION_RE = /(?:^|[\s,，、;；(（[【])@(?:all|everyone|所有人|全体)(?=$|[\s,，.。!！?？:：;；)）\]】])/iu;
 
 function isWordBeforeAt(ch: string | undefined): boolean {
@@ -37,18 +43,20 @@ function isContinuationAfterName(ch: string | undefined, nameEndsWithAsciiWord: 
 /** Formats a structured wire mention token inserted by composer autocomplete. */
 export function formatBotMentionToken(member: MentionableMember): string {
   const safeName = member.name.replace(/[[\]()]/g, '').trim() || member.id;
-  return `@[${safeName}](bot:${member.id})`;
+  return formatMentionToken('bot', member.id, safeName);
 }
 
 /** Converts wire mention tokens into clean human-readable `@DisplayName` text for UI display or prompts. */
 export function renderMentionDisplayText(raw: string): string {
-  return raw.replace(WIRE_MENTION_RE, (_, displayName: string) => `@${displayName}`);
+  return renderComposerMentionDisplayText(raw);
 }
 
 /**
  * Parses explicit `@BOT` and `@all` mentions from a group chat message.
  * - Preserves appearance order and deduplicates bot IDs.
- * - Supports structured wire tokens `@[Name](bot:<id>)` first.
+ * - Supports structured wire tokens `@[Name](bot:<id>)` first while ignoring non-bot
+ *   context tokens (`file`, `dir`, `skill`, `flow`, `session`) so they never trigger
+ *   false bot ambiguity errors.
  * - Falls back to plain-text `@Name` matching (longest member name first, case-insensitive).
  * - Reports colliding hand-typed names in `ambiguousNames` instead of guessing.
  */
@@ -59,24 +67,26 @@ export function parseGroupMentions(rawText: string, members: readonly Mentionabl
   const ambiguousNames: string[] = [];
   const ambiguousSeen = new Set<string>();
 
-  // 1. Strip & collect structured wire tokens first (recording positions to preserve order).
+  // 1. Strip all structured wire tokens first, collecting `bot` and `all` tokens with positions.
   const matchesWithIndex: Array<{ index: number; botId: string }> = [];
+  let explicitAllToken = false;
   let stripped = '';
   let lastIdx = 0;
-  for (const match of rawText.matchAll(WIRE_MENTION_RE)) {
-    const start = match.index ?? 0;
-    const end = start + match[0].length;
-    const botId = match[2]!;
-    stripped += rawText.slice(lastIdx, start) + ' '.repeat(match[0].length);
-    lastIdx = end;
-    if (memberIds.has(botId)) {
-      matchesWithIndex.push({ index: start, botId });
+  for (const token of parseMentionTokens(rawText)) {
+    stripped += rawText.slice(lastIdx, token.start) + ' '.repeat(token.raw.length);
+    lastIdx = token.end;
+    if (token.kind === 'bot' && memberIds.has(token.id)) {
+      matchesWithIndex.push({ index: token.start, botId: token.id });
+    } else if (token.kind === 'all') {
+      explicitAllToken = true;
     }
   }
   stripped += rawText.slice(lastIdx);
+  // Defensive strip for any remaining malformed/unmatched wire tokens.
+  stripped = stripped.replace(WIRE_MENTION_TOKEN_RE, (m) => ' '.repeat(m.length));
 
   // 2. Check @all / @everyone / @所有人 / @全体 in remaining text.
-  const mentionedAll = ALL_MENTION_RE.test(stripped);
+  const mentionedAll = explicitAllToken || ALL_MENTION_RE.test(stripped);
 
   // 3. Group eligible members by folded display name for ambiguity detection & longest-first matching.
   const byFoldedName = new Map<string, MentionableMember[]>();

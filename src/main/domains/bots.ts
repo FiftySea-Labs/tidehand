@@ -68,6 +68,12 @@ import {
   selectMemoriesForBudget,
   type CompactionSummarizer,
 } from './context';
+import {
+  renderMentionDisplayText,
+  resolveConversationRuntimeState,
+  type ConversationRuntimeSummary,
+  type StructuredContextRef,
+} from '@tidehand/composer-kit';
 import { BOT_CAPABILITY_PROMPT } from './capability-prompt';
 import { formatWorkspaceRosterPrompt } from './object-calls';
 import { consumeRunDeliverableAttachments } from './attach-file-tool';
@@ -127,6 +133,9 @@ export type Session = Item & {
   forkedFromSessionId?: string;
   forkedFromMessageId?: string;
   planMode?: boolean;
+  pinned?: boolean;
+  lastReadAt?: number;
+  lastAssistantMessageAt?: number;
   syncWatermark?: SessionSyncWatermark;
   archived: boolean;
   createdAt: number;
@@ -134,6 +143,21 @@ export type Session = Item & {
   nextSeq: number;
   completedSeq: number;
 };
+
+function sanitizeContextRefsInput(raw: unknown): StructuredContextRef[] {
+  if (!Array.isArray(raw)) return [];
+  const validKinds = new Set(['bot', 'file', 'dir', 'skill', 'flow', 'session']);
+  const out: StructuredContextRef[] = [];
+  for (const entry of raw.slice(0, 32)) {
+    if (!entry || typeof entry !== 'object') continue;
+    const rec = entry as Record<string, unknown>;
+    if (typeof rec.kind !== 'string' || !validKinds.has(rec.kind)) continue;
+    if (typeof rec.id !== 'string' || !rec.id.trim() || rec.id.length > 512) continue;
+    const label = typeof rec.label === 'string' && rec.label.trim() ? rec.label.trim().slice(0, 200) : rec.id.trim();
+    out.push({ kind: rec.kind as StructuredContextRef['kind'], id: rec.id.trim(), label });
+  }
+  return out;
+}
 
 export type DelegationResultMeta = {
   taskId: string;
@@ -547,6 +571,9 @@ export function createBots(
     const rawAttachments = Array.isArray(input.attachmentIds)
       ? input.attachmentIds.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
       : (retry?.request.inputRefs ?? []);
+    const contextRefs = retry
+      ? sanitizeContextRefsInput(retry.request.input?.contextRefs)
+      : sanitizeContextRefsInput(input.contextRefs);
     const rawText = retry ? optionalText(retry.request.input?.text, 'text') : optionalText(input.text, 'text');
     if (!rawText && !rawAttachments.length) throw new HostError('INVALID_FIELD', { field: 'text' });
     const messageText = rawText ?? (rawAttachments.length ? 'Please inspect the attached files.' : '');
@@ -584,7 +611,8 @@ export function createBots(
         ? getSession(botId, requestedSession, true)
         : createSession(
             botId,
-            optionalText(input.sessionTitle, 'sessionTitle', 120) ?? heading(messageText, 'New conversation'),
+            optionalText(input.sessionTitle, 'sessionTitle', 120) ??
+              heading(renderMentionDisplayText(messageText), 'New conversation'),
             'chat',
             undefined,
             { ownerPrincipalId: callerPrincipalId, visibility: requestedVisibility },
@@ -621,6 +649,7 @@ export function createBots(
         input: {
           text: messageText,
           messageId,
+          ...(contextRefs.length ? { contextRefs } : {}),
           ...(replyToMessageId ? { replyToMessageId, replyPreview } : {}),
         },
         ...(boundAttachments.length ? { inputRefs: boundAttachments.map((item) => item.id) } : {}),
@@ -1134,7 +1163,63 @@ export function createBots(
     'conversations.list': (input) => {
       const botId = text(input.botId, 'botId', 200);
       get(botId);
-      return queryBotSessions<Session>(store, botId, input.includeArchived === true);
+      const rows = queryBotSessions<Session>(store, botId, input.includeArchived === true);
+      const botRuns = store
+        .list<Run>('runs')
+        .filter((run) => run.request.executor.kind === 'bot' && run.request.executor.id === botId);
+      const runsBySession = new Map<string, Run[]>();
+      for (const run of botRuns) {
+        const sid = run.request.target.sessionId;
+        if (!sid) continue;
+        const list = runsBySession.get(sid);
+        if (list) list.push(run);
+        else runsBySession.set(sid, [run]);
+      }
+      const pendingAttentionByRun = new Map<string, number>();
+      for (const att of store.list<Item & { runId?: string; status?: string }>('attention')) {
+        if (att.status !== 'pending' || typeof att.runId !== 'string') continue;
+        pendingAttentionByRun.set(att.runId, (pendingAttentionByRun.get(att.runId) ?? 0) + 1);
+      }
+
+      return rows
+        .map((row) => {
+          const sRuns = runsBySession.get(row.id) ?? [];
+          sRuns.sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0));
+          const activeRuns = sRuns.filter((r) => !terminal.has(r.status));
+          const queuedCount = activeRuns.filter((r) => r.status === 'queued').length;
+          const isRunning = activeRuns.length > 0;
+          let pendingAttentionCount = 0;
+          for (const r of activeRuns) pendingAttentionCount += pendingAttentionByRun.get(r.id) ?? 0;
+          const latestRun = sRuns[0];
+          const hasRecentError =
+            Boolean(latestRun && latestRun.status === 'failed') &&
+            (latestRun?.endedAt ?? latestRun?.createdAt ?? 0) > (row.lastReadAt ?? 0);
+          const unreadDone =
+            !isRunning &&
+            typeof row.lastAssistantMessageAt === 'number' &&
+            row.lastAssistantMessageAt > (row.lastReadAt ?? 0);
+          const state = resolveConversationRuntimeState({
+            pendingAttentionCount,
+            hasRecentError,
+            isRunning,
+            unreadDone,
+          });
+          const runtimeSummary: ConversationRuntimeSummary = {
+            state,
+            queuedCount,
+            pendingAttentionCount,
+            unreadDone,
+            ...(row.planMode ? { planMode: true } : {}),
+            ...(row.pinned ? { pinned: true } : {}),
+            ...(hasRecentError && latestRun?.error ? { lastError: latestRun.error } : {}),
+          };
+          return { ...row, runtimeSummary };
+        })
+        .sort((a, b) => {
+          const pinDiff = (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0);
+          if (pinDiff !== 0) return pinDiff;
+          return (b.updatedAt ?? 0) - (a.updatedAt ?? 0);
+        });
     },
     'conversations.page': (input) => {
       const botId = text(input.botId, 'botId', 200);
@@ -1164,7 +1249,33 @@ export function createBots(
       );
     },
     'conversations.rename': (input) => changeSession(input, () => ({ title: text(input.title, 'title', 120) })),
-    'conversations.archive': (input) => changeSession(input, () => ({ archived: true })),
+    'conversations.setPinned': (input) =>
+      store.transaction(() => {
+        const botId = text(input.botId, 'botId', 200);
+        const sessionId = text(input.sessionId, 'sessionId', 200);
+        if (typeof input.pinned !== 'boolean') {
+          throw new HostError('INVALID_FIELD', { field: 'pinned', reason: 'Expected boolean.' });
+        }
+        const session = getSession(botId, sessionId);
+        return store.put<Session>('bot_sessions', {
+          ...session,
+          pinned: input.pinned,
+          version: session.version + 1,
+          updatedAt: Date.now(),
+        });
+      }),
+    'conversations.markRead': (input) =>
+      store.transaction(() => {
+        const botId = text(input.botId, 'botId', 200);
+        const sessionId = text(input.sessionId, 'sessionId', 200);
+        const session = getSession(botId, sessionId);
+        const now = Date.now();
+        return store.put<Session>('bot_sessions', {
+          ...session,
+          lastReadAt: Math.max(now, session.lastAssistantMessageAt ?? 0),
+        });
+      }),
+    'conversations.archive': (input) => changeSession(input, () => ({ archived: true, pinned: false })),
     'conversations.restore': (input) =>
       changeSession(input, (row) => {
         active(row.botId);
@@ -1597,7 +1708,7 @@ export function createBots(
             lines.push('**Steps**:', ...run.steps.map((s) => `- [${s.status}] ${s.label}`), '');
           }
         }
-        lines.push(msg.text, '');
+        lines.push(renderMentionDisplayText(msg.text), '');
       }
       const slug =
         session.title
@@ -2289,7 +2400,7 @@ export function createBots(
       store.get('messages', 'run:' + run.id)
     )
       return;
-    const messageId = prepared?.metadata?.userMessageId;
+    const messageId = prepared?.metadata?.userMessageId ?? run.request.input?.messageId;
     const isDelegationWakeup = run.request.origin?.delegationWakeup === true;
     const completed =
       run.request.trigger === 'bot_message' &&
@@ -2306,12 +2417,11 @@ export function createBots(
     if (completed) {
       const freshSession = store.get<Session>('bot_sessions', session.id) ?? session;
       const syncSnap = prepared?.metadata?.syncSnapshot as SessionSyncWatermark | undefined;
-      if (syncSnap && typeof syncSnap === 'object') {
-        store.put<Session>('bot_sessions', {
-          ...freshSession,
-          syncWatermark: syncSnap,
-        });
-      }
+      store.put<Session>('bot_sessions', {
+        ...freshSession,
+        lastAssistantMessageAt: Date.now(),
+        ...(syncSnap && typeof syncSnap === 'object' ? { syncWatermark: syncSnap } : {}),
+      });
       const consumedDigestIds = prepared?.metadata?.consumedDigestIds;
       if (Array.isArray(consumedDigestIds) && consumedDigestIds.length > 0) {
         markScheduleDigestsConsumed(consumedDigestIds.filter((v): v is string => typeof v === 'string'));

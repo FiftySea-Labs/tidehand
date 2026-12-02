@@ -126,6 +126,7 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
         'capabilities-manage-v1',
         MOBILE_CONTEXT_CAPABILITY,
         MOBILE_DEVICE_HANDOFF_CAPABILITY,
+        'composer-ux-v1',
       ]
     : [
         'diff-v1',
@@ -143,6 +144,7 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
         'capabilities-manage-v1',
         MOBILE_CONTEXT_CAPABILITY,
         MOBILE_DEVICE_HANDOFF_CAPABILITY,
+        'composer-ux-v1',
       ];
   const hostCapabilities = new Set(deps.supportedCapabilities ?? defaultCapabilities);
   const deviceCapabilities = new Map<string, Set<string>>();

@@ -1,3 +1,4 @@
+import type { StructuredContextRef } from '@tidehand/composer-kit';
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
 import type { ControlActionRecord, Run } from '../../../shared/host';
 import { summarizeAnnotationRegions, type ImageAnnotationItem } from '../../../shared/image-annotation';
@@ -195,9 +196,9 @@ export function SecondarySessionPane(props: {
     }
   }
 
-  function send(messageText: string, attachmentIds: string[]) {
+  function send(messageText: string, attachmentIds: string[], contextRefs?: StructuredContextRef[]) {
     if (
-      (!messageText.trim() && !attachmentIds.length) ||
+      (!messageText.trim() && !attachmentIds.length && !(contextRefs?.length ?? 0)) ||
       props.bot.archived ||
       session()?.archived ||
       burningAnnotations()
@@ -213,6 +214,7 @@ export function SecondarySessionPane(props: {
           requestId: requestId(),
           text: messageText,
           ...(finalIds.length ? { attachmentIds: finalIds } : {}),
+          ...(contextRefs?.length ? { contextRefs } : {}),
           ...(replyId ? { replyToMessageId: replyId } : {}),
         });
       },

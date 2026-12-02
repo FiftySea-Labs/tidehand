@@ -1,3 +1,4 @@
+import { COLLAPSED_CODE_LINES, LONG_CODE_LINES } from '@tidehand/composer-kit';
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
 import { Marked, type Tokens } from 'marked';
 import markedCjkFriendly from 'marked-cjk-friendly';
@@ -381,13 +382,22 @@ function renderProseHtml(text: string, allowRemoteImages: boolean, loadImageLabe
   return html;
 }
 
-function CodeBlockView(props: { lang: string; code: string }) {
+function CodeBlockView(props: { lang: string; code: string; streaming?: boolean }) {
   const { t } = usePreferences();
   const [copied, setCopied] = createSignal(false);
+  const [expanded, setExpanded] = createSignal(false);
   const [highlighted, setHighlighted] = createSignal<string>();
 
+  const codeLines = createMemo(() => (props.code ? props.code.split('\n') : []));
+  const lineCount = () => codeLines().length;
+  const isCollapsible = () => !props.streaming && lineCount() > LONG_CODE_LINES;
+  const isCollapsed = () => isCollapsible() && !expanded();
+  const visibleCode = createMemo(() =>
+    isCollapsed() ? codeLines().slice(0, COLLAPSED_CODE_LINES).join('\n') : props.code,
+  );
+
   createEffect(
-    () => ({ code: props.code, lang: props.lang }),
+    () => ({ code: visibleCode(), lang: props.lang }),
     ({ code, lang }) => {
       const mapped = LANG_ALIASES[lang] ?? lang;
       if (!mapped || !SUPPORTED_HIGHLIGHT_LANGS.has(mapped) || code.length > 60_000) {
@@ -425,10 +435,8 @@ function CodeBlockView(props: { lang: string; code: string }) {
     }
   }
 
-  const lineCount = () => (props.code ? props.code.split('\n').length : 0);
-
   return (
-    <div class="md-code-block">
+    <div class={['md-code-block', { 'is-collapsed': isCollapsed() }]}>
       <div class="md-code-head">
         <span class="md-code-lang">
           {props.lang || 'text'}
@@ -445,10 +453,20 @@ function CodeBlockView(props: { lang: string; code: string }) {
         </button>
       </div>
       <pre class="md-code-pre">
-        <Show when={highlighted()} fallback={<code>{props.code}</code>}>
+        <Show when={highlighted()} fallback={<code>{visibleCode()}</code>}>
           {(html) => <code class="shj-code" innerHTML={html()} />}
         </Show>
       </pre>
+      <Show when={isCollapsible()}>
+        <button type="button" class="md-code-fold-btn" onClick={() => setExpanded((v) => !v)}>
+          <span>
+            {expanded()
+              ? t('common.longMsg.collapseCode')
+              : t('common.longMsg.showMoreCode', { lines: lineCount() - COLLAPSED_CODE_LINES })}
+          </span>
+          <Icon name={expanded() ? 'up' : 'down'} />
+        </button>
+      </Show>
     </div>
   );
 }
@@ -720,6 +738,7 @@ export function MarkdownContent(props: {
                 <CodeBlockView
                   lang={segment.kind === 'code' ? segment.lang : ''}
                   code={segment.kind === 'code' ? segment.code : ''}
+                  streaming={props.streaming}
                 />
               );
             })()}
