@@ -195,7 +195,19 @@ import {
   WRITE_FILE_SPEC,
 } from './workspace-tools';
 import { executeRunShell, isShellAllowed, RUN_SHELL_SPEC } from './shell-tool';
-import { isBrowserTrustedRedLine, isExternalGroupChannel, isNonOwnerRun, isTrustedOwnerBypass } from './trusted-policy';
+import {
+  isBrowserTrustedRedLine,
+  isExternalGroupChannel,
+  isNonOwnerRun,
+  isTrustedOwnerBypass,
+  isUnattendedFailClosedRun,
+} from './trusted-policy';
+import {
+  clearRunBrowserAuthForOrigin,
+  extractDomainFromUrl,
+  recordRunBrowserAuthRequired,
+  recordRunUnattendedBlock,
+} from './run-guardrails';
 import { executeWebFetch, WEB_FETCH_SPEC } from './web-fetch';
 import { WEB_SEARCH_SPEC, type createWebSearch } from './web-search';
 import {
@@ -1801,6 +1813,9 @@ export function createTools(
       options?.sensitiveReason === 'PASSWORD_FIELD' ||
       options?.sensitiveReason === 'PAYMENT_FIELD' ||
       options?.sensitiveReason === 'PAYMENT_ACTION' ||
+      options?.sensitiveReason === 'BROWSER_EVAL_PASSWORD_ACCESS' ||
+      options?.sensitiveReason === 'BROWSER_EVAL_PAYMENT_ACCESS' ||
+      options?.sensitiveReason === 'BROWSER_EVAL_PAYMENT_PAGE' ||
       options?.sensitiveReason === 'DELETE_ACTION' ||
       options?.sensitiveReason === 'OAUTH_AUTHORIZE_PAGE' ||
       options?.sensitiveReason === 'LOCALHOST_ACCESS_REVIEW' ||
@@ -1810,6 +1825,38 @@ export function createTools(
         ? 'high'
         : 'medium');
     const ruleEligible = Boolean(sessionApprovalEligible && riskLevel !== 'high' && !isRemoteOrigin);
+
+    if (isUnattendedFailClosedRun(execution.run)) {
+      const effectiveReason =
+        options?.sensitiveReason ?? (isGroupChannel ? 'GROUP_CHAT_MUTATION_APPROVAL' : 'TOOL_APPROVAL_REQUIRED');
+      const extraUrl =
+        typeof options?.extraDetails?.url === 'string'
+          ? options.extraDetails.url
+          : typeof input.url === 'string'
+            ? input.url
+            : undefined;
+      const domain = extractDomainFromUrl(extraUrl);
+      const profileKey =
+        typeof options?.extraDetails?.profileKey === 'string' ? options.extraDetails.profileKey : undefined;
+      const profileName =
+        typeof options?.extraDetails?.profileName === 'string' ? options.extraDetails.profileName : undefined;
+      recordRunUnattendedBlock(store, execution.run.id, {
+        toolName: name,
+        reason: effectiveReason,
+        ...(domain ? { domain } : {}),
+        ...(profileKey ? { profileKey } : {}),
+        ...(profileName ? { profileName } : {}),
+        riskLevel,
+        blockedAt: Date.now(),
+      });
+      throw new HostError('TOOL_APPROVAL_UNATTENDED_BLOCKED', {
+        toolName: name,
+        reason: effectiveReason,
+        ...(domain ? { domain } : {}),
+        ...(profileName ? { profileName } : {}),
+        hint: 'This run is executing unattended (scheduled/webhook) and cannot pause for interactive approval. Do not retry this blocked tool call. Use a safe read-only alternative if available, or stop and report clearly what requires owner action.',
+      });
+    }
 
     const subject = target ? store.get(target.kind === 'bot' ? 'bots' : 'flows', target.id) : undefined;
     const summary = JSON.stringify(input, (key, value) => {
@@ -2999,7 +3046,16 @@ export function createTools(
         nonOwnerRun;
 
       if (name === BROWSER_HANDOFF_SPEC.name && unattended) {
-        throw new HostError('BROWSER_HANDOFF_UNAVAILABLE_UNATTENDED');
+        recordRunBrowserAuthRequired(store, execution.run.id, {
+          profileKey: browserProfile.key,
+          profileName: browserProfile.name,
+          detectedAt: Date.now(),
+        });
+        throw new HostError('BROWSER_HANDOFF_UNAVAILABLE_UNATTENDED', {
+          profileName: browserProfile.name,
+          reason:
+            'Unattended Flow or scheduled runs cannot pause for interactive browser takeover. Report the target domain and browser profile so the owner can sign in and retry.',
+        });
       }
 
       const spec = browserSpecByName.get(name);
@@ -3063,6 +3119,14 @@ export function createTools(
       };
 
       const inspection = await browser.inspectSensitivity(name, validatedInput, ctx);
+      if (inspection.hardBlockCode) {
+        throw new HostError(inspection.hardBlockCode, {
+          ...(inspection.pageUrl ? { url: inspection.pageUrl } : {}),
+          reason:
+            inspection.targetDescription ??
+            'Blocked by browser secret isolation guard until the tab navigates to a fresh page.',
+        });
+      }
       const { policy } = resolveExecutorWorkspace(store, execution.run, runPolicy, extras?.dataRoot);
       const actKind =
         name === BROWSER_ACT_SPEC.name && typeof validatedInput.action === 'string' ? validatedInput.action : '';
@@ -3130,10 +3194,40 @@ export function createTools(
           destinationOverride: `Built-in Browser (${browserProfile.name})`,
           sessionScopeKey,
           sessionScopeLabel,
+          extraDetails: {
+            ...(inspection.pageUrl ? { url: inspection.pageUrl } : {}),
+            profileKey: browserProfile.key,
+            profileName: browserProfile.name,
+          },
         });
       }
       intent();
       const browserResult = await browser.executeTool(name, validatedInput, ctx);
+      if (unattended && browserResult && typeof browserResult === 'object' && !Array.isArray(browserResult)) {
+        const resRecord = browserResult as Data;
+        const resultUrl = typeof resRecord.url === 'string' ? resRecord.url : inspection.pageUrl;
+        const signals =
+          resRecord.signals && typeof resRecord.signals === 'object' && !Array.isArray(resRecord.signals)
+            ? (resRecord.signals as { loginWall?: boolean })
+            : undefined;
+        if (signals?.loginWall === true) {
+          recordRunBrowserAuthRequired(store, execution.run.id, {
+            profileKey: browserProfile.key,
+            profileName: browserProfile.name,
+            ...(resultUrl ? { url: resultUrl } : {}),
+            ...(extractDomainFromUrl(resultUrl) ? { domain: extractDomainFromUrl(resultUrl) } : {}),
+            detectedAt: Date.now(),
+          });
+        } else if (
+          resultUrl &&
+          (name === BROWSER_OPEN_SPEC.name ||
+            name === 'browser_navigate' ||
+            name === BROWSER_SNAPSHOT_SPEC.name ||
+            name === BROWSER_EVALUATE_SPEC.name)
+        ) {
+          clearRunBrowserAuthForOrigin(store, execution.run.id, resultUrl);
+        }
+      }
       if (
         !primedBrowserRuns.has(execution.run.id) &&
         browserResult &&
@@ -3145,11 +3239,12 @@ export function createTools(
           .map((spec) => spec.name);
         primedBrowserRuns.add(execution.run.id);
         if (deferredBrowserNames.length > 0) {
+          const authGuidance = unattended
+            ? `Unattended run: browser_handoff is unavailable. If signals.loginWall is true or a site returns 401/403/CAPTCHA, stop retrying and report the target domain and browser profile ("${browserProfile.name}") so the owner can sign in.`
+            : 'Prefer snapshot refs (r<rev>:e<N>) over CSS selectors; call browser_handoff for login walls/CAPTCHAs.';
           return {
             ...(browserResult as Data),
-            _browserPrimer:
-              `Additional browser tools available via tool_call({ name, arguments }): ${deferredBrowserNames.join(', ')}. ` +
-              'Prefer snapshot refs (r<rev>:e<N>) over CSS selectors; call browser_handoff for login walls/CAPTCHAs.',
+            _browserPrimer: `Additional browser tools available via tool_call({ name, arguments }): ${deferredBrowserNames.join(', ')}. ${authGuidance}`,
           };
         }
       }

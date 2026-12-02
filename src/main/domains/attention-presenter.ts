@@ -185,6 +185,21 @@ function mapReasonCode(code: string | undefined, chatType?: string): LocalizedTe
         'attention.reason.passwordField',
         'Target field is a password input. Verify the domain before proceeding.',
       );
+    case 'BROWSER_EVAL_PASSWORD_ACCESS':
+      return loc(
+        'attention.reason.browserEvalPasswordAccess',
+        'Script references password inputs or credential data. Review the domain and script carefully.',
+      );
+    case 'BROWSER_EVAL_PAYMENT_ACCESS':
+      return loc(
+        'attention.reason.browserEvalPaymentAccess',
+        'Script references payment or card fields. Review the domain and script carefully.',
+      );
+    case 'BROWSER_EVAL_PAYMENT_PAGE':
+      return loc(
+        'attention.reason.browserEvalPaymentPage',
+        'Current page is a payment or checkout page. Running custom scripts requires explicit confirmation.',
+      );
     case 'PAYMENT_FIELD':
       return loc('attention.reason.paymentField', 'Target field involves payment or billing details.');
     case 'SENSITIVE_LINK':
@@ -329,8 +344,15 @@ function parseUrlParts(rawUrl: string | undefined): { domain?: string; pathHint?
 function mapBrowserSensitive(reason: string | undefined, toolName: string): BrowserSensitiveKind | undefined {
   if (toolName === 'browser_upload' || reason === 'BROWSER_FILE_UPLOAD') return 'upload';
   if (toolName === 'browser_fill_secret' || reason === 'VAULT_SECRET_FILL') return 'vault_secret';
-  if (reason === 'PASSWORD_FIELD') return 'password';
-  if (reason === 'PAYMENT_FIELD' || reason === 'PAYMENT_ACTION') return 'payment';
+  if (reason === 'PASSWORD_FIELD' || reason === 'BROWSER_EVAL_PASSWORD_ACCESS') return 'password';
+  if (
+    reason === 'PAYMENT_FIELD' ||
+    reason === 'PAYMENT_ACTION' ||
+    reason === 'BROWSER_EVAL_PAYMENT_ACCESS' ||
+    reason === 'BROWSER_EVAL_PAYMENT_PAGE'
+  ) {
+    return 'payment';
+  }
   if (reason === 'OAUTH_AUTHORIZE_PAGE') return 'oauth';
   if (reason === 'LOCALHOST_ACCESS_REVIEW' || reason === 'PRIVATE_NETWORK_REVIEW') return 'localhost';
   return undefined;
@@ -615,12 +637,20 @@ export function buildAttentionPresentation(
     const { domain, pathHint } = parseUrlParts(url);
     const sensitiveField = mapBrowserSensitive(reasonCode, toolName);
     const vaultName = asString(args?.vaultName) ?? asString(args?.secretName);
+    const rawExpression = toolName === 'browser_evaluate' ? asString(args?.expression) : undefined;
+    const expressionPreview = rawExpression
+      ? rawExpression.replace(/\s+/g, ' ').trim().slice(0, 96) + (rawExpression.length > 96 ? '…' : '')
+      : undefined;
     const elementHint =
-      asString(args?.action) ?? asString(args?.selector) ?? asString(args?.ref) ?? asString(args?.filePath);
+      asString(args?.action) ??
+      asString(args?.selector) ??
+      asString(args?.ref) ??
+      asString(args?.filePath) ??
+      expressionPreview;
     targetLabel = domain ?? asString(details.destination);
     preview = {
       kind: 'browser',
-      profileName: asString(args?.profileKey),
+      profileName: asString(details.profileName) ?? asString(args?.profileKey),
       url,
       domain,
       pathHint,

@@ -46,7 +46,24 @@ const BROWSER_TRUSTED_REDLINE_REASONS: ReadonlySet<string> = new Set([
   'PAYMENT_FIELD',
   'PAYMENT_ACTION',
   'VAULT_SECRET_FILL',
+  'BROWSER_EVAL_PASSWORD_ACCESS',
+  'BROWSER_EVAL_PAYMENT_ACCESS',
+  'BROWSER_EVAL_PAYMENT_PAGE',
 ]);
+
+/**
+ * Single source of truth for whether a run is executing unattended (scheduled,
+ * schedule trial, or webhook-triggered) and must fail closed immediately instead
+ * of parking in `waiting_approval` for 24 hours on implicit tool approval gates.
+ * Explicit Flow DAG `approval` checkpoint nodes are handled separately.
+ */
+export function isUnattendedFailClosedRun(run: Run): boolean {
+  return (
+    run.request.trigger === 'schedule' ||
+    run.request.trigger === 'schedule_trial' ||
+    run.request.origin?.kind === 'webhook'
+  );
+}
 
 /**
  * Returns true when a run originated from an external IM group channel (e.g. Feishu,

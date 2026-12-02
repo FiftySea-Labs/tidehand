@@ -99,6 +99,16 @@ export const zhCNDesktopOperations = defineTranslation(enDesktopOperations, {
   'desktop.operations.noWebhooks': '暂无 Webhook',
   'desktop.operations.oneTimeSwitchSuggestion': '单次切换建议',
   'desktop.operations.openBrowser': '打开浏览器',
+  'desktop.operations.openBrowserProfileToSignIn': '打开内置浏览器（{profile}）去登录',
+  'desktop.operations.browserAuthRequiredNotice':
+    '内置浏览器（{profile}）登录态已失效，请重新登录后再重试或等待下次定时执行。',
+  'desktop.operations.browserAuthRequiredNoticeWithDomain':
+    '{domain} 在内置浏览器（{profile}）中的登录态已失效，请重新登录后再重试。',
+  'desktop.operations.unattendedApprovalBlockedNotice':
+    '定时/无人值守运行已快速拦截需要人工确认的操作（{tool}），未挂起等待。',
+  'desktop.operations.unattendedApprovalBlockedNoticeWithDomain':
+    '定时/无人值守运行已快速拦截需要人工确认的操作（{tool} · {domain}），未挂起等待。',
+  'desktop.operations.openedBrowserProfileNotice': '已打开内置浏览器（{profile}），完成登录后可点击重试。',
   'desktop.operations.openComposer': '打开并填入输入框',
   'desktop.operations.openFullRunPage': '打开完整运行页',
   'desktop.operations.openModelSettings': '模型设置',

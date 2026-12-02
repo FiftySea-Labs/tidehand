@@ -99,6 +99,16 @@ export const enDesktopOperations = defineMessages('desktop.operations', {
   'desktop.operations.noWebhooks': 'No webhooks',
   'desktop.operations.oneTimeSwitchSuggestion': 'One-time switch suggestion',
   'desktop.operations.openBrowser': 'Open browser',
+  'desktop.operations.openBrowserProfileToSignIn': 'Open Browser ({profile})',
+  'desktop.operations.browserAuthRequiredNotice':
+    'Sign-in required in Built-in Browser ({profile}) before the next scheduled run.',
+  'desktop.operations.browserAuthRequiredNoticeWithDomain':
+    '{domain} requires sign-in in Built-in Browser ({profile}) before the next scheduled run.',
+  'desktop.operations.unattendedApprovalBlockedNotice':
+    'Unattended run blocked an action requiring approval ({tool}). Review permissions or run manually.',
+  'desktop.operations.unattendedApprovalBlockedNoticeWithDomain':
+    'Unattended run blocked an action requiring approval ({tool} on {domain}). Review permissions or run manually.',
+  'desktop.operations.openedBrowserProfileNotice': 'Opened Built-in Browser ({profile}). Sign in and retry this run.',
   'desktop.operations.openComposer': 'Open in composer',
   'desktop.operations.openFullRunPage': 'Open full run page',
   'desktop.operations.openModelSettings': 'Model settings',

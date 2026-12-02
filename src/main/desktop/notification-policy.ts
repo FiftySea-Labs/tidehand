@@ -19,15 +19,19 @@ export function evaluateRunNotification(run: Run, flowNotifyPolicy?: FlowNotifyP
   if (run.request.trigger === 'memory_review' || run.request.trigger === 'follow_up') {
     return { deliver: false, reason: 'internal_trigger' };
   }
-  if (run.result?.noUpdate === true) {
+  const hasUnattendedAlert = Boolean(run.result?.unattendedBlocked || run.result?.browserAuthRequired);
+  if (run.result?.noUpdate === true && !hasUnattendedAlert) {
     return { deliver: false, reason: 'no_update' };
   }
   if (run.request.executor.kind === 'flow') {
     const policy: FlowNotifyPolicy = flowNotifyPolicy ?? 'always';
     if (policy === 'never') return { deliver: false, reason: 'policy_never' };
-    if (policy === 'on_error_only' && run.status === 'succeeded') {
+    if (policy === 'on_error_only' && run.status === 'succeeded' && !hasUnattendedAlert) {
       return { deliver: false, reason: 'policy_on_error_only' };
     }
   }
-  return { deliver: true, kind: run.status === 'succeeded' ? 'completion' : 'failure' };
+  return {
+    deliver: true,
+    kind: run.status === 'succeeded' && !hasUnattendedAlert ? 'completion' : 'failure',
+  };
 }

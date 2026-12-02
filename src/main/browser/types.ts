@@ -47,11 +47,15 @@ export interface ResolvedBrowserProfile {
   allowedDomains: string[];
 }
 
+export type BrowserHardBlockCode = 'BROWSER_SECRET_TAINT_BLOCKED' | 'BROWSER_SCRIPTED_PAGE_SECRET_BLOCKED';
+
 export interface BrowserInspection {
   sensitive: boolean;
   reason?: string;
   requiresApproval?: boolean;
   targetDescription?: string;
+  pageUrl?: string;
+  hardBlockCode?: BrowserHardBlockCode;
 }
 
 export interface BrowserPageSignals {

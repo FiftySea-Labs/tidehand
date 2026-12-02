@@ -43,6 +43,7 @@ import {
 import { queryFlowHistory } from '../storage/indexed-queries';
 import { FLOW_CAPABILITY_PROMPT } from './capability-prompt';
 import { consumeRunDeliverableAttachments } from './attach-file-tool';
+import { consumeRunGuardrailNotices } from './run-guardrails';
 import { allocateFlowRunOutputDir, cleanupFlowRunOutputDir, collectFallbackFlowRunOutputs } from './flow-run-sandbox';
 import { digest, id, object, optionalText, read, requestId, selection, text, version } from './common';
 import { evaluatePreRunGuard, normalizePreRunGuard, recordGuardBaseline, type FlowPreRunGuard } from './flow-guard';
@@ -1894,10 +1895,12 @@ export function createFlows(
       return;
     }
 
+    const guardrailNotices = consumeRunGuardrailNotices(store, run.id);
+    const hasGuardrailNotice = Boolean(guardrailNotices.unattendedBlocked || guardrailNotices.browserAuthRequired);
     const stepResults = prepared?.metadata?.stepResults;
     const noUpdateStage = store.get<Item & { reason?: string }>('flow_no_update_stage', run.id);
     const quietMarker = prepared?.metadata?.silentWhenNoUpdate === true && run.text.trim() === NO_UPDATE_MARKER;
-    const noUpdate = run.status === 'succeeded' && (!!noUpdateStage || quietMarker);
+    const noUpdate = !hasGuardrailNotice && run.status === 'succeeded' && (!!noUpdateStage || quietMarker);
     const outputMode = prepared?.metadata?.outputMode as FlowOutputMode | undefined;
     const wantsStructured = outputMode === 'json' || outputMode === 'table' || /^\s*(?:```json|[[{])/i.test(run.text);
     const structured = !noUpdate && wantsStructured ? extractStructuredJson(run.text) : undefined;
@@ -1956,6 +1959,8 @@ export function createFlows(
         ...(noUpdate
           ? { noUpdate: true, ...(noUpdateStage?.reason ? { noUpdateReason: noUpdateStage.reason } : {}) }
           : {}),
+        ...(guardrailNotices.unattendedBlocked ? { unattendedBlocked: guardrailNotices.unattendedBlocked } : {}),
+        ...(guardrailNotices.browserAuthRequired ? { browserAuthRequired: guardrailNotices.browserAuthRequired } : {}),
       },
     });
   }

@@ -1146,7 +1146,7 @@ test('CR regression: trusted native_confined_workspace allows routine shell and 
       'deny',
     );
 
-    // browser_evaluate sensitivity classification
+    // browser_evaluate sensitivity classification (target-oriented floor)
     const benignEval = classifyBrowserEvaluateSensitivity('document.title', {
       url: 'https://docs.example.com/guide',
       hasPasswordInput: false,
@@ -1156,12 +1156,27 @@ test('CR regression: trusted native_confined_workspace allows routine shell and 
     assert.equal(benignEval.sensitive, false);
     assert.equal(isBrowserTrustedRedLine('browser_evaluate', benignEval), false);
 
-    const loginPageEval = classifyBrowserEvaluateSensitivity('document.title', {
-      url: 'https://app.example.com/login',
-      hasPasswordInput: true,
-    });
-    assert.equal(loginPageEval.reason, 'PASSWORD_FIELD');
-    assert.equal(isBrowserTrustedRedLine('browser_evaluate', loginPageEval), true);
+    // Benign query or same-origin API check on a page that merely contains a login form
+    // must NOT be misclassified as PASSWORD_FIELD.
+    const benignOnLoginPageEval = classifyBrowserEvaluateSensitivity(
+      "fetch('/i/api/1.1/account/settings.json', { credentials: 'include' })",
+      {
+        url: 'https://x.com/i/flow/login',
+        hasPasswordInput: true,
+      },
+    );
+    assert.equal(benignOnLoginPageEval.sensitive, false);
+    assert.equal(isBrowserTrustedRedLine('browser_evaluate', benignOnLoginPageEval), false);
+
+    const passwordExprEval = classifyBrowserEvaluateSensitivity(
+      'document.querySelector("input[type=password]").value',
+      {
+        url: 'https://app.example.com/login',
+        hasPasswordInput: true,
+      },
+    );
+    assert.equal(passwordExprEval.reason, 'BROWSER_EVAL_PASSWORD_ACCESS');
+    assert.equal(isBrowserTrustedRedLine('browser_evaluate', passwordExprEval), true);
 
     const paymentExprEval = classifyBrowserEvaluateSensitivity(
       'document.querySelector("input[autocomplete=cc-number]").value',
@@ -1169,13 +1184,13 @@ test('CR regression: trusted native_confined_workspace allows routine shell and 
         url: 'https://shop.example.com/page',
       },
     );
-    assert.equal(paymentExprEval.reason, 'PAYMENT_FIELD');
+    assert.equal(paymentExprEval.reason, 'BROWSER_EVAL_PAYMENT_ACCESS');
     assert.equal(isBrowserTrustedRedLine('browser_evaluate', paymentExprEval), true);
 
     const checkoutUrlEval = classifyBrowserEvaluateSensitivity('document.querySelector("button").click()', {
       url: 'https://shop.example.com/checkout',
     });
-    assert.equal(checkoutUrlEval.reason, 'PAYMENT_FIELD');
+    assert.equal(checkoutUrlEval.reason, 'BROWSER_EVAL_PAYMENT_PAGE');
     assert.equal(isBrowserTrustedRedLine('browser_evaluate', checkoutUrlEval), true);
 
     // extractPreservedParentOrigin keeps channel security provenance

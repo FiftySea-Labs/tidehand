@@ -179,13 +179,25 @@ export function classifyElementSensitivity(
 
 const EVAL_PASSWORD_EXPR_RE =
   /type\s*=\s*['"]?password\b|autocomplete\s*=\s*['"]?(?:current|new)-password\b|\.type\s*===?\s*['"]password['"]|input\[[^\]]*password[^\]]*\]/i;
-const EVAL_PAYMENT_EXPR_RE = /autocomplete\s*=\s*['"]?cc-|input\[[^\]]*(?:card|cvv|cvc|cc-)[^\]]*\]/i;
+const EVAL_CREDENTIAL_EXFIL_RE =
+  /\bdocument\s*\.\s*cookie\b|(?:password|passcode|passwd|secret)[^;\n]{0,40}\.\s*value\b/i;
+const EVAL_PAYMENT_EXPR_RE =
+  /autocomplete\s*=\s*['"]?cc-|input\[[^\]]*(?:card[-_]?number|credit[-_]?card|cvv|cvc|security[-_]?code|cc-)[^\]]*\]/i;
 const PAYMENT_URL_RE = /\/(?:checkout|pay|payment|billing|cart\/pay)\b/i;
 
+export const SECRET_TAINT_TTL_MS = 15 * 60_000;
+
 /**
- * Classifies `browser_evaluate` calls against the narrow password/payment safety floor
- * so trusted runs still require explicit confirmation on login/checkout pages or when
- * evaluating expressions targeting password or payment inputs.
+ * Classifies `browser_evaluate` calls against the target-oriented password/payment
+ * safety floor:
+ * - Tainted pages (where a password or Vault secret was recently entered on the
+ *   same origin + path) are hard-blocked synchronously without prompting.
+ * - Expressions referencing password/credential extraction or payment inputs
+ *   require explicit high-risk confirmation with distinct reason codes.
+ * - Active payment/checkout pages require explicit high-risk confirmation.
+ * - Benign page queries or same-origin API checks on pages that merely contain
+ *   a login modal or password input are NOT misclassified as password field edits;
+ *   login wall signals are surfaced separately in tool results.
  */
 export function classifyBrowserEvaluateSensitivity(
   expression: string,
@@ -196,52 +208,51 @@ export function classifyBrowserEvaluateSensitivity(
     isTainted?: boolean;
   } = {},
 ): BrowserInspection {
+  const pageUrl = context.url;
   if (context.isTainted) {
     return {
       sensitive: true,
-      requiresApproval: true,
-      reason: 'PASSWORD_FIELD',
-      targetDescription: 'JavaScript evaluation on password-tainted tab',
+      requiresApproval: false,
+      hardBlockCode: 'BROWSER_SECRET_TAINT_BLOCKED',
+      reason: 'BROWSER_SECRET_TAINT_BLOCKED',
+      pageUrl,
+      targetDescription: 'JavaScript evaluation blocked on password-tainted page',
     };
   }
-  if (EVAL_PASSWORD_EXPR_RE.test(expression)) {
+  if (EVAL_PASSWORD_EXPR_RE.test(expression) || EVAL_CREDENTIAL_EXFIL_RE.test(expression)) {
     return {
       sensitive: true,
       requiresApproval: true,
-      reason: 'PASSWORD_FIELD',
-      targetDescription: 'JavaScript evaluation referencing password input',
+      reason: 'BROWSER_EVAL_PASSWORD_ACCESS',
+      pageUrl,
+      targetDescription: 'JavaScript evaluation accessing password or credential data',
     };
   }
   if (EVAL_PAYMENT_EXPR_RE.test(expression)) {
     return {
       sensitive: true,
       requiresApproval: true,
-      reason: 'PAYMENT_FIELD',
-      targetDescription: 'JavaScript evaluation referencing payment field',
+      reason: 'BROWSER_EVAL_PAYMENT_ACCESS',
+      pageUrl,
+      targetDescription: 'JavaScript evaluation accessing payment fields',
     };
   }
-  if (context.hasPasswordInput) {
+  if (context.hasPaymentInput || (pageUrl && PAYMENT_URL_RE.test(pageUrl))) {
     return {
       sensitive: true,
       requiresApproval: true,
-      reason: 'PASSWORD_FIELD',
-      targetDescription: 'JavaScript evaluation on page with password input',
+      reason: 'BROWSER_EVAL_PAYMENT_PAGE',
+      pageUrl,
+      targetDescription: 'JavaScript evaluation on payment or checkout page',
     };
   }
-  if (context.hasPaymentInput || (context.url && PAYMENT_URL_RE.test(context.url))) {
-    return {
-      sensitive: true,
-      requiresApproval: true,
-      reason: 'PAYMENT_FIELD',
-      targetDescription: 'JavaScript evaluation on payment/checkout page',
-    };
-  }
-  return { sensitive: false };
+  return { sensitive: false, ...(pageUrl ? { pageUrl } : {}) };
 }
 
 /**
  * Lightweight page signal detector for login walls and interactive anti-bot challenges.
- * Guides models to call `browser_handoff` instead of blind retries.
+ * Guides models to call `browser_handoff` in interactive runs or report sign-in expiry
+ * immediately in unattended runs instead of blind retries.
  */
 export function detectPageSignals(input: {
   url: string;
@@ -274,24 +285,35 @@ export function detectPageSignals(input: {
 }
 
 /**
- * Tracks tabs that have touched a password field using origin-scoped secret tainting.
- * While a tab remains on the tainted origin, arbitrary JS evaluation and raw network
- * inspection are blocked to prevent credential exfiltration.
+ * Tracks tabs that have touched a password field using path-scoped secret tainting
+ * (`origin + pathname`) with a bounded TTL. While a tab stays on that tainted page
+ * within the TTL window, arbitrary JS evaluation and raw network inspection are
+ * blocked to prevent credential exfiltration. Navigating to a different path on the
+ * same origin (such as completing login and landing on `/home`) releases the taint.
  */
 export class SecretTaintTracker {
-  private readonly tainted = new Map<string, { origin: string; taintedAt: number }>();
+  private readonly tainted = new Map<string, { pageKey: string; expiresAt: number }>();
+
+  constructor(
+    private readonly ttlMs: number = SECRET_TAINT_TTL_MS,
+    private readonly now: () => number = () => Date.now(),
+  ) {}
 
   mark(tabId: string, url: string): void {
-    const origin = safeOrigin(url);
-    if (!origin) return;
-    this.tainted.set(tabId, { origin, taintedAt: Date.now() });
+    const pageKey = safePageKey(url);
+    if (!pageKey) return;
+    this.tainted.set(tabId, { pageKey, expiresAt: this.now() + this.ttlMs });
   }
 
   isTainted(tabId: string, currentUrl: string): boolean {
     const entry = this.tainted.get(tabId);
     if (!entry) return false;
-    const currentOrigin = safeOrigin(currentUrl);
-    if (!currentOrigin || currentOrigin !== entry.origin) {
+    if (this.now() >= entry.expiresAt) {
+      this.tainted.delete(tabId);
+      return false;
+    }
+    const currentPageKey = safePageKey(currentUrl);
+    if (!currentPageKey || currentPageKey !== entry.pageKey) {
       this.tainted.delete(tabId);
       return false;
     }
@@ -303,9 +325,42 @@ export class SecretTaintTracker {
   }
 }
 
-function safeOrigin(url: string): string | null {
+/**
+ * Reverse isolation guard: records tabs where `browser_evaluate` has executed on
+ * the current document navigation generation so subsequent `browser_fill_secret`
+ * calls are refused until the page reloads or navigates to a fresh document.
+ */
+export class ScriptedDocumentGuard {
+  private readonly scripted = new Map<string, { pageKey: string; navGeneration: number }>();
+
+  mark(tabId: string, url: string, navGeneration: number): void {
+    const pageKey = safePageKey(url);
+    if (!pageKey) return;
+    this.scripted.set(tabId, { pageKey, navGeneration });
+  }
+
+  isScripted(tabId: string, currentUrl: string, currentNavGeneration: number): boolean {
+    const entry = this.scripted.get(tabId);
+    if (!entry) return false;
+    const currentPageKey = safePageKey(currentUrl);
+    if (!currentPageKey || currentPageKey !== entry.pageKey || currentNavGeneration !== entry.navGeneration) {
+      this.scripted.delete(tabId);
+      return false;
+    }
+    return true;
+  }
+
+  clear(tabId: string): void {
+    this.scripted.delete(tabId);
+  }
+}
+
+function safePageKey(url: string): string | null {
   try {
-    return new URL(url).origin;
+    const parsed = new URL(url);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    const normalizedPath = parsed.pathname.length > 1 ? parsed.pathname.replace(/\/+$/u, '') : parsed.pathname;
+    return `${parsed.origin}${normalizedPath || '/'}`;
   } catch {
     return null;
   }

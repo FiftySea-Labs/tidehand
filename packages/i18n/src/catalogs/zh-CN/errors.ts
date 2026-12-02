@@ -146,7 +146,10 @@ export const zhCNErrors = defineTranslation(enErrors, {
   'errors.host.BROWSER_ELEMENT_NOT_FOUND': '未在页面上找到目标元素。',
   'errors.host.BROWSER_ACTION_FAILED': '浏览器操作未能完成，请刷新页面后重试。',
   'errors.host.BROWSER_HANDOFF_UNAVAILABLE_UNATTENDED': '后台定时或流程运行中无法发起交互式人工接管。',
-  'errors.host.BROWSER_SECRET_TAINT_BLOCKED': '当前页面包含密码或支付等敏感输入，已拦截页面脚本执行。',
+  'errors.host.BROWSER_SECRET_TAINT_BLOCKED': '该页面近期输入过密码或密钥库凭据，离开当前页面前已禁止执行页面脚本。',
+  'errors.host.BROWSER_SCRIPTED_PAGE_SECRET_BLOCKED':
+    '当前文档已执行过页面脚本，为防窃取已禁止自动填入密钥库凭据，请先刷新页面或手动登录。',
+  'errors.host.TOOL_APPROVAL_UNATTENDED_BLOCKED': '该操作需要人工确认，定时/无人值守运行已自动快速拦截并跳过等待。',
   'errors.host.BROWSER_HUMAN_TAKEOVER_ACTIVE': '当前处于人工接管状态，请先交还控制权后再继续自动化操作。',
   'errors.host.BROWSER_STALE_REF': '页面内容已变化，请重新获取页面快照后再操作。',
   'errors.host.BROWSER_LANE_BUSY': '该浏览器配置档案正忙，请稍后重试。',

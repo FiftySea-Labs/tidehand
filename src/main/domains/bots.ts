@@ -22,6 +22,7 @@ import {
 } from '../../shared/host';
 import type { Attachments } from './attachments';
 import { ensureDefaultBotWorkspace, isDefaultBotWorkspace, rollbackCreatedBotWorkspace } from './bot-workspace';
+import { consumeRunGuardrailNotices } from './run-guardrails';
 import {
   clearEphemeralRunClientContext,
   formatMobileTurnContextLines,
@@ -2419,11 +2420,24 @@ export function createBots(
 
   function settle(run: Run, prepared: PreparedRun | undefined) {
     clearEphemeralRunClientContext(run.id);
+    const guardrailNotices = consumeRunGuardrailNotices(store, run.id);
+    const hasGuardrailNotice = Boolean(guardrailNotices.unattendedBlocked || guardrailNotices.browserAuthRequired);
     const noUpdateStage = store.get<Item & { reason?: string }>('flow_no_update_stage', run.id);
     if (noUpdateStage) {
       store.remove('flow_no_update_stage', run.id);
     }
-    if (noUpdateStage && run.request.trigger === 'schedule' && run.status === 'succeeded') {
+    if (hasGuardrailNotice) {
+      store.put<Run>('runs', {
+        ...run,
+        result: {
+          ...(run.result ?? {}),
+          ...(guardrailNotices.unattendedBlocked ? { unattendedBlocked: guardrailNotices.unattendedBlocked } : {}),
+          ...(guardrailNotices.browserAuthRequired
+            ? { browserAuthRequired: guardrailNotices.browserAuthRequired }
+            : {}),
+        },
+      });
+    } else if (noUpdateStage && run.request.trigger === 'schedule' && run.status === 'succeeded') {
       store.put<Run>('runs', {
         ...run,
         result: {

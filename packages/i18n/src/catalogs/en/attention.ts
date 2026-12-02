@@ -66,6 +66,12 @@ export const enAttention = {
   'attention.reason.localhostAccess': 'Requests access to a local service on this machine (localhost).',
   'attention.reason.privateNetwork': 'Requests access to an internal or private network address.',
   'attention.reason.passwordField': 'Target field is a password input. Verify the domain before proceeding.',
+  'attention.reason.browserEvalPasswordAccess':
+    'Script references password inputs or credential data. Review the domain and script carefully.',
+  'attention.reason.browserEvalPaymentAccess':
+    'Script references payment or card fields. Review the domain and script carefully.',
+  'attention.reason.browserEvalPaymentPage':
+    'Current page is a payment or checkout page. Running custom scripts requires explicit confirmation.',
   'attention.reason.paymentField': 'Target field involves payment or billing details.',
   'attention.reason.sensitiveLink': 'Target link triggers a sensitive account or security action.',
   'attention.reason.paymentAction': 'Action may initiate a payment or financial transaction.',

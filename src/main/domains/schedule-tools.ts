@@ -22,7 +22,7 @@ import {
 } from '../remote/acl';
 import type { Flows } from './flows';
 import { defineBuiltinTool, parseToolArguments, type BuiltinToolSpec } from './tool-registry';
-import { isNonOwnerChannelDm, isNonOwnerRun } from './trusted-policy';
+import { isExternalGroupChannel, isNonOwnerChannelDm, isNonOwnerRun } from './trusted-policy';
 
 const FREQUENCIES = ['once', 'hourly', 'daily', 'weekdays', 'weekly', 'monthly', 'interval', 'cron'] as const;
 const INSTRUCTION_LIST_PREVIEW_CHARS = 1_000;
@@ -910,7 +910,13 @@ export async function executeScheduleTool(
       throw new HostError('SCHEDULE_DATE_PASSED');
     }
 
-    if (!directApply && !trustedAutoApprove) {
+    const isSelfPauseOwnSchedule =
+      !nonOwner &&
+      !isExternalGroupChannel(run) &&
+      run.request.origin?.scheduleId === existing.id &&
+      input.enabled === false;
+
+    if (!directApply && !trustedAutoApprove && !isSelfPauseOwnSchedule) {
       await approveAction(
         name,
         {
@@ -944,7 +950,7 @@ export async function executeScheduleTool(
       nextAt: point?.at,
     });
     const controlAction =
-      directApply || trustedAutoApprove
+      directApply || trustedAutoApprove || isSelfPauseOwnSchedule
         ? hooks?.recordControlAction?.({
             runId: run.id,
             botId: run.request.executor.id,
