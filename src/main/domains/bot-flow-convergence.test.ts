@@ -278,6 +278,9 @@ test('start_bot_task settles back into parent conversation as idempotent delegat
     let spawnedChildRunId = '';
     h.setModelHandler(async (execution, attemptId) => {
       if (execution.run.request.executor.id === parentBot.id) {
+        if (execution.run.request.origin?.delegationWakeup === true) {
+          return { text: 'Analyst completed Q4 revenue analysis: +24% from enterprise renewals.' };
+        }
         const res = (await h.domains.callTool(execution, attemptId, 'call-async-1', 'start_bot_task', {
           botId: childBot.id,
           request: 'Analyze Q4 revenue drivers',

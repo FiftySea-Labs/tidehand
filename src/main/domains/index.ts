@@ -20,6 +20,7 @@ import { createAvatars } from './avatars';
 import { createApprovalRules } from './approval-rules';
 import { createBotGroups } from './bot-groups';
 import { createControlActions } from './control-actions';
+import type { CompactionSummarizer } from './context';
 import { createBots, type Bots } from './bots';
 import { createBotTasksDomain } from './bot-collab-tools';
 import { createGroupChats } from './group-chats';
@@ -80,6 +81,7 @@ export function createDomains(
   setSettingsBridge(bridge: SettingsBridge): void;
   setChannelBridge(bridge: ChannelBridge): void;
   setEngineeringCapabilities(caps: EngineeringCapabilities): void;
+  setCompactionSummarizer(fn: CompactionSummarizer | undefined): void;
   submitChannelMessage(params: {
     botId: string;
     sessionKey: string;
@@ -113,6 +115,7 @@ export function createDomains(
   let codexSearchDelegate: CodexSearchDelegate | undefined;
   let settingsBridge: SettingsBridge | undefined;
   let channelBridge: ChannelBridge | undefined = options.channelBridge;
+  let compactionSummarizer: CompactionSummarizer | undefined;
   let engineeringCapabilities: EngineeringCapabilities = {
     ssh: options.engineeringCapabilities?.ssh === true,
     android: options.engineeringCapabilities?.android === true,
@@ -149,6 +152,7 @@ export function createDomains(
       dataRoot: root,
       aclStore,
       onScheduleChanged: (scheduleId) => scheduleChangeHook?.(scheduleId),
+      getCompactionSummarizer: () => compactionSummarizer,
     },
   );
   const botGroups = createBotGroups(store, {
@@ -192,6 +196,9 @@ export function createDomains(
     onScheduleChanged: (scheduleId, exemptRunId) => scheduleChangeHook?.(scheduleId, exemptRunId),
     restoreMemory: (botId, memoryId, expectedVersion) => {
       memory.restoreEffective(botId, memoryId, expectedVersion);
+    },
+    undoDirectMemory: (botId, memoryId, expectedVersion, beforeSnapshot) => {
+      memory.undoDirectSave(botId, memoryId, expectedVersion, beforeSnapshot);
     },
     restoreAppearance: (beforeSnapshot, expectedAfterSnapshot) => {
       if (!settingsBridge?.getAppearance || !settingsBridge?.updateAppearance) {
@@ -433,6 +440,9 @@ export function createDomains(
         android: caps.android === true,
       };
     },
+    setCompactionSummarizer(fn) {
+      compactionSummarizer = fn;
+    },
     ensureSession: bots.ensureSession,
     submitChannelMessage: bots.submitChannelMessage,
     appendSteeredMessage: bots.appendSteeredMessage,
@@ -475,14 +485,14 @@ export function createDomains(
       followUps.tick(now);
       reviews.tick(now);
     },
-    prepare(run) {
+    async prepare(run) {
       if (run.request.trigger === 'memory_review') return reviews.prepare(run);
       if (run.request.trigger === 'follow_up') followUps.check(run);
       const prepared =
         run.request.trigger === 'group_message'
           ? groupChats.prepare(run)
           : run.request.executor.kind === 'bot'
-            ? bots.prepare(run)
+            ? await bots.prepare(run)
             : flows.prepare(run);
       if (run.request.trigger !== 'follow_up') skills.decorate(run, prepared);
       tools.decorate(run, prepared);

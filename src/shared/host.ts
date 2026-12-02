@@ -49,6 +49,7 @@ export type ControlActionKind =
   | 'bot_group_manage'
   | 'skill_create'
   | 'skill_update'
+  | 'save_memory'
   | 'forget_memory'
   | 'app_settings_update'
   | 'app_settings_reset'

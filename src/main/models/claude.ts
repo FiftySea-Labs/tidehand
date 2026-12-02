@@ -6,7 +6,15 @@ import { normalizeAnthropicUsage } from '../usage/normalize';
 import { createControlledToolBridge, wrapPromptEnvelope } from './acp-bridge';
 import { claudeProfiles } from './claude-profile';
 import { completion, executablePath, processEnv, ProtocolClient, workspace, type ChildProcesses } from './process';
-import { RunError, str, type Connection, type ListedModel, type Runtime, type RuntimeOutput } from './types';
+import {
+  isRefusedSessionMessage,
+  RunError,
+  str,
+  type Connection,
+  type ListedModel,
+  type Runtime,
+  type RuntimeOutput,
+} from './types';
 
 const DEFAULT_CLAUDE_MODELS: ListedModel[] = [
   {
@@ -253,10 +261,18 @@ export function createClaude(processes: ChildProcesses, root?: string, localHome
           },
         };
         const bridge = input.tools.length ? await createControlledToolBridge(dir, bridgedInput) : undefined;
+        const terminalMcpTools = bridge
+          ? ['schedule_report_no_update', 'flow_report_no_update']
+              .filter((toolName) => bridge.exposedNames.has(toolName))
+              .map((toolName) => `mcp__tidehand__${toolName}`)
+          : [];
         let extraEnv: NodeJS.ProcessEnv = {
-          // Disable Claude Code native auto-memory so TideHand remains the single memory source of truth.
+          // Disable native auto-memory and repetitive turn/task reminders so TideHand stays the single source of truth.
           CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1',
           CLAUDE_CODE_DISABLE_AUTO_DREAM: '1',
+          CLAUDE_CODE_TODO_REMINDER_MODE: 'off',
+          CLAUDE_CODE_SILENT_TURN_REMINDER: '0',
+          ...(terminalMcpTools.length > 0 ? { CLAUDE_CODE_TERMINAL_MCP_TOOLS: terminalMcpTools.join(',') } : {}),
         };
         if (subscription) {
           const configDir = await profiles.prepare(input.connection);
@@ -309,11 +325,21 @@ export function createClaude(processes: ChildProcesses, root?: string, localHome
                   accountFingerprint: input.connection.accountFingerprint,
                 });
               } else if (!stopRequested) {
-                complete.reject(new RunError('MODEL_PROVIDER_FAILED', 'failed'));
+                const detail = str(event.text) ?? str(event.error);
+                if (isRefusedSessionMessage(detail)) {
+                  complete.reject(new RunError('MODEL_SESSION_REFUSED', 'unexecuted', true));
+                } else {
+                  complete.reject(new RunError('MODEL_PROVIDER_FAILED', 'failed'));
+                }
               }
             }
             if (event.type === 'ended' || event.type === 'failed') {
-              complete.reject(new HostError('MODEL_RUNTIME_DISCONNECTED'));
+              const detail = str(event.error);
+              if (event.type === 'failed' && isRefusedSessionMessage(detail)) {
+                complete.reject(new RunError('MODEL_SESSION_REFUSED', 'unexecuted', true));
+              } else {
+                complete.reject(new HostError('MODEL_RUNTIME_DISCONNECTED'));
+              }
             }
           };
           try {

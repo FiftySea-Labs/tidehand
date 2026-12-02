@@ -223,12 +223,37 @@ function compactAnnotations(annotations: ToolAnnotations): ToolAnnotations | und
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
+function compactEagerSchema(node: unknown): unknown {
+  if (node === null || typeof node !== 'object') return node;
+  if (Array.isArray(node)) {
+    return node.map((item) => compactEagerSchema(item));
+  }
+  const record = node as Data;
+  const out: Data = {};
+  for (const [key, value] of Object.entries(record)) {
+    if (key === 'description') continue;
+    if (key === 'additionalProperties' && value === false) continue;
+    if (key === 'properties' && isPlainRecord(value)) {
+      const props: Data = {};
+      for (const [propKey, propVal] of Object.entries(value)) {
+        props[propKey] = compactEagerSchema(propVal);
+      }
+      out[key] = props;
+    } else if (key === 'items') {
+      out[key] = compactEagerSchema(value);
+    } else {
+      out[key] = compactEagerSchema(value);
+    }
+  }
+  return out;
+}
+
 export function toToolDefinition(spec: BuiltinToolSpec): ToolDefinition {
   const annotations = compactAnnotations(spec.annotations);
   return {
     name: spec.name,
     description: spec.description,
-    inputSchema: spec.inputSchema,
+    inputSchema: compactEagerSchema(spec.inputSchema) as Data,
     ...(annotations ? { annotations } : {}),
   };
 }

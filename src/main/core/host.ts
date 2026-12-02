@@ -22,6 +22,7 @@ import { resolveMainBuildCommit } from './build-info';
 import { createLogger } from '../diagnostics/logger';
 import { classifyAttachment } from '../domains/attachments';
 import { createDictation } from '../domains/dictation';
+import { buildCompactionPrompt, type CompactionSummarizer } from '../domains/context';
 import { createSideQuestion } from '../domains/side-question';
 import { openWorkspace } from '../storage/sqlite';
 import { countRunsByStatuses } from '../storage/indexed-queries';
@@ -83,6 +84,7 @@ export type ChannelCapableDomains = Domains & {
   setSettingsBridge?(bridge: SettingsBridge): void;
   setChannelBridge?(bridge: ChannelBridge): void;
   setEngineeringCapabilities?(caps: EngineeringCapabilities): void;
+  setCompactionSummarizer?(fn: CompactionSummarizer | undefined): void;
   submitChannelMessage?(params: {
     botId: string;
     sessionKey: string;
@@ -796,6 +798,50 @@ export function createCoreHost(
   }, models.handlers['models.saveConnection']);
 
   const scheduler = createScheduler(store, runtime, domains);
+  domains.setCompactionSummarizer?.(async ({ botId, selection, messages, instructions }) => {
+    const promptMessages = buildCompactionPrompt(messages, instructions);
+    const ephemeralId = `compact:${botId}:${Date.now()}`;
+    const signal = AbortSignal.timeout(45_000);
+    let streamed = '';
+    const result = await models.execute({
+      run: {
+        id: ephemeralId,
+        request: {
+          requestId: ephemeralId,
+          trigger: 'memory_review',
+          executor: { kind: 'bot', id: botId },
+          target: {},
+          input: {},
+        },
+        status: 'running',
+        lastSeq: 0,
+        text: '',
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      },
+      prepared: {
+        selection,
+        messages: promptMessages,
+        tools: [],
+        sessionMode: 'new_ephemeral',
+        metadata: { semanticCompaction: true },
+      },
+      signal,
+      attempt: () => `attempt:${ephemeralId}`,
+      delta: (chunk) => {
+        streamed += chunk;
+      },
+      phase: () => {},
+      callTool: async () => {
+        throw new HostError('COMPACTION_TOOLS_DISABLED');
+      },
+      ask: async () => {
+        throw new HostError('COMPACTION_INTERACTION_DISABLED');
+      },
+    });
+    const text = (result.text ?? streamed).trim();
+    return text || undefined;
+  });
   domains.setScheduleChangeHook?.((scheduleId, exemptRunId) => scheduler.onExternalChange(scheduleId, exemptRunId));
   domains.setScheduleRunNowHook?.(
     (scheduleId, requestId) =>

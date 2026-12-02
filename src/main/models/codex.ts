@@ -25,6 +25,7 @@ import {
 } from './process';
 import {
   failureCode,
+  isRefusedSessionMessage,
   record,
   RunError,
   str,
@@ -613,7 +614,15 @@ export function createCodex(
                 });
               } else if (status === 'interrupted' && input.signal.aborted) {
                 complete.reject(new RunError('EXECUTION_CANCELLED', 'cancelled'));
-              } else complete.reject(new RunError('MODEL_PROVIDER_FAILED', 'failed'));
+              } else {
+                const turnErr = record(record(params.turn).error);
+                const errDetail = str(turnErr.message) ?? str(turnErr.code) ?? str(record(params.turn).error);
+                if (isRefusedSessionMessage(errDetail)) {
+                  complete.reject(new RunError('MODEL_SESSION_REFUSED', 'unexecuted', true));
+                } else {
+                  complete.reject(new RunError('MODEL_PROVIDER_FAILED', 'failed'));
+                }
+              }
             }
           }
           client.notify = (frame) => {

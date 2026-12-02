@@ -54,6 +54,15 @@ const PRESERVED_META_KEYS = [
   'secretTaintActive',
   'contentType',
   'attachmentId',
+  'exitCode',
+  'timedOut',
+  'truncated',
+  'path',
+  'filePath',
+  'totalLines',
+  'matchCount',
+  'sheetName',
+  'pageCount',
 ] as const;
 
 const SPILL_ELIGIBLE_TOOLS = new Set([
@@ -64,6 +73,11 @@ const SPILL_ELIGIBLE_TOOLS = new Set([
   'browser_run_script',
   'web_fetch',
   'web_search',
+  'run_shell',
+  'read_file',
+  'search_files',
+  'docs_inspect_pdf',
+  'docs_read_sheet',
 ]);
 
 function isSpillEligibleTool(toolName: string): boolean {
@@ -82,6 +96,14 @@ function serializeForSpill(result: unknown): string {
       Buffer.byteLength(record.content, 'utf8') > TOOL_RESULT_OVERFLOW_BYTES * 0.7
     ) {
       return record.content;
+    }
+    const stdout = typeof record.stdout === 'string' ? record.stdout : '';
+    const stderr = typeof record.stderr === 'string' ? record.stderr : '';
+    if (stdout || stderr) {
+      const combined = stdout && stderr ? `${stdout}\n--- stderr ---\n${stderr}` : stdout || stderr;
+      if (Buffer.byteLength(combined, 'utf8') > TOOL_RESULT_OVERFLOW_BYTES * 0.7) {
+        return combined;
+      }
     }
   }
   try {

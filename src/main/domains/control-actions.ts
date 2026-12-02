@@ -18,6 +18,7 @@ export const CONTROL_ACTIONS_TABLE = 'control_actions';
 export interface ControlActionHooks {
   onScheduleChanged?(scheduleId: string, exemptRunId?: string): void;
   restoreMemory?(botId: string, memoryId: string, expectedVersion: number): void;
+  undoDirectMemory?(botId: string, memoryId: string, expectedVersion: number, beforeSnapshot?: Data): void;
   restoreAppearance?(beforeSnapshot: Data, expectedAfterSnapshot?: Data): void;
   restoreDesktopSettings?(section: string, beforeSnapshot: Data, expectedVersion: number): void;
   restoreBotSettings?(botId: string, beforeSnapshot: Data, expectedVersion: number): void;
@@ -212,6 +213,20 @@ export function createControlActions(store: Store, hooks?: ControlActionHooks) {
             nextAt: point?.at,
           });
           scheduleChangedId = rule.id;
+        }
+      } else if (action.kind === 'save_memory') {
+        if (!hooks?.undoDirectMemory) {
+          throw new HostError('CONTROL_ACTION_UNSUPPORTED');
+        }
+        try {
+          hooks.undoDirectMemory(action.botId, action.targetId, action.afterVersion, action.beforeSnapshot);
+        } catch (error) {
+          if (error instanceof HostError && (error.code === 'VERSION_CONFLICT' || error.code === 'MEMORY_NOT_FOUND')) {
+            throw new HostError('CONTROL_ACTION_STALE', {
+              reason: 'This memory was modified after being saved and cannot be undone here.',
+            });
+          }
+          throw error;
         }
       } else if (action.kind === 'forget_memory') {
         if (!hooks?.restoreMemory) {

@@ -1,6 +1,13 @@
 import { existsSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
-import { HostError, type Data, type Item, type ModelSelection, type Store } from '../../shared/host';
+import {
+  HostError,
+  type Data,
+  type Item,
+  type ModelSelection,
+  type PromptMessage,
+  type Store,
+} from '../../shared/host';
 import { id } from './common';
 import { BOT_CAPABILITY_PROMPT } from './capability-prompt';
 import { readBoundedFile } from './skills';
@@ -11,6 +18,10 @@ const MIN_HISTORY_TOKENS = 2_000;
 const MAX_WORKSPACE_INSTRUCTIONS_CHARS = 32_000;
 const MAX_MEMORY_INJECT_BYTES = 8_192;
 const MAX_COMPACTION_SUMMARY_CHARS = 6_000;
+const MAX_COMPACTION_TRANSCRIPT_BYTES = 48 * 1024;
+const MIN_SEMANTIC_SUMMARY_CHARS = 24;
+const COMPACTION_SECRET_RE =
+  /\b(?:sk-[a-zA-Z0-9_-]{16,}|gh[pousr]_[a-zA-Z0-9]{20,}|xox[baprs]-[a-zA-Z0-9-]{10,}|AIza[0-9A-Za-z_-]{20,}|Bearer\s+[a-zA-Z0-9._-]{16,})\b/g;
 
 export type SessionCompaction = Item & {
   botId: string;
@@ -46,7 +57,7 @@ export type ContextBreakdown = {
   };
 };
 
-type ContextMessage = {
+export type ContextMessage = {
   id: string;
   seq: number;
   role: 'user' | 'assistant' | 'system';
@@ -56,6 +67,14 @@ type ContextMessage = {
   userMessageId?: string;
   attachments?: Array<{ name: string; bytes: number; kind: string }>;
 };
+
+export type CompactionSummarizer = (params: {
+  botId: string;
+  botName: string;
+  selection?: ModelSelection;
+  messages: ContextMessage[];
+  instructions?: string;
+}) => Promise<string | undefined>;
 
 /**
  * Estimates token count using a CJK-aware heuristic (~1.5 chars per CJK token, ~4 chars per Latin token).
@@ -338,8 +357,70 @@ export function inspectSessionContext(
 }
 
 /**
+ * Selects the completed user/assistant messages eligible for compaction given an optional recent tail to keep verbatim.
+ */
+export function selectEligibleCompactionMessages(messages: ContextMessage[], keepRecent = 0): ContextMessage[] {
+  const allEligible = messages.filter((m) => m.role === 'user' || m.role === 'assistant');
+  const keep = Math.max(0, keepRecent);
+  return keep > 0 ? allEligible.slice(0, Math.max(0, allEligible.length - keep)) : allEligible;
+}
+
+/**
+ * Builds an ephemeral, tool-less prompt asking a model to produce a dense, structured semantic summary
+ * of compacted turns while redacting obvious secret tokens and keeping the transcript under 48 KB.
+ */
+export function buildCompactionPrompt(messages: ContextMessage[], instructions?: string): PromptMessage[] {
+  const kept: string[] = [];
+  let bytes = 0;
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const msg = messages[i]!;
+    if (msg.role !== 'user' && msg.role !== 'assistant') continue;
+    const roleLabel = msg.role === 'user' ? 'User' : 'Assistant';
+    const clean = msg.text.replace(COMPACTION_SECRET_RE, '[REDACTED]').trim();
+    if (!clean) continue;
+    const clipped = clean.length > 3_000 ? `${clean.slice(0, 2_400)}\n…\n${clean.slice(-400)}` : clean;
+    const entry = `[${roleLabel} #${msg.seq}]\n${clipped}`;
+    const entryBytes = Buffer.byteLength(entry, 'utf8') + 2;
+    if (bytes + entryBytes > MAX_COMPACTION_TRANSCRIPT_BYTES && kept.length > 0) break;
+    bytes += entryBytes;
+    kept.unshift(entry);
+  }
+  const focus = instructions?.trim() ? `\nExtra user focus: ${instructions.trim().slice(0, 300)}` : '';
+  return [
+    {
+      role: 'system',
+      content: [
+        'You are compacting earlier turns of an ongoing assistant conversation into a dense handoff summary.',
+        'Rules:',
+        '- Preserve exact facts, user preferences, decisions, constraints, identifiers, URLs, file paths, command outcomes, and unresolved tasks.',
+        '- Structure concisely under these headings (omit empty headings): Goals, Decisions & Preferences, Files & Artifacts, Open Items.',
+        '- Write in the same primary language as the conversation.',
+        '- Output ONLY the summary (no preamble, no meta commentary, max 5,000 characters).',
+      ].join('\n'),
+    },
+    {
+      role: 'user',
+      content: `Compact the following ${kept.length} conversation turns:${focus}\n\n${kept.join('\n\n')}`,
+    },
+  ];
+}
+
+/**
+ * Validates and normalizes an LLM-generated compaction summary, ensuring a stable heading and character cap.
+ */
+export function normalizeSemanticCompactionSummary(raw: string | undefined, instructions?: string): string | undefined {
+  const cleaned = typeof raw === 'string' ? raw.replace(COMPACTION_SECRET_RE, '[REDACTED]').trim() : '';
+  if (cleaned.length < MIN_SEMANTIC_SUMMARY_CHARS) return undefined;
+  const header = instructions?.trim()
+    ? `Compacted conversation summary (focus: ${instructions.trim().slice(0, 200)}):`
+    : 'Compacted conversation summary:';
+  const body = cleaned.toLowerCase().startsWith('compacted conversation summary') ? cleaned : `${header}\n${cleaned}`;
+  return body.slice(0, MAX_COMPACTION_SUMMARY_CHARS);
+}
+
+/**
  * Persists a new compaction checkpoint covering completed messages in a session.
- * Supports `keepRecent` and `minReductionRatio` for threshold-based auto-compaction.
+ * Supports `keepRecent`, `minReductionRatio`, and an optional semantic `summaryOverride`.
  */
 export function persistCompaction(
   store: Store,
@@ -351,14 +432,14 @@ export function persistCompaction(
     instructions?: string;
     keepRecent?: number;
     minReductionRatio?: number;
+    summaryOverride?: string;
   },
 ): SessionCompaction {
-  const allEligible = params.messages.filter((m) => m.role === 'user' || m.role === 'assistant');
-  const keep = Math.max(0, params.keepRecent ?? 0);
-  const eligible = keep > 0 ? allEligible.slice(0, Math.max(0, allEligible.length - keep)) : allEligible;
+  const eligible = selectEligibleCompactionMessages(params.messages, params.keepRecent ?? 0);
   if (eligible.length < 2) throw new HostError('NOTHING_TO_COMPACT');
   const coveredUntilSeq = eligible[eligible.length - 1]!.seq;
-  const summary = buildCompactionSummary(eligible, params.instructions);
+  const semantic = normalizeSemanticCompactionSummary(params.summaryOverride, params.instructions);
+  const summary = semantic ?? buildCompactionSummary(eligible, params.instructions);
   const coveredTokens = eligible.reduce(
     (sum, m) => sum + estimateTokens(m.text) + (m.attachments?.length ?? 0) * 180,
     0,

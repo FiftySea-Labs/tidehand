@@ -18,6 +18,7 @@ import {
   type ChildProcesses,
 } from './process';
 import {
+  isRefusedSessionMessage,
   record,
   RunError,
   str,
@@ -117,6 +118,9 @@ function classifyAntigravityError(message: string, code?: number): string {
     )
   ) {
     return 'MODEL_NOT_FOUND';
+  }
+  if (isRefusedSessionMessage(message)) {
+    return 'MODEL_SESSION_REFUSED';
   }
   return 'MODEL_PROVIDER_FAILED';
 }
@@ -704,8 +708,12 @@ export function createAntigravity(
                 (error) => {
                   if (error instanceof ProtocolError) {
                     const code = classifyAntigravityError(error.protocolMessage ?? error.message, error.protocolCode);
-                    const retryable = code === 'MODEL_RATE_LIMITED';
-                    complete.reject(new RunError(code, 'failed', retryable));
+                    if (code === 'MODEL_SESSION_REFUSED') {
+                      complete.reject(new RunError(code, 'unexecuted', true));
+                    } else {
+                      const retryable = code === 'MODEL_RATE_LIMITED';
+                      complete.reject(new RunError(code, 'failed', retryable));
+                    }
                   } else {
                     complete.reject(error);
                   }

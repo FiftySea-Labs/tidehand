@@ -487,6 +487,124 @@ export function createMemory(store: Store, getBots: () => Bots) {
   }
 
   /**
+   * Directly creates or updates an active BOT memory during an owner 1:1 turn
+   * under `workspace_auto` or `trusted` policy (paired with a reversible
+   * `save_memory` control action for one-click Undo). Deduplicates exact
+   * normalized matches against existing active memories.
+   */
+  function saveDirect(
+    botId: string,
+    input: { text: string; targetMemoryId?: string },
+    sourceRefs: readonly string[],
+  ): {
+    memory: Memory;
+    created: boolean;
+    duplicate: boolean;
+    beforeSnapshot?: Data;
+  } {
+    return store.transaction(() => {
+      getBots().active(botId);
+      const body = text(input.text, 'text', 2000);
+      const validRefs = refs(botId, [...sourceRefs]);
+      const normalized = body.trim().toLowerCase();
+      const targetId = optionalText(input.targetMemoryId, 'targetMemoryId', 200);
+      if (targetId) {
+        const target = get(botId, targetId);
+        if (target.enabled && target.text.trim().toLowerCase() === normalized) {
+          return { memory: { ...target, tier: effectiveTier(target) }, created: false, duplicate: true };
+        }
+        const beforeSnapshot: Data = {
+          id: target.id,
+          version: target.version,
+          text: target.text,
+          tier: effectiveTier(target),
+          enabled: target.enabled,
+        };
+        const saved = save(
+          {
+            botId,
+            id: target.id,
+            expectedVersion: target.version,
+            text: body,
+          },
+          validRefs,
+          { autoDemoteOnOverflow: true },
+        );
+        return { memory: saved, created: false, duplicate: false, beforeSnapshot };
+      }
+
+      const duplicate = store
+        .list<Memory>('memories')
+        .find((row) => row.botId === botId && row.enabled && row.text.trim().toLowerCase() === normalized);
+      if (duplicate) {
+        return { memory: { ...duplicate, tier: effectiveTier(duplicate) }, created: false, duplicate: true };
+      }
+
+      const saved = save(
+        {
+          botId,
+          text: body,
+        },
+        validRefs,
+        { autoDemoteOnOverflow: true },
+      );
+      return { memory: saved, created: true, duplicate: false };
+    });
+  }
+
+  /**
+   * Reverts a direct-applied `save_memory` control action with optimistic version
+   * verification: disables a newly created memory, or restores the previous revision
+   * when an existing memory was updated.
+   */
+  function undoDirectSave(botId: string, memoryId: string, expectedVersion: number, beforeSnapshot?: Data) {
+    return store.transaction(() => {
+      getBots().active(botId);
+      const row = get(botId, text(memoryId, 'memoryId', 200));
+      version(row, expectedVersion);
+      if (beforeSnapshot && typeof beforeSnapshot.version === 'number') {
+        const prevRevision = store.get<Revision>('memory_revisions', row.id + ':' + beforeSnapshot.version);
+        const restoredText =
+          prevRevision?.text ?? (typeof beforeSnapshot.text === 'string' ? beforeSnapshot.text : row.text);
+        const restoredEnabled =
+          prevRevision?.enabled ?? (typeof beforeSnapshot.enabled === 'boolean' ? beforeSnapshot.enabled : true);
+        let restoredTier = effectiveTier({
+          tier:
+            prevRevision?.tier ??
+            (beforeSnapshot.tier === 'essential' || beforeSnapshot.tier === 'searchable'
+              ? beforeSnapshot.tier
+              : row.tier),
+        });
+        if (restoredEnabled && restoredTier === 'essential') {
+          const projected = essentialBytesFor(botId, {
+            id: row.id,
+            text: restoredText,
+            enabled: true,
+            tier: restoredTier,
+          });
+          if (projected > ESSENTIAL_MEMORY_BUDGET_BYTES) restoredTier = 'searchable';
+        }
+        return saveRevision({
+          ...row,
+          version: row.version + 1,
+          text: restoredText,
+          tier: restoredTier,
+          enabled: restoredEnabled,
+          sourceRefs: prevRevision?.sourceRefs ?? row.sourceRefs,
+          updatedAt: Date.now(),
+        });
+      }
+      if (!row.enabled) return row;
+      return saveRevision({
+        ...row,
+        enabled: false,
+        version: row.version + 1,
+        updatedAt: Date.now(),
+      });
+    });
+  }
+
+  /**
    * Disables an active effective memory while preserving its full revision history so it can be reverted.
    */
   function revokeEffective(botId: string, memoryId: string) {
@@ -538,6 +656,8 @@ export function createMemory(store: Store, getBots: () => Bots) {
     invalidate,
     propose,
     proposeDirect,
+    saveDirect,
+    undoDirectSave,
     revokeEffective,
     restoreEffective,
     refs,
