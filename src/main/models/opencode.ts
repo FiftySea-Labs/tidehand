@@ -22,6 +22,7 @@ import {
   type ChildProcesses,
 } from './process';
 import { piProxy } from './pi-proxy';
+import { buildModelProxyEnv } from './proxy-env';
 import { darwinArm64Assets } from './runtimes/assets';
 import type { ResolveRuntime } from './runtimes/manager';
 import { probeRuntime } from './runtimes/probe';
@@ -235,8 +236,14 @@ export function createOpenCode(processes: ChildProcesses, root?: string, resolve
           // Ensure inherited host environment keys never bleed into a free-tier discovery probe.
           discoveryEnv.OPENCODE_API_KEY = '';
         }
+        const proxyEnv = await buildModelProxyEnv({ targetUrl: 'https://opencode.ai' });
         const client = new ProtocolClient(
-          processes.start(executable, ['acp'], join(dir, 'work'), processEnv(dir, executable, discoveryEnv)),
+          processes.start(
+            executable,
+            ['acp'],
+            join(dir, 'work'),
+            processEnv(dir, executable, { ...proxyEnv, ...discoveryEnv }),
+          ),
           'jsonrpc',
         );
         try {
@@ -367,12 +374,14 @@ export function createOpenCode(processes: ChildProcesses, root?: string, resolve
             }
           }
           await writeFile(config, JSON.stringify(configData), { mode: 0o600 });
+          const proxyEnv = await buildModelProxyEnv({ targetUrl: input.connection.baseUrl ?? 'https://opencode.ai' });
           const client = new ProtocolClient(
             processes.start(
               executable,
               ['acp'],
               cwd,
               processEnv(dir, executable, {
+                ...proxyEnv,
                 ...environment,
                 OPENCODE_CONFIG: config,
                 OPENCODE_DISABLE_PROJECT_CONFIG: 'true',

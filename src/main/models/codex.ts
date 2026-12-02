@@ -24,6 +24,7 @@ import {
   workspace,
   type ChildProcesses,
 } from './process';
+import { buildModelProxyEnv } from './proxy-env';
 import {
   failureCode,
   isRefusedSessionMessage,
@@ -167,6 +168,7 @@ export function createCodex(
     // so sandboxed HOME directories never fail macOS Keychain lookup (`persist_failed`).
     const webSearchMode = options?.allowWebSearch === true ? 'live' : 'disabled';
     const shellToolFlag = options?.allowNativeShell === true ? 'true' : 'false';
+    const proxyEnv = await buildModelProxyEnv({ targetUrl: 'https://api.openai.com/v1' });
     const client = new ProtocolClient(
       processes.start(
         exe,
@@ -186,7 +188,7 @@ export function createCodex(
           'app-server',
         ],
         options?.cwd ?? join(dir, 'work'),
-        processEnv(dir, exe, { CODEX_HOME: profile }),
+        processEnv(dir, exe, { ...proxyEnv, CODEX_HOME: profile }),
       ),
       'jsonrpc',
     );

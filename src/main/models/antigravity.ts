@@ -1,12 +1,13 @@
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { HostError, type Data } from '../../shared/host';
 import { normalizeGenericUsage } from '../usage/normalize';
 import { createControlledToolBridge, isControlledBridgeTool, wrapPromptEnvelope } from './acp-bridge';
-import { antigravityProfiles, ANTIGRAVITY_APP_DATA } from './antigravity-profile';
-import { ANTIGRAVITY_WSL_ENV_VALUE, createAntigravityQuotaReader } from './antigravity-quota';
+import { antigravityProfiles, ANTIGRAVITY_APP_DATA, type AntigravityProfileOptions } from './antigravity-profile';
+import { ANTIGRAVITY_WSL_ENV_VALUE, createAntigravityQuotaReader, stripAnsi } from './antigravity-quota';
 import type { ResolveRuntime } from './runtimes/manager';
+import { buildModelProxyEnv } from './proxy-env';
 import {
   completion,
   DEFAULT_MAX_RUN_TIMEOUT_MS,
@@ -34,6 +35,68 @@ import {
 const ANTIGRAVITY_EAGER_TOOL_BUDGET_BYTES = 12_000;
 const ANTIGRAVITY_DISABLED_TOOLS = ['schedule', 'run_workflow'] as const;
 const GOOGLE_OAUTH_PATHS = new Set(['/o/oauth2/auth', '/o/oauth2/v2/auth']);
+const GOOGLE_AUTH_URL_RE = /https:\/\/accounts\.google\.com\/[^\s"'<>]+/gu;
+
+type AntigravityLoginPhase =
+  | 'starting'
+  | 'waiting_browser'
+  | 'waiting_code'
+  | 'verifying'
+  | 'completed'
+  | 'failed'
+  | 'cancelled';
+
+type AntigravityLoginSession = {
+  phase: AntigravityLoginPhase;
+  authUrl?: string;
+  errorCode?: string;
+  errorDetail?: string;
+  validationUrl?: string;
+  submitCode?: (code: string) => void;
+  close: () => void;
+};
+
+export function sanitizeAntigravityDetail(raw: string): string {
+  return raw
+    .replace(/\bBearer\s+\S+/giu, 'Bearer [REDACTED]')
+    .replace(/\b(?:code|token|access_token|refresh_token|id_token|state|cookie)=[^&\s;]+/giu, '$1=[REDACTED]')
+    .replace(/\s+/gu, ' ')
+    .trim()
+    .slice(0, 240);
+}
+
+export function extractAntigravityValidationUrl(raw: string): string | undefined {
+  const matches = raw.match(GOOGLE_AUTH_URL_RE) ?? [];
+  for (const candidate of matches) {
+    const cleaned = candidate.replace(/[),.;]+$/u, '');
+    try {
+      const parsed = new URL(cleaned);
+      if (
+        parsed.protocol === 'https:' &&
+        parsed.hostname === 'accounts.google.com' &&
+        !parsed.port &&
+        !parsed.username &&
+        !parsed.password &&
+        !GOOGLE_OAUTH_PATHS.has(parsed.pathname)
+      ) {
+        return parsed.toString();
+      }
+    } catch {
+      // Ignore malformed candidates.
+    }
+  }
+  return undefined;
+}
+
+function extractFirstGoogleOAuthUrl(raw: string): string | undefined {
+  const matches = raw.match(GOOGLE_AUTH_URL_RE) ?? [];
+  for (const candidate of matches) {
+    const cleaned = candidate.replace(/[),.;]+$/u, '');
+    const validated = withGoogleAccountChooser(cleaned);
+    if (validated) return validated;
+  }
+  return undefined;
+}
 
 const DEFAULT_ANTIGRAVITY_MODELS: ListedModel[] = [
   {
@@ -205,9 +268,10 @@ export function createAntigravity(
   root: string,
   localHome?: string,
   resolveExecutable: ResolveRuntime = executablePath,
+  profileOptions?: AntigravityProfileOptions,
 ): Runtime {
-  const profiles = antigravityProfiles(root, localHome);
-  const activeLogins = new Map<string, { close(): void }>();
+  const profiles = antigravityProfiles(root, localHome, profileOptions);
+  const activeLogins = new Map<string, AntigravityLoginSession>();
 
   async function resolveBinary(connection: Connection, signal?: AbortSignal): Promise<string> {
     if (connection.executable) {
@@ -226,9 +290,12 @@ export function createAntigravity(
     const binary = await resolveBinary(connection, signal);
     signal?.throwIfAborted();
     const state = await profiles.prepare(connection);
+    const proxyEnv = await buildModelProxyEnv({ targetUrl: 'https://accounts.google.com/o/oauth2/v2/auth' });
     const isApiKey = connection.authMode === 'api-key' || (!connection.authMode && !!credentials.apiKey);
     const isIsolatedSubscription = connection.authMode === 'subscription';
-    const env = processEnv(dir, binary, {
+    const isLocalSystem = connection.authMode === 'local' && !localHome;
+    const env = processEnv(isLocalSystem ? homedir() : dir, binary, {
+      ...proxyEnv,
       AGY_CLI_DISABLE_AUTO_UPDATE: 'true',
       GEMINI_HOME: state.geminiDir,
       // Force file-based token storage inside the profile's antigravity-acp folder for
@@ -237,6 +304,9 @@ export function createAntigravity(
       ...(isApiKey && credentials.apiKey ? { GEMINI_API_KEY: credentials.apiKey } : {}),
       ...extraEnv,
     });
+    if (!isIsolatedSubscription) {
+      delete env.WSL_DISTRO_NAME;
+    }
     const cwd = join(dir, 'work');
     const client = new ProtocolClient(
       processes.start(binary, buildAcpArgs(state.geminiDir, state.appDataDir), cwd, env),
@@ -334,12 +404,185 @@ export function createAntigravity(
     hasLocalAccount: profiles.hasLocalAccount,
     inspectLocal: () => profiles.inspectLocal(),
     cancelLogin(connection) {
-      activeLogins.get(connection.id)?.close();
-      activeLogins.delete(connection.id);
+      const existing = activeLogins.get(connection.id);
+      if (existing) {
+        existing.phase = 'cancelled';
+        existing.close();
+        activeLogins.delete(connection.id);
+      }
     },
-    async login(connection) {
+    loginStatus(connection) {
+      const session = activeLogins.get(connection.id);
+      if (!session) return undefined;
+      return {
+        phase: session.phase,
+        ...(session.authUrl ? { authUrl: session.authUrl } : {}),
+        ...(session.errorCode ? { errorCode: session.errorCode } : {}),
+        ...(session.errorDetail ? { errorDetail: session.errorDetail } : {}),
+        ...(session.validationUrl ? { validationUrl: session.validationUrl } : {}),
+      };
+    },
+    submitLoginCode(connection, code) {
+      const session = activeLogins.get(connection.id);
+      if (!session?.submitCode || session.phase !== 'waiting_code') {
+        throw new HostError('MODEL_AUTH_FLOW_UNAVAILABLE');
+      }
+      const trimmed = code.trim();
+      if (!trimmed || /[\r\n\u0000-\u001f]/u.test(trimmed)) {
+        throw new HostError('INVALID_MODEL_INPUT');
+      }
+      session.phase = 'verifying';
+      session.submitCode(trimmed);
+    },
+    async login(connection, options) {
       if (connection.authMode === 'local') throw new HostError('MODEL_LOCAL_ACCOUNT_REAUTHORIZE');
-      activeLogins.get(connection.id)?.close();
+      const previous = activeLogins.get(connection.id);
+      if (previous) {
+        previous.phase = 'cancelled';
+        previous.close();
+        activeLogins.delete(connection.id);
+      }
+
+      if (options?.mode === 'code') {
+        let resolveUrl!: (data: Data) => void;
+        let rejectUrl!: (error: unknown) => void;
+        const urlPromise = new Promise<Data>((resolve, reject) => {
+          resolveUrl = resolve;
+          rejectUrl = reject;
+        });
+
+        const controller = new AbortController();
+        let childProc: ReturnType<ChildProcesses['start']> | undefined;
+        let settledUrl = false;
+        const cleanupProcess = () => {
+          controller.abort();
+          if (childProc && childProc.exitCode == null && childProc.signalCode == null) {
+            try {
+              childProc.kill('SIGTERM');
+            } catch {
+              // Ignore already-exited child.
+            }
+          }
+        };
+
+        const session: AntigravityLoginSession = {
+          phase: 'starting',
+          close: cleanupProcess,
+          submitCode: (trimmedCode: string) => {
+            try {
+              childProc?.stdin.write(`${trimmedCode}\n`);
+            } catch {
+              session.phase = 'failed';
+              session.errorCode = 'MODEL_AUTH_FAILED';
+            }
+          },
+        };
+        activeLogins.set(connection.id, session);
+
+        void workspace(async (dir) => {
+          try {
+            const binary = await resolveBinary(connection, controller.signal);
+            const state = await profiles.prepare(connection);
+            const proxyEnv = await buildModelProxyEnv({ targetUrl: 'https://accounts.google.com/o/oauth2/v2/auth' });
+            const env = processEnv(dir, binary, {
+              ...proxyEnv,
+              AGY_CLI_DISABLE_AUTO_UPDATE: 'true',
+              GEMINI_HOME: state.geminiDir,
+              WSL_DISTRO_NAME: ANTIGRAVITY_WSL_ENV_VALUE,
+              // Trigger headless paste-code OAuth mode in `antigravity acp --login`.
+              SSH_CONNECTION: '127.0.0.1 0 127.0.0.1 0',
+            });
+            const child = processes.start(
+              binary,
+              [...buildAcpArgs(state.geminiDir, state.appDataDir), '--login'],
+              join(dir, 'work'),
+              env,
+            );
+            childProc = child;
+            let outputBuffer = '';
+            const scanChunk = (chunk: Buffer | string) => {
+              const cleaned = stripAnsi(String(chunk));
+              outputBuffer = (outputBuffer + cleaned).slice(-16_384);
+              if (!settledUrl) {
+                const found = extractFirstGoogleOAuthUrl(outputBuffer);
+                if (found) {
+                  settledUrl = true;
+                  session.authUrl = found;
+                  session.phase = 'waiting_code';
+                  resolveUrl({ authUrl: found, started: true, phase: 'waiting_code', mode: 'code' });
+                }
+              }
+            };
+            child.stdout.on('data', scanChunk);
+            child.stderr.on('data', scanChunk);
+
+            const exitCode = await new Promise<number | null>((resolve, reject) => {
+              const timeout = setTimeout(() => {
+                cleanupProcess();
+                reject(new HostError('MODEL_AUTH_TIMEOUT'));
+              }, 5 * 60_000);
+              timeout.unref?.();
+              child.once('error', (err) => {
+                clearTimeout(timeout);
+                reject(err);
+              });
+              child.once('close', (code) => {
+                clearTimeout(timeout);
+                resolve(code);
+              });
+            });
+
+            if (session.phase === 'cancelled' || controller.signal.aborted) {
+              if (!settledUrl) {
+                settledUrl = true;
+                rejectUrl(new HostError('MODEL_LOGIN_CANCELLED'));
+              }
+              return;
+            }
+            if (exitCode === 0) {
+              session.phase = 'completed';
+              if (!settledUrl) {
+                settledUrl = true;
+                resolveUrl({ started: true, completed: true, phase: 'completed', mode: 'code' });
+              }
+            } else {
+              const validationUrl = extractAntigravityValidationUrl(outputBuffer);
+              const detail = sanitizeAntigravityDetail(outputBuffer);
+              const code = classifyAntigravityError(outputBuffer);
+              session.phase = 'failed';
+              session.errorCode = code === 'MODEL_PROVIDER_FAILED' ? 'MODEL_AUTH_FAILED' : code;
+              session.errorDetail = detail || undefined;
+              session.validationUrl = validationUrl;
+              if (!settledUrl) {
+                settledUrl = true;
+                rejectUrl(new HostError(session.errorCode));
+              }
+            }
+          } catch (error) {
+            if (session.phase !== 'cancelled') {
+              const rawMsg = error instanceof Error ? error.message : String(error);
+              session.phase = 'failed';
+              session.errorCode = error instanceof HostError ? error.code : classifyAntigravityError(rawMsg);
+              session.errorDetail = sanitizeAntigravityDetail(rawMsg);
+              session.validationUrl = extractAntigravityValidationUrl(rawMsg);
+            }
+            if (!settledUrl) {
+              settledUrl = true;
+              rejectUrl(error);
+            }
+          } finally {
+            cleanupProcess();
+          }
+        }).catch((error) => {
+          if (!settledUrl) {
+            settledUrl = true;
+            rejectUrl(error);
+          }
+        });
+
+        return urlPromise;
+      }
+
       let resolveUrl!: (data: Data) => void;
       let rejectUrl!: (error: unknown) => void;
       const urlPromise = new Promise<Data>((resolve, reject) => {
@@ -347,30 +590,40 @@ export function createAntigravity(
         rejectUrl = reject;
       });
 
+      let client: ProtocolClient | undefined;
+      let pollTimer: ReturnType<typeof setInterval> | undefined;
+      let openerDir: string | undefined;
+      let settledUrl = false;
+      const controller = new AbortController();
+      const cleanupProcess = () => {
+        clearInterval(pollTimer);
+        controller.abort();
+        client?.close();
+        if (openerDir) {
+          const dirToRemove = openerDir;
+          openerDir = undefined;
+          void rm(dirToRemove, { recursive: true, force: true }).catch(() => {});
+        }
+      };
+
+      const session: AntigravityLoginSession = {
+        phase: 'starting',
+        close: cleanupProcess,
+      };
+      activeLogins.set(connection.id, session);
+
       void workspace(async (dir) => {
-        const openerDir = await mkdtemp(join(tmpdir(), 'tidehand-agy-signin-'));
-        const pageFile = join(openerDir, 'page');
+        const tmpOpener = await mkdtemp(join(tmpdir(), 'tidehand-agy-signin-'));
+        openerDir = tmpOpener;
+        const pageFile = join(tmpOpener, 'page');
         const escapedPage = pageFile.replaceAll("'", `'\\''`);
         const openerScript = `#!/bin/sh\nprintf '%s\\n' "$1" >> '${escapedPage}'\n`;
-        await writeFile(join(openerDir, 'open'), openerScript, { mode: 0o700 });
-        await writeFile(join(openerDir, 'xdg-open'), openerScript, { mode: 0o700 });
-
-        let client: ProtocolClient | undefined;
-        let pollTimer: ReturnType<typeof setInterval> | undefined;
-        let settledUrl = false;
-        const controller = new AbortController();
-        const cleanup = () => {
-          clearInterval(pollTimer);
-          controller.abort();
-          client?.close();
-          if (activeLogins.get(connection.id)?.close === cleanup) activeLogins.delete(connection.id);
-          void rm(openerDir, { recursive: true, force: true }).catch(() => {});
-        };
-        activeLogins.set(connection.id, { close: cleanup });
+        await writeFile(join(tmpOpener, 'open'), openerScript, { mode: 0o700 });
+        await writeFile(join(tmpOpener, 'xdg-open'), openerScript, { mode: 0o700 });
 
         try {
           const basePath = [
-            openerDir,
+            tmpOpener,
             dirname(process.execPath),
             '/opt/homebrew/bin',
             '/usr/local/bin',
@@ -398,7 +651,9 @@ export function createAntigravity(
                 if (validated) {
                   settledUrl = true;
                   clearInterval(pollTimer);
-                  resolveUrl({ authUrl: validated, started: true });
+                  session.authUrl = validated;
+                  session.phase = 'waiting_browser';
+                  resolveUrl({ authUrl: validated, started: true, phase: 'waiting_browser' });
                   return;
                 }
               }
@@ -412,29 +667,67 @@ export function createAntigravity(
 
           const authResult = await client.call('authenticate', { methodId: 'oauth-personal' }, 5 * 60_000);
           await tryReadUrl();
+          if (session.phase === 'cancelled' || controller.signal.aborted) {
+            if (!settledUrl) {
+              settledUrl = true;
+              rejectUrl(new HostError('MODEL_LOGIN_CANCELLED'));
+            }
+            return;
+          }
           if (!settledUrl) {
             // Some fake or already-authenticated ACP servers complete immediately.
             const directUrl = str(record(record(authResult._meta)['oauth-personal']).signInUrl);
             const validated = directUrl ? withGoogleAccountChooser(directUrl) : undefined;
             settledUrl = true;
-            resolveUrl(validated ? { authUrl: validated, started: true } : { started: true, completed: true });
+            if (validated) {
+              // The authenticate RPC already returned a delegated sign-in URL and exited;
+              // drop the session entry so completion polling inspects the profile directly.
+              activeLogins.delete(connection.id);
+              resolveUrl({ authUrl: validated, started: true });
+            } else {
+              session.phase = 'completed';
+              resolveUrl({ started: true, completed: true, phase: 'completed' });
+            }
+          } else {
+            session.phase = 'completed';
           }
         } catch (error) {
+          const rawMessage =
+            error instanceof ProtocolError
+              ? (error.protocolMessage ?? error.message)
+              : error instanceof Error
+                ? error.message
+                : String(error);
+          const classified =
+            error instanceof ProtocolError
+              ? classifyAntigravityError(rawMessage, error.protocolCode)
+              : error instanceof HostError
+                ? error.code
+                : classifyAntigravityError(rawMessage);
+          if (session.phase !== 'cancelled' && !controller.signal.aborted) {
+            session.phase = 'failed';
+            session.errorCode = classified === 'MODEL_PROVIDER_FAILED' ? 'MODEL_AUTH_FAILED' : classified;
+            session.errorDetail = sanitizeAntigravityDetail(rawMessage) || undefined;
+            session.validationUrl = extractAntigravityValidationUrl(rawMessage);
+          }
           if (!settledUrl) {
             settledUrl = true;
-            if (error instanceof ProtocolError) {
-              rejectUrl(
-                new HostError(classifyAntigravityError(error.protocolMessage ?? error.message, error.protocolCode)),
-              );
-            } else {
-              rejectUrl(error);
-            }
+            rejectUrl(
+              error instanceof ProtocolError
+                ? new HostError(classified)
+                : error instanceof HostError
+                  ? error
+                  : new HostError(session.errorCode ?? 'MODEL_AUTH_FAILED'),
+            );
           }
         } finally {
-          cleanup();
+          cleanupProcess();
         }
       }).catch((error) => {
-        rejectUrl(error);
+        if (!settledUrl) {
+          settledUrl = true;
+          rejectUrl(error);
+        }
       });
 
       return urlPromise;

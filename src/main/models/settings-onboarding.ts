@@ -316,7 +316,16 @@ export function onboardingSettings(ports: OnboardingPorts): Handlers {
     },
     'models.cancelAntigravityLogin': (input) => {
       const connection = connectionOf(input.connectionId);
-      if (connection.pendingLogin) runtime.antigravity.cancelLogin?.(connection);
+      if (connection.kind === 'antigravity') runtime.antigravity.cancelLogin?.(connection);
+      return { ok: true };
+    },
+    'models.submitAntigravityCode': (input) => {
+      const connection = connectionOf(input.connectionId);
+      if (connection.kind !== 'antigravity' || !runtime.antigravity.submitLoginCode) {
+        throw new HostError('MODEL_AUTH_FLOW_UNAVAILABLE');
+      }
+      const code = asText(input.code, 2048);
+      runtime.antigravity.submitLoginCode(connection, code);
       return { ok: true };
     },
     'models.completeAntigravityLogin': async (input) => {
@@ -324,6 +333,33 @@ export function onboardingSettings(ports: OnboardingPorts): Handlers {
       const inspect = runtime.antigravity.inspectAccount;
       if (connection.kind !== 'antigravity' || !inspect || (!connection.enabled && !connection.disconnected)) {
         throw new HostError('MODEL_AUTH_FLOW_UNAVAILABLE');
+      }
+      const loginState = runtime.antigravity.loginStatus?.(connection);
+      if (loginState) {
+        if (
+          loginState.phase === 'starting' ||
+          loginState.phase === 'waiting_browser' ||
+          loginState.phase === 'waiting_code' ||
+          loginState.phase === 'verifying'
+        ) {
+          return {
+            ready: false,
+            phase: loginState.phase,
+            ...(loginState.authUrl ? { authUrl: loginState.authUrl } : {}),
+          };
+        }
+        if (loginState.phase === 'failed') {
+          return {
+            ready: false,
+            phase: 'failed',
+            error: loginState.errorCode ?? 'MODEL_AUTH_FAILED',
+            ...(loginState.errorDetail ? { detail: loginState.errorDetail } : {}),
+            ...(loginState.validationUrl ? { validationUrl: loginState.validationUrl } : {}),
+          };
+        }
+        if (loginState.phase === 'cancelled') {
+          return { ready: false, phase: 'cancelled' };
+        }
       }
       const poolMode =
         input.poolMode === 'standalone' || input.poolMode === 'pooled'
@@ -350,7 +386,8 @@ export function onboardingSettings(ports: OnboardingPorts): Handlers {
           store.put(TABLE.connection, reconnect);
           storeCatalog(reconnect, observed.models, observed.fingerprint);
         });
-        return { ready: true, connection: publicConnection(connectionOf(connection.id)) };
+        runtime.antigravity.cancelLogin?.(connection);
+        return { ready: true, phase: 'completed', connection: publicConnection(connectionOf(connection.id)) };
       } catch (error) {
         const code = failureCode(error);
         if (code === 'MODEL_AUTH_REQUIRED' || code === 'MODEL_LOCAL_ACCOUNT_REAUTHORIZE') return { ready: false };

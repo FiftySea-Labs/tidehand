@@ -222,6 +222,7 @@ export const REMOTE_DENIED_DESKTOP_ACTIONS = [
   'models.openProviderDocs',
   'models.saveConnection',
   'models.login',
+  'models.submitAntigravityCode',
   'models.startOAuth',
   'models.disconnect',
   'models.commitProviderImport',

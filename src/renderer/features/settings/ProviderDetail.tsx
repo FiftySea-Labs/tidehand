@@ -1,5 +1,5 @@
 import type { DesktopTranslate } from '@tidehand/i18n/desktop';
-import { createSignal, createUniqueId, For, Show } from 'solid-js';
+import { createSignal, createUniqueId, For, onCleanup, Show } from 'solid-js';
 import { computeQuotaPaceRemainingPercent } from '../../../shared/model-routing';
 import { isManagedRuntime, type ManagedRuntime } from '../../../shared/model-runtimes';
 import { providerOAuthDescriptor } from '../../../shared/provider-oauth';
@@ -57,7 +57,92 @@ export function ProviderDetail(props: {
   const [lifecycle, setLifecycle] = createSignal<LifecycleAction>();
   const menuId = createUniqueId();
   let menuRef: HTMLDivElement | undefined;
+  let renewTimer: ReturnType<typeof setTimeout> | undefined;
+  let renewGen = 0;
   const action = createHostAction();
+
+  function stopRenewPolling() {
+    renewGen++;
+    clearTimeout(renewTimer);
+    renewTimer = undefined;
+  }
+
+  onCleanup(() => {
+    stopRenewPolling();
+  });
+
+  const onWindowFocus = () => {
+    if (loginUrl()) {
+      clearTimeout(renewTimer);
+      pollRenewLogin(renewGen, 60);
+    }
+  };
+  if (typeof window !== 'undefined') {
+    window.addEventListener('focus', onWindowFocus);
+    onCleanup(() => window.removeEventListener('focus', onWindowFocus));
+  }
+
+  function completeRenewCommand() {
+    if (props.connection.kind === 'claude') return 'models.completeClaudeLogin';
+    if (props.connection.kind === 'antigravity') return 'models.completeAntigravityLogin';
+    return 'models.completeCodexLogin';
+  }
+
+  function pollRenewLogin(attempt: number, remaining: number) {
+    if (renewGen !== attempt) return;
+    void invoke<{ ready: boolean; phase?: string; error?: string; detail?: string }>(completeRenewCommand(), {
+      connectionId: props.connection.id,
+    })
+      .then((result) => {
+        if (renewGen !== attempt) return;
+        if (result.ready) {
+          stopRenewPolling();
+          setLoginUrl(undefined);
+          setFeedback(t('domain.status.connected'));
+          refreshHostViews();
+          return;
+        }
+        if (result.phase === 'failed') {
+          stopRenewPolling();
+          setLoginUrl(undefined);
+          setFeedback(result.detail || t('desktop.base.failed'));
+          return;
+        }
+        if (result.phase === 'cancelled') {
+          stopRenewPolling();
+          setLoginUrl(undefined);
+          return;
+        }
+        if (remaining > 0) {
+          renewTimer = setTimeout(() => pollRenewLogin(attempt, remaining - 1), 2_000);
+        }
+      })
+      .catch(() => {
+        if (renewGen === attempt) stopRenewPolling();
+      });
+  }
+
+  function startRenewSignIn(fallbackUrl?: string) {
+    stopRenewPolling();
+    const attempt = renewGen;
+    setFeedback('');
+    void action.execute(async () => {
+      const result = await invoke<{ authUrl?: string; completed?: boolean }>('models.login', {
+        connectionId: props.connection.id,
+      });
+      if (renewGen !== attempt) return;
+      if (result.completed) {
+        pollRenewLogin(attempt, 5);
+        return;
+      }
+      const targetUrl = result.authUrl ?? fallbackUrl;
+      if (targetUrl) {
+        setLoginUrl(targetUrl);
+        pollRenewLogin(attempt, 145);
+        await invoke('links.open', { url: targetUrl });
+      }
+    });
+  }
 
   const models = () =>
     props.catalog.models.filter((model) => model.connectionId === props.connection.id && model.available !== false);
@@ -440,12 +525,7 @@ export function ProviderDetail(props: {
                   <Show when={props.connection.kind === 'codex' && props.connection.authMode !== 'local'}>
                     <Action
                       disabled={action.pending() || (!props.connection.enabled && !props.connection.disconnected)}
-                      onClick={() =>
-                        void action.execute(
-                          () => invoke<{ authUrl: string }>('models.login', { connectionId: props.connection.id }),
-                          (result) => setLoginUrl(result.authUrl),
-                        )
-                      }
+                      onClick={() => startRenewSignIn()}
                     >
                       {t('desktop.settingsModels.renewSignIn')}
                     </Action>
@@ -470,12 +550,7 @@ export function ProviderDetail(props: {
                   <Show when={props.connection.kind === 'claude' && props.connection.authMode === 'subscription'}>
                     <Action
                       disabled={action.pending() || (!props.connection.enabled && !props.connection.disconnected)}
-                      onClick={() =>
-                        void action.execute(
-                          () => invoke<{ authUrl?: string }>('models.login', { connectionId: props.connection.id }),
-                          (result) => setLoginUrl(result.authUrl ?? 'https://claude.ai/login'),
-                        )
-                      }
+                      onClick={() => startRenewSignIn('https://claude.ai/login')}
                     >
                       {t('desktop.settingsModels.renewSignIn')}
                     </Action>
@@ -500,14 +575,7 @@ export function ProviderDetail(props: {
                   <Show when={props.connection.kind === 'antigravity' && props.connection.authMode === 'subscription'}>
                     <Action
                       disabled={action.pending() || (!props.connection.enabled && !props.connection.disconnected)}
-                      onClick={() =>
-                        void action.execute(
-                          () => invoke<{ authUrl?: string }>('models.login', { connectionId: props.connection.id }),
-                          (result) => {
-                            if (result.authUrl) setLoginUrl(result.authUrl);
-                          },
-                        )
-                      }
+                      onClick={() => startRenewSignIn()}
                     >
                       {t('desktop.settingsModels.renewSignIn')}
                     </Action>

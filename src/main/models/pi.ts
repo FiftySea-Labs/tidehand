@@ -6,6 +6,7 @@ import { HostError, type Data, type RunUsage } from '../../shared/host';
 import { normalizeGenericUsage } from '../usage/normalize';
 import { assertEndpointStatus, endpoint, readLimited } from './network';
 import { completion, executablePath, processEnv, ProtocolClient, workspace, type ChildProcesses } from './process';
+import { buildModelProxyEnv } from './proxy-env';
 import { piProxy } from './pi-proxy';
 import type { ResolveRuntime } from './runtimes/manager';
 import { piRpcArguments } from './runtimes/probe';
@@ -133,8 +134,16 @@ export function createPi(
             args.push('--extension', extension);
           }
 
+          const proxyEnv = await buildModelProxyEnv({
+            targetUrl: input.connection.baseUrl ?? 'https://api.openai.com/v1',
+          });
           const client = new ProtocolClient(
-            processes.start(executable, args, workDir, processEnv(dir, executable, { PI_CODING_AGENT_DIR: config })),
+            processes.start(
+              executable,
+              args,
+              workDir,
+              processEnv(dir, executable, { ...proxyEnv, PI_CODING_AGENT_DIR: config }),
+            ),
             'pi',
           );
           rpc = client;

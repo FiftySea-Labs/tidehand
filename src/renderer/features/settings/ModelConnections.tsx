@@ -11,6 +11,7 @@ import { ModelSettingsHeader } from './ModelSectionTabs';
 import { ProviderDetail } from './ProviderDetail';
 import { ProviderImport } from './ProviderImport';
 import { ProviderWizard } from './ProviderWizard';
+import { createRuntimePreparation, RuntimeProgress } from './RuntimePreparation';
 import type { ModelConnection, ModelDirectory } from './model-types';
 
 /**
@@ -370,7 +371,16 @@ function ConnectionEditor(props: { connection: ModelConnection; onClose: () => v
             />
           </Show>
         </Show>
-        <Show when={props.connection.executable || (kind() === 'opencode' && !props.connection.baseUrl)}>
+        <Show
+          when={
+            kind() === 'codex' ||
+            kind() === 'claude' ||
+            kind() === 'antigravity' ||
+            kind() === 'opencode' ||
+            kind() === 'pi' ||
+            !!props.connection.executable
+          }
+        >
           <details class="live-disclosure">
             <summary>{t('desktop.settingsModels.advanced')}</summary>
             <Show when={kind() === 'opencode' && !props.connection.baseUrl}>
@@ -382,14 +392,12 @@ function ConnectionEditor(props: { connection: ModelConnection; onClose: () => v
                 onInput={setHeaders}
               />
             </Show>
-            <Show when={props.connection.executable}>
-              <LocalPathField
-                label={t('desktop.settingsModels.runtimeOverride')}
-                value={executable()}
-                onChange={setExecutable}
-                choices={['file']}
-              />
-            </Show>
+            <LocalPathField
+              label={t('desktop.settingsModels.runtimeOverride')}
+              value={executable()}
+              onChange={setExecutable}
+              choices={['file']}
+            />
           </details>
         </Show>
         <Show when={needsConfirm()}>
@@ -438,6 +446,7 @@ interface LocalServerEntry {
 function LocalServersModal(props: { onClose: () => void; onConnected: () => void }) {
   const { t } = usePreferences();
   const discovery = createHostQuery<{ servers: LocalServerEntry[] }>('models.discoverLocalServers', undefined, false);
+  const runtime = createRuntimePreparation('pi');
   const [busyId, setBusyId] = createSignal<string>();
   const [error, setError] = createSignal<unknown>();
 
@@ -445,21 +454,18 @@ function LocalServersModal(props: { onClose: () => void; onConnected: () => void
     setBusyId(server.id);
     setError(undefined);
     try {
-      const saved = await invoke<{ connection?: { id?: string } }>('models.saveConnection', {
+      await runtime.prepare();
+      const initialModels = server.models.slice(0, 20);
+      const saved = await invoke<ModelConnection>('models.saveConnection', {
         kind: 'pi',
+        presetId: server.id,
         name: server.name,
         baseUrl: server.baseUrl,
         protocol: server.protocol,
+        ...(initialModels.length > 0 ? { configuredModels: true, models: initialModels } : {}),
       });
-      const connectionId = saved?.connection?.id;
-      if (connectionId && server.models.length > 0) {
-        for (const item of server.models.slice(0, 12)) {
-          await invoke('models.saveManualModel', {
-            connectionId,
-            modelId: item.modelId,
-            name: item.name,
-          }).catch(() => {});
-        }
+      if (saved?.id && initialModels.length === 0) {
+        void invoke('models.refreshCatalog', { connectionId: saved.id }).catch(() => {});
       }
       props.onConnected();
       discovery.refresh();
@@ -474,6 +480,9 @@ function LocalServersModal(props: { onClose: () => void; onConnected: () => void
     <Modal title={t('desktop.settingsModels.localModelServers')} onClose={props.onClose}>
       <div class="live-stack">
         <Loading active={discovery.loading()} />
+        <Show when={runtime.pending()}>
+          <RuntimeProgress status={runtime.status()} onCancel={runtime.cancel} />
+        </Show>
         <ErrorNotice error={discovery.error() ?? error()} onRetry={discovery.refresh} />
         <div class="local-server-list">
           <For each={discovery.data()?.servers ?? []}>

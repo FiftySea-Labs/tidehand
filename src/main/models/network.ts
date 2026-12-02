@@ -1,6 +1,7 @@
 import { isIP } from 'node:net';
 import type { ModelProtocol } from '../../shared/provider-presets';
 import { HostError } from '../../shared/host';
+import { getModelNetworkFetch } from './proxy-env';
 import { asText, record, type Credentials } from './types';
 
 const blockedHeaders = new Set([
@@ -92,7 +93,8 @@ export async function endpoint(
   if (input.body !== undefined) headers.set('Content-Type', 'application/json');
   const timeout = AbortSignal.timeout(input.body === undefined ? 15_000 : 300_000);
   const signal = input.signal ? AbortSignal.any([timeout, input.signal]) : timeout;
-  return fetch(normalizeBase(base) + '/' + path, {
+  const fetchImpl = getModelNetworkFetch();
+  return fetchImpl(normalizeBase(base) + '/' + path, {
     redirect: 'manual',
     signal,
     headers,
