@@ -180,6 +180,29 @@ export function canBrowseWorkspaceTreeOnHost(
   return Boolean(acl.capabilities?.workspaceBrowseAndDiff);
 }
 
+export function canViewLibraryOnHost(hostCapabilities: ReadonlySet<string>): boolean {
+  return hostCapabilities.has('library-v1');
+}
+
+export function canPreviewOrDownloadLibraryItem(
+  acl: EffectiveAclView | null | undefined,
+  hostCapabilities: ReadonlySet<string>,
+): boolean {
+  if (!hostCapabilities.has('library-v1')) return false;
+  if (!acl || acl.isOwner) return true;
+  return Boolean(acl.capabilities?.artifactDownload);
+}
+
+export function canStageLibraryToBot(
+  acl: EffectiveAclView | null | undefined,
+  botId: string | undefined,
+  hostCapabilities: ReadonlySet<string>,
+): boolean {
+  if (!botId || !hostCapabilities.has('library-v1')) return false;
+  if (!canPreviewOrDownloadLibraryItem(acl, hostCapabilities)) return false;
+  return canUploadBotAttachment(acl, botId);
+}
+
 export function formatRemoteErrorMessage(error: unknown, lang: MobileLanguage): string {
   const code =
     error instanceof RemoteProtocolError
@@ -213,6 +236,13 @@ export function formatRemoteErrorMessage(error: unknown, lang: MobileLanguage): 
       return tMobile(lang, 'mobile.settings.plaintextSecretTokenDetectedIn');
     case 'FLOW_FORMAT_UNSUPPORTED':
       return tMobile(lang, 'mobile.settings.unsupportedFlowJsonFormatVersion');
+    case 'LIBRARY_ITEM_NOT_FOUND':
+      return tMobile(lang, 'mobile.library.errorNotFound');
+    case 'SENSITIVE_PATH_BLOCKED':
+    case 'RESOURCE_OUT_OF_SCOPE':
+      return tMobile(lang, 'mobile.library.errorSensitivePath');
+    case 'RESOURCE_UNREADABLE':
+      return tMobile(lang, 'mobile.library.errorUnreadable');
     default:
       return code || tMobile(lang, 'mobile.settings.requestFailedPleaseTryAgain');
   }

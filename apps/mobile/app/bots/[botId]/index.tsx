@@ -97,6 +97,10 @@ import { readCurrentDeviceLocation } from '../../../src/features/location/locati
 import { useLocationPreferences } from '../../../src/features/location/locationPreferences';
 import { selectImageFromClipboard } from '../../../src/features/media/clipboardImage';
 import {
+  consumeLibraryComposerHandoffForBot,
+  subscribeLibraryComposerHandoff,
+} from '../../../src/features/library/libraryHandoffStore';
+import {
   consumeIncomingShareForBot,
   formatIncomingShareText,
   subscribeIncomingShare,
@@ -163,11 +167,13 @@ export default function BotChatScreen() {
     sessionId: initialSessionParam,
     send: initialSend,
     mode: devMode,
+    openFiles: openFilesParam,
   } = useLocalSearchParams<{
     botId: string;
     sessionId?: string;
     send?: string;
     mode?: string;
+    openFiles?: string;
   }>();
   const router = useRouter();
   const insets = useSafeAreaInsets();
@@ -1208,6 +1214,57 @@ export default function BotChatScreen() {
     return subscribeIncomingShare(claim);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [botId]);
+
+  // Claim any pre-staged Workspace Library handoff destined for this BOT (Phase 2).
+  useEffect(() => {
+    if (!botId) return;
+    const claimLibrary = () => {
+      const handoff = consumeLibraryComposerHandoffForBot(botId);
+      if (!handoff) return;
+      if (handoff.sessionMode === 'new' && canCreateBotSession(effectiveAcl, botId)) {
+        void createBotConversation(botId)
+          .then((created) => {
+            if (created?.id) {
+              setSessionId(created.id);
+              void loadBotConversation(botId, created.id);
+            }
+          })
+          .catch(() => {});
+      }
+      if (handoff.note?.trim()) {
+        const noteText = handoff.note.trim();
+        setDraft((prev) => (prev.trim() ? `${prev.trim()}\n${noteText}` : noteText));
+      }
+      const att = handoff.attachment;
+      const isImg = att.kind === 'image' || att.mimeType.toLowerCase().startsWith('image/');
+      setAttachments((prev) => {
+        if (prev.some((existing) => existing.attachmentId === att.id)) return prev;
+        return [
+          ...prev,
+          {
+            localId: `lib-${handoff.id}`,
+            name: att.name,
+            status: 'ready',
+            percent: 100,
+            isImage: isImg,
+            attachmentId: att.id,
+          },
+        ];
+      });
+    };
+    claimLibrary();
+    return subscribeLibraryComposerHandoff(claimLibrary);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [botId]);
+
+  // Open workspace files sheet once when navigated from Library L2 provenance.
+  const openFilesHandledRef = useRef(false);
+  useEffect(() => {
+    if (openFilesParam === '1' && !openFilesHandledRef.current && canReadBotWorkspace(effectiveAcl, botId)) {
+      openFilesHandledRef.current = true;
+      setShowWorkspaceFiles(true);
+    }
+  }, [botId, effectiveAcl, openFilesParam]);
 
   function retryAttachment(localId: string) {
     const target = attachments.find((a) => a.localId === localId);

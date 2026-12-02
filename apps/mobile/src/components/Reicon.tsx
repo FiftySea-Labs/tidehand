@@ -28,7 +28,19 @@ export type ReiconName =
   | 'search'
   | 'moreHorizontal'
   | 'image'
-  | 'mapPin';
+  | 'mapPin'
+  | 'library'
+  | 'share'
+  | 'arrowUpRight'
+  | 'send'
+  | 'grid'
+  | 'list'
+  | 'table'
+  | 'presentation'
+  | 'film'
+  | 'filePdf'
+  | 'folder'
+  | 'download';
 
 interface ReiconProps {
   name: ReiconName;
@@ -330,6 +342,136 @@ export const Reicon = React.memo(function Reicon({
               strokeLinejoin="round"
             />
             <Circle cx={12} cy={10.5} r={2.25} stroke={color} strokeWidth={strokeWidth} />
+          </>
+        )}
+        {name === 'library' && (
+          <>
+            <Line x1={5.5} y1={5} x2={5.5} y2={19} stroke={color} strokeWidth={strokeWidth} strokeLinecap="round" />
+            <Line x1={9.5} y1={5} x2={9.5} y2={19} stroke={color} strokeWidth={strokeWidth} strokeLinecap="round" />
+            <Line x1={13.5} y1={6} x2={13.5} y2={19} stroke={color} strokeWidth={strokeWidth} strokeLinecap="round" />
+            <Path d="M16.8 6.4 19.6 18.6" stroke={color} strokeWidth={strokeWidth} strokeLinecap="round" />
+          </>
+        )}
+        {name === 'share' && (
+          <>
+            <Path
+              d="M12 14.5V4.5M8.2 8.2 12 4.4l3.8 3.8"
+              stroke={color}
+              strokeWidth={strokeWidth}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+            <Path
+              d="M5.5 12.5v5a2 2 0 0 0 2 2h9a2 2 0 0 0 2-2v-5"
+              stroke={color}
+              strokeWidth={strokeWidth}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </>
+        )}
+        {name === 'arrowUpRight' && (
+          <Path
+            d="M7 17 17 7M9.5 7H17v7.5"
+            stroke={color}
+            strokeWidth={strokeWidth}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        )}
+        {name === 'send' && (
+          <Path
+            d="M20 4.5 11 13.5M20 4.5l-5.6 15.2-3.4-6.2-6.2-3.4L20 4.5Z"
+            stroke={color}
+            strokeWidth={strokeWidth}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        )}
+        {name === 'grid' && (
+          <>
+            <Rect x={4.5} y={4.5} width={6} height={6} rx={1.5} stroke={color} strokeWidth={strokeWidth} />
+            <Rect x={13.5} y={4.5} width={6} height={6} rx={1.5} stroke={color} strokeWidth={strokeWidth} />
+            <Rect x={4.5} y={13.5} width={6} height={6} rx={1.5} stroke={color} strokeWidth={strokeWidth} />
+            <Rect x={13.5} y={13.5} width={6} height={6} rx={1.5} stroke={color} strokeWidth={strokeWidth} />
+          </>
+        )}
+        {name === 'list' && (
+          <>
+            <Line x1={8.5} y1={7} x2={19.5} y2={7} stroke={color} strokeWidth={strokeWidth} strokeLinecap="round" />
+            <Line x1={8.5} y1={12} x2={19.5} y2={12} stroke={color} strokeWidth={strokeWidth} strokeLinecap="round" />
+            <Line x1={8.5} y1={17} x2={19.5} y2={17} stroke={color} strokeWidth={strokeWidth} strokeLinecap="round" />
+            <Circle cx={5} cy={7} r={1} fill={color} />
+            <Circle cx={5} cy={12} r={1} fill={color} />
+            <Circle cx={5} cy={17} r={1} fill={color} />
+          </>
+        )}
+        {name === 'table' && (
+          <>
+            <Rect x={4} y={5} width={16} height={14} rx={2.5} stroke={color} strokeWidth={strokeWidth} />
+            <Line x1={4} y1={10} x2={20} y2={10} stroke={color} strokeWidth={strokeWidth} />
+            <Line x1={4} y1={14.5} x2={20} y2={14.5} stroke={color} strokeWidth={strokeWidth} />
+            <Line x1={10} y1={10} x2={10} y2={19} stroke={color} strokeWidth={strokeWidth} />
+          </>
+        )}
+        {name === 'presentation' && (
+          <>
+            <Rect x={4} y={4.5} width={16} height={11} rx={2.2} stroke={color} strokeWidth={strokeWidth} />
+            <Line x1={12} y1={15.5} x2={12} y2={19.5} stroke={color} strokeWidth={strokeWidth} strokeLinecap="round" />
+            <Line
+              x1={8.5}
+              y1={19.5}
+              x2={15.5}
+              y2={19.5}
+              stroke={color}
+              strokeWidth={strokeWidth}
+              strokeLinecap="round"
+            />
+          </>
+        )}
+        {name === 'film' && (
+          <>
+            <Rect x={4} y={5} width={16} height={14} rx={2.5} stroke={color} strokeWidth={strokeWidth} />
+            <Line x1={8} y1={5} x2={8} y2={19} stroke={color} strokeWidth={strokeWidth} />
+            <Line x1={16} y1={5} x2={16} y2={19} stroke={color} strokeWidth={strokeWidth} />
+            <Line x1={4} y1={12} x2={20} y2={12} stroke={color} strokeWidth={strokeWidth} />
+          </>
+        )}
+        {name === 'filePdf' && (
+          <>
+            <Path
+              d="M7 3.8h6.8L18 8v12.2a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 6 20.2V5.3A1.5 1.5 0 0 1 7.5 3.8Z"
+              stroke={color}
+              strokeWidth={strokeWidth}
+              strokeLinejoin="round"
+            />
+            <Path
+              d="M9.5 15.8v-4.6h1.8a1.4 1.4 0 0 1 0 2.8H9.5"
+              stroke={color}
+              strokeWidth={strokeWidth}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </>
+        )}
+        {name === 'folder' && (
+          <Path
+            d="M4 7.2A2.2 2.2 0 0 1 6.2 5h3.5l1.9 2.2h6.2A2.2 2.2 0 0 1 20 9.4v7.4A2.2 2.2 0 0 1 17.8 19H6.2A2.2 2.2 0 0 1 4 16.8V7.2Z"
+            stroke={color}
+            strokeWidth={strokeWidth}
+            strokeLinejoin="round"
+          />
+        )}
+        {name === 'download' && (
+          <>
+            <Path
+              d="M12 4.5v10M8.2 10.8 12 14.6l3.8-3.8"
+              stroke={color}
+              strokeWidth={strokeWidth}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+            <Path d="M5 17.5h14" stroke={color} strokeWidth={strokeWidth} strokeLinecap="round" />
           </>
         )}
       </Svg>

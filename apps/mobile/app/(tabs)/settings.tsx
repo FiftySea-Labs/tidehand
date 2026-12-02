@@ -32,6 +32,7 @@ import {
 import {
   canInspectCapabilitiesOnHost,
   canManageCapabilitiesOnHost,
+  canViewLibraryOnHost,
   canViewUsageOnHost,
   getAclRoleLabel,
   isOwnerAcl,
@@ -243,6 +244,7 @@ export default function SettingsTab() {
       }
     : null;
   const lockPresets: readonly AppLockTimeoutPreset[] = ['off', 'immediate', '1m', '5m'];
+  const allowViewLibrary = canViewLibraryOnHost(hostCapabilities);
   const allowViewUsage = canViewUsageOnHost(hostCapabilities);
   const allowInspectCaps = canInspectCapabilitiesOnHost(effectiveAcl, hostCapabilities);
   const allowManageCaps = canManageCapabilitiesOnHost(effectiveAcl, hostCapabilities);
@@ -375,6 +377,33 @@ export default function SettingsTab() {
               { backgroundColor: theme.colors.surface, borderColor: theme.colors.border, overflow: 'hidden' },
             ]}
           >
+            {allowViewLibrary ? (
+              <Pressable
+                onPress={() => {
+                  tapHaptic();
+                  router.push('/library');
+                }}
+                style={[
+                  styles.settingRow,
+                  { borderBottomColor: theme.colors.border, borderBottomWidth: StyleSheet.hairlineWidth },
+                ]}
+                testID="settings.libraryEntry"
+              >
+                <View style={styles.settingRowLeft}>
+                  <Reicon name="library" color={theme.colors.textSecondary} size={17} />
+                  <View style={{ flex: 1 }}>
+                    <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
+                      {tMobile(language, 'mobile.library.title')}
+                    </Text>
+                    <Text style={{ color: theme.colors.muted, fontSize: 12, marginTop: 2 }}>
+                      {tMobile(language, 'mobile.library.settingsSubtitle')}
+                    </Text>
+                  </View>
+                </View>
+                <Reicon name="chevronRight" color={theme.colors.muted} size={15} boxSize={18} />
+              </Pressable>
+            ) : null}
+
             {allowViewUsage ? (
               <Pressable
                 onPress={() => {

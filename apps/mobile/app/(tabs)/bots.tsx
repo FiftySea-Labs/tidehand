@@ -37,6 +37,7 @@ import { createModalTransitionController } from '../../src/features/ui/modalTran
 import {
   canCreateBotOnHost,
   canGlobalSearchOnHost,
+  canViewLibraryOnHost,
   getAclRoleLabel,
   getBotAclMode,
   getGroupAclMode,
@@ -394,6 +395,7 @@ export default function BotsTab() {
   const ownerAccess = isOwnerAcl(effectiveAcl);
   const allowCreateBot = canCreateBotOnHost(effectiveAcl, hostCapabilities);
   const allowGlobalSearch = canGlobalSearchOnHost(hostCapabilities);
+  const allowLibrary = canViewLibraryOnHost(hostCapabilities);
   const showPlusHeaderAction = ownerAccess || allowCreateBot;
   const createMenuTransitionRef = useRef(createModalTransitionController());
   useEffect(() => {
@@ -903,6 +905,27 @@ export default function BotsTab() {
               {otherHostPending ? <View style={[styles.dot, { backgroundColor: theme.colors.action }]} /> : null}
               <Reicon name="chevronDown" color={theme.colors.muted} size={13} boxSize={15} />
             </Pressable>
+
+            {allowLibrary ? (
+              <Pressable
+                onPress={() => {
+                  if (Platform.OS === 'ios') {
+                    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+                  }
+                  router.push('/library' as Href);
+                }}
+                hitSlop={6}
+                accessibilityRole="button"
+                accessibilityLabel={tMobile(language, 'mobile.library.title')}
+                testID="bots.headerLibraryButton"
+                style={[
+                  styles.iconActionPill,
+                  { backgroundColor: theme.colors.surface, borderColor: theme.colors.border },
+                ]}
+              >
+                <Reicon name="library" color={theme.colors.text} size={16} boxSize={20} />
+              </Pressable>
+            ) : null}
 
             {allowGlobalSearch ? (
               <Pressable
