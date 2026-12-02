@@ -1,6 +1,12 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { chmodSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import {
+  createServer,
+  request as httpRequest,
+  type IncomingMessage,
+  type Server,
+  type ServerResponse,
+} from 'node:http';
 import { join } from 'node:path';
 import { HostError, type Data, type Handlers, type Item, type Run, type Runs, type Store } from '../../shared/host';
 import { bool, id, optionalText, terminal, text, version } from '../domains/common';
@@ -621,6 +627,42 @@ export function createLocalAgentApi(store: Store, runs: Runs, profileRoot: strin
 
   const handlers: Handlers = {
     'localApi.status': () => statusView(),
+
+    'localApi.health': async () => {
+      if (!server || !port) {
+        return { ok: false, running: false };
+      }
+      const startedAt = Date.now();
+      const baseUrl = `http://127.0.0.1:${port}`;
+      const statusCode = await new Promise<number | undefined>((resolve) => {
+        const req = httpRequest(
+          {
+            hostname: '127.0.0.1',
+            port,
+            path: '/v1/health',
+            method: 'GET',
+            timeout: 2_000,
+          },
+          (res) => {
+            res.resume();
+            resolve(res.statusCode);
+          },
+        );
+        req.once('timeout', () => {
+          req.destroy();
+          resolve(undefined);
+        });
+        req.once('error', () => resolve(undefined));
+        req.end();
+      });
+      return {
+        ok: statusCode === 200,
+        running: true,
+        ...(statusCode !== undefined ? { statusCode } : {}),
+        latencyMs: Math.max(1, Date.now() - startedAt),
+        baseUrl,
+      };
+    },
 
     'localApi.setEnabled': async (input) => {
       const enabled = bool(input.enabled, 'enabled');
