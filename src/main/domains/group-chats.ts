@@ -29,6 +29,7 @@ import {
   type RemoteAclStore,
 } from '../remote/acl';
 import type { Attachments } from './attachments';
+import { consumeRunDeliverableAttachments } from './attach-file-tool';
 import type { Bot, Message as BotMessage, Session as BotSession } from './bots';
 import { BOT_CAPABILITY_PROMPT } from './capability-prompt';
 import { digest, heading, integer, optionalText, requestId, terminal, text, version } from './common';
@@ -673,18 +674,30 @@ export function createGroupChats(
     }
 
     const msgId = `run:${run.id}`;
-    const hasContent = Boolean(run.text?.trim() || (run.uiBlocks?.length ?? 0) > 0);
+    const stagedAttachments = consumeRunDeliverableAttachments(store, run.id);
+    const hasContent = Boolean(run.text?.trim() || (run.uiBlocks?.length ?? 0) > 0 || stagedAttachments.length > 0);
     if (hasContent && !store.get<GroupMessage>(GROUP_MESSAGES_TABLE, msgId)) {
-      const silent = Boolean(run.text && isNoReplyText(run.text) && !run.uiBlocks?.length);
+      const silent = Boolean(run.text && isNoReplyText(run.text) && !run.uiBlocks?.length && !stagedAttachments.length);
       const routingReason = (prepared?.metadata?.routingReason ??
         run.request.input?.routingReason ??
         'lead') as GroupRoutingReason;
+      if (stagedAttachments.length && attachments) {
+        for (const att of stagedAttachments) {
+          attachments.updateMetadata(att.id, {
+            groupChatId,
+            sessionId: groupSessionId,
+            messageId: msgId,
+            origin: att.origin ?? 'deliverable',
+          });
+        }
+      }
       writeGroupMessage(session, { kind: 'bot', botId: bot.id, displayName: bot.name }, silent ? '' : run.text, {
         id: msgId,
         roundId: groupRoundId,
         runId: run.id,
         routingMeta: { reason: routingReason },
         ...(run.uiBlocks?.length ? { uiBlocks: run.uiBlocks } : {}),
+        ...(stagedAttachments.length ? { attachments: stagedAttachments } : {}),
         ...(silent ? { hiddenNoReply: true } : {}),
       });
     }

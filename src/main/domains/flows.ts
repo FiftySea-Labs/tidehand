@@ -43,7 +43,7 @@ import {
 import { queryFlowHistory } from '../storage/indexed-queries';
 import { FLOW_CAPABILITY_PROMPT } from './capability-prompt';
 import { consumeRunDeliverableAttachments } from './attach-file-tool';
-import { allocateFlowRunOutputDir, cleanupFlowRunOutputDir } from './flow-run-sandbox';
+import { allocateFlowRunOutputDir, cleanupFlowRunOutputDir, collectFallbackFlowRunOutputs } from './flow-run-sandbox';
 import { digest, id, object, optionalText, read, requestId, selection, text, version } from './common';
 import { evaluatePreRunGuard, normalizePreRunGuard, recordGuardBaseline, type FlowPreRunGuard } from './flow-guard';
 import { BUILTIN_FLOW_TEMPLATES, extractStructuredJson } from './flow-templates';
@@ -1926,6 +1926,21 @@ export function createFlows(
 
     const stagedAttachments = consumeRunDeliverableAttachments(store, run.id);
     if (typeof prepared?.metadata?.runOutputDir === 'string') {
+      if (attachments && (run.status === 'succeeded' || run.status === 'partial')) {
+        const existingHashes = new Set(stagedAttachments.map((item) => item.sha256));
+        const fallbackFiles = collectFallbackFlowRunOutputs(prepared.metadata.runOutputDir, existingHashes);
+        for (const file of fallbackFiles) {
+          try {
+            const meta = attachments.stageBytes(run.request.executor, file.name, file.bytes, undefined, {
+              runId: run.id,
+              origin: 'deliverable',
+            });
+            stagedAttachments.push(meta);
+          } catch {
+            // Skip oversized or invalid fallback output files without failing run settlement.
+          }
+        }
+      }
       cleanupFlowRunOutputDir(dataRoot, run.id);
     }
 
