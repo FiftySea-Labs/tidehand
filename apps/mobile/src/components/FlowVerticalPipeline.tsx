@@ -1,15 +1,11 @@
 import React, { useMemo } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { parseFlowCheck, type FlowStepExecutionState, type FlowStepKindShared } from '@tidehand/remote-protocol';
 import {
-  detectLoopEdges,
-  parseFlowCheck,
-  resolveFlowGraph,
-  type FlowEdge,
-  type FlowGraphStep,
-  type FlowStepExecutionState,
-  type FlowStepKindShared,
-} from '@tidehand/remote-protocol';
-import type { MobileFlowStepSummary, MobileFlowSummary } from '../features/flows/flowStore';
+  buildVerticalPipelineItems,
+  type MobileFlowStepSummary,
+  type MobileFlowSummary,
+} from '../features/flows/flowStore';
 import { tMobile, type MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { Reicon, type ReiconName } from './Reicon';
@@ -72,25 +68,9 @@ function statusPillMeta(
   }
 }
 
-type PipelineNodeItem =
-  | {
-      type: 'step';
-      key: string;
-      step: MobileFlowStepSummary;
-      order: number;
-      depth: number;
-      loopTargets: string[];
-    }
-  | {
-      type: 'branchHeader';
-      key: string;
-      branch: 'yes' | 'no';
-      depth: number;
-    };
-
 /**
  * Portrait-first Vertical Step Pipeline for TideHand Mobile.
- * Renders linear, branching (Yes/No indented lanes), and looping DAG steps at native readable
+ * Renders linear, branching (Yes/No indented lanes), Diamond Joins, and looping DAG steps at native readable
  * typography with zero pan/scroll gesture conflicts.
  */
 export const FlowVerticalPipeline = React.memo(function FlowVerticalPipeline(props: {
@@ -104,89 +84,10 @@ export const FlowVerticalPipeline = React.memo(function FlowVerticalPipeline(pro
 }) {
   const { theme } = useMobileTheme();
 
-  const items = useMemo<PipelineNodeItem[]>(() => {
-    const rawSteps = props.flow.steps ?? [];
-    if (rawSteps.length === 0) return [];
-    const stepById = new Map(rawSteps.map((s) => [s.id, s]));
-    const indexById = new Map(rawSteps.map((s, idx) => [s.id, idx + 1]));
-    const graphSteps: FlowGraphStep[] = rawSteps.map((s) => ({
-      id: s.id,
-      title: s.title,
-      instruction: s.instruction,
-      required: s.required !== false,
-      kind: s.kind ?? 'instruction',
-      onTrueStepId: s.onTrueStepId,
-      onFalseStepId: s.onFalseStepId,
-      position: s.position,
-    }));
-    const resolved = resolveFlowGraph(graphSteps, props.flow.edges);
-    const loopIds = detectLoopEdges(resolved.steps, resolved.edges);
-
-    const forwardOut = new Map<string, FlowEdge[]>();
-    const loopOut = new Map<string, FlowEdge[]>();
-    const forwardInCount = new Map<string, number>();
-    for (const edge of resolved.edges) {
-      if (loopIds.has(edge.id)) {
-        const list = loopOut.get(edge.from) ?? [];
-        list.push(edge);
-        loopOut.set(edge.from, list);
-      } else {
-        const list = forwardOut.get(edge.from) ?? [];
-        list.push(edge);
-        forwardOut.set(edge.from, list);
-        forwardInCount.set(edge.to, (forwardInCount.get(edge.to) ?? 0) + 1);
-      }
-    }
-
-    const roots = rawSteps.filter((s) => (forwardInCount.get(s.id) ?? 0) === 0);
-    const ordered: PipelineNodeItem[] = [];
-    const visited = new Set<string>();
-
-    function visit(stepId: string, depth: number) {
-      if (visited.has(stepId)) return;
-      const step = stepById.get(stepId);
-      if (!step) return;
-      visited.add(stepId);
-
-      const loops = (loopOut.get(stepId) ?? []).map((e) => {
-        const target = stepById.get(e.to);
-        return target?.title?.trim() || e.to;
-      });
-      ordered.push({
-        type: 'step',
-        key: `step:${step.id}`,
-        step,
-        order: indexById.get(step.id) ?? ordered.length + 1,
-        depth,
-        loopTargets: loops,
-      });
-
-      const outgoing = forwardOut.get(stepId) ?? [];
-      const isBranching = step.kind === 'condition' || step.kind === 'approval';
-      if (isBranching) {
-        const yesEdges = outgoing.filter((e) => e.branch === 'yes');
-        const noEdges = outgoing.filter((e) => e.branch === 'no');
-        const otherEdges = outgoing.filter((e) => e.branch !== 'yes' && e.branch !== 'no');
-        if (yesEdges.length > 0) {
-          ordered.push({ type: 'branchHeader', key: `branch:${step.id}:yes`, branch: 'yes', depth: depth + 1 });
-          for (const e of yesEdges) visit(e.to, Math.min(depth + 1, 2));
-        }
-        if (noEdges.length > 0) {
-          ordered.push({ type: 'branchHeader', key: `branch:${step.id}:no`, branch: 'no', depth: depth + 1 });
-          for (const e of noEdges) visit(e.to, Math.min(depth + 1, 2));
-        }
-        for (const e of otherEdges) visit(e.to, depth);
-      } else {
-        for (const e of outgoing) visit(e.to, depth);
-      }
-    }
-
-    for (const root of roots) visit(root.id, 0);
-    for (const step of rawSteps) {
-      if (!visited.has(step.id)) visit(step.id, 0);
-    }
-    return ordered;
-  }, [props.flow.steps, props.flow.edges]);
+  const items = useMemo(
+    () => buildVerticalPipelineItems(props.flow.steps, props.flow.edges),
+    [props.flow.steps, props.flow.edges],
+  );
 
   return (
     <View style={styles.wrap}>
@@ -219,7 +120,7 @@ export const FlowVerticalPipeline = React.memo(function FlowVerticalPipeline(pro
           );
         }
 
-        const { step, order, depth, loopTargets } = item;
+        const { step, order, depth, loops } = item;
         const state = props.stepResults?.[step.id];
         const pill = statusPillMeta(state, props.language);
         const isDeterministic = step.kind === 'condition' && parseFlowCheck(step.conditionExpr) !== null;
@@ -306,11 +207,18 @@ export const FlowVerticalPipeline = React.memo(function FlowVerticalPipeline(pro
                   {preview || tMobile(props.language, 'mobile.flows.tapToConfigureStep')}
                 </Text>
 
-                {loopTargets.length > 0 ? (
-                  <Text style={{ color: theme.colors.warningFg, fontSize: 11.5, fontWeight: '500', marginTop: 2 }}>
-                    {`↺ ${tMobile(props.language, 'mobile.flows.loopBackTo', { target: loopTargets.join(', ') })}`}
-                    {step.maxIterations ? ` (≤${step.maxIterations}×)` : ''}
-                  </Text>
+                {loops.length > 0 ? (
+                  <View style={{ gap: 2, marginTop: 2 }}>
+                    {loops.map((loop) => (
+                      <Text
+                        key={`${step.id}:loop:${loop.targetStepId}`}
+                        style={{ color: theme.colors.warningFg, fontSize: 11.5, fontWeight: '500' }}
+                      >
+                        {`↺ ${tMobile(props.language, 'mobile.flows.loopBackTo', { target: loop.targetTitle })}`}
+                        {loop.maxIterations ? ` (≤${loop.maxIterations}×)` : ''}
+                      </Text>
+                    ))}
+                  </View>
                 ) : null}
               </View>
             </Pressable>

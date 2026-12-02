@@ -777,6 +777,32 @@ test('Host flows.saveLayout persists step coordinates and viewport without incre
         }),
       (err: unknown) => err instanceof HostError && err.code === 'INVALID_FIELD',
     );
+    assert.throws(
+      () =>
+        h.domains.handlers['flows.saveLayout']({
+          flowId: flow.id,
+          layout: { viewport: { x: 0, y: 0, scale: 0.05 } },
+        }),
+      (err: unknown) => err instanceof HostError && err.code === 'INVALID_FIELD',
+    );
+    assert.throws(
+      () =>
+        h.domains.handlers['flows.saveLayout']({
+          flowId: flow.id,
+          layout: { viewport: { x: 0, y: 0, scale: 5 } },
+        }),
+      (err: unknown) => err instanceof HostError && err.code === 'INVALID_FIELD',
+    );
+    const tooManyPositions: Record<string, { x: number; y: number }> = {};
+    for (let i = 0; i < 201; i++) tooManyPositions[`s_${i}`] = { x: i, y: 0 };
+    assert.throws(
+      () =>
+        h.domains.handlers['flows.saveLayout']({
+          flowId: flow.id,
+          positions: tooManyPositions,
+        }),
+      (err: unknown) => err instanceof HostError && err.code === 'INVALID_FIELD',
+    );
   } finally {
     await h.cleanup();
   }

@@ -1,14 +1,17 @@
 import type { EntityAvatarConfig } from '@tidehand/avatar-kit';
 import {
   buildInitialFlowInputValues,
+  detectLoopEdges,
   formatRemoteScheduleHuman,
   normalizeFlowInputFields,
   normalizeFlowInputPresets,
   prepareFlowInputPayload,
+  resolveFlowGraph,
   type FlowEdge,
   type FlowExecutionMode,
   type FlowGraphLayout,
   type FlowGraphOp,
+  type FlowInputFieldType,
   type FlowInputPresetItem,
   type FlowInputValidationError,
   type FlowPoint,
@@ -265,7 +268,7 @@ export function createFlowController(
     async listOverview(): Promise<{ flows: MobileFlowSummary[]; schedules: MobileScheduleSummary[] }> {
       await client.subscribe(['flows:overview']);
       const [rawFlows, rawSchedules] = await Promise.all([
-        client.invoke<unknown>('flows.list', { includeArchived: false }),
+        client.invoke<unknown>('flows.list', { includeArchived: true }),
         client.invoke<unknown>('schedules.list', {}),
       ]);
       const flows = normalizeMobileFlowList(rawFlows);
@@ -429,4 +432,235 @@ export function createFlowController(
       return Array.isArray(res) ? (res as MobileScheduleOccurrence[]) : [];
     },
   };
+}
+
+export interface EditableFlowField {
+  name: string;
+  type: FlowInputFieldType;
+  required: boolean;
+  optionsText: string;
+  defaultValue?: unknown;
+  placeholder?: string;
+  multiple?: boolean;
+}
+
+const MULTIPLE_CAPABLE_FIELD_TYPES = new Set<FlowInputFieldType>(['file', 'image']);
+
+/**
+ * Hydrates Flow input fields into editor rows while faithfully retaining
+ * host-configured metadata (`defaultValue`, `placeholder`, `multiple`).
+ */
+export function hydrateEditableFlowFields(rawFields: readonly unknown[] | undefined): EditableFlowField[] {
+  return (rawFields ?? [])
+    .filter((raw): raw is Record<string, unknown> => Boolean(raw && typeof raw === 'object'))
+    .map((obj) => {
+      const name = String(obj.name ?? obj.key ?? '').trim();
+      const type = (typeof obj.type === 'string' ? obj.type : 'text') as FlowInputFieldType;
+      const opts = Array.isArray(obj.options) ? obj.options.map(String) : [];
+      return {
+        name,
+        type,
+        required: obj.required === true,
+        optionsText: opts.join(', '),
+        ...(obj.defaultValue !== undefined ? { defaultValue: obj.defaultValue } : {}),
+        ...(typeof obj.placeholder === 'string' && obj.placeholder.length > 0 ? { placeholder: obj.placeholder } : {}),
+        ...(obj.multiple === true ? { multiple: true } : {}),
+      };
+    })
+    .filter((f) => f.name.length > 0);
+}
+
+/**
+ * Updates an editable input field's type and clears incompatible `defaultValue` / `multiple`
+ * while preserving `placeholder`.
+ */
+export function changeEditableFlowFieldType(field: EditableFlowField, nextType: FlowInputFieldType): EditableFlowField {
+  if (field.type === nextType) return field;
+  const textCompatible =
+    (field.type === 'text' || field.type === 'textarea') && (nextType === 'text' || nextType === 'textarea');
+  return {
+    ...field,
+    type: nextType,
+    ...(textCompatible ? {} : { defaultValue: undefined }),
+    ...(MULTIPLE_CAPABLE_FIELD_TYPES.has(nextType) ? {} : { multiple: undefined }),
+  };
+}
+
+/**
+ * Serializes editor rows back into host `inputFields` DTOs without clobbering
+ * `defaultValue`, `placeholder`, or `multiple`.
+ */
+export function serializeEditableFlowFields(fields: readonly EditableFlowField[]): Array<Record<string, unknown>> {
+  return fields
+    .filter((f) => f.name.trim().length > 0)
+    .map((f) => {
+      const opts = f.optionsText
+        .split(/[,，]/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      return {
+        name: f.name.trim(),
+        type: f.type,
+        required: f.required,
+        ...(f.type === 'select' ? { options: opts.length ? opts : ['default'] } : {}),
+        ...(f.defaultValue !== undefined ? { defaultValue: f.defaultValue } : {}),
+        ...(typeof f.placeholder === 'string' && f.placeholder.length > 0 ? { placeholder: f.placeholder } : {}),
+        ...(f.multiple === true && MULTIPLE_CAPABLE_FIELD_TYPES.has(f.type) ? { multiple: true } : {}),
+      };
+    });
+}
+
+export interface VerticalPipelineLoopRef {
+  targetStepId: string;
+  targetTitle: string;
+  maxIterations?: number;
+}
+
+export type VerticalPipelineItem =
+  | {
+      type: 'step';
+      key: string;
+      step: MobileFlowStepSummary;
+      order: number;
+      depth: number;
+      loops: VerticalPipelineLoopRef[];
+    }
+  | {
+      type: 'branchHeader';
+      key: string;
+      branch: 'yes' | 'no';
+      depth: number;
+    };
+
+/**
+ * Orders a Visual Flow DAG into a portrait-friendly vertical pipeline:
+ * - Indents `Yes` / `No` branches beneath `condition` / `approval` nodes
+ * - Un-indents Diamond Join nodes (non-loop in-degree > 1) back to parent depth
+ * - Annotates loop back-edges with the loop target node's `maxIterations` cap
+ */
+export function buildVerticalPipelineItems(
+  rawSteps: readonly MobileFlowStepSummary[] | undefined,
+  rawEdges: readonly FlowEdge[] | undefined,
+): VerticalPipelineItem[] {
+  const stepsList = rawSteps ?? [];
+  if (stepsList.length === 0) return [];
+  const stepById = new Map(stepsList.map((s) => [s.id, s]));
+  const indexById = new Map(stepsList.map((s, idx) => [s.id, idx + 1]));
+  const graphSteps = stepsList.map((s) => ({
+    id: s.id,
+    title: s.title,
+    instruction: s.instruction,
+    required: s.required !== false,
+    kind: s.kind ?? 'instruction',
+    onTrueStepId: s.onTrueStepId,
+    onFalseStepId: s.onFalseStepId,
+    position: s.position,
+  }));
+  const resolved = resolveFlowGraph(graphSteps, rawEdges);
+  const loopIds = detectLoopEdges(resolved.steps, resolved.edges);
+
+  const forwardOut = new Map<string, FlowEdge[]>();
+  const loopOut = new Map<string, FlowEdge[]>();
+  const forwardInCount = new Map<string, number>();
+  for (const edge of resolved.edges) {
+    if (loopIds.has(edge.id)) {
+      const list = loopOut.get(edge.from) ?? [];
+      list.push(edge);
+      loopOut.set(edge.from, list);
+    } else {
+      const list = forwardOut.get(edge.from) ?? [];
+      list.push(edge);
+      forwardOut.set(edge.from, list);
+      forwardInCount.set(edge.to, (forwardInCount.get(edge.to) ?? 0) + 1);
+    }
+  }
+
+  const roots = stepsList.filter((s) => (forwardInCount.get(s.id) ?? 0) === 0);
+  const ordered: VerticalPipelineItem[] = [];
+  const visited = new Set<string>();
+
+  function visit(stepId: string, depth: number, deferredJoins: Set<string>) {
+    if (visited.has(stepId)) return;
+    const step = stepById.get(stepId);
+    if (!step) return;
+    visited.add(stepId);
+
+    const loops: VerticalPipelineLoopRef[] = (loopOut.get(stepId) ?? []).map((e) => {
+      const target = stepById.get(e.to);
+      return {
+        targetStepId: e.to,
+        targetTitle: target?.title?.trim() || e.to,
+        maxIterations: target?.maxIterations ?? step.maxIterations,
+      };
+    });
+
+    ordered.push({
+      type: 'step',
+      key: `step:${step.id}`,
+      step,
+      order: indexById.get(step.id) ?? ordered.length + 1,
+      depth,
+      loops,
+    });
+
+    const outgoing = forwardOut.get(stepId) ?? [];
+    const isBranching = step.kind === 'condition' || step.kind === 'approval';
+    if (isBranching) {
+      const branchDeferred = new Set<string>();
+      const yesEdges = outgoing.filter((e) => e.branch === 'yes');
+      const noEdges = outgoing.filter((e) => e.branch === 'no');
+      const otherEdges = outgoing.filter((e) => e.branch !== 'yes' && e.branch !== 'no');
+      const branchDepth = Math.min(depth + 1, 2);
+
+      const walkBranchEdge = (toId: string) => {
+        if ((forwardInCount.get(toId) ?? 0) > 1) {
+          branchDeferred.add(toId);
+          return;
+        }
+        visit(toId, branchDepth, branchDeferred);
+      };
+
+      if (yesEdges.length > 0) {
+        ordered.push({ type: 'branchHeader', key: `branch:${step.id}:yes`, branch: 'yes', depth: branchDepth });
+        for (const e of yesEdges) walkBranchEdge(e.to);
+      }
+      if (noEdges.length > 0) {
+        ordered.push({ type: 'branchHeader', key: `branch:${step.id}:no`, branch: 'no', depth: branchDepth });
+        for (const e of noEdges) walkBranchEdge(e.to);
+      }
+      for (const e of otherEdges) {
+        if (depth > 0 && (forwardInCount.get(e.to) ?? 0) > 1) {
+          deferredJoins.add(e.to);
+        } else {
+          visit(e.to, depth, deferredJoins);
+        }
+      }
+      for (const joinId of branchDeferred) {
+        if (visited.has(joinId)) continue;
+        if (depth > 0 && (forwardInCount.get(joinId) ?? 0) > 2) {
+          deferredJoins.add(joinId);
+        } else {
+          visit(joinId, depth, deferredJoins);
+        }
+      }
+    } else {
+      for (const e of outgoing) {
+        if (depth > 0 && (forwardInCount.get(e.to) ?? 0) > 1) {
+          deferredJoins.add(e.to);
+        } else {
+          visit(e.to, depth, deferredJoins);
+        }
+      }
+    }
+  }
+
+  const rootDeferred = new Set<string>();
+  for (const root of roots) visit(root.id, 0, rootDeferred);
+  for (const joinId of rootDeferred) {
+    if (!visited.has(joinId)) visit(joinId, 0, rootDeferred);
+  }
+  for (const step of stepsList) {
+    if (!visited.has(step.id)) visit(step.id, 0, rootDeferred);
+  }
+  return ordered;
 }

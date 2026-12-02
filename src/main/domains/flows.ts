@@ -1037,8 +1037,15 @@ export function createFlows(
         let nextSteps = flow.steps;
         if (input.positions !== undefined) {
           const rawPositions = object(input.positions, 'positions');
+          const entries = Object.entries(rawPositions);
+          if (entries.length > 200) {
+            throw new HostError('INVALID_FIELD', {
+              field: 'positions',
+              reason: 'Too many step positions (maximum 200).',
+            });
+          }
           const validatedPositions = new Map<string, { x: number; y: number }>();
-          for (const [stepId, rawPoint] of Object.entries(rawPositions)) {
+          for (const [stepId, rawPoint] of entries) {
             const point = object(rawPoint, `positions.${stepId}`);
             if (
               typeof point.x !== 'number' ||
@@ -1063,26 +1070,15 @@ export function createFlows(
 
         let nextLayout = flow.layout;
         if (input.layout !== undefined) {
-          const rawLayout = object(input.layout, 'layout');
-          if (rawLayout.viewport !== undefined) {
-            const vp = object(rawLayout.viewport, 'layout.viewport');
-            if (
-              typeof vp.x !== 'number' ||
-              !Number.isFinite(vp.x) ||
-              typeof vp.y !== 'number' ||
-              !Number.isFinite(vp.y) ||
-              typeof vp.scale !== 'number' ||
-              !Number.isFinite(vp.scale) ||
-              vp.scale <= 0
-            ) {
-              throw new HostError('INVALID_FIELD', {
-                field: 'layout.viewport',
-                reason: 'Viewport must have finite x, y, and positive scale.',
-              });
-            }
+          const parsedLayout = readLayout(input.layout);
+          if (parsedLayout?.viewport) {
             nextLayout = {
               ...flow.layout,
-              viewport: { x: Math.round(vp.x), y: Math.round(vp.y), scale: vp.scale },
+              viewport: {
+                x: Math.round(parsedLayout.viewport.x),
+                y: Math.round(parsedLayout.viewport.y),
+                scale: parsedLayout.viewport.scale,
+              },
             };
           }
         }

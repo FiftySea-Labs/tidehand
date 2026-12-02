@@ -111,9 +111,11 @@ export function FlowCanvas(props: {
   onCommitGraph: (next: { steps: FlowStep[]; edges: FlowEdge[]; layout?: { viewport: FlowViewport } }) => void;
   onCommitLayout: (next: { positions: Record<string, FlowPoint>; layout: { viewport: FlowViewport } }) => void;
   onRunFromStep: (stepId: string) => void;
+  onRegisterDeleteStep?: (fn: ((stepId: string) => void) | undefined) => void;
 }) {
   const { t, language } = usePreferences();
   let hostRef: HTMLDivElement | undefined;
+  let userMovedViewport = false;
 
   const initialResolved = resolveFlowGraph(
     props.flow.steps.map((s) => ({ ...s, kind: s.kind ?? 'instruction' })),
@@ -160,12 +162,32 @@ export function FlowCanvas(props: {
         setUndoStack([]);
         setRedoStack([]);
         setSelectedEdgeId(undefined);
+        userMovedViewport = Boolean(props.flow.layout?.viewport);
         if (props.flow.layout?.viewport) {
           setViewport(props.flow.layout.viewport);
         } else {
-          queueMicrotask(() => fitToView(resolved.steps));
+          requestAnimationFrame(() => fitToView(resolved.steps));
         }
       }
+    },
+  );
+
+  // Re-fit smoothly once the canvas container finishes initial width settlement (e.g. inspector open)
+  createEffect(
+    () => props.flow.id,
+    () => {
+      if (typeof ResizeObserver === 'undefined' || !hostRef) return;
+      let lastWidth = Math.round(hostRef.getBoundingClientRect().width);
+      const ro = new ResizeObserver((entries) => {
+        const w = Math.round(entries[0]?.contentRect.width ?? 0);
+        if (w <= 0 || w === lastWidth) return;
+        lastWidth = w;
+        if (!userMovedViewport && !props.flow.layout?.viewport) {
+          requestAnimationFrame(() => fitToView(steps()));
+        }
+      });
+      ro.observe(hostRef);
+      onCleanup(() => ro.disconnect());
     },
   );
 
@@ -275,8 +297,14 @@ export function FlowCanvas(props: {
     const incoming = new Set(targetEdges.filter((e) => !loops.has(e.id)).map((e) => e.to));
     const root = targetSteps.find((s) => !incoming.has(s.id)) ?? targetSteps[0]!;
     const rootPos = root.position ?? { x: 64, y: 64 };
-    // Include left entry Inputs pill bounds so Fit never clips the entry indicator
-    return [{ x: rootPos.x - 168, y: rootPos.y }, ...positions];
+    // Include left entry Inputs pill bounds AND right-side external Yes/No port label width (~48px)
+    const extraRightBounds: FlowPoint[] = [];
+    for (const s of targetSteps) {
+      if (hasDualBranchPorts(s.kind) && s.position) {
+        extraRightBounds.push({ x: s.position.x + 48, y: s.position.y });
+      }
+    }
+    return [{ x: rootPos.x - 168, y: rootPos.y }, ...positions, ...extraRightBounds];
   }
 
   function fitToView(targetSteps = steps()) {
@@ -363,15 +391,29 @@ export function FlowCanvas(props: {
     );
   }
 
-  function deleteSelectedNode() {
-    const sid = props.selectedStepId;
+  function deleteStepById(sid: string) {
     if (!sid || props.readOnly || steps().length <= 1) return;
-    props.onSelectStep(undefined);
+    if (props.selectedStepId === sid) props.onSelectStep(undefined);
     commit(
       steps().filter((s) => s.id !== sid),
       edges().filter((e) => e.from !== sid && e.to !== sid),
     );
   }
+
+  function deleteSelectedNode() {
+    const sid = props.selectedStepId;
+    if (!sid) return;
+    deleteStepById(sid);
+  }
+
+  // Register undoable step deletion with FlowPage so the inspector header trash icon supports Undo
+  createEffect(
+    () => props.onRegisterDeleteStep,
+    (register) => {
+      register?.(deleteStepById);
+      onCleanup(() => register?.(undefined));
+    },
+  );
 
   function connectNodes(fromId: string, toId: string, branch?: FlowBranch) {
     if (props.readOnly || fromId === toId) return;
@@ -420,6 +462,7 @@ export function FlowCanvas(props: {
   function onWheel(e: WheelEvent) {
     if (!hostRef) return;
     e.preventDefault();
+    userMovedViewport = true;
     const vp = viewport();
     if (e.ctrlKey || e.metaKey) {
       const rect = hostRef.getBoundingClientRect();
@@ -465,6 +508,7 @@ export function FlowCanvas(props: {
     const flushPan = () => {
       panRaf = undefined;
       if (pendingPanX === lastAppliedX && pendingPanY === lastAppliedY) return;
+      userMovedViewport = true;
       lastAppliedX = pendingPanX;
       lastAppliedY = pendingPanY;
       setViewport({ ...orig, x: pendingPanX, y: pendingPanY });
@@ -734,13 +778,13 @@ export function FlowCanvas(props: {
           </Show>
         </svg>
 
-        {/* Entry Inputs Indicator Pill */}
+        {/* Entry Inputs Indicator Pill — anchored flush to the left of the entry arrow */}
         <Show when={entryPillAnchor()}>
           {(anchor) => (
             <button
               type="button"
               class="flow-entry-pill"
-              style={{ transform: `translate3d(${anchor().x}px, ${anchor().y}px, 0)` }}
+              style={{ transform: `translate3d(${anchor().fromPoint.x}px, ${anchor().y}px, 0) translateX(-100%)` }}
               onClick={(ev) => {
                 ev.stopPropagation();
                 props.onEditBasics?.();

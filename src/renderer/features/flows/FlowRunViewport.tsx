@@ -1,4 +1,4 @@
-import { createMemo, createSignal, For, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
 import type { AttachmentMeta, Data, Run, TurnChangeSetSummary } from '../../../shared/host';
 import { activeRunStatuses, createHostAction, createHostQuery, invoke, refreshHostViews } from '../../app/host';
 import { href } from '../../app/navigation';
@@ -61,10 +61,19 @@ export function FlowRunViewport(props: {
   const action = createHostAction();
   const [copied, setCopied] = createSignal(false);
   const [showInputs, setShowInputs] = createSignal(false);
-  const [traceExpanded, setTraceExpanded] = createSignal(false);
+  const [traceOverride, setTraceOverride] = createSignal<boolean | undefined>(undefined);
   const [previewArtifact, setPreviewArtifact] = createSignal<ArtifactPreviewTarget>();
   const [previewAttachment, setPreviewAttachment] = createSignal<AttachmentMeta>();
   const [inspectDiff, setInspectDiff] = createSignal<{ changeSet: TurnChangeSetSummary; initialFile?: string }>();
+
+  createEffect(
+    () => props.run.id,
+    () => {
+      setCopied(false);
+      setShowInputs(false);
+      setTraceOverride(undefined);
+    },
+  );
 
   const resultAttachments = (): AttachmentMeta[] => {
     const raw = props.run.result?.attachments;
@@ -237,43 +246,56 @@ export function FlowRunViewport(props: {
           <SwitchOfferBanner run={props.run} onSwitched={props.onSelectRun} />
         </Show>
 
-        {/* Collapsible unified Steps & Trace disclosure strip (expanded automatically while running) */}
+        {/* Collapsible unified Steps & Trace disclosure strip (expanded automatically while running, still collapsible by user) */}
         <Show when={props.run.result?.preRunSkipped !== true}>
-          <div class="flow-trace-block">
-            <button
-              type="button"
-              class="flow-trace-strip"
-              aria-expanded={isActive() || traceExpanded() ? 'true' : 'false'}
-              onClick={() => setTraceExpanded((v) => !v)}
-            >
-              <span class="flow-trace-strip-main">
-                <Icon name={isActive() ? 'sparkles' : props.run.status === 'failed' ? 'close' : 'check'} />
-                <span>
-                  {t('desktop.flows.executionTrace')} ·{' '}
-                  {t('desktop.flows.stepsProgress', {
-                    done: stepSummaryCounts().done,
-                    total: stepSummaryCounts().total,
-                  })}
-                </span>
-              </span>
-              <span class="muted">
-                {isActive() || traceExpanded() ? t('desktop.flows.hideTrace') : t('desktop.flows.showTrace')}
-              </span>
-            </button>
-            <Show when={isActive() || traceExpanded()}>
-              <div class="flow-trace-body">
-                <MessageSteps
-                  run={props.run}
-                  active={isActive()}
-                  declaredSteps={declaredSteps()}
-                  stepResults={stepResults()}
-                />
-                <Show when={!isActive()}>
-                  <TraceWaterfall run={props.run} />
+          {(() => {
+            const traceOpen = () => traceOverride() ?? isActive();
+            const isFailed = () =>
+              props.run.status === 'failed' || props.run.status === 'cancelled' || props.run.status === 'interrupted';
+            return (
+              <div class="flow-trace-block">
+                <button
+                  type="button"
+                  class="flow-trace-strip"
+                  aria-expanded={traceOpen() ? 'true' : 'false'}
+                  onClick={() => setTraceOverride(!traceOpen())}
+                >
+                  <span
+                    class={[
+                      'flow-trace-strip-main',
+                      {
+                        'is-live': isActive(),
+                        'is-failed': isFailed(),
+                      },
+                    ]}
+                  >
+                    <Icon name={isActive() ? 'sparkles' : isFailed() ? 'close' : 'check'} />
+                    <span>
+                      {t('desktop.flows.executionTrace')} ·{' '}
+                      {t('desktop.flows.stepsProgress', {
+                        done: stepSummaryCounts().done,
+                        total: stepSummaryCounts().total,
+                      })}
+                    </span>
+                  </span>
+                  <span class="muted">{traceOpen() ? t('desktop.flows.hideTrace') : t('desktop.flows.showTrace')}</span>
+                </button>
+                <Show when={traceOpen()}>
+                  <div class="flow-trace-body">
+                    <MessageSteps
+                      run={props.run}
+                      active={isActive()}
+                      declaredSteps={declaredSteps()}
+                      stepResults={stepResults()}
+                    />
+                    <Show when={!isActive()}>
+                      <TraceWaterfall run={props.run} />
+                    </Show>
+                  </div>
                 </Show>
               </div>
-            </Show>
-          </div>
+            );
+          })()}
         </Show>
 
         <Show

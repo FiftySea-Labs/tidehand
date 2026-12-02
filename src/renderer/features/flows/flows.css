@@ -289,6 +289,14 @@
   color: var(--status-success);
 }
 
+.flow-trace-strip-main.is-live .icon {
+  color: var(--accent);
+}
+
+.flow-trace-strip-main.is-failed .icon {
+  color: var(--status-danger);
+}
+
 .flow-trace-body {
   display: grid;
   gap: 10px;

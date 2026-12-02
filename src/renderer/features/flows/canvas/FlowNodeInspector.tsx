@@ -68,6 +68,7 @@ export function FlowNodeInspector(props: {
   }
 
   function queueTextPatch(patch: Partial<FlowStep>) {
+    if (props.readOnly) return;
     pendingPatch = { ...(pendingPatch ?? {}), ...patch };
     pendingStepId = props.step.id;
     setHasPending(true);
@@ -178,8 +179,10 @@ export function FlowNodeInspector(props: {
       <Field
         label={t('desktop.flows.title')}
         value={title()}
+        disabled={props.readOnly}
         placeholder={props.step.id}
         onInput={(val) => {
+          if (props.readOnly) return;
           setTitle(val);
           queueTextPatch({ title: val.trim() || undefined });
         }}
@@ -189,6 +192,7 @@ export function FlowNodeInspector(props: {
       <SelectField
         label={t('desktop.flows.nodeType')}
         value={kind()}
+        disabled={props.readOnly}
         items={kindOptions()}
         onChange={(nextKind) => {
           if (!props.readOnly) {
@@ -201,8 +205,10 @@ export function FlowNodeInspector(props: {
       <Field
         label={t('desktop.flows.instructionSupportsTemplate', { token: '{{field}}' })}
         multiline
+        disabled={props.readOnly}
         value={instruction()}
         onInput={(val) => {
+          if (props.readOnly) return;
           setInstruction(val);
           if (val.trim()) queueTextPatch({ instruction: val });
         }}
@@ -213,6 +219,7 @@ export function FlowNodeInspector(props: {
         <SelectField
           label={t('desktop.flows.targetBot')}
           value={props.step.targetBotId ?? ''}
+          disabled={props.readOnly}
           items={[{ value: '', label: t('desktop.flows.selectABot') }, ...botOptions()]}
           onChange={(val) => {
             if (!props.readOnly) {
@@ -227,6 +234,7 @@ export function FlowNodeInspector(props: {
         <SelectField
           label={t('desktop.flows.targetSubFlow')}
           value={props.step.targetFlowId ?? ''}
+          disabled={props.readOnly}
           items={[{ value: '', label: t('desktop.flows.selectAFlow') }, ...flowOptions()]}
           onChange={(val) => {
             if (!props.readOnly) {
@@ -241,8 +249,10 @@ export function FlowNodeInspector(props: {
         <Field
           label={t('desktop.flows.toolName')}
           value={toolName()}
+          disabled={props.readOnly}
           placeholder="web_search / docs_make_xlsx / mcp_..."
           onInput={(val) => {
+            if (props.readOnly) return;
             setToolName(val);
             queueTextPatch({ toolName: val.trim() || undefined });
           }}
@@ -258,8 +268,10 @@ export function FlowNodeInspector(props: {
               : t('desktop.flows.conditionRuleEGScore')
           }
           value={conditionExpr()}
+          disabled={props.readOnly}
           placeholder="score >= 80 and severity is not low"
           onInput={(val) => {
+            if (props.readOnly) return;
             setConditionExpr(val);
             queueTextPatch({ conditionExpr: val.trim() || undefined });
           }}
@@ -271,9 +283,11 @@ export function FlowNodeInspector(props: {
         <Field
           label={t('desktop.flows.approvalPrompt')}
           multiline
+          disabled={props.readOnly}
           value={approvalPrompt()}
           placeholder={t('desktop.flows.approvePublishingPlaceholder', { token: '{{title}}' })}
           onInput={(val) => {
+            if (props.readOnly) return;
             setApprovalPrompt(val);
             queueTextPatch({ approvalPrompt: val.trim() || undefined });
           }}
@@ -341,9 +355,11 @@ export function FlowNodeInspector(props: {
                 <Field
                   label={t('desktop.flows.typedOutputFieldsOptional')}
                   multiline
+                  disabled={props.readOnly}
                   value={answerSpec()}
                   placeholder={'score: integer\nseverity: low | medium | high\nnotes?: text'}
                   onInput={(val) => {
+                    if (props.readOnly) return;
                     setAnswerSpec(val);
                     const parsed = parseFlowAnswerSpec(val);
                     if (parsed.problems.length === 0) {
@@ -362,6 +378,7 @@ export function FlowNodeInspector(props: {
               <SelectField
                 label={t('desktop.flows.maxLoopIterations')}
                 value={String(props.step.maxIterations ?? FLOW_DEFAULT_LOOP_ITERATIONS)}
+                disabled={props.readOnly}
                 items={Array.from({ length: FLOW_MAX_LOOP_ITERATIONS }, (_, idx) => ({
                   value: String(idx + 1),
                   label: `${idx + 1}`,

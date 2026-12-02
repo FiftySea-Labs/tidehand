@@ -402,6 +402,11 @@ interface RemoteAppContextValue {
   respondSwitchOffer: (params: { runId: string; accept: boolean; candidateIndex?: number }) => Promise<void>;
   getFlowDetail: (flowId: string) => Promise<{ flow: MobileFlowSummary; history: MobileFlowRunRecord[] } | null>;
   getFlowVersion: (flowId: string, version: number) => Promise<MobileFlowSummary | null>;
+  attachFlowRun: (
+    runId: string,
+    flowId: string,
+    snapshot?: { status?: string; text?: string; stepResults?: Record<string, unknown> },
+  ) => Promise<void>;
   startFlow: (
     flowId: string,
     input?: Record<string, unknown>,
@@ -2712,6 +2717,32 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     return flowCtrlRef.current.getFlowVersion(flowId, version);
   }, []);
 
+  const attachFlowRun = useCallback(
+    async (
+      runId: string,
+      flowId: string,
+      snapshot?: { status?: string; text?: string; stepResults?: Record<string, unknown> },
+    ): Promise<void> => {
+      const rpc = getActiveRpc();
+      if (!rpc || !runId) return;
+      registerRunTarget(runId, { kind: 'flow', flowId });
+      setActiveRuns((prev) => ({
+        ...prev,
+        [runId]: prev[runId] ?? {
+          runId,
+          status: snapshot?.status ?? 'running',
+          text: snapshot?.text ?? '',
+          reasoningText: '',
+          steps: [],
+          ...(snapshot?.stepResults ? { stepResults: snapshot.stepResults as never } : {}),
+          lastSeq: 0,
+        },
+      }));
+      await rpc.subscribe([`run:${runId}`]).catch(() => {});
+    },
+    [getActiveRpc, registerRunTarget],
+  );
+
   const startFlow = useCallback(
     async (
       flowId: string,
@@ -4326,6 +4357,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
       respondSwitchOffer,
       getFlowDetail,
       getFlowVersion,
+      attachFlowRun,
       startFlow,
       rerunFlow,
       setFlowPaused,
@@ -4457,6 +4489,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
       respondSwitchOffer,
       getFlowDetail,
       getFlowVersion,
+      attachFlowRun,
       startFlow,
       rerunFlow,
       setFlowPaused,

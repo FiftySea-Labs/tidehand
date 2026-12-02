@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   FlatList,
   Modal,
@@ -232,12 +232,16 @@ export default function FlowDetailScreen() {
     void loadDetail();
   }, [loadDetail]);
 
-  // Deep link to a specific run navigates cleanly to dedicated Run Detail screen
+  // Deep link to a specific run navigates cleanly once to dedicated Run Detail screen
+  const consumedLinkedRunRef = useRef<string | null>(null);
   useEffect(() => {
-    if (linkedRunId && flowId) {
+    if (linkedRunId && flowId && consumedLinkedRunRef.current !== linkedRunId) {
+      consumedLinkedRunRef.current = linkedRunId;
       router.push(`/flows/${encodeURIComponent(flowId)}/runs/${encodeURIComponent(linkedRunId)}`);
     }
   }, [linkedRunId, flowId, router]);
+
+  const activeFlows = useMemo(() => flows.filter((f) => !f.archived), [flows]);
 
   useEffect(() => {
     if (liveRun && !isLiveActive) {
@@ -1074,7 +1078,7 @@ export default function FlowDetailScreen() {
           step={selectedStep}
           stepState={latestStepResults?.[selectedStep.id]}
           bots={bots}
-          flows={flows}
+          flows={activeFlows}
           canRun={canExecuteFlow}
           canEdit={allowManageFlow}
           onRunFromStep={(stepId) => void launchRun({ fromStepId: stepId })}
@@ -1105,7 +1109,7 @@ export default function FlowDetailScreen() {
           language={language}
           rule={editingSchedule}
           bots={bots}
-          flows={flows}
+          flows={activeFlows}
           defaultTarget={flowId ? { mode: 'flow', targetId: flowId } : undefined}
           onPreview={previewSchedule}
           onSave={saveSchedule}

@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  Alert,
   FlatList,
   Modal,
   Platform,
@@ -275,6 +276,7 @@ export default function FlowsTab() {
   } = useRemoteActions();
 
   const [segment, setSegment] = useState<'flows' | 'schedules'>('flows');
+  const [flowFilter, setFlowFilter] = useState<'active' | 'archived'>('active');
   const [segWidth, setSegWidth] = useState(0);
   const [runningId, setRunningId] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
@@ -338,6 +340,9 @@ export default function FlowsTab() {
   }, [refreshWorkspace]);
 
   const safeFlows = useMemo(() => (Array.isArray(flows) ? flows : []), [flows]);
+  const activeFlows = useMemo(() => safeFlows.filter((f) => !f.archived), [safeFlows]);
+  const archivedFlows = useMemo(() => safeFlows.filter((f) => f.archived === true), [safeFlows]);
+  const visibleFlows = flowFilter === 'archived' && archivedFlows.length > 0 ? archivedFlows : activeFlows;
   const safeSchedules = useMemo(() => (Array.isArray(schedules) ? schedules : []), [schedules]);
 
   const scheduleCountByFlow = useMemo(() => {
@@ -352,7 +357,7 @@ export default function FlowsTab() {
 
   const listRows = useMemo<FlowsTabRow[]>(() => {
     if (segment === 'flows') {
-      return safeFlows.map((flow, idx) => {
+      return visibleFlows.map((flow, idx) => {
         const stepsCount = flow.steps?.length ?? 0;
         const schedCount = scheduleCountByFlow.get(flow.id) ?? 0;
         const parts = [
@@ -365,10 +370,10 @@ export default function FlowsTab() {
           key: `flow:${flow.id}`,
           flow,
           needsInput: Boolean((flow.inputFields?.length ?? 0) > 0 || (flow.inputPresets?.length ?? 0) > 0),
-          runnable: canRunFlow(effectiveAcl, flow.id),
+          runnable: !flow.archived && canRunFlow(effectiveAcl, flow.id),
           metaSummary: parts.join(' · '),
           isFirst: idx === 0,
-          isLast: idx === safeFlows.length - 1,
+          isLast: idx === visibleFlows.length - 1,
         };
       });
     }
@@ -386,7 +391,7 @@ export default function FlowsTab() {
         isLast: idx === safeSchedules.length - 1,
       };
     });
-  }, [effectiveAcl, language, safeFlows, safeSchedules, scheduleCountByFlow, segment]);
+  }, [effectiveAcl, language, visibleFlows, safeSchedules, scheduleCountByFlow, segment]);
 
   const handleOpenFlow = useCallback(
     (flowId: string) => {
@@ -542,6 +547,43 @@ export default function FlowsTab() {
           </View>
         </View>
 
+        {segment === 'flows' && archivedFlows.length > 0 ? (
+          <View style={{ flexDirection: 'row', gap: 8 }}>
+            {(
+              [
+                ['active', tMobile(language, 'mobile.flows.filterActive'), activeFlows.length],
+                ['archived', tMobile(language, 'mobile.flows.filterArchived'), archivedFlows.length],
+              ] as const
+            ).map(([key, label, count]) => {
+              const active = flowFilter === key;
+              return (
+                <Pressable
+                  key={key}
+                  onPress={() => setFlowFilter(key)}
+                  style={{
+                    paddingHorizontal: 12,
+                    paddingVertical: 5,
+                    borderRadius: 999,
+                    backgroundColor: active ? theme.colors.selected : theme.colors.quiet,
+                    borderWidth: StyleSheet.hairlineWidth,
+                    borderColor: active ? theme.colors.accent : 'transparent',
+                  }}
+                >
+                  <Text
+                    style={{
+                      color: active ? theme.colors.accent : theme.colors.muted,
+                      fontSize: 12.5,
+                      fontWeight: active ? '600' : '500',
+                    }}
+                  >
+                    {`${label} (${count})`}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+        ) : null}
+
         {errorBanner ? (
           <View style={[styles.toast, { backgroundColor: theme.colors.dangerBg, borderRadius: 16, padding: 14 }]}>
             <Text style={{ color: theme.colors.dangerFg, fontSize: 13, fontWeight: '500', flex: 1 }}>
@@ -551,7 +593,18 @@ export default function FlowsTab() {
         ) : null}
       </View>
     ),
-    [errorBanner, halfWidth, handleSegLayout, language, segment, theme, thumbStyle],
+    [
+      activeFlows.length,
+      archivedFlows.length,
+      errorBanner,
+      flowFilter,
+      halfWidth,
+      handleSegLayout,
+      language,
+      segment,
+      theme,
+      thumbStyle,
+    ],
   );
 
   const listEmpty = useMemo(
@@ -677,7 +730,7 @@ export default function FlowsTab() {
                     {actionSchedule.name}
                   </Text>
                   <Text style={{ color: theme.colors.muted, fontSize: 12 }} numberOfLines={1}>
-                    {formatRemoteScheduleHuman(actionSchedule, language)}
+                    {`${tMobile(language, 'mobile.flows.scheduleActions')} · ${formatRemoteScheduleHuman(actionSchedule, language)}`}
                   </Text>
                 </View>
                 <Pressable onPress={() => setActionSchedule(null)} hitSlop={8}>
@@ -737,6 +790,36 @@ export default function FlowsTab() {
                 </Text>
                 <Reicon name="chevronRight" color={theme.colors.muted} size={15} boxSize={18} />
               </Pressable>
+
+              {allowEditSchedules ? (
+                <Pressable
+                  onPress={() => {
+                    const rule = actionSchedule;
+                    setActionSchedule(null);
+                    Alert.alert(tMobile(language, 'common.action.delete'), rule.name, [
+                      { text: tMobile(language, 'common.action.cancel'), style: 'cancel' },
+                      {
+                        text: tMobile(language, 'common.action.delete'),
+                        style: 'destructive',
+                        onPress: () => {
+                          void deleteSchedule(rule.id, rule.version).catch((err) =>
+                            setErrorBanner(formatRemoteErrorMessage(err, language)),
+                          );
+                        },
+                      },
+                    ]);
+                  }}
+                  style={[
+                    styles.sheetRow,
+                    { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border },
+                  ]}
+                >
+                  <Text style={{ color: theme.colors.dangerFg, fontSize: 15, fontWeight: '500' }}>
+                    {tMobile(language, 'common.action.delete')}
+                  </Text>
+                  <Reicon name="x" color={theme.colors.dangerFg} size={15} boxSize={18} />
+                </Pressable>
+              ) : null}
             </Pressable>
           </Pressable>
         </Modal>
@@ -748,9 +831,8 @@ export default function FlowsTab() {
         flow={runSheetFlow}
         onUploadAttachment={uploadAttachment}
         onStartFlow={startFlow}
-        onStarted={(runId) => {
-          const fid = runSheetFlow?.id;
-          if (fid) router.push(`/flows/${encodeURIComponent(fid)}/runs/${encodeURIComponent(runId)}`);
+        onStarted={(runId, fid) => {
+          router.push(`/flows/${encodeURIComponent(fid)}/runs/${encodeURIComponent(runId)}`);
         }}
         onClose={() => setRunSheetFlow(null)}
       />
@@ -782,7 +864,7 @@ export default function FlowsTab() {
           language={language}
           rule={editingSchedule}
           bots={bots}
-          flows={safeFlows}
+          flows={activeFlows}
           onPreview={previewSchedule}
           onSave={saveSchedule}
           onDelete={deleteSchedule}

@@ -168,6 +168,7 @@ export function Field(props: {
   multiline?: boolean;
   type?: 'text' | 'time' | 'url' | 'date' | 'search' | 'password' | 'number' | 'datetime-local';
   required?: boolean;
+  disabled?: boolean;
   placeholder?: string;
   rows?: number;
   onInput?: (value: string) => void;
@@ -184,6 +185,7 @@ export function Field(props: {
             step={props.type === 'number' ? 'any' : undefined}
             value={props.value ?? ''}
             required={props.required}
+            disabled={props.disabled}
             placeholder={props.placeholder}
             onInput={(event) => props.onInput?.(event.currentTarget.value)}
             onBlur={() => props.onBlur?.()}
@@ -194,6 +196,7 @@ export function Field(props: {
           rows={props.rows ?? 3}
           value={props.value ?? ''}
           required={props.required}
+          disabled={props.disabled}
           placeholder={props.placeholder}
           onInput={(event) => props.onInput?.(event.currentTarget.value)}
           onBlur={() => props.onBlur?.()}

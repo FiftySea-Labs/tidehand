@@ -4,7 +4,15 @@ import { Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from
 import type { FlowInputFieldType } from '@tidehand/remote-protocol';
 import { useRemoteApp } from '../context/RemoteAppContext';
 import type { MobileFlowTemplate } from '../features/bots/controlAndInsightsStore';
-import type { MobileFlowOutputMode, MobileFlowStepSummary, MobileFlowSummary } from '../features/flows/flowStore';
+import {
+  changeEditableFlowFieldType,
+  hydrateEditableFlowFields,
+  serializeEditableFlowFields,
+  type EditableFlowField,
+  type MobileFlowOutputMode,
+  type MobileFlowStepSummary,
+  type MobileFlowSummary,
+} from '../features/flows/flowStore';
 import { formatRemoteErrorMessage } from '../features/security/aclPermissions';
 import { tMobile, type MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
@@ -12,13 +20,6 @@ import { AvatarPickerSheet } from './AvatarPickerSheet';
 import { MobileFlowAvatar } from './EntityAvatar';
 import { KeyboardAwareBottomSheet } from './KeyboardAwareBottomSheet';
 import { Reicon } from './Reicon';
-
-interface EditableField {
-  name: string;
-  type: FlowInputFieldType;
-  required: boolean;
-  optionsText: string;
-}
 
 const FIELD_TYPE_CHOICES: readonly FlowInputFieldType[] = [
   'text',
@@ -63,7 +64,7 @@ export function FlowEditorModal(props: {
   const [allowWebSearch, setAllowWebSearch] = useState(false);
   const [silentWhenNoUpdate, setSilentWhenNoUpdate] = useState(false);
   const [seededSteps, setSeededSteps] = useState<MobileFlowStepSummary[] | null>(null);
-  const [fields, setFields] = useState<EditableField[]>([]);
+  const [fields, setFields] = useState<EditableFlowField[]>([]);
   const [confirmArchive, setConfirmArchive] = useState(false);
   const [busy, setBusy] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
@@ -84,14 +85,7 @@ export function FlowEditorModal(props: {
       setAllowWebSearch(props.flow.allowWebSearch === true);
       setSilentWhenNoUpdate(props.flow.silentWhenNoUpdate === true);
       setSeededSteps(props.flow.steps ?? null);
-      setFields(
-        (props.flow.inputFields ?? []).map((f) => ({
-          name: f.name,
-          type: f.type,
-          required: f.required,
-          optionsText: (f.options ?? []).join(', '),
-        })),
-      );
+      setFields(hydrateEditableFlowFields(props.flow.inputFields));
     } else {
       setName('');
       setGoal('');
@@ -126,20 +120,7 @@ export function FlowEditorModal(props: {
           }))
         : null,
     );
-    setFields(
-      (tpl.inputFields ?? [])
-        .map((raw) => {
-          const obj = raw as Record<string, unknown>;
-          const opts = Array.isArray(obj.options) ? obj.options.map(String) : [];
-          return {
-            name: String(obj.name ?? obj.key ?? ''),
-            type: (typeof obj.type === 'string' ? obj.type : 'text') as FlowInputFieldType,
-            required: obj.required === true,
-            optionsText: opts.join(', '),
-          };
-        })
-        .filter((f) => f.name),
-    );
+    setFields(hydrateEditableFlowFields(tpl.inputFields));
   }
 
   const canSubmit = name.trim().length > 0 && goal.trim().length > 0 && !busy;
@@ -149,20 +130,7 @@ export function FlowEditorModal(props: {
     setBusy(true);
     setErrorText(null);
     try {
-      const serializedFields = fields
-        .filter((f) => f.name.trim().length > 0)
-        .map((f) => {
-          const opts = f.optionsText
-            .split(/[,，]/)
-            .map((s) => s.trim())
-            .filter(Boolean);
-          return {
-            name: f.name.trim(),
-            type: f.type,
-            required: f.required,
-            ...(f.type === 'select' ? { options: opts.length ? opts : ['default'] } : {}),
-          };
-        });
+      const serializedFields = serializeEditableFlowFields(fields);
 
       const preservedSteps: MobileFlowStepSummary[] =
         isEdit && props.flow?.steps?.length
@@ -378,7 +346,9 @@ export function FlowEditorModal(props: {
                     <Pressable
                       key={t}
                       onPress={() =>
-                        setFields((prev) => prev.map((item, i) => (i === idx ? { ...item, type: t } : item)))
+                        setFields((prev) =>
+                          prev.map((item, i) => (i === idx ? changeEditableFlowFieldType(item, t) : item)),
+                        )
                       }
                       style={[
                         styles.miniChip,

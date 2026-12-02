@@ -231,6 +231,7 @@ export const FlowDagCanvas = React.memo(function FlowDagCanvas(props: {
 
   const panStartRef = useRef({ x: 0, y: 0 });
   const pinchStartRef = useRef<{ dist: number; scale: number; x: number; y: number } | null>(null);
+  const wasPinchingRef = useRef(false);
   const panResponder = useMemo(
     () =>
       PanResponder.create({
@@ -239,10 +240,12 @@ export const FlowDagCanvas = React.memo(function FlowDagCanvas(props: {
         onPanResponderGrant: (evt) => {
           panStartRef.current = { x: cameraRef.current.x, y: cameraRef.current.y };
           pinchStartRef.current = null;
+          wasPinchingRef.current = false;
           if (evt.nativeEvent.touches.length >= 2) {
             const [t1, t2] = evt.nativeEvent.touches;
             if (t1 && t2) {
               const dist = Math.hypot(t2.pageX - t1.pageX, t2.pageY - t1.pageY);
+              wasPinchingRef.current = true;
               pinchStartRef.current = {
                 dist: Math.max(1, dist),
                 scale: cameraRef.current.scale,
@@ -259,6 +262,7 @@ export const FlowDagCanvas = React.memo(function FlowDagCanvas(props: {
             const [t1, t2] = touches;
             if (t1 && t2) {
               const dist = Math.hypot(t2.pageX - t1.pageX, t2.pageY - t1.pageY);
+              wasPinchingRef.current = true;
               if (!pinchStartRef.current) {
                 pinchStartRef.current = {
                   dist: Math.max(1, dist),
@@ -280,7 +284,16 @@ export const FlowDagCanvas = React.memo(function FlowDagCanvas(props: {
             }
             return;
           }
-          pinchStartRef.current = null;
+          // Re-anchor pan origin when lifting one finger after a pinch so the canvas never snaps back
+          if (wasPinchingRef.current || pinchStartRef.current) {
+            pinchStartRef.current = null;
+            wasPinchingRef.current = false;
+            panStartRef.current = {
+              x: cameraRef.current.x - gs.dx,
+              y: cameraRef.current.y - gs.dy,
+            };
+            return;
+          }
           setCamera((prev) => ({
             ...prev,
             x: Math.round(panStartRef.current.x + gs.dx),
@@ -289,10 +302,12 @@ export const FlowDagCanvas = React.memo(function FlowDagCanvas(props: {
         },
         onPanResponderRelease: () => {
           pinchStartRef.current = null;
+          wasPinchingRef.current = false;
           onInteractionChangeRef.current?.(false);
         },
         onPanResponderTerminate: () => {
           pinchStartRef.current = null;
+          wasPinchingRef.current = false;
           onInteractionChangeRef.current?.(false);
         },
       }),

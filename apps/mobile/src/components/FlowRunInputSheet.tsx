@@ -41,7 +41,7 @@ export function FlowRunInputSheet(props: {
     fields: readonly MobileFlowInputField[],
     options?: { fromStepId?: string; onlyStepId?: string },
   ) => Promise<string | undefined>;
-  onStarted: (runId: string) => void;
+  onStarted: (runId: string, flowId: string) => void;
   onClose: () => void;
 }) {
   const { theme } = useMobileTheme();
@@ -122,7 +122,7 @@ export function FlowRunInputSheet(props: {
       }
       const runId = await props.onStartFlow(flow.id, payload, inputFields, props.stepOptions);
       props.onClose();
-      if (runId) props.onStarted(runId);
+      if (runId) props.onStarted(runId, flow.id);
     } catch (err) {
       setSubmitError(formatRemoteErrorMessage(err, props.language));
     } finally {

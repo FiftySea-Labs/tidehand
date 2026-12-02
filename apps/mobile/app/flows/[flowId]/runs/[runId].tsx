@@ -14,7 +14,7 @@ import type { FlowStepExecutionState } from '@tidehand/remote-protocol';
 import * as FileSystem from 'expo-file-system';
 import * as Haptics from 'expo-haptics';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   ArtifactPreviewModal,
   type MobileArtifactPreviewPayload,
@@ -36,7 +36,7 @@ import type {
   MobileFlowSummary,
 } from '../../../../src/features/flows/flowStore';
 import { classifyArtifactPreviewKind, uint8ArrayToBase64 } from '../../../../src/features/media/binaryUtils';
-import { formatRemoteErrorMessage } from '../../../../src/features/security/aclPermissions';
+import { canRunFlow, formatRemoteErrorMessage } from '../../../../src/features/security/aclPermissions';
 import { tMobile, translateMobile, type MobileLanguage } from '../../../../src/i18n';
 import {
   useAttentionStore,
@@ -89,8 +89,10 @@ function redactInput(input: Record<string, unknown> | undefined): string {
 export default function FlowRunDetailScreen() {
   const { flowId, runId } = useLocalSearchParams<{ flowId: string; runId: string }>();
   const router = useRouter();
+  const insets = useSafeAreaInsets();
   const { theme } = useMobileTheme();
   const language = useHostSessionStore((s) => s.language);
+  const effectiveAcl = useHostSessionStore((s) => s.effectiveAcl);
   const bots = useRosterStore((s) => s.bots);
   const groupChats = useRosterStore((s) => s.groupChats);
   const flows = useFlowStore((s) => s.flows);
@@ -98,6 +100,9 @@ export default function FlowRunDetailScreen() {
   const attentions = useAttentionStore((s) => s.attentions);
   const {
     getFlowDetail,
+    getFlowVersion,
+    inspectRunDetail,
+    attachFlowRun,
     rerunFlow,
     cancelRun,
     handoffFlowToBot,
@@ -112,6 +117,7 @@ export default function FlowRunDetailScreen() {
 
   const cachedFlow = flows.find((f) => f.id === flowId) ?? null;
   const [flow, setFlow] = useState<MobileFlowSummary | null>(cachedFlow);
+  const [historicalFlowDef, setHistoricalFlowDef] = useState<MobileFlowSummary | null>(null);
   const [historyRun, setHistoryRun] = useState<MobileFlowRunRecord | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [artifacts, setArtifacts] = useState<MobileArtifactRecord[]>([]);
@@ -144,11 +150,61 @@ export default function FlowRunDetailScreen() {
     setRefreshing(true);
     try {
       const detail = await getFlowDetail(flowId);
+      const resolvedFlow = detail?.flow ?? cachedFlow;
       if (detail) {
         setFlow(detail.flow);
-        const found = detail.history.find((r) => r.id === runId) ?? null;
-        setHistoryRun(found);
       }
+      let found: MobileFlowRunRecord | null = detail?.history.find((r) => r.id === runId) ?? null;
+      // Fallback to runs.get when the run is older than the 20-item history window
+      if (!found) {
+        const inspected = await inspectRunDetail(runId).catch(() => null);
+        const exec = inspected?.request?.executor;
+        if (inspected && (!exec || (exec.kind === 'flow' && exec.id === flowId))) {
+          found = {
+            id: inspected.id,
+            status: inspected.status,
+            createdAt: inspected.createdAt ?? inspected.startedAt ?? Date.now(),
+            startedAt: inspected.startedAt,
+            endedAt: inspected.endedAt,
+            text: inspected.text,
+            error: inspected.error,
+            result: inspected.result,
+            request: inspected.request,
+            actualModel: inspected.actualModel,
+          };
+        }
+      }
+      setHistoryRun(found);
+
+      // Attach live streaming if the fetched run is active (e.g. started on Desktop or via Schedule)
+      const fetchedStatus = found?.status ?? '';
+      const fetchedIsActive =
+        fetchedStatus === 'running' ||
+        fetchedStatus === 'queued' ||
+        fetchedStatus === 'preparing' ||
+        fetchedStatus === 'waiting_approval' ||
+        fetchedStatus === 'waiting_input';
+      if (fetchedIsActive) {
+        await attachFlowRun(runId, flowId, {
+          status: fetchedStatus,
+          text: found?.text,
+          stepResults:
+            found?.result?.stepResults && typeof found.result.stepResults === 'object'
+              ? (found.result.stepResults as Record<string, unknown>)
+              : undefined,
+        });
+      }
+
+      // Load historical Flow definition snapshot if this run executed on an older version
+      const runDefVersion =
+        typeof found?.result?.definitionVersion === 'number' ? found.result.definitionVersion : undefined;
+      if (runDefVersion && resolvedFlow && runDefVersion !== resolvedFlow.version) {
+        const oldDef = await getFlowVersion(flowId, runDefVersion).catch(() => null);
+        setHistoricalFlowDef(oldDef);
+      } else {
+        setHistoricalFlowDef(null);
+      }
+
       const [arts, changes] = await Promise.all([
         listRunArtifacts(runId).catch(() => []),
         listTurnChanges({ flowId }).catch(() => []),
@@ -158,7 +214,17 @@ export default function FlowRunDetailScreen() {
     } finally {
       setRefreshing(false);
     }
-  }, [flowId, runId, getFlowDetail, listRunArtifacts, listTurnChanges]);
+  }, [
+    flowId,
+    runId,
+    cachedFlow,
+    getFlowDetail,
+    inspectRunDetail,
+    attachFlowRun,
+    getFlowVersion,
+    listRunArtifacts,
+    listTurnChanges,
+  ]);
 
   useEffect(() => {
     void loadRun();
@@ -192,7 +258,8 @@ export default function FlowRunDetailScreen() {
     [attentions, runId],
   );
 
-  const declaredSteps = flow?.steps ?? [];
+  const declaredSteps = (historicalFlowDef ?? flow)?.steps ?? [];
+  const canExecuteFlow = Boolean(flowId && canRunFlow(effectiveAcl, flowId) && !flow?.archived);
   const doneStepsCount = useMemo(() => {
     let count = 0;
     for (const st of Object.values(stepResults)) {
@@ -215,6 +282,8 @@ export default function FlowRunDetailScreen() {
 
   const activeBots = useMemo(() => bots.filter((b) => !b.archived), [bots]);
   const activeGroups = useMemo(() => groupChats.filter((g) => !g.archived), [groupChats]);
+  const effectiveHandoffKind: 'bot' | 'group' =
+    activeBots.length === 0 && activeGroups.length > 0 ? 'group' : handoffTargetKind;
 
   async function handlePreviewArtifact(artifact: MobileArtifactRecord) {
     if (!runId) return;
@@ -272,15 +341,15 @@ export default function FlowRunDetailScreen() {
     return res;
   }
 
-  async function handleRerun() {
-    if (!flowId || !runId || actionBusy) return;
+  async function handleRerun(stepOptions?: { fromStepId?: string; onlyStepId?: string }) {
+    if (!flowId || !runId || actionBusy || !canExecuteFlow) return;
     setActionBusy(true);
     setErrorBanner(null);
     try {
       if (Platform.OS === 'ios') {
         void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
       }
-      const nextRunId = await rerunFlow(runId, flowId);
+      const nextRunId = await rerunFlow(runId, flowId, stepOptions);
       if (nextRunId) {
         router.replace(`/flows/${encodeURIComponent(flowId)}/runs/${encodeURIComponent(nextRunId)}`);
       }
@@ -293,18 +362,19 @@ export default function FlowRunDetailScreen() {
 
   async function handleHandoffTarget(targetId: string) {
     if (!runId || actionBusy) return;
+    const kind = effectiveHandoffKind;
     setActionBusy(true);
     setErrorBanner(null);
     setShowHandoffModal(false);
     try {
       const res = await handoffFlowToBot(runId, targetId, {
-        targetKind: handoffTargetKind,
-        ...(handoffTargetKind === 'group' ? { groupChatId: targetId } : {}),
+        targetKind: kind,
+        ...(kind === 'group' ? { groupChatId: targetId } : {}),
         sessionMode: handoffSessionMode,
         ...(handoffNote.trim() ? { note: handoffNote.trim() } : {}),
       });
       setHandoffNote('');
-      if (handoffTargetKind === 'group') {
+      if (kind === 'group') {
         router.push({
           pathname: '/groups/[groupId]',
           params: { groupId: targetId, ...(res?.sessionId ? { sessionId: res.sessionId } : {}) },
@@ -446,10 +516,12 @@ export default function FlowRunDetailScreen() {
                       {st?.durationMs !== undefined ? ` · ${Math.max(1, Math.round(st.durationMs / 1000))}s` : ''}
                     </Text>
                   </Pressable>
-                  {isOpen && st ? (
-                    <View style={{ gap: 6 }}>
-                      {st.error ? <Text style={{ color: theme.colors.dangerFg, fontSize: 12 }}>{st.error}</Text> : null}
-                      {st.typedAnswer ? (
+                  {isOpen ? (
+                    <View style={{ gap: 8 }}>
+                      {st?.error ? (
+                        <Text style={{ color: theme.colors.dangerFg, fontSize: 12 }}>{st.error}</Text>
+                      ) : null}
+                      {st?.typedAnswer ? (
                         <View style={[styles.codeBox, { backgroundColor: theme.colors.codeBg }]}>
                           <Text
                             style={{
@@ -462,11 +534,40 @@ export default function FlowRunDetailScreen() {
                           </Text>
                         </View>
                       ) : null}
-                      {st.output ? (
+                      {st?.output ? (
                         <View style={[styles.codeBox, { backgroundColor: theme.colors.codeBg }]}>
                           <Text style={{ color: theme.colors.codeText, fontSize: 12, lineHeight: 18 }}>
                             {st.output}
                           </Text>
+                        </View>
+                      ) : null}
+                      {canExecuteFlow && !isActive && runId ? (
+                        <View style={styles.chipRow}>
+                          <Pressable
+                            disabled={actionBusy}
+                            onPress={() => void handleRerun({ fromStepId: step.id })}
+                            style={[
+                              styles.chip,
+                              { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border },
+                            ]}
+                          >
+                            <Reicon name="play" color={theme.colors.text} size={12} boxSize={14} />
+                            <Text style={{ color: theme.colors.text, fontSize: 12, fontWeight: '500' }}>
+                              {tMobile(language, 'mobile.flows.runFromHere')}
+                            </Text>
+                          </Pressable>
+                          <Pressable
+                            disabled={actionBusy}
+                            onPress={() => void handleRerun({ onlyStepId: step.id })}
+                            style={[
+                              styles.chip,
+                              { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border },
+                            ]}
+                          >
+                            <Text style={{ color: theme.colors.text, fontSize: 12, fontWeight: '500' }}>
+                              {tMobile(language, 'mobile.flows.runSolo')}
+                            </Text>
+                          </Pressable>
                         </View>
                       ) : null}
                     </View>
@@ -556,43 +657,61 @@ export default function FlowRunDetailScreen() {
         ) : null}
       </ScrollView>
 
-      {/* Sticky Footer Actions */}
-      <View style={[styles.footer, { backgroundColor: theme.colors.surface, borderTopColor: theme.colors.border }]}>
-        {isActive && runId ? (
-          <Pressable
-            onPress={() => void cancelRun(runId)}
-            style={[styles.footerPrimaryBtn, { backgroundColor: theme.colors.text }]}
-          >
-            <Reicon name="stop" color={theme.colors.background} size={14} boxSize={18} />
-            <Text style={{ color: theme.colors.background, fontSize: 14, fontWeight: '600' }}>
-              {translateMobile(language, 'chatStop')}
-            </Text>
-          </Pressable>
-        ) : (
-          <>
-            <Pressable
-              disabled={actionBusy}
-              onPress={() => void handleRerun()}
-              style={[styles.footerSoftBtn, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]}
-            >
-              <Text style={{ color: theme.colors.text, fontSize: 13.5, fontWeight: '600' }}>
-                {translateMobile(language, 'flowRerun')}
-              </Text>
-            </Pressable>
-            {activeBots.length > 0 || activeGroups.length > 0 ? (
+      {/* Sticky Footer Actions — gated by ACL & archived state with safe-area clearance */}
+      {canExecuteFlow || (!isActive && !flow?.archived && (activeBots.length > 0 || activeGroups.length > 0)) ? (
+        <View
+          style={[
+            styles.footer,
+            {
+              backgroundColor: theme.colors.surface,
+              borderTopColor: theme.colors.border,
+              paddingBottom: Math.max(insets.bottom, 16),
+            },
+          ]}
+        >
+          {isActive && runId ? (
+            canExecuteFlow ? (
               <Pressable
-                disabled={actionBusy}
-                onPress={() => setShowHandoffModal(true)}
-                style={[styles.footerPrimaryBtn, { backgroundColor: theme.colors.action }]}
+                onPress={() => void cancelRun(runId)}
+                style={[styles.footerPrimaryBtn, { backgroundColor: theme.colors.text }]}
               >
-                <Text style={{ color: theme.colors.onAction, fontSize: 13.5, fontWeight: '600' }}>
-                  {translateMobile(language, 'flowHandoffBot')}
+                <Reicon name="stop" color={theme.colors.background} size={14} boxSize={18} />
+                <Text style={{ color: theme.colors.background, fontSize: 14, fontWeight: '600' }}>
+                  {translateMobile(language, 'chatStop')}
                 </Text>
               </Pressable>
-            ) : null}
-          </>
-        )}
-      </View>
+            ) : null
+          ) : (
+            <>
+              {canExecuteFlow ? (
+                <Pressable
+                  disabled={actionBusy}
+                  onPress={() => void handleRerun()}
+                  style={[
+                    styles.footerSoftBtn,
+                    { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border },
+                  ]}
+                >
+                  <Text style={{ color: theme.colors.text, fontSize: 13.5, fontWeight: '600' }}>
+                    {translateMobile(language, 'flowRerun')}
+                  </Text>
+                </Pressable>
+              ) : null}
+              {!flow?.archived && (activeBots.length > 0 || activeGroups.length > 0) ? (
+                <Pressable
+                  disabled={actionBusy}
+                  onPress={() => setShowHandoffModal(true)}
+                  style={[styles.footerPrimaryBtn, { backgroundColor: theme.colors.action }]}
+                >
+                  <Text style={{ color: theme.colors.onAction, fontSize: 13.5, fontWeight: '600' }}>
+                    {translateMobile(language, 'flowHandoffBot')}
+                  </Text>
+                </Pressable>
+              ) : null}
+            </>
+          )}
+        </View>
+      ) : null}
 
       {/* Redacted Inputs Modal */}
       {showInputsModal ? (
@@ -639,9 +758,14 @@ export default function FlowRunDetailScreen() {
               style={[styles.sheet, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
             >
               <View style={[styles.sheetHead, { borderBottomColor: theme.colors.border }]}>
-                <Text style={{ color: theme.colors.text, fontSize: 15.5, fontWeight: '700' }}>
-                  {translateMobile(language, 'flowHandoffBot')}
-                </Text>
+                <View style={{ flex: 1, gap: 2 }}>
+                  <Text style={{ color: theme.colors.text, fontSize: 15.5, fontWeight: '700' }}>
+                    {translateMobile(language, 'flowHandoffBot')}
+                  </Text>
+                  <Text style={{ color: theme.colors.muted, fontSize: 12 }}>
+                    {tMobile(language, 'mobile.flows.handoffDestination')}
+                  </Text>
+                </View>
                 <Pressable onPress={() => setShowHandoffModal(false)} hitSlop={8}>
                   <Reicon name="x" color={theme.colors.muted} size={17} />
                 </Pressable>
@@ -660,7 +784,7 @@ export default function FlowRunDetailScreen() {
                       ['group', tMobile(language, 'mobile.flows.handoffGroupChat')],
                     ] as const
                   ).map(([kind, label]) => {
-                    const active = handoffTargetKind === kind;
+                    const active = effectiveHandoffKind === kind;
                     return (
                       <Pressable
                         key={kind}
@@ -730,7 +854,7 @@ export default function FlowRunDetailScreen() {
               </View>
 
               <ScrollView style={{ maxHeight: 280, marginTop: 6 }}>
-                {(handoffTargetKind === 'group' ? activeGroups : activeBots).map((target, idx) => (
+                {(effectiveHandoffKind === 'group' ? activeGroups : activeBots).map((target, idx) => (
                   <Pressable
                     key={target.id}
                     onPress={() => void handleHandoffTarget(target.id)}

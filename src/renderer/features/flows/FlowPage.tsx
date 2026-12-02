@@ -109,17 +109,22 @@ export function FlowPage(props: { flow: Flow; panel: WorkspacePanel; runId?: str
   const [graphSaveError, setGraphSaveError] = createSignal<unknown>();
   const quickAction = createHostAction();
   let commitChain: Promise<void> = Promise.resolve();
-  let queuedGraphState: { flowId: string; version: number; steps: FlowStep[]; edges: FlowEdge[] } | undefined;
+  let queuedGraphState:
+    | { flowId: string; version: number; steps: FlowStep[]; edges: FlowEdge[]; layout?: Flow['layout'] }
+    | undefined;
+  let canvasDeleteStep: ((stepId: string) => void) | undefined;
   const moreMenuId = createUniqueId();
   let moreMenuRef: HTMLDivElement | undefined;
 
-  // Keep viewed run & surface reactive when navigating directly to `/flows/:id/runs/:runId`
+  // Keep viewed run & surface reactive when navigating between `/flows/:id` and `/flows/:id/runs/:runId`
   createEffect(
     () => props.runId,
     (nextRunId, prevRunId) => {
       if (nextRunId && nextRunId !== prevRunId) {
         setViewedRunId(nextRunId);
         setSurface('runs');
+      } else if (!nextRunId && prevRunId) {
+        setSurface('canvas');
       }
     },
   );
@@ -232,12 +237,13 @@ export function FlowPage(props: { flow: Flow; panel: WorkspacePanel; runId?: str
   function commitGraph(next: { steps: FlowStep[]; edges: FlowEdge[]; layout?: { viewport: FlowViewport } }) {
     if (props.flow.archived) return;
     const flowId = props.flow.id;
-    const layout = next.layout ?? props.flow.layout;
+    const layout =
+      next.layout ?? (queuedGraphState?.flowId === flowId ? queuedGraphState.layout : undefined) ?? props.flow.layout;
     const baseVersion =
       queuedGraphState && queuedGraphState.flowId === flowId
         ? Math.max(queuedGraphState.version, props.flow.version)
         : props.flow.version;
-    queuedGraphState = { flowId, version: baseVersion, steps: next.steps, edges: next.edges };
+    queuedGraphState = { flowId, version: baseVersion, steps: next.steps, edges: next.edges, layout };
 
     commitChain = commitChain
       .catch(() => {})
@@ -277,12 +283,27 @@ export function FlowPage(props: { flow: Flow; panel: WorkspacePanel; runId?: str
   function commitLayout(next: { positions: Record<string, FlowPoint>; layout: { viewport: FlowViewport } }) {
     if (props.flow.archived) return;
     const flowId = props.flow.id;
+    // Synchronously stage updated positions into queuedGraphState so an immediate
+    // subsequent inspector edit never reverts the dragged node to stale coordinates.
+    const base = currentGraph();
+    const baseVersion =
+      queuedGraphState && queuedGraphState.flowId === flowId
+        ? Math.max(queuedGraphState.version, props.flow.version)
+        : props.flow.version;
+    queuedGraphState = {
+      flowId,
+      version: baseVersion,
+      steps: base.steps.map((s) => (next.positions[s.id] ? { ...s, position: next.positions[s.id] } : s)),
+      edges: base.edges,
+      layout: next.layout,
+    };
+
     commitChain = commitChain
       .catch(() => {})
       .then(async () => {
         setGraphSaveError(undefined);
         try {
-          await invoke<Flow>('flows.saveLayout', {
+          const saved = await invoke<Flow>('flows.saveLayout', {
             flowId,
             positions: next.positions,
             layout: next.layout,
@@ -290,9 +311,11 @@ export function FlowPage(props: { flow: Flow; panel: WorkspacePanel; runId?: str
           if (queuedGraphState && queuedGraphState.flowId === flowId) {
             queuedGraphState = {
               ...queuedGraphState,
+              version: Math.max(queuedGraphState.version, saved.version),
               steps: queuedGraphState.steps.map((s) =>
                 next.positions[s.id] ? { ...s, position: next.positions[s.id] } : s,
               ),
+              layout: next.layout,
             };
           }
           refreshHostViews();
@@ -326,6 +349,10 @@ export function FlowPage(props: { flow: Flow; panel: WorkspacePanel; runId?: str
 
   function deleteSelectedStep(stepId: string) {
     if (props.flow.archived) return;
+    if (surface() === 'canvas' && canvasDeleteStep) {
+      canvasDeleteStep(stepId);
+      return;
+    }
     const graph = currentGraph();
     if (graph.steps.length <= 1) return;
     setSelectedStepId(undefined);
@@ -335,8 +362,16 @@ export function FlowPage(props: { flow: Flow; panel: WorkspacePanel; runId?: str
   }
 
   function needsRequiredInputPrompt(): boolean {
-    if (selected()) return false;
-    return props.flow.inputFields.some((f) => f.required && (f.defaultValue === undefined || f.defaultValue === ''));
+    const priorInput = selected()?.request.input;
+    return props.flow.inputFields.some((f) => {
+      if (!f.required) return false;
+      const hasDefault = f.defaultValue !== undefined && f.defaultValue !== '';
+      if (hasDefault) return false;
+      const priorVal = priorInput?.[f.name];
+      if (priorVal === undefined || priorVal === null || priorVal === '') return true;
+      if (Array.isArray(priorVal) && priorVal.length === 0) return true;
+      return false;
+    });
   }
 
   function runFromStep(stepId: string) {
@@ -718,6 +753,9 @@ export function FlowPage(props: { flow: Flow; panel: WorkspacePanel; runId?: str
               onCommitGraph={commitGraph}
               onCommitLayout={commitLayout}
               onRunFromStep={runFromStep}
+              onRegisterDeleteStep={(fn) => {
+                canvasDeleteStep = fn;
+              }}
             />
           </Show>
 
