@@ -1,8 +1,9 @@
-import { normalizeAvatarTone } from '@tidehand/avatar-kit';
+import { resolveBotAvatar, type EntityAvatarConfig } from '@tidehand/avatar-kit';
 import { createSignal, For, Show } from 'solid-js';
 import { createHostAction, createHostQuery, invoke, refreshHostViews } from '../../app/host';
 import { href } from '../../app/navigation';
 import { usePreferences } from '../../i18n/preferences';
+import { AvatarPicker } from '../../shared/avatar/AvatarPicker';
 import { Action, ChoiceGroup, Empty, Field, Modal, PageHead } from '../../ui/components';
 import { Icon } from '../../ui/icons';
 import { CheckField, ErrorNotice, LiveForm, Loading } from '../../ui/live';
@@ -12,24 +13,17 @@ import type { GroupChat } from '../groups/live-types';
 import { Avatar } from './Avatar';
 import type { Bot, BotPermissionPolicy } from './live-types';
 
-const AVATAR_TONES = [
-  { id: 'coral', labelKey: 'desktop.bots.tone.coral' as const },
-  { id: 'cobalt', labelKey: 'desktop.bots.tone.cobalt' as const },
-  { id: 'sage', labelKey: 'desktop.bots.tone.sage' as const },
-  { id: 'amber', labelKey: 'desktop.bots.tone.amber' as const },
-  { id: 'violet', labelKey: 'desktop.bots.tone.violet' as const },
-  { id: 'teal', labelKey: 'desktop.bots.tone.teal' as const },
-  { id: 'rose', labelKey: 'desktop.bots.tone.rose' as const },
-  { id: 'ink', labelKey: 'desktop.bots.tone.ink' as const },
-] as const;
-
 export function BotEditor(props: { bot?: Bot; onSave: (bot: Bot) => void }) {
   const { t } = usePreferences();
   const [name, setName] = createSignal(props.bot?.name ?? '');
   const [summary, setSummary] = createSignal(props.bot?.summary ?? '');
   const [role, setRole] = createSignal(props.bot?.role ?? '');
-  const [avatarColor, setAvatarColor] = createSignal(
-    normalizeAvatarTone(props.bot?.avatar?.tone ?? props.bot?.avatarColor) ?? 'coral',
+  const [avatar, setAvatar] = createSignal<EntityAvatarConfig>(
+    resolveBotAvatar({
+      id: props.bot?.id ?? 'new-bot',
+      avatarColor: props.bot?.avatarColor,
+      avatar: props.bot?.avatar,
+    }),
   );
   const [workspacePath, setWorkspacePath] = createSignal(props.bot?.workspacePath ?? '');
   const [permissionPolicy, setPermissionPolicy] = createSignal<BotPermissionPolicy>(
@@ -59,7 +53,8 @@ export function BotEditor(props: { bot?: Bot; onSave: (bot: Bot) => void }) {
           name: name().trim(),
           summary: summary().trim(),
           role: role().trim(),
-          avatarColor: avatarColor(),
+          avatarColor: avatar().tone,
+          avatar: avatar(),
           workspacePath: workspacePath().trim(),
           permissionPolicy: permissionPolicy(),
           starterPrompts: starterPrompts()
@@ -72,29 +67,13 @@ export function BotEditor(props: { bot?: Bot; onSave: (bot: Bot) => void }) {
     >
       <div class="field">
         <span>{t('desktop.bots.appearance')}</span>
-        <div class="avatar-tone-picker" role="radiogroup" aria-label={t('desktop.bots.avatarColor')}>
-          <Avatar
-            bot={{
-              id: props.bot?.id ?? (name().trim() || 'new-bot'),
-              name: name().trim() || 'B',
-              avatarColor: avatarColor(),
-              avatar: props.bot?.avatar ? { ...props.bot.avatar, tone: avatarColor() } : undefined,
-            }}
-            size="medium"
-          />
-          <For each={AVATAR_TONES}>
-            {(tone) => (
-              <button
-                type="button"
-                class={`tone-swatch tone-swatch-${tone.id}`}
-                aria-checked={avatarColor() === tone.id ? 'true' : 'false'}
-                role="radio"
-                title={t(tone.labelKey)}
-                onClick={() => setAvatarColor(tone.id)}
-              />
-            )}
-          </For>
-        </div>
+        <AvatarPicker
+          entity="bot"
+          entityId={props.bot?.id ?? (name().trim() || 'new-bot')}
+          name={name().trim() || 'B'}
+          value={avatar()}
+          onChange={setAvatar}
+        />
       </div>
       <Field label={t('desktop.base.name')} required value={name()} onInput={setName} />
       <Field

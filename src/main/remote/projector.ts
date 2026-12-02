@@ -344,8 +344,8 @@ export function projectRunSummary(raw: unknown): unknown {
 export function projectRemoteResult(action: string, value: unknown): unknown {
   if (value === null || value === undefined) return value;
 
-  // Binary chunk transfer payload is verified by SHA-256 and must not be truncated by text redaction.
-  if (action === 'remote.transferPullChunk') return value;
+  // Binary chunk transfer and content-addressed avatar image payloads must not be modified by text redaction.
+  if (action === 'remote.transferPullChunk' || action === 'avatars.get' || action === 'avatars.upload') return value;
 
   if (action === 'runs.list' && Array.isArray(value)) {
     return value.map(projectRunSummary);

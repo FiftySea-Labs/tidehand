@@ -6,6 +6,7 @@ import Constants from 'expo-constants';
 import * as FileSystem from 'expo-file-system';
 import * as Network from 'expo-network';
 import { router } from 'expo-router';
+import type { EntityAvatarConfig } from '@tidehand/avatar-kit';
 import { reconcileReconnectedHost } from '@tidehand/remote-client';
 import {
   formatRemoteScheduleHuman,
@@ -22,6 +23,7 @@ import {
   type RemoteRpcClient,
 } from '@tidehand/remote-protocol';
 import { clearFormatCaches, setCurrentMobileLanguage, type MobileLanguage } from '../i18n';
+import { seedMobileAvatarCache, setMobileAvatarFetcher, type RemoteAvatarBlob } from '../features/media/avatarCache';
 import {
   createAttentionController,
   type A2uiSurfaceActionInput,
@@ -474,6 +476,7 @@ interface RemoteAppContextValue {
     role: string;
     summary?: string;
     avatarColor?: string;
+    avatar?: EntityAvatarConfig;
     starterPrompts?: string[];
     selection?: Record<string, unknown>;
     groupId?: string;
@@ -488,6 +491,7 @@ interface RemoteAppContextValue {
       role?: string;
       summary?: string;
       avatarColor?: string;
+      avatar?: EntityAvatarConfig;
       starterPrompts?: string[];
       selection?: Record<string, unknown>;
       groupId?: string | null;
@@ -496,6 +500,10 @@ interface RemoteAppContextValue {
       permissionPolicy?: 'ask' | 'workspace_auto';
     },
   ) => Promise<MobileBotSummary | undefined>;
+  uploadAvatar: (
+    dataBase64: string,
+    mimeType?: string,
+  ) => Promise<{ assetId: string; mimeType: string; bytes: number }>;
   archiveBot: (botId: string, expectedVersion: number) => Promise<void>;
   restoreBot: (botId: string, expectedVersion: number) => Promise<void>;
   deleteBot: (botId: string, expectedVersion: number, deleteDefaultWorkspace?: boolean) => Promise<void>;
@@ -2966,12 +2974,38 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     [getActiveRpc],
   );
 
+  useEffect(() => {
+    setMobileAvatarFetcher(async (assetId: string) => {
+      const rpc = getActiveRpc();
+      if (!rpc) return undefined;
+      return rpc.invoke<RemoteAvatarBlob>('avatars.get', { assetId });
+    });
+    return () => {
+      setMobileAvatarFetcher(null);
+    };
+  }, [getActiveRpc]);
+
+  const uploadAvatar = useCallback(
+    async (dataBase64: string, mimeType?: string): Promise<{ assetId: string; mimeType: string; bytes: number }> => {
+      const rpc = getActiveRpc();
+      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
+      const uploaded = await rpc.invoke<{ assetId: string; mimeType: string; bytes: number }>('avatars.upload', {
+        dataBase64,
+        ...(mimeType ? { mimeType } : {}),
+      });
+      await seedMobileAvatarCache(uploaded.assetId, uploaded.mimeType, dataBase64).catch(() => undefined);
+      return uploaded;
+    },
+    [getActiveRpc],
+  );
+
   const createBot = useCallback(
     async (input: {
       name: string;
       role: string;
       summary?: string;
       avatarColor?: string;
+      avatar?: EntityAvatarConfig;
       starterPrompts?: string[];
       selection?: Record<string, unknown>;
       groupId?: string;
@@ -2997,6 +3031,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
         role?: string;
         summary?: string;
         avatarColor?: string;
+        avatar?: EntityAvatarConfig;
         starterPrompts?: string[];
         selection?: Record<string, unknown>;
         groupId?: string | null;
@@ -4284,6 +4319,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
       downloadAttachment,
       createBot,
       updateBot,
+      uploadAvatar,
       archiveBot,
       restoreBot,
       deleteBot,
@@ -4414,6 +4450,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
       downloadAttachment,
       createBot,
       updateBot,
+      uploadAvatar,
       archiveBot,
       restoreBot,
       deleteBot,
