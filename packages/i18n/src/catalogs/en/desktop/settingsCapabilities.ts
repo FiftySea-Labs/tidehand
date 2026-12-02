@@ -208,4 +208,8 @@ export const enDesktopSettingsCapabilities = defineMessages('desktop.settingsCap
   'desktop.settingsCapabilities.reEnableForObject': 'Re-enable',
   'desktop.settingsCapabilities.working': 'Working…',
   'desktop.settingsCapabilities.workingDirectory': 'Working directory',
+  'desktop.settingsCapabilities.copySignInLink': 'Copy sign-in link',
+  'desktop.settingsCapabilities.savedLeaveBlankToKeep': 'Saved · leave blank to keep',
+  'desktop.settingsCapabilities.signedInButConnectionTestFailed':
+    'Signed in, but verifying the MCP endpoint failed. You can retry the connection check below.',
 });

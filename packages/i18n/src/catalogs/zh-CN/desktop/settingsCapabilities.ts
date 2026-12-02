@@ -206,4 +206,8 @@ export const zhCNDesktopSettingsCapabilities = defineTranslation(enDesktopSettin
   'desktop.settingsCapabilities.reEnableForObject': '恢复生效',
   'desktop.settingsCapabilities.working': '正在处理…',
   'desktop.settingsCapabilities.workingDirectory': '工作目录',
+  'desktop.settingsCapabilities.copySignInLink': '复制登录链接',
+  'desktop.settingsCapabilities.savedLeaveBlankToKeep': '已保存 · 留空保持不变',
+  'desktop.settingsCapabilities.signedInButConnectionTestFailed':
+    '已完成登录，但 MCP 端点连通性校验失败。可在下方重试检测。',
 });

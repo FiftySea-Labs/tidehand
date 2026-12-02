@@ -1,17 +1,28 @@
 import { z } from 'zod';
 import { HostError, type Data, type Handlers, type Item, type Store } from '../../shared/host';
+import { detectLocalProxyOrTun } from '../remote/proxy-diagnostics';
 import { optionalText, text } from './common';
 import type { DomainSecrets } from './mcp';
 import { assertPublicUrl, guardedFetch, readBodyLimited, type DnsLookupFn } from './net-guard';
+import { getRegisteredRuntimeFetch } from './skill-registry';
 import { defineBuiltinTool, parseToolArguments } from './tool-registry';
 
 export const WEB_SEARCH_PROVIDERS = ['auto', 'tavily', 'brave', 'exa', 'firecrawl', 'searxng'] as const;
 export type WebSearchProvider = (typeof WEB_SEARCH_PROVIDERS)[number];
+type KeyedWebSearchProvider = 'tavily' | 'brave' | 'exa' | 'firecrawl';
+const KEYED_PROVIDERS = new Set<string>(['tavily', 'brave', 'exa', 'firecrawl']);
+
+function isKeyedProvider(provider: WebSearchProvider): provider is KeyedWebSearchProvider {
+  return KEYED_PROVIDERS.has(provider);
+}
 
 export interface WebSearchSettingsRecord extends Item {
   version: number;
   provider: WebSearchProvider;
+  /** Legacy shared secret slot (migrated lazily into `secretIds[provider]`). */
   secretId?: string;
+  /** Per-provider encrypted API key secret slots so switching engines never leaks keys across providers. */
+  secretIds?: Partial<Record<KeyedWebSearchProvider, string>>;
   baseUrl?: string;
   updatedAt: number;
 }
@@ -208,10 +219,29 @@ export function createWebSearch(store: Store, secrets?: DomainSecrets, options: 
     );
   }
 
-  async function readProviderApiKey(record: WebSearchSettingsRecord): Promise<string | undefined> {
-    if (!record.secretId || !secrets) return undefined;
+  function resolveSecretIdForProvider(
+    record: WebSearchSettingsRecord,
+    provider: WebSearchProvider = record.provider,
+  ): string | undefined {
+    if (!isKeyedProvider(provider)) return undefined;
+    const mapped = record.secretIds?.[provider];
+    if (mapped) return mapped;
+    // Legacy compatibility: only treat the old shared `secretId` as belonging to the
+    // currently persisted provider when no per-provider map exists yet.
+    if (!record.secretIds && record.secretId && record.provider === provider) {
+      return record.secretId;
+    }
+    return undefined;
+  }
+
+  async function readProviderApiKey(
+    record: WebSearchSettingsRecord,
+    provider: WebSearchProvider = record.provider,
+  ): Promise<string | undefined> {
+    const slot = resolveSecretIdForProvider(record, provider);
+    if (!slot || !secrets) return undefined;
     try {
-      const raw = await secrets.get(record.secretId);
+      const raw = await secrets.get(slot);
       const trimmed = raw?.trim();
       return trimmed || undefined;
     } catch {
@@ -294,7 +324,7 @@ export function createWebSearch(store: Store, secrets?: DomainSecrets, options: 
     const rec = readRecord();
     return {
       provider: rec.provider,
-      hasApiKey: Boolean(rec.secretId),
+      hasApiKey: Boolean(resolveSecretIdForProvider(rec, rec.provider)),
       ...(rec.baseUrl ? { baseUrl: rec.baseUrl } : {}),
       version: rec.version,
       updatedAt: rec.updatedAt,
@@ -733,6 +763,7 @@ export function createWebSearch(store: Store, secrets?: DomainSecrets, options: 
         if (supplied) {
           const checked = await assertPublicUrl(supplied, {
             allowLoopback: true,
+            allowProxyFakeIp: Boolean(getRegisteredRuntimeFetch()) || detectLocalProxyOrTun(),
             lookupImpl: options.lookupImpl,
           });
           baseUrl = checked.origin + checked.pathname.replace(/\/+$/u, '');
@@ -743,26 +774,46 @@ export function createWebSearch(store: Store, secrets?: DomainSecrets, options: 
         baseUrl = undefined;
       }
 
-      let secretId = current.secretId;
-      if (input.clearApiKey === true) {
-        if (secretId && secrets) await secrets.remove(secretId).catch(() => {});
-        secretId = undefined;
-      } else if (typeof input.apiKey === 'string' && input.apiKey.trim()) {
-        if (!secrets) throw new HostError('WEB_SEARCH_SECRET_STORE_UNAVAILABLE');
-        const nextKey = text(input.apiKey, 'apiKey', 512);
-        const nextSecretId = secretId ?? 'web-search-api-key';
-        await secrets.set(nextSecretId, nextKey);
-        secretId = nextSecretId;
+      const secretIds: Partial<Record<KeyedWebSearchProvider, string>> = { ...(current.secretIds ?? {}) };
+      let legacySecretId = current.secretIds ? undefined : current.secretId;
+      if (legacySecretId && isKeyedProvider(current.provider) && !secretIds[current.provider]) {
+        secretIds[current.provider] = legacySecretId;
+        legacySecretId = undefined;
+      }
+
+      let removedSecretId: string | undefined;
+      if (isKeyedProvider(provider)) {
+        if (input.clearApiKey === true) {
+          removedSecretId = secretIds[provider];
+          delete secretIds[provider];
+        } else if (typeof input.apiKey === 'string' && input.apiKey.trim()) {
+          if (!secrets) throw new HostError('WEB_SEARCH_SECRET_STORE_UNAVAILABLE');
+          const nextKey = text(input.apiKey, 'apiKey', 512);
+          const nextSlot = `web-search-api-key:${provider}`;
+          await secrets.set(nextSlot, nextKey);
+          const previousSlot = secretIds[provider];
+          if (previousSlot && previousSlot !== nextSlot) {
+            removedSecretId = previousSlot;
+          }
+          secretIds[provider] = nextSlot;
+        }
       }
 
       store.put<WebSearchSettingsRecord>(SETTINGS_TABLE, {
         id: SETTINGS_ID,
         version: current.version + 1,
         provider,
-        ...(secretId ? { secretId } : {}),
+        secretIds,
         ...(baseUrl ? { baseUrl } : {}),
         updatedAt: Date.now(),
       });
+
+      if (removedSecretId && secrets && !Object.values(secretIds).includes(removedSecretId)) {
+        await secrets.remove(removedSecretId).catch(() => {});
+      }
+      if (legacySecretId && secrets && !Object.values(secretIds).includes(legacySecretId)) {
+        await secrets.remove(legacySecretId).catch(() => {});
+      }
       return settingsView();
     },
   };

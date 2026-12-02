@@ -45,6 +45,13 @@ export function registerModelProxyResolver(resolver: ((url: string) => Promise<s
 }
 
 /**
+ * Returns the host-registered OS/session proxy resolver when available.
+ */
+export function getRegisteredProxyResolver(): ((url: string) => Promise<string>) | undefined {
+  return registeredProxyResolver;
+}
+
+/**
  * Clears the cached system proxy lookup (intended for tests or network resets).
  */
 export function resetModelProxyCache(): void {

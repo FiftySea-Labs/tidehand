@@ -1,6 +1,6 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
 import type { AppCatalogCategory } from '../../../shared/app-catalog';
-import { createHostQuery, invoke } from '../../app/host';
+import { createHostQuery, HostFailure, invoke } from '../../app/host';
 import { RemoteLockBox, useRemoteContext } from '../../app/remote-context';
 import type { DesktopTranslate } from '@tidehand/i18n/desktop';
 import { translateForShared } from '@tidehand/i18n/shared';
@@ -50,13 +50,33 @@ export function McpSettings(props: { initialTab?: AppsTab } = {}) {
   const [registryOpen, setRegistryOpen] = createSignal(false);
   const [connectingEntry, setConnectingEntry] = createSignal<AppCatalogViewEntry>();
   const [oauthServerId, setOauthServerId] = createSignal('');
-  const [oauthError, setOauthError] = createSignal<unknown>();
+  const [oauthAuthorizeUrl, setOauthAuthorizeUrl] = createSignal('');
+  const [oauthCopiedId, setOauthCopiedId] = createSignal('');
+  const [oauthErrors, setOauthErrors] = createSignal<Record<string, unknown>>({});
   const [toolBusyKey, setToolBusyKey] = createSignal('');
-  const [toolError, setToolError] = createSignal<unknown>();
+  const [toolErrors, setToolErrors] = createSignal<Record<string, unknown>>({});
+
+  function clearServerToolError(serverId: string) {
+    setToolErrors((prev) => {
+      if (!(serverId in prev)) return prev;
+      const next = { ...prev };
+      delete next[serverId];
+      return next;
+    });
+  }
+
+  function clearServerOAuthError(serverId: string) {
+    setOauthErrors((prev) => {
+      if (!(serverId in prev)) return prev;
+      const next = { ...prev };
+      delete next[serverId];
+      return next;
+    });
+  }
 
   async function toggleServerTool(server: McpServer, toolName: string, enabled: boolean) {
     const key = `${server.id}:${toolName}`;
-    setToolError(undefined);
+    clearServerToolError(server.id);
     setToolBusyKey(key);
     try {
       await invoke('tools.setToolDisabled', {
@@ -67,7 +87,7 @@ export function McpSettings(props: { initialTab?: AppsTab } = {}) {
       });
       servers.refresh();
     } catch (err) {
-      setToolError(err);
+      setToolErrors((prev) => ({ ...prev, [server.id]: err }));
     } finally {
       setToolBusyKey('');
     }
@@ -77,7 +97,7 @@ export function McpSettings(props: { initialTab?: AppsTab } = {}) {
     const key = `${server.id}:readonly`;
     if (toolBusyKey()) return;
     setToolBusyKey(key);
-    setToolError(undefined);
+    clearServerToolError(server.id);
     try {
       await invoke('tools.setTrustReadOnlyHint', {
         serverId: server.id,
@@ -86,7 +106,7 @@ export function McpSettings(props: { initialTab?: AppsTab } = {}) {
       });
       servers.refresh();
     } catch (err) {
-      setToolError(err);
+      setToolErrors((prev) => ({ ...prev, [server.id]: err }));
     } finally {
       setToolBusyKey('');
     }
@@ -94,7 +114,7 @@ export function McpSettings(props: { initialTab?: AppsTab } = {}) {
 
   async function setProgressiveMode(server: McpServer, mode: 'auto' | 'always' | 'never') {
     const key = `${server.id}:mode`;
-    setToolError(undefined);
+    clearServerToolError(server.id);
     setToolBusyKey(key);
     try {
       await invoke('tools.setProgressiveDiscovery', {
@@ -104,7 +124,7 @@ export function McpSettings(props: { initialTab?: AppsTab } = {}) {
       });
       servers.refresh();
     } catch (err) {
-      setToolError(err);
+      setToolErrors((prev) => ({ ...prev, [server.id]: err }));
     } finally {
       setToolBusyKey('');
     }
@@ -113,6 +133,9 @@ export function McpSettings(props: { initialTab?: AppsTab } = {}) {
   const [testingServerId, setTestingServerId] = createSignal('');
   const [testErrors, setTestErrors] = createSignal<Record<string, unknown>>({});
   let oauthPoll: ReturnType<typeof setInterval> | undefined;
+  let oauthTimeout: ReturnType<typeof setTimeout> | undefined;
+  let oauthFocusHandler: (() => void) | undefined;
+  let checkingServerOAuth = false;
 
   async function runTestConnection(server: McpServer) {
     if (testingServerId()) return;
@@ -139,6 +162,14 @@ export function McpSettings(props: { initialTab?: AppsTab } = {}) {
       clearInterval(oauthPoll);
       oauthPoll = undefined;
     }
+    if (oauthTimeout) {
+      clearTimeout(oauthTimeout);
+      oauthTimeout = undefined;
+    }
+    if (oauthFocusHandler) {
+      window.removeEventListener('focus', oauthFocusHandler);
+      oauthFocusHandler = undefined;
+    }
   }
   onCleanup(stopOAuthPoll);
 
@@ -160,51 +191,87 @@ export function McpSettings(props: { initialTab?: AppsTab } = {}) {
     });
   });
 
+  async function checkServerOAuthStatus(serverId: string) {
+    if (checkingServerOAuth) return;
+    checkingServerOAuth = true;
+    try {
+      const status = await invoke<{ oauthStatus: string; oauthLastError?: string }>('tools.oauthStatus', {
+        serverId,
+      });
+      if (status.oauthStatus === 'signed_in') {
+        stopOAuthPoll();
+        setOauthServerId('');
+        setOauthAuthorizeUrl('');
+        clearServerOAuthError(serverId);
+        const latest = (await invoke<McpServer[]>('tools.list')).find((item) => item.id === serverId);
+        if (latest) {
+          try {
+            await invoke('tools.testConnection', { serverId: latest.id, expectedVersion: latest.version });
+            setTestErrors((prev) => {
+              const next = { ...prev };
+              delete next[serverId];
+              return next;
+            });
+          } catch (err) {
+            setTestErrors((prev) => ({ ...prev, [serverId]: err }));
+          }
+        }
+        servers.refresh();
+        catalog.refresh();
+      } else if (status.oauthStatus === 'error') {
+        stopOAuthPoll();
+        setOauthServerId('');
+        setOauthAuthorizeUrl('');
+        setOauthErrors((prev) => ({
+          ...prev,
+          [serverId]: new HostFailure(status.oauthLastError ?? 'MCP_OAUTH_TOKEN_FAILED'),
+        }));
+        servers.refresh();
+      }
+    } catch {
+      // Keep polling while flow is active.
+    } finally {
+      checkingServerOAuth = false;
+    }
+  }
+
+  async function cancelServerOAuth(serverId: string, timeoutCode?: string) {
+    stopOAuthPoll();
+    setOauthServerId('');
+    setOauthAuthorizeUrl('');
+    await invoke('tools.oauthCancel', { serverId }).catch(() => {});
+    if (timeoutCode) {
+      setOauthErrors((prev) => ({ ...prev, [serverId]: new HostFailure(timeoutCode) }));
+    }
+    servers.refresh();
+  }
+
   async function startServerOAuth(server: McpServer) {
-    setOauthError(undefined);
+    clearServerOAuthError(server.id);
     setOauthServerId(server.id);
+    setOauthAuthorizeUrl('');
     try {
       const flow = await invoke<{ authorizeUrl: string }>('tools.oauthStart', {
         serverId: server.id,
         expectedVersion: server.version,
       });
+      setOauthAuthorizeUrl(flow.authorizeUrl);
       await invoke('links.open', { url: flow.authorizeUrl });
       stopOAuthPoll();
-      oauthPoll = setInterval(async () => {
-        try {
-          const status = await invoke<{ oauthStatus: string; oauthLastError?: string }>('tools.oauthStatus', {
-            serverId: server.id,
-          });
-          if (status.oauthStatus === 'signed_in') {
-            stopOAuthPoll();
-            setOauthServerId('');
-            const latest = (await invoke<McpServer[]>('tools.list')).find((item) => item.id === server.id);
-            if (latest) {
-              try {
-                await invoke('tools.testConnection', { serverId: latest.id, expectedVersion: latest.version });
-                setTestErrors((prev) => {
-                  const next = { ...prev };
-                  delete next[server.id];
-                  return next;
-                });
-              } catch (err) {
-                setTestErrors((prev) => ({ ...prev, [server.id]: err }));
-              }
-            }
-            servers.refresh();
-            catalog.refresh();
-          } else if (status.oauthStatus === 'error') {
-            stopOAuthPoll();
-            setOauthServerId('');
-            setOauthError(status.oauthLastError ?? 'MCP_OAUTH_TOKEN_FAILED');
-          }
-        } catch {
-          // Keep polling while flow is active.
-        }
+      oauthFocusHandler = () => {
+        void checkServerOAuthStatus(server.id);
+      };
+      window.addEventListener('focus', oauthFocusHandler);
+      oauthPoll = setInterval(() => {
+        void checkServerOAuthStatus(server.id);
       }, 1200);
+      oauthTimeout = setTimeout(() => {
+        void cancelServerOAuth(server.id, 'MCP_OAUTH_TIMEOUT');
+      }, 10 * 60_000);
     } catch (error) {
       setOauthServerId('');
-      setOauthError(error);
+      setOauthAuthorizeUrl('');
+      setOauthErrors((prev) => ({ ...prev, [server.id]: error }));
     }
   }
 
@@ -263,8 +330,6 @@ export function McpSettings(props: { initialTab?: AppsTab } = {}) {
           </button>
         </div>
       </div>
-
-      <ErrorNotice error={oauthError()} showCode={false} />
 
       <Show when={tab() === 'catalog'}>
         <RemoteLockBox class="apps-catalog-panel">
@@ -417,15 +482,33 @@ export function McpSettings(props: { initialTab?: AppsTab } = {}) {
                             <Show
                               when={server.oauthStatus === 'signed_in'}
                               fallback={
-                                <Action
-                                  primary
-                                  disabled={oauthServerId() === server.id}
-                                  onClick={() => void startServerOAuth(server)}
+                                <Show
+                                  when={oauthServerId() === server.id}
+                                  fallback={
+                                    <Action primary onClick={() => void startServerOAuth(server)}>
+                                      {t('desktop.settingsCapabilities.signIn')}
+                                    </Action>
+                                  }
                                 >
-                                  {oauthServerId() === server.id
-                                    ? t('desktop.settingsCapabilities.signingIn')
-                                    : t('desktop.settingsCapabilities.signIn')}
-                                </Action>
+                                  <Show when={oauthAuthorizeUrl()}>
+                                    <Action
+                                      onClick={() => {
+                                        void navigator.clipboard?.writeText(oauthAuthorizeUrl()).catch(() => {});
+                                        setOauthCopiedId(server.id);
+                                        setTimeout(() => {
+                                          if (oauthCopiedId() === server.id) setOauthCopiedId('');
+                                        }, 1500);
+                                      }}
+                                    >
+                                      {oauthCopiedId() === server.id
+                                        ? t('common.action.copied')
+                                        : t('desktop.settingsCapabilities.copySignInLink')}
+                                    </Action>
+                                  </Show>
+                                  <Action onClick={() => void cancelServerOAuth(server.id)}>
+                                    {t('common.action.cancel')}
+                                  </Action>
+                                </Show>
                               }
                             >
                               <CommandButton
@@ -459,7 +542,10 @@ export function McpSettings(props: { initialTab?: AppsTab } = {}) {
                           />
                         </RemoteLockBox>
                       </div>
-                      <ErrorNotice error={testErrors()[server.id] ?? toolError()} showCode={false} />
+                      <ErrorNotice
+                        error={testErrors()[server.id] ?? oauthErrors()[server.id] ?? toolErrors()[server.id]}
+                        showCode={false}
+                      />
                       <Show when={server.tools.length}>
                         <details class="live-disclosure app-tools-disclosure">
                           <summary>

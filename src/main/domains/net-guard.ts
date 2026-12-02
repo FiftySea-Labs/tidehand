@@ -3,6 +3,9 @@ import http from 'node:http';
 import https from 'node:https';
 import { isIP } from 'node:net';
 import { HostError } from '../../shared/host';
+import { getRegisteredProxyResolver } from '../models/proxy-env';
+import { detectLocalProxyOrTun } from '../remote/proxy-diagnostics';
+import { getRegisteredRuntimeFetch } from './skill-registry';
 
 export type DnsLookupFn = (hostname: string) => Promise<Array<{ address: string; family: number }>>;
 
@@ -143,6 +146,26 @@ export function isLoopbackIp(rawIp: string): boolean {
 }
 
 /**
+ * Matches RFC 2544 benchmark range (`198.18.0.0/15`), which local TUN proxies
+ * (such as Clash/Mihomo/Surge) assign as synthetic Fake-IPs when resolving
+ * public domain names. Never allowed for literal IP URLs.
+ */
+export function isProxyFakeIp(rawIp: string): boolean {
+  const ip =
+    rawIp
+      .trim()
+      .toLowerCase()
+      .replace(/^\[|\]$/gu, '')
+      .split('%', 1)[0] ?? '';
+  const v4 = parseIpv4(ip);
+  if (v4) return v4[0] === 198 && (v4[1] === 18 || v4[1] === 19);
+  const groups = expandIpv6(ip);
+  if (!groups) return false;
+  const embedded = embeddedIpv4FromIpv6(groups);
+  return embedded ? isProxyFakeIp(embedded) : false;
+}
+
+/**
  * Classifies whether an IP address belongs to loopback, RFC1918 private, CGNAT,
  * link-local, cloud metadata, multicast, or reserved ranges.
  */
@@ -196,8 +219,20 @@ export interface AssertPublicUrlOptions {
   allowLoopback?: boolean;
   /** Allow plain http:// scheme (default: true for public URLs, can require HTTPS). */
   requireHttps?: boolean;
+  /** Allow DNS-resolved public hostnames mapped into local proxy Fake-IP space (198.18.0.0/15). Never applies to literal IP URLs. */
+  allowProxyFakeIp?: boolean;
+  /** Optional proxy resolver used to allow non-local public hostnames to delegate DNS to an explicit proxy when local DNS fails. */
+  proxyResolver?: (url: string) => Promise<string>;
   /** Injectable DNS resolver for deterministic testing. */
   lookupImpl?: DnsLookupFn;
+}
+
+function hasActiveProxyDirective(directive: string | undefined): boolean {
+  if (!directive) return false;
+  return directive
+    .split(';')
+    .map((part) => part.trim())
+    .some((part) => /^(?:PROXY|HTTPS|SOCKS|SOCKS4|SOCKS5)\s+\S+/iu.test(part));
 }
 
 const defaultLookup: DnsLookupFn = async (hostname: string) => {
@@ -262,9 +297,21 @@ export async function resolvePublicUrl(
   try {
     records = await resolveDns(host);
   } catch {
+    if (options.proxyResolver) {
+      const directive = await options.proxyResolver(parsed.href).catch(() => '');
+      if (hasActiveProxyDirective(directive)) {
+        return { url: parsed, addresses: [] };
+      }
+    }
     throw new HostError('WEB_DNS_FAILED', { host });
   }
   if (!records.length) {
+    if (options.proxyResolver) {
+      const directive = await options.proxyResolver(parsed.href).catch(() => '');
+      if (hasActiveProxyDirective(directive)) {
+        return { url: parsed, addresses: [] };
+      }
+    }
     throw new HostError('WEB_DNS_FAILED', { host });
   }
 
@@ -272,8 +319,12 @@ export async function resolvePublicUrl(
     if (isCloudMetadataIp(record.address)) {
       throw new HostError('WEB_SSRF_BLOCKED', { reason: 'CLOUD_METADATA_IP', host });
     }
-    if (isPrivateOrReservedIp(record.address) && !(allowLoopback && isLoopbackIp(record.address))) {
-      throw new HostError('WEB_SSRF_BLOCKED', { reason: 'PRIVATE_IP', host });
+    if (isPrivateOrReservedIp(record.address)) {
+      const permittedLoopback = allowLoopback && isLoopbackIp(record.address);
+      const permittedFakeIp = options.allowProxyFakeIp === true && isProxyFakeIp(record.address);
+      if (!permittedLoopback && !permittedFakeIp) {
+        throw new HostError('WEB_SSRF_BLOCKED', { reason: 'PRIVATE_IP', host });
+      }
     }
   }
 
@@ -332,6 +383,8 @@ export interface GuardedFetchOptions {
   maxRedirects?: number;
   allowLoopback?: boolean;
   requireHttps?: boolean;
+  allowProxyFakeIp?: boolean;
+  proxyResolver?: (url: string) => Promise<string>;
   fetchImpl?: typeof fetch;
   lookupImpl?: DnsLookupFn;
 }
@@ -476,10 +529,17 @@ export async function guardedFetch(
     ? AbortSignal.any([options.signal, AbortSignal.timeout(timeoutMs)])
     : AbortSignal.timeout(timeoutMs);
 
+  const registeredFetch = options.fetchImpl ?? getRegisteredRuntimeFetch();
+  const customFetch = registeredFetch ?? (globalThis.fetch !== NATIVE_FETCH ? globalThis.fetch : undefined);
+  const allowProxyFakeIp = options.allowProxyFakeIp ?? (Boolean(registeredFetch) || detectLocalProxyOrTun());
+  const proxyResolver = customFetch ? (options.proxyResolver ?? getRegisteredProxyResolver()) : undefined;
+
   for (let hop = 0; hop <= maxRedirects; hop++) {
     const validated = await resolvePublicUrl(currentUrl, {
       allowLoopback: options.allowLoopback,
       requireHttps: options.requireHttps,
+      allowProxyFakeIp,
+      proxyResolver,
       lookupImpl: options.lookupImpl,
     });
     const href = validated.url.href;
@@ -490,7 +550,6 @@ export async function guardedFetch(
 
     let response: Response;
     try {
-      const customFetch = options.fetchImpl ?? (globalThis.fetch !== NATIVE_FETCH ? globalThis.fetch : undefined);
       if (customFetch) {
         response = await customFetch(href, {
           method,
