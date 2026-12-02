@@ -401,7 +401,7 @@ interface RemoteAppContextValue {
   getAttentionFullPayload: (
     attentionId: string,
     hostId?: string,
-  ) => Promise<{ attentionId: string; rawArguments: string; fullByteLength: number; truncated: false } | null>;
+  ) => Promise<{ attentionId: string; rawArguments: string; fullByteLength: number; truncated: boolean } | null>;
   submitA2uiAction: (input: A2uiSurfaceActionInput) => Promise<void>;
   respondSwitchOffer: (params: { runId: string; accept: boolean; candidateIndex?: number }) => Promise<void>;
   getFlowDetail: (flowId: string) => Promise<{ flow: MobileFlowSummary; history: MobileFlowRunRecord[] } | null>;

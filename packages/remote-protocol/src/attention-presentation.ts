@@ -60,9 +60,8 @@ export type AttentionPreview =
   | {
       kind: 'shell';
       command: string;
-      rawCommand?: string;
       directory?: string;
-      sandboxed: boolean;
+      sandboxed?: boolean;
       sandboxEngine?: string;
       allowNetwork: boolean;
     }
@@ -178,7 +177,7 @@ export interface AttentionFullPayloadResponse {
   attentionId: string;
   rawArguments: string;
   fullByteLength: number;
-  truncated: false;
+  truncated: boolean;
 }
 
 const SHELL_WRAPPER_RE = /^(?:\/(?:usr\/local\/|opt\/homebrew\/)?bin\/)?(?:ba|z|da|a)?sh\s+-(?:l?c|cl)\s+([\s\S]+)$/;
@@ -327,7 +326,11 @@ export function buildFallbackAttentionPresentation(item: {
       ? details.argumentSummary.trim()
       : undefined;
 
-  if (rawType === 'controlled_shell' || toolName === 'run_shell') {
+  if (
+    rawType === 'controlled_shell' ||
+    toolName === 'run_shell' ||
+    /^(bash|shell|exec_command|run_command)$/i.test(toolName)
+  ) {
     const rawCmd =
       typeof parsedArgs?.command === 'string'
         ? parsedArgs.command
@@ -337,7 +340,7 @@ export function buildFallbackAttentionPresentation(item: {
             ? details.argumentSummary
             : toolName;
     const cwd = typeof parsedArgs?.cwd === 'string' ? shortenHomePath(parsedArgs.cwd) : undefined;
-    const sandboxed = details.sandboxed !== false;
+    const sandboxed = typeof details.sandboxed === 'boolean' ? details.sandboxed : undefined;
     const allowNetwork = parsedArgs?.allowNetwork === true;
     const intentTitle: LocalizedText = { key: 'attention.intent.runShell', fallback: 'Run terminal command' };
     return {
@@ -350,10 +353,9 @@ export function buildFallbackAttentionPresentation(item: {
       risk: { level: riskLevel, destructive: isDestructive, reasons: [] },
       preview: {
         kind: 'shell',
-        command: unwrapShellCommand(rawCmd),
-        rawCommand: rawCmd,
+        command: unwrapShellCommand(rawCmd).slice(0, 1200),
         directory: cwd,
-        sandboxed,
+        ...(sandboxed !== undefined ? { sandboxed } : {}),
         allowNetwork,
       },
       technical: { toolName, rawArguments, truncated: false },
@@ -364,8 +366,7 @@ export function buildFallbackAttentionPresentation(item: {
               sessionScope: {
                 scopeKey: toolName,
                 label: {
-                  key: 'attention.ui.allowSessionScoped',
-                  params: { scope: details.sessionScopeLabel },
+                  key: '',
                   fallback: details.sessionScopeLabel,
                 },
                 detail: {
@@ -457,8 +458,7 @@ export function buildFallbackAttentionPresentation(item: {
             sessionScope: {
               scopeKey: toolName,
               label: {
-                key: 'attention.ui.allowSessionScoped',
-                params: { scope: details.sessionScopeLabel },
+                key: '',
                 fallback: details.sessionScopeLabel,
               },
               detail: {

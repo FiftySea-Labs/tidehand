@@ -1137,17 +1137,25 @@ export async function executeWorkspaceWrite(
     }
     const fileExists = existsSync(candidate);
     let before = '';
+    let beforeLoaded = !fileExists;
     if (fileExists) {
       try {
         const stat = statSync(candidate);
-        if (stat.size <= MAX_READ_BYTES) before = readFileSync(candidate, 'utf8');
+        if (stat.size <= MAX_READ_BYTES) {
+          before = readFileSync(candidate, 'utf8');
+          beforeLoaded = true;
+        }
       } catch {
         before = '';
+        beforeLoaded = false;
       }
     }
     if (ws.policy === 'ask' || isGroupChannel) {
+      // Never compute a misleading pure-add diff when overwriting an existing file larger than MAX_READ_BYTES.
       const diffPreview =
-        bytes <= MAX_READ_BYTES ? buildWorkspaceDiffPreview(relPath, before, writeInput.content) : undefined;
+        beforeLoaded && bytes <= MAX_READ_BYTES
+          ? buildWorkspaceDiffPreview(relPath, before, writeInput.content)
+          : undefined;
       await approveWrite(relPath, {
         operation: fileExists ? 'edit' : 'create',
         fileExists,
@@ -1175,7 +1183,11 @@ export async function executeWorkspaceWrite(
     throw new HostError('FILE_TOO_LARGE', { maxBytes: MAX_CONTROLLED_WRITE_BYTES });
   }
   if (ws.policy === 'ask' || isGroupChannel) {
-    const diffPreview = buildWorkspaceDiffPreview(relPath, current, next);
+    const currentBytes = Buffer.byteLength(current, 'utf8');
+    const diffPreview =
+      currentBytes <= MAX_READ_BYTES && bytes <= MAX_READ_BYTES
+        ? buildWorkspaceDiffPreview(relPath, current, next)
+        : undefined;
     await approveWrite(relPath, {
       operation: 'edit',
       fileExists: true,

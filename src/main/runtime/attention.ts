@@ -1,8 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { extractAttentionPresentation } from '@tidehand/remote-protocol';
 import { HostError, type Data, type Handlers, type Item, type Run, type Store } from '../../shared/host';
-import { buildAttentionPresentation } from '../domains/attention-presenter';
+import { buildAttentionPresentation, truncateUtf8Safe } from '../domains/attention-presenter';
 import { queryAttentionRecords, queryPendingAttentionRecords } from '../storage/indexed-queries';
+
+const MAX_FULL_PAYLOAD_RPC_BYTES = 512 * 1024;
 
 export type AttentionRecord = Item & {
   version: number;
@@ -59,22 +61,33 @@ export function createAttention(store: Store, getRun: (id: string) => Run | unde
       if (!record) throw new HostError('NOT_FOUND');
       const cached = fullPayloads.get(record.id);
       if (cached !== undefined) {
+        const fullByteLength = Buffer.byteLength(cached, 'utf8');
+        if (fullByteLength > MAX_FULL_PAYLOAD_RPC_BYTES) {
+          return {
+            attentionId: record.id,
+            rawArguments: `${truncateUtf8Safe(cached, MAX_FULL_PAYLOAD_RPC_BYTES)}\n…`,
+            fullByteLength,
+            truncated: true,
+          };
+        }
         return {
           attentionId: record.id,
           rawArguments: cached,
-          fullByteLength: Buffer.byteLength(cached, 'utf8'),
-          truncated: false as const,
+          fullByteLength,
+          truncated: false,
         };
       }
       const pres = extractAttentionPresentation(record.details);
       const fallbackRaw =
         pres?.technical.rawArguments ??
         (typeof record.details.argumentSummary === 'string' ? record.details.argumentSummary : '');
+      const fallbackBytes = Buffer.byteLength(fallbackRaw, 'utf8');
+      const stillTruncated = pres?.technical.truncated === true;
       return {
         attentionId: record.id,
         rawArguments: fallbackRaw,
-        fullByteLength: Buffer.byteLength(fallbackRaw, 'utf8'),
-        truncated: false as const,
+        fullByteLength: pres?.technical.fullByteLength ?? fallbackBytes,
+        truncated: stillTruncated,
       };
     },
     'attention.respond': (input) => {

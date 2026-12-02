@@ -177,6 +177,13 @@ export const zhCNAttention = {
   'attention.ui.otherOption': '其他',
   'attention.ui.otherPlaceholder': '请输入你的回复…',
 
+  // Model handoff data categories (shared across Desktop & Mobile)
+  'attention.handoff.botIdentity': '助手设定',
+  'attention.handoff.flowDefinition': '流程定义',
+  'attention.handoff.currentInput': '当前输入',
+  'attention.handoff.recentConversation': '近期对话',
+  'attention.handoff.toolDescriptions': '工具描述',
+
   // Push notifications
   'attention.push.approvalTitle': '{actor}请求授权：{intent}',
   'attention.push.approvalTitleNoActor': '需要授权：{intent}',

@@ -1626,6 +1626,7 @@ export function createTools(
       sessionScopeKey?: string;
       sessionScopeLabel?: string;
       extraDetails?: Data;
+      presenterRawInput?: Data;
     },
   ) {
     const local = mcp.find(name);
@@ -1748,7 +1749,7 @@ export function createTools(
     const presented = buildAttentionPresentation(baseDetails, 'approval', {
       executor: execution.run.request.executor,
       executorName: executorBot?.name ?? flowName,
-      rawInput: input,
+      rawInput: options?.presenterRawInput ?? input,
       redactText: options?.redactText,
       sessionScopeKey: options?.sessionScopeKey,
     });
@@ -2019,11 +2020,21 @@ export function createTools(
         input,
         intent,
         async (relPath, writePreview) => {
+          const presenterRawInput: Data =
+            name === 'write_file'
+              ? { path: relPath, ...(typeof input.content === 'string' ? { content: input.content } : {}) }
+              : {
+                  path: relPath,
+                  ...(typeof input.oldText === 'string' ? { oldText: input.oldText } : {}),
+                  ...(typeof input.newText === 'string' ? { newText: input.newText } : {}),
+                  ...(input.replaceAll === true ? { replaceAll: true } : {}),
+                };
           await approve(execution, name, { path: relPath }, undefined, {
             destinationOverride: `Workspace (${relPath})`,
             riskLevel: 'low',
             sessionScopeKey: 'workspace:edit',
             sessionScopeLabel: 'Edit workspace files',
+            presenterRawInput,
             ...(writePreview
               ? {
                   extraDetails: {

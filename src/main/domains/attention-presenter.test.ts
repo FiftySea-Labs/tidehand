@@ -14,7 +14,7 @@ import { translateForShared } from '@tidehand/i18n/shared';
 import type { Data, Models } from '../../shared/host';
 import { createRuntime } from '../runtime/runs';
 import { openWorkspace } from '../storage/sqlite';
-import { buildAttentionPresentation, RAW_PAYLOAD_PREVIEW_LIMIT } from './attention-presenter';
+import { buildAttentionPresentation, RAW_PAYLOAD_PREVIEW_LIMIT, truncateUtf8Safe } from './attention-presenter';
 import { createDomains } from './index';
 
 test('unwrapShellCommand and shortenHomePath clean display without hiding commands', () => {
@@ -265,6 +265,212 @@ test('workspace edit approval attaches structured diffPreview and attention.getF
     }
     assert.ok(fetchedFull && typeof fetchedFull.rawArguments === 'string');
     assert.equal(fetchedFull.truncated, false);
+    assert.ok(fetchedFull.rawArguments.includes('oldText'));
+    assert.ok(fetchedFull.rawArguments.includes('newText'));
+    assert.ok(pres.technical.rawArguments?.includes('oldText'));
+    assert.ok(pres.technical.rawArguments?.includes('newText'));
+  } finally {
+    await runtime.shutdown();
+    await domains.close();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('CR regressions: cua_type redaction, unknown sandbox state, zh-CN handoff categories, shell preview cap, UTF-8 safe truncation', () => {
+  // Blocking #1: cua_type with redactText=true must never leak plaintext in preview.rows or technical.rawArguments
+  const cuaRes = buildAttentionPresentation(
+    {
+      type: 'desktop_control',
+      toolName: 'cua_type',
+      riskLevel: 'high',
+      destructive: true,
+    },
+    'approval',
+    {
+      redactText: true,
+      rawInput: {
+        action: 'type',
+        text: 'SuperSecretPassword!2026',
+        value: 'AnotherSecretValue',
+        target: 'Login Window',
+      },
+    },
+  );
+  assert.equal(cuaRes.presentation.preview.kind, 'key_value');
+  if (cuaRes.presentation.preview.kind === 'key_value') {
+    const serializedRows = JSON.stringify(cuaRes.presentation.preview.rows);
+    assert.ok(!serializedRows.includes('SuperSecretPassword'));
+    assert.ok(!serializedRows.includes('AnotherSecretValue'));
+    assert.ok(serializedRows.includes('[REDACTED]'));
+  }
+  assert.ok(!cuaRes.presentation.technical.rawArguments?.includes('SuperSecretPassword'));
+  assert.ok(!cuaRes.fullRawArguments?.includes('SuperSecretPassword'));
+
+  // Blocking #4: Native CLI tool_approval without explicit sandboxed must leave sandboxed undefined
+  const nativeShellRes = buildAttentionPresentation(
+    {
+      type: 'tool_approval',
+      toolName: 'Bash',
+      riskLevel: 'medium',
+    },
+    'approval',
+    {
+      rawInput: { command: 'git status' },
+    },
+  );
+  assert.equal(nativeShellRes.presentation.preview.kind, 'shell');
+  if (nativeShellRes.presentation.preview.kind === 'shell') {
+    assert.equal(nativeShellRes.presentation.preview.sandboxed, undefined);
+  }
+
+  // Recommended #1: model_handoff categories localize to zh-CN without English fallback
+  const tZh = translateForShared('zh-CN');
+  const handoffRes = buildAttentionPresentation(
+    {
+      type: 'model_handoff',
+      riskLevel: 'low',
+      from: 'Anthropic · Claude Sonnet',
+      destination: { name: 'OpenAI', modelId: 'GPT-5' },
+      data: {
+        messages: 6,
+        categories: ['bot_identity', 'flow_definition', 'current_input', 'recent_conversation', 'tool_descriptions'],
+      },
+    },
+    'approval',
+  );
+  assert.equal(handoffRes.presentation.preview.kind, 'model_handoff');
+  if (handoffRes.presentation.preview.kind === 'model_handoff') {
+    const resolved = handoffRes.presentation.preview.dataCategories.map((c) =>
+      c.key ? (tZh as (k: string) => string)(c.key) : c.fallback,
+    );
+    assert.deepEqual(resolved, ['助手设定', '流程定义', '当前输入', '近期对话', '工具描述']);
+  }
+
+  // Recommended #2: Long shell command caps preview.command and forces technical.truncated=true
+  const longCmd = `echo ${'a'.repeat(1600)}`;
+  const longShellRes = buildAttentionPresentation(
+    { type: 'controlled_shell', toolName: 'run_shell', riskLevel: 'medium' },
+    'approval',
+    { rawInput: { command: longCmd } },
+  );
+  assert.equal(longShellRes.presentation.preview.kind, 'shell');
+  if (longShellRes.presentation.preview.kind === 'shell') {
+    assert.ok(longShellRes.presentation.preview.command.length <= 1205);
+    assert.equal('rawCommand' in longShellRes.presentation.preview, false);
+  }
+  assert.equal(longShellRes.presentation.technical.truncated, true);
+
+  // Minor #1: UTF-8 safe truncation never creates replacement characters (\uFFFD) on CJK or emoji boundaries
+  const cjkAndEmoji = '中文测试🚀'.repeat(400);
+  const clipped = truncateUtf8Safe(cjkAndEmoji, 100);
+  assert.ok(Buffer.byteLength(clipped, 'utf8') <= 100);
+  assert.ok(!clipped.includes('\uFFFD'));
+});
+
+test('CR regressions: write_file over >64KB skips fake pure-add diff and getFullPayload stays truncated on cache miss', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tidehand-att-large-'));
+  const wsDir = join(dir, 'ws');
+  mkdirSync(wsDir, { recursive: true });
+  const largeExisting = `${'line-existing-content\n'.repeat(4000)}`; // > 64KB
+  writeFileSync(join(wsDir, 'big.txt'), largeExisting, 'utf8');
+
+  const store = openWorkspace(dir);
+  const runtime = createRuntime(store);
+  const domains = createDomains(store, runtime.runs, undefined, undefined, dir);
+  const capturedDetails: Data[] = [];
+  let createdAttentionId = '';
+
+  const models: Models = {
+    handlers: {},
+    execute: async (execution) => {
+      const attemptId = `att-${execution.run.id}`;
+      await execution.callTool(attemptId, 'c-write', 'write_file', {
+        path: 'big.txt',
+        content: 'small replacement\n',
+      });
+      return { text: 'Done.' };
+    },
+  };
+  runtime.configure(domains, models);
+  runtime.resume();
+
+  runtime.onAttention({
+    onCreated: (record) => {
+      createdAttentionId = record.id;
+      capturedDetails.push(record.details);
+      queueMicrotask(() => {
+        runtime.handlers['attention.respond']?.({
+          attentionId: record.id,
+          expectedVersion: record.version,
+          requestId: `resp-${record.id}`,
+          decision: 'allow',
+        });
+      });
+    },
+  });
+
+  try {
+    const bot = domains.handlers['bots.save']({
+      name: 'Large File Editor',
+      role: 'Coder',
+      workspacePath: wsDir,
+      permissionPolicy: 'ask',
+    }) as { id: string };
+    const sent = domains.handlers['conversations.send']({
+      botId: bot.id,
+      requestId: 'req-large-overwrite',
+      text: 'overwrite big.txt',
+    }) as { runId: string };
+    const settled = await runtime.runs.wait(sent.runId);
+    assert.equal(settled.status, 'succeeded');
+    assert.equal(capturedDetails.length, 1);
+
+    const pres = extractAttentionPresentation(capturedDetails[0]);
+    assert.ok(pres && pres.preview.kind === 'file');
+    if (pres && pres.preview.kind === 'file') {
+      assert.equal(pres.preview.operation, 'edit');
+      assert.equal(pres.preview.diffPreview, undefined);
+    }
+
+    // Simulate restart / cache miss for a persisted truncated attention record
+    const fakeTruncatedId = 'att-cache-miss-truncated';
+    store.put('attention_requests', {
+      id: fakeTruncatedId,
+      runId: sent.runId,
+      kind: 'approval',
+      status: 'pending',
+      version: 1,
+      details: {
+        presentation: {
+          schemaVersion: 1,
+          category: 'shell',
+          icon: 'terminal',
+          intentTitle: { key: 'attention.intent.runShell', fallback: 'Run terminal command' },
+          targetLabel: 'Workspace Shell',
+          risk: { level: 'medium', reasons: [] },
+          preview: { kind: 'shell', command: 'echo ...' },
+          technical: {
+            toolName: 'run_shell',
+            rawArguments: '{"command":"echo ..."}',
+            truncated: true,
+            fullByteLength: 9999,
+          },
+          capabilities: { requireStrongConfirm: false },
+          notification: {
+            title: { key: 'attention.push.approvalTitleNoActor', fallback: 'Run terminal command' },
+            body: { key: '', fallback: 'echo ...' },
+            canQuickApprove: false,
+          },
+        },
+      },
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    });
+    const missRes = runtime.handlers['attention.getFullPayload']?.({ attentionId: fakeTruncatedId }) as Data;
+    assert.equal(missRes.truncated, true);
+    assert.equal(missRes.fullByteLength, 9999);
+    assert.ok(createdAttentionId.length > 0);
   } finally {
     await runtime.shutdown();
     await domains.close();

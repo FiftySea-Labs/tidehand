@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Pressable,
   StyleSheet,
@@ -245,7 +245,7 @@ const BotLiveStreamFooter = React.memo(function BotLiveStreamFooter(props: {
   ) => Promise<void>;
   onLoadAttentionFullPayload?: (
     attentionId: string,
-  ) => Promise<{ attentionId: string; rawArguments: string; fullByteLength: number; truncated: false } | null>;
+  ) => Promise<{ attentionId: string; rawArguments: string; fullByteLength: number; truncated: boolean } | null>;
   onRespondSwitchOffer: (params: { runId: string; accept: boolean; candidateIndex?: number }) => Promise<void>;
   onUpdateQueuedMessage: (sessionId: string, runId: string, text: string) => Promise<void>;
   onPromoteQueuedToSteer: (sessionId: string, runId: string) => Promise<void>;
@@ -260,6 +260,21 @@ const BotLiveStreamFooter = React.memo(function BotLiveStreamFooter(props: {
   const [editingQueuedDraft, setEditingQueuedDraft] = useState('');
   const [attentionsCollapsed, setAttentionsCollapsed] = useState(false);
   const [activeAttentionIdx, setActiveAttentionIdx] = useState(0);
+  const prevAttentionIdsRef = useRef<string>('');
+
+  const attentionIdsKey = props.inlineAttentions.map((a) => a.id).join(',');
+
+  useEffect(() => {
+    setActiveAttentionIdx(0);
+    setAttentionsCollapsed(false);
+  }, [props.sessionId]);
+
+  useEffect(() => {
+    if (attentionIdsKey && attentionIdsKey !== prevAttentionIdsRef.current) {
+      setAttentionsCollapsed(false);
+    }
+    prevAttentionIdsRef.current = attentionIdsKey;
+  }, [attentionIdsKey]);
 
   const attentionCount = props.inlineAttentions.length;
   const clampedIdx = attentionCount > 0 ? Math.min(activeAttentionIdx, attentionCount - 1) : 0;
@@ -508,7 +523,7 @@ export interface BotChatMessageListProps {
   ) => Promise<void>;
   onLoadAttentionFullPayload?: (
     attentionId: string,
-  ) => Promise<{ attentionId: string; rawArguments: string; fullByteLength: number; truncated: false } | null>;
+  ) => Promise<{ attentionId: string; rawArguments: string; fullByteLength: number; truncated: boolean } | null>;
   onRespondSwitchOffer: (params: { runId: string; accept: boolean; candidateIndex?: number }) => Promise<void>;
   onUpdateQueuedMessage: (sessionId: string, runId: string, text: string) => Promise<void>;
   onPromoteQueuedToSteer: (sessionId: string, runId: string) => Promise<void>;

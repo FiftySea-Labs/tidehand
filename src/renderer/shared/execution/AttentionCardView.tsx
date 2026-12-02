@@ -9,7 +9,7 @@ import {
   type BrowserSensitiveKind,
   type LocalizedText,
 } from '@tidehand/remote-protocol';
-import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
 import { invoke } from '../../app/host';
 import { href } from '../../app/navigation';
 import type { Bot } from '../../features/bots/live-types';
@@ -82,6 +82,7 @@ export function resolveDesktopPresentation(item: AttentionItem): AttentionPresen
 export function AttentionCardView(props: {
   item: AttentionItem;
   surface: 'inline' | 'inbox';
+  shortcutsActive?: boolean;
   executorKind?: 'bot' | 'flow';
   bot?: Bot;
   pending: boolean;
@@ -99,6 +100,7 @@ export function AttentionCardView(props: {
     (t as (k: string, p?: Record<string, string | number>) => string)(key, params);
   const trLoc = (text: LocalizedText | undefined) => resolveLocalizedText(text, translateAny);
 
+  let cardRef: HTMLElement | undefined;
   const [answer, setAnswer] = createSignal('');
   const [structuredState, setStructuredState] = createSignal<{ answer: string; canSubmit: boolean }>({
     answer: '',
@@ -108,6 +110,7 @@ export function AttentionCardView(props: {
   const [rawExpanded, setRawExpanded] = createSignal(false);
   const [copiedJson, setCopiedJson] = createSignal(false);
   const [loadedFullJson, setLoadedFullJson] = createSignal<string | undefined>(undefined);
+  const [fullPayloadUnlocked, setFullPayloadUnlocked] = createSignal(false);
   const [loadingFull, setLoadingFull] = createSignal(false);
 
   createEffect(
@@ -119,7 +122,28 @@ export function AttentionCardView(props: {
       setRawExpanded(false);
       setCopiedJson(false);
       setLoadedFullJson(undefined);
+      setFullPayloadUnlocked(false);
       setLoadingFull(false);
+    },
+  );
+
+  // Auto-disarm high-risk two-step confirmation on outside click or window blur.
+  createEffect(
+    () => armedHighRisk(),
+    (armed) => {
+      if (!armed) return;
+      const onPointerDown = (event: PointerEvent) => {
+        if (cardRef && event.target instanceof Node && !cardRef.contains(event.target)) {
+          setArmedHighRisk(false);
+        }
+      };
+      const onBlur = () => setArmedHighRisk(false);
+      window.addEventListener('pointerdown', onPointerDown, true);
+      window.addEventListener('blur', onBlur);
+      onCleanup(() => {
+        window.removeEventListener('pointerdown', onPointerDown, true);
+        window.removeEventListener('blur', onBlur);
+      });
     },
   );
 
@@ -127,7 +151,7 @@ export function AttentionCardView(props: {
   const isApproval = () => props.item.kind === 'approval';
   const isBrowserHandoff = () => presentation().category === 'browser_handoff';
   const isHighRisk = () => presentation().capabilities.requireStrongConfirm;
-  const isTruncatedLocked = () => isApproval() && presentation().technical.truncated && loadedFullJson() === undefined;
+  const isTruncatedLocked = () => isApproval() && presentation().technical.truncated && !fullPayloadUnlocked();
 
   const browserProfileKey = () =>
     typeof props.item.details.profileKey === 'string' ? props.item.details.profileKey : 'default';
@@ -181,6 +205,7 @@ export function AttentionCardView(props: {
         attentionId: props.item.id,
       });
       setLoadedFullJson(res.rawArguments);
+      setFullPayloadUnlocked(res.truncated === false);
       setRawExpanded(true);
     } catch {
       // Keep locked if full payload fetch failed.
@@ -241,6 +266,7 @@ export function AttentionCardView(props: {
 
   return (
     <section
+      ref={cardRef}
       class={[
         'inline-attention-card',
         'sem-attention-card',
@@ -326,9 +352,11 @@ export function AttentionCardView(props: {
                       </span>
                     )}
                   </Show>
-                  <span class={['sem-pill', pv.sandboxed ? 'is-ok' : 'is-danger']}>
-                    {pv.sandboxed ? translateAny('attention.ui.sandboxed') : translateAny('attention.ui.unsandboxed')}
-                  </span>
+                  <Show when={typeof pv.sandboxed === 'boolean'}>
+                    <span class={['sem-pill', pv.sandboxed ? 'is-ok' : 'is-danger']}>
+                      {pv.sandboxed ? translateAny('attention.ui.sandboxed') : translateAny('attention.ui.unsandboxed')}
+                    </span>
+                  </Show>
                   <span class={['sem-pill', pv.allowNetwork ? 'is-warn' : '']}>
                     {pv.allowNetwork
                       ? translateAny('attention.ui.networkAllowed')
@@ -538,7 +566,10 @@ export function AttentionCardView(props: {
             );
           }
 
-          // Generic key_value preview
+          // Generic key_value preview (skip duplicate rows for pending secret_handoff/mcp_setup
+          // since AttentionStructuredInput renders vaultName/scope and mcpName/url inline).
+          const hideStructuredRows =
+            props.pending && (presentation().category === 'secret_handoff' || presentation().category === 'mcp_setup');
           return (
             <div class="sem-preview-kv">
               <Show when={pv.note && presentation().category !== 'ask_user'}>
@@ -547,7 +578,7 @@ export function AttentionCardView(props: {
               <Show when={pv.messagePreview}>
                 {(msg) => <blockquote class="sem-quote-preview">{msg()}</blockquote>}
               </Show>
-              <Show when={pv.rows.length > 0}>
+              <Show when={!hideStructuredRows && pv.rows.length > 0}>
                 <dl class="sem-biz-kv">
                   <For each={pv.rows}>
                     {(row) => (
@@ -691,7 +722,10 @@ export function AttentionCardView(props: {
               </Action>
             </Show>
             <Action disabled={props.actionPending} onClick={handleDeny}>
-              {denyLabel()} <kbd>Esc</kbd>
+              {denyLabel()}
+              <Show when={props.shortcutsActive}>
+                <kbd>Esc</kbd>
+              </Show>
             </Action>
             <Show when={presentation().capabilities.sessionScope}>
               {(scope) => (
@@ -720,7 +754,7 @@ export function AttentionCardView(props: {
               onClick={handlePrimaryAllow}
             >
               {primaryLabel()}
-              <Show when={isApproval() && !isHighRisk() && !isTruncatedLocked()}>
+              <Show when={props.shortcutsActive && isApproval() && !isHighRisk() && !isTruncatedLocked()}>
                 <kbd>{approveShortcutLabel}</kbd>
               </Show>
             </button>

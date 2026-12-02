@@ -108,10 +108,11 @@ export function InlineAttentionCard(props: {
     <Show when={pendingItems().length > 0}>
       <div class="inline-attention-stack" role="region" aria-label={t('desktop.base.request')}>
         <For each={pendingItems()}>
-          {(item) => (
+          {(item, index) => (
             <AttentionCardView
               item={item}
               surface="inline"
+              shortcutsActive={index() === 0}
               executorKind={props.executorKind}
               bot={props.bot}
               pending={true}

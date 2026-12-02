@@ -163,6 +163,7 @@ export default function FlowDetailScreen() {
     exportFlowFile,
     cancelRun,
     respondAttention,
+    getAttentionFullPayload,
     respondSwitchOffer,
     uploadAttachment,
     listTurnChanges,
@@ -660,6 +661,7 @@ export default function FlowDetailScreen() {
                 language={language}
                 compact
                 onRespond={respondAttention}
+                onLoadFullPayload={getAttentionFullPayload}
                 onRespondSwitchOffer={respondSwitchOffer}
               />
             ))}

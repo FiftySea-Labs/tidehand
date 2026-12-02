@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import test from 'node:test';
 import {
   buildFallbackAttentionPresentation,
@@ -140,4 +142,28 @@ test('Mobile fallback and host presentation never surface raw UUID as body text'
   const extracted = extractAttentionPresentation({ presentation: structured });
   assert.ok(extracted);
   assert.equal(extracted.category, 'file');
+});
+
+test('Mobile screens wire onLoadFullPayload and fallback leaves unknown sandboxed undefined', () => {
+  const nativeShellFallback = buildFallbackAttentionPresentation({
+    kind: 'approval',
+    details: { type: 'tool_approval', toolName: 'Bash', argumentSummary: '{"command":"ls -la"}' },
+  });
+  assert.equal(nativeShellFallback.preview.kind, 'shell');
+  if (nativeShellFallback.preview.kind === 'shell') {
+    assert.equal(nativeShellFallback.preview.sandboxed, undefined);
+  }
+
+  const mobileRoot = resolve(__dirname, '..');
+  const screens = [
+    'app/(tabs)/inbox.tsx',
+    'app/groups/[groupId]/index.tsx',
+    'app/flows/[flowId]/index.tsx',
+    'app/flows/[flowId]/runs/[runId].tsx',
+    'src/components/BotChatStreamView.tsx',
+  ];
+  for (const rel of screens) {
+    const src = readFileSync(resolve(mobileRoot, rel), 'utf8');
+    assert.ok(src.includes('onLoadFullPayload={'), `Expected ${rel} to wire onLoadFullPayload`);
+  }
 });

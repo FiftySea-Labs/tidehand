@@ -28,6 +28,7 @@ import { extname, isAbsolute, join, relative, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { z } from 'zod';
 import { HostError, type Data, type Execution, type Item, type Store } from '../../shared/host';
+import { redactOutboundText } from '../channels/redact';
 import type { PrincipalAclPolicy } from '../remote/acl';
 import { id } from './common';
 import { assertNoSecretFields, assertOwnerSettingsWrite } from './settings-tools';
@@ -857,7 +858,7 @@ export async function executeEngineeringTool(deps: {
       ...(parsed.keyEvent ? { keyEvent: parsed.keyEvent } : {}),
       ...(typeof parsed.x === 'number' ? { x: parsed.x } : {}),
       ...(typeof parsed.y === 'number' ? { y: parsed.y } : {}),
-      ...(parsed.text ? { text: parsed.text.slice(0, 120) } : {}),
+      ...(parsed.text ? { text: redactOutboundText(parsed.text).slice(0, 120) } : {}),
     },
     {
       destinationOverride: `Android ADB · ${parsed.serial}`,

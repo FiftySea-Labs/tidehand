@@ -154,7 +154,7 @@ const PendingInboxRow = React.memo(function PendingInboxRow(props: {
   onLoadFullPayload: (
     hostId: string,
     attId: string,
-  ) => Promise<{ attentionId: string; rawArguments: string; fullByteLength: number; truncated: false } | null>;
+  ) => Promise<{ attentionId: string; rawArguments: string; fullByteLength: number; truncated: boolean } | null>;
   onRespondSwitchOffer: (params: { runId: string; accept: boolean; candidateIndex?: number }) => Promise<void>;
   onOpenSource: (hostId: string, botId?: string, flowId?: string, sessionId?: string) => Promise<void>;
 }) {

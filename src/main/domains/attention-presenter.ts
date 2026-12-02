@@ -12,9 +12,38 @@ import { shortenHomePath, unwrapShellCommand } from '@tidehand/remote-protocol';
 import type { Data, ObjectRef } from '../../shared/host';
 
 export const RAW_PAYLOAD_PREVIEW_LIMIT = 4096;
+export const MAX_SHELL_PREVIEW_CHARS = 1200;
 const MAX_HIGHLIGHT_VALUE_LEN = 120;
 const MAX_MESSAGE_PREVIEW_LEN = 280;
 const SECRET_KEY_RE = /token|password|secret|api.?key|authorization|credential|cookie|private.?key/i;
+
+/**
+ * Slices a UTF-8 string to at most `maxBytes` without splitting a multi-byte character
+ * (prevents trailing `\uFFFD` replacement characters when truncating CJK or emoji).
+ */
+export function truncateUtf8Safe(value: string, maxBytes: number): string {
+  const buf = Buffer.from(value, 'utf8');
+  if (buf.length <= maxBytes) return value;
+  let end = maxBytes;
+  // Walk back while landing on a UTF-8 continuation byte (10xxxxxx).
+  while (end > 0 && (buf[end]! & 0xc0) === 0x80) {
+    end--;
+  }
+  // Verify the lead byte at `end - 1` wasn't the start of an incomplete sequence.
+  if (end > 0) {
+    let lead = end - 1;
+    while (lead > 0 && (buf[lead]! & 0xc0) === 0x80) {
+      lead--;
+    }
+    const firstByte = buf[lead]!;
+    const expectedLen =
+      (firstByte & 0x80) === 0 ? 1 : (firstByte & 0xe0) === 0xc0 ? 2 : (firstByte & 0xf0) === 0xe0 ? 3 : 4;
+    if (lead + expectedLen > end) {
+      end = lead;
+    }
+  }
+  return buf.subarray(0, end).toString('utf8');
+}
 
 export interface AttentionPresenterResult {
   presentation: AttentionPresentation;
@@ -106,7 +135,7 @@ function formatTechnicalPayload(
 
   const byteLen = Buffer.byteLength(fullRaw, 'utf8');
   if (byteLen > RAW_PAYLOAD_PREVIEW_LIMIT) {
-    const sliced = Buffer.from(fullRaw, 'utf8').subarray(0, RAW_PAYLOAD_PREVIEW_LIMIT).toString('utf8');
+    const sliced = truncateUtf8Safe(fullRaw, RAW_PAYLOAD_PREVIEW_LIMIT);
     return {
       technical: {
         toolName,
@@ -310,15 +339,15 @@ function mapBrowserSensitive(reason: string | undefined, toolName: string): Brow
 function mapHandoffCategory(category: string): LocalizedText {
   switch (category) {
     case 'bot_identity':
-      return loc('desktop.operations.botIdentity', 'BOT identity');
+      return loc('attention.handoff.botIdentity', 'BOT identity');
     case 'flow_definition':
-      return loc('desktop.operations.flowDefinition', 'Flow definition');
+      return loc('attention.handoff.flowDefinition', 'Flow definition');
     case 'current_input':
-      return loc('desktop.operations.currentInput', 'Current input');
+      return loc('attention.handoff.currentInput', 'Current input');
     case 'recent_conversation':
-      return loc('desktop.operations.recentConversation', 'Recent conversation');
+      return loc('attention.handoff.recentConversation', 'Recent conversation');
     case 'tool_descriptions':
-      return loc('desktop.operations.toolDescriptions', 'Tool descriptions');
+      return loc('attention.handoff.toolDescriptions', 'Tool descriptions');
     default:
       return literalText(category);
   }
@@ -367,8 +396,13 @@ export function buildAttentionPresentation(
   const rawType = asString(details.type) ?? '';
   const toolName =
     asString(details.toolName) ?? asString(details.tool) ?? (rawType || (kind === 'input' ? 'input' : 'action'));
-  const args =
+  const rawArgsCandidate =
     context?.rawInput ?? tryParseJson(details.argumentSummary) ?? asRecord(details.args) ?? asRecord(details.input);
+  // Always redact sensitive fields BEFORE any scenario preview or highlight extraction
+  // so `redactText: true` (e.g., sensitive desktop apps / password fields) never leaks into preview rows.
+  const args = rawArgsCandidate
+    ? (redactObject(rawArgsCandidate, context?.redactText) as Record<string, unknown>)
+    : undefined;
   const executor = (asRecord(details.executor) as ObjectRef | undefined) ?? context?.executor;
   const actorLabel =
     asString(details.botName) ??
@@ -447,14 +481,21 @@ export function buildAttentionPresentation(
       asString(details.command) ??
       (rawType === 'tool_approval' ? asString(details.argumentSummary) : undefined) ??
       toolName;
-    const displayCmd = unwrapShellCommand(rawCmd);
+    const displayCmdFull = unwrapShellCommand(rawCmd);
+    const commandTruncated = displayCmdFull.length > MAX_SHELL_PREVIEW_CHARS;
+    const displayCmd = commandTruncated ? `${displayCmdFull.slice(0, MAX_SHELL_PREVIEW_CHARS)}…` : displayCmdFull;
+    if (commandTruncated) {
+      technical.truncated = true;
+      technical.fullByteLength = Math.max(technical.fullByteLength ?? 0, Buffer.byteLength(displayCmdFull, 'utf8'));
+    }
     const cwd = asString(args?.cwd) ? shortenHomePath(asString(args?.cwd)!) : undefined;
-    const sandboxed = details.sandboxed !== false;
+    // Only assert sandbox isolation when the runtime explicitly reported a boolean.
+    const sandboxed = typeof details.sandboxed === 'boolean' ? details.sandboxed : undefined;
     const sandboxEngine = asString(details.sandboxEngine);
     const allowNetwork = args?.allowNetwork === true;
     targetLabel = cwd;
 
-    if (!sandboxed && reasonCode !== 'SHELL_UNSANDBOXED_REVIEW') {
+    if (sandboxed === false && reasonCode !== 'SHELL_UNSANDBOXED_REVIEW') {
       pushReason(mapReasonCode('SHELL_UNSANDBOXED_REVIEW'));
     }
     if (allowNetwork && reasonCode !== 'SHELL_NETWORK_ACCESS_REVIEW') {
@@ -471,9 +512,8 @@ export function buildAttentionPresentation(
     preview = {
       kind: 'shell',
       command: displayCmd,
-      rawCommand: rawCmd,
       directory: cwd,
-      sandboxed,
+      ...(sandboxed !== undefined ? { sandboxed } : {}),
       sandboxEngine,
       allowNetwork,
     };

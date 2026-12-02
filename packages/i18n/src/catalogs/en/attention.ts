@@ -179,6 +179,13 @@ export const enAttention = {
   'attention.ui.otherOption': 'Other',
   'attention.ui.otherPlaceholder': 'Type your answer…',
 
+  // Model handoff data categories (shared across Desktop & Mobile)
+  'attention.handoff.botIdentity': 'BOT identity',
+  'attention.handoff.flowDefinition': 'Flow definition',
+  'attention.handoff.currentInput': 'Current input',
+  'attention.handoff.recentConversation': 'Recent conversation',
+  'attention.handoff.toolDescriptions': 'Tool descriptions',
+
   // Push notifications
   'attention.push.approvalTitle': '{actor} requests approval: {intent}',
   'attention.push.approvalTitleNoActor': 'Approval needed: {intent}',

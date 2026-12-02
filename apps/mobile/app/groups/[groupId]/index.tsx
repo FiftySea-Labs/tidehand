@@ -76,11 +76,15 @@ const GroupLiveStreamFooter = React.memo(function GroupLiveStreamFooter(props: {
   onDownloadAttachment: GroupFooterActions['downloadAttachment'];
   onSubmitA2ui: GroupFooterActions['submitA2uiAction'];
   onRespondAttention: GroupFooterActions['respondAttention'];
+  onLoadAttentionFullPayload: GroupFooterActions['getAttentionFullPayload'];
   onRespondSwitchOffer: GroupFooterActions['respondSwitchOffer'];
 }) {
   const { theme } = useMobileTheme();
   const liveMemberRuns = useGroupSessionStreams(props.sessionId);
   const attentions = useAttentionStore((s) => s.attentions);
+  const [attentionsCollapsed, setAttentionsCollapsed] = useState(false);
+  const [activeAttentionIdx, setActiveAttentionIdx] = useState(0);
+  const prevAttentionIdsRef = useRef<string>('');
 
   const inlineAttentions = useMemo(() => {
     const runIdSet = new Set<string>(liveMemberRuns.map((r) => r.stream.runId));
@@ -92,6 +96,23 @@ const GroupLiveStreamFooter = React.memo(function GroupLiveStreamFooter(props: {
         item.status === 'pending' && (runIdSet.has(item.runId) || item.details?.groupChatId === props.groupChatId),
     );
   }, [attentions, props.groupChatId, liveMemberRuns, props.messages]);
+
+  const attentionCount = inlineAttentions.length;
+  const clampedIdx = attentionCount > 0 ? Math.min(activeAttentionIdx, attentionCount - 1) : 0;
+  const activeAttention = attentionCount > 0 ? inlineAttentions[clampedIdx] : undefined;
+  const attentionIdsKey = inlineAttentions.map((a) => a.id).join(',');
+
+  useEffect(() => {
+    setActiveAttentionIdx(0);
+    setAttentionsCollapsed(false);
+  }, [props.sessionId]);
+
+  useEffect(() => {
+    if (attentionIdsKey && attentionIdsKey !== prevAttentionIdsRef.current) {
+      setAttentionsCollapsed(false);
+    }
+    prevAttentionIdsRef.current = attentionIdsKey;
+  }, [attentionIdsKey]);
 
   if (liveMemberRuns.length === 0 && inlineAttentions.length === 0) return null;
 
@@ -142,16 +163,63 @@ const GroupLiveStreamFooter = React.memo(function GroupLiveStreamFooter(props: {
         );
       })}
 
-      {inlineAttentions.map((item) => (
-        <AttentionCard
-          key={item.id}
-          item={item}
-          language={props.language}
-          compact
-          onRespond={props.onRespondAttention}
-          onRespondSwitchOffer={props.onRespondSwitchOffer}
-        />
-      ))}
+      {attentionCount > 0 ? (
+        <View style={{ gap: 8 }}>
+          <Pressable
+            onPress={() => setAttentionsCollapsed((v) => !v)}
+            style={[
+              styles.liveCard,
+              {
+                backgroundColor: theme.colors.surface,
+                borderColor: theme.colors.border,
+                flexDirection: 'row',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                paddingVertical: 8,
+              },
+            ]}
+          >
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+              <Text style={{ color: theme.colors.textSecondary, fontSize: 12, fontWeight: '600' }}>
+                {attentionsCollapsed
+                  ? tMobile(props.language, 'attention.ui.expandQueue', { count: attentionCount })
+                  : tMobile(props.language, 'attention.ui.queueSummary', {
+                      current: clampedIdx + 1,
+                      total: attentionCount,
+                    })}
+              </Text>
+              {!attentionsCollapsed && attentionCount > 1 ? (
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                  <Pressable
+                    hitSlop={8}
+                    onPress={() => setActiveAttentionIdx((idx) => (idx - 1 + attentionCount) % attentionCount)}
+                  >
+                    <Text style={{ color: theme.colors.accent, fontSize: 13, fontWeight: '700' }}>‹</Text>
+                  </Pressable>
+                  <Pressable hitSlop={8} onPress={() => setActiveAttentionIdx((idx) => (idx + 1) % attentionCount)}>
+                    <Text style={{ color: theme.colors.accent, fontSize: 13, fontWeight: '700' }}>›</Text>
+                  </Pressable>
+                </View>
+              ) : null}
+            </View>
+            <Text style={{ color: theme.colors.accent, fontSize: 12, fontWeight: '600' }}>
+              {attentionsCollapsed ? '⌃' : `${tMobile(props.language, 'attention.ui.collapseQueue')} ⌄`}
+            </Text>
+          </Pressable>
+
+          {!attentionsCollapsed && activeAttention ? (
+            <AttentionCard
+              key={activeAttention.id}
+              item={activeAttention}
+              language={props.language}
+              compact
+              onRespond={props.onRespondAttention}
+              onLoadFullPayload={props.onLoadAttentionFullPayload}
+              onRespondSwitchOffer={props.onRespondSwitchOffer}
+            />
+          ) : null}
+        </View>
+      ) : null}
     </View>
   );
 });
@@ -273,6 +341,7 @@ export default function GroupChatScreen() {
     restoreGroupChat,
     createGroupSession,
     respondAttention,
+    getAttentionFullPayload,
     respondSwitchOffer,
     submitA2uiAction,
     downloadAttachment,
@@ -559,6 +628,7 @@ export default function GroupChatScreen() {
         onDownloadAttachment={downloadAttachment}
         onSubmitA2ui={submitA2uiAction}
         onRespondAttention={respondAttention}
+        onLoadAttentionFullPayload={getAttentionFullPayload}
         onRespondSwitchOffer={respondSwitchOffer}
       />
     ),
@@ -569,6 +639,7 @@ export default function GroupChatScreen() {
       cancelGroupMemberRun,
       decodedId,
       downloadAttachment,
+      getAttentionFullPayload,
       language,
       messages,
       respondAttention,

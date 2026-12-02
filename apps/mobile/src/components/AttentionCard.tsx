@@ -142,7 +142,7 @@ export const AttentionCard = React.memo(function AttentionCard(props: {
   onRespondSwitchOffer?: (params: { runId: string; accept: boolean }) => Promise<void>;
   onLoadFullPayload?: (
     attentionId: string,
-  ) => Promise<{ attentionId: string; rawArguments: string; fullByteLength: number; truncated: false } | null>;
+  ) => Promise<{ attentionId: string; rawArguments: string; fullByteLength: number; truncated: boolean } | null>;
   onOpenSource?: (botId?: string, flowId?: string, sessionId?: string) => void;
 }) {
   const { theme } = useMobileTheme();
@@ -150,6 +150,7 @@ export const AttentionCard = React.memo(function AttentionCard(props: {
   const [armedHighRisk, setArmedHighRisk] = useState(false);
   const [showFullParams, setShowFullParams] = useState(false);
   const [loadedFullJson, setLoadedFullJson] = useState<string | null>(null);
+  const [fullPayloadUnlocked, setFullPayloadUnlocked] = useState(false);
   const [loadingFull, setLoadingFull] = useState(false);
   const [answerDraft, setAnswerDraft] = useState('');
   const [selectedOptions, setSelectedOptions] = useState<string[]>([]);
@@ -163,6 +164,7 @@ export const AttentionCard = React.memo(function AttentionCard(props: {
     setArmedHighRisk(false);
     setShowFullParams(false);
     setLoadedFullJson(null);
+    setFullPayloadUnlocked(false);
     setLoadingFull(false);
     setAnswerDraft('');
     setSelectedOptions([]);
@@ -200,7 +202,7 @@ export const AttentionCard = React.memo(function AttentionCard(props: {
     !delegatedToOwner &&
     (presentation.capabilities.requireStrongConfirm || isHighRiskAttention(item));
   const isTruncatedLocked =
-    !isInput && !isSwitchOffer && !delegatedToOwner && presentation.technical.truncated && loadedFullJson === null;
+    !isInput && !isSwitchOffer && !delegatedToOwner && presentation.technical.truncated && !fullPayloadUnlocked;
 
   const sessionScope =
     !isInput && !isSwitchOffer && !delegatedToOwner && !highRisk ? presentation.capabilities.sessionScope : undefined;
@@ -332,6 +334,7 @@ export const AttentionCard = React.memo(function AttentionCard(props: {
       const res = await props.onLoadFullPayload(item.id);
       if (res) {
         setLoadedFullJson(res.rawArguments);
+        setFullPayloadUnlocked(res.truncated === false);
         setShowFullParams(true);
       }
     } finally {
@@ -406,22 +409,24 @@ export const AttentionCard = React.memo(function AttentionCard(props: {
                 {pv.directory}
               </Text>
             ) : null}
-            <View
-              style={[
-                styles.pillTag,
-                { backgroundColor: pv.sandboxed ? theme.colors.successBg : theme.colors.dangerBg },
-              ]}
-            >
-              <Text
-                style={{
-                  color: pv.sandboxed ? theme.colors.successFg : theme.colors.dangerFg,
-                  fontSize: 11,
-                  fontWeight: '600',
-                }}
+            {typeof pv.sandboxed === 'boolean' ? (
+              <View
+                style={[
+                  styles.pillTag,
+                  { backgroundColor: pv.sandboxed ? theme.colors.successBg : theme.colors.dangerBg },
+                ]}
               >
-                {pv.sandboxed ? translateAny('attention.ui.sandboxed') : translateAny('attention.ui.unsandboxed')}
-              </Text>
-            </View>
+                <Text
+                  style={{
+                    color: pv.sandboxed ? theme.colors.successFg : theme.colors.dangerFg,
+                    fontSize: 11,
+                    fontWeight: '600',
+                  }}
+                >
+                  {pv.sandboxed ? translateAny('attention.ui.sandboxed') : translateAny('attention.ui.unsandboxed')}
+                </Text>
+              </View>
+            ) : null}
             <View
               style={[
                 styles.pillTag,
@@ -610,6 +615,16 @@ export const AttentionCard = React.memo(function AttentionCard(props: {
               </View>
             ) : null}
           </View>
+          {pv.elementHint ? (
+            <View style={styles.metaTagRow}>
+              <Text
+                style={{ color: theme.colors.muted, fontSize: 11.5, fontFamily: theme.typography.fontMono }}
+                numberOfLines={2}
+              >
+                {pv.elementHint}
+              </Text>
+            </View>
+          ) : null}
         </View>
       );
     }
@@ -667,6 +682,29 @@ export const AttentionCard = React.memo(function AttentionCard(props: {
               >
                 {pv.protocol === 'ssh' ? `$ ${pv.commandOrAction}` : pv.commandOrAction}
               </Text>
+            </View>
+          ) : null}
+          {pv.extraFields && pv.extraFields.length > 0 ? (
+            <View style={[styles.kvBox, { backgroundColor: theme.colors.quiet }]}>
+              {pv.extraFields.map((row) => (
+                <View key={row.label} style={styles.kvRow}>
+                  <Text style={{ color: theme.colors.muted, fontSize: 12, width: 72 }} numberOfLines={1}>
+                    {row.label}
+                  </Text>
+                  <Text
+                    style={{
+                      color: theme.colors.text,
+                      fontSize: 12,
+                      fontWeight: '500',
+                      flex: 1,
+                      fontFamily: theme.typography.fontMono,
+                    }}
+                    numberOfLines={2}
+                  >
+                    {row.value}
+                  </Text>
+                </View>
+              ))}
             </View>
           ) : null}
         </View>
@@ -1012,6 +1050,11 @@ export const AttentionCard = React.memo(function AttentionCard(props: {
                                 >
                                   {opt.label}
                                 </Text>
+                                {opt.description ? (
+                                  <Text style={{ color: theme.colors.muted, fontSize: 11.5, marginTop: 2 }}>
+                                    {opt.description}
+                                  </Text>
+                                ) : null}
                               </Pressable>
                             );
                           })}
