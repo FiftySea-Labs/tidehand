@@ -14,6 +14,8 @@ const SAFE_SEGMENT_RE = /^[A-Za-z0-9._:-]{1,128}$/;
 const ALLOWED_SETTINGS_SECTIONS = new Set([
   'general',
   'appearance',
+  'notifications',
+  'shortcuts',
   'models',
   'voice',
   'usage',
@@ -22,8 +24,9 @@ const ALLOWED_SETTINGS_SECTIONS = new Set([
   'channels',
   'local-capabilities',
   'permissions',
-  'notifications',
   'remote',
+  'data',
+  'updates',
   'diagnostics',
 ]);
 

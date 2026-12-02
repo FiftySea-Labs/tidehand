@@ -7,6 +7,7 @@ import { Action, ChoiceGroup, Field, Modal } from '../../ui/components';
 import { CommandButton, ErrorNotice, LiveForm, Loading, SelectField, Status, SwitchField } from '../../ui/live';
 import type { Bot } from '../bots/live-types';
 import type { ChannelItem } from './capability-types';
+import { InboundWebhooksSection } from './InboundWebhooksSection';
 
 type PlatformKind = 'feishu' | 'telegram' | 'slack' | 'discord' | 'dingtalk' | 'wecom';
 
@@ -220,6 +221,8 @@ export function ChannelSettings() {
             </For>
           </ul>
         </Show>
+
+        <InboundWebhooksSection />
       </RemoteLockBox>
 
       <Show when={editor()} keyed>

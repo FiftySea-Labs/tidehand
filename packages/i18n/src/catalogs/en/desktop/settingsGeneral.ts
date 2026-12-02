@@ -248,6 +248,25 @@ export const enDesktopSettingsGeneral = defineMessages('desktop.settingsGeneral'
   'desktop.settingsGeneral.willRequestPermissionWhenYou': 'Will request permission when you start dictating',
   'desktop.settingsGeneral.workerActive': 'Worker active',
   'desktop.settingsGeneral.workerIdle0MbRam': 'Worker idle (0 MB RAM)',
+  'desktop.settingsGeneral.aboutThisApp': 'About',
+  'desktop.settingsGeneral.availableInPackagedUpdatesOnly':
+    'Available in packaged desktop builds with native auto-update support.',
+  'desktop.settingsGeneral.copyPath': 'Copy path',
+  'desktop.settingsGeneral.disableShortcut': 'Disable',
+  'desktop.settingsGeneral.lastCheckedAt': 'Last checked {time}',
+  'desktop.settingsGeneral.loginItemRequiresApproval':
+    'Blocked in macOS System Settings → Login Items. Allow TideHand to run at login.',
+  'desktop.settingsGeneral.openInFinder': 'Reveal folder',
+  'desktop.settingsGeneral.openLoginItemsSettings': 'Open Login Items',
+  'desktop.settingsGeneral.privacyAndContent': 'Privacy & content',
+  'desktop.settingsGeneral.shortcutConflict':
+    'Already assigned to "{action}". Pick another shortcut or reset the existing one.',
+  'desktop.settingsGeneral.updateAuthRequired': 'Update server rejected the request. Check access permissions.',
+  'desktop.settingsGeneral.updateInstallFailed':
+    'Could not start the update installer. Restart TideHand and try again.',
+  'desktop.settingsGeneral.updateInvalidCustomUrl': 'Update feed URL is invalid.',
+  'desktop.settingsGeneral.updateManifestMissing':
+    'A release was found, but its auto-update manifest is missing. Use View release to download manually.',
   'desktop.settingsGeneral.write': 'Write',
   'desktop.settingsGeneral.writeWithApproval': 'Write with approval',
 });

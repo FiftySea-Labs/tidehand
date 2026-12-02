@@ -54,7 +54,8 @@ export interface CoreSettingsHooks {
   loginItem?: LoginItemService;
   onBehaviorChange?: (behavior: DesktopBehavior) => void;
   onLanguageChange?: (language: DesktopLanguage) => void;
-  revealData?: (root: string) => void;
+  revealData?: (targetPath: string) => void;
+  openLoginItemsSettings?: () => Promise<void> | void;
   notify?: NotificationPlatformAdapter;
 }
 
@@ -290,9 +291,16 @@ export function createCoreSettings(
       hooks.loginItem.setEnabled(input.enabled);
       return snapshot();
     },
-    'settings.revealData': () => {
+    'settings.revealData': (input) => {
       if (!hooks.revealData) throw new HostError('ACTION_UNSUPPORTED');
-      hooks.revealData(root);
+      const target = input?.target === 'workspaces' ? defaultBotWorkspacesRoot(root) : root;
+      hooks.revealData(target);
+      return { opened: true, path: target };
+    },
+    'settings.openLoginItemsSettings': async () => {
+      if (!hooks.openLoginItemsSettings) throw new HostError('ACTION_UNSUPPORTED');
+      await hooks.openLoginItemsSettings();
+      return { opened: true };
     },
     'settings.testNotification': () => {
       const supported = Boolean(hooks.notify?.isSupported());

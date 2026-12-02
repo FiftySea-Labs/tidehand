@@ -1,27 +1,28 @@
-import { createSignal, For, Match, Show, Switch } from 'solid-js';
-import { href, settingsItems, type SettingsPage } from '../../app/navigation';
-import { usePreferences, type Language } from '../../i18n/preferences';
-import { Action, ChoiceGroup, Empty, KeyValues, Modal, PageHead } from '../../ui/components';
+import { createMemo, createSignal, For, Match, Show, Switch } from 'solid-js';
+import { SETTINGS_PLACES, searchSettingsPlaces } from '../../../shared/settings-places';
+import { href, settingsGroups, settingsItems, type SettingsPage } from '../../app/navigation';
+import { usePreferences } from '../../i18n/preferences';
+import { Action, Empty, KeyValues, Modal, PageHead } from '../../ui/components';
 import { Icon } from '../../ui/icons';
+import { DiagnosticsSettings } from '../diagnostics/DiagnosticsSettings';
+import { UsageSettings } from '../usage/UsageSettings';
 import { AppearanceSettings } from './AppearanceSettings';
 import { ChannelSettings } from './ChannelSettings';
-import { DesktopNotifications, DataSettings } from './DesktopPreferences';
+import { DataBackupSettings } from './DataBackupSettings';
+import { DesktopNotifications } from './DesktopPreferences';
 import { DictationSettings } from './DictationSettings';
+import { GeneralSettings } from './GeneralSettings';
+import { McpSettings } from './McpSettings';
 import { ModelConnections } from './ModelConnections';
 import { ModelRoutes } from './ModelRoutes';
 import { PermissionSettings } from './PermissionSettings';
 import { RemoteSettings } from './RemoteSettings';
-import { McpSettings } from './McpSettings';
-import { SkillSettings } from './SkillSettings';
 import { SetupForm, type SetupKind } from './SetupForm';
-import { UsageSettings } from '../usage/UsageSettings';
-import { DiagnosticsSettings } from '../diagnostics/DiagnosticsSettings';
+import { ShortcutsSettings } from './ShortcutsSettings';
+import { SkillSettings } from './SkillSettings';
+import { UpdatesAboutSettings } from './UpdatesAboutSettings';
 import './settings.css';
 
-const LANGUAGE_OPTIONS = [
-  { value: 'en' as Language, labelKey: 'common.language.english' as const },
-  { value: 'zh-CN' as Language, labelKey: 'common.language.zhCN' as const },
-] as const;
 const setup = {
   models: { title: 'desktop.base.addConnection', empty: 'desktop.base.noConnections', icon: 'link' },
   routes: { title: 'desktop.base.newRoute', empty: 'desktop.base.noRoutes', icon: 'layers' },
@@ -39,34 +40,104 @@ export function Settings(props: {
   desktop?: boolean;
 }) {
   const { t } = usePreferences();
+  const [filterQuery, setFilterQuery] = createSignal('');
+
+  const matchingKeys = createMemo<Set<string> | null>(() => {
+    const q = filterQuery().trim().toLowerCase();
+    if (!q) return null;
+    const matched = new Set<string>();
+    for (const item of settingsItems) {
+      const label = t(`desktop.base.${item.key}`).toLowerCase();
+      if (label.includes(q) || item.key.includes(q)) {
+        matched.add(item.key);
+      }
+    }
+    for (const place of searchSettingsPlaces(q, SETTINGS_PLACES.length)) {
+      if (place.id === 'routes') matched.add('models');
+      else if (place.id === 'browser') matched.add('mcp');
+      else matched.add(place.id);
+    }
+    return matched;
+  });
+
+  const visibleGroups = createMemo(() => {
+    const filter = matchingKeys();
+    return settingsGroups
+      .map((group) => ({
+        ...group,
+        items: settingsItems.filter((item) => item.group === group.key && (!filter || filter.has(item.key))),
+      }))
+      .filter((group) => group.items.length > 0);
+  });
 
   return (
     <section class="page settings-page">
       <PageHead title={t('desktop.base.settings')} />
       <div class="settings-layout">
         <nav class="settings-nav" aria-label={t('desktop.base.settings')}>
-          <For each={settingsItems}>
-            {(item) => (
-              <a
-                class="nav-link"
-                href={href(`settings/${item.key}`)}
-                aria-current={
-                  props.page === item.key || (props.page === 'routes' && item.key === 'models') ? 'page' : undefined
+          <div class="settings-nav-search">
+            <Icon name="search" />
+            <input
+              type="text"
+              role="searchbox"
+              class="settings-nav-search-input"
+              aria-label={t('desktop.base.filterSettings')}
+              placeholder={t('desktop.base.filterSettings')}
+              value={filterQuery()}
+              onInput={(event) => setFilterQuery(event.currentTarget.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Escape' && filterQuery()) {
+                  event.preventDefault();
+                  setFilterQuery('');
                 }
+              }}
+            />
+            <Show when={filterQuery()}>
+              <button
+                type="button"
+                class="settings-nav-search-clear"
+                aria-label={t('desktop.settingsGeneral.clearKey')}
+                onClick={() => setFilterQuery('')}
               >
-                <Icon name={item.icon} />
-                <span>{t(`desktop.base.${item.key}`)}</span>
-              </a>
-            )}
-          </For>
+                <Icon name="close" />
+              </button>
+            </Show>
+          </div>
+          <Show
+            when={visibleGroups().length > 0}
+            fallback={<p class="muted settings-nav-empty">{t('desktop.base.noMatches')}</p>}
+          >
+            <For each={visibleGroups()}>
+              {(group) => (
+                <div class="settings-nav-group" role="group" aria-label={t(group.labelKey)}>
+                  <div class="settings-nav-group-label" aria-hidden="true">
+                    {t(group.labelKey)}
+                  </div>
+                  <For each={group.items}>
+                    {(item) => (
+                      <a
+                        class="nav-link"
+                        href={href(`settings/${item.key}`)}
+                        aria-current={
+                          props.page === item.key || (props.page === 'routes' && item.key === 'models')
+                            ? 'page'
+                            : undefined
+                        }
+                      >
+                        <Icon name={item.icon} />
+                        <span>{t(`desktop.base.${item.key}`)}</span>
+                      </a>
+                    )}
+                  </For>
+                </div>
+              )}
+            </For>
+          </Show>
         </nav>
         <div class="settings-content">
           <Switch>
             <Match when={props.page === 'general'}>
-              <GeneralSettings />
-              <Show when={props.desktop}>
-                <DataSettings />
-              </Show>
+              <GeneralSettings desktop={props.desktop} />
             </Match>
             <Match when={props.page === 'appearance'}>
               <AppearanceSettings />
@@ -75,6 +146,15 @@ export function Settings(props: {
               <Show when={props.desktop} fallback={<NotificationSettings />}>
                 <DesktopNotifications />
               </Show>
+            </Match>
+            <Match when={props.page === 'shortcuts'}>
+              <ShortcutsSettings desktop={props.desktop} />
+            </Match>
+            <Match when={props.page === 'data'}>
+              <DataBackupSettings desktop={props.desktop} />
+            </Match>
+            <Match when={props.page === 'updates'}>
+              <UpdatesAboutSettings desktop={props.desktop} />
             </Match>
             <Match when={props.page === 'diagnostics'}>
               <DiagnosticsSettings desktop={props.desktop} />
@@ -134,6 +214,9 @@ export function Settings(props: {
                 props.page !== 'general' &&
                 props.page !== 'appearance' &&
                 props.page !== 'notifications' &&
+                props.page !== 'shortcuts' &&
+                props.page !== 'data' &&
+                props.page !== 'updates' &&
                 props.page !== 'diagnostics' &&
                 props.page !== 'usage' &&
                 props.page !== 'voice' &&
@@ -148,26 +231,6 @@ export function Settings(props: {
         </div>
       </div>
     </section>
-  );
-}
-
-function GeneralSettings() {
-  const { t, language, setLanguage } = usePreferences();
-  return (
-    <>
-      <h2>{t('desktop.base.general')}</h2>
-      <div class="settings-rows">
-        <div class="setting-row">
-          <span>{t('desktop.base.language')}</span>
-          <ChoiceGroup
-            label={t('desktop.base.language')}
-            items={LANGUAGE_OPTIONS.map((item) => ({ value: item.value, label: t(item.labelKey) }))}
-            value={language()}
-            onChange={setLanguage}
-          />
-        </div>
-      </div>
-    </>
   );
 }
 

@@ -125,18 +125,40 @@ export function classifyDesktopUpdateError(error: unknown): {
   if (error instanceof HostError) {
     return { code: error.code, treatAsNoRelease: false };
   }
-  const raw = error instanceof Error ? `${error.name} ${error.message}` : String(error ?? '');
+  const errorCode =
+    error && typeof error === 'object' && 'code' in error && typeof (error as { code?: unknown }).code === 'string'
+      ? (error as { code: string }).code
+      : '';
+  const raw = error instanceof Error ? `${error.name} ${errorCode} ${error.message}` : String(error ?? '');
   const lower = raw.toLowerCase();
+
+  // Public GitHub repos with zero releases return HTTP 200 with an empty Atom feed,
+  // causing electron-updater's GitHubProvider to throw "No published versions on GitHub"
+  // (ERR_UPDATER_NO_PUBLISHED_VERSIONS) without any HTTP 404 status.
   if (
-    /\b404\b/.test(raw) &&
-    (lower.includes('releases.atom') ||
-      lower.includes('/releases/') ||
-      lower.includes('latest-mac.yml') ||
-      lower.includes('latest.yml') ||
-      lower.includes('beta-mac.yml') ||
-      lower.includes('beta.yml') ||
-      lower.includes('no published versions'))
+    errorCode === 'ERR_UPDATER_NO_PUBLISHED_VERSIONS' ||
+    errorCode === 'ERR_UPDATER_LATEST_VERSION_NOT_FOUND' ||
+    lower.includes('no published versions') ||
+    lower.includes('unable to find latest version on github')
   ) {
+    return { code: 'UPDATE_NOT_PUBLISHED', treatAsNoRelease: true };
+  }
+
+  // Distinguish a published release missing its platform manifest (latest-mac.yml / latest.yml)
+  // from a repository that has never published any releases yet, so incomplete releases surface
+  // an actionable error with a manual release-page link instead of falsely reporting "up to date".
+  if (
+    errorCode === 'ERR_UPDATER_CHANNEL_FILE_NOT_FOUND' ||
+    (/\b404\b/.test(raw) &&
+      (lower.includes('latest-mac.yml') ||
+        lower.includes('latest.yml') ||
+        lower.includes('beta-mac.yml') ||
+        lower.includes('beta.yml')))
+  ) {
+    return { code: 'UPDATE_MANIFEST_MISSING', treatAsNoRelease: false };
+  }
+
+  if (/\b404\b/.test(raw) && (lower.includes('releases.atom') || lower.includes('/releases/'))) {
     return { code: 'UPDATE_NOT_PUBLISHED', treatAsNoRelease: true };
   }
   if (lower.includes('timeout') || lower.includes('etimedout') || lower.includes('aborted')) {

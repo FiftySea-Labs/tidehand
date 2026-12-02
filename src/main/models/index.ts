@@ -133,6 +133,7 @@ export function createModels(
       );
       for (const kind of kinds) void managed.ensure(kind).catch(() => {});
     },
+    activeRuntimeDownloadCount: () => managed.activeDownloadCount(),
     async execute(execution) {
       try {
         return await dispatch(store, secrets, runtimes, execution, oauth, (handler) => {

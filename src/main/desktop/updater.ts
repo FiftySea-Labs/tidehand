@@ -91,6 +91,7 @@ export interface UpdateServiceOptions {
   checkTimeoutMs?: number;
   downloadTimeoutMs?: number;
   onChange?: () => void;
+  onLog?: (level: 'info' | 'warn' | 'error', message: string, data?: Record<string, unknown>) => void;
   now?: () => number;
   fetchImpl?: typeof fetch;
 }
@@ -319,6 +320,11 @@ export function createUpdateService(options: UpdateServiceOptions) {
           status = 'error';
           errorCode = classified.code === 'UPDATE_CHECK_FAILED' ? 'UPDATE_DOWNLOAD_FAILED' : classified.code;
           errorMessage = errorCode;
+          options.onLog?.('warn', 'Desktop update download failed', {
+            errorCode,
+            channel: prefs.channel,
+            currentVersion: options.currentVersion,
+          });
         }
       } finally {
         downloadingPromise = undefined;
@@ -386,6 +392,11 @@ export function createUpdateService(options: UpdateServiceOptions) {
         lastCheckedAt = now();
         const classified = classifyDesktopUpdateError(error);
         if (classified.treatAsNoRelease) {
+          options.onLog?.('info', 'Desktop update check found no published release yet', {
+            code: classified.code,
+            channel: prefs.channel,
+            currentVersion: options.currentVersion,
+          });
           if (!hadDownloaded) {
             availableRelease = undefined;
             status = 'up_to_date';
@@ -396,6 +407,11 @@ export function createUpdateService(options: UpdateServiceOptions) {
           status = 'error';
           errorCode = classified.code;
           errorMessage = classified.code;
+          options.onLog?.('warn', 'Desktop update check failed', {
+            errorCode: classified.code,
+            channel: prefs.channel,
+            currentVersion: options.currentVersion,
+          });
         }
       } finally {
         checkingPromise = undefined;

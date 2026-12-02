@@ -498,6 +498,7 @@ export function createDictation(
     cancelInstall: assets.cancelInstall,
     removeLocal: assets.removeLocal,
     isWorkerRunning: worker.isRunning,
+    isDownloading: () => Boolean(assets.getStatus(worker.isRunning()).downloading),
     close: () => {
       lastFailedAudio = undefined;
       assets.cancelInstall();

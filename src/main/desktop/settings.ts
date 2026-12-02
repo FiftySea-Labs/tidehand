@@ -25,9 +25,12 @@ export {
   type SidebarPin,
 };
 
-export type DesktopSettingsHooks = Omit<CoreSettingsHooks, 'revealData' | 'notify'>;
+export type DesktopSettingsHooks = Omit<CoreSettingsHooks, 'revealData' | 'openLoginItemsSettings' | 'notify'>;
 
-export function createElectronSettingsPlatformHooks(): Pick<CoreSettingsHooks, 'revealData' | 'notify'> {
+export function createElectronSettingsPlatformHooks(): Pick<
+  CoreSettingsHooks,
+  'revealData' | 'openLoginItemsSettings' | 'notify'
+> {
   const notify: NotificationPlatformAdapter = {
     isSupported: () => Notification.isSupported(),
     show: (options) => {
@@ -48,8 +51,13 @@ export function createElectronSettingsPlatformHooks(): Pick<CoreSettingsHooks, '
     },
   };
   return {
-    revealData: (root) => {
-      shell.showItemInFolder(root);
+    revealData: (targetPath) => {
+      shell.showItemInFolder(targetPath);
+    },
+    openLoginItemsSettings: async () => {
+      if (process.platform === 'darwin') {
+        await shell.openExternal('x-apple.systempreferences:com.apple.LoginItems-Settings.extension');
+      }
     },
     notify,
   };

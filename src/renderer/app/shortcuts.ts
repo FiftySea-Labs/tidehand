@@ -56,6 +56,38 @@ export function resolveShortcutChord(id: AppShortcutId, map: ShortcutOverrides =
   return APP_SHORTCUT_DEFINITIONS.find((def) => def.id === id)?.defaultChord ?? null;
 }
 
+const CODE_TO_KEY: Record<string, string> = {
+  Backslash: '\\',
+  BracketLeft: '[',
+  BracketRight: ']',
+  Comma: ',',
+  Period: '.',
+  Slash: '/',
+  Minus: '-',
+  Equal: '=',
+  Semicolon: ';',
+  Quote: "'",
+  Backquote: '`',
+};
+
+/**
+ * Resolves a stable ASCII key name from a keyboard event.
+ * Falls back to `event.code` when macOS Option/Alt produces dead or accented characters (e.g. `å`).
+ */
+export function normalizeEventKey(event: Pick<KeyboardEvent, 'key' | 'code' | 'altKey'>): string | null {
+  const key = event.key;
+  if (key === 'Meta' || key === 'Control' || key === 'Shift' || key === 'Alt' || key === 'Escape') {
+    return null;
+  }
+  const code = event.code ?? '';
+  if (event.altKey || key === 'Dead' || (key.length === 1 && key.charCodeAt(0) > 127)) {
+    if (/^Key([A-Z])$/.test(code)) return code.slice(3);
+    if (/^Digit([0-9])$/.test(code)) return code.slice(5);
+    if (CODE_TO_KEY[code]) return CODE_TO_KEY[code];
+  }
+  return key.length === 1 ? key.toUpperCase() : key;
+}
+
 export function matchesAppShortcut(event: KeyboardEvent, id: AppShortcutId): boolean {
   const chord = resolveShortcutChord(id);
   if (!chord) return false;
@@ -67,22 +99,40 @@ export function matchesAppShortcut(event: KeyboardEvent, id: AppShortcutId): boo
   const wantAlt = parts.includes('alt');
   const hasMod = event.metaKey || event.ctrlKey;
   if (hasMod !== wantMod || event.shiftKey !== wantShift || event.altKey !== wantAlt) return false;
-  return event.key.toLowerCase() === keyPart;
+  const normalized = normalizeEventKey(event);
+  return event.key.toLowerCase() === keyPart || (normalized !== null && normalized.toLowerCase() === keyPart);
 }
 
-export function eventToShortcutChord(event: KeyboardEvent): string | null {
-  const key = event.key;
-  if (key === 'Meta' || key === 'Control' || key === 'Shift' || key === 'Alt' || key === 'Escape') {
-    return null;
-  }
+export function eventToShortcutChord(
+  event: Pick<KeyboardEvent, 'key' | 'code' | 'metaKey' | 'ctrlKey' | 'shiftKey' | 'altKey'>,
+): string | null {
+  const normalized = normalizeEventKey(event);
+  if (!normalized) return null;
   const hasMod = event.metaKey || event.ctrlKey;
   if (!hasMod && !event.altKey) return null;
   const parts: string[] = [];
   if (hasMod) parts.push('Mod');
   if (event.shiftKey) parts.push('Shift');
   if (event.altKey) parts.push('Alt');
-  parts.push(key.length === 1 ? key.toUpperCase() : key);
+  parts.push(normalized);
   return parts.join('+');
+}
+
+/**
+ * Returns another shortcut definition that already resolves to the same chord, if any.
+ */
+export function findShortcutConflict(
+  id: AppShortcutId,
+  chord: string,
+  map: ShortcutOverrides = overrides(),
+): AppShortcutDefinition | undefined {
+  const target = chord.trim().toLowerCase();
+  if (!target) return undefined;
+  return APP_SHORTCUT_DEFINITIONS.find((def) => {
+    if (def.id === id) return false;
+    const resolved = resolveShortcutChord(def.id, map);
+    return resolved !== null && resolved.trim().toLowerCase() === target;
+  });
 }
 
 export function formatShortcutDisplay(chord: string | null, t: DesktopTranslate): string {

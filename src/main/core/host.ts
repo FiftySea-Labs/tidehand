@@ -107,7 +107,7 @@ export interface CoreHostPlatformHooks {
   secretBackend: SecretBackend;
   fetchRuntimeAsset?: RuntimeFetch;
   powerBlocker?: PowerBlocker;
-  settingsHooks?: Pick<CoreSettingsHooks, 'revealData' | 'notify'>;
+  settingsHooks?: Pick<CoreSettingsHooks, 'revealData' | 'openLoginItemsSettings' | 'notify'>;
   openExternalUrl?: (url: string) => Promise<void>;
   openPath?: (targetPath: string) => Promise<boolean>;
   showItemInFolder?: (targetPath: string) => void;
@@ -655,12 +655,15 @@ export function createCoreHost(
     onChange,
   });
 
+  const updatesLog = createLogger('updates');
   const updates = createUpdateService({
     store,
     currentVersion: adapters.diagnostics?.appVersion ?? process.env.npm_package_version ?? '0.1.0',
     isPackaged: adapters.diagnostics?.isPackaged ?? false,
     getActiveRunCount: countUpdateBlockingRuns,
     getActiveFileTransferCount: () => remoteGateway.transfers.activeTransferCount(),
+    getActiveRuntimeDownloadCount: () =>
+      (models.activeRuntimeDownloadCount?.() ?? 0) + (dictation.isDownloading() ? 1 : 0),
     isRemoteInteractiveActive: () => {
       const connected = new Set<string>([
         ...(remoteService.lanServer?.activeDeviceIds() ?? []),
@@ -683,6 +686,11 @@ export function createCoreHost(
     },
     backend: adapters.updateBackend,
     onChange,
+    onLog: (level, message, data) => {
+      if (level === 'error') updatesLog.error(message, data);
+      else if (level === 'warn') updatesLog.warn(message, data);
+      else updatesLog.info(message, data);
+    },
   });
 
   runtime.onAttention({
@@ -1267,6 +1275,7 @@ export function createCoreHost(
   return {
     invoke,
     store,
+    getLanguage: settings.getLanguage,
     setLanguage: settings.setLanguage,
     pause,
     resume,

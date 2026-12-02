@@ -5,12 +5,17 @@ import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { strFromU8, unzipSync } from 'fflate';
 import { HostError, type Data, type Models } from '../../shared/host';
+import { ALLOWED_SHORTCUT_IDS } from '../../shared/settings-places';
+import { APP_SHORTCUT_DEFINITIONS, eventToShortcutChord, findShortcutConflict } from '../../renderer/app/shortcuts';
+import { createCoreSettings } from '../core/settings';
 import { createDomains } from '../domains';
 import { createDictation } from '../domains/dictation';
 import { createRemoteAclStore } from '../remote/acl';
 import { createRuntime } from '../runtime/runs';
 import { openWorkspace } from '../storage/sqlite';
 import { stripMarkdownForSpeech } from '../../renderer/features/bots/useSpeechTts';
+import { parseTideHandDeepLink } from './deep-link';
+import { createLoginItemService } from './login-item';
 
 describe('Desktop Batch 3: FTS5 global search, mid-history edit, workspace tree/light edit, hotwords/TTS, and .zip portability', () => {
   it('AC-B3-1: indexes bots/flows/messages/sessions/memories in SQLite FTS5, respects ACL, and allows editing any earlier user message', async () => {
@@ -267,11 +272,153 @@ describe('Desktop Batch 3: FTS5 global search, mid-history edit, workspace tree/
       assert.equal(importedTask.kind, 'flow');
       assert.equal(importedTask.entity.name, 'Daily Digest');
       assert.notEqual(importedTask.entity.id, task.id);
+
+      // Verify modern DAG Flow preserves edges, layout, executionMode, preRunGuard, and rich step fields while stripping local bindings.
+      const dagFlow = domains.handlers['flows.save']!({
+        name: 'Release Gate DAG',
+        goal: 'Validate and conditionally publish build artifacts',
+        executionMode: 'dag',
+        preRunGuard: { mode: 'file_exists', path: 'CHANGELOG.md', applyOnManual: false },
+        steps: [
+          {
+            id: 'check',
+            title: 'Check changelog',
+            kind: 'condition',
+            instruction: 'Verify release notes exist',
+            required: true,
+            conditionExpr: 'hasNotes',
+            onTrueStepId: 'approve',
+            onFalseStepId: 'draft',
+            position: { x: 100, y: 120 },
+          },
+          {
+            id: 'approve',
+            title: 'Human approval',
+            kind: 'approval',
+            instruction: 'Approve release candidate',
+            required: true,
+            approvalPrompt: 'Proceed with release?',
+            answerSpec: 'approved',
+            position: { x: 340, y: 80 },
+          },
+          {
+            id: 'draft',
+            title: 'Draft notes',
+            kind: 'instruction',
+            instruction: 'Draft changelog summary',
+            required: false,
+            maxIterations: 2,
+            position: { x: 340, y: 220 },
+          },
+        ],
+        edges: [
+          { id: 'e1', from: 'check', to: 'approve', branch: 'yes' },
+          { id: 'e2', from: 'check', to: 'draft', branch: 'no' },
+        ],
+        output: 'Release gate verdict',
+      }) as { id: string };
+      const exportedDag = domains.handlers['portability.exportEntity']!({
+        kind: 'flow',
+        id: dagFlow.id,
+      }) as { zipBase64: string };
+      const importedDag = domains.handlers['portability.importEntity']!({
+        zipBase64: exportedDag.zipBase64,
+      }) as {
+        kind: string;
+        entity: {
+          id: string;
+          executionMode?: string;
+          preRunGuard?: { mode: string; path?: string };
+          edges?: Array<{ from: string; to: string }>;
+          steps: Array<{
+            id: string;
+            title?: string;
+            conditionExpr?: string;
+            approvalPrompt?: string;
+            maxIterations?: number;
+            position?: { x: number; y: number };
+          }>;
+        };
+      };
+      assert.equal(importedDag.kind, 'flow');
+      assert.equal(importedDag.entity.executionMode, 'dag');
+      assert.equal(importedDag.entity.preRunGuard?.mode, 'file_exists');
+      assert.equal(importedDag.entity.preRunGuard?.path, 'CHANGELOG.md');
+      assert.equal(importedDag.entity.edges?.length, 2);
+      assert.equal(importedDag.entity.steps[0]?.title, 'Check changelog');
+      assert.equal(importedDag.entity.steps[0]?.conditionExpr, 'hasNotes');
+      assert.deepEqual(importedDag.entity.steps[0]?.position, { x: 100, y: 120 });
+      assert.equal(importedDag.entity.steps[1]?.approvalPrompt, 'Proceed with release?');
+      assert.equal(importedDag.entity.steps[2]?.maxIterations, 2);
     } finally {
       await dictation.close();
       await domains.close();
       store.close();
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it('keeps shortcut allowlist synced with UI definitions, normalizes macOS Option chords, detects conflicts, and supports new settings deep links', () => {
+    for (const def of APP_SHORTCUT_DEFINITIONS) {
+      assert.equal(ALLOWED_SHORTCUT_IDS.has(def.id), true, `Missing shortcut id in allowlist: ${def.id}`);
+    }
+
+    const dir = mkdtempSync(join(tmpdir(), 'th-settings-general-'));
+    const store = openWorkspace(dir);
+    try {
+      const revealed: string[] = [];
+      const loginItem = createLoginItemService({
+        isPackaged: true,
+        platform: 'darwin',
+        getElectronLoginItemStatus: () => ({ openAtLogin: false, requiresApproval: true }),
+        setElectronOpenAtLogin: () => {},
+      });
+      const settings = createCoreSettings(
+        dir,
+        store,
+        () => true,
+        () => {},
+        {
+          loginItem,
+          revealData: (targetPath) => revealed.push(targetPath),
+        },
+      );
+
+      const saved = settings.handlers['settings.updateShortcuts']!({
+        shortcuts: { toggleInspector: 'Mod+Shift+I' },
+      }) as { shortcuts: Record<string, string | null>; loginItem: { requiresApproval?: boolean } };
+      assert.equal(saved.shortcuts.toggleInspector, 'Mod+Shift+I');
+      assert.equal(saved.loginItem.requiresApproval, true);
+
+      settings.handlers['settings.revealData']!({});
+      settings.handlers['settings.revealData']!({ target: 'workspaces' });
+      assert.equal(revealed.length, 2);
+      assert.equal(revealed[0], dir);
+      assert.ok(revealed[1]?.endsWith('bots'));
+    } finally {
+      store.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+
+    // macOS Option+A produces key="å" with code="KeyA".
+    assert.equal(
+      eventToShortcutChord({ key: 'å', code: 'KeyA', metaKey: false, ctrlKey: false, shiftKey: false, altKey: true }),
+      'Alt+A',
+    );
+    const conflict = findShortcutConflict('toggleInspector', 'Mod+K', {});
+    assert.equal(conflict?.id, 'search');
+
+    assert.deepEqual(parseTideHandDeepLink('tidehand://settings/shortcuts'), {
+      kind: 'navigate',
+      path: 'settings/shortcuts',
+    });
+    assert.deepEqual(parseTideHandDeepLink('tidehand://settings/data'), {
+      kind: 'navigate',
+      path: 'settings/data',
+    });
+    assert.deepEqual(parseTideHandDeepLink('tidehand://settings/updates'), {
+      kind: 'navigate',
+      path: 'settings/updates',
+    });
   });
 });

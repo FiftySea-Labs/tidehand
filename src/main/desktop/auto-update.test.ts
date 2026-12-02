@@ -951,3 +951,73 @@ test('AC-REL-4: electron-updater adapter keeps allowDowngrade=false after channe
   equal(roRes.available, true);
   equal(roRes.release?.version, '0.2.0-beta.3');
 });
+
+test('public repo zero-release error without 404 resolves to up_to_date, missing manifest surfaces UPDATE_MANIFEST_MISSING, and logs are emitted', async () => {
+  // Public GitHub repos with zero releases return HTTP 200 empty Atom feed; GitHubProvider throws without 404.
+  const noPublishedErr = Object.assign(new Error('No published versions on GitHub'), {
+    code: 'ERR_UPDATER_NO_PUBLISHED_VERSIONS',
+  });
+  const classifiedNoPub = classifyDesktopUpdateError(noPublishedErr);
+  equal(classifiedNoPub.code, 'UPDATE_NOT_PUBLISHED');
+  equal(classifiedNoPub.treatAsNoRelease, true);
+
+  // Published release missing latest-mac.yml must not silently report up_to_date.
+  const missingManifestErr = Object.assign(
+    new Error('Cannot find latest-mac.yml in the latest release artifacts (404)'),
+    { code: 'ERR_UPDATER_CHANNEL_FILE_NOT_FOUND' },
+  );
+  const classifiedManifest = classifyDesktopUpdateError(missingManifestErr);
+  equal(classifiedManifest.code, 'UPDATE_MANIFEST_MISSING');
+  equal(classifiedManifest.treatAsNoRelease, false);
+
+  const logs: Array<{ level: string; message: string; data?: Record<string, unknown> }> = [];
+  const store = createMemoryStore();
+  let checkErr: Error | null = noPublishedErr;
+  let runtimeDownloads = 0;
+
+  const service = createUpdateService({
+    store,
+    currentVersion: '0.1.0',
+    isPackaged: true,
+    getActiveRunCount: () => 0,
+    getActiveRuntimeDownloadCount: () => runtimeDownloads,
+    openExternalUrl: async () => {},
+    onLog: (level, message, data) => logs.push({ level, message, data }),
+    backend: {
+      nativeInstallSupported: true,
+      async check() {
+        if (checkErr) throw checkErr;
+        return { available: true, downloaded: true, release: { version: '0.2.0' } };
+      },
+      quitAndInstall() {},
+    },
+  });
+
+  const emptyRepoState = await service.checkForUpdates();
+  equal(emptyRepoState.status, 'up_to_date');
+  equal(emptyRepoState.errorCode, undefined);
+  equal(
+    logs.some((entry) => entry.level === 'info' && entry.data?.code === 'UPDATE_NOT_PUBLISHED'),
+    true,
+  );
+
+  checkErr = missingManifestErr;
+  const missingManifestState = await service.checkForUpdates();
+  equal(missingManifestState.status, 'error');
+  equal(missingManifestState.errorCode, 'UPDATE_MANIFEST_MISSING');
+  equal(
+    logs.some((entry) => entry.level === 'warn' && entry.data?.errorCode === 'UPDATE_MANIFEST_MISSING'),
+    true,
+  );
+
+  // Active runtime download blocks restart until cleared.
+  checkErr = null;
+  await service.checkForUpdates();
+  runtimeDownloads = 1;
+  const blocked = await service.installAndRestart({ force: false });
+  equal(blocked.started, false);
+  equal(blocked.blocked, true);
+  equal(blocked.reasons?.includes('runtime_download'), true);
+
+  service.dispose();
+});

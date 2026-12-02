@@ -526,6 +526,7 @@ export interface Models {
   steer?(runId: string, message: PromptMessage): Promise<'steered' | 'unsupported' | 'no_active_turn'>;
   steerCapability?(selection?: ModelSelection, scope?: ObjectRef['kind']): SteerMode;
   prepareConfiguredRuntimes?(): void;
+  activeRuntimeDownloadCount?(): number;
   supportsReadOnly?(selection?: ModelSelection, scope?: ObjectRef['kind']): boolean;
   searchWebWithCodex?(
     query: string,

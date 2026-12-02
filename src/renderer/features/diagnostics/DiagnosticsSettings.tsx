@@ -1,4 +1,4 @@
-import { createSignal, For, Show } from 'solid-js';
+import { createSignal, Show } from 'solid-js';
 import type { JSX } from '@solidjs/web';
 import {
   formatAppVersion,
@@ -8,7 +8,7 @@ import {
   normalizeGitCommit,
   UNKNOWN_GIT_COMMIT,
 } from '../../../shared/build-info';
-import type { DiagnosticsState, LogLevel, RetentionDays, WorkspaceBackupInfo } from '../../../shared/diagnostics';
+import type { DiagnosticsState, LogLevel, RetentionDays } from '../../../shared/diagnostics';
 import { createHostAction, createHostQuery, invoke } from '../../app/host';
 import { usePreferences } from '../../i18n/preferences';
 import {
@@ -35,21 +35,14 @@ export function DiagnosticsSettings(props: { desktop?: boolean }) {
     () => (props.desktop ? {} : undefined),
     false,
   );
-  const backupsQuery = createHostQuery<WorkspaceBackupInfo[]>(
-    'diagnostics.listBackups',
-    () => (props.desktop ? {} : undefined),
-    false,
-  );
   const remoteClientsQuery = createHostQuery<RemoteClientsPublicState>(
     'remoteClients.getState',
     () => (props.desktop ? {} : undefined),
     true,
   );
   const update = createHostAction();
-  const backupAction = createHostAction();
   const [feedbackOpen, setFeedbackOpen] = createSignal(false);
   const [toast, setToast] = createSignal('');
-  const [restoreNotice, setRestoreNotice] = createSignal('');
 
   const previewRemoteMode =
     typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('previewRemoteHosts') : null;
@@ -150,18 +143,6 @@ export function DiagnosticsSettings(props: { desktop?: boolean }) {
     const until = current.config.protocolTraceUntil;
     if (!current.protocolTraceActive || !until) return 0;
     return Math.max(1, Math.ceil((until - Date.now()) / 60_000));
-  }
-
-  function createBackupNow() {
-    if (!props.desktop) return;
-    void backupAction.execute(
-      () => invoke('diagnostics.createBackup', {}),
-      () => {
-        backupsQuery.refresh();
-        setToast(t('desktop.usage.localWorkspaceBackupCreated'));
-        setTimeout(() => setToast(''), 2_500);
-      },
-    );
   }
 
   async function openLogsFolder() {
@@ -338,51 +319,6 @@ export function DiagnosticsSettings(props: { desktop?: boolean }) {
                   onChange={(enabled) => patchConfig({ protocolTraceEnabled: enabled, protocolTraceMinutes: 30 })}
                 />
               </div>
-            </div>
-
-            <div class="diag-section">
-              <div class="diag-section-head">
-                <h3>{t('desktop.usage.localWorkspaceBackups')}</h3>
-                <Show when={props.desktop}>
-                  <Action disabled={backupAction.pending()} onClick={createBackupNow}>
-                    {t('desktop.usage.createBackupNow')}
-                  </Action>
-                </Show>
-              </div>
-              <ErrorNotice error={backupAction.error()} />
-              <Show when={restoreNotice()}>
-                <div class="diag-banner" role="status">
-                  <span>{restoreNotice()}</span>
-                </div>
-              </Show>
-              <Show
-                when={(backupsQuery.data() ?? []).length > 0}
-                fallback={<p class="muted">{t('desktop.usage.noLocalSnapshotsYetSnapshots')}</p>}
-              >
-                <div class="settings-rows">
-                  <For each={(backupsQuery.data() ?? []).slice(0, 8)}>
-                    {(item) => (
-                      <div class="setting-row">
-                        <span>
-                          {new Date(item.createdAt).toLocaleString()} ·{' '}
-                          {item.kind === 'manual' ? t('desktop.usage.manual') : t('desktop.usage.migration')} ·{' '}
-                          {formatBytes(item.sqliteBytes)}
-                        </span>
-                        <CommandButton
-                          action="diagnostics.restoreBackup"
-                          label={t('desktop.usage.restore')}
-                          confirm={t('desktop.usage.restoreThisSnapshotYourCurrent')}
-                          onSuccess={() => {
-                            backupsQuery.refresh();
-                            setRestoreNotice(t('desktop.usage.backupRestoredPleaseQuitAnd'));
-                          }}
-                          input={() => ({ backupId: item.id })}
-                        />
-                      </div>
-                    )}
-                  </For>
-                </div>
-              </Show>
             </div>
 
             <LiveLogViewer desktop={props.desktop} />

@@ -60,9 +60,24 @@ function createPreferences() {
 
   const bridge = window.tidehand;
   if (bridge) {
+    const syncRemoteContent = () => {
+      void bridge
+        .invoke('settings.get', {})
+        .then((response) => {
+          if (!response.ok || !response.value || typeof response.value !== 'object') return;
+          const val = response.value as { behavior?: { remoteChatContentEnabled?: unknown } };
+          if (typeof val.behavior?.remoteChatContentEnabled === 'boolean') {
+            setRemoteChatContentSignal(val.behavior.remoteChatContentEnabled);
+          }
+        })
+        .catch(() => {});
+    };
     const unlisten = bridge.subscribe((event) => {
       if (event.language === 'en' || event.language === 'zh-CN') {
         setLanguageSignal(event.language);
+      }
+      if (!event.scopes || event.scopes.length === 0 || event.scopes.includes('settings')) {
+        syncRemoteContent();
       }
     });
     onCleanup(unlisten);

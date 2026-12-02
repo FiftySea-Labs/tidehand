@@ -5,6 +5,7 @@ import { isAbsolute, join } from 'node:path';
 export interface LoginItemState {
   supported: boolean;
   enabled: boolean;
+  requiresApproval?: boolean;
 }
 
 export interface LoginItemServiceOptions {
@@ -14,6 +15,7 @@ export interface LoginItemServiceOptions {
   executablePath?: string;
   xdgConfigHome?: string;
   getElectronOpenAtLogin?: () => boolean;
+  getElectronLoginItemStatus?: () => { openAtLogin: boolean; requiresApproval?: boolean };
   setElectronOpenAtLogin?: (enabled: boolean) => void;
 }
 
@@ -72,11 +74,19 @@ export function createLoginItemService(options: LoginItemServiceOptions) {
         return { supported: true, enabled: false };
       }
     }
-    if (!options.getElectronOpenAtLogin || !options.setElectronOpenAtLogin) {
+    if ((!options.getElectronLoginItemStatus && !options.getElectronOpenAtLogin) || !options.setElectronOpenAtLogin) {
       return { supported: false, enabled: false };
     }
     try {
-      return { supported: true, enabled: Boolean(options.getElectronOpenAtLogin()) };
+      if (options.getElectronLoginItemStatus) {
+        const info = options.getElectronLoginItemStatus();
+        return {
+          supported: true,
+          enabled: Boolean(info.openAtLogin),
+          ...(info.requiresApproval ? { requiresApproval: true } : {}),
+        };
+      }
+      return { supported: true, enabled: Boolean(options.getElectronOpenAtLogin!()) };
     } catch {
       return { supported: false, enabled: false };
     }

@@ -46,29 +46,66 @@ function sanitizeBotForExport(bot: Bot): Data {
   };
 }
 
-function sanitizeFlowForExport(flow: Flow): Data {
-  return {
-    name: sanitizeText(flow.name),
-    goal: sanitizeText(flow.goal),
-    steps: flow.steps.map((step) => ({
+function sanitizeFlowForExport(flow: Flow): { data: Data; strippedExtra: string[] } {
+  const strippedExtra = new Set<string>();
+  const steps = flow.steps.map((step) => {
+    if (step.targetBotId) strippedExtra.add('step.targetBotId');
+    if (step.targetFlowId) strippedExtra.add('step.targetFlowId');
+    return {
       id: step.id,
+      ...(step.title ? { title: sanitizeText(step.title) } : {}),
       instruction: sanitizeText(step.instruction),
       required: step.required,
       kind: step.kind,
       ...(step.toolName ? { toolName: step.toolName } : {}),
-    })),
-    inputFields: flow.inputFields,
-    output: sanitizeText(flow.output),
-    completion: sanitizeText(flow.completion),
-    ...(flow.outputMode ? { outputMode: flow.outputMode } : {}),
-    ...(flow.inputPresets?.length ? { inputPresets: flow.inputPresets } : {}),
-    ...(flow.notifyPolicy ? { notifyPolicy: flow.notifyPolicy } : {}),
-    ...(flow.silentWhenNoUpdate ? { silentWhenNoUpdate: true } : {}),
-    ...(flow.allowWorkspaceWrite ? { allowWorkspaceWrite: true } : {}),
-    ...(flow.allowWebSearch ? { allowWebSearch: true } : {}),
-    ...(flow.allowShell ? { allowShell: true } : {}),
-    ...(flow.avatar && flow.avatar.kind !== 'image' ? { avatar: flow.avatar } : {}),
-    permissionPolicy: flow.permissionPolicy ?? 'ask',
+      ...(step.conditionExpr ? { conditionExpr: sanitizeText(step.conditionExpr) } : {}),
+      ...(step.onTrueStepId ? { onTrueStepId: step.onTrueStepId } : {}),
+      ...(step.onFalseStepId ? { onFalseStepId: step.onFalseStepId } : {}),
+      ...(step.approvalPrompt ? { approvalPrompt: sanitizeText(step.approvalPrompt) } : {}),
+      ...(step.answerSpec ? { answerSpec: sanitizeText(step.answerSpec) } : {}),
+      ...(typeof step.maxIterations === 'number' ? { maxIterations: step.maxIterations } : {}),
+      ...(step.position ? { position: { x: step.position.x, y: step.position.y } } : {}),
+    };
+  });
+
+  const preRunGuard = flow.preRunGuard
+    ? {
+        mode: flow.preRunGuard.mode,
+        ...(typeof flow.preRunGuard.applyOnManual === 'boolean'
+          ? { applyOnManual: flow.preRunGuard.applyOnManual }
+          : {}),
+        ...(typeof flow.preRunGuard.path === 'string' &&
+        flow.preRunGuard.path.trim() &&
+        !/^(?:\/|[a-zA-Z]:[\\/])/.test(flow.preRunGuard.path.trim())
+          ? { path: sanitizeText(flow.preRunGuard.path) }
+          : {}),
+      }
+    : undefined;
+
+  return {
+    strippedExtra: [...strippedExtra],
+    data: {
+      name: sanitizeText(flow.name),
+      goal: sanitizeText(flow.goal),
+      steps,
+      inputFields: flow.inputFields,
+      output: sanitizeText(flow.output),
+      completion: sanitizeText(flow.completion),
+      ...(flow.outputMode ? { outputMode: flow.outputMode } : {}),
+      ...(flow.inputPresets?.length ? { inputPresets: flow.inputPresets } : {}),
+      ...(flow.notifyPolicy ? { notifyPolicy: flow.notifyPolicy } : {}),
+      ...(flow.silentWhenNoUpdate ? { silentWhenNoUpdate: true } : {}),
+      ...(flow.allowWorkspaceWrite ? { allowWorkspaceWrite: true } : {}),
+      ...(flow.allowWebSearch ? { allowWebSearch: true } : {}),
+      ...(flow.allowShell ? { allowShell: true } : {}),
+      ...(preRunGuard ? { preRunGuard } : {}),
+      ...(flow.edges?.length ? { edges: flow.edges } : {}),
+      ...(flow.layout ? { layout: flow.layout } : {}),
+      ...(flow.executionMode ? { executionMode: flow.executionMode } : {}),
+      ...(typeof flow.formatVersion === 'number' ? { formatVersion: flow.formatVersion } : {}),
+      ...(flow.avatar && flow.avatar.kind !== 'image' ? { avatar: flow.avatar } : {}),
+      permissionPolicy: flow.permissionPolicy ?? 'ask',
+    },
   };
 }
 
@@ -101,7 +138,9 @@ export function createPortability(store: Store, bots: Bots, flows: Flows) {
         const flow = store.get<Flow>('flows', entityId);
         if (!flow) throw new HostError('FLOW_NOT_FOUND');
         name = flow.name;
-        payload = sanitizeFlowForExport(flow);
+        const sanitized = sanitizeFlowForExport(flow);
+        payload = sanitized.data;
+        strippedFields.push(...sanitized.strippedExtra);
         readme = `# ${payload.name}\n\nExported TideHand Flow package.\n\n## Goal\n\n${payload.goal}\n`;
       }
 
