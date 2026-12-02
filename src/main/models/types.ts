@@ -2,6 +2,7 @@ import type { ModelProtocol } from '../../shared/provider-presets';
 import type { ModelPrice, RouteQuota, RouteStrategy, RouteWindow } from '../../shared/model-routing';
 import { HostError } from '../../shared/host';
 import type { AttachmentMeta, Data, Execution, Item, PromptMessage, ToolDefinition, UiBlock } from '../../shared/host';
+import type { ToolExecutionProfile } from './execution-profile';
 
 export type Kind = 'codex' | 'pi' | 'opencode' | 'claude' | 'antigravity' | 'acp-plugin';
 export type Check = 'unverified' | 'passed' | 'failed';
@@ -140,6 +141,8 @@ export type RuntimeInput = {
   effort?: string;
   fastTier?: string;
   allowWebSearch?: boolean;
+  executionProfile?: ToolExecutionProfile;
+  dataRoot?: string;
   onQuota?(quota: RouteQuota): void;
   credentials: Credentials;
   probe?: boolean;
@@ -158,6 +161,7 @@ export type RuntimeInput = {
   onSteerReady?(handler: ((message: PromptMessage) => Promise<boolean>) | undefined): void;
   callTool(callId: string, name: string, input: Data): Promise<unknown>;
   ask(details: Data): Promise<Data>;
+  askApproval?(details: Data): Promise<Data>;
 };
 export interface Runtime {
   tools: boolean;

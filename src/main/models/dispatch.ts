@@ -30,6 +30,7 @@ import {
 import { credentialsFor, defaultSelection, readCrossProviderHandoffPolicy } from './settings';
 import { computeSwitchOffer } from './switch-offer';
 import { applyNoUiToolsFallback } from '../domains/rich-output-prompt';
+import { filterRedundantHostTools, resolveExecutionProfile } from './execution-profile';
 import { hasNativeRuntimeWebSearch } from './web-search-native';
 import {
   failureCode,
@@ -298,16 +299,27 @@ export async function dispatch(
     if (!candidate?.connection || !candidate.model) break;
     const { connection, model } = candidate;
     const allowWebSearch = execution.prepared.metadata?.allowWebSearch === true;
+    const executionProfile = resolveExecutionProfile({
+      run,
+      prepared,
+      nonOwner: nonOwnerOrigin || prepared.metadata?.nonOwner === true,
+    });
+    const dataRoot =
+      typeof prepared.metadata?.dataRoot === 'string' && prepared.metadata.dataRoot.trim()
+        ? prepared.metadata.dataRoot.trim()
+        : undefined;
     const webSearchConfig = store.get<Item & { provider?: string }>('web_search_settings', 'default');
     const customSearchProvider = typeof webSearchConfig?.provider === 'string' && webSearchConfig.provider !== 'auto';
     const rawTools =
       modelSupportsTools(connection, model) && runtimes[connection.kind].tools ? (prepared.tools ?? []) : [];
     // Hide TideHand's duplicate `web_search` function tool when the selected runtime
-    // provides native first-party web search and no custom BYO search provider is configured.
-    const tools =
+    // provides native first-party web search and no custom BYO search provider is configured,
+    // and deduplicate host file/shell bridge tools when native CLI workspace tools are enabled.
+    const webDedupedTools =
       allowWebSearch && hasNativeRuntimeWebSearch(connection.kind) && !customSearchProvider
         ? rawTools.filter((tool) => tool.name !== 'web_search')
         : rawTools;
+    const tools = filterRedundantHostTools(webDedupedTools, executionProfile, connection.kind);
     const identity = destination(connection);
     attempted.add(candidate.key);
     const fromConnection = lastConnection?.id ?? previous?.connectionId;
@@ -483,6 +495,8 @@ export async function dispatch(
         effort,
         fastTier,
         allowWebSearch,
+        executionProfile,
+        ...(dataRoot ? { dataRoot } : {}),
         contextWindow: model.contextWindow,
         maxOutput: model.maxOutput,
         endpoint: model.endpoint,
@@ -541,6 +555,12 @@ export async function dispatch(
             });
           }
           return execution.ask('input', details);
+        },
+        askApproval(details) {
+          if (executionProfile.failClosedOnApproval) {
+            return Promise.resolve({ decision: 'deny', unattended: true });
+          }
+          return execution.ask('approval', details);
         },
       });
       if (!sent || !accepted) throw new HostError('MODEL_PROTOCOL_ERROR');

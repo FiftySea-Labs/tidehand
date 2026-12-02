@@ -186,7 +186,7 @@ rl.on('line', (line) => {
       id: msg.id,
       result: {
         thread: { id: activeThread, ephemeral: false },
-        activePermissionProfile: { id: 'tidehand-restricted' },
+        activePermissionProfile: { id: msg.params?.permissions ?? 'tidehand-restricted' },
         instructionSources: [],
       },
     });
