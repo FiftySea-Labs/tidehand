@@ -3038,19 +3038,20 @@ export function createTools(
         execution.run.request.trigger === 'group_message' || execution.run.request.origin?.isGroupChat === true;
       const unattended =
         execution.run.request.executor.kind === 'flow' ||
-        execution.run.request.trigger === 'schedule' ||
-        execution.run.request.trigger === 'schedule_trial' ||
-        execution.run.request.origin?.kind === 'webhook' ||
+        isUnattendedFailClosedRun(execution.run) ||
         isGroupChannel ||
         isNativeGroupChat ||
         nonOwnerRun;
+      const canStagePersistentBrowserAuth = unattended && browserProfile.persistent && !nonOwnerRun;
 
       if (name === BROWSER_HANDOFF_SPEC.name && unattended) {
-        recordRunBrowserAuthRequired(store, execution.run.id, {
-          profileKey: browserProfile.key,
-          profileName: browserProfile.name,
-          detectedAt: Date.now(),
-        });
+        if (canStagePersistentBrowserAuth) {
+          recordRunBrowserAuthRequired(store, execution.run.id, {
+            profileKey: browserProfile.key,
+            profileName: browserProfile.name,
+            detectedAt: Date.now(),
+          });
+        }
         throw new HostError('BROWSER_HANDOFF_UNAVAILABLE_UNATTENDED', {
           profileName: browserProfile.name,
           reason:
@@ -3203,7 +3204,12 @@ export function createTools(
       }
       intent();
       const browserResult = await browser.executeTool(name, validatedInput, ctx);
-      if (unattended && browserResult && typeof browserResult === 'object' && !Array.isArray(browserResult)) {
+      if (
+        canStagePersistentBrowserAuth &&
+        browserResult &&
+        typeof browserResult === 'object' &&
+        !Array.isArray(browserResult)
+      ) {
         const resRecord = browserResult as Data;
         const resultUrl = typeof resRecord.url === 'string' ? resRecord.url : inspection.pageUrl;
         const signals =

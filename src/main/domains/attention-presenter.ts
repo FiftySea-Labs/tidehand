@@ -638,8 +638,9 @@ export function buildAttentionPresentation(
     const sensitiveField = mapBrowserSensitive(reasonCode, toolName);
     const vaultName = asString(args?.vaultName) ?? asString(args?.secretName);
     const rawExpression = toolName === 'browser_evaluate' ? asString(args?.expression) : undefined;
-    const expressionPreview = rawExpression
-      ? rawExpression.replace(/\s+/g, ' ').trim().slice(0, 96) + (rawExpression.length > 96 ? '…' : '')
+    const normalizedExpression = rawExpression ? rawExpression.replace(/\s+/g, ' ').trim() : undefined;
+    const expressionPreview = normalizedExpression
+      ? normalizedExpression.slice(0, 96) + (normalizedExpression.length > 96 ? '…' : '')
       : undefined;
     const elementHint =
       asString(args?.action) ??

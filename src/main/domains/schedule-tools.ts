@@ -913,6 +913,7 @@ export async function executeScheduleTool(
     const isSelfPauseOwnSchedule =
       !nonOwner &&
       !isExternalGroupChannel(run) &&
+      run.request.trigger === 'schedule' &&
       run.request.origin?.scheduleId === existing.id &&
       input.enabled === false;
 

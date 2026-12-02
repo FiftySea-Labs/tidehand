@@ -222,79 +222,116 @@ export function createPlaywrightBrowserDriver(options: {
   }
 
   /**
+   * Pure string JS expression evaluated in Chromium to probe genuinely visible
+   * password or payment form controls. Passing a string instead of a TS callback
+   * guarantees transpilers such as `tsx`/esbuild never inject runtime helpers
+   * (like `__name(...)`) that throw `ReferenceError` in the browser context.
+   */
+  const PROBE_VISIBLE_SENSITIVE_FORMS_EXPR = `(() => {
+    var isVisibleNode = function (el, doc) {
+      if (!el) return false;
+      if (el.disabled) return false;
+      if (el.closest && el.closest('[hidden], [inert], [aria-hidden="true"]')) return false;
+      var win = doc.defaultView || window;
+      var cur = el;
+      while (cur && cur.nodeType === 1) {
+        var st = win.getComputedStyle(cur);
+        if (
+          st.display === 'none' ||
+          st.visibility === 'hidden' ||
+          st.visibility === 'collapse' ||
+          parseFloat(st.opacity || '1') <= 0
+        ) {
+          return false;
+        }
+        if (
+          cur !== el &&
+          (st.overflow === 'hidden' || st.overflow === 'clip' || st.overflowX === 'hidden' || st.overflowY === 'hidden')
+        ) {
+          var curRect = cur.getBoundingClientRect();
+          if (curRect.width <= 1 || curRect.height <= 1) return false;
+        }
+        cur = cur.parentElement;
+      }
+      var rect = el.getBoundingClientRect();
+      if (rect.width <= 1 || rect.height <= 1) return false;
+      var docRight = rect.right + (win.scrollX || 0);
+      var docBottom = rect.bottom + (win.scrollY || 0);
+      if (docRight <= 0 || docBottom <= 0) return false;
+      return true;
+    };
+
+    var docs = [document];
+    var frames = document.querySelectorAll('iframe');
+    for (var f = 0; f < frames.length; f++) {
+      var frame = frames[f];
+      if (!isVisibleNode(frame, document)) continue;
+      try {
+        if (frame.contentDocument) docs.push(frame.contentDocument);
+      } catch (e) {
+        // Cross-origin iframe; handled via hosted payment iframe src check below.
+      }
+    }
+
+    var hasVisiblePasswordInput = false;
+    var hasVisiblePaymentInput = false;
+    var paymentNameRe = /\\b(?:card[-_]?number|credit[-_]?card|cvv|cvc|security[-_]?code|pan)\\b/i;
+    var paymentIframeRe = /(?:js\\.stripe\\.com|checkout\\.stripe\\.com|paypal\\.com\\/checkout|checkout\\.adyen\\.com|pay\\.google\\.com|checkout\\.alipay\\.com)/i;
+
+    for (var d = 0; d < docs.length; d++) {
+      var doc = docs[d];
+      if (!hasVisiblePasswordInput) {
+        var pwds = doc.querySelectorAll('input[type="password"]');
+        for (var p = 0; p < pwds.length; p++) {
+          if (isVisibleNode(pwds[p], doc)) {
+            hasVisiblePasswordInput = true;
+            break;
+          }
+        }
+      }
+      if (!hasVisiblePaymentInput) {
+        var inputs = doc.querySelectorAll('input');
+        for (var i = 0; i < inputs.length; i++) {
+          var input = inputs[i];
+          var ac = (input.getAttribute('autocomplete') || '').toLowerCase();
+          var nameOrId = (input.getAttribute('name') || '') + ' ' + (input.getAttribute('id') || '');
+          if ((ac.indexOf('cc-') === 0 || paymentNameRe.test(nameOrId)) && isVisibleNode(input, doc)) {
+            hasVisiblePaymentInput = true;
+            break;
+          }
+        }
+      }
+      if (!hasVisiblePaymentInput) {
+        var iframes = doc.querySelectorAll('iframe[src]');
+        for (var k = 0; k < iframes.length; k++) {
+          var iframe = iframes[k];
+          var src = iframe.getAttribute('src') || '';
+          if (paymentIframeRe.test(src) && isVisibleNode(iframe, doc)) {
+            hasVisiblePaymentInput = true;
+            break;
+          }
+        }
+      }
+    }
+    return {
+      hasVisiblePasswordInput: hasVisiblePasswordInput,
+      hasVisiblePaymentInput: hasVisiblePaymentInput,
+    };
+  })()`;
+
+  /**
    * Probes the current page for genuinely visible password or payment form controls
-   * (excluding hidden, inert, aria-hidden, or offscreen SPA login modals) so neither
-   * login-wall detection nor payment-page guardrails fire on dormant DOM nodes.
+   * (excluding hidden, inert, aria-hidden, zero-opacity, or offscreen SPA modals)
+   * so neither login-wall detection nor payment-page guardrails fire on dormant DOM nodes.
    */
   async function probeVisibleSensitiveForms(page: Page): Promise<{
     hasVisiblePasswordInput: boolean;
     hasVisiblePaymentInput: boolean;
   }> {
     return page
-      .evaluate(() => {
-        const docs: Document[] = [document];
-        for (const frame of Array.from(document.querySelectorAll('iframe'))) {
-          try {
-            if (frame.contentDocument) docs.push(frame.contentDocument);
-          } catch {
-            // Cross-origin iframe; handled separately via payment host src check.
-          }
-        }
-        const isVisibleControl = (el: Element, doc: Document): boolean => {
-          const htmlEl = el as HTMLElement & { disabled?: boolean };
-          if (htmlEl.disabled) return false;
-          if (el.closest('[hidden], [inert], [aria-hidden="true"]')) return false;
-          const win = doc.defaultView ?? window;
-          const style = win.getComputedStyle(el);
-          if (
-            style.display === 'none' ||
-            style.visibility === 'hidden' ||
-            Number.parseFloat(style.opacity || '1') <= 0
-          ) {
-            return false;
-          }
-          if (doc.activeElement === el) return true;
-          const rect = el.getBoundingClientRect();
-          return rect.width > 1 && rect.height > 1;
-        };
-
-        let hasVisiblePasswordInput = false;
-        let hasVisiblePaymentInput = false;
-        const paymentNameRe = /\b(?:card[-_]?number|credit[-_]?card|cvv|cvc|security[-_]?code|pan)\b/i;
-        const paymentIframeRe =
-          /(?:js\.stripe\.com|checkout\.stripe\.com|paypal\.com\/checkout|checkout\.adyen\.com|pay\.google\.com|checkout\.alipay\.com)/i;
-
-        for (const doc of docs) {
-          if (!hasVisiblePasswordInput) {
-            for (const pwd of Array.from(doc.querySelectorAll('input[type="password"]'))) {
-              if (isVisibleControl(pwd, doc)) {
-                hasVisiblePasswordInput = true;
-                break;
-              }
-            }
-          }
-          if (!hasVisiblePaymentInput) {
-            for (const input of Array.from(doc.querySelectorAll('input'))) {
-              const ac = (input.getAttribute('autocomplete') || '').toLowerCase();
-              const nameOrId = `${input.getAttribute('name') || ''} ${input.getAttribute('id') || ''}`;
-              if ((ac.startsWith('cc-') || paymentNameRe.test(nameOrId)) && isVisibleControl(input, doc)) {
-                hasVisiblePaymentInput = true;
-                break;
-              }
-            }
-          }
-          if (!hasVisiblePaymentInput) {
-            for (const iframe of Array.from(doc.querySelectorAll('iframe[src]'))) {
-              const src = iframe.getAttribute('src') || '';
-              if (paymentIframeRe.test(src) && isVisibleControl(iframe, doc)) {
-                hasVisiblePaymentInput = true;
-                break;
-              }
-            }
-          }
-        }
-        return { hasVisiblePasswordInput, hasVisiblePaymentInput };
-      })
+      .evaluate<{ hasVisiblePasswordInput: boolean; hasVisiblePaymentInput: boolean }>(
+        PROBE_VISIBLE_SENSITIVE_FORMS_EXPR,
+      )
       .catch(() => ({ hasVisiblePasswordInput: false, hasVisiblePaymentInput: false }));
   }
 
@@ -438,10 +475,11 @@ export function createPlaywrightBrowserDriver(options: {
       })();
     });
     navGenerationByTab.set(tabId, 0);
-    page.on('framenavigated', (frame) => {
-      if (frame === page.mainFrame()) {
-        bumpNavGeneration(tabId);
-      }
+    // Advance document generation strictly on genuine new-document loads (`domcontentloaded`),
+    // never on `framenavigated`, so same-document `location.hash` or `history.pushState`
+    // mutations cannot clear `ScriptedDocumentGuard` while injected JS listeners remain alive.
+    page.on('domcontentloaded', () => {
+      bumpNavGeneration(tabId);
     });
     page.on('close', () => {
       sess.pagesById.delete(tabId);
@@ -694,7 +732,7 @@ export function createPlaywrightBrowserDriver(options: {
             typeof input.tabId === 'string' ? input.tabId : undefined,
           );
           pageUrl = page.url();
-          if (scriptedGuard.isScripted(tabId, pageUrl, currentNavGeneration(tabId))) {
+          if (scriptedGuard.isScripted(tabId, currentNavGeneration(tabId))) {
             return {
               sensitive: true,
               requiresApproval: false,
@@ -898,13 +936,26 @@ export function createPlaywrightBrowserDriver(options: {
 
         const rev = bumpRevision(ctx.profile.key);
         const afterSess = sessions.get(ctx.profile.key);
-        const afterPage = afterSess?.activeTabId ? afterSess.pagesById.get(afterSess.activeTabId) : undefined;
+        const afterTabId = afterSess?.activeTabId;
+        const afterPage = afterTabId ? afterSess.pagesById.get(afterTabId) : undefined;
         const activeElectronTab = options.electronController?.listTabs(ctx.profile.key).find((tab) => tab.active);
         const afterUrl = afterPage && !afterPage.isClosed() ? afterPage.url() : activeElectronTab?.url || beforeUrl;
         const afterTitle =
           afterPage && !afterPage.isClosed()
             ? await afterPage.title().catch(() => '')
             : activeElectronTab?.title || beforeTitle;
+        if (reason === 'login' && afterTabId && afterPage && !afterPage.isClosed() && afterUrl) {
+          const afterForms = await probeVisibleSensitiveForms(afterPage);
+          const afterSignals = detectPageSignals({
+            url: afterUrl,
+            title: afterTitle,
+            text: '',
+            hasPasswordInput: afterForms.hasVisiblePasswordInput,
+          });
+          if (afterSignals.loginWall) {
+            taint.mark(afterTabId, afterUrl);
+          }
+        }
         return {
           handedOff: true,
           resumed: true,
@@ -1388,7 +1439,7 @@ export function createPlaywrightBrowserDriver(options: {
                 'JavaScript evaluation is blocked on this page after a password or Vault secret entry until navigation leaves this page or the 15-minute protection window expires.',
             });
           }
-          scriptedGuard.mark(tabId, currentUrl, currentNavGeneration(tabId));
+          scriptedGuard.mark(tabId, currentNavGeneration(tabId));
           const expr = String(input.expression ?? '');
           const value = await page.evaluate((code: string) => {
             // biome-ignore lint/security/noGlobalEval: evaluates user-approved expression in isolated browser page
@@ -1455,7 +1506,7 @@ export function createPlaywrightBrowserDriver(options: {
         if (toolName === 'browser_fill_secret') {
           const { tabId, page } = await resolvePage(sess, typeof input.tabId === 'string' ? input.tabId : undefined);
           const currentUrl = page.url();
-          if (scriptedGuard.isScripted(tabId, currentUrl, currentNavGeneration(tabId))) {
+          if (scriptedGuard.isScripted(tabId, currentNavGeneration(tabId))) {
             throw new HostError('BROWSER_SCRIPTED_PAGE_SECRET_BLOCKED', {
               url: currentUrl,
               reason:
@@ -1496,10 +1547,12 @@ export function createPlaywrightBrowserDriver(options: {
         // 12. Sandboxed Multi-Step Automation Script (`browser_run_script`)
         if (toolName === 'browser_run_script') {
           const { tabId, page } = await resolvePage(sess, typeof input.tabId === 'string' ? input.tabId : undefined);
-          if (taint.isTainted(tabId, page.url())) {
+          const currentUrl = page.url();
+          if (taint.isTainted(tabId, currentUrl)) {
             throw new HostError('BROWSER_SECRET_TAINT_BLOCKED', {
+              url: currentUrl,
               reason:
-                'Browser scripts are blocked on this tab after a password or Vault secret interaction until navigation leaves this origin.',
+                'Browser scripts are blocked on this page after a password or Vault secret interaction until navigation leaves this page or the 15-minute protection window expires.',
             });
           }
           const scriptCode = typeof input.script === 'string' ? input.script : '';

@@ -180,10 +180,21 @@ export function classifyElementSensitivity(
 const EVAL_PASSWORD_EXPR_RE =
   /type\s*=\s*['"]?password\b|autocomplete\s*=\s*['"]?(?:current|new)-password\b|\.type\s*===?\s*['"]password['"]|input\[[^\]]*password[^\]]*\]/i;
 const EVAL_CREDENTIAL_EXFIL_RE =
-  /\bdocument\s*\.\s*cookie\b|(?:password|passcode|passwd|secret)[^;\n]{0,40}\.\s*value\b/i;
+  /\bdocument\s*(?:\?\.\s*cookie|\.\s*cookie|\?\.\s*\[\s*['"]cookie['"]\s*\]|\[\s*['"]cookie['"]\s*\])|\bcookieStore\b|(?:password|passcode|passwd|secret)[\s\S]{0,160}\.\s*value\b/i;
 const EVAL_PAYMENT_EXPR_RE =
-  /autocomplete\s*=\s*['"]?cc-|input\[[^\]]*(?:card[-_]?number|credit[-_]?card|cvv|cvc|security[-_]?code|cc-)[^\]]*\]/i;
-const PAYMENT_URL_RE = /\/(?:checkout|pay|payment|billing|cart\/pay)\b/i;
+  /autocomplete\s*=\s*['"]?cc-|input\[[^\]]*(?:card[-_]?number|credit[-_]?card|cvv|cvc|security[-_]?code|cc-)[^\]]*\]|(?:card[-_]?number|credit[-_]?card|cvv|cvc|security[-_]?code)[\s\S]{0,160}\.\s*value\b/i;
+const PAYMENT_URL_PATH_RE = /(?:^|\/)(?:checkout|pay|payment|billing|cart\/pay)(?:\/|$)/i;
+
+function isPaymentPageUrl(rawUrl: string | undefined): boolean {
+  if (!rawUrl) return false;
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+    return PAYMENT_URL_PATH_RE.test(parsed.pathname);
+  } catch {
+    return false;
+  }
+}
 
 export const SECRET_TAINT_TTL_MS = 15 * 60_000;
 
@@ -237,7 +248,7 @@ export function classifyBrowserEvaluateSensitivity(
       targetDescription: 'JavaScript evaluation accessing payment fields',
     };
   }
-  if (context.hasPaymentInput || (pageUrl && PAYMENT_URL_RE.test(pageUrl))) {
+  if (context.hasPaymentInput || isPaymentPageUrl(pageUrl)) {
     return {
       sensitive: true,
       requiresApproval: true,
@@ -328,22 +339,20 @@ export class SecretTaintTracker {
 /**
  * Reverse isolation guard: records tabs where `browser_evaluate` has executed on
  * the current document navigation generation so subsequent `browser_fill_secret`
- * calls are refused until the page reloads or navigates to a fresh document.
+ * calls are refused until the page reloads or navigates to a genuinely new document
+ * (immune to same-document `location.hash` / `history.pushState` / `replaceState`).
  */
 export class ScriptedDocumentGuard {
-  private readonly scripted = new Map<string, { pageKey: string; navGeneration: number }>();
+  private readonly scripted = new Map<string, number>();
 
-  mark(tabId: string, url: string, navGeneration: number): void {
-    const pageKey = safePageKey(url);
-    if (!pageKey) return;
-    this.scripted.set(tabId, { pageKey, navGeneration });
+  mark(tabId: string, navGeneration: number): void {
+    this.scripted.set(tabId, navGeneration);
   }
 
-  isScripted(tabId: string, currentUrl: string, currentNavGeneration: number): boolean {
+  isScripted(tabId: string, currentNavGeneration: number): boolean {
     const entry = this.scripted.get(tabId);
-    if (!entry) return false;
-    const currentPageKey = safePageKey(currentUrl);
-    if (!currentPageKey || currentPageKey !== entry.pageKey || currentNavGeneration !== entry.navGeneration) {
+    if (entry === undefined) return false;
+    if (currentNavGeneration !== entry) {
       this.scripted.delete(tabId);
       return false;
     }

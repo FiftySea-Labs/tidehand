@@ -66,10 +66,20 @@ export function recordRunUnattendedBlock(store: Store, runId: string, record: Ru
  */
 export function recordRunBrowserAuthRequired(store: Store, runId: string, record: RunBrowserAuthRequiredRecord): void {
   const existing = store.get<RunGuardrailStageRow>(RUN_GUARDRAIL_STAGE_TABLE, runId);
+  const prev = existing?.browserAuthRequired;
+  const sameProfile = prev && prev.profileKey === record.profileKey;
+  const resolvedUrl = record.url ?? (sameProfile ? prev.url : undefined);
+  const resolvedDomain = record.domain ?? (sameProfile ? prev.domain : undefined);
   store.put<RunGuardrailStageRow>(RUN_GUARDRAIL_STAGE_TABLE, {
     ...(existing ?? { id: runId }),
     id: runId,
-    browserAuthRequired: record,
+    browserAuthRequired: {
+      profileKey: record.profileKey,
+      profileName: record.profileName,
+      ...(resolvedUrl ? { url: resolvedUrl } : {}),
+      ...(resolvedDomain ? { domain: resolvedDomain } : {}),
+      detectedAt: record.detectedAt,
+    },
   });
 }
 

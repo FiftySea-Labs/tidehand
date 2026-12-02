@@ -427,13 +427,13 @@
 .run-quiet-banner.is-actionable {
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: 10px 14px;
+  gap: 8px 12px;
 }
 
 .run-quiet-banner.is-actionable .run-diag-pill-link {
   flex: none;
-  gap: 6px;
-  padding: 5px 12px;
+  gap: 8px;
+  padding: 4px 12px;
   white-space: nowrap;
 }
 

@@ -26,6 +26,7 @@ export const PRESERVED_PARENT_ORIGIN_FIELDS = [
   'isGroupChat',
   'groupChatId',
   'groupChatName',
+  'unattended',
 ] as const;
 
 /**
@@ -61,7 +62,8 @@ export function isUnattendedFailClosedRun(run: Run): boolean {
   return (
     run.request.trigger === 'schedule' ||
     run.request.trigger === 'schedule_trial' ||
-    run.request.origin?.kind === 'webhook'
+    run.request.origin?.kind === 'webhook' ||
+    run.request.origin?.unattended === true
   );
 }
 
