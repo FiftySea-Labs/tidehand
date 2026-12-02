@@ -47,6 +47,14 @@ export function registerRuntimeFetch(fetchImpl: typeof fetch | null): void {
 }
 
 /**
+ * Synchronously returns the host-registered proxy-aware fetch implementation
+ * (e.g., Electron `net.fetch`) when available, or `undefined` outside desktop.
+ */
+export function getRegisteredRuntimeFetch(): typeof fetch | undefined {
+  return registeredRuntimeFetch ?? undefined;
+}
+
+/**
  * Resolves a runtime-appropriate `fetch` implementation.
  * Inside Electron main process, `src/main/index.ts` registers `electron.net.fetch`
  * so OS system proxies, VPN split-tunnels, and corporate PAC configurations work

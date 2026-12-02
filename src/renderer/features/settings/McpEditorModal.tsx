@@ -7,24 +7,32 @@ import { Action, ChoiceGroup, Field, Modal } from '../../ui/components';
 import { CheckField, ErrorNotice, LiveForm } from '../../ui/live';
 import type { McpServer } from './capability-types';
 
-type PairRow = { key: string; value: string; secret?: boolean };
+type PairRow = { key: string; value: string; secret?: boolean; savedSecret?: boolean };
 
 function initialPairs(plain?: Record<string, string>, secretKeys?: string[]): PairRow[] {
-  const rows: PairRow[] = Object.entries(plain ?? {}).map(([key, value]) => ({ key, value, secret: false }));
+  const rows: PairRow[] = Object.entries(plain ?? {}).map(([key, value]) => ({
+    key,
+    value,
+    secret: false,
+    savedSecret: false,
+  }));
   for (const key of secretKeys ?? []) {
-    rows.push({ key, value: '', secret: true });
+    rows.push({ key, value: '', secret: true, savedSecret: true });
   }
-  return rows.length ? rows : [{ key: '', value: '', secret: false }];
+  return rows.length ? rows : [{ key: '', value: '', secret: false, savedSecret: false }];
 }
 
-function splitPairs(rows: PairRow[]) {
+function splitPairs(rows: PairRow[], existingSecretKeys: readonly string[] = [], caseInsensitive = false) {
   const plain: Record<string, string> = {};
   const secret: Record<string, string> = {};
+  const keptSecretKeys = new Set<string>();
+  const norm = (key: string) => (caseInsensitive ? key.toLowerCase() : key);
   let hasSecretEdits = false;
   for (const row of rows) {
     const key = row.key.trim();
     if (!key) continue;
     if (row.secret) {
+      keptSecretKeys.add(norm(key));
       if (row.value.trim()) {
         secret[key] = row.value;
         hasSecretEdits = true;
@@ -33,7 +41,8 @@ function splitPairs(rows: PairRow[]) {
       plain[key] = row.value;
     }
   }
-  return { plain, secret, hasSecretEdits };
+  const removedSecretKeys = existingSecretKeys.filter((key) => !keptSecretKeys.has(norm(key)));
+  return { plain, secret, hasSecretEdits, removedSecretKeys, remainingSavedSecretCount: keptSecretKeys.size };
 }
 
 function parseArgLines(raw: string): string[] {
@@ -82,7 +91,15 @@ export function McpEditorModal(props: { server?: McpServer; onClose: () => void 
   }
 
   function updateRow(list: () => PairRow[], setter: (rows: PairRow[]) => void, index: number, patch: Partial<PairRow>) {
-    setter(list().map((row, idx) => (idx === index ? { ...row, ...patch } : row)));
+    setter(
+      list().map((row, idx) => {
+        if (idx !== index) return row;
+        const next = { ...row, ...patch };
+        if (patch.key !== undefined && patch.key !== row.key) next.savedSecret = false;
+        if (patch.secret === false) next.savedSecret = false;
+        return next;
+      }),
+    );
   }
 
   function removeRow(list: () => PairRow[], setter: (rows: PairRow[]) => void, index: number) {
@@ -104,13 +121,13 @@ export function McpEditorModal(props: { server?: McpServer; onClose: () => void 
         disabled={!canSubmit()}
         onSubmit={() => {
           if (transport() === 'http') {
-            const { plain, secret, hasSecretEdits } = splitPairs(headerRows());
-            if (
-              authKind() === 'headers' &&
-              !props.server?.secretHeaderNames?.length &&
-              !hasSecretEdits &&
-              !Object.keys(plain).length
-            ) {
+            const { plain, secret, hasSecretEdits, removedSecretKeys, remainingSavedSecretCount } = splitPairs(
+              headerRows(),
+              props.server?.secretHeaderNames ?? [],
+              true,
+            );
+            const hasRemainingSecrets = !clearSecretHeaders() && (hasSecretEdits || remainingSavedSecretCount > 0);
+            if (authKind() === 'headers' && !hasRemainingSecrets && !Object.keys(plain).length) {
               throw new HostFailure('INVALID_INPUT');
             }
             return invoke('tools.save', {
@@ -123,10 +140,19 @@ export function McpEditorModal(props: { server?: McpServer; onClose: () => void 
               authKind: authKind(),
               oauthClientId: authKind() === 'oauth' ? oauthClientId().trim() || undefined : undefined,
               headers: plain,
-              ...(clearSecretHeaders() ? { secretHeaders: {} } : hasSecretEdits ? { secretHeaders: secret } : {}),
+              ...(clearSecretHeaders()
+                ? { clearSecretHeaders: true }
+                : {
+                    ...(hasSecretEdits ? { secretHeaders: secret } : {}),
+                    ...(removedSecretKeys.length ? { removeSecretHeaders: removedSecretKeys } : {}),
+                  }),
             });
           }
-          const { plain, secret, hasSecretEdits } = splitPairs(envRows());
+          const { plain, secret, hasSecretEdits, removedSecretKeys } = splitPairs(
+            envRows(),
+            props.server?.secretNames ?? [],
+            false,
+          );
           return invoke('tools.save', {
             id: props.server?.id,
             expectedVersion: props.server?.version,
@@ -136,7 +162,12 @@ export function McpEditorModal(props: { server?: McpServer; onClose: () => void 
             args: parseArgLines(argsText()),
             cwd: cwd().trim() || undefined,
             env: plain,
-            ...(clearSecretEnv() ? { secretEnv: {} } : hasSecretEdits ? { secretEnv: secret } : {}),
+            ...(clearSecretEnv()
+              ? { clearSecretEnv: true }
+              : {
+                  ...(hasSecretEdits ? { secretEnv: secret } : {}),
+                  ...(removedSecretKeys.length ? { removeSecretEnv: removedSecretKeys } : {}),
+                }),
           });
         }}
         onSuccess={props.onClose}
@@ -218,7 +249,9 @@ export function McpEditorModal(props: { server?: McpServer; onClose: () => void 
                           value={row.value}
                           placeholder={
                             row.secret
-                              ? t('desktop.settingsCapabilities.secretValue')
+                              ? row.savedSecret
+                                ? t('desktop.settingsCapabilities.savedLeaveBlankToKeep')
+                                : t('desktop.settingsCapabilities.secretValue')
                               : t('desktop.settingsCapabilities.value')
                           }
                           onInput={(e) => updateRow(envRows, setEnvRows, index(), { value: e.currentTarget.value })}
@@ -311,7 +344,9 @@ export function McpEditorModal(props: { server?: McpServer; onClose: () => void 
                       value={row.value}
                       placeholder={
                         row.secret
-                          ? t('desktop.settingsCapabilities.bearer')
+                          ? row.savedSecret
+                            ? t('desktop.settingsCapabilities.savedLeaveBlankToKeep')
+                            : t('desktop.settingsCapabilities.bearer')
                           : t('desktop.settingsCapabilities.headerValue')
                       }
                       onInput={(e) => updateRow(headerRows, setHeaderRows, index(), { value: e.currentTarget.value })}

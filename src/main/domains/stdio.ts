@@ -10,7 +10,10 @@ const mcpStderrLog = createLogger('child:mcp', { stream: 'runtime', proc: 'child
 const STDERR_WARN_RE = /\b(error|err|fail|failed|fatal|panic|exception|denied|unauthorized|forbidden|timeout)\b/i;
 
 type Pending = { method: string; resolve(result: Data): void; reject(error: HostError): void; timer: NodeJS.Timeout };
-const limit = 524_288;
+const DEFAULT_MAX_FRAME_BYTES = 16 * 1024 * 1024;
+const INITIALIZE_TIMEOUT_MS = 60_000;
+const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
+const MAX_IGNORED_NON_JSON_LINES = 200;
 
 export class StdioConnection {
   private readonly child: ChildProcessWithoutNullStreams;
@@ -19,7 +22,9 @@ export class StdioConnection {
   private readonly externalSignal?: AbortSignal;
   private readonly maxFrameBytes: number;
   private readonly stderrStream: DiagnosticStream;
+  private readonly commandName: string;
   private nextId = 1;
+  private ignoredNonJsonLines = 0;
   private buffer: Buffer<ArrayBufferLike> = Buffer.alloc(0);
   directoryVersion = 0;
 
@@ -30,15 +35,16 @@ export class StdioConnection {
     env: NodeJS.ProcessEnv,
     signal?: AbortSignal,
     track?: TrackProcess,
-    maxFrameBytes = limit,
+    maxFrameBytes = DEFAULT_MAX_FRAME_BYTES,
   ) {
     if (signal?.aborted) throw new HostError('RUN_CANCELLED');
     this.externalSignal = signal;
     this.maxFrameBytes = maxFrameBytes;
+    this.commandName = command.split('/').at(-1) ?? command;
     this.stderrStream = createDiagnosticStream({
       emit: (line) => {
-        if (STDERR_WARN_RE.test(line)) mcpStderrLog.warn(line, { command: command.split('/').at(-1) });
-        else mcpStderrLog.debug(line, { command: command.split('/').at(-1) });
+        if (STDERR_WARN_RE.test(line)) mcpStderrLog.warn(line, { command: this.commandName });
+        else mcpStderrLog.debug(line, { command: this.commandName });
       },
     });
     this.child = spawn(command, args, { cwd, env, shell: false, stdio: ['pipe', 'pipe', 'pipe'], detached: true });
@@ -74,6 +80,23 @@ export class StdioConnection {
     this.stop('RUN_CANCELLED');
   };
 
+  get isAlive(): boolean {
+    return (
+      !this.controller.signal.aborted &&
+      this.child.exitCode === null &&
+      this.child.signalCode === null &&
+      !this.child.stdin.destroyed
+    );
+  }
+
+  private recentStderrDetails(): Data | undefined {
+    this.stderrStream.flush();
+    const stderrTail = this.stderrStream.recentLines(8);
+    if (!stderrTail.length) return undefined;
+    const summary = redactText(stderrTail.join('\n'), { maxLength: 800 });
+    return { stderrTail, ...(summary ? { message: summary } : {}) };
+  }
+
   private ingest(data: Buffer) {
     this.buffer = Buffer.concat([this.buffer, data]);
     for (;;) {
@@ -88,8 +111,43 @@ export class StdioConnection {
       }
       const frame = this.buffer.subarray(0, end);
       this.buffer = this.buffer.subarray(end + 1);
+      let decoded: string;
       try {
-        const body: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(frame));
+        decoded = new TextDecoder('utf-8', { fatal: true }).decode(frame).replace(/\r$/u, '');
+      } catch {
+        this.stop('MCP_INVALID_FRAME');
+        break;
+      }
+      const trimmed = decoded.trim();
+      if (!trimmed) continue;
+      if (!trimmed.startsWith('{')) {
+        this.ignoredNonJsonLines++;
+        mcpStderrLog.debug(redactText(trimmed, { maxLength: 240 }), {
+          command: this.commandName,
+          stream: 'stdout-noise',
+        });
+        if (this.ignoredNonJsonLines > MAX_IGNORED_NON_JSON_LINES) {
+          this.stop('MCP_INVALID_FRAME');
+          break;
+        }
+        continue;
+      }
+      let body: unknown;
+      try {
+        body = JSON.parse(trimmed);
+      } catch {
+        this.ignoredNonJsonLines++;
+        mcpStderrLog.debug(redactText(trimmed, { maxLength: 240 }), {
+          command: this.commandName,
+          stream: 'stdout-noise',
+        });
+        if (this.ignoredNonJsonLines > MAX_IGNORED_NON_JSON_LINES) {
+          this.stop('MCP_INVALID_FRAME');
+          break;
+        }
+        continue;
+      }
+      try {
         if (!body || typeof body !== 'object' || Array.isArray(body)) throw new HostError('MCP_INVALID_FRAME');
         this.receive(body as Data);
       } catch {
@@ -169,7 +227,8 @@ export class StdioConnection {
     this.write({ jsonrpc: '2.0', method, params });
   }
 
-  request(method: string, params?: Data, timeout = 8_000) {
+  request(method: string, params?: Data, timeout?: number) {
+    const effectiveTimeout = timeout ?? (method === 'initialize' ? INITIALIZE_TIMEOUT_MS : DEFAULT_REQUEST_TIMEOUT_MS);
     return new Promise<Data>((resolve, reject) => {
       const id = this.nextId++;
       const timer = setTimeout(() => {
@@ -181,14 +240,19 @@ export class StdioConnection {
             /* Shutdown already closes the transport. */
           }
         }
+        const stderrDetails = this.recentStderrDetails();
+        const details: Data = {
+          ...(method === 'tools/call' ? { needsVerification: true } : {}),
+          ...(stderrDetails ?? {}),
+        };
         reject(
           new HostError(
             method === 'tools/call' ? 'MCP_RESULT_UNKNOWN' : 'MCP_TIMEOUT',
-            method === 'tools/call' ? { needsVerification: true } : undefined,
+            Object.keys(details).length ? details : undefined,
           ),
         );
         this.stop('MCP_TIMEOUT');
-      }, timeout);
+      }, effectiveTimeout);
       this.pending.set(id, { method, resolve, reject, timer });
       try {
         this.write({ jsonrpc: '2.0', id, method, params });
@@ -204,12 +268,17 @@ export class StdioConnection {
     if (this.controller.signal.aborted) return;
     this.controller.abort();
     this.externalSignal?.removeEventListener('abort', this.abort);
+    const stderrDetails = reason === 'RUN_CANCELLED' ? undefined : this.recentStderrDetails();
     for (const pending of this.pending.values()) {
       clearTimeout(pending.timer);
+      const details: Data = {
+        ...(pending.method === 'tools/call' ? { needsVerification: true } : {}),
+        ...(stderrDetails ?? {}),
+      };
       pending.reject(
         new HostError(
           pending.method === 'tools/call' ? 'MCP_RESULT_UNKNOWN' : reason,
-          pending.method === 'tools/call' ? { needsVerification: true } : undefined,
+          Object.keys(details).length ? details : undefined,
         ),
       );
     }

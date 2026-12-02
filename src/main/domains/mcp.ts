@@ -1,5 +1,6 @@
 import type { TrackProcess } from '../runtime/process-registry';
 import { realpathSync, statSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
 import { dirname, isAbsolute } from 'node:path';
 import { APP_CATALOG, type McpAuthKind, type McpTransportKind } from '../../shared/app-catalog';
 import {
@@ -11,11 +12,13 @@ import {
   type ToolAnnotations,
   type ToolDefinition,
 } from '../../shared/host';
+import { buildModelProxyEnv } from '../models/proxy-env';
 import { bool, digest, id, object, optionalText, text, version } from './common';
 import { HttpMcpConnection, normalizeRemoteMcpUrl, sanitizeUrlForLog, type McpTransport } from './mcp-http';
 import { McpOAuthManager, McpOAuthProxy } from './mcp-oauth';
-import { probeLocalRuntimes, resolveExecutableBinary } from './mcp-runtime';
+import { buildTrustedRuntimePath, probeLocalRuntimes, resolveExecutableBinary } from './mcp-runtime';
 import { normalizeToolDescription, normalizeToolInputSchema, validateToolArguments } from './mcp-schema';
+import { getRegisteredRuntimeFetch } from './skill-registry';
 import { StdioConnection } from './stdio';
 
 export type McpToolEntry = ToolDefinition & {
@@ -140,6 +143,43 @@ function parseArguments(value: unknown) {
   return value as string[];
 }
 
+function parseRemovedSecretKeys(value: unknown, field: string): string[] {
+  if (value === undefined) return [];
+  if (
+    !Array.isArray(value) ||
+    value.length > 24 ||
+    value.some((item) => typeof item !== 'string' || !item.trim() || item.length > 120 || /[\r\n\0]/.test(item))
+  ) {
+    throw new HostError('INVALID_FIELD', { field });
+  }
+  return value.map((item) => item.trim());
+}
+
+function mergeSecretEntries(
+  existing: Record<string, string>,
+  supplied: Record<string, string>,
+  removedKeys: readonly string[],
+  caseInsensitive: boolean,
+): Record<string, string> {
+  const next: Record<string, string> = { ...existing };
+  const deleteKey = (target: string) => {
+    if (!caseInsensitive) {
+      delete next[target];
+      return;
+    }
+    const lower = target.toLowerCase();
+    for (const key of Object.keys(next)) {
+      if (key.toLowerCase() === lower) delete next[key];
+    }
+  };
+  for (const key of removedKeys) deleteKey(key);
+  for (const [key, value] of Object.entries(supplied)) {
+    deleteKey(key);
+    next[key] = value;
+  }
+  return next;
+}
+
 function sanitizeDiagnosticDetails(details: Data | undefined): Data | undefined {
   if (!details) return undefined;
   const safe: Data = {};
@@ -212,9 +252,12 @@ function normalizeToolAnnotations(raw: unknown): ToolAnnotations | undefined {
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
-async function discover(connection: McpTransport, serverId: string) {
-  const { protocol, capabilities } = await initializeConnection(connection);
-  if (!capabilities.tools) return { tools: [], protocol };
+async function listServerTools(
+  connection: McpTransport,
+  serverId: string,
+  hasToolsCapability: boolean,
+): Promise<McpToolEntry[]> {
+  if (!hasToolsCapability) return [];
   const revision = connection.directoryVersion;
   const tools = new Map<string, McpToolEntry>();
   const seen = new Set<string>();
@@ -259,12 +302,18 @@ async function discover(connection: McpTransport, serverId: string) {
     cursor = optionalText(result.nextCursor, 'nextCursor', 2000);
     if (!cursor) {
       if (revision !== connection.directoryVersion) throw new HostError('MCP_DIRECTORY_CHANGED');
-      return { tools: [...tools.values()], protocol };
+      return [...tools.values()];
     }
     if (seen.has(cursor)) throw new HostError('MCP_INVALID_CURSOR');
     seen.add(cursor);
   }
   throw new HostError('MCP_DIRECTORY_LIMIT', { maxPages: MAX_TOOL_PAGES });
+}
+
+async function discover(connection: McpTransport, serverId: string) {
+  const { protocol, capabilities } = await initializeConnection(connection);
+  const tools = await listServerTools(connection, serverId, Boolean(capabilities.tools));
+  return { tools, protocol, hasToolsCapability: Boolean(capabilities.tools) };
 }
 
 function normalizeServerRow(row: McpServerRecord): McpServerRecord {
@@ -288,15 +337,38 @@ function toolsFingerprint(tools: McpToolEntry[]): string {
   );
 }
 
+const DEFAULT_STDIO_IDLE_MS = 120_000;
+
+interface PooledStdioSession {
+  serverId: string;
+  version: number;
+  environmentIdentity: string;
+  commandFingerprint: string;
+  connection: StdioConnection;
+  protocol: string;
+  hasToolsCapability: boolean;
+  tools: McpToolEntry[];
+  directoryVersion: number;
+  inFlight: number;
+  idleTimer?: NodeJS.Timeout;
+}
+
 export interface CreateMcpOptions {
   fetchImpl?: typeof fetch;
   oauthCallbackPort?: number;
+  stdioIdleMs?: number;
 }
 
 export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackProcess, options?: CreateMcpOptions) {
   const table = 'mcp_servers';
   const connections = new Map<string, Set<McpTransport>>();
-  const fetchImpl = options?.fetchImpl ?? fetch;
+  const stdioPool = new Map<string, PooledStdioSession>();
+  const stdioPoolPending = new Map<string, Promise<PooledStdioSession>>();
+  const stdioIdleMs = options?.stdioIdleMs ?? DEFAULT_STDIO_IDLE_MS;
+  // Delegate lazily to the host-registered proxy-aware fetch (e.g. Electron `net.fetch`)
+  // unless an explicit override was injected for tests.
+  const fetchImpl: typeof fetch =
+    options?.fetchImpl ?? ((input, init) => (getRegisteredRuntimeFetch() ?? fetch)(input, init));
 
   function get(serverId: string): McpServerRecord {
     const raw = store.get<McpServerRecord>(table, serverId);
@@ -377,9 +449,138 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
     }
   }
 
+  function evictPooledStdio(serverId: string, reason = 'MCP_SERVER_CHANGED') {
+    const entry = stdioPool.get(serverId);
+    if (!entry) return;
+    if (entry.idleTimer) {
+      clearTimeout(entry.idleTimer);
+      entry.idleTimer = undefined;
+    }
+    stdioPool.delete(serverId);
+    entry.connection.stop(reason);
+  }
+
   function stop(serverId: string) {
+    evictPooledStdio(serverId, 'MCP_SERVER_CHANGED');
     for (const connection of connections.get(serverId) ?? []) connection.stop('MCP_SERVER_CHANGED');
     connections.delete(serverId);
+  }
+
+  async function buildStdioEnv(server: McpServerRecord): Promise<NodeJS.ProcessEnv> {
+    const credentialJson = server.secretRef && (await secrets?.get(server.secretRef));
+    if (server.secretRef && !credentialJson) throw new HostError('MCP_SECRET_UNAVAILABLE');
+    const sensitive = credentialJson ? environment(JSON.parse(credentialJson), true) : {};
+    const proxyEnv = await buildModelProxyEnv({ targetUrl: 'https://registry.npmjs.org/' });
+    requireCurrent(server);
+    return {
+      PATH: buildTrustedRuntimePath(server.command),
+      HOME: process.env.HOME || homedir(),
+      TMPDIR: process.env.TMPDIR || tmpdir(),
+      LANG: process.env.LANG || 'en_US.UTF-8',
+      ...proxyEnv,
+      ...server.env,
+      ...sensitive,
+    };
+  }
+
+  async function acquirePooledStdio(server: McpServerRecord): Promise<PooledStdioSession> {
+    const matches = (entry: PooledStdioSession | undefined): entry is PooledStdioSession =>
+      Boolean(
+        entry &&
+          entry.version === server.version &&
+          entry.environmentIdentity === server.environmentIdentity &&
+          entry.commandFingerprint === server.commandFingerprint &&
+          entry.connection.isAlive,
+      );
+
+    const existing = stdioPool.get(server.id);
+    if (matches(existing)) {
+      if (existing.idleTimer) {
+        clearTimeout(existing.idleTimer);
+        existing.idleTimer = undefined;
+      }
+      existing.inFlight++;
+      return existing;
+    }
+    if (existing) {
+      evictPooledStdio(server.id, 'MCP_SERVER_CHANGED');
+    }
+
+    const inflight = stdioPoolPending.get(server.id);
+    if (inflight) {
+      const joined = await inflight;
+      if (matches(joined)) {
+        if (joined.idleTimer) {
+          clearTimeout(joined.idleTimer);
+          joined.idleTimer = undefined;
+        }
+        joined.inFlight++;
+        return joined;
+      }
+    }
+
+    const boot = (async () => {
+      const env = await buildStdioEnv(server);
+      const connection = new StdioConnection(server.command, server.args, server.cwd, env, undefined, track);
+      try {
+        const discovered = await discover(connection, server.id);
+        requireCurrent(server);
+        const session: PooledStdioSession = {
+          serverId: server.id,
+          version: server.version,
+          environmentIdentity: server.environmentIdentity,
+          commandFingerprint: server.commandFingerprint,
+          connection,
+          protocol: discovered.protocol,
+          hasToolsCapability: discovered.hasToolsCapability,
+          tools: discovered.tools,
+          directoryVersion: connection.directoryVersion,
+          inFlight: 0,
+        };
+        evictPooledStdio(server.id, 'MCP_SERVER_CHANGED');
+        stdioPool.set(server.id, session);
+        return session;
+      } catch (error) {
+        connection.stop();
+        throw error;
+      }
+    })();
+
+    stdioPoolPending.set(server.id, boot);
+    try {
+      const session = await boot;
+      if (session.idleTimer) {
+        clearTimeout(session.idleTimer);
+        session.idleTimer = undefined;
+      }
+      session.inFlight++;
+      return session;
+    } finally {
+      if (stdioPoolPending.get(server.id) === boot) {
+        stdioPoolPending.delete(server.id);
+      }
+    }
+  }
+
+  function releasePooledStdio(session: PooledStdioSession, forceEvict = false) {
+    session.inFlight = Math.max(0, session.inFlight - 1);
+    if (forceEvict || !session.connection.isAlive || stdioPool.get(session.serverId) !== session) {
+      if (stdioPool.get(session.serverId) === session) {
+        evictPooledStdio(session.serverId, forceEvict ? 'RUN_CANCELLED' : 'MCP_DISCONNECTED');
+      } else {
+        session.connection.stop();
+      }
+      return;
+    }
+    if (session.inFlight === 0) {
+      if (session.idleTimer) clearTimeout(session.idleTimer);
+      session.idleTimer = setTimeout(() => {
+        if (stdioPool.get(session.serverId) === session && session.inFlight === 0) {
+          evictPooledStdio(session.serverId, 'MCP_IDLE_TIMEOUT');
+        }
+      }, stdioIdleMs);
+      session.idleTimer.unref?.();
+    }
   }
 
   async function connect<T>(
@@ -401,16 +602,7 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
         connection = new HttpMcpConnection(server.url, server.headers ?? {}, signal, fetchImpl);
       }
     } else {
-      const credentialJson = server.secretRef && (await secrets?.get(server.secretRef));
-      if (server.secretRef && !credentialJson) throw new HostError('MCP_SECRET_UNAVAILABLE');
-      const sensitive = credentialJson ? environment(JSON.parse(credentialJson), true) : {};
-      requireCurrent(server);
-      const env: NodeJS.ProcessEnv = {
-        PATH: '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin',
-        LANG: 'en_US.UTF-8',
-        ...server.env,
-        ...sensitive,
-      };
+      const env = await buildStdioEnv(server);
       connection = new StdioConnection(server.command, server.args, server.cwd, env, signal, track);
     }
 
@@ -509,17 +701,45 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
             ? input.authKind
             : (previous?.authKind ?? 'none');
         const headers = input.headers === undefined ? (previous?.headers ?? {}) : parseHeaders(input.headers, false);
-        const replacingSecrets = Object.hasOwn(input, 'secretHeaders');
-        const supplied = replacingSecrets ? parseHeaders(input.secretHeaders, true) : {};
-        const secretHeaderNames = replacingSecrets ? Object.keys(supplied) : (previous?.secretHeaderNames ?? []);
+        const hasSecretInput = Object.hasOwn(input, 'secretHeaders') && input.secretHeaders !== undefined;
+        const supplied = hasSecretInput ? parseHeaders(input.secretHeaders, true) : {};
+        const removedSecretKeys = parseRemovedSecretKeys(input.removeSecretHeaders, 'removeSecretHeaders');
+        const clearAllSecrets =
+          input.clearSecretHeaders === true ||
+          (hasSecretInput && Object.keys(supplied).length === 0 && removedSecretKeys.length === 0);
+        const replaceSecrets = input.replaceSecrets === true;
+        const mutatingSecrets = clearAllSecrets || hasSecretInput || removedSecretKeys.length > 0;
+        const urlChanged = Boolean(previous && previous.url !== normalized.upstreamUrl);
+
+        if (previous?.secretRef && urlChanged && !clearAllSecrets && !hasSecretInput) {
+          throw new HostError('MCP_SECRET_CONFIRM_REQUIRED');
+        }
+
+        let mergedSecrets: Record<string, string> | undefined;
+        if (mutatingSecrets) {
+          if (clearAllSecrets) {
+            mergedSecrets = {};
+          } else if (replaceSecrets || !previous?.secretRef) {
+            mergedSecrets = supplied;
+          } else {
+            const rawExisting = await secrets?.get(previous.secretRef);
+            if (!rawExisting) throw new HostError('MCP_SECRET_UNAVAILABLE');
+            const existing = parseHeaders(JSON.parse(rawExisting), true);
+            mergedSecrets = parseHeaders(mergeSecretEntries(existing, supplied, removedSecretKeys, true), true);
+          }
+        }
+
+        const secretHeaderNames =
+          mergedSecrets !== undefined ? Object.keys(mergedSecrets) : (previous?.secretHeaderNames ?? []);
         if (secretHeaderNames.some((key) => Object.keys(headers).some((h) => h.toLowerCase() === key.toLowerCase()))) {
           throw new HostError('MCP_HEADER_INVALID');
         }
-        const secretRef = replacingSecrets
-          ? secretHeaderNames.length
-            ? 'mcp-headers:' + id()
-            : undefined
-          : previous?.secretRef;
+        const secretRef =
+          mergedSecrets !== undefined
+            ? secretHeaderNames.length
+              ? 'mcp-headers:' + id()
+              : undefined
+            : previous?.secretRef;
         const oauthClientId = optionalText(input.oauthClientId, 'oauthClientId', 300) ?? previous?.oauthClientId;
 
         // Multi-account isolation: append a local-only fragment when saving a second server for the same URL.
@@ -546,15 +766,11 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
           oauthClientId,
         ]);
         const unchanged = previous && previous.transport === 'http' && previous.environmentIdentity === identity;
-        if (previous?.secretRef && !unchanged && !replacingSecrets) {
-          throw new HostError('MCP_SECRET_CONFIRM_REQUIRED');
-        }
-        if (replacingSecrets && secretRef) {
+        if (mergedSecrets !== undefined && secretRef) {
           if (!secrets) throw new HostError('MCP_SECRET_UNAVAILABLE');
-          await secrets.set(secretRef, JSON.stringify(supplied));
+          await secrets.set(secretRef, JSON.stringify(mergedSecrets));
         }
 
-        const urlChanged = previous && previous.url !== normalized.upstreamUrl;
         let saved: McpServerRecord;
         try {
           saved = store.transaction(() => {
@@ -595,7 +811,7 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
             });
           });
         } catch (error) {
-          if (replacingSecrets && secretRef) await secrets?.remove(secretRef).catch(() => {});
+          if (mergedSecrets !== undefined && secretRef) await secrets?.remove(secretRef).catch(() => {});
           throw error;
         }
         if (previous) {
@@ -615,17 +831,43 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
       const cwd = inspectDirectory(optionalText(input.cwd, 'cwd', 4096) ?? dirname(binary.command));
       const args = parseArguments(input.args);
       const env = input.env === undefined ? (previous?.env ?? {}) : environment(input.env, false);
-      const replacingSecrets = Object.hasOwn(input, 'secretEnv');
-      const supplied = replacingSecrets ? environment(input.secretEnv, true) : {};
-      const secretNames = replacingSecrets ? Object.keys(supplied) : (previous?.secretNames ?? []);
+      const hasSecretInput = Object.hasOwn(input, 'secretEnv') && input.secretEnv !== undefined;
+      const supplied = hasSecretInput ? environment(input.secretEnv, true) : {};
+      const removedSecretKeys = parseRemovedSecretKeys(input.removeSecretEnv, 'removeSecretEnv');
+      const clearAllSecrets =
+        input.clearSecretEnv === true ||
+        (hasSecretInput && Object.keys(supplied).length === 0 && removedSecretKeys.length === 0);
+      const replaceSecrets = input.replaceSecrets === true;
+      const mutatingSecrets = clearAllSecrets || hasSecretInput || removedSecretKeys.length > 0;
+      const commandChanged = Boolean(previous && previous.commandFingerprint !== binary.commandFingerprint);
+
+      if (previous?.secretRef && commandChanged && !clearAllSecrets && !hasSecretInput) {
+        throw new HostError('MCP_SECRET_CONFIRM_REQUIRED');
+      }
+
+      let mergedSecrets: Record<string, string> | undefined;
+      if (mutatingSecrets) {
+        if (clearAllSecrets) {
+          mergedSecrets = {};
+        } else if (replaceSecrets || !previous?.secretRef) {
+          mergedSecrets = supplied;
+        } else {
+          const rawExisting = await secrets?.get(previous.secretRef);
+          if (!rawExisting) throw new HostError('MCP_SECRET_UNAVAILABLE');
+          const existing = environment(JSON.parse(rawExisting), true);
+          mergedSecrets = environment(mergeSecretEntries(existing, supplied, removedSecretKeys, false), true);
+        }
+      }
+
+      const secretNames = mergedSecrets !== undefined ? Object.keys(mergedSecrets) : (previous?.secretNames ?? []);
       if (secretNames.some((key) => Object.hasOwn(env, key))) throw new HostError('MCP_ENV_INVALID');
-      const secretRef = replacingSecrets ? (secretNames.length ? 'mcp-env:' + id() : undefined) : previous?.secretRef;
+      const secretRef =
+        mergedSecrets !== undefined ? (secretNames.length ? 'mcp-env:' + id() : undefined) : previous?.secretRef;
       const identity = digest([binary.commandFingerprint, cwd, args, env, secretRef]);
       const unchanged = previous && previous.transport === 'stdio' && previous.environmentIdentity === identity;
-      if (previous?.secretRef && !unchanged && !replacingSecrets) throw new HostError('MCP_SECRET_CONFIRM_REQUIRED');
-      if (replacingSecrets && secretRef) {
+      if (mergedSecrets !== undefined && secretRef) {
         if (!secrets) throw new HostError('MCP_SECRET_UNAVAILABLE');
-        await secrets.set(secretRef, JSON.stringify(supplied));
+        await secrets.set(secretRef, JSON.stringify(mergedSecrets));
       }
       let saved: McpServerRecord;
       try {
@@ -656,7 +898,7 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
           });
         });
       } catch (error) {
-        if (replacingSecrets && secretRef) await secrets?.remove(secretRef).catch(() => {});
+        if (mergedSecrets !== undefined && secretRef) await secrets?.remove(secretRef).catch(() => {});
         throw error;
       }
       if (previous) stop(previous.id);
@@ -750,6 +992,7 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
 
     'tools.testConnection': async (input) => {
       const server = requested(input);
+      evictPooledStdio(server.id, 'MCP_SERVER_CHANGED');
       try {
         const found = await connect(server, undefined, 'test', (connection) => discover(connection, server.id));
         const latest = get(server.id);
@@ -768,7 +1011,8 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
         return publicView(
           store.put<McpServerRecord>(table, {
             ...latest,
-            ...found,
+            protocol: found.protocol,
+            tools: found.tools,
             status: 'ready',
             version: latest.version + 1,
             updatedAt: Date.now(),
@@ -886,7 +1130,48 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
   ) {
     validateToolArguments(data, found.tool.inputSchema);
     const { server, tool } = found;
+    if (signal.aborted) throw new HostError('RUN_CANCELLED');
     try {
+      if (server.transport === 'stdio') {
+        const session = await acquirePooledStdio(server);
+        let abortedDuringCall: boolean = signal.aborted;
+        const onAbort = () => {
+          abortedDuringCall = true;
+          if (session.inFlight <= 1) {
+            evictPooledStdio(server.id, 'RUN_CANCELLED');
+          }
+        };
+        signal.addEventListener('abort', onAbort, { once: true });
+        try {
+          if (signal.aborted) throw new HostError('RUN_CANCELLED');
+          if (session.directoryVersion !== session.connection.directoryVersion) {
+            const refreshedTools = await listServerTools(session.connection, server.id, session.hasToolsCapability);
+            session.tools = refreshedTools;
+            session.directoryVersion = session.connection.directoryVersion;
+          }
+          const match = session.tools.find((item) => item.name === tool.name);
+          if (!match || tool.schemaDigest !== match.schemaDigest) {
+            const latest = get(server.id);
+            store.put<McpServerRecord>(table, {
+              ...latest,
+              protocol: session.protocol,
+              status: 'MCP_DIRECTORY_CHANGED',
+              tools: session.tools,
+              version: latest.version + 1,
+              updatedAt: Date.now(),
+            });
+            throw new HostError('MCP_DIRECTORY_CHANGED', { toolName: tool.name });
+          }
+          requireCurrent(server);
+          revalidate();
+          if (signal.aborted) throw new HostError('RUN_CANCELLED');
+          return await session.connection.request('tools/call', { name: tool.name, arguments: data }, 60_000);
+        } finally {
+          signal.removeEventListener('abort', onAbort);
+          releasePooledStdio(session, abortedDuringCall);
+        }
+      }
+
       return await connect(server, signal, executorKey, async (connection) => {
         const current = await discover(connection, server.id);
         const match = current.tools.find((item) => item.name === tool.name);
@@ -894,7 +1179,7 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
           const latest = get(server.id);
           store.put<McpServerRecord>(table, {
             ...latest,
-            ...current,
+            protocol: current.protocol,
             status: 'MCP_DIRECTORY_CHANGED',
             tools: current.tools,
             version: latest.version + 1,
@@ -941,7 +1226,8 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
   }
 
   function close() {
-    for (const key of connections.keys()) stop(key);
+    for (const key of [...stdioPool.keys()]) evictPooledStdio(key, 'MCP_SERVER_CHANGED');
+    for (const key of [...connections.keys()]) stop(key);
     oauth.close();
     proxy.close();
   }

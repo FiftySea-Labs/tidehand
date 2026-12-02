@@ -1,25 +1,76 @@
-import { accessSync, constants, realpathSync, statSync } from 'node:fs';
-import { isAbsolute, join } from 'node:path';
+import { accessSync, constants, readdirSync, realpathSync, statSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { delimiter, dirname, isAbsolute, join } from 'node:path';
 import { HostError } from '../../shared/host';
 import { digest, text } from './common';
 
 const BARE_COMMAND_RE = /^[A-Za-z0-9._-]+$/;
 
+function parseSemverTuple(name: string): [number, number, number] {
+  const cleaned = name.replace(/^v/i, '').split('-')[0] ?? '';
+  const parts = cleaned.split('.').map((part) => Number.parseInt(part, 10));
+  return [
+    Number.isFinite(parts[0]) ? parts[0]! : 0,
+    Number.isFinite(parts[1]) ? parts[1]! : 0,
+    Number.isFinite(parts[2]) ? parts[2]! : 0,
+  ];
+}
+
+function listNvmNodeBinDirs(home: string): string[] {
+  const versionsDir = join(home, '.nvm', 'versions', 'node');
+  try {
+    const entries = readdirSync(versionsDir, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory() || entry.isSymbolicLink())
+      .map((entry) => entry.name)
+      .sort((a, b) => {
+        const pa = parseSemverTuple(a);
+        const pb = parseSemverTuple(b);
+        return pb[0] - pa[0] || pb[1] - pa[1] || pb[2] - pa[2] || b.localeCompare(a);
+      });
+    return entries.map((versionDir) => join(versionsDir, versionDir, 'bin'));
+  } catch {
+    return [];
+  }
+}
+
+export interface RuntimeSearchOptions {
+  homeDir?: string;
+  envPath?: string;
+  extraDirs?: readonly string[];
+}
+
 /**
- * Trusted local bin search roots prioritized for macOS Apple Silicon and Intel
- * Homebrew installations before falling back to process PATH.
+ * Trusted local bin search roots prioritized for macOS Apple Silicon / Intel
+ * Homebrew installations, user toolchain shims (`nvm`, `fnm`, `volta`, `mise`,
+ * `asdf`, `~/.local/bin`, `~/.cargo/bin`), and process `PATH`.
  */
-function trustedSearchDirs(): string[] {
+export function trustedSearchDirs(options?: RuntimeSearchOptions): string[] {
   const seen = new Set<string>();
   const dirs: string[] = [];
+  const home = options?.homeDir ?? process.env.HOME ?? homedir();
+  const envPath = options?.envPath ?? process.env.PATH ?? '';
   const candidates = [
+    ...(options?.extraDirs ?? []),
     '/opt/homebrew/bin',
     '/usr/local/bin',
+    ...(home
+      ? [
+          join(home, '.local', 'bin'),
+          join(home, '.volta', 'bin'),
+          join(home, '.fnm', 'current', 'bin'),
+          join(home, '.asdf', 'shims'),
+          join(home, '.mise', 'shims'),
+          join(home, '.local', 'share', 'mise', 'shims'),
+          join(home, '.nvm', 'current', 'bin'),
+          ...listNvmNodeBinDirs(home),
+          join(home, '.cargo', 'bin'),
+        ]
+      : []),
     '/usr/bin',
     '/bin',
     '/usr/sbin',
     '/sbin',
-    ...(process.env.PATH ? process.env.PATH.split(':') : []),
+    ...(envPath ? envPath.split(delimiter) : []),
   ];
   for (const dir of candidates) {
     if (!dir || !isAbsolute(dir) || seen.has(dir)) continue;
@@ -27,6 +78,22 @@ function trustedSearchDirs(): string[] {
     dirs.push(dir);
   }
   return dirs;
+}
+
+/**
+ * Builds a clean, shell-free `PATH` for stdio MCP child processes, placing the
+ * resolved executable's directory first so shebang launchers (`#!/usr/bin/env node`)
+ * reliably find their sibling runtime binaries.
+ */
+export function buildTrustedRuntimePath(commandPath?: string, options?: RuntimeSearchOptions): string {
+  const extraDirs: string[] = [];
+  if (commandPath && isAbsolute(commandPath)) {
+    extraDirs.push(dirname(commandPath));
+  }
+  if (options?.extraDirs) {
+    extraDirs.push(...options.extraDirs);
+  }
+  return trustedSearchDirs({ ...options, extraDirs }).join(delimiter);
 }
 
 function inspectResolvedFile(candidate: string) {
@@ -52,7 +119,7 @@ function inspectResolvedFile(candidate: string) {
  * `npx`, `uvx`, or `node`) without spawning a shell, and locks its realpath
  * and filesystem stat fingerprint.
  */
-export function resolveExecutableBinary(value: unknown) {
+export function resolveExecutableBinary(value: unknown, options?: RuntimeSearchOptions) {
   const candidate = text(value, 'command', 4096).trim();
   if (!candidate) throw new HostError('INVALID_FIELD', { field: 'command' });
   if (isAbsolute(candidate)) {
@@ -66,7 +133,7 @@ export function resolveExecutableBinary(value: unknown) {
   if (!BARE_COMMAND_RE.test(candidate)) {
     throw new HostError('INVALID_FIELD', { field: 'command' });
   }
-  for (const dir of trustedSearchDirs()) {
+  for (const dir of trustedSearchDirs(options)) {
     try {
       return inspectResolvedFile(join(dir, candidate));
     } catch {
@@ -76,10 +143,10 @@ export function resolveExecutableBinary(value: unknown) {
   throw new HostError('MCP_COMMAND_NOT_FOUND', { command: candidate });
 }
 
-export function probeLocalRuntimes(): Record<'npx' | 'uvx' | 'node', string | null> {
+export function probeLocalRuntimes(options?: RuntimeSearchOptions): Record<'npx' | 'uvx' | 'node', string | null> {
   const probe = (name: string) => {
     try {
-      return resolveExecutableBinary(name).command;
+      return resolveExecutableBinary(name, options).command;
     } catch {
       return null;
     }
