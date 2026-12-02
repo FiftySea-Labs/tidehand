@@ -584,6 +584,9 @@ function buildSectionDiscovery(
   }
   if (section === 'bot') {
     const bot = run.request.executor.kind === 'bot' ? store.get<StoredBot>('bots', run.request.executor.id) : undefined;
+    const reviewSettings = bot
+      ? store.get<Item & { enabled?: boolean; cadence?: string }>('memory_review_settings', bot.id)
+      : undefined;
     return {
       section: 'bot',
       tier: 'direct_undo',
@@ -597,6 +600,8 @@ function buildSectionDiscovery(
             permissionPolicy: bot.permissionPolicy ?? 'workspace_auto',
             allowShell: bot.allowShell === true,
             autoCompactThreshold: bot.autoCompactThreshold ?? 0.8,
+            memoryReviewEnabled: reviewSettings?.enabled ?? false,
+            memoryReviewCadence: reviewSettings?.cadence ?? 'daily',
             selection: bot.selection ?? null,
           }
         : null,
@@ -606,6 +611,8 @@ function buildSectionDiscovery(
         permissionPolicy: 'one-way tightening ONLY (trusted -> workspace_auto -> ask); widening is forbidden',
         allowShell: 'false ONLY (one-way tightening; enabling shell is forbidden)',
         autoCompactThreshold: 'number (0.60..0.90) | null',
+        memoryReviewEnabled: 'boolean',
+        memoryReviewCadence: 'daily | weekly | biweekly | monthly | off',
       },
       modelSwitchSection: 'bot_model (Tier 2 confirmation required; accepts selection or null)',
     };

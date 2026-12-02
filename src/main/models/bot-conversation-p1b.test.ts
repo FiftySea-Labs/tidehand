@@ -473,6 +473,7 @@ export async function* query({ options }) {
     assert.equal(nativeLog.hookResults.wsRead.continue, true);
     assert.equal(nativeLog.hookResults.wsRead.hookSpecificOutput.permissionDecision, 'allow');
     assert.equal(nativeLog.hookResults.extWrite.continue, true);
+    assert.equal(nativeLog.hookResults.extWrite.hookSpecificOutput.permissionDecision, 'ask');
     assert.equal(nativeLog.decisions.wsWrite.behavior, 'allow');
     assert.deepEqual(nativeLog.decisions.wsWrite.updatedInput, { file_path: join(ws, 'demo.ts') });
     assert.equal(nativeLog.decisions.envRead.behavior, 'deny');

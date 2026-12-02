@@ -199,6 +199,15 @@ lines.on('line', async line => {
                       },
                     };
                   }
+                  if (res.behavior === 'ask') {
+                    return {
+                      continue: true,
+                      hookSpecificOutput: {
+                        hookEventName: 'PreToolUse',
+                        permissionDecision: 'ask',
+                      },
+                    };
+                  }
                   return { continue: true };
                 },
               ],

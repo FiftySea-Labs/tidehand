@@ -246,22 +246,6 @@ export function resolveExecutionProfile(params: {
     run.request.origin?.sideThread === true ||
     run.request.origin?.asyncTask === true;
 
-  if (isOwnerChannelDm) {
-    return {
-      mode: 'native_confined_workspace',
-      nonOwner: false,
-      allowNativeFileTools: true,
-      allowNativeShell: botAllowShell && !planMode && permissionPolicy !== 'ask',
-      allowNativeWeb,
-      workspacePath,
-      permissionPolicy,
-      planMode,
-      denySensitivePaths: true,
-      requireHostApprovalForExternalWrite: true,
-      failClosedOnApproval: false,
-    };
-  }
-
   if (isHeadlessOrBackground) {
     return {
       mode: 'native_confined_workspace',
@@ -275,6 +259,22 @@ export function resolveExecutionProfile(params: {
       denySensitivePaths: true,
       requireHostApprovalForExternalWrite: true,
       failClosedOnApproval: true,
+    };
+  }
+
+  if (isOwnerChannelDm) {
+    return {
+      mode: 'native_confined_workspace',
+      nonOwner: false,
+      allowNativeFileTools: true,
+      allowNativeShell: botAllowShell && !planMode && permissionPolicy !== 'ask',
+      allowNativeWeb,
+      workspacePath,
+      permissionPolicy,
+      planMode,
+      denySensitivePaths: true,
+      requireHostApprovalForExternalWrite: true,
+      failClosedOnApproval: false,
     };
   }
 

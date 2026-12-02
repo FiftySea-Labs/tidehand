@@ -1796,6 +1796,7 @@ export function createFlows(
         ...(flow.workspacePath ? { workspacePath: flow.workspacePath } : {}),
         permissionPolicy: flow.permissionPolicy ?? 'ask',
         allowShell: flow.allowShell === true,
+        ...(dataRoot ? { dataRoot } : {}),
         // Web search is a foundational default-on capability for all Flow runs.
         allowWebSearch: true,
         ...(guardEval.fingerprint ? { guardFingerprint: guardEval.fingerprint } : {}),
