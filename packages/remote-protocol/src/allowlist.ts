@@ -135,6 +135,7 @@ export const REMOTE_CAPABILITY_ACTIONS: Readonly<Record<string, { capability: st
   'remote.botDelete': { capability: 'mobile-manage-v1', kind: 'write' },
   'flows.templates': { capability: 'mobile-manage-v1', kind: 'read' },
   'flows.setPaused': { capability: 'mobile-manage-v1', kind: 'write' },
+  'flows.saveLayout': { capability: 'mobile-manage-v1', kind: 'write' },
   'flows.applyOps': { capability: 'mobile-manage-v1', kind: 'write' },
   'flows.exportFile': { capability: 'mobile-manage-v1', kind: 'read' },
   'flows.importFile': { capability: 'mobile-manage-v1', kind: 'write' },

@@ -4,7 +4,7 @@ import { Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from
 import type { FlowInputFieldType } from '@tidehand/remote-protocol';
 import { useRemoteApp } from '../context/RemoteAppContext';
 import type { MobileFlowTemplate } from '../features/bots/controlAndInsightsStore';
-import type { MobileFlowOutputMode, MobileFlowSummary } from '../features/flows/flowStore';
+import type { MobileFlowOutputMode, MobileFlowStepSummary, MobileFlowSummary } from '../features/flows/flowStore';
 import { formatRemoteErrorMessage } from '../features/security/aclPermissions';
 import { tMobile, type MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
@@ -12,11 +12,6 @@ import { AvatarPickerSheet } from './AvatarPickerSheet';
 import { MobileFlowAvatar } from './EntityAvatar';
 import { KeyboardAwareBottomSheet } from './KeyboardAwareBottomSheet';
 import { Reicon } from './Reicon';
-
-interface EditableStep {
-  id: string;
-  instruction: string;
-}
 
 interface EditableField {
   name: string;
@@ -38,8 +33,9 @@ const FIELD_TYPE_CHOICES: readonly FlowInputFieldType[] = [
 ];
 
 /**
- * Create (from built-in templates or blank) / Edit / Archive Flow modal (`flows.templates`,
- * `remote.flowSave`, `remote.flowArchive`) — Owner-only with zero host-path / Shell escalation.
+ * Create (from built-in templates or blank) / Edit Flow basics & input/output contract modal.
+ * Step authoring lives exclusively in FlowVerticalPipeline / FlowDagCanvas + FlowNodeSheetModal
+ * so there is a single authoritative editor and zero risk of clobbering DAG steps or flags.
  */
 export function FlowEditorModal(props: {
   visible: boolean;
@@ -66,7 +62,7 @@ export function FlowEditorModal(props: {
   const [completion, setCompletion] = useState('');
   const [allowWebSearch, setAllowWebSearch] = useState(false);
   const [silentWhenNoUpdate, setSilentWhenNoUpdate] = useState(false);
-  const [steps, setSteps] = useState<EditableStep[]>([{ id: 'step_1', instruction: '' }]);
+  const [seededSteps, setSeededSteps] = useState<MobileFlowStepSummary[] | null>(null);
   const [fields, setFields] = useState<EditableField[]>([]);
   const [confirmArchive, setConfirmArchive] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -83,14 +79,11 @@ export function FlowEditorModal(props: {
       setAvatar(resolveFlowAvatar(props.flow));
       setOutputMode(props.flow.outputMode ?? 'markdown');
       setOutputSpec(props.flow.output ?? '');
-      setCompletion('');
-      setAllowWebSearch(false);
-      setSilentWhenNoUpdate(false);
-      setSteps(
-        props.flow.steps?.length
-          ? props.flow.steps.map((s) => ({ id: s.id, instruction: s.instruction }))
-          : [{ id: 'step_1', instruction: '' }],
-      );
+      // Hydrate existing Flow settings faithfully so saving basics never clobbers host configuration.
+      setCompletion(props.flow.completion ?? '');
+      setAllowWebSearch(props.flow.allowWebSearch === true);
+      setSilentWhenNoUpdate(props.flow.silentWhenNoUpdate === true);
+      setSeededSteps(props.flow.steps ?? null);
       setFields(
         (props.flow.inputFields ?? []).map((f) => ({
           name: f.name,
@@ -108,7 +101,7 @@ export function FlowEditorModal(props: {
       setCompletion('');
       setAllowWebSearch(false);
       setSilentWhenNoUpdate(false);
-      setSteps([{ id: 'step_1', instruction: '' }]);
+      setSeededSteps(null);
       setFields([]);
       void props
         .onLoadTemplates()
@@ -123,10 +116,15 @@ export function FlowEditorModal(props: {
     setOutputMode(tpl.outputMode ?? 'markdown');
     setOutputSpec(tpl.output ?? '');
     setCompletion(tpl.completion ?? '');
-    setSteps(
+    setSeededSteps(
       tpl.steps?.length
-        ? tpl.steps.map((s, idx) => ({ id: s.id ?? `step_${idx + 1}`, instruction: s.instruction }))
-        : [{ id: 'step_1', instruction: '' }],
+        ? tpl.steps.map((s, idx) => ({
+            id: s.id ?? `step_${idx + 1}`,
+            instruction: s.instruction,
+            required: true,
+            kind: 'instruction',
+          }))
+        : null,
     );
     setFields(
       (tpl.inputFields ?? [])
@@ -144,23 +142,7 @@ export function FlowEditorModal(props: {
     );
   }
 
-  function updateStep(index: number, instruction: string) {
-    setSteps((prev) => prev.map((item, idx) => (idx === index ? { ...item, instruction } : item)));
-  }
-
-  function moveStep(index: number, dir: 'up' | 'down') {
-    const target = dir === 'up' ? index - 1 : index + 1;
-    if (target < 0 || target >= steps.length) return;
-    setSteps((prev) => {
-      const next = [...prev];
-      const [moved] = next.splice(index, 1);
-      next.splice(target, 0, moved!);
-      return next;
-    });
-  }
-
-  const validSteps = steps.filter((s) => s.instruction.trim().length > 0);
-  const canSubmit = name.trim().length > 0 && goal.trim().length > 0 && validSteps.length > 0 && !busy;
+  const canSubmit = name.trim().length > 0 && goal.trim().length > 0 && !busy;
 
   async function handleSave() {
     if (!canSubmit) return;
@@ -182,21 +164,26 @@ export function FlowEditorModal(props: {
           };
         });
 
-      const existingById = new Map((props.flow?.steps ?? []).map((st) => [st.id, st]));
+      const preservedSteps: MobileFlowStepSummary[] =
+        isEdit && props.flow?.steps?.length
+          ? props.flow.steps
+          : seededSteps?.length
+            ? seededSteps
+            : [
+                {
+                  id: 'step_1',
+                  title: tMobile(props.language, 'mobile.flows.step', { stepNum: 1 }),
+                  instruction: goal.trim(),
+                  kind: 'instruction',
+                  required: true,
+                },
+              ];
+
       const payload: Record<string, unknown> = {
         ...(isEdit && props.flow ? { id: props.flow.id, expectedVersion: props.flow.version } : {}),
         name: name.trim(),
         goal: goal.trim(),
-        steps: validSteps.map((s, idx) => {
-          const prev = existingById.get(s.id);
-          return {
-            ...(prev ?? {}),
-            id: s.id || `step_${idx + 1}`,
-            instruction: s.instruction.trim(),
-            kind: prev?.kind ?? 'instruction',
-            required: prev?.required ?? true,
-          };
-        }),
+        steps: preservedSteps,
         ...(isEdit && props.flow?.edges !== undefined ? { edges: props.flow.edges } : {}),
         ...(isEdit && props.flow?.layout !== undefined ? { layout: props.flow.layout } : {}),
         ...(isEdit && props.flow?.executionMode !== undefined ? { executionMode: props.flow.executionMode } : {}),
@@ -351,68 +338,6 @@ export function FlowEditorModal(props: {
         <View style={{ gap: 8 }}>
           <View style={styles.rowBetween}>
             <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-              {tMobile(props.language, 'mobile.flows.steps')}
-            </Text>
-            <Pressable
-              onPress={() => setSteps((prev) => [...prev, { id: `step_${Date.now()}`, instruction: '' }])}
-              hitSlop={6}
-            >
-              <Text style={{ color: theme.colors.accent, fontSize: 12.5, fontWeight: '600' }}>
-                + {tMobile(props.language, 'mobile.flows.addStep')}
-              </Text>
-            </Pressable>
-          </View>
-
-          {steps.map((step, idx) => (
-            <View key={step.id} style={{ gap: 6 }}>
-              <View style={styles.rowBetween}>
-                <Text style={{ color: theme.colors.muted, fontSize: 11.5, fontWeight: '600' }}>
-                  {tMobile(props.language, 'mobile.flows.step4', { idx1: idx + 1 })}
-                </Text>
-                <View style={{ flexDirection: 'row', gap: 10 }}>
-                  {idx > 0 ? (
-                    <Pressable onPress={() => moveStep(idx, 'up')} hitSlop={6}>
-                      <Text style={{ color: theme.colors.textSecondary, fontSize: 12 }}>↑</Text>
-                    </Pressable>
-                  ) : null}
-                  {idx < steps.length - 1 ? (
-                    <Pressable onPress={() => moveStep(idx, 'down')} hitSlop={6}>
-                      <Text style={{ color: theme.colors.textSecondary, fontSize: 12 }}>↓</Text>
-                    </Pressable>
-                  ) : null}
-                  {steps.length > 1 ? (
-                    <Pressable onPress={() => setSteps((prev) => prev.filter((_, i) => i !== idx))} hitSlop={6}>
-                      <Text style={{ color: theme.colors.dangerFg, fontSize: 12 }}>
-                        {tMobile(props.language, 'mobile.flows.remove')}
-                      </Text>
-                    </Pressable>
-                  ) : null}
-                </View>
-              </View>
-              <TextInput
-                multiline
-                value={step.instruction}
-                onChangeText={(t) => updateStep(idx, t)}
-                placeholder={tMobile(props.language, 'mobile.flows.stepInstruction')}
-                placeholderTextColor={theme.colors.muted}
-                style={[
-                  styles.input,
-                  {
-                    minHeight: 56,
-                    textAlignVertical: 'top',
-                    backgroundColor: theme.colors.background,
-                    borderColor: theme.colors.border,
-                    color: theme.colors.text,
-                  },
-                ]}
-              />
-            </View>
-          ))}
-        </View>
-
-        <View style={{ gap: 8 }}>
-          <View style={styles.rowBetween}>
-            <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
               {tMobile(props.language, 'mobile.flows.inputParametersOptional')}
             </Text>
             <Pressable
@@ -533,6 +458,52 @@ export function FlowEditorModal(props: {
           </View>
         </View>
 
+        <View style={{ gap: 6 }}>
+          <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
+            {tMobile(props.language, 'mobile.flows.outputDescription')}
+          </Text>
+          <TextInput
+            multiline
+            value={outputSpec}
+            onChangeText={setOutputSpec}
+            placeholder={tMobile(props.language, 'mobile.flows.returnStructuredSummary')}
+            placeholderTextColor={theme.colors.muted}
+            style={[
+              styles.input,
+              {
+                minHeight: 56,
+                textAlignVertical: 'top',
+                backgroundColor: theme.colors.background,
+                borderColor: theme.colors.border,
+                color: theme.colors.text,
+              },
+            ]}
+          />
+        </View>
+
+        <View style={{ gap: 6 }}>
+          <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
+            {tMobile(props.language, 'mobile.flows.completionCriteria')}
+          </Text>
+          <TextInput
+            multiline
+            value={completion}
+            onChangeText={setCompletion}
+            placeholder={tMobile(props.language, 'mobile.flows.completeAllStepsCleanly')}
+            placeholderTextColor={theme.colors.muted}
+            style={[
+              styles.input,
+              {
+                minHeight: 52,
+                textAlignVertical: 'top',
+                backgroundColor: theme.colors.background,
+                borderColor: theme.colors.border,
+                color: theme.colors.text,
+              },
+            ]}
+          />
+        </View>
+
         <View style={styles.rowBetween}>
           <Text style={{ color: theme.colors.text, fontSize: 14, flex: 1 }}>
             {tMobile(props.language, 'mobile.bots.allowWebSearch')}
@@ -600,18 +571,6 @@ export function FlowEditorModal(props: {
 }
 
 const styles = StyleSheet.create({
-  backdrop: {
-    flex: 1,
-    backgroundColor: 'rgba(0, 0, 0, 0.36)',
-    justifyContent: 'flex-end',
-    padding: 16,
-  },
-  sheet: {
-    borderRadius: 22,
-    borderCurve: 'continuous',
-    borderWidth: StyleSheet.hairlineWidth,
-    overflow: 'hidden',
-  },
   sheetHead: {
     flexDirection: 'row',
     alignItems: 'center',

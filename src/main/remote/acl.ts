@@ -1168,6 +1168,7 @@ export function createRemoteAclEnforcer(params: {
       case 'remote.testPush':
       case 'flows.templates':
       case 'flows.setPaused':
+      case 'flows.saveLayout':
       case 'flows.applyOps':
       case 'flows.exportFile':
       case 'flows.importFile':

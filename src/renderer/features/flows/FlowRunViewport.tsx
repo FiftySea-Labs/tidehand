@@ -1,4 +1,4 @@
-import { createSignal, For, Show } from 'solid-js';
+import { createMemo, createSignal, For, Show } from 'solid-js';
 import type { AttachmentMeta, Data, Run, TurnChangeSetSummary } from '../../../shared/host';
 import { activeRunStatuses, createHostAction, createHostQuery, invoke, refreshHostViews } from '../../app/host';
 import { href } from '../../app/navigation';
@@ -46,9 +46,8 @@ function redactInputJson(input: Data | undefined): string {
 }
 
 /**
- * Primary result and execution viewport for a selected Flow run.
- * Reuses shared BOT execution components (Markdown, Steps, Inline F10 Approval, A2UI, MCP Apps,
- * Artifact Preview) while preserving Flow's stateless, auditable, non-chat boundaries.
+ * Editorial borderless result viewport for a selected Flow run inside the split pane.
+ * Collapses step trace behind a clean summary strip by default while running runs expand live.
  */
 export function FlowRunViewport(props: {
   flow: Flow;
@@ -62,6 +61,7 @@ export function FlowRunViewport(props: {
   const action = createHostAction();
   const [copied, setCopied] = createSignal(false);
   const [showInputs, setShowInputs] = createSignal(false);
+  const [traceExpanded, setTraceExpanded] = createSignal(false);
   const [previewArtifact, setPreviewArtifact] = createSignal<ArtifactPreviewTarget>();
   const [previewAttachment, setPreviewAttachment] = createSignal<AttachmentMeta>();
   const [inspectDiff, setInspectDiff] = createSignal<{ changeSet: TurnChangeSetSummary; initialFile?: string }>();
@@ -110,6 +110,17 @@ export function FlowRunViewport(props: {
   const stepResults = () => props.run.result?.stepResults as Record<string, StepOutcomeRecord> | undefined;
   const inputJson = () => redactInputJson(props.run.request.input);
   const uiBlocks = () => props.run.uiBlocks ?? [];
+
+  const stepSummaryCounts = createMemo(() => {
+    const total = declaredSteps().length;
+    const results = stepResults();
+    if (!results) return { done: props.run.status === 'succeeded' ? total : 0, total };
+    let done = 0;
+    for (const st of Object.values(results)) {
+      if (st.status === 'succeeded' || st.status === 'cached' || st.status === 'skipped') done += 1;
+    }
+    return { done, total };
+  });
 
   const modelSummary = () => {
     const model = props.run.actualModel;
@@ -186,11 +197,11 @@ export function FlowRunViewport(props: {
         <div class="flow-result-header">
           <div class="flow-result-meta">
             <Status value={props.run.status} />
-            <span class="flow-meta-pill">v{defVersion()}</span>
+            <span class="muted">v{defVersion()}</span>
             <Show when={formatDuration(props.run.startedAt ?? props.run.createdAt, props.run.endedAt)}>
-              {(dur) => <span class="muted">{dur()}</span>}
+              {(dur) => <span class="muted">· {dur()}</span>}
             </Show>
-            <span class="muted">{timestamp(props.run.startedAt ?? props.run.createdAt, language())}</span>
+            <span class="muted">· {timestamp(props.run.startedAt ?? props.run.createdAt, language())}</span>
             <Show when={modelSummary()}>{(m) => <span class="muted flow-model-meta">· {m()}</span>}</Show>
           </div>
           <div class="flow-result-header-actions">
@@ -226,10 +237,43 @@ export function FlowRunViewport(props: {
           <SwitchOfferBanner run={props.run} onSwitched={props.onSelectRun} />
         </Show>
 
-        <MessageSteps run={props.run} active={isActive()} declaredSteps={declaredSteps()} stepResults={stepResults()} />
-
-        <Show when={!isActive() && props.run.result?.preRunSkipped !== true}>
-          <TraceWaterfall run={props.run} />
+        {/* Collapsible unified Steps & Trace disclosure strip (expanded automatically while running) */}
+        <Show when={props.run.result?.preRunSkipped !== true}>
+          <div class="flow-trace-block">
+            <button
+              type="button"
+              class="flow-trace-strip"
+              aria-expanded={isActive() || traceExpanded() ? 'true' : 'false'}
+              onClick={() => setTraceExpanded((v) => !v)}
+            >
+              <span class="flow-trace-strip-main">
+                <Icon name={isActive() ? 'sparkles' : props.run.status === 'failed' ? 'close' : 'check'} />
+                <span>
+                  {t('desktop.flows.executionTrace')} ·{' '}
+                  {t('desktop.flows.stepsProgress', {
+                    done: stepSummaryCounts().done,
+                    total: stepSummaryCounts().total,
+                  })}
+                </span>
+              </span>
+              <span class="muted">
+                {isActive() || traceExpanded() ? t('desktop.flows.hideTrace') : t('desktop.flows.showTrace')}
+              </span>
+            </button>
+            <Show when={isActive() || traceExpanded()}>
+              <div class="flow-trace-body">
+                <MessageSteps
+                  run={props.run}
+                  active={isActive()}
+                  declaredSteps={declaredSteps()}
+                  stepResults={stepResults()}
+                />
+                <Show when={!isActive()}>
+                  <TraceWaterfall run={props.run} />
+                </Show>
+              </div>
+            </Show>
+          </div>
         </Show>
 
         <Show
@@ -261,8 +305,9 @@ export function FlowRunViewport(props: {
           </p>
         </Show>
 
+        {/* Borderless Editorial Result Surface */}
         <Show when={props.run.result?.preRunSkipped !== true || !!props.run.text?.trim()}>
-          <div class="flow-result-surface">
+          <div class="flow-result-editorial">
             <Show
               when={
                 props.run.text?.trim() ||
@@ -405,7 +450,7 @@ export function FlowRunViewport(props: {
         </Show>
 
         <Show when={handoffLinks().length > 0}>
-          <div class="flow-artifacts">
+          <div class="flow-artifacts-bar">
             <For each={handoffLinks()}>
               {(link) => (
                 <a

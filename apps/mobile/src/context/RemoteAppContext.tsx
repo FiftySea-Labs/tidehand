@@ -429,8 +429,22 @@ interface RemoteAppContextValue {
   handoffFlowToBot: (
     runId: string,
     botId: string,
-    options?: { sessionMode?: 'new' | 'latest'; note?: string },
-  ) => Promise<{ sessionId?: string; runId?: string } | undefined>;
+    options?: {
+      targetKind?: 'bot' | 'group';
+      groupChatId?: string;
+      sessionMode?: 'new' | 'latest';
+      note?: string;
+    },
+  ) => Promise<
+    | {
+        targetKind?: 'bot' | 'group';
+        botId?: string;
+        groupChatId?: string;
+        sessionId?: string;
+        runId?: string;
+      }
+    | undefined
+  >;
   toggleSchedule: (rule: MobileScheduleSummary) => Promise<void>;
   runScheduleNow: (scheduleId: string) => Promise<string | undefined>;
   listScheduleOccurrences: (scheduleId: string, limit?: number) => Promise<MobileScheduleOccurrence[]>;
@@ -2807,8 +2821,22 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     async (
       runId: string,
       botId: string,
-      options?: { sessionMode?: 'new' | 'latest'; note?: string },
-    ): Promise<{ sessionId?: string; runId?: string } | undefined> => {
+      options?: {
+        targetKind?: 'bot' | 'group';
+        groupChatId?: string;
+        sessionMode?: 'new' | 'latest';
+        note?: string;
+      },
+    ): Promise<
+      | {
+          targetKind?: 'bot' | 'group';
+          botId?: string;
+          groupChatId?: string;
+          sessionId?: string;
+          runId?: string;
+        }
+      | undefined
+    > => {
       if (!flowCtrlRef.current) return undefined;
       return flowCtrlRef.current.handoffToBot(runId, botId, options);
     },

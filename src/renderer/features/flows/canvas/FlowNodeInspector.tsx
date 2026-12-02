@@ -4,12 +4,14 @@ import {
   FLOW_MAX_LOOP_ITERATIONS,
   parseFlowAnswerSpec,
   parseFlowCheck,
+  resolveFlowGraph,
+  type FlowBranch,
   type FlowStepExecutionState,
   type FlowStepKindShared,
 } from '../../../../shared/flow-graph';
 import { createHostQuery } from '../../../app/host';
 import { usePreferences } from '../../../i18n/preferences';
-import { Action, Field, IconButton } from '../../../ui/components';
+import { Action, Field } from '../../../ui/components';
 import { Icon } from '../../../ui/icons';
 import { SelectField, SwitchControl } from '../../../ui/live';
 import type { Bot } from '../../bots/live-types';
@@ -17,8 +19,8 @@ import type { Flow, FlowStep } from '../live-types';
 
 /**
  * Right-rail selected-node editor rendered inside FlowInspector when a node
- * is selected on the Visual Flow Canvas. Edits propagate cleanly via `onChange`
- * without modal popups or nested cards.
+ * is selected on the Visual Flow Canvas. Back navigation lives in WorkspaceLayout's
+ * sticky `inspectorLeading` slot so there is zero duplicate header chrome.
  */
 export function FlowNodeInspector(props: {
   flow: Flow;
@@ -26,9 +28,8 @@ export function FlowNodeInspector(props: {
   isLoopTarget: boolean;
   stepState?: FlowStepExecutionState;
   readOnly?: boolean;
-  onBack: () => void;
   onChange: (patch: Partial<FlowStep>, targetStepId?: string) => void;
-  onDelete: () => void;
+  onSetConnection?: (fromStepId: string, targetStepId: string | undefined, branch?: FlowBranch) => void;
   onRunFromHere: () => void;
   onRunSolo: () => void;
 }) {
@@ -42,6 +43,9 @@ export function FlowNodeInspector(props: {
   const [approvalPrompt, setApprovalPrompt] = createSignal(props.step.approvalPrompt ?? '');
   const [answerSpec, setAnswerSpec] = createSignal(props.step.answerSpec ?? '');
   const [toolName, setToolName] = createSignal(props.step.toolName ?? '');
+  const [showAdvanced, setShowAdvanced] = createSignal(
+    Boolean(props.step.answerSpec?.trim() || props.isLoopTarget || props.step.required === false),
+  );
 
   let debounceTimer: ReturnType<typeof setTimeout> | undefined;
   let pendingPatch: Partial<FlowStep> | null = null;
@@ -83,11 +87,12 @@ export function FlowNodeInspector(props: {
       approvalPrompt: props.step.approvalPrompt ?? '',
       answerSpec: props.step.answerSpec ?? '',
       toolName: props.step.toolName ?? '',
+      required: props.step.required,
     }),
     (next, prev) => {
       if (prev && prev.id !== next.id) {
-        // Flush any unblurred pending edits back to the previous step ID before loading the new node.
         flushPendingPatch();
+        setShowAdvanced(Boolean(next.answerSpec.trim() || props.isLoopTarget || next.required === false));
       } else if (hasPending()) {
         return;
       }
@@ -105,13 +110,32 @@ export function FlowNodeInspector(props: {
   });
 
   const kind = (): FlowStepKindShared => props.step.kind ?? 'instruction';
+  const isBranching = () => kind() === 'condition' || kind() === 'approval';
   const parsedSpec = createMemo(() => parseFlowAnswerSpec(answerSpec()));
   const deterministicCheck = createMemo(() =>
     kind() === 'condition' ? parseFlowCheck(conditionExpr()) !== null : false,
   );
 
-  const botOptions = () => (bots.data() ?? []).filter((b) => !b.archived).map((b) => ({ value: b.id, label: b.name }));
+  const resolvedEdges = createMemo(() => {
+    const resolved = resolveFlowGraph(
+      props.flow.steps.map((s) => ({ ...s, kind: s.kind ?? 'instruction' })),
+      props.flow.edges,
+    );
+    return resolved.edges.filter((e) => e.from === props.step.id);
+  });
 
+  const otherStepOptions = createMemo(() => [
+    { value: '', label: t('desktop.flows.noConnection') },
+    ...props.flow.steps
+      .filter((s) => s.id !== props.step.id)
+      .map((s) => ({ value: s.id, label: s.title?.trim() || s.id })),
+  ]);
+
+  const currentNextTarget = () => resolvedEdges().find((e) => !e.branch)?.to ?? '';
+  const currentYesTarget = () => resolvedEdges().find((e) => e.branch === 'yes')?.to ?? '';
+  const currentNoTarget = () => resolvedEdges().find((e) => e.branch === 'no')?.to ?? '';
+
+  const botOptions = () => (bots.data() ?? []).filter((b) => !b.archived).map((b) => ({ value: b.id, label: b.name }));
   const flowOptions = () =>
     (flows.data() ?? [])
       .filter((f) => !f.archived && f.id !== props.flow.id)
@@ -128,36 +152,6 @@ export function FlowNodeInspector(props: {
 
   return (
     <div class="flow-node-inspector">
-      <div class="flow-node-inspector-head">
-        <button
-          type="button"
-          class="text-link"
-          onClick={() => {
-            flushPendingPatch();
-            props.onBack();
-          }}
-        >
-          <Icon name="back" />
-          <span>{t('desktop.flows.flowOverview')}</span>
-        </button>
-        <Show when={!props.readOnly && props.flow.steps.length > 1}>
-          <IconButton
-            icon="trash"
-            label={t('desktop.flows.deleteStep')}
-            onClick={() => {
-              if (debounceTimer) {
-                clearTimeout(debounceTimer);
-                debounceTimer = undefined;
-              }
-              pendingPatch = null;
-              pendingStepId = undefined;
-              setHasPending(false);
-              props.onDelete();
-            }}
-          />
-        </Show>
-      </div>
-
       <div class="flow-node-inspector-actions">
         <Action
           icon="play"
@@ -287,48 +281,106 @@ export function FlowNodeInspector(props: {
         />
       </Show>
 
-      <Show when={kind() !== 'condition' && kind() !== 'approval'}>
-        <div>
-          <Field
-            label={t('desktop.flows.typedOutputFieldsOptional')}
-            multiline
-            value={answerSpec()}
-            placeholder={'score: integer\nseverity: low | medium | high\nnotes?: text'}
-            onInput={(val) => {
-              setAnswerSpec(val);
-              const parsed = parseFlowAnswerSpec(val);
-              if (parsed.problems.length === 0) {
-                queueTextPatch({ answerSpec: val.trim() || undefined });
-              }
-            }}
-            onBlur={flushPendingPatch}
-          />
-          <Show when={parsedSpec().problems.length > 0}>
-            <p class="flow-node-validation-err">{parsedSpec().problems[0]!.message}</p>
+      {/* Outgoing Connections (Desktop parity with Mobile) */}
+      <Show when={!props.readOnly && props.flow.steps.length > 1 && props.onSetConnection}>
+        <div class="flow-node-connections">
+          <div class="inspector-section-head">
+            <h3>{t('desktop.flows.outgoingConnections')}</h3>
+          </div>
+          <Show
+            when={isBranching()}
+            fallback={
+              <SelectField
+                label={t('desktop.flows.nextStep')}
+                value={currentNextTarget()}
+                items={otherStepOptions()}
+                onChange={(val) => {
+                  flushPendingPatch();
+                  props.onSetConnection?.(props.step.id, val || undefined, undefined);
+                }}
+              />
+            }
+          >
+            <SelectField
+              label={`${t('common.state.yes')} →`}
+              value={currentYesTarget()}
+              items={otherStepOptions()}
+              onChange={(val) => {
+                flushPendingPatch();
+                props.onSetConnection?.(props.step.id, val || undefined, 'yes');
+              }}
+            />
+            <SelectField
+              label={`${t('common.state.no')} →`}
+              value={currentNoTarget()}
+              items={otherStepOptions()}
+              onChange={(val) => {
+                flushPendingPatch();
+                props.onSetConnection?.(props.step.id, val || undefined, 'no');
+              }}
+            />
           </Show>
         </div>
       </Show>
 
-      <Show when={props.isLoopTarget}>
-        <SelectField
-          label={t('desktop.flows.maxLoopIterations')}
-          value={String(props.step.maxIterations ?? FLOW_DEFAULT_LOOP_ITERATIONS)}
-          items={Array.from({ length: FLOW_MAX_LOOP_ITERATIONS }, (_, idx) => ({
-            value: String(idx + 1),
-            label: `${idx + 1}`,
-          }))}
-          onChange={(val) => {
-            if (!props.readOnly) props.onChange({ maxIterations: Number(val) });
-          }}
-        />
-      </Show>
+      {/* Collapsible Advanced Options */}
+      <div>
+        <button
+          type="button"
+          class="flow-node-advanced-toggle"
+          aria-expanded={showAdvanced() ? 'true' : 'false'}
+          onClick={() => setShowAdvanced((v) => !v)}
+        >
+          <span>{t('desktop.flows.advancedOptions')}</span>
+          <Icon name={showAdvanced() ? 'down' : 'next'} />
+        </button>
+        <Show when={showAdvanced()}>
+          <div class="flow-node-advanced-body">
+            <Show when={!isBranching()}>
+              <div>
+                <Field
+                  label={t('desktop.flows.typedOutputFieldsOptional')}
+                  multiline
+                  value={answerSpec()}
+                  placeholder={'score: integer\nseverity: low | medium | high\nnotes?: text'}
+                  onInput={(val) => {
+                    setAnswerSpec(val);
+                    const parsed = parseFlowAnswerSpec(val);
+                    if (parsed.problems.length === 0) {
+                      queueTextPatch({ answerSpec: val.trim() || undefined });
+                    }
+                  }}
+                  onBlur={flushPendingPatch}
+                />
+                <Show when={parsedSpec().problems.length > 0}>
+                  <p class="flow-node-validation-err">{parsedSpec().problems[0]!.message}</p>
+                </Show>
+              </div>
+            </Show>
 
-      <SwitchControl
-        label={t('desktop.flows.requiredStep')}
-        checked={props.step.required}
-        disabled={props.readOnly}
-        onChange={(checked) => props.onChange({ required: checked })}
-      />
+            <Show when={props.isLoopTarget}>
+              <SelectField
+                label={t('desktop.flows.maxLoopIterations')}
+                value={String(props.step.maxIterations ?? FLOW_DEFAULT_LOOP_ITERATIONS)}
+                items={Array.from({ length: FLOW_MAX_LOOP_ITERATIONS }, (_, idx) => ({
+                  value: String(idx + 1),
+                  label: `${idx + 1}`,
+                }))}
+                onChange={(val) => {
+                  if (!props.readOnly) props.onChange({ maxIterations: Number(val) });
+                }}
+              />
+            </Show>
+
+            <SwitchControl
+              label={t('desktop.flows.requiredStep')}
+              checked={props.step.required}
+              disabled={props.readOnly}
+              onChange={(checked) => props.onChange({ required: checked })}
+            />
+          </div>
+        </Show>
+      </div>
 
       <Show when={props.stepState}>
         {(st) => (

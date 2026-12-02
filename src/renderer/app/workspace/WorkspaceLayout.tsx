@@ -28,6 +28,7 @@ export function WorkspaceLayout(
     panel: WorkspacePanel;
     forceInspectorOverlay?: boolean;
     splitBody?: boolean;
+    fullBleed?: boolean;
     mainRef?: (element: HTMLElement) => void;
     name: string;
     inspectorLabel: string;
@@ -37,6 +38,7 @@ export function WorkspaceLayout(
     inspectorLeading?: JSX.Element;
     onEditInspectorIdentity?: () => void;
     mark: JSX.Element;
+    headerLeading?: JSX.Element;
     actions?: JSX.Element;
     inspectorActions?: JSX.Element;
     scrollRef?: (element: HTMLDivElement) => void;
@@ -117,8 +119,10 @@ export function WorkspaceLayout(
       style={{ '--inspector-width': `${inspectorWidth()}px` }}
     >
       <main ref={props.mainRef} class="entity-main" id="main-content" tabindex={-1} inert={overlayOpen()}>
-        <header class="entity-header">
-          <div class="entity-header-spacer" aria-hidden="true" />
+        <header class={['entity-header', { 'is-full-bleed': Boolean(props.fullBleed) }]}>
+          <div class="entity-header-leading" aria-hidden={props.headerLeading ? undefined : 'true'}>
+            {props.headerLeading}
+          </div>
           <h1>
             <button
               ref={titleButton}
@@ -148,7 +152,7 @@ export function WorkspaceLayout(
         <Show
           when={props.splitBody}
           fallback={
-            <div class="entity-scroll" ref={props.scrollRef}>
+            <div class={['entity-scroll', { 'is-full-bleed': Boolean(props.fullBleed) }]} ref={props.scrollRef}>
               {props.children}
             </div>
           }

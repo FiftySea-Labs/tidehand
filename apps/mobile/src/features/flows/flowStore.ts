@@ -43,13 +43,29 @@ export interface MobileFlowStepSummary {
   position?: FlowPoint;
 }
 
+export interface MobileFlowHandoffLink {
+  targetKind: 'bot' | 'group';
+  targetId: string;
+  targetName: string;
+  sessionId: string;
+  createdAt: number;
+}
+
 export interface MobileFlowRunRecord {
   id: string;
   status: string;
   createdAt: number;
+  startedAt?: number;
+  endedAt?: number;
   updatedAt?: number;
   text?: string;
   error?: string;
+  errorDetail?: string;
+  request?: {
+    trigger?: string;
+    input?: Record<string, unknown>;
+  };
+  actualModel?: Record<string, unknown>;
   result?: Record<string, unknown>;
   steps?: Array<{ id?: string; title?: string; status?: string; summary?: string }>;
 }
@@ -63,6 +79,9 @@ export interface MobileFlowSummary {
   output?: string;
   completion?: string;
   outputMode?: MobileFlowOutputMode;
+  allowWebSearch?: boolean;
+  silentWhenNoUpdate?: boolean;
+  archived?: boolean;
   steps?: MobileFlowStepSummary[];
   edges?: FlowEdge[];
   layout?: FlowGraphLayout;
@@ -184,9 +203,13 @@ export function normalizeMobileFlow(raw: unknown): MobileFlowSummary | null {
     version: typeof obj.version === 'number' ? obj.version : 1,
     name: typeof obj.name === 'string' && obj.name.trim() ? obj.name.trim() : id,
     goal: typeof obj.goal === 'string' ? obj.goal : undefined,
+    ...(obj.avatar && typeof obj.avatar === 'object' ? { avatar: obj.avatar as EntityAvatarConfig } : {}),
     output: typeof obj.output === 'string' ? obj.output : undefined,
     completion: typeof obj.completion === 'string' ? obj.completion : undefined,
     outputMode,
+    ...(obj.allowWebSearch === true ? { allowWebSearch: true } : {}),
+    ...(obj.silentWhenNoUpdate === true ? { silentWhenNoUpdate: true } : {}),
+    ...(obj.archived === true ? { archived: true } : {}),
     steps,
     ...(edges !== undefined ? { edges } : {}),
     ...(layout ? { layout } : {}),
@@ -366,10 +389,27 @@ export function createFlowController(
       return client.invoke('runs.cancel', { runId });
     },
 
-    async handoffToBot(runId: string, botId: string, options?: { sessionMode?: 'new' | 'latest'; note?: string }) {
-      return client.invoke<{ sessionId?: string; runId?: string }>('flows.handoffToBot', {
+    async handoffToBot(
+      runId: string,
+      botId: string,
+      options?: {
+        targetKind?: 'bot' | 'group';
+        groupChatId?: string;
+        sessionMode?: 'new' | 'latest';
+        note?: string;
+      },
+    ) {
+      const targetKind = options?.targetKind ?? (options?.groupChatId ? 'group' : 'bot');
+      return client.invoke<{
+        targetKind?: 'bot' | 'group';
+        botId?: string;
+        groupChatId?: string;
+        sessionId?: string;
+        runId?: string;
+      }>('flows.handoffToBot', {
         runId,
-        botId,
+        targetKind,
+        ...(targetKind === 'group' ? { groupChatId: options?.groupChatId ?? botId } : { botId }),
         ...(options?.sessionMode ? { sessionMode: options.sessionMode } : {}),
         ...(options?.note ? { note: options.note } : {}),
         requestId: makeId(),

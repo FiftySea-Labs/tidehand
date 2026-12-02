@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   FlatList,
+  Modal,
   Platform,
   Pressable,
   RefreshControl,
@@ -19,6 +20,7 @@ import { formatRemoteScheduleHuman } from '@tidehand/remote-protocol';
 import { MobileFlowAvatar } from '../../src/components/EntityAvatar';
 import { FLOATING_TAB_BAR_CLEARANCE } from '../../src/components/FloatingGlassTabBar';
 import { FlowEditorModal } from '../../src/components/FlowEditorModal';
+import { FlowRunInputSheet } from '../../src/components/FlowRunInputSheet';
 import { ScheduleOccurrencesModal } from '../../src/components/FlowStructuredResult';
 import { GlobalSearchModal } from '../../src/components/GlobalSearchModal';
 import { Reicon } from '../../src/components/Reicon';
@@ -60,6 +62,7 @@ type FlowsTabRow =
       flow: MobileFlowSummary;
       needsInput: boolean;
       runnable: boolean;
+      metaSummary: string;
       isFirst: boolean;
       isLast: boolean;
     }
@@ -78,6 +81,7 @@ const FlowListRow = React.memo(function FlowListRow(props: {
   needsInput: boolean;
   runnable: boolean;
   isRunning: boolean;
+  metaSummary: string;
   isFirst: boolean;
   isLast: boolean;
   language: MobileLanguage;
@@ -85,7 +89,7 @@ const FlowListRow = React.memo(function FlowListRow(props: {
   onRun: (flow: MobileFlowSummary, needsInput: boolean) => void;
 }) {
   const { theme } = useMobileTheme();
-  const { flow, needsInput, runnable, isRunning, isFirst, isLast, language, onOpen, onRun } = props;
+  const { flow, needsInput, runnable, isRunning, metaSummary, isFirst, isLast, language, onOpen, onRun } = props;
 
   return (
     <Pressable
@@ -95,7 +99,7 @@ const FlowListRow = React.memo(function FlowListRow(props: {
         {
           backgroundColor: pressed ? theme.colors.selected : theme.colors.surface,
           paddingHorizontal: 18,
-          paddingVertical: 16,
+          paddingVertical: 15,
           borderLeftWidth: StyleSheet.hairlineWidth,
           borderRightWidth: StyleSheet.hairlineWidth,
           borderColor: theme.colors.border,
@@ -116,16 +120,31 @@ const FlowListRow = React.memo(function FlowListRow(props: {
         cutoutColor={theme.colors.surface}
       />
 
-      <View style={{ flex: 1, gap: 4 }}>
-        <Text style={{ color: theme.colors.text, fontSize: theme.typography.base + 1.5, fontWeight: '600' }}>
-          {flow.name}
-        </Text>
+      <View style={{ flex: 1, gap: 3 }}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+          <Text
+            style={{ color: theme.colors.text, fontSize: theme.typography.base + 1, fontWeight: '600', flexShrink: 1 }}
+            numberOfLines={1}
+          >
+            {flow.name}
+          </Text>
+          {flow.paused ? (
+            <Text style={{ color: theme.colors.warningFg, fontSize: 11, fontWeight: '600' }}>
+              {tMobile(language, 'common.state.paused')}
+            </Text>
+          ) : null}
+        </View>
         {flow.goal ? (
           <Text
-            style={{ color: theme.colors.muted, fontSize: theme.typography.base - 0.5, lineHeight: 19 }}
-            numberOfLines={2}
+            style={{ color: theme.colors.muted, fontSize: theme.typography.base - 0.5, lineHeight: 18 }}
+            numberOfLines={1}
           >
             {flow.goal}
+          </Text>
+        ) : null}
+        {metaSummary ? (
+          <Text style={{ color: theme.colors.muted, fontSize: 11.5 }} numberOfLines={1}>
+            {metaSummary}
           </Text>
         ) : null}
       </View>
@@ -136,25 +155,17 @@ const FlowListRow = React.memo(function FlowListRow(props: {
             e.stopPropagation();
             onRun(flow, needsInput);
           }}
+          accessibilityLabel={tMobile(language, 'mobile.flows.run')}
           style={({ pressed }) => [
-            styles.runBtn,
+            styles.runCircleBtn,
             {
               backgroundColor: isRunning ? theme.colors.action : theme.colors.quiet,
               borderColor: isRunning ? theme.colors.action : theme.colors.border,
-              opacity: pressed ? 0.8 : 1,
+              opacity: pressed ? 0.78 : 1,
             },
           ]}
         >
-          <Reicon name="play" color={isRunning ? theme.colors.onAction : theme.colors.text} size={13} boxSize={16} />
-          <Text
-            style={{
-              color: isRunning ? theme.colors.onAction : theme.colors.text,
-              fontSize: 12.5,
-              fontWeight: '600',
-            }}
-          >
-            {tMobile(language, 'mobile.flows.run')}
-          </Text>
+          <Reicon name="play" color={isRunning ? theme.colors.onAction : theme.colors.text} size={14} boxSize={18} />
         </Pressable>
       ) : (
         <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '500' }}>
@@ -169,35 +180,14 @@ const ScheduleListRow = React.memo(function ScheduleListRow(props: {
   rule: MobileScheduleSummary;
   humanLabel: string;
   metaLabel: string | null;
-  isTrialing: boolean;
   isFirst: boolean;
   isLast: boolean;
-  allowEdit: boolean;
-  allowTrial: boolean;
   allowToggle: boolean;
-  language: MobileLanguage;
   onSelect: (rule: MobileScheduleSummary) => void;
-  onEdit: (rule: MobileScheduleSummary) => void;
-  onTrial: (rule: MobileScheduleSummary) => void;
   onToggle: (rule: MobileScheduleSummary) => void;
 }) {
   const { theme } = useMobileTheme();
-  const {
-    rule,
-    humanLabel,
-    metaLabel,
-    isTrialing,
-    isFirst,
-    isLast,
-    allowEdit,
-    allowTrial,
-    allowToggle,
-    language,
-    onSelect,
-    onEdit,
-    onTrial,
-    onToggle,
-  } = props;
+  const { rule, humanLabel, metaLabel, isFirst, isLast, allowToggle, onSelect, onToggle } = props;
 
   return (
     <View
@@ -206,7 +196,7 @@ const ScheduleListRow = React.memo(function ScheduleListRow(props: {
         {
           backgroundColor: theme.colors.surface,
           paddingHorizontal: 18,
-          paddingVertical: 16,
+          paddingVertical: 15,
           borderLeftWidth: StyleSheet.hairlineWidth,
           borderRightWidth: StyleSheet.hairlineWidth,
           borderColor: theme.colors.border,
@@ -220,48 +210,37 @@ const ScheduleListRow = React.memo(function ScheduleListRow(props: {
         },
       ]}
     >
-      <Pressable onPress={() => onSelect(rule)} style={{ flex: 1, gap: 5 }}>
-        <Text style={{ color: theme.colors.text, fontSize: theme.typography.base + 1.5, fontWeight: '600' }}>
+      <Pressable onPress={() => onSelect(rule)} style={{ flex: 1, gap: 4 }}>
+        <Text
+          style={{
+            color: rule.enabled ? theme.colors.text : theme.colors.muted,
+            fontSize: theme.typography.base + 1,
+            fontWeight: '600',
+          }}
+          numberOfLines={1}
+        >
           {rule.name}
         </Text>
         <View style={styles.scheduleMeta}>
           <Reicon name="clock" color={theme.colors.muted} size={13} boxSize={16} />
-          <Text style={{ color: theme.colors.muted, fontSize: 13 }}>{humanLabel}</Text>
+          <Text style={{ color: theme.colors.muted, fontSize: 12.5 }} numberOfLines={1}>
+            {humanLabel}
+          </Text>
         </View>
-        {metaLabel ? <Text style={{ color: theme.colors.muted, fontSize: 11.5 }}>{metaLabel}</Text> : null}
+        {metaLabel ? (
+          <Text style={{ color: theme.colors.muted, fontSize: 11.5 }} numberOfLines={1}>
+            {metaLabel}
+          </Text>
+        ) : null}
       </Pressable>
 
-      <View style={styles.scheduleRight}>
-        {allowEdit ? (
-          <Pressable
-            onPress={() => onEdit(rule)}
-            hitSlop={6}
-            style={[styles.trialBtn, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]}
-          >
-            <Text style={{ color: theme.colors.textSecondary, fontSize: 11.5, fontWeight: '600' }}>
-              {tMobile(language, 'common.action.edit')}
-            </Text>
-          </Pressable>
-        ) : null}
-        {allowTrial ? (
-          <Pressable
-            disabled={isTrialing}
-            onPress={() => onTrial(rule)}
-            style={[styles.trialBtn, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]}
-          >
-            <Text style={{ color: theme.colors.text, fontSize: 11.5, fontWeight: '600' }}>
-              {translateMobile(language, 'scheduleTrialNow')}
-            </Text>
-          </Pressable>
-        ) : null}
-
-        <Switch
-          value={rule.enabled}
-          disabled={!allowToggle}
-          onValueChange={() => onToggle(rule)}
-          trackColor={{ false: theme.colors.quiet, true: theme.colors.action }}
-        />
-      </View>
+      {/* Single trailing Switch keeps narrow phone titles completely unobstructed */}
+      <Switch
+        value={rule.enabled}
+        disabled={!allowToggle}
+        onValueChange={() => onToggle(rule)}
+        trackColor={{ false: theme.colors.quiet, true: theme.colors.action }}
+      />
     </View>
   );
 });
@@ -269,7 +248,7 @@ const ScheduleListRow = React.memo(function ScheduleListRow(props: {
 export default function FlowsTab() {
   const router = useRouter();
   const adaptive = useAdaptiveLayout();
-  const { runId: linkedRunId, segment: segmentParam } = useLocalSearchParams<{
+  const { segment: segmentParam } = useLocalSearchParams<{
     runId?: string;
     segment?: string;
   }>();
@@ -291,6 +270,7 @@ export default function FlowsTab() {
     saveSchedule,
     deleteSchedule,
     searchGlobal,
+    uploadAttachment,
     refreshWorkspace,
   } = useRemoteActions();
 
@@ -298,9 +278,10 @@ export default function FlowsTab() {
   const [segWidth, setSegWidth] = useState(0);
   const [runningId, setRunningId] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
-  const [lastStarted, setLastStarted] = useState<{ flowId?: string; runId: string } | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
-  const [selectedSchedule, setSelectedSchedule] = useState<MobileScheduleSummary | null>(null);
+  const [runSheetFlow, setRunSheetFlow] = useState<MobileFlowSummary | null>(null);
+  const [actionSchedule, setActionSchedule] = useState<MobileScheduleSummary | null>(null);
+  const [occurrencesSchedule, setOccurrencesSchedule] = useState<MobileScheduleSummary | null>(null);
   const [showCreateFlow, setShowCreateFlow] = useState(false);
   const [showScheduleEditor, setShowScheduleEditor] = useState(false);
   const [editingSchedule, setEditingSchedule] = useState<MobileScheduleSummary | null>(null);
@@ -313,11 +294,13 @@ export default function FlowsTab() {
   const allowTrialSchedules = canTriggerScheduleTrial(effectiveAcl);
   const allowToggleSchedules = canManageSchedules(effectiveAcl);
 
-  useEffect(() => {
-    if (linkedRunId) {
-      setLastStarted({ runId: linkedRunId });
+  const scheduleNextModal = useCallback((openNext: () => void) => {
+    if (Platform.OS === 'ios') {
+      setTimeout(openNext, 220);
+    } else {
+      openNext();
     }
-  }, [linkedRunId]);
+  }, []);
 
   useEffect(() => {
     if (segmentParam === 'schedules') {
@@ -357,17 +340,37 @@ export default function FlowsTab() {
   const safeFlows = useMemo(() => (Array.isArray(flows) ? flows : []), [flows]);
   const safeSchedules = useMemo(() => (Array.isArray(schedules) ? schedules : []), [schedules]);
 
+  const scheduleCountByFlow = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const rule of safeSchedules) {
+      if (rule.mode === 'flow' && rule.targetId) {
+        map.set(rule.targetId, (map.get(rule.targetId) ?? 0) + 1);
+      }
+    }
+    return map;
+  }, [safeSchedules]);
+
   const listRows = useMemo<FlowsTabRow[]>(() => {
     if (segment === 'flows') {
-      return safeFlows.map((flow, idx) => ({
-        kind: 'flow',
-        key: `flow:${flow.id}`,
-        flow,
-        needsInput: Boolean(flow.inputFields?.some((f) => f.required)),
-        runnable: canRunFlow(effectiveAcl, flow.id),
-        isFirst: idx === 0,
-        isLast: idx === safeFlows.length - 1,
-      }));
+      return safeFlows.map((flow, idx) => {
+        const stepsCount = flow.steps?.length ?? 0;
+        const schedCount = scheduleCountByFlow.get(flow.id) ?? 0;
+        const parts = [
+          stepsCount > 0 ? tMobile(language, 'mobile.flows.stepsShort', { count: stepsCount }) : null,
+          schedCount > 0 ? tMobile(language, 'mobile.flows.schedulesCount', { count: schedCount }) : null,
+          flow.latestRunStatus ? flow.latestRunStatus : null,
+        ].filter(Boolean);
+        return {
+          kind: 'flow',
+          key: `flow:${flow.id}`,
+          flow,
+          needsInput: Boolean((flow.inputFields?.length ?? 0) > 0 || (flow.inputPresets?.length ?? 0) > 0),
+          runnable: canRunFlow(effectiveAcl, flow.id),
+          metaSummary: parts.join(' · '),
+          isFirst: idx === 0,
+          isLast: idx === safeFlows.length - 1,
+        };
+      });
     }
     const nextRunPrefix = translateMobile(language, 'scheduleNextRun');
     return safeSchedules.map((rule, idx) => {
@@ -383,7 +386,7 @@ export default function FlowsTab() {
         isLast: idx === safeSchedules.length - 1,
       };
     });
-  }, [effectiveAcl, language, safeFlows, safeSchedules, segment]);
+  }, [effectiveAcl, language, safeFlows, safeSchedules, scheduleCountByFlow, segment]);
 
   const handleOpenFlow = useCallback(
     (flowId: string) => {
@@ -399,13 +402,15 @@ export default function FlowsTab() {
         void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
       }
       if (needsInput) {
-        router.push(`/flows/${encodeURIComponent(flow.id)}`);
+        setRunSheetFlow(flow);
         return;
       }
       setRunningId(flow.id);
       try {
         const runId = await startFlow(flow.id, {});
-        if (runId) setLastStarted({ flowId: flow.id, runId });
+        if (runId) {
+          router.push(`/flows/${encodeURIComponent(flow.id)}/runs/${encodeURIComponent(runId)}`);
+        }
       } catch (err) {
         setErrorBanner(formatRemoteErrorMessage(err, language));
       } finally {
@@ -414,11 +419,6 @@ export default function FlowsTab() {
     },
     [language, router, startFlow],
   );
-
-  const handleEditSchedule = useCallback((rule: MobileScheduleSummary) => {
-    setEditingSchedule(rule);
-    setShowScheduleEditor(true);
-  }, []);
 
   const handleTrialSchedule = useCallback(
     async (rule: MobileScheduleSummary) => {
@@ -429,14 +429,16 @@ export default function FlowsTab() {
       setRunningId(`sched:${rule.id}`);
       try {
         const runId = await runScheduleNow(rule.id);
-        if (runId) setLastStarted({ runId });
+        if (runId && rule.mode === 'flow' && rule.targetId) {
+          router.push(`/flows/${encodeURIComponent(rule.targetId)}/runs/${encodeURIComponent(runId)}`);
+        }
       } catch (err) {
         setErrorBanner(formatRemoteErrorMessage(err, language));
       } finally {
         setRunningId(null);
       }
     },
-    [language, runScheduleNow],
+    [language, router, runScheduleNow],
   );
 
   const handleToggleSchedule = useCallback(
@@ -461,6 +463,7 @@ export default function FlowsTab() {
             needsInput={item.needsInput}
             runnable={item.runnable}
             isRunning={runningId === item.flow.id}
+            metaSummary={item.metaSummary}
             isFirst={item.isFirst}
             isLast={item.isLast}
             language={language}
@@ -474,32 +477,15 @@ export default function FlowsTab() {
           rule={item.rule}
           humanLabel={item.humanLabel}
           metaLabel={item.metaLabel}
-          isTrialing={runningId === `sched:${item.rule.id}`}
           isFirst={item.isFirst}
           isLast={item.isLast}
-          allowEdit={allowEditSchedules}
-          allowTrial={allowTrialSchedules}
           allowToggle={allowToggleSchedules}
-          language={language}
-          onSelect={setSelectedSchedule}
-          onEdit={handleEditSchedule}
-          onTrial={(r) => void handleTrialSchedule(r)}
+          onSelect={setActionSchedule}
           onToggle={handleToggleSchedule}
         />
       );
     },
-    [
-      allowEditSchedules,
-      allowToggleSchedules,
-      allowTrialSchedules,
-      handleEditSchedule,
-      handleOpenFlow,
-      handleRunFlow,
-      handleToggleSchedule,
-      handleTrialSchedule,
-      language,
-      runningId,
-    ],
+    [allowToggleSchedules, handleOpenFlow, handleRunFlow, handleToggleSchedule, language, runningId],
   );
 
   const keyExtractor = useCallback((item: FlowsTabRow) => item.key, []);
@@ -563,27 +549,9 @@ export default function FlowsTab() {
             </Text>
           </View>
         ) : null}
-
-        {lastStarted ? (
-          <Pressable
-            onPress={() => {
-              if (lastStarted.flowId) {
-                router.push(
-                  `/flows/${encodeURIComponent(lastStarted.flowId)}?runId=${encodeURIComponent(lastStarted.runId)}`,
-                );
-              }
-            }}
-            style={[styles.toast, { backgroundColor: theme.colors.successBg, borderRadius: 16, padding: 14 }]}
-          >
-            <Reicon name="check" color={theme.colors.successFg} size={15} boxSize={18} />
-            <Text style={{ color: theme.colors.successFg, fontSize: 13, fontWeight: '600', flex: 1 }}>
-              {tMobile(language, 'mobile.flows.run2', { runId: lastStarted.runId })}
-            </Text>
-          </Pressable>
-        ) : null}
       </View>
     ),
-    [errorBanner, halfWidth, handleSegLayout, language, lastStarted, router, segment, theme, thumbStyle],
+    [errorBanner, halfWidth, handleSegLayout, language, segment, theme, thumbStyle],
   );
 
   const listEmpty = useMemo(
@@ -603,7 +571,6 @@ export default function FlowsTab() {
       edges={['top']}
       testID="flows.screen"
     >
-      {/* Keep header controls outside scroll so scrolling never drags live blur/glass surfaces. */}
       <View
         style={[
           styles.topRow,
@@ -696,14 +663,107 @@ export default function FlowsTab() {
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void handleRefresh()} />}
       />
 
-      {selectedSchedule ? (
+      {/* Schedule Action Sheet (replaces cramped 3-button row) */}
+      {actionSchedule ? (
+        <Modal visible transparent animationType="fade" onRequestClose={() => setActionSchedule(null)}>
+          <Pressable style={styles.backdrop} onPress={() => setActionSchedule(null)}>
+            <Pressable
+              onPress={() => {}}
+              style={[styles.sheet, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
+            >
+              <View style={[styles.sheetHead, { borderBottomColor: theme.colors.border }]}>
+                <View style={{ flex: 1, gap: 2 }}>
+                  <Text style={{ color: theme.colors.text, fontSize: 15.5, fontWeight: '700' }} numberOfLines={1}>
+                    {actionSchedule.name}
+                  </Text>
+                  <Text style={{ color: theme.colors.muted, fontSize: 12 }} numberOfLines={1}>
+                    {formatRemoteScheduleHuman(actionSchedule, language)}
+                  </Text>
+                </View>
+                <Pressable onPress={() => setActionSchedule(null)} hitSlop={8}>
+                  <Reicon name="x" color={theme.colors.muted} size={17} />
+                </Pressable>
+              </View>
+
+              {allowTrialSchedules ? (
+                <Pressable
+                  onPress={() => {
+                    const rule = actionSchedule;
+                    setActionSchedule(null);
+                    void handleTrialSchedule(rule);
+                  }}
+                  style={styles.sheetRow}
+                >
+                  <Text style={{ color: theme.colors.accent, fontSize: 15, fontWeight: '600' }}>
+                    {translateMobile(language, 'scheduleTrialNow')}
+                  </Text>
+                  <Reicon name="play" color={theme.colors.accent} size={15} boxSize={18} />
+                </Pressable>
+              ) : null}
+
+              {allowEditSchedules ? (
+                <Pressable
+                  onPress={() => {
+                    const rule = actionSchedule;
+                    setActionSchedule(null);
+                    setEditingSchedule(rule);
+                    scheduleNextModal(() => setShowScheduleEditor(true));
+                  }}
+                  style={[
+                    styles.sheetRow,
+                    { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border },
+                  ]}
+                >
+                  <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
+                    {tMobile(language, 'mobile.flows.editSchedule')}
+                  </Text>
+                  <Reicon name="chevronRight" color={theme.colors.muted} size={15} boxSize={18} />
+                </Pressable>
+              ) : null}
+
+              <Pressable
+                onPress={() => {
+                  const rule = actionSchedule;
+                  setActionSchedule(null);
+                  scheduleNextModal(() => setOccurrencesSchedule(rule));
+                }}
+                style={[
+                  styles.sheetRow,
+                  { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border },
+                ]}
+              >
+                <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
+                  {tMobile(language, 'mobile.flows.recentTriggerHistory')}
+                </Text>
+                <Reicon name="chevronRight" color={theme.colors.muted} size={15} boxSize={18} />
+              </Pressable>
+            </Pressable>
+          </Pressable>
+        </Modal>
+      ) : null}
+
+      <FlowRunInputSheet
+        visible={Boolean(runSheetFlow)}
+        language={language}
+        flow={runSheetFlow}
+        onUploadAttachment={uploadAttachment}
+        onStartFlow={startFlow}
+        onStarted={(runId) => {
+          const fid = runSheetFlow?.id;
+          if (fid) router.push(`/flows/${encodeURIComponent(fid)}/runs/${encodeURIComponent(runId)}`);
+        }}
+        onClose={() => setRunSheetFlow(null)}
+      />
+
+      {occurrencesSchedule ? (
         <ScheduleOccurrencesModal
-          rule={selectedSchedule}
+          rule={occurrencesSchedule}
           language={language}
           onLoadOccurrences={(scheduleId) => listScheduleOccurrences(scheduleId, 20)}
-          onClose={() => setSelectedSchedule(null)}
+          onClose={() => setOccurrencesSchedule(null)}
         />
       ) : null}
+
       {showCreateFlow ? (
         <FlowEditorModal
           visible={showCreateFlow}
@@ -715,6 +775,7 @@ export default function FlowsTab() {
           onClose={() => setShowCreateFlow(false)}
         />
       ) : null}
+
       {showScheduleEditor ? (
         <ScheduleEditorModal
           visible={showScheduleEditor}
@@ -731,6 +792,7 @@ export default function FlowsTab() {
           }}
         />
       ) : null}
+
       {showGlobalSearch ? (
         <GlobalSearchModal
           visible={showGlobalSearch}
@@ -789,21 +851,40 @@ const styles = StyleSheet.create({
   toast: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   emptyWrap: { alignItems: 'center', paddingVertical: 56 },
   row: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 14 },
-  runBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    paddingHorizontal: 13,
-    paddingVertical: 8,
-    borderRadius: 999,
+  runCircleBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
     borderWidth: StyleSheet.hairlineWidth,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   scheduleMeta: { flexDirection: 'row', alignItems: 'center', gap: 5 },
-  scheduleRight: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  trialBtn: {
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 999,
+  backdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(0, 0, 0, 0.36)',
+    justifyContent: 'flex-end',
+    padding: 16,
+  },
+  sheet: {
+    borderRadius: 22,
+    borderCurve: 'continuous',
     borderWidth: StyleSheet.hairlineWidth,
+    overflow: 'hidden',
+  },
+  sheetHead: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 18,
+    paddingVertical: 14,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  sheetRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 18,
+    paddingVertical: 15,
   },
 });

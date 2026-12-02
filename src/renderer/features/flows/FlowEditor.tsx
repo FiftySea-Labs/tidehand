@@ -9,7 +9,6 @@ import { Action, ChoiceGroup, Field, IconButton } from '../../ui/components';
 import { Icon } from '../../ui/icons';
 import { CheckField, LiveForm, SelectField, SwitchControl } from '../../ui/live';
 import { ModelPicker } from '../settings/ModelPicker';
-import type { McpServer } from '../settings/capability-types';
 import type {
   BuiltinFlowTemplate,
   InputType,
@@ -270,7 +269,13 @@ export function gatherInputs(fields: FlowInput[], values: Record<string, string>
 export function FlowEditor(props: { flow?: Flow; onSave: (flow: Flow) => void }) {
   const { t } = usePreferences();
   const { t: ti } = useI18n();
-  const newStep = (): FlowStep => ({ id: requestId(), instruction: '', required: true, kind: 'instruction' });
+  const newStep = (): FlowStep => ({
+    id: requestId(),
+    title: t('desktop.flows.instructionStep'),
+    instruction: t('desktop.flows.processTheInputAndProduce'),
+    required: true,
+    kind: 'instruction',
+  });
   const newInput = () => ({
     id: requestId(),
     name: '',
@@ -315,12 +320,6 @@ export function FlowEditor(props: { flow?: Flow; onSave: (flow: Flow) => void })
   const [selection, setSelection] = createSignal<ModelSelection | undefined>(props.flow?.selection);
 
   const templates = createHostQuery<BuiltinFlowTemplate[]>('flows.templates', () => (!props.flow ? {} : undefined));
-  const bots = createHostQuery<{ id: string; name: string }[]>('bots.list', () =>
-    steps().some((item) => item.kind === 'object_call') ? {} : undefined,
-  );
-  const servers = createHostQuery<McpServer[]>('tools.list', () =>
-    steps().some((item) => item.kind === 'tool') ? {} : undefined,
-  );
 
   function applyTemplate(tpl: BuiltinFlowTemplate) {
     setName(ti(tpl.nameKey));
@@ -393,6 +392,10 @@ export function FlowEditor(props: { flow?: Flow; onSave: (flow: Flow) => void })
           name: name().trim(),
           goal: goal().trim(),
           steps: steps(),
+          ...(props.flow?.edges !== undefined ? { edges: props.flow.edges } : {}),
+          ...(props.flow?.layout !== undefined ? { layout: props.flow.layout } : {}),
+          ...(props.flow?.executionMode !== undefined ? { executionMode: props.flow.executionMode } : {}),
+          ...(props.flow?.paused !== undefined ? { paused: props.flow.paused } : {}),
           inputFields: builtFields,
           inputPresets: builtPresets,
           output: output().trim(),
@@ -449,100 +452,6 @@ export function FlowEditor(props: { flow?: Flow; onSave: (flow: Flow) => void })
       </div>
       <Field label={t('desktop.base.output')} required value={output()} onInput={setOutput} multiline />
       <Field label={t('desktop.flows.completionCriteria')} value={completion()} onInput={setCompletion} multiline />
-
-      <fieldset class="live-fieldset">
-        <legend>{t('desktop.base.steps')}</legend>
-        <For each={steps().map((step) => step.id)}>
-          {(id, index) => {
-            const item = () => steps().find((step) => step.id === id)!;
-            const update = (patch: Partial<ReturnType<typeof item>>) =>
-              setSteps((all) => all.map((step) => (step.id === id ? { ...step, ...patch } : step)));
-            return (
-              <div class="live-row">
-                <div class="live-step-head">
-                  <strong>
-                    {t('desktop.flows.step')} {index() + 1}
-                  </strong>
-                  <IconButton
-                    icon="close"
-                    label={t('desktop.flows.removeStep')}
-                    disabled={steps().length <= 1}
-                    onClick={() => setSteps((all) => all.filter((step) => step.id !== id))}
-                  />
-                </div>
-                <SelectField
-                  label={t('desktop.flows.stepType')}
-                  value={item().kind ?? 'instruction'}
-                  items={[
-                    { value: 'instruction', label: t('desktop.flows.instruction') },
-                    { value: 'object_call', label: t('desktop.flows.callABot') },
-                    { value: 'tool', label: t('desktop.flows.useATool') },
-                  ]}
-                  onChange={(kind) =>
-                    update({ kind: kind as FlowStep['kind'], targetBotId: undefined, toolName: undefined })
-                  }
-                />
-                <Show when={item().kind === 'object_call'}>
-                  <SelectField
-                    label={t('desktop.flows.targetBot')}
-                    value={item().targetBotId ?? ''}
-                    items={[
-                      { value: '', label: t('desktop.flows.chooseAtRunTime') },
-                      ...(bots.data() ?? []).map((bot) => ({ value: bot.id, label: bot.name })),
-                      ...(item().targetBotId && !(bots.data() ?? []).some((bot) => bot.id === item().targetBotId)
-                        ? [{ value: item().targetBotId!, label: t('desktop.flows.unavailableBot') }]
-                        : []),
-                    ]}
-                    onChange={(value) => update({ targetBotId: value || undefined })}
-                  />
-                </Show>
-                <Show when={item().kind === 'tool'}>
-                  <SelectField
-                    label={t('desktop.flows.tool')}
-                    value={item().toolName ?? ''}
-                    items={[
-                      { value: '', label: t('desktop.flows.chooseAtRunTime') },
-                      { value: 'read_file', label: t('desktop.flows.readLocalFile') },
-                      ...(servers.data() ?? [])
-                        .filter((server) => server.enabled)
-                        .flatMap((server) =>
-                          server.tools.map((tool) => ({
-                            value: tool.qualifiedName,
-                            label: server.name + ' · ' + tool.name,
-                          })),
-                        ),
-                      ...(item().toolName &&
-                      item().toolName !== 'read_file' &&
-                      !(servers.data() ?? []).some(
-                        (server) =>
-                          server.enabled && server.tools.some((tool) => tool.qualifiedName === item().toolName),
-                      )
-                        ? [{ value: item().toolName!, label: t('desktop.flows.unavailableTool') }]
-                        : []),
-                    ]}
-                    onChange={(value) => update({ toolName: value || undefined })}
-                  />
-                </Show>
-                <Field
-                  label={t('desktop.base.instructions')}
-                  value={item().instruction}
-                  onInput={(instruction) => update({ instruction })}
-                  required
-                  multiline
-                />
-                <CheckField
-                  label={t('desktop.flows.required')}
-                  checked={item().required}
-                  onChange={(required) => update({ required })}
-                />
-              </div>
-            );
-          }}
-        </For>
-        <Action icon="plus" onClick={() => setSteps((all) => [...all, newStep()])}>
-          {t('desktop.flows.addStep')}
-        </Action>
-      </fieldset>
 
       <fieldset class="live-fieldset">
         <legend>{t('desktop.base.inputs')}</legend>

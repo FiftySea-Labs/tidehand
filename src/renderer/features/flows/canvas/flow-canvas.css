@@ -1,57 +1,185 @@
-/* Visual Flow Canvas — minimalist flat Stone surface, zero raw colors, 4px grid */
+/* Full-bleed Visual Flow Canvas — minimalist flat Stone surface, zero raw colors, 4px grid */
 .flow-workspace-shell {
   display: flex;
   flex-direction: column;
+  flex: 1;
+  width: 100%;
   height: 100%;
+  min-width: 0;
   min-height: 0;
-  gap: 12px;
+  position: relative;
 }
 
-.flow-workspace-topbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
-  padding: 0 4px;
+.flow-canvas-attention-dock {
+  position: absolute;
+  top: 12px;
+  right: 16px;
+  z-index: 6;
+  max-width: 440px;
 }
 
-.flow-workspace-topbar-left {
+.flow-paused-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--status-warning);
+  flex: none;
+}
+
+.flow-header-seg-wrap {
+  position: relative;
   display: inline-flex;
   align-items: center;
-  gap: 12px;
+  gap: 8px;
+  flex-shrink: 0;
 }
 
-.flow-paused-badge {
+.flow-header-seg-wrap .segment {
+  flex-wrap: nowrap;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.flow-header-seg-wrap .segment button {
+  white-space: nowrap;
+}
+
+.flow-header-actions {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  padding: 4px 12px;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.flow-header-actions .action {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.flow-header-live-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  flex: none;
+}
+
+.flow-header-progress {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
   border-radius: var(--radius-pill);
+  background: var(--quiet);
+  color: var(--muted);
   font-size: 12px;
   font-weight: 500;
-  background: var(--status-warning-bg);
-  color: var(--status-warning-fg);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .flow-canvas-host {
   position: relative;
   flex: 1;
-  min-height: 460px;
+  min-height: 0;
   width: 100%;
   overflow: hidden;
-  border-radius: 16px;
-  border: 1px solid var(--line);
+  border: 0;
+  border-radius: 0;
   background-color: var(--inspector);
   background-image: radial-gradient(circle, var(--field-line) 1px, transparent 1px);
   background-size: 20px 20px;
   user-select: none;
   touch-action: none;
   cursor: grab;
+  container-type: inline-size;
 }
 
 .flow-canvas-host.is-panning {
   cursor: grabbing;
+}
+
+/* Top-Left Run Overlay Anchor Pill */
+.flow-canvas-run-hud {
+  position: absolute;
+  top: 14px;
+  left: 16px;
+  z-index: 5;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 10px 4px 12px;
+  border-radius: var(--radius-pill);
+  background: var(--raised);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow-float);
+  font-size: 12px;
+  color: var(--text);
+  max-width: calc(100% - 32px);
+}
+
+.flow-run-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--muted);
+  flex: none;
+}
+
+.flow-run-dot.is-live {
+  background: var(--accent);
+}
+
+.flow-run-dot.is-success {
+  background: var(--status-success);
+}
+
+.flow-run-dot.is-warning {
+  background: var(--status-warning);
+}
+
+.flow-run-dot.is-danger {
+  background: var(--status-danger);
+}
+
+.flow-run-hud-text {
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.flow-run-hud-select {
+  border: 0;
+  background: transparent;
+  padding: 2px 4px;
+  min-height: 24px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text);
+}
+
+.flow-run-hud-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 600;
+  padding: 2px 4px;
+  border-radius: var(--radius-pill);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.flow-run-hud-link:hover {
+  background: var(--accent-wash);
+}
+
+.flow-run-hud-link .icon {
+  width: 14px;
+  height: 14px;
 }
 
 .flow-canvas-stage {
@@ -67,6 +195,40 @@
   height: 100%;
   overflow: visible;
   pointer-events: none;
+}
+
+.flow-entry-pill {
+  position: absolute;
+  left: 0;
+  top: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 36px;
+  padding: 0 14px;
+  border-radius: var(--radius-pill);
+  background: var(--raised);
+  border: 1px solid var(--field-line);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  box-shadow: var(--shadow-soft);
+  transition:
+    border-color var(--duration-fast),
+    background var(--duration-fast);
+}
+
+.flow-entry-pill:hover {
+  border-color: var(--field-line-focus);
+  background: var(--quiet);
+}
+
+.flow-entry-pill .icon {
+  width: 14px;
+  height: 14px;
+  color: var(--muted);
 }
 
 .flow-edge-hit {
@@ -85,6 +247,11 @@
   transition:
     stroke var(--duration-fast),
     stroke-width var(--duration-fast);
+}
+
+.flow-edge-path.is-entry {
+  stroke: var(--field-line);
+  stroke-width: 1.6;
 }
 
 .flow-edge-path.is-loop {
@@ -263,6 +430,42 @@
   color: var(--status-warning-fg);
 }
 
+/* Single subtle quick-run button revealed on hover/selection inside header row */
+.flow-node-quick-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--muted);
+  flex: none;
+  opacity: 0;
+  cursor: pointer;
+  transition:
+    opacity var(--duration-fast),
+    background var(--duration-fast),
+    color var(--duration-fast);
+}
+
+.flow-node:hover .flow-node-quick-btn,
+.flow-node:focus-within .flow-node-quick-btn,
+.flow-node.is-selected .flow-node-quick-btn {
+  opacity: 1;
+}
+
+.flow-node-quick-btn:hover {
+  background: var(--hover);
+  color: var(--accent);
+}
+
+.flow-node-quick-btn .icon {
+  width: 14px;
+  height: 14px;
+}
+
 .flow-node-body {
   margin: 0;
   font-size: 12.5px;
@@ -277,7 +480,7 @@
 .flow-node-meta {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   flex-wrap: wrap;
   margin-top: auto;
 }
@@ -289,50 +492,6 @@
   background: var(--quiet);
   padding: 2px 8px;
   border-radius: var(--radius-pill);
-}
-
-/* Secondary Hover Actions (hidden by default per AGENTS.md) */
-.flow-node-hover-actions {
-  position: absolute;
-  top: -32px;
-  right: 8px;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 4px;
-  border-radius: var(--radius-pill);
-  background: var(--raised);
-  border: 1px solid var(--field-line);
-  box-shadow: var(--shadow-soft);
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity var(--duration-fast);
-}
-
-.flow-node:hover .flow-node-hover-actions,
-.flow-node:focus-within .flow-node-hover-actions,
-.flow-node.is-selected .flow-node-hover-actions {
-  opacity: 1;
-  pointer-events: auto;
-}
-
-.flow-node-mini-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  height: 24px;
-  padding: 0 8px;
-  border: none;
-  border-radius: var(--radius-pill);
-  background: transparent;
-  color: var(--text);
-  font-size: 11.5px;
-  font-weight: 500;
-  cursor: pointer;
-}
-
-.flow-node-mini-btn:hover {
-  background: var(--hover);
 }
 
 /* Connection Ports */
@@ -378,12 +537,14 @@
   border-color: var(--status-warning);
 }
 
+/* Branch labels anchored cleanly outside card right edge */
 .flow-port-badge {
   position: absolute;
-  right: 12px;
-  font-size: 10px;
-  font-weight: 600;
+  left: calc(100% + 10px);
+  font-size: 10.5px;
+  font-weight: 700;
   pointer-events: none;
+  white-space: nowrap;
 }
 
 .flow-port-badge.is-yes {
@@ -396,7 +557,7 @@
   color: var(--status-warning-fg);
 }
 
-/* Bottom Floating Pill Toolbar */
+/* Bottom-Center Compact 4-Action Authoring Pill */
 .flow-canvas-toolbar {
   position: absolute;
   left: 50%;
@@ -405,7 +566,7 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  padding: 4px 8px;
+  padding: 4px 6px;
   border-radius: var(--radius-pill);
   background: var(--raised);
   border: 1px solid var(--field-line);
@@ -413,16 +574,40 @@
   z-index: 4;
 }
 
+/* Bottom-Left Independent Zoom Corner HUD */
+.flow-canvas-zoom-hud {
+  position: absolute;
+  left: 16px;
+  bottom: 16px;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px 6px;
+  border-radius: var(--radius-pill);
+  background: var(--raised);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow-float);
+  z-index: 4;
+}
+
+@container (max-width: 640px) {
+  .flow-canvas-zoom-hud {
+    bottom: 66px;
+  }
+}
+
 .flow-toolbar-sep {
   width: 1px;
-  height: 20px;
+  height: 18px;
   background: var(--line);
   margin: 0 4px;
+  flex: none;
 }
 
 .flow-toolbar-btn {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 4px;
   height: 32px;
   padding: 0 12px;
@@ -435,6 +620,11 @@
   white-space: nowrap;
   flex-shrink: 0;
   cursor: pointer;
+}
+
+.flow-toolbar-btn.is-icon {
+  width: 28px;
+  padding: 0;
 }
 
 .flow-toolbar-btn:hover:not(:disabled) {
@@ -456,18 +646,29 @@
 }
 
 .flow-toolbar-zoom {
-  min-width: 48px;
+  min-width: 44px;
+  height: 28px;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: transparent;
   text-align: center;
   font-size: 12px;
+  font-weight: 500;
   font-variant-numeric: tabular-nums;
   color: var(--muted);
+  cursor: pointer;
+}
+
+.flow-toolbar-zoom:hover {
+  background: var(--hover);
+  color: var(--text);
 }
 
 .flow-add-menu {
   position: absolute;
   left: 0;
   bottom: 44px;
-  min-width: 200px;
+  min-width: 204px;
   padding: 8px;
   border-radius: 16px;
   background: var(--raised);
@@ -498,20 +699,53 @@
 /* Right-Rail Node Inspector */
 .flow-node-inspector {
   display: grid;
-  gap: 16px;
-}
-
-.flow-node-inspector-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
+  gap: 14px;
+  padding-top: 8px;
 }
 
 .flow-node-inspector-actions {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
   gap: 8px;
+}
+
+.flow-node-inspector-actions .action {
+  justify-content: center;
+  white-space: nowrap;
+  font-size: 12.5px;
+  padding: 0 10px;
+  gap: 6px;
+}
+
+.flow-node-connections {
+  display: grid;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+
+.flow-node-advanced-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  padding: 8px 0 4px;
+  border: 0;
+  border-top: 1px solid var(--line);
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.flow-node-advanced-toggle:hover {
+  color: var(--text);
+}
+
+.flow-node-advanced-body {
+  display: grid;
+  gap: 12px;
 }
 
 .flow-node-inspector-code {
@@ -532,4 +766,10 @@
   margin: 0;
   font-size: 12px;
   color: var(--status-danger-fg);
+}
+
+@media (max-width: 720px) {
+  .flow-canvas-zoom-hud {
+    display: none;
+  }
 }

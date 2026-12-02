@@ -1029,6 +1029,73 @@ export function createFlows(
         });
         return store.put<Flow>('flows', next);
       }),
+    'flows.saveLayout': (input) =>
+      store.transaction(() => {
+        const flow = active(text(input.id ?? input.flowId, 'flowId', 200));
+        if (input.expectedVersion !== undefined) version(flow, input.expectedVersion);
+
+        let nextSteps = flow.steps;
+        if (input.positions !== undefined) {
+          const rawPositions = object(input.positions, 'positions');
+          const validatedPositions = new Map<string, { x: number; y: number }>();
+          for (const [stepId, rawPoint] of Object.entries(rawPositions)) {
+            const point = object(rawPoint, `positions.${stepId}`);
+            if (
+              typeof point.x !== 'number' ||
+              !Number.isFinite(point.x) ||
+              typeof point.y !== 'number' ||
+              !Number.isFinite(point.y)
+            ) {
+              throw new HostError('INVALID_FIELD', {
+                field: `positions.${stepId}`,
+                reason: 'Step position must have finite x and y coordinates.',
+              });
+            }
+            validatedPositions.set(stepId, { x: Math.round(point.x), y: Math.round(point.y) });
+          }
+          if (validatedPositions.size > 0) {
+            nextSteps = flow.steps.map((step) => {
+              const nextPos = validatedPositions.get(step.id);
+              return nextPos ? { ...step, position: nextPos } : step;
+            });
+          }
+        }
+
+        let nextLayout = flow.layout;
+        if (input.layout !== undefined) {
+          const rawLayout = object(input.layout, 'layout');
+          if (rawLayout.viewport !== undefined) {
+            const vp = object(rawLayout.viewport, 'layout.viewport');
+            if (
+              typeof vp.x !== 'number' ||
+              !Number.isFinite(vp.x) ||
+              typeof vp.y !== 'number' ||
+              !Number.isFinite(vp.y) ||
+              typeof vp.scale !== 'number' ||
+              !Number.isFinite(vp.scale) ||
+              vp.scale <= 0
+            ) {
+              throw new HostError('INVALID_FIELD', {
+                field: 'layout.viewport',
+                reason: 'Viewport must have finite x, y, and positive scale.',
+              });
+            }
+            nextLayout = {
+              ...flow.layout,
+              viewport: { x: Math.round(vp.x), y: Math.round(vp.y), scale: vp.scale },
+            };
+          }
+        }
+
+        // Persist pure layout geometry in place without bumping semantic Flow versions.
+        const next: Flow = {
+          ...flow,
+          steps: nextSteps,
+          ...(nextLayout ? { layout: nextLayout } : {}),
+          updatedAt: Date.now(),
+        };
+        return store.put<Flow>('flows', next);
+      }),
     'flows.applyOps': (input) =>
       store.transaction(() => {
         const flow = active(text(input.id ?? input.flowId, 'flowId', 200));

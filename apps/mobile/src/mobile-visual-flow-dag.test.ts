@@ -169,3 +169,54 @@ test('createBotChatController ingests run.dagSteps events onto activeRun.stepRes
   const live = chat.getActiveRun('run-dag-live');
   assert.equal(live?.stepResults?.fetch?.status, 'running');
 });
+
+test('normalizeMobileFlow preserves runtime flags and avatar, and handoffToBot supports group target', async () => {
+  const normalized = normalizeMobileFlow({
+    id: 'flow-meta-1',
+    version: 2,
+    name: 'Morning Brief',
+    goal: 'Summarize updates',
+    outputSpec: 'Markdown brief',
+    completion: 'notify_on_ready',
+    allowWebSearch: true,
+    silentWhenNoUpdate: true,
+    archived: true,
+    avatar: { kind: 'preset', presetId: 'tide-1' },
+  });
+  assert.ok(normalized);
+  assert.equal(normalized!.completion, 'notify_on_ready');
+  assert.equal(normalized!.allowWebSearch, true);
+  assert.equal(normalized!.silentWhenNoUpdate, true);
+  assert.equal(normalized!.archived, true);
+  assert.deepEqual(normalized!.avatar, { kind: 'preset', presetId: 'tide-1' });
+
+  const calls: Array<{ action: string; input: Record<string, unknown> }> = [];
+  const client = {
+    async invoke<T>(action: string, input?: Record<string, unknown>): Promise<T> {
+      calls.push({ action, input: input ?? {} });
+      return {
+        handoffId: 'h-1',
+        runId: 'r-1',
+        botId: 'bot-1',
+        sessionId: 'sess-1',
+        groupChatId: 'grp-1',
+        threadId: 'thr-1',
+      } as T;
+    },
+    async subscribe(topics: string[]) {
+      return { topics };
+    },
+  } as unknown as RemoteRpcClient;
+
+  const ctrl = createFlowController(client, () => 'req-handoff');
+  const res = await ctrl.handoffToBot('r-1', 'grp-1', {
+    targetKind: 'group',
+    groupChatId: 'grp-1',
+    note: 'Please verify section 2',
+  });
+  assert.equal(res.groupChatId, 'grp-1');
+  const req = calls.find((c) => c.action === 'flows.handoffToBot');
+  assert.equal(req?.input.targetKind, 'group');
+  assert.equal(req?.input.groupChatId, 'grp-1');
+  assert.equal(req?.input.note, 'Please verify section 2');
+});
