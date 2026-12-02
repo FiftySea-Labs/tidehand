@@ -288,8 +288,9 @@ export function RunDetailCanvas(props: {
   async function copyContent() {
     const content =
       props.run.text?.trim() ||
-      (props.run.result ? JSON.stringify(props.run.result, null, 2) : '') ||
-      (isFailed() ? diagnosisPrompt() : '');
+      (props.run.result?.structured !== undefined ? JSON.stringify(props.run.result.structured, null, 2) : '') ||
+      (isFailed() ? diagnosisPrompt() : '') ||
+      (props.run.result ? JSON.stringify(props.run.result, null, 2) : '');
     if (!content) return;
     try {
       await navigator.clipboard.writeText(content);
@@ -708,19 +709,21 @@ export function RunDetailCanvas(props: {
                 <span>{t('desktop.operations.openFullRunPage')}</span>
               </a>
             </Show>
-            <div class="run-more-divider" />
-            <button
-              type="button"
-              role="menuitem"
-              class="nav-link"
-              onClick={() => {
-                setMoreOpen(false);
-                setDiagBundleOpen(true);
-              }}
-            >
-              <Icon name="shield" />
-              <span>{t('desktop.operations.exportDiagnostics')}</span>
-            </button>
+            <Show when={!remote.isRemote()}>
+              <div class="run-more-divider" />
+              <button
+                type="button"
+                role="menuitem"
+                class="nav-link"
+                onClick={() => {
+                  setMoreOpen(false);
+                  setDiagBundleOpen(true);
+                }}
+              >
+                <Icon name="shield" />
+                <span>{t('desktop.operations.exportDiagnostics')}</span>
+              </button>
+            </Show>
           </div>
         </Show>
       </div>
@@ -875,6 +878,7 @@ export function RunDetailCanvas(props: {
             failedStep={failedStepAnchor()}
             logCount={logsList().length}
             errorLogCount={errorLogCount()}
+            showModelSettings={!remote.isRemote()}
             onLocateFailedStep={handleLocateFailedStep}
             onViewErrorLogs={handleViewErrorLogs}
             onSwitched={(id) => {
@@ -939,6 +943,7 @@ export function RunDetailCanvas(props: {
             logs={logsList()}
             logFilter={logFilter()}
             onLogFilterChange={setLogFilter}
+            canExportDiagnostics={!remote.isRemote()}
             onExportDiagnostics={() => setDiagBundleOpen(true)}
           />
         </div>

@@ -32,6 +32,7 @@ export function RunFailureDiagnosis(props: {
   failedStep?: FailedStepAnchor;
   logCount: number;
   errorLogCount: number;
+  showModelSettings?: boolean;
   onLocateFailedStep?: (key: string) => void;
   onViewErrorLogs?: () => void;
   onSwitched?: (runId: string) => void;
@@ -100,7 +101,7 @@ export function RunFailureDiagnosis(props: {
             )}
           </Show>
 
-          <Show when={isModelErrorCode(props.run.error)}>
+          <Show when={props.showModelSettings !== false && isModelErrorCode(props.run.error)}>
             <a class="run-diag-pill-link" href={href('settings/models')}>
               <span>{t('desktop.operations.openModelSettings')}</span>
               <Icon name="next" />

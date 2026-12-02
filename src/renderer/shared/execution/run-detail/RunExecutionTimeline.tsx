@@ -350,7 +350,7 @@ export function RunExecutionTimeline(props: {
                           const state = () => {
                             if (outcome()?.status) return outcome()!.status;
                             if (props.run.status === 'succeeded') return 'succeeded';
-                            if (props.active) return 'running';
+                            if (props.active && !props.stepResults && index() === 0) return 'running';
                             return 'pending';
                           };
                           const isStepFailed = () => state() === 'failed';

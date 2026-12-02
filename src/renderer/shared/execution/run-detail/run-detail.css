@@ -206,7 +206,13 @@
   min-width: 0;
 }
 
+.runs-rail-row-meta > span {
+  white-space: nowrap;
+  flex: none;
+}
+
 .runs-rail-row-meta > span:last-child {
+  flex: 1 1 auto;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

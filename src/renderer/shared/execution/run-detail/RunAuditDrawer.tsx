@@ -23,6 +23,7 @@ export function RunAuditDrawer(props: {
   logs: LogRecord[];
   logFilter: 'all' | 'errors';
   onLogFilterChange: (filter: 'all' | 'errors') => void;
+  canExportDiagnostics?: boolean;
   onExportDiagnostics: () => void;
 }) {
   const { t, language } = usePreferences();
@@ -141,7 +142,8 @@ export function RunAuditDrawer(props: {
   const stripSummary = () => {
     const parts = [t('desktop.operations.technicalAudit')];
     if (routingText()) parts.push(t('desktop.operations.routing'));
-    if (usageText() || timingText()) parts.push(t('desktop.operations.usage'));
+    if (usageText()) parts.push(t('desktop.operations.usage'));
+    else if (timingText()) parts.push(t('desktop.operations.latency'));
     if (props.logs.length > 0) parts.push(t('desktop.operations.correlatedRuntimeLogs', { count: props.logs.length }));
     return parts.join(' · ');
   };
@@ -239,9 +241,11 @@ export function RunAuditDrawer(props: {
                     onChange={props.onLogFilterChange}
                   />
                 </div>
-                <Action icon="upload" onClick={props.onExportDiagnostics}>
-                  {t('desktop.operations.exportDiagnosticsBundle')}
-                </Action>
+                <Show when={props.canExportDiagnostics !== false}>
+                  <Action icon="upload" onClick={props.onExportDiagnostics}>
+                    {t('desktop.operations.exportDiagnosticsBundle')}
+                  </Action>
+                </Show>
               </div>
               <Show
                 when={visibleLogs().length > 0}
@@ -270,7 +274,7 @@ export function RunAuditDrawer(props: {
             </div>
           </Show>
 
-          <Show when={props.logs.length === 0}>
+          <Show when={props.logs.length === 0 && props.canExportDiagnostics !== false}>
             <div class="run-audit-export-row">
               <Action icon="upload" onClick={props.onExportDiagnostics}>
                 {t('desktop.operations.exportDiagnosticsBundle')}

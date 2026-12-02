@@ -9,6 +9,7 @@ import {
   type Store,
   type ToolDefinition,
 } from '../../shared/host';
+import { redactOutboundText } from '../diagnostics/redact';
 import {
   getBotGrantMode,
   getFlowGrantMode,
@@ -874,14 +875,17 @@ export function createCalls(store: Store, runs: Runs, bots: Bots, flows: Flows, 
                 ? Math.max(0, childRun.endedAt - (childRun.startedAt ?? childRun.createdAt))
                 : undefined);
             const trimmedText = childRun?.text?.trim();
-            const resultExcerpt = trimmedText ? trimmedText.replace(/\s+/g, ' ').slice(0, 240) : undefined;
+            const resultExcerpt = trimmedText
+              ? redactOutboundText(trimmedText.replace(/\s+/g, ' ').slice(0, 480)).slice(0, 240)
+              : undefined;
+            const redactedError = childRun?.error ? redactOutboundText(childRun.error) : undefined;
             return {
               ...row,
               status: childRun?.status ?? row.status,
               ...(targetName ? { targetName } : {}),
               ...(durationMs !== undefined ? { durationMs } : {}),
               ...(resultExcerpt ? { resultExcerpt } : {}),
-              ...(childRun?.error ? { error: childRun.error } : {}),
+              ...(redactedError ? { error: redactedError } : {}),
               ...(childRun?.needsVerification ? { needsVerification: true } : {}),
             };
           });

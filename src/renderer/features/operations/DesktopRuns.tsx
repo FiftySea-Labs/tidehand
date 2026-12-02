@@ -89,13 +89,20 @@ export function DesktopRuns(props: { runId?: string; bots: Bot[]; flows: Flow[] 
   const formatErrMessage = (error: unknown, detail?: Run['errorDetail']) =>
     formatError(error, detail as HostErrorDetails | undefined).message;
 
-  // Ensure a deep-linked run (e.g. a chat message run) is visible in the rail.
+  // Ensure a deep-linked run (e.g. a chat message run) is visible in the rail once per route target
+  // without overriding subsequent manual filter changes on background list refreshes.
+  let anchoredRunId: string | undefined;
   createEffect(
     () => ({ runId: props.runId, list: history.data() }),
     ({ runId, list }) => {
-      if (!runId || !list) return;
+      if (!runId) {
+        anchoredRunId = undefined;
+        return;
+      }
+      if (!list || anchoredRunId === runId) return;
       const target = list.find((r) => r.id === runId);
       if (!target) return;
+      anchoredRunId = runId;
       if (view() === 'background' && NOISE_TRIGGERS.has(target.request.trigger)) {
         setView('all');
       }

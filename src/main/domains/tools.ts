@@ -756,15 +756,31 @@ export function buildRedactedOutputPreview(
 ): { outputPreview?: string; outputBytes?: number; outputTruncated?: boolean } {
   if (rawResult === undefined || rawResult === null) return {};
   try {
-    const rawSerialized = typeof rawResult === 'string' ? rawResult : JSON.stringify(rawResult, null, 2);
-    if (!rawSerialized) return {};
-    const outputBytes = Buffer.byteLength(rawSerialized, 'utf8');
-    const cleanedText =
-      typeof rawResult === 'string'
-        ? redactOutboundText(rawResult)
-        : redactOutboundText(JSON.stringify(redactValue(rawResult, { maxLength: MAX_STEP_PREVIEW_CHARS }), null, 2));
+    if (typeof rawResult === 'string') {
+      if (!rawResult) return {};
+      const outputBytes = Buffer.byteLength(rawResult, 'utf8');
+      const bounded =
+        rawResult.length > MAX_STEP_PREVIEW_CHARS * 2 ? rawResult.slice(0, MAX_STEP_PREVIEW_CHARS * 2) : rawResult;
+      const cleanedText = redactOutboundText(bounded);
+      const truncated =
+        rawResult.length > MAX_STEP_PREVIEW_CHARS || cleanedText.length > MAX_STEP_PREVIEW_CHARS || spilled;
+      const outputPreview =
+        cleanedText.length > MAX_STEP_PREVIEW_CHARS ? `${cleanedText.slice(0, MAX_STEP_PREVIEW_CHARS)}…` : cleanedText;
+      return {
+        outputPreview,
+        outputBytes,
+        ...(truncated ? { outputTruncated: true } : {}),
+      };
+    }
+
+    const compactRaw = JSON.stringify(rawResult);
+    if (!compactRaw) return {};
+    const outputBytes = Buffer.byteLength(compactRaw, 'utf8');
+    const cleanedText = redactOutboundText(
+      JSON.stringify(redactValue(rawResult, { maxLength: MAX_STEP_PREVIEW_CHARS }), null, 2),
+    );
     const truncated =
-      rawSerialized.length > MAX_STEP_PREVIEW_CHARS || cleanedText.length > MAX_STEP_PREVIEW_CHARS || spilled;
+      compactRaw.length > MAX_STEP_PREVIEW_CHARS || cleanedText.length > MAX_STEP_PREVIEW_CHARS || spilled;
     const outputPreview =
       cleanedText.length > MAX_STEP_PREVIEW_CHARS ? `${cleanedText.slice(0, MAX_STEP_PREVIEW_CHARS)}…` : cleanedText;
     return {

@@ -5,6 +5,8 @@ import test from 'node:test';
 import { translateForDesktop } from '@tidehand/i18n/desktop';
 import { createCalls } from '../src/main/domains/object-calls';
 import { buildRedactedInputPreview, buildRedactedOutputPreview } from '../src/main/domains/tools';
+import { buildPresetPrincipalPolicy, createRemoteAclEnforcer, type RemoteAclStore } from '../src/main/remote/acl';
+import { projectRemoteResult } from '../src/main/remote/projector';
 import type { Item, Run, Runs, Store } from '../src/shared/host';
 import {
   buildFailureDiagnosisPrompt,
@@ -232,4 +234,199 @@ test('desktop run detail unifies DesktopRuns and FlowRunViewport on RunDetailCan
     false,
     'Legacy RunEvidence.tsx should be retired once unified into RunExecutionTimeline and RunAuditDrawer',
   );
+});
+
+test('runs.children redacts inline secrets in resultExcerpt and error', () => {
+  const store = createTestStore();
+  const runs: Runs = {
+    start: () => {
+      throw new Error('not implemented');
+    },
+    get: (runId) => store.get<Run>('runs', runId),
+    events: () => [],
+    wait: async () => {
+      throw new Error('not implemented');
+    },
+    cancel: () => {
+      throw new Error('not implemented');
+    },
+  };
+  store.put('bots', { id: 'bot-sec', name: 'Secret Bot', role: 'Helper', archived: false, version: 1 });
+  store.put('runs', {
+    id: 'run-p-sec',
+    request: { requestId: 'req-ps', trigger: 'flow_manual', executor: { kind: 'flow', id: 'flow-sec' }, target: {} },
+    status: 'failed',
+    lastSeq: 1,
+    createdAt: 1_000,
+    text: '',
+  });
+  store.put('runs', {
+    id: 'run-c-sec',
+    request: {
+      requestId: 'req-cs',
+      trigger: 'object_call',
+      executor: { kind: 'bot', id: 'bot-sec' },
+      target: {},
+      parentRunId: 'run-p-sec',
+    },
+    status: 'failed',
+    lastSeq: 2,
+    createdAt: 1_100,
+    endedAt: 1_900,
+    text: 'Authorization Bearer ghp_1234567890abcdefghij failed',
+    error: 'AUTH_FAILED with sk-proj-secretvalue9876543210',
+  });
+  store.put('object_calls', {
+    id: 'call-sec',
+    rootRunId: 'run-p-sec',
+    parentRunId: 'run-p-sec',
+    childRunId: 'run-c-sec',
+    executor: { kind: 'flow', id: 'flow-sec' },
+    target: { kind: 'bot', id: 'bot-sec' },
+    required: true,
+    status: 'failed',
+    createdAt: 1_100,
+  });
+
+  const calls = createCalls(store, runs);
+  const rows = calls.handlers['runs.children']({ runId: 'run-p-sec' }) as Array<Record<string, unknown>>;
+  equal(rows.length, 1);
+  ok(typeof rows[0]!.resultExcerpt === 'string' && !rows[0]!.resultExcerpt.includes('ghp_1234567890abcdefghij'));
+  ok(typeof rows[0]!.error === 'string' && !rows[0]!.error.includes('sk-proj-secretvalue9876543210'));
+});
+
+test('remote ACL filters unauthorized child runs out of runs.children for non-owner principals', () => {
+  const store = createTestStore();
+  store.put('runs', {
+    id: 'run-child-allowed',
+    request: {
+      requestId: 'req-a',
+      trigger: 'object_call',
+      executor: { kind: 'bot', id: 'bot-public' },
+      target: {},
+      origin: { principalId: 'principal-viewer' },
+    },
+    status: 'succeeded',
+    lastSeq: 1,
+    createdAt: 1_000,
+    text: 'Public helper result',
+  });
+  store.put('runs', {
+    id: 'run-child-private',
+    request: {
+      requestId: 'req-b',
+      trigger: 'object_call',
+      executor: { kind: 'bot', id: 'bot-owner-private' },
+      target: {},
+      origin: { principalId: 'principal-viewer' },
+    },
+    status: 'succeeded',
+    lastSeq: 1,
+    createdAt: 1_000,
+    text: 'Private owner data',
+  });
+  store.put('runs', {
+    id: 'run-child-other-principal',
+    request: {
+      requestId: 'req-c',
+      trigger: 'object_call',
+      executor: { kind: 'bot', id: 'bot-public' },
+      target: {},
+      origin: { principalId: 'owner' },
+    },
+    status: 'succeeded',
+    lastSeq: 1,
+    createdAt: 1_000,
+    text: 'Owner private session result',
+  });
+
+  const stubAclStore = {} as RemoteAclStore;
+  const enforcer = createRemoteAclEnforcer({ store, aclStore: stubAclStore });
+  const viewerPolicy = buildPresetPrincipalPolicy('viewer', 'principal-viewer', 'Viewer', 1_000);
+  viewerPolicy.bots.grants['bot-public'] = 'read_only';
+  const ownerPolicy = buildPresetPrincipalPolicy('owner', 'owner', 'Owner', 1_000);
+
+  const rawRows = [
+    {
+      id: 'call-a',
+      parentRunId: 'run-parent',
+      childRunId: 'run-child-allowed',
+      target: { kind: 'bot', id: 'bot-public' },
+      targetName: 'Public Bot',
+      resultExcerpt: 'Public helper result',
+      status: 'succeeded',
+      required: true,
+    },
+    {
+      id: 'call-b',
+      parentRunId: 'run-parent',
+      childRunId: 'run-child-private',
+      target: { kind: 'bot', id: 'bot-owner-private' },
+      targetName: 'Owner Private Finance Bot',
+      resultExcerpt: 'Private owner data',
+      status: 'succeeded',
+      required: true,
+    },
+    {
+      id: 'call-c',
+      parentRunId: 'run-parent',
+      childRunId: 'run-child-other-principal',
+      target: { kind: 'bot', id: 'bot-public' },
+      targetName: 'Public Bot',
+      resultExcerpt: 'Owner private session result',
+      status: 'succeeded',
+      required: true,
+    },
+  ];
+
+  const viewerRows = enforcer.filterRpcResult(viewerPolicy, 'runs.children', { runId: 'run-parent' }, rawRows) as Array<
+    Record<string, unknown>
+  >;
+  equal(viewerRows.length, 1);
+  equal(viewerRows[0]!.childRunId, 'run-child-allowed');
+
+  const ownerRows = enforcer.filterRpcResult(ownerPolicy, 'runs.children', { runId: 'run-parent' }, rawRows) as Array<
+    Record<string, unknown>
+  >;
+  equal(ownerRows.length, 3);
+});
+
+test('projectRemoteResult bounds RunStep inputPreview and outputPreview in runs.list summaries', () => {
+  const longText = 'A'.repeat(4_000);
+  const activeRun: Run = {
+    id: 'run-active-relay',
+    request: {
+      requestId: 'req-relay',
+      trigger: 'flow_manual',
+      executor: { kind: 'flow', id: 'flow-relay' },
+      target: {},
+    },
+    status: 'running',
+    lastSeq: 3,
+    createdAt: 1_000,
+    startedAt: 1_000,
+    text: 'Streaming…',
+    steps: [
+      {
+        id: 'step-1',
+        kind: 'tool',
+        name: 'workspace_read_file',
+        status: 'confirmed',
+        startedAt: 1_100,
+        endedAt: 1_400,
+        inputPreview: longText,
+        outputPreview: longText,
+        outputBytes: 4_000,
+        outputTruncated: true,
+      },
+    ],
+  };
+
+  const projected = projectRemoteResult('runs.list', [activeRun]) as Array<{
+    steps?: Array<{ inputPreview?: string; outputPreview?: string }>;
+  }>;
+  equal(projected.length, 1);
+  const step = projected[0]!.steps?.[0];
+  ok(step?.inputPreview && step.inputPreview.length <= 1_025 && step.inputPreview.endsWith('…'));
+  ok(step?.outputPreview && step.outputPreview.length <= 1_025 && step.outputPreview.endsWith('…'));
 });

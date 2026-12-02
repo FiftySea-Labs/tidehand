@@ -209,7 +209,13 @@ function projectRunStepCompact(step: unknown): unknown {
   for (const [key, value] of Object.entries(raw)) {
     if (STRIPPED_KEYS.has(key)) continue;
     if (
-      (key === 'input' || key === 'output' || key === 'result' || key === 'args' || key === 'detail') &&
+      (key === 'input' ||
+        key === 'output' ||
+        key === 'result' ||
+        key === 'args' ||
+        key === 'detail' ||
+        key === 'inputPreview' ||
+        key === 'outputPreview') &&
       value !== undefined
     ) {
       if (typeof value === 'string') {
