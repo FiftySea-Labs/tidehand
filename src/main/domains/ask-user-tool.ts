@@ -50,8 +50,7 @@ export const askUserSchema = z.strictObject({
 export const ASK_USER_SPEC: BuiltinToolSpec = defineBuiltinTool({
   name: 'ask_user',
   domain: 'presentation',
-  description:
-    'Pause 1:1 turn to ask 1-3 structured questions (single_select/multi_select/text). Never ask for secrets.',
+  description: 'Ask 1-3 structured clarifying questions (never secrets).',
   guidance:
     'Use ask_user when missing 1-3 key choices blocks creating a BOT/Flow or completing a multi-step task. Never ask for passwords, API keys, or tokens with ask_user — use request_secret_handoff instead.',
   searchAlias: 'ask_user clarify question prompt choice options 追问 澄清 确认选项 询问用户',

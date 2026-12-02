@@ -203,6 +203,9 @@ export const enDesktopSettingsCapabilities = defineMessages('desktop.settingsCap
   'desktop.settingsCapabilities.whenOffLocalDevelopmentUrls':
     'When off, local development URLs require single-call approval.',
   'desktop.settingsCapabilities.workXResearchPersonal': 'Work / X Research / Personal',
+  'desktop.settingsCapabilities.activeByDefaultForAll': 'Active by default for all BOTs',
+  'desktop.settingsCapabilities.optedOutCount': 'Turned off on {count} objects',
+  'desktop.settingsCapabilities.reEnableForObject': 'Re-enable',
   'desktop.settingsCapabilities.working': 'Working…',
   'desktop.settingsCapabilities.workingDirectory': 'Working directory',
 });

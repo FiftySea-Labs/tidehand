@@ -155,10 +155,12 @@ function projectSkill(raw: unknown): unknown {
     id: item.id,
     version: item.version,
     name: typeof item.name === 'string' ? sanitizeFreeText(item.name) : item.name,
+    ...(typeof item.description === 'string' ? { description: sanitizeFreeText(item.description.slice(0, 200)) } : {}),
     enabled: item.enabled === true,
     status: typeof item.status === 'string' ? sanitizeFreeText(item.status) : item.status,
     ...(safeSourceUrl ? { sourceUrl: safeSourceUrl } : {}),
     bindings: Array.isArray(item.bindings) ? item.bindings : [],
+    optOuts: Array.isArray(item.optOuts) ? item.optOuts : [],
     updatedAt: item.updatedAt,
   };
 }

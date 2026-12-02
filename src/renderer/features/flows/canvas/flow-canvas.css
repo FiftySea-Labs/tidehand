@@ -699,29 +699,38 @@
 /* Right-Rail Node Inspector */
 .flow-node-inspector {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 14px;
   padding-top: 8px;
+  min-width: 0;
 }
 
 .flow-node-inspector-actions {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: 8px;
+  min-width: 0;
 }
 
 .flow-node-inspector-actions .action {
   justify-content: center;
   white-space: nowrap;
-  font-size: 12.5px;
+  min-width: 0;
+  min-height: 32px;
+  border-radius: var(--radius-pill);
+  font-size: 12px;
+  font-weight: 500;
   padding: 0 10px;
   gap: 6px;
 }
 
 .flow-node-connections {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
   padding-top: 10px;
   border-top: 1px solid var(--line);
+  min-width: 0;
 }
 
 .flow-node-advanced-toggle {
@@ -745,7 +754,9 @@
 
 .flow-node-advanced-body {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 12px;
+  min-width: 0;
 }
 
 .flow-node-inspector-code {

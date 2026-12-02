@@ -5,8 +5,8 @@ import { usePreferences } from '../../i18n/preferences';
 import { LocalPathField } from '../../ui/LocalPathField';
 import { Action, ChoiceGroup, Empty, Field, Modal } from '../../ui/components';
 import { Icon } from '../../ui/icons';
-import { CheckField, CommandButton, ErrorNotice, LiveForm, Loading } from '../../ui/live';
-import { CapabilityTarget, createExecutorDirectory, parseRef } from './CapabilityTarget';
+import { CommandButton, ErrorNotice, LiveForm, Loading } from '../../ui/live';
+import { createExecutorDirectory } from './CapabilityTarget';
 import type { DiscoveredSkill, Skill } from './capability-types';
 
 type SkillRegistrySource = 'skills.sh' | 'clawhub' | 'curated';
@@ -44,7 +44,6 @@ export function SkillSettings() {
   const [discovering, setDiscovering] = createSignal(false);
   const [installingGh, setInstallingGh] = createSignal(false);
   const [registryOpen, setRegistryOpen] = createSignal(false);
-  const [binding, setBinding] = createSignal<Skill>();
   return (
     <>
       <header class="settings-section-head">
@@ -82,10 +81,20 @@ export function SkillSettings() {
                   <strong>{skill.name}</strong>
                   <span class="muted">{t(skill.enabled ? 'desktop.base.enabled' : 'desktop.base.paused')}</span>
                 </div>
+                <Show when={skill.description}>
+                  <p class="muted">{skill.description}</p>
+                </Show>
                 <p class="muted">{skill.path}</p>
-                <p class="muted">{skill.status}</p>
+                <p class="muted">
+                  {skill.status}
+                  <Show when={skill.enabled}>
+                    {' · '}
+                    {(skill.optOuts?.length ?? 0) > 0
+                      ? t('desktop.settingsCapabilities.optedOutCount', { count: skill.optOuts?.length ?? 0 })
+                      : t('desktop.settingsCapabilities.activeByDefaultForAll')}
+                  </Show>
+                </p>
                 <div class="live-actions row-secondary">
-                  <Action onClick={() => setBinding(skill)}>{t('desktop.settingsCapabilities.bindToAnObject')}</Action>
                   <RemoteLockBox inline>
                     <CommandButton
                       action="skills.refresh"
@@ -107,16 +116,16 @@ export function SkillSettings() {
                     />
                   </RemoteLockBox>
                 </div>
-                <Show when={skill.bindings.length}>
+                <Show when={(skill.optOuts?.length ?? 0) > 0}>
                   <ul class="live-rows">
-                    <For each={skill.bindings}>
+                    <For each={skill.optOuts ?? []}>
                       {(target) => (
                         <li class="live-row">
                           <div class="live-step-head">
                             <span>{executors.label(target)}</span>
                             <CommandButton
-                              action="skills.unbind"
-                              label={t('desktop.settingsCapabilities.unbind')}
+                              action="skills.bind"
+                              label={t('desktop.settingsCapabilities.reEnableForObject')}
                               input={() => ({ skillId: skill.id, executor: target })}
                             />
                           </div>
@@ -157,9 +166,6 @@ export function SkillSettings() {
           }}
           onClose={() => setRegistryOpen(false)}
         />
-      </Show>
-      <Show when={binding()} keyed>
-        {(skill) => <BindSkill skill={skill} executors={executors} onClose={() => setBinding(undefined)} />}
       </Show>
     </>
   );
@@ -477,38 +483,6 @@ function AddSkill(props: { onClose: () => void }) {
           choices={['directory', 'file']}
         />
         <Field label={t('desktop.base.name')} value={name()} onInput={setName} />
-      </LiveForm>
-    </Modal>
-  );
-}
-
-function BindSkill(props: {
-  skill: Skill;
-  executors: ReturnType<typeof createExecutorDirectory>;
-  onClose: () => void;
-}) {
-  const { t } = usePreferences();
-  const [target, setTarget] = createSignal('');
-  const [required, setRequired] = createSignal(false);
-  return (
-    <Modal title={t('desktop.settingsCapabilities.bindSkill')} onClose={props.onClose}>
-      <LiveForm
-        disabled={!parseRef(target())}
-        onSubmit={() =>
-          invoke('skills.bind', {
-            skillId: props.skill.id,
-            executor: parseRef(target()),
-            required: required(),
-          })
-        }
-        onSuccess={props.onClose}
-      >
-        <CapabilityTarget chosen={target()} onChange={setTarget} directory={props.executors} />
-        <CheckField
-          label={t('desktop.settingsCapabilities.requireSkillForThisObject')}
-          checked={required()}
-          onChange={setRequired}
-        />
       </LiveForm>
     </Modal>
   );

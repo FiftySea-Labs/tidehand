@@ -13,10 +13,12 @@ export interface Skill {
   id: string;
   version: number;
   name: string;
+  description?: string;
   path: string;
   enabled: boolean;
   status: string;
   bindings: ObjectRef[];
+  optOuts?: ObjectRef[];
 }
 
 export interface DiscoveredSkill {

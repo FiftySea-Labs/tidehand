@@ -189,7 +189,7 @@ export function createDomains(
   );
   const followUps = createFollowUps(store, runs, bots);
   const reviews = createReviews(store, runs, bots, memory);
-  const skills = createSkills(store, flows, { dataRoot: root });
+  const skills = createSkills(store, flows, { dataRoot: root, aclStore });
   const mcp = createMcp(store, secrets, track);
   const browser = createControlledBrowser(store, options?.browserProfileRoot ?? defaultBrowserProfileRoot(), track, {
     onChange: options?.onBrowserChanged,

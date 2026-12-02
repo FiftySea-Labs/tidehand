@@ -136,7 +136,9 @@
 }
 .inspector-inner {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: auto minmax(0, 1fr);
+  width: var(--inspector-width);
   height: 100%;
   min-width: var(--inspector-width);
   min-height: 0;
@@ -268,6 +270,8 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
+  max-width: 100%;
+  min-width: 0;
   padding: 4px 8px 4px 4px;
   margin-left: -4px;
   border-radius: 8px;
@@ -279,9 +283,23 @@
     background-color var(--motion-fast) var(--ease-out),
     color var(--motion-fast) var(--ease-out);
 }
+.inspector-header-back > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .inspector-header-back:hover {
   background: var(--hover);
   color: var(--text);
+}
+.inspector-header-back.is-subpage-title {
+  color: var(--text);
+  font-size: 13.5px;
+  font-weight: 600;
+}
+.inspector-header-back.is-subpage-title .icon {
+  color: var(--muted);
 }
 .inspector-header-back .icon {
   width: 16px;
@@ -803,13 +821,329 @@ button.inspector-group-row:hover,
   }
 }
 
+/* Calm 3-group Overview spacing, summary rows, hover-reveal actions & in-inspector drill-down subpages */
+.inspector-calm-section {
+  margin-top: 24px;
+  gap: 6px;
+}
+.inspector-tabs + .inspector-calm-section,
+.inspector-scroll > .inspector-calm-section:first-child {
+  margin-top: 18px;
+}
+.inspector-calm-section > h3,
+.inspector-calm-section .detail-section-head h3,
+.inspector-calm-section .inspector-section-head h3 {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--text-disabled);
+}
+.inspector-calm-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.inspector-calm-list .inspector-group-row {
+  min-height: 40px;
+  padding: 7px 10px;
+  margin-inline: -10px;
+  width: calc(100% + 20px);
+  border-radius: 10px;
+}
+.inspector-summary-link-row {
+  gap: 4px;
+}
+.inspector-summary-link-main {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex: 1 1 auto;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  text-align: left;
+  cursor: pointer;
+}
+.inspector-summary-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: calc(100% + 20px);
+  margin-inline: -10px;
+  padding: 9px 10px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  min-width: 0;
+  transition: background-color var(--motion-instant) var(--ease-out);
+}
+.inspector-summary-row:hover {
+  background: var(--hover);
+}
+.inspector-summary-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+}
+.inspector-summary-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  padding: 3px 8px;
+  border-radius: 7px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+  transition: background-color var(--motion-instant) var(--ease-out);
+}
+.inspector-summary-row:hover .inspector-summary-badge {
+  background: var(--quiet);
+}
+.inspector-summary-badge .icon {
+  width: 14px;
+  height: 14px;
+  color: var(--muted);
+  flex: none;
+}
+.inspector-status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--status-success);
+}
+.inspector-summary-badge.is-partial .inspector-status-dot {
+  background: var(--action);
+}
+.inspector-summary-sub {
+  padding-left: 24px;
+  font-size: 11.5px;
+  line-height: 1.35;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Hover-reveal secondary row actions (take zero layout width at rest; revealed on hover or keyboard focus) */
+.inspector-hover-actions {
+  display: none;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+.inspector-hover-row:hover .inspector-hover-actions,
+.inspector-hover-row:focus-within .inspector-hover-actions {
+  display: inline-flex;
+}
+
+/* In-inspector drill-down subpage */
+.inspector-subpage {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-top: 8px;
+  min-width: 0;
+  animation: inspectorSubpageIn var(--motion-base) var(--ease-out);
+}
+@keyframes inspectorSubpageIn {
+  from {
+    opacity: 0;
+    transform: translateX(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+.inspector-subpage-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  margin-top: 4px;
+  border-radius: 10px;
+  background: var(--quiet);
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--muted);
+}
+.inspector-subpage-reset {
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+  padding: 3px 7px;
+  border-radius: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+  flex: none;
+  transition: background-color var(--motion-instant) var(--ease-out);
+}
+.inspector-subpage-reset:hover {
+  background: var(--hover);
+}
+.inspector-subpage-reset:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.inspector-subpage-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 32px;
+  margin-top: 8px;
+  padding: 0 11px;
+  border-radius: var(--radius-pill);
+  background: var(--quiet);
+  color: var(--muted);
+}
+.inspector-subpage-search .icon {
+  width: 14px;
+  height: 14px;
+  flex: none;
+}
+.inspector-subpage-search input {
+  border: 0;
+  background: transparent;
+  outline: none;
+  color: var(--text);
+  font-size: 12.5px;
+  width: 100%;
+  min-width: 0;
+}
+.inspector-subpage-search input::placeholder {
+  color: var(--text-disabled);
+}
+.inspector-subpage-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 18px;
+  min-width: 0;
+}
+.inspector-subpage-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 20px;
+  margin-bottom: 2px;
+}
+.inspector-subpage-group-head h4 {
+  margin: 0;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--text-disabled);
+}
+.inspector-subpage-group-head > span {
+  font-size: 11px;
+  color: var(--text-disabled);
+  font-variant-numeric: tabular-nums;
+}
+.inspector-subpage-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 44px;
+  padding: 7px 10px;
+  margin-inline: -10px;
+  width: calc(100% + 20px);
+  border-radius: 10px;
+  min-width: 0;
+  transition:
+    background-color var(--motion-instant) var(--ease-out),
+    opacity var(--motion-fast) var(--ease-out);
+}
+.inspector-subpage-row:hover {
+  background: var(--hover);
+}
+.inspector-subpage-row.is-off {
+  opacity: 0.58;
+}
+.inspector-subpage-row-info {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.inspector-subpage-row-info > .icon {
+  width: 16px;
+  height: 16px;
+  flex: 0 0 16px;
+  color: var(--muted);
+}
+.inspector-subpage-row-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+.inspector-subpage-row-copy strong {
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.3;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.inspector-subpage-row-copy small {
+  font-size: 11.5px;
+  line-height: 1.3;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.inspector-subpage-row .switch-control,
+.inspector-subpage-row .switch {
+  flex: none;
+}
+.inspector-fold-btn {
+  align-self: flex-start;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+  padding: 5px 8px;
+  margin-inline: -8px;
+  border-radius: 7px;
+  cursor: pointer;
+  transition:
+    background-color var(--motion-instant) var(--ease-out),
+    color var(--motion-instant) var(--ease-out);
+}
+.inspector-fold-btn:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .entity-workspace,
   .workspace-inspector,
   .inspector-overlay,
   .inspector-tab::after,
   .inspector-scrim,
-  .inspector-policy-menu {
+  .inspector-policy-menu,
+  .inspector-subpage,
+  .inspector-hover-actions {
     transition: none;
     animation: none;
   }
@@ -819,7 +1153,9 @@ button.inspector-group-row:hover,
 :root[data-motion="reduce"] .inspector-overlay,
 :root[data-motion="reduce"] .inspector-tab::after,
 :root[data-motion="reduce"] .inspector-scrim,
-:root[data-motion="reduce"] .inspector-policy-menu {
+:root[data-motion="reduce"] .inspector-policy-menu,
+:root[data-motion="reduce"] .inspector-subpage,
+:root[data-motion="reduce"] .inspector-hover-actions {
   transition: none;
   animation: none;
 }
