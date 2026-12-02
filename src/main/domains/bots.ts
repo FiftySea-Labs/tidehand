@@ -90,6 +90,24 @@ export type Bot = Item & {
   historyEpoch: number;
 };
 
+export type SessionSyncWatermark = {
+  memoryEpoch?: number;
+  rosterFingerprint?: string;
+  profileVersion?: number;
+  lastDelegationSeq?: number;
+};
+
+export type ScheduleDigestRecord = Item & {
+  id: string;
+  botId: string;
+  scheduleId?: string;
+  title: string;
+  summary: string;
+  runId: string;
+  createdAt: number;
+  consumedAt?: number;
+};
+
 export type Session = Item & {
   version: number;
   botId: string;
@@ -100,6 +118,8 @@ export type Session = Item & {
   visibility?: 'private' | 'shared';
   forkedFromSessionId?: string;
   forkedFromMessageId?: string;
+  planMode?: boolean;
+  syncWatermark?: SessionSyncWatermark;
   archived: boolean;
   createdAt: number;
   updatedAt: number;
@@ -134,7 +154,7 @@ export type Message = Item & {
   replyToMessageId?: string;
   replyPreview?: string;
   uiBlocks?: UiBlock[];
-  kind?: 'compaction' | 'delegation_result';
+  kind?: 'compaction' | 'delegation_result' | 'handoff';
   compaction?: { beforeTokens: number; afterTokens: number; coveredUntilSeq: number; auto?: boolean };
   delegation?: DelegationResultMeta;
 };
@@ -279,10 +299,68 @@ export function createBots(
     aclStore?: RemoteAclStore;
     onScheduleChanged?: (scheduleId: string) => void;
     getCompactionSummarizer?: () => CompactionSummarizer | undefined;
+    getUserProfile?: () => { version: number; text: string };
+    onTurnSettled?: (botId: string, sessionId: string) => void;
+    onPreCompaction?: (botId: string) => void;
+    onSessionBoundary?: (botId: string) => void;
   },
 ) {
   const autoCompactFailures = new Map<string, number>();
   const inFlightCompactions = new Map<string, Promise<void>>();
+  const SCHEDULE_DIGESTS_TABLE = 'schedule_digests';
+  const SCHEDULE_DIGEST_MAX_ENTRY_CHARS = 1_500;
+  const SCHEDULE_DIGEST_MAX_UNREAD_BYTES = 6_144;
+
+  function appendScheduleDigest(params: {
+    botId: string;
+    scheduleId?: string;
+    title: string;
+    summary: string;
+    runId: string;
+  }): void {
+    const cleanSummary = redactSecretTokens(params.summary.trim()).slice(0, SCHEDULE_DIGEST_MAX_ENTRY_CHARS);
+    if (!cleanSummary) return;
+    const digestId = `sdig:${params.runId}`;
+    if (store.get<ScheduleDigestRecord>(SCHEDULE_DIGESTS_TABLE, digestId)) return;
+    store.put<ScheduleDigestRecord>(SCHEDULE_DIGESTS_TABLE, {
+      id: digestId,
+      botId: params.botId,
+      ...(params.scheduleId ? { scheduleId: params.scheduleId } : {}),
+      title: params.title.slice(0, 120),
+      summary: cleanSummary,
+      runId: params.runId,
+      createdAt: Date.now(),
+    });
+    // Enforce a rolling 6 KB cap per BOT on unread standalone schedule digests.
+    const unread = store
+      .list<ScheduleDigestRecord>(SCHEDULE_DIGESTS_TABLE)
+      .filter((row) => row.botId === params.botId && !row.consumedAt)
+      .sort((a, b) => a.createdAt - b.createdAt);
+    let totalBytes = unread.reduce((sum, row) => sum + Buffer.byteLength(row.summary, 'utf8'), 0);
+    for (const oldest of unread) {
+      if (totalBytes <= SCHEDULE_DIGEST_MAX_UNREAD_BYTES) break;
+      store.remove(SCHEDULE_DIGESTS_TABLE, oldest.id);
+      totalBytes -= Buffer.byteLength(oldest.summary, 'utf8');
+    }
+  }
+
+  function listUnreadScheduleDigests(botId: string): ScheduleDigestRecord[] {
+    return store
+      .list<ScheduleDigestRecord>(SCHEDULE_DIGESTS_TABLE)
+      .filter((row) => row.botId === botId && !row.consumedAt)
+      .sort((a, b) => a.createdAt - b.createdAt)
+      .slice(-8);
+  }
+
+  function markScheduleDigestsConsumed(ids: readonly string[]): void {
+    const now = Date.now();
+    for (const digestId of ids) {
+      const row = store.get<ScheduleDigestRecord>(SCHEDULE_DIGESTS_TABLE, digestId);
+      if (row && !row.consumedAt) {
+        store.put<ScheduleDigestRecord>(SCHEDULE_DIGESTS_TABLE, { ...row, consumedAt: now });
+      }
+    }
+  }
   const get = (botId: string) => read<Bot>(store, 'bots', botId, 'BOT_NOT_FOUND');
 
   // DEC-01 Option A: smoothly migrate legacy non-archived BOTs that use an isolated default
@@ -1128,6 +1206,22 @@ export function createBots(
         store.remove('bot_sessions', row.id);
         return { sessionId: row.id };
       }),
+    'conversations.setPlanMode': (input) =>
+      store.transaction(() => {
+        const botId = text(input.botId, 'botId', 200);
+        const sessionId = text(input.sessionId, 'sessionId', 200);
+        if (typeof input.enabled !== 'boolean') {
+          throw new HostError('INVALID_FIELD', { field: 'enabled', reason: 'Expected boolean.' });
+        }
+        active(botId);
+        const session = getSession(botId, sessionId, true);
+        return store.put<Session>('bot_sessions', {
+          ...session,
+          planMode: input.enabled,
+          version: session.version + 1,
+          updatedAt: Date.now(),
+        });
+      }),
     'conversations.deleteMessage': (input) =>
       store.transaction(() => {
         const botId = text(input.botId, 'botId', 200);
@@ -1668,6 +1762,11 @@ export function createBots(
     const callerPolicy = extras?.aclStore?.resolvePolicy(resolveRunPrincipalId(run));
     const memoryAllowed = !callerPolicy || canAccessBotMemory(callerPolicy, bot.id);
     const nonOwnerRun = Boolean(callerPolicy && !isOwnerPolicy(callerPolicy));
+    const isGroupChannel = run.request.origin?.kind === 'channel' && run.request.origin?.chatType === 'group';
+    const isNativeGroupChat = run.request.origin?.isGroupChat === true || Boolean(run.request.target.groupChatId);
+    const isOwnerInteractive1on1 = !nonOwnerRun && !isGroupChannel && !isNativeGroupChat;
+    const profileAllowed = isOwnerInteractive1on1 && run.request.trigger !== 'follow_up';
+    const userProfile = profileAllowed ? extras?.getUserProfile?.() : undefined;
     const essentialPool = memoryAllowed
       ? (remembered.essentialItems ?? remembered.items.filter((item) => item.tier !== 'searchable'))
       : [];
@@ -1676,6 +1775,11 @@ export function createBots(
     const handoffSystem = system.join('\n');
     if (run.request.trigger !== 'follow_up') {
       system.push(...formatRuntimeEnvironmentContext(run, attemptTime));
+    }
+    if (session.planMode === true) {
+      system.push(
+        '[Plan Mode Active: Read-only planning and analysis only. Do not modify workspace files, run mutating commands, change settings, or save memories until the user exits Plan Mode.]',
+      );
     }
     if (bot.workspacePath) {
       const policy = nonOwnerRun ? 'ask' : (bot.permissionPolicy ?? 'ask');
@@ -1718,6 +1822,9 @@ export function createBots(
     if (workspaceDoc) {
       system.push(`Workspace instructions (${workspaceDoc.fileName}):\n${workspaceDoc.content}`);
     }
+    if (userProfile?.text) {
+      system.push(`Global user profile:\n${userProfile.text}`);
+    }
     if (selectedMemories.length) {
       system.push('User-confirmed preferences:', ...selectedMemories.map((item) => item.text));
     }
@@ -1745,6 +1852,13 @@ export function createBots(
     const activeSelection = run.request.modelOverride ?? bot.selection;
     const windowTokens = resolveContextWindow(store, activeSelection);
     const compaction = historyScope === 'none' ? undefined : latestCompaction(store, bot.id, session.id);
+    const handoffNotes = messages.filter((message) => message.kind === 'handoff' && message.text.trim()).slice(-2);
+    if (handoffNotes.length > 0) {
+      system.push(
+        'Handoff context from previous conversation:',
+        ...handoffNotes.map((message) => message.text.slice(0, 2000)),
+      );
+    }
     const recentDelegations =
       historyScope === 'none'
         ? []
@@ -1766,6 +1880,55 @@ export function createBots(
           return `- ${d.targetBotName} (${d.status}): ${outcome.slice(0, 800)}`;
         }),
       );
+    }
+
+    const sessionMode = isSchedule || run.request.trigger === 'follow_up' ? 'new_ephemeral' : 'resume_owned';
+    const watermark = session.syncWatermark;
+    const turnDeltaLines: string[] = [];
+    if (sessionMode === 'resume_owned' && watermark) {
+      if (memoryAllowed && remembered.epoch !== watermark.memoryEpoch) {
+        if (selectedMemories.length > 0) {
+          turnDeltaLines.push(
+            'Updated confirmed memories:',
+            ...selectedMemories.slice(0, 12).map((item) => `- ${item.text.slice(0, 180)}`),
+          );
+        } else {
+          turnDeltaLines.push(
+            'Updated confirmed memories: none currently active (disregard previously injected memories).',
+          );
+        }
+      }
+      if (profileAllowed && userProfile && userProfile.version !== watermark.profileVersion && userProfile.text) {
+        turnDeltaLines.push(`Updated global user profile:\n${userProfile.text.slice(0, 1000)}`);
+      }
+      if (workspaceRoster.fingerprint !== watermark.rosterFingerprint && workspaceRoster.text) {
+        turnDeltaLines.push(workspaceRoster.text.slice(0, 1000));
+      }
+      const newDelegations = recentDelegations.filter((m) => m.seq > (watermark.lastDelegationSeq ?? 0));
+      if (newDelegations.length > 0) {
+        turnDeltaLines.push(
+          'New background task results:',
+          ...newDelegations.map((message) => {
+            const d = message.delegation!;
+            const outcome = d.resultExcerpt || d.error || d.requestSummary;
+            return `- ${d.targetBotName} (${d.status}): ${outcome.slice(0, 600)}`;
+          }),
+        );
+      }
+    }
+    const unreadDigests =
+      isOwnerInteractive1on1 && session.purpose === 'chat' && run.request.trigger === 'bot_message'
+        ? listUnreadScheduleDigests(bot.id)
+        : [];
+    if (unreadDigests.length > 0) {
+      turnDeltaLines.push(
+        'Recent standalone schedule updates since your last turn:',
+        ...unreadDigests.map((row) => `- [${row.title}] ${row.summary.slice(0, 600)}`),
+      );
+    }
+    if (turnDeltaLines.length > 0) {
+      const deltaBlock = `<turn-context>\n${turnDeltaLines.join('\n').slice(0, 4000)}\n</turn-context>`;
+      current = `${deltaBlock}\n\n${current}`;
     }
 
     const attachmentIds = run.request.inputRefs ?? ownMessage?.attachments?.map((a) => a.id) ?? [];
@@ -1796,6 +1959,13 @@ export function createBots(
       }
     }
 
+    const syncSnapshot: SessionSyncWatermark = {
+      memoryEpoch: remembered.epoch,
+      rosterFingerprint: workspaceRoster.fingerprint,
+      profileVersion: userProfile?.version ?? 0,
+      lastDelegationSeq: recentDelegations.at(-1)?.seq ?? watermark?.lastDelegationSeq ?? 0,
+    };
+
     return {
       messages: [
         { role: 'system', content: system.join('\n') },
@@ -1803,15 +1973,14 @@ export function createBots(
         { role: 'user', content: current, ...(currentParts ? { parts: currentParts } : {}) },
       ],
       selection: activeSelection,
-      sessionMode: isSchedule || run.request.trigger === 'follow_up' ? 'new_ephemeral' : 'resume_owned',
+      sessionMode,
       sessionRef: session.id,
       contextFingerprint: digest({
         botId: bot.id,
         version: bot.version,
         history: bot.historyEpoch,
-        memory: remembered.epoch,
         compaction: compaction?.id,
-        roster: workspaceRoster.fingerprint,
+        planMode: session.planMode === true,
       }),
       metadata: {
         botId: bot.id,
@@ -1823,6 +1992,9 @@ export function createBots(
         historyIds: selectedHistory.history.map((message) => message.id),
         memoryIds: selectedMemories.map((item) => item.id),
         memoryEpoch: remembered.epoch,
+        syncSnapshot,
+        ...(unreadDigests.length > 0 ? { consumedDigestIds: unreadDigests.map((row) => row.id) } : {}),
+        ...(session.planMode === true ? { planMode: true } : {}),
         // Web search is a foundational default-on capability for normal BOT runs
         // and disabled only for non-interactive follow-up evaluations.
         ...(run.request.trigger !== 'follow_up' ? { allowWebSearch: true } : {}),
@@ -1839,11 +2011,7 @@ export function createBots(
     const bot = active(run.request.executor.id);
     const sessionId = text(run.request.target.sessionId, 'sessionId', 200);
     getSession(bot.id, sessionId, true);
-    if (
-      prepared.metadata?.botVersion !== bot.version ||
-      prepared.metadata?.historyEpoch !== bot.historyEpoch ||
-      prepared.metadata?.memoryEpoch !== memory(bot.id).epoch
-    )
+    if (prepared.metadata?.botVersion !== bot.version || prepared.metadata?.historyEpoch !== bot.historyEpoch)
       throw new HostError('BOT_CONTEXT_CHANGED');
   }
 
@@ -1858,6 +2026,7 @@ export function createBots(
     const bot = store.get<Bot>('bots', botId);
     const session = store.get<Session>('bot_sessions', sessionId);
     if (!bot || bot.archived || !session || session.botId !== botId || session.archived) return;
+    extras?.onPreCompaction?.(bot.id);
     const compaction = persistCompaction(store, {
       botId: bot.id,
       sessionId: session.id,
@@ -2079,8 +2248,23 @@ export function createBots(
       ...(stagedAttachments.length ? { attachments: stagedAttachments } : {}),
     });
     if (completed) {
+      const freshSession = store.get<Session>('bot_sessions', session.id) ?? session;
+      const syncSnap = prepared?.metadata?.syncSnapshot as SessionSyncWatermark | undefined;
+      if (syncSnap && typeof syncSnap === 'object') {
+        store.put<Session>('bot_sessions', {
+          ...freshSession,
+          syncWatermark: syncSnap,
+        });
+      }
+      const consumedDigestIds = prepared?.metadata?.consumedDigestIds;
+      if (Array.isArray(consumedDigestIds) && consumedDigestIds.length > 0) {
+        markScheduleDigestsConsumed(consumedDigestIds.filter((v): v is string => typeof v === 'string'));
+      }
       const bot = store.get<Bot>('bots', session.botId);
-      if (bot && !bot.archived) maybeAutoCompact(bot, session, run);
+      if (bot && !bot.archived) {
+        maybeAutoCompact(bot, freshSession, run);
+        extras?.onTurnSettled?.(bot.id, freshSession.id);
+      }
     }
     const scheduleId = run.request.origin?.scheduleId;
     const openItem = run.result?.openItem;
@@ -2093,6 +2277,15 @@ export function createBots(
       if (typeof openItem === 'string' && openItem.trim()) {
         store.put('schedule_open_items', { id: key, text: openItem.slice(0, 4000), runId: run.id });
       } else if (openItem === null) store.remove('schedule_open_items', key);
+      if (run.request.trigger === 'schedule' && session.purpose === 'schedule' && run.text?.trim()) {
+        appendScheduleDigest({
+          botId: session.botId,
+          scheduleId,
+          title: session.title || 'Scheduled run',
+          summary: run.text,
+          runId: run.id,
+        });
+      }
     }
   }
 
@@ -2289,6 +2482,16 @@ export function createBots(
     });
   }
 
+  function appendHandoffMessage(botId: string, sessionId: string, summary: string) {
+    return store.transaction(() => {
+      active(botId);
+      const session = getSession(botId, sessionId, true);
+      const clean = redactSecretTokens(summary.trim()).slice(0, 2000);
+      if (!clean) return undefined;
+      return writeMessage(session, 'system', clean, { kind: 'handoff' });
+    });
+  }
+
   return {
     handlers,
     get,
@@ -2305,6 +2508,8 @@ export function createBots(
     readSessionHistory,
     appendSteeredMessage,
     appendDelegationResult,
+    appendHandoffMessage,
+    listUnreadScheduleDigests,
   };
 }
 

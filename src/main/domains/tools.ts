@@ -54,7 +54,14 @@ import {
   GET_BOT_TASK_SPEC,
   MANAGE_GROUP_CHAT_SPEC,
   START_BOT_TASK_SPEC,
+  START_SIDE_TASK_SPEC,
 } from './bot-collab-tools';
+import {
+  executeSessionLifecycleTool,
+  SESSION_LIFECYCLE_TOOL_NAMES,
+  SESSION_LIFECYCLE_TOOL_SPECS,
+  SESSION_MANAGE_SPEC,
+} from './session-tools';
 import {
   CHANNEL_LIST_TARGETS_SPEC,
   CHANNEL_OUTBOUND_TOOL_NAMES,
@@ -753,6 +760,7 @@ export function createTools(
     getChannelBridge?: () => ChannelBridge | undefined;
     getEngineeringCapabilities?: () => EngineeringCapabilities | undefined;
     engineeringCommandRunner?: EngineeringCommandRunner;
+    onSessionBoundary?: (botId: string) => void;
   },
 ) {
   const active = new Map<string, Promise<Outcome>>();
@@ -1153,8 +1161,12 @@ export function createTools(
             registerSpec(GET_BOT_SPEC);
             registerSpec(DELEGATE_TO_BOT_SPEC);
             registerSpec(START_BOT_TASK_SPEC);
+            registerSpec(START_SIDE_TASK_SPEC);
             registerSpec(GET_BOT_TASK_SPEC);
             registerSpec(CANCEL_BOT_TASK_SPEC);
+            if (!nonOwner && !isGroupChannel && !isNativeGroupChat) {
+              for (const spec of SESSION_LIFECYCLE_TOOL_SPECS) registerSpec(spec);
+            }
             if (!nonOwner) {
               registerSpec(CREATE_BOT_SPEC);
               registerSpec(UPDATE_BOT_SPEC);
@@ -1691,6 +1703,28 @@ export function createTools(
       return perform(execution, key, parsed.name, targetArgs, intent);
     }
 
+    // Session-level Plan Mode hard read-only guard: blocks all mutating tools until exited.
+    if (execution.prepared.metadata?.planMode === true) {
+      const index = preparedIndices.get(execution.prepared);
+      const spec = index?.all.find((item) => item.name === name);
+      const isReadOnlyManageAction =
+        (name === SESSION_MANAGE_SPEC.name || name === MANAGE_GROUP_CHAT_SPEC.name) && input.action === 'list';
+      const isReadOnlyBrowserAct =
+        name === BROWSER_ACT_SPEC.name &&
+        (input.action === 'scroll' || input.action === 'wait' || input.action === 'hover');
+      const allowedInPlanMode =
+        DISCOVERY_TOOL_NAMES.has(name) ||
+        isReadOnlyManageAction ||
+        isReadOnlyBrowserAct ||
+        (spec !== undefined && spec.annotations.readOnlyHint === true);
+      if (!allowedInPlanMode) {
+        throw new HostError('PLAN_MODE_READ_ONLY', {
+          toolName: name,
+          hint: 'Plan Mode is enabled on this conversation. Only read-only analysis and inspection tools are allowed until Plan Mode is turned off.',
+        });
+      }
+    }
+
     if (name === flowTool.name) {
       const stepId = text(input.stepId, 'stepId', 120);
       const target = text(input.toolName, 'toolName', 200);
@@ -2029,6 +2063,22 @@ export function createTools(
         };
       }
       return result;
+    }
+
+    // Session lifecycle tools (session_start_new, session_manage)
+    if (SESSION_LIFECYCLE_TOOL_NAMES.has(name)) {
+      if (!extras?.bots) throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
+      return executeSessionLifecycleTool({
+        store,
+        bots: extras.bots,
+        execution,
+        name,
+        input,
+        nonOwnerRun,
+        intent,
+        onSessionBoundary: extras.onSessionBoundary,
+        recordControlAction: extras.controlActions ? (entry) => extras.controlActions!.record(entry) : undefined,
+      });
     }
 
     // Managed local Skill lifecycle & cross-executor binding tools (create_skill, update_skill, read_skill, bind_skill)

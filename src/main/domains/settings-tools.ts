@@ -75,6 +75,10 @@ export type DiscoverSection =
   | 'shortcuts'
   | 'desktop_behavior'
   | 'bot'
+  | 'user_profile'
+  | 'diagnostics'
+  | 'usage'
+  | 'quota'
   | 'models'
   | 'mcp'
   | 'skills'
@@ -89,6 +93,7 @@ export type WritableSettingsSection =
   | 'desktop_behavior'
   | 'bot'
   | 'bot_model'
+  | 'user_profile'
   | 'mcp'
   | 'skills';
 
@@ -151,6 +156,7 @@ type StoredBot = Item & {
   summary?: string;
   permissionPolicy?: ExecutorPermissionPolicy;
   allowShell?: boolean;
+  autoCompactThreshold?: number;
   selection?: ModelSelection;
   archived?: boolean;
   settingsWriteTaintedBy?: string;
@@ -207,6 +213,10 @@ const discoverSchema = z.strictObject({
       'shortcuts',
       'desktop_behavior',
       'bot',
+      'user_profile',
+      'diagnostics',
+      'usage',
+      'quota',
       'models',
       'mcp',
       'skills',
@@ -224,7 +234,7 @@ const updateSchema = z.strictObject({
     .min(1)
     .max(64)
     .describe(
-      'Settings section to update: appearance, language, notifications, shortcuts, desktop_behavior, bot, bot_model, mcp, or skills.',
+      'Settings section to update: appearance, language, notifications, shortcuts, desktop_behavior, bot, bot_model, user_profile, mcp, or skills.',
     ),
   patch: z
     .record(z.string(), z.unknown())
@@ -587,6 +597,7 @@ function buildSectionDiscovery(
             summary: bot.summary ?? null,
             permissionPolicy: bot.permissionPolicy ?? 'workspace_auto',
             allowShell: bot.allowShell === true,
+            autoCompactThreshold: bot.autoCompactThreshold ?? 0.8,
             selection: bot.selection ?? null,
           }
         : null,
@@ -595,8 +606,145 @@ function buildSectionDiscovery(
         summary: 'string (max 240 chars) | null',
         permissionPolicy: 'one-way tightening ONLY (trusted -> workspace_auto -> ask); widening is forbidden',
         allowShell: 'false ONLY (one-way tightening; enabling shell is forbidden)',
+        autoCompactThreshold: 'number (0.60..0.90) | null',
       },
       modelSwitchSection: 'bot_model (Tier 2 confirmation required; accepts selection or null)',
+    };
+  }
+  if (section === 'user_profile') {
+    const profile = store.get<Item & { version?: number; text?: string; updatedAt?: number }>(
+      'global_user_profile',
+      'owner',
+    );
+    const text = typeof profile?.text === 'string' ? profile.text : '';
+    return {
+      section: 'user_profile',
+      tier: 'direct_undo',
+      effective: 'next_turn',
+      available: true,
+      current: {
+        version: profile?.version ?? 0,
+        text,
+        bytes: Buffer.byteLength(text, 'utf8'),
+        maxBytes: 2048,
+        updatedAt: profile?.updatedAt ?? 0,
+      },
+      allowed: {
+        text: 'string (UTF-8 <= 2048 bytes, owner-only cross-BOT preferences, never include secrets)',
+      },
+    };
+  }
+  if (section === 'diagnostics') {
+    const now = Date.now();
+    const dayAgo = now - 86_400_000;
+    const allRuns = store.list<Run>('runs');
+    const activeRuns = allRuns.filter(
+      (r) =>
+        r.status === 'queued' ||
+        r.status === 'preparing' ||
+        r.status === 'dispatching' ||
+        r.status === 'running' ||
+        r.status === 'waiting_input' ||
+        r.status === 'waiting_approval',
+    );
+    const recentFailures = allRuns.filter(
+      (r) => (r.status === 'failed' || r.status === 'interrupted') && (r.endedAt ?? r.createdAt) >= dayAgo,
+    );
+    const errorCounts: Record<string, number> = {};
+    for (const r of recentFailures) {
+      const code = typeof r.error === 'string' && r.error ? r.error : 'UNKNOWN';
+      errorCounts[code] = (errorCounts[code] ?? 0) + 1;
+    }
+    const activeAsyncTasks = store
+      .list<Item & { status?: string }>('async_bot_tasks')
+      .filter(
+        (t) =>
+          t.status !== 'succeeded' &&
+          t.status !== 'partial' &&
+          t.status !== 'failed' &&
+          t.status !== 'cancelled' &&
+          t.status !== 'interrupted',
+      ).length;
+    return {
+      section: 'diagnostics',
+      tier: 'read_only',
+      settingsPath: 'settings/diagnostics',
+      available: true,
+      current: {
+        platform: process.platform,
+        activeRunCount: activeRuns.length,
+        activeAsyncTaskCount: activeAsyncTasks,
+        recentFailureCount24h: recentFailures.length,
+        topErrorCodes24h: Object.entries(errorCounts)
+          .sort((a, b) => b[1] - a[1])
+          .slice(0, 5)
+          .map(([code, count]) => ({ code, count })),
+      },
+    };
+  }
+  if (section === 'usage') {
+    const now = Date.now();
+    const sevenDaysAgo = now - 7 * 86_400_000;
+    const recentRuns = store.list<Run>('runs').filter((r) => r.createdAt >= sevenDaysAgo && r.usage);
+    let inputTokens = 0;
+    let outputTokens = 0;
+    let reasoningTokens = 0;
+    for (const r of recentRuns) {
+      inputTokens += r.usage?.inputTokens ?? 0;
+      outputTokens += r.usage?.outputTokens ?? 0;
+      reasoningTokens += r.usage?.reasoningTokens ?? 0;
+    }
+    return {
+      section: 'usage',
+      tier: 'read_only',
+      settingsPath: 'settings/usage',
+      available: true,
+      current: {
+        windowDays: 7,
+        runCount: recentRuns.length,
+        inputTokens,
+        outputTokens,
+        reasoningTokens,
+        totalTokens: inputTokens + outputTokens + reasoningTokens,
+      },
+    };
+  }
+  if (section === 'quota') {
+    const connections = new Map(
+      store.list<Item & { name?: string; kind?: string; enabled?: boolean }>('model_connections').map((c) => [c.id, c]),
+    );
+    const entries = store
+      .list<
+        Item & {
+          connectionId?: string;
+          observedAt?: number;
+          blocked?: boolean;
+          windows?: Array<{ remaining?: number; resetsAt?: number; minutes?: number }>;
+        }
+      >('model_connection_quota')
+      .map((row) => {
+        const conn = connections.get(row.connectionId ?? row.id);
+        return {
+          connectionId: row.connectionId ?? row.id,
+          connectionName: conn?.name ?? row.id,
+          kind: conn?.kind,
+          blocked: row.blocked === true,
+          observedAt: row.observedAt,
+          windows: Array.isArray(row.windows)
+            ? row.windows.map((w) => ({
+                remainingPercent: w.remaining,
+                resetsAt: w.resetsAt,
+                minutes: w.minutes,
+              }))
+            : [],
+        };
+      });
+    return {
+      section: 'quota',
+      tier: 'read_only',
+      settingsPath: 'settings/usage',
+      available: true,
+      current: { connections: entries },
     };
   }
   if (section === 'models') {
@@ -929,6 +1077,7 @@ export async function executeSettingsTool(deps: ExecuteSettingsToolDeps): Promis
     'desktop_behavior',
     'bot',
     'bot_model',
+    'user_profile',
     'mcp',
     'skills',
   ]);
@@ -937,7 +1086,7 @@ export async function executeSettingsTool(deps: ExecuteSettingsToolDeps): Promis
       field: 'section',
       value: normalizedSection,
       reason:
-        'Expected one of: appearance, language, notifications, shortcuts, desktop_behavior, bot, bot_model, mcp, skills.',
+        'Expected one of: appearance, language, notifications, shortcuts, desktop_behavior, bot, bot_model, user_profile, mcp, skills.',
     });
   }
 
@@ -954,6 +1103,64 @@ export async function executeSettingsTool(deps: ExecuteSettingsToolDeps): Promis
       field: 'patch',
       reason: 'Patch must include at least one field to change.',
     });
+  }
+
+  if (section === 'user_profile') {
+    const allowedKeys = new Set(['text']);
+    for (const key of Object.keys(patch)) {
+      if (!allowedKeys.has(key)) throw new HostError('INVALID_FIELD', { field: `patch.${key}` });
+    }
+    if (typeof patch.text !== 'string') {
+      throw new HostError('INVALID_FIELD', { field: 'patch.text', reason: 'Expected string.' });
+    }
+    const trimmed = patch.text.trim();
+    const bytes = Buffer.byteLength(trimmed, 'utf8');
+    if (bytes > 2048) {
+      throw new HostError('USER_PROFILE_BUDGET_EXCEEDED', { bytes, maxBytes: 2048 });
+    }
+    const existing = store.get<Item & { version?: number; text?: string }>('global_user_profile', 'owner');
+    const prevVersion = existing?.version ?? 0;
+    const prevText = typeof existing?.text === 'string' ? existing.text : '';
+    if (!directApplyAllowed) {
+      await approve(
+        name,
+        { section, textPreview: trimmed.slice(0, 240) },
+        {
+          destinationOverride: 'Global User Profile',
+          riskLevel: 'low',
+          approvalType: 'settings_action',
+        },
+      );
+    }
+    intent();
+    const saved = store.put<Item & { id: 'owner'; version: number; text: string; updatedAt: number }>(
+      'global_user_profile',
+      {
+        id: 'owner',
+        version: prevVersion + 1,
+        text: trimmed,
+        updatedAt: Date.now(),
+      },
+    );
+    const controlAction = recordControlAction?.({
+      runId: run.id,
+      botId,
+      sessionId,
+      kind: 'user_profile_update',
+      targetId: 'owner',
+      targetName: 'Global User Profile',
+      summary: trimmed ? `Updated global user profile (${bytes} B)` : 'Cleared global user profile',
+      beforeSnapshot: { text: prevText },
+      afterSnapshot: { text: trimmed },
+      afterVersion: saved.version,
+    });
+    return {
+      ok: true,
+      section,
+      effective: 'next_turn' satisfies SettingsEffectiveTiming,
+      applied: { text: trimmed, bytes },
+      ...(controlAction ? { controlActionId: controlAction.id, directApplied: directApplyAllowed } : {}),
+    };
   }
 
   if (section === 'mcp') {
@@ -1258,12 +1465,13 @@ export async function executeSettingsTool(deps: ExecuteSettingsToolDeps): Promis
   }
 
   if (section === 'bot') {
-    const allowedKeys = new Set(['name', 'summary', 'permissionPolicy', 'allowShell']);
+    const allowedKeys = new Set(['name', 'summary', 'permissionPolicy', 'allowShell', 'autoCompactThreshold']);
     for (const key of Object.keys(patch)) {
       if (!allowedKeys.has(key)) {
         throw new HostError('INVALID_FIELD', {
           field: `patch.${key}`,
-          reason: 'Allowed bot fields: name, summary, permissionPolicy (tighten only), allowShell (false only).',
+          reason:
+            'Allowed bot fields: name, summary, permissionPolicy (tighten only), allowShell (false only), autoCompactThreshold (0.60..0.90).',
         });
       }
     }
@@ -1272,6 +1480,7 @@ export async function executeSettingsTool(deps: ExecuteSettingsToolDeps): Promis
     let nextSummary: string | undefined = currentBot.summary;
     let nextPolicy: ExecutorPermissionPolicy = currentPolicy;
     let nextAllowShell = currentBot.allowShell === true;
+    let nextAutoCompactThreshold: number | undefined = currentBot.autoCompactThreshold;
 
     if (Object.hasOwn(patch, 'name')) {
       if (typeof patch.name !== 'string' || !patch.name.trim() || patch.name.trim().length > 120) {
@@ -1325,6 +1534,23 @@ export async function executeSettingsTool(deps: ExecuteSettingsToolDeps): Promis
       }
       nextAllowShell = patch.allowShell;
     }
+    if (Object.hasOwn(patch, 'autoCompactThreshold')) {
+      if (patch.autoCompactThreshold === null) {
+        nextAutoCompactThreshold = undefined;
+      } else if (
+        typeof patch.autoCompactThreshold === 'number' &&
+        Number.isFinite(patch.autoCompactThreshold) &&
+        patch.autoCompactThreshold >= 0.6 &&
+        patch.autoCompactThreshold <= 0.9
+      ) {
+        nextAutoCompactThreshold = Math.round(patch.autoCompactThreshold * 100) / 100;
+      } else {
+        throw new HostError('INVALID_FIELD', {
+          field: 'patch.autoCompactThreshold',
+          reason: 'Expected number between 0.60 and 0.90, or null.',
+        });
+      }
+    }
 
     if (!directApplyAllowed) {
       await approve(
@@ -1343,6 +1569,7 @@ export async function executeSettingsTool(deps: ExecuteSettingsToolDeps): Promis
       summary: currentBot.summary ?? null,
       permissionPolicy: currentPolicy,
       allowShell: currentBot.allowShell === true,
+      autoCompactThreshold: currentBot.autoCompactThreshold ?? null,
     };
     const saved = bots().handlers['bots.save']({
       id: currentBot.id,
@@ -1352,6 +1579,9 @@ export async function executeSettingsTool(deps: ExecuteSettingsToolDeps): Promis
       summary: nextSummary ?? '',
       permissionPolicy: nextPolicy,
       allowShell: nextAllowShell,
+      ...(Object.hasOwn(patch, 'autoCompactThreshold')
+        ? { autoCompactThreshold: nextAutoCompactThreshold ?? null }
+        : {}),
     }) as StoredBot;
     const controlAction = recordControlAction?.({
       runId: run.id,
@@ -1375,6 +1605,7 @@ export async function executeSettingsTool(deps: ExecuteSettingsToolDeps): Promis
         summary: saved.summary ?? null,
         permissionPolicy: saved.permissionPolicy ?? 'workspace_auto',
         allowShell: saved.allowShell === true,
+        autoCompactThreshold: saved.autoCompactThreshold ?? 0.8,
       },
       ...(controlAction ? { controlActionId: controlAction.id, directApplied: directApplyAllowed } : {}),
     };

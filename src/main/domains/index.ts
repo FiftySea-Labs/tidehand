@@ -37,6 +37,7 @@ import { restoreMcpControlAction, restoreSkillControlAction } from './capability
 import { restoreBotLifecycleControlAction } from './bot-lifecycle-tools';
 import { restoreSkillLifecycleControlAction } from './skill-lifecycle-tools';
 import { restoreFlowUpdateControlAction } from './flow-lifecycle-tools';
+import { restoreSessionControlAction } from './session-tools';
 import type { SettingsBridge } from './settings-tools';
 import type { ChannelBridge } from './channel-outbound-tools';
 import type { EngineeringCapabilities, EngineeringCommandRunner } from './engineering-tools';
@@ -151,6 +152,16 @@ export function createDomains(
       aclStore,
       onScheduleChanged: (scheduleId) => scheduleChangeHook?.(scheduleId),
       getCompactionSummarizer: () => compactionSummarizer,
+      getUserProfile: () => memory.getUserProfile(),
+      onTurnSettled: (botId) => {
+        reviews.maybeTriggerEventReview(botId, 'turn_milestone');
+      },
+      onPreCompaction: (botId) => {
+        reviews.maybeTriggerEventReview(botId, 'pre_compaction');
+      },
+      onSessionBoundary: (botId) => {
+        reviews.maybeTriggerEventReview(botId, 'session_boundary');
+      },
     },
   );
   const botGroups = createBotGroups(store, {
@@ -197,6 +208,12 @@ export function createDomains(
     },
     undoDirectMemory: (botId, memoryId, expectedVersion, beforeSnapshot) => {
       memory.undoDirectSave(botId, memoryId, expectedVersion, beforeSnapshot);
+    },
+    restoreUserProfile: (beforeSnapshot, expectedVersion) => {
+      memory.restoreUserProfile(beforeSnapshot, expectedVersion);
+    },
+    restoreSessionLifecycle: (kind, targetId, beforeSnapshot, expectedVersion) => {
+      restoreSessionControlAction(store, kind, targetId, beforeSnapshot, expectedVersion);
     },
     restoreAppearance: (beforeSnapshot, expectedAfterSnapshot) => {
       if (!settingsBridge?.getAppearance || !settingsBridge?.updateAppearance) {
@@ -260,6 +277,10 @@ export function createDomains(
       }
       if (Object.hasOwn(beforeSnapshot, 'allowShell')) {
         nextPayload.allowShell = beforeSnapshot.allowShell === true;
+      }
+      if (Object.hasOwn(beforeSnapshot, 'autoCompactThreshold')) {
+        nextPayload.autoCompactThreshold =
+          typeof beforeSnapshot.autoCompactThreshold === 'number' ? beforeSnapshot.autoCompactThreshold : null;
       }
       if (Object.hasOwn(beforeSnapshot, 'selection')) {
         nextPayload.selection = beforeSnapshot.selection ?? undefined;
@@ -334,6 +355,9 @@ export function createDomains(
     getChannelBridge: () => channelBridge,
     getEngineeringCapabilities: () => engineeringCapabilities,
     engineeringCommandRunner: options.engineeringCommandRunner,
+    onSessionBoundary: (botId) => {
+      reviews.maybeTriggerEventReview(botId, 'session_boundary');
+    },
     stageRunAttachment: (run, params) =>
       attachments.stageBytes(run.request.executor, params.name, params.bytes, params.mimeType, {
         sessionId: run.request.target.sessionId,

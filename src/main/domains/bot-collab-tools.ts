@@ -53,9 +53,11 @@ export type AsyncBotTaskRecord = Item & {
   wakeupRunId?: string;
   wakeupDepth?: number;
   parentOrigin?: Data;
+  isSideTask?: boolean;
 };
 
 const MAX_DELEGATION_WAKEUP_DEPTH = 2;
+export const MAX_ACTIVE_SIDE_THREADS = 4;
 
 export const startBotTaskSchema = z.strictObject({
   botId: z.string().trim().min(1).max(200).describe('Target active BOT ID from list_bots (cannot be your own BOT ID).'),
@@ -66,6 +68,20 @@ export const startBotTaskSchema = z.strictObject({
     .describe(
       'Automatically wake up this BOT in the current conversation when the background task finishes to synthesize results for the user (default true).',
     ),
+});
+
+export const startSideTaskSchema = z.strictObject({
+  request: z
+    .string()
+    .trim()
+    .min(1)
+    .max(24_000)
+    .describe('Self-contained parallel background task prompt for a side thread of this same BOT.'),
+  title: z.string().trim().min(1).max(80).optional().describe('Short label for the side thread.'),
+  notifyOnComplete: z
+    .boolean()
+    .optional()
+    .describe('Automatically wake up this conversation when the side task completes (default true).'),
 });
 
 export const getBotTaskSchema = z.strictObject({
@@ -158,8 +174,23 @@ export const MANAGE_GROUP_CHAT_SPEC: BuiltinToolSpec = defineBuiltinTool({
   exposure: 'deferred',
 });
 
+export const START_SIDE_TASK_SPEC: BuiltinToolSpec = defineBuiltinTool({
+  name: 'start_side_task',
+  domain: 'flow_bot',
+  description:
+    'Launch an isolated parallel background side thread on this same BOT (up to 4 concurrent side threads per conversation) and wake this conversation automatically when done.',
+  guidance:
+    'Use start_side_task when you want to run parallel research, checks, or drafts yourself in isolated context without blocking the main conversation.',
+  searchAlias: 'start_side_task parallel side thread subtask background self delegate',
+  schema: startSideTaskSchema,
+  annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  approvalTier: 'L0_auto',
+  exposure: 'deferred',
+});
+
 export const BOT_COLLAB_TOOL_SPECS: readonly BuiltinToolSpec[] = [
   START_BOT_TASK_SPEC,
+  START_SIDE_TASK_SPEC,
   GET_BOT_TASK_SPEC,
   CANCEL_BOT_TASK_SPEC,
   MANAGE_GROUP_CHAT_SPEC,
@@ -271,6 +302,114 @@ export async function executeBotCollabTool(deps: ExecuteBotCollabDeps): Promise<
         };
       });
     return { tasks: rows, count: rows.length };
+  }
+
+  // -------------------------------------------------------------------------
+  // start_side_task (same-BOT parallel isolated side thread)
+  // -------------------------------------------------------------------------
+  if (name === START_SIDE_TASK_SPEC.name) {
+    if (run.request.origin?.sideThread === true) {
+      throw new HostError('SIDE_THREAD_NESTING_FORBIDDEN', {
+        reason: 'Side threads cannot spawn nested side threads.',
+      });
+    }
+    const parsed = parseToolArguments(name, startSideTaskSchema, input, START_SIDE_TASK_SPEC.inputSchema);
+    const parentSessionId =
+      typeof run.request.target.sessionId === 'string' && run.request.target.sessionId.trim()
+        ? run.request.target.sessionId.trim()
+        : undefined;
+    const activeSideCount = store
+      .list<AsyncBotTaskRecord>(ASYNC_TASKS_TABLE)
+      .filter(
+        (row) =>
+          row.isSideTask === true &&
+          row.parentBotId === callerBotId &&
+          (!parentSessionId || row.parentSessionId === parentSessionId) &&
+          !terminal.has(runs.get(row.childRunId)?.status ?? row.status),
+      ).length;
+    if (activeSideCount >= MAX_ACTIVE_SIDE_THREADS) {
+      throw new HostError('SIDE_THREAD_LIMIT_EXCEEDED', {
+        limit: MAX_ACTIVE_SIDE_THREADS,
+        active: activeSideCount,
+      });
+    }
+    const selfBot = bots().active(callerBotId);
+    intent();
+    const parentOrigin = run.request.origin ?? {};
+    const wakeupDepth =
+      typeof parentOrigin.delegationWakeupDepth === 'number' && Number.isFinite(parentOrigin.delegationWakeupDepth)
+        ? Math.max(0, Math.trunc(parentOrigin.delegationWakeupDepth))
+        : 0;
+    const preservedParentOrigin: Data = {};
+    for (const field of [
+      'principalId',
+      'deviceId',
+      'deviceName',
+      'platform',
+      'aclVersion',
+      'kind',
+      'channelId',
+      'chatId',
+      'chatType',
+      'threadId',
+      'senderName',
+      'senderId',
+    ]) {
+      if (parentOrigin[field] !== undefined) preservedParentOrigin[field] = parentOrigin[field];
+    }
+    const sideLabel = parsed.title?.trim() || parsed.request.slice(0, 48);
+    const sideSessionRef = `side:${digest(key).slice(0, 16)}`;
+    const sideSessionId = bots().ensureSession(selfBot.id, 'call', sideSessionRef, `Side Task · ${sideLabel}`);
+    const childRun = runs.start({
+      requestId: `side-task:${digest(key)}`,
+      trigger: 'object_call',
+      executor: { kind: 'bot', id: selfBot.id },
+      target: { sessionId: sideSessionId },
+      input: { text: parsed.request },
+      parentRunId: run.id,
+      detachFromParent: true,
+      origin: {
+        callId: key,
+        asyncTask: true,
+        sideThread: true,
+        caller: run.request.executor,
+        ...(parentSessionId ? { parentSessionId } : {}),
+        ...preservedParentOrigin,
+      },
+    });
+    const existingTask = store
+      .list<AsyncBotTaskRecord>(ASYNC_TASKS_TABLE)
+      .find((row) => row.childRunId === childRun.id && row.parentBotId === callerBotId);
+    const now = Date.now();
+    const notifyOnComplete = parsed.notifyOnComplete !== false;
+    const taskRecord: AsyncBotTaskRecord =
+      existingTask ??
+      store.put<AsyncBotTaskRecord>(ASYNC_TASKS_TABLE, {
+        id: `task_${id()}`,
+        parentBotId: callerBotId,
+        ...(parentSessionId ? { parentSessionId } : {}),
+        parentRunId: run.id,
+        targetBotId: selfBot.id,
+        targetBotName: `${selfBot.name} (Side Thread)`,
+        childRunId: childRun.id,
+        requestSummary: parsed.request.slice(0, 200),
+        status: childRun.status,
+        notifyOnComplete,
+        wakeupDepth,
+        isSideTask: true,
+        ...(Object.keys(preservedParentOrigin).length ? { parentOrigin: preservedParentOrigin } : {}),
+        createdAt: now,
+        updatedAt: now,
+      });
+    return {
+      started: true,
+      isSideTask: true,
+      taskId: taskRecord.id,
+      childRunId: childRun.id,
+      sessionId: sideSessionId,
+      status: childRun.status,
+      notifyOnComplete: taskRecord.notifyOnComplete !== false,
+    };
   }
 
   // -------------------------------------------------------------------------

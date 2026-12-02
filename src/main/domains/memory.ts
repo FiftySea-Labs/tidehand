@@ -3,7 +3,19 @@ import { bool, digest, id, integer, lookupText, optionalText, read, text, versio
 import type { Bots } from './bots';
 
 export const ESSENTIAL_MEMORY_BUDGET_BYTES = 8_192;
+export const GLOBAL_USER_PROFILE_MAX_BYTES = 2_048;
+export const GLOBAL_USER_PROFILE_TABLE = 'global_user_profile';
+const GLOBAL_USER_PROFILE_ID = 'owner';
 const RETRIEVAL_RESPONSE_BUDGET_BYTES = 8_192;
+const PROFILE_SECRET_RE =
+  /\b(?:sk-[a-zA-Z0-9_-]{16,}|gh[pousr]_[a-zA-Z0-9]{20,}|xox[baprs]-[a-zA-Z0-9-]{10,}|AIza[0-9A-Za-z_-]{20,}|Bearer\s+[a-zA-Z0-9._-]{16,})\b/g;
+
+export type GlobalUserProfileRecord = Item & {
+  id: 'owner';
+  version: number;
+  text: string;
+  updatedAt: number;
+};
 
 export type Memory = Item & {
   version: number;
@@ -11,6 +23,7 @@ export type Memory = Item & {
   text: string;
   tier?: MemoryTier;
   enabled: boolean;
+  userEdited?: boolean;
   sourceRefs: string[];
   updatedAt: number;
 };
@@ -113,7 +126,7 @@ export function createMemory(store: Store, getBots: () => Bots) {
   function save(
     input: Data,
     adoptedRefs?: string[],
-    options?: { autoDemoteOnOverflow?: boolean; forceEnabled?: boolean },
+    options?: { autoDemoteOnOverflow?: boolean; forceEnabled?: boolean; userEdited?: boolean },
   ) {
     return store.transaction(() => {
       const botId = text(input.botId, 'botId', 200);
@@ -141,6 +154,7 @@ export function createMemory(store: Store, getBots: () => Bots) {
         }
       }
 
+      const userEdited = options?.userEdited === true ? true : previous?.userEdited;
       return saveRevision({
         id: previous?.id ?? id(),
         version: (previous?.version ?? 0) + 1,
@@ -148,6 +162,7 @@ export function createMemory(store: Store, getBots: () => Bots) {
         text: body,
         tier,
         enabled,
+        ...(userEdited ? { userEdited: true } : {}),
         sourceRefs,
         updatedAt: Date.now(),
       });
@@ -288,7 +303,63 @@ export function createMemory(store: Store, getBots: () => Bots) {
     };
   }
 
+  function getUserProfile(): GlobalUserProfileRecord & { bytes: number; maxBytes: number } {
+    const existing = store.get<GlobalUserProfileRecord>(GLOBAL_USER_PROFILE_TABLE, GLOBAL_USER_PROFILE_ID);
+    const body = existing?.text ?? '';
+    return {
+      id: GLOBAL_USER_PROFILE_ID,
+      version: existing?.version ?? 0,
+      text: body,
+      updatedAt: existing?.updatedAt ?? 0,
+      bytes: Buffer.byteLength(body, 'utf8'),
+      maxBytes: GLOBAL_USER_PROFILE_MAX_BYTES,
+    };
+  }
+
+  function saveUserProfile(input: Data): GlobalUserProfileRecord & { bytes: number; maxBytes: number } {
+    return store.transaction(() => {
+      const existing = store.get<GlobalUserProfileRecord>(GLOBAL_USER_PROFILE_TABLE, GLOBAL_USER_PROFILE_ID);
+      if (existing || input.expectedVersion !== undefined) {
+        if (existing) version(existing, input.expectedVersion);
+        else if (input.expectedVersion !== 0) {
+          throw new HostError('VERSION_CONFLICT', { id: GLOBAL_USER_PROFILE_ID, version: 0 });
+        }
+      }
+      const rawText = typeof input.text === 'string' ? input.text.trim() : '';
+      if (typeof input.text !== 'string') {
+        throw new HostError('INVALID_FIELD', { field: 'text', reason: 'Expected string.' });
+      }
+      if (PROFILE_SECRET_RE.test(rawText)) {
+        throw new HostError('SETTINGS_SECRET_FIELD_FORBIDDEN', {
+          field: 'text',
+          reason: 'Global user profile must not contain API keys, tokens, or credentials.',
+        });
+      }
+      const bytes = Buffer.byteLength(rawText, 'utf8');
+      if (bytes > GLOBAL_USER_PROFILE_MAX_BYTES) {
+        throw new HostError('USER_PROFILE_BUDGET_EXCEEDED', {
+          bytes,
+          maxBytes: GLOBAL_USER_PROFILE_MAX_BYTES,
+        });
+      }
+      const saved = store.put<GlobalUserProfileRecord>(GLOBAL_USER_PROFILE_TABLE, {
+        id: GLOBAL_USER_PROFILE_ID,
+        version: (existing?.version ?? 0) + 1,
+        text: rawText,
+        updatedAt: Date.now(),
+      });
+      return { ...saved, bytes, maxBytes: GLOBAL_USER_PROFILE_MAX_BYTES };
+    });
+  }
+
+  function restoreUserProfile(beforeSnapshot: Data, expectedVersion: number) {
+    const prevText = typeof beforeSnapshot.text === 'string' ? beforeSnapshot.text : '';
+    return saveUserProfile({ text: prevText, expectedVersion });
+  }
+
   const handlers: Handlers = {
+    'profile.get': () => getUserProfile(),
+    'profile.save': (input) => saveUserProfile(input),
     'memory.list': (input) => {
       const botId = text(input.botId, 'botId', 200);
       getBots().get(botId);
@@ -313,7 +384,7 @@ export function createMemory(store: Store, getBots: () => Bots) {
         totalActiveCount: snap.items.length,
       };
     },
-    'memory.save': (input) => save(input),
+    'memory.save': (input) => save(input, undefined, { userEdited: true }),
     'memory.setTier': (input) =>
       store.transaction(() => {
         const botId = text(input.botId, 'botId', 200);
@@ -664,6 +735,9 @@ export function createMemory(store: Store, getBots: () => Bots) {
     undoDirectSave,
     revokeEffective,
     restoreEffective,
+    getUserProfile,
+    saveUserProfile,
+    restoreUserProfile,
     refs,
     searchEffective,
     listEffectivePage,
