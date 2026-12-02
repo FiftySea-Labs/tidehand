@@ -1223,7 +1223,12 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
           action === 'groupChats.createFromBot'
         ) {
           eventBus.emitSidebarChanged();
-        } else if (action === 'flows.setPaused' || action === 'flows.applyOps' || action === 'flows.importFile') {
+        } else if (
+          action === 'flows.setPaused' ||
+          action === 'flows.saveLayout' ||
+          action === 'flows.applyOps' ||
+          action === 'flows.importFile'
+        ) {
           const val = response.value as { id?: string; flow?: { id?: string } } | undefined;
           const fid =
             val?.id ?? val?.flow?.id ?? (typeof sanitizedInput.flowId === 'string' ? sanitizedInput.flowId : undefined);

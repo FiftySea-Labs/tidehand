@@ -52,18 +52,18 @@ export function computeFitViewport(
   return { x, y, scale };
 }
 
-export function outputPortPoint(nodePos: FlowPoint, branch?: FlowBranch): FlowPoint {
+export function outputPortPoint(nodePos: FlowPoint, branch?: FlowBranch, nodeHeight = FLOW_NODE_HEIGHT): FlowPoint {
   const yOffset =
     branch === 'yes'
-      ? Math.round(FLOW_NODE_HEIGHT * 0.34)
+      ? Math.round(nodeHeight * 0.34)
       : branch === 'no'
-        ? Math.round(FLOW_NODE_HEIGHT * 0.72)
-        : Math.round(FLOW_NODE_HEIGHT * 0.5);
+        ? Math.round(nodeHeight * 0.72)
+        : Math.round(nodeHeight * 0.5);
   return { x: nodePos.x + FLOW_NODE_WIDTH, y: nodePos.y + yOffset };
 }
 
-export function inputPortPoint(nodePos: FlowPoint): FlowPoint {
-  return { x: nodePos.x, y: nodePos.y + Math.round(FLOW_NODE_HEIGHT * 0.5) };
+export function inputPortPoint(nodePos: FlowPoint, nodeHeight = FLOW_NODE_HEIGHT): FlowPoint {
+  return { x: nodePos.x, y: nodePos.y + Math.round(nodeHeight * 0.5) };
 }
 
 /**

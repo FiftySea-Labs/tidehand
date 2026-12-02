@@ -157,7 +157,26 @@ test('Remote Gateway: Visual Flow DAG RPCs, lossless remote.flowSave, export sec
     assert.equal(afterOps?.steps.length, 3);
     assert.equal(afterOps?.edges.length, 2);
 
-    // 4. Owner pauses & exports & imports (defaults to paused: true)
+    // 4. Owner saves pure layout coordinates without bumping semantic Flow version
+    const layoutRes = await ctx.gateway.dispatchInvoke(ctx.ownerDevice, 'flows.saveLayout', {
+      flowId: created.id,
+      expectedVersion: afterOps!.version,
+      positions: { fetch: { x: 112, y: 96 } },
+      layout: { viewport: { x: 24, y: 16, scale: 0.9 } },
+    });
+    assert.equal(layoutRes.ok, true);
+    const afterLayout = layoutRes.ok
+      ? (layoutRes.value as {
+          version: number;
+          steps: Array<{ id: string; position?: { x: number; y: number } }>;
+          layout?: { viewport?: { x: number; y: number; scale: number } };
+        })
+      : null;
+    assert.equal(afterLayout?.version, afterOps!.version, 'flows.saveLayout must not bump semantic Flow version');
+    assert.deepEqual(afterLayout?.steps.find((s) => s.id === 'fetch')?.position, { x: 112, y: 96 });
+    assert.deepEqual(afterLayout?.layout?.viewport, { x: 24, y: 16, scale: 0.9 });
+
+    // 5. Owner pauses & exports & imports (defaults to paused: true)
     const pauseRes = await ctx.gateway.dispatchInvoke(ctx.ownerDevice, 'flows.setPaused', {
       flowId: created.id,
       expectedVersion: afterOps!.version,
@@ -205,6 +224,7 @@ test('Remote Gateway: Visual Flow DAG RPCs, lossless remote.flowSave, export sec
 
     for (const [action, input] of [
       ['flows.setPaused', { flowId: created.id, expectedVersion: 1, paused: false }],
+      ['flows.saveLayout', { flowId: created.id, positions: { step_a: { x: 10, y: 10 } } }],
       ['flows.applyOps', { flowId: created.id, expectedVersion: 1, ops: [{ op: 'tidy' }] }],
       ['flows.exportFile', { flowId: created.id }],
       ['flows.importFile', { payload: exportedBundle }],

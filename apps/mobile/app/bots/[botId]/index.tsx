@@ -2305,7 +2305,7 @@ export default function BotChatScreen() {
         visible={showAddSchedule}
         language={language}
         bots={bots}
-        flows={flows}
+        flows={flows.filter((f) => !f.archived)}
         sessions={conversations}
         defaultSessionId={resolvedSessionId}
         defaultTarget={botId ? { mode: 'bot', targetId: botId } : undefined}

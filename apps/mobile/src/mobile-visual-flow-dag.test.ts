@@ -8,7 +8,14 @@ import {
   type RemoteRpcClient,
 } from '@tidehand/remote-protocol';
 import { createBotChatController } from './features/bots/botChatStore';
-import { createFlowController, normalizeMobileFlow } from './features/flows/flowStore';
+import {
+  buildVerticalPipelineItems,
+  changeEditableFlowFieldType,
+  createFlowController,
+  hydrateEditableFlowFields,
+  normalizeMobileFlow,
+  serializeEditableFlowFields,
+} from './features/flows/flowStore';
 import { formatRemoteErrorMessage } from './features/security/aclPermissions';
 
 test('normalizeMobileFlow preserves full Visual DAG steps, edges, layout, executionMode, and paused flag', () => {
@@ -168,4 +175,147 @@ test('createBotChatController ingests run.dagSteps events onto activeRun.stepRes
   });
   const live = chat.getActiveRun('run-dag-live');
   assert.equal(live?.stepResults?.fetch?.status, 'running');
+});
+
+test('normalizeMobileFlow preserves runtime flags and avatar, and handoffToBot supports group target', async () => {
+  const normalized = normalizeMobileFlow({
+    id: 'flow-meta-1',
+    version: 2,
+    name: 'Morning Brief',
+    goal: 'Summarize updates',
+    output: 'Markdown brief',
+    completion: 'notify_on_ready',
+    allowWebSearch: true,
+    silentWhenNoUpdate: true,
+    archived: true,
+    avatar: { kind: 'preset', presetId: 'tide-1' },
+  });
+  assert.ok(normalized);
+  assert.equal(normalized!.output, 'Markdown brief');
+  assert.equal(normalized!.completion, 'notify_on_ready');
+  assert.equal(normalized!.allowWebSearch, true);
+  assert.equal(normalized!.silentWhenNoUpdate, true);
+  assert.equal(normalized!.archived, true);
+  assert.deepEqual(normalized!.avatar, { kind: 'preset', presetId: 'tide-1' });
+
+  const calls: Array<{ action: string; input: Record<string, unknown> }> = [];
+  const client = {
+    async invoke<T>(action: string, input?: Record<string, unknown>): Promise<T> {
+      calls.push({ action, input: input ?? {} });
+      return {
+        handoffId: 'h-1',
+        runId: 'r-1',
+        botId: 'bot-1',
+        sessionId: 'sess-1',
+        groupChatId: 'grp-1',
+        threadId: 'thr-1',
+      } as T;
+    },
+    async subscribe(topics: string[]) {
+      return { topics };
+    },
+  } as unknown as RemoteRpcClient;
+
+  const ctrl = createFlowController(client, () => 'req-handoff');
+  const res = await ctrl.handoffToBot('r-1', 'grp-1', {
+    targetKind: 'group',
+    groupChatId: 'grp-1',
+    note: 'Please verify section 2',
+  });
+  assert.equal(res.groupChatId, 'grp-1');
+  const req = calls.find((c) => c.action === 'flows.handoffToBot');
+  assert.equal(req?.input.targetKind, 'group');
+  assert.equal(req?.input.groupChatId, 'grp-1');
+  assert.equal(req?.input.note, 'Please verify section 2');
+});
+
+test('FlowEditorModal input field helpers preserve defaultValue, placeholder, and multiple losslessly', () => {
+  const hydrated = hydrateEditableFlowFields([
+    {
+      name: 'topic',
+      type: 'text',
+      required: true,
+      defaultValue: 'AI Tools',
+      placeholder: 'Enter a topic',
+    },
+    {
+      name: 'attachments',
+      type: 'file',
+      required: false,
+      multiple: true,
+      placeholder: 'Upload CSVs',
+    },
+    {
+      name: 'tags',
+      type: 'select',
+      required: false,
+      multiple: true,
+      options: ['a', 'b'],
+      defaultValue: ['a'],
+    },
+  ]);
+  const roundTripped = serializeEditableFlowFields(hydrated);
+  assert.deepEqual(roundTripped[0], {
+    name: 'topic',
+    type: 'text',
+    required: true,
+    defaultValue: 'AI Tools',
+    placeholder: 'Enter a topic',
+  });
+  assert.deepEqual(roundTripped[1], {
+    name: 'attachments',
+    type: 'file',
+    required: false,
+    placeholder: 'Upload CSVs',
+    multiple: true,
+  });
+  assert.deepEqual(roundTripped[2], {
+    name: 'tags',
+    type: 'select',
+    required: false,
+    options: ['a', 'b'],
+    defaultValue: ['a'],
+    multiple: true,
+  });
+
+  // Switching to an incompatible type clears defaultValue/multiple while keeping placeholder
+  const switchedToNumber = changeEditableFlowFieldType(hydrated[0]!, 'number');
+  assert.equal(switchedToNumber.defaultValue, undefined);
+  assert.equal(switchedToNumber.placeholder, 'Enter a topic');
+  const switchedFileToText = changeEditableFlowFieldType(hydrated[1]!, 'text');
+  assert.equal(switchedFileToText.multiple, undefined);
+});
+
+test('buildVerticalPipelineItems un-indents Diamond Join nodes and reads loop maxIterations from target step', () => {
+  const items = buildVerticalPipelineItems(
+    [
+      { id: 'draft', title: 'Draft', kind: 'instruction', instruction: 'Write', maxIterations: 4 },
+      { id: 'gate', title: 'Check', kind: 'condition', instruction: 'Score >= 80', conditionExpr: 'score >= 80' },
+      { id: 'yes_path', title: 'Format', kind: 'instruction', instruction: 'Format' },
+      { id: 'no_path', title: 'Revise', kind: 'instruction', instruction: 'Revise' },
+      { id: 'join_pub', title: 'Publish', kind: 'instruction', instruction: 'Publish final' },
+    ],
+    [
+      { id: 'e1', from: 'draft', to: 'gate' },
+      { id: 'e2', from: 'gate', to: 'yes_path', branch: 'yes' },
+      { id: 'e3', from: 'gate', to: 'no_path', branch: 'no' },
+      { id: 'e4', from: 'yes_path', to: 'join_pub' },
+      { id: 'e5', from: 'no_path', to: 'join_pub' },
+      { id: 'e6', from: 'no_path', to: 'draft' },
+    ],
+  );
+
+  const stepDepths = new Map(items.filter((i) => i.type === 'step').map((i) => [i.step.id, i.depth]));
+  assert.equal(stepDepths.get('draft'), 0);
+  assert.equal(stepDepths.get('gate'), 0);
+  assert.equal(stepDepths.get('yes_path'), 1);
+  assert.equal(stepDepths.get('no_path'), 1);
+  // Converged Diamond Join node renders back at parent depth 0 (not trapped inside Yes branch)
+  assert.equal(stepDepths.get('join_pub'), 0);
+
+  const reviseItem = items.find((i) => i.type === 'step' && i.step.id === 'no_path');
+  assert.ok(reviseItem && reviseItem.type === 'step');
+  assert.equal(reviseItem.loops.length, 1);
+  assert.equal(reviseItem.loops[0]?.targetStepId, 'draft');
+  assert.equal(reviseItem.loops[0]?.maxIterations, 4);
 });

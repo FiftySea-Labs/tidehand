@@ -5,12 +5,11 @@ import { href } from '../../app/navigation';
 import { usePreferences } from '../../i18n/preferences';
 import { ChoiceGroup, Empty } from '../../ui/components';
 import { Icon } from '../../ui/icons';
+import { SelectMenu } from '../../ui/SelectMenu';
 import { Status, timestamp } from '../../ui/live';
 
-type StatusFilter = 'all' | 'live' | 'succeeded' | 'attention';
+type StatusFilter = 'all' | 'live' | 'attention';
 type TriggerFilter = 'all' | 'flow_manual' | 'schedule' | 'object_call';
-
-const COLLAPSED_LIMIT = 5;
 
 function formatDuration(startedAt?: number, endedAt?: number): string {
   if (!startedAt) return '';
@@ -29,23 +28,23 @@ function summarizeInput(input: Data | undefined): string {
     )
     .slice(0, 2)
     .map(([key, value]) => `${key}: ${typeof value === 'string' ? value : JSON.stringify(value)}`);
-  return entries.join(' · ').slice(0, 88);
+  return entries.join(' · ').slice(0, 64);
 }
 
 /**
- * Filterable, compact run history list for a Flow workspace.
- * Surfaces trigger source, definition version, duration, and redacted input preview without nested cards.
+ * Left-rail run history list for the Desktop Flow Runs split pane.
+ * Uses transparent active row + 6px coral dot and quiet 2-line hierarchy (no pill overload).
  */
 export function FlowRunList(props: {
   flowId: string;
   runs: Run[];
   selectedId?: string;
+  onSelect?: (runId: string) => void;
   onCancelQueued?: (runId: string) => void;
 }) {
   const { t, language } = usePreferences();
   const [statusFilter, setStatusFilter] = createSignal<StatusFilter>('all');
   const [triggerFilter, setTriggerFilter] = createSignal<TriggerFilter>('all');
-  const [showAll, setShowAll] = createSignal(false);
 
   const hasMultipleTriggers = createMemo(() => {
     const triggers = new Set(
@@ -60,7 +59,6 @@ export function FlowRunList(props: {
     props.runs.filter((run) => {
       const sf = statusFilter();
       if (sf === 'live' && !activeRunStatuses.has(run.status)) return false;
-      if (sf === 'succeeded' && run.status !== 'succeeded') return false;
       if (
         sf === 'attention' &&
         !['failed', 'partial', 'interrupted', 'cancelled', 'waiting_approval', 'waiting_input'].includes(run.status)
@@ -76,8 +74,6 @@ export function FlowRunList(props: {
     }),
   );
 
-  const visible = createMemo(() => (showAll() ? filtered() : filtered().slice(0, COLLAPSED_LIMIT)));
-
   function triggerLabel(trigger: Run['request']['trigger']): string {
     if (trigger === 'flow_manual') return t('desktop.base.manual');
     if (trigger === 'schedule') return t('desktop.base.scheduled');
@@ -87,7 +83,7 @@ export function FlowRunList(props: {
   }
 
   return (
-    <div class="flow-run-list-section">
+    <div class="flow-run-rail-inner">
       <Show when={queuedRuns().length > 0}>
         <div class="flow-queue-strip" role="status">
           <span class="muted">
@@ -113,35 +109,30 @@ export function FlowRunList(props: {
             items={[
               { value: 'all', label: t('desktop.base.all') },
               { value: 'live', label: t('desktop.flows.inProgress') },
-              { value: 'succeeded', label: t('domain.status.succeeded') },
               { value: 'attention', label: t('desktop.flows.attention') },
             ]}
-            onChange={(value) => {
-              setStatusFilter(value);
-              setShowAll(false);
-            }}
+            onChange={setStatusFilter}
           />
           <Show when={hasMultipleTriggers()}>
-            <ChoiceGroup<TriggerFilter>
-              label={t('desktop.flows.filterRunsByTrigger')}
+            <SelectMenu
+              variant="compact"
+              align="end"
+              ariaLabel={t('desktop.flows.filterRunsByTrigger')}
               value={triggerFilter()}
-              items={[
+              options={[
                 { value: 'all', label: t('desktop.flows.anyTrigger') },
                 { value: 'flow_manual', label: t('desktop.base.manual') },
                 { value: 'schedule', label: t('desktop.base.scheduled') },
                 { value: 'object_call', label: t('desktop.flows.botCall3') },
               ]}
-              onChange={(value) => {
-                setTriggerFilter(value);
-                setShowAll(false);
-              }}
+              onChange={(value) => setTriggerFilter(value as TriggerFilter)}
             />
           </Show>
         </div>
       </Show>
 
       <Show
-        when={visible().length > 0}
+        when={filtered().length > 0}
         fallback={
           <Empty
             icon="clock"
@@ -149,59 +140,53 @@ export function FlowRunList(props: {
           />
         }
       >
-        <div class="entry-list flow-run-entries">
-          <For each={visible()}>
+        <div class="flow-run-list-scroll">
+          <For each={filtered()}>
             {(item) => {
               const defVer = () =>
                 typeof item.result?.definitionVersion === 'number' ? `v${item.result.definitionVersion}` : undefined;
               const duration = () => formatDuration(item.startedAt ?? item.createdAt, item.endedAt);
               const inputPreview = () => summarizeInput(item.request.input);
+              const quietTag = () =>
+                item.result?.preRunSkipped === true
+                  ? t('desktop.flows.0TokenSkip')
+                  : item.result?.noUpdate === true
+                    ? t('desktop.flows.noUpdate')
+                    : undefined;
               return (
                 <a
-                  class="entry flow-run-row"
+                  class="flow-run-row"
                   href={href(`flows/${props.flowId}/runs/${item.id}`)}
                   aria-current={props.selectedId === item.id ? 'true' : undefined}
+                  onClick={(e) => {
+                    if (props.onSelect) {
+                      e.preventDefault();
+                      props.onSelect(item.id);
+                    }
+                  }}
                 >
-                  <Icon name={activeRunStatuses.has(item.status) ? 'sparkles' : 'clock'} />
-                  <span class="entry-copy">
-                    <span class="flow-run-row-head">
+                  <span class="flow-run-row-head">
+                    <span class="flow-run-row-primary">
                       <strong>
                         <Status value={item.status} />
                       </strong>
-                      <Show
-                        when={item.result?.preRunSkipped === true}
-                        fallback={
-                          <Show when={item.result?.noUpdate === true}>
-                            <span class="flow-meta-pill">{t('desktop.flows.noUpdate')}</span>
-                          </Show>
-                        }
-                      >
-                        <span class="flow-meta-pill">{t('desktop.flows.0TokenSkip')}</span>
-                      </Show>
-                      <span class="flow-meta-pill">{triggerLabel(item.request.trigger)}</span>
-                      <Show when={defVer()}>{(v) => <span class="flow-meta-pill">{v()}</span>}</Show>
-                      <Show when={duration()}>{(d) => <span class="muted flow-run-duration">{d()}</span>}</Show>
+                      <span class="muted">· {triggerLabel(item.request.trigger)}</span>
                     </span>
-                    <span class="flow-run-row-sub">
-                      <span>{timestamp(item.createdAt, language())}</span>
-                      <Show when={inputPreview()}>
-                        {(summary) => <span class="flow-run-input-preview">· {summary()}</span>}
-                      </Show>
-                    </span>
+                    <Show when={duration()}>{(d) => <span class="muted flow-run-duration">{d()}</span>}</Show>
                   </span>
-                  <Icon name="next" />
+                  <span class="flow-run-row-sub">
+                    <span>{timestamp(item.createdAt, language())}</span>
+                    <Show when={defVer()}>{(v) => <span>· {v()}</span>}</Show>
+                    <Show when={quietTag()}>{(tag) => <span>· {tag()}</span>}</Show>
+                    <Show when={inputPreview()}>
+                      {(summary) => <span class="flow-run-input-preview">· {summary()}</span>}
+                    </Show>
+                  </span>
                 </a>
               );
             }}
           </For>
         </div>
-        <Show when={filtered().length > COLLAPSED_LIMIT}>
-          <button type="button" class="text-link flow-show-more" onClick={() => setShowAll((v) => !v)}>
-            {showAll()
-              ? t('desktop.flows.showFewerRuns')
-              : t('desktop.flows.showAllRuns', { count: filtered().length })}
-          </button>
-        </Show>
       </Show>
     </div>
   );

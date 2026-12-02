@@ -402,6 +402,11 @@ interface RemoteAppContextValue {
   respondSwitchOffer: (params: { runId: string; accept: boolean; candidateIndex?: number }) => Promise<void>;
   getFlowDetail: (flowId: string) => Promise<{ flow: MobileFlowSummary; history: MobileFlowRunRecord[] } | null>;
   getFlowVersion: (flowId: string, version: number) => Promise<MobileFlowSummary | null>;
+  attachFlowRun: (
+    runId: string,
+    flowId: string,
+    snapshot?: { status?: string; text?: string; stepResults?: Record<string, unknown> },
+  ) => Promise<void>;
   startFlow: (
     flowId: string,
     input?: Record<string, unknown>,
@@ -429,8 +434,22 @@ interface RemoteAppContextValue {
   handoffFlowToBot: (
     runId: string,
     botId: string,
-    options?: { sessionMode?: 'new' | 'latest'; note?: string },
-  ) => Promise<{ sessionId?: string; runId?: string } | undefined>;
+    options?: {
+      targetKind?: 'bot' | 'group';
+      groupChatId?: string;
+      sessionMode?: 'new' | 'latest';
+      note?: string;
+    },
+  ) => Promise<
+    | {
+        targetKind?: 'bot' | 'group';
+        botId?: string;
+        groupChatId?: string;
+        sessionId?: string;
+        runId?: string;
+      }
+    | undefined
+  >;
   toggleSchedule: (rule: MobileScheduleSummary) => Promise<void>;
   runScheduleNow: (scheduleId: string) => Promise<string | undefined>;
   listScheduleOccurrences: (scheduleId: string, limit?: number) => Promise<MobileScheduleOccurrence[]>;
@@ -2698,6 +2717,32 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     return flowCtrlRef.current.getFlowVersion(flowId, version);
   }, []);
 
+  const attachFlowRun = useCallback(
+    async (
+      runId: string,
+      flowId: string,
+      snapshot?: { status?: string; text?: string; stepResults?: Record<string, unknown> },
+    ): Promise<void> => {
+      const rpc = getActiveRpc();
+      if (!rpc || !runId) return;
+      registerRunTarget(runId, { kind: 'flow', flowId });
+      setActiveRuns((prev) => ({
+        ...prev,
+        [runId]: prev[runId] ?? {
+          runId,
+          status: snapshot?.status ?? 'running',
+          text: snapshot?.text ?? '',
+          reasoningText: '',
+          steps: [],
+          ...(snapshot?.stepResults ? { stepResults: snapshot.stepResults as never } : {}),
+          lastSeq: 0,
+        },
+      }));
+      await rpc.subscribe([`run:${runId}`]).catch(() => {});
+    },
+    [getActiveRpc, registerRunTarget],
+  );
+
   const startFlow = useCallback(
     async (
       flowId: string,
@@ -2807,8 +2852,22 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     async (
       runId: string,
       botId: string,
-      options?: { sessionMode?: 'new' | 'latest'; note?: string },
-    ): Promise<{ sessionId?: string; runId?: string } | undefined> => {
+      options?: {
+        targetKind?: 'bot' | 'group';
+        groupChatId?: string;
+        sessionMode?: 'new' | 'latest';
+        note?: string;
+      },
+    ): Promise<
+      | {
+          targetKind?: 'bot' | 'group';
+          botId?: string;
+          groupChatId?: string;
+          sessionId?: string;
+          runId?: string;
+        }
+      | undefined
+    > => {
       if (!flowCtrlRef.current) return undefined;
       return flowCtrlRef.current.handoffToBot(runId, botId, options);
     },
@@ -4298,6 +4357,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
       respondSwitchOffer,
       getFlowDetail,
       getFlowVersion,
+      attachFlowRun,
       startFlow,
       rerunFlow,
       setFlowPaused,
@@ -4429,6 +4489,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
       respondSwitchOffer,
       getFlowDetail,
       getFlowVersion,
+      attachFlowRun,
       startFlow,
       rerunFlow,
       setFlowPaused,

@@ -730,3 +730,80 @@ test('CR regression fixes: loop object_call multi-iter, secret-key/binding impor
     await h.cleanup();
   }
 });
+
+test('Host flows.saveLayout persists step coordinates and viewport without incrementing flow version or creating snapshots', async () => {
+  const h = makeHarness();
+  try {
+    const flow = h.domains.handlers['flows.save']({
+      name: 'Canvas Layout Test',
+      goal: 'Ensure drag layout saves stay silent.',
+      output: 'Summary',
+      executionMode: 'dag',
+      steps: [
+        { id: 'fetch', title: 'Fetch', kind: 'instruction', instruction: 'Fetch sources', position: { x: 40, y: 60 } },
+        { id: 'write', title: 'Write', kind: 'instruction', instruction: 'Write summary', position: { x: 320, y: 60 } },
+      ],
+      edges: [{ id: 'e1', from: 'fetch', to: 'write' }],
+    }) as { id: string; version: number };
+
+    const versionsBefore = h.store.list('flow_definition_versions').length;
+
+    const updated = h.domains.handlers['flows.saveLayout']({
+      flowId: flow.id,
+      positions: {
+        fetch: { x: 110, y: 145 },
+        write: { x: 440, y: 180 },
+      },
+      layout: { viewport: { x: -32, y: 18, scale: 1.15 } },
+    }) as {
+      version: number;
+      steps: Array<{ id: string; position?: { x: number; y: number } }>;
+      layout?: { viewport?: { x: number; y: number; scale: number } };
+    };
+
+    assert.equal(updated.version, flow.version);
+    assert.deepEqual(updated.steps.find((s) => s.id === 'fetch')?.position, { x: 110, y: 145 });
+    assert.deepEqual(updated.steps.find((s) => s.id === 'write')?.position, { x: 440, y: 180 });
+    assert.deepEqual(updated.layout?.viewport, { x: -32, y: 18, scale: 1.15 });
+
+    const versionsAfter = h.store.list('flow_definition_versions').length;
+    assert.equal(versionsAfter, versionsBefore);
+
+    assert.throws(
+      () =>
+        h.domains.handlers['flows.saveLayout']({
+          flowId: flow.id,
+          positions: { fetch: { x: Number.NaN, y: 100 } },
+        }),
+      (err: unknown) => err instanceof HostError && err.code === 'INVALID_FIELD',
+    );
+    assert.throws(
+      () =>
+        h.domains.handlers['flows.saveLayout']({
+          flowId: flow.id,
+          layout: { viewport: { x: 0, y: 0, scale: 0.05 } },
+        }),
+      (err: unknown) => err instanceof HostError && err.code === 'INVALID_FIELD',
+    );
+    assert.throws(
+      () =>
+        h.domains.handlers['flows.saveLayout']({
+          flowId: flow.id,
+          layout: { viewport: { x: 0, y: 0, scale: 5 } },
+        }),
+      (err: unknown) => err instanceof HostError && err.code === 'INVALID_FIELD',
+    );
+    const tooManyPositions: Record<string, { x: number; y: number }> = {};
+    for (let i = 0; i < 201; i++) tooManyPositions[`s_${i}`] = { x: i, y: 0 };
+    assert.throws(
+      () =>
+        h.domains.handlers['flows.saveLayout']({
+          flowId: flow.id,
+          positions: tooManyPositions,
+        }),
+      (err: unknown) => err instanceof HostError && err.code === 'INVALID_FIELD',
+    );
+  } finally {
+    await h.cleanup();
+  }
+});
