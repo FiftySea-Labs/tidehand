@@ -1,5 +1,6 @@
 import type { IconFunction } from 'reicon/createIcon';
 import ArrowLeft from 'reicon/icons/ArrowLeft';
+import ArrowSwapHorizontal from 'reicon/icons/ArrowSwapHorizontal';
 import ArrowUp from 'reicon/icons/ArrowUp';
 import Calendar from 'reicon/icons/Calendar';
 import ChartBar from 'reicon/icons/ChartBar';
@@ -110,6 +111,7 @@ export const icons = {
   sparkles: Sparkles,
   star: Star,
   sun: Sun,
+  swap: ArrowSwapHorizontal,
   terminal: TerminalSquare,
   trash: Trash,
   upload: Upload,

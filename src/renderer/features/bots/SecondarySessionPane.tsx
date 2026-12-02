@@ -5,6 +5,7 @@ import { activeRunStatuses, createHostAction, createHostQuery, invoke, refreshHo
 import { usePreferences } from '../../i18n/preferences';
 import { Empty, IconButton } from '../../ui/components';
 import { Icon } from '../../ui/icons';
+import { SelectMenu } from '../../ui/SelectMenu';
 import { ErrorNotice, Loading, Status } from '../../ui/live';
 import { StreamingIndicator } from '../../ui/StreamingIndicator';
 import type { A2uiUserAction } from '../../shared/execution/a2ui';
@@ -281,17 +282,17 @@ export function SecondarySessionPane(props: {
       <div class="split-pane-head">
         <div class="split-pane-title-wrap">
           <Icon name="split" />
-          <select
+          <SelectMenu
+            variant="ghost"
             class="split-pane-select"
-            aria-label={t('desktop.bots.selectComparisonConversation')}
+            ariaLabel={t('desktop.bots.selectComparisonConversation')}
             value={props.sessionId}
-            onChange={(e) => props.onSelectSession(e.currentTarget.value)}
-          >
-            <For each={switchableSessions()}>{(item) => <option value={item.id}>{item.title}</option>}</For>
-          </select>
+            options={switchableSessions().map((item) => ({ value: item.id, label: item.title }))}
+            onChange={(nextId) => props.onSelectSession(nextId)}
+          />
         </div>
         <div class="split-pane-actions">
-          <IconButton icon="refresh" label={t('desktop.bots.swapPanes')} onClick={props.onSwapWithPrimary} />
+          <IconButton icon="swap" label={t('desktop.bots.swapPanes')} onClick={props.onSwapWithPrimary} />
           <IconButton icon="close" label={t('desktop.bots.closeSplitView')} onClick={props.onClose} />
         </div>
       </div>

@@ -14,6 +14,7 @@ import {
 import { usePreferences } from '../../i18n/preferences';
 import { Action, ChoiceGroup, KeyValues } from '../../ui/components';
 import { ErrorNotice, Loading, SwitchField } from '../../ui/live';
+import { SelectMenu } from '../../ui/SelectMenu';
 
 export interface DesktopSettingsData {
   version: number;
@@ -539,20 +540,22 @@ export function DataSettings() {
                   <small class="muted">{t('desktop.settingsGeneral.stripsLocalPathsModelIds')}</small>
                 </div>
                 <div class="live-actions setting-inline-control">
-                  <select
+                  <SelectMenu
+                    variant="compact"
+                    align="end"
                     class="setting-select portable-export-select"
-                    aria-label={t('desktop.settingsGeneral.selectBotOrFlowTo')}
+                    ariaLabel={t('desktop.settingsGeneral.selectBotOrFlowTo')}
                     value={exportTarget()}
-                    onChange={(e) => setExportTarget(e.currentTarget.value)}
-                  >
-                    <option value="">{t('desktop.settingsGeneral.chooseItem')}</option>
-                    <For each={botsList.data() ?? []}>
-                      {(b) => <option value={`bot:${b.id}`}>BOT · {b.name}</option>}
-                    </For>
-                    <For each={flowsList.data() ?? []}>
-                      {(item) => <option value={`flow:${item.id}`}>Flow · {item.name}</option>}
-                    </For>
-                  </select>
+                    options={[
+                      { value: '', label: t('desktop.settingsGeneral.chooseItem') },
+                      ...(botsList.data() ?? []).map((b) => ({ value: `bot:${b.id}`, label: `BOT · ${b.name}` })),
+                      ...(flowsList.data() ?? []).map((item) => ({
+                        value: `flow:${item.id}`,
+                        label: `Flow · ${item.name}`,
+                      })),
+                    ]}
+                    onChange={(next) => setExportTarget(next)}
+                  />
                   <Action disabled={!exportTarget() || action.pending()} onClick={() => void handleExportZip()}>
                     {t('desktop.settingsGeneral.exportZip')}
                   </Action>

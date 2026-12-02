@@ -26,6 +26,7 @@ import { usePreferences } from '../../i18n/preferences';
 import { useAppearance } from '../../theme/context';
 import { Action, ChoiceGroup, Modal } from '../../ui/components';
 import { Icon } from '../../ui/icons';
+import { SelectMenu } from '../../ui/SelectMenu';
 import { AppIconPicker } from './AppIconPicker';
 import './appearance.css';
 
@@ -524,15 +525,18 @@ export function AppearanceSettings() {
 
         <div class="setting-row">
           <span>{t('desktop.settingsGeneral.interfaceFont')}</span>
-          <select
+          <SelectMenu
+            variant="compact"
+            align="end"
             class="setting-select"
-            aria-label={t('desktop.settingsGeneral.interfaceFont')}
+            ariaLabel={t('desktop.settingsGeneral.interfaceFont')}
             value={pref().interfaceFont ?? ''}
-            onChange={(e) => appearance.update({ interfaceFont: e.currentTarget.value || null })}
-          >
-            <option value="">{t('desktop.settingsGeneral.geistDefault')}</option>
-            <For each={appearance.fonts().interfaceFonts}>{(font) => <option value={font}>{font}</option>}</For>
-          </select>
+            options={[
+              { value: '', label: t('desktop.settingsGeneral.geistDefault') },
+              ...appearance.fonts().interfaceFonts.map((font) => ({ value: font, label: font })),
+            ]}
+            onChange={(next) => appearance.update({ interfaceFont: next || null })}
+          />
         </div>
 
         <div class="setting-row appearance-code-font-row">
@@ -540,15 +544,18 @@ export function AppearanceSettings() {
             <span>{t('desktop.settingsGeneral.codeFont')}</span>
             <code class="code-font-sample">// 0O 1lI =&gt; !==</code>
           </div>
-          <select
+          <SelectMenu
+            variant="compact"
+            align="end"
             class="setting-select"
-            aria-label={t('desktop.settingsGeneral.codeFont')}
+            ariaLabel={t('desktop.settingsGeneral.codeFont')}
             value={pref().codeFont ?? ''}
-            onChange={(e) => appearance.update({ codeFont: e.currentTarget.value || null })}
-          >
-            <option value="">{t('desktop.settingsGeneral.systemMonospaceDefault')}</option>
-            <For each={appearance.fonts().codeFonts}>{(font) => <option value={font}>{font}</option>}</For>
-          </select>
+            options={[
+              { value: '', label: t('desktop.settingsGeneral.systemMonospaceDefault') },
+              ...appearance.fonts().codeFonts.map((font) => ({ value: font, label: font })),
+            ]}
+            onChange={(next) => appearance.update({ codeFont: next || null })}
+          />
         </div>
 
         <div class="setting-row">

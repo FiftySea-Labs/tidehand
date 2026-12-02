@@ -2258,22 +2258,17 @@
   min-width: 0;
   flex: 1;
 }
-.split-pane-title-wrap .icon {
+.split-pane-title-wrap > .icon {
   width: 15px;
   height: 15px;
   color: var(--muted);
   flex: none;
 }
 .split-pane-select {
-  border: 0;
-  background: transparent;
-  color: var(--text);
-  font-size: 13px;
-  font-weight: 600;
   min-width: 0;
   max-width: 100%;
-  outline: none;
-  cursor: pointer;
+  font-size: 13px;
+  font-weight: 600;
 }
 .split-pane-actions {
   display: flex;

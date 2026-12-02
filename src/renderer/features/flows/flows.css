@@ -221,9 +221,10 @@
 }
 
 .flow-version-select {
-  padding: 2px 8px;
+  min-height: 26px;
+  padding: 2px 8px 2px 10px;
   border-radius: var(--radius-pill);
-  border: 1px solid var(--line);
+  border-color: var(--line);
   background: var(--quiet);
   color: var(--muted);
   font-size: 12px;

@@ -6,6 +6,7 @@ import { href } from '../../app/navigation';
 import { RemoteLockBox, useRemoteContext } from '../../app/remote-context';
 import { usePreferences } from '../../i18n/preferences';
 import { Icon } from '../../ui/icons';
+import { SelectMenu } from '../../ui/SelectMenu';
 import { ErrorNotice, SwitchControl } from '../../ui/live';
 import type {
   BrowserSettingsState,
@@ -217,30 +218,24 @@ export function InspectorCapabilities(props: {
               }
             >
               <div class="inspector-browser-controls">
-                <select
+                <SelectMenu
+                  variant="compact"
+                  align="end"
                   class="inspector-browser-select"
-                  aria-label={t('desktop.execution.browserProfile')}
+                  ariaLabel={t('desktop.execution.browserProfile')}
                   value={namedProfiles().length >= 0 ? currentBindingValue() : 'default'}
                   disabled={props.archived || busyKey() === 'browser'}
-                  onChange={(event) => void changeBrowserProfile(event.currentTarget.value)}
-                >
-                  <option value="default" selected={currentBindingValue() === 'default'}>
-                    {t('desktop.execution.defaultProfile')}
-                  </option>
-                  <option value="own" selected={currentBindingValue() === 'own'}>
-                    {t('desktop.execution.ownProfile')}
-                  </option>
-                  <For each={namedProfiles()}>
-                    {(profile) => (
-                      <option value={`named:${profile.id}`} selected={currentBindingValue() === `named:${profile.id}`}>
-                        {profile.name}
-                      </option>
-                    )}
-                  </For>
-                  <option value="disabled" selected={currentBindingValue() === 'disabled'}>
-                    {t('common.state.off')}
-                  </option>
-                </select>
+                  options={[
+                    { value: 'default', label: t('desktop.execution.defaultProfile') },
+                    { value: 'own', label: t('desktop.execution.ownProfile') },
+                    ...namedProfiles().map((profile) => ({
+                      value: `named:${profile.id}`,
+                      label: profile.name,
+                    })),
+                    { value: 'disabled', label: t('common.state.off') },
+                  ]}
+                  onChange={(next) => void changeBrowserProfile(next)}
+                />
                 <Show when={browserActiveForExecutor()}>
                   <button
                     type="button"

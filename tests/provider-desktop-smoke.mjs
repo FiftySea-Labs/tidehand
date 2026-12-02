@@ -154,7 +154,10 @@ async function saveCustom({ url, name, key, missing, protocol }) {
   await dialog.getByLabel('Endpoint URL', { exact: true }).fill(url);
   await dialog.getByLabel('Name', { exact: true }).fill(name);
   if (key) await dialog.getByLabel('API Key', { exact: true }).fill(key);
-  if (protocol) await dialog.getByLabel('API format').selectOption(protocol);
+  if (protocol) {
+    await dialog.getByLabel('API format').click();
+    await dialog.locator(`.select-menu-popover [role="option"][data-value="${protocol}"]`).click();
+  }
   assert.equal(await dialog.getByText('Runtime executable', { exact: true }).count(), 0);
   await dialog.getByRole('button', { name: 'Continue', exact: true }).click();
   if (missing) {

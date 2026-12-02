@@ -13,6 +13,7 @@ import { useI18n, usePreferences } from '../../i18n/preferences';
 import { Action, ChoiceGroup } from '../../ui/components';
 import { Icon } from '../../ui/icons';
 import { ErrorNotice, Loading } from '../../ui/live';
+import { SelectMenu } from '../../ui/SelectMenu';
 
 function formatMb(bytes: number): string {
   const mb = bytes / (1024 * 1024);
@@ -313,20 +314,18 @@ export function DictationSettings() {
                     >
                       <div class="setting-row">
                         <span>{t('desktop.settingsGeneral.providerConnection')}</span>
-                        <select
+                        <SelectMenu
+                          variant="compact"
+                          align="end"
                           class="dictation-select"
-                          aria-label={t('desktop.settingsGeneral.providerConnection')}
+                          ariaLabel={t('desktop.settingsGeneral.providerConnection')}
                           value={cfg().cloudConnectionId ?? ''}
-                          onChange={(e) => updateConfig({ cloudConnectionId: e.currentTarget.value })}
-                        >
-                          <For each={data().reusableConnections}>
-                            {(conn) => (
-                              <option value={conn.id}>
-                                {conn.name} ({conn.baseUrl})
-                              </option>
-                            )}
-                          </For>
-                        </select>
+                          options={data().reusableConnections.map((conn) => ({
+                            value: conn.id,
+                            label: `${conn.name} (${conn.baseUrl})`,
+                          }))}
+                          onChange={(next) => updateConfig({ cloudConnectionId: next })}
+                        />
                       </div>
                     </Show>
                   </Show>

@@ -1,10 +1,11 @@
 import { formatStatusLabel, type HostErrorDetails, type SupportedLocale } from '@tidehand/i18n';
-import { createSignal, For, type ParentProps, Show } from 'solid-js';
+import { createSignal, type ParentProps, Show } from 'solid-js';
 import type { Data, RunErrorDetail } from '../../shared/host';
 import { createHostAction, HostFailure, invoke } from '../app/host';
 import { href } from '../app/navigation';
 import { useI18n } from '../i18n/preferences';
 import { Action } from './components';
+import { SelectMenu } from './SelectMenu';
 import './live.css';
 
 export function ErrorNotice(props: {
@@ -209,24 +210,20 @@ export function SelectField(props: {
   items: readonly SelectOption[];
   onChange: (value: string) => void;
   required?: boolean;
+  disabled?: boolean;
 }) {
   return (
-    <label class="field">
+    <div class="field">
       <span>{props.label}</span>
-      <select
-        required={props.required}
+      <SelectMenu
         value={props.value}
-        onChange={(event) => props.onChange(event.currentTarget.value)}
-      >
-        <For each={props.items}>
-          {(item) => (
-            <option value={item.value} disabled={item.disabled} selected={item.value === props.value}>
-              {item.label}
-            </option>
-          )}
-        </For>
-      </select>
-    </label>
+        options={props.items}
+        onChange={props.onChange}
+        ariaLabel={props.label}
+        disabled={props.disabled}
+        variant="field"
+      />
+    </div>
   );
 }
 

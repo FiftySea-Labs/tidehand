@@ -5,6 +5,7 @@ import { createHostAction, createHostQuery, invoke, refreshHostViews } from '../
 import { usePreferences } from '../../i18n/preferences';
 import { Action, ChoiceGroup } from '../../ui/components';
 import { Icon } from '../../ui/icons';
+import { SelectMenu } from '../../ui/SelectMenu';
 import { ErrorNotice, SelectField, SwitchControl } from '../../ui/live';
 import { EntitySchedules } from '../operations/EntitySchedules';
 import { EntityWebhooks } from '../operations/EntityWebhooks';
@@ -126,24 +127,21 @@ export function FlowInspector(props: {
                   when={props.flow.version > 1}
                   fallback={<span class="flow-meta-pill">v{props.flow.version}</span>}
                 >
-                  <select
+                  <SelectMenu
+                    variant="compact"
+                    align="end"
                     class="flow-version-select"
-                    aria-label={t('desktop.flows.definitionVersion')}
+                    ariaLabel={t('desktop.flows.definitionVersion')}
                     value={String(inspectVersion() ?? props.flow.version)}
-                    onChange={(e) => {
-                      const next = Number(e.currentTarget.value);
+                    options={versions().map((v) => ({
+                      value: String(v),
+                      label: `v${v}${v === props.flow.version ? t('desktop.flows.current') : ''}`,
+                    }))}
+                    onChange={(nextValue) => {
+                      const next = Number(nextValue);
                       setInspectVersion(next === props.flow.version ? undefined : next);
                     }}
-                  >
-                    <For each={versions()}>
-                      {(v) => (
-                        <option value={String(v)}>
-                          v{v}
-                          {v === props.flow.version ? t('desktop.flows.current') : ''}
-                        </option>
-                      )}
-                    </For>
-                  </select>
+                  />
                 </Show>
               </div>
               <div class="inspector-group">

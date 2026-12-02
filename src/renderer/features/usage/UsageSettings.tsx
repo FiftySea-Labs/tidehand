@@ -18,6 +18,7 @@ import { usePreferences } from '../../i18n/preferences';
 import { Action, ChoiceGroup, Empty } from '../../ui/components';
 import { Icon } from '../../ui/icons';
 import { CommandButton, ErrorNotice, Loading, Status, timestamp } from '../../ui/live';
+import { SelectMenu } from '../../ui/SelectMenu';
 import { ActivityHeatmap } from './charts/ActivityHeatmap';
 import { QuotaStrip } from './charts/QuotaStrip';
 import { UsageBarChart } from './charts/UsageBarChart';
@@ -281,17 +282,21 @@ export function UsageSettings(props: { desktop?: boolean }) {
             ]}
           />
           <Show when={(dashboard.data()?.availableHarnesses.length ?? 0) > 1}>
-            <select
+            <SelectMenu
+              variant="compact"
+              align="end"
               class="usage-select"
-              aria-label={t('desktop.usage.engineFilter')}
+              ariaLabel={t('desktop.usage.engineFilter')}
               value={harness()}
-              onChange={(e) => setHarness(e.currentTarget.value)}
-            >
-              <option value="">{t('desktop.usage.allEngines')}</option>
-              <For each={dashboard.data()?.availableHarnesses ?? []}>
-                {(item) => <option value={item}>{harnessLabel(item, t)}</option>}
-              </For>
-            </select>
+              options={[
+                { value: '', label: t('desktop.usage.allEngines') },
+                ...(dashboard.data()?.availableHarnesses ?? []).map((item) => ({
+                  value: item,
+                  label: harnessLabel(item, t),
+                })),
+              ]}
+              onChange={(next) => setHarness(next)}
+            />
           </Show>
         </div>
       </header>

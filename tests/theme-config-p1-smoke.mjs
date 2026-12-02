@@ -128,8 +128,10 @@ try {
   // Select Nord Calm + Dark + JetBrains Mono + Wide
   await first.page.locator('.mode-thumb-btn[data-mode="dark"]').click();
   await first.page.locator('.theme-preset-pill[data-preset-id="custom:nord-calm"]').click();
-  await first.page.getByLabel('界面字体').selectOption('Inter');
-  await first.page.getByLabel('代码字体').selectOption('JetBrains Mono');
+  await first.page.getByLabel('界面字体').click();
+  await first.page.locator('.select-menu-popover [role="option"][data-value="Inter"]').click();
+  await first.page.getByLabel('代码字体').click();
+  await first.page.locator('.select-menu-popover [role="option"][data-value="JetBrains Mono"]').click();
   await first.page.getByRole('button', { name: '宽屏', exact: true }).click();
   await first.page.waitForTimeout(350);
 

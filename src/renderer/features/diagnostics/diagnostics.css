@@ -111,11 +111,10 @@
 
 .diag-select {
   height: 32px;
-  padding: 0 10px;
+  min-height: 32px;
+  padding: 0 8px 0 10px;
   border-radius: 8px;
-  border: 1px solid var(--field-line);
   background: var(--surface);
-  color: var(--text);
   font-size: 13px;
 }
 
