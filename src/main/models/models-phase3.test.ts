@@ -55,6 +55,11 @@ describe('Models Phase 3 — Connectivity Test, Encrypted Env Vars, Bulk Visibil
     assert.equal(isValidCustomEnvKey('LD_PRELOAD'), false);
     assert.equal(isValidCustomEnvKey('NODE_OPTIONS'), false);
     assert.equal(isValidCustomEnvKey('PATH'), false);
+    assert.equal(isValidCustomEnvKey('CODEX_HOME'), false);
+    assert.equal(isValidCustomEnvKey('GEMINI_HOME'), false);
+    assert.equal(isValidCustomEnvKey('OPENCODE_CONFIG'), false);
+    assert.equal(isValidCustomEnvKey('BASH_ENV'), false);
+    assert.equal(isValidCustomEnvKey('PYTHONPATH'), false);
     assert.ok(BLOCKED_CUSTOM_ENV_KEYS.has('ELECTRON_RUN_AS_NODE'));
 
     assert.throws(() => parseEnvVarPatch([{ key: 'DYLD_CUSTOM', value: '1' }]), HostError);
@@ -183,8 +188,77 @@ describe('Models Phase 3 — Connectivity Test, Encrypted Env Vars, Bulk Visibil
     }
   });
 
+  it('rolls back Secrets envVars on saveConnection conflict, forwards envVars to CLI inspectAccount, and handles concurrent probe conflict', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'tidehand-phase3-cr-'));
+    tempDirs.push(dir);
+    const store = openWorkspace(dir);
+    const secrets = memorySecrets();
+
+    let observedEnvInInspect: Record<string, string> | undefined;
+    const fakeCodex: Runtime = {
+      tools: true,
+      async inspectAccount(conn, creds) {
+        observedEnvInInspect = creds?.envVars;
+        // Simulate concurrent edit bumping connection version mid-probe.
+        const current = store.get<Connection>('model_connections', conn.id);
+        if (current) {
+          store.put('model_connections', { ...current, version: current.version + 1 });
+        }
+        return {
+          fingerprint: 'fp-test',
+          models: [{ modelId: 'gpt-6.2-sol', name: 'GPT 6.2' }],
+        };
+      },
+      async run() {
+        return { text: 'OK' };
+      },
+    };
+
+    const models = createModels(store, secrets, {
+      runtimeRoot: join(dir, 'model-runtimes'),
+      dataRoot: dir,
+      runtimes: { codex: fakeCodex },
+      startRuntimeUpdateScheduler: false,
+    });
+
+    try {
+      const saved = (await models.handlers['models.saveConnection']({
+        kind: 'codex',
+        name: 'Codex Work',
+        envVars: [{ key: 'CORP_PROXY_TAG', value: 'initial-val' }],
+      })) as { id: string; version: number };
+
+      // Attempt update with stale expectedVersion -> MUST reject and preserve original Secrets value!
+      await assert.rejects(
+        async () =>
+          await models.handlers['models.saveConnection']({
+            id: saved.id,
+            expectedVersion: saved.version + 99,
+            kind: 'codex',
+            name: 'Codex Work',
+            envVars: [{ key: 'CORP_PROXY_TAG', value: 'corrupted-val' }],
+          }),
+        HostError,
+      );
+      assert.deepEqual({ ...(await readConnectionEnvVars(secrets, saved.id)) }, { CORP_PROXY_TAG: 'initial-val' });
+
+      // models.testConnection forwards envVars into CLI inspectAccount and tolerates concurrent version bump.
+      const testRes = (await models.handlers['models.testConnection']({ connectionId: saved.id })) as {
+        ok: boolean;
+        modelCount?: number;
+      };
+      assert.equal(testRes.ok, true);
+      assert.equal(testRes.modelCount, 1);
+      assert.deepEqual({ ...observedEnvInInspect }, { CORP_PROXY_TAG: 'initial-val' });
+    } finally {
+      await models.close?.();
+      store.close();
+    }
+  });
+
   it('probes Ollama /api/show capabilities (thinking, vision, tools, contextWindow) with graceful fallback', async () => {
     assert.equal(resolveOllamaRoot('http://127.0.0.1:11434/v1'), 'http://127.0.0.1:11434');
+    assert.equal(resolveOllamaRoot('http://[::1]:11434/v1'), 'http://[::1]:11434');
     assert.equal(resolveOllamaRoot('http://localhost:8000/v1', 'ollama'), 'http://localhost:8000');
     assert.equal(resolveOllamaRoot('https://api.openai.com/v1'), undefined);
 
@@ -193,6 +267,15 @@ describe('Models Phase 3 — Connectivity Test, Encrypted Env Vars, Bulk Visibil
       model_info: { 'qwen3.context_length': 40960 },
     });
     assert.deepEqual(parsed, { thinking: true, vision: false, tools: true, contextWindow: 40960 });
+
+    // Newer Ollama returning explicit capabilities=['completion'] for gemma3:1b must NOT be overridden by name regex.
+    const gemmaTextOnly = parseOllamaShowResponse('gemma3:1b', { capabilities: ['completion'] });
+    assert.equal(gemmaTextOnly.vision, false);
+    assert.equal(gemmaTextOnly.thinking, false);
+
+    // Older Ollama without capabilities array still falls back cleanly to model name / template heuristics.
+    const legacyFallback = parseOllamaShowResponse('deepseek-r1:8b', { template: '<think>' });
+    assert.equal(legacyFallback.thinking, true);
 
     const fetchMock = async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);

@@ -342,7 +342,7 @@ export function createAntigravity(
     }
   }
 
-  async function inspectAccount(connection: Connection) {
+  async function inspectAccount(connection: Connection, credentials?: Credentials) {
     if (connection.authMode === 'api-key') {
       return {
         fingerprint: connection.accountFingerprint ?? profiles.fingerprintFromState(`apikey:${connection.id}`),
@@ -351,7 +351,7 @@ export function createAntigravity(
       };
     }
     return workspace(async (dir) => {
-      const { client, state, cwd } = await startClient(connection, dir, {});
+      const { client, state, cwd } = await startClient(connection, dir, credentials ?? {});
       try {
         const session = await client.call(
           'session/new',
@@ -735,7 +735,7 @@ export function createAntigravity(
     },
     async catalog(connection: Connection, credentials: Credentials) {
       if (connection.authMode === 'local' || connection.authMode === 'subscription') {
-        return (await inspectAccount(connection)).models;
+        return (await inspectAccount(connection, credentials)).models;
       }
       if (!credentials.apiKey) throw new HostError('MODEL_AUTH_REQUIRED');
       return workspace(async (dir) => {

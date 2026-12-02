@@ -236,9 +236,9 @@ export function createCodex(
   async function account(client: ProtocolClient, timeout?: number): Promise<string> {
     return (await accountDetails(client, timeout)).fingerprint;
   }
-  async function inspectAccount(connection: Connection) {
+  async function inspectAccount(connection: Connection, credentials?: { envVars?: Record<string, string> }) {
     return workspace(async (dir) => {
-      const client = await connect(connection, dir);
+      const client = await connect(connection, dir, undefined, undefined, { extraEnv: credentials?.envVars });
       try {
         const { fingerprint, label } = await accountDetails(client);
         if (connection.accountFingerprint && fingerprint !== connection.accountFingerprint) {

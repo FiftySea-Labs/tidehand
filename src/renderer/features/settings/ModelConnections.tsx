@@ -37,6 +37,7 @@ export function ModelConnections(_props: { page?: string }) {
   const [pickingDefault, setPickingDefault] = createSignal(false);
   const [editor, setEditor] = createSignal<ModelConnection>();
   const [adding, setAdding] = createSignal(false);
+  const [addingKind, setAddingKind] = createSignal<'codex' | 'claude' | 'antigravity' | 'opencode' | undefined>();
   const [manual, setManual] = createSignal<ModelConnection>();
   const [query, setQuery] = createSignal('');
   const [active, setActive] = createSignal<string>();
@@ -197,7 +198,14 @@ export function ModelConnections(_props: { page?: string }) {
             <Action icon="upload" onClick={() => setImportMode('local')}>
               {t('desktop.settingsModels.import')}
             </Action>
-            <Action primary icon="plus" onClick={() => setAdding(true)}>
+            <Action
+              primary
+              icon="plus"
+              onClick={() => {
+                setAddingKind(undefined);
+                setAdding(true);
+              }}
+            >
               {t('desktop.base.addConnection')}
             </Action>
           </RemoteLockBox>
@@ -219,7 +227,7 @@ export function ModelConnections(_props: { page?: string }) {
               class={['model-value-button', { 'is-placeholder': !defaultModelName() }]}
               onClick={() => setPickingDefault(true)}
             >
-              <span>{defaultModelName() ?? t('desktop.base.noModel')}</span>
+              <span>{defaultModelName() || t('desktop.base.noModel')}</span>
               <Icon name="down" />
             </button>
           </RemoteLockBox>
@@ -242,7 +250,14 @@ export function ModelConnections(_props: { page?: string }) {
                           <span class="runtime-version-mono">v{tool.installedVersion}</span>
                         </Show>
                       </div>
-                      <Action onClick={() => setAdding(true)}>{t('desktop.settingsModels.quickConnect')}</Action>
+                      <Action
+                        onClick={() => {
+                          setAddingKind(tool.id as 'codex' | 'claude' | 'antigravity' | 'opencode');
+                          setAdding(true);
+                        }}
+                      >
+                        {t('desktop.settingsModels.quickConnect')}
+                      </Action>
                     </div>
                   )}
                 </For>
@@ -292,7 +307,14 @@ export function ModelConnections(_props: { page?: string }) {
                 <div class="detected-cli-head">{t('desktop.settingsModels.detectedLocalClis')}</div>
                 <For each={detectedSuggestions()}>
                   {(tool) => (
-                    <button type="button" class="detected-cli-nav-row" onClick={() => setAdding(true)}>
+                    <button
+                      type="button"
+                      class="detected-cli-nav-row"
+                      onClick={() => {
+                        setAddingKind(tool.id as 'codex' | 'claude' | 'antigravity' | 'opencode');
+                        setAdding(true);
+                      }}
+                    >
                       <span class="detected-cli-info">
                         <span>{tool.displayName}</span>
                         <Show when={tool.installedVersion}>
@@ -332,7 +354,13 @@ export function ModelConnections(_props: { page?: string }) {
         <LocalServersModal onClose={() => setLocalServersOpen(false)} onConnected={() => catalog.refresh()} />
       </Show>
       <Show when={adding()}>
-        <ProviderWizard onClose={() => setAdding(false)} />
+        <ProviderWizard
+          initialKind={addingKind()}
+          onClose={() => {
+            setAdding(false);
+            setAddingKind(undefined);
+          }}
+        />
       </Show>
       <Show when={editor()} keyed>
         {(item) => <ConnectionEditor connection={item} onClose={() => setEditor(undefined)} />}
@@ -422,16 +450,23 @@ function ConnectionEditor(props: { connection: ModelConnection; onClose: () => v
           }
           const envPatch: Array<{ key: string; value?: string; remove?: boolean }> = [];
           if (envTouched()) {
-            for (const removedKey of removedEnvKeys()) {
-              envPatch.push({ key: removedKey, remove: true });
-            }
+            const activeKeys = new Set<string>();
             for (const row of envRows()) {
               const trimmedKey = row.key.trim();
-              if (!trimmedKey) continue;
+              if (!trimmedKey && !row.value) continue;
+              if (!trimmedKey || (!row.persisted && row.value.length === 0) || activeKeys.has(trimmedKey)) {
+                throw new HostFailure('INVALID_MODEL_ENV_VAR');
+              }
+              activeKeys.add(trimmedKey);
               if (row.value.length > 0) {
                 envPatch.push({ key: trimmedKey, value: row.value });
               } else if (row.persisted) {
                 envPatch.push({ key: trimmedKey });
+              }
+            }
+            for (const removedKey of removedEnvKeys()) {
+              if (!activeKeys.has(removedKey)) {
+                envPatch.push({ key: removedKey, remove: true });
               }
             }
           }

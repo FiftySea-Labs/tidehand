@@ -12,7 +12,7 @@ import { providerPreset } from '../../../shared/provider-presets';
 import { createHostAction, createHostQuery, invoke, refreshHostViews } from '../../app/host';
 import { href } from '../../app/navigation';
 import { RemoteLockBox } from '../../app/remote-context';
-import { usePreferences } from '../../i18n/preferences';
+import { useI18n, usePreferences } from '../../i18n/preferences';
 import { Action, Modal } from '../../ui/components';
 import { Icon } from '../../ui/icons';
 import { CommandButton, ErrorNotice, Loading, SelectField, SwitchField, timestamp } from '../../ui/live';
@@ -55,6 +55,7 @@ export function ProviderDetail(props: {
   onAddModel: () => void;
 }) {
   const { t, language } = usePreferences();
+  const { formatError } = useI18n();
   const [tab, setTab] = createSignal<'account' | 'catalogue'>('account');
   const [feedback, setFeedback] = createSignal('');
   const [testingConn, setTestingConn] = createSignal(false);
@@ -402,7 +403,9 @@ export function ProviderDetail(props: {
                       count: res().modelCount!,
                     })
                   : t('desktop.settingsModels.connectionOkLatency', { ms: res().latencyMs })
-                : t('desktop.settingsModels.connectionTestFailed', { code: res().error ?? 'MODEL_TEST_FAILED' })}
+                : t('desktop.settingsModels.connectionTestFailed', {
+                    code: formatError(res().error ?? 'MODEL_TEST_FAILED').message,
+                  })}
             </span>
           </div>
         )}

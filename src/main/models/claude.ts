@@ -299,7 +299,7 @@ export function createClaude(processes: ChildProcesses, root?: string, localHome
   const profiles = claudeProfiles(root ?? join(process.cwd(), '.tidehand-claude-profiles'), localHome);
   const activeLogins = new Map<string, AbortController>();
 
-  async function inspectAccount(connection: Connection) {
+  async function inspectAccount(connection: Connection, credentials?: { envVars?: Record<string, string> }) {
     if (connection.authMode === 'api-key' || (!connection.authMode && connection.secretId)) {
       return {
         fingerprint: connection.accountFingerprint ?? `anthropic-key:${connection.id}`,
@@ -309,7 +309,7 @@ export function createClaude(processes: ChildProcesses, root?: string, localHome
     const binary = await profiles.detectExecutable(connection.executable);
     if (!binary) throw new HostError('MODEL_RUNTIME_MISSING');
     const configDir = await profiles.prepare(connection);
-    const status = await profiles.readCliStatus(binary, configDir);
+    const status = await profiles.readCliStatus(binary, configDir, undefined, credentials?.envVars);
     if (!status.loggedIn) {
       throw new HostError(status.notSubscription ? 'MODEL_AUTH_REQUIRED' : 'MODEL_LOCAL_ACCOUNT_REAUTHORIZE');
     }
@@ -347,9 +347,9 @@ export function createClaude(processes: ChildProcesses, root?: string, localHome
       });
       return { started: true, authUrl: 'https://claude.ai/login' } satisfies Data;
     },
-    async catalog(connection) {
+    async catalog(connection, credentials) {
       if (connection.authMode === 'local' || connection.authMode === 'subscription') {
-        return (await inspectAccount(connection)).models;
+        return (await inspectAccount(connection, credentials)).models;
       }
       return DEFAULT_CLAUDE_MODELS;
     },

@@ -15,6 +15,7 @@ import { readExternalConnectionQuota, supportsConnectionQuota } from './quota-pr
 import { providerPreset, modelProtocol } from '../../shared/provider-presets';
 import {
   applyConnectionEnvVarPatch,
+  connectionEnvSecretKey,
   parseEnvVarPatch,
   readConnectionEnvVars,
   removeConnectionEnvVars,
@@ -494,10 +495,6 @@ export function modelSettings(
       const id = previous?.id ?? randomUUID();
       const envPatch = Object.hasOwn(input, 'envVars') ? parseEnvVarPatch(input.envVars) : undefined;
       let customEnvKeys = previous?.customEnvKeys;
-      if (envPatch) {
-        const nextKeys = await applyConnectionEnvVarPatch(secrets, id, envPatch);
-        customEnvKeys = nextKeys.length > 0 ? nextKeys : undefined;
-      }
       const newSecret = credentials?.apiKey || credentials?.headers ? 'model-' + randomUUID() : undefined;
       const secretId = replacement ? newSecret : previous?.secretId;
       const connection: Connection = {
@@ -580,11 +577,37 @@ export function modelSettings(
       ) {
         throw new HostError('MODEL_PROTOCOL_UNAVAILABLE');
       }
+      const envSecretKey = connectionEnvSecretKey(id);
+      let envMutated = false;
+      let previousEnvRaw: string | undefined;
+      const rollbackEnvVars = async () => {
+        if (!envMutated) return;
+        if (previousEnvRaw !== undefined) {
+          await secrets.set(envSecretKey, previousEnvRaw).catch(() => {});
+        } else {
+          await secrets.remove(envSecretKey).catch(() => {});
+        }
+      };
+      if (envPatch) {
+        try {
+          previousEnvRaw = await secrets.get(envSecretKey);
+          const nextKeys = await applyConnectionEnvVarPatch(secrets, id, envPatch);
+          envMutated = true;
+          customEnvKeys = nextKeys.length > 0 ? nextKeys : undefined;
+          if (customEnvKeys) connection.customEnvKeys = customEnvKeys;
+          else delete connection.customEnvKeys;
+        } catch (error) {
+          await rollbackEnvVars();
+          if (error instanceof HostError) throw error;
+          throw new HostError('MODEL_CREDENTIAL_UNAVAILABLE');
+        }
+      }
       if (newSecret) {
         try {
           await secrets.set(newSecret, JSON.stringify(credentials));
         } catch {
           await secrets.remove(newSecret).catch(() => {});
+          await rollbackEnvVars();
           throw new HostError('MODEL_CREDENTIAL_UNAVAILABLE');
         }
       }
@@ -599,6 +622,7 @@ export function modelSettings(
         });
       } catch (error) {
         if (newSecret) await secrets.remove(newSecret).catch(() => {});
+        await rollbackEnvVars();
         throw error;
       }
       if (replacement && previous?.secretId) await secrets.remove(previous.secretId).catch(() => {});
@@ -839,9 +863,10 @@ export function modelSettings(
       let models: ListedModel[];
       let fingerprint: string | undefined;
       try {
+        const creds = await credentialsFor(secrets, connection, extras?.oauth);
         const inspect = runtime[connection.kind].inspectAccount;
-        if (inspect) ({ models, fingerprint } = await inspect(connection));
-        else models = await detect(connection, await credentialsFor(secrets, connection, extras?.oauth));
+        if (inspect) ({ models, fingerprint } = await inspect(connection, creds));
+        else models = await detect(connection, creds);
         if (models.length > 2_000) throw new HostError('MODEL_CATALOG_TOO_LARGE');
       } catch (error) {
         const code = failureCode(error, 'MODEL_CATALOG_FAILED');
@@ -1023,17 +1048,25 @@ export function modelSettings(
       if (!connection.enabled) throw new HostError('MODEL_CONNECTION_DISABLED');
       const started = Date.now();
       const rt = runtime[connection.kind];
+      const safeWriteProbe = (patch: Partial<Connection>) => {
+        try {
+          writeProbe(connection, patch);
+        } catch (err) {
+          if (err instanceof HostError && err.code === 'MODEL_VERSION_CONFLICT') return;
+          throw err;
+        }
+      };
       try {
         let modelCount: number | undefined;
+        const creds = await credentialsFor(secrets, connection, extras?.oauth);
         if (rt.catalog) {
-          const creds = await credentialsFor(secrets, connection, extras?.oauth);
           const models = await rt.catalog(connection, creds);
           modelCount = models.length;
-          writeProbe(connection, { authStatus: 'passed', catalogStatus: 'passed', error: undefined });
+          safeWriteProbe({ authStatus: 'passed', catalogStatus: 'passed', error: undefined });
         } else if (rt.inspectAccount) {
-          const observed = await rt.inspectAccount(connection);
+          const observed = await rt.inspectAccount(connection, creds);
           modelCount = observed.models.length;
-          writeProbe(connection, {
+          safeWriteProbe({
             authStatus: 'passed',
             catalogStatus: 'passed',
             accountFingerprint: observed.fingerprint,
@@ -1042,7 +1075,7 @@ export function modelSettings(
         } else if (rt.inspectLocal) {
           const probed = await rt.inspectLocal();
           if (!probed.available) throw new HostError('MODEL_RUNTIME_MISSING');
-          writeProbe(connection, { authStatus: 'passed', error: undefined });
+          safeWriteProbe({ authStatus: 'passed', error: undefined });
         } else {
           throw new HostError('MODEL_TEST_UNAVAILABLE');
         }
@@ -1053,7 +1086,7 @@ export function modelSettings(
         };
       } catch (error) {
         const code = failureCode(error, 'MODEL_TEST_FAILED');
-        writeProbe(connection, {
+        safeWriteProbe({
           ...(code === 'MODEL_AUTH_FAILED' || code === 'MODEL_AUTH_REQUIRED' || code === 'MODEL_ACCOUNT_CHANGED'
             ? { authStatus: 'failed' }
             : {}),

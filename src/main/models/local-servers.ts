@@ -1,4 +1,4 @@
-import { probeOllamaCapabilities } from './ollama-capabilities';
+import { MAX_OLLAMA_CAPABILITY_PROBE_MODELS, probeOllamaCapabilities } from './ollama-capabilities';
 import type { Connection } from './types';
 
 export interface LocalModelServerProbe {
@@ -95,7 +95,7 @@ export async function discoverLocalModelServers(
   if (ollamaModels.length > 0) {
     const capsMap = await probeOllamaCapabilities(
       ollamaRoot,
-      ollamaModels.slice(0, 60).map((m) => m.modelId),
+      ollamaModels.slice(0, MAX_OLLAMA_CAPABILITY_PROBE_MODELS).map((m) => m.modelId),
       { fetchImpl, timeoutMs: Math.min(timeoutMs, 2_500) },
     );
     for (const model of ollamaModels) {
@@ -127,7 +127,7 @@ export async function discoverLocalModelServers(
       baseUrl: ollamaBaseUrl,
       protocol: 'openai-chat',
       reachable: ollamaRaw !== null,
-      models: ollamaModels.slice(0, 60),
+      models: ollamaModels.slice(0, MAX_OLLAMA_CAPABILITY_PROBE_MODELS),
       alreadyConnected: Boolean(ollamaConn),
       ...(ollamaConn ? { connectionId: ollamaConn.id } : {}),
     },

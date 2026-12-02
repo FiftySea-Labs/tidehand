@@ -7,6 +7,8 @@ export interface OllamaModelCapabilities {
   contextWindow?: number;
 }
 
+export const MAX_OLLAMA_CAPABILITY_PROBE_MODELS = 60;
+
 const THINKING_MODEL_HINT_RE = /\b(deepseek-r1|qwq|qwen3|o1|o3|o4|r1|thinking|reasoning|magistral)\b/iu;
 const VISION_MODEL_HINT_RE = /\b(llava|bakllava|minicpm-v|qwen2\.5vl|qwen2-vl|llama3\.2-vision|gemma3|pixtral|vl)\b/iu;
 
@@ -18,7 +20,11 @@ export function resolveOllamaRoot(baseUrl?: string, presetId?: string): string |
   if (!baseUrl) return undefined;
   try {
     const parsed = new URL(baseUrl);
-    const isLoopback = parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost' || parsed.hostname === '::1';
+    const isLoopback =
+      parsed.hostname === '127.0.0.1' ||
+      parsed.hostname === 'localhost' ||
+      parsed.hostname === '::1' ||
+      parsed.hostname === '[::1]';
     if (!isLoopback) return undefined;
     if (presetId === 'ollama' || parsed.port === '11434') {
       return `${parsed.protocol}//${parsed.host}`;
@@ -52,19 +58,18 @@ export function parseOllamaShowResponse(modelId: string, raw: unknown): OllamaMo
     }
   }
 
-  const thinking =
-    capSet.has('thinking') ||
-    capSet.has('reasoning') ||
-    template.includes('<think>') ||
-    THINKING_MODEL_HINT_RE.test(modelId);
+  const hasNativeCapabilities = capabilities.length > 0;
+  const thinking = hasNativeCapabilities
+    ? capSet.has('thinking') || capSet.has('reasoning')
+    : template.includes('<think>') || THINKING_MODEL_HINT_RE.test(modelId);
 
-  const vision =
-    capSet.has('vision') ||
-    capSet.has('image') ||
-    Object.keys(modelInfo).some((k) => k.includes('vision.')) ||
-    VISION_MODEL_HINT_RE.test(modelId);
+  const vision = hasNativeCapabilities
+    ? capSet.has('vision') || capSet.has('image')
+    : Object.keys(modelInfo).some((k) => k.includes('vision.')) || VISION_MODEL_HINT_RE.test(modelId);
 
-  const tools = capSet.has('tools') || template.includes('.tools') || template.includes('tool_call');
+  const tools = hasNativeCapabilities
+    ? capSet.has('tools')
+    : template.includes('.tools') || template.includes('tool_call');
 
   return {
     thinking,
@@ -89,7 +94,7 @@ export async function probeOllamaCapabilities(
   const fetchImpl = options.fetchImpl ?? getModelNetworkFetch();
   const timeoutMs = options.timeoutMs ?? 2_500;
   const concurrency = Math.max(1, Math.min(options.concurrency ?? 4, 8));
-  const queue = [...new Set(modelIds)].slice(0, 40);
+  const queue = [...new Set(modelIds)].slice(0, MAX_OLLAMA_CAPABILITY_PROBE_MODELS);
   let cursor = 0;
 
   async function worker() {

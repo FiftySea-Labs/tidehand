@@ -170,7 +170,10 @@ export interface Runtime {
   tools: boolean;
   steerMode?: 'native' | 'reported' | 'queue-only';
   catalog?(connection: Connection, credentials: Credentials): Promise<ListedModel[]>;
-  inspectAccount?(connection: Connection): Promise<{ fingerprint: string; label?: string; models: ListedModel[] }>;
+  inspectAccount?(
+    connection: Connection,
+    credentials?: Credentials,
+  ): Promise<{ fingerprint: string; label?: string; models: ListedModel[] }>;
   hasLocalAccount?(): Promise<boolean>;
   inspectLocal?(): Promise<{ available: boolean; executable?: string; label?: string; detail?: string }>;
   forgetProfile?(connection: Connection): Promise<void>;

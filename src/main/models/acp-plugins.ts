@@ -119,12 +119,15 @@ export function createAcpPluginRuntime(processes: ChildProcesses): Runtime {
 
   return {
     tools: true,
-    async catalog(connection: Connection) {
+    async catalog(connection: Connection, credentials) {
       const command = await assertExecutable(connection.executable);
       const args = Array.isArray(connection.executableArgs) ? connection.executableArgs : [];
       return workspace(async (dir) => {
         const cwd = join(dir, 'work');
-        const client = new ProtocolClient(processes.start(command, args, cwd, processEnv(dir, command)), 'jsonrpc');
+        const client = new ProtocolClient(
+          processes.start(command, args, cwd, processEnv(dir, command, credentials.envVars ?? {})),
+          'jsonrpc',
+        );
         try {
           const hello = await client.call('initialize', {
             protocolVersion: 1,

@@ -242,7 +242,7 @@ export function createOpenCode(processes: ChildProcesses, root?: string, resolve
             executable,
             ['acp'],
             join(dir, 'work'),
-            processEnv(dir, executable, { ...proxyEnv, ...discoveryEnv }),
+            processEnv(dir, executable, { ...proxyEnv, ...(credentials.envVars ?? {}), ...discoveryEnv }),
           ),
           'jsonrpc',
         );
