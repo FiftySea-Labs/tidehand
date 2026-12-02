@@ -2050,10 +2050,29 @@ export function createRemoteAclEnforcer(params: {
       }
 
       case 'search.global':
+      case 'library.list':
+      case 'library.get':
       case 'usage.summary':
       case 'usage.breakdown':
       case 'usage.quotas': {
         // Non-owner calls are strictly isolated to `policy.id` by the gateway & result filter.
+        return { allowed: true };
+      }
+
+      case 'library.preview': {
+        if (!policy.capabilities.artifactDownload) {
+          return { allowed: false, code: 'ACL_FORBIDDEN', details: { capability: 'artifactDownload' } };
+        }
+        return { allowed: true };
+      }
+
+      case 'library.stageToTarget': {
+        if (!policy.capabilities.artifactDownload) {
+          return { allowed: false, code: 'ACL_FORBIDDEN', details: { capability: 'artifactDownload' } };
+        }
+        if (!policy.capabilities.attachmentUpload) {
+          return { allowed: false, code: 'ACL_FORBIDDEN', details: { capability: 'attachmentUpload' } };
+        }
         return { allowed: true };
       }
 

@@ -13,9 +13,17 @@ import {
   fsyncSync,
 } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { HostError, type Item, type Store } from '../../shared/host';
+import { HostError, type Item, type ObjectRef, type Run, type Store } from '../../shared/host';
 
-type Artifact = Item & { runId: string; name: string; bytes: number; sha256: string };
+export type ArtifactRecord = Item & {
+  runId: string;
+  name: string;
+  bytes: number;
+  sha256: string;
+  createdAt?: number;
+  mimeType?: string;
+  owner?: ObjectRef;
+};
 const digest = (content: Buffer) => createHash('sha256').update(content).digest('hex');
 
 export function createArtifacts(root: string, store: Store) {
@@ -27,7 +35,7 @@ export function createArtifacts(root: string, store: Store) {
     }
   }
   return {
-    publish(runId: string, name: string, content: Buffer) {
+    publish(runId: string, name: string, content: Buffer, meta?: { mimeType?: string; owner?: ObjectRef }) {
       const id = randomUUID();
       const destination = join(directory, id);
       const temporary = join(directory, `.${id}.tmp`);
@@ -45,10 +53,25 @@ export function createArtifacts(root: string, store: Store) {
       } finally {
         closeSync(folder);
       }
-      return store.put<Artifact>('artifacts', { id, runId, name, bytes: content.length, sha256: digest(content) });
+      const run = store.get<Run>('runs', runId);
+      const owner = meta?.owner ?? run?.request.executor;
+      return store.put<ArtifactRecord>('artifacts', {
+        id,
+        runId,
+        name,
+        bytes: content.length,
+        sha256: digest(content),
+        createdAt: Date.now(),
+        ...(meta?.mimeType ? { mimeType: meta.mimeType } : {}),
+        ...(owner ? { owner } : {}),
+      });
+    },
+    filePath(id: string): string | undefined {
+      if (!/^[0-9a-f-]{36}$/.test(id)) return undefined;
+      return join(directory, id);
     },
     read(id: string, runId: string) {
-      const artifact = store.get<Artifact>('artifacts', id);
+      const artifact = store.get<ArtifactRecord>('artifacts', id);
       if (!artifact || artifact.runId !== runId || !/^[0-9a-f-]{36}$/.test(id)) throw new HostError('NOT_FOUND');
       let file: number | undefined;
       try {

@@ -258,4 +258,6 @@ export const enErrors = defineMessages('errors', {
   'errors.host.AVATAR_TOO_LARGE': 'Avatar image exceeds the 128 KB limit. Choose a smaller photo.',
   'errors.host.UNSUPPORTED_AVATAR_FORMAT': 'Unsupported avatar image format. Use WebP, PNG, or JPEG.',
   'errors.host.AVATAR_NOT_FOUND': 'This custom avatar image is no longer available.',
+  'errors.host.LIBRARY_ITEM_NOT_FOUND': 'This library file is no longer available.',
+  'errors.host.DANGEROUS_FILE_BLOCKED': 'Direct execution of executable files is blocked for safety.',
 });

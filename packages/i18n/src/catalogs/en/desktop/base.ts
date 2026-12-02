@@ -96,6 +96,7 @@ export const enDesktopBase = defineMessages('desktop.base', {
   'desktop.base.isolatedContext': 'Flow definition and explicit input',
   'desktop.base.language': 'Language',
   'desktop.base.latestRun': 'Latest run',
+  'desktop.base.library': 'Library',
   'desktop.base.light': 'Light',
   'desktop.base.localData': 'Local data',
   'desktop.base.manual': 'Manual',

@@ -215,12 +215,18 @@ export type RewindCommitResult = {
 
 export type AttachmentKind = 'image' | 'pdf' | 'text' | 'file';
 
+export type AttachmentOrigin = 'upload' | 'deliverable' | 'generated' | 'annotation';
+
 export type AttachmentMeta = Item & {
   id: string;
   botId: string;
   owner?: ObjectRef;
   sessionId?: string;
+  groupChatId?: string;
+  messageId?: string;
   runId?: string;
+  origin?: AttachmentOrigin;
+  caption?: string;
   name: string;
   mimeType: string;
   bytes: number;
@@ -513,7 +519,15 @@ export interface Domains {
     execution: Execution,
     executeModelStep: (execution: Execution) => Promise<ExecutionResult>,
   ): Promise<ExecutionResult>;
-  stageRunAttachment?(run: Run, params: { name: string; mimeType?: string; bytes: Buffer }): AttachmentMeta;
+  stageRunAttachment?(
+    run: Run,
+    params: { name: string; mimeType?: string; bytes: Buffer; caption?: string; origin?: AttachmentOrigin },
+  ): AttachmentMeta;
+  resolveLibraryItemForLocalAction?(itemId: string): {
+    item: import('./library').LibraryItem;
+    bytes: Buffer;
+    localPath?: string;
+  };
   ensureSession(botId: string, purpose: 'schedule' | 'call', purposeRef: string, title?: string): string;
   appendSteeredMessage?(botId: string, sessionId: string, runId: string, text: string, attachmentIds?: string[]): Item;
   tick?(now: number): void;

@@ -2,6 +2,7 @@ import type { IconFunction } from 'reicon/createIcon';
 import ArrowLeft from 'reicon/icons/ArrowLeft';
 import ArrowSwapHorizontal from 'reicon/icons/ArrowSwapHorizontal';
 import ArrowUp from 'reicon/icons/ArrowUp';
+import ArrowUpRight from 'reicon/icons/ArrowUpRight';
 import Calendar from 'reicon/icons/Calendar';
 import ChartBar from 'reicon/icons/ChartBar';
 import ChatRound from 'reicon/icons/ChatRound';
@@ -17,20 +18,28 @@ import Copy from 'reicon/icons/Copy';
 import Cpu from 'reicon/icons/Cpu';
 import Devices from 'reicon/icons/Devices';
 import Edit from 'reicon/icons/Edit';
+import Expand from 'reicon/icons/Expand';
 import Eye from 'reicon/icons/Eye';
 import EyeOff from 'reicon/icons/EyeOff';
 import Feather from 'reicon/icons/Feather';
+import FileDownload from 'reicon/icons/FileDownload';
+import FilePdf from 'reicon/icons/FilePdf';
 import FileText from 'reicon/icons/FileText';
+import Film from 'reicon/icons/Film';
 import FolderOpen from 'reicon/icons/FolderOpen';
 import Globe from 'reicon/icons/Globe';
+import Grid4 from 'reicon/icons/Grid4';
 import HelpCircle from 'reicon/icons/HelpCircle';
 import History from 'reicon/icons/History';
 import Home from 'reicon/icons/Home';
+import Image from 'reicon/icons/Image';
 import Inbox from 'reicon/icons/Inbox';
 import Key from 'reicon/icons/Key';
 import Layers from 'reicon/icons/Layers';
 import Layout from 'reicon/icons/Layout';
+import Library from 'reicon/icons/Library';
 import Link from 'reicon/icons/Link';
+import List from 'reicon/icons/List';
 import Menu from 'reicon/icons/Menu';
 import Microphone from 'reicon/icons/Microphone';
 import Monitor from 'reicon/icons/Monitor';
@@ -61,6 +70,7 @@ import X from 'reicon/icons/X';
 export const icons = {
   back: ArrowLeft,
   send: ArrowUp,
+  arrowUpRight: ArrowUpRight,
   calendar: Calendar,
   chart: ChartBar,
   chat: ChatRound,
@@ -76,20 +86,28 @@ export const icons = {
   cpu: Cpu,
   devices: Devices,
   edit: Edit,
+  expand: Expand,
   eye: Eye,
   eyeOff: EyeOff,
   feather: Feather,
   file: FileText,
+  fileDownload: FileDownload,
+  filePdf: FilePdf,
+  film: Film,
   folder: FolderOpen,
   globe: Globe,
+  grid: Grid4,
   help: HelpCircle,
   history: History,
   home: Home,
+  image: Image,
   inbox: Inbox,
   key: Key,
   layers: Layers,
   split: Layout,
+  library: Library,
   link: Link,
+  list: List,
   menu: Menu,
   mic: Microphone,
   monitor: Monitor,

@@ -3,7 +3,9 @@ import { nodeCryptoProvider } from '@tidehand/remote-protocol/node';
 import { findAppCatalogEntry } from '../../shared/app-catalog';
 import { providerPreset } from '../../shared/provider-presets';
 import { oauthAllowedHosts } from '../../shared/provider-oauth';
+import { mkdirSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
 import {
@@ -151,6 +153,7 @@ export type CoreHostAdapters = {
       onBrowserChanged?: () => void;
       onBotGroupsChanged?: () => void;
       onGroupChatChanged?: (groupChatId: string, groupSessionId?: string) => void;
+      artifacts?: import('../domains/library').LibraryArtifactReader;
     },
   ): ChannelCapableDomains;
   models(store: Store, secrets: CoreSecrets, track: TrackProcess): Models;
@@ -289,6 +292,7 @@ export function createCoreHost(
   const secrets = createCoreSecrets(store, platform.secretBackend);
   const processes = createProcessRegistry(store);
   const remoteAcl = createRemoteAclStore(store);
+  const artifacts = createArtifacts(root, store);
   let onBotGroupsChangedHook: (() => void) | undefined;
   let onGroupChatChangedHook: ((groupChatId: string, groupSessionId?: string) => void) | undefined;
 
@@ -296,6 +300,7 @@ export function createCoreHost(
     root,
     browserProfileRoot: root,
     aclStore: remoteAcl,
+    artifacts,
     onBrowserChanged: onChange,
     onBotGroupsChanged: () => onBotGroupsChangedHook?.(),
     onGroupChatChanged: (groupChatId, groupSessionId) => onGroupChatChangedHook?.(groupChatId, groupSessionId),
@@ -847,7 +852,6 @@ export function createCoreHost(
     (scheduleId, requestId) =>
       scheduler.handlers['schedules.runNow']({ scheduleId, requestId }) as { id?: string; runId?: string },
   );
-  const artifacts = createArtifacts(root, store);
 
   settings = createCoreSettings(root, store, () => awake, navigate, {
     loginItem: adapters.loginItem,
@@ -1182,6 +1186,50 @@ export function createCoreHost(
         if (!filePath) return false;
         await writeFile(filePath, bytes, { mode: 0o600 });
         return true;
+      },
+      'library.revealOrOpen': async (input) => {
+        if (typeof input.itemId !== 'string' || !input.itemId.trim()) throw new HostError('INVALID_INPUT');
+        const mode = input.mode === 'export' || input.mode === 'openSystem' ? input.mode : 'reveal';
+        if (!domains.resolveLibraryItemForLocalAction) throw new HostError('ACTION_UNSUPPORTED');
+        const resolved = domains.resolveLibraryItemForLocalAction(input.itemId.trim());
+        const safeName = resolved.item.name.replace(/[/\\\0]/g, '_') || 'document';
+
+        if (mode === 'export') {
+          if (!platform.showSaveDialog) throw new HostError('ACTION_UNSUPPORTED');
+          const filePath = await platform.showSaveDialog({ defaultPath: safeName });
+          if (!filePath) return { ok: false, cancelled: true };
+          await writeFile(filePath, resolved.bytes, { mode: 0o600 });
+          platform.showItemInFolder?.(filePath);
+          return { ok: true, exported: true };
+        }
+
+        if (mode === 'openSystem') {
+          if (resolved.item.dangerous) throw new HostError('DANGEROUS_FILE_BLOCKED');
+          if (!platform.openPath) throw new HostError('ACTION_UNSUPPORTED');
+          let targetPath = resolved.item.entryKind === 'workspace_doc' ? resolved.localPath : undefined;
+          if (!targetPath) {
+            const previewDir = join(tmpdir(), 'tidehand-open', resolved.item.sha256.slice(0, 16) || 'item');
+            mkdirSync(previewDir, { recursive: true, mode: 0o700 });
+            targetPath = join(previewDir, safeName);
+            await writeFile(targetPath, resolved.bytes, { mode: 0o600 });
+          }
+          await platform.openPath(targetPath);
+          return { ok: true, opened: true };
+        }
+
+        // reveal
+        if (!platform.showItemInFolder) throw new HostError('ACTION_UNSUPPORTED');
+        if (resolved.item.entryKind === 'workspace_doc' && resolved.localPath) {
+          platform.showItemInFolder(resolved.localPath);
+          return { ok: true, revealed: true };
+        }
+        // For managed UUID blobs, materialize a readable temp copy with its semantic filename before revealing.
+        const revealDir = join(tmpdir(), 'tidehand-open', resolved.item.sha256.slice(0, 16) || 'item');
+        mkdirSync(revealDir, { recursive: true, mode: 0o700 });
+        const readablePath = join(revealDir, safeName);
+        await writeFile(readablePath, resolved.bytes, { mode: 0o600 });
+        platform.showItemInFolder(readablePath);
+        return { ok: true, revealed: true };
       },
       'remote.getPushPreferences': () => {
         const s = remoteService.devices.getSettings();

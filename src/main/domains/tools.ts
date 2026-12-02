@@ -751,7 +751,16 @@ export function createTools(
     controlActions?: ControlActions;
     skills?: ReturnType<typeof createSkills>;
     vault?: Vault;
-    stageRunAttachment?: (run: Run, params: { name: string; mimeType?: string; bytes: Buffer }) => AttachmentMeta;
+    stageRunAttachment?: (
+      run: Run,
+      params: {
+        name: string;
+        mimeType?: string;
+        bytes: Buffer;
+        caption?: string;
+        origin?: import('../../shared/host').AttachmentOrigin;
+      },
+    ) => AttachmentMeta;
     getSettingsBridge?: () => SettingsBridge | undefined;
     getChannelBridge?: () => ChannelBridge | undefined;
     getEngineeringCapabilities?: () => EngineeringCapabilities | undefined;

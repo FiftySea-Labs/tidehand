@@ -120,6 +120,7 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
         'search-v1',
         'usage-v1',
         'capabilities-manage-v1',
+        'library-v1',
       ]
     : [
         'diff-v1',
@@ -135,6 +136,7 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
         'search-v1',
         'usage-v1',
         'capabilities-manage-v1',
+        'library-v1',
       ];
   const hostCapabilities = new Set(deps.supportedCapabilities ?? defaultCapabilities);
   const deviceCapabilities = new Map<string, Set<string>>();
@@ -898,6 +900,19 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
     if (action === 'search.global') {
       const { principalId: _ignoredPrincipal, ...rest } = input;
       return deps.invokeHostAction('search.global', {
+        ...rest,
+        principalId: policy.id,
+      });
+    }
+
+    if (
+      action === 'library.list' ||
+      action === 'library.get' ||
+      action === 'library.preview' ||
+      action === 'library.stageToTarget'
+    ) {
+      const { principalId: _ignoredPrincipal, ...rest } = input;
+      return deps.invokeHostAction(action, {
         ...rest,
         principalId: policy.id,
       });

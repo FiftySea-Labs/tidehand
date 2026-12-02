@@ -297,6 +297,38 @@ const migrations: Array<string | ((db: DatabaseSync) => void)> = [
     )
   FROM records
   WHERE scope IN ('group_chats','group_messages');`,
+  // Migration 10: Materialized workspace library metadata table & composite indexes for O(log N) library browsing.
+  `CREATE TABLE IF NOT EXISTS library_items (
+    id TEXT PRIMARY KEY,
+    entry_kind TEXT NOT NULL,
+    origin TEXT NOT NULL,
+    source_kind TEXT NOT NULL,
+    source_id TEXT NOT NULL,
+    session_id TEXT,
+    message_id TEXT,
+    run_id TEXT,
+    name TEXT NOT NULL,
+    category TEXT NOT NULL,
+    mime_type TEXT NOT NULL,
+    bytes INTEGER NOT NULL,
+    sha256 TEXT NOT NULL,
+    width INTEGER,
+    height INTEGER,
+    dangerous INTEGER NOT NULL DEFAULT 0,
+    caption TEXT,
+    original_attachment_id TEXT,
+    created_at INTEGER NOT NULL
+  ) WITHOUT ROWID;
+  CREATE INDEX IF NOT EXISTS idx_library_created ON library_items(created_at DESC, id DESC);
+  CREATE INDEX IF NOT EXISTS idx_library_source ON library_items(source_kind, source_id, created_at DESC);
+  CREATE INDEX IF NOT EXISTS idx_library_category ON library_items(category, created_at DESC);
+  CREATE INDEX IF NOT EXISTS idx_library_sha256 ON library_items(sha256);
+  CREATE INDEX IF NOT EXISTS idx_records_attachments_created
+    ON records(json_extract(body, '$.createdAt'))
+    WHERE scope = 'attachments';
+  CREATE INDEX IF NOT EXISTS idx_records_artifacts_run
+    ON records(json_extract(body, '$.runId'))
+    WHERE scope = 'artifacts';`,
 ];
 
 export function openWorkspace(

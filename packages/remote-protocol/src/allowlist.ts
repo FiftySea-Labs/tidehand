@@ -176,6 +176,11 @@ export const REMOTE_CAPABILITY_ACTIONS: Readonly<Record<string, { capability: st
   'skills.unbind': { capability: 'capabilities-manage-v1', kind: 'write' },
   'skills.setEnabled': { capability: 'capabilities-manage-v1', kind: 'write' },
   'workspace.tree': { capability: 'capabilities-manage-v1', kind: 'read' },
+  // Workspace Library aggregation, lightweight preview & cross-bot reuse (library-v1)
+  'library.list': { capability: 'library-v1', kind: 'read' },
+  'library.get': { capability: 'library-v1', kind: 'read' },
+  'library.preview': { capability: 'library-v1', kind: 'read' },
+  'library.stageToTarget': { capability: 'library-v1', kind: 'write' },
 };
 
 /**
@@ -192,6 +197,7 @@ export const REMOTE_DENIED_DESKTOP_ACTIONS = [
   'bots.revealWorkspace',
   'attachments.stageFromPath',
   'attachments.reveal',
+  'library.revealOrOpen',
   'settings.revealData',
   'settings.updateNotifications',
   'links.open',

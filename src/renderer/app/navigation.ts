@@ -7,6 +7,7 @@ export const workspaceItems = [
   { key: 'flows', icon: 'checklist' },
   { key: 'schedules', icon: 'calendar' },
   { key: 'runs', icon: 'clock' },
+  { key: 'library', icon: 'library' },
   { key: 'inbox', icon: 'inbox' },
 ] as const satisfies readonly { key: string; icon: IconName }[];
 
@@ -30,8 +31,8 @@ export const settingsItems = [
 
 export type SettingsPage = (typeof settingsItems)[number]['key'] | 'routes';
 
-const STATIC_NAV_TARGETS = new Set(['home', 'inbox', 'runs', 'schedules', 'bots', 'flows']);
-const ENTITY_NAV_TARGET_RE = /^(?:bots|flows|groups|runs)\/[A-Za-z0-9._:-]{1,128}$/;
+const STATIC_NAV_TARGETS = new Set(['home', 'inbox', 'runs', 'library', 'schedules', 'bots', 'flows']);
+const ENTITY_NAV_TARGET_RE = /^(?:bots|flows|groups|runs|library)\/[A-Za-z0-9._:-]{1,256}$/;
 
 /**
  * Validates and normalizes an internal desktop navigation target received from

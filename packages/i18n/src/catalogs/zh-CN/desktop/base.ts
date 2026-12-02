@@ -97,6 +97,7 @@ export const zhCNDesktopBase = defineTranslation(enDesktopBase, {
   'desktop.base.isolatedContext': '流程定义和显式输入',
   'desktop.base.language': '语言',
   'desktop.base.latestRun': '最近运行',
+  'desktop.base.library': '资料库',
   'desktop.base.light': '浅色',
   'desktop.base.localData': '本机数据',
   'desktop.base.manual': '手动',

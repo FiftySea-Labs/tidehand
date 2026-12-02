@@ -25,6 +25,7 @@ import type { CompactionSummarizer } from './context';
 import { createBots, type Bots } from './bots';
 import { createBotTasksDomain } from './bot-collab-tools';
 import { createGroupChats } from './group-chats';
+import { createLibrary, type LibraryArtifactReader } from './library';
 import { createFlows, type Flows } from './flows';
 import { executeDagFlow } from './flow-dag-runner';
 import { createMemory } from './memory';
@@ -60,6 +61,7 @@ export interface CreateDomainsOptions {
   browserProfileRoot?: string;
   computerOptions?: CreateComputerUseOptions;
   aclStore?: RemoteAclStore;
+  artifacts?: LibraryArtifactReader;
   channelBridge?: ChannelBridge;
   engineeringCapabilities?: EngineeringCapabilities;
   engineeringCommandRunner?: EngineeringCommandRunner;
@@ -385,7 +387,10 @@ export function createDomains(
     stageRunAttachment: (run, params) =>
       attachments.stageBytes(run.request.executor, params.name, params.bytes, params.mimeType, {
         sessionId: run.request.target.sessionId,
+        groupChatId: run.request.target.groupChatId,
         runId: run.id,
+        ...(params.caption ? { caption: params.caption } : {}),
+        ...(params.origin ? { origin: params.origin } : {}),
       }),
     getSettingsBridge: () => ({
       ...(settingsBridge ?? {}),
@@ -400,6 +405,13 @@ export function createDomains(
     },
   });
   const workspaceFiles = createWorkspaceFiles(store, (botId) => bots.active(botId));
+  const library = createLibrary({
+    store,
+    attachments,
+    artifacts: options.artifacts,
+    dataRoot: root,
+    aclStore,
+  });
   const botTasks = createBotTasksDomain(store, runs, bots);
   const globalSearch = createGlobalSearch(store, aclStore);
   const portability = createPortability(store, bots, flows);
@@ -442,6 +454,7 @@ export function createDomains(
       ...attachments.handlers,
       ...avatars.handlers,
       ...workspaceFiles.handlers,
+      ...library.handlers,
       ...globalSearch.handlers,
       ...portability.handlers,
       ...mcpApps.handlers,
@@ -524,8 +537,14 @@ export function createDomains(
     stageRunAttachment(run, params) {
       return attachments.stageBytes(run.request.executor, params.name, params.bytes, params.mimeType, {
         sessionId: run.request.target.sessionId,
+        groupChatId: run.request.target.groupChatId,
         runId: run.id,
+        ...(params.caption ? { caption: params.caption } : {}),
+        ...(params.origin ? { origin: params.origin } : {}),
       });
+    },
+    resolveLibraryItemForLocalAction(itemId) {
+      return library.resolveItemForLocalAction(itemId);
     },
     tick(now) {
       followUps.tick(now);
