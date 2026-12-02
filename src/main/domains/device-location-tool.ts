@@ -73,6 +73,9 @@ export function formatMobileTurnContextLines(context: MobileClientContext): stri
       'If answering requires where the user physically is (nearby places, local weather, transit), use request_user_location.',
     );
   }
+  lines.push(
+    'When recommending places, calendar events, timed phone reminders, or shareable copy, you may call offer_mobile_actions for one-tap device actions.',
+  );
   return lines;
 }
 

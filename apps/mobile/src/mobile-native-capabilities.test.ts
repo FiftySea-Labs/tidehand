@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  MOBILE_ACTION_HANDOFF_CAPABILITY,
   MOBILE_CONTEXT_CAPABILITY,
   MOBILE_DEVICE_HANDOFF_CAPABILITY,
   type RemoteRpcClient,
 } from '@tidehand/remote-protocol';
+import { resolveLocalReminderDelaySeconds } from './features/actions/mobileActionExecutor';
 import { createBotChatController } from './features/bots/botChatStore';
 import { buildMobileClientContext, formatReverseGeocodedPlace } from './features/location/locationClient';
 import {
@@ -16,14 +18,21 @@ import {
   setLocationCapabilityEnabled,
   setSessionCityLocationAllowed,
 } from './features/location/locationPreferences';
+import {
+  getScreenshotQuickAttachEnabled,
+  resetScreenshotQuickAttachForTests,
+  setScreenshotQuickAttachEnabled,
+  subscribeScreenshotQuickAttachPreference,
+} from './features/media/screenshotQuickAttach';
 import { prepareNativeShareBatch } from './features/share/nativeShareBridge';
 import { MOBILE_REMOTE_CAPABILITIES } from './transport/connectHost';
 import { interceptIncomingDeepLink } from './transport/pairIntentStore';
 
-test('MOBILE_REMOTE_CAPABILITIES advertises mobile-context-v1 and mobile-device-handoff-v1', () => {
+test('MOBILE_REMOTE_CAPABILITIES advertises mobile-context-v1, mobile-device-handoff-v1, and mobile-action-handoff-v1', () => {
   const caps = new Set<string>(MOBILE_REMOTE_CAPABILITIES);
   assert.equal(caps.has(MOBILE_CONTEXT_CAPABILITY), true);
   assert.equal(caps.has(MOBILE_DEVICE_HANDOFF_CAPABILITY), true);
+  assert.equal(caps.has(MOBILE_ACTION_HANDOFF_CAPABILITY), true);
 });
 
 test('buildMobileClientContext and formatReverseGeocodedPlace preserve privacy and deduplicate place parts', () => {
@@ -142,4 +151,23 @@ test('botChatStore.sendMessage only attaches clientContext when host negotiated 
     clientContext: sampleContext,
   });
   assert.deepEqual(calls[1]!.input.clientContext, sampleContext);
+});
+
+test('P1 mobileActionExecutor computes future reminder delays and screenshotQuickAttach preference notifies subscribers', () => {
+  const nowMs = Date.parse('2026-12-02T12:00:00.000Z');
+  assert.equal(resolveLocalReminderDelaySeconds({ delayMinutes: 15 }, nowMs), 900);
+  assert.equal(resolveLocalReminderDelaySeconds({ triggerAt: '2026-12-02T12:00:02.000Z' }, nowMs), 5);
+  assert.equal(resolveLocalReminderDelaySeconds({ triggerAt: '2026-12-01T12:00:00.000Z' }, nowMs), null);
+
+  resetScreenshotQuickAttachForTests();
+  assert.equal(getScreenshotQuickAttachEnabled(), true);
+  let notifications = 0;
+  const off = subscribeScreenshotQuickAttachPreference(() => {
+    notifications += 1;
+  });
+  setScreenshotQuickAttachEnabled(false);
+  assert.equal(getScreenshotQuickAttachEnabled(), false);
+  assert.equal(notifications, 1);
+  off();
+  resetScreenshotQuickAttachForTests();
 });

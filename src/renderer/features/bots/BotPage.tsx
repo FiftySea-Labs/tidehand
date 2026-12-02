@@ -24,6 +24,7 @@ import { SwitchOfferBanner } from '../operations/SwitchOfferBanner';
 import type { ModelDirectory } from '../settings/model-types';
 import type { A2uiUserAction } from '../../shared/execution/a2ui';
 import { A2uiCard } from '../../shared/execution/A2uiCard';
+import { MobileActionsCard } from '../../shared/execution/MobileActionsCard';
 import { AttachmentPreviewModal } from '../../shared/execution/AttachmentPreviewModal';
 import { annotatedFileName, burnAnnotationsToPng } from '../../shared/execution/annotation-burn-in';
 import { createChatScrollController } from '../../shared/execution/chat-scroll';
@@ -1288,6 +1289,8 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
                             botId={props.bot.id}
                             onPreviewAttachment={(att) => setPreviewTarget({ attachment: att })}
                           />
+                        ) : block.kind === 'mobile_actions' ? (
+                          <MobileActionsCard block={block} onNotice={showNotice} />
                         ) : (
                           <A2uiCard block={block} disabled />
                         )

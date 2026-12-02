@@ -30,6 +30,10 @@ import {
   useLocationPreferences,
 } from '../../src/features/location/locationPreferences';
 import {
+  setScreenshotQuickAttachEnabled,
+  useScreenshotQuickAttachEnabled,
+} from '../../src/features/media/screenshotQuickAttach';
+import {
   canInspectCapabilitiesOnHost,
   canManageCapabilitiesOnHost,
   canViewLibraryOnHost,
@@ -171,6 +175,7 @@ export default function SettingsTab() {
   const [pushTestBusy, setPushTestBusy] = useState(false);
   const [pushTestFeedback, setPushTestFeedback] = useState<{ ok: boolean; text: string } | null>(null);
   const locationPrefs = useLocationPreferences();
+  const screenshotQuickAttachEnabled = useScreenshotQuickAttachEnabled();
 
   const isOnline = connectionState.kind === 'online';
   const ownerAccess = isOwnerAcl(effectiveAcl);
@@ -968,6 +973,58 @@ export default function SettingsTab() {
                   </Text>
                 </Pressable>
               ) : null}
+            </View>
+          </View>
+
+          <View
+            style={{
+              padding: 18,
+              gap: 10,
+              borderBottomColor: theme.colors.border,
+              borderBottomWidth: StyleSheet.hairlineWidth,
+            }}
+          >
+            <View style={styles.settingRowLeft}>
+              <Reicon name="image" color={theme.colors.textSecondary} size={17} />
+              <View style={{ flex: 1 }}>
+                <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
+                  {tMobile(language, 'mobile.settings.screenshotQuickAttach')}
+                </Text>
+                <Text style={{ color: theme.colors.muted, fontSize: 12, marginTop: 2 }}>
+                  {tMobile(language, 'mobile.settings.screenshotQuickAttachHint')}
+                </Text>
+              </View>
+            </View>
+            <View style={styles.pills}>
+              {([true, false] as const).map((enabledOption) => {
+                const active = screenshotQuickAttachEnabled === enabledOption;
+                return (
+                  <Pressable
+                    key={enabledOption ? 'screenshot-on' : 'screenshot-off'}
+                    onPress={() => {
+                      tapHaptic();
+                      setScreenshotQuickAttachEnabled(enabledOption);
+                    }}
+                    style={[
+                      styles.sizePill,
+                      {
+                        backgroundColor: active ? theme.colors.selected : theme.colors.quiet,
+                        borderColor: active ? theme.colors.accent : 'transparent',
+                      },
+                    ]}
+                  >
+                    <Text
+                      style={{
+                        color: active ? theme.colors.accent : theme.colors.textSecondary,
+                        fontSize: 12.5,
+                        fontWeight: active ? '600' : '500',
+                      }}
+                    >
+                      {tMobile(language, enabledOption ? 'mobile.settings.on' : 'mobile.settings.off')}
+                    </Text>
+                  </Pressable>
+                );
+              })}
             </View>
           </View>
 

@@ -100,6 +100,8 @@ export default {
           'TideHand uses the camera to scan your Mac pairing QR code and capture photos you attach to a conversation.',
         NSPhotoLibraryUsageDescription:
           'TideHand accesses photos you select so you can share them with your BOTs on your Mac.',
+        NSCalendarsWriteOnlyAccessUsageDescription:
+          'TideHand adds events to your calendar only when you tap Add to Calendar on an action card.',
         NSMicrophoneUsageDescription: 'TideHand uses the microphone only when you press to dictate a voice message.',
         NSSpeechRecognitionUsageDescription:
           'TideHand uses on-device speech recognition to transcribe your voice input.',
@@ -177,6 +179,21 @@ export default {
           isIosBackgroundLocationEnabled: false,
           isAndroidBackgroundLocationEnabled: false,
           isAndroidForegroundServiceEnabled: false,
+        },
+      ],
+      [
+        'expo-calendar',
+        {
+          calendarPermission: 'TideHand adds events to your calendar only when you tap Add to Calendar.',
+          remindersPermission: false,
+        },
+      ],
+      [
+        'expo-media-library',
+        {
+          photosPermission: 'TideHand accesses the screenshot you choose to attach to a conversation.',
+          savePhotosPermission: false,
+          granularPermissions: ['photo'],
         },
       ],
       [

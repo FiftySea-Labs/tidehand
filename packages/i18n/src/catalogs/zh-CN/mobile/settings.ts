@@ -31,6 +31,8 @@ export const zhCNMobileSettings = defineTranslation(enMobileSettings, {
   'mobile.settings.locationCapabilityHint': '仅前台使用时触发，默认仅分享城市级摘要，原始坐标不落盘。',
   'mobile.settings.locationClearSessionGrants': '清除本会话定位授权（{count}）',
   'mobile.settings.locationSessionGrantsCleared': '已清除所有会话定位授权',
+  'mobile.settings.screenshotQuickAttach': '截屏快传提示',
+  'mobile.settings.screenshotQuickAttachHint': '对话页前台截屏后显示 6 秒浮层，一键将刚截的图发给助手。',
   'mobile.settings.lowRiskApprovals': '低风险自审批',
   'mobile.settings.macHostIsCurrentlyOffline': '当前 Mac 主机离线，请确认电脑在线后重试。',
   'mobile.settings.managingMembersAclPermissionsPaired':

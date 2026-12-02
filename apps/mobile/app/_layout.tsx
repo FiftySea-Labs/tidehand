@@ -13,6 +13,7 @@ import { NativeShareIntentBridge } from '../src/components/NativeShareIntentBrid
 import { MobileUpdateProvider } from '../src/context/MobileUpdateContext';
 import { RemoteAppProvider } from '../src/context/RemoteAppContext';
 import { hydrateLocationPreferences } from '../src/features/location/locationPreferences';
+import { hydrateScreenshotQuickAttachPreference } from '../src/features/media/screenshotQuickAttach';
 import { useMobileLanguage } from '../src/stores/remoteStores';
 import { MobileThemeProvider, useMobileTheme } from '../src/theme/ThemeProvider';
 
@@ -54,6 +55,7 @@ export default function RootLayout() {
   useFonts(GEIST_FONTS);
   useEffect(() => {
     void hydrateLocationPreferences();
+    void hydrateScreenshotQuickAttachPreference();
   }, []);
   return (
     <GestureHandlerRootView style={{ flex: 1 }}>
