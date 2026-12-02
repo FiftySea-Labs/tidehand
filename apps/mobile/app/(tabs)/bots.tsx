@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
   FlatList,
@@ -33,6 +33,7 @@ import { useRemoteActions } from '../../src/context/RemoteAppContext';
 import type { MobileBotSummary } from '../../src/features/bots/botChatStore';
 import type { MobileGroupChat } from '../../src/features/groups/groupChatStore';
 import { partitionMobileRoster, type MobileRosterEntry } from '../../src/features/groups/rosterLayout';
+import { createModalTransitionController } from '../../src/features/ui/modalTransition';
 import {
   canCreateBotOnHost,
   canGlobalSearchOnHost,
@@ -394,6 +395,13 @@ export default function BotsTab() {
   const allowCreateBot = canCreateBotOnHost(effectiveAcl, hostCapabilities);
   const allowGlobalSearch = canGlobalSearchOnHost(hostCapabilities);
   const showPlusHeaderAction = ownerAccess || allowCreateBot;
+  const createMenuTransitionRef = useRef(createModalTransitionController());
+  useEffect(() => {
+    const controller = createMenuTransitionRef.current;
+    return () => {
+      controller.cancel();
+    };
+  }, []);
   const otherHostPending = useMemo(
     () =>
       hostPoolEntries.some((entry) => entry.profile.hostId !== activeHost?.hostId && entry.pendingAttentionCount > 0),
@@ -967,124 +975,113 @@ export default function BotsTab() {
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void handleRefresh()} />}
       />
 
-      {showHostSwitcher ? (
-        <HostSwitcherModal
-          visible={showHostSwitcher}
-          language={language}
-          entries={hostPoolEntries}
-          activeHostId={activeHost?.hostId ?? null}
-          onSwitch={(hostId) => {
-            setShowHostSwitcher(false);
-            void switchHost(hostId);
-          }}
-          onRename={renameHost}
-          onRemove={async (hostId) => {
-            const empty = await removeHost(hostId);
-            setShowHostSwitcher(false);
-            if (empty) router.replace('/pair');
-          }}
-          onAddNew={() => router.push('/pair')}
-          onClose={() => setShowHostSwitcher(false)}
-        />
-      ) : null}
+      <HostSwitcherModal
+        visible={showHostSwitcher}
+        language={language}
+        entries={hostPoolEntries}
+        activeHostId={activeHost?.hostId ?? null}
+        onSwitch={(hostId) => {
+          setShowHostSwitcher(false);
+          void switchHost(hostId);
+        }}
+        onRename={renameHost}
+        onRemove={async (hostId) => {
+          const empty = await removeHost(hostId);
+          setShowHostSwitcher(false);
+          if (empty) router.replace('/pair');
+        }}
+        onAddNew={() => router.push('/pair')}
+        onClose={() => setShowHostSwitcher(false)}
+      />
 
-      {actionEntry ? (
-        <RosterRowActionSheet
-          entry={actionEntry}
-          language={language}
-          pinned={Boolean(actionEntry && pinSet.has(`${actionEntry.kind}:${actionEntry.id}`))}
-          ownerAccess={ownerAccess}
-          botGroups={botGroups}
-          onTogglePin={toggleSidebarPin}
-          onAssignGroup={assignBotGroup}
-          onCreateGroupWithMember={async (name, member) => {
-            await createBotGroup(name, [member]);
-          }}
-          onClose={() => setActionEntry(null)}
-        />
-      ) : null}
+      <RosterRowActionSheet
+        entry={actionEntry}
+        language={language}
+        pinned={Boolean(actionEntry && pinSet.has(`${actionEntry.kind}:${actionEntry.id}`))}
+        ownerAccess={ownerAccess}
+        botGroups={botGroups}
+        onTogglePin={toggleSidebarPin}
+        onAssignGroup={assignBotGroup}
+        onCreateGroupWithMember={async (name, member) => {
+          await createBotGroup(name, [member]);
+        }}
+        onClose={() => setActionEntry(null)}
+      />
 
-      {showCreateSheet ? (
-        <RosterCreateActionSheet
-          visible={showCreateSheet}
-          language={language}
-          canCreateBot={allowCreateBot}
-          canStartGroupChat={ownerAccess && bots.length > 0}
-          onCreateBot={() => setShowCreateBot(true)}
-          onStartGroupChat={() => setShowCreateGroupChat(true)}
-          onManageGroups={() => setShowManageGroups(true)}
-          onClose={() => setShowCreateSheet(false)}
-        />
-      ) : null}
+      <RosterCreateActionSheet
+        visible={showCreateSheet}
+        language={language}
+        canCreateBot={allowCreateBot}
+        canStartGroupChat={ownerAccess && bots.length > 0}
+        onCreateBot={() => createMenuTransitionRef.current.scheduleAfterDismiss(() => setShowCreateBot(true))}
+        onStartGroupChat={() =>
+          createMenuTransitionRef.current.scheduleAfterDismiss(() => setShowCreateGroupChat(true))
+        }
+        onManageGroups={() => createMenuTransitionRef.current.scheduleAfterDismiss(() => setShowManageGroups(true))}
+        onClose={() => setShowCreateSheet(false)}
+        onDismiss={() => createMenuTransitionRef.current.notifyDismissed()}
+      />
 
-      {showCreateBot ? (
-        <BotEditorModal
-          visible={showCreateBot}
-          language={language}
-          mode="create"
-          ownerAccess={ownerAccess}
-          botGroups={botGroups}
-          onSaveCreate={createBot}
-          onSaved={(created) => router.push(`/bots/${encodeURIComponent(created.id)}` as Href)}
-          onClose={() => setShowCreateBot(false)}
-        />
-      ) : null}
+      <BotEditorModal
+        visible={showCreateBot}
+        language={language}
+        mode="create"
+        ownerAccess={ownerAccess}
+        botGroups={botGroups}
+        onSaveCreate={createBot}
+        onSaved={(created) => router.push(`/bots/${encodeURIComponent(created.id)}` as Href)}
+        onClose={() => setShowCreateBot(false)}
+      />
 
-      {showManageGroups ? (
-        <ManageGroupsAndSortModal
-          visible={showManageGroups}
-          language={language}
-          ownerAccess={ownerAccess}
-          botGroups={botGroups}
-          sidebarPrefs={sidebarPrefs}
-          regularEntries={roster.regularEntries}
-          onCreateGroup={async (name) => {
-            await createBotGroup(name);
-          }}
-          onRenameGroup={renameBotGroup}
-          onReorderGroups={reorderBotGroups}
-          onDeleteGroup={deleteBotGroup}
-          onSetSortMode={setSidebarSortMode}
-          onReorderItems={reorderSidebarItems}
-          onClose={() => setShowManageGroups(false)}
-        />
-      ) : null}
+      <ManageGroupsAndSortModal
+        visible={showManageGroups}
+        language={language}
+        ownerAccess={ownerAccess}
+        botGroups={botGroups}
+        sidebarPrefs={sidebarPrefs}
+        regularEntries={roster.regularEntries}
+        onCreateGroup={async (name) => {
+          await createBotGroup(name);
+        }}
+        onRenameGroup={renameBotGroup}
+        onReorderGroups={reorderBotGroups}
+        onDeleteGroup={deleteBotGroup}
+        onSetSortMode={setSidebarSortMode}
+        onReorderItems={reorderSidebarItems}
+        onClose={() => setShowManageGroups(false)}
+      />
 
-      {showCreateGroupChat ? (
-        <GroupCreateModal
-          visible={showCreateGroupChat}
-          language={language}
-          bots={bots}
-          botGroups={botGroups}
-          onCreateStandalone={createGroupChat}
-          onCreated={(gc) => router.push(`/groups/${encodeURIComponent(gc.id)}` as Href)}
-          onClose={() => setShowCreateGroupChat(false)}
-        />
-      ) : null}
+      <GroupCreateModal
+        visible={showCreateGroupChat}
+        language={language}
+        bots={bots}
+        botGroups={botGroups}
+        onCreateStandalone={createGroupChat}
+        onCreated={(gc) => router.push(`/groups/${encodeURIComponent(gc.id)}` as Href)}
+        onClose={() => setShowCreateGroupChat(false)}
+      />
 
-      {showGlobalSearch ? (
-        <GlobalSearchModal
-          visible={showGlobalSearch}
-          language={language}
-          onSearch={searchGlobal}
-          onSelectHit={(hit) => {
-            if (hit.kind === 'group_chat' && (hit.groupChatId || hit.id)) {
-              router.push(`/groups/${encodeURIComponent(hit.groupChatId ?? hit.id)}` as Href);
-            } else if (hit.kind === 'flow') {
-              router.push(`/flows/${encodeURIComponent(hit.id)}` as Href);
-            } else if (hit.kind === 'schedule') {
-              router.push('/(tabs)/flows?segment=schedules' as Href);
-            } else if (hit.botId) {
-              router.push(
-                (hit.sessionId
-                  ? `/bots/${encodeURIComponent(hit.botId)}?sessionId=${encodeURIComponent(hit.sessionId)}`
-                  : `/bots/${encodeURIComponent(hit.botId)}`) as Href,
-              );
-            }
-          }}
-          onClose={() => setShowGlobalSearch(false)}
-        />
-      ) : null}
+      <GlobalSearchModal
+        visible={showGlobalSearch}
+        language={language}
+        onSearch={searchGlobal}
+        onSelectHit={(hit) => {
+          if (hit.kind === 'group_chat' && (hit.groupChatId || hit.id)) {
+            router.push(`/groups/${encodeURIComponent(hit.groupChatId ?? hit.id)}` as Href);
+          } else if (hit.kind === 'flow') {
+            router.push(`/flows/${encodeURIComponent(hit.id)}` as Href);
+          } else if (hit.kind === 'schedule') {
+            router.push('/(tabs)/flows?segment=schedules' as Href);
+          } else if (hit.botId) {
+            router.push(
+              (hit.sessionId
+                ? `/bots/${encodeURIComponent(hit.botId)}?sessionId=${encodeURIComponent(hit.sessionId)}`
+                : `/bots/${encodeURIComponent(hit.botId)}`) as Href,
+            );
+          }
+        }}
+        onClose={() => setShowGlobalSearch(false)}
+      />
     </SafeAreaView>
   );
 }

@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   FlatList,
-  Modal,
   Platform,
   Pressable,
   ScrollView,
@@ -25,6 +24,7 @@ import { tMobile, translateMobile, type MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { Reicon } from './Reicon';
 import { HighlightedCodeText } from './RichMessageContent';
+import { SafeModal } from './SafeModal';
 
 /**
  * Compact inline summary card rendered after assistant turns with file edits (M12 §3.2).
@@ -187,10 +187,8 @@ export function UnifiedDiffModal(props: {
 
   const isIosSheet = Platform.OS === 'ios';
 
-  if (!props.visible) return null;
-
   return (
-    <Modal
+    <SafeModal
       visible={props.visible}
       animationType="slide"
       presentationStyle={isIosSheet ? 'pageSheet' : 'fullScreen'}
@@ -395,7 +393,7 @@ export function UnifiedDiffModal(props: {
           </View>
         )}
       </SafeAreaView>
-    </Modal>
+    </SafeModal>
   );
 }
 
@@ -561,10 +559,8 @@ export function WorkspaceFilesModal(props: {
     [expandedDirs, query, theme, visibleNodes.length],
   );
 
-  if (!props.visible) return null;
-
   return (
-    <Modal
+    <SafeModal
       visible={props.visible}
       animationType="slide"
       presentationStyle={isIosSheet ? 'pageSheet' : 'fullScreen'}
@@ -665,7 +661,7 @@ export function WorkspaceFilesModal(props: {
           </View>
         )}
       </SafeAreaView>
-    </Modal>
+    </SafeModal>
   );
 }
 

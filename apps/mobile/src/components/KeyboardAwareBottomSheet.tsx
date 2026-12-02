@@ -4,7 +4,6 @@ import { currentMobileLanguage, tMobile } from '../i18n';
 import {
   Keyboard,
   LayoutAnimation,
-  Modal,
   Platform,
   Pressable,
   StyleSheet,
@@ -16,6 +15,7 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useMobileTheme } from '../theme/ThemeProvider';
+import { SafeModal } from './SafeModal';
 
 /**
  * Tracks the live software keyboard height across both normal screens and iOS `<Modal>` windows.
@@ -94,67 +94,78 @@ function KeyboardAwareBottomSheetContent(props: {
   const maxHeight = Math.min(availableHeight, ratioCap);
 
   return (
-    <Modal visible transparent animationType="fade" onRequestClose={props.onClose}>
-      {/* Keep the scrim Pressable as a sibling behind a box-none sheet host so scrollable
-          lists and interactive rows inside the sheet never sit inside nested Pressables. */}
-      <View style={styles.modalRoot}>
-        <Pressable
-          testID={props.testID ? `${props.testID}.backdrop` : undefined}
-          accessibilityRole="button"
-          accessibilityLabel={tMobile(currentMobileLanguage(), 'common.action.dismiss')}
-          style={styles.backdrop}
-          onPress={() => {
-            Keyboard.dismiss();
-            props.onClose();
-          }}
-        />
+    /* Keep the scrim Pressable as a sibling behind a box-none sheet host so scrollable
+       lists and interactive rows inside the sheet never sit inside nested Pressables. */
+    <View style={styles.modalRoot}>
+      <Pressable
+        testID={props.testID ? `${props.testID}.backdrop` : undefined}
+        accessibilityRole="button"
+        accessibilityLabel={tMobile(currentMobileLanguage(), 'common.action.dismiss')}
+        style={styles.backdrop}
+        onPress={() => {
+          Keyboard.dismiss();
+          props.onClose();
+        }}
+      />
+      <View
+        pointerEvents="box-none"
+        style={[styles.sheetHost, { paddingBottom: bottomPadding, paddingTop: topReserve }]}
+      >
         <View
-          pointerEvents="box-none"
-          style={[styles.sheetHost, { paddingBottom: bottomPadding, paddingTop: topReserve }]}
+          testID={props.testID}
+          style={[
+            styles.sheet,
+            {
+              backgroundColor: theme.colors.surface,
+              borderColor: theme.colors.border,
+              maxHeight,
+            },
+            props.sheetStyle,
+          ]}
         >
-          <View
-            testID={props.testID}
-            style={[
-              styles.sheet,
-              {
-                backgroundColor: theme.colors.surface,
-                borderColor: theme.colors.border,
-                maxHeight,
-              },
-              props.sheetStyle,
-            ]}
-          >
-            <View style={{ maxHeight, overflow: 'hidden' }}>{props.children}</View>
-          </View>
+          <View style={{ maxHeight, overflow: 'hidden' }}>{props.children}</View>
         </View>
       </View>
-    </Modal>
+    </View>
   );
 }
 
 /**
- * Shared bottom-sheet `<Modal>` container that lifts cleanly above the software keyboard
+ * Shared bottom-sheet `<SafeModal>` container that lifts cleanly above the software keyboard
  * and clamps sheet height within the remaining visible viewport.
- * Returns `null` when hidden so offscreen sheets never mount hooks or diff children.
+ *
+ * Keeps the underlying `<Modal>` mounted so iOS Fabric transitions `visible` cleanly to `false`
+ * without triggering stale recycled view snapshots, while lazily mounting `KeyboardAwareBottomSheetContent`
+ * only while visible or playing its native dismiss animation.
  */
 export function KeyboardAwareBottomSheet(props: {
   visible: boolean;
   onClose: () => void;
+  onDismiss?: () => void;
   children: React.ReactNode;
   sheetStyle?: StyleProp<ViewStyle>;
   maxHeightRatio?: number;
   testID?: string;
 }) {
-  if (!props.visible) return null;
   return (
-    <KeyboardAwareBottomSheetContent
-      onClose={props.onClose}
-      sheetStyle={props.sheetStyle}
-      maxHeightRatio={props.maxHeightRatio}
-      testID={props.testID}
+    <SafeModal
+      visible={props.visible}
+      transparent
+      animationType="fade"
+      onRequestClose={props.onClose}
+      onDismiss={props.onDismiss}
     >
-      {props.children}
-    </KeyboardAwareBottomSheetContent>
+      {() => (
+        <KeyboardAwareBottomSheetContent
+          onClose={props.onClose}
+          sheetStyle={props.sheetStyle}
+          maxHeightRatio={props.maxHeightRatio}
+          testID={props.testID}
+        >
+          {props.children}
+        </KeyboardAwareBottomSheetContent>
+      )}
+    </SafeModal>
   );
 }
 

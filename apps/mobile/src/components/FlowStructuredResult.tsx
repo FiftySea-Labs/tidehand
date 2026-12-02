@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { formatRemoteScheduleHuman, parseStructuredFlowOutput } from '@tidehand/remote-protocol';
 import type {
   MobileFlowOutputMode,
@@ -12,6 +12,7 @@ import { tMobile, type MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { Reicon } from './Reicon';
 import { HighlightedCodeText, RichMessageContent } from './RichMessageContent';
+import { SafeModal, useRetainedModalValue } from './SafeModal';
 import { TurnChangesCard } from './TurnChangesAndDiff';
 
 function formatCellValue(value: unknown): string {
@@ -178,7 +179,7 @@ export function FlowDefinitionModal(props: {
   }
 
   return (
-    <Modal visible={props.visible} transparent animationType="fade" onRequestClose={props.onClose}>
+    <SafeModal visible={props.visible} transparent animationType="fade" onRequestClose={props.onClose}>
       <Pressable style={styles.backdrop} onPress={props.onClose}>
         <Pressable
           onPress={() => {}}
@@ -303,7 +304,7 @@ export function FlowDefinitionModal(props: {
           </ScrollView>
         </Pressable>
       </Pressable>
-    </Modal>
+    </SafeModal>
   );
 }
 
@@ -319,6 +320,7 @@ export function ScheduleOccurrencesModal(props: {
   const { theme } = useMobileTheme();
   const [items, setItems] = useState<MobileScheduleOccurrence[]>([]);
   const [loading, setLoading] = useState(false);
+  const [retainedRule, clearRetainedRule] = useRetainedModalValue(props.rule);
 
   useEffect(() => {
     if (!props.rule) return;
@@ -347,7 +349,13 @@ export function ScheduleOccurrencesModal(props: {
   };
 
   return (
-    <Modal visible={Boolean(props.rule)} transparent animationType="fade" onRequestClose={props.onClose}>
+    <SafeModal
+      visible={Boolean(props.rule)}
+      transparent
+      animationType="fade"
+      onRequestClose={props.onClose}
+      onDismiss={clearRetainedRule}
+    >
       <Pressable style={styles.backdrop} onPress={props.onClose}>
         <Pressable
           onPress={() => {}}
@@ -356,11 +364,11 @@ export function ScheduleOccurrencesModal(props: {
           <View style={[styles.sheetHead, { borderBottomColor: theme.colors.border }]}>
             <View style={{ flex: 1, gap: 2 }}>
               <Text style={{ color: theme.colors.text, fontSize: 16, fontWeight: '700' }} numberOfLines={1}>
-                {props.rule?.name ?? ''}
+                {retainedRule?.name ?? ''}
               </Text>
-              {props.rule ? (
+              {retainedRule ? (
                 <Text style={{ color: theme.colors.muted, fontSize: 12 }} numberOfLines={1}>
-                  {formatRemoteScheduleHuman(props.rule, props.language)}
+                  {formatRemoteScheduleHuman(retainedRule, props.language)}
                 </Text>
               ) : null}
             </View>
@@ -407,7 +415,7 @@ export function ScheduleOccurrencesModal(props: {
           </ScrollView>
         </Pressable>
       </Pressable>
-    </Modal>
+    </SafeModal>
   );
 }
 

@@ -26,6 +26,7 @@ export function SessionSwitcherModal(props: {
   onRename?: (sessionId: string, title: string) => Promise<void> | void;
   onArchive?: (sessionId: string) => Promise<void> | void;
   onClose: () => void;
+  onDismiss?: () => void;
 }) {
   const { theme } = useMobileTheme();
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -225,10 +226,13 @@ export function SessionSwitcherModal(props: {
     [busyId, chatConversations.length, editTitle, editingId, props, theme],
   );
 
-  if (!props.visible) return null;
-
   return (
-    <KeyboardAwareBottomSheet visible={props.visible} onClose={props.onClose} testID="chat.sessionSwitcher">
+    <KeyboardAwareBottomSheet
+      visible={props.visible}
+      onClose={props.onClose}
+      onDismiss={props.onDismiss}
+      testID="chat.sessionSwitcher"
+    >
       <View style={[styles.sheetHead, { borderBottomColor: theme.colors.border }]}>
         <Text style={{ color: theme.colors.text, fontSize: 16, fontWeight: '700' }}>
           {translateMobile(props.language, 'chatSessions')}
@@ -315,6 +319,7 @@ export function ModelPickerModal(props: {
   activeSelectionKey?: string;
   onSelect: (selection: Record<string, unknown>) => void;
   onClose: () => void;
+  onDismiss?: () => void;
 }) {
   const { theme } = useMobileTheme();
 
@@ -380,10 +385,13 @@ export function ModelPickerModal(props: {
     return list;
   }, [models, routes]);
 
-  if (!props.visible) return null;
-
   return (
-    <KeyboardAwareBottomSheet visible={props.visible} onClose={props.onClose} testID="chat.modelPicker">
+    <KeyboardAwareBottomSheet
+      visible={props.visible}
+      onClose={props.onClose}
+      onDismiss={props.onDismiss}
+      testID="chat.modelPicker"
+    >
       <View style={[styles.sheetHead, { borderBottomColor: theme.colors.border }]}>
         <Text style={{ color: theme.colors.text, fontSize: 16, fontWeight: '700' }}>
           {translateMobile(props.language, 'chatModelPicker')}

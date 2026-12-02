@@ -7,6 +7,7 @@ import { tMobile, type MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { KeyboardAwareBottomSheet } from './KeyboardAwareBottomSheet';
 import { Reicon } from './Reicon';
+import { useRetainedModalValue } from './SafeModal';
 
 /**
  * Scrollable cross-platform row action sheet replacing Android-truncating `Alert.alert` (BUG-4).
@@ -30,7 +31,7 @@ export function RosterRowActionSheet(props: {
   const [busy, setBusy] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
 
-  const entry = props.entry;
+  const [entry, clearRetainedEntry] = useRetainedModalValue(props.entry);
   const title = entry ? (entry.kind === 'bot' ? entry.bot.name : entry.groupChat.name) : '';
 
   function closeAndReset() {
@@ -55,7 +56,7 @@ export function RosterRowActionSheet(props: {
   }
 
   return (
-    <KeyboardAwareBottomSheet visible={Boolean(entry)} onClose={closeAndReset}>
+    <KeyboardAwareBottomSheet visible={Boolean(props.entry)} onClose={closeAndReset} onDismiss={clearRetainedEntry}>
       <View style={[styles.sheetHead, { borderBottomColor: theme.colors.border }]}>
         <Text style={{ color: theme.colors.text, fontSize: 16, fontWeight: '700', flex: 1 }} numberOfLines={1}>
           {title}
@@ -550,10 +551,16 @@ export function RosterCreateActionSheet(props: {
   onStartGroupChat: () => void;
   onManageGroups: () => void;
   onClose: () => void;
+  onDismiss?: () => void;
 }) {
   const { theme } = useMobileTheme();
   return (
-    <KeyboardAwareBottomSheet visible={props.visible} onClose={props.onClose} maxHeightRatio={0.9}>
+    <KeyboardAwareBottomSheet
+      visible={props.visible}
+      onClose={props.onClose}
+      onDismiss={props.onDismiss}
+      maxHeightRatio={0.9}
+    >
       {props.canCreateBot && props.onCreateBot ? (
         <Pressable
           onPress={() => {

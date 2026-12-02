@@ -1415,51 +1415,45 @@ export default function SettingsTab() {
         </Pressable>
       </ScrollView>
 
-      {showHostSwitcher ? (
-        <HostSwitcherModal
-          visible={showHostSwitcher}
-          language={language}
-          entries={hostPoolEntries}
-          activeHostId={activeHost?.hostId ?? null}
-          onSwitch={(hostId) => {
-            setShowHostSwitcher(false);
-            void switchHost(hostId);
-          }}
-          onRename={renameHost}
-          onRemove={async (hostId) => {
-            const empty = await removeHost(hostId);
-            setShowHostSwitcher(false);
-            if (empty) router.replace('/pair');
-          }}
-          onAddNew={() => router.push('/pair')}
-          onClose={() => setShowHostSwitcher(false)}
-        />
-      ) : null}
+      <HostSwitcherModal
+        visible={showHostSwitcher}
+        language={language}
+        entries={hostPoolEntries}
+        activeHostId={activeHost?.hostId ?? null}
+        onSwitch={(hostId) => {
+          setShowHostSwitcher(false);
+          void switchHost(hostId);
+        }}
+        onRename={renameHost}
+        onRemove={async (hostId) => {
+          const empty = await removeHost(hostId);
+          setShowHostSwitcher(false);
+          if (empty) router.replace('/pair');
+        }}
+        onAddNew={() => router.push('/pair')}
+        onClose={() => setShowHostSwitcher(false)}
+      />
 
-      {showUsageModal ? (
-        <UsageOverviewModal
-          visible={showUsageModal}
-          language={language}
-          onLoadSummary={getUsageSummary}
-          onLoadBreakdown={getUsageBreakdown}
-          onLoadQuotas={getUsageQuotas}
-          onClose={() => setShowUsageModal(false)}
-        />
-      ) : null}
+      <UsageOverviewModal
+        visible={showUsageModal}
+        language={language}
+        onLoadSummary={getUsageSummary}
+        onLoadBreakdown={getUsageBreakdown}
+        onLoadQuotas={getUsageQuotas}
+        onClose={() => setShowUsageModal(false)}
+      />
 
-      {showCapabilitiesModal ? (
-        <CapabilitiesOverviewModal
-          visible={showCapabilitiesModal}
-          language={language}
-          canManage={allowManageCaps}
-          onListMcpServers={listMcpServers}
-          onListMcpOptOuts={listMcpOptOuts}
-          onSetMcpEnabled={setMcpServerEnabled}
-          onListSkills={listSkills}
-          onSetSkillEnabled={setSkillEnabled}
-          onClose={() => setShowCapabilitiesModal(false)}
-        />
-      ) : null}
+      <CapabilitiesOverviewModal
+        visible={showCapabilitiesModal}
+        language={language}
+        canManage={allowManageCaps}
+        onListMcpServers={listMcpServers}
+        onListMcpOptOuts={listMcpOptOuts}
+        onSetMcpEnabled={setMcpServerEnabled}
+        onListSkills={listSkills}
+        onSetSkillEnabled={setSkillEnabled}
+        onClose={() => setShowCapabilitiesModal(false)}
+      />
     </SafeAreaView>
   );
 }

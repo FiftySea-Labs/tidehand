@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Image, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Image, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import * as Sharing from 'expo-sharing';
 import { SafeAreaProvider, SafeAreaView, initialWindowMetrics } from 'react-native-safe-area-context';
 import { WebView } from 'react-native-webview';
@@ -9,6 +9,7 @@ import { tMobile, type MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { Reicon } from './Reicon';
 import { RichMessageContent } from './RichMessageContent';
+import { SafeModal, useRetainedModalValue } from './SafeModal';
 
 export interface MobileArtifactPreviewPayload {
   name: string;
@@ -34,7 +35,7 @@ export function ArtifactPreviewModal(props: {
   const { theme } = useMobileTheme();
   const [sharing, setSharing] = useState(false);
   const [shareNote, setShareNote] = useState<string | null>(null);
-  const payload = props.payload;
+  const [payload, clearRetainedPayload] = useRetainedModalValue(props.payload);
   const isIosSheet = Platform.OS === 'ios';
 
   async function handleShare() {
@@ -59,11 +60,12 @@ export function ArtifactPreviewModal(props: {
   }
 
   return (
-    <Modal
-      visible={Boolean(payload)}
+    <SafeModal
+      visible={Boolean(props.payload)}
       animationType="slide"
       presentationStyle={isIosSheet ? 'pageSheet' : 'fullScreen'}
       onRequestClose={props.onClose}
+      onDismiss={clearRetainedPayload}
     >
       <SafeAreaProvider initialMetrics={initialWindowMetrics}>
         <SafeAreaView
@@ -160,7 +162,7 @@ export function ArtifactPreviewModal(props: {
           )}
         </SafeAreaView>
       </SafeAreaProvider>
-    </Modal>
+    </SafeModal>
   );
 }
 
