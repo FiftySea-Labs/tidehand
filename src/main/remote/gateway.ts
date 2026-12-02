@@ -905,6 +905,15 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
       });
     }
 
+    if (action === 'composer.mentionCatalog') {
+      const { principalId: _ignoredPrincipal, ...rest } = input;
+      return deps.invokeHostAction('composer.mentionCatalog', {
+        ...rest,
+        principalId: policy.id,
+        origin: buildAuthoritativeOrigin(device, policy),
+      });
+    }
+
     if (action === 'usage.summary' || action === 'usage.breakdown') {
       if (!isOwnerPolicy(policy)) {
         const {
@@ -1151,7 +1160,10 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
         response = nativeResult;
       } else {
         const forwardedInput: Data =
-          kind === 'write' || action === 'sidebarPrefs.get'
+          kind === 'write' ||
+          action === 'sidebarPrefs.get' ||
+          action === 'conversations.list' ||
+          action === 'groupChats.sessions.list'
             ? {
                 ...effectiveInput,
                 origin: buildAuthoritativeOrigin(device, policy),

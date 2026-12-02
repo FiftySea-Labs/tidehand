@@ -120,14 +120,14 @@ function neutralizeContextFence(raw: string): string {
 }
 
 function resolvePrincipalId(input: Data): string {
-  const explicit = optionalText(input.principalId, 'principalId', 128);
-  if (explicit) return explicit;
   const origin =
     input.origin && typeof input.origin === 'object' && !Array.isArray(input.origin)
       ? (input.origin as Data)
       : undefined;
   const fromOrigin = typeof origin?.principalId === 'string' ? origin.principalId.trim() : '';
-  return fromOrigin || OWNER_PRINCIPAL_ID;
+  if (fromOrigin) return fromOrigin;
+  const explicit = optionalText(input.principalId, 'principalId', 128);
+  return explicit || OWNER_PRINCIPAL_ID;
 }
 
 export function createComposerMentions(
@@ -170,7 +170,9 @@ export function createComposerMentions(
               : (gc.memberBotIds ?? []);
             groupMemberSet = new Set(authorizedMemberIds);
             groupLeadBotId = gc.leadBotId;
-            if (!workspaceBotId) workspaceBotId = gc.leadBotId || authorizedMemberIds[0];
+            if (!workspaceBotId) {
+              workspaceBotId = gc.leadBotId && groupMemberSet.has(gc.leadBotId) ? gc.leadBotId : authorizedMemberIds[0];
+            }
             if (authorizedMemberIds.length > 0) {
               items.push({
                 kind: 'all',
@@ -223,17 +225,32 @@ export function createComposerMentions(
         });
       }
 
-      // 4. Ready enabled local Skills (all usable skills so users can invoke on-demand without pre-binding).
+      // 4. Ready enabled local Skills.
+      // Owners can browse all host-ready skills for on-demand invocation; non-owners (M18 ACL) only see
+      // skills explicitly bound to the current authorized BOT (or authorized group members).
       const boundSkillIds = new Set<string>();
-      if (workspaceBotId) {
-        for (const binding of store.list<SkillBindingRow>('skill_bindings')) {
-          if (binding.executor?.kind === 'bot' && binding.executor?.id === workspaceBotId) {
+      const skillScopeBotIds = new Set<string>();
+      if (botId) {
+        if (!policy || isBotReadable(getBotGrantMode(policy, botId))) {
+          skillScopeBotIds.add(botId);
+        }
+      } else if (groupChatId) {
+        for (const memberId of groupMemberSet) {
+          if (!policy || isBotReadable(getBotGrantMode(policy, memberId))) {
+            skillScopeBotIds.add(memberId);
+          }
+        }
+      }
+      if (skillScopeBotIds.size > 0) {
+        for (const binding of store.list<SkillBindingRow>('capability_refs')) {
+          if (binding.executor?.kind === 'bot' && binding.executor?.id && skillScopeBotIds.has(binding.executor.id)) {
             boundSkillIds.add(binding.skillId);
           }
         }
       }
       for (const skill of store.list<SkillRow>('skills')) {
         if (!skill.enabled || skill.status !== 'ready') continue;
+        if (policy && !boundSkillIds.has(skill.id)) continue;
         items.push({
           kind: 'skill',
           id: skill.id,
@@ -305,6 +322,7 @@ export function createComposerMentions(
    */
   async function resolveContextMentions(params: {
     botId: string;
+    groupChatId?: string;
     isGroupChat?: boolean;
     rawText: string;
     contextRefs?: readonly StructuredContextRef[];
@@ -317,6 +335,23 @@ export function createComposerMentions(
     const policy = resolvePolicy(params.principalId ?? OWNER_PRINCIPAL_ID);
     const allowWorkspace = !policy || policy.capabilities.workspaceBrowseAndDiff;
     const canReadBot = !policy || isBotReadable(getBotGrantMode(policy, params.botId));
+
+    // For group chats, resolve workspace files from the same authorized catalog source bot
+    // (lead BOT when authorized, else first authorized member) so every member reads the exact file picked.
+    let fileSourceBotId = params.botId;
+    if (params.isGroupChat && params.groupChatId) {
+      const gc = store.get<GroupChatRow>('group_chats', params.groupChatId);
+      if (gc && !gc.archived && (!policy || isGroupReadable(getGroupGrantMode(policy, params.groupChatId)))) {
+        const authorizedMemberIds = policy
+          ? filterAuthorizedGroupMembers(policy, gc.memberBotIds ?? [], false)
+          : (gc.memberBotIds ?? []);
+        const authSet = new Set(authorizedMemberIds);
+        const resolved =
+          gc.leadBotId && authSet.has(gc.leadBotId) ? gc.leadBotId : (authorizedMemberIds[0] ?? params.botId);
+        if (resolved) fileSourceBotId = resolved;
+      }
+    }
+    const canReadFileSourceBot = !policy || isBotReadable(getBotGrantMode(policy, fileSourceBotId));
 
     const blocks: string[] = [];
     let remainingBudget = MAX_CONTEXT_BUDGET_CHARS;
@@ -335,9 +370,9 @@ export function createComposerMentions(
       if (remainingBudget <= 200) break;
 
       if (ref.kind === 'file' || ref.kind === 'dir') {
-        if (!allowWorkspace || !canReadBot) continue;
+        if (!allowWorkspace || !canReadFileSourceBot) continue;
         const target = await deps.workspaceFiles.readMentionTarget(
-          params.botId,
+          fileSourceBotId,
           ref.kind,
           ref.id,
           Math.min(10_000, remainingBudget - 256),
@@ -367,12 +402,20 @@ export function createComposerMentions(
       }
 
       if (ref.kind === 'skill') {
+        const isBoundToBot =
+          Boolean(params.alreadyBoundSkillIds?.has(ref.id)) ||
+          store
+            .list<SkillBindingRow>('capability_refs')
+            .some((b) => b.executor?.kind === 'bot' && b.executor?.id === params.botId && b.skillId === ref.id);
         if (params.alreadyBoundSkillIds?.has(ref.id)) {
+          if (policy && !canReadBot) continue;
           pushBlock(
             `<mentioned-skill name="${ref.label}">The user explicitly invoked bound Skill "${ref.label}". Prioritize following its instructions for this turn.</mentioned-skill>`,
           );
           continue;
         }
+        // Non-owners cannot load unbound host skills on-demand (M18 ACL).
+        if (policy && (!canReadBot || !isBoundToBot)) continue;
         const loaded = deps.skills.readActiveSkillContent(ref.id);
         if (!loaded) continue;
         pushBlock(

@@ -153,7 +153,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
   onCleanup(() => scrollController.dispose());
   let input: HTMLTextAreaElement | undefined;
   let findInput: HTMLInputElement | undefined;
-  let mainHostEl: HTMLElement | undefined;
+  let _mainHostEl: HTMLElement | undefined;
   let splitContainerEl: HTMLDivElement | undefined;
 
   const SPLIT_MIN_WIDTH = 1040;
@@ -168,7 +168,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
 
   // Measure available workspace width so split view strictly enforces the >= 1040px gate.
   function bindMainHost(el: HTMLElement) {
-    mainHostEl = el;
+    _mainHostEl = el;
     const target = el.parentElement ?? el;
     setWorkspaceWidth(target.clientWidth);
     if (typeof ResizeObserver === 'undefined') return;
@@ -256,7 +256,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
           payload?: Record<string, unknown>;
         }
       | undefined;
-    if (!rt || rt.kind !== 'remote_run_event') return;
+    if (rt?.kind !== 'remote_run_event') return;
     if (rt.hostId && rt.hostId !== remote.activeHost()?.hostId) return;
     const runId = typeof rt.payload?.runId === 'string' ? rt.payload.runId : '';
     if (!runId) return;
@@ -1367,13 +1367,14 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
                 onSelect={selectSession}
                 onOpenSplit={openSplitSession}
                 onStopSession={(sid) => {
-                  const targetRun = (runs.data() ?? []).find(
+                  const sessionActiveRuns = (runs.data() ?? []).filter(
                     (r) =>
                       r.request.executor.kind === 'bot' &&
                       r.request.executor.id === props.bot.id &&
                       r.request.target.sessionId === sid &&
                       activeRunStatuses.has(r.status),
                   );
+                  const targetRun = sessionActiveRuns.find((r) => r.status !== 'queued') ?? sessionActiveRuns[0];
                   if (targetRun) {
                     void action.execute(() => invoke('runs.cancel', { runId: targetRun.id }), refreshHostViews);
                   }

@@ -146,13 +146,13 @@ export function BotComposer(props: {
   const botsById = createMemo(() => new Map((allBotsQuery.data() ?? []).map((b) => [b.id, b])));
   const nativeSteer = () => steerCapability.data()?.mode === 'native';
 
-  // Reset tracked mentions and tray context refs when draft is cleared externally (e.g. after send or session switch).
+  // Reset inline tracked mentions when draft text is cleared, while preserving Context Tray refs
+  // (e.g. picking `@README` from an empty composer clears `@README` to `""` while keeping the chip).
   createEffect(
     () => props.draft,
     (val) => {
-      if (!val && (trackedMentions().length > 0 || trayContextRefs().length > 0)) {
+      if (!val && trackedMentions().length > 0) {
         setTrackedMentions([]);
-        setTrayContextRefs([]);
         setCaretPos(0);
         setSelEndPos(0);
       }
@@ -162,6 +162,22 @@ export function BotComposer(props: {
         }
         lastDraftSeen = val;
       }
+    },
+  );
+
+  // Clear Context Tray refs and inline mention tracking only when switching BOT or conversation session.
+  let lastScopeKey = `${props.bot.id}:${props.session?.id ?? ''}`;
+  createEffect(
+    () => `${props.bot.id}:${props.session?.id ?? ''}`,
+    (scopeKey) => {
+      if (scopeKey === lastScopeKey) return;
+      lastScopeKey = scopeKey;
+      setTrackedMentions([]);
+      setTrayContextRefs([]);
+      setDrillDir(undefined);
+      setMentionCategory('all');
+      setCaretPos(0);
+      setSelEndPos(0);
     },
   );
 
@@ -195,7 +211,7 @@ export function BotComposer(props: {
   createEffect(
     () => ({ active: trigger(), botId: props.bot.id }),
     ({ active, botId }) => {
-      if (!active || active.mode !== 'mention') return;
+      if (active?.mode !== 'mention') return;
       const cacheKey = `bot:${botId}`;
       const cached = desktopCatalogCache.get(cacheKey);
       const now = Date.now();
@@ -204,7 +220,7 @@ export function BotComposer(props: {
         if (!cached.data.truncatedFiles || !active.query.trim()) return;
       }
       let cancelled = false;
-      const query = cached && cached.data.truncatedFiles ? active.query.trim() : '';
+      const query = cached?.data.truncatedFiles ? active.query.trim() : '';
       const delay = query ? 180 : 0;
       const timer = setTimeout(() => {
         setCatalogLoading(true);
@@ -232,13 +248,13 @@ export function BotComposer(props: {
 
   const slashItems = createMemo<SlashCommandSpec[]>(() => {
     const active = trigger();
-    if (!active || active.mode !== 'slash') return [];
+    if (active?.mode !== 'slash') return [];
     return filterSlashCommands(active.query, { platform: 'desktop', isGroupChat: false });
   });
 
   const mentionItems = createMemo(() => {
     const active = trigger();
-    if (!active || active.mode !== 'mention') return [];
+    if (active?.mode !== 'mention') return [];
     const items = catalogData()?.items ?? [];
     return rankMentionCandidates(items, active.query, {
       category: mentionCategory(),
@@ -440,7 +456,7 @@ export function BotComposer(props: {
 
   function selectMentionCandidate(item: MentionCandidate) {
     const active = trigger();
-    if (!active || active.mode !== 'mention') return;
+    if (active?.mode !== 'mention') return;
     setRecencyMap(recordMentionUsage(item.kind, item.id));
     setPaletteDismissedFor(undefined);
     setDrillDir(undefined);
@@ -517,15 +533,16 @@ export function BotComposer(props: {
     const { wireText, contextRefs } = serializeDraftToWire(props.draft, trackedMentions(), trayContextRefs());
     const combined = [wireText, ...pastes().map((item) => item.text)].filter(Boolean).join('\n\n');
     const attachmentIds = props.stagedAttachments.map((item) => item.id);
-    if (!combined) return;
+    if (!combined && contextRefs.length === 0) return;
     setPastes([]);
     setTrackedMentions([]);
     setTrayContextRefs([]);
     setHistoryIndex(-1);
-    if (props.onSteer) {
+    // Mid-turn steer does not carry structured contextRefs; queue via onSend when contextRefs are present.
+    if (props.onSteer && contextRefs.length === 0) {
       props.onSteer(combined, attachmentIds);
     } else {
-      props.onSend(combined, attachmentIds, contextRefs);
+      props.onSend(combined || 'Please inspect the referenced context.', attachmentIds, contextRefs);
     }
   }
 
@@ -666,7 +683,7 @@ export function BotComposer(props: {
   function saveQueuedEdit(event: Event) {
     event.preventDefault();
     const target = editingQueued();
-    if (!target || !target.text.trim()) return;
+    if (!target?.text.trim()) return;
     void queueAction.execute(
       () => invoke('runs.updateQueued', { runId: target.runId, text: target.text.trim() }),
       () => {
@@ -914,12 +931,16 @@ export function BotComposer(props: {
             <div class="composer-attachments-strip">
               <For each={trayContextRefs()}>
                 {(refItem) => (
-                  <div class="staged-chip ctx-tray-chip" data-context-kind={refItem.kind}>
+                  <div
+                    class="staged-chip ctx-tray-chip"
+                    data-context-kind={refItem.kind}
+                    title={refItem.subtitle ?? refItem.id}
+                  >
                     <span class="staged-chip-main">
                       <Icon name={refItem.kind === 'dir' ? 'folder' : 'file'} />
                       <span>{refItem.label}</span>
                       <Show when={refItem.subtitle && refItem.subtitle !== refItem.label}>
-                        <small class="muted">{refItem.subtitle}</small>
+                        <small class="ctx-tray-sub">{refItem.subtitle}</small>
                       </Show>
                     </span>
                     <button
@@ -1006,7 +1027,7 @@ export function BotComposer(props: {
                     seg.kind === 'mention' ? (
                       <mark class={['composer-chip-inline', `is-${seg.mention.kind}`]}>{seg.text}</mark>
                     ) : (
-                      <>{seg.text}</>
+                      seg.text
                     )
                   }
                 </For>

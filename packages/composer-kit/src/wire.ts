@@ -80,7 +80,7 @@ export function formatMentionToken(kind: MentionKind, id: string, label: string)
 
 /** Parses all structured `@[Label](kind:id)` wire tokens in appearance order. */
 export function parseMentionTokens(raw: string): ParsedMentionToken[] {
-  if (!raw || !raw.includes('@[')) return [];
+  if (!raw?.includes('@[')) return [];
   const tokens: ParsedMentionToken[] = [];
   for (const match of raw.matchAll(WIRE_MENTION_TOKEN_RE)) {
     const rawLabel = match[1] ?? '';
@@ -106,7 +106,7 @@ export function parseMentionTokens(raw: string): ParsedMentionToken[] {
 
 /** Converts structured mention wire tokens into clean human-readable `@Label` text. */
 export function renderMentionDisplayText(raw: string): string {
-  if (!raw || !raw.includes('@[')) return raw;
+  if (!raw?.includes('@[')) return raw;
   return raw.replace(WIRE_MENTION_TOKEN_RE, (_full, rawLabel: string, kind: string, uriFlag: string | undefined) => {
     const label = uriFlag === '+uri' ? safeDecodeUri(rawLabel) : rawLabel;
     if (kind === 'all') return '@all';

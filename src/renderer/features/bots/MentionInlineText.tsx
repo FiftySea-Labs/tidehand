@@ -21,19 +21,17 @@ export function MentionInlineText(props: { text: string; highlightAllBroadcast?:
   );
 
   return (
-    <>
-      <For each={segments()}>
-        {(seg) => {
-          if (seg.kind === 'text') return <>{seg.text}</>;
-          const icon = chipIcon(seg.mentionKind);
-          return (
-            <span class={['mention-chip', `mention-chip-${seg.mentionKind}`]} data-mention-kind={seg.mentionKind}>
-              {icon ? <Icon name={icon} /> : null}
-              <span>{seg.text}</span>
-            </span>
-          );
-        }}
-      </For>
-    </>
+    <For each={segments()}>
+      {(seg) => {
+        if (seg.kind === 'text') return <>{seg.text}</>;
+        const icon = chipIcon(seg.mentionKind);
+        return (
+          <span class={['mention-chip', `mention-chip-${seg.mentionKind}`]} data-mention-kind={seg.mentionKind}>
+            {icon ? <Icon name={icon} /> : null}
+            <span>{seg.text}</span>
+          </span>
+        );
+      }}
+    </For>
   );
 }

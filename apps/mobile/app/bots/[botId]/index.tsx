@@ -1276,7 +1276,7 @@ export default function BotChatScreen() {
       return;
     }
     if (cmdId === 'to-flow') {
-      setDraft(tMobile(language, 'common.composer.slash.toFlow'));
+      setDraft(tMobile(language, 'common.composer.slash.toFlowPrompt'));
       return;
     }
     if (cmdId === 'help') {
@@ -1947,6 +1947,7 @@ export default function BotChatScreen() {
                   <TextInput
                     testID="bot.composerInput"
                     ref={inputRef}
+                    value={composerKit.trackedMentions.length === 0 ? draft : undefined}
                     onChangeText={composerKit.onChangeText}
                     onSelectionChange={(e) => {
                       const { start, end } = e.nativeEvent.selection;
@@ -1996,7 +1997,7 @@ export default function BotChatScreen() {
                             </Text>
                           ),
                         )
-                      : draft}
+                      : null}
                   </TextInput>
 
                   <Pressable
@@ -2144,7 +2145,7 @@ export default function BotChatScreen() {
         }}
         onSaveAsFlow={() => {
           setShowSessions(false);
-          setDraft(tMobile(language, 'common.composer.slash.toFlow'));
+          setDraft(tMobile(language, 'common.composer.slash.toFlowPrompt'));
         }}
         onArchive={async (sid) => {
           if (!botId) return;

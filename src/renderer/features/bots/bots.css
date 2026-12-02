@@ -805,7 +805,8 @@
   border-radius: 10px;
   background: var(--quiet);
   border: 1px solid var(--line);
-  max-width: 280px;
+  max-width: min(320px, 100%);
+  overflow: hidden;
 }
 .staged-chip.is-annotated {
   border-color: var(--accent-outline);
@@ -816,7 +817,9 @@
   gap: 6px;
   padding: 4px 6px 4px 8px;
   font-size: 12.5px;
+  flex: 1 1 auto;
   min-width: 0;
+  overflow: hidden;
 }
 .staged-chip-main .icon {
   width: 14px;
@@ -829,6 +832,16 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   font-weight: 500;
+  flex-shrink: 0;
+  max-width: 160px;
+}
+.staged-chip-main .ctx-tray-sub {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+  font-size: 11.5px;
+  color: var(--muted);
 }
 .staged-chip-annotated {
   font-size: 11px;

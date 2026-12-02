@@ -121,6 +121,26 @@ test('Mobile slash commands, long-message collapse thresholds, and 6-state sessi
     'draft',
   );
   assert.equal(matchesSessionFilter({ archived: false, state: 'running' }, 'active'), true);
+  assert.equal(matchesSessionFilter({ archived: false, state: 'awaiting' }, 'active'), true);
   assert.equal(matchesSessionFilter({ archived: false, state: 'awaiting' }, 'attention'), true);
+  assert.equal(matchesSessionFilter({ archived: false, state: 'unread_done' }, 'attention'), true);
   assert.equal(matchesSessionFilter({ archived: true, state: 'idle' }, 'archived'), true);
+  assert.equal(matchesSessionFilter({ archived: true, state: 'idle' }, 'all'), false);
+});
+
+test('Mobile mid-sentence caret inference preserves trigger detection in middle of draft', () => {
+  const prevText = 'hello world';
+  const nextText = 'hello @world';
+  const prevSel = { start: 6, end: 6 };
+  const inferredCaret = Math.max(0, Math.min(nextText.length, prevSel.start + (nextText.length - prevText.length)));
+  assert.equal(inferredCaret, 7);
+  const trigger = detectComposerTrigger(nextText, inferredCaret, inferredCaret, {
+    allowSlash: true,
+    allowDunhaoSlash: true,
+    trackedSpans: [],
+  });
+  assert.ok(trigger && trigger.mode === 'mention');
+  assert.equal(trigger.start, 6);
+  assert.equal(trigger.end, 7);
+  assert.equal(trigger.query, '');
 });

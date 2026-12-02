@@ -372,3 +372,45 @@ export function queryPendingAttentionRecords<T extends Item & { status: string; 
   }
   return store.list<T>('attention_requests').filter((row) => row.status === 'pending');
 }
+
+/** Queries runs for a single BOT executor using `idx_records_runs_executor_created`. */
+export function queryRunsForBot(store: Store, botId: string): Run[] {
+  const db = getDb(store);
+  if (db) {
+    const rows = db
+      .prepare(
+        `SELECT body FROM records
+         WHERE scope = 'runs'
+           AND json_extract(body, '$.request.executor.kind') = 'bot'
+           AND json_extract(body, '$.request.executor.id') = ?
+         ORDER BY json_extract(body, '$.createdAt') DESC`,
+      )
+      .all(botId) as Array<{ body: string }>;
+    return rows.map((row) => JSON.parse(row.body) as Run);
+  }
+  return store
+    .list<Run>('runs')
+    .filter((run) => run.request.executor.kind === 'bot' && run.request.executor.id === botId)
+    .sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0));
+}
+
+/** Queries runs triggered by group messages for one group chat ordered descending by `createdAt`. */
+export function queryRunsForGroupChat(store: Store, groupChatId: string): Run[] {
+  const db = getDb(store);
+  if (db) {
+    const rows = db
+      .prepare(
+        `SELECT body FROM records
+         WHERE scope = 'runs'
+           AND json_extract(body, '$.request.trigger') = 'group_message'
+           AND json_extract(body, '$.request.target.groupChatId') = ?
+         ORDER BY json_extract(body, '$.createdAt') DESC`,
+      )
+      .all(groupChatId) as Array<{ body: string }>;
+    return rows.map((row) => JSON.parse(row.body) as Run);
+  }
+  return store
+    .list<Run>('runs')
+    .filter((run) => run.request.trigger === 'group_message' && run.request.target.groupChatId === groupChatId)
+    .sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0));
+}

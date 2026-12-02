@@ -98,8 +98,8 @@ export function SessionPopover(props: {
     let attention = 0;
     for (const s of activeChatSessions()) {
       const st = effectiveState(s);
-      if (st === 'running') active += 1;
-      if (st === 'awaiting' || st === 'error') attention += 1;
+      if (matchesSessionFilter({ archived: false, state: st }, 'active')) active += 1;
+      if (matchesSessionFilter({ archived: false, state: st }, 'attention')) attention += 1;
     }
     return {
       all: activeChatSessions().length,

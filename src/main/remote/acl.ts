@@ -1384,7 +1384,7 @@ export function createRemoteAclEnforcer(params: {
       case 'groupChats.retry': {
         const runId = typeof input.runId === 'string' ? input.runId.trim() : '';
         const run = runId ? params.store.get<Run>('runs', runId) : undefined;
-        if (!run || run.request.trigger !== 'group_message') return { allowed: false, code: 'RUN_NOT_FOUND' };
+        if (run?.request.trigger !== 'group_message') return { allowed: false, code: 'RUN_NOT_FOUND' };
         const access = resolveRunAccess(params.store, policy, run);
         if (!access.readable) return { allowed: false, code: 'RUN_NOT_FOUND' };
         if (!access.writable) return { allowed: false, code: 'ACL_FORBIDDEN' };
@@ -1716,8 +1716,7 @@ export function createRemoteAclEnforcer(params: {
           if (typeof rawId !== 'string' || !rawId.trim()) return { allowed: false, code: 'INVALID_INPUT' };
           const queuedRun = params.store.get<Run>('runs', rawId.trim());
           if (
-            !queuedRun ||
-            queuedRun.request.executor.kind !== 'bot' ||
+            queuedRun?.request.executor.kind !== 'bot' ||
             queuedRun.request.executor.id !== botId ||
             queuedRun.request.target.sessionId !== sessionId
           ) {

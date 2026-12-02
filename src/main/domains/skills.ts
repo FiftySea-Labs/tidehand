@@ -330,7 +330,7 @@ export interface CreateSkillsOptions {
 export function createSkills(store: Store, flows: Flows, options?: CreateSkillsOptions) {
   const skills = 'skills';
   const bound = 'capability_refs';
-  const fetchImpl = options?.fetchImpl ?? fetch;
+  const _fetchImpl = options?.fetchImpl ?? fetch;
   const watchEnabled = options?.watchEnabled !== false;
   const watchers = new Map<string, FSWatcher>();
   const debounceTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -533,7 +533,7 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
           // Keep original missing-manifest error below when multi-path discovery also misses.
         }
       }
-      if (!content || !content.trim()) {
+      if (!content?.trim()) {
         throw new HostError('SKILL_MANIFEST_REQUIRED');
       }
 
@@ -723,7 +723,7 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
   }
   function readActiveSkillContent(skillId: string): { id: string; name: string; content: string } | undefined {
     const row = store.get<Skill>('skills', skillId);
-    if (!row || !row.enabled || row.status === 'removed') return undefined;
+    if (!row?.enabled || row.status === 'removed') return undefined;
     const snap = refresh(row);
     if (!snap.content || snap.skill.status !== 'ready') return undefined;
     return { id: snap.skill.id, name: snap.skill.name, content: snap.content };

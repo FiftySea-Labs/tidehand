@@ -169,7 +169,7 @@ export function useMobileComposerKit(params: UseMobileComposerKitParams): Mobile
 
   // Fetch mention catalog with 60s TTL cache + debounced server fallback when workspace files are truncated.
   useEffect(() => {
-    if (!trigger || trigger.mode !== 'mention') return;
+    if (trigger?.mode !== 'mention') return;
     const scopeKey = `${hostId ?? 'local'}:${isGroupChat ? `group:${groupChatId ?? ''}` : `bot:${botId ?? ''}`}`;
     const cached = mobileCatalogCache.get(scopeKey);
     const now = Date.now();
@@ -179,7 +179,7 @@ export function useMobileComposerKit(params: UseMobileComposerKitParams): Mobile
     }
 
     let cancelled = false;
-    const query = cached && cached.data.truncatedFiles ? trigger.query.trim() : '';
+    const query = cached?.data.truncatedFiles ? trigger.query.trim() : '';
     const delay = query ? 200 : 0;
     const timer = setTimeout(() => {
       setLoading(true);
@@ -207,7 +207,7 @@ export function useMobileComposerKit(params: UseMobileComposerKitParams): Mobile
   }, [trigger, hostId, botId, groupChatId, isGroupChat, fetchCatalog]);
 
   const mentionItems = useMemo<RankedMentionCandidate[]>(() => {
-    if (!trigger || trigger.mode !== 'mention') return [];
+    if (trigger?.mode !== 'mention') return [];
     const items = catalogData?.items?.length ? catalogData.items : (fallbackItems ?? []);
     return rankMentionCandidates(items, trigger.query, {
       category,
@@ -219,7 +219,7 @@ export function useMobileComposerKit(params: UseMobileComposerKitParams): Mobile
   }, [trigger, catalogData, fallbackItems, category, isGroupChat, recency, drillDir]);
 
   const slashItems = useMemo<SlashCommandSpec[]>(() => {
-    if (!trigger || trigger.mode !== 'slash') return [];
+    if (trigger?.mode !== 'slash') return [];
     return filterSlashCommands(trigger.query, { platform: 'mobile', isGroupChat });
   }, [trigger, isGroupChat]);
 
@@ -235,11 +235,16 @@ export function useMobileComposerKit(params: UseMobileComposerKitParams): Mobile
   const onChangeText = useCallback(
     (nextText: string) => {
       const prevText = prevDraftRef.current;
-      const result = applyMobileTextChangeWithAtomicMentions(prevText, nextText, trackedMentions, selectionRef.current);
+      const prevSel = selectionRef.current;
+      const result = applyMobileTextChangeWithAtomicMentions(prevText, nextText, trackedMentions, prevSel);
       prevDraftRef.current = result.text;
       setTrackedMentions(result.tracked);
       setDraft(result.text);
-      const nextSel = result.selection ?? { start: result.text.length, end: result.text.length };
+      const inferredPos = Math.max(
+        0,
+        Math.min(result.text.length, prevSel.start + (result.text.length - prevText.length)),
+      );
+      const nextSel = result.selection ?? { start: inferredPos, end: inferredPos };
       setSelection(nextSel);
     },
     [trackedMentions, setDraft],
@@ -270,7 +275,7 @@ export function useMobileComposerKit(params: UseMobileComposerKitParams): Mobile
 
   const selectMention = useCallback(
     (item: MentionCandidate) => {
-      if (!trigger || trigger.mode !== 'mention') return;
+      if (trigger?.mode !== 'mention') return;
       setRecency(recordMobileMentionUsage(item.kind, item.id));
       setDismissedKey(undefined);
       setDrillDir(undefined);

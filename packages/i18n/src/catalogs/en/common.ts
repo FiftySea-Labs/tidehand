@@ -119,6 +119,8 @@ export const enCommon = defineMessages('common', {
   'common.composer.slash.export': 'Export conversation as Markdown',
   'common.composer.slash.side': 'Ask a quick stateless side question',
   'common.composer.slash.toFlow': 'Promote this conversation into a Flow',
+  'common.composer.slash.toFlowPrompt':
+    'Please distill the workflow we just worked through in this conversation into a reusable Flow using create_flow (with clear goal, input fields, ordered steps, and output format).',
   'common.composer.slash.help': 'Commands and shortcuts',
   // Long-message collapse/expand (Desktop & Mobile)
   'common.longMsg.expandAll': 'Show all ({lines} lines)',

@@ -471,7 +471,7 @@ export default function GroupChatScreen() {
   }, [decodedId, loadGroupConversation]);
 
   const sessions = useGroupSessions(decodedId);
-  const activeSessionId = sessionId ?? sessions[0]?.id;
+  const activeSessionId = sessionId ?? sessions.find((s) => !s.archived)?.id ?? sessions[0]?.id;
   const activeSession = useMemo(() => sessions.find((s) => s.id === activeSessionId), [activeSessionId, sessions]);
   const messages = useGroupMessages(activeSessionId);
   // Select only the primitive roundId so token deltas never re-render GroupChatScreen.
@@ -968,6 +968,7 @@ export default function GroupChatScreen() {
 
               <TextInput
                 ref={inputRef}
+                value={composerKit.trackedMentions.length === 0 ? draft : undefined}
                 style={[styles.input, { color: theme.colors.text, fontSize: theme.typography.base + 1 }]}
                 onChangeText={composerKit.onChangeText}
                 onSelectionChange={(e) => {
@@ -1015,7 +1016,7 @@ export default function GroupChatScreen() {
                         </Text>
                       ),
                     )
-                  : draft}
+                  : null}
               </TextInput>
 
               <Pressable

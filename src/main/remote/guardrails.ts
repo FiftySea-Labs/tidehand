@@ -127,6 +127,7 @@ export function evaluateRemoteGuardrail(
     action === 'conversations.delete' ||
     action === 'conversations.deleteMessage' ||
     action === 'conversations.rewindCommit' ||
+    action === 'groupChats.sessions.delete' ||
     (action === 'turnChanges.applyAction' && input.action === 'undo') ||
     action === 'tools.setEnabled' ||
     action === 'tools.bindServer' ||

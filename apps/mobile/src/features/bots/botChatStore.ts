@@ -871,12 +871,32 @@ export function createBotChatController(
     async deleteConversationPreview(
       botId: string,
       sessionId: string,
-    ): Promise<{ messageCount?: number; runCount?: number; activeRunCount?: number }> {
+    ): Promise<{
+      version?: number;
+      messages?: number;
+      messageCount?: number;
+      runCount?: number;
+      activeRunCount?: number;
+    }> {
       return client.invoke('conversations.deletePreview', { botId, sessionId });
     },
 
-    async deleteConversation(botId: string, sessionId: string): Promise<void> {
-      await client.invoke('conversations.delete', { botId, sessionId });
+    async deleteConversation(botId: string, sessionId: string, expectedVersion?: number): Promise<void> {
+      let resolvedVersion = expectedVersion;
+      if (resolvedVersion === undefined) {
+        const preview = await client.invoke<{ version?: number }>('conversations.deletePreview', {
+          botId,
+          sessionId,
+        });
+        resolvedVersion = preview?.version;
+      }
+      await client.invoke('conversations.delete', {
+        botId,
+        sessionId,
+        ...(resolvedVersion !== undefined ? { expectedVersion: resolvedVersion } : {}),
+        confirmed: true,
+        confirmedHighRisk: true,
+      });
     },
 
     async searchConversations(

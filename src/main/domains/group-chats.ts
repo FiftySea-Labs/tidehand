@@ -1,5 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import { queryGroupSessionMessages } from '../storage/indexed-queries';
+import {
+  queryGroupSessionMessages,
+  queryPendingAttentionRecords,
+  queryRunsForGroupChat,
+} from '../storage/indexed-queries';
 import {
   HostError,
   type AttachmentMeta,
@@ -92,6 +96,7 @@ export interface GroupSession extends Item {
   botCursors: Record<string, GroupBotCursor>;
   pinned?: boolean;
   lastReadAt?: number;
+  readByPrincipal?: Record<string, number>;
   lastBotMessageAt?: number;
   archived: boolean;
   createdAt: number;
@@ -1118,9 +1123,9 @@ export function createGroupChats(
     'groupChats.sessions.list': (input) => {
       const groupChatId = text(input.groupChatId ?? input.id, 'groupChatId', 200);
       getGroupChat(groupChatId);
-      const groupRuns = store
-        .list<Run>('runs')
-        .filter((r) => r.request.trigger === 'group_message' && r.request.target.groupChatId === groupChatId);
+      const origin = resolveOriginData(input.origin, {});
+      const callerPrincipalId = resolveOriginPrincipal(origin);
+      const groupRuns = queryRunsForGroupChat(store, groupChatId);
       const runsBySession = new Map<string, Run[]>();
       for (const r of groupRuns) {
         const sid = r.request.target.groupSessionId ?? r.request.target.sessionId;
@@ -1130,8 +1135,10 @@ export function createGroupChats(
         else runsBySession.set(sid, [r]);
       }
       const pendingAttentionByRun = new Map<string, number>();
-      for (const att of store.list<Item & { runId?: string; status?: string }>('attention')) {
-        if (att.status !== 'pending' || typeof att.runId !== 'string') continue;
+      for (const att of queryPendingAttentionRecords<Item & { runId?: string; status: string; createdAt: number }>(
+        store,
+      )) {
+        if (typeof att.runId !== 'string') continue;
         pendingAttentionByRun.set(att.runId, (pendingAttentionByRun.get(att.runId) ?? 0) + 1);
       }
       return store
@@ -1143,13 +1150,21 @@ export function createGroupChats(
           const queuedCount = activeRuns.filter((r) => r.status === 'queued').length;
           const isRunning = activeRuns.length > 0;
           let pendingAttentionCount = 0;
-          for (const r of activeRuns) pendingAttentionCount += pendingAttentionByRun.get(r.id) ?? 0;
+          for (const r of activeRuns) {
+            const mapped = pendingAttentionByRun.get(r.id) ?? 0;
+            const waitingFallback = r.status === 'waiting_approval' || r.status === 'waiting_input' ? 1 : 0;
+            pendingAttentionCount += Math.max(mapped, waitingFallback);
+          }
           const latestRun = sRuns[0];
+          const principalLastReadAt =
+            callerPrincipalId === OWNER_PRINCIPAL_ID
+              ? Math.max(s.lastReadAt ?? 0, s.readByPrincipal?.[OWNER_PRINCIPAL_ID] ?? 0)
+              : (s.readByPrincipal?.[callerPrincipalId] ?? 0);
           const hasRecentError =
             Boolean(latestRun && latestRun.status === 'failed') &&
-            (latestRun?.endedAt ?? latestRun?.createdAt ?? 0) > (s.lastReadAt ?? 0);
+            (latestRun?.endedAt ?? latestRun?.createdAt ?? 0) > principalLastReadAt;
           const unreadDone =
-            !isRunning && typeof s.lastBotMessageAt === 'number' && s.lastBotMessageAt > (s.lastReadAt ?? 0);
+            !isRunning && typeof s.lastBotMessageAt === 'number' && s.lastBotMessageAt > principalLastReadAt;
           const runtimeSummary: ConversationRuntimeSummary = {
             state: resolveConversationRuntimeState({
               pendingAttentionCount,
@@ -1211,12 +1226,20 @@ export function createGroupChats(
     'groupChats.sessions.markRead': (input) => {
       const groupChatId = text(input.groupChatId ?? input.id, 'groupChatId', 200);
       const groupSessionId = text(input.groupSessionId ?? input.sessionId, 'groupSessionId', 200);
+      const origin = resolveOriginData(input.origin, {});
+      const callerPrincipalId = resolveOriginPrincipal(origin);
       return store.transaction(() => {
         const session = getGroupSession(groupChatId, groupSessionId);
         const now = Date.now();
+        const watermark = Math.max(now, session.lastBotMessageAt ?? 0);
+        const readByPrincipal = {
+          ...(session.readByPrincipal ?? {}),
+          [callerPrincipalId]: watermark,
+        };
         return store.put<GroupSession>(GROUP_SESSIONS_TABLE, {
           ...session,
-          lastReadAt: Math.max(now, session.lastBotMessageAt ?? 0),
+          ...(callerPrincipalId === OWNER_PRINCIPAL_ID ? { lastReadAt: watermark } : {}),
+          readByPrincipal,
         });
       });
     },
@@ -1508,7 +1531,7 @@ export function createGroupChats(
     'groupChats.cancelMemberRun': (input) => {
       const runId = text(input.runId ?? input.id, 'runId', 200);
       const run = store.get<Run>('runs', runId);
-      if (!run || run.request.trigger !== 'group_message') throw new HostError('RUN_NOT_FOUND');
+      if (run?.request.trigger !== 'group_message') throw new HostError('RUN_NOT_FOUND');
       const cancelled = runs.cancel(runId);
       if (run.request.target.groupRoundId) {
         refreshRoundState(run.request.target.groupRoundId);
@@ -1522,7 +1545,7 @@ export function createGroupChats(
     'groupChats.retry': (input) => {
       const failedRunId = text(input.runId, 'runId', 200);
       const failedRun = store.get<Run>('runs', failedRunId);
-      if (!failedRun || failedRun.request.trigger !== 'group_message') throw new HostError('RUN_NOT_FOUND');
+      if (failedRun?.request.trigger !== 'group_message') throw new HostError('RUN_NOT_FOUND');
       const groupChatId = failedRun.request.target.groupChatId;
       const groupSessionId = failedRun.request.target.groupSessionId;
       const triggerMessageId =
