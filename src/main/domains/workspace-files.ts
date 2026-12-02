@@ -228,7 +228,7 @@ export function createWorkspaceFiles(store: Store, getBot: (botId: string) => { 
 
       const walk = async (root: string, rootLabel: string, writable: boolean, currentDir: string, depth: number) => {
         if (depth > MAX_DEPTH || scanned >= MAX_SCAN_ENTRIES) return;
-        let entries;
+        let entries: import('node:fs').Dirent[];
         try {
           entries = await readdir(currentDir, { withFileTypes: true });
         } catch {
@@ -293,7 +293,7 @@ export function createWorkspaceFiles(store: Store, getBot: (botId: string) => { 
           if (scanned >= MAX_SCAN_ENTRIES || items.length >= limit) truncated = true;
           return;
         }
-        let entries;
+        let entries: import('node:fs').Dirent[];
         try {
           entries = await readdir(currentDir, { withFileTypes: true });
         } catch {
@@ -444,7 +444,7 @@ export function createWorkspaceFiles(store: Store, getBot: (botId: string) => { 
         if (scanned >= scanCap || items.length >= maxEntries) truncated = true;
         return;
       }
-      let entries;
+      let entries: import('node:fs').Dirent[];
       try {
         entries = await readdir(currentDir, { withFileTypes: true });
       } catch {
@@ -562,7 +562,7 @@ export function createWorkspaceFiles(store: Store, getBot: (botId: string) => { 
           if (entries.length >= 50) dirTruncated = true;
           return;
         }
-        let rawEntries;
+        let rawEntries: import('node:fs').Dirent[];
         try {
           rawEntries = await readdir(dirPath, { withFileTypes: true });
         } catch {

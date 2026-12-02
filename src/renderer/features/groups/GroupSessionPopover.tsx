@@ -4,7 +4,7 @@ import { createHostAction, invoke, refreshHostViews } from '../../app/host';
 import { usePreferences } from '../../i18n/preferences';
 import { Action, Empty, Field, Modal } from '../../ui/components';
 import { Icon } from '../../ui/icons';
-import { LiveForm } from '../../ui/live';
+import { ErrorNotice, LiveForm } from '../../ui/live';
 import { formatCompactSessionTime } from '../bots/session-grouping';
 import type { GroupChat, GroupSession } from './live-types';
 
@@ -65,8 +65,8 @@ export function GroupSessionPopover(props: {
     let attention = 0;
     for (const s of activeSessions()) {
       const st = s.runtimeSummary?.state ?? 'idle';
-      if (st === 'running') active += 1;
-      if (st === 'awaiting' || st === 'error') attention += 1;
+      if (matchesSessionFilter({ archived: false, state: st }, 'active')) active += 1;
+      if (matchesSessionFilter({ archived: false, state: st }, 'attention')) attention += 1;
     }
     return { all: activeSessions().length, active, attention, archived: archivedSessions().length };
   });
@@ -145,10 +145,19 @@ export function GroupSessionPopover(props: {
         invoke('groupChats.sessions.delete', {
           groupChatId: props.groupChat.id,
           groupSessionId: sess.id,
+          confirmed: true,
         }),
       () => {
         setDeleting(undefined);
         refreshHostViews();
+        if (sess.id === props.selected) {
+          const fallback = activeSessions().find((s) => s.id !== sess.id);
+          if (fallback) {
+            props.onSelect(fallback.id);
+          } else {
+            props.onCreate();
+          }
+        }
       },
     );
   }
@@ -231,6 +240,7 @@ export function GroupSessionPopover(props: {
                     <div
                       class={['session-row', { 'is-current': isCurrent(), 'is-menu-open': menuOpen() }]}
                       onContextMenu={(e) => {
+                        if (props.readOnly) return;
                         e.preventDefault();
                         setMenuSessionId((cur) => (cur === sess.id ? undefined : sess.id));
                       }}
@@ -365,6 +375,7 @@ export function GroupSessionPopover(props: {
         {(sess) => (
           <Modal title={t('desktop.bots.deleteConversation')} onClose={() => setDeleting(undefined)}>
             <div class="live-form">
+              <ErrorNotice error={action.error()} />
               <p>{t('desktop.bots.thisPermanentlyDeletesMessagesAnd')}</p>
               <footer>
                 <Action onClick={() => setDeleting(undefined)}>{t('desktop.base.cancel')}</Action>

@@ -120,6 +120,8 @@ export const zhCNCommon = defineTranslation(enCommon, {
   'common.composer.slash.export': '导出当前对话为 Markdown',
   'common.composer.slash.side': '发起不污染主上下文的侧问',
   'common.composer.slash.toFlow': '将当前对话沉淀为可复用流程',
+  'common.composer.slash.toFlowPrompt':
+    '请把我们刚才在当前对话里验证好的做法沉淀成一个可复用的流程（调用 create_flow），明确目标、输入参数、执行步骤与输出格式。',
   'common.composer.slash.help': '查看命令与快捷键',
   // Long-message collapse/expand (Desktop & Mobile)
   'common.longMsg.expandAll': '展开全部（共 {lines} 行）',

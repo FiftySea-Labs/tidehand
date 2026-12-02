@@ -39,7 +39,13 @@ import {
   type RemoteAclStore,
 } from '../remote/acl';
 import type { TurnChanges } from './turn-changes';
-import { queryAllSessionMessages, queryBotSessions, querySessionMessagesPage } from '../storage/indexed-queries';
+import {
+  queryAllSessionMessages,
+  queryBotSessions,
+  queryPendingAttentionRecords,
+  queryRunsForBot,
+  querySessionMessagesPage,
+} from '../storage/indexed-queries';
 import {
   digest,
   heading,
@@ -135,6 +141,7 @@ export type Session = Item & {
   planMode?: boolean;
   pinned?: boolean;
   lastReadAt?: number;
+  readByPrincipal?: Record<string, number>;
   lastAssistantMessageAt?: number;
   syncWatermark?: SessionSyncWatermark;
   archived: boolean;
@@ -1163,10 +1170,16 @@ export function createBots(
     'conversations.list': (input) => {
       const botId = text(input.botId, 'botId', 200);
       get(botId);
+      const origin =
+        input.origin && typeof input.origin === 'object' && !Array.isArray(input.origin)
+          ? (input.origin as Data)
+          : undefined;
+      const callerPrincipalId =
+        typeof origin?.principalId === 'string' && origin.principalId.trim()
+          ? origin.principalId.trim()
+          : OWNER_PRINCIPAL_ID;
       const rows = queryBotSessions<Session>(store, botId, input.includeArchived === true);
-      const botRuns = store
-        .list<Run>('runs')
-        .filter((run) => run.request.executor.kind === 'bot' && run.request.executor.id === botId);
+      const botRuns = queryRunsForBot(store, botId);
       const runsBySession = new Map<string, Run[]>();
       for (const run of botRuns) {
         const sid = run.request.target.sessionId;
@@ -1176,8 +1189,10 @@ export function createBots(
         else runsBySession.set(sid, [run]);
       }
       const pendingAttentionByRun = new Map<string, number>();
-      for (const att of store.list<Item & { runId?: string; status?: string }>('attention')) {
-        if (att.status !== 'pending' || typeof att.runId !== 'string') continue;
+      for (const att of queryPendingAttentionRecords<Item & { runId?: string; status: string; createdAt: number }>(
+        store,
+      )) {
+        if (typeof att.runId !== 'string') continue;
         pendingAttentionByRun.set(att.runId, (pendingAttentionByRun.get(att.runId) ?? 0) + 1);
       }
 
@@ -1189,15 +1204,23 @@ export function createBots(
           const queuedCount = activeRuns.filter((r) => r.status === 'queued').length;
           const isRunning = activeRuns.length > 0;
           let pendingAttentionCount = 0;
-          for (const r of activeRuns) pendingAttentionCount += pendingAttentionByRun.get(r.id) ?? 0;
+          for (const r of activeRuns) {
+            const mapped = pendingAttentionByRun.get(r.id) ?? 0;
+            const waitingFallback = r.status === 'waiting_approval' || r.status === 'waiting_input' ? 1 : 0;
+            pendingAttentionCount += Math.max(mapped, waitingFallback);
+          }
           const latestRun = sRuns[0];
+          const principalLastReadAt =
+            callerPrincipalId === OWNER_PRINCIPAL_ID
+              ? Math.max(row.lastReadAt ?? 0, row.readByPrincipal?.[OWNER_PRINCIPAL_ID] ?? 0)
+              : (row.readByPrincipal?.[callerPrincipalId] ?? 0);
           const hasRecentError =
             Boolean(latestRun && latestRun.status === 'failed') &&
-            (latestRun?.endedAt ?? latestRun?.createdAt ?? 0) > (row.lastReadAt ?? 0);
+            (latestRun?.endedAt ?? latestRun?.createdAt ?? 0) > principalLastReadAt;
           const unreadDone =
             !isRunning &&
             typeof row.lastAssistantMessageAt === 'number' &&
-            row.lastAssistantMessageAt > (row.lastReadAt ?? 0);
+            row.lastAssistantMessageAt > principalLastReadAt;
           const state = resolveConversationRuntimeState({
             pendingAttentionCount,
             hasRecentError,
@@ -1268,11 +1291,25 @@ export function createBots(
       store.transaction(() => {
         const botId = text(input.botId, 'botId', 200);
         const sessionId = text(input.sessionId, 'sessionId', 200);
+        const origin =
+          input.origin && typeof input.origin === 'object' && !Array.isArray(input.origin)
+            ? (input.origin as Data)
+            : undefined;
+        const callerPrincipalId =
+          typeof origin?.principalId === 'string' && origin.principalId.trim()
+            ? origin.principalId.trim()
+            : OWNER_PRINCIPAL_ID;
         const session = getSession(botId, sessionId);
         const now = Date.now();
+        const watermark = Math.max(now, session.lastAssistantMessageAt ?? 0);
+        const readByPrincipal = {
+          ...(session.readByPrincipal ?? {}),
+          [callerPrincipalId]: watermark,
+        };
         return store.put<Session>('bot_sessions', {
           ...session,
-          lastReadAt: Math.max(now, session.lastAssistantMessageAt ?? 0),
+          ...(callerPrincipalId === OWNER_PRINCIPAL_ID ? { lastReadAt: watermark } : {}),
+          readByPrincipal,
         });
       }),
     'conversations.archive': (input) => changeSession(input, () => ({ archived: true, pinned: false })),
@@ -1824,8 +1861,7 @@ export function createBots(
     'conversations.retry': (input) => {
       const original = runs.get(text(input.runId, 'runId', 200));
       if (
-        !original ||
-        original.request.trigger !== 'bot_message' ||
+        original?.request.trigger !== 'bot_message' ||
         !terminal.has(original.status) ||
         !original.request.target.sessionId
       )

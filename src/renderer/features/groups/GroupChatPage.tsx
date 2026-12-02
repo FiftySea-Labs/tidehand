@@ -75,10 +75,11 @@ export function GroupChatPage(props: {
   const { language, t, format } = usePreferences();
   const sessions = createHostQuery<GroupSession[]>(
     'groupChats.sessions.list',
-    () => ({ groupChatId: props.groupChat.id }),
+    () => ({ groupChatId: props.groupChat.id, includeArchived: true }),
     true,
   );
-  const selectedSessionId = () => props.sessionId ?? sessions.data()?.[0]?.id;
+  const activeGroupSessions = createMemo(() => (sessions.data() ?? []).filter((s) => !s.archived));
+  const selectedSessionId = () => props.sessionId ?? activeGroupSessions()[0]?.id ?? sessions.data()?.[0]?.id;
   const messages = createHostQuery<GroupMessagePage>(
     'groupChats.messages.page',
     () =>
@@ -265,7 +266,7 @@ export function GroupChatPage(props: {
             groupChat={props.groupChat}
             allBots={props.allBots}
             botGroups={props.botGroups}
-            sessions={sessions.data() ?? []}
+            sessions={activeGroupSessions()}
             activeSessionId={selectedSessionId()}
             canManage={props.canManage}
             onSelectSession={(sid) => go(`groups/${props.groupChat.id}/${sid}`)}

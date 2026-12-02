@@ -1489,7 +1489,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
       }
 
       // Round 2: open initial BOT in a single composite RPC (`conversations.openBot`).
-      if (botList && botList[0]) {
+      if (botList?.[0]) {
         const firstBotId = botList[0].id;
         const opened = await chatCtrl
           .openBot(firstBotId)
@@ -1717,7 +1717,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
         if (networkKindRef.current !== 'wifi') return;
         if (lanUpgradeInFlightRef.current.has(hostId)) return;
         const currentConn = connectionsByHostRef.current.get(hostId);
-        if (!currentConn || currentConn.route !== 'relay') return;
+        if (currentConn?.route !== 'relay') return;
         const cred = credsByHostRef.current.get(hostId);
         if (!cred) return;
         const dynamicLanHints = lanHintsByHostRef.current.get(hostId);
@@ -1773,7 +1773,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
         if (networkKindRef.current === 'none') return;
         if (overlayUpgradeInFlightRef.current.has(hostId)) return;
         const currentConn = connectionsByHostRef.current.get(hostId);
-        if (!currentConn || currentConn.route !== 'relay') return;
+        if (currentConn?.route !== 'relay') return;
         const cred = credsByHostRef.current.get(hostId);
         if (!cred) return;
         const dynamicOverlayHints = overlayHintsByHostRef.current.get(hostId) ?? cred.overlayHints;
@@ -2568,7 +2568,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
       fileLimit?: number;
     }): Promise<{ hasWorkspace: boolean; truncatedFiles: boolean; items: MentionCandidate[] }> => {
       const rpc = getActiveRpc();
-      if (rpc && rpc.hasNegotiatedCapability('composer-ux-v1')) {
+      if (rpc?.hasNegotiatedCapability('composer-ux-v1')) {
         try {
           const res = await rpc.invoke<{
             hasWorkspace?: boolean;
@@ -3830,10 +3830,15 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     async (groupChatId: string, requestedSessionId?: string): Promise<string | undefined> => {
       const rpc = getActiveRpc();
       if (!rpc) return requestedSessionId ?? groupSessionsByChatRef.current[groupChatId]?.[0]?.id;
-      const sessions = await rpc.invoke<MobileGroupSession[]>('groupChats.sessions.list', { groupChatId });
+      const sessions = await rpc.invoke<MobileGroupSession[]>('groupChats.sessions.list', {
+        groupChatId,
+        includeArchived: true,
+      });
       setProjectedGroupSessions(groupChatId, sessions);
       const target =
-        (requestedSessionId ? sessions.find((s) => s.id === requestedSessionId) : undefined) ?? sessions[0];
+        (requestedSessionId ? sessions.find((s) => s.id === requestedSessionId) : undefined) ??
+        sessions.find((s) => !s.archived) ??
+        sessions[0];
       if (!target) return undefined;
       activeGroupSessionRef.current.set(groupChatId, target.id);
       const page = await rpc.invoke<{ items: MobileGroupMessage[] }>('groupChats.messages.page', {
@@ -4148,7 +4153,12 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     async (groupChatId: string, groupSessionId: string) => {
       const rpc = getActiveRpc();
       if (!rpc) return;
-      await rpc.invoke('groupChats.sessions.delete', { groupChatId, groupSessionId });
+      await rpc.invoke('groupChats.sessions.delete', {
+        groupChatId,
+        groupSessionId,
+        confirmed: true,
+        confirmedHighRisk: true,
+      });
       setGroupSessionsByChat((prev) => ({
         ...prev,
         [groupChatId]: (prev[groupChatId] ?? []).filter((s) => s.id !== groupSessionId),

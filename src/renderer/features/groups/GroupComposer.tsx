@@ -154,7 +154,7 @@ export function GroupComposer(props: {
   createEffect(
     () => ({ active: trigger(), groupChatId: props.groupChat.id }),
     ({ active, groupChatId }) => {
-      if (!active || active.mode !== 'mention') return;
+      if (active?.mode !== 'mention') return;
       const cacheKey = `group:${groupChatId}`;
       const cached = groupCatalogCache.get(cacheKey);
       const now = Date.now();
@@ -163,7 +163,7 @@ export function GroupComposer(props: {
         if (!cached.data.truncatedFiles || !active.query.trim()) return;
       }
       let cancelled = false;
-      const query = cached && cached.data.truncatedFiles ? active.query.trim() : '';
+      const query = cached?.data.truncatedFiles ? active.query.trim() : '';
       const delay = query ? 180 : 0;
       const timer = setTimeout(() => {
         setCatalogLoading(true);
@@ -191,13 +191,13 @@ export function GroupComposer(props: {
 
   const slashItems = createMemo<SlashCommandSpec[]>(() => {
     const active = trigger();
-    if (!active || active.mode !== 'slash') return [];
+    if (active?.mode !== 'slash') return [];
     return filterSlashCommands(active.query, { platform: 'desktop', isGroupChat: true });
   });
 
   const mentionItems = createMemo(() => {
     const active = trigger();
-    if (!active || active.mode !== 'mention') return [];
+    if (active?.mode !== 'mention') return [];
     const items = catalogData()?.items?.length ? catalogData()!.items : localMemberCandidates();
     return rankMentionCandidates(items, active.query, {
       category: mentionCategory(),
@@ -256,7 +256,7 @@ export function GroupComposer(props: {
 
   function insertMentionCandidate(candidate: MentionCandidate) {
     const active = trigger();
-    if (!active || active.mode !== 'mention') return;
+    if (active?.mode !== 'mention') return;
     setRecencyMap(recordMentionUsage(candidate.kind, candidate.id));
     if (candidate.kind === 'file' || candidate.kind === 'dir') {
       const trayKind: 'file' | 'dir' = candidate.kind;
@@ -542,7 +542,7 @@ export function GroupComposer(props: {
                     seg.kind === 'mention' ? (
                       <span class={`composer-chip-inline is-${seg.mention.kind}`}>{seg.text}</span>
                     ) : (
-                      <>{seg.text}</>
+                      seg.text
                     )
                   }
                 </For>

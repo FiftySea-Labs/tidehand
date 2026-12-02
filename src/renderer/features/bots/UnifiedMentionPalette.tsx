@@ -60,7 +60,7 @@ function HighlightedLabel(props: { label: string; ranges: ReadonlyArray<readonly
   };
   return (
     <span class="palette-label-text">
-      <For each={parts()}>{(p) => (p.hit ? <mark class="mention-match">{p.text}</mark> : <>{p.text}</>)}</For>
+      <For each={parts()}>{(p) => (p.hit ? <mark class="mention-match">{p.text}</mark> : p.text)}</For>
     </span>
   );
 }

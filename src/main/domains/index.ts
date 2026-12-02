@@ -567,6 +567,7 @@ export function createDomains(
           typeof run.request.origin?.principalId === 'string' ? run.request.origin.principalId : undefined;
         const contextBlock = await composerMentions.resolveContextMentions({
           botId: run.request.executor.id,
+          groupChatId: run.request.target.groupChatId,
           isGroupChat: run.request.trigger === 'group_message',
           rawText: rawUserText,
           contextRefs: rawContextRefs,

@@ -101,8 +101,8 @@ export function SessionSwitcherModal(props: {
     let attention = 0;
     for (const c of chatConversations) {
       const st = effectiveState(c);
-      if (st === 'running') active += 1;
-      if (st === 'awaiting' || st === 'error') attention += 1;
+      if (matchesSessionFilter({ archived: false, state: st }, 'active')) active += 1;
+      if (matchesSessionFilter({ archived: false, state: st }, 'attention')) attention += 1;
     }
     return { all: chatConversations.length, active, attention, archived: archivedList.length };
   }, [chatConversations, archivedList.length, effectiveState]);

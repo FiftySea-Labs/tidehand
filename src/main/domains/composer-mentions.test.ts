@@ -5,7 +5,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { formatMentionToken, type MentionCandidate } from '@tidehand/composer-kit';
-import { HostError, type Item, type Run, type Runs, type Store } from '../../shared/host';
+import { HostError, type Data, type HostResponse, type Item, type Run, type Runs, type Store } from '../../shared/host';
+import { createRemoteAclStore } from '../remote/acl';
+import { createRemoteGateway } from '../remote/gateway';
 import { createDomains } from './index';
 import { parseGroupMentions } from './group-mentions';
 
@@ -79,14 +81,35 @@ function makeHarness() {
     },
   };
 
-  const domains = createDomains(store, runs, undefined, undefined, { root: dir });
+  const aclStore = createRemoteAclStore(store);
+  const domains = createDomains(store, runs, undefined, undefined, { root: dir, aclStore });
+
+  const gateway = createRemoteGateway({
+    store,
+    hostVersion: '0.1.0',
+    getHostIdentity: async () => ({ hostId: 'host-test-1', hostName: 'Test Mac' }),
+    isEnabled: () => true,
+    invokeHostAction: async (action: string, input?: Data): Promise<HostResponse> => {
+      const handler = domains.handlers[action];
+      if (!handler) return { ok: false, error: { code: 'UNKNOWN_ACTION' } };
+      try {
+        const value = await handler(input ?? {});
+        return { ok: true, value };
+      } catch (err) {
+        if (err instanceof HostError) {
+          return { ok: false, error: { code: err.code, details: err.details } };
+        }
+        return { ok: false, error: { code: 'APPLICATION_ERROR' } };
+      }
+    },
+  });
 
   const cleanup = async () => {
     await domains.close();
     rmSync(dir, { recursive: true, force: true });
   };
 
-  return { dir, workspaceDir, skillDir, store, runs, domains, cleanup };
+  return { dir, workspaceDir, skillDir, store, runs, aclStore, domains, gateway, cleanup };
 }
 
 test('composer.mentionCatalog returns all 7 entity kinds with sandboxed relative paths and resolves context into prepared runs', async () => {
@@ -268,6 +291,15 @@ test('group chat mention parser ignores non-bot context tokens and sessions supp
     assert.equal(gsList[0]?.runtimeSummary?.state, 'idle');
 
     await h.domains.handlers['groupChats.sessions.archive']({ groupChatId: gc.id, groupSessionId: gs.id });
+    const archivedList = (await h.domains.handlers['groupChats.sessions.list']({
+      groupChatId: gc.id,
+      includeArchived: true,
+    })) as Array<{ id: string; archived: boolean }>;
+    assert.equal(
+      archivedList.some((s) => s.id === gs.id && s.archived === true),
+      true,
+    );
+
     await h.domains.handlers['groupChats.sessions.restore']({ groupChatId: gc.id, groupSessionId: gs.id });
     const del = (await h.domains.handlers['groupChats.sessions.delete']({
       groupChatId: gc.id,
@@ -275,6 +307,296 @@ test('group chat mention parser ignores non-bot context tokens and sessions supp
       confirmed: true,
     })) as { deleted: boolean };
     assert.equal(del.deleted, true);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test('remote gateway enforces M18 ACL on composer.mentionCatalog, skill binding, per-principal markRead, and L1 delete guardrails', async () => {
+  const h = makeHarness();
+  try {
+    const secondSkillDir = join(h.dir, 'skills', 'owner-secret-skill');
+    mkdirSync(secondSkillDir, { recursive: true });
+    writeFileSync(join(secondSkillDir, 'SKILL.md'), '# Owner Private Skill\nTOP_SECRET_SKILL_BODY\n', 'utf8');
+
+    const sharedBot = (await h.domains.handlers['bots.save']({
+      name: 'Shared Bot',
+      role: 'Shared Assistant',
+      workspacePath: h.workspaceDir,
+    })) as { id: string };
+    const privateBot = (await h.domains.handlers['bots.save']({
+      name: 'Private Owner Bot',
+      role: 'Private',
+    })) as { id: string };
+    const memberOnlyBot = (await h.domains.handlers['bots.save']({
+      name: 'Member No-WS Bot',
+      role: 'Analyst',
+    })) as { id: string };
+
+    const boundSkill = (await h.domains.handlers['skills.add']({
+      name: 'bound-skill',
+      path: join(h.skillDir, 'SKILL.md'),
+    })) as { id: string };
+    const unboundOwnerSkill = (await h.domains.handlers['skills.add']({
+      name: 'owner-secret-skill',
+      path: join(secondSkillDir, 'SKILL.md'),
+    })) as { id: string };
+    await h.domains.handlers['skills.bind']({
+      executor: { kind: 'bot', id: sharedBot.id },
+      skillId: boundSkill.id,
+    });
+
+    const privateFlow = (await h.domains.handlers['flows.save']({
+      name: 'Private Owner Flow',
+      goal: 'Private goal',
+      output: 'Out',
+      steps: [{ id: 's1', title: 'Step', instruction: 'Run' }],
+    })) as { id: string };
+
+    const ownerPrivateSession = (await h.domains.handlers['conversations.create']({
+      botId: sharedBot.id,
+      title: 'Owner Private Chat',
+      visibility: 'private',
+    })) as { id: string; version: number };
+
+    const sharedSession = (await h.domains.handlers['conversations.create']({
+      botId: sharedBot.id,
+      title: 'Shared Team Chat',
+      visibility: 'shared',
+    })) as { id: string; version: number };
+
+    const groupChat = (await h.domains.handlers['groupChats.save']({
+      name: 'Shared Group',
+      memberBotIds: [sharedBot.id, memberOnlyBot.id],
+      leadBotId: sharedBot.id,
+    })) as { id: string };
+    const groupSession = (await h.domains.handlers['groupChats.sessions.create']({
+      groupChatId: groupChat.id,
+      title: 'Group Topic',
+      visibility: 'shared',
+    })) as { id: string };
+
+    // Create restricted viewer principal with read_only access to sharedBot + shared group, workspaceBrowseAndDiff = false.
+    const viewer = h.aclStore.savePrincipal({
+      displayName: 'Viewer Guest',
+      preset: 'viewer',
+      bots: { grants: { [sharedBot.id]: 'read_only' } },
+      groups: { grants: { [groupChat.id]: 'read_only' } },
+      capabilities: { workspaceBrowseAndDiff: false },
+    });
+
+    const viewerDevice = {
+      deviceId: 'dev-viewer-1',
+      deviceName: 'Guest Phone',
+      platform: 'ios',
+      principalId: viewer.id,
+      capabilities: new Set(['composer-ux-v1', 'mobile-manage-v1']),
+    };
+    const ownerDevice = {
+      deviceId: 'dev-owner-1',
+      deviceName: 'Owner Phone',
+      platform: 'ios',
+      principalId: 'owner',
+      capabilities: new Set(['composer-ux-v1', 'mobile-manage-v1']),
+    };
+
+    // 1. Remote viewer calling composer.mentionCatalog — even when attempting to spoof principalId: 'owner' — must stay locked down.
+    const viewerCatalogRes = await h.gateway.dispatchInvoke(viewerDevice, 'composer.mentionCatalog', {
+      botId: sharedBot.id,
+      principalId: 'owner',
+    });
+    assert.equal(viewerCatalogRes.ok, true);
+    const viewerItems = (viewerCatalogRes as { ok: true; value: { items: MentionCandidate[] } }).value.items;
+    assert.equal(
+      viewerItems.some((i) => i.kind === 'bot' && i.id === privateBot.id),
+      false,
+    );
+    assert.equal(
+      viewerItems.some((i) => i.kind === 'flow' && i.id === privateFlow.id),
+      false,
+    );
+    assert.equal(
+      viewerItems.some((i) => i.kind === 'session' && i.id === ownerPrivateSession.id),
+      false,
+    );
+    assert.equal(
+      viewerItems.some((i) => i.kind === 'file' || i.kind === 'dir'),
+      false,
+    );
+    assert.equal(
+      viewerItems.some((i) => i.kind === 'skill' && i.id === unboundOwnerSkill.id),
+      false,
+    );
+    assert.equal(
+      viewerItems.some((i) => i.kind === 'skill' && i.id === boundSkill.id),
+      true,
+    );
+
+    // 2. Non-owner cannot inject unbound host SKILL.md content via @mention or contextRefs.
+    const memberWriter = h.aclStore.savePrincipal({
+      displayName: 'Family Member',
+      preset: 'family',
+      bots: { grants: { [sharedBot.id]: 'chat_shared' } },
+      groups: { grants: { [groupChat.id]: 'chat_shared' } },
+      capabilities: { workspaceBrowseAndDiff: true },
+    });
+    const memberSend = (await h.domains.handlers['conversations.send']({
+      botId: sharedBot.id,
+      sessionId: sharedSession.id,
+      requestId: 'req-acl-skill-1',
+      text: `Try ${formatMentionToken('skill', unboundOwnerSkill.id, 'owner-secret-skill')}`,
+      contextRefs: [{ kind: 'skill', id: unboundOwnerSkill.id, label: 'owner-secret-skill' }],
+      origin: { channel: 'remote', principalId: memberWriter.id },
+    })) as { runId: string };
+    const preparedMember = await h.domains.prepare(h.store.get<Run>('runs', memberSend.runId)!);
+    const memberPrompt = [...preparedMember.messages].reverse().find((m) => m.role === 'user')?.content ?? '';
+    assert.equal(memberPrompt.includes('TOP_SECRET_SKILL_BODY'), false);
+    const memberRunRec = h.store.get<Run>('runs', memberSend.runId)!;
+    h.store.put<Run>('runs', { ...memberRunRec, status: 'succeeded', endedAt: Date.now() });
+
+    // 3. Group chat @file resolution uses the authorized catalog workspace bot even when executing member has no workspace.
+    const groupSend = (await h.domains.handlers['groupChats.send']({
+      groupChatId: groupChat.id,
+      groupSessionId: groupSession.id,
+      requestId: 'req-grp-file-1',
+      text: `${formatMentionToken('bot', memberOnlyBot.id, 'Member No-WS Bot')} inspect ${formatMentionToken('file', 'src/app.ts', 'app.ts')}`,
+      contextRefs: [{ kind: 'file', id: 'src/app.ts', label: 'app.ts' }],
+    })) as { runIds: string[] };
+    const memberRun = h.store.get<Run>('runs', groupSend.runIds[0]!)!;
+    assert.equal(memberRun.request.executor.id, memberOnlyBot.id);
+    const preparedGroupMember = await h.domains.prepare(memberRun);
+    const groupMemberPrompt = [...preparedGroupMember.messages].reverse().find((m) => m.role === 'user')?.content ?? '';
+    assert.ok(groupMemberPrompt.includes('export const answer = 42;'));
+
+    // 4. Real `attention_requests` table triggers highest-priority `awaiting` state in both 1:1 and Group session lists.
+    const waitingRun = h.store.put<Run>('runs', {
+      id: randomUUID(),
+      request: {
+        requestId: 'req-wait-1',
+        trigger: 'bot_message',
+        executor: { kind: 'bot', id: sharedBot.id },
+        target: { sessionId: sharedSession.id },
+      },
+      status: 'waiting_approval',
+      lastSeq: 0,
+      createdAt: Date.now(),
+      text: '',
+    });
+    h.store.put('attention_requests', {
+      id: randomUUID(),
+      runId: waitingRun.id,
+      kind: 'approval',
+      status: 'pending',
+      createdAt: Date.now(),
+    });
+    const listWithAttention = (await h.domains.handlers['conversations.list']({
+      botId: sharedBot.id,
+    })) as Array<{ id: string; runtimeSummary?: { state: string; pendingAttentionCount: number } }>;
+    const sharedRow = listWithAttention.find((s) => s.id === sharedSession.id);
+    assert.equal(sharedRow?.runtimeSummary?.state, 'awaiting');
+    assert.ok((sharedRow?.runtimeSummary?.pendingAttentionCount ?? 0) >= 1);
+
+    // Also verify group session awaiting state from real `attention_requests` table.
+    const groupWaitingRun = h.store.get<Run>('runs', groupSend.runIds[0]!)!;
+    h.store.put<Run>('runs', { ...groupWaitingRun, status: 'waiting_approval' });
+    h.store.put('attention_requests', {
+      id: randomUUID(),
+      runId: groupWaitingRun.id,
+      kind: 'approval',
+      status: 'pending',
+      createdAt: Date.now(),
+    });
+    const groupListWithAttention = (await h.domains.handlers['groupChats.sessions.list']({
+      groupChatId: groupChat.id,
+      includeArchived: true,
+    })) as Array<{ id: string; runtimeSummary?: { state: string; pendingAttentionCount: number } }>;
+    const grpRow = groupListWithAttention.find((s) => s.id === groupSession.id);
+    assert.equal(grpRow?.runtimeSummary?.state, 'awaiting');
+    assert.ok((grpRow?.runtimeSummary?.pendingAttentionCount ?? 0) >= 1);
+
+    // Clear waiting run and test per-principal markRead isolation (viewer markRead must NOT clear owner's unread_done).
+    h.store.put<Run>('runs', { ...waitingRun, status: 'succeeded', text: 'Reply', endedAt: Date.now() });
+    h.store.put('bot_sessions', {
+      ...h.store.get('bot_sessions', sharedSession.id)!,
+      lastAssistantMessageAt: Date.now() + 1000,
+      lastReadAt: 0,
+    });
+    const viewerMarkRes = await h.gateway.dispatchInvoke(viewerDevice, 'conversations.markRead', {
+      botId: sharedBot.id,
+      sessionId: sharedSession.id,
+    });
+    assert.equal(viewerMarkRes.ok, true);
+
+    const viewerListAfter = await h.gateway.dispatchInvoke(viewerDevice, 'conversations.list', {
+      botId: sharedBot.id,
+    });
+    assert.equal(viewerListAfter.ok, true);
+    const viewerSharedAfter = (
+      viewerListAfter as { ok: true; value: Array<{ id: string; runtimeSummary?: { state: string } }> }
+    ).value.find((s) => s.id === sharedSession.id);
+    assert.equal(viewerSharedAfter?.runtimeSummary?.state, 'idle');
+
+    const ownerListAfter = await h.gateway.dispatchInvoke(ownerDevice, 'conversations.list', {
+      botId: sharedBot.id,
+    });
+    assert.equal(ownerListAfter.ok, true);
+    const ownerSharedAfter = (
+      ownerListAfter as { ok: true; value: Array<{ id: string; runtimeSummary?: { state: string } }> }
+    ).value.find((s) => s.id === sharedSession.id);
+    assert.equal(ownerSharedAfter?.runtimeSummary?.state, 'unread_done');
+
+    // 5. Remote L1 guardrails enforce confirmedHighRisk + confirmed on both conversations.delete & groupChats.sessions.delete.
+    const failGroupGuardrail = await h.gateway.dispatchInvoke(ownerDevice, 'groupChats.sessions.delete', {
+      groupChatId: groupChat.id,
+      groupSessionId: groupSession.id,
+      confirmed: true,
+    });
+    assert.equal(failGroupGuardrail.ok, false);
+    assert.equal(
+      (failGroupGuardrail as { ok: false; error: { code: string } }).error.code,
+      'HIGH_RISK_CONFIRMATION_REQUIRED',
+    );
+
+    // Settle group run so session is not busy before deleting.
+    for (const rid of groupSend.runIds) {
+      const gr = h.store.get<Run>('runs', rid)!;
+      h.store.put<Run>('runs', { ...gr, status: 'succeeded', endedAt: Date.now() });
+    }
+    const okGroupDelete = await h.gateway.dispatchInvoke(ownerDevice, 'groupChats.sessions.delete', {
+      groupChatId: groupChat.id,
+      groupSessionId: groupSession.id,
+      confirmed: true,
+      confirmedHighRisk: true,
+    });
+    assert.equal(okGroupDelete.ok, true);
+
+    const preview = await h.gateway.dispatchInvoke(ownerDevice, 'conversations.deletePreview', {
+      botId: sharedBot.id,
+      sessionId: ownerPrivateSession.id,
+    });
+    assert.equal(preview.ok, true);
+    const expectedVersion = (preview as { ok: true; value: { version: number } }).value.version;
+
+    const failConvGuardrail = await h.gateway.dispatchInvoke(ownerDevice, 'conversations.delete', {
+      botId: sharedBot.id,
+      sessionId: ownerPrivateSession.id,
+      expectedVersion,
+      confirmed: true,
+    });
+    assert.equal(failConvGuardrail.ok, false);
+    assert.equal(
+      (failConvGuardrail as { ok: false; error: { code: string } }).error.code,
+      'HIGH_RISK_CONFIRMATION_REQUIRED',
+    );
+
+    const okConvDelete = await h.gateway.dispatchInvoke(ownerDevice, 'conversations.delete', {
+      botId: sharedBot.id,
+      sessionId: ownerPrivateSession.id,
+      expectedVersion,
+      confirmed: true,
+      confirmedHighRisk: true,
+    });
+    assert.equal(okConvDelete.ok, true);
   } finally {
     await h.cleanup();
   }
