@@ -42,6 +42,7 @@ import type { Bots } from './bots';
 import type { createBotGroups } from './bot-groups';
 import type { createGroupChats } from './group-chats';
 import { ASK_USER_SPEC, executeAskUser } from './ask-user-tool';
+import { executeRequestUserLocation, REQUEST_USER_LOCATION_SPEC } from './device-location-tool';
 import {
   executeSecretHandoffTool,
   REQUEST_MCP_SETUP_SPEC,
@@ -695,6 +696,7 @@ function stepLabel(name: string, input: Data, serverName?: string, toolLabel?: s
   }
   if (name === OPEN_SETTINGS_LINK_SPEC.name) return 'Link to Settings';
   if (name === ASK_USER_SPEC.name) return 'Ask user for clarification';
+  if (name === REQUEST_USER_LOCATION_SPEC.name) return 'Request user location';
   if (name === REQUEST_SECRET_HANDOFF_SPEC.name) return 'Request Vault secret';
   if (name === REQUEST_MCP_SETUP_SPEC.name) return 'Set up MCP server';
   if (name === FLOW_REQUEST_APPROVAL_SPEC.name) return 'Flow approval checkpoint';
@@ -1150,6 +1152,15 @@ export function createTools(
           for (const spec of SETTINGS_TOOL_SPECS) registerSpec(spec);
           if (!isGroupChannel && !isNativeGroupChat) {
             registerSpec(ASK_USER_SPEC);
+            const isExternalChannel = run.request.origin?.kind === 'channel';
+            const targetSessionId =
+              typeof run.request.target?.sessionId === 'string' ? run.request.target.sessionId : '';
+            const targetSession = targetSessionId
+              ? store.get<Item & { visibility?: 'private' | 'shared' }>('bot_sessions', targetSessionId)
+              : undefined;
+            if (!isExternalChannel && targetSession?.visibility !== 'shared') {
+              registerSpec(REQUEST_USER_LOCATION_SPEC);
+            }
             if (!nonOwner) {
               if (extras?.vault) registerSpec(REQUEST_SECRET_HANDOFF_SPEC);
               registerSpec(REQUEST_MCP_SETUP_SPEC);
@@ -2208,6 +2219,11 @@ export function createTools(
     // Blocking structured user clarification (ask_user, P2-4)
     if (name === ASK_USER_SPEC.name) {
       return executeAskUser({ execution, input, intent });
+    }
+
+    // Interactive privacy-preserving device location request (request_user_location)
+    if (name === REQUEST_USER_LOCATION_SPEC.name) {
+      return executeRequestUserLocation({ store, execution, input, intent });
     }
 
     // Zero-touch secret handoff & in-place MCP setup (request_secret_handoff, request_mcp_setup, P2-3)

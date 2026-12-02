@@ -27,6 +27,10 @@ export const zhCNMobileSettings = defineTranslation(enMobileSettings, {
   'mobile.settings.hostTokenBreakdownEstimatedCost': '主机 Token 分布、费用估算与账号配额',
   'mobile.settings.inspectAndToggleExistingMcp': '查看并启停本机已有 MCP 服务与技能',
   'mobile.settings.layoutDensity': '布局密度',
+  'mobile.settings.locationCapability': '按需提供移动端定位能力',
+  'mobile.settings.locationCapabilityHint': '仅前台使用时触发，默认仅分享城市级摘要，原始坐标不落盘。',
+  'mobile.settings.locationClearSessionGrants': '清除本会话定位授权（{count}）',
+  'mobile.settings.locationSessionGrantsCleared': '已清除所有会话定位授权',
   'mobile.settings.lowRiskApprovals': '低风险自审批',
   'mobile.settings.macHostIsCurrentlyOffline': '当前 Mac 主机离线，请确认电脑在线后重试。',
   'mobile.settings.managingMembersAclPermissionsPaired':

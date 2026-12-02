@@ -1,5 +1,10 @@
 import type { EntityAvatarConfig } from '@tidehand/avatar-kit';
-import type { FlowStepExecutionState, RemoteRpcClient } from '@tidehand/remote-protocol';
+import {
+  MOBILE_CONTEXT_CAPABILITY,
+  type FlowStepExecutionState,
+  type MobileClientContext,
+  type RemoteRpcClient,
+} from '@tidehand/remote-protocol';
 
 export interface MobileBotSummary {
   id: string;
@@ -739,6 +744,7 @@ export function createBotChatController(
       sessionId: string;
       text: string;
       attachmentIds?: string[];
+      clientContext?: MobileClientContext;
       draftKey?: string;
     }): Promise<{ runId?: string; messageId?: string; requestId: string }> {
       const key = params.draftKey ?? `${params.botId}:${params.sessionId}:${params.text}`;
@@ -754,12 +760,16 @@ export function createBotChatController(
         outbox.set(key, entry);
       }
 
+      const includeClientContext = Boolean(
+        params.clientContext && client.hasNegotiatedCapability(MOBILE_CONTEXT_CAPABILITY),
+      );
       const result = await client.invoke<{ runId?: string; messageId?: string }>('conversations.send', {
         botId: entry.botId,
         sessionId: entry.sessionId,
         text: entry.text,
         requestId: entry.requestId,
         ...(entry.attachmentIds?.length ? { attachmentIds: entry.attachmentIds } : {}),
+        ...(includeClientContext ? { clientContext: params.clientContext } : {}),
       });
 
       outbox.delete(key);

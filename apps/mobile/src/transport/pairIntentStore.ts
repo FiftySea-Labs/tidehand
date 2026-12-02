@@ -82,6 +82,9 @@ export function interceptIncomingDeepLink(path: string): string {
     ingestIncomingShareUri(trimmed);
     return '/incoming-share';
   }
+  if (/^tidehand:\/\/dataUrl=/i.test(trimmed)) {
+    return '/incoming-share';
+  }
 
   const hostScoped = /^tidehand:\/\/host\/([^/?#]+)\/([^?#]+?)(\?.*)?$/i.exec(trimmed);
   if (hostScoped) {

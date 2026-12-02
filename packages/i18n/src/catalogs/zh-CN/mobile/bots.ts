@@ -117,6 +117,12 @@ export const zhCNMobileBots = defineTranslation(enMobileBots, {
   'mobile.bots.loading': '加载中…',
   'mobile.bots.loadingImage': '正在加载原图… {loadingPct0}%',
   'mobile.bots.loadingRunDetails': '正在加载执行记录…',
+  'mobile.bots.locationAttachedCity': '仅城市 · {label}',
+  'mobile.bots.locationAttachedPrecise': '精确 · {label}',
+  'mobile.bots.locationDisabledInSettings': '已在设置中关闭定位共享',
+  'mobile.bots.locationFailed': '暂时无法获取当前位置',
+  'mobile.bots.locationShareCity': '发送城市位置',
+  'mobile.bots.locationSharePrecise': '发送精确位置',
   'mobile.bots.macAutomaticallyAssignsAnIsolated':
     'Mac 主机将自动分配独立安全工作区；开启高信任模式与自定义本机目录仅支持在 Mac 端设置。',
   'mobile.bots.makeLead': '设为主持',

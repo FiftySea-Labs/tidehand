@@ -4,6 +4,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { AppState, Platform, type AppStateStatus } from 'react-native';
 import Constants from 'expo-constants';
 import * as FileSystem from 'expo-file-system';
+import * as Localization from 'expo-localization';
 import * as Network from 'expo-network';
 import { router } from 'expo-router';
 import type { EntityAvatarConfig } from '@tidehand/avatar-kit';
@@ -17,12 +18,15 @@ import {
   type EffectiveAclView,
   type FlowGraphOp,
   type MobileAppState,
+  type MobileLocationSnapshot,
   type MobileNetworkKind,
   type PairUriPayload,
   type RelayEnvironment,
   type RemoteRpcClient,
 } from '@tidehand/remote-protocol';
 import { clearFormatCaches, setCurrentMobileLanguage, type MobileLanguage } from '../i18n';
+import { buildMobileClientContext } from '../features/location/locationClient';
+import { clearSessionLocationGrantsForHost } from '../features/location/locationPreferences';
 import { seedMobileAvatarCache, setMobileAvatarFetcher, type RemoteAvatarBlob } from '../features/media/avatarCache';
 import {
   createAttentionController,
@@ -287,6 +291,7 @@ interface RemoteAppContextValue {
     text: string,
     attachmentIds?: string[],
     attachmentPreviews?: MobileChatAttachment[],
+    location?: MobileLocationSnapshot,
   ) => Promise<void>;
   retryBotMessage: (botId: string, sessionId: string, messageId?: string) => Promise<void>;
   editAndResendBotMessage: (botId: string, sessionId: string, messageId: string, text: string) => Promise<void>;
@@ -2203,6 +2208,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
 
   const removeHost = useCallback(
     async (hostId: string): Promise<boolean> => {
+      clearSessionLocationGrantsForHost(hostId);
       const conn = connectionsByHostRef.current.get(hostId);
       await unregisterHostSealedPush({
         hostId,
@@ -2498,6 +2504,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
       text: string,
       attachmentIds?: string[],
       attachmentPreviews?: MobileChatAttachment[],
+      location?: MobileLocationSnapshot,
     ) => {
       const ctrl = chatCtrlRef.current;
       const trimmed = text.trim();
@@ -2518,11 +2525,20 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
         ...prev,
         [sessionId]: [...(prev[sessionId] ?? []), optimistic],
       }));
+      const calendar = Localization.getCalendars()[0];
+      const localeInfo = Localization.getLocales()[0];
+      const clientContext = buildMobileClientContext({
+        platform: Platform.OS === 'android' ? 'android' : 'ios',
+        timezone: calendar?.timeZone ?? undefined,
+        locale: localeInfo?.languageTag ?? undefined,
+        location: location ?? undefined,
+      });
       const res = await ctrl.sendMessage({
         botId,
         sessionId,
         text: trimmed,
         attachmentIds,
+        ...(clientContext ? { clientContext } : {}),
       });
       if (res.runId) {
         registerRunTarget(res.runId, { kind: 'bot', botId, sessionId });

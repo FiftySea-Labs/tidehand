@@ -54,6 +54,7 @@ export const enDesktopExecution = defineMessages('desktop.execution', {
     'Elevating permission policy can only be done on the host computer.',
   'desktop.execution.enable': 'Enable',
   'desktop.execution.enterAdditionalOption': 'Enter additional option…',
+  'desktop.execution.enterCityOrPlace': 'Enter your city or place (e.g. San Francisco)…',
   'desktop.execution.enterYourPreference': 'Enter your preference…',
   'desktop.execution.executableFileDirectLaunchIs': 'Executable file: direct launch is disabled for safety.',
   'desktop.execution.executionTraceWaterfall': 'Execution trace waterfall',
@@ -94,6 +95,9 @@ export const enDesktopExecution = defineMessages('desktop.execution', {
   'desktop.execution.lines': 'lines',
   'desktop.execution.loadImage': 'Load image',
   'desktop.execution.loadingImage': 'Loading image…',
+  'desktop.execution.locationRequested': 'Location requested',
+  'desktop.execution.locationUsedOnlyForThisTurn':
+    'Used only for this turn. Not stored in history, logs, or long-term memory.',
   'desktop.execution.manage': 'Manage',
   'desktop.execution.manageBotGroup': 'Manage BOT group',
   'desktop.execution.manageBotGroupChat': 'Manage BOT group chat',

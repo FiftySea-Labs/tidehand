@@ -27,7 +27,8 @@ export type ReiconName =
   | 'chevronDown'
   | 'search'
   | 'moreHorizontal'
-  | 'image';
+  | 'image'
+  | 'mapPin';
 
 interface ReiconProps {
   name: ReiconName;
@@ -317,6 +318,18 @@ export const Reicon = React.memo(function Reicon({
               strokeLinecap="round"
               strokeLinejoin="round"
             />
+          </>
+        )}
+        {name === 'mapPin' && (
+          <>
+            <Path
+              d="M12 21s-6.5-5.35-6.5-10.5a6.5 6.5 0 1 1 13 0C18.5 15.65 12 21 12 21Z"
+              stroke={color}
+              strokeWidth={strokeWidth}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+            <Circle cx={12} cy={10.5} r={2.25} stroke={color} strokeWidth={strokeWidth} />
           </>
         )}
       </Svg>

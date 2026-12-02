@@ -1,5 +1,5 @@
 import '../src/transport/polyfills';
-import { useMemo } from 'react';
+import { useEffect, useMemo } from 'react';
 import { useFonts } from 'expo-font';
 import { Stack } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
@@ -9,8 +9,10 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { enableFreeze } from 'react-native-screens';
 import { AppLockProvider } from '../src/components/AppLockGate';
 import { ForcedUpdateGate } from '../src/components/ForcedUpdateGate';
+import { NativeShareIntentBridge } from '../src/components/NativeShareIntentBridge';
 import { MobileUpdateProvider } from '../src/context/MobileUpdateContext';
 import { RemoteAppProvider } from '../src/context/RemoteAppContext';
+import { hydrateLocationPreferences } from '../src/features/location/locationPreferences';
 import { useMobileLanguage } from '../src/stores/remoteStores';
 import { MobileThemeProvider, useMobileTheme } from '../src/theme/ThemeProvider';
 
@@ -39,6 +41,7 @@ function RootNavigator() {
   return (
     <ForcedUpdateGate language={language}>
       <AppLockProvider language={language}>
+        <NativeShareIntentBridge />
         <StatusBar style={theme.scheme === 'dark' ? 'light' : 'dark'} />
         <Stack screenOptions={stackScreenOptions} />
       </AppLockProvider>
@@ -49,6 +52,9 @@ function RootNavigator() {
 export default function RootLayout() {
   // Load bundled Geist font weights asynchronously without blocking cold launch.
   useFonts(GEIST_FONTS);
+  useEffect(() => {
+    void hydrateLocationPreferences();
+  }, []);
   return (
     <GestureHandlerRootView style={{ flex: 1 }}>
       <KeyboardProvider>

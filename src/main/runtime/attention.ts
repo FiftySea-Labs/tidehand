@@ -89,6 +89,26 @@ export function createAttention(store: Store, getRun: (id: string) => Run | unde
       const decision = input.decision === 'approve' ? 'allow' : input.decision;
       if (decision !== 'allow' && decision !== 'deny') throw new HostError('INVALID_INPUT');
       const isSecretHandoff = record.details.secretHandoff === true;
+      const isEphemeralPrivacy = record.details.ephemeralPrivacy === true;
+      const shouldRedactAnswer = isSecretHandoff || isEphemeralPrivacy;
+      const isRequesterOnly = record.details.requesterOnly === true;
+      if (isRequesterOnly) {
+        const runOwnerPrincipalId =
+          typeof run.request.origin?.principalId === 'string' && run.request.origin.principalId.trim()
+            ? run.request.origin.principalId.trim()
+            : 'owner';
+        const callerOrigin =
+          input.origin && typeof input.origin === 'object' && !Array.isArray(input.origin)
+            ? (input.origin as Data)
+            : undefined;
+        const callerPrincipalId =
+          typeof callerOrigin?.principalId === 'string' && callerOrigin.principalId.trim()
+            ? callerOrigin.principalId.trim()
+            : 'owner';
+        if (callerPrincipalId !== runOwnerPrincipalId) {
+          throw new HostError('ACL_FORBIDDEN', { reason: 'REQUESTER_ONLY' });
+        }
+      }
       const allowEmptyAnswer = record.details.allowEmptyAnswer === true;
       const answer = typeof input.answer === 'string' ? input.answer.trim() : '';
       if (answer.length > 16000 || (decision === 'allow' && record.kind === 'input' && !answer && !allowEmptyAnswer)) {
@@ -111,14 +131,14 @@ export function createAttention(store: Store, getRun: (id: string) => Run | unde
       const settled = store.transaction(() => {
         const { updated } = close(record, decision === 'allow' ? 'approved' : 'denied');
         const result = { id: record.id, version: updated.version };
-        // Zero-touch secret handoff invariant: NEVER persist plaintext credentials to attention_responses.
+        // Zero-touch secret handoff & ephemeral privacy invariant: NEVER persist plaintext credentials or location payloads to attention_responses.
         store.put('attention_responses', {
           id: requestId,
           attentionId: record.id,
           intent: input.decision,
           ...(rememberForSession ? { rememberForSession: true } : {}),
           ...(rememberRule ? { rememberRule: true } : {}),
-          ...(record.kind === 'input' ? (isSecretHandoff ? { redacted: true } : { answer: input.answer }) : {}),
+          ...(record.kind === 'input' ? (shouldRedactAnswer ? { redacted: true } : { answer: input.answer }) : {}),
           responseVersion: result.version,
         });
         return result;

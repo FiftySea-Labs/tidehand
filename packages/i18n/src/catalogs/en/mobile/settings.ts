@@ -26,6 +26,10 @@ export const enMobileSettings = defineMessages('mobile.settings', {
   'mobile.settings.hostTokenBreakdownEstimatedCost': 'Host token breakdown, estimated cost & account quotas',
   'mobile.settings.inspectAndToggleExistingMcp': 'Inspect and toggle existing MCP servers & skills',
   'mobile.settings.layoutDensity': 'Layout density',
+  'mobile.settings.locationCapability': 'Share location when requested',
+  'mobile.settings.locationCapabilityHint': 'Foreground only. City-level by default; coordinates are never saved.',
+  'mobile.settings.locationClearSessionGrants': 'Clear session grants ({count})',
+  'mobile.settings.locationSessionGrantsCleared': 'Session location grants cleared',
   'mobile.settings.lowRiskApprovals': 'Low-risk approvals',
   'mobile.settings.macHostIsCurrentlyOffline': 'Mac host is currently offline. Retry once it is back online.',
   'mobile.settings.managingMembersAclPermissionsPaired':

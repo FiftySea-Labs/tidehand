@@ -121,6 +121,8 @@ export default {
       permissions: [
         'android.permission.CAMERA',
         'android.permission.RECORD_AUDIO',
+        'android.permission.ACCESS_COARSE_LOCATION',
+        'android.permission.ACCESS_FINE_LOCATION',
         'android.permission.ACCESS_NETWORK_STATE',
         'android.permission.POST_NOTIFICATIONS',
         'android.permission.FOREGROUND_SERVICE',
@@ -163,6 +165,35 @@ export default {
           microphonePermission: 'TideHand uses your microphone for voice dictation to your Mac.',
           speechRecognitionPermission: 'TideHand uses speech recognition to turn voice dictation into messages.',
           androidSpeechServicePackages: ['com.google.android.googlequicksearchbox'],
+        },
+      ],
+      [
+        'expo-location',
+        {
+          locationWhenInUsePermission:
+            'TideHand uses your location only when you tap Share Location to help your BOT answer nearby places, weather, or route questions.',
+          locationAlwaysAndWhenInUsePermission: false,
+          locationAlwaysPermission: false,
+          isIosBackgroundLocationEnabled: false,
+          isAndroidBackgroundLocationEnabled: false,
+          isAndroidForegroundServiceEnabled: false,
+        },
+      ],
+      [
+        'expo-share-intent',
+        {
+          iosAppGroupIdentifier: APP_GROUP_ID,
+          iosShareExtensionName: 'TideHandShareExtension',
+          iosShareExtensionBundleIdentifier: `${BUNDLE_ID}.share-extension`,
+          iosActivationRules: {
+            NSExtensionActivationSupportsWebURLWithMaxCount: 1,
+            NSExtensionActivationSupportsWebPageWithMaxCount: 1,
+            NSExtensionActivationSupportsText: true,
+            NSExtensionActivationSupportsImageWithMaxCount: 10,
+            NSExtensionActivationSupportsFileWithMaxCount: 5,
+          },
+          androidIntentFilters: ['text/*', 'image/*', '*/*'],
+          androidMultiIntentFilters: ['image/*', '*/*'],
         },
       ],
       [

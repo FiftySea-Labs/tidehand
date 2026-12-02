@@ -1,5 +1,6 @@
 import {
   decodeBase64Url,
+  DEVICE_LOCATION_REQUEST_TYPE,
   sealPushNotification,
   type PushQuickAction,
   type RemoteCryptoProvider,
@@ -225,12 +226,15 @@ export function createRemotePushService(options: RemotePushServiceOptions) {
           ? record.details.question
           : 'Approval required';
 
+    const isLocationRequest = record.kind === 'input' && record.details?.type === DEVICE_LOCATION_REQUEST_TYPE;
     const title =
       record.kind === 'approval'
         ? isFromNonOwner && requesterPolicy
           ? `[${requesterPolicy.displayName}] Approve ${toolLabel}`
           : `Approve ${toolLabel}`
-        : 'Input requested';
+        : isLocationRequest
+          ? 'Location requested'
+          : 'Input requested';
 
     const dispatch = async () => {
       pendingAttentionTimers.delete(record.id);
@@ -261,7 +265,7 @@ export function createRemotePushService(options: RemotePushServiceOptions) {
           collapseId: `th:${host.hostId}:att:${record.id}`,
           attentionId: record.id,
           runId: record.runId,
-          requiresUnlock: highRisk,
+          requiresUnlock: highRisk || isLocationRequest,
           // AC-M14-4: High-risk F10 approvals NEVER attach lock-screen quick-approve buttons.
           quickActions:
             record.kind === 'approval' && !highRisk
