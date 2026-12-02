@@ -19,6 +19,13 @@ export interface ControlActionHooks {
   onScheduleChanged?(scheduleId: string, exemptRunId?: string): void;
   restoreMemory?(botId: string, memoryId: string, expectedVersion: number): void;
   undoDirectMemory?(botId: string, memoryId: string, expectedVersion: number, beforeSnapshot?: Data): void;
+  restoreUserProfile?(beforeSnapshot: Data, expectedVersion: number): void;
+  restoreSessionLifecycle?(
+    kind: 'session_create' | 'session_rename' | 'session_archive',
+    targetId: string,
+    beforeSnapshot: Data | undefined,
+    expectedVersion: number,
+  ): void;
   restoreAppearance?(beforeSnapshot: Data, expectedAfterSnapshot?: Data): void;
   restoreDesktopSettings?(section: string, beforeSnapshot: Data, expectedVersion: number): void;
   restoreBotSettings?(botId: string, beforeSnapshot: Data, expectedVersion: number): void;
@@ -214,6 +221,29 @@ export function createControlActions(store: Store, hooks?: ControlActionHooks) {
           });
           scheduleChangedId = rule.id;
         }
+      } else if (action.kind === 'user_profile_update') {
+        if (!action.beforeSnapshot || !hooks?.restoreUserProfile) {
+          throw new HostError('CONTROL_ACTION_UNSUPPORTED');
+        }
+        try {
+          hooks.restoreUserProfile(action.beforeSnapshot, action.afterVersion);
+        } catch (error) {
+          if (error instanceof HostError && error.code === 'VERSION_CONFLICT') {
+            throw new HostError('CONTROL_ACTION_STALE', {
+              reason: 'Global user profile was modified again and cannot be undone here.',
+            });
+          }
+          throw error;
+        }
+      } else if (
+        action.kind === 'session_create' ||
+        action.kind === 'session_rename' ||
+        action.kind === 'session_archive'
+      ) {
+        if (!hooks?.restoreSessionLifecycle) {
+          throw new HostError('CONTROL_ACTION_UNSUPPORTED');
+        }
+        hooks.restoreSessionLifecycle(action.kind, action.targetId, action.beforeSnapshot, action.afterVersion);
       } else if (action.kind === 'save_memory') {
         if (!hooks?.undoDirectMemory) {
           throw new HostError('CONTROL_ACTION_UNSUPPORTED');

@@ -117,7 +117,10 @@ test('BOT turns follow conversation order and memory cannot cross BOTs', async (
   );
   await invoke('memory.setEnabled', { botId: bot.id, id: memory.id, expectedVersion: memory.version, enabled: false });
   const withoutCurrentMemory = await domains.prepare(runs.get(second.runId)!);
-  ok(withoutCurrentMemory.contextFingerprint !== withMemory.contextFingerprint);
+  ok(!withoutCurrentMemory.messages[0]!.content.includes('Isolated preference'));
+  // Memory changes advance memoryEpoch for <turn-context> delta sync without invalidating the cached session handle.
+  equal(withoutCurrentMemory.contextFingerprint, withMemory.contextFingerprint);
+  ok(withoutCurrentMemory.metadata?.memoryEpoch !== withMemory.metadata?.memoryEpoch);
   const scheduled = runs.start({
     requestId: 'schedule-1',
     trigger: 'schedule',
