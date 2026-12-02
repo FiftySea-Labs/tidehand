@@ -83,3 +83,14 @@ test('sidebar removes inline star pin buttons and uses dual-state Thumbtack pin 
   assert.match(iconsSrc, /import Thumbtack from 'reicon\/icons\/Thumbtack';/);
   assert.match(iconsSrc, /weight: filled \? 'Filled' : 'Outline'/);
 });
+
+test('modal forms and group pickers lock grid track width to prevent horizontal overflow from long subtitles', () => {
+  const liveCss = readFileSync(join(process.cwd(), 'src/renderer/ui/live.css'), 'utf8');
+  const baseCss = readFileSync(join(process.cwd(), 'src/renderer/ui/base.css'), 'utf8');
+  const groupsCss = readFileSync(join(process.cwd(), 'src/renderer/features/groups/groups.css'), 'utf8');
+
+  assert.match(liveCss, /\.live-form,\s*\.live-stack\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\);/s);
+  assert.match(baseCss, /\.dialog-body\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\);/s);
+  assert.match(groupsCss, /\.group-picker-block\s*\{[^}]*min-width:\s*0;/s);
+  assert.match(groupsCss, /\.group-picker-row\s*\{[^}]*min-width:\s*0;/s);
+});

@@ -428,6 +428,7 @@ strong {
 }
 .dialog-body {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: auto minmax(0, 1fr);
   max-height: calc(100dvh - 52px);
 }
@@ -441,7 +442,9 @@ strong {
 }
 .dialog-content {
   padding: 16px 24px 24px;
-  overflow: auto;
+  min-width: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-width: thin;
   scroll-padding-block-end: 80px;
