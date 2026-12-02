@@ -4,12 +4,13 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSyn
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
 import { z } from 'zod';
 import { HostError, type Data, type Execution, type Item, type Run, type Store } from '../../shared/host';
-import { getBotGrantMode, isOwnerPolicy, type PrincipalAclPolicy } from '../remote/acl';
+import { getBotGrantMode, type PrincipalAclPolicy } from '../remote/acl';
 import { isDefaultBotWorkspace } from './bot-workspace';
 import { extractPdfText } from './pdf-extract';
 import { isSensitiveWorkspacePath, type TurnChanges } from './turn-changes';
 import { readBoundedFile, within } from './skills';
 import { defineBuiltinTool, parseToolArguments, type BuiltinToolSpec } from './tool-registry';
+import { isExternalGroupChannel, isNonOwnerRun } from './trusted-policy';
 
 const MAX_READ_BYTES = 64_000;
 const MAX_CONTROLLED_WRITE_BYTES = 2 * 1024 * 1024;
@@ -84,12 +85,14 @@ export function resolveExecutorWorkspace(
       : 'ask';
   const workspacePath =
     typeof entity?.workspacePath === 'string' && entity.workspacePath.trim() ? entity.workspacePath : undefined;
-  const isNonOwner = Boolean(principalPolicy && !isOwnerPolicy(principalPolicy));
+  const isNonOwner = isNonOwnerRun(run, principalPolicy);
 
-  // SEC-03: Non-owner runs may NEVER inherit `trusted` or `workspace_auto` on shared BOTs/Flows.
-  // Only a dedicated BOT using its isolated default workspace with explicit owner permission keeps `workspace_auto`.
+  // SEC-03: Non-owner runs (remote members or non-owner IM DMs) may NEVER inherit `trusted` or `workspace_auto`
+  // on shared BOTs/Flows. Only a dedicated remote BOT using its isolated default workspace with explicit owner
+  // permission keeps `workspace_auto`.
   if (isNonOwner) {
     const dedicatedDefaultSandbox =
+      Boolean(principalPolicy) &&
       isBot &&
       getBotGrantMode(principalPolicy!, run.request.executor.id) === 'dedicated' &&
       Boolean(workspacePath && dataRoot && isDefaultBotWorkspace(dataRoot, run.request.executor.id, workspacePath)) &&
@@ -1095,8 +1098,7 @@ export async function executeWorkspaceWrite(
   const relPath = relative(realWorkspace, candidate).replace(/\\/g, '/');
   if (!relPath || isSensitiveWorkspacePath(relPath)) throw new HostError('SENSITIVE_PATH_BLOCKED');
 
-  const isGroupChannel =
-    execution.run.request.origin?.kind === 'channel' && execution.run.request.origin?.chatType === 'group';
+  const isGroupChannel = isExternalGroupChannel(execution.run);
   if (ws.policy === 'ask' || isGroupChannel) {
     await approveWrite(relPath);
   }

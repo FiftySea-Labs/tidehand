@@ -177,6 +177,68 @@ export function classifyElementSensitivity(
   return { sensitive: false };
 }
 
+const EVAL_PASSWORD_EXPR_RE =
+  /type\s*=\s*['"]?password\b|autocomplete\s*=\s*['"]?(?:current|new)-password\b|\.type\s*===?\s*['"]password['"]|input\[[^\]]*password[^\]]*\]/i;
+const EVAL_PAYMENT_EXPR_RE = /autocomplete\s*=\s*['"]?cc-|input\[[^\]]*(?:card|cvv|cvc|cc-)[^\]]*\]/i;
+const PAYMENT_URL_RE = /\/(?:checkout|pay|payment|billing|cart\/pay)\b/i;
+
+/**
+ * Classifies `browser_evaluate` calls against the narrow password/payment safety floor
+ * so trusted runs still require explicit confirmation on login/checkout pages or when
+ * evaluating expressions targeting password or payment inputs.
+ */
+export function classifyBrowserEvaluateSensitivity(
+  expression: string,
+  context: {
+    url?: string;
+    hasPasswordInput?: boolean;
+    hasPaymentInput?: boolean;
+    isTainted?: boolean;
+  } = {},
+): BrowserInspection {
+  if (context.isTainted) {
+    return {
+      sensitive: true,
+      requiresApproval: true,
+      reason: 'PASSWORD_FIELD',
+      targetDescription: 'JavaScript evaluation on password-tainted tab',
+    };
+  }
+  if (EVAL_PASSWORD_EXPR_RE.test(expression)) {
+    return {
+      sensitive: true,
+      requiresApproval: true,
+      reason: 'PASSWORD_FIELD',
+      targetDescription: 'JavaScript evaluation referencing password input',
+    };
+  }
+  if (EVAL_PAYMENT_EXPR_RE.test(expression)) {
+    return {
+      sensitive: true,
+      requiresApproval: true,
+      reason: 'PAYMENT_FIELD',
+      targetDescription: 'JavaScript evaluation referencing payment field',
+    };
+  }
+  if (context.hasPasswordInput) {
+    return {
+      sensitive: true,
+      requiresApproval: true,
+      reason: 'PASSWORD_FIELD',
+      targetDescription: 'JavaScript evaluation on page with password input',
+    };
+  }
+  if (context.hasPaymentInput || (context.url && PAYMENT_URL_RE.test(context.url))) {
+    return {
+      sensitive: true,
+      requiresApproval: true,
+      reason: 'PAYMENT_FIELD',
+      targetDescription: 'JavaScript evaluation on payment/checkout page',
+    };
+  }
+  return { sensitive: false };
+}
+
 /**
  * Lightweight page signal detector for login walls and interactive anti-bot challenges.
  * Guides models to call `browser_handoff` instead of blind retries.

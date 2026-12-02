@@ -395,6 +395,7 @@ export interface ExecuteBotLifecycleDeps {
   principalPolicy?: PrincipalAclPolicy;
   nonOwnerRun: boolean;
   directApplyAllowed: boolean;
+  trustedAutoApprove?: boolean;
   approve: (
     toolName: string,
     previewPayload: Data,
@@ -439,6 +440,7 @@ export async function executeBotLifecycleTool(deps: ExecuteBotLifecycleDeps): Pr
     principalPolicy,
     nonOwnerRun,
     directApplyAllowed,
+    trustedAutoApprove,
     approve,
     bots,
     botGroups,
@@ -566,29 +568,35 @@ export async function executeBotLifecycleTool(deps: ExecuteBotLifecycleDeps): Pr
     const allowShell = parsed.allowShell === true;
     const highRisk = permissionPolicy === 'trusted' || allowShell;
 
-    await approve(
-      name,
-      {
-        name: parsed.name,
-        ...(parsed.summary ? { summary: parsed.summary } : {}),
-        rolePreview: parsed.role.slice(0, 400),
-        permissionPolicy,
-        allowShell,
-        ...(parsed.groupId ? { groupId: parsed.groupId } : {}),
-        ...(validatedSelection ? { selection: validatedSelection } : {}),
-        ...(parsed.workspaceAgentsMd !== undefined
-          ? { writesAgentsMd: true, agentsMdChars: parsed.workspaceAgentsMd.length }
-          : {}),
-        ...(uniqueSkillIds.length > 0 ? { skillCount: uniqueSkillIds.length } : {}),
-        ...(highRisk ? { warning: 'High-privilege configuration requested (trusted policy or shell access).' } : {}),
-      },
-      {
-        destinationOverride: `Create BOT · ${parsed.name}`,
-        sensitiveReason: highRisk ? 'BOT_CREATE_HIGH_PRIVILEGE' : 'BOT_CREATE_CONFIRMATION',
-        riskLevel: highRisk ? 'high' : 'medium',
-        approvalType: 'bot_lifecycle',
-      },
-    );
+    // Even under `trusted` owner mode, creating a high-privilege BOT (`trusted` policy
+    // or `allowShell: true`) requires explicit owner confirmation so a BOT cannot
+    // silently mint a shell-enabled or trusted proxy to bypass its own capability limits.
+    if (!trustedAutoApprove || highRisk) {
+      await approve(
+        name,
+        {
+          name: parsed.name,
+          ...(parsed.summary ? { summary: parsed.summary } : {}),
+          rolePreview: parsed.role.slice(0, 400),
+          permissionPolicy,
+          allowShell,
+          ...(parsed.groupId ? { groupId: parsed.groupId } : {}),
+          ...(validatedSelection ? { selection: validatedSelection } : {}),
+          ...(parsed.workspaceAgentsMd !== undefined
+            ? { writesAgentsMd: true, agentsMdChars: parsed.workspaceAgentsMd.length }
+            : {}),
+          ...(uniqueSkillIds.length > 0 ? { skillCount: uniqueSkillIds.length } : {}),
+          ...(highRisk ? { warning: 'High-privilege configuration requested (trusted policy or shell access).' } : {}),
+        },
+        {
+          destinationOverride: `Create BOT · ${parsed.name}`,
+          sensitiveReason: highRisk ? 'BOT_CREATE_HIGH_PRIVILEGE' : 'BOT_CREATE_CONFIRMATION',
+          destructive: highRisk,
+          riskLevel: highRisk ? 'high' : 'medium',
+          approvalType: 'bot_lifecycle',
+        },
+      );
+    }
 
     intent();
     const savePayload: Data = {
@@ -729,26 +737,45 @@ export async function executeBotLifecycleTool(deps: ExecuteBotLifecycleDeps): Pr
     const permissionWidened =
       POLICY_RANK[nextPolicy] > POLICY_RANK[currentPolicy] || (nextAllowShell === true && existing.allowShell !== true);
 
-    await approve(
-      name,
-      {
+    // One-way anti-self-escalation ratchet (matching `settings-tools.ts`):
+    // a BOT may never widen its own permissionPolicy or enable allowShell for itself.
+    if (existing.id === callerBotId && permissionWidened) {
+      throw new HostError('SETTINGS_PERMISSION_WIDEN_FORBIDDEN', {
         botId: existing.id,
-        botName: existing.name,
-        fields: changedFields,
-        ...(parsed.name !== undefined ? { nextName: parsed.name } : {}),
-        ...(parsed.role !== undefined ? { rolePreview: parsed.role.slice(0, 360) } : {}),
-        ...(parsed.permissionPolicy !== undefined ? { permissionPolicy: nextPolicy } : {}),
-        ...(parsed.allowShell !== undefined ? { allowShell: nextAllowShell } : {}),
-        ...(parsed.workspaceAgentsMd !== undefined ? { updatesAgentsMd: parsed.workspaceAgentsMd !== null } : {}),
-        ...(permissionWidened ? { warning: 'Permission widening requested.' } : {}),
-      },
-      {
-        destinationOverride: `Update BOT · ${existing.name}`,
-        sensitiveReason: permissionWidened ? 'BOT_PERMISSION_WIDEN_CONFIRMATION' : 'BOT_UPDATE_CONFIRMATION',
-        riskLevel: permissionWidened ? 'high' : 'medium',
-        approvalType: 'bot_lifecycle',
-      },
-    );
+        currentPolicy,
+        requestedPolicy: nextPolicy,
+        currentAllowShell: existing.allowShell === true,
+        requestedAllowShell: nextAllowShell,
+        reason:
+          'A BOT cannot widen its own permission policy or enable shell access for itself. Ask the user to change permissions in the BOT inspector.',
+      });
+    }
+
+    // Widening another BOT's permission policy or enabling shell access always
+    // requires explicit owner confirmation, even under `trusted` mode.
+    if (!trustedAutoApprove || permissionWidened) {
+      await approve(
+        name,
+        {
+          botId: existing.id,
+          botName: existing.name,
+          fields: changedFields,
+          ...(parsed.name !== undefined ? { nextName: parsed.name } : {}),
+          ...(parsed.role !== undefined ? { rolePreview: parsed.role.slice(0, 360) } : {}),
+          ...(parsed.permissionPolicy !== undefined ? { permissionPolicy: nextPolicy } : {}),
+          ...(parsed.allowShell !== undefined ? { allowShell: nextAllowShell } : {}),
+          ...(parsed.workspaceAgentsMd !== undefined ? { updatesAgentsMd: parsed.workspaceAgentsMd !== null } : {}),
+          ...(permissionWidened ? { warning: 'Permission widening requested.' } : {}),
+        },
+        {
+          destinationOverride: `Update BOT · ${existing.name}`,
+          sensitiveReason: permissionWidened ? 'BOT_PERMISSION_WIDEN_CONFIRMATION' : 'BOT_UPDATE_CONFIRMATION',
+          destructive: permissionWidened,
+          riskLevel: permissionWidened ? 'high' : 'medium',
+          approvalType: 'bot_lifecycle',
+        },
+      );
+    }
 
     const latest = bots().active(targetId);
     if (latest.version !== existing.version) {
@@ -861,23 +888,25 @@ export async function executeBotLifecycleTool(deps: ExecuteBotLifecycleDeps): Pr
       throw new HostError('BOT_BUSY', { botId: existing.id });
     }
 
-    await approve(
-      name,
-      {
-        botId: existing.id,
-        name: existing.name,
-        ...(existing.summary ? { summary: existing.summary } : {}),
-        ...(parsed.reason ? { reason: parsed.reason } : {}),
-        destructive: true,
-      },
-      {
-        destinationOverride: `Archive BOT · ${existing.name}`,
-        sensitiveReason: 'BOT_ARCHIVE_CONFIRMATION',
-        destructive: true,
-        riskLevel: 'high',
-        approvalType: 'bot_lifecycle',
-      },
-    );
+    if (!trustedAutoApprove) {
+      await approve(
+        name,
+        {
+          botId: existing.id,
+          name: existing.name,
+          ...(existing.summary ? { summary: existing.summary } : {}),
+          ...(parsed.reason ? { reason: parsed.reason } : {}),
+          destructive: true,
+        },
+        {
+          destinationOverride: `Archive BOT · ${existing.name}`,
+          sensitiveReason: 'BOT_ARCHIVE_CONFIRMATION',
+          destructive: true,
+          riskLevel: 'high',
+          approvalType: 'bot_lifecycle',
+        },
+      );
+    }
 
     const latest = bots().active(parsed.botId);
     if (latest.version !== existing.version) {
@@ -1087,15 +1116,17 @@ export async function executeBotLifecycleTool(deps: ExecuteBotLifecycleDeps): Pr
   if (!parsed.groupId) throw new HostError('INVALID_FIELD', { field: 'groupId', reason: 'Required for delete.' });
   const existing = store.get<BotGroup>(BOT_GROUPS_TABLE, parsed.groupId);
   if (!existing) throw new HostError('BOT_GROUP_NOT_FOUND', { groupId: parsed.groupId });
-  await approve(
-    name,
-    { action: 'delete', groupId: existing.id, name: existing.name, note: 'Members are ungrouped, never deleted.' },
-    {
-      destinationOverride: `Delete BOT Group · ${existing.name}`,
-      riskLevel: 'medium',
-      approvalType: 'bot_lifecycle',
-    },
-  );
+  if (!trustedAutoApprove) {
+    await approve(
+      name,
+      { action: 'delete', groupId: existing.id, name: existing.name, note: 'Members are ungrouped, never deleted.' },
+      {
+        destinationOverride: `Delete BOT Group · ${existing.name}`,
+        riskLevel: 'medium',
+        approvalType: 'bot_lifecycle',
+      },
+    );
+  }
   const latest = store.get<BotGroup>(BOT_GROUPS_TABLE, parsed.groupId);
   if (!latest || latest.version !== existing.version) {
     throw new HostError('TOOL_TARGET_CHANGED', { groupId: parsed.groupId });

@@ -55,6 +55,8 @@ export const enMobileBots = defineMessages('mobile.bots', {
   'mobile.bots.createBot': 'Create BOT',
   'mobile.bots.createBotGroupChatOr': 'Create BOT, group chat, or manage groups',
   'mobile.bots.csvCopied': 'CSV copied',
+  'mobile.bots.currentlyTrustedTightenHint':
+    'Currently Trusted (default auto-allow with a narrow safety floor; Mac-only to enable). Turn on the switch above to tighten to Ask.',
   'mobile.bots.currentlyUsing': 'Currently using',
   'mobile.bots.dailyTokens': 'Daily Tokens',
   'mobile.bots.default': 'Default',
@@ -117,7 +119,7 @@ export const enMobileBots = defineMessages('mobile.bots', {
   'mobile.bots.loadingImage': 'Loading image… {loadingPct0}%',
   'mobile.bots.loadingRunDetails': 'Loading run details…',
   'mobile.bots.macAutomaticallyAssignsAnIsolated':
-    'Mac automatically assigns an isolated workspace; privilege elevation and custom paths stay desktop-only.',
+    'Mac automatically assigns an isolated workspace; enabling Trusted mode and custom host paths stay Mac-only.',
   'mobile.bots.makeLead': 'Make lead',
   'mobile.bots.manageBotGroups': 'Manage BOT groups',
   'mobile.bots.manageGroupsSorting': 'Manage groups & sorting',

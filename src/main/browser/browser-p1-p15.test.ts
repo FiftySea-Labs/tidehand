@@ -661,8 +661,13 @@ test('Real Playwright P1 & P1.5 e2e through full Tools & F10 stack: upload, Vaul
     equal(handoffRes.resumed, true);
     equal((domains.handlers['browser.settings']!({}) as Data).humanTakeover, false);
 
-    // Verify F10 approvals were strictly enforced for upload, Vault secret fill, and handoff!
-    ok(approvalReasons.includes('BROWSER_FILE_UPLOAD'), 'browser_upload must trigger F10 approval');
+    // Under owner `trusted` mode, routine browser_upload runs without confirmation while
+    // Vault secret fills and explicit browser_handoff still enforce F10 prompts.
+    equal(
+      approvalReasons.includes('BROWSER_FILE_UPLOAD'),
+      false,
+      'browser_upload should auto-allow under trusted owner policy',
+    );
     ok(approvalReasons.includes('VAULT_SECRET_FILL'), 'browser_fill_secret must trigger F10 approval');
     ok(approvalReasons.includes('BROWSER_HANDOFF_REQUEST'), 'browser_handoff must trigger F10 handoff card');
   } finally {

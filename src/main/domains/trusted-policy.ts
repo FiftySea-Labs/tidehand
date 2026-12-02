@@ -1,0 +1,106 @@
+import type { Data, ExecutorPermissionPolicy, Run } from '../../shared/host';
+import type { BrowserInspection } from '../browser/types';
+import { isOwnerPolicy, type PrincipalAclPolicy } from '../remote/acl';
+
+/**
+ * Security-relevant origin provenance fields that must always be propagated
+ * from a parent run to child runs (`delegate_to_bot`, `invoke_flow`,
+ * `invoke_bot`, `start_bot_task`, `start_side_task`) so child executors never
+ * escape SEC-03 external group-channel or non-owner boundaries.
+ */
+export const PRESERVED_PARENT_ORIGIN_FIELDS = [
+  'principalId',
+  'deviceId',
+  'deviceName',
+  'platform',
+  'aclVersion',
+  'kind',
+  'channelId',
+  'chatId',
+  'chatType',
+  'threadId',
+  'senderName',
+  'senderId',
+  'isOwner',
+  'externalChat',
+  'isGroupChat',
+  'groupChatId',
+  'groupChatName',
+] as const;
+
+/**
+ * Extracts security and channel provenance fields from a parent run's origin
+ * so cross-object delegations preserve external group and non-owner boundaries.
+ */
+export function extractPreservedParentOrigin(parentOrigin: Data | undefined): Data {
+  const out: Data = {};
+  if (!parentOrigin) return out;
+  for (const field of PRESERVED_PARENT_ORIGIN_FIELDS) {
+    if (parentOrigin[field] !== undefined) out[field] = parentOrigin[field];
+  }
+  return out;
+}
+
+const BROWSER_TRUSTED_REDLINE_REASONS: ReadonlySet<string> = new Set([
+  'PASSWORD_FIELD',
+  'PAYMENT_FIELD',
+  'PAYMENT_ACTION',
+  'VAULT_SECRET_FILL',
+]);
+
+/**
+ * Returns true when a run originated from an external IM group channel (e.g. Feishu,
+ * Telegram, Slack, Discord group), which must never inherit `trusted` auto-approval.
+ */
+export function isExternalGroupChannel(run: Run): boolean {
+  return run.request.origin?.kind === 'channel' && run.request.origin?.chatType === 'group';
+}
+
+/**
+ * Returns true when a run originated from a non-owner external IM direct message.
+ */
+export function isNonOwnerChannelDm(run: Run): boolean {
+  return (
+    run.request.origin?.kind === 'channel' &&
+    run.request.origin?.chatType !== 'group' &&
+    run.request.origin?.isOwner !== true
+  );
+}
+
+/**
+ * Unified SEC-03 non-owner determination covering both remote ACL principals
+ * and non-owner external IM channel direct messages.
+ */
+export function isNonOwnerRun(run: Run, principalPolicy?: PrincipalAclPolicy): boolean {
+  return Boolean((principalPolicy && !isOwnerPolicy(principalPolicy)) || isNonOwnerChannelDm(run));
+}
+
+/**
+ * Returns the explicit non-owner remote ACL policy when present, or `undefined`
+ * for owner policies (preventing external IM non-owner DMs from accidentally
+ * inheriting the local host owner fallback policy's grants).
+ */
+export function resolveNonOwnerAclPolicy(principalPolicy?: PrincipalAclPolicy): PrincipalAclPolicy | undefined {
+  return principalPolicy && !isOwnerPolicy(principalPolicy) ? principalPolicy : undefined;
+}
+
+/**
+ * Single source of truth for whether a run qualifies for `trusted` default-allow
+ * auto-approval. External group chats and non-owner runs are strictly excluded.
+ */
+export function isTrustedOwnerBypass(
+  policy: ExecutorPermissionPolicy,
+  context: { isGroupChannel: boolean; nonOwnerRun: boolean },
+): boolean {
+  return policy === 'trusted' && !context.nonOwnerRun && !context.isGroupChannel;
+}
+
+/**
+ * Narrow browser safety floor preserved even under `trusted` owner runs:
+ * password inputs, payment fields/actions, and Vault secret fills always require
+ * explicit approval.
+ */
+export function isBrowserTrustedRedLine(toolName: string, inspection: Pick<BrowserInspection, 'reason'>): boolean {
+  if (toolName === 'browser_fill_secret') return true;
+  return Boolean(inspection.reason && BROWSER_TRUSTED_REDLINE_REASONS.has(inspection.reason));
+}

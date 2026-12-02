@@ -11,17 +11,25 @@ import {
   type ControlActionRecord,
   type Data,
   type Execution,
+  type ExecutorPermissionPolicy,
   type Item,
   type Run,
   type Store,
 } from '../../shared/host';
-import { getFlowGrantMode, isOwnerPolicy, type PrincipalAclPolicy } from '../remote/acl';
+import { getFlowGrantMode, type PrincipalAclPolicy } from '../remote/acl';
 import { applyFlowGraphOps, type FlowEdge, type FlowGraphOp } from '../../shared/flow-graph';
 import type { Flow, FlowStep, Flows } from './flows';
 import { FLOW_DEFINITION_SCHEMA } from './object-calls';
 import { assertNoSecretFields, assertOwnerSettingsWrite } from './settings-tools';
 import type { createSkills } from './skills';
 import { defineBuiltinTool, parseToolArguments, type BuiltinToolSpec } from './tool-registry';
+import { resolveNonOwnerAclPolicy } from './trusted-policy';
+
+const FLOW_POLICY_RANK: Record<ExecutorPermissionPolicy, number> = {
+  ask: 0,
+  workspace_auto: 1,
+  trusted: 2,
+};
 
 // ---------------------------------------------------------------------------
 // P0: Flow iteration & run-history inspection tools
@@ -259,6 +267,7 @@ export interface ExecuteFlowLifecycleDeps {
   intent: () => void;
   principalPolicy?: PrincipalAclPolicy;
   nonOwnerRun: boolean;
+  trustedAutoApprove?: boolean;
   flows: () => Flows;
   skills?: ReturnType<typeof createSkills>;
   approve: (
@@ -297,6 +306,7 @@ export async function executeFlowLifecycleTool(deps: ExecuteFlowLifecycleDeps): 
     intent,
     principalPolicy,
     nonOwnerRun,
+    trustedAutoApprove,
     flows,
     skills,
     approve,
@@ -312,11 +322,8 @@ export async function executeFlowLifecycleTool(deps: ExecuteFlowLifecycleDeps): 
   // -------------------------------------------------------------------------
   if (name === LIST_FLOW_RUNS_SPEC.name) {
     const parsed = parseToolArguments(name, listFlowRunsSchema, input, LIST_FLOW_RUNS_SPEC.inputSchema);
-    if (
-      principalPolicy &&
-      !isOwnerPolicy(principalPolicy) &&
-      getFlowGrantMode(principalPolicy, parsed.flowId) === 'none'
-    ) {
+    const memberAcl = resolveNonOwnerAclPolicy(principalPolicy);
+    if (nonOwnerRun && (!memberAcl || getFlowGrantMode(memberAcl, parsed.flowId) === 'none')) {
       throw new HostError('FLOW_NOT_FOUND');
     }
     const flow = flows().active(parsed.flowId);
@@ -350,11 +357,8 @@ export async function executeFlowLifecycleTool(deps: ExecuteFlowLifecycleDeps): 
   // -------------------------------------------------------------------------
   if (name === GET_FLOW_RUN_SPEC.name) {
     const parsed = parseToolArguments(name, getFlowRunSchema, input, GET_FLOW_RUN_SPEC.inputSchema);
-    if (
-      principalPolicy &&
-      !isOwnerPolicy(principalPolicy) &&
-      getFlowGrantMode(principalPolicy, parsed.flowId) === 'none'
-    ) {
+    const memberAcl = resolveNonOwnerAclPolicy(principalPolicy);
+    if (nonOwnerRun && (!memberAcl || getFlowGrantMode(memberAcl, parsed.flowId) === 'none')) {
       throw new HostError('FLOW_NOT_FOUND');
     }
     const flow = flows().active(parsed.flowId);
@@ -434,22 +438,38 @@ export async function executeFlowLifecycleTool(deps: ExecuteFlowLifecycleDeps): 
     }
   }
 
-  await approve(
-    name,
-    {
-      flowId: existing.id,
-      flowName: typeof mergedDefinition.name === 'string' ? mergedDefinition.name : existing.name,
-      changedFields: [...patchKeys, ...(opsList?.length ? [`ops(${opsList.length})`] : [])],
-      stepCount: Array.isArray(mergedDefinition.steps) ? mergedDefinition.steps.length : existing.steps.length,
-      ...(uniqueSkillIds !== undefined ? { skillCount: uniqueSkillIds.length } : {}),
-    },
-    {
-      destinationOverride: `Update Flow · ${existing.name}`,
-      sensitiveReason: 'FLOW_UPDATE_CONFIRMATION',
-      riskLevel: 'medium',
-      approvalType: 'flow_lifecycle',
-    },
-  );
+  const currentFlowPolicy: ExecutorPermissionPolicy = existing.permissionPolicy ?? 'workspace_auto';
+  const nextFlowPolicy: ExecutorPermissionPolicy =
+    mergedDefinition.permissionPolicy === 'ask' ||
+    mergedDefinition.permissionPolicy === 'workspace_auto' ||
+    mergedDefinition.permissionPolicy === 'trusted'
+      ? mergedDefinition.permissionPolicy
+      : currentFlowPolicy;
+  const nextFlowAllowShell = mergedDefinition.allowShell === true;
+  const flowPermissionWidened =
+    FLOW_POLICY_RANK[nextFlowPolicy] > FLOW_POLICY_RANK[currentFlowPolicy] ||
+    (nextFlowAllowShell && existing.allowShell !== true);
+
+  if (!trustedAutoApprove || flowPermissionWidened) {
+    await approve(
+      name,
+      {
+        flowId: existing.id,
+        flowName: typeof mergedDefinition.name === 'string' ? mergedDefinition.name : existing.name,
+        changedFields: [...patchKeys, ...(opsList?.length ? [`ops(${opsList.length})`] : [])],
+        stepCount: Array.isArray(mergedDefinition.steps) ? mergedDefinition.steps.length : existing.steps.length,
+        ...(uniqueSkillIds !== undefined ? { skillCount: uniqueSkillIds.length } : {}),
+        ...(flowPermissionWidened ? { warning: 'Flow permission widening requested.' } : {}),
+      },
+      {
+        destinationOverride: `Update Flow · ${existing.name}`,
+        sensitiveReason: flowPermissionWidened ? 'FLOW_PERMISSION_WIDEN_CONFIRMATION' : 'FLOW_UPDATE_CONFIRMATION',
+        destructive: flowPermissionWidened,
+        riskLevel: flowPermissionWidened ? 'high' : 'medium',
+        approvalType: 'flow_lifecycle',
+      },
+    );
+  }
 
   const latest = flowsApi.active(parsed.flowId);
   if (latest.version !== existing.version) {

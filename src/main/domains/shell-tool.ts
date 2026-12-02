@@ -4,11 +4,12 @@ import { homedir } from 'node:os';
 import { isAbsolute, relative, resolve } from 'node:path';
 import { z } from 'zod';
 import { HostError, type Data, type Execution, type Store } from '../../shared/host';
-import { isOwnerPolicy, type PrincipalAclPolicy } from '../remote/acl';
+import type { PrincipalAclPolicy } from '../remote/acl';
 import { resolveSandboxTempDir, wrapWithProcessSandbox } from './process-sandbox';
 import { assessShellCommand, type ShellRiskAssessment } from './shell-guard';
 import { within } from './skills';
 import { defineBuiltinTool, parseToolArguments, type BuiltinToolSpec } from './tool-registry';
+import { isExternalGroupChannel, isNonOwnerRun, isTrustedOwnerBypass } from './trusted-policy';
 import { resolveExecutorWorkspace } from './workspace-tools';
 
 const DEFAULT_SHELL_TIMEOUT_MS = 30_000;
@@ -127,8 +128,9 @@ export async function executeRunShell(
   principalPolicy?: PrincipalAclPolicy,
   dataRoot?: string,
 ): Promise<Data> {
-  // SEC-03: Non-owner remote principals may never execute host shell commands.
-  if (principalPolicy && !isOwnerPolicy(principalPolicy)) {
+  // SEC-03: Non-owner principals (remote members or non-owner IM DMs) may never execute host shell commands.
+  const nonOwner = isNonOwnerRun(execution.run, principalPolicy);
+  if (nonOwner) {
     throw new HostError('TOOL_NOT_AVAILABLE', { toolName: RUN_SHELL_SPEC.name });
   }
 
@@ -158,14 +160,18 @@ export async function executeRunShell(
     dataRoot,
   });
 
-  const isGroupChannel =
-    execution.run.request.origin?.kind === 'channel' && execution.run.request.origin?.chatType === 'group';
-  const mustApprove =
-    isGroupChannel ||
-    assessment.risk === 'dangerous_blocked' ||
-    allowNetwork ||
-    !plan.sandboxed ||
-    (assessment.risk === 'safe_readonly' ? ws.policy === 'ask' : ws.policy !== 'trusted');
+  const isGroupChannel = isExternalGroupChannel(execution.run);
+  const trustedOwnerBypass = isTrustedOwnerBypass(ws.policy, { isGroupChannel, nonOwnerRun: nonOwner });
+  // Under owner `trusted` mode, allow regular and networked shell commands without confirmation,
+  // preserving only the narrow catastrophic system-command floor and SEC-03 group/non-owner isolation.
+  const mustApprove = isGroupChannel
+    ? true
+    : trustedOwnerBypass
+      ? assessment.catastrophic
+      : assessment.risk === 'dangerous_blocked' ||
+        allowNetwork ||
+        !plan.sandboxed ||
+        (assessment.risk === 'safe_readonly' ? ws.policy === 'ask' : ws.policy !== 'trusted');
 
   if (mustApprove) {
     await approveShell({

@@ -450,6 +450,12 @@ export function BotEditorModal(props: {
               </View>
             ) : null}
 
+            {isEdit && props.ownerAccess && props.bot?.permissionPolicy === 'trusted' && !tightenToAsk ? (
+              <Text style={{ color: theme.colors.muted, fontSize: 11.5, lineHeight: 16 }}>
+                {tMobile(props.language, 'mobile.bots.currentlyTrustedTightenHint')}
+              </Text>
+            ) : null}
+
             <Text style={{ color: theme.colors.muted, fontSize: 11.5, lineHeight: 16 }}>
               {tMobile(props.language, 'mobile.bots.macAutomaticallyAssignsAnIsolated')}
             </Text>

@@ -187,6 +187,7 @@ export interface ExecuteCapabilitySettingsParams extends CapabilityControlDeps {
   section: 'mcp' | 'skills';
   patch: Data;
   directApplyAllowed: boolean;
+  trustedAutoApprove?: boolean;
   intent: () => void;
   approve: (
     toolName: string,
@@ -223,6 +224,7 @@ export async function executeMcpSettingsUpdate(params: ExecuteCapabilitySettings
     sessionId,
     patch,
     directApplyAllowed,
+    trustedAutoApprove,
     intent,
     approve,
     recordControlAction,
@@ -305,7 +307,7 @@ export async function executeMcpSettingsUpdate(params: ExecuteCapabilitySettings
     }
     const nextEnabled = patch.enabled;
     const isExpanding = nextEnabled === true;
-    if (isExpanding || !directApplyAllowed) {
+    if (!trustedAutoApprove && (isExpanding || !directApplyAllowed)) {
       await approve(
         'app_settings_update',
         {
@@ -400,7 +402,7 @@ export async function executeMcpSettingsUpdate(params: ExecuteCapabilitySettings
       (server.disabledTools ?? []).includes(canonicalName) ||
       (server.disabledTools ?? []).includes(matchingTool.qualifiedName);
     const isExpanding = patch.disabled === false;
-    if (isExpanding || !directApplyAllowed) {
+    if (!trustedAutoApprove && (isExpanding || !directApplyAllowed)) {
       await approve(
         'app_settings_update',
         {
@@ -471,7 +473,7 @@ export async function executeMcpSettingsUpdate(params: ExecuteCapabilitySettings
         reason: 'Enable this MCP server before binding it to the current BOT.',
       });
     }
-    if (isBind || !directApplyAllowed) {
+    if (!trustedAutoApprove && (isBind || !directApplyAllowed)) {
       await approve(
         'app_settings_update',
         {
@@ -564,8 +566,19 @@ export async function executeMcpSettingsUpdate(params: ExecuteCapabilitySettings
 }
 
 export async function executeSkillSettingsUpdate(params: ExecuteCapabilitySettingsParams): Promise<Data> {
-  const { store, skills, runId, botId, sessionId, patch, directApplyAllowed, intent, approve, recordControlAction } =
-    params;
+  const {
+    store,
+    skills,
+    runId,
+    botId,
+    sessionId,
+    patch,
+    directApplyAllowed,
+    trustedAutoApprove,
+    intent,
+    approve,
+    recordControlAction,
+  } = params;
   if (!skills) {
     throw new HostError('TOOL_NOT_AVAILABLE', { toolName: 'app_settings_update', section: 'skills' });
   }
@@ -602,7 +615,7 @@ export async function executeSkillSettingsUpdate(params: ExecuteCapabilitySettin
     }
     const nextEnabled = patch.enabled;
     const isExpanding = nextEnabled === true;
-    if (isExpanding || !directApplyAllowed) {
+    if (!trustedAutoApprove && (isExpanding || !directApplyAllowed)) {
       await approve(
         'app_settings_update',
         {
@@ -663,7 +676,7 @@ export async function executeSkillSettingsUpdate(params: ExecuteCapabilitySettin
         reason: 'Enable this Skill before binding it to the current BOT.',
       });
     }
-    if (isBind || !directApplyAllowed) {
+    if (!trustedAutoApprove && (isBind || !directApplyAllowed)) {
       await approve(
         'app_settings_update',
         {

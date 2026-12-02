@@ -13,8 +13,9 @@
 import { z } from 'zod';
 import { HostError, type Data, type Execution, type Store } from '../../shared/host';
 import { redactOutboundText } from '../channels/redact';
-import { isOwnerPolicy, type PrincipalAclPolicy } from '../remote/acl';
+import type { PrincipalAclPolicy } from '../remote/acl';
 import { defineBuiltinTool, parseToolArguments, type BuiltinToolSpec } from './tool-registry';
+import { isNonOwnerRun } from './trusted-policy';
 
 export interface ChannelOutboundTarget {
   channelId: string;
@@ -99,6 +100,7 @@ export interface ExecuteChannelOutboundDeps {
   input: Data;
   intent: () => void;
   principalPolicy?: PrincipalAclPolicy;
+  trustedAutoApprove?: boolean;
   channelBridge?: ChannelBridge;
   approve: (
     toolName: string,
@@ -113,14 +115,14 @@ export interface ExecuteChannelOutboundDeps {
 }
 
 export async function executeChannelOutboundTool(deps: ExecuteChannelOutboundDeps): Promise<Data> {
-  const { execution, name, input, intent, principalPolicy, channelBridge, approve } = deps;
+  const { execution, name, input, intent, principalPolicy, trustedAutoApprove, channelBridge, approve } = deps;
   if (!channelBridge) {
     throw new HostError('TOOL_NOT_AVAILABLE', {
       toolName: name,
       reason: 'External IM channels bridge is not configured.',
     });
   }
-  const nonOwner = Boolean(principalPolicy && !isOwnerPolicy(principalPolicy));
+  const nonOwner = isNonOwnerRun(execution.run, principalPolicy);
   if (nonOwner) {
     throw new HostError('TOOL_NOT_AVAILABLE', {
       toolName: name,
@@ -167,7 +169,7 @@ export async function executeChannelOutboundTool(deps: ExecuteChannelOutboundDep
         reason: 'Scheduled/Flow autonomous IM delivery is only allowed to an owner DM with pushSchedules enabled.',
       });
     }
-  } else {
+  } else if (!trustedAutoApprove) {
     await approve(
       name,
       {

@@ -144,13 +144,7 @@ import {
   type BrowserRunContext,
   type createControlledBrowser,
 } from '../integrations/browser';
-import {
-  canAccessBotMemory,
-  isOwnerPolicy,
-  resolveRunPrincipalId,
-  type PrincipalAclPolicy,
-  type RemoteAclStore,
-} from '../remote/acl';
+import { canAccessBotMemory, resolveRunPrincipalId, type PrincipalAclPolicy, type RemoteAclStore } from '../remote/acl';
 import { COMPUTER_USE_GRANT_NAME, isComputerToolName, type createComputerUse } from '../integrations/computer-use';
 import {
   APP_SETTINGS_DISCOVER_SPEC,
@@ -197,6 +191,7 @@ import {
   WRITE_FILE_SPEC,
 } from './workspace-tools';
 import { executeRunShell, RUN_SHELL_SPEC } from './shell-tool';
+import { isBrowserTrustedRedLine, isExternalGroupChannel, isNonOwnerRun, isTrustedOwnerBypass } from './trusted-policy';
 import { executeWebFetch, WEB_FETCH_SPEC } from './web-fetch';
 import { WEB_SEARCH_SPEC, type createWebSearch } from './web-search';
 import {
@@ -1092,11 +1087,7 @@ export function createTools(
 
   function decorate(run: Run, prepared: PreparedRun) {
     const policy = resolveRunPolicy(run);
-    const isNonOwnerChannelDm =
-      run.request.origin?.kind === 'channel' &&
-      run.request.origin?.chatType !== 'group' &&
-      run.request.origin?.isOwner !== true;
-    const nonOwner = Boolean((policy && !isOwnerPolicy(policy)) || isNonOwnerChannelDm);
+    const nonOwner = isNonOwnerRun(run, policy);
     const allowHostMcpAndCua = !nonOwner || policy?.capabilities.allowHostMcpAndCua === true;
     const available = grants(run);
     const used = new Set(available.map((row) => row.toolName));
@@ -1630,12 +1621,11 @@ export function createTools(
     const local = mcp.find(name);
     const isBrowser = isAnyBrowserToolName(name);
     const isComputer = isComputerToolName(name);
-    const isGroupChannel =
-      execution.run.request.origin?.kind === 'channel' && execution.run.request.origin?.chatType === 'group';
+    const isGroupChannel = isExternalGroupChannel(execution.run);
     const isRemoteOrigin =
       execution.run.request.origin?.kind === 'remote' || execution.run.request.origin?.kind === 'remote_mobile';
     const runPolicy = resolveRunPolicy(execution.run);
-    const nonOwner = Boolean(runPolicy && !isOwnerPolicy(runPolicy));
+    const nonOwner = isNonOwnerRun(execution.run, runPolicy);
     const bucketKey = sessionBucketKey(execution.run);
     const sessionApprovalEligible = Boolean(
       options?.sessionScopeKey && !options?.destructive && !nonOwner && !isGroupChannel,
@@ -1866,11 +1856,8 @@ export function createTools(
     }
 
     const runPolicy = resolveRunPolicy(execution.run);
-    const isNonOwnerChannelDm =
-      execution.run.request.origin?.kind === 'channel' &&
-      execution.run.request.origin?.chatType !== 'group' &&
-      execution.run.request.origin?.isOwner !== true;
-    const nonOwnerRun = Boolean((runPolicy && !isOwnerPolicy(runPolicy)) || isNonOwnerChannelDm);
+    const nonOwnerRun = isNonOwnerRun(execution.run, runPolicy);
+    const isGroupChannel = isExternalGroupChannel(execution.run);
     const allowHostMcpAndCua = !nonOwnerRun || runPolicy?.capabilities.allowHostMcpAndCua === true;
     const effectiveReadGrants = nonOwnerRun ? [] : grants(execution.run);
 
@@ -1962,7 +1949,8 @@ export function createTools(
               sessionScopeLabel: isDangerous ? undefined : req.assessment.prefixLabel,
               extraDetails: {
                 shellRisk: req.assessment.risk,
-                shellReasons: req.assessment.reasons,
+                shellCatastrophic: req.assessment.catastrophic,
+                shellReasons: req.assessment.catastrophic ? req.assessment.catastrophicReasons : req.assessment.reasons,
                 sandboxed: req.sandboxed,
                 sandboxEngine: req.sandboxEngine,
               },
@@ -2000,6 +1988,7 @@ export function createTools(
     if (SETTINGS_TOOL_NAMES.has(name)) {
       const ws = resolveExecutorWorkspace(store, execution.run, runPolicy, extras?.dataRoot);
       const directApply = canDirectApplyControlAction(execution.run, ws.policy, nonOwnerRun);
+      const trustedAutoApprove = isTrustedOwnerBypass(ws.policy, { isGroupChannel, nonOwnerRun });
       const result = await executeSettingsTool({
         store,
         execution,
@@ -2008,6 +1997,7 @@ export function createTools(
         intent,
         nonOwnerRun,
         directApplyAllowed: directApply,
+        trustedAutoApprove,
         saveUserProfile: extras?.memory ? (payload) => extras.memory!.saveUserProfile(payload) : undefined,
         countConfirmedSettingsWrites: () => {
           const fromActions = extras?.controlActions
@@ -2095,6 +2085,7 @@ export function createTools(
       if (!extras?.flows) throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
       const ws = resolveExecutorWorkspace(store, execution.run, runPolicy, extras?.dataRoot);
       const directApply = canDirectApplyControlAction(execution.run, ws.policy, nonOwnerRun);
+      const trustedAutoApprove = isTrustedOwnerBypass(ws.policy, { isGroupChannel, nonOwnerRun });
       return executeScheduleTool(
         store,
         extras.flows(),
@@ -2115,6 +2106,7 @@ export function createTools(
         },
         runPolicy,
         directApply,
+        trustedAutoApprove,
       );
     }
 
@@ -2123,6 +2115,7 @@ export function createTools(
       if (!extras?.bots) throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
       const ws = resolveExecutorWorkspace(store, execution.run, runPolicy, extras?.dataRoot);
       const directApply = canDirectApplyControlAction(execution.run, ws.policy, nonOwnerRun);
+      const trustedAutoApprove = isTrustedOwnerBypass(ws.policy, { isGroupChannel, nonOwnerRun });
       const result = await executeBotLifecycleTool({
         store,
         execution,
@@ -2132,6 +2125,7 @@ export function createTools(
         principalPolicy: runPolicy,
         nonOwnerRun,
         directApplyAllowed: directApply,
+        trustedAutoApprove,
         approve: async (toolName, previewPayload, options) => {
           await approve(execution, toolName, previewPayload, undefined, options);
         },
@@ -2181,6 +2175,7 @@ export function createTools(
     if (SKILL_LIFECYCLE_TOOL_NAMES.has(name)) {
       const ws = resolveExecutorWorkspace(store, execution.run, runPolicy, extras?.dataRoot);
       const directApply = canDirectApplyControlAction(execution.run, ws.policy, nonOwnerRun);
+      const trustedAutoApprove = isTrustedOwnerBypass(ws.policy, { isGroupChannel, nonOwnerRun });
       const result = await executeSkillLifecycleTool({
         store,
         execution,
@@ -2189,6 +2184,7 @@ export function createTools(
         intent,
         nonOwnerRun,
         directApplyAllowed: directApply,
+        trustedAutoApprove,
         dataRoot: extras?.dataRoot,
         skills: extras?.skills,
         approve: async (toolName, previewPayload, options) => {
@@ -2278,9 +2274,7 @@ export function createTools(
     if (BOT_COLLAB_TOOL_NAMES.has(name)) {
       if (!extras?.bots) throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
       const ws = resolveExecutorWorkspace(store, execution.run, runPolicy, extras?.dataRoot);
-      const isGroupChannel =
-        execution.run.request.origin?.kind === 'channel' && execution.run.request.origin?.chatType === 'group';
-      const trustedAutoApprove = ws.policy === 'trusted' && !nonOwnerRun && !isGroupChannel;
+      const trustedAutoApprove = isTrustedOwnerBypass(ws.policy, { isGroupChannel, nonOwnerRun });
       return executeBotCollabTool({
         store,
         runs,
@@ -2303,6 +2297,8 @@ export function createTools(
 
     // External IM proactive outbound messaging (channel_list_targets, channel_send_message, P2-5)
     if (CHANNEL_OUTBOUND_TOOL_NAMES.has(name)) {
+      const ws = resolveExecutorWorkspace(store, execution.run, runPolicy, extras?.dataRoot);
+      const trustedAutoApprove = isTrustedOwnerBypass(ws.policy, { isGroupChannel, nonOwnerRun });
       return executeChannelOutboundTool({
         store,
         execution,
@@ -2310,6 +2306,7 @@ export function createTools(
         input,
         intent,
         principalPolicy: runPolicy,
+        trustedAutoApprove,
         channelBridge: extras?.getChannelBridge?.(),
         approve: async (toolName, previewPayload, options) => {
           await approve(execution, toolName, previewPayload, undefined, options);
@@ -2342,6 +2339,8 @@ export function createTools(
 
     // On-demand engineering & multi-device controls (code_*, ssh_*, android_*, P2-7)
     if (ENGINEERING_TOOL_NAMES.has(name)) {
+      const ws = resolveExecutorWorkspace(store, execution.run, runPolicy, extras?.dataRoot);
+      const trustedAutoApprove = isTrustedOwnerBypass(ws.policy, { isGroupChannel, nonOwnerRun });
       return executeEngineeringTool({
         store,
         execution,
@@ -2351,6 +2350,7 @@ export function createTools(
         intent,
         principalPolicy: runPolicy,
         nonOwnerRun,
+        trustedAutoApprove,
         dataRoot: extras?.dataRoot,
         capabilities: extras?.getEngineeringCapabilities?.(),
         commandRunner: extras?.engineeringCommandRunner,
@@ -2365,6 +2365,8 @@ export function createTools(
     // Flow iteration & run-history inspection tools (update_flow, list_flow_runs, get_flow_run)
     if (FLOW_LIFECYCLE_TOOL_NAMES.has(name)) {
       if (!extras?.flows) throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
+      const ws = resolveExecutorWorkspace(store, execution.run, runPolicy, extras?.dataRoot);
+      const trustedAutoApprove = isTrustedOwnerBypass(ws.policy, { isGroupChannel, nonOwnerRun });
       return executeFlowLifecycleTool({
         store,
         execution,
@@ -2373,6 +2375,7 @@ export function createTools(
         intent,
         principalPolicy: runPolicy,
         nonOwnerRun,
+        trustedAutoApprove,
         flows: extras.flows,
         skills: extras.skills,
         approve: async (toolName, previewPayload, options) => {
@@ -2387,14 +2390,14 @@ export function createTools(
       if (name === LIST_BOTS_SPEC.name) {
         intent();
         const selfBotId = execution.run.request.executor.kind === 'bot' ? execution.run.request.executor.id : undefined;
-        return executeListBots(store, input, runPolicy, selfBotId);
+        return executeListBots(store, input, runPolicy, selfBotId, nonOwnerRun);
       }
       if (execution.run.request.executor.kind !== 'bot' || !extras?.flows) {
         throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
       }
       intent();
-      if (name === 'list_flows') return executeListFlows(store, input, runPolicy);
-      return executeGetFlow(extras.flows(), input, runPolicy);
+      if (name === 'list_flows') return executeListFlows(store, input, runPolicy, nonOwnerRun);
+      return executeGetFlow(extras.flows(), input, runPolicy, nonOwnerRun);
     }
 
     if (name === DELETE_FLOW_SPEC.name) {
@@ -2409,24 +2412,28 @@ export function createTools(
       const parsed = parseToolArguments(name, deleteFlowSchema, input, DELETE_FLOW_SPEC.inputSchema);
       const flowsApi = extras.flows();
       const existing = flowsApi.active(parsed.flowId);
-      await approve(
-        execution,
-        name,
-        {
-          flowId: existing.id,
-          name: existing.name,
-          goal: existing.goal.slice(0, 200),
-          ...(parsed.reason ? { reason: parsed.reason } : {}),
-          destructive: true,
-        },
-        { kind: 'flow', id: existing.id },
-        {
-          destinationOverride: `Flow (${existing.name})`,
-          sensitiveReason: 'FLOW_DELETE_CONFIRMATION',
-          destructive: true,
-          riskLevel: 'high',
-        },
-      );
+      const ws = resolveExecutorWorkspace(store, execution.run, runPolicy, extras?.dataRoot);
+      const trustedAutoApprove = isTrustedOwnerBypass(ws.policy, { isGroupChannel, nonOwnerRun });
+      if (!trustedAutoApprove) {
+        await approve(
+          execution,
+          name,
+          {
+            flowId: existing.id,
+            name: existing.name,
+            goal: existing.goal.slice(0, 200),
+            ...(parsed.reason ? { reason: parsed.reason } : {}),
+            destructive: true,
+          },
+          { kind: 'flow', id: existing.id },
+          {
+            destinationOverride: `Flow (${existing.name})`,
+            sensitiveReason: 'FLOW_DELETE_CONFIRMATION',
+            destructive: true,
+            riskLevel: 'high',
+          },
+        );
+      }
       const latest = flowsApi.active(parsed.flowId);
       if (latest.version !== existing.version) throw new HostError('TOOL_TARGET_CHANGED');
       intent();
@@ -2603,7 +2610,8 @@ export function createTools(
         const existing = extras.memory.get(botId, parsed.memoryId);
         const ws = resolveExecutorWorkspace(store, execution.run, runPolicy, extras?.dataRoot);
         const directApply = canDirectApplyControlAction(execution.run, ws.policy, nonOwnerRun);
-        if (!directApply) {
+        const trustedAutoApprove = isTrustedOwnerBypass(ws.policy, { isGroupChannel, nonOwnerRun });
+        if (!directApply && !trustedAutoApprove) {
           await approve(
             execution,
             name,
@@ -2735,8 +2743,6 @@ export function createTools(
       const browserProfile = resolveRunBrowserProfile(store, execution.run, nonOwnerRun);
       if (!browserProfile) throw new HostError('TOOL_PERMISSION_REQUIRED');
 
-      const isGroupChannel =
-        execution.run.request.origin?.kind === 'channel' && execution.run.request.origin?.chatType === 'group';
       const isNativeGroupChat =
         execution.run.request.trigger === 'group_message' || execution.run.request.origin?.isGroupChat === true;
       const unattended =
@@ -2831,18 +2837,18 @@ export function createTools(
       const isPdfExportNeedingAsk =
         name === BROWSER_EXPORT_PDF_SPEC.name && (policy === 'ask' || nonOwnerRun || isGroupChannel);
 
-      const trustedNonSensitiveInteraction =
-        policy === 'trusted' &&
-        !nonOwnerRun &&
-        !isGroupChannel &&
-        !inspection.sensitive &&
-        (!inspection.requiresApproval || name === BROWSER_RUN_SCRIPT_SPEC.name);
+      const trustedOwnerBypass = isTrustedOwnerBypass(policy, { isGroupChannel, nonOwnerRun });
+      const browserRedLine = isBrowserTrustedRedLine(name, inspection);
 
-      const requiresApproval =
-        inspection.sensitive ||
-        (inspection.requiresApproval === true && !trustedNonSensitiveInteraction) ||
-        isPdfExportNeedingAsk ||
-        (isMutatingBrowserCall && (nonOwnerRun || isGroupChannel || !trustedNonSensitiveInteraction));
+      // Under owner `trusted` mode, allow routine browser interactions (including uploads,
+      // scripts, localhost, and regular buttons) without asking; only password, payment,
+      // and Vault secret-fill red lines still require explicit confirmation.
+      const requiresApproval = trustedOwnerBypass
+        ? browserRedLine
+        : inspection.sensitive ||
+          inspection.requiresApproval === true ||
+          isPdfExportNeedingAsk ||
+          isMutatingBrowserCall;
 
       if (requiresApproval) {
         const highRisk =
@@ -2914,9 +2920,12 @@ export function createTools(
       );
       if (!hasGrant) throw new HostError('TOOL_PERMISSION_REQUIRED');
       const inspection = computer.inspectToolCall(name, input);
-      const isGroupChannel =
-        execution.run.request.origin?.kind === 'channel' && execution.run.request.origin?.chatType === 'group';
-      if (nonOwnerRun || isGroupChannel || !inspection.readOnly || inspection.sensitive) {
+      const { policy } = resolveExecutorWorkspace(store, execution.run, runPolicy, extras?.dataRoot);
+      const trustedOwnerBypass = isTrustedOwnerBypass(policy, { isGroupChannel, nonOwnerRun });
+      // Under owner `trusted` mode, routine desktop control actions run without confirmation,
+      // while sensitive credential apps (Keychain/password managers/System Settings) and
+      // SEC-03 group/non-owner boundaries remain strictly gated.
+      if (nonOwnerRun || isGroupChannel || inspection.sensitive || (!inspection.readOnly && !trustedOwnerBypass)) {
         await approve(execution, name, input, undefined, {
           sensitiveReason: inspection.reason,
           redactText: inspection.sensitive,
@@ -2942,16 +2951,29 @@ export function createTools(
       const child = calls.target(execution, name, input);
       if (child) calls.lineage(execution, child);
       const ws = resolveExecutorWorkspace(store, execution.run, runPolicy, extras?.dataRoot);
-      const isGroupChannel =
-        execution.run.request.origin?.kind === 'channel' && execution.run.request.origin?.chatType === 'group';
+      const createFlowDef =
+        name === 'create_flow' && input.definition && typeof input.definition === 'object'
+          ? (input.definition as Data)
+          : undefined;
+      const createFlowHighRisk =
+        name === 'create_flow' && (createFlowDef?.permissionPolicy === 'trusted' || createFlowDef?.allowShell === true);
+      const trustedOwnerBypass = isTrustedOwnerBypass(ws.policy, { isGroupChannel, nonOwnerRun });
       const directApplyCreateFlow =
-        name === 'create_flow' && canDirectApplyControlAction(execution.run, ws.policy, nonOwnerRun);
-      const trustedObjectCall = Boolean(child && ws.policy === 'trusted' && !nonOwnerRun && !isGroupChannel);
+        name === 'create_flow' &&
+        !createFlowHighRisk &&
+        (canDirectApplyControlAction(execution.run, ws.policy, nonOwnerRun) || trustedOwnerBypass);
+      const trustedObjectCall = Boolean(child && trustedOwnerBypass);
       if (!directApplyCreateFlow && !trustedObjectCall) {
         const subject = child ? store.get(child.kind === 'bot' ? 'bots' : 'flows', child.id) : undefined;
         const subjectName = typeof subject?.name === 'string' ? subject.name : child?.id;
         await approve(execution, name, input, child, {
-          riskLevel: 'medium',
+          riskLevel: createFlowHighRisk ? 'high' : 'medium',
+          ...(createFlowHighRisk
+            ? {
+                sensitiveReason: 'FLOW_CREATE_HIGH_PRIVILEGE',
+                destructive: true,
+              }
+            : {}),
           ...(child
             ? {
                 sessionScopeKey: `object_call:${child.kind}:${child.id}`,
@@ -3025,8 +3047,6 @@ export function createTools(
     }
     const approvedMcpStamp = mcpToolSecurityStamp(execution.run, found);
     const { policy } = resolveExecutorWorkspace(store, execution.run, runPolicy, extras?.dataRoot);
-    const isGroupChannel =
-      execution.run.request.origin?.kind === 'channel' && execution.run.request.origin?.chatType === 'group';
     const destructive =
       found.tool.annotations?.destructiveHint === true ||
       destructiveToolPattern.test(found.tool.name) ||
@@ -3034,10 +3054,13 @@ export function createTools(
     const isReadOnlyMcp = found.tool.annotations?.readOnlyHint === true && !destructive;
     const trustedReadOnlyMcp =
       policy !== 'ask' && !nonOwnerRun && !isGroupChannel && isReadOnlyMcp && found.server.trustReadOnlyHint === true;
-    // Trusted executor policy may bypass per-call approval only for enabled (non-opted-out), non-destructive MCP tools
-    // executed by the Host owner (SEC-03 caps non-owners to 'ask'). Under workspace_auto, explicitly trusted
-    // read-only MCP servers may auto-run their readOnlyHint tools while still enforcing schemaDigest pinning.
-    if (!trustedReadOnlyMcp && (policy !== 'trusted' || destructive)) {
+    const trustedOwnerBypass = isTrustedOwnerBypass(policy, { isGroupChannel, nonOwnerRun });
+    // Under owner `trusted` mode, all enabled (non-opted-out) MCP tools—including write and
+    // routine delete tools—execute without per-call confirmation while still enforcing
+    // schemaDigest pinning. External group chats and non-owner runs (SEC-03) never inherit
+    // `trusted` bypass; `workspace_auto` continues to auto-allow only trusted read-only MCPs.
+    const mustApproveMcp = isGroupChannel || nonOwnerRun ? true : trustedOwnerBypass ? false : !trustedReadOnlyMcp;
+    if (mustApproveMcp) {
       await approve(execution, name, input, undefined, {
         destructive,
         riskLevel: destructive ? 'high' : isReadOnlyMcp ? 'low' : 'medium',

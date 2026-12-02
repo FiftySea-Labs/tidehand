@@ -556,10 +556,26 @@ EOF
         name: purgeEntry.qualifiedName,
         arguments: { repo: 'tidehand' },
       });
+      // Under owner `trusted` mode, enabled MCP tools (including destructive ones) execute without per-call prompts.
+      assert.equal(approvals.length, 0);
+      assert.equal(invokedCalls[1]?.name, 'purge_repository');
+
+      // Under `workspace_auto`, destructive MCP tools remain strictly gated with no session remember.
+      bots.handlers['bots.save']!({
+        id: bot.id,
+        expectedVersion: 1,
+        name: 'MCP Bot',
+        role: 'Integrations assistant',
+        permissionPolicy: 'workspace_auto',
+      });
+      await tools.callTool(exec, 'att-1', 'mcp-call-3', TOOL_CALL_NAME, {
+        name: purgeEntry.qualifiedName,
+        arguments: { repo: 'tidehand' },
+      });
       assert.equal(approvals.length, 1);
       assert.equal(approvals[0]!.destructive, true);
       assert.notEqual(approvals[0]!.sessionApprovalEligible, true);
-      assert.equal(invokedCalls[1]?.name, 'purge_repository');
+      assert.equal(invokedCalls[2]?.name, 'purge_repository');
 
       const afterDisable = mcp.handlers['tools.setToolDisabled']!({
         serverId: tested.id,

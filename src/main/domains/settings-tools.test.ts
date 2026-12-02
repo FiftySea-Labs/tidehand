@@ -385,7 +385,7 @@ test('app_settings_reset restores defaults and supports stale-checked Undo', asy
   }
 });
 
-test('Tier-2 settings (desktop_behavior and bot_model) always require explicit confirmation even under trusted policy', async () => {
+test('Tier-2 settings (desktop_behavior and bot_model) require explicit confirmation under workspace_auto policy', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'tidehand-settings-tier2-'));
   let disabledModelError: unknown;
   let botModelResult: Data | undefined;
@@ -423,9 +423,9 @@ test('Tier-2 settings (desktop_behavior and bot_model) always require explicit c
 
   try {
     const bot = harness.domains.handlers['bots.save']({
-      name: 'Trusted Bot',
+      name: 'Standard Bot',
       role: 'Assistant',
-      permissionPolicy: 'trusted',
+      permissionPolicy: 'workspace_auto',
     }) as { id: string };
     const sent = harness.domains.handlers['conversations.send']({
       botId: bot.id,
@@ -704,7 +704,7 @@ test('P1-4 MCP settings: redacted discovery, holdsKeys redirect block, asymmetri
     const bot = harness.domains.handlers['bots.save']({
       name: 'MCP Bot',
       role: 'Assistant',
-      permissionPolicy: 'trusted',
+      permissionPolicy: 'workspace_auto',
     }) as { id: string };
     const sent = harness.domains.handlers['conversations.send']({
       botId: bot.id,

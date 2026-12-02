@@ -55,6 +55,8 @@ export const zhCNMobileBots = defineTranslation(enMobileBots, {
   'mobile.bots.createBot': '创建助手',
   'mobile.bots.createBotGroupChatOr': '新建助手、群聊或管理分组',
   'mobile.bots.csvCopied': '已复制 CSV',
+  'mobile.bots.currentlyTrustedTightenHint':
+    '当前为高信任模式（默认免确认，仅守极窄安全底线；仅限 Mac 端开启）。可开启上方开关收紧为「每次询问审批」。',
   'mobile.bots.currentlyUsing': '当前使用',
   'mobile.bots.dailyTokens': '今日 Token',
   'mobile.bots.default': '跟随默认',
@@ -116,7 +118,7 @@ export const zhCNMobileBots = defineTranslation(enMobileBots, {
   'mobile.bots.loadingImage': '正在加载原图… {loadingPct0}%',
   'mobile.bots.loadingRunDetails': '正在加载执行记录…',
   'mobile.bots.macAutomaticallyAssignsAnIsolated':
-    'Mac 主机将自动分配独立安全工作区；高危提权与本地目录挂载仅在 Mac 端设置。',
+    'Mac 主机将自动分配独立安全工作区；开启高信任模式与自定义本机目录仅支持在 Mac 端设置。',
   'mobile.bots.makeLead': '设为主持',
   'mobile.bots.manageBotGroups': '助手分组管理',
   'mobile.bots.manageGroupsSorting': '管理分组与排序',
