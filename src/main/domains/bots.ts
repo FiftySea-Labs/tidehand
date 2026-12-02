@@ -1995,6 +1995,10 @@ export function createBots(
         syncSnapshot,
         ...(unreadDigests.length > 0 ? { consumedDigestIds: unreadDigests.map((row) => row.id) } : {}),
         ...(session.planMode === true ? { planMode: true } : {}),
+        ...(bot.workspacePath ? { workspacePath: bot.workspacePath } : {}),
+        permissionPolicy: bot.permissionPolicy ?? 'workspace_auto',
+        ...(nonOwnerRun ? { nonOwner: true } : {}),
+        ...(extras?.dataRoot ? { dataRoot: extras.dataRoot } : {}),
         // Web search is a foundational default-on capability for normal BOT runs
         // and disabled only for non-interactive follow-up evaluations.
         ...(run.request.trigger !== 'follow_up' ? { allowWebSearch: true } : {}),

@@ -12,6 +12,7 @@ import { formatToolErrorText } from '../../shared/tool-errors';
 import { computeCodexTurnDelta, parseCodexCounter, type TokenCounterSnapshot } from '../usage/normalize';
 import { codexProfiles } from './codex-profile';
 import { assertCodexThreadPermissions, codexThreadPermissions } from './codex-permissions';
+import { evaluateNativeToolDecision } from './execution-profile';
 import { parseCodexImageGenerationItem, resolveCodexGeneratedImage } from './image-generation';
 import type { ResolveRuntime } from './runtimes/manager';
 import {
@@ -53,6 +54,7 @@ function formatCodexHandle(identity: string, threadId: string): string {
 function buildCodexDeveloperInstructions(
   messages: PromptMessage[],
   tools: Array<{ exposedName: string; originalName: string }>,
+  nativeWorkspaceEnabled = false,
 ): string | undefined {
   const sections = messages
     .filter((message) => message.role === 'system')
@@ -64,13 +66,22 @@ function buildCodexDeveloperInstructions(
         tool.exposedName === tool.originalName ? tool.exposedName : `${tool.exposedName} (${tool.originalName})`,
       )
       .join(', ');
-    sections.push(
-      [
-        `TideHand host dynamic tools available in this turn: ${names}.`,
-        'The Codex local runtime sandbox is intentionally restricted to read-only so direct shell and host filesystem access stay disabled; this does NOT make the BOT bound workspace read-only.',
-        'Whenever the user asks to read, create, or edit files in the bound workspace or invoke other host capabilities, call the corresponding TideHand dynamic tools directly (such as read_file, write_file, edit_file) instead of refusing due to the local sandbox read-only notice.',
-      ].join('\n'),
-    );
+    if (nativeWorkspaceEnabled) {
+      sections.push(
+        [
+          `TideHand host dynamic tools available in this turn: ${names}.`,
+          'Native workspace file and shell tools are enabled inside the bound BOT workspace; use TideHand dynamic tools for host capabilities such as memory, settings, browser automation, schedules, collaboration, and external MCP integrations.',
+        ].join('\n'),
+      );
+    } else {
+      sections.push(
+        [
+          `TideHand host dynamic tools available in this turn: ${names}.`,
+          'The Codex local runtime sandbox is intentionally restricted to read-only so direct shell and host filesystem access stay disabled; this does NOT make the BOT bound workspace read-only.',
+          'Whenever the user asks to read, create, or edit files in the bound workspace or invoke other host capabilities, call the corresponding TideHand dynamic tools directly (such as read_file, write_file, edit_file) instead of refusing due to the local sandbox read-only notice.',
+        ].join('\n'),
+      );
+    }
   }
   return sections.length > 0 ? sections.join('\n\n') : undefined;
 }
@@ -147,7 +158,7 @@ export function createCodex(
     dir: string,
     timeout?: number,
     signal?: AbortSignal,
-    options?: { allowWebSearch?: boolean },
+    options?: { allowWebSearch?: boolean; allowNativeShell?: boolean; cwd?: string },
   ) {
     const exe = await resolveExecutable(connection.executable, 'codex', signal);
     signal?.throwIfAborted();
@@ -155,6 +166,7 @@ export function createCodex(
     // Always use file-backed credentials scoped to the connection's isolated CODEX_HOME
     // so sandboxed HOME directories never fail macOS Keychain lookup (`persist_failed`).
     const webSearchMode = options?.allowWebSearch === true ? 'live' : 'disabled';
+    const shellToolFlag = options?.allowNativeShell === true ? 'true' : 'false';
     const client = new ProtocolClient(
       processes.start(
         exe,
@@ -164,7 +176,7 @@ export function createCodex(
           '-c',
           `web_search="${webSearchMode}"`,
           '-c',
-          'features.shell_tool=false',
+          `features.shell_tool=${shellToolFlag}`,
           '-c',
           'features.memories=false',
           '-c',
@@ -173,7 +185,7 @@ export function createCodex(
           'memories.use_memories=false',
           'app-server',
         ],
-        join(dir, 'work'),
+        options?.cwd ?? join(dir, 'work'),
         processEnv(dir, exe, { CODEX_HOME: profile }),
       ),
       'jsonrpc',
@@ -350,8 +362,13 @@ export function createCodex(
     async run(input) {
       return workspace(async (dir) => {
         const profileDir = input.connection.profileId ? join(root, input.connection.profileId) : undefined;
+        const execProfile = input.executionProfile;
+        const nativeWorkspaceEnabled = Boolean(execProfile?.allowNativeFileTools && execProfile.workspacePath);
+        const cwd = nativeWorkspaceEnabled ? execProfile!.workspacePath! : join(dir, 'work');
         const client = await connect(input.connection, dir, undefined, input.signal, {
           allowWebSearch: input.allowWebSearch === true,
+          allowNativeShell: nativeWorkspaceEnabled && execProfile?.allowNativeShell === true,
+          cwd,
         });
         try {
           const identity = await account(client);
@@ -379,12 +396,15 @@ export function createCodex(
           });
           const handle = input.sessionMode === 'resume_owned' ? parseCodexHandle(identity, input.handle) : undefined;
           const resumed = !!handle;
-          const developerInstructions = buildCodexDeveloperInstructions(input.messages, dynamicToolMeta);
-          const cwd = join(dir, 'work');
+          const developerInstructions = buildCodexDeveloperInstructions(
+            input.messages,
+            dynamicToolMeta,
+            nativeWorkspaceEnabled,
+          );
           const setup = {
             model: input.modelId,
             cwd,
-            ...codexThreadPermissions(cwd),
+            ...codexThreadPermissions(cwd, execProfile),
             ...(developerInstructions ? { developerInstructions } : {}),
           };
           const opened = handle
@@ -396,7 +416,7 @@ export function createCodex(
               });
           const thread = record(opened.thread);
           const rawThreadId = str(thread.id);
-          assertCodexThreadPermissions(opened);
+          assertCodexThreadPermissions(opened, execProfile);
           if (!rawThreadId || (input.sessionMode === 'new_ephemeral' && thread.ephemeral !== true)) {
             throw new HostError('MODEL_SESSION_ISOLATION_UNVERIFIED');
           }
@@ -419,7 +439,46 @@ export function createCodex(
           const complete = completion<RuntimeOutput>(input.signal, interrupt);
           client.disconnect = complete.reject;
           client.request = async (method, params) => {
-            if (method.includes('requestApproval')) return { decision: 'decline' };
+            if (method.includes('requestApproval')) {
+              if (!nativeWorkspaceEnabled || !execProfile) return { decision: 'decline' };
+              const isShell = method.toLowerCase().includes('command');
+              const isWrite = !isShell;
+              const rawCmd = params.command;
+              const command = Array.isArray(rawCmd)
+                ? rawCmd.map((part) => String(part)).join(' ')
+                : typeof rawCmd === 'string'
+                  ? rawCmd
+                  : undefined;
+              const decision = evaluateNativeToolDecision({
+                profile: execProfile,
+                toolName: isShell ? 'codex_command' : 'codex_file_change',
+                isWrite,
+                isShell,
+                input: params,
+                command,
+                dataRoot: input.dataRoot,
+              });
+              if (decision.action === 'allow') return { decision: 'accept' };
+              if (decision.action === 'deny') return { decision: 'decline' };
+              const releaseIdle = complete.hold();
+              try {
+                const askFn = input.askApproval ?? input.ask;
+                const answer = await askFn({
+                  type: 'tool_approval',
+                  toolName: isShell ? 'run_shell' : 'edit_file',
+                  toolLabel: isShell ? 'Codex Shell Command' : 'Codex File Change',
+                  riskLevel: decision.riskLevel ?? 'medium',
+                  argumentSummary: decision.argumentSummary ?? command ?? method,
+                  ...(decision.reason ? { reason: decision.reason } : {}),
+                });
+                const allowed = answer.decision === 'allow' || answer.approved === true;
+                return { decision: allowed ? 'accept' : 'decline' };
+              } catch {
+                return { decision: 'decline' };
+              } finally {
+                releaseIdle();
+              }
+            }
             if (method === 'item/tool/call') {
               if (params.threadId !== threadId || params.turnId !== turnId || input.signal.aborted) {
                 return { success: false, contentItems: [{ type: 'inputText', text: 'MODEL_TOOL_DENIED' }] };
