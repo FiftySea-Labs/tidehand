@@ -24,6 +24,7 @@ import type { A2uiUserAction } from '../../shared/execution/a2ui';
 import { A2uiCard } from '../../shared/execution/A2uiCard';
 import { AttachmentPreviewModal } from '../../shared/execution/AttachmentPreviewModal';
 import { annotatedFileName, burnAnnotationsToPng } from '../../shared/execution/annotation-burn-in';
+import { createChatScrollController } from '../../shared/execution/chat-scroll';
 import { HtmlArtifactFrame } from '../../shared/execution/HtmlArtifactFrame';
 import { ImageGenerationBlock } from '../../shared/execution/ImageGenerationBlock';
 import { summarizeAnnotationRegions, type ImageAnnotationItem } from '../../../shared/image-annotation';
@@ -141,6 +142,10 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
   const moreMenuId = createUniqueId();
   let moreMenuRef: HTMLDivElement | undefined;
   let scroll!: HTMLDivElement;
+  let outerScroll: HTMLDivElement | undefined;
+  let innerScroll: HTMLDivElement | undefined;
+  const scrollController = createChatScrollController();
+  onCleanup(() => scrollController.dispose());
   let input: HTMLTextAreaElement | undefined;
   let findInput: HTMLInputElement | undefined;
   let mainHostEl: HTMLElement | undefined;
@@ -480,15 +485,33 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
   );
 
   createEffect(
-    () => ({ last: transcript().at(-1)?.seq, length: interim().length, selected: selected() }),
-    (_, previous) => {
-      if (!scroll) return;
-      const closeToBottom = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 144;
-      if (!previous || closeToBottom || previous.selected !== selected()) {
-        requestAnimationFrame(() => {
-          if (scroll) scroll.scrollTop = scroll.scrollHeight;
-        });
+    () => splitActive(),
+    (isSplit) => {
+      const target = isSplit ? innerScroll : outerScroll;
+      if (target) {
+        scroll = target;
+        scrollController.attach(target);
       }
+    },
+  );
+
+  createEffect(
+    () => {
+      const sid = selected();
+      const items = transcript();
+      const last = items.at(-1);
+      const interimLen = interim().length;
+      const streamingMarker = activeRun()?.id ?? '';
+      return {
+        sessionKey: sid ? `${props.bot.id}:${sid}` : undefined,
+        count: items.length + (interimLen > 0 ? 1 : 0),
+        tailKey: last
+          ? `${last.id}:${last.seq}:${interimLen}:${streamingMarker}`
+          : `interim:${interimLen}:${streamingMarker}`,
+      };
+    },
+    (snapshot) => {
+      scrollController.update(snapshot);
     },
   );
 
@@ -595,6 +618,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
         setStagedAnnotations({});
         setReplyTo(undefined);
         setStarterSending(false);
+        scrollController.pinToBottom();
         if (result.sessionId !== selected() || !props.sessionId) go(`bots/${props.bot.id}/${result.sessionId}`);
         refreshHostViews();
       },
@@ -1345,7 +1369,11 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
             </Show>
           }
           scrollRef={(element) => {
-            scroll = element;
+            outerScroll = element;
+            if (!splitActive()) {
+              scroll = element;
+              scrollController.attach(element);
+            }
           }}
           footer={<Show when={!splitActive()}>{renderPrimaryFooter()}</Show>}
         >
@@ -1367,7 +1395,11 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
                 <div
                   class="entity-scroll split-pane-scroll"
                   ref={(element) => {
-                    scroll = element;
+                    innerScroll = element;
+                    if (splitActive()) {
+                      scroll = element;
+                      scrollController.attach(element);
+                    }
                   }}
                 >
                   {renderPrimaryTranscript()}

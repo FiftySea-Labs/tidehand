@@ -72,7 +72,7 @@ export function GroupManageForm(props: {
   }
 
   return (
-    <form class="form group-manage-form" onSubmit={submit}>
+    <form class="live-form group-manage-form" onSubmit={submit}>
       <ErrorNotice error={action.error()} />
       <label class="field">
         <span>{t('desktop.nav.groupName2')}</span>
@@ -129,14 +129,14 @@ export function GroupManageForm(props: {
         </div>
       </Show>
 
-      <div class="form-actions">
+      <footer>
         <Show when={props.onCancel}>
           <Action onClick={() => props.onCancel?.()}>{t('desktop.base.cancel')}</Action>
         </Show>
         <Action primary disabled={!name().trim() || action.pending()} onClick={submit}>
           {props.existing ? t('desktop.base.save') : t('desktop.nav.createGroup')}
         </Action>
-      </div>
+      </footer>
     </form>
   );
 }

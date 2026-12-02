@@ -108,7 +108,7 @@ export function GroupCreateForm(props: {
   }
 
   return (
-    <form class="form group-create-form" onSubmit={submit}>
+    <form class="live-form group-create-form" onSubmit={submit}>
       <ErrorNotice error={action.error()} />
 
       <label class="field">
@@ -203,7 +203,7 @@ export function GroupCreateForm(props: {
         </label>
       </Show>
 
-      <div class="form-actions">
+      <footer>
         <Show when={props.onCancel}>
           <Action onClick={() => props.onCancel?.()}>{t('desktop.base.cancel')}</Action>
         </Show>
@@ -214,7 +214,7 @@ export function GroupCreateForm(props: {
         >
           {t('desktop.nav.startGroupChat')}
         </Action>
-      </div>
+      </footer>
     </form>
   );
 }

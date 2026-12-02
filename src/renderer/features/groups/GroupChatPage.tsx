@@ -1,5 +1,5 @@
 import type { DesktopTranslate } from '@tidehand/i18n/desktop';
-import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
 import type { Run } from '../../../shared/host';
 import {
   activeRunStatuses,
@@ -16,6 +16,7 @@ import { Empty } from '../../ui/components';
 import { Icon } from '../../ui/icons';
 import { ErrorNotice, Loading, timestamp } from '../../ui/live';
 import { StreamingIndicator } from '../../ui/StreamingIndicator';
+import { createChatScrollController } from '../../shared/execution/chat-scroll';
 import { ImageGenerationBlock } from '../../shared/execution/ImageGenerationBlock';
 import { InlineAttentionCard } from '../../shared/execution/InlineAttentionCard';
 import { MarkdownContent } from '../../shared/execution/MarkdownContent';
@@ -84,7 +85,8 @@ export function GroupChatPage(props: {
 
   const [replyTo, setReplyTo] = createSignal<GroupMessage>();
   const [copiedId, setCopiedId] = createSignal<string>();
-  let scrollRef: HTMLDivElement | undefined;
+  const scrollController = createChatScrollController({ thresholdPx: 120 });
+  onCleanup(() => scrollController.dispose());
 
   const botsById = createMemo(() => new Map(props.allBots.map((b) => [b.id, b])));
   const memberBots = createMemo(() =>
@@ -118,51 +120,32 @@ export function GroupChatPage(props: {
     return activeRuns().filter((r) => !settledRunIds.has(r.id));
   });
 
-  let pinnedToBottom = true;
-  let lastSessionScrolled: string | undefined;
-
-  function isCloseToBottom(el: HTMLDivElement): boolean {
-    return el.scrollHeight - el.scrollTop - el.clientHeight <= 80;
-  }
-
   function bindScrollRef(el: HTMLDivElement) {
-    scrollRef = el;
-    el.addEventListener(
-      'scroll',
-      () => {
-        pinnedToBottom = isCloseToBottom(el);
-      },
-      { passive: true },
-    );
+    scrollController.attach(el);
   }
 
   createEffect(
-    () =>
-      [
-        selectedSessionId(),
-        transcript().length,
-        liveStreamingRuns()
-          .map((r) => r.text.length)
-          .join(':'),
-      ] as const,
-    ([sid]) => {
-      const switchedSession = sid !== lastSessionScrolled;
-      if (switchedSession) {
-        lastSessionScrolled = sid;
-        pinnedToBottom = true;
-      }
-      if (!pinnedToBottom) return;
-      queueMicrotask(() => {
-        if (scrollRef && (switchedSession || pinnedToBottom)) {
-          scrollRef.scrollTop = scrollRef.scrollHeight;
-        }
-      });
+    () => {
+      const sid = selectedSessionId();
+      const items = transcript();
+      const last = items.at(-1);
+      const streaming = liveStreamingRuns();
+      const streamSig = streaming.map((r) => `${r.id}:${r.text.length}`).join('|');
+      return {
+        sessionKey: sid ? `${props.groupChat.id}:${sid}` : undefined,
+        count: items.length + streaming.length,
+        tailKey: `${last?.id ?? ''}:${items.length}:${streamSig}`,
+      };
+    },
+    (snapshot) => {
+      scrollController.update(snapshot);
     },
   );
 
   function sendMessage(wireText: string) {
     const currentReply = replyTo();
     setReplyTo(undefined);
+    scrollController.pinToBottom();
     void action.execute(
       () =>
         invoke<{ groupSessionId: string }>('groupChats.send', {

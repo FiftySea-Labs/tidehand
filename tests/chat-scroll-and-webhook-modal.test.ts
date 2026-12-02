@@ -1,0 +1,74 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import test from 'node:test';
+import { createChatScrollState } from '../src/renderer/shared/execution/chat-scroll.ts';
+
+test('desktop chat scroll settles to bottom after async empty-to-populated hydration', () => {
+  const state = createChatScrollState();
+
+  // Mount before session resolves.
+  assert.equal(state.onUpdate({ sessionKey: undefined, count: 0, tailKey: undefined }), 'none');
+
+  // Session resolves while transcript query is still loading (0 messages).
+  assert.equal(state.onUpdate({ sessionKey: 'bot-1:sess-1', count: 0, tailKey: 'interim:0:' }), 'none');
+  assert.equal(state.isPendingInitial(), true);
+
+  // Transcript finishes loading asynchronously (30 messages).
+  assert.equal(state.onUpdate({ sessionKey: 'bot-1:sess-1', count: 30, tailKey: 'm30:30:0:' }), 'initial-settle');
+  assert.equal(state.isPendingInitial(), false);
+  assert.equal(state.isPinned(), true);
+
+  // Prepending older messages changes count without changing tailKey: must NOT jump to bottom.
+  assert.equal(state.onUpdate({ sessionKey: 'bot-1:sess-1', count: 60, tailKey: 'm30:30:0:' }), 'none');
+});
+
+test('desktop chat scroll respects user scroll-up and resets cleanly on session switch', () => {
+  const state = createChatScrollState(144);
+
+  assert.equal(state.onUpdate({ sessionKey: 'bot-1:sess-1', count: 12, tailKey: 'm12:12:0:' }), 'initial-settle');
+
+  // Streaming chunk while pinned near bottom follows tail.
+  assert.equal(state.onUpdate({ sessionKey: 'bot-1:sess-1', count: 13, tailKey: 'm12:12:42:run1' }), 'follow-tail');
+
+  // User scrolls up to read earlier messages: must NOT yank back down.
+  state.onUserScrollPosition(420);
+  assert.equal(state.isPinned(), false);
+  assert.equal(state.onUpdate({ sessionKey: 'bot-1:sess-1', count: 13, tailKey: 'm12:12:96:run1' }), 'none');
+
+  // Explicit pin (e.g. sending a message) re-enables tail following.
+  state.pinToBottom();
+  assert.equal(state.isPinned(), true);
+  assert.equal(state.onUpdate({ sessionKey: 'bot-1:sess-1', count: 14, tailKey: 'm14:14:0:' }), 'follow-tail');
+
+  // Switching to another session resets initial-bottom latch even if previously unpinned.
+  state.onUserScrollPosition(600);
+  assert.equal(state.onUpdate({ sessionKey: 'bot-1:sess-2', count: 0, tailKey: 'interim:0:' }), 'none');
+  assert.equal(state.isPendingInitial(), true);
+  assert.equal(state.onUpdate({ sessionKey: 'bot-1:sess-2', count: 18, tailKey: 's2-m18:18:0:' }), 'initial-settle');
+});
+
+test('desktop chat scroll cancels pending initial settle when user interrupts manually', () => {
+  const state = createChatScrollState();
+
+  assert.equal(state.onUpdate({ sessionKey: 'bot-1:sess-1', count: 0, tailKey: 'interim:0:' }), 'none');
+  state.onUserInterrupt();
+  assert.equal(state.isPendingInitial(), false);
+  state.onUserScrollPosition(300);
+  assert.equal(state.onUpdate({ sessionKey: 'bot-1:sess-1', count: 20, tailKey: 'm20:20:0:' }), 'none');
+});
+
+test('webhook and group modals use canonical live-form and footer layout without unstyled form classes', () => {
+  const files = [
+    'src/renderer/features/operations/EntityWebhooks.tsx',
+    'src/renderer/features/groups/GroupManageModal.tsx',
+    'src/renderer/features/groups/GroupCreateModal.tsx',
+  ];
+  for (const rel of files) {
+    const source = readFileSync(join(process.cwd(), rel), 'utf8');
+    assert.doesNotMatch(source, /class="form(\s|")/, `${rel} must not use unstyled .form class`);
+    assert.doesNotMatch(source, /class="form-actions"/, `${rel} must not use unstyled .form-actions class`);
+    assert.match(source, /class="live-form/, `${rel} must use canonical .live-form container`);
+    assert.match(source, /<footer>/, `${rel} must use canonical modal <footer> actions`);
+  }
+});

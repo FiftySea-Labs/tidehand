@@ -41,6 +41,7 @@ import {
   formatRemoteErrorMessage,
   isOwnerAcl,
 } from '../../../src/features/security/aclPermissions';
+import { createInitialBottomScrollTracker } from '../../../src/features/bots/initialScrollBottom';
 import { createSessionSwitchGuard, type SessionSwitchGuard } from '../../../src/features/bots/sessionSwitchGuard';
 import { tMobile, translateMobile, type MobileLanguage } from '../../../src/i18n';
 import {
@@ -292,6 +293,7 @@ export default function GroupChatScreen() {
   const listRef = useRef<LegendListRef | null>(null);
   const inputRef = useRef<TextInput | null>(null);
   const nearBottomRef = useRef(true);
+  const initialScrollRef = useRef(createInitialBottomScrollTracker());
   const voiceSessionRef = useRef<VoiceDictationSession | null>(null);
   const sessionGuardRef = useRef<SessionSwitchGuard | null>(null);
   if (!sessionGuardRef.current) {
@@ -442,11 +444,51 @@ export default function GroupChatScreen() {
     }
   }
 
+  const groupScrollKey = decodedId && activeSessionId ? `${decodedId}:${activeSessionId}` : undefined;
+
+  // Land at the latest message when opening a group chat or switching sessions.
+  useEffect(() => {
+    const tracker = initialScrollRef.current;
+    if (!tracker.onMessagesChange(groupScrollKey, messages.length)) return;
+    nearBottomRef.current = true;
+    const rafId = requestAnimationFrame(() => {
+      if (!tracker.isSettling()) return;
+      listRef.current?.scrollToEnd({ animated: false });
+    });
+    const t1 = setTimeout(() => {
+      if (!tracker.isSettling()) return;
+      listRef.current?.scrollToEnd({ animated: false });
+    }, 60);
+    const t2 = setTimeout(() => {
+      if (!tracker.isSettling()) return;
+      listRef.current?.scrollToEnd({ animated: false });
+    }, 180);
+    return () => {
+      cancelAnimationFrame(rafId);
+      clearTimeout(t1);
+      clearTimeout(t2);
+    };
+  }, [groupScrollKey, messages.length]);
+
   const handleListScroll = useCallback((e: NativeSyntheticEvent<NativeScrollEvent>) => {
+    if (initialScrollRef.current.isSettling()) {
+      nearBottomRef.current = true;
+      return;
+    }
     const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
     const distanceFromBottom = contentSize.height - (contentOffset.y + layoutMeasurement.height);
     nearBottomRef.current = distanceFromBottom < 120;
   }, []);
+
+  const handleListScrollBeginDrag = useCallback(() => {
+    initialScrollRef.current.onUserDrag();
+  }, []);
+
+  const handleListContentSizeChange = useCallback(() => {
+    if (!initialScrollRef.current.onContentSizeChange(messages.length)) return;
+    nearBottomRef.current = true;
+    listRef.current?.scrollToEnd({ animated: false });
+  }, [messages.length]);
 
   const anyModalOpen = showInspector || Boolean(actionMsg);
   const chatKeyboardHeight = useKeyboardHeight(!anyModalOpen);
@@ -540,11 +582,14 @@ export default function GroupChatScreen() {
             renderItem={renderMessage}
             recycleItems={false}
             estimatedItemSize={96}
+            initialScrollIndex={messages.length > 0 ? messages.length - 1 : undefined}
             drawDistance={drawDistance}
             maintainScrollAtEnd
             maintainScrollAtEndThreshold={0.2}
             maintainVisibleContentPosition
             onScroll={handleListScroll}
+            onScrollBeginDrag={handleListScrollBeginDrag}
+            onContentSizeChange={handleListContentSizeChange}
             scrollEventThrottle={32}
             keyboardDismissMode="interactive"
             keyboardShouldPersistTaps="handled"
