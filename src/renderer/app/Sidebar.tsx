@@ -136,9 +136,9 @@ export function Sidebar(props: {
     });
   }
 
-  // Context menu state for BOT / Group Chat rows (Move to group / Pin).
+  // Context menu state for BOT / Group Chat / Flow rows (Pin / Move to group).
   const [contextMenu, setContextMenu] = createSignal<{
-    item: { kind: 'bot' | 'group'; id: string; groupId?: string };
+    item: { kind: 'bot' | 'group' | 'flow'; id: string; groupId?: string };
     x: number;
     y: number;
   }>();
@@ -310,7 +310,7 @@ export function Sidebar(props: {
     return t('desktop.nav.offline');
   }
 
-  function openRowMenu(event: MouseEvent, item: UnifiedRosterItem) {
+  function openRowMenu(event: MouseEvent, item: { kind: 'bot' | 'group' | 'flow'; id: string; groupId?: string }) {
     event.preventDefault();
     event.stopPropagation();
     const x = Math.min(event.clientX, window.innerWidth - 210);
@@ -381,10 +381,11 @@ export function Sidebar(props: {
     }
   }
 
-  function renderRosterRow(item: UnifiedRosterItem, pinnedSection: boolean) {
+  function renderRosterRow(item: UnifiedRosterItem) {
     const key = `${item.kind}:${item.id}`;
     const isSelected = () =>
       item.kind === 'bot' ? props.selectedBot === item.id : props.selectedGroupChat === item.id;
+    const isMenuOpen = () => contextMenu()?.item.kind === item.kind && contextMenu()?.item.id === item.id;
     const linkHref = () => (item.kind === 'bot' ? href(`bots/${item.id}`) : href(`groups/${item.id}`));
 
     return (
@@ -394,6 +395,7 @@ export function Sidebar(props: {
           {
             'is-dragging': draggingItem()?.kind === item.kind && draggingItem()?.id === item.id,
             'is-drop-before': dropBeforeKey() === key,
+            'is-menu-open': isMenuOpen(),
           },
         ]}
         draggable={canManageGroups() || props.onReorderItems ? 'true' : 'false'}
@@ -452,33 +454,20 @@ export function Sidebar(props: {
           </span>
         </a>
 
-        <div class="sidebar-row-actions">
-          <Show when={canManageGroups()}>
+        <Show when={canManageGroups() || Boolean(props.onTogglePin)}>
+          <div class="sidebar-row-actions">
             <button
               type="button"
               class="sidebar-row-menu-btn"
               aria-label={t('common.action.moreActions')}
               title={t('desktop.nav.organize')}
+              aria-expanded={isMenuOpen() ? 'true' : 'false'}
               onClick={(e) => openRowMenu(e, item)}
             >
               <Icon name="more" />
             </button>
-          </Show>
-          <Show when={props.onTogglePin}>
-            <button
-              type="button"
-              class={['sidebar-pin-btn', pinnedSection ? 'is-pinned' : 'row-secondary']}
-              aria-label={pinnedSection ? t('common.action.unpin') : t('desktop.nav.pinToTop')}
-              title={pinnedSection ? t('common.action.unpin') : t('desktop.nav.pinToTop')}
-              onClick={(e) => {
-                e.stopPropagation();
-                props.onTogglePin?.(item.kind, item.id);
-              }}
-            >
-              <Icon name="star" />
-            </button>
-          </Show>
-        </div>
+          </div>
+        </Show>
       </div>
     );
   }
@@ -600,8 +589,61 @@ export function Sidebar(props: {
               <Show when={pinnedFlows().length > 0}>
                 <div class="sidebar-group-label">{t('desktop.nav.pinned')}</div>
                 <For each={pinnedFlows()}>
-                  {(flow) => (
-                    <div class="sidebar-row-wrap">
+                  {(flow) => {
+                    const isMenuOpen = () => contextMenu()?.item.kind === 'flow' && contextMenu()?.item.id === flow.id;
+                    return (
+                      <div
+                        class={['sidebar-row-wrap', { 'is-menu-open': isMenuOpen() }]}
+                        onContextMenu={(e) => {
+                          if (props.onTogglePin) openRowMenu(e, { kind: 'flow', id: flow.id });
+                        }}
+                      >
+                        <a
+                          class="sidebar-row"
+                          href={href(`flows/${flow.id}`)}
+                          aria-current={props.selectedFlow === flow.id ? 'page' : undefined}
+                          onClick={props.onNavigate}
+                        >
+                          <span class="item-mark">
+                            <Icon name="checklist" />
+                          </span>
+                          <span class="entry-copy">
+                            <strong>{flow.name}</strong>
+                            <span>{flow.title}</span>
+                          </span>
+                        </a>
+                        <Show when={props.onTogglePin}>
+                          <div class="sidebar-row-actions">
+                            <button
+                              type="button"
+                              class="sidebar-row-menu-btn"
+                              aria-label={t('common.action.moreActions')}
+                              title={t('desktop.nav.organize')}
+                              aria-expanded={isMenuOpen() ? 'true' : 'false'}
+                              onClick={(e) => openRowMenu(e, { kind: 'flow', id: flow.id })}
+                            >
+                              <Icon name="more" />
+                            </button>
+                          </div>
+                        </Show>
+                      </div>
+                    );
+                  }}
+                </For>
+                <Show when={regularFlows().length > 0}>
+                  <div class="sidebar-group-label">{t('desktop.nav.allFlows')}</div>
+                </Show>
+              </Show>
+              <For each={regularFlows()}>
+                {(flow) => {
+                  const isMenuOpen = () => contextMenu()?.item.kind === 'flow' && contextMenu()?.item.id === flow.id;
+                  return (
+                    <div
+                      class={['sidebar-row-wrap', { 'is-menu-open': isMenuOpen() }]}
+                      onContextMenu={(e) => {
+                        if (props.onTogglePin) openRowMenu(e, { kind: 'flow', id: flow.id });
+                      }}
+                    >
                       <a
                         class="sidebar-row"
                         href={href(`flows/${flow.id}`)}
@@ -617,59 +659,22 @@ export function Sidebar(props: {
                         </span>
                       </a>
                       <Show when={props.onTogglePin}>
-                        <button
-                          type="button"
-                          class="sidebar-pin-btn is-pinned"
-                          aria-label={t('common.action.unpin')}
-                          title={t('common.action.unpin')}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            props.onTogglePin?.('flow', flow.id);
-                          }}
-                        >
-                          <Icon name="star" />
-                        </button>
+                        <div class="sidebar-row-actions">
+                          <button
+                            type="button"
+                            class="sidebar-row-menu-btn"
+                            aria-label={t('common.action.moreActions')}
+                            title={t('desktop.nav.organize')}
+                            aria-expanded={isMenuOpen() ? 'true' : 'false'}
+                            onClick={(e) => openRowMenu(e, { kind: 'flow', id: flow.id })}
+                          >
+                            <Icon name="more" />
+                          </button>
+                        </div>
                       </Show>
                     </div>
-                  )}
-                </For>
-                <Show when={regularFlows().length > 0}>
-                  <div class="sidebar-group-label">{t('desktop.nav.allFlows')}</div>
-                </Show>
-              </Show>
-              <For each={regularFlows()}>
-                {(flow) => (
-                  <div class="sidebar-row-wrap">
-                    <a
-                      class="sidebar-row"
-                      href={href(`flows/${flow.id}`)}
-                      aria-current={props.selectedFlow === flow.id ? 'page' : undefined}
-                      onClick={props.onNavigate}
-                    >
-                      <span class="item-mark">
-                        <Icon name="checklist" />
-                      </span>
-                      <span class="entry-copy">
-                        <strong>{flow.name}</strong>
-                        <span>{flow.title}</span>
-                      </span>
-                    </a>
-                    <Show when={props.onTogglePin}>
-                      <button
-                        type="button"
-                        class="sidebar-pin-btn row-secondary"
-                        aria-label={t('desktop.nav.pinToTop')}
-                        title={t('desktop.nav.pinToTop')}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          props.onTogglePin?.('flow', flow.id);
-                        }}
-                      >
-                        <Icon name="star" />
-                      </button>
-                    </Show>
-                  </div>
-                )}
+                  );
+                }}
               </For>
             </Show>
           }
@@ -683,7 +688,7 @@ export function Sidebar(props: {
               <div class="sidebar-group-label sidebar-group-label-waiting">
                 {t('desktop.nav.waitingForYou2', { count: waitingRoster().length })}
               </div>
-              <For each={waitingRoster()}>{(item) => renderRosterRow(item, isPinned(item.kind, item.id))}</For>
+              <For each={waitingRoster()}>{(item) => renderRosterRow(item)}</For>
               <Show when={pinnedRoster().length === 0 && !hasGroups() && regularRoster().length > 0}>
                 <div class="sidebar-group-label">{t('desktop.nav.allBots')}</div>
               </Show>
@@ -692,17 +697,14 @@ export function Sidebar(props: {
             {/* Pinned Section */}
             <Show when={pinnedRoster().length > 0}>
               <div class="sidebar-group-label">{t('desktop.nav.pinned')}</div>
-              <For each={pinnedRoster()}>{(item) => renderRosterRow(item, true)}</For>
+              <For each={pinnedRoster()}>{(item) => renderRosterRow(item)}</For>
               <Show when={!hasGroups() && regularRoster().length > 0}>
                 <div class="sidebar-group-label">{t('desktop.nav.allBots')}</div>
               </Show>
             </Show>
 
             {/* Zero-group state: exact calm flat list (AC-GRP-1) */}
-            <Show
-              when={hasGroups()}
-              fallback={<For each={regularRoster()}>{(item) => renderRosterRow(item, false)}</For>}
-            >
+            <Show when={hasGroups()} fallback={<For each={regularRoster()}>{(item) => renderRosterRow(item)}</For>}>
               <For each={groupedSections()}>
                 {(section) => {
                   const isCollapsed = () => collapsedIds().has(section.group.id);
@@ -774,7 +776,7 @@ export function Sidebar(props: {
                         </Show>
                       </div>
                       <Show when={!isCollapsed()}>
-                        <For each={section.items}>{(item) => renderRosterRow(item, false)}</For>
+                        <For each={section.items}>{(item) => renderRosterRow(item)}</For>
                       </Show>
                     </div>
                   );
@@ -811,7 +813,7 @@ export function Sidebar(props: {
                     </button>
                   </div>
                   <Show when={!collapsedIds().has('__ungrouped__')}>
-                    <For each={ungroupedItems()}>{(item) => renderRosterRow(item, false)}</For>
+                    <For each={ungroupedItems()}>{(item) => renderRosterRow(item)}</For>
                   </Show>
                 </div>
               </Show>
@@ -836,78 +838,87 @@ export function Sidebar(props: {
 
       {/* Row organize popover (Pin + Move to group) */}
       <Show when={contextMenu()}>
-        {(ctx) => (
-          <div
-            class="sidebar-context-popover"
-            style={{ left: `${ctx().x}px`, top: `${ctx().y}px` }}
-            onClick={(e) => e.stopPropagation()}
-          >
-            <Show when={props.onTogglePin}>
-              <button
-                type="button"
-                class="nav-link"
-                onClick={() => {
-                  props.onTogglePin?.(ctx().item.kind, ctx().item.id);
-                  setContextMenu(undefined);
-                }}
-              >
-                <Icon name="star" />
-                <span>
-                  {isPinned(ctx().item.kind, ctx().item.id) ? t('common.action.unpin') : t('desktop.nav.pinToTop')}
-                </span>
-              </button>
-            </Show>
-            <Show when={canManageGroups()}>
-              <div class="sidebar-context-divider" role="separator" />
-              <div class="sidebar-context-section">{t('desktop.nav.moveToGroup')}</div>
-              <For each={botGroups()}>
-                {(grp) => (
+        {(ctx) => {
+          const itemPinned = () => isPinned(ctx().item.kind, ctx().item.id);
+          const isGroupable = () => ctx().item.kind !== 'flow';
+          return (
+            <div
+              class="sidebar-context-popover"
+              style={{ left: `${ctx().x}px`, top: `${ctx().y}px` }}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <Show when={props.onTogglePin}>
+                <button
+                  type="button"
+                  class={['nav-link sidebar-context-pin-btn', { 'is-pinned': itemPinned() }]}
+                  aria-pressed={itemPinned() ? 'true' : 'false'}
+                  onClick={() => {
+                    props.onTogglePin?.(ctx().item.kind, ctx().item.id);
+                    setContextMenu(undefined);
+                  }}
+                >
+                  <Icon name="pin" filled={itemPinned()} />
+                  <span>{itemPinned() ? t('common.action.unpin') : t('desktop.nav.pinToTop')}</span>
+                </button>
+              </Show>
+              <Show when={isGroupable() && canManageGroups()}>
+                <div class="sidebar-context-divider" role="separator" />
+                <div class="sidebar-context-section">{t('desktop.nav.moveToGroup')}</div>
+                <For each={botGroups()}>
+                  {(grp) => (
+                    <button
+                      type="button"
+                      class="nav-link"
+                      aria-current={ctx().item.groupId === grp.id ? 'true' : undefined}
+                      onClick={() => {
+                        const target = ctx().item;
+                        if (target.kind !== 'flow') {
+                          props.onAssignGroup?.({ kind: target.kind, id: target.id }, grp.id);
+                        }
+                        setContextMenu(undefined);
+                      }}
+                    >
+                      <Icon name="folder" />
+                      <span>{grp.name}</span>
+                      <Show when={ctx().item.groupId === grp.id}>
+                        <Icon name="check" />
+                      </Show>
+                    </button>
+                  )}
+                </For>
+                <Show when={ctx().item.groupId}>
                   <button
                     type="button"
                     class="nav-link"
-                    aria-current={ctx().item.groupId === grp.id ? 'true' : undefined}
                     onClick={() => {
-                      props.onAssignGroup?.({ kind: ctx().item.kind, id: ctx().item.id }, grp.id);
+                      const target = ctx().item;
+                      if (target.kind !== 'flow') {
+                        props.onAssignGroup?.({ kind: target.kind, id: target.id }, null);
+                      }
                       setContextMenu(undefined);
                     }}
                   >
-                    <Icon name="folder" />
-                    <span>{grp.name}</span>
-                    <Show when={ctx().item.groupId === grp.id}>
-                      <Icon name="check" />
-                    </Show>
+                    <Icon name="close" />
+                    <span>{t('desktop.nav.moveToUngrouped')}</span>
                   </button>
-                )}
-              </For>
-              <Show when={ctx().item.groupId}>
-                <button
-                  type="button"
-                  class="nav-link"
-                  onClick={() => {
-                    props.onAssignGroup?.({ kind: ctx().item.kind, id: ctx().item.id }, null);
-                    setContextMenu(undefined);
-                  }}
-                >
-                  <Icon name="close" />
-                  <span>{t('desktop.nav.moveToUngrouped')}</span>
-                </button>
+                </Show>
+                <Show when={props.onCreateGroup}>
+                  <button
+                    type="button"
+                    class="nav-link"
+                    onClick={() => {
+                      setContextMenu(undefined);
+                      props.onCreateGroup?.();
+                    }}
+                  >
+                    <Icon name="plus" />
+                    <span>{t('desktop.nav.newGroup')}</span>
+                  </button>
+                </Show>
               </Show>
-              <Show when={props.onCreateGroup}>
-                <button
-                  type="button"
-                  class="nav-link"
-                  onClick={() => {
-                    setContextMenu(undefined);
-                    props.onCreateGroup?.();
-                  }}
-                >
-                  <Icon name="plus" />
-                  <span>{t('desktop.nav.newGroup')}</span>
-                </button>
-              </Show>
-            </Show>
-          </div>
-        )}
+            </div>
+          );
+        }}
       </Show>
 
       {/* Host switcher capsule — shown ONLY when >= 1 remote host is paired (AC-M19-6) */}

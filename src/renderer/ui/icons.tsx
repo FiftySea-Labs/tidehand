@@ -51,6 +51,7 @@ import Sparkles from 'reicon/icons/Sparkles';
 import Star from 'reicon/icons/Star';
 import Sun from 'reicon/icons/Sun';
 import TerminalSquare from 'reicon/icons/TerminalSquare';
+import Thumbtack from 'reicon/icons/Thumbtack';
 import Trash from 'reicon/icons/Trash';
 import Upload from 'reicon/icons/Upload';
 import User from 'reicon/icons/User';
@@ -95,6 +96,7 @@ export const icons = {
   more: MoreH,
   palette: Palette,
   attachment: Paperclip,
+  pin: Thumbtack,
   play: Play,
   plug: Plug,
   plus: Plus,
@@ -117,19 +119,25 @@ export const icons = {
 
 export type IconName = keyof typeof icons;
 
-const iconSvgCache = new Map<IconName, string>();
+const iconSvgCache = new Map<string, string>();
 
-function getIconSvg(name: IconName): string {
-  let cached = iconSvgCache.get(name);
+function getIconSvg(name: IconName, filled = false): string {
+  const key = filled ? `${name}:F` : `${name}:O`;
+  let cached = iconSvgCache.get(key);
   if (cached === undefined) {
-    cached = icons[name].toSvg({ size: 18, strokeWidth: 1.5, attrs: { focusable: 'false' } });
-    iconSvgCache.set(name, cached);
+    cached = icons[name].toSvg({
+      size: 18,
+      weight: filled ? 'Filled' : 'Outline',
+      strokeWidth: 1.5,
+      attrs: { focusable: 'false' },
+    });
+    iconSvgCache.set(key, cached);
   }
   return cached;
 }
 
-export function Icon(props: { name: IconName }) {
-  return <span class="icon" aria-hidden="true" innerHTML={getIconSvg(props.name)} />;
+export function Icon(props: { name: IconName; filled?: boolean }) {
+  return <span class="icon" aria-hidden="true" innerHTML={getIconSvg(props.name, props.filled)} />;
 }
 
 export function TideMark() {

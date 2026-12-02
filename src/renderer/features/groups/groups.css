@@ -182,7 +182,8 @@
     color 140ms ease;
 }
 .sidebar-row-wrap:hover .sidebar-row-menu-btn,
-.sidebar-row-wrap:focus-within .sidebar-row-menu-btn {
+.sidebar-row-wrap:focus-within .sidebar-row-menu-btn,
+.sidebar-row-wrap.is-menu-open .sidebar-row-menu-btn {
   opacity: 1;
 }
 .sidebar-row-menu-btn:hover {
@@ -235,6 +236,13 @@
 .sidebar-context-popover .nav-link {
   width: 100%;
   box-sizing: border-box;
+}
+.sidebar-context-pin-btn .icon {
+  color: var(--muted);
+  transition: color 120ms ease;
+}
+.sidebar-context-pin-btn.is-pinned .icon {
+  color: var(--accent);
 }
 .sidebar-context-divider {
   height: 1px;

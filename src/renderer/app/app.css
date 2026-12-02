@@ -829,47 +829,10 @@
 .sidebar-row-wrap > .sidebar-row {
   flex: 1 1 auto;
   min-width: 0;
-  padding-right: 38px;
-}
-.sidebar-row-wrap:has(.sidebar-row-actions) > .sidebar-row {
-  padding-right: 40px;
   transition: padding-right 140ms ease;
 }
-.sidebar-row-wrap:has(.sidebar-row-actions):is(:hover, :focus-within) > .sidebar-row {
-  padding-right: 66px;
-}
-.sidebar-row-wrap > .sidebar-pin-btn {
-  position: absolute;
-  right: 6px;
-  top: 50%;
-  transform: translateY(-50%);
-}
-.sidebar-pin-btn {
-  width: 24px;
-  height: 24px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: 6px;
-  color: var(--muted);
-  flex: none;
-}
-.sidebar-row-actions > .sidebar-pin-btn {
-  position: static;
-  transform: none;
-  width: 26px;
-  height: 26px;
-  border-radius: 8px;
-}
-.sidebar-pin-btn:hover {
-  background: var(--hover);
-  color: var(--text);
-}
-.sidebar-pin-btn.is-pinned {
-  color: var(--accent);
-}
-.sidebar-row-wrap:is(:hover, :focus-within) .sidebar-pin-btn {
-  opacity: 1;
+.sidebar-row-wrap:has(.sidebar-row-actions):is(:hover, :focus-within, .is-menu-open) > .sidebar-row {
+  padding-right: 38px;
 }
 
 /* Batch 4: Schedules calendar view & local model server discovery */

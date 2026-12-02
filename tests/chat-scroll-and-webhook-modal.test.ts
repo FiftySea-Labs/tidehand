@@ -72,3 +72,14 @@ test('webhook and group modals use canonical live-form and footer layout without
     assert.match(source, /<footer>/, `${rel} must use canonical modal <footer> actions`);
   }
 });
+
+test('sidebar removes inline star pin buttons and uses dual-state Thumbtack pin icon inside row menu', () => {
+  const sidebarSrc = readFileSync(join(process.cwd(), 'src/renderer/app/Sidebar.tsx'), 'utf8');
+  const iconsSrc = readFileSync(join(process.cwd(), 'src/renderer/ui/icons.tsx'), 'utf8');
+
+  assert.doesNotMatch(sidebarSrc, /sidebar-pin-btn/, 'Sidebar rows must not render inline pin star buttons');
+  assert.doesNotMatch(sidebarSrc, /<Icon name="star"/, 'Sidebar must not use legacy blobby star icon for pin');
+  assert.match(sidebarSrc, /<Icon name="pin" filled=\{itemPinned\(\)\} \/>/);
+  assert.match(iconsSrc, /import Thumbtack from 'reicon\/icons\/Thumbtack';/);
+  assert.match(iconsSrc, /weight: filled \? 'Filled' : 'Outline'/);
+});
