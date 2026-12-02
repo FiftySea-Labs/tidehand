@@ -10,7 +10,7 @@ import type { ModelChoice } from './model-types';
  * default reasoning effort, context/output limits, pricing, and verification tests.
  */
 export function ModelDetailModal(props: { model: ModelChoice; connectionEnabled: boolean; onClose: () => void }) {
-  const { t, tr } = usePreferences();
+  const { t } = usePreferences();
   const [name, setName] = createSignal(props.model.name);
   const [shownInPicker, setShownInPicker] = createSignal(!props.model.hidden);
   const [enabledToRun, setEnabledToRun] = createSignal(!props.model.disabled);
@@ -53,7 +53,8 @@ export function ModelDetailModal(props: { model: ModelChoice; connectionEnabled:
 
   const identity = () => ({ connectionId: props.model.connectionId, modelId: props.model.id });
 
-  const checkLabel = (passed?: boolean) => (passed ? tr('Verified', '已验证') : tr('Not yet verified', '尚未验证'));
+  const checkLabel = (passed?: boolean) =>
+    passed ? t('desktop.settingsModels.verified') : t('desktop.settingsModels.notYetVerified');
 
   function runTest(verifyTools: boolean) {
     setTestStatus('');
@@ -61,13 +62,13 @@ export function ModelDetailModal(props: { model: ModelChoice; connectionEnabled:
       () => invoke('models.test', { ...identity(), ...(verifyTools ? { verifyTools: true } : {}) }),
       () =>
         setTestStatus(
-          verifyTools ? tr('Tool test passed', '工具测试已通过') : tr('Inference test passed', '推理测试已通过'),
+          verifyTools ? t('desktop.settingsModels.toolTestPassed') : t('desktop.settingsModels.inferenceTestPassed'),
         ),
     );
   }
 
   return (
-    <Modal title={tr('Model details', '模型设置')} onClose={props.onClose} class="model-detail-modal">
+    <Modal title={t('desktop.settingsModels.modelDetails')} onClose={props.onClose} class="model-detail-modal">
       <LiveForm
         disabled={!name().trim() || !validInt(contextWindow()) || !validInt(maxOutput()) || !pricePairValid()}
         onSubmit={async () => {
@@ -121,22 +122,22 @@ export function ModelDetailModal(props: { model: ModelChoice; connectionEnabled:
         onSuccess={props.onClose}
       >
         <div class="model-detail-id">
-          <span class="muted">{t('modelId')}</span>
+          <span class="muted">{t('desktop.base.modelId')}</span>
           <code>{props.model.id}</code>
         </div>
 
         <div class="model-detail-grid">
           <section class="model-detail-col">
-            <Field label={t('name')} required value={name()} onInput={setName} />
+            <Field label={t('desktop.base.name')} required value={name()} onInput={setName} />
             <div class="field-grid">
               <Field
-                label={tr('Context window', '上下文上限')}
+                label={t('desktop.settingsModels.contextWindow')}
                 value={contextWindow()}
                 placeholder="128000"
                 onInput={setContextWindow}
               />
               <Field
-                label={tr('Maximum output', '最大输出')}
+                label={t('desktop.settingsModels.maximumOutput')}
                 value={maxOutput()}
                 placeholder="16384"
                 onInput={setMaxOutput}
@@ -144,12 +145,12 @@ export function ModelDetailModal(props: { model: ModelChoice; connectionEnabled:
             </div>
             <Show when={props.model.efforts?.length}>
               <div class="field">
-                <span>{tr('Default reasoning effort', '默认推理强度')}</span>
+                <span>{t('desktop.settingsModels.defaultReasoningEffort')}</span>
                 <ChoiceGroup
-                  label={tr('Default reasoning effort', '默认推理强度')}
+                  label={t('desktop.settingsModels.defaultReasoningEffort')}
                   value={effort()}
                   items={[
-                    { value: '', label: tr('Default', '默认') },
+                    { value: '', label: t('common.state.default') },
                     ...(props.model.efforts ?? []).map((value) => ({ value, label: value })),
                   ]}
                   onChange={setEffort}
@@ -158,48 +159,53 @@ export function ModelDetailModal(props: { model: ModelChoice; connectionEnabled:
             </Show>
             <div class="model-detail-switches">
               <SwitchField
-                label={tr('Show in model picker', '在选择器显示')}
+                label={t('desktop.settingsModels.showInModelPicker')}
                 checked={shownInPicker()}
                 onChange={setShownInPicker}
               />
               <SwitchField
-                label={tr('Allow this model to run', '允许调用此模型')}
+                label={t('desktop.settingsModels.allowThisModelToRun')}
                 checked={enabledToRun()}
                 onChange={setEnabledToRun}
               />
-              <SwitchField label={tr('Accepts images', '支持图片输入')} checked={images()} onChange={setImages} />
+              <SwitchField label={t('desktop.settingsModels.acceptsImages')} checked={images()} onChange={setImages} />
             </div>
           </section>
 
           <section class="model-detail-col">
             <div class="model-detail-group">
-              <h3>{tr('Model prices', '参考单价')}</h3>
-              <p class="muted model-detail-hint">
-                {tr(
-                  'Per million tokens (used for lowest-cost routing & usage estimates)',
-                  '每百万 Token 单价（用于最省钱路由与用量费用估算）',
-                )}
-              </p>
+              <h3>{t('desktop.settingsModels.modelPrices')}</h3>
+              <p class="muted model-detail-hint">{t('desktop.settingsModels.perMillionTokensUsedFor')}</p>
               <div class="field-grid">
-                <Field label={tr('Input', '输入')} value={inputPrice()} placeholder="0.00" onInput={setInputPrice} />
-                <Field label={tr('Output', '输出')} value={outputPrice()} placeholder="0.00" onInput={setOutputPrice} />
                 <Field
-                  label={tr('Cache read', '缓存读取')}
+                  label={t('desktop.settingsModels.input')}
+                  value={inputPrice()}
+                  placeholder="0.00"
+                  onInput={setInputPrice}
+                />
+                <Field
+                  label={t('desktop.settingsModels.output')}
+                  value={outputPrice()}
+                  placeholder="0.00"
+                  onInput={setOutputPrice}
+                />
+                <Field
+                  label={t('desktop.settingsModels.cacheRead')}
                   value={cacheReadPrice()}
-                  placeholder={tr('Auto', '自动')}
+                  placeholder={t('domain.appearance.auto')}
                   onInput={setCacheReadPrice}
                 />
                 <Field
-                  label={tr('Cache write', '缓存写入')}
+                  label={t('desktop.settingsModels.cacheWrite')}
                   value={cacheWritePrice()}
-                  placeholder={tr('Auto', '自动')}
+                  placeholder={t('domain.appearance.auto')}
                   onInput={setCacheWritePrice}
                 />
               </div>
               <div class="field">
-                <span>{tr('Currency', '币种')}</span>
+                <span>{t('desktop.settingsModels.currency')}</span>
                 <ChoiceGroup
-                  label={tr('Currency', '币种')}
+                  label={t('desktop.settingsModels.currency')}
                   value={currency()}
                   items={[
                     { value: 'USD', label: 'USD ($)' },
@@ -211,28 +217,28 @@ export function ModelDetailModal(props: { model: ModelChoice; connectionEnabled:
             </div>
 
             <div class="model-detail-group">
-              <h3>{tr('Verification', '能力校验')}</h3>
+              <h3>{t('desktop.settingsModels.verification')}</h3>
               <div class="model-verify-rows">
                 <div class="model-verify-row">
                   <div>
-                    <strong>{tr('Inference', '推理')}</strong>
+                    <strong>{t('desktop.settingsModels.inference')}</strong>
                     <span class={props.model.verified ? 'status-chip passed' : 'status-chip'}>
                       {checkLabel(props.model.verified)}
                     </span>
                   </div>
                   <Action disabled={testAction.pending() || !props.connectionEnabled} onClick={() => runTest(false)}>
-                    {tr('Test inference', '测试推理')}
+                    {t('desktop.settingsModels.testInference')}
                   </Action>
                 </div>
                 <div class="model-verify-row">
                   <div>
-                    <strong>{tr('Tools', '工具')}</strong>
+                    <strong>{t('desktop.settingsModels.tools')}</strong>
                     <span class={props.model.tools ? 'status-chip passed' : 'status-chip'}>
                       {checkLabel(props.model.tools)}
                     </span>
                   </div>
                   <Action disabled={testAction.pending() || !props.connectionEnabled} onClick={() => runTest(true)}>
-                    {tr('Test tools', '测试工具')}
+                    {t('desktop.settingsModels.testTools')}
                   </Action>
                 </div>
               </div>
@@ -247,7 +253,7 @@ export function ModelDetailModal(props: { model: ModelChoice; connectionEnabled:
             <div class="model-detail-reset">
               <CommandButton
                 action="models.editModel"
-                label={tr('Restore catalogue values', '恢复目录参数')}
+                label={t('desktop.settingsModels.restoreCatalogueValues')}
                 input={() => ({ ...identity(), reset: true })}
                 onSuccess={props.onClose}
               />

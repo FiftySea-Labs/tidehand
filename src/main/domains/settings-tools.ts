@@ -44,6 +44,7 @@ import {
   DEFAULT_DESKTOP_NOTIFICATIONS,
   findSettingsPlace,
   isSettingsPlaceId,
+  resolveSettingsPlaceText,
   searchSettingsPlaces,
   SETTINGS_PLACE_IDS,
   type DesktopBehavior,
@@ -648,15 +649,17 @@ function buildSectionDiscovery(
   }
   return {
     section: 'places',
-    places: searchSettingsPlaces(undefined, 20).map((place) => ({
-      id: place.id,
-      path: place.path,
-      title: place.title,
-      titleZh: place.titleZh,
-      policy: place.policy,
-      summary: place.summary,
-      ...(place.aiSections ? { aiSections: place.aiSections } : {}),
-    })),
+    places: searchSettingsPlaces(undefined, 20).map((place) => {
+      const en = resolveSettingsPlaceText(place, 'en');
+      return {
+        id: place.id,
+        path: place.path,
+        title: en.title,
+        policy: place.policy,
+        summary: en.summary,
+        ...(place.aiSections ? { aiSections: place.aiSections } : {}),
+      };
+    }),
   };
 }
 
@@ -758,15 +761,17 @@ export async function executeSettingsTool(deps: ExecuteSettingsToolDeps): Promis
           note: 'Unbind/disable (Tier 1) or bind/enable (Tier 2) on existing local Skills',
         },
       ],
-      matchedPlaces: matchedPlaces.map((place) => ({
-        id: place.id,
-        path: place.path,
-        title: place.title,
-        titleZh: place.titleZh,
-        policy: place.policy,
-        summary: place.summary,
-        ...(place.aiSections ? { aiSections: place.aiSections } : {}),
-      })),
+      matchedPlaces: matchedPlaces.map((place) => {
+        const en = resolveSettingsPlaceText(place, 'en');
+        return {
+          id: place.id,
+          path: place.path,
+          title: en.title,
+          policy: place.policy,
+          summary: en.summary,
+          ...(place.aiSections ? { aiSections: place.aiSections } : {}),
+        };
+      }),
       hint: 'Pass section="<name>" to app_settings_discover to inspect exact current values and allowed fields, or call open_settings_link(page="<id>") for owner-UI-only settings.',
     };
   }
@@ -777,8 +782,9 @@ export async function executeSettingsTool(deps: ExecuteSettingsToolDeps): Promis
       throw new HostError('INVALID_FIELD', { field: 'page', value: parsed.page });
     }
     const place = findSettingsPlace(parsed.page);
+    const placeEn = resolveSettingsPlaceText(place, 'en');
     intent();
-    const summary = parsed.reason ? `${place.title} — ${parsed.reason}` : `Open Settings · ${place.title}`;
+    const summary = parsed.reason ? `${placeEn.title} — ${parsed.reason}` : `Open Settings · ${placeEn.title}`;
     const action =
       run.request.executor.kind === 'bot'
         ? recordControlAction?.({
@@ -787,7 +793,7 @@ export async function executeSettingsTool(deps: ExecuteSettingsToolDeps): Promis
             sessionId,
             kind: 'settings_link',
             targetId: place.id,
-            targetName: place.title,
+            targetName: placeEn.title,
             summary,
             settingsPath: place.path,
             afterVersion: 1,
@@ -797,8 +803,7 @@ export async function executeSettingsTool(deps: ExecuteSettingsToolDeps): Promis
       ok: true,
       page: place.id,
       settingsPath: place.path,
-      title: place.title,
-      titleZh: place.titleZh,
+      title: placeEn.title,
       policy: place.policy,
       ...(action ? { controlActionId: action.id } : {}),
     };
@@ -910,7 +915,7 @@ export async function executeSettingsTool(deps: ExecuteSettingsToolDeps): Promis
       section: normalizedSection,
       page: place.id,
       settingsPath: place.path,
-      reason: `Section "${normalizedSection}" can only be changed directly by the user in Settings (${place.title}). Call open_settings_link({ page: "${place.id}" }) instead.`,
+      reason: `Section "${normalizedSection}" can only be changed directly by the user in Settings (${resolveSettingsPlaceText(place, 'en').title}). Call open_settings_link({ page: "${place.id}" }) instead.`,
     });
   }
 

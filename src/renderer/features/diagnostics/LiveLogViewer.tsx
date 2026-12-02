@@ -45,7 +45,7 @@ const PREVIEW_LOGS: readonly LogRecord[] = [
 ];
 
 export function LiveLogViewer(props: { desktop?: boolean; initialRunId?: string }) {
-  const { tr } = usePreferences();
+  const { t } = usePreferences();
   const [records, setRecords] = createSignal<LogRecord[]>(props.desktop ? [] : [...PREVIEW_LOGS]);
   const [stream, setStream] = createSignal<LogStream | 'all'>('all');
   const [level, setLevel] = createSignal<LogLevel>('debug');
@@ -151,20 +151,20 @@ export function LiveLogViewer(props: { desktop?: boolean; initialRunId?: string 
   return (
     <div class="diag-section">
       <div class="diag-section-head">
-        <h3>{tr('Live log stream', '实时日志查看器')}</h3>
+        <h3>{t('desktop.usage.liveLogStream')}</h3>
         <div class="diag-toolbar">
           <Action onClick={() => setPaused((p) => !p)}>
-            {paused() ? tr('Resume', '继续刷新') : tr('Pause', '暂停')}
+            {paused() ? t('desktop.usage.resume') : t('common.action.pause')}
           </Action>
           <Action
             onClick={() => {
               setRecords([]);
             }}
           >
-            {tr('Clear view', '清屏')}
+            {t('desktop.usage.clearView')}
           </Action>
           <Action onClick={() => setExpanded((e) => !e)}>
-            {expanded() ? tr('Compact height', '收起高度') : tr('Expand', '展开高度')}
+            {expanded() ? t('desktop.usage.compactHeight') : t('desktop.usage.expand')}
           </Action>
         </div>
       </div>
@@ -172,18 +172,18 @@ export function LiveLogViewer(props: { desktop?: boolean; initialRunId?: string 
       <div class="diag-toolbar">
         <select
           class="diag-select"
-          aria-label={tr('Log stream', '日志流')}
+          aria-label={t('desktop.usage.logStream')}
           value={stream()}
           onChange={(e) => setStream(e.currentTarget.value as LogStream | 'all')}
         >
-          <option value="all">{tr('All streams', '全部流')}</option>
-          <option value="app">{tr('App & IPC', '应用与 IPC')}</option>
-          <option value="runtime">{tr('Models, MCP & Tools', '模型、MCP 与工具')}</option>
+          <option value="all">{t('desktop.usage.allStreams')}</option>
+          <option value="app">{t('desktop.usage.appIpc')}</option>
+          <option value="runtime">{t('desktop.usage.modelsMcpTools')}</option>
         </select>
 
         <select
           class="diag-select"
-          aria-label={tr('Minimum level', '最低级别')}
+          aria-label={t('desktop.usage.minimumLevel')}
           value={level()}
           onChange={(e) => setLevel(e.currentTarget.value as LogLevel)}
         >
@@ -198,25 +198,20 @@ export function LiveLogViewer(props: { desktop?: boolean; initialRunId?: string 
           type="search"
           class="diag-search"
           value={query()}
-          placeholder={tr('Filter by scope, keyword, runId, or error ref…', '按模块、关键字、runId 或错误参考码筛选…')}
+          placeholder={t('desktop.usage.filterByScopeKeywordRunid')}
           onInput={(e) => setQuery(e.currentTarget.value)}
         />
       </div>
 
       <Show when={droppedCount() > 0}>
         <div class="diag-banner" role="status">
-          <span>
-            {tr(
-              `${droppedCount()} log lines were dropped under disk backpressure to protect UI responsiveness.`,
-              `磁盘写入背压期间丢弃了 ${droppedCount()} 条日志以保障主进程流畅运行。`,
-            )}
-          </span>
+          <span>{t('desktop.usage.logLinesWereDroppedUnder', { p0: droppedCount() })}</span>
         </div>
       </Show>
 
       <Show
         when={visibleRecords().length > 0}
-        fallback={<Empty icon="terminal" compact label={tr('No matching log records yet', '暂无匹配的实时日志')} />}
+        fallback={<Empty icon="terminal" compact label={t('desktop.usage.noMatchingLogRecordsYet')} />}
       >
         <div
           class={expanded() ? 'diag-log-list expanded' : 'diag-log-list'}
@@ -265,7 +260,7 @@ export function LiveLogViewer(props: { desktop?: boolean; initialRunId?: string 
                           {recAccessor().iso} · {recAccessor().stream} · {recAccessor().proc}
                         </span>
                         <Action icon="copy" onClick={(e) => copyRecord(recAccessor(), e)}>
-                          {copiedSeq() === recAccessor().seq ? tr('Copied', '已复制') : tr('Copy JSON', '复制 JSON')}
+                          {copiedSeq() === recAccessor().seq ? t('common.action.copied') : t('desktop.usage.copyJson')}
                         </Action>
                       </div>
                       <pre class="diag-log-detail">{JSON.stringify(recAccessor(), null, 2)}</pre>

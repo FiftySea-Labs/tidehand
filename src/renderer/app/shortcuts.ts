@@ -1,3 +1,4 @@
+import type { DesktopStaticKey, DesktopTranslate } from '@tidehand/i18n/desktop';
 import { createSignal } from 'solid-js';
 
 export type AppShortcutId = 'search' | 'toggleSidebar' | 'toggleInspector' | 'newItem' | 'findInChat' | 'switchHost';
@@ -5,18 +6,17 @@ export type ShortcutOverrides = Record<string, string | null>;
 
 export interface AppShortcutDefinition {
   id: AppShortcutId;
-  labelEn: string;
-  labelZh: string;
+  labelKey: DesktopStaticKey;
   defaultChord: string;
 }
 
 export const APP_SHORTCUT_DEFINITIONS: readonly AppShortcutDefinition[] = [
-  { id: 'search', labelEn: 'Global search', labelZh: '全局全文搜索', defaultChord: 'Mod+K' },
-  { id: 'toggleSidebar', labelEn: 'Toggle sidebar', labelZh: '收起/展开侧边栏', defaultChord: 'Mod+\\' },
-  { id: 'toggleInspector', labelEn: 'Toggle inspector', labelZh: '收起/展开右侧检查器', defaultChord: 'Mod+I' },
-  { id: 'newItem', labelEn: 'New BOT or Flow', labelZh: '新建 BOT 或流程', defaultChord: 'Mod+N' },
-  { id: 'findInChat', labelEn: 'Find in conversation', labelZh: '会话内查找', defaultChord: 'Mod+F' },
-  { id: 'switchHost', labelEn: 'Switch remote computer', labelZh: '切换远程电脑', defaultChord: 'Mod+Shift+H' },
+  { id: 'search', labelKey: 'desktop.nav.shortcut.search', defaultChord: 'Mod+K' },
+  { id: 'toggleSidebar', labelKey: 'desktop.nav.shortcut.toggleSidebar', defaultChord: 'Mod+\\' },
+  { id: 'toggleInspector', labelKey: 'desktop.nav.shortcut.toggleInspector', defaultChord: 'Mod+I' },
+  { id: 'newItem', labelKey: 'desktop.nav.shortcut.newItem', defaultChord: 'Mod+N' },
+  { id: 'findInChat', labelKey: 'desktop.nav.shortcut.findInChat', defaultChord: 'Mod+F' },
+  { id: 'switchHost', labelKey: 'desktop.nav.shortcut.switchHost', defaultChord: 'Mod+Shift+H' },
 ];
 
 const STORAGE_KEY = 'tidehand:shortcuts';
@@ -85,8 +85,8 @@ export function eventToShortcutChord(event: KeyboardEvent): string | null {
   return parts.join('+');
 }
 
-export function formatShortcutDisplay(chord: string | null, tr: (en: string, zh: string) => string): string {
-  if (!chord) return tr('Disabled', '未启用');
+export function formatShortcutDisplay(chord: string | null, t: DesktopTranslate): string {
+  if (!chord) return t('desktop.nav.disabled');
   const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent);
   return chord
     .split('+')

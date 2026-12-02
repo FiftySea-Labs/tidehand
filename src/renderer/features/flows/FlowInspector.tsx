@@ -7,6 +7,7 @@ import { Action, ChoiceGroup } from '../../ui/components';
 import { Icon } from '../../ui/icons';
 import { ErrorNotice, SelectField, SwitchControl } from '../../ui/live';
 import { EntitySchedules } from '../operations/EntitySchedules';
+import { EntityWebhooks } from '../operations/EntityWebhooks';
 import { InspectorCapabilities } from '../../shared/inspector/InspectorCapabilities';
 import { InspectorTabs } from '../../shared/inspector/InspectorTabs';
 import { ModelSelectionRow } from '../../shared/inspector/ModelSelectionRow';
@@ -30,7 +31,7 @@ export function FlowInspector(props: {
   onRunFromStep?: (stepId: string) => void;
   onRunSoloStep?: (stepId: string) => void;
 }) {
-  const { t, tr } = usePreferences();
+  const { t } = usePreferences();
   const [tab, setTab] = createSignal<'definition' | 'settings'>('definition');
   const [inspectVersion, setInspectVersion] = createSignal<number | undefined>();
   const [guardPathDraft, setGuardPathDraft] = createSignal(props.flow.preRunGuard?.path ?? '');
@@ -106,10 +107,10 @@ export function FlowInspector(props: {
       fallback={
         <>
           <InspectorTabs
-            label={t('flowDetails')}
+            label={t('desktop.base.flowDetails')}
             items={[
-              { value: 'definition', label: t('definition') },
-              { value: 'settings', label: tr('Configure', '配置与定时') },
+              { value: 'definition', label: t('desktop.base.definition') },
+              { value: 'settings', label: t('desktop.flows.configure') },
             ]}
             value={tab()}
             onChange={setTab}
@@ -120,14 +121,14 @@ export function FlowInspector(props: {
           <Show when={tab() === 'definition'}>
             <section class="detail-section">
               <div class="inspector-section-head">
-                <h3>{t('definition')}</h3>
+                <h3>{t('desktop.base.definition')}</h3>
                 <Show
                   when={props.flow.version > 1}
                   fallback={<span class="flow-meta-pill">v{props.flow.version}</span>}
                 >
                   <select
                     class="flow-version-select"
-                    aria-label={tr('Definition version', '定义版本')}
+                    aria-label={t('desktop.flows.definitionVersion')}
                     value={String(inspectVersion() ?? props.flow.version)}
                     onChange={(e) => {
                       const next = Number(e.currentTarget.value);
@@ -138,7 +139,7 @@ export function FlowInspector(props: {
                       {(v) => (
                         <option value={String(v)}>
                           v{v}
-                          {v === props.flow.version ? tr(' (current)', '（当前）') : ''}
+                          {v === props.flow.version ? t('desktop.flows.current') : ''}
                         </option>
                       )}
                     </For>
@@ -147,25 +148,25 @@ export function FlowInspector(props: {
               </div>
               <div class="inspector-group">
                 <div class="flow-def-block">
-                  <h4>{t('goal')}</h4>
+                  <h4>{t('desktop.base.goal')}</h4>
                   <p class="live-wrap">{displayed().goal}</p>
                 </div>
                 <Show when={displayed().steps.length}>
                   <div class="flow-def-block">
-                    <h4>{t('steps')}</h4>
+                    <h4>{t('desktop.base.steps')}</h4>
                     <ol>
                       <For each={displayed().steps}>
                         {(step) => (
                           <li>
                             <span class="live-wrap">{step.instruction}</span>
                             <Show when={step.kind === 'object_call'}>
-                              <span class="muted"> · {tr('BOT call', 'BOT 调用')}</span>
+                              <span class="muted"> · {t('desktop.flows.botCall')}</span>
                             </Show>
                             <Show when={step.kind === 'tool'}>
-                              <span class="muted"> · {tr('Tool', '工具')}</span>
+                              <span class="muted"> · {t('desktop.flows.tool')}</span>
                             </Show>
                             <Show when={!step.required}>
-                              <span class="muted"> · {tr('Optional', '可选')}</span>
+                              <span class="muted"> · {t('common.state.optional')}</span>
                             </Show>
                           </li>
                         )}
@@ -175,14 +176,14 @@ export function FlowInspector(props: {
                 </Show>
                 <Show when={displayed().inputFields.length}>
                   <div class="flow-def-block">
-                    <h4>{t('inputs')}</h4>
+                    <h4>{t('desktop.base.inputs')}</h4>
                     <ul class="flow-def-list">
                       <For each={displayed().inputFields}>
                         {(field) => (
                           <li>
                             <strong class="live-wrap">{field.name}</strong>
                             <span class="muted">
-                              {field.type} · {field.required ? tr('Required', '必填') : tr('Optional', '可选')}
+                              {field.type} · {field.required ? t('common.state.required') : t('common.state.optional')}
                             </span>
                           </li>
                         )}
@@ -193,10 +194,10 @@ export function FlowInspector(props: {
                 <Show when={displayed().output}>
                   <div class="flow-def-block">
                     <div class="flow-def-row-head">
-                      <h4>{t('output')}</h4>
+                      <h4>{t('desktop.base.output')}</h4>
                       <Show when={displayed().outputMode && displayed().outputMode !== 'markdown'}>
                         <span class="flow-meta-pill">
-                          {displayed().outputMode === 'table' ? tr('Table', '表格') : 'JSON'}
+                          {displayed().outputMode === 'table' ? t('desktop.flows.table') : 'JSON'}
                         </span>
                       </Show>
                     </div>
@@ -205,7 +206,7 @@ export function FlowInspector(props: {
                 </Show>
                 <Show when={displayed().completion}>
                   <div class="flow-def-block">
-                    <h4>{tr('Completion criteria', '完成条件')}</h4>
+                    <h4>{t('desktop.flows.completionCriteria')}</h4>
                     <p class="live-wrap">{displayed().completion}</p>
                   </div>
                 </Show>
@@ -215,7 +216,7 @@ export function FlowInspector(props: {
 
           <Show when={tab() === 'settings'}>
             <section class="detail-section">
-              <h3>{tr('Runtime', '运行参数')}</h3>
+              <h3>{t('desktop.nav.runtime')}</h3>
               <div class="inspector-group">
                 <ModelSelectionRow
                   embedded
@@ -246,10 +247,10 @@ export function FlowInspector(props: {
                 <div class="inspector-group-row">
                   <span class="inspector-group-label">
                     <Icon name="edit" />
-                    <span>{tr('Allow workspace writes', '允许写入工作区')}</span>
+                    <span>{t('desktop.flows.allowWorkspaceWrites')}</span>
                   </span>
                   <SwitchControl
-                    label={tr('Allow workspace writes', '允许写入工作区')}
+                    label={t('desktop.flows.allowWorkspaceWrites')}
                     checked={props.flow.allowWorkspaceWrite === true}
                     disabled={props.flow.archived}
                     onChange={(allowWorkspaceWrite) => saveFlowPatch({ allowWorkspaceWrite })}
@@ -266,15 +267,16 @@ export function FlowInspector(props: {
               onToggleShell={(allowShell) => saveFlowPatch({ allowShell })}
             />
             <EntitySchedules owner={executor()} archived={props.flow.archived} />
+            <EntityWebhooks target={executor()} archived={props.flow.archived} />
             <section class="detail-section">
-              <h3>{tr('Notifications & quiet mode', '通知与静默策略')}</h3>
+              <h3>{t('desktop.flows.notificationsQuietMode')}</h3>
               <ChoiceGroup<FlowNotifyPolicy>
-                label={tr('Completion notifications', '完成通知')}
+                label={t('desktop.flows.completionNotifications')}
                 value={props.flow.notifyPolicy ?? 'always'}
                 items={[
-                  { value: 'always', label: tr('Always', '每次通知') },
-                  { value: 'on_error_only', label: tr('Errors', '仅异常') },
-                  { value: 'never', label: tr('Off', '关闭') },
+                  { value: 'always', label: t('desktop.flows.always') },
+                  { value: 'on_error_only', label: t('desktop.flows.errors') },
+                  { value: 'never', label: t('common.state.off') },
                 ]}
                 onChange={(notifyPolicy) => {
                   if (!props.flow.archived) saveFlowPatch({ notifyPolicy });
@@ -284,10 +286,10 @@ export function FlowInspector(props: {
                 <div class="inspector-group-row">
                   <span class="inspector-group-label">
                     <Icon name="eyeOff" />
-                    <span>{tr('Quiet when no update', '无更新时静默')}</span>
+                    <span>{t('desktop.flows.quietWhenNoUpdate')}</span>
                   </span>
                   <SwitchControl
-                    label={tr('Quiet when no update', '无更新时静默')}
+                    label={t('desktop.flows.quietWhenNoUpdate')}
                     checked={props.flow.silentWhenNoUpdate === true}
                     disabled={props.flow.archived}
                     onChange={(silentWhenNoUpdate) => saveFlowPatch({ silentWhenNoUpdate })}
@@ -297,15 +299,15 @@ export function FlowInspector(props: {
             </section>
             <Show when={props.flow.workspacePath}>
               <section class="detail-section">
-                <h3>{tr('Pre-run guard (0-token)', '零 Token 前置守卫')}</h3>
+                <h3>{t('desktop.flows.preRunGuard0Token')}</h3>
                 <SelectField
-                  label={tr('Skip condition', '跳过条件')}
+                  label={t('desktop.flows.skipCondition')}
                   value={guardMode()}
                   items={[
-                    { value: 'none', label: tr('Off', '关闭') },
-                    { value: 'workspace_changed', label: tr('Only when workspace changed', '仅工作区有变化时运行') },
-                    { value: 'git_dirty', label: tr('Only when Git has changes', '仅 Git 有未提交改动时运行') },
-                    { value: 'file_exists', label: tr('Only when target file exists', '仅指定文件存在时运行') },
+                    { value: 'none', label: t('common.state.off') },
+                    { value: 'workspace_changed', label: t('desktop.flows.onlyWhenWorkspaceChanged') },
+                    { value: 'git_dirty', label: t('desktop.flows.onlyWhenGitHasChanges') },
+                    { value: 'file_exists', label: t('desktop.flows.onlyWhenTargetFileExists') },
                   ]}
                   onChange={(next) => {
                     const mode = next as FlowPreRunGuardMode;
@@ -356,7 +358,7 @@ export function FlowInspector(props: {
                         })
                       }
                     >
-                      {t('save')}
+                      {t('desktop.base.save')}
                     </Action>
                   </div>
                 </Show>
@@ -365,10 +367,10 @@ export function FlowInspector(props: {
                     <div class="inspector-group-row">
                       <span class="inspector-group-label">
                         <Icon name="clock" />
-                        <span>{tr('Apply on manual runs', '手动运行也生效')}</span>
+                        <span>{t('desktop.flows.applyOnManualRuns')}</span>
                       </span>
                       <SwitchControl
-                        label={tr('Apply on manual runs', '手动运行也生效')}
+                        label={t('desktop.flows.applyOnManualRuns')}
                         checked={props.flow.preRunGuard?.applyOnManual === true}
                         disabled={props.flow.archived}
                         onChange={(applyOnManual) =>

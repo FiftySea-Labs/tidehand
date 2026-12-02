@@ -4,7 +4,7 @@ import type { FlowInputFieldType } from '@tidehand/remote-protocol';
 import type { MobileFlowTemplate } from '../features/bots/controlAndInsightsStore';
 import type { MobileFlowOutputMode, MobileFlowSummary } from '../features/flows/flowStore';
 import { formatRemoteErrorMessage } from '../features/security/aclPermissions';
-import type { MobileLanguage } from '../i18n';
+import { tMobile, type MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { KeyboardAwareBottomSheet } from './KeyboardAwareBottomSheet';
 import { Reicon } from './Reicon';
@@ -192,10 +192,8 @@ export function FlowEditorModal(props: {
         ...(isEdit && props.flow?.executionMode !== undefined ? { executionMode: props.flow.executionMode } : {}),
         ...(isEdit && props.flow?.paused !== undefined ? { paused: props.flow.paused } : {}),
         inputFields: serializedFields,
-        output: outputSpec.trim() || (props.language === 'zh-CN' ? '输出结构化结论' : 'Return structured summary'),
-        completion:
-          completion.trim() ||
-          (props.language === 'zh-CN' ? '完成所有步骤并给出明确结果' : 'Complete all steps cleanly'),
+        output: outputSpec.trim() || tMobile(props.language, 'mobile.flows.returnStructuredSummary'),
+        completion: completion.trim() || tMobile(props.language, 'mobile.flows.completeAllStepsCleanly'),
         outputMode,
         allowWebSearch,
         silentWhenNoUpdate,
@@ -233,13 +231,7 @@ export function FlowEditorModal(props: {
     <KeyboardAwareBottomSheet visible={props.visible} onClose={props.onClose} maxHeightRatio={0.9}>
       <View style={[styles.sheetHead, { borderBottomColor: theme.colors.border }]}>
         <Text style={{ color: theme.colors.text, fontSize: 16, fontWeight: '700', flex: 1 }}>
-          {isEdit
-            ? props.language === 'zh-CN'
-              ? '编辑流程'
-              : 'Edit Flow'
-            : props.language === 'zh-CN'
-              ? '新建流程'
-              : 'New Flow'}
+          {isEdit ? tMobile(props.language, 'mobile.flows.editFlow') : tMobile(props.language, 'mobile.flows.newFlow')}
         </Text>
         <Pressable onPress={props.onClose} hitSlop={8}>
           <Reicon name="x" color={theme.colors.muted} size={17} />
@@ -256,7 +248,7 @@ export function FlowEditorModal(props: {
         {!isEdit && templates.length > 0 ? (
           <View style={{ gap: 8 }}>
             <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-              {props.language === 'zh-CN' ? '从模板快速开始' : 'Start from a template'}
+              {tMobile(props.language, 'mobile.flows.startFromATemplate')}
             </Text>
             <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
               {templates.map((tpl) => (
@@ -282,13 +274,13 @@ export function FlowEditorModal(props: {
 
         <View style={{ gap: 6 }}>
           <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-            {props.language === 'zh-CN' ? '流程名称 *' : 'Flow name *'}
+            {tMobile(props.language, 'mobile.flows.flowName')}
           </Text>
           <TextInput
             maxLength={120}
             value={name}
             onChangeText={setName}
-            placeholder={props.language === 'zh-CN' ? '例如：每日舆情简报' : 'e.g. Daily Release Summary'}
+            placeholder={tMobile(props.language, 'mobile.flows.eGDailyReleaseSummary')}
             placeholderTextColor={theme.colors.muted}
             style={[
               styles.input,
@@ -299,13 +291,13 @@ export function FlowEditorModal(props: {
 
         <View style={{ gap: 6 }}>
           <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-            {props.language === 'zh-CN' ? '目标 *' : 'Goal *'}
+            {tMobile(props.language, 'mobile.flows.goal')}
           </Text>
           <TextInput
             multiline
             value={goal}
             onChangeText={setGoal}
-            placeholder={props.language === 'zh-CN' ? '说明此流程要产出的结果…' : 'Describe what this Flow produces…'}
+            placeholder={tMobile(props.language, 'mobile.flows.describeWhatThisFlowProduces')}
             placeholderTextColor={theme.colors.muted}
             style={[
               styles.input,
@@ -323,14 +315,14 @@ export function FlowEditorModal(props: {
         <View style={{ gap: 8 }}>
           <View style={styles.rowBetween}>
             <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-              {props.language === 'zh-CN' ? '执行步骤 *' : 'Steps *'}
+              {tMobile(props.language, 'mobile.flows.steps')}
             </Text>
             <Pressable
               onPress={() => setSteps((prev) => [...prev, { id: `step_${Date.now()}`, instruction: '' }])}
               hitSlop={6}
             >
               <Text style={{ color: theme.colors.accent, fontSize: 12.5, fontWeight: '600' }}>
-                + {props.language === 'zh-CN' ? '添加步骤' : 'Add step'}
+                + {tMobile(props.language, 'mobile.flows.addStep')}
               </Text>
             </Pressable>
           </View>
@@ -339,7 +331,7 @@ export function FlowEditorModal(props: {
             <View key={step.id} style={{ gap: 6 }}>
               <View style={styles.rowBetween}>
                 <Text style={{ color: theme.colors.muted, fontSize: 11.5, fontWeight: '600' }}>
-                  {props.language === 'zh-CN' ? `步骤 ${idx + 1}` : `Step ${idx + 1}`}
+                  {tMobile(props.language, 'mobile.flows.step4', { idx1: idx + 1 })}
                 </Text>
                 <View style={{ flexDirection: 'row', gap: 10 }}>
                   {idx > 0 ? (
@@ -355,7 +347,7 @@ export function FlowEditorModal(props: {
                   {steps.length > 1 ? (
                     <Pressable onPress={() => setSteps((prev) => prev.filter((_, i) => i !== idx))} hitSlop={6}>
                       <Text style={{ color: theme.colors.dangerFg, fontSize: 12 }}>
-                        {props.language === 'zh-CN' ? '删除' : 'Remove'}
+                        {tMobile(props.language, 'mobile.flows.remove')}
                       </Text>
                     </Pressable>
                   ) : null}
@@ -365,7 +357,7 @@ export function FlowEditorModal(props: {
                 multiline
                 value={step.instruction}
                 onChangeText={(t) => updateStep(idx, t)}
-                placeholder={props.language === 'zh-CN' ? '输入步骤指令…' : 'Step instruction…'}
+                placeholder={tMobile(props.language, 'mobile.flows.stepInstruction')}
                 placeholderTextColor={theme.colors.muted}
                 style={[
                   styles.input,
@@ -385,7 +377,7 @@ export function FlowEditorModal(props: {
         <View style={{ gap: 8 }}>
           <View style={styles.rowBetween}>
             <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-              {props.language === 'zh-CN' ? '运行输入参数（可选）' : 'Input parameters (optional)'}
+              {tMobile(props.language, 'mobile.flows.inputParametersOptional')}
             </Text>
             <Pressable
               onPress={() =>
@@ -394,7 +386,7 @@ export function FlowEditorModal(props: {
               hitSlop={6}
             >
               <Text style={{ color: theme.colors.accent, fontSize: 12.5, fontWeight: '600' }}>
-                + {props.language === 'zh-CN' ? '添加参数' : 'Add field'}
+                + {tMobile(props.language, 'mobile.flows.addField')}
               </Text>
             </Pressable>
           </View>
@@ -410,7 +402,7 @@ export function FlowEditorModal(props: {
                   onChangeText={(t) =>
                     setFields((prev) => prev.map((item, i) => (i === idx ? { ...item, name: t } : item)))
                   }
-                  placeholder={props.language === 'zh-CN' ? '参数名（如 topic）' : 'Field name'}
+                  placeholder={tMobile(props.language, 'mobile.flows.fieldName')}
                   placeholderTextColor={theme.colors.muted}
                   style={[styles.inlineInput, { color: theme.colors.text, borderColor: theme.colors.border }]}
                 />
@@ -450,16 +442,14 @@ export function FlowEditorModal(props: {
                   onChangeText={(t) =>
                     setFields((prev) => prev.map((item, i) => (i === idx ? { ...item, optionsText: t } : item)))
                   }
-                  placeholder={
-                    props.language === 'zh-CN' ? '选项用逗号分隔（如：高, 中, 低）' : 'Comma-separated options'
-                  }
+                  placeholder={tMobile(props.language, 'mobile.flows.commaSeparatedOptions')}
                   placeholderTextColor={theme.colors.muted}
                   style={[styles.inlineInput, { color: theme.colors.text, borderColor: theme.colors.border }]}
                 />
               ) : null}
               <View style={styles.rowBetween}>
                 <Text style={{ color: theme.colors.muted, fontSize: 12 }}>
-                  {props.language === 'zh-CN' ? '必填项' : 'Required'}
+                  {tMobile(props.language, 'mobile.flows.required')}
                 </Text>
                 <Switch
                   value={f.required}
@@ -475,7 +465,7 @@ export function FlowEditorModal(props: {
 
         <View style={{ gap: 8 }}>
           <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-            {props.language === 'zh-CN' ? '输出格式' : 'Output format'}
+            {tMobile(props.language, 'mobile.flows.outputFormat')}
           </Text>
           <View style={styles.chipRow}>
             {(['markdown', 'table', 'json'] as const).map((m) => {
@@ -509,7 +499,7 @@ export function FlowEditorModal(props: {
 
         <View style={styles.rowBetween}>
           <Text style={{ color: theme.colors.text, fontSize: 14, flex: 1 }}>
-            {props.language === 'zh-CN' ? '允许联网搜索' : 'Allow web search'}
+            {tMobile(props.language, 'mobile.bots.allowWebSearch')}
           </Text>
           <Switch
             value={allowWebSearch}
@@ -520,7 +510,7 @@ export function FlowEditorModal(props: {
 
         <View style={styles.rowBetween}>
           <Text style={{ color: theme.colors.text, fontSize: 14, flex: 1 }}>
-            {props.language === 'zh-CN' ? '无更新时静默' : 'Silent when no update'}
+            {tMobile(props.language, 'mobile.flows.silentWhenNoUpdate')}
           </Text>
           <Switch
             value={silentWhenNoUpdate}
@@ -539,12 +529,8 @@ export function FlowEditorModal(props: {
             {busy
               ? '…'
               : isEdit
-                ? props.language === 'zh-CN'
-                  ? '保存流程'
-                  : 'Save Flow'
-                : props.language === 'zh-CN'
-                  ? '创建流程'
-                  : 'Create Flow'}
+                ? tMobile(props.language, 'mobile.flows.saveFlow')
+                : tMobile(props.language, 'mobile.flows.createFlow')}
           </Text>
         </Pressable>
 
@@ -556,12 +542,8 @@ export function FlowEditorModal(props: {
           >
             <Text style={{ color: theme.colors.dangerFg, fontSize: 14, fontWeight: '600' }}>
               {confirmArchive
-                ? props.language === 'zh-CN'
-                  ? '再次点击确认归档此流程'
-                  : 'Tap again to confirm archive'
-                : props.language === 'zh-CN'
-                  ? '归档此流程'
-                  : 'Archive Flow'}
+                ? tMobile(props.language, 'mobile.flows.tapAgainToConfirmArchive')
+                : tMobile(props.language, 'mobile.flows.archiveFlow')}
             </Text>
           </Pressable>
         ) : null}

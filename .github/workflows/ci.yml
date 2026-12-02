@@ -78,7 +78,7 @@ jobs:
                 ;;
             esac
             case "$file" in
-              apps/mobile/*|packages/remote-protocol/*|packages/remote-client/*|design/*|biome.json|package.json|pnpm-lock.yaml|.github/workflows/ci.yml)
+              apps/mobile/*|packages/i18n/*|packages/remote-protocol/*|packages/remote-client/*|design/*|biome.json|package.json|pnpm-lock.yaml|.github/workflows/ci.yml)
                 mobile=true
                 ;;
             esac
@@ -148,6 +148,9 @@ jobs:
 
       - name: Design asset manifest & path guard
         run: pnpm check:assets
+
+      - name: i18n catalog & anti-regression guard
+        run: pnpm check:i18n
 
   test-desktop:
     name: Desktop & packages tests + build

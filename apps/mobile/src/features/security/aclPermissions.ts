@@ -1,5 +1,5 @@
 import { RemoteProtocolError, type EffectiveAclView } from '@tidehand/remote-protocol';
-import type { MobileLanguage } from '../../i18n';
+import { tMobile, type MobileLanguage } from '../../i18n';
 
 export type MobileBotAclMode = 'none' | 'read_only' | 'chat_isolated' | 'chat_shared' | 'dedicated';
 export type MobileGroupAclMode = 'none' | 'read_only' | 'chat_isolated' | 'chat_shared';
@@ -11,13 +11,13 @@ export function isOwnerAcl(acl: EffectiveAclView | null | undefined): boolean {
 
 export function getAclRoleLabel(acl: EffectiveAclView | null | undefined, lang: MobileLanguage): string {
   if (!acl || acl.isOwner) {
-    return lang === 'zh-CN' ? '主机主人' : 'Host owner';
+    return tMobile(lang, 'mobile.settings.hostOwner');
   }
   const name = acl.displayName?.trim();
   if (name) {
-    return lang === 'zh-CN' ? `共享成员 · ${name}` : `Shared member · ${name}`;
+    return tMobile(lang, 'mobile.settings.sharedMember', { name });
   }
-  return lang === 'zh-CN' ? '共享成员' : 'Shared member';
+  return tMobile(lang, 'mobile.settings.sharedMember2');
 }
 
 export function getBotAclMode(acl: EffectiveAclView | null | undefined, botId?: string): MobileBotAclMode {
@@ -192,46 +192,28 @@ export function formatRemoteErrorMessage(error: unknown, lang: MobileLanguage): 
 
   switch (code) {
     case 'QUOTA_EXCEEDED':
-      return lang === 'zh-CN'
-        ? '已达到主机主人为你设置的用量配额上限，请稍后再试或联系主机主人调整。'
-        : 'You have reached the usage quota set by the host owner. Ask the host owner to adjust it.';
+      return tMobile(lang, 'mobile.settings.youHaveReachedTheUsage');
     case 'ACL_FORBIDDEN':
-      return lang === 'zh-CN'
-        ? '当前账号无权执行此操作，请联系主机主人调整共享权限。'
-        : 'Your shared access role does not permit this action on the host.';
+      return tMobile(lang, 'mobile.settings.yourSharedAccessRoleDoes');
     case 'HIGH_RISK_CONFIRMATION_REQUIRED':
-      return lang === 'zh-CN'
-        ? '此操作为高危动作，需要再次确认后才能执行。'
-        : 'This high-risk action requires explicit confirmation.';
+      return tMobile(lang, 'mobile.settings.thisHighRiskActionRequires');
     case 'HOST_OFFLINE':
-      return lang === 'zh-CN'
-        ? '当前 Mac 主机离线，请确认电脑在线后重试。'
-        : 'Mac host is currently offline. Retry once it is back online.';
+      return tMobile(lang, 'mobile.settings.macHostIsCurrentlyOffline');
     case 'REMOTE_PRIVILEGE_REQUIRED':
-      return lang === 'zh-CN'
-        ? '高危提权或宿主机目录配置仅支持在 Mac 桌面端设置。'
-        : 'Privilege escalation and host folder paths can only be configured on Mac.';
+      return tMobile(lang, 'mobile.settings.privilegeEscalationAndHostFolder');
     case 'VERSION_CONFLICT':
-      return lang === 'zh-CN' ? '内容已在另一端更新，请刷新后重试。' : 'Updated elsewhere — refresh and try again.';
+      return tMobile(lang, 'mobile.settings.updatedElsewhereRefreshAndTry');
     case 'MCP_PROBE_FAILED':
-      return lang === 'zh-CN'
-        ? 'MCP 服务连通性探活失败，已自动回滚为关闭状态，请在 Mac 端检查配置。'
-        : 'MCP connectivity probe failed and was automatically rolled back. Check its configuration on Mac.';
+      return tMobile(lang, 'mobile.settings.mcpConnectivityProbeFailedAnd');
     case 'DEVICE_REVOKED':
-      return lang === 'zh-CN'
-        ? '此手机已被 Mac 撤销访问权限，请重新扫码配对。'
-        : 'This phone has been removed from the Mac. Pair again to reconnect.';
+      return tMobile(lang, 'mobile.settings.thisPhoneHasBeenRemoved');
     case 'FLOW_PAUSED':
-      return lang === 'zh-CN' ? '该流程已暂停，请先恢复后再运行。' : 'This Flow is paused. Resume it before running.';
+      return tMobile(lang, 'mobile.settings.thisFlowIsPausedResume');
     case 'FLOW_EXPORT_SECRET_DETECTED':
-      return lang === 'zh-CN'
-        ? '检测到流程定义中包含疑似明文密钥或 Token，已阻止导出。请先移除敏感信息。'
-        : 'Plaintext secret/token detected in this Flow definition. Remove it before exporting.';
+      return tMobile(lang, 'mobile.settings.plaintextSecretTokenDetectedIn');
     case 'FLOW_FORMAT_UNSUPPORTED':
-      return lang === 'zh-CN'
-        ? '不支持的 .flow.json 文件版本，请确认文件来源后重试。'
-        : 'Unsupported .flow.json format version.';
+      return tMobile(lang, 'mobile.settings.unsupportedFlowJsonFormatVersion');
     default:
-      return code || (lang === 'zh-CN' ? '操作未能完成，请稍后重试。' : 'Request failed. Please try again.');
+      return code || tMobile(lang, 'mobile.settings.requestFailedPleaseTryAgain');
   }
 }

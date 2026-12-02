@@ -769,7 +769,7 @@ export function restoreSkillLifecycleControlAction(deps: {
     throw new HostError('CONTROL_ACTION_UNSUPPORTED');
   }
   writeFileSync(skill.path, beforeSnapshot.previousContent, 'utf8');
-  let refreshed = skills.handlers['skills.refresh']({ id: skill.id, expectedVersion: skill.version }) as StoredSkill;
+  const refreshed = skills.handlers['skills.refresh']({ id: skill.id, expectedVersion: skill.version }) as StoredSkill;
   if (typeof beforeSnapshot.previousName === 'string' && beforeSnapshot.previousName !== refreshed.name) {
     store.put<StoredSkill>('skills', {
       ...refreshed,

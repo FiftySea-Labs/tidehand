@@ -1,3 +1,4 @@
+import { tMobile } from '../src/i18n';
 import { useMemo, useState, useSyncExternalStore } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import * as FileSystem from 'expo-file-system';
@@ -70,7 +71,7 @@ export default function IncomingShareScreen() {
           <Reicon name="x" color={theme.colors.text} size={18} />
         </Pressable>
         <Text style={{ color: theme.colors.text, fontSize: 16, fontWeight: '600' }}>
-          {language === 'zh-CN' ? '分享到 BOT' : 'Share to BOT'}
+          {tMobile(language, 'mobile.workspace.shareToBot')}
         </Text>
         <View style={{ width: 24 }} />
       </View>
@@ -78,7 +79,7 @@ export default function IncomingShareScreen() {
       {!batch ? (
         <View style={styles.emptyWrap}>
           <Text style={{ color: theme.colors.muted, fontSize: 14 }}>
-            {language === 'zh-CN' ? '暂无待发送的分享内容。' : 'No shared content waiting.'}
+            {tMobile(language, 'mobile.workspace.noSharedContentWaiting')}
           </Text>
         </View>
       ) : (
@@ -112,7 +113,7 @@ export default function IncomingShareScreen() {
           <TextInput
             value={query}
             onChangeText={setQuery}
-            placeholder={language === 'zh-CN' ? '搜索目标 BOT…' : 'Search BOT…'}
+            placeholder={tMobile(language, 'mobile.workspace.searchBot')}
             placeholderTextColor={theme.colors.muted}
             style={[
               styles.searchInput,
@@ -126,16 +127,14 @@ export default function IncomingShareScreen() {
 
           <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
             {activeHost
-              ? `${activeHost.hostName} · ${language === 'zh-CN' ? '选择接收 BOT' : 'Choose destination BOT'}`
-              : language === 'zh-CN'
-                ? '请先配对并连接 Mac'
-                : 'Pair and connect a Mac first'}
+              ? `${activeHost.hostName} · ${tMobile(language, 'mobile.workspace.chooseDestinationBot')}`
+              : tMobile(language, 'mobile.workspace.pairAndConnectAMac')}
           </Text>
 
           <View style={[styles.listCard, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
             {filteredBots.length === 0 ? (
               <Text style={{ color: theme.colors.muted, fontSize: 13.5, padding: 16 }}>
-                {language === 'zh-CN' ? '没有可发送消息的 BOT。' : 'No writable BOTs available.'}
+                {tMobile(language, 'mobile.workspace.noWritableBotsAvailable')}
               </Text>
             ) : (
               filteredBots.map((bot, idx) => (

@@ -40,9 +40,7 @@ export function roleRoute(store: Store, _configured: ModelSelection, execution: 
           enabled: true,
         });
       }
-    } catch {
-      continue;
-    }
+    } catch {}
   }
   if (!candidates.length) return;
   return {

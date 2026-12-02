@@ -140,7 +140,7 @@ export function PrincipalAclDrawer(props: {
   onClose: () => void;
   onSave: (params: { assignPrincipalId?: string; savePrincipal?: PrincipalSavePayload }) => Promise<void>;
 }) {
-  const { t, tr } = usePreferences();
+  const { t } = usePreferences();
 
   const [selectedPrincipalId, setSelectedPrincipalId] = createSignal(props.currentPrincipalId || 'owner');
   const [displayName, setDisplayName] = createSignal('');
@@ -307,7 +307,7 @@ export function PrincipalAclDrawer(props: {
 
   return (
     <Modal
-      title={tr(`Permissions · ${props.deviceName}`, `访问权限 · ${props.deviceName}`)}
+      title={t('desktop.settingsRemote.permissions', { deviceName: props.deviceName })}
       class="remote-acl-modal"
       onClose={props.onClose}
     >
@@ -317,17 +317,12 @@ export function PrincipalAclDrawer(props: {
           <div class="remote-acl-section">
             <div class="setting-row">
               <div class="setting-label">
-                <span>{tr('Assigned member', '所属成员')}</span>
-                <small class="muted">
-                  {tr(
-                    'Devices under the same member share their isolated sessions and permissions.',
-                    '归入同一成员的手机和电脑共用该成员的独立会话与权限策略。',
-                  )}
-                </small>
+                <span>{t('desktop.settingsRemote.assignedMember')}</span>
+                <small class="muted">{t('desktop.settingsRemote.devicesUnderTheSameMember')}</small>
               </div>
               <select
                 class="setting-select"
-                aria-label={tr('Assigned member', '所属成员')}
+                aria-label={t('desktop.settingsRemote.assignedMember')}
                 value={selectedPrincipalId()}
                 onChange={(e) => setSelectedPrincipalId(e.currentTarget.value)}
               >
@@ -335,22 +330,17 @@ export function PrincipalAclDrawer(props: {
                   {(p) => (
                     <option value={p.id}>
                       {p.id === 'owner'
-                        ? tr(`${p.displayName} (Full host access)`, `${p.displayName}（本机完全控制）`)
+                        ? t('desktop.settingsRemote.fullHostAccess', { displayName: p.displayName })
                         : `${p.displayName} (${p.preset})`}
                     </option>
                   )}
                 </For>
-                <option value={NEW_MEMBER_SENTINEL}>{tr('+ New member…', '+ 新建本地成员…')}</option>
+                <option value={NEW_MEMBER_SENTINEL}>{t('desktop.settingsRemote.newMember')}</option>
               </select>
             </div>
 
             <Show when={isOwnerSelected()}>
-              <p class="muted remote-acl-note">
-                {tr(
-                  'Owner devices have full access to all BOTs, Flows, memories, and tool approvals on this host.',
-                  '本人设备拥有本机全部 BOT、流程、记忆与工具审批的完整访问权。',
-                )}
-              </p>
+              <p class="muted remote-acl-note">{t('desktop.settingsRemote.ownerDevicesHaveFullAccess')}</p>
             </Show>
           </div>
 
@@ -359,30 +349,30 @@ export function PrincipalAclDrawer(props: {
             <div class="remote-acl-section">
               <div class="setting-row">
                 <div class="setting-label">
-                  <span>{tr('Member name', '成员名称')}</span>
+                  <span>{t('desktop.settingsRemote.memberName')}</span>
                 </div>
                 <input
                   type="text"
                   class="setting-input"
                   maxlength={64}
-                  placeholder={tr('e.g. Mom, Partner', '例如：妈妈、伴侣')}
+                  placeholder={t('desktop.settingsRemote.eGMomPartner')}
                   value={displayName()}
-                  aria-label={tr('Member name', '成员名称')}
+                  aria-label={t('desktop.settingsRemote.memberName')}
                   onInput={(e) => setDisplayName(e.currentTarget.value)}
                 />
               </div>
 
               <div class="setting-row">
                 <div class="setting-label">
-                  <span>{tr('Role preset', '角色模板')}</span>
+                  <span>{t('desktop.settingsRemote.rolePreset')}</span>
                 </div>
                 <ChoiceGroup
-                  label={tr('Role preset', '角色模板')}
+                  label={t('desktop.settingsRemote.rolePreset')}
                   value={preset()}
                   items={[
-                    { value: 'family' as PrincipalRolePreset, label: tr('Family', '家人共享') },
-                    { value: 'viewer' as PrincipalRolePreset, label: tr('Read-only', '只读') },
-                    { value: 'custom' as PrincipalRolePreset, label: tr('Custom', '自定义') },
+                    { value: 'family' as PrincipalRolePreset, label: t('desktop.nav.family') },
+                    { value: 'viewer' as PrincipalRolePreset, label: t('common.state.readOnly') },
+                    { value: 'custom' as PrincipalRolePreset, label: t('desktop.settingsGeneral.custom') },
                   ]}
                   onChange={(next) => applyPreset(next)}
                 />
@@ -392,16 +382,12 @@ export function PrincipalAclDrawer(props: {
             {/* Authorized BOTs */}
             <div class="remote-acl-section">
               <div class="remote-acl-section-head">
-                <h4>{tr('Allowed BOTs', '可访问的 BOT')}</h4>
-                <small class="muted">
-                  {tr('Default-deny: newly created BOTs remain invisible.', '默认拒绝：后续新建的 BOT 不会自动可见。')}
-                </small>
+                <h4>{t('desktop.settingsRemote.allowedBots')}</h4>
+                <small class="muted">{t('desktop.settingsRemote.defaultDenyNewlyCreatedBots')}</small>
               </div>
               <Show
                 when={props.bots.length > 0}
-                fallback={
-                  <p class="muted remote-acl-note">{tr('No active BOTs on this host.', '本机暂无可用 BOT。')}</p>
-                }
+                fallback={<p class="muted remote-acl-note">{t('desktop.settingsRemote.noActiveBotsOnThis')}</p>}
               >
                 <ul class="remote-acl-list">
                   <For each={props.bots}>
@@ -418,24 +404,17 @@ export function PrincipalAclDrawer(props: {
                               value={mode()}
                               onChange={(e) => setBotMode(bot.id, e.currentTarget.value as BotGrantMode)}
                             >
-                              <option value="none">{tr('No access', '不可见')}</option>
-                              <option value="read_only">{tr('Read only', '仅查看')}</option>
-                              <option value="chat_isolated">
-                                {tr('Chat · Private sessions', '对话 · 私有会话隔离')}
-                              </option>
-                              <option value="chat_shared">{tr('Chat · Shared sessions', '对话 · 协作共享会话')}</option>
-                              <option value="dedicated">{tr('Dedicated BOT', '专属 BOT')}</option>
+                              <option value="none">{t('desktop.settingsRemote.noAccess')}</option>
+                              <option value="read_only">{t('desktop.settingsRemote.readOnly')}</option>
+                              <option value="chat_isolated">{t('desktop.settingsRemote.chatPrivateSessions')}</option>
+                              <option value="chat_shared">{t('desktop.settingsRemote.chatSharedSessions')}</option>
+                              <option value="dedicated">{t('desktop.settingsRemote.dedicatedBot')}</option>
                             </select>
                           </div>
                           <Show when={sensitive()}>
                             <p class="remote-acl-warn">
                               <Icon name="shield" />
-                              <span>
-                                {tr(
-                                  'This BOT has a local directory or trusted policy; family runs still require your approval for tools and block global MCP.',
-                                  '该 BOT 绑定了本地目录或自动授权策略，家人使用时仍强制由你确认工具操作并屏蔽全局 MCP。',
-                                )}
-                              </span>
+                              <span>{t('desktop.settingsRemote.thisBotHasALocal')}</span>
                             </p>
                           </Show>
                         </li>
@@ -450,13 +429,8 @@ export function PrincipalAclDrawer(props: {
             <Show when={(props.groupChats ?? []).length > 0}>
               <div class="remote-acl-section">
                 <div class="remote-acl-section-head">
-                  <h4>{tr('Allowed Group Chats', '可访问的多 BOT 群聊')}</h4>
-                  <small class="muted">
-                    {tr(
-                      'Only member BOTs also authorized above can respond inside a shared group.',
-                      '仅上方同时授权的成员 BOT 可在共享群聊中可见并响应，防止越权调用。',
-                    )}
-                  </small>
+                  <h4>{t('desktop.settingsRemote.allowedGroupChats')}</h4>
+                  <small class="muted">{t('desktop.settingsRemote.onlyMemberBotsAlsoAuthorized')}</small>
                 </div>
                 <ul class="remote-acl-list">
                   <For each={props.groupChats ?? []}>
@@ -474,12 +448,10 @@ export function PrincipalAclDrawer(props: {
                               value={mode()}
                               onChange={(e) => setGroupMode(gc.id, e.currentTarget.value as GroupGrantMode)}
                             >
-                              <option value="none">{tr('No access', '不可见')}</option>
-                              <option value="read_only">{tr('Read only', '仅查看')}</option>
-                              <option value="chat_isolated">
-                                {tr('Chat · Private sessions', '对话 · 私有会话隔离')}
-                              </option>
-                              <option value="chat_shared">{tr('Chat · Shared sessions', '对话 · 协作共享会话')}</option>
+                              <option value="none">{t('desktop.settingsRemote.noAccess')}</option>
+                              <option value="read_only">{t('desktop.settingsRemote.readOnly')}</option>
+                              <option value="chat_isolated">{t('desktop.settingsRemote.chatPrivateSessions')}</option>
+                              <option value="chat_shared">{t('desktop.settingsRemote.chatSharedSessions')}</option>
                             </select>
                           </div>
                         </li>
@@ -493,13 +465,11 @@ export function PrincipalAclDrawer(props: {
             {/* Authorized Flows */}
             <div class="remote-acl-section">
               <div class="remote-acl-section-head">
-                <h4>{tr('Allowed Flows', '可访问的流程')}</h4>
+                <h4>{t('desktop.settingsRemote.allowedFlows')}</h4>
               </div>
               <Show
                 when={props.flows.length > 0}
-                fallback={
-                  <p class="muted remote-acl-note">{tr('No active Flows on this host.', '本机暂无可用流程。')}</p>
-                }
+                fallback={<p class="muted remote-acl-note">{t('desktop.settingsRemote.noActiveFlowsOnThis')}</p>}
               >
                 <ul class="remote-acl-list">
                   <For each={props.flows}>
@@ -515,9 +485,9 @@ export function PrincipalAclDrawer(props: {
                               value={mode()}
                               onChange={(e) => setFlowMode(flow.id, e.currentTarget.value as FlowGrantMode)}
                             >
-                              <option value="none">{tr('No access', '不可见')}</option>
-                              <option value="view_results">{tr('View results', '仅看结果')}</option>
-                              <option value="run">{tr('Run & view', '可运行并查看')}</option>
+                              <option value="none">{t('desktop.settingsRemote.noAccess')}</option>
+                              <option value="view_results">{t('desktop.settingsRemote.viewResults')}</option>
+                              <option value="run">{t('desktop.settingsRemote.runView')}</option>
                             </select>
                           </div>
                         </li>
@@ -531,26 +501,27 @@ export function PrincipalAclDrawer(props: {
             {/* Capabilities & Approval Routing */}
             <div class="remote-acl-section">
               <div class="remote-acl-section-head">
-                <h4>{tr('Approval & capabilities', '审批与能力边界')}</h4>
+                <h4>{t('desktop.settingsRemote.approvalCapabilities')}</h4>
               </div>
 
               <div class="setting-row">
                 <div class="setting-label">
-                  <span>{tr('Tool approval authority', '工具审批权')}</span>
-                  <small class="muted">
-                    {tr(
-                      'High-risk (L1) operations are permanently restricted to the host owner.',
-                      '高危（L1）操作永久禁止家人自批，始终交由本机主人确认。',
-                    )}
-                  </small>
+                  <span>{t('desktop.settingsRemote.toolApprovalAuthority')}</span>
+                  <small class="muted">{t('desktop.settingsRemote.highRiskL1OperationsAre')}</small>
                 </div>
                 <ChoiceGroup
-                  label={tr('Tool approval authority', '工具审批权')}
+                  label={t('desktop.settingsRemote.toolApprovalAuthority')}
                   value={capabilities().approvalAuthority}
                   items={[
-                    { value: 'delegate_to_owner' as ApprovalAuthority, label: tr('Owner approves', '转交主人审批') },
-                    { value: 'low_risk_self_only' as ApprovalAuthority, label: tr('Low-risk self', '仅低危自批') },
-                    { value: 'none' as ApprovalAuthority, label: tr('Disabled', '禁止审批') },
+                    {
+                      value: 'delegate_to_owner' as ApprovalAuthority,
+                      label: t('desktop.settingsRemote.ownerApproves'),
+                    },
+                    {
+                      value: 'low_risk_self_only' as ApprovalAuthority,
+                      label: t('desktop.settingsRemote.lowRiskSelf'),
+                    },
+                    { value: 'none' as ApprovalAuthority, label: t('desktop.settingsRemote.disabled2') },
                   ]}
                   onChange={(val) => setCapabilities((prev) => ({ ...prev, approvalAuthority: val }))}
                 />
@@ -558,7 +529,7 @@ export function PrincipalAclDrawer(props: {
 
               <div class="setting-row">
                 <SwitchField
-                  label={tr('Allow attachment upload', '允许上传附件')}
+                  label={t('desktop.settingsRemote.allowAttachmentUpload')}
                   checked={capabilities().attachmentUpload}
                   onChange={(checked) => setCapabilities((prev) => ({ ...prev, attachmentUpload: checked }))}
                 />
@@ -566,7 +537,7 @@ export function PrincipalAclDrawer(props: {
 
               <div class="setting-row">
                 <SwitchField
-                  label={tr('Allow artifact download', '允许下载产物')}
+                  label={t('desktop.settingsRemote.allowArtifactDownload')}
                   checked={capabilities().artifactDownload}
                   onChange={(checked) => setCapabilities((prev) => ({ ...prev, artifactDownload: checked }))}
                 />
@@ -574,7 +545,7 @@ export function PrincipalAclDrawer(props: {
 
               <div class="setting-row">
                 <SwitchField
-                  label={tr('Allow switching BOT model', '允许切换 BOT 模型')}
+                  label={t('desktop.settingsRemote.allowSwitchingBotModel')}
                   checked={capabilities().canSelectBotModel}
                   onChange={(checked) => setCapabilities((prev) => ({ ...prev, canSelectBotModel: checked }))}
                 />
@@ -582,7 +553,7 @@ export function PrincipalAclDrawer(props: {
 
               <div class="setting-row">
                 <SwitchField
-                  label={tr('Allow toggling schedules', '允许启停定时')}
+                  label={t('desktop.settingsRemote.allowTogglingSchedules')}
                   checked={canToggleSchedules()}
                   onChange={(checked) => setCanToggleSchedules(checked)}
                 />
@@ -590,7 +561,7 @@ export function PrincipalAclDrawer(props: {
 
               <div class="setting-row">
                 <SwitchField
-                  label={tr('Allow workspace browse & diff', '允许查看工作区文件与 Diff')}
+                  label={t('desktop.settingsRemote.allowWorkspaceBrowseDiff')}
                   checked={capabilities().workspaceBrowseAndDiff}
                   onChange={(checked) => setCapabilities((prev) => ({ ...prev, workspaceBrowseAndDiff: checked }))}
                 />
@@ -598,14 +569,8 @@ export function PrincipalAclDrawer(props: {
 
               <div class="setting-row">
                 <SwitchField
-                  label={tr(
-                    'Allow host global MCP, Browser & Computer Use',
-                    '允许调用宿主机全局 MCP / 浏览器 / 桌面操作',
-                  )}
-                  description={tr(
-                    'Keep off for family sharing so members cannot access your logged-in browser or desktop.',
-                    '家庭共享建议保持关闭，防止通过工具访问主人浏览器登录态或本机桌面。',
-                  )}
+                  label={t('desktop.settingsRemote.allowHostGlobalMcpBrowser')}
+                  description={t('desktop.settingsRemote.keepOffForFamilySharing')}
                   checked={capabilities().allowHostMcpAndCua}
                   onChange={(checked) => setCapabilities((prev) => ({ ...prev, allowHostMcpAndCua: checked }))}
                 />
@@ -613,7 +578,7 @@ export function PrincipalAclDrawer(props: {
 
               <div class="setting-row">
                 <SwitchField
-                  label={tr('Notify on authorized Flow results', '接收已授权流程的结果推送')}
+                  label={t('desktop.settingsRemote.notifyOnAuthorizedFlowResults')}
                   checked={receiveAuthorizedFlowResults()}
                   onChange={(checked) => setReceiveAuthorizedFlowResults(checked)}
                 />
@@ -623,27 +588,27 @@ export function PrincipalAclDrawer(props: {
             {/* Optional Usage Quota */}
             <div class="remote-acl-section">
               <div class="remote-acl-section-head">
-                <h4>{tr('Usage quota (optional)', '用量限额（可选）')}</h4>
+                <h4>{t('desktop.settingsRemote.usageQuotaOptional')}</h4>
               </div>
               <div class="remote-acl-quota-grid">
                 <label class="field">
-                  <span>{tr('Daily token limit', '每日 Token 上限')}</span>
+                  <span>{t('desktop.settingsRemote.dailyTokenLimit')}</span>
                   <input
                     type="number"
                     min={0}
                     step={1000}
-                    placeholder={tr('Unlimited', '不限制')}
+                    placeholder={t('desktop.settingsRemote.unlimited')}
                     value={dailyTokenDraft()}
                     onInput={(e) => setDailyTokenDraft(e.currentTarget.value)}
                   />
                 </label>
                 <label class="field">
-                  <span>{tr('Monthly USD hard cap', '每月硬顶（USD）')}</span>
+                  <span>{t('desktop.settingsRemote.monthlyUsdHardCap')}</span>
                   <input
                     type="number"
                     min={0}
                     step={1}
-                    placeholder={tr('Unlimited', '不限制')}
+                    placeholder={t('desktop.settingsRemote.unlimited')}
                     value={monthlyUsdDraft()}
                     onInput={(e) => setMonthlyUsdDraft(e.currentTarget.value)}
                   />
@@ -654,9 +619,9 @@ export function PrincipalAclDrawer(props: {
         </div>
 
         <footer class="remote-acl-footer">
-          <Action onClick={props.onClose}>{t('cancel')}</Action>
+          <Action onClick={props.onClose}>{t('desktop.base.cancel')}</Action>
           <Action primary disabled={!canSubmit()} onClick={() => void handleSave()}>
-            {isNewMember() ? tr('Create & apply', '创建并应用') : tr('Save & apply immediately', '保存并立即生效')}
+            {isNewMember() ? t('desktop.settingsRemote.createApply') : t('desktop.settingsRemote.saveApplyImmediately')}
           </Action>
         </footer>
       </div>

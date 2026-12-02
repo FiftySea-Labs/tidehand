@@ -12,25 +12,30 @@ export function FlowCatalog(props: { flows: readonly ExampleFlow[]; onNew: () =>
   return (
     <section class="page">
       <PageHead
-        title={t('flows')}
+        title={t('desktop.base.flows')}
         actions={
           <Action primary icon="plus" onClick={props.onNew}>
-            {t('newFlow')}
+            {t('desktop.base.newFlow')}
           </Action>
         }
       />
       <ChoiceGroup
-        label={t('flows')}
+        label={t('desktop.base.flows')}
         items={[
-          { value: 'active', label: t('active') },
-          { value: 'archived', label: t('archived') },
+          { value: 'active', label: t('desktop.base.active') },
+          { value: 'archived', label: t('desktop.base.archived') },
         ]}
         value={tab()}
         onChange={setTab}
       />
       <Show
         when={tab() === 'active' && props.flows.length}
-        fallback={<Empty icon="checklist" label={t(tab() === 'active' ? 'noFlows' : 'noArchivedFlows')} />}
+        fallback={
+          <Empty
+            icon="checklist"
+            label={t(tab() === 'active' ? 'desktop.base.noFlows' : 'desktop.base.noArchivedFlows')}
+          />
+        }
       >
         <div class="entry-list">
           <For each={props.flows}>
@@ -44,7 +49,10 @@ export function FlowCatalog(props: { flows: readonly ExampleFlow[]; onNew: () =>
                   <span>{t(flow.goal)}</span>
                 </span>
                 <span class="entry-trailing">
-                  {t(exampleRuns.find((run) => run.id === flow.lastRun)?.status ?? 'noRecentRun')}
+                  {(() => {
+                    const lastStatus = exampleRuns.find((run) => run.id === flow.lastRun)?.status;
+                    return lastStatus ? t(`desktop.base.${lastStatus}`) : t('desktop.base.noRecentRun');
+                  })()}
                 </span>
                 <Icon name="next" />
               </a>
@@ -60,15 +68,15 @@ export function FlowForm(props: { flow?: ExampleFlow }) {
   const { t } = usePreferences();
   return (
     <PreviewForm>
-      <Field label={t('name')} value={props.flow && t(props.flow.name)} />
-      <Field label={t('goal')} multiline value={props.flow && t(props.flow.goal)} />
-      <Field label={t('steps')} multiline value={props.flow?.steps.map(t).join('\n')} />
-      <Field label={t('inputs')} value={props.flow && t(props.flow.input)} />
-      <Field label={t('output')} value={props.flow && t(props.flow.output)} />
+      <Field label={t('desktop.base.name')} value={props.flow && t(props.flow.name)} />
+      <Field label={t('desktop.base.goal')} multiline value={props.flow && t(props.flow.goal)} />
+      <Field label={t('desktop.base.steps')} multiline value={props.flow?.steps.map(t).join('\n')} />
+      <Field label={t('desktop.base.inputs')} value={props.flow && t(props.flow.input)} />
+      <Field label={t('desktop.base.output')} value={props.flow && t(props.flow.output)} />
       <label class="field">
-        <span>{t('model')}</span>
+        <span>{t('desktop.base.model')}</span>
         <select>
-          <option>{t('inheritDefault')}</option>
+          <option>{t('desktop.base.inheritDefault')}</option>
         </select>
       </label>
     </PreviewForm>

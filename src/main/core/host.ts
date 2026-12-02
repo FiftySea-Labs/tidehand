@@ -713,6 +713,14 @@ export function createCoreHost(
       remoteEventBus.emitGroupSessionsChanged(run.request.target.groupChatId, run.request.target.groupSessionId);
     } else if (run.request.executor.kind === 'bot' && event.type === 'settled') {
       remoteEventBus.emitBotSessionsChanged(run.request.executor.id, run.request.target.sessionId);
+      if (run.request.trigger === 'object_call' && run.request.origin?.asyncTask === true) {
+        const caller = run.request.origin.caller as { kind?: string; id?: string } | undefined;
+        const parentSessionId =
+          typeof run.request.origin.parentSessionId === 'string' ? run.request.origin.parentSessionId : undefined;
+        if (caller?.kind === 'bot' && typeof caller.id === 'string' && caller.id) {
+          remoteEventBus.emitBotSessionsChanged(caller.id, parentSessionId);
+        }
+      }
     } else if (run.request.executor.kind === 'flow' && (event.type === 'started' || event.type === 'settled')) {
       remoteEventBus.emitFlowsOverview('flow.run.changed', {
         flowId: run.request.executor.id,
@@ -1002,7 +1010,7 @@ export function createCoreHost(
       'files.saveText': async (input) => {
         if (!platform.showSaveDialog) throw new HostError('ACTION_UNSUPPORTED');
         const rawName = typeof input.defaultName === 'string' ? input.defaultName : 'export.md';
-        const safeName = rawName.replace(/[\/\\\0]/g, '_').slice(0, 120) || 'export.md';
+        const safeName = rawName.replace(/[/\\\0]/g, '_').slice(0, 120) || 'export.md';
         const content = typeof input.content === 'string' ? input.content : '';
         if (Buffer.byteLength(content, 'utf8') > 20_000_000) throw new HostError('FILE_TOO_LARGE');
         const filePath = await platform.showSaveDialog({ defaultPath: safeName });
@@ -1123,7 +1131,7 @@ export function createCoreHost(
           throw new HostError('INVALID_INPUT');
         }
         const { artifact, bytes } = artifacts.read(input.artifactId, input.runId);
-        const safeName = artifact.name.replace(/[\/\\\0]/g, '_');
+        const safeName = artifact.name.replace(/[/\\\0]/g, '_');
         const filePath = await platform.showSaveDialog({ defaultPath: safeName });
         if (!filePath) return false;
         await writeFile(filePath, bytes, { mode: 0o600 });

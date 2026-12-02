@@ -18,7 +18,7 @@ export function PermissionPolicySection(props: {
   embedded?: boolean;
   onChange: (next: ExecutorPermissionPolicy) => void;
 }) {
-  const { t, tr } = usePreferences();
+  const { t } = usePreferences();
   const remote = useRemoteContext();
   const [menuOpen, setMenuOpen] = createSignal(false);
   const [confirmTrusted, setConfirmTrusted] = createSignal(false);
@@ -27,12 +27,12 @@ export function PermissionPolicySection(props: {
   const policyRank = (p: ExecutorPermissionPolicy) => (p === 'trusted' ? 2 : p === 'workspace_auto' ? 1 : 0);
 
   const options = () => [
-    { value: 'ask' as const, label: tr('Ask', '谨慎询问') },
-    { value: 'workspace_auto' as const, label: tr('Workspace', '工作区自动') },
-    { value: 'trusted' as const, label: tr('Trusted', '高信任') },
+    { value: 'ask' as const, label: t('desktop.bots.ask') },
+    { value: 'workspace_auto' as const, label: t('desktop.bots.workspace') },
+    { value: 'trusted' as const, label: t('desktop.bots.trusted') },
   ];
 
-  const currentLabel = () => options().find((o) => o.value === props.policy)?.label ?? tr('Workspace', '工作区自动');
+  const currentLabel = () => options().find((o) => o.value === props.policy)?.label ?? t('desktop.bots.workspace');
 
   createEffect(menuOpen, (open) => {
     if (!open) return;
@@ -57,12 +57,7 @@ export function PermissionPolicySection(props: {
     setMenuOpen(false);
     if (props.archived || next === props.policy) return;
     if (remote.isRemote() && (next === 'trusted' || policyRank(next) > policyRank(props.policy))) {
-      remote.notifyRemoteReadOnly(
-        tr(
-          'Elevating permission policy can only be done on the host computer.',
-          '提高权限策略仅支持在被控主机本机操作。',
-        ),
-      );
+      remote.notifyRemoteReadOnly(t('desktop.execution.elevatingPermissionPolicyCanOnly'));
       return;
     }
     if (next === 'trusted') {
@@ -76,14 +71,14 @@ export function PermissionPolicySection(props: {
     <div ref={wrapEl} class="inspector-group-row inspector-policy-wrap">
       <span class="inspector-group-label">
         <Icon name="shield" />
-        <span>{tr('Permission policy', '权限策略')}</span>
+        <span>{t('desktop.bots.permissionPolicy')}</span>
       </span>
       <button
         type="button"
         class="inspector-group-pill"
         aria-haspopup="menu"
         aria-expanded={menuOpen() ? 'true' : 'false'}
-        aria-label={tr('Permission policy', '权限策略')}
+        aria-label={t('desktop.bots.permissionPolicy')}
         disabled={props.archived}
         onClick={() => setMenuOpen((prev) => !prev)}
       >
@@ -91,7 +86,7 @@ export function PermissionPolicySection(props: {
         <Icon name="down" />
       </button>
       <Show when={menuOpen()}>
-        <div class="inspector-policy-menu" role="menu" aria-label={tr('Permission policy', '权限策略')}>
+        <div class="inspector-policy-menu" role="menu" aria-label={t('desktop.bots.permissionPolicy')}>
           <For each={options()}>
             {(item) => {
               const active = () => item.value === props.policy;
@@ -120,27 +115,21 @@ export function PermissionPolicySection(props: {
     <>
       <Show when={!props.embedded} fallback={row()}>
         <section class="detail-section">
-          <h3>{tr('Permission policy', '权限策略')}</h3>
+          <h3>{t('desktop.bots.permissionPolicy')}</h3>
           <div class="inspector-group">{row()}</div>
         </section>
       </Show>
 
       <Show when={confirmTrusted()}>
-        <Modal title={tr('Enable trusted policy?', '启用高信任权限？')} onClose={() => setConfirmTrusted(false)}>
+        <Modal title={t('desktop.bots.enableTrustedPolicy')} onClose={() => setConfirmTrusted(false)}>
           <div class="live-stack">
             <p>
               {props.executorKind === 'flow'
-                ? tr(
-                    'Trusted mode allows this Flow to invoke its explicitly enabled non-destructive MCP tools without asking each time (useful for scheduled runs). Destructive tools and cross-model data handoffs still require your approval.',
-                    '高信任模式允许此流程免逐次确认调用其已启用的非破坏性 MCP 工具（适合无人值守定时运行）；涉及删除类危险工具或跨模型数据交接时仍会强制请求你的审批。',
-                  )
-                : tr(
-                    'Trusted mode allows this BOT to invoke its explicitly enabled non-destructive MCP tools without asking each time. Destructive tools and cross-model data handoffs still require your approval.',
-                    '高信任模式允许此 BOT 免逐次确认调用其已启用的非破坏性 MCP 工具；涉及删除类危险工具或跨模型数据交接时仍会强制请求你的审批。',
-                  )}
+                ? t('desktop.execution.trustedModeAllowsThisFlow')
+                : t('desktop.execution.trustedModeAllowsThisBot')}
             </p>
             <div class="dialog-footer-actions">
-              <Action onClick={() => setConfirmTrusted(false)}>{t('cancel')}</Action>
+              <Action onClick={() => setConfirmTrusted(false)}>{t('desktop.base.cancel')}</Action>
               <Action
                 primary
                 onClick={() => {
@@ -148,7 +137,7 @@ export function PermissionPolicySection(props: {
                   props.onChange('trusted');
                 }}
               >
-                {tr('Enable trusted', '确认启用')}
+                {t('desktop.bots.enableTrusted')}
               </Action>
             </div>
           </div>

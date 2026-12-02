@@ -21,7 +21,7 @@ import { useRemoteActions } from '../../src/context/RemoteAppContext';
 import type { MobileAttentionItem } from '../../src/features/attention/attentionStore';
 import type { MobileFollowUpRecord } from '../../src/features/bots/controlAndInsightsStore';
 import { canChatWithBot } from '../../src/features/security/aclPermissions';
-import { translateMobile, type MobileLanguage } from '../../src/i18n';
+import { tMobile, translateMobile, type MobileLanguage } from '../../src/i18n';
 import {
   useAttentionStore,
   useHostSessionStore,
@@ -43,51 +43,51 @@ function formatResolvedAttentionTitle(
   const toolName = typeof details.toolName === 'string' && details.toolName.trim() ? details.toolName.trim() : '';
   const candidate = title || summary || toolName;
 
-  if (language === 'zh-CN') {
-    const toolLabelMap: Record<string, string> = {
-      create_flow: '创建流程',
-      update_flow: '更新流程',
-      delete_flow: '删除流程',
-      schedule_create: '创建定时规则',
-      schedule_update: '更新定时规则',
-      schedule_delete: '删除定时规则',
-      bot_create: '创建 BOT',
-      bot_update: '更新 BOT 配置',
-      run_shell: '执行终端命令',
-      write_file: '写入工作区文件',
-    };
-    if (toolName && toolLabelMap[toolName]) {
-      return summary && summary !== toolName && !UUID_LIKE_RE.test(summary)
-        ? `${toolLabelMap[toolName]} · ${summary}`
-        : toolLabelMap[toolName];
-    }
-    if (candidate && !UUID_LIKE_RE.test(candidate)) return candidate;
-    if (item.kind === 'question') return '提问确认';
-    if (item.kind === 'switch_offer') return '模型切换确认';
-    return '工具审批请求';
+  const TOOL_LABEL_KEYS: Readonly<
+    Record<
+      string,
+      | 'mobile.inbox.tool.create_flow'
+      | 'mobile.inbox.tool.update_flow'
+      | 'mobile.inbox.tool.delete_flow'
+      | 'mobile.inbox.tool.schedule_create'
+      | 'mobile.inbox.tool.schedule_update'
+      | 'mobile.inbox.tool.schedule_delete'
+      | 'mobile.inbox.tool.bot_create'
+      | 'mobile.inbox.tool.bot_update'
+      | 'mobile.inbox.tool.run_shell'
+      | 'mobile.inbox.tool.write_file'
+    >
+  > = {
+    create_flow: 'mobile.inbox.tool.create_flow',
+    update_flow: 'mobile.inbox.tool.update_flow',
+    delete_flow: 'mobile.inbox.tool.delete_flow',
+    schedule_create: 'mobile.inbox.tool.schedule_create',
+    schedule_update: 'mobile.inbox.tool.schedule_update',
+    schedule_delete: 'mobile.inbox.tool.schedule_delete',
+    bot_create: 'mobile.inbox.tool.bot_create',
+    bot_update: 'mobile.inbox.tool.bot_update',
+    run_shell: 'mobile.inbox.tool.run_shell',
+    write_file: 'mobile.inbox.tool.write_file',
+  };
+  const toolKey = toolName ? TOOL_LABEL_KEYS[toolName] : undefined;
+  if (toolKey) {
+    const label = tMobile(language, toolKey);
+    return summary && summary !== toolName && !UUID_LIKE_RE.test(summary) ? `${label} · ${summary}` : label;
   }
 
   if (candidate && !UUID_LIKE_RE.test(candidate)) return candidate;
-  if (item.kind === 'question') return 'Question confirmation';
-  if (item.kind === 'switch_offer') return 'Model switch offer';
-  return 'Tool approval';
+  if (item.kind === 'question') return tMobile(language, 'mobile.inbox.kind.question');
+  if (item.kind === 'switch_offer') return tMobile(language, 'mobile.inbox.kind.switchOffer');
+  return tMobile(language, 'mobile.inbox.kind.toolApproval');
 }
 
 function formatResolvedAttentionStatus(status: string, language: MobileLanguage): string {
   const key = status.toLowerCase();
-  if (language === 'zh-CN') {
-    if (key === 'approved' || key === 'allowed') return '已批准';
-    if (key === 'denied' || key === 'rejected') return '已拒绝';
-    if (key === 'cancelled' || key === 'canceled') return '已取消';
-    if (key === 'expired' || key === 'timed_out') return '已过期';
-    if (key === 'answered' || key === 'resolved') return '已处理';
-    return status;
-  }
-  if (key === 'approved' || key === 'allowed') return 'Approved';
-  if (key === 'denied' || key === 'rejected') return 'Denied';
-  if (key === 'cancelled' || key === 'canceled') return 'Cancelled';
-  if (key === 'expired' || key === 'timed_out') return 'Expired';
-  if (key === 'answered' || key === 'resolved') return 'Resolved';
+  if (key === 'approved' || key === 'allowed') return tMobile(language, 'mobile.inbox.status.approved');
+  if (key === 'denied' || key === 'rejected') return tMobile(language, 'mobile.inbox.status.denied');
+  if (key === 'cancelled' || key === 'canceled') return tMobile(language, 'mobile.inbox.status.cancelled');
+  if (key === 'expired' || key === 'timed_out') return tMobile(language, 'mobile.inbox.status.expired');
+  if (key === 'answered' || key === 'resolved') return tMobile(language, 'mobile.inbox.status.resolved');
   return status;
 }
 
@@ -162,11 +162,11 @@ const PendingInboxRow = React.memo(function PendingInboxRow(props: {
       ) : null}
       {requestedBy ? (
         <Text style={{ color: theme.colors.accent, fontSize: 12, fontWeight: '600', paddingHorizontal: 4 }}>
-          {language === 'zh-CN' ? `来自共享成员「${requestedBy}」的审批请求` : `Delegated from ${requestedBy}`}
+          {tMobile(language, 'mobile.inbox.delegatedFrom', { requestedBy })}
         </Text>
       ) : delegated ? (
         <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '500', paddingHorizontal: 4 }}>
-          {language === 'zh-CN' ? '等待主机主人审批' : 'Awaiting host owner approval'}
+          {tMobile(language, 'mobile.inbox.awaitingHostOwnerApproval')}
         </Text>
       ) : null}
       <AttentionCard
@@ -384,7 +384,7 @@ export default function InboxTab() {
       rows.push({
         kind: 'section_header',
         key: 'hdr:followups',
-        title: language === 'zh-CN' ? `待跟进事项（${followUps.length}）` : `Follow-Ups (${followUps.length})`,
+        title: tMobile(language, 'mobile.inbox.legacyFollowUps', { count: followUps.length }),
       });
       followUps.forEach((item, idx) => {
         rows.push({
@@ -402,7 +402,7 @@ export default function InboxTab() {
       rows.push({
         kind: 'section_header',
         key: 'hdr:resolved',
-        title: language === 'zh-CN' ? '最近已处理' : 'Recently resolved',
+        title: tMobile(language, 'mobile.inbox.recentlyResolved'),
         marginTop: 18,
       });
       resolvedFormatted.forEach((entry, idx) => {
@@ -562,7 +562,7 @@ export default function InboxTab() {
                 <TextInput
                   value={replyDraft}
                   onChangeText={setReplyDraft}
-                  placeholder={language === 'zh-CN' ? '输入回复内容…' : 'Reply…'}
+                  placeholder={tMobile(language, 'mobile.inbox.reply')}
                   placeholderTextColor={theme.colors.muted}
                   style={[
                     styles.followUpInput,
@@ -589,7 +589,7 @@ export default function InboxTab() {
                   style={[styles.followUpPrimary, { backgroundColor: theme.colors.action }]}
                 >
                   <Text style={{ color: theme.colors.onAction, fontSize: 12, fontWeight: '600' }}>
-                    {language === 'zh-CN' ? '发送' : 'Send'}
+                    {tMobile(language, 'common.action.send')}
                   </Text>
                 </Pressable>
               </View>
@@ -607,7 +607,7 @@ export default function InboxTab() {
                   ]}
                 >
                   <Text style={{ color: theme.colors.text, fontSize: 12, fontWeight: '600' }}>
-                    {language === 'zh-CN' ? '回复' : 'Respond'}
+                    {tMobile(language, 'mobile.inbox.respond')}
                   </Text>
                 </Pressable>
                 <Pressable
@@ -627,7 +627,7 @@ export default function InboxTab() {
                   ]}
                 >
                   <Text style={{ color: theme.colors.textSecondary, fontSize: 12 }}>
-                    {language === 'zh-CN' ? '忽略' : 'Ignore'}
+                    {tMobile(language, 'mobile.inbox.ignore')}
                   </Text>
                 </Pressable>
                 <Pressable
@@ -647,7 +647,7 @@ export default function InboxTab() {
                   ]}
                 >
                   <Text style={{ color: theme.colors.textSecondary, fontSize: 12 }}>
-                    {language === 'zh-CN' ? '关闭' : 'Close'}
+                    {tMobile(language, 'common.action.close')}
                   </Text>
                 </Pressable>
               </View>
@@ -694,7 +694,7 @@ export default function InboxTab() {
           {pending.length > 0 ? (
             <View style={[styles.countPill, { backgroundColor: theme.colors.quiet, borderRadius: theme.radius.pill }]}>
               <Text style={{ color: theme.colors.textSecondary, fontSize: 12.5, fontWeight: '600' }}>
-                {language === 'zh-CN' ? `${pending.length} 项待确认` : `${pending.length} pending`}
+                {tMobile(language, 'mobile.inbox.pending', { count: pending.length })}
               </Text>
             </View>
           ) : null}
@@ -735,12 +735,9 @@ export default function InboxTab() {
           <View style={[styles.scopeBar, { backgroundColor: theme.colors.quiet, borderRadius: theme.radius.pill }]}>
             {(
               [
-                ['all', language === 'zh-CN' ? '全部' : 'All'],
-                ['approvals', language === 'zh-CN' ? `待审批 (${pending.length})` : `Approvals (${pending.length})`],
-                [
-                  'followups',
-                  language === 'zh-CN' ? `待跟进 (${followUps.length})` : `Follow-Ups (${followUps.length})`,
-                ],
+                ['all', tMobile(language, 'mobile.inbox.all')],
+                ['approvals', tMobile(language, 'mobile.inbox.approvals', { count: pending.length })],
+                ['followups', tMobile(language, 'mobile.inbox.followUps', { count: followUps.length })],
               ] as const
             ).map(([key, label]) => {
               const selected = kindFilter === key;

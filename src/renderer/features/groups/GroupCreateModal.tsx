@@ -18,7 +18,7 @@ export function GroupCreateForm(props: {
   onCreated: (groupChat: GroupChat) => void;
   onCancel?: () => void;
 }) {
-  const { t, tr } = usePreferences();
+  const { t } = usePreferences();
   const activeBots = createMemo(() => props.bots.filter((b) => !b.archived));
   const initialSelected = props.sourceBotId ? [props.sourceBotId] : [];
   const [selectedIds, setSelectedIds] = createSignal<string[]>(initialSelected);
@@ -112,20 +112,18 @@ export function GroupCreateForm(props: {
       <ErrorNotice error={action.error()} />
 
       <label class="field">
-        <span>{tr('Group name', '群聊名称')}</span>
+        <span>{t('desktop.nav.groupName')}</span>
         <input
           type="text"
           maxlength={80}
           value={name()}
-          placeholder={suggestedName() || tr('e.g. Architecture Review', '例如：架构评审群')}
+          placeholder={suggestedName() || t('desktop.nav.eGArchitectureReview')}
           onInput={(e) => setName(e.currentTarget.value)}
         />
       </label>
 
       <div class="group-picker-block">
-        <div class="group-picker-label">
-          {tr(`Members (${selectedIds().length}/8)`, `群成员（${selectedIds().length}/8）`)}
-        </div>
+        <div class="group-picker-label">{t('desktop.nav.members8', { count: selectedIds().length })}</div>
         <div class="group-picker-list">
           <For each={activeBots()}>
             {(bot) => {
@@ -153,7 +151,7 @@ export function GroupCreateForm(props: {
 
       <Show when={selectedBots().length > 1}>
         <label class="field">
-          <span>{tr('Lead BOT', '主持 BOT')}</span>
+          <span>{t('desktop.nav.leadBot')}</span>
           <select value={effectiveLeadId()} onChange={(e) => setLeadBotId(e.currentTarget.value)}>
             <For each={selectedBots()}>{(bot) => <option value={bot.id}>{bot.name}</option>}</For>
           </select>
@@ -161,12 +159,12 @@ export function GroupCreateForm(props: {
       </Show>
 
       <div class="field">
-        <span>{tr('When nobody is @mentioned', '未 @ 成员时的响应规则')}</span>
+        <span>{t('desktop.nav.whenNobodyIsMentioned')}</span>
         <ChoiceGroup
-          label={tr('Default responder', '默认响应')}
+          label={t('desktop.nav.defaultResponder')}
           items={[
-            { value: 'lead' as const, label: tr('Lead responds', '主持优先') },
-            { value: 'mentions_only' as const, label: tr('Mentions only', '仅 @ 触发') },
+            { value: 'lead' as const, label: t('desktop.nav.leadResponds') },
+            { value: 'mentions_only' as const, label: t('desktop.nav.mentionsOnly') },
           ]}
           value={defaultResponder() === 'mentions_only' ? 'mentions_only' : 'lead'}
           onChange={(next) => setDefaultResponder(next)}
@@ -175,21 +173,21 @@ export function GroupCreateForm(props: {
 
       <Show when={(props.botGroups ?? []).length > 0}>
         <label class="field">
-          <span>{tr('Sidebar group', '所属分组')}</span>
+          <span>{t('desktop.nav.sidebarGroup')}</span>
           <select value={groupId()} onChange={(e) => setGroupId(e.currentTarget.value)}>
-            <option value="">{tr('Ungrouped', '未分组')}</option>
+            <option value="">{t('desktop.nav.ungrouped')}</option>
             <For each={props.botGroups ?? []}>{(group) => <option value={group.id}>{group.name}</option>}</For>
           </select>
         </label>
       </Show>
 
       <label class="field">
-        <span>{tr('Shared group notes (read-only for BOTs)', '群共享说明（对 BOT 只读）')}</span>
+        <span>{t('desktop.nav.sharedGroupNotesReadOnly')}</span>
         <textarea
           rows={3}
           maxlength={4000}
           value={instructions()}
-          placeholder={tr('Optional shared context, goals, or output format…', '可选：群目标、背景约定或输出规范…')}
+          placeholder={t('desktop.nav.optionalSharedContextGoalsOr')}
           onInput={(e) => setInstructions(e.currentTarget.value)}
         />
       </label>
@@ -201,25 +199,20 @@ export function GroupCreateForm(props: {
             checked={includeRecentSummary()}
             onChange={(e) => setIncludeRecentSummary(e.currentTarget.checked)}
           />
-          <span>
-            {tr(
-              'Include summary of recent 10 messages (original 1:1 chat stays untouched)',
-              '带入最近 10 条对话摘要作为背景（不修改原单聊）',
-            )}
-          </span>
+          <span>{t('desktop.nav.includeSummaryOfRecent10')}</span>
         </label>
       </Show>
 
       <div class="form-actions">
         <Show when={props.onCancel}>
-          <Action onClick={() => props.onCancel?.()}>{t('cancel')}</Action>
+          <Action onClick={() => props.onCancel?.()}>{t('desktop.base.cancel')}</Action>
         </Show>
         <Action
           primary
           disabled={selectedIds().length < (props.sourceBotId ? 2 : 1) || action.pending()}
           onClick={submit}
         >
-          {tr('Start group chat', '开始群聊')}
+          {t('desktop.nav.startGroupChat')}
         </Action>
       </div>
     </form>

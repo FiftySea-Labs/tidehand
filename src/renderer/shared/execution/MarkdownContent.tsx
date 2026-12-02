@@ -154,6 +154,8 @@ function renderMathPlaceholders(source: string): { text: string; tokens: Map<str
   return { text, tokens };
 }
 
+const REMOTE_IMAGE_LOAD_LABEL_TOKEN = '__TIDEHAND_REMOTE_IMG_LOAD_LABEL__';
+
 function createMarkdownParser(allowRemoteImages: boolean): Marked {
   const parser = new Marked({ gfm: true, breaks: true });
   parser.use(markedCjkFriendly());
@@ -171,7 +173,7 @@ function createMarkdownParser(allowRemoteImages: boolean): Marked {
           if (!safe) return `<span>${escapeHtml(altText)}</span>`;
           const host = extractRemoteImageHost(safe);
           const label = altText.trim() || host;
-          return `<span class="remote-img-inline-gate" data-remote-img-src="${escapeHtml(safe)}" data-remote-img-alt="${escapeHtml(altText)}"><span class="remote-image-gate-title">${escapeHtml(label)}</span><span class="remote-image-gate-host">${escapeHtml(host)}</span><button type="button" class="md-code-copy remote-image-gate-btn" data-remote-img-load="1">Load image</button></span>`;
+          return `<span class="remote-img-inline-gate" data-remote-img-src="${escapeHtml(safe)}" data-remote-img-alt="${escapeHtml(altText)}"><span class="remote-image-gate-title">${escapeHtml(label)}</span><span class="remote-image-gate-host">${escapeHtml(host)}</span><button type="button" class="md-code-copy remote-image-gate-btn" data-remote-img-load="1">${REMOTE_IMAGE_LOAD_LABEL_TOKEN}</button></span>`;
         }
         const safe =
           safeHref(rawHref) ?? (rawHref.startsWith('data:image/') || rawHref.startsWith('blob:') ? rawHref : undefined);
@@ -357,8 +359,8 @@ function splitSegments(raw: string): ContentSegment[] {
   return segments;
 }
 
-function renderProseHtml(text: string, allowRemoteImages: boolean): string {
-  const cacheKey = `${allowRemoteImages ? '1' : '0'}\u0000${text}`;
+function renderProseHtml(text: string, allowRemoteImages: boolean, loadImageLabel: string): string {
+  const cacheKey = `${allowRemoteImages ? '1' : `0:${loadImageLabel}`}\u0000${text}`;
   const cached = lruGet(proseHtmlCache, cacheKey);
   if (cached !== undefined) {
     proseCacheHits += 1;
@@ -368,6 +370,9 @@ function renderProseHtml(text: string, allowRemoteImages: boolean): string {
   const { text: withPlaceholders, tokens } = renderMathPlaceholders(text);
   const parser = allowRemoteImages ? markdownParserAllowed : markdownParserBlocked;
   let html = parser.parse(withPlaceholders, { async: false }) as string;
+  if (!allowRemoteImages && html.includes(REMOTE_IMAGE_LOAD_LABEL_TOKEN)) {
+    html = html.replaceAll(REMOTE_IMAGE_LOAD_LABEL_TOKEN, escapeHtml(loadImageLabel));
+  }
   for (const [key, rendered] of tokens) {
     // Use a replacer callback so `$&`, `$$`, `` $` ``, and `$'` inside rendered KaTeX are inserted verbatim.
     html = html.replaceAll(key, () => rendered);
@@ -377,7 +382,7 @@ function renderProseHtml(text: string, allowRemoteImages: boolean): string {
 }
 
 function CodeBlockView(props: { lang: string; code: string }) {
-  const { tr } = usePreferences();
+  const { t } = usePreferences();
   const [copied, setCopied] = createSignal(false);
   const [highlighted, setHighlighted] = createSignal<string>();
 
@@ -430,13 +435,13 @@ function CodeBlockView(props: { lang: string; code: string }) {
           <Show when={lineCount() > 1}>
             <span class="md-code-lines">
               {' '}
-              · {lineCount()} {tr('lines', '行')}
+              · {lineCount()} {t('desktop.execution.lines')}
             </span>
           </Show>
         </span>
         <button type="button" class="md-code-copy" onClick={() => void copyCode()}>
           <Icon name={copied() ? 'check' : 'copy'} />
-          <span>{copied() ? tr('Copied', '已复制') : tr('Copy', '复制')}</span>
+          <span>{copied() ? t('common.action.copied') : t('common.action.copy')}</span>
         </button>
       </div>
       <pre class="md-code-pre">
@@ -453,7 +458,7 @@ const mermaidCache = new Map<string, string>();
 const MERMAID_CACHE_LIMIT = 80;
 
 function MermaidBlockView(props: { code: string; streaming?: boolean }) {
-  const { tr } = usePreferences();
+  const { t } = usePreferences();
   const { scheme, tokens, themeSignature } = useResolvedTheme();
   const [mode, setMode] = createSignal<'preview' | 'code'>('preview');
   const [svg, setSvg] = createSignal<string>();
@@ -546,7 +551,7 @@ function MermaidBlockView(props: { code: string; streaming?: boolean }) {
             aria-pressed={mode() === 'preview' ? 'true' : 'false'}
             onClick={() => setMode('preview')}
           >
-            <span>{tr('Preview', '预览')}</span>
+            <span>{t('common.action.preview')}</span>
           </button>
           <button
             type="button"
@@ -554,14 +559,14 @@ function MermaidBlockView(props: { code: string; streaming?: boolean }) {
             aria-pressed={mode() === 'code' ? 'true' : 'false'}
             onClick={() => setMode('code')}
           >
-            <span>{tr('Code', '源码')}</span>
+            <span>{t('desktop.execution.code')}</span>
           </button>
           <Show when={svg() && mode() === 'preview'}>
-            <IconButton icon="eye" label={tr('Zoom diagram', '放大图表')} onClick={() => setZoomOpen(true)} />
+            <IconButton icon="eye" label={t('desktop.execution.zoomDiagram')} onClick={() => setZoomOpen(true)} />
           </Show>
           <button type="button" class="md-code-copy" onClick={() => void copySource()}>
             <Icon name={copied() ? 'check' : 'copy'} />
-            <span>{copied() ? tr('Copied', '已复制') : tr('Copy', '复制')}</span>
+            <span>{copied() ? t('common.action.copied') : t('common.action.copy')}</span>
           </button>
         </div>
       </div>
@@ -577,7 +582,7 @@ function MermaidBlockView(props: { code: string; streaming?: boolean }) {
           when={svg()}
           fallback={
             <div class="md-mermaid-fallback">
-              <Show when={error()} fallback={<span class="muted">{tr('Rendering diagram…', '正在渲染图表…')}</span>}>
+              <Show when={error()} fallback={<span class="muted">{t('desktop.execution.renderingDiagram')}</span>}>
                 {(msg) => <span class="muted">{msg()}</span>}
               </Show>
               <pre class="md-code-pre">
@@ -591,7 +596,7 @@ function MermaidBlockView(props: { code: string; streaming?: boolean }) {
               class="md-mermaid-canvas"
               role="button"
               tabindex={0}
-              aria-label={tr('Zoom diagram', '放大图表')}
+              aria-label={t('desktop.execution.zoomDiagram')}
               onClick={() => setZoomOpen(true)}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' || e.key === ' ') {
@@ -626,7 +631,7 @@ export function MarkdownContent(props: {
   onArtifactDraft?: (text: string) => void;
   onNotice?: (text: string) => void;
 }) {
-  const { tr, remoteChatContentEnabled } = usePreferences();
+  const { remoteChatContentEnabled, t } = usePreferences();
   const [expandedLong, setExpandedLong] = createSignal(false);
   const isVeryLong = () => !props.streaming && props.text.length > LONG_MESSAGE_COLLAPSE_CHARS && !expandedLong();
   const visibleText = () => (isVeryLong() ? props.text.slice(0, LONG_MESSAGE_PREVIEW_CHARS) + '\n\n…' : props.text);
@@ -681,7 +686,9 @@ export function MarkdownContent(props: {
               if (segment.kind === 'html_artifact') {
                 return (
                   <HtmlArtifactFrame
-                    title={segment.lang === 'svg' ? tr('SVG Preview', 'SVG 预览') : tr('HTML Preview', 'HTML 预览')}
+                    title={
+                      segment.lang === 'svg' ? t('desktop.execution.svgPreview') : t('desktop.execution.htmlPreview')
+                    }
                     html={segment.code}
                     lang={segment.lang}
                     defaultView={segment.defaultView}
@@ -726,6 +733,7 @@ export function MarkdownContent(props: {
                   return s.kind === 'markdown' ? s.text : '';
                 })(),
                 remoteChatContentEnabled(),
+                t('desktop.execution.loadImage'),
               )}
             />
           </Show>
@@ -733,10 +741,7 @@ export function MarkdownContent(props: {
       </For>
       <Show when={isVeryLong()}>
         <button type="button" class="text-link md-expand-btn" onClick={() => setExpandedLong(true)}>
-          {tr(
-            `Show full message (${Math.round(props.text.length / 1000)}K chars)`,
-            `展开全文（约 ${Math.round(props.text.length / 1000)}K 字）`,
-          )}
+          {t('desktop.execution.showFullMessageKChars', { length1000: Math.round(props.text.length / 1000) })}
         </button>
       </Show>
     </div>

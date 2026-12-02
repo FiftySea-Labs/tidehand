@@ -24,7 +24,7 @@ export function GroupInspector(props: {
   onSelectSession: (sessionId: string) => void;
   onCreateSession: () => void;
 }) {
-  const { t, tr, language } = usePreferences();
+  const { t, language } = usePreferences();
   const [tab, setTab] = createSignal<'overview' | 'members' | 'activity'>('overview');
   const [nameDraft, setNameDraft] = createSignal(props.groupChat.name);
   const [instructionsDraft, setInstructionsDraft] = createSignal(props.groupChat.instructions ?? '');
@@ -105,11 +105,11 @@ export function GroupInspector(props: {
   return (
     <>
       <InspectorTabs
-        label={tr('Group details', '群聊详情')}
+        label={t('desktop.nav.groupDetails')}
         items={[
-          { value: 'overview' as const, label: t('overview') },
-          { value: 'members' as const, label: tr('Members', '成员'), count: memberBots().length },
-          { value: 'activity' as const, label: tr('Sessions', '会话'), count: props.sessions.length },
+          { value: 'overview' as const, label: t('desktop.base.overview') },
+          { value: 'members' as const, label: t('desktop.nav.members'), count: memberBots().length },
+          { value: 'activity' as const, label: t('desktop.nav.sessions'), count: props.sessions.length },
         ]}
         value={tab()}
         onChange={setTab}
@@ -119,7 +119,7 @@ export function GroupInspector(props: {
 
       <Show when={tab() === 'overview'}>
         <div class="group-inspector-section">
-          <label class="group-inspector-label">{tr('Group name', '群聊名称')}</label>
+          <label class="group-inspector-label">{t('desktop.nav.groupName')}</label>
           <input
             type="text"
             maxlength={80}
@@ -134,12 +134,12 @@ export function GroupInspector(props: {
         </div>
 
         <div class="group-inspector-section">
-          <label class="group-inspector-label">{tr('When nobody is @mentioned', '未 @ 成员时的响应')}</label>
+          <label class="group-inspector-label">{t('desktop.nav.whenNobodyIsMentioned2')}</label>
           <ChoiceGroup
-            label={tr('Default responder', '默认响应')}
+            label={t('desktop.nav.defaultResponder')}
             items={[
-              { value: 'lead' as const, label: tr('Lead', '主持优先') },
-              { value: 'mentions_only' as const, label: tr('Mentions only', '仅 @ 触发') },
+              { value: 'lead' as const, label: t('desktop.nav.lead2') },
+              { value: 'mentions_only' as const, label: t('desktop.nav.mentionsOnly') },
             ]}
             value={props.groupChat.defaultResponder === 'mentions_only' ? 'mentions_only' : 'lead'}
             onChange={(next) => {
@@ -150,28 +150,26 @@ export function GroupInspector(props: {
 
         <Show when={props.canManage && props.botGroups.length > 0}>
           <div class="group-inspector-section">
-            <label class="group-inspector-label">{tr('Sidebar group', '所属侧栏分组')}</label>
+            <label class="group-inspector-label">{t('desktop.nav.sidebarGroup2')}</label>
             <select
               value={props.groupChat.groupId ?? ''}
               disabled={props.groupChat.archived}
               onChange={(e) => savePatch({ groupId: e.currentTarget.value || null })}
             >
-              <option value="">{tr('Ungrouped', '未分组')}</option>
+              <option value="">{t('desktop.nav.ungrouped')}</option>
               <For each={props.botGroups}>{(grp) => <option value={grp.id}>{grp.name}</option>}</For>
             </select>
           </div>
         </Show>
 
         <div class="group-inspector-section">
-          <label class="group-inspector-label">
-            {tr('Shared group notes (read-only for BOTs)', '群共享说明（对 BOT 只读）')}
-          </label>
+          <label class="group-inspector-label">{t('desktop.nav.sharedGroupNotesReadOnly')}</label>
           <textarea
             rows={4}
             maxlength={4000}
             disabled={!props.canManage || props.groupChat.archived}
             value={instructionsDraft()}
-            placeholder={tr('Shared project context or format rules…', '可选：共享背景、分工或输出格式…')}
+            placeholder={t('desktop.nav.sharedProjectContextOrFormat')}
             onInput={(e) => setInstructionsDraft(e.currentTarget.value)}
           />
           <Show
@@ -182,7 +180,7 @@ export function GroupInspector(props: {
             }
           >
             <Action primary onClick={() => savePatch({ instructions: instructionsDraft().trim() })}>
-              {t('save')}
+              {t('desktop.base.save')}
             </Action>
           </Show>
         </div>
@@ -191,9 +189,9 @@ export function GroupInspector(props: {
           <div class="group-inspector-section">
             <div class="actions">
               <Action onClick={toggleArchive}>
-                {props.groupChat.archived ? tr('Restore group chat', '恢复群聊') : tr('Archive group chat', '归档群聊')}
+                {props.groupChat.archived ? t('desktop.nav.restoreGroupChat') : t('desktop.nav.archiveGroupChat')}
               </Action>
-              <Action onClick={() => setDeleteOpen(true)}>{tr('Delete group chat', '永久删除群聊')}</Action>
+              <Action onClick={() => setDeleteOpen(true)}>{t('desktop.nav.deleteGroupChat')}</Action>
             </div>
           </div>
         </Show>
@@ -219,7 +217,7 @@ export function GroupInspector(props: {
                           <button
                             type="button"
                             class="sidebar-folder-action-btn"
-                            title={tr('Set as lead', '设为主持')}
+                            title={t('desktop.nav.setAsLead')}
                             onClick={() => updateMembers({ leadBotId: bot.id })}
                           >
                             <Icon name="star" />
@@ -227,13 +225,13 @@ export function GroupInspector(props: {
                         </Show>
                       }
                     >
-                      <span class="group-lead-pill">{tr('Lead', '主持')}</span>
+                      <span class="group-lead-pill">{t('desktop.nav.lead3')}</span>
                     </Show>
                     <Show when={props.canManage && !props.groupChat.archived && memberBots().length > 1}>
                       <button
                         type="button"
                         class="sidebar-folder-action-btn danger"
-                        title={tr('Remove from group', '移出群聊')}
+                        title={t('desktop.nav.removeFromGroup')}
                         onClick={() => updateMembers({ removeBotIds: [bot.id] })}
                       >
                         <Icon name="close" />
@@ -256,7 +254,7 @@ export function GroupInspector(props: {
                 value={addingMemberId()}
                 onChange={(e) => setAddingMemberId(e.currentTarget.value)}
               >
-                <option value="">{tr('Add a BOT…', '添加 BOT 成员…')}</option>
+                <option value="">{t('desktop.nav.addABot')}</option>
                 <For each={availableToAdd()}>{(bot) => <option value={bot.id}>{bot.name}</option>}</For>
               </select>
               <Action
@@ -265,7 +263,7 @@ export function GroupInspector(props: {
                   if (addingMemberId()) updateMembers({ addBotIds: [addingMemberId()] });
                 }}
               >
-                {tr('Add', '加入')}
+                {t('desktop.nav.add')}
               </Action>
             </div>
           </Show>
@@ -276,7 +274,7 @@ export function GroupInspector(props: {
         <div class="group-inspector-section">
           <Show when={!props.groupChat.archived && props.groupChat.remoteGrantMode !== 'read_only'}>
             <Action icon="plus" onClick={props.onCreateSession}>
-              {tr('New topic session', '新建群话题')}
+              {t('desktop.nav.newTopicSession')}
             </Action>
           </Show>
           <For each={props.sessions}>
@@ -298,30 +296,22 @@ export function GroupInspector(props: {
         </div>
       </Show>
       <Show when={deleteOpen()}>
-        <Modal title={tr('Delete group chat permanently', '永久删除群聊')} onClose={() => setDeleteOpen(false)}>
+        <Modal title={t('desktop.bots.deleteGroupChatPermanently')} onClose={() => setDeleteOpen(false)}>
           <div class="live-stack">
-            <p>
-              {tr(
-                `Permanently delete "${props.groupChat.name}"? This removes all group conversations and cannot be undone. Member BOTs themselves remain intact.`,
-                `确定永久删除群聊「${props.groupChat.name}」？群内所有话题与消息将被彻底清理且不可恢复；各 BOT 成员本身不会受影响。`,
-              )}
-            </p>
+            <p>{t('desktop.nav.permanentlyDeleteThisRemovesAll', { name: props.groupChat.name })}</p>
             <Loading active={deletePreview.loading()} />
             <Show when={deletePreview.data()}>
               {(info) => (
                 <>
                   <p class="muted">
-                    {tr(
-                      `Will remove ${info().sessionCount} group topic(s) and ${info().messageCount} message(s).`,
-                      `将清理 ${info().sessionCount} 个群话题与 ${info().messageCount} 条群消息。`,
-                    )}
+                    {t('desktop.nav.willRemoveGroupTopicS', {
+                      sessionCount: info().sessionCount,
+                      messageCount: info().messageCount,
+                    })}
                   </p>
                   <Show when={info().activeRunCount > 0}>
                     <p class="danger-link">
-                      {tr(
-                        `${info().activeRunCount} active run(s) are still running. Stop them first.`,
-                        `当前仍有 ${info().activeRunCount} 项进行中的群回复，请先停止后再删除。`,
-                      )}
+                      {t('desktop.nav.activeRunSAreStill', { activeRunCount: info().activeRunCount })}
                     </p>
                   </Show>
                 </>
@@ -329,7 +319,7 @@ export function GroupInspector(props: {
             </Show>
             <ErrorNotice error={deletePreview.error() ?? action.error()} />
             <div class="dialog-footer-actions">
-              <Action onClick={() => setDeleteOpen(false)}>{t('cancel')}</Action>
+              <Action onClick={() => setDeleteOpen(false)}>{t('desktop.base.cancel')}</Action>
               <Action
                 primary
                 disabled={action.pending() || (deletePreview.data()?.activeRunCount ?? 0) > 0}
@@ -348,7 +338,7 @@ export function GroupInspector(props: {
                   );
                 }}
               >
-                {action.pending() ? tr('Deleting…', '删除中…') : tr('Delete permanently', '永久删除')}
+                {action.pending() ? t('desktop.bots.deleting') : t('desktop.bots.deletePermanently')}
               </Action>
             </div>
           </div>

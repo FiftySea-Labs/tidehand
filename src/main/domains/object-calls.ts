@@ -781,6 +781,14 @@ export function createCalls(store: Store, runs: Runs, bots: Bots, flows: Flows, 
         ...(typeof parentOrigin.platform === 'string' ? { platform: parentOrigin.platform } : {}),
         ...(typeof parentOrigin.aclVersion === 'number' ? { aclVersion: parentOrigin.aclVersion } : {}),
       };
+      const callerRef = execution.run.request.executor;
+      const callerRecord = store.get<Item & { name?: string }>(
+        callerRef.kind === 'bot' ? 'bots' : 'flows',
+        callerRef.id,
+      );
+      const callerName =
+        typeof callerRecord?.name === 'string' && callerRecord.name.trim() ? callerRecord.name.trim() : callerRef.id;
+      const callSessionTitle = callerRef.kind === 'bot' ? `Delegation · ${callerName}` : `Flow · ${callerName}`;
       const run = runs.start({
         requestId: 'call:' + digest(key),
         trigger: 'object_call',
@@ -788,7 +796,7 @@ export function createCalls(store: Store, runs: Runs, bots: Bots, flows: Flows, 
         target:
           child.kind === 'flow'
             ? { flowId: child.id }
-            : { sessionId: bots.ensureSession(child.id, 'call', execution.run.request.executor.id) },
+            : { sessionId: bots.ensureSession(child.id, 'call', callerRef.id, callSessionTitle) },
         input: child.kind === 'flow' ? object(input.input, 'input') : { text: text(input.request, 'request') },
         parentRunId: execution.run.id,
         origin: propagatedOrigin,

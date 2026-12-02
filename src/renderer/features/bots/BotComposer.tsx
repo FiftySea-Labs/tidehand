@@ -93,7 +93,7 @@ export function BotComposer(props: {
   pending: boolean;
   error?: unknown;
 }) {
-  const { t, tr } = usePreferences();
+  const { t } = usePreferences();
   const [historyIndex, setHistoryIndex] = createSignal(-1);
   const [savedDraftBeforeHistory, setSavedDraftBeforeHistory] = createSignal('');
   const [pastes, setPastes] = createSignal<CollapsedPaste[]>([]);
@@ -166,7 +166,7 @@ export function BotComposer(props: {
           id: 'cmd-new',
           kind: 'command',
           title: '/new',
-          subtitle: tr('Start a fresh conversation', '开启新会话'),
+          subtitle: t('desktop.bots.startAFreshConversation'),
           icon: 'plus',
           payload: 'new',
         },
@@ -174,7 +174,7 @@ export function BotComposer(props: {
           id: 'cmd-compact',
           kind: 'command',
           title: '/compact',
-          subtitle: tr('Compact older messages into a summary', '压缩较早消息以释放上下文'),
+          subtitle: t('desktop.bots.compactOlderMessagesIntoA'),
           icon: 'layers',
           payload: 'compact',
         },
@@ -182,7 +182,7 @@ export function BotComposer(props: {
           id: 'cmd-model',
           kind: 'command',
           title: '/model',
-          subtitle: tr('Switch model or reasoning effort', '切换模型或思考强度'),
+          subtitle: t('desktop.bots.switchModelOrReasoningEffort'),
           icon: 'sparkles',
           payload: 'model',
         },
@@ -190,7 +190,7 @@ export function BotComposer(props: {
           id: 'cmd-export',
           kind: 'command',
           title: '/export',
-          subtitle: tr('Export this conversation as Markdown', '导出当前会话为 Markdown'),
+          subtitle: t('desktop.bots.exportThisConversationAsMarkdown'),
           icon: 'upload',
           payload: 'export',
         },
@@ -198,15 +198,23 @@ export function BotComposer(props: {
           id: 'cmd-side',
           kind: 'command',
           title: '/side',
-          subtitle: tr('Ask a stateless side question without polluting main chat', '发起不污染主对话的无状态侧问'),
+          subtitle: t('desktop.bots.askAStatelessSideQuestion'),
           icon: 'help',
           payload: 'side',
+        },
+        {
+          id: 'cmd-to-flow',
+          kind: 'command',
+          title: '/to-flow',
+          subtitle: t('desktop.bots.promoteThisConversationIntoA'),
+          icon: 'checklist',
+          payload: 'to-flow',
         },
         {
           id: 'cmd-help',
           kind: 'command',
           title: '/help',
-          subtitle: tr('Keyboard shortcuts & slash commands', '查看快捷键与斜杠命令'),
+          subtitle: t('desktop.bots.keyboardShortcutsSlashCommands'),
           icon: 'terminal',
           payload: 'help',
         },
@@ -222,7 +230,7 @@ export function BotComposer(props: {
           id: `skill-${skill.id}`,
           kind: 'skill',
           title: `/${skill.name}`,
-          subtitle: tr('Invoke bound skill', '调用已绑定技能'),
+          subtitle: t('desktop.bots.invokeBoundSkill'),
           meta: 'Skill',
           icon: 'sparkles',
           payload: skill.name,
@@ -309,28 +317,12 @@ export function BotComposer(props: {
   onCleanup(() => document.removeEventListener('keydown', onOptionSpace));
 
   function formatDictationError(code: string): string {
-    if (code.includes('DICTATION_MIC_DENIED'))
-      return tr(
-        'Microphone access denied — enable it in Voice settings.',
-        '麦克风权限被拒绝，请在「设置 → 语音输入」开启授权。',
-      );
-    if (code.includes('DICTATION_CLOUD_NOT_CONFIGURED'))
-      return tr(
-        'Configure a speech API or download the offline model in Settings → Voice input.',
-        '请先在「设置 → 语音输入」配置语音 API 或按需下载离线模型。',
-      );
-    if (code.includes('DICTATION_LOCAL_NOT_INSTALLED'))
-      return tr(
-        'Offline speech model not downloaded yet. Open Settings → Voice input.',
-        '本机离线语音模型尚未下载，请前往「设置 → 语音输入」按需下载。',
-      );
-    if (code.includes('DICTATION_AUTH_FAILED'))
-      return tr(
-        'Speech API authentication failed. Check your key in Settings → Voice input.',
-        '语音 API 鉴权失败，请检查密钥配置。',
-      );
-    if (code.includes('DICTATION_EMPTY')) return tr('No speech detected.', '未识别到清晰语音。');
-    return tr('Transcription failed. You can retry with the recorded audio.', '语音转写失败，可直接点击重试。');
+    if (code.includes('DICTATION_MIC_DENIED')) return t('desktop.bots.microphoneAccessDeniedEnableIt');
+    if (code.includes('DICTATION_CLOUD_NOT_CONFIGURED')) return t('desktop.bots.configureASpeechApiOr');
+    if (code.includes('DICTATION_LOCAL_NOT_INSTALLED')) return t('desktop.bots.offlineSpeechModelNotDownloaded');
+    if (code.includes('DICTATION_AUTH_FAILED')) return t('desktop.bots.speechApiAuthenticationFailedCheck');
+    if (code.includes('DICTATION_EMPTY')) return t('desktop.bots.noSpeechDetected');
+    return t('desktop.bots.transcriptionFailedYouCanRetry');
   }
 
   async function stageFile(file: File) {
@@ -404,7 +396,11 @@ export function BotComposer(props: {
       else if (item.payload === 'model') setModelPopoverOpen(true);
       else if (item.payload === 'export') props.onExport?.();
       else if (item.payload === 'side') props.onSideQuestion?.();
-      else if (item.payload === 'help') setHelpOpen(true);
+      else if (item.payload === 'to-flow') {
+        const promptText = t('desktop.bots.pleaseDistillTheWorkflowWe');
+        props.setDraft(promptText);
+        queueMicrotask(() => textareaEl?.focus());
+      } else if (item.payload === 'help') setHelpOpen(true);
       return;
     }
     if (item.kind === 'skill') {
@@ -467,6 +463,12 @@ export function BotComposer(props: {
       if (cmd === '/side') {
         props.setDraft('');
         props.onSideQuestion?.(arg || undefined);
+        return;
+      }
+      if (cmd === '/to-flow') {
+        props.setDraft('');
+        const base = t('desktop.bots.pleaseDistillTheWorkflowWe');
+        props.onSend(arg ? `${base}\n\n${t('desktop.bots.focus')} ${arg}` : base, []);
         return;
       }
       if (cmd === '/help') {
@@ -611,7 +613,7 @@ export function BotComposer(props: {
     void queueAction.execute(
       () => invoke('runs.reorderQueued', { botId: props.bot.id, sessionId: sid, runIds: nextIds }),
       () => {
-        setQueueAnnouncement(tr('Reordered queued messages', '已调整排队顺序'));
+        setQueueAnnouncement(t('desktop.bots.reorderedQueuedMessages'));
         refreshHostViews();
       },
     );
@@ -677,14 +679,9 @@ export function BotComposer(props: {
       (result) => {
         refreshHostViews();
         if (result.delivery === 'steered') {
-          props.onNotice?.(tr('Steered active turn', '已将该条消息原地插话至当前运行'));
+          props.onNotice?.(t('desktop.bots.steeredActiveTurn'));
         } else {
-          props.onNotice?.(
-            tr(
-              'Prioritized to next turn (engine does not support mid-turn steer)',
-              '当前引擎不支持同轮插话，已置顶为下一轮优先发送',
-            ),
-          );
+          props.onNotice?.(t('desktop.bots.prioritizedToNextTurnEngine'));
         }
       },
     );
@@ -705,14 +702,14 @@ export function BotComposer(props: {
         <Show when={hasDockedCollar()}>
           <div class="composer-collar-stack">
             <Show when={props.queuedRuns.length > 0}>
-              <div class="queue-strip" role="region" aria-label={tr('Queued messages', '排队中的消息')}>
+              <div class="queue-strip" role="region" aria-label={t('desktop.bots.queuedMessages')}>
                 <div class="queue-strip-head">
                   <span class="queue-strip-title muted">
                     <Icon name="clock" />
-                    <span>{tr(`${props.queuedRuns.length} queued`, `队列中 ${props.queuedRuns.length} 条`)}</span>
+                    <span>{t('desktop.bots.queued', { count: props.queuedRuns.length })}</span>
                   </span>
                   <Show when={props.queuedRuns.length > 1}>
-                    <span class="muted queue-drag-hint">{tr('Drag or Alt+↑/↓ to reorder', '拖拽或 Alt+↑/↓ 调序')}</span>
+                    <span class="muted queue-drag-hint">{t('desktop.bots.dragOrAltToReorder')}</span>
                   </Show>
                 </div>
                 <ul ref={queueListEl} class="queue-list">
@@ -748,8 +745,8 @@ export function BotComposer(props: {
                             <button
                               type="button"
                               class="queue-drag-handle"
-                              aria-label={tr('Drag to reorder', '拖拽调整顺序')}
-                              title={tr('Drag to reorder', '拖拽调整顺序')}
+                              aria-label={t('desktop.bots.dragToReorder')}
+                              title={t('desktop.bots.dragToReorder')}
                               onPointerDown={(e) => startQueuePointerDrag(qRun.id, e)}
                             >
                               <Icon name="menu" />
@@ -761,7 +758,7 @@ export function BotComposer(props: {
                               <button
                                 type="button"
                                 class="mini-icon-btn"
-                                title={nativeSteer() ? tr('Steer now', '立即插话') : tr('Move to next', '置顶下一轮')}
+                                title={nativeSteer() ? t('desktop.bots.steerNow') : t('desktop.bots.moveToNext')}
                                 onClick={() => promoteQueuedToSteer(qRun.id)}
                               >
                                 <Icon name="send" />
@@ -770,7 +767,7 @@ export function BotComposer(props: {
                             <button
                               type="button"
                               class="mini-icon-btn"
-                              title={t('edit')}
+                              title={t('desktop.base.edit')}
                               onClick={() => startEditQueued(qRun.id, qText())}
                             >
                               <Icon name="edit" />
@@ -778,7 +775,7 @@ export function BotComposer(props: {
                             <button
                               type="button"
                               class="mini-icon-btn danger"
-                              title={t('cancel')}
+                              title={t('desktop.base.cancel')}
                               onClick={() =>
                                 void queueAction.execute(
                                   () => invoke('runs.cancel', { runId: qRun.id }),
@@ -805,10 +802,15 @@ export function BotComposer(props: {
                 <div class="reply-quote-bar">
                   <Icon name="chat" />
                   <span class="reply-quote-text">
-                    <strong>{reply().role === 'user' ? t('user') : props.bot.name}:</strong>{' '}
+                    <strong>{reply().role === 'user' ? t('desktop.base.user') : props.bot.name}:</strong>{' '}
                     {reply().text.slice(0, 140)}
                   </span>
-                  <button type="button" class="mini-icon-btn" aria-label={t('close')} onClick={props.onClearReply}>
+                  <button
+                    type="button"
+                    class="mini-icon-btn"
+                    aria-label={t('desktop.base.close')}
+                    onClick={props.onClearReply}
+                  >
                     <Icon name="close" />
                   </button>
                 </div>
@@ -816,7 +818,6 @@ export function BotComposer(props: {
             </Show>
           </div>
         </Show>
-
         <Show when={trigger()}>
           {(active) => (
             <ComposerPalette
@@ -826,11 +827,8 @@ export function BotComposer(props: {
               loading={active().mode === 'mention' && filesQuery.loading()}
               emptyText={
                 active().mode === 'mention' && (filesQuery.data()?.roots.length ?? 0) === 0
-                  ? tr(
-                      'Bind a workspace folder in the Inspector to reference files with @',
-                      '请在右侧检查器绑定工作区或授权目录后再使用 @ 引用文件',
-                    )
-                  : tr('No matches', '无匹配项')
+                  ? t('desktop.bots.bindAWorkspaceFolderIn')
+                  : t('desktop.bots.noMatches')
               }
               onHover={setPaletteIndex}
               onSelect={(item) => void selectPaletteItem(item)}
@@ -850,7 +848,7 @@ export function BotComposer(props: {
                         <Icon name={att.kind === 'image' ? 'eye' : 'file'} />
                         <span>{att.name}</span>
                         <Show when={markCount() > 0}>
-                          <span class="staged-chip-annotated">{tr(`${markCount()} marks`, `已标 ${markCount()}`)}</span>
+                          <span class="staged-chip-annotated">{t('desktop.bots.marks', { p0: markCount() })}</span>
                         </Show>
                         <small class="muted">{formatBytes(att.bytes)}</small>
                       </button>
@@ -858,8 +856,8 @@ export function BotComposer(props: {
                         <button
                           type="button"
                           class="staged-chip-annotate"
-                          title={tr('Annotate image', '标注图片')}
-                          aria-label={tr('Annotate image', '标注图片')}
+                          title={t('desktop.bots.annotateImage')}
+                          aria-label={t('desktop.bots.annotateImage')}
                           onClick={() => props.onAnnotateAttachment?.(att)}
                         >
                           <Icon name="edit" />
@@ -868,7 +866,7 @@ export function BotComposer(props: {
                       <button
                         type="button"
                         class="staged-chip-remove"
-                        aria-label={tr('Remove', '移除')}
+                        aria-label={t('common.action.remove')}
                         onClick={() => {
                           if (props.onRemoveAttachment) props.onRemoveAttachment(att.id);
                           else props.setStagedAttachments((list) => list.filter((item) => item.id !== att.id));
@@ -885,12 +883,12 @@ export function BotComposer(props: {
                   <div class="staged-chip">
                     <button type="button" class="staged-chip-main" onClick={() => setEditingPaste(paste)}>
                       <Icon name="file" />
-                      <span>{tr(`Pasted text (${paste.lines} lines)`, `粘贴文本（${paste.lines} 行）`)}</span>
+                      <span>{t('desktop.bots.pastedTextLines', { lines: paste.lines })}</span>
                     </button>
                     <button
                       type="button"
                       class="staged-chip-remove"
-                      aria-label={tr('Remove', '移除')}
+                      aria-label={t('common.action.remove')}
                       onClick={() => setPastes((list) => list.filter((item) => item.id !== paste.id))}
                     >
                       <Icon name="close" />
@@ -907,8 +905,8 @@ export function BotComposer(props: {
               props.inputRef(el);
             }}
             rows={1}
-            aria-label={t('message')}
-            placeholder={inProgress() ? tr('Queue a follow-up message…', '输入下一条排队消息…') : t('message')}
+            aria-label={t('desktop.base.message')}
+            placeholder={inProgress() ? t('desktop.bots.queueAFollowUpMessage') : t('desktop.base.message')}
             value={props.draft}
             disabled={disabled()}
             onInput={(event) => {
@@ -933,14 +931,14 @@ export function BotComposer(props: {
                 </div>
                 <span class="dictation-time">{`${Math.floor(dictation.elapsedSec() / 60)}:${String(dictation.elapsedSec() % 60).padStart(2, '0')}`}</span>
                 <button type="button" class="side-q-text-btn" onClick={dictation.cancel}>
-                  {t('cancel')}
+                  {t('desktop.base.cancel')}
                 </button>
                 <button type="button" class="dictation-stop-pill" onClick={() => void dictation.stopAndTranscribe()}>
-                  {tr('Finish', '完成转写')}
+                  {t('desktop.bots.finish')}
                 </button>
               </Show>
               <Show when={dictation.transcribing()}>
-                <StreamingIndicator compact label={tr('Transcribing speech…', '正在转写语音…')} />
+                <StreamingIndicator compact label={t('desktop.bots.transcribingSpeech')} />
               </Show>
               <Show when={!dictation.recording() && !dictation.transcribing() && dictation.errorCode()}>
                 {(code) => (
@@ -948,16 +946,16 @@ export function BotComposer(props: {
                     <span class="dictation-err-text">{formatDictationError(code())}</span>
                     <Show when={dictation.hasRetry()}>
                       <button type="button" class="dictation-retry-btn" onClick={() => void dictation.retryLast()}>
-                        {tr('Retry', '重试')}
+                        {t('common.action.retry')}
                       </button>
                     </Show>
                     <a class="text-link dictation-settings-link" href={href('settings/voice')}>
-                      {tr('Voice settings', '语音设置')}
+                      {t('desktop.bots.voiceSettings')}
                     </a>
                     <button
                       type="button"
                       class="mini-icon-btn"
-                      aria-label={t('close')}
+                      aria-label={t('desktop.base.close')}
                       onClick={dictation.dismissRetry}
                     >
                       <Icon name="close" />
@@ -977,8 +975,8 @@ export function BotComposer(props: {
                   aria-expanded={plusMenuOpen() ? 'true' : 'false'}
                   aria-haspopup="menu"
                   disabled={disabled() || uploading()}
-                  aria-label={t('attachments')}
-                  title={t('attachments')}
+                  aria-label={t('desktop.base.attachments')}
+                  title={t('desktop.base.attachments')}
                   onClick={() => setPlusMenuOpen((v) => !v)}
                 >
                   <Icon name="plus" />
@@ -987,7 +985,7 @@ export function BotComposer(props: {
                   <div role="menu" class="action-popover composer-plus-menu">
                     <button type="button" class="nav-link" onClick={() => void pickFilesFromSystem()}>
                       <Icon name="attachment" />
-                      <span>{tr('Attach files or images', '添加文件或图片')}</span>
+                      <span>{t('desktop.bots.attachFilesOrImages')}</span>
                     </button>
                     <button
                       type="button"
@@ -998,7 +996,7 @@ export function BotComposer(props: {
                       }}
                     >
                       <Icon name="plus" />
-                      <span>{t('newConversation')}</span>
+                      <span>{t('desktop.base.newConversation')}</span>
                     </button>
                   </div>
                 </Show>
@@ -1011,7 +1009,7 @@ export function BotComposer(props: {
                 onClick={() => setModelPopoverOpen((v) => !v)}
               >
                 <Icon name="sparkles" />
-                <span>{modelLabel(props.models, selection()) || t('workspaceDefault')}</span>
+                <span>{modelLabel(props.models, selection()) || t('desktop.base.workspaceDefault')}</span>
                 <Show when={selection()?.effort}>{(eff) => <small class="model-effort-pill">{eff()}</small>}</Show>
                 <Icon name="down" />
               </button>
@@ -1020,7 +1018,7 @@ export function BotComposer(props: {
 
             <div class="composer-end live-composer-end">
               <Show when={disabled()}>
-                <span class="muted">{t('archived')}</span>
+                <span class="muted">{t('desktop.base.archived')}</span>
               </Show>
               <ContextGauge
                 botId={props.bot.id}
@@ -1034,14 +1032,10 @@ export function BotComposer(props: {
                 class={['icon-button composer-tool-btn dictation-mic-btn', { 'is-recording': dictation.recording() }]}
                 aria-pressed={dictation.recording() ? 'true' : 'false'}
                 aria-label={
-                  dictation.recording()
-                    ? tr('Stop dictation', '停止听写')
-                    : tr('Voice dictation (⌥Space)', '语音听写（⌥Space）')
+                  dictation.recording() ? t('desktop.bots.stopDictation') : t('desktop.bots.voiceDictationSpace')
                 }
                 title={
-                  dictation.recording()
-                    ? tr('Stop dictation (⌥Space)', '停止听写（⌥Space）')
-                    : tr('Voice dictation (⌥Space)', '语音听写（⌥Space）')
+                  dictation.recording() ? t('desktop.bots.stopDictationSpace') : t('desktop.bots.voiceDictationSpace')
                 }
                 disabled={disabled() || dictation.transcribing()}
                 onClick={dictation.toggle}
@@ -1055,15 +1049,12 @@ export function BotComposer(props: {
                   disabled={props.pending || uploading()}
                   title={
                     nativeSteer()
-                      ? tr('Steer current run immediately (Tab)', '按 Tab 在运行中原地插话')
-                      : tr(
-                          'Prioritize to front of queue for next turn (Tab)',
-                          '当前引擎不支持同轮插话，按 Tab 置顶下一轮',
-                        )
+                      ? t('desktop.bots.steerCurrentRunImmediatelyTab')
+                      : t('desktop.bots.prioritizeToFrontOfQueue')
                   }
                   onClick={submitSteer}
                 >
-                  <span>{nativeSteer() ? tr('Steer', '插话') : tr('Next', '插队')}</span>
+                  <span>{nativeSteer() ? t('desktop.bots.steer') : t('desktop.bots.next')}</span>
                   <kbd>Tab</kbd>
                 </button>
               </Show>
@@ -1073,17 +1064,17 @@ export function BotComposer(props: {
                 data-mode={primaryMode()}
                 title={
                   primaryMode() === 'stop'
-                    ? tr('Stop', '停止')
+                    ? t('common.action.stop')
                     : primaryMode() === 'queue'
-                      ? tr('Queue message', '加入队列')
-                      : t('send')
+                      ? t('desktop.bots.queueMessage')
+                      : t('desktop.base.send')
                 }
                 aria-label={
                   primaryMode() === 'stop'
-                    ? tr('Stop', '停止')
+                    ? t('common.action.stop')
                     : primaryMode() === 'queue'
-                      ? tr('Queue message', '加入队列')
-                      : t('send')
+                      ? t('desktop.bots.queueMessage')
+                      : t('desktop.base.send')
                 }
                 disabled={primaryDisabled()}
                 onClick={primaryMode() === 'stop' ? props.onStop : undefined}
@@ -1104,99 +1095,96 @@ export function BotComposer(props: {
       </div>
 
       <Show when={helpOpen()}>
-        <Modal title={tr('Commands & shortcuts', '命令与快捷键')} onClose={() => setHelpOpen(false)}>
+        <Modal title={t('desktop.bots.commandsShortcuts')} onClose={() => setHelpOpen(false)}>
           <dl class="help-shortcuts">
             <div>
               <dt>
                 <code>/new</code>
               </dt>
-              <dd>{tr('Start a new conversation', '开启新会话')}</dd>
+              <dd>{t('desktop.bots.startANewConversation')}</dd>
             </div>
             <div>
               <dt>
                 <code>/compact [focus]</code>
               </dt>
-              <dd>{tr('Compact older turns into a summary', '手动压缩较早轮次')}</dd>
+              <dd>{t('desktop.bots.compactOlderTurnsIntoA')}</dd>
             </div>
             <div>
               <dt>
                 <code>/model</code>
               </dt>
-              <dd>{tr('Switch model or reasoning effort', '切换模型或思考强度')}</dd>
+              <dd>{t('desktop.bots.switchModelOrReasoningEffort')}</dd>
             </div>
             <div>
               <dt>
                 <code>/export</code>
               </dt>
-              <dd>{tr('Export conversation to Markdown', '导出会话为 Markdown')}</dd>
+              <dd>{t('desktop.bots.exportConversationToMarkdown')}</dd>
             </div>
             <div>
               <dt>
                 <code>/side [question]</code>
               </dt>
-              <dd>{tr('Ask an ephemeral side question in the right rail', '在右侧栏发起不污染主上下文的临时侧问')}</dd>
+              <dd>{t('desktop.bots.askAnEphemeralSideQuestion')}</dd>
+            </div>
+            <div>
+              <dt>
+                <code>/to-flow [focus]</code>
+              </dt>
+              <dd>{t('desktop.bots.promoteThisConversationIntoA')}</dd>
             </div>
             <div>
               <dt>
                 <code>@file</code>
               </dt>
-              <dd>{tr('Attach a file from bound workspace folders', '从已绑定工作区目录引用文件')}</dd>
+              <dd>{t('desktop.bots.attachAFileFromBound')}</dd>
             </div>
             <div>
               <dt>
                 <kbd>⌥Space</kbd>
               </dt>
-              <dd>{tr('Toggle voice dictation', '开始/结束语音听写')}</dd>
+              <dd>{t('desktop.bots.toggleVoiceDictation')}</dd>
             </div>
             <div>
               <dt>
                 <kbd>⌘F</kbd>
               </dt>
-              <dd>{tr('Find within current conversation', '在当前会话内查找')}</dd>
+              <dd>{t('desktop.bots.findWithinCurrentConversation')}</dd>
             </div>
             <div>
               <dt>
                 <kbd>Enter</kbd> / <kbd>⇧Enter</kbd>
               </dt>
-              <dd>{tr('Send or insert a newline', '发送消息 / 换行')}</dd>
+              <dd>{t('desktop.bots.sendOrInsertANewline')}</dd>
             </div>
             <div>
               <dt>
                 <kbd>Tab</kbd>
               </dt>
-              <dd>
-                {tr(
-                  'Steer active turn (or prioritize next) while running',
-                  '运行中按 Tab 原地插话（不支持时自动插队下一轮）',
-                )}
-              </dd>
+              <dd>{t('desktop.bots.steerActiveTurnOrPrioritize')}</dd>
             </div>
             <div>
               <dt>
                 <kbd>⌥↑</kbd> / <kbd>⌥↓</kbd>
               </dt>
-              <dd>{tr('Reorder focused queued message', '键盘调整排队消息顺序')}</dd>
+              <dd>{t('desktop.bots.reorderFocusedQueuedMessage')}</dd>
             </div>
             <div>
               <dt>
                 <kbd>↑</kbd> / <kbd>↓</kbd>
               </dt>
-              <dd>{tr('Browse previous messages when empty', '输入框为空时翻查历史输入')}</dd>
+              <dd>{t('desktop.bots.browsePreviousMessagesWhenEmpty')}</dd>
             </div>
           </dl>
         </Modal>
       </Show>
 
       <Show when={modelPopoverOpen()}>
-        <Modal
-          title={tr('Model & reasoning', '模型与思考强度')}
-          class="modal-wide"
-          onClose={() => setModelPopoverOpen(false)}
-        >
+        <Modal title={t('desktop.bots.modelReasoning')} class="modal-wide" onClose={() => setModelPopoverOpen(false)}>
           <div class="live-stack">
             <ModelPicker
-              label={t('model')}
-              emptyLabel={t('inheritDefault')}
+              label={t('desktop.base.model')}
+              emptyLabel={t('desktop.base.inheritDefault')}
               selection={props.bot.selection}
               autoOpen
               onChange={(next) => saveModelSelection(next)}
@@ -1207,10 +1195,10 @@ export function BotComposer(props: {
                 href={href(`settings/models/routes/${props.bot.id}`)}
                 onClick={() => setModelPopoverOpen(false)}
               >
-                {tr('Open smart routing settings', '打开智能路由设置')} <Icon name="next" />
+                {t('desktop.bots.openSmartRoutingSettings')} <Icon name="next" />
               </a>
               <Action primary onClick={() => setModelPopoverOpen(false)}>
-                {tr('Done', '完成')}
+                {t('common.action.done')}
               </Action>
             </div>
           </div>
@@ -1222,7 +1210,7 @@ export function BotComposer(props: {
           const [value, setValue] = createSignal(paste.text);
           return (
             <Modal
-              title={tr('Edit pasted text', '编辑粘贴文本')}
+              title={t('desktop.bots.editPastedText')}
               class="modal-wide"
               onClose={() => setEditingPaste(undefined)}
             >
@@ -1234,7 +1222,7 @@ export function BotComposer(props: {
                   onInput={(e) => setValue(e.currentTarget.value)}
                 />
                 <div class="dialog-footer-actions">
-                  <Action onClick={() => setEditingPaste(undefined)}>{t('cancel')}</Action>
+                  <Action onClick={() => setEditingPaste(undefined)}>{t('desktop.base.cancel')}</Action>
                   <Action
                     primary
                     onClick={() => {
@@ -1249,7 +1237,7 @@ export function BotComposer(props: {
                       setEditingPaste(undefined);
                     }}
                   >
-                    {t('save')}
+                    {t('desktop.base.save')}
                   </Action>
                 </div>
               </div>
@@ -1260,7 +1248,7 @@ export function BotComposer(props: {
 
       <Show when={editingQueued()} keyed>
         {(queued) => (
-          <Modal title={tr('Edit queued message', '编辑排队消息')} onClose={closeEditQueued}>
+          <Modal title={t('desktop.bots.editQueuedMessage')} onClose={closeEditQueued}>
             <form class="live-stack" onSubmit={saveQueuedEdit}>
               <textarea
                 class="paste-editor-area"
@@ -1269,9 +1257,9 @@ export function BotComposer(props: {
                 onInput={(e) => setEditingQueued({ ...queued, text: e.currentTarget.value })}
               />
               <div class="dialog-footer-actions">
-                <Action onClick={closeEditQueued}>{t('cancel')}</Action>
+                <Action onClick={closeEditQueued}>{t('desktop.base.cancel')}</Action>
                 <Action primary disabled={!queued.text.trim() || queueAction.pending()} onClick={saveQueuedEdit}>
-                  {t('save')}
+                  {t('desktop.base.save')}
                 </Action>
               </div>
             </form>

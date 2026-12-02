@@ -89,7 +89,7 @@ export function ModelPicker(props: {
   autoOpen?: boolean;
   onChange: (selection?: ModelSelection) => void;
 }) {
-  const { t, tr } = usePreferences();
+  const { t } = usePreferences();
   const catalog = createHostQuery<ModelDirectory>('models.list');
   const [open, setOpen] = createSignal(props.autoOpen === true);
   const [browsed, setBrowsed] = createSignal<string>();
@@ -133,9 +133,9 @@ export function ModelPicker(props: {
       return {
         selection: { kind: 'modelRoute', routeId: route.id },
         label: route.name,
-        subtitle: `${route.candidates.length} ${tr('sources', '个来源')}`,
+        subtitle: `${route.candidates.length} ${t('desktop.settingsModels.sources')}`,
         models: list,
-        sourceName: t('routes'),
+        sourceName: t('desktop.base.routes'),
       };
     }
     const list = members(directory, route, sel.modelKey).filter(compatible);
@@ -220,15 +220,20 @@ export function ModelPicker(props: {
           route.kind === 'modelRoute' && route.enabled && !route.removed && members(directory, route).some(compatible),
       )
     ) {
-      values.unshift({ key: routingKey, name: t('routes'), count: 0, kind: 'routes' });
+      values.unshift({ key: routingKey, name: t('desktop.base.routes'), count: 0, kind: 'routes' });
     }
     if (recentChoices().length > 0) {
-      values.unshift({ key: recentKey, name: tr('Recent', '最近使用'), count: recentChoices().length, kind: 'recent' });
+      values.unshift({
+        key: recentKey,
+        name: t('desktop.settingsModels.recent'),
+        count: recentChoices().length,
+        kind: 'recent',
+      });
     }
     if (favoriteChoices().length > 0) {
       values.unshift({
         key: favoritesKey,
-        name: tr('Favorites', '收藏'),
+        name: t('desktop.settingsModels.favorites'),
         count: favoriteChoices().length,
         kind: 'favorites',
       });
@@ -260,9 +265,9 @@ export function ModelPicker(props: {
         .map((route) => ({
           selection: { kind: 'modelRoute', routeId: route.id },
           label: route.name,
-          subtitle: `${route.candidates.length} ${tr('sources', '个来源')}`,
+          subtitle: `${route.candidates.length} ${t('desktop.settingsModels.sources')}`,
           models: members(directory, route).filter(compatible),
-          sourceName: t('routes'),
+          sourceName: t('desktop.base.routes'),
         }));
     }
     if (key.startsWith('provider:')) {
@@ -437,8 +442,8 @@ export function ModelPicker(props: {
               <Icon name="search" />
               <input
                 type="search"
-                aria-label={tr('Search models', '搜索模型')}
-                placeholder={tr('Search models across all sources…', '搜索全部来源中的模型…')}
+                aria-label={t('desktop.settingsModels.searchModels')}
+                placeholder={t('desktop.settingsModels.searchModelsAcrossAllSources')}
                 value={search()}
                 onInput={(event) => setSearch(event.currentTarget.value)}
               />
@@ -447,7 +452,7 @@ export function ModelPicker(props: {
 
           <div class="model-picker-body">
             <div class="model-picker-rail">
-              <div class="model-picker-sources" role="group" aria-label={tr('Sources', '来源')}>
+              <div class="model-picker-sources" role="group" aria-label={t('desktop.settingsModels.sources2')}>
                 <For each={sources()}>
                   {(item) => (
                     <button
@@ -479,7 +484,7 @@ export function ModelPicker(props: {
                       <Show when={item.count > 0}>
                         <span
                           class="model-source-badge"
-                          title={item.kind === 'provider' ? tr('Routing sources', '路由来源') : undefined}
+                          title={item.kind === 'provider' ? t('desktop.settingsModels.routingSources') : undefined}
                         >
                           <Show when={item.kind === 'provider'}>
                             <Icon name="layers" />
@@ -503,7 +508,7 @@ export function ModelPicker(props: {
                       if (!sources().some((item) => item.key === source())) setBrowsed(sources()[0]?.key);
                     }}
                   >
-                    {tr('Specify source', '指定来源')}
+                    {t('desktop.settingsModels.specifySource')}
                   </button>
                 </Show>
                 <button
@@ -512,13 +517,13 @@ export function ModelPicker(props: {
                   aria-pressed={hidden() ? 'true' : 'false'}
                   onClick={() => setHidden(!hidden())}
                 >
-                  {tr('Hidden models', '已隐藏模型')}
+                  {t('desktop.settingsModels.hiddenModels')}
                 </button>
               </div>
             </div>
 
-            <ul class="model-picker-options" aria-label={t('model')}>
-              <For each={visibleChoices()} fallback={<li class="muted picker-empty">{t('noModel')}</li>}>
+            <ul class="model-picker-options" aria-label={t('desktop.base.model')}>
+              <For each={visibleChoices()} fallback={<li class="muted picker-empty">{t('desktop.base.noModel')}</li>}>
                 {(choice) => {
                   const q = quota(choice);
                   const selected = isSelected(choice);
@@ -545,7 +550,7 @@ export function ModelPicker(props: {
                           <Show when={q !== undefined}>
                             <small
                               class={q! <= 15 ? 'quota-low' : 'muted'}
-                              title={tr('Remaining quota on the first source', '列表第一项的剩余额度')}
+                              title={t('desktop.settingsModels.remainingQuotaOnTheFirst')}
                             >
                               {q}%
                             </small>
@@ -560,8 +565,8 @@ export function ModelPicker(props: {
                         class={['picker-star-btn', { 'is-starred': starred(), 'row-secondary': !starred() }]}
                         aria-label={
                           starred()
-                            ? tr('Remove from favorites', '取消收藏') + ' · ' + choice.label
-                            : tr('Add to favorites', '收藏模型') + ' · ' + choice.label
+                            ? t('desktop.settingsModels.removeFromFavorites') + ' · ' + choice.label
+                            : t('desktop.settingsModels.addToFavorites') + ' · ' + choice.label
                         }
                         aria-pressed={starred() ? 'true' : 'false'}
                         onClick={(event) => toggleFavorite(event, choice)}
@@ -598,12 +603,12 @@ export function ModelPicker(props: {
 
       <Show when={props.selection && efforts().length > 0}>
         <div class="field">
-          <span>{tr('Reasoning effort', '推理强度')}</span>
+          <span>{t('desktop.settingsModels.reasoningEffort')}</span>
           <ChoiceGroup
-            label={tr('Reasoning effort', '推理强度')}
+            label={t('desktop.settingsModels.reasoningEffort')}
             value={props.selection?.effort ?? ''}
             items={[
-              { value: '', label: tr('Model default', '模型默认') },
+              { value: '', label: t('desktop.settingsModels.modelDefault') },
               ...efforts().map((value) => ({ value, label: value })),
             ]}
             onChange={(effort) => {

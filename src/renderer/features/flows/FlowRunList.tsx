@@ -42,7 +42,7 @@ export function FlowRunList(props: {
   selectedId?: string;
   onCancelQueued?: (runId: string) => void;
 }) {
-  const { t, tr, language } = usePreferences();
+  const { t, language } = usePreferences();
   const [statusFilter, setStatusFilter] = createSignal<StatusFilter>('all');
   const [triggerFilter, setTriggerFilter] = createSignal<TriggerFilter>('all');
   const [showAll, setShowAll] = createSignal(false);
@@ -79,10 +79,10 @@ export function FlowRunList(props: {
   const visible = createMemo(() => (showAll() ? filtered() : filtered().slice(0, COLLAPSED_LIMIT)));
 
   function triggerLabel(trigger: Run['request']['trigger']): string {
-    if (trigger === 'flow_manual') return t('manual');
-    if (trigger === 'schedule') return t('scheduled');
-    if (trigger === 'schedule_trial') return tr('Trial', '试跑');
-    if (trigger === 'object_call') return tr('BOT call', '对象调用');
+    if (trigger === 'flow_manual') return t('desktop.base.manual');
+    if (trigger === 'schedule') return t('desktop.base.scheduled');
+    if (trigger === 'schedule_trial') return t('desktop.flows.trial');
+    if (trigger === 'object_call') return t('desktop.flows.botCall2');
     return trigger;
   }
 
@@ -91,13 +91,13 @@ export function FlowRunList(props: {
       <Show when={queuedRuns().length > 0}>
         <div class="flow-queue-strip" role="status">
           <span class="muted">
-            <Icon name="clock" /> {tr(`${queuedRuns().length} queued`, `${queuedRuns().length} 个排队中`)}
+            <Icon name="clock" /> {t('desktop.flows.queued', { count: queuedRuns().length })}
           </span>
           <div class="flow-queue-actions">
             <For each={queuedRuns().slice(0, 2)}>
               {(queued) => (
                 <button type="button" class="text-link" onClick={() => props.onCancelQueued?.(queued.id)}>
-                  {tr('Cancel queued', '取消排队')}
+                  {t('desktop.flows.cancelQueued')}
                 </button>
               )}
             </For>
@@ -108,13 +108,13 @@ export function FlowRunList(props: {
       <Show when={props.runs.length > 0}>
         <div class="flow-run-filters">
           <ChoiceGroup<StatusFilter>
-            label={tr('Filter runs by status', '按状态筛选运行')}
+            label={t('desktop.flows.filterRunsByStatus')}
             value={statusFilter()}
             items={[
-              { value: 'all', label: t('all') },
-              { value: 'live', label: tr('In progress', '进行中') },
-              { value: 'succeeded', label: tr('Succeeded', '成功') },
-              { value: 'attention', label: tr('Attention', '需关注') },
+              { value: 'all', label: t('desktop.base.all') },
+              { value: 'live', label: t('desktop.flows.inProgress') },
+              { value: 'succeeded', label: t('domain.status.succeeded') },
+              { value: 'attention', label: t('desktop.flows.attention') },
             ]}
             onChange={(value) => {
               setStatusFilter(value);
@@ -123,13 +123,13 @@ export function FlowRunList(props: {
           />
           <Show when={hasMultipleTriggers()}>
             <ChoiceGroup<TriggerFilter>
-              label={tr('Filter runs by trigger', '按触发来源筛选')}
+              label={t('desktop.flows.filterRunsByTrigger')}
               value={triggerFilter()}
               items={[
-                { value: 'all', label: tr('Any trigger', '全部来源') },
-                { value: 'flow_manual', label: t('manual') },
-                { value: 'schedule', label: t('scheduled') },
-                { value: 'object_call', label: tr('BOT call', '调用') },
+                { value: 'all', label: t('desktop.flows.anyTrigger') },
+                { value: 'flow_manual', label: t('desktop.base.manual') },
+                { value: 'schedule', label: t('desktop.base.scheduled') },
+                { value: 'object_call', label: t('desktop.flows.botCall3') },
               ]}
               onChange={(value) => {
                 setTriggerFilter(value);
@@ -145,7 +145,7 @@ export function FlowRunList(props: {
         fallback={
           <Empty
             icon="clock"
-            label={props.runs.length ? tr('No matching runs', '没有符合筛选条件的运行') : t('noRuns')}
+            label={props.runs.length ? t('desktop.flows.noMatchingRuns') : t('desktop.base.noRuns')}
           />
         }
       >
@@ -172,11 +172,11 @@ export function FlowRunList(props: {
                         when={item.result?.preRunSkipped === true}
                         fallback={
                           <Show when={item.result?.noUpdate === true}>
-                            <span class="flow-meta-pill">{tr('No update', '无更新')}</span>
+                            <span class="flow-meta-pill">{t('desktop.flows.noUpdate')}</span>
                           </Show>
                         }
                       >
-                        <span class="flow-meta-pill">{tr('0-token skip', '零消耗跳过')}</span>
+                        <span class="flow-meta-pill">{t('desktop.flows.0TokenSkip')}</span>
                       </Show>
                       <span class="flow-meta-pill">{triggerLabel(item.request.trigger)}</span>
                       <Show when={defVer()}>{(v) => <span class="flow-meta-pill">{v()}</span>}</Show>
@@ -198,8 +198,8 @@ export function FlowRunList(props: {
         <Show when={filtered().length > COLLAPSED_LIMIT}>
           <button type="button" class="text-link flow-show-more" onClick={() => setShowAll((v) => !v)}>
             {showAll()
-              ? tr('Show fewer runs', '收起运行列表')
-              : tr(`Show all ${filtered().length} runs`, `展开全部 ${filtered().length} 条运行`)}
+              ? t('desktop.flows.showFewerRuns')
+              : t('desktop.flows.showAllRuns', { count: filtered().length })}
           </button>
         </Show>
       </Show>

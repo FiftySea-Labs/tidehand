@@ -3,7 +3,7 @@ import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-
 import type { MobileBotGroup, MobileSidebarItemRef, MobileSidebarPrefs } from '../features/groups/groupChatStore';
 import { moveRosterItemInOrder, type MobileRosterEntry } from '../features/groups/rosterLayout';
 import { formatRemoteErrorMessage } from '../features/security/aclPermissions';
-import type { MobileLanguage } from '../i18n';
+import { tMobile, type MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { KeyboardAwareBottomSheet } from './KeyboardAwareBottomSheet';
 import { Reicon } from './Reicon';
@@ -81,12 +81,8 @@ export function RosterRowActionSheet(props: {
             >
               <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
                 {props.pinned
-                  ? props.language === 'zh-CN'
-                    ? '取消置顶'
-                    : 'Unpin'
-                  : props.language === 'zh-CN'
-                    ? '置顶'
-                    : 'Pin to top'}
+                  ? tMobile(props.language, 'common.action.unpin')
+                  : tMobile(props.language, 'mobile.bots.pinToTop')}
               </Text>
               <Reicon name="chevronRight" color={theme.colors.muted} size={15} boxSize={18} />
             </Pressable>
@@ -100,7 +96,7 @@ export function RosterRowActionSheet(props: {
                   ]}
                 >
                   <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-                    {props.language === 'zh-CN' ? '移动到分组' : 'Move to group'}
+                    {tMobile(props.language, 'mobile.bots.moveToGroup')}
                   </Text>
                 </View>
 
@@ -144,7 +140,7 @@ export function RosterRowActionSheet(props: {
                     ]}
                   >
                     <Text style={{ color: theme.colors.textSecondary, fontSize: 14.5 }}>
-                      {props.language === 'zh-CN' ? '移出至未分组' : 'Move to Ungrouped'}
+                      {tMobile(props.language, 'mobile.bots.moveToUngrouped')}
                     </Text>
                   </Pressable>
                 ) : null}
@@ -161,7 +157,7 @@ export function RosterRowActionSheet(props: {
                       maxLength={40}
                       value={newGroupName}
                       onChangeText={setNewGroupName}
-                      placeholder={props.language === 'zh-CN' ? '输入新分组名称…' : 'New group name…'}
+                      placeholder={tMobile(props.language, 'mobile.bots.newGroupName')}
                       placeholderTextColor={theme.colors.muted}
                       style={[
                         styles.input,
@@ -191,7 +187,7 @@ export function RosterRowActionSheet(props: {
                       ]}
                     >
                       <Text style={{ color: theme.colors.onAction, fontSize: 13, fontWeight: '600' }}>
-                        {props.language === 'zh-CN' ? '创建并移入' : 'Create'}
+                        {tMobile(props.language, 'mobile.bots.create')}
                       </Text>
                     </Pressable>
                   </View>
@@ -206,7 +202,7 @@ export function RosterRowActionSheet(props: {
                     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
                       <Reicon name="plus" color={theme.colors.accent} size={15} boxSize={18} />
                       <Text style={{ color: theme.colors.accent, fontSize: 14.5, fontWeight: '600' }}>
-                        {props.language === 'zh-CN' ? '新建分组并移入' : 'New group & move here'}
+                        {tMobile(props.language, 'mobile.bots.newGroupMoveHere')}
                       </Text>
                     </View>
                   </Pressable>
@@ -284,7 +280,7 @@ export function ManageGroupsAndSortModal(props: {
     <KeyboardAwareBottomSheet visible={props.visible} onClose={props.onClose} maxHeightRatio={0.9}>
       <View style={[styles.sheetHead, { borderBottomColor: theme.colors.border }]}>
         <Text style={{ color: theme.colors.text, fontSize: 16, fontWeight: '700', flex: 1 }}>
-          {props.language === 'zh-CN' ? '分组与排序' : 'Groups & sorting'}
+          {tMobile(props.language, 'mobile.bots.groupsSorting')}
         </Text>
         <Pressable onPress={props.onClose} hitSlop={8}>
           <Reicon name="x" color={theme.colors.muted} size={17} />
@@ -301,13 +297,13 @@ export function ManageGroupsAndSortModal(props: {
         {/* Sort mode switcher (synced per principal via sidebarPrefs.setSortMode) */}
         <View style={{ gap: 8 }}>
           <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-            {props.language === 'zh-CN' ? '列表排序方式（跨端同步）' : 'Roster sort order (synced)'}
+            {tMobile(props.language, 'mobile.bots.rosterSortOrderSynced')}
           </Text>
           <View style={[styles.segTrack, { backgroundColor: theme.colors.quiet }]}>
             {(
               [
-                ['recent', props.language === 'zh-CN' ? '最近活跃' : 'Recent'],
-                ['manual', props.language === 'zh-CN' ? '手动排序' : 'Manual'],
+                ['recent', tMobile(props.language, 'mobile.bots.recent')],
+                ['manual', tMobile(props.language, 'mobile.bots.manual')],
               ] as const
             ).map(([mode, label]) => {
               const active = sortMode === mode;
@@ -337,7 +333,7 @@ export function ManageGroupsAndSortModal(props: {
         {sortMode === 'manual' && props.regularEntries.length > 1 ? (
           <View style={{ gap: 8 }}>
             <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-              {props.language === 'zh-CN' ? '手动调整顺序' : 'Manual item order'}
+              {tMobile(props.language, 'mobile.bots.manualItemOrder')}
             </Text>
             <View
               style={[styles.subList, { borderColor: theme.colors.border, backgroundColor: theme.colors.background }]}
@@ -384,7 +380,7 @@ export function ManageGroupsAndSortModal(props: {
         {props.ownerAccess ? (
           <View style={{ gap: 10 }}>
             <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-              {props.language === 'zh-CN' ? 'BOT 分组管理' : 'Manage BOT groups'}
+              {tMobile(props.language, 'mobile.bots.manageBotGroups')}
             </Text>
 
             <View style={{ flexDirection: 'row', gap: 8 }}>
@@ -392,7 +388,7 @@ export function ManageGroupsAndSortModal(props: {
                 maxLength={40}
                 value={newName}
                 onChangeText={setNewName}
-                placeholder={props.language === 'zh-CN' ? '输入分组名称（如：研发、日常）' : 'New group name…'}
+                placeholder={tMobile(props.language, 'mobile.bots.newGroupName2')}
                 placeholderTextColor={theme.colors.muted}
                 style={[
                   styles.input,
@@ -420,16 +416,14 @@ export function ManageGroupsAndSortModal(props: {
                 ]}
               >
                 <Text style={{ color: theme.colors.onAction, fontSize: 13, fontWeight: '600' }}>
-                  {props.language === 'zh-CN' ? '新建' : 'Add'}
+                  {tMobile(props.language, 'mobile.bots.add')}
                 </Text>
               </Pressable>
             </View>
 
             {props.botGroups.length === 0 ? (
               <Text style={{ color: theme.colors.muted, fontSize: 13 }}>
-                {props.language === 'zh-CN'
-                  ? '还没有分组。新建后可长按任意 BOT 或群聊归入分组。'
-                  : 'No groups yet. Create one and long-press any BOT or group chat to organize it.'}
+                {tMobile(props.language, 'mobile.bots.noGroupsYetCreateOne')}
               </Text>
             ) : (
               <View
@@ -513,7 +507,7 @@ export function ManageGroupsAndSortModal(props: {
                               hitSlop={6}
                             >
                               <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '500' }}>
-                                {props.language === 'zh-CN' ? '改名' : 'Rename'}
+                                {tMobile(props.language, 'mobile.bots.rename')}
                               </Text>
                             </Pressable>
                             <Pressable
@@ -522,7 +516,7 @@ export function ManageGroupsAndSortModal(props: {
                               hitSlop={6}
                             >
                               <Text style={{ color: theme.colors.dangerFg, fontSize: 12, fontWeight: '500' }}>
-                                {props.language === 'zh-CN' ? '删除' : 'Delete'}
+                                {tMobile(props.language, 'common.action.delete')}
                               </Text>
                             </Pressable>
                           </View>
@@ -535,9 +529,7 @@ export function ManageGroupsAndSortModal(props: {
             )}
 
             <Text style={{ color: theme.colors.muted, fontSize: 11.5, lineHeight: 16 }}>
-              {props.language === 'zh-CN'
-                ? '删除分组不会删除其中的 BOT 或群聊，它们会自动回到「未分组」。'
-                : 'Deleting a group never removes BOTs or group chats — they return to Ungrouped.'}
+              {tMobile(props.language, 'mobile.bots.deletingAGroupNeverRemoves')}
             </Text>
           </View>
         ) : null}
@@ -574,7 +566,7 @@ export function RosterCreateActionSheet(props: {
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
             <Reicon name="plus" color={theme.colors.accent} size={17} boxSize={20} />
             <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '600' }}>
-              {props.language === 'zh-CN' ? '新建 BOT' : 'New BOT'}
+              {tMobile(props.language, 'mobile.bots.newBot')}
             </Text>
           </View>
           <Reicon name="chevronRight" color={theme.colors.muted} size={15} boxSize={18} />
@@ -597,7 +589,7 @@ export function RosterCreateActionSheet(props: {
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
             <Reicon name="bots" color={theme.colors.accent} size={17} boxSize={20} />
             <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '600' }}>
-              {props.language === 'zh-CN' ? '发起多 BOT 群聊' : 'New multi-BOT group chat'}
+              {tMobile(props.language, 'mobile.bots.newMultiBotGroupChat2')}
             </Text>
           </View>
           <Reicon name="chevronRight" color={theme.colors.muted} size={15} boxSize={18} />
@@ -619,7 +611,7 @@ export function RosterCreateActionSheet(props: {
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
           <Reicon name="sliders" color={theme.colors.textSecondary} size={17} boxSize={20} />
           <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
-            {props.language === 'zh-CN' ? '管理分组与排序' : 'Manage groups & sorting'}
+            {tMobile(props.language, 'mobile.bots.manageGroupsSorting')}
           </Text>
         </View>
         <Reicon name="chevronRight" color={theme.colors.muted} size={15} boxSize={18} />

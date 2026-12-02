@@ -1,4 +1,4 @@
-import type { MobileLanguage } from '../../i18n';
+import { tMobile, type MobileLanguage } from '../../i18n';
 
 /**
  * Policy engine for domestic non-GMS Android foreground keepalive service.
@@ -33,17 +33,11 @@ export function formatKeepaliveNotificationCopy(
   onlineHostCount: number,
 ): { title: string; body: string } {
   const host = activeHostName?.trim() || 'Mac';
-  if (language === 'zh-CN') {
-    return {
-      title: '搭把手 · 后台加密连接运行中',
-      body: onlineHostCount > 0 ? `已连接 ${host}，无 GMS 模式下保持审批与结果通知` : `正在保持与 ${host} 的后台重连`,
-    };
-  }
   return {
-    title: 'TideHand · Encrypted link active',
+    title: tMobile(language, 'mobile.keepalive.title'),
     body:
       onlineHostCount > 0
-        ? `Connected to ${host} for instant approval & run alerts`
-        : `Maintaining background reconnect to ${host}`,
+        ? tMobile(language, 'mobile.keepalive.connectedBody', { host })
+        : tMobile(language, 'mobile.keepalive.reconnectingBody', { host }),
   };
 }

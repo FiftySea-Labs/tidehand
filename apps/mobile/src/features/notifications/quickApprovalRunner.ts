@@ -1,5 +1,5 @@
 import type { RemoteRpcClient } from '@tidehand/remote-protocol';
-import type { MobileLanguage } from '../../i18n';
+import { tMobile, type MobileLanguage } from '../../i18n';
 import { executeLockScreenQuickApproval } from './pushHandler';
 
 export interface EphemeralQuickApprovalSession {
@@ -32,48 +32,37 @@ export function formatQuickApprovalFeedback(
   decision: 'allow' | 'deny',
   language: MobileLanguage,
 ): { title: string; body: string } {
-  const title = language === 'zh-CN' ? '搭把手' : 'TideHand';
+  const title = tMobile(language, 'common.appName');
   if (result.ok) {
     return {
       title,
       body:
         decision === 'allow'
-          ? language === 'zh-CN'
-            ? '已在锁屏完成本次批准'
-            : 'Approved once from notification'
-          : language === 'zh-CN'
-            ? '已在锁屏拒绝该请求'
-            : 'Declined from notification',
+          ? tMobile(language, 'mobile.inbox.approvedOnceFromNotification')
+          : tMobile(language, 'mobile.inbox.declinedFromNotification'),
     };
   }
   switch (result.code) {
     case 'ATTENTION_INACTIVE':
       return {
         title,
-        body: language === 'zh-CN' ? '该审批已在其他设备处理或已过期' : 'Already handled on another device or expired',
+        body: tMobile(language, 'mobile.inbox.alreadyHandledOnAnotherDevice'),
       };
     case 'HIGH_RISK_LOCKSCREEN_FORBIDDEN':
       return {
         title,
-        body:
-          language === 'zh-CN' ? '高危操作需解锁并打开搭把手确认' : 'Unlock TideHand to confirm this high-risk action',
+        body: tMobile(language, 'mobile.inbox.unlockTidehandToConfirmThis'),
       };
     case 'HOST_UNREACHABLE':
     case 'BACKGROUND_DEADLINE_EXCEEDED':
       return {
         title,
-        body:
-          language === 'zh-CN'
-            ? '后台未能连上 Mac，请打开搭把手完成审批'
-            : 'Could not reach Mac in background — open TideHand to respond',
+        body: tMobile(language, 'mobile.inbox.couldNotReachMacIn'),
       };
     default:
       return {
         title,
-        body:
-          language === 'zh-CN'
-            ? '锁屏审批未完成，请打开搭把手确认'
-            : 'Could not submit approval — open TideHand to confirm',
+        body: tMobile(language, 'mobile.inbox.couldNotSubmitApprovalOpen'),
       };
   }
 }

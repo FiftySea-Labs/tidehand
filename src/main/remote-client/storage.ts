@@ -130,7 +130,7 @@ export function createFileEncryptedSecretVault(userDataDir: string, backend: Sec
     async remove(id) {
       cache.delete(id);
       const entries = readMap();
-      if (Object.prototype.hasOwnProperty.call(entries, id)) {
+      if (Object.hasOwn(entries, id)) {
         delete entries[id];
         atomicWriteJson(filePath, entries);
       }

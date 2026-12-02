@@ -20,6 +20,7 @@ import { createApprovalRules } from './approval-rules';
 import { createBotGroups } from './bot-groups';
 import { createControlActions } from './control-actions';
 import { createBots, type Bots } from './bots';
+import { createBotTasksDomain } from './bot-collab-tools';
 import { createGroupChats } from './group-chats';
 import { createFlows, type Flows } from './flows';
 import { executeDagFlow } from './flow-dag-runner';
@@ -155,7 +156,19 @@ export function createDomains(
     aclStore,
     onGroupChanged: options.onGroupChatChanged,
   });
-  flows = createFlows(store, runs, (input) => bots.submit(input), attachments, turnChanges, root);
+  flows = createFlows(
+    store,
+    runs,
+    (input) => bots.submit(input),
+    attachments,
+    turnChanges,
+    root,
+    (input) => groupChats.handlers['groupChats.send'](input) as Data,
+    {
+      aclStore,
+      createGroupSession: (input) => groupChats.handlers['groupChats.sessions.create'](input) as { id: string },
+    },
+  );
   const followUps = createFollowUps(store, runs, bots);
   const reviews = createReviews(store, runs, bots, memory);
   const skills = createSkills(store, flows, { dataRoot: root });
@@ -332,6 +345,7 @@ export function createDomains(
     },
   });
   const workspaceFiles = createWorkspaceFiles(store, (botId) => bots.active(botId));
+  const botTasks = createBotTasksDomain(store, runs, bots);
   const globalSearch = createGlobalSearch(store, aclStore);
   const portability = createPortability(store, bots, flows);
   const mcpApps = createMcpApps(store, mcp);
@@ -367,6 +381,7 @@ export function createDomains(
   return {
     handlers: {
       ...bots.handlers,
+      ...botTasks.handlers,
       ...botGroups.handlers,
       ...groupChats.handlers,
       ...attachments.handlers,
@@ -526,6 +541,7 @@ export function createDomains(
         bots.settle(run, prepared);
       } else flows.settle(run, prepared);
       tools.settle(run);
+      botTasks.settleRun(run);
     },
     callTool: tools.callTool,
     executeDagFlow: (execution, executeModelStep) => executeDagFlow({ store, runs, execution, executeModelStep }),

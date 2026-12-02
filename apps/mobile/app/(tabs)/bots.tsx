@@ -40,7 +40,7 @@ import {
   getGroupAclMode,
   isOwnerAcl,
 } from '../../src/features/security/aclPermissions';
-import { translateMobile, type MobileLanguage } from '../../src/i18n';
+import { tMobile, translateMobile, type MobileLanguage } from '../../src/i18n';
 import {
   useAttentionStore,
   useHostSessionStore,
@@ -200,7 +200,7 @@ const BotRosterRow = React.memo(function BotRosterRow(props: {
           </Text>
           {readOnly ? (
             <Text style={{ color: theme.colors.muted, fontSize: 11, fontWeight: '600' }}>
-              {language === 'zh-CN' ? '只读' : 'Read-only'}
+              {tMobile(language, 'common.state.readOnly')}
             </Text>
           ) : null}
         </View>
@@ -283,11 +283,11 @@ const GroupRosterRow = React.memo(function GroupRosterRow(props: {
             {gc.name}
           </Text>
           <Text style={{ color: theme.colors.muted, fontSize: 11.5, fontWeight: '600' }}>
-            {language === 'zh-CN' ? `${gc.memberBotIds.length} 人群` : `${gc.memberBotIds.length} BOTs`}
+            {tMobile(language, 'mobile.bots.bots', { count: gc.memberBotIds.length })}
           </Text>
           {readOnly ? (
             <Text style={{ color: theme.colors.muted, fontSize: 11, fontWeight: '600' }}>
-              {language === 'zh-CN' ? '只读' : 'Read-only'}
+              {tMobile(language, 'common.state.readOnly')}
             </Text>
           ) : null}
         </View>
@@ -393,14 +393,12 @@ export default function BotsTab() {
   const confirmDeleteArchivedBot = useCallback(
     (bot: MobileBotSummary) => {
       Alert.alert(
-        language === 'zh-CN' ? '永久删除 BOT' : 'Delete BOT permanently',
-        language === 'zh-CN'
-          ? `确定永久删除「${bot.name}」及其会话与定时记录？此操作不可恢复（外部绑定文件夹不会被删）。`
-          : `Permanently delete "${bot.name}" and its conversations/schedules? This cannot be undone.`,
+        tMobile(language, 'mobile.bots.deleteBotPermanently'),
+        tMobile(language, 'mobile.bots.permanentlyDeleteAndItsConversations', { name: bot.name }),
         [
-          { text: language === 'zh-CN' ? '取消' : 'Cancel', style: 'cancel' },
+          { text: tMobile(language, 'common.action.cancel'), style: 'cancel' },
           {
-            text: language === 'zh-CN' ? '永久删除' : 'Delete',
+            text: tMobile(language, 'mobile.bots.delete'),
             style: 'destructive',
             onPress: () => {
               void deleteBot(bot.id, bot.version ?? 1, false)
@@ -417,14 +415,12 @@ export default function BotsTab() {
   const confirmDeleteArchivedGroup = useCallback(
     (gc: MobileGroupChat) => {
       Alert.alert(
-        language === 'zh-CN' ? '永久删除群聊' : 'Delete group chat permanently',
-        language === 'zh-CN'
-          ? `确定永久删除群聊「${gc.name}」及其群聊历史？成员 BOT 不会被删除。`
-          : `Permanently delete group chat "${gc.name}" and its history? Member BOTs stay intact.`,
+        tMobile(language, 'mobile.bots.deleteGroupChatPermanently'),
+        tMobile(language, 'mobile.bots.permanentlyDeleteGroupChatAnd', { name: gc.name }),
         [
-          { text: language === 'zh-CN' ? '取消' : 'Cancel', style: 'cancel' },
+          { text: tMobile(language, 'common.action.cancel'), style: 'cancel' },
           {
-            text: language === 'zh-CN' ? '永久删除' : 'Delete',
+            text: tMobile(language, 'mobile.bots.delete'),
             style: 'destructive',
             onPress: () => {
               void deleteGroupChat(gc.id, gc.version)
@@ -533,9 +529,7 @@ export default function BotsTab() {
                   .slice(0, 3)
                   .map((m) => m.name)
                   .join(' · ')
-              : language === 'zh-CN'
-                ? '多 BOT 群聊'
-                : 'Group chat';
+              : tMobile(language, 'mobile.bots.groupChat');
           rows.push({
             key: `${sectionKey}:group:${gc.id}`,
             kind: 'groupChat',
@@ -568,7 +562,7 @@ export default function BotsTab() {
       rows.push({
         key: 'sec:pinned',
         kind: 'sectionLabel',
-        label: language === 'zh-CN' ? '置顶' : 'Pinned',
+        label: tMobile(language, 'mobile.bots.pinned'),
       });
       appendEntries(roster.pinnedEntries, 'pinned');
     }
@@ -598,7 +592,7 @@ export default function BotsTab() {
           key: 'gh:__ungrouped__',
           kind: 'groupHeader',
           groupId: '__ungrouped__',
-          title: language === 'zh-CN' ? '未分组' : 'Ungrouped',
+          title: tMobile(language, 'mobile.bots.ungrouped'),
           count: roster.ungroupedEntries.length,
           collapsed,
           canManage: false,
@@ -622,13 +616,13 @@ export default function BotsTab() {
           rows.push({
             key: 'archived:loading',
             kind: 'archivedHint',
-            text: language === 'zh-CN' ? '加载中…' : 'Loading…',
+            text: tMobile(language, 'mobile.bots.loading'),
           });
         } else if (archivedBots.length === 0 && archivedGroups.length === 0) {
           rows.push({
             key: 'archived:empty',
             kind: 'archivedHint',
-            text: language === 'zh-CN' ? '暂无已归档的 BOT 或群聊' : 'No archived BOTs or group chats',
+            text: tMobile(language, 'mobile.bots.noArchivedBotsOrGroup'),
           });
         } else {
           for (const bot of archivedBots) {
@@ -733,7 +727,7 @@ export default function BotsTab() {
                 boxSize={16}
               />
               <Text style={[styles.sectionTitle, { color: theme.colors.muted }]}>
-                {language === 'zh-CN' ? '已归档 BOT 与群聊' : 'Archived BOTs & groups'}
+                {tMobile(language, 'mobile.bots.archivedBotsGroups')}
               </Text>
               {item.open && !item.loading ? (
                 <Text style={{ color: theme.colors.muted, fontSize: 12 }}>{item.count}</Text>
@@ -769,7 +763,7 @@ export default function BotsTab() {
                   style={[styles.archivedBtn, { backgroundColor: theme.colors.quiet }]}
                 >
                   <Text style={{ color: theme.colors.text, fontSize: 12.5, fontWeight: '500' }}>
-                    {language === 'zh-CN' ? '恢复' : 'Restore'}
+                    {tMobile(language, 'common.action.restore')}
                   </Text>
                 </Pressable>
                 <Pressable
@@ -777,7 +771,7 @@ export default function BotsTab() {
                   style={[styles.archivedBtn, { backgroundColor: theme.colors.dangerBg }]}
                 >
                   <Text style={{ color: theme.colors.dangerFg, fontSize: 12.5, fontWeight: '500' }}>
-                    {language === 'zh-CN' ? '删除' : 'Delete'}
+                    {tMobile(language, 'common.action.delete')}
                   </Text>
                 </Pressable>
               </View>
@@ -793,9 +787,7 @@ export default function BotsTab() {
                   {item.groupChat.name}
                 </Text>
                 <Text style={{ color: theme.colors.muted, fontSize: 12 }} numberOfLines={1}>
-                  {language === 'zh-CN'
-                    ? `群聊 · ${item.groupChat.memberBotIds.length} 位成员`
-                    : `Group · ${item.groupChat.memberBotIds.length} members`}
+                  {tMobile(language, 'mobile.bots.groupMembers', { count: item.groupChat.memberBotIds.length })}
                 </Text>
               </View>
               <View style={{ flexDirection: 'row', gap: 8 }}>
@@ -808,7 +800,7 @@ export default function BotsTab() {
                   style={[styles.archivedBtn, { backgroundColor: theme.colors.quiet }]}
                 >
                   <Text style={{ color: theme.colors.text, fontSize: 12.5, fontWeight: '500' }}>
-                    {language === 'zh-CN' ? '恢复' : 'Restore'}
+                    {tMobile(language, 'common.action.restore')}
                   </Text>
                 </Pressable>
                 <Pressable
@@ -816,7 +808,7 @@ export default function BotsTab() {
                   style={[styles.archivedBtn, { backgroundColor: theme.colors.dangerBg }]}
                 >
                   <Text style={{ color: theme.colors.dangerFg, fontSize: 12.5, fontWeight: '500' }}>
-                    {language === 'zh-CN' ? '删除' : 'Delete'}
+                    {tMobile(language, 'common.action.delete')}
                   </Text>
                 </Pressable>
               </View>
@@ -960,7 +952,7 @@ export default function BotsTab() {
                 }}
                 hitSlop={6}
                 accessibilityRole="button"
-                accessibilityLabel={language === 'zh-CN' ? '全局搜索' : 'Global search'}
+                accessibilityLabel={tMobile(language, 'mobile.bots.globalSearch')}
                 testID="bots.headerSearchButton"
                 style={[
                   styles.iconActionPill,
@@ -986,12 +978,8 @@ export default function BotsTab() {
               accessibilityRole="button"
               accessibilityLabel={
                 showPlusHeaderAction
-                  ? language === 'zh-CN'
-                    ? '新建 BOT、群聊或管理分组'
-                    : 'Create BOT, group chat, or manage groups'
-                  : language === 'zh-CN'
-                    ? '排序方式'
-                    : 'Sort options'
+                  ? tMobile(language, 'mobile.bots.createBotGroupChatOr')
+                  : tMobile(language, 'mobile.bots.sortOptions')
               }
               testID="bots.headerActionButton"
               style={[

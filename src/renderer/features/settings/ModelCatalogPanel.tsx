@@ -25,7 +25,7 @@ export function ModelCatalogPanel(props: {
   models: ModelChoice[];
   onAddModel: () => void;
 }) {
-  const { t, tr } = usePreferences();
+  const { t } = usePreferences();
   const [query, setQuery] = createSignal('');
   const [editing, setEditing] = createSignal<string>();
   const [feedback, setFeedback] = createSignal('');
@@ -44,7 +44,7 @@ export function ModelCatalogPanel(props: {
     setFeedback('');
     void action.execute(
       () => invoke(command, { connectionId: props.connection.id, ...input }),
-      () => setFeedback(tr('Completed', '已完成')),
+      () => setFeedback(t('desktop.settingsModels.completed')),
     );
   }
 
@@ -57,13 +57,13 @@ export function ModelCatalogPanel(props: {
             <strong>{model.name}</strong>
             <span class="catalogue-row-chips">
               <Show when={props.connection.kind === 'opencode' && isFreeOpenCodeModel(model.id)}>
-                <span class="status-chip">{tr('Free', '免费')}</span>
+                <span class="status-chip">{t('desktop.settingsModels.free')}</span>
               </Show>
               <Show when={model.disabled}>
-                <span class="status-chip">{t('paused')}</span>
+                <span class="status-chip">{t('desktop.base.paused')}</span>
               </Show>
               <Show when={model.verified && !model.disabled}>
-                <span class="status-chip passed">{tr('Verified', '已验证')}</span>
+                <span class="status-chip passed">{t('desktop.settingsModels.verified')}</span>
               </Show>
             </span>
           </div>
@@ -75,7 +75,7 @@ export function ModelCatalogPanel(props: {
               <span>{tokens}</span>
             </Show>
             <Show when={model.images}>
-              <span>{tr('Images', '图片')}</span>
+              <span>{t('desktop.settingsModels.images')}</span>
             </Show>
             <Show when={model.price && (model.price.input > 0 || model.price.output > 0)}>
               <span>
@@ -86,10 +86,14 @@ export function ModelCatalogPanel(props: {
         </button>
         <div class="catalogue-row-controls">
           <div class="row-secondary">
-            <IconButton icon="sliders" label={tr('Model details', '模型设置')} onClick={() => setEditing(model.id)} />
+            <IconButton
+              icon="sliders"
+              label={t('desktop.settingsModels.modelDetails')}
+              onClick={() => setEditing(model.id)}
+            />
           </div>
           <SwitchControl
-            label={tr('Show in model picker', '在选择器显示') + ' · ' + model.name}
+            label={t('desktop.settingsModels.showInModelPicker') + ' · ' + model.name}
             checked={!model.hidden}
             disabled={action.pending()}
             onChange={(visible) => run('models.editModel', { modelId: model.id, hidden: !visible })}
@@ -106,8 +110,8 @@ export function ModelCatalogPanel(props: {
           <Icon name="search" />
           <input
             type="search"
-            aria-label={tr('Search models', '搜索模型')}
-            placeholder={tr('Search models', '搜索模型')}
+            aria-label={t('desktop.settingsModels.searchModels')}
+            placeholder={t('desktop.settingsModels.searchModels')}
             value={query()}
             onInput={(event) => setQuery(event.currentTarget.value)}
           />
@@ -118,11 +122,11 @@ export function ModelCatalogPanel(props: {
             disabled={action.pending() || !props.connection.enabled}
             onClick={() => run('models.refreshCatalog')}
           >
-            {tr('Refresh catalogue', '刷新目录')}
+            {t('desktop.settingsModels.refreshCatalogue')}
           </Action>
           <Show when={props.connection.kind !== 'codex'}>
             <Action icon="plus" onClick={props.onAddModel}>
-              {tr('Add model ID', '添加模型 ID')}
+              {t('desktop.settingsModels.addModelId')}
             </Action>
           </Show>
         </div>
@@ -137,17 +141,20 @@ export function ModelCatalogPanel(props: {
 
       <Show
         when={props.models.length > 0}
-        fallback={<Empty icon="cpu" compact label={tr('No models in catalogue yet', '目录中暂无模型')} />}
+        fallback={<Empty icon="cpu" compact label={t('desktop.settingsModels.noModelsInCatalogueYet')} />}
       >
-        <Show when={filtered().length > 0} fallback={<p class="muted">{tr('No matching models', '没有匹配的模型')}</p>}>
+        <Show
+          when={filtered().length > 0}
+          fallback={<p class="muted">{t('desktop.settingsModels.noMatchingModels')}</p>}
+        >
           <Show when={shownModels().length > 0}>
             <div class="catalogue-group">
               <div class="catalogue-group-head">
                 <span>
-                  {tr('Shown in picker', '选择器中显示')} · {shownModels().length}
+                  {t('desktop.settingsModels.shownInPicker')} · {shownModels().length}
                 </span>
               </div>
-              <ul class="catalogue-list" aria-label={t('model')}>
+              <ul class="catalogue-list" aria-label={t('desktop.base.model')}>
                 <For each={shownModels()}>{renderRow}</For>
               </ul>
             </div>
@@ -157,10 +164,10 @@ export function ModelCatalogPanel(props: {
             <div class="catalogue-group">
               <div class="catalogue-group-head">
                 <span>
-                  {tr('Hidden', '已隐藏')} · {hiddenModels().length}
+                  {t('desktop.settingsModels.hidden')} · {hiddenModels().length}
                 </span>
               </div>
-              <ul class="catalogue-list" aria-label={tr('Hidden models', '已隐藏模型')}>
+              <ul class="catalogue-list" aria-label={t('desktop.settingsModels.hiddenModels')}>
                 <For each={hiddenModels()}>{renderRow}</For>
               </ul>
             </div>

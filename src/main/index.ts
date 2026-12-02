@@ -17,6 +17,8 @@ import {
 } from 'electron';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { DEFAULT_LOCALE } from '@tidehand/i18n';
+import { translateForMain } from '@tidehand/i18n/main';
 import { createAppearanceService, type AppearanceService } from './appearance';
 import { computeLinuxLanguageEnv, sessionBrowserUserAgent } from './browser/identity';
 import { createElectronAppIconController, type DesktopAppIconController } from './desktop/app-icon';
@@ -333,55 +335,55 @@ function windowBackground() {
 
 function setMenu(language: 'en' | 'zh-CN') {
   currentLanguage = language;
-  const chinese = language === 'zh-CN';
+  const t = translateForMain(language);
   Menu.setApplicationMenu(
     Menu.buildFromTemplate([
       {
-        label: chinese ? '搭把手' : 'TideHand',
+        label: t('main.menu.app'),
         submenu: [
           {
-            label: chinese ? '检查更新…' : 'Check for Updates…',
+            label: t('main.menu.checkUpdates'),
             click: () => {
               openPath('settings/general');
               void host?.updates.checkForUpdates();
             },
           },
           { type: 'separator' },
-          { label: chinese ? '退出搭把手' : 'Quit TideHand', role: 'quit' },
+          { label: t('main.menu.quit'), role: 'quit' },
         ],
       },
       {
-        label: chinese ? '编辑' : 'Edit',
+        label: t('main.menu.edit'),
         submenu: [
-          { label: chinese ? '撤销' : 'Undo', role: 'undo' },
-          { label: chinese ? '重做' : 'Redo', role: 'redo' },
+          { label: t('main.menu.undo'), role: 'undo' },
+          { label: t('main.menu.redo'), role: 'redo' },
           { type: 'separator' },
-          { label: chinese ? '剪切' : 'Cut', role: 'cut' },
-          { label: chinese ? '复制' : 'Copy', role: 'copy' },
-          { label: chinese ? '粘贴' : 'Paste', role: 'paste' },
-          { label: chinese ? '全选' : 'Select All', role: 'selectAll' },
+          { label: t('main.menu.cut'), role: 'cut' },
+          { label: t('main.menu.copy'), role: 'copy' },
+          { label: t('main.menu.paste'), role: 'paste' },
+          { label: t('main.menu.selectAll'), role: 'selectAll' },
         ],
       },
       {
-        label: chinese ? '窗口' : 'Window',
+        label: t('main.menu.window'),
         submenu: [
           {
-            label: chinese ? '新建窗口' : 'New Window',
+            label: t('main.menu.newWindow'),
             accelerator: 'CmdOrCtrl+Shift+N',
             click: () => {
               createWindow();
             },
           },
           { type: 'separator' },
-          { label: chinese ? '最小化' : 'Minimize', role: 'minimize' },
-          { label: chinese ? '关闭窗口' : 'Close Window', role: 'close' },
+          { label: t('main.menu.minimize'), role: 'minimize' },
+          { label: t('main.menu.closeWindow'), role: 'close' },
         ],
       },
       {
-        label: chinese ? '帮助' : 'Help',
+        label: t('main.menu.help'),
         submenu: [
           {
-            label: chinese ? '检查更新…' : 'Check for Updates…',
+            label: t('main.menu.checkUpdates'),
             click: () => {
               openPath('settings/general');
               void host?.updates.checkForUpdates();
@@ -389,7 +391,7 @@ function setMenu(language: 'en' | 'zh-CN') {
           },
           { type: 'separator' },
           {
-            label: chinese ? '打开日志目录' : 'Open Logs Folder',
+            label: t('main.menu.openLogsFolder'),
             click: () => {
               void (async () => {
                 const target = host
@@ -400,7 +402,7 @@ function setMenu(language: 'en' | 'zh-CN') {
             },
           },
           {
-            label: chinese ? '导出诊断包…' : 'Export Diagnostic Bundle…',
+            label: t('main.menu.exportDiagnostics'),
             click: () => {
               void host?.diagnostics.exportBundle({ mode: 'standard' }).catch((error) => {
                 mainLog.error('Menu diagnostic export failed', { error });
@@ -408,12 +410,12 @@ function setMenu(language: 'en' | 'zh-CN') {
             },
           },
           {
-            label: chinese ? '诊断与日志' : 'Diagnostics & Logs',
+            label: t('main.menu.diagnosticsAndLogs'),
             click: () => openPath('settings/diagnostics'),
           },
           { type: 'separator' },
           {
-            label: chinese ? '切换开发者工具' : 'Toggle Developer Tools',
+            label: t('main.menu.toggleDevTools'),
             accelerator: process.platform === 'darwin' ? 'Alt+Command+I' : 'Ctrl+Shift+I',
             click: () => {
               const target = BrowserWindow.getFocusedWindow() ?? mainWindow;
@@ -638,7 +640,7 @@ async function startDesktopApp() {
   const logsDir = join(userDataDir, 'logs');
   const appVersion = app.getVersion();
   const gitCommit = resolveMainBuildCommit({ isPackaged: app.isPackaged });
-  const initialLang: 'en' | 'zh-CN' = app.getLocale().toLowerCase().startsWith('zh') ? 'zh-CN' : 'en';
+  const initialLang: 'en' | 'zh-CN' = DEFAULT_LOCALE;
 
   // Prevent reopening an old macOS bundle while Squirrel.Mac ShipIt is mid-swap.
   if (app.isPackaged && isShipItInstallInProgress({ userDataDir, currentVersion: appVersion })) {
@@ -706,16 +708,18 @@ async function startDesktopApp() {
       broadcastToWindows({ appearance: snapshot });
     },
     async pickImportFile() {
+      const t = translateForMain(currentLanguage);
       const result = await dialog.showOpenDialog({
         properties: ['openFile'],
-        filters: [{ name: 'TideHand Theme JSON', extensions: ['json'] }],
+        filters: [{ name: t('main.dialog.themeJsonFilter'), extensions: ['json'] }],
       });
       return result.canceled ? undefined : result.filePaths[0];
     },
     async pickExportFile(defaultFileName) {
+      const t = translateForMain(currentLanguage);
       const result = await dialog.showSaveDialog({
         defaultPath: defaultFileName,
-        filters: [{ name: 'TideHand Theme JSON', extensions: ['json'] }],
+        filters: [{ name: t('main.dialog.themeJsonFilter'), extensions: ['json'] }],
       });
       return result.canceled ? undefined : result.filePath;
     },

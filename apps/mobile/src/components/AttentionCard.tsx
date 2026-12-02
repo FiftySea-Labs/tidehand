@@ -8,7 +8,7 @@ import {
   isHighRiskAttention,
   type MobileAttentionItem,
 } from '../features/attention/attentionStore';
-import { translateMobile, type MobileLanguage } from '../i18n';
+import { tMobile, translateMobile, type MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { ArtifactPreviewModal, type MobileArtifactPreviewPayload } from './ArtifactPreviewModal';
 import { MobileImageGenerationBlock, type MobileImageGenerationBlockData } from './ImageGenerationBlock';
@@ -171,28 +171,18 @@ export const AttentionCard = React.memo(function AttentionCard(props: {
             numberOfLines={1}
           >
             {isSwitchOffer
-              ? language === 'zh-CN'
-                ? '模型切换提议'
-                : 'Model switch offer'
+              ? tMobile(language, 'mobile.inbox.modelSwitchOffer')
               : isInput
-                ? language === 'zh-CN'
-                  ? '需要你的回复'
-                  : 'Input requested'
+                ? tMobile(language, 'mobile.inbox.inputRequested')
                 : delegatedToOwner
-                  ? language === 'zh-CN'
-                    ? '等待主机主人确认'
-                    : 'Waiting for host owner'
+                  ? tMobile(language, 'mobile.inbox.waitingForHostOwner')
                   : highRisk
-                    ? language === 'zh-CN'
-                      ? '高风险操作 · 需二次确认'
-                      : 'High-risk · Confirm twice'
-                    : language === 'zh-CN'
-                      ? '工具审批确认'
-                      : 'Tool confirmation'}
+                    ? tMobile(language, 'mobile.inbox.highRiskConfirmTwice')
+                    : tMobile(language, 'mobile.inbox.toolConfirmation')}
           </Text>
           {requestedByName ? (
             <Text style={{ color: theme.colors.accent, fontSize: 11.5, fontWeight: '600' }} numberOfLines={1}>
-              · {language === 'zh-CN' ? `来自 ${requestedByName}` : `From ${requestedByName}`}
+              · {tMobile(language, 'mobile.inbox.from', { requestedByName })}
             </Text>
           ) : null}
           {sourceLabel ? (
@@ -230,12 +220,8 @@ export const AttentionCard = React.memo(function AttentionCard(props: {
             <Pressable onPress={() => setShowFullParams((v) => !v)} hitSlop={6}>
               <Text style={{ color: theme.colors.accent, fontSize: 12, fontWeight: '600' }}>
                 {showFullParams
-                  ? language === 'zh-CN'
-                    ? '收起完整参数'
-                    : 'Hide full arguments'
-                  : language === 'zh-CN'
-                    ? '展开完整工具参数'
-                    : 'Inspect full arguments'}
+                  ? tMobile(language, 'mobile.inbox.hideFullArguments')
+                  : tMobile(language, 'mobile.inbox.inspectFullArguments')}
               </Text>
             </Pressable>
             {showFullParams ? (
@@ -357,9 +343,7 @@ export const AttentionCard = React.memo(function AttentionCard(props: {
         ) : delegatedToOwner ? (
           <View style={[styles.commandBox, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]}>
             <Text style={{ color: theme.colors.textSecondary, fontSize: 13, lineHeight: 19 }}>
-              {language === 'zh-CN'
-                ? '此操作需要主机主人确认，已发送提醒给主人。主人批准后将自动继续执行。'
-                : 'This action requires confirmation from the host owner. A reminder has been sent and the run will resume automatically once approved.'}
+              {tMobile(language, 'mobile.inbox.thisActionRequiresConfirmationFrom')}
             </Text>
           </View>
         ) : (
@@ -381,7 +365,7 @@ export const AttentionCard = React.memo(function AttentionCard(props: {
                 style={[styles.btn, { backgroundColor: theme.colors.quiet, borderRadius: theme.radius.pill }]}
               >
                 <Text style={{ color: theme.colors.accent, fontSize: 13, fontWeight: '600' }}>
-                  {language === 'zh-CN' ? '本会话允许' : 'For session'}
+                  {tMobile(language, 'mobile.inbox.forSession')}
                 </Text>
               </Pressable>
             ) : null}
@@ -506,18 +490,14 @@ export const InteractiveUiBlockCard = React.memo(function InteractiveUiBlockCard
                 hitSlop={8}
               >
                 <Text style={{ color: theme.colors.accent, fontSize: 12, fontWeight: '600' }}>
-                  {language === 'zh-CN' ? '全屏' : 'Expand'}
+                  {tMobile(language, 'mobile.inbox.expand')}
                 </Text>
               </Pressable>
               <Pressable onPress={() => setShowHtmlSource((v) => !v)} hitSlop={8}>
                 <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
                   {showHtmlSource
-                    ? language === 'zh-CN'
-                      ? '视图'
-                      : 'Preview'
-                    : language === 'zh-CN'
-                      ? '源码'
-                      : 'Source'}
+                    ? tMobile(language, 'mobile.inbox.preview')
+                    : tMobile(language, 'mobile.inbox.source')}
                 </Text>
               </Pressable>
             </View>

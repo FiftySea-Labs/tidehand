@@ -66,7 +66,7 @@ interface UpdateStateData {
 }
 
 export function DataSettings() {
-  const { t, tr, setRemoteChatContentEnabled } = usePreferences();
+  const { t, setRemoteChatContentEnabled } = usePreferences();
   const data = createHostQuery<DesktopSettingsData>('settings.get', () => ({}), true);
   const updates = createHostQuery<UpdateStateData>('updates.getState', () => ({}), true);
   const action = createHostAction();
@@ -140,7 +140,7 @@ export function DataSettings() {
       link.click();
       link.remove();
       URL.revokeObjectURL(url);
-      setPortabilityNotice(tr(`Exported ${res.fileName}`, `已导出 ${res.fileName}`));
+      setPortabilityNotice(t('desktop.bots.exported', { fileName: res.fileName }));
     });
   }
 
@@ -160,10 +160,10 @@ export function DataSettings() {
       botsList.refresh();
       flowsList.refresh();
       setPortabilityNotice(
-        tr(
-          `Imported ${res.kind.toUpperCase()} "${res.entity.name}"`,
-          `已导入 ${res.kind === 'bot' ? 'BOT' : '流程'}「${res.entity.name}」`,
-        ),
+        t('desktop.settingsGeneral.importedEntity', {
+          kind: res.kind === 'bot' ? t('domain.nav.bot') : t('domain.nav.flows'),
+          name: res.entity.name,
+        }),
       );
     });
   }
@@ -248,31 +248,21 @@ export function DataSettings() {
         if (res.blocked) {
           if (res.reason === 'UPDATE_MOVE_TO_APPLICATIONS_REQUIRED') {
             setCanForceInstall(false);
-            setInstallGuardNotice(
-              tr(
-                'Move TideHand into the Applications folder before installing automatic updates.',
-                '请先将搭把手拖入「应用程序」文件夹，再执行自动更新安装。',
-              ),
-            );
+            setInstallGuardNotice(t('desktop.settingsGeneral.moveTidehandIntoTheApplications'));
           } else {
             setCanForceInstall(true);
             const parts: string[] = [];
             if ((res.activeRunCount ?? 0) > 0) {
-              parts.push(tr(`${res.activeRunCount} active run(s)`, `${res.activeRunCount} 项活跃运行`));
+              parts.push(t('desktop.settingsGeneral.activeRunS', { activeRunCount: res.activeRunCount ?? 0 }));
             }
             if (res.reasons?.includes('active_file_transfers')) {
-              parts.push(tr('active mobile file transfer', '手机文件传输进行中'));
+              parts.push(t('desktop.settingsGeneral.activeMobileFileTransfer'));
             }
             if (res.reasons?.includes('runtime_download')) {
-              parts.push(tr('model runtime download', '模型运行时下载中'));
+              parts.push(t('desktop.settingsGeneral.modelRuntimeDownload'));
             }
-            const summary = parts.length > 0 ? parts.join(' · ') : tr('active background work', '后台任务执行中');
-            setInstallGuardNotice(
-              tr(
-                `Paused restart (${summary}). Wait for work to finish or restart anyway.`,
-                `已暂停重启（${summary}），建议等待完成后再安装，或确认强制重启。`,
-              ),
-            );
+            const summary = parts.length > 0 ? parts.join(' · ') : t('desktop.settingsGeneral.activeBackgroundWork');
+            setInstallGuardNotice(t('desktop.settingsGeneral.pausedRestartWaitForWork', { summary }));
           }
         }
         return res;
@@ -284,63 +274,56 @@ export function DataSettings() {
   function updateErrorSummary(code?: string): string {
     switch (code) {
       case 'UPDATE_NOT_PUBLISHED':
-        return tr('No public update has been published yet.', '暂未发布可自动更新的公开版本。');
+        return t('desktop.settingsGeneral.noPublicUpdateHasBeen');
       case 'UPDATE_NETWORK_UNREACHABLE':
-        return tr(
-          'Unable to reach the update server. Check your network connection.',
-          '无法连接更新服务器，请检查网络后重试。',
-        );
+        return t('desktop.settingsGeneral.unableToReachTheUpdate');
       case 'UPDATE_CHECK_TIMEOUT':
       case 'UPDATE_DOWNLOAD_TIMEOUT':
-        return tr('Update request timed out. Try again shortly.', '更新请求超时，请稍后重试。');
+        return t('desktop.settingsGeneral.updateRequestTimedOutTry');
       case 'UPDATE_SIGNATURE_INVALID':
-        return tr('Update package signature verification failed.', '更新包签名校验未通过，已中止安装。');
+        return t('desktop.settingsGeneral.updatePackageSignatureVerificationFailed');
       case 'UPDATE_RATE_LIMITED':
-        return tr('Update server rate limit reached. Try again later.', '更新检查过于频繁，请稍后再试。');
+        return t('desktop.settingsGeneral.updateServerRateLimitReached');
       case 'UPDATE_SERVER_ERROR':
-        return tr('Update server is temporarily unavailable.', '更新服务暂时不可用，请稍后重试。');
+        return t('desktop.settingsGeneral.updateServerIsTemporarilyUnavailable');
       case 'UPDATE_DOWNLOAD_FAILED':
-        return tr('Failed to download the update package.', '更新包下载失败，请稍后重试。');
+        return t('desktop.settingsGeneral.failedToDownloadTheUpdate');
       default:
-        return tr('Could not check for updates right now. Try again later.', '暂时无法检查更新，请稍后重试。');
+        return t('desktop.settingsGeneral.couldNotCheckForUpdates');
     }
   }
 
   function updateStatusLabel(state: UpdateStateData): string {
     switch (state.status) {
       case 'checking':
-        return tr('Checking for updates…', '正在检查更新…');
+        return t('desktop.settingsGeneral.checkingForUpdates');
       case 'up_to_date':
-        return tr('Up to date', '已是最新版本');
+        return t('desktop.settingsGeneral.upToDate');
       case 'available':
-        return tr(
-          `Version ${state.availableRelease?.version ?? ''} available`,
-          `发现新版本 ${state.availableRelease?.version ?? ''}`,
-        );
+        return t('desktop.settingsGeneral.versionAvailable', { version: state.availableRelease?.version ?? '' });
       case 'downloading': {
         const pct = state.downloadProgress ? ` ${Math.round(state.downloadProgress.percent)}%` : '';
-        return tr(`Downloading update${pct}…`, `正在下载更新${pct}…`);
+        return t('desktop.settingsGeneral.downloadingUpdate', { pct });
       }
       case 'superseding': {
         const pct = state.downloadProgress ? ` ${Math.round(state.downloadProgress.percent)}%` : '';
-        return tr(
-          `Downloading newer version ${state.availableRelease?.version ?? ''}${pct}…`,
-          `正在静默下载更新的版本 ${state.availableRelease?.version ?? ''}${pct}…`,
-        );
+        return t('desktop.settingsGeneral.downloadingNewerVersion', {
+          version: state.availableRelease?.version ?? '',
+          pct,
+        });
       }
       case 'downloaded':
-        return tr(
-          `Version ${state.downloadedRelease?.version ?? state.availableRelease?.version ?? ''} ready to install`,
-          `新版本 ${state.downloadedRelease?.version ?? state.availableRelease?.version ?? ''} 已就绪，可重启安装`,
-        );
+        return t('desktop.settingsGeneral.versionReadyToInstall', {
+          version: state.downloadedRelease?.version ?? state.availableRelease?.version ?? '',
+        });
       case 'installing':
-        return tr('Restarting to install…', '正在重启并安装…');
+        return t('desktop.settingsGeneral.restartingToInstall');
       case 'error':
-        return tr('Update check failed', '更新检查失败');
+        return t('desktop.settingsGeneral.updateCheckFailed');
       case 'unsupported':
-        return tr('Development build (read-only release check)', '开发构建（仅只读版本检查）');
+        return t('desktop.settingsGeneral.developmentBuildReadOnlyRelease');
       default:
-        return tr('Ready', '就绪');
+        return t('desktop.settingsGeneral.ready');
     }
   }
 
@@ -351,14 +334,11 @@ export function DataSettings() {
       <Show when={data.data()}>
         {(settings) => (
           <div class="settings-rows">
-            <h3>{tr('Desktop lifecycle', '后台运行与启动')}</h3>
+            <h3>{t('desktop.settingsGeneral.desktopLifecycle')}</h3>
             <div class="setting-row">
               <SwitchField
-                label={tr('Keep running in background', '关闭窗口后在菜单栏/托盘保持运行')}
-                description={tr(
-                  'Keeps schedules, IM channels, and mobile remote access online after closing the window.',
-                  '关闭窗口后继续保持定时、IM 渠道与手机远程连接在线。',
-                )}
+                label={t('desktop.settingsGeneral.keepRunningInBackground')}
+                description={t('desktop.settingsGeneral.keepsSchedulesImChannelsAnd')}
                 checked={settings().behavior?.keepRunningInBackground ?? true}
                 disabled={action.pending()}
                 onChange={(checked) => updateBehavior({ keepRunningInBackground: checked })}
@@ -366,11 +346,8 @@ export function DataSettings() {
             </div>
             <div class="setting-row">
               <SwitchField
-                label={tr('Load remote content in chats automatically', '自动加载对话中的远程外链内容')}
-                description={tr(
-                  'Off by default to prevent tracking pixels and external IP leaks; external chat images load only after you click them.',
-                  '默认关闭以防止外链追踪像素与 IP 泄漏；关闭时对话中的外部图片需点击后才会加载。',
-                )}
+                label={t('desktop.settingsGeneral.loadRemoteContentInChats')}
+                description={t('desktop.settingsGeneral.offByDefaultToPrevent')}
                 checked={settings().behavior?.remoteChatContentEnabled ?? false}
                 disabled={action.pending()}
                 onChange={(checked) => updateBehavior({ remoteChatContentEnabled: checked })}
@@ -378,11 +355,8 @@ export function DataSettings() {
             </div>
             <div class="setting-row">
               <SwitchField
-                label={tr('Prevent system sleep during active runs', '运行期间阻止系统自动休眠')}
-                description={tr(
-                  'Allows the display to dim and lock normally while keeping active BOT or Flow runs uninterrupted.',
-                  '仅在 BOT 或流程执行期间阻止系统休眠，屏幕仍可正常熄屏锁屏。',
-                )}
+                label={t('desktop.settingsGeneral.preventSystemSleepDuringActive')}
+                description={t('desktop.settingsGeneral.allowsTheDisplayToDim')}
                 checked={settings().behavior?.preventSleepDuringRuns ?? true}
                 disabled={action.pending()}
                 onChange={(checked) => updateBehavior({ preventSleepDuringRuns: checked })}
@@ -390,11 +364,11 @@ export function DataSettings() {
             </div>
             <div class="setting-row">
               <SwitchField
-                label={tr('Launch at login', '开机自动启动')}
+                label={t('desktop.settingsGeneral.launchAtLogin')}
                 description={
                   settings().loginItem?.supported
-                    ? tr('Automatically start TideHand when you sign in.', '登录系统时自动启动搭把手。')
-                    : tr('Available in packaged desktop builds.', '仅在正式打包后的桌面应用中生效。')
+                    ? t('desktop.settingsGeneral.automaticallyStartTidehandWhenYou')
+                    : t('desktop.settingsGeneral.availableInPackagedDesktopBuilds')
                 }
                 checked={settings().loginItem?.enabled ?? false}
                 disabled={!settings().loginItem?.supported || action.pending()}
@@ -405,24 +379,24 @@ export function DataSettings() {
             <Show when={updates.data()}>
               {(upd) => (
                 <>
-                  <h3>{tr('Software updates', '软件更新')}</h3>
+                  <h3>{t('desktop.settingsGeneral.softwareUpdates')}</h3>
                   <div class="setting-row">
                     <div class="setting-label">
-                      <span>{tr(`Version ${upd().currentVersion}`, `当前版本 ${upd().currentVersion}`)}</span>
+                      <span>{t('desktop.settingsGeneral.version', { currentVersion: upd().currentVersion })}</span>
                       <small class="muted">{updateStatusLabel(upd())}</small>
                     </div>
                     <div class="live-actions">
                       <Action disabled={action.pending() || upd().status === 'checking'} onClick={checkUpdates}>
-                        {tr('Check now', '检查更新')}
+                        {t('desktop.settingsGeneral.checkNow')}
                       </Action>
                       <Show when={upd().status === 'available' && upd().nativeSupported}>
                         <Action primary disabled={action.pending()} onClick={downloadUpdate}>
-                          {tr('Download', '下载更新')}
+                          {t('desktop.settingsGeneral.download')}
                         </Action>
                       </Show>
                       <Show when={upd().status === 'downloaded' && upd().nativeSupported}>
                         <Action primary disabled={action.pending()} onClick={() => installUpdate(false)}>
-                          {tr('Restart & install', '重启并安装')}
+                          {t('desktop.settingsGeneral.restartInstall')}
                         </Action>
                       </Show>
                       <Show
@@ -435,7 +409,7 @@ export function DataSettings() {
                           disabled={action.pending()}
                           onClick={() => void action.execute(() => invoke('updates.openReleasePage', {}))}
                         >
-                          {tr('View release', '查看发布页')}
+                          {t('desktop.settingsGeneral.viewRelease')}
                         </Action>
                       </Show>
                     </div>
@@ -448,20 +422,18 @@ export function DataSettings() {
                   <Show when={upd().previousFailedVersion}>
                     <div class="setting-row">
                       <small class="danger-link">
-                        {tr(
-                          `Previous restart to ${upd().previousFailedVersion} did not apply. Try again or download manually from Releases.`,
-                          `上次重启更新至 ${upd().previousFailedVersion} 未生效，可重试或前往发布页手动安装。`,
-                        )}
+                        {t('desktop.settingsGeneral.previousRestartToDidNot', {
+                          previousFailedVersion: upd().previousFailedVersion ?? '',
+                        })}
                       </small>
                     </div>
                   </Show>
                   <Show when={upd().requiredUpdate?.required}>
                     <div class="setting-row">
                       <small class="danger-link">
-                        {tr(
-                          `Version ${upd().requiredUpdate?.minimumVersion} or newer is recommended for compatibility and security.`,
-                          `为保证兼容与安全，建议尽快升级至 ${upd().requiredUpdate?.minimumVersion} 或更高版本。`,
-                        )}
+                        {t('desktop.settingsGeneral.versionOrNewerIsRecommended', {
+                          minimumVersion: upd().requiredUpdate?.minimumVersion ?? '',
+                        })}
                       </small>
                     </div>
                   </Show>
@@ -470,14 +442,14 @@ export function DataSettings() {
                       <small class="danger-link">{installGuardNotice()}</small>
                       <Show when={canForceInstall()}>
                         <Action disabled={action.pending()} onClick={() => installUpdate(true)}>
-                          {tr('Restart anyway', '强制重启安装')}
+                          {t('desktop.settingsGeneral.restartAnyway')}
                         </Action>
                       </Show>
                     </div>
                   </Show>
                   <div class="setting-row">
                     <SwitchField
-                      label={tr('Check for updates automatically', '定期自动检查更新')}
+                      label={t('desktop.settingsGeneral.checkForUpdatesAutomatically')}
                       checked={upd().preferences.autoCheck}
                       disabled={action.pending()}
                       onChange={(autoCheck) => updatePrefs({ autoCheck })}
@@ -485,7 +457,7 @@ export function DataSettings() {
                   </div>
                   <div class="setting-row">
                     <SwitchField
-                      label={tr('Download updates in background', '发现更新后静默后台下载')}
+                      label={t('desktop.settingsGeneral.downloadUpdatesInBackground')}
                       checked={upd().preferences.autoDownload}
                       disabled={action.pending()}
                       onChange={(autoDownload) => updatePrefs({ autoDownload })}
@@ -493,24 +465,21 @@ export function DataSettings() {
                   </div>
                   <div class="setting-row">
                     <SwitchField
-                      label={tr('Install automatically when idle', '电脑闲置时自动重启安装')}
-                      description={tr(
-                        'Only restarts after 10 minutes of inactivity when no BOT runs or transfers are active.',
-                        '仅在闲置满 10 分钟且无活跃运行、审批或文件传输时执行重启。',
-                      )}
+                      label={t('desktop.settingsGeneral.installAutomaticallyWhenIdle')}
+                      description={t('desktop.settingsGeneral.onlyRestartsAfter10Minutes')}
                       checked={upd().preferences.autoInstallOnIdle}
                       disabled={action.pending()}
                       onChange={(autoInstallOnIdle) => updatePrefs({ autoInstallOnIdle })}
                     />
                   </div>
                   <div class="setting-row">
-                    <span>{tr('Update channel', '更新通道')}</span>
+                    <span>{t('desktop.settingsGeneral.updateChannel')}</span>
                     <ChoiceGroup
-                      label={tr('Update channel', '更新通道')}
+                      label={t('desktop.settingsGeneral.updateChannel')}
                       value={upd().preferences.channel}
                       items={[
-                        { value: 'stable', label: tr('Stable', '稳定版') },
-                        { value: 'beta', label: tr('Beta', '预览版') },
+                        { value: 'stable', label: t('desktop.settingsGeneral.stable') },
+                        { value: 'beta', label: t('desktop.settingsGeneral.beta') },
                       ]}
                       onChange={(channel) => updatePrefs({ channel })}
                     />
@@ -519,22 +488,22 @@ export function DataSettings() {
               )}
             </Show>
 
-            <h3>{tr('Keyboard shortcuts', '快捷键')}</h3>
+            <h3>{t('desktop.settingsGeneral.keyboardShortcuts')}</h3>
             <For each={APP_SHORTCUT_DEFINITIONS}>
               {(def) => {
                 const currentChord = () => resolveShortcutChord(def.id, settings().shortcuts ?? {});
                 const isCustomized = () => Object.hasOwn(settings().shortcuts ?? {}, def.id);
                 return (
                   <div class="setting-row">
-                    <span>{tr(def.labelEn, def.labelZh)}</span>
+                    <span>{t(def.labelKey)}</span>
                     <div class="live-actions setting-inline-control">
                       <span class="shortcut-key-pill">
                         {recordingId() === def.id
-                          ? tr('Press shortcut…', '请按下组合键…')
-                          : formatShortcutDisplay(currentChord(), tr)}
+                          ? t('desktop.settingsGeneral.pressShortcut')
+                          : formatShortcutDisplay(currentChord(), t)}
                       </span>
                       <Action disabled={action.pending()} onClick={() => startRecording(def.id)}>
-                        {recordingId() === def.id ? tr('Cancel', '取消') : tr('Record', '自定义')}
+                        {recordingId() === def.id ? t('common.action.cancel') : t('desktop.settingsGeneral.record')}
                       </Action>
                       <Show when={isCustomized()}>
                         <Action
@@ -545,7 +514,7 @@ export function DataSettings() {
                             saveShortcuts(next);
                           }}
                         >
-                          {tr('Reset', '恢复默认')}
+                          {t('desktop.settingsGeneral.reset')}
                         </Action>
                       </Show>
                     </div>
@@ -555,33 +524,28 @@ export function DataSettings() {
             </For>
             <Show when={Object.keys(settings().shortcuts ?? {}).length > 0}>
               <div class="setting-row">
-                <span class="muted">{tr('Restore all default shortcuts', '全部快捷键恢复默认')}</span>
+                <span class="muted">{t('desktop.settingsGeneral.restoreAllDefaultShortcuts')}</span>
                 <Action disabled={action.pending()} onClick={() => saveShortcuts({})}>
-                  {tr('Reset all', '恢复全部默认')}
+                  {t('desktop.settingsGeneral.resetAll')}
                 </Action>
               </div>
             </Show>
 
-            <h3>{tr('Portable packages (.zip)', 'BOT / 流程便携导入导出（.zip）')}</h3>
+            <h3>{t('desktop.settingsGeneral.portablePackagesZip')}</h3>
             <RemoteLockBox>
               <div class="setting-row">
                 <div class="setting-label">
-                  <span>{tr('Export BOT or Flow', '导出 BOT 或流程')}</span>
-                  <small class="muted">
-                    {tr(
-                      'Strips local paths, model IDs, and credentials automatically.',
-                      '自动剥离本机路径、模型连接与敏感凭据。',
-                    )}
-                  </small>
+                  <span>{t('desktop.settingsGeneral.exportBotOrFlow')}</span>
+                  <small class="muted">{t('desktop.settingsGeneral.stripsLocalPathsModelIds')}</small>
                 </div>
                 <div class="live-actions setting-inline-control">
                   <select
                     class="setting-select portable-export-select"
-                    aria-label={tr('Select BOT or Flow to export', '选择要导出的 BOT 或流程')}
+                    aria-label={t('desktop.settingsGeneral.selectBotOrFlowTo')}
                     value={exportTarget()}
                     onChange={(e) => setExportTarget(e.currentTarget.value)}
                   >
-                    <option value="">{tr('Choose item…', '选择导出项…')}</option>
+                    <option value="">{t('desktop.settingsGeneral.chooseItem')}</option>
                     <For each={botsList.data() ?? []}>
                       {(b) => <option value={`bot:${b.id}`}>BOT · {b.name}</option>}
                     </For>
@@ -590,15 +554,15 @@ export function DataSettings() {
                     </For>
                   </select>
                   <Action disabled={!exportTarget() || action.pending()} onClick={() => void handleExportZip()}>
-                    {tr('Export .zip', '导出 .zip')}
+                    {t('desktop.settingsGeneral.exportZip')}
                   </Action>
                 </div>
               </div>
               <div class="setting-row">
-                <span>{tr('Import .zip package', '导入 .zip 便携包')}</span>
+                <span>{t('desktop.settingsGeneral.importZipPackage')}</span>
                 <div class="live-actions setting-inline-control">
                   <label class="action">
-                    {tr('Choose .zip…', '选择 .zip 文件…')}
+                    {t('desktop.settingsGeneral.chooseZip')}
                     <input
                       type="file"
                       accept=".zip,application/zip"
@@ -614,25 +578,25 @@ export function DataSettings() {
             </RemoteLockBox>
             <Show when={portabilityNotice()}>{(msg) => <p class="muted">{msg()}</p>}</Show>
 
-            <h3>{t('localData')}</h3>
+            <h3>{t('desktop.base.localData')}</h3>
             <KeyValues
               items={[
-                [t('dataLocation'), settings().dataPath],
+                [t('desktop.base.dataLocation'), settings().dataPath],
                 ...(settings().botWorkspacesRoot
                   ? [
-                      [tr('Default BOT workspaces', '默认 BOT 工作区目录'), settings().botWorkspacesRoot!] as [
+                      [t('desktop.settingsGeneral.defaultBotWorkspaces'), settings().botWorkspacesRoot!] as [
                         string,
                         string,
                       ],
                     ]
                   : []),
                 [
-                  t('schedules'),
+                  t('desktop.base.schedules'),
                   settings().recoveryPending
-                    ? tr('Waiting for a previous local process to exit', '正在等待上次运行的本机进程退出')
+                    ? t('desktop.settingsGeneral.waitingForAPreviousLocal')
                     : settings().scheduleRunning
-                      ? tr('Running', '运行中')
-                      : t('paused'),
+                      ? t('domain.status.running')
+                      : t('desktop.base.paused'),
                 ],
               ]}
             />
@@ -644,7 +608,7 @@ export function DataSettings() {
 }
 
 export function DesktopNotifications() {
-  const { t, tr } = usePreferences();
+  const { t } = usePreferences();
   const settings = createHostQuery<DesktopSettingsData>('settings.get', () => ({}), true);
   const update = createHostAction();
   const testAction = createHostAction();
@@ -652,37 +616,28 @@ export function DesktopNotifications() {
   const options = [
     {
       key: 'approval',
-      label: () => tr('Approval and input requests', '授权和输入请求'),
-      description: () =>
-        tr(
-          'Notify when a BOT or Flow waits for tool approval or your answer.',
-          '当 BOT 或流程等待工具授权或提问输入时提醒。',
-        ),
+      label: () => t('desktop.settingsGeneral.approvalAndInputRequests'),
+      description: () => t('desktop.settingsGeneral.notifyWhenABotOr'),
     },
     {
       key: 'completion',
-      label: () => tr('Successful runs', '运行成功'),
-      description: () => tr('Notify when a BOT or Flow finishes a run.', '当 BOT 或流程运行完成时提醒。'),
+      label: () => t('desktop.settingsGeneral.successfulRuns'),
+      description: () => t('desktop.settingsGeneral.notifyWhenABotOr2'),
     },
     {
       key: 'failure',
-      label: () => tr('Failed runs', '运行失败'),
-      description: () => tr('Notify when a run fails and needs review.', '当运行出错需要检查时提醒。'),
+      label: () => t('desktop.settingsGeneral.failedRuns'),
+      description: () => t('desktop.settingsGeneral.notifyWhenARunFails'),
     },
     {
       key: 'summarize',
-      label: () => tr('Include summarized result preview', '摘要化通知内容'),
-      description: () =>
-        tr(
-          'Show the entity name and a redacted summary in notification banners.',
-          '在通知横幅中显示 BOT/流程名称与脱敏后的详情摘要。',
-        ),
+      label: () => t('desktop.settingsGeneral.includeSummarizedResultPreview'),
+      description: () => t('desktop.settingsGeneral.showTheEntityNameAnd'),
     },
     {
       key: 'sound',
-      label: () => tr('Play subtle notification sound', '通知轻提示音'),
-      description: () =>
-        tr('Play a subtle system sound when a desktop notification appears.', '弹出桌面通知时播放轻提示音。'),
+      label: () => t('desktop.settingsGeneral.playSubtleNotificationSound'),
+      description: () => t('desktop.settingsGeneral.playASubtleSystemSound'),
     },
   ] as const;
 
@@ -693,11 +648,8 @@ export function DesktopNotifications() {
       (res) => {
         setTestNotice(
           res.shown
-            ? tr(
-                'Test notification sent. Check macOS Notification Center if you did not see a banner.',
-                '已发送测试通知；若未看到横幅，请检查系统通知中心权限。',
-              )
-            : tr('System notifications are unavailable in this environment.', '当前运行环境不支持系统通知。'),
+            ? t('desktop.settingsGeneral.testNotificationSentCheckMacos')
+            : t('desktop.settingsGeneral.systemNotificationsAreUnavailableIn'),
         );
       },
     );
@@ -706,9 +658,11 @@ export function DesktopNotifications() {
   return (
     <>
       <header class="settings-section-head">
-        <h2>{t('notifications')}</h2>
+        <h2>{t('desktop.base.notifications')}</h2>
         <Action disabled={testAction.pending()} onClick={sendTestNotification}>
-          {testAction.pending() ? tr('Sending…', '发送中…') : tr('Send test notification', '发送测试通知')}
+          {testAction.pending()
+            ? t('desktop.settingsGeneral.sending')
+            : t('desktop.settingsGeneral.sendTestNotification')}
         </Action>
       </header>
       <Loading active={settings.loading()} />

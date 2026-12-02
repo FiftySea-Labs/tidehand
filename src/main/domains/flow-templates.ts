@@ -1,12 +1,11 @@
+import type { SharedStaticKey } from '@tidehand/i18n/shared';
 import type { Data } from '../../shared/host';
 
 export interface BuiltinFlowTemplate {
   id: string;
   category: 'dev' | 'office' | 'radar';
-  name: string;
-  nameZh: string;
-  description: string;
-  descriptionZh: string;
+  nameKey: SharedStaticKey;
+  descriptionKey: SharedStaticKey;
   goal: string;
   steps: Array<{ id: string; instruction: string; required: boolean; kind: 'instruction' }>;
   inputFields: Array<{
@@ -32,10 +31,8 @@ export const BUILTIN_FLOW_TEMPLATES: readonly BuiltinFlowTemplate[] = [
   {
     id: 'code-risk-audit',
     category: 'dev',
-    name: 'Code & Change Risk Audit',
-    nameZh: '代码与改动风险预审',
-    description: 'Review recent changes in a bound workspace directory and rank findings by severity.',
-    descriptionZh: '检查指定目录或工作区的近期改动，按严重程度输出风险审查清单。',
+    nameKey: 'presets.flowTemplate.codeRiskAudit.name',
+    descriptionKey: 'presets.flowTemplate.codeRiskAudit.description',
     goal: 'Inspect target code files and produce an evidence-backed risk review table ordered by severity.',
     steps: [
       {
@@ -77,10 +74,8 @@ export const BUILTIN_FLOW_TEMPLATES: readonly BuiltinFlowTemplate[] = [
   {
     id: 'weekly-workspace-digest',
     category: 'office',
-    name: 'Weekly Workspace Digest',
-    nameZh: '工作目录周报草稿',
-    description: 'Synthesize documents and notes in the workspace into a concise weekly update.',
-    descriptionZh: '从工作区文档和记录提炼本周完成、进行中、下周计划与待协调事项。',
+    nameKey: 'presets.flowTemplate.weeklyDigest.name',
+    descriptionKey: 'presets.flowTemplate.weeklyDigest.description',
     goal: 'Summarize concrete progress from workspace documents into a crisp, ready-to-share weekly report.',
     steps: [
       {
@@ -116,10 +111,8 @@ export const BUILTIN_FLOW_TEMPLATES: readonly BuiltinFlowTemplate[] = [
   {
     id: 'docs-freshness-audit',
     category: 'office',
-    name: 'Docs Freshness Check',
-    nameZh: '文档保鲜体检',
-    description: 'Scan workspace documentation for stale dates, broken assumptions, or contradictions.',
-    descriptionZh: '定期体检工作区文档，识别过期日期、矛盾描述和待归档条目。',
+    nameKey: 'presets.flowTemplate.docsFreshness.name',
+    descriptionKey: 'presets.flowTemplate.docsFreshness.description',
     goal: 'Audit documentation files and flag outdated or contradictory sections with suggested edits.',
     steps: [
       {
@@ -148,11 +141,8 @@ export const BUILTIN_FLOW_TEMPLATES: readonly BuiltinFlowTemplate[] = [
   {
     id: 'topic-intelligence-radar',
     category: 'radar',
-    name: 'Topic Intelligence Radar',
-    nameZh: '主题动态雷达',
-    description:
-      'Track key updates around a chosen topic and deliver an opinionated digest only when meaningful news appears.',
-    descriptionZh: '追踪关注主题的最新实质进展，输出带观点的结构化摘要，无实质更新时静默跳过。',
+    nameKey: 'presets.flowTemplate.topicRadar.name',
+    descriptionKey: 'presets.flowTemplate.topicRadar.description',
     goal: 'Collect substantive recent developments on the configured topic and explain why each matters.',
     steps: [
       {

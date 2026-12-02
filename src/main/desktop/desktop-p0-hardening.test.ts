@@ -455,7 +455,7 @@ test('B6: update service checks releases, persists channel preferences, and bloc
   equal(compareVersions('0.1.0', '0.1.0'), 0);
 
   const store = createMemoryStore();
-  let activeRuns = 2;
+  const activeRuns = 2;
   let installed = false;
   const backend: UpdateBackend = {
     nativeInstallSupported: true,

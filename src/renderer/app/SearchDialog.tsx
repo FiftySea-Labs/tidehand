@@ -1,3 +1,4 @@
+import type { DesktopTranslate } from '@tidehand/i18n/desktop';
 import { createEffect, createSignal, For, onCleanup, Show } from 'solid-js';
 import { usePreferences } from '../i18n/preferences';
 import { Modal } from '../ui/components';
@@ -33,20 +34,20 @@ function kindIcon(kind: GlobalSearchHit['kind']): IconName {
   }
 }
 
-function kindLabel(kind: GlobalSearchHit['kind'], tr: (en: string, zh: string) => string): string {
+function kindLabel(kind: GlobalSearchHit['kind'], t: DesktopTranslate): string {
   switch (kind) {
     case 'bot':
       return 'BOT';
     case 'flow':
-      return tr('Flow', '流程');
+      return t('desktop.nav.flow');
     case 'session':
-      return tr('Session', '会话');
+      return t('desktop.nav.session');
     case 'message':
-      return tr('Message', '消息');
+      return t('desktop.nav.message');
     case 'schedule':
-      return tr('Schedule', '定时');
+      return t('desktop.nav.schedule');
     case 'memory':
-      return tr('Memory', '记忆');
+      return t('desktop.nav.memory');
   }
 }
 
@@ -55,7 +56,7 @@ export function SearchDialog(props: {
   flows: readonly { id: string; name: string; goal: string }[];
   onClose: () => void;
 }) {
-  const { t, tr } = usePreferences();
+  const { t } = usePreferences();
   const [query, setQuery] = createSignal('');
   const [ftsHits, setFtsHits] = createSignal<GlobalSearchHit[]>([]);
   const [searching, setSearching] = createSignal(false);
@@ -93,11 +94,11 @@ export function SearchDialog(props: {
   const localResults = () => {
     const term = query().trim().toLowerCase();
     const pages: { path: string; title: string; icon: IconName; terms?: string }[] = [
-      ...workspaceItems.map((item) => ({ path: item.key, title: t(item.key), icon: item.icon })),
-      { path: 'settings/general', title: t('settings'), icon: 'settings' },
+      ...workspaceItems.map((item) => ({ path: item.key, title: t(`desktop.base.${item.key}`), icon: item.icon })),
+      { path: 'settings/general', title: t('desktop.base.settings'), icon: 'settings' },
       ...settingsItems
         .filter((item) => item.key !== 'general')
-        .map((item) => ({ path: `settings/${item.key}`, title: t(item.key), icon: item.icon })),
+        .map((item) => ({ path: `settings/${item.key}`, title: t(`desktop.base.${item.key}`), icon: item.icon })),
       ...props.bots.map((bot) => ({
         path: `bots/${bot.id}`,
         title: bot.name,
@@ -129,17 +130,14 @@ export function SearchDialog(props: {
   }
 
   return (
-    <Modal title={t('search')} onClose={props.onClose}>
+    <Modal title={t('desktop.base.search')} onClose={props.onClose}>
       <div class="search-field">
         <Icon name="search" />
         <input
           autofocus
           type="search"
-          placeholder={tr(
-            'Search BOTs, Flows, messages, sessions, schedules…',
-            '搜索 BOT、流程、聊天正文、历史会话、定时…',
-          )}
-          aria-label={t('searchHint')}
+          placeholder={t('desktop.nav.searchBotsFlowsMessagesSessions')}
+          aria-label={t('desktop.base.searchHint')}
           onInput={(event) => setQuery(event.currentTarget.value)}
           onKeyDown={(event) => {
             if (event.key !== 'Enter') return;
@@ -164,7 +162,7 @@ export function SearchDialog(props: {
         </Show>
         <Show when={query().trim() && (ftsHits().length > 0 || searching())}>
           <div class="search-section-label muted">
-            {searching() ? tr('Searching full-text index…', '正在检索全文索引…') : tr('Full-text matches', '全文匹配')}
+            {searching() ? t('desktop.nav.searchingFullTextIndex') : t('desktop.nav.fullTextMatches')}
           </div>
           <For each={ftsHits()}>
             {(hit) => (
@@ -173,7 +171,7 @@ export function SearchDialog(props: {
                 <span class="search-fts-copy">
                   <span class="search-fts-head">
                     <strong>{hit.title}</strong>
-                    <span class="status-chip">{kindLabel(hit.kind, tr)}</span>
+                    <span class="status-chip">{kindLabel(hit.kind, t)}</span>
                   </span>
                   <Show when={hit.snippet}>
                     <span class="muted search-fts-snippet">{hit.snippet}</span>
@@ -185,7 +183,7 @@ export function SearchDialog(props: {
           </For>
         </Show>
         <Show when={localResults().length === 0 && ftsHits().length === 0 && !searching()}>
-          <p class="muted">{t('noMatches')}</p>
+          <p class="muted">{t('desktop.base.noMatches')}</p>
         </Show>
       </div>
     </Modal>

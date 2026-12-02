@@ -12,7 +12,7 @@ type Receipt = { id: string; toolName: string; status: string; error?: string };
 type Child = { id: string; childRunId: string; status: string; required: boolean; needsVerification?: boolean };
 
 export function RunEvidence(props: { run: Run }) {
-  const { t, tr } = usePreferences();
+  const { t } = usePreferences();
   const remote = useRemoteContext();
   const receipts = createHostQuery<Receipt[]>(
     'tools.receipts',
@@ -71,10 +71,10 @@ export function RunEvidence(props: { run: Run }) {
   return (
     <>
       <section>
-        <h2>{t('execution')}</h2>
+        <h2>{t('desktop.base.execution')}</h2>
         <Loading active={eventLoading()} />
         <ErrorNotice error={eventError()} onRetry={() => setRetry((count) => count + 1)} />
-        <Show when={events().length} fallback={<p class="muted">{t('noRunEvents')}</p>}>
+        <Show when={events().length} fallback={<p class="muted">{t('desktop.base.noRunEvents')}</p>}>
           <ol class="timeline">
             <For each={events()}>
               {(event) => (
@@ -91,7 +91,7 @@ export function RunEvidence(props: { run: Run }) {
       </section>
       <Show when={receipts.data()?.length}>
         <section>
-          <h2>{tr('Tool receipts', '工具回执')}</h2>
+          <h2>{t('desktop.operations.toolReceipts')}</h2>
           <ul class="live-rows">
             <For each={receipts.data()}>
               {(item) => (
@@ -110,13 +110,15 @@ export function RunEvidence(props: { run: Run }) {
       <ErrorNotice error={receipts.error()} onRetry={receipts.refresh} />
       <Show when={children.data()?.length}>
         <section>
-          <h2>{tr('Child runs', '子运行')}</h2>
+          <h2>{t('desktop.operations.childRuns')}</h2>
           <ul class="live-rows">
             <For each={children.data()}>
               {(item) => (
                 <li class="live-row">
                   <a class="text-link" href={href(`runs/${item.childRunId}`)}>
-                    {item.required ? tr('Required child run', '必需子运行') : tr('Optional child run', '可选子运行')}
+                    {item.required
+                      ? t('desktop.operations.requiredChildRun')
+                      : t('desktop.operations.optionalChildRun')}
                   </a>
                   <Status value={item.needsVerification ? 'unknown' : item.status} />
                 </li>
@@ -130,10 +132,7 @@ export function RunEvidence(props: { run: Run }) {
         <section>
           <details open={props.run.status === 'failed' || props.run.status === 'interrupted'}>
             <summary class="text-link">
-              {tr(
-                `Correlated runtime logs (${runLogs.data()!.records.length})`,
-                `关联运行日志（${runLogs.data()!.records.length} 条）`,
-              )}
+              {t('desktop.operations.correlatedRuntimeLogs', { count: runLogs.data()!.records.length })}
             </summary>
             <div class="diag-log-list" style={{ 'margin-top': '8px' }}>
               <For each={runLogs.data()!.records}>

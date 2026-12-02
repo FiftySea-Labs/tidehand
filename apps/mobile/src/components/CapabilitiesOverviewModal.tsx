@@ -18,24 +18,17 @@ import type {
   MobileSkillSummary,
 } from '../features/bots/controlAndInsightsStore';
 import { formatRemoteErrorMessage } from '../features/security/aclPermissions';
-import type { MobileLanguage } from '../i18n';
+import { tMobile, type MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { Reicon } from './Reicon';
 
 function formatCapabilityStatus(status: string | undefined, language: MobileLanguage): string {
   const key = (status ?? '').toLowerCase();
-  if (language !== 'zh-CN') {
-    if (key === 'ready') return 'Ready';
-    if (key === 'connecting' || key === 'starting') return 'Connecting';
-    if (key === 'disabled' || key === 'stopped') return 'Disabled';
-    if (key === 'error' || key === 'failed') return 'Error';
-    return status ?? '';
-  }
-  if (key === 'ready') return '就绪';
-  if (key === 'connecting' || key === 'starting') return '连接中';
-  if (key === 'disabled') return '已停用';
-  if (key === 'stopped') return '已停止';
-  if (key === 'error' || key === 'failed') return '异常';
+  if (key === 'ready') return tMobile(language, 'mobile.capability.ready');
+  if (key === 'connecting' || key === 'starting') return tMobile(language, 'mobile.capability.connecting');
+  if (key === 'disabled') return tMobile(language, 'mobile.capability.disabled');
+  if (key === 'stopped') return tMobile(language, 'mobile.capability.stopped');
+  if (key === 'error' || key === 'failed') return tMobile(language, 'mobile.capability.error');
   return status ?? '';
 }
 
@@ -116,9 +109,9 @@ export function CapabilitiesOverviewModal(props: {
 
   function confirmL1Action(title: string, message: string, onConfirm: () => Promise<void>) {
     Alert.alert(title, message, [
-      { text: props.language === 'zh-CN' ? '取消' : 'Cancel', style: 'cancel' },
+      { text: tMobile(props.language, 'common.action.cancel'), style: 'cancel' },
       {
-        text: props.language === 'zh-CN' ? '确认' : 'Confirm',
+        text: tMobile(props.language, 'common.action.confirm'),
         onPress: () => {
           void onConfirm();
         },
@@ -143,10 +136,8 @@ export function CapabilitiesOverviewModal(props: {
   function handleToggleMcp(server: MobileMcpServerSummary, nextEnabled: boolean) {
     if (nextEnabled) {
       confirmL1Action(
-        props.language === 'zh-CN' ? `启用 MCP 服务「${server.name}」` : `Enable MCP "${server.name}"`,
-        props.language === 'zh-CN'
-          ? 'Mac 主机将先探测该服务连通性，若探活失败会自动回滚关闭。'
-          : 'Your Mac will probe live connectivity and automatically roll back if probing fails.',
+        tMobile(props.language, 'mobile.bots.enableMcp', { name: server.name }),
+        tMobile(props.language, 'mobile.bots.yourMacWillProbeLive'),
         () => executeToggleMcp(server, true),
       );
       return;
@@ -175,10 +166,8 @@ export function CapabilitiesOverviewModal(props: {
   function handleToggleMcpBinding(server: MobileMcpServerSummary, currentlyBound: boolean) {
     if (!currentlyBound) {
       confirmL1Action(
-        props.language === 'zh-CN' ? `为当前 BOT 绑定「${server.name}」` : `Bind "${server.name}" to this BOT`,
-        props.language === 'zh-CN'
-          ? '绑定后该 BOT 将可在对话中调用此 MCP 服务的工具。'
-          : 'This BOT will be allowed to invoke tools exposed by this MCP server.',
+        tMobile(props.language, 'mobile.bots.bindToThisBot', { name: server.name }),
+        tMobile(props.language, 'mobile.bots.thisBotWillBeAllowed'),
         () => executeToggleMcpBinding(server, false),
       );
       return;
@@ -228,16 +217,12 @@ export function CapabilitiesOverviewModal(props: {
         <View style={[styles.header, { borderBottomColor: theme.colors.border }]}>
           <Text style={{ color: theme.colors.text, fontSize: 18, fontWeight: '700', flex: 1 }} numberOfLines={1}>
             {props.botName
-              ? props.language === 'zh-CN'
-                ? `${props.botName} · 能力`
-                : `${props.botName} · Capabilities`
-              : props.language === 'zh-CN'
-                ? 'AI 能力与扩展'
-                : 'AI Capabilities'}
+              ? tMobile(props.language, 'mobile.bots.capabilities', { botName: props.botName })
+              : tMobile(props.language, 'mobile.settings.aiCapabilities')}
           </Text>
           <Pressable onPress={() => void reload()} hitSlop={8} style={{ paddingHorizontal: 6, paddingVertical: 4 }}>
             <Text style={{ color: theme.colors.accent, fontSize: 13.5, fontWeight: '600' }}>
-              {props.language === 'zh-CN' ? '刷新' : 'Refresh'}
+              {tMobile(props.language, 'common.action.refresh')}
             </Text>
           </Pressable>
           <Pressable onPress={props.onClose} hitSlop={8} style={{ padding: 4 }}>
@@ -270,9 +255,7 @@ export function CapabilitiesOverviewModal(props: {
                   >
                     {key === 'mcp'
                       ? `MCP (${servers.length})`
-                      : props.language === 'zh-CN'
-                        ? `技能 (${skills.length})`
-                        : `Skills (${skills.length})`}
+                      : tMobile(props.language, 'mobile.bots.skills', { count: skills.length })}
                   </Text>
                 </Pressable>
               );
@@ -310,7 +293,7 @@ export function CapabilitiesOverviewModal(props: {
             servers.length === 0 ? (
               <View style={styles.centerBox}>
                 <Text style={{ color: theme.colors.muted, fontSize: 14 }}>
-                  {props.language === 'zh-CN' ? '主机暂未配置 MCP 服务' : 'No MCP servers configured on Mac'}
+                  {tMobile(props.language, 'mobile.bots.noMcpServersConfiguredOn')}
                 </Text>
               </View>
             ) : (
@@ -341,7 +324,7 @@ export function CapabilitiesOverviewModal(props: {
                         </View>
                         <Text style={{ color: theme.colors.muted, fontSize: 12 }} numberOfLines={1}>
                           {srv.transport.toUpperCase()} · {formatCapabilityStatus(srv.status, props.language)} ·{' '}
-                          {srv.tools.length} {props.language === 'zh-CN' ? '工具' : 'tools'}
+                          {srv.tools.length} {tMobile(props.language, 'mobile.bots.tools')}
                         </Text>
                       </View>
 
@@ -367,12 +350,8 @@ export function CapabilitiesOverviewModal(props: {
                                 }}
                               >
                                 {boundToBot
-                                  ? props.language === 'zh-CN'
-                                    ? '已绑定'
-                                    : 'Bound'
-                                  : props.language === 'zh-CN'
-                                    ? '绑定'
-                                    : 'Bind'}
+                                  ? tMobile(props.language, 'mobile.bots.bound')
+                                  : tMobile(props.language, 'mobile.bots.bind')}
                               </Text>
                             </Pressable>
                           ) : null}
@@ -392,7 +371,7 @@ export function CapabilitiesOverviewModal(props: {
           ) : skills.length === 0 ? (
             <View style={styles.centerBox}>
               <Text style={{ color: theme.colors.muted, fontSize: 14 }}>
-                {props.language === 'zh-CN' ? '主机暂未安装本地技能' : 'No local skills installed on Mac'}
+                {tMobile(props.language, 'mobile.bots.noLocalSkillsInstalledOn')}
               </Text>
             </View>
           ) : (
@@ -418,7 +397,7 @@ export function CapabilitiesOverviewModal(props: {
                         {skill.name}
                       </Text>
                       <Text style={{ color: theme.colors.muted, fontSize: 12 }} numberOfLines={1}>
-                        {skill.status} · {skill.bindings.length} {props.language === 'zh-CN' ? '个绑定' : 'bindings'}
+                        {skill.status} · {skill.bindings.length} {tMobile(props.language, 'mobile.bots.bindings')}
                       </Text>
                     </View>
 
@@ -444,12 +423,8 @@ export function CapabilitiesOverviewModal(props: {
                               }}
                             >
                               {boundToBot
-                                ? props.language === 'zh-CN'
-                                  ? '已绑定'
-                                  : 'Bound'
-                                : props.language === 'zh-CN'
-                                  ? '绑定'
-                                  : 'Bind'}
+                                ? tMobile(props.language, 'mobile.bots.bound')
+                                : tMobile(props.language, 'mobile.bots.bind')}
                             </Text>
                           </Pressable>
                         ) : null}
@@ -468,9 +443,7 @@ export function CapabilitiesOverviewModal(props: {
           )}
 
           <Text style={{ color: theme.colors.muted, fontSize: 12, lineHeight: 18, paddingHorizontal: 4 }}>
-            {props.language === 'zh-CN'
-              ? '新增/删除 MCP 服务、配置凭据或安装新技能请在 Mac 桌面端设置中操作。'
-              : 'Adding or removing MCP servers, credentials, or installing new skills is available on Mac.'}
+            {tMobile(props.language, 'mobile.bots.addingOrRemovingMcpServers')}
           </Text>
         </ScrollView>
       </SafeAreaView>

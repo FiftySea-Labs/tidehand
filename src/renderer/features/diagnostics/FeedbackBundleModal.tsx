@@ -26,7 +26,7 @@ export function FeedbackBundleModal(props: {
   desktop?: boolean;
   onClose: () => void;
 }) {
-  const { tr } = usePreferences();
+  const { t } = usePreferences();
   const [category, setCategory] = createSignal<FeedbackCategory>(props.mode === 'run' ? 'model_or_tool' : 'bug');
   const [note, setNote] = createSignal('');
   const [includeCrashDumps, setIncludeCrashDumps] = createSignal(false);
@@ -38,10 +38,10 @@ export function FeedbackBundleModal(props: {
   const [statusMessage, setStatusMessage] = createSignal('');
 
   const categories = () => [
-    { value: 'bug' as const, label: tr('Bug', '功能异常') },
-    { value: 'model_or_tool' as const, label: tr('Model / Tool', '模型或工具') },
-    { value: 'crash_or_freeze' as const, label: tr('Crash / Freeze', '崩溃或卡顿') },
-    { value: 'suggestion' as const, label: tr('Suggestion', '体验建议') },
+    { value: 'bug' as const, label: t('desktop.usage.bug') },
+    { value: 'model_or_tool' as const, label: t('desktop.usage.modelTool') },
+    { value: 'crash_or_freeze' as const, label: t('desktop.usage.crashFreeze') },
+    { value: 'suggestion' as const, label: t('desktop.usage.suggestion') },
   ];
 
   async function loadPreview() {
@@ -130,7 +130,7 @@ export function FeedbackBundleModal(props: {
 
   async function handleExportZip() {
     if (!props.desktop) {
-      setStatusMessage(tr('Available in the desktop app.', '仅桌面端支持导出压缩包。'));
+      setStatusMessage(t('desktop.usage.availableInTheDesktopApp'));
       return;
     }
     setWorking('export');
@@ -146,10 +146,10 @@ export function FeedbackBundleModal(props: {
       });
       if (res.saved) {
         setStatusMessage(
-          tr(
-            `Saved bundle ${res.code ?? ''} (${formatBytes(res.totalBytes ?? 0)}) and revealed in Finder.`,
-            `已保存诊断包 ${res.code ?? ''}（${formatBytes(res.totalBytes ?? 0)}）并在 Finder 中定位。`,
-          ),
+          t('desktop.usage.savedBundleAndRevealedIn', {
+            code: res.code ?? '',
+            totalBytes0: formatBytes(res.totalBytes ?? 0),
+          }),
         );
       }
     } catch (err) {
@@ -161,7 +161,7 @@ export function FeedbackBundleModal(props: {
 
   async function handleCopySummary() {
     if (!props.desktop) {
-      setStatusMessage(tr('Preview summary copied.', '已复制示例摘要。'));
+      setStatusMessage(t('desktop.usage.previewSummaryCopied'));
       return;
     }
     setWorking('copy');
@@ -176,7 +176,7 @@ export function FeedbackBundleModal(props: {
         ...(preview()?.code ? { bundleCode: preview()!.code } : {}),
       });
       if (res.copied) {
-        setStatusMessage(tr('Copied sanitized diagnostic summary to clipboard.', '已将脱敏诊断摘要复制到剪贴板。'));
+        setStatusMessage(t('desktop.usage.copiedSanitizedDiagnosticSummaryTo'));
       }
     } catch (err) {
       setError(err);
@@ -198,9 +198,7 @@ export function FeedbackBundleModal(props: {
         ...(props.errorRef ? { errorRef: props.errorRef } : {}),
         ...(preview()?.code ? { bundleCode: preview()!.code } : {}),
       });
-      setStatusMessage(
-        tr('Opened prefilled GitHub Issue in your browser.', '已在浏览器中打开预填的 GitHub 反馈页面。'),
-      );
+      setStatusMessage(t('desktop.usage.openedPrefilledGithubIssueIn'));
     } catch (err) {
       setError(err);
     } finally {
@@ -211,9 +209,7 @@ export function FeedbackBundleModal(props: {
   return (
     <Modal
       title={
-        props.mode === 'run'
-          ? tr('Export run diagnostics', '导出本次运行诊断包')
-          : tr('Report issue & export diagnostics', '反馈问题与导出诊断包')
+        props.mode === 'run' ? t('desktop.usage.exportRunDiagnostics') : t('desktop.usage.reportIssueExportDiagnostics')
       }
       class="diag-modal"
       onClose={props.onClose}
@@ -221,7 +217,7 @@ export function FeedbackBundleModal(props: {
       <div class="diag-modal-stack">
         <div class="diag-toolbar">
           <ChoiceGroup
-            label={tr('Issue category', '问题类别')}
+            label={t('desktop.usage.issueCategory')}
             items={categories()}
             value={category()}
             onChange={setCategory}
@@ -236,11 +232,11 @@ export function FeedbackBundleModal(props: {
         </div>
 
         <Field
-          label={tr('Optional note (redacted before export)', '补充说明（可选，导出前自动脱敏）')}
+          label={t('desktop.usage.optionalNoteRedactedBeforeExport')}
           multiline
           rows={2}
           value={note()}
-          placeholder={tr('What happened and what did you expect?', '简述现象或触发步骤，便于定位问题…')}
+          placeholder={t('desktop.usage.whatHappenedAndWhatDid')}
           onInput={setNote}
         />
 
@@ -251,7 +247,7 @@ export function FeedbackBundleModal(props: {
           {(item) => (
             <>
               <div class="diag-preview-grid">
-                <div class="diag-file-list" role="listbox" aria-label={tr('Bundle contents', '诊断包文件清单')}>
+                <div class="diag-file-list" role="listbox" aria-label={t('desktop.usage.bundleContents')}>
                   <For each={item().files}>
                     {(file) => (
                       <button
@@ -280,16 +276,9 @@ export function FeedbackBundleModal(props: {
                         </div>
                         <Show
                           when={!file().binary}
-                          fallback={
-                            <p class="muted">
-                              {tr(
-                                'Binary Crashpad minidump (.dmp). Inspecting binary contents is not shown inline.',
-                                '原生 Crashpad 二进制崩溃转储（.dmp），不支持纯文本预览。',
-                              )}
-                            </p>
-                          }
+                          fallback={<p class="muted">{t('desktop.usage.binaryCrashpadMinidumpDmpInspecting')}</p>}
                         >
-                          <pre class="diag-preview-code">{file().previewText || tr('(empty)', '（空）')}</pre>
+                          <pre class="diag-preview-code">{file().previewText || t('desktop.usage.empty')}</pre>
                         </Show>
                       </>
                     )}
@@ -299,10 +288,9 @@ export function FeedbackBundleModal(props: {
 
               <Show when={item().crashDumpsAvailable > 0}>
                 <CheckField
-                  label={tr(
-                    `Include native crash dumps (${item().crashDumpsAvailable} available — off by default; binary .dmp files may contain memory fragments)`,
-                    `附带原生崩溃转储（检测到 ${item().crashDumpsAvailable} 份；默认不勾选，二进制 .dmp 可能含进程内存片段）`,
-                  )}
+                  label={t('desktop.usage.includeNativeCrashDumpsAvailable', {
+                    crashDumpsAvailable: item().crashDumpsAvailable,
+                  })}
                   checked={includeCrashDumps()}
                   onChange={setIncludeCrashDumps}
                 />
@@ -310,24 +298,12 @@ export function FeedbackBundleModal(props: {
 
               <div>
                 <p class="muted" style={{ margin: '0 0 4px', 'font-size': '12.5px' }}>
-                  {tr('Automatically excluded for your privacy:', '以下隐私内容永不包含在诊断包中：')}
+                  {t('desktop.usage.automaticallyExcludedForYourPrivacy')}
                 </p>
                 <ul class="diag-exclusions">
-                  <li>
-                    {tr('Conversation messages, assistant replies, and BOT memories', '对话正文、助手回复与 BOT 记忆')}
-                  </li>
-                  <li>
-                    {tr(
-                      'Workspace source files, attachments, and raw SQLite databases',
-                      '工作区源码文件、附件与原始 SQLite 数据库',
-                    )}
-                  </li>
-                  <li>
-                    {tr(
-                      'API keys, OAuth tokens, channel secrets, and local-only traces',
-                      'API Key、OAuth 令牌、渠道密钥及本地临时抓包',
-                    )}
-                  </li>
+                  <li>{t('desktop.usage.conversationMessagesAssistantRepliesAnd')}</li>
+                  <li>{t('desktop.usage.workspaceSourceFilesAttachmentsAnd')}</li>
+                  <li>{t('desktop.usage.apiKeysOauthTokensChannel')}</li>
                 </ul>
               </div>
             </>
@@ -340,13 +316,13 @@ export function FeedbackBundleModal(props: {
           </div>
           <div class="diag-modal-actions">
             <Action icon="copy" disabled={Boolean(working())} onClick={() => void handleCopySummary()}>
-              {working() === 'copy' ? tr('Copying…', '复制中…') : tr('Copy summary', '复制摘要')}
+              {working() === 'copy' ? t('desktop.usage.copying') : t('desktop.usage.copySummary')}
             </Action>
             <Action icon="globe" disabled={Boolean(working()) || !props.desktop} onClick={() => void handleOpenIssue()}>
-              {working() === 'issue' ? tr('Opening…', '打开中…') : tr('Report on GitHub', '打开 GitHub 反馈')}
+              {working() === 'issue' ? t('desktop.usage.opening') : t('desktop.usage.reportOnGithub')}
             </Action>
             <Action icon="upload" primary disabled={Boolean(working())} onClick={() => void handleExportZip()}>
-              {working() === 'export' ? tr('Saving…', '保存中…') : tr('Save diagnostic ZIP', '保存诊断包 (.zip)')}
+              {working() === 'export' ? t('desktop.bots.saving') : t('desktop.usage.saveDiagnosticZip')}
             </Action>
           </div>
         </div>

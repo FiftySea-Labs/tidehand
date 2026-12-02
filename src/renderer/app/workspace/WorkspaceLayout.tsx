@@ -44,7 +44,7 @@ export function WorkspaceLayout(
     footer?: JSX.Element;
   }>,
 ) {
-  const { t, tr } = usePreferences();
+  const { t } = usePreferences();
   const inspectorId = createUniqueId();
   const [resizing, setResizing] = createSignal(false);
   const effectiveOverlay = () => Boolean(props.forceInspectorOverlay || props.panel.overlay);
@@ -126,7 +126,7 @@ export function WorkspaceLayout(
               type="button"
               aria-expanded={props.panel.open ? 'true' : 'false'}
               aria-controls={inspectorId}
-              title={t(props.panel.open ? 'hideDetails' : 'showDetails')}
+              title={t(props.panel.open ? 'desktop.base.hideDetails' : 'desktop.base.showDetails')}
               onClick={props.panel.toggle}
             >
               {props.mark}
@@ -136,7 +136,12 @@ export function WorkspaceLayout(
           <div class="entity-actions">
             {props.actions}
             <Show when={!props.panel.open}>
-              <IconButton class="outlined" icon="sidebarRight" label={t('showDetails')} onClick={props.panel.toggle} />
+              <IconButton
+                class="outlined"
+                icon="sidebarRight"
+                label={t('desktop.base.showDetails')}
+                onClick={props.panel.toggle}
+              />
             </Show>
           </div>
         </header>
@@ -158,7 +163,7 @@ export function WorkspaceLayout(
           type="button"
           class="inspector-scrim"
           tabindex={-1}
-          aria-label={t('hideDetails')}
+          aria-label={t('desktop.base.hideDetails')}
           onClick={closeInspector}
         />
       </Show>
@@ -188,11 +193,11 @@ export function WorkspaceLayout(
             class="inspector-resizer"
             role="separator"
             aria-orientation="vertical"
-            aria-label={tr('Resize inspector (double-click to reset)', '拖动调整右侧栏宽度（双击恢复默认）')}
+            aria-label={t('desktop.nav.resizeInspector')}
             aria-valuemin={INSPECTOR_MIN_WIDTH}
             aria-valuemax={INSPECTOR_MAX_WIDTH}
             aria-valuenow={inspectorWidth()}
-            title={tr('Drag to resize inspector (double-click to reset)', '拖动调整右侧栏宽度（双击恢复默认）')}
+            title={t('desktop.nav.dragToResizeInspector')}
             tabindex={0}
             onPointerDown={startInspectorResize}
             onDblClick={() => props.panel.setWidth?.(null)}
@@ -224,7 +229,7 @@ export function WorkspaceLayout(
                     <button
                       type="button"
                       class="inspector-header-identity is-editable"
-                      title={t('edit')}
+                      title={t('desktop.base.edit')}
                       onClick={() => props.onEditInspectorIdentity?.()}
                     >
                       <span class="inspector-header-mark" aria-hidden="true">
@@ -251,7 +256,7 @@ export function WorkspaceLayout(
                   closeButton = button;
                 }}
                 icon="close"
-                label={t('close')}
+                label={t('desktop.base.close')}
                 onClick={closeInspector}
               />
             </div>

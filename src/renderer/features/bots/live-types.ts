@@ -66,6 +66,36 @@ export interface Conversation {
   updatedAt: number;
 }
 
+export interface DelegationResultMeta {
+  taskId: string;
+  childRunId: string;
+  targetBotId: string;
+  targetBotName: string;
+  status: string;
+  requestSummary: string;
+  resultExcerpt?: string;
+  durationMs?: number;
+  error?: string;
+}
+
+export interface AsyncBotTaskItem {
+  id: string;
+  parentBotId: string;
+  parentSessionId?: string;
+  parentRunId: string;
+  targetBotId: string;
+  targetBotName: string;
+  childRunId: string;
+  requestSummary: string;
+  status: string;
+  createdAt: number;
+  updatedAt: number;
+  endedAt?: number;
+  durationMs?: number;
+  resultExcerpt?: string;
+  error?: string;
+}
+
 export interface ConversationMessage {
   id: string;
   seq: number;
@@ -79,13 +109,14 @@ export interface ConversationMessage {
   replyToMessageId?: string;
   replyPreview?: string;
   uiBlocks?: UiBlock[];
-  kind?: 'compaction';
+  kind?: 'compaction' | 'delegation_result';
   compaction?: {
     beforeTokens: number;
     afterTokens: number;
     coveredUntilSeq: number;
     auto?: boolean;
   };
+  delegation?: DelegationResultMeta;
 }
 
 export type ConversationPage = { items: ConversationMessage[]; nextBeforeSeq?: number };

@@ -3,7 +3,7 @@ import { Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from
 import type { MobileBotSummary } from '../features/bots/botChatStore';
 import type { MobileBotGroup, MobileGroupChat, MobileGroupSession } from '../features/groups/groupChatStore';
 import { formatRemoteErrorMessage } from '../features/security/aclPermissions';
-import type { MobileLanguage } from '../i18n';
+import { tMobile, type MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { KeyboardAwareBottomSheet } from './KeyboardAwareBottomSheet';
 import { Reicon } from './Reicon';
@@ -131,12 +131,8 @@ export function GroupCreateModal(props: {
       <View style={[styles.sheetHead, { borderBottomColor: theme.colors.border }]}>
         <Text style={{ color: theme.colors.text, fontSize: 16, fontWeight: '700', flex: 1 }}>
           {props.sourceBotId
-            ? props.language === 'zh-CN'
-              ? '拉入其他 BOT 发起群聊'
-              : 'Start group chat with this BOT'
-            : props.language === 'zh-CN'
-              ? '新建多 BOT 群聊'
-              : 'New multi-BOT group chat'}
+            ? tMobile(props.language, 'mobile.bots.startGroupChatWithThis2')
+            : tMobile(props.language, 'mobile.bots.newMultiBotGroupChat')}
         </Text>
         <Pressable onPress={props.onClose} hitSlop={8}>
           <Reicon name="x" color={theme.colors.muted} size={17} />
@@ -152,16 +148,13 @@ export function GroupCreateModal(props: {
       <ScrollView contentContainerStyle={{ padding: 16, gap: 16 }} style={{ maxHeight: 520 }}>
         <View style={{ gap: 6 }}>
           <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-            {props.language === 'zh-CN' ? '群聊名称' : 'Group name'}
+            {tMobile(props.language, 'mobile.bots.groupName')}
           </Text>
           <TextInput
             maxLength={80}
             value={name}
             onChangeText={setName}
-            placeholder={
-              suggestedName ||
-              (props.language === 'zh-CN' ? '例如：架构评审群（留空自动命名）' : 'e.g. Architecture Review')
-            }
+            placeholder={suggestedName || tMobile(props.language, 'mobile.bots.eGArchitectureReview')}
             placeholderTextColor={theme.colors.muted}
             style={[
               styles.input,
@@ -172,7 +165,7 @@ export function GroupCreateModal(props: {
 
         <View style={{ gap: 8 }}>
           <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-            {props.language === 'zh-CN' ? `选择群成员（${selectedIds.length}/8）` : `Members (${selectedIds.length}/8)`}
+            {tMobile(props.language, 'mobile.bots.members8', { count: selectedIds.length })}
           </Text>
           <View
             style={[styles.pickerList, { borderColor: theme.colors.border, backgroundColor: theme.colors.background }]}
@@ -214,7 +207,7 @@ export function GroupCreateModal(props: {
         {selectedBots.length > 1 ? (
           <View style={{ gap: 8 }}>
             <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-              {props.language === 'zh-CN' ? '主持 BOT' : 'Lead BOT'}
+              {tMobile(props.language, 'mobile.bots.leadBot')}
             </Text>
             <View style={styles.chipRow}>
               {selectedBots.map((bot) => {
@@ -249,13 +242,13 @@ export function GroupCreateModal(props: {
 
         <View style={{ gap: 8 }}>
           <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-            {props.language === 'zh-CN' ? '未 @ 成员时的响应规则' : 'When nobody is @mentioned'}
+            {tMobile(props.language, 'mobile.bots.whenNobodyIsMentioned')}
           </Text>
           <View style={[styles.segTrack, { backgroundColor: theme.colors.quiet }]}>
             {(
               [
-                ['lead', props.language === 'zh-CN' ? '主持优先' : 'Lead responds'],
-                ['mentions_only', props.language === 'zh-CN' ? '仅 @ 触发' : 'Mentions only'],
+                ['lead', tMobile(props.language, 'mobile.bots.leadResponds')],
+                ['mentions_only', tMobile(props.language, 'mobile.bots.mentionsOnly')],
               ] as const
             ).map(([mode, label]) => {
               const active = defaultResponder === mode;
@@ -283,7 +276,7 @@ export function GroupCreateModal(props: {
         {props.botGroups.length > 0 ? (
           <View style={{ gap: 8 }}>
             <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-              {props.language === 'zh-CN' ? '所属分组' : 'Sidebar group'}
+              {tMobile(props.language, 'mobile.bots.sidebarGroup')}
             </Text>
             <View style={styles.chipRow}>
               <Pressable
@@ -297,7 +290,7 @@ export function GroupCreateModal(props: {
                 ]}
               >
                 <Text style={{ color: !groupId ? theme.colors.accent : theme.colors.textSecondary, fontSize: 12.5 }}>
-                  {props.language === 'zh-CN' ? '未分组' : 'Ungrouped'}
+                  {tMobile(props.language, 'mobile.bots.ungrouped')}
                 </Text>
               </Pressable>
               {props.botGroups.map((grp) => {
@@ -326,18 +319,14 @@ export function GroupCreateModal(props: {
 
         <View style={{ gap: 6 }}>
           <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-            {props.language === 'zh-CN' ? '群共享说明（对 BOT 只读）' : 'Shared group notes (read-only)'}
+            {tMobile(props.language, 'mobile.bots.sharedGroupNotesReadOnly')}
           </Text>
           <TextInput
             multiline
             maxLength={4000}
             value={instructions}
             onChangeText={setInstructions}
-            placeholder={
-              props.language === 'zh-CN'
-                ? '可选：群目标、背景约定或输出格式…'
-                : 'Optional shared context, goals, or output format…'
-            }
+            placeholder={tMobile(props.language, 'mobile.bots.optionalSharedContextGoalsOr')}
             placeholderTextColor={theme.colors.muted}
             style={[
               styles.input,
@@ -355,9 +344,7 @@ export function GroupCreateModal(props: {
         {props.sourceSessionId ? (
           <View style={styles.switchRow}>
             <Text style={{ color: theme.colors.textSecondary, fontSize: 13, flex: 1, lineHeight: 18 }}>
-              {props.language === 'zh-CN'
-                ? '带入最近 10 条对话摘要作为背景（不修改原单聊）'
-                : 'Include summary of recent 10 messages (original chat untouched)'}
+              {tMobile(props.language, 'mobile.bots.includeSummaryOfRecent10')}
             </Text>
             <Switch
               value={includeRecentSummary}
@@ -379,7 +366,7 @@ export function GroupCreateModal(props: {
           ]}
         >
           <Text style={{ color: theme.colors.onAction, fontSize: 14.5, fontWeight: '600' }}>
-            {submitting ? '…' : props.language === 'zh-CN' ? '开始群聊' : 'Start group chat'}
+            {submitting ? '…' : tMobile(props.language, 'mobile.bots.startGroupChat')}
           </Text>
         </Pressable>
       </ScrollView>
@@ -468,12 +455,9 @@ export function GroupInspectorModal(props: {
         <View style={[styles.segTrack, { backgroundColor: theme.colors.quiet }]}>
           {(
             [
-              ['overview', props.language === 'zh-CN' ? '概览' : 'Overview'],
-              [
-                'members',
-                props.language === 'zh-CN' ? `成员 (${memberBots.length})` : `Members (${memberBots.length})`,
-              ],
-              ['sessions', props.language === 'zh-CN' ? '会话' : 'Sessions'],
+              ['overview', tMobile(props.language, 'mobile.bots.overview')],
+              ['members', tMobile(props.language, 'mobile.bots.members', { count: memberBots.length })],
+              ['sessions', tMobile(props.language, 'mobile.workspace.sessions')],
             ] as const
           ).map(([key, label]) => {
             const active = tab === key;
@@ -509,7 +493,7 @@ export function GroupInspectorModal(props: {
           <>
             <View style={{ gap: 6 }}>
               <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-                {props.language === 'zh-CN' ? '群聊名称' : 'Group name'}
+                {tMobile(props.language, 'mobile.bots.groupName')}
               </Text>
               <View style={{ flexDirection: 'row', gap: 8 }}>
                 <TextInput
@@ -534,7 +518,7 @@ export function GroupInspectorModal(props: {
                     style={[styles.savePill, { backgroundColor: theme.colors.action }]}
                   >
                     <Text style={{ color: theme.colors.onAction, fontSize: 12.5, fontWeight: '600' }}>
-                      {props.language === 'zh-CN' ? '保存' : 'Save'}
+                      {tMobile(props.language, 'common.action.save')}
                     </Text>
                   </Pressable>
                 ) : null}
@@ -543,13 +527,13 @@ export function GroupInspectorModal(props: {
 
             <View style={{ gap: 6 }}>
               <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-                {props.language === 'zh-CN' ? '未 @ 成员时的响应' : 'Default responder'}
+                {tMobile(props.language, 'mobile.bots.defaultResponder')}
               </Text>
               <View style={[styles.segTrack, { backgroundColor: theme.colors.quiet }]}>
                 {(
                   [
-                    ['lead', props.language === 'zh-CN' ? '主持优先' : 'Lead'],
-                    ['mentions_only', props.language === 'zh-CN' ? '仅 @ 触发' : 'Mentions only'],
+                    ['lead', tMobile(props.language, 'mobile.bots.lead2')],
+                    ['mentions_only', tMobile(props.language, 'mobile.bots.mentionsOnly')],
                   ] as const
                 ).map(([mode, label]) => {
                   const active = (gc.defaultResponder === 'mentions_only' ? 'mentions_only' : 'lead') === mode;
@@ -578,7 +562,7 @@ export function GroupInspectorModal(props: {
             {props.canManage && props.botGroups.length > 0 ? (
               <View style={{ gap: 6 }}>
                 <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-                  {props.language === 'zh-CN' ? '所属分组' : 'Sidebar group'}
+                  {tMobile(props.language, 'mobile.bots.sidebarGroup')}
                 </Text>
                 <View style={styles.chipRow}>
                   <Pressable
@@ -595,7 +579,7 @@ export function GroupInspectorModal(props: {
                     <Text
                       style={{ color: !gc.groupId ? theme.colors.accent : theme.colors.textSecondary, fontSize: 12.5 }}
                     >
-                      {props.language === 'zh-CN' ? '未分组' : 'Ungrouped'}
+                      {tMobile(props.language, 'mobile.bots.ungrouped')}
                     </Text>
                   </Pressable>
                   {props.botGroups.map((grp) => {
@@ -627,7 +611,7 @@ export function GroupInspectorModal(props: {
 
             <View style={{ gap: 6 }}>
               <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-                {props.language === 'zh-CN' ? '群共享说明（对 BOT 只读）' : 'Shared group notes (read-only)'}
+                {tMobile(props.language, 'mobile.bots.sharedGroupNotesReadOnly')}
               </Text>
               <TextInput
                 editable={props.canManage && !gc.archived}
@@ -635,7 +619,7 @@ export function GroupInspectorModal(props: {
                 maxLength={4000}
                 value={instructionsDraft}
                 onChangeText={setInstructionsDraft}
-                placeholder={props.language === 'zh-CN' ? '可选共享背景或规范…' : 'Optional shared notes…'}
+                placeholder={tMobile(props.language, 'mobile.bots.optionalSharedNotes')}
                 placeholderTextColor={theme.colors.muted}
                 style={[
                   styles.input,
@@ -655,7 +639,7 @@ export function GroupInspectorModal(props: {
                   style={[styles.primaryBtn, { backgroundColor: theme.colors.action }]}
                 >
                   <Text style={{ color: theme.colors.onAction, fontSize: 13.5, fontWeight: '600' }}>
-                    {props.language === 'zh-CN' ? '保存群共享说明' : 'Save shared notes'}
+                    {tMobile(props.language, 'mobile.bots.saveSharedNotes')}
                   </Text>
                 </Pressable>
               ) : null}
@@ -675,12 +659,8 @@ export function GroupInspectorModal(props: {
                   }}
                 >
                   {gc.archived
-                    ? props.language === 'zh-CN'
-                      ? '恢复群聊'
-                      : 'Restore group chat'
-                    : props.language === 'zh-CN'
-                      ? '归档群聊'
-                      : 'Archive group chat'}
+                    ? tMobile(props.language, 'mobile.bots.restoreGroupChat')
+                    : tMobile(props.language, 'mobile.bots.archiveGroupChat')}
                 </Text>
               </Pressable>
             ) : null}
@@ -713,7 +693,7 @@ export function GroupInspectorModal(props: {
                         <Text style={{ color: theme.colors.text, fontSize: 14.5, fontWeight: '600' }}>{bot.name}</Text>
                         {isLead ? (
                           <Text style={{ color: theme.colors.accent, fontSize: 11.5, fontWeight: '600' }}>
-                            {props.language === 'zh-CN' ? '主持' : 'Lead'}
+                            {tMobile(props.language, 'mobile.bots.lead3')}
                           </Text>
                         ) : null}
                       </View>
@@ -727,7 +707,7 @@ export function GroupInspectorModal(props: {
                             hitSlop={6}
                           >
                             <Text style={{ color: theme.colors.accent, fontSize: 12, fontWeight: '600' }}>
-                              {props.language === 'zh-CN' ? '设为主持' : 'Make lead'}
+                              {tMobile(props.language, 'mobile.bots.makeLead')}
                             </Text>
                           </Pressable>
                         ) : null}
@@ -738,7 +718,7 @@ export function GroupInspectorModal(props: {
                             hitSlop={6}
                           >
                             <Text style={{ color: theme.colors.dangerFg, fontSize: 12, fontWeight: '500' }}>
-                              {props.language === 'zh-CN' ? '移除' : 'Remove'}
+                              {tMobile(props.language, 'common.action.remove')}
                             </Text>
                           </Pressable>
                         ) : null}
@@ -752,7 +732,7 @@ export function GroupInspectorModal(props: {
             {props.canManage && !gc.archived && availableToAdd.length > 0 && memberBots.length < 8 ? (
               <View style={{ gap: 8 }}>
                 <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-                  {props.language === 'zh-CN' ? '添加 BOT 成员' : 'Add BOT member'}
+                  {tMobile(props.language, 'mobile.bots.addBotMember')}
                 </Text>
                 <View style={styles.chipRow}>
                   {availableToAdd.map((bot) => (
@@ -785,7 +765,7 @@ export function GroupInspectorModal(props: {
                 style={[styles.primaryBtn, { backgroundColor: theme.colors.action }]}
               >
                 <Text style={{ color: theme.colors.onAction, fontSize: 14, fontWeight: '600' }}>
-                  {props.language === 'zh-CN' ? '+ 新建群聊话题' : '+ New group topic'}
+                  {tMobile(props.language, 'mobile.bots.newGroupTopic')}
                 </Text>
               </Pressable>
             ) : null}

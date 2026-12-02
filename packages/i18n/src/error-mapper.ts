@@ -1,0 +1,237 @@
+/**
+ * Shared HostError-to-localized-message mapper usable across Desktop, Mobile,
+ * and Main process surfaces.
+ */
+
+import { enErrors } from './catalogs/en/errors';
+import { zhCNErrors } from './catalogs/zh-CN/errors';
+import type { SupportedLocale } from './locale';
+import { createTranslate } from './message';
+
+export type ErrorCatalogKey = keyof typeof enErrors;
+
+export interface HostErrorDetails {
+  readonly status?: unknown;
+  readonly toolName?: unknown;
+  readonly reason?: unknown;
+  readonly candidates?: ReadonlyArray<{
+    readonly connectionName?: unknown;
+    readonly modelId?: unknown;
+    readonly reason?: unknown;
+  }>;
+  readonly [key: string]: unknown;
+}
+
+export interface FormattedHostError {
+  readonly code: string;
+  readonly message: string;
+  readonly technicalCode?: string;
+}
+
+/**
+ * Alias table collapsing equivalent host error codes onto canonical catalog keys.
+ */
+const HOST_ERROR_ALIASES: Readonly<Record<string, string>> = {
+  MODEL_VERSION_CONFLICT: 'VERSION_CONFLICT',
+  FLOW_INPUT_REQUIRED: 'INVALID_INPUT',
+  INVALID_FLOW_INPUT: 'INVALID_INPUT',
+  INVALID_FIELD: 'INVALID_INPUT',
+  MODEL_ACCOUNT_CHANGED: 'MODEL_LOCAL_ACCOUNT_REAUTHORIZE',
+  CREDENTIAL_REQUIRED: 'MODEL_AUTH_REQUIRED',
+  KEYCHAIN_UNAVAILABLE: 'MODEL_AUTH_REQUIRED',
+  MODEL_DISABLED: 'MODEL_CONNECTION_DISABLED',
+  MODEL_UNAVAILABLE: 'MODEL_SELECTION_REQUIRED',
+  MODEL_NOT_CONFIGURED: 'MODEL_SELECTION_REQUIRED',
+  NO_MODEL: 'MODEL_SELECTION_REQUIRED',
+  MODEL_RUNTIME_DISCONNECTED: 'MODEL_RUNTIME_MISSING',
+  MODEL_RUNTIME_SETUP_FAILED: 'MODEL_RUNTIME_MISSING',
+  MODEL_RUNTIME_ASSET_UNAVAILABLE: 'MODEL_RUNTIME_DOWNLOAD_FAILED',
+  MODEL_RUNTIME_DOWNLOAD_SOURCE: 'MODEL_RUNTIME_VERIFICATION_FAILED',
+  MCP_COMMAND_CHANGED: 'MCP_COMMAND_INVALID',
+  CHANNEL_CONNECT_FAILED: 'CHANNEL_NETWORK_ERROR',
+  BROWSER_REF_INVALID: 'BROWSER_STALE_REF',
+  BROWSER_SCRIPT_SYNTAX_ERROR: 'BROWSER_SCRIPT_FAILED',
+  AUTHORIZE_REQUEST_NOT_FOUND: 'LOCAL_API_CLIENT_NOT_FOUND',
+  DICTATION_AUDIO_TOO_LARGE: 'DICTATION_AUDIO_INVALID',
+  DICTATION_AUDIO_REQUIRED: 'DICTATION_AUDIO_INVALID',
+  TOOL_GRANT_CHANGED: 'TOOL_PERMISSION_REQUIRED',
+  RUN_NOT_FOUND: 'NOT_FOUND',
+  TRANSPORT_CLOSED: 'HOST_OFFLINE',
+  UNAVAILABLE: 'ACTION_UNSUPPORTED',
+  WEB_SEARCH_UNAVAILABLE: 'WEB_SEARCH_NOT_CONFIGURED',
+  WEB_SEARCH_SECRET_STORE_UNAVAILABLE: 'WEB_SEARCH_NOT_CONFIGURED',
+};
+
+const CANDIDATE_REASON_ALIASES: Readonly<Record<string, ErrorCatalogKey>> = {
+  MODEL_TOOLS_UNVERIFIED: 'errors.candidate.MODEL_TOOLS_UNVERIFIED',
+  MODEL_AUTH_REQUIRED: 'errors.candidate.MODEL_AUTH_REQUIRED',
+  MODEL_AUTH_FAILED: 'errors.candidate.MODEL_AUTH_REQUIRED',
+  MODEL_ACCOUNT_CHANGED: 'errors.candidate.MODEL_AUTH_REQUIRED',
+  MODEL_CONNECTION_DISABLED: 'errors.candidate.MODEL_CONNECTION_DISABLED',
+  MODEL_DISABLED: 'errors.candidate.MODEL_CONNECTION_DISABLED',
+  MODEL_QUOTA_EXHAUSTED: 'errors.candidate.MODEL_QUOTA_EXHAUSTED',
+  MODEL_CREDITS_DISABLED: 'errors.candidate.MODEL_CREDITS_DISABLED',
+  MODEL_ACCOUNT_PAUSED: 'errors.candidate.MODEL_ACCOUNT_PAUSED',
+  MODEL_CONCURRENCY_LIMIT: 'errors.candidate.MODEL_CONCURRENCY_LIMIT',
+  MODEL_UNVERIFIED: 'errors.candidate.MODEL_UNVERIFIED',
+  MODEL_NOT_FOUND: 'errors.candidate.MODEL_NOT_FOUND',
+  MODEL_CONNECTION_MISSING: 'errors.candidate.MODEL_NOT_FOUND',
+  MODEL_EFFORT_UNAVAILABLE: 'errors.candidate.MODEL_EFFORT_UNAVAILABLE',
+  MODEL_FAST_UNAVAILABLE: 'errors.candidate.MODEL_EFFORT_UNAVAILABLE',
+};
+
+const errorTranslators = new Map<SupportedLocale, ReturnType<typeof createTranslate<typeof enErrors>>>();
+
+function errorTranslator(locale: SupportedLocale) {
+  const cached = errorTranslators.get(locale);
+  if (cached) return cached;
+  const created = createTranslate({
+    source: enErrors,
+    translations: { 'zh-CN': zhCNErrors },
+    locale,
+  });
+  errorTranslators.set(locale, created);
+  return created;
+}
+
+function classifyFallbackKey(code: string): ErrorCatalogKey {
+  if (!code) return 'errors.fallback.generic';
+  if (code.includes('CANCEL')) return 'errors.fallback.cancelled';
+  if (code.includes('CONFLICT') || code.includes('STALE')) return 'errors.fallback.conflict';
+  if (code.endsWith('_NOT_FOUND') || code === 'NOT_FOUND') return 'errors.fallback.notFound';
+  if (code.startsWith('INVALID_') || code.includes('MALFORMED')) return 'errors.fallback.invalidInput';
+  if (
+    code.includes('DENIED') ||
+    code.includes('FORBIDDEN') ||
+    code.includes('UNAUTHORIZED') ||
+    code.includes('PERMISSION') ||
+    code.includes('OUT_OF_SCOPE') ||
+    code.includes('BLOCKED')
+  ) {
+    return 'errors.fallback.permission';
+  }
+  if (code.startsWith('BROWSER_')) return 'errors.fallback.browser';
+  if (
+    code.startsWith('CHANNEL_') ||
+    code.startsWith('FEISHU_') ||
+    code.startsWith('TELEGRAM_') ||
+    code.startsWith('SLACK_')
+  ) {
+    return 'errors.fallback.channel';
+  }
+  if (
+    code.startsWith('MODEL_') ||
+    code.startsWith('PROVIDER_') ||
+    code.startsWith('ROUTE_') ||
+    code.startsWith('OAUTH_')
+  ) {
+    return 'errors.fallback.model';
+  }
+  if (code.startsWith('REMOTE_') || code.startsWith('RELAY_') || code.startsWith('PAIR_')) {
+    return 'errors.fallback.remote';
+  }
+  if (code.startsWith('STORAGE_') || code.startsWith('SQLITE_') || code.startsWith('VAULT_')) {
+    return 'errors.fallback.storage';
+  }
+  if (code.includes('NETWORK') || code.includes('TIMEOUT') || code.includes('UNREACHABLE')) {
+    return 'errors.fallback.network';
+  }
+  return 'errors.fallback.generic';
+}
+
+export function extractErrorCode(error: unknown): string {
+  if (!error) return '';
+  if (typeof error === 'string') return error.trim();
+  if (typeof error === 'object') {
+    const rec = error as { code?: unknown; error?: unknown; message?: unknown };
+    if (typeof rec.code === 'string' && rec.code.trim()) return rec.code.trim();
+    if (typeof rec.error === 'string' && rec.error.trim()) return rec.error.trim();
+    if (typeof rec.message === 'string' && /^[A-Z][A-Z0-9_]+$/.test(rec.message.trim())) {
+      return rec.message.trim();
+    }
+  }
+  return '';
+}
+
+function extractDetails(error: unknown, explicit?: HostErrorDetails): HostErrorDetails | undefined {
+  if (explicit && typeof explicit === 'object' && !Array.isArray(explicit)) return explicit;
+  if (error && typeof error === 'object' && 'details' in error) {
+    const raw = (error as { details?: unknown }).details;
+    if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+      return raw as HostErrorDetails;
+    }
+  }
+  return undefined;
+}
+
+function formatNoCandidateMessage(
+  details: HostErrorDetails | undefined,
+  t: ReturnType<typeof createTranslate<typeof enErrors>>,
+): string {
+  const candidates = Array.isArray(details?.candidates) ? details.candidates : undefined;
+  const first = candidates?.[0];
+  const target = [
+    typeof first?.modelId === 'string' ? first.modelId : undefined,
+    typeof first?.connectionName === 'string' ? first.connectionName : undefined,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+  const reason =
+    typeof details?.reason === 'string'
+      ? details.reason
+      : candidates?.find((item) => typeof item?.reason === 'string')?.reason;
+  const reasonKey = typeof reason === 'string' ? CANDIDATE_REASON_ALIASES[reason] : undefined;
+  if (!reasonKey) return t('errors.candidate.default');
+
+  const prefix = target ? t('errors.candidate.prefixNamed', { target }) : t('errors.candidate.prefixGeneric');
+  return (t as (key: ErrorCatalogKey, params: { prefix: string }) => string)(reasonKey, { prefix });
+}
+
+export function formatHostError(
+  error: unknown,
+  locale: SupportedLocale,
+  explicitDetails?: HostErrorDetails,
+): FormattedHostError {
+  const t = errorTranslator(locale);
+  const code = extractErrorCode(error);
+  const details = extractDetails(error, explicitDetails);
+
+  if (code === 'MODEL_NO_ELIGIBLE_CANDIDATE') {
+    return {
+      code,
+      message: formatNoCandidateMessage(details, t),
+      technicalCode: code,
+    };
+  }
+
+  const toolName =
+    typeof details?.toolName === 'string' && details.toolName.trim() ? details.toolName.trim() : undefined;
+  const httpStatus = typeof details?.status === 'number' ? details.status : undefined;
+
+  if (code === 'MCP_INVALID_SCHEMA' && toolName) {
+    return { code, message: t('errors.host.MCP_INVALID_SCHEMA_NAMED', { toolName }), technicalCode: code };
+  }
+  if (code === 'MCP_DUPLICATE_TOOL' && toolName) {
+    return { code, message: t('errors.host.MCP_DUPLICATE_TOOL_NAMED', { toolName }), technicalCode: code };
+  }
+  if (code === 'MCP_CONNECTION_FAILED' && httpStatus !== undefined) {
+    return { code, message: t('errors.host.MCP_CONNECTION_FAILED_HTTP', { status: httpStatus }), technicalCode: code };
+  }
+
+  const canonical = HOST_ERROR_ALIASES[code] ?? code;
+  const exactKey = `errors.host.${canonical}` as ErrorCatalogKey;
+  if (canonical && Object.hasOwn(enErrors, exactKey)) {
+    return {
+      code,
+      message: (t as (key: ErrorCatalogKey) => string)(exactKey),
+      technicalCode: code,
+    };
+  }
+
+  const fallbackKey = classifyFallbackKey(code);
+  return {
+    code: code || 'UNKNOWN',
+    message: (t as (key: ErrorCatalogKey) => string)(fallbackKey),
+    technicalCode: code || undefined,
+  };
+}

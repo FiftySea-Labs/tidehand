@@ -60,7 +60,7 @@ export function A2uiCard(props: {
   disabled?: boolean;
   onAction?: (action: A2uiUserAction, summary: string, blockId: string) => void;
 }) {
-  const { tr } = usePreferences();
+  const { t, format } = usePreferences();
   const surface = createMemo(() => buildA2uiSurface(props.block.messages, props.block.surfaceId));
   const [model, setModel] = createSignal<Record<string, unknown>>({});
   const [submitted, setSubmitted] = createSignal(props.block.submittedAction);
@@ -127,9 +127,7 @@ export function A2uiCard(props: {
     if (node.props.validates === true) {
       const missing = findMissingRequiredLabels();
       if (missing.length > 0) {
-        setValidationError(
-          tr(`Please complete required fields: ${missing.join(', ')}`, `请先填写必填项：${missing.join('、')}`),
-        );
+        setValidationError(t('desktop.execution.completeRequiredFields', { fields: format().list(missing) }));
         return;
       }
     }
@@ -428,28 +426,25 @@ export function A2uiCard(props: {
   }
 
   return (
-    <section class="a2ui-card" aria-label={surface().title ?? tr('Interactive card', '交互卡片')}>
+    <section class="a2ui-card" aria-label={surface().title ?? t('desktop.execution.interactiveCard')}>
       <div class="a2ui-card-head">
         <span class="a2ui-card-tag">
           <Icon name="sparkles" />
-          <span>{surface().title ?? tr('Interactive card', '交互卡片')}</span>
+          <span>{surface().title ?? t('desktop.execution.interactiveCard')}</span>
         </span>
         <Show when={submitted()}>
           {(done) => (
             <span class="a2ui-submitted-pill">
               <Icon name="check" />
               <span>
-                {tr('Submitted', '已提交')} · {done().name}
+                {t('desktop.execution.submitted')} · {done().name}
               </span>
             </span>
           )}
         </Show>
       </div>
       <div class="a2ui-card-body">
-        <Show
-          when={surface().rootId}
-          fallback={<p class="muted">{tr('Waiting for card layout…', '正在加载卡片布局…')}</p>}
-        >
+        <Show when={surface().rootId} fallback={<p class="muted">{t('desktop.execution.waitingForCardLayout')}</p>}>
           {(rootId) => renderNode(rootId())}
         </Show>
         <Show when={validationError()}>

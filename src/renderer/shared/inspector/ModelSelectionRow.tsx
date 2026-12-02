@@ -19,7 +19,7 @@ export function ModelSelectionRow(props: {
   embedded?: boolean;
   onSave: (next: ModelSelection | null) => void;
 }) {
-  const { t, tr } = usePreferences();
+  const { t } = usePreferences();
   const [open, setOpen] = createSignal(false);
   const catalog = createHostQuery<ModelDirectory>('models.list');
 
@@ -37,10 +37,12 @@ export function ModelSelectionRow(props: {
     <button type="button" class="inspector-group-row" disabled={props.archived} onClick={() => setOpen(true)}>
       <span class="inspector-group-label">
         <Icon name="sparkles" />
-        <span>{t('model')}</span>
+        <span>{t('desktop.base.model')}</span>
       </span>
       <span class="inspector-group-pill">
-        <span>{modelLabel(catalog.data(), props.selection ?? fallbackSelection()) || t('workspaceDefault')}</span>
+        <span>
+          {modelLabel(catalog.data(), props.selection ?? fallbackSelection()) || t('desktop.base.workspaceDefault')}
+        </span>
         <Icon name="down" />
       </span>
     </button>
@@ -50,27 +52,27 @@ export function ModelSelectionRow(props: {
     <>
       <Show when={!props.embedded} fallback={row()}>
         <section class="detail-section">
-          <h3>{t('configure')}</h3>
+          <h3>{t('desktop.base.configure')}</h3>
           <div class="inspector-group">{row()}</div>
         </section>
       </Show>
 
       <Show when={open()}>
-        <Modal title={tr('Model & reasoning', '模型与思考强度')} class="modal-wide" onClose={() => setOpen(false)}>
+        <Modal title={t('desktop.bots.modelReasoning')} class="modal-wide" onClose={() => setOpen(false)}>
           <div class="live-stack">
             <ModelPicker
-              label={t('model')}
-              emptyLabel={t('inheritDefault')}
+              label={t('desktop.base.model')}
+              emptyLabel={t('desktop.base.inheritDefault')}
               selection={props.selection}
               autoOpen
               onChange={(next) => props.onSave(next ?? null)}
             />
             <div class="dialog-footer-actions">
               <a class="text-link" href={routingHref()} onClick={() => setOpen(false)}>
-                {tr('Open smart routing settings', '打开智能路由设置')} <Icon name="next" />
+                {t('desktop.bots.openSmartRoutingSettings')} <Icon name="next" />
               </a>
               <Action primary onClick={() => setOpen(false)}>
-                {tr('Done', '完成')}
+                {t('common.action.done')}
               </Action>
             </div>
           </div>

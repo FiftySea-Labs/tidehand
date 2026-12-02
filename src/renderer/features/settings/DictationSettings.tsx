@@ -9,7 +9,7 @@ import type {
 } from '../../../shared/dictation';
 import { createHostAction, createHostQuery, HostFailure, invoke, refreshHostViews } from '../../app/host';
 import { href } from '../../app/navigation';
-import { usePreferences } from '../../i18n/preferences';
+import { useI18n, usePreferences } from '../../i18n/preferences';
 import { Action, ChoiceGroup } from '../../ui/components';
 import { Icon } from '../../ui/icons';
 import { ErrorNotice, Loading } from '../../ui/live';
@@ -27,7 +27,8 @@ function formatMb(bytes: number): string {
  * - Local Offline (`sherpa-onnx` + `SenseVoiceSmall-int8` downloaded on demand into userData; 0 MB DMG bloat)
  */
 export function DictationSettings() {
-  const { tr } = usePreferences();
+  const { t } = usePreferences();
+  const { t: ti } = useI18n();
   const state = createHostQuery<DictationStateSnapshot>('dictation.getState', () => ({}), true);
   const saveAction = createHostAction();
   const installAction = createHostAction();
@@ -82,7 +83,7 @@ export function DictationSettings() {
       () => {
         setCustomApiKey('');
         state.refresh();
-        flashSaved(tr('Voice settings saved', '语音设置已保存'));
+        flashSaved(t('desktop.settingsGeneral.voiceSettingsSaved'));
       },
     );
   }
@@ -92,7 +93,7 @@ export function DictationSettings() {
       () => invoke('dictation.saveConfig', { customApiKey: '' }),
       () => {
         state.refresh();
-        flashSaved(tr('Custom API key removed', '已清除独立语音密钥'));
+        flashSaved(t('desktop.settingsGeneral.customApiKeyRemoved'));
       },
     );
   }
@@ -103,7 +104,7 @@ export function DictationSettings() {
       () => invoke('dictation.installLocal', { modelId }),
       () => {
         state.refresh();
-        flashSaved(tr('Offline speech model ready', '离线语音模型已就绪'));
+        flashSaved(t('desktop.settingsGeneral.offlineSpeechModelReady'));
       },
     );
   }
@@ -113,7 +114,7 @@ export function DictationSettings() {
       .then(() => {
         installAction.clearError();
         state.refresh();
-        flashSaved(tr('Download cancelled', '已取消下载'));
+        flashSaved(t('desktop.settingsGeneral.downloadCancelled'));
       })
       .catch(() => {});
   }
@@ -124,7 +125,7 @@ export function DictationSettings() {
       () => invoke('dictation.removeLocal', modelId ? { modelId } : {}),
       () => {
         state.refresh();
-        flashSaved(tr('Removed local speech files', '已移除本机语音文件'));
+        flashSaved(t('desktop.settingsGeneral.removedLocalSpeechFiles'));
       },
     );
   }
@@ -132,13 +133,13 @@ export function DictationSettings() {
   function stageLabel(stage: DictationDownloadStage): string {
     switch (stage) {
       case 'runtime':
-        return tr('Downloading offline runtime…', '正在下载运行环境…');
+        return t('desktop.settingsGeneral.downloadingOfflineRuntime');
       case 'extracting':
-        return tr('Unpacking offline runtime…', '正在解压运行环境…');
+        return t('desktop.settingsGeneral.unpackingOfflineRuntime');
       case 'model':
-        return tr('Downloading speech model…', '正在下载语音模型…');
+        return t('desktop.settingsGeneral.downloadingSpeechModel');
       case 'verifying':
-        return tr('Verifying integrity…', '正在校验完整性…');
+        return t('desktop.settingsGeneral.verifyingIntegrity');
     }
   }
 
@@ -169,7 +170,7 @@ export function DictationSettings() {
   return (
     <div class="dictation-settings">
       <header class="settings-section-head">
-        <h2>{tr('Voice input', '语音输入')}</h2>
+        <h2>{t('desktop.settingsGeneral.voiceInput')}</h2>
         <Show when={savedNotice()}>{(msg) => <span class="dictation-saved-pill">{msg()}</span>}</Show>
       </header>
 
@@ -184,26 +185,26 @@ export function DictationSettings() {
           return (
             <div class="settings-rows dictation-stack">
               <div class="setting-row">
-                <span>{tr('Recognition engine', '识别引擎')}</span>
+                <span>{t('desktop.settingsGeneral.recognitionEngine')}</span>
                 <ChoiceGroup<DictationMode>
-                  label={tr('Recognition engine', '识别引擎')}
+                  label={t('desktop.settingsGeneral.recognitionEngine')}
                   value={cfg().mode}
                   items={[
-                    { value: 'cloud', label: tr('Cloud API', '云端 API') },
-                    { value: 'local', label: tr('Local offline', '本机离线') },
+                    { value: 'cloud', label: t('desktop.settingsGeneral.cloudApi') },
+                    { value: 'local', label: t('desktop.settingsGeneral.localOffline') },
                   ]}
                   onChange={(mode) => updateConfig({ mode })}
                 />
               </div>
 
               <div class="setting-row">
-                <span>{tr('Language', '听写语种')}</span>
+                <span>{t('desktop.settingsGeneral.language')}</span>
                 <ChoiceGroup<DictationLanguage>
-                  label={tr('Language', '听写语种')}
+                  label={t('desktop.settingsGeneral.language')}
                   value={cfg().language}
                   items={[
-                    { value: 'auto', label: tr('Auto (Zh/En)', '自动（中英混说）') },
-                    { value: 'zh', label: tr('Chinese', '中文') },
+                    { value: 'auto', label: t('desktop.settingsGeneral.autoZhEn') },
+                    { value: 'zh', label: t('desktop.settingsGeneral.chinese') },
                     { value: 'en', label: 'English' },
                   ]}
                   onChange={(language) => updateConfig({ language })}
@@ -212,19 +213,14 @@ export function DictationSettings() {
 
               <div class="setting-row">
                 <div class="dictation-row-copy">
-                  <span>{tr('Clean up punctuation & filler words', '自动修正标点与口语')}</span>
-                  <small class="muted">
-                    {tr(
-                      'Optional post-pass using your default text model; never answers or expands.',
-                      '默认关闭；开启后仅整理标点与明显错别字，绝不回答或扩写。',
-                    )}
-                  </small>
+                  <span>{t('desktop.settingsGeneral.cleanUpPunctuationFillerWords')}</span>
+                  <small class="muted">{t('desktop.settingsGeneral.optionalPostPassUsingYour')}</small>
                 </div>
                 <button
                   type="button"
                   class="toggle"
                   role="switch"
-                  aria-label={tr('Clean up punctuation & filler words', '自动修正标点与口语')}
+                  aria-label={t('desktop.settingsGeneral.cleanUpPunctuationFillerWords')}
                   aria-checked={cfg().polishEnabled ? 'true' : 'false'}
                   onClick={() => updateConfig({ polishEnabled: !cfg().polishEnabled })}
                 />
@@ -232,41 +228,38 @@ export function DictationSettings() {
 
               <div class="setting-row">
                 <div class="dictation-row-copy">
-                  <span>{tr('Custom hotwords', '自定义热词')}</span>
-                  <small class="muted">
-                    {tr(
-                      'Comma-separated terms, names, or acronyms to boost recognition accuracy.',
-                      '用逗号分隔专业术语、人名或项目名，提升语音转写准确率。',
-                    )}
-                  </small>
+                  <span>{t('desktop.settingsGeneral.customHotwords')}</span>
+                  <small class="muted">{t('desktop.settingsGeneral.commaSeparatedTermsNamesOr')}</small>
                 </div>
                 <div class="live-actions setting-inline-control">
                   <input
                     type="text"
                     class="setting-input"
                     value={hotwordsText()}
-                    placeholder={tr('TideHand, Codex, MCP…', 'TideHand, 搭把手, MCP…')}
-                    aria-label={tr('Custom hotwords', '自定义热词')}
+                    placeholder={t('desktop.settingsGeneral.tidehandCodexMcp')}
+                    aria-label={t('desktop.settingsGeneral.customHotwords')}
                     onInput={(e) => setHotwordsText(e.currentTarget.value)}
                   />
                   <Action
                     disabled={saveAction.pending()}
-                    onClick={() => updateConfig({ hotwords: hotwordsText() }, tr('Hotwords saved', '热词已保存'))}
+                    onClick={() =>
+                      updateConfig({ hotwords: hotwordsText() }, t('desktop.settingsGeneral.hotwordsSaved'))
+                    }
                   >
-                    {tr('Save', '保存')}
+                    {t('common.action.save')}
                   </Action>
                 </div>
               </div>
 
               <div class="setting-row">
                 <div class="dictation-row-copy">
-                  <span>{tr('Microphone access', '麦克风权限')}</span>
+                  <span>{t('desktop.settingsGeneral.microphoneAccess')}</span>
                   <small class="muted">
                     {data().micPermission === 'granted'
-                      ? tr('Granted on this Mac', '已授权使用麦克风')
+                      ? t('desktop.settingsGeneral.grantedOnThisMac')
                       : data().micPermission === 'denied'
-                        ? tr('Denied in macOS Privacy settings', '系统隐私设置中已拒绝')
-                        : tr('Will request permission when you start dictating', '首次点击听写时向系统请求授权')}
+                        ? t('desktop.settingsGeneral.deniedInMacosPrivacySettings')
+                        : t('desktop.settingsGeneral.willRequestPermissionWhenYou')}
                   </small>
                 </div>
                 <div class="dictation-row-actions">
@@ -280,26 +273,26 @@ export function DictationSettings() {
                         )
                       }
                     >
-                      {tr('Request access', '请求权限')}
+                      {t('desktop.settingsGeneral.requestAccess')}
                     </Action>
                   </Show>
                   <Action onClick={() => void invoke('apps.openMacPrivacy', { area: 'microphone' }).catch(() => {})}>
-                    {tr('System Settings', '系统隐私设置')}
+                    {t('desktop.settingsGeneral.systemSettings')}
                   </Action>
                 </div>
               </div>
 
               <Show when={cfg().mode === 'cloud'}>
                 <div class="dictation-panel">
-                  <h3>{tr('OpenAI-compatible transcription API', 'OpenAI 兼容语音转写 API')}</h3>
+                  <h3>{t('desktop.settingsGeneral.openaiCompatibleTranscriptionApi')}</h3>
                   <div class="setting-row">
-                    <span>{tr('Credentials source', '凭据来源')}</span>
+                    <span>{t('desktop.settingsGeneral.credentialsSource')}</span>
                     <ChoiceGroup<DictationCloudSource>
-                      label={tr('Credentials source', '凭据来源')}
+                      label={t('desktop.settingsGeneral.credentialsSource')}
                       value={cfg().cloudSource}
                       items={[
-                        { value: 'reuse_provider', label: tr('Reuse provider', '复用已配供应商') },
-                        { value: 'custom', label: tr('Custom endpoint', '独立语音端点') },
+                        { value: 'reuse_provider', label: t('desktop.settingsGeneral.reuseProvider') },
+                        { value: 'custom', label: t('desktop.settingsGeneral.customEndpoint') },
                       ]}
                       onChange={(cloudSource) => updateConfig({ cloudSource })}
                     />
@@ -310,22 +303,19 @@ export function DictationSettings() {
                       when={data().reusableConnections.length > 0}
                       fallback={
                         <p class="muted dictation-note">
-                          {tr(
-                            'No OpenAI-compatible provider found yet. ',
-                            '尚未发现可复用的 OpenAI 兼容供应商，可先在 ',
-                          )}
+                          {t('desktop.settingsGeneral.noOpenaiCompatibleProviderFound')}
                           <a class="text-link" href={href('settings/models')}>
-                            {tr('Add one in Models & providers', '模型供应商')}
+                            {t('desktop.settingsGeneral.addOneInModelsProviders')}
                           </a>
-                          {tr(' or switch to Custom endpoint.', ' 添加或切换至「独立语音端点」。')}
+                          {t('desktop.settingsGeneral.orSwitchToCustomEndpoint')}
                         </p>
                       }
                     >
                       <div class="setting-row">
-                        <span>{tr('Provider connection', '复用连接')}</span>
+                        <span>{t('desktop.settingsGeneral.providerConnection')}</span>
                         <select
                           class="dictation-select"
-                          aria-label={tr('Provider connection', '复用连接')}
+                          aria-label={t('desktop.settingsGeneral.providerConnection')}
                           value={cfg().cloudConnectionId ?? ''}
                           onChange={(e) => updateConfig({ cloudConnectionId: e.currentTarget.value })}
                         >
@@ -344,7 +334,7 @@ export function DictationSettings() {
                   <form class="dictation-form" onSubmit={saveCloudFields}>
                     <Show when={cfg().cloudSource === 'custom'}>
                       <label class="field">
-                        <span>{tr('Base URL', '端点 Base URL')}</span>
+                        <span>{t('desktop.settingsGeneral.baseUrl')}</span>
                         <input
                           type="url"
                           placeholder="https://api.openai.com/v1"
@@ -353,26 +343,24 @@ export function DictationSettings() {
                         />
                       </label>
                       <label class="field">
-                        <span>{tr('API Key (stored in macOS Keychain)', 'API Key（加密存系统钥匙串）')}</span>
+                        <span>{t('desktop.settingsGeneral.apiKeyStoredInMacos')}</span>
                         <div class="dictation-key-row">
                           <input
                             type="password"
                             placeholder={
-                              cfg().hasCustomApiKey
-                                ? tr('Saved in Keychain — enter to replace', '已加密保存，输入新密钥可替换')
-                                : 'sk-…'
+                              cfg().hasCustomApiKey ? t('desktop.settingsGeneral.savedInKeychainEnterTo') : 'sk-…'
                             }
                             value={customApiKey()}
                             onInput={(e) => setCustomApiKey(e.currentTarget.value)}
                           />
                           <Show when={cfg().hasCustomApiKey}>
-                            <Action onClick={clearCustomKey}>{tr('Clear key', '清除')}</Action>
+                            <Action onClick={clearCustomKey}>{t('desktop.settingsGeneral.clearKey')}</Action>
                           </Show>
                         </div>
                       </label>
                     </Show>
                     <label class="field">
-                      <span>{tr('Transcription model', '转写模型 ID')}</span>
+                      <span>{t('desktop.settingsGeneral.transcriptionModel')}</span>
                       <input
                         type="text"
                         placeholder="gpt-4o-mini-transcribe / whisper-large-v3-turbo"
@@ -382,7 +370,7 @@ export function DictationSettings() {
                     </label>
                     <div class="dictation-form-actions">
                       <Action primary disabled={saveAction.pending()} onClick={saveCloudFields}>
-                        {tr('Save cloud settings', '保存云端语音配置')}
+                        {t('desktop.settingsGeneral.saveCloudSettings')}
                       </Action>
                     </div>
                   </form>
@@ -393,12 +381,9 @@ export function DictationSettings() {
                 <div class="dictation-panel">
                   <div class="dictation-panel-head">
                     <div>
-                      <h3>{tr('Local offline engine (sherpa-onnx)', '本机离线引擎（sherpa-onnx · 按需下载）')}</h3>
+                      <h3>{t('desktop.settingsGeneral.localOfflineEngineSherpaOnnx')}</h3>
                       <small class="muted">
-                        {tr(
-                          `0 MB app bundle overhead. Runtime (~${runtimeSizeLabel()}) and model weights download on demand into local data and unload automatically after 60s idle.`,
-                          `主安装包 0 MB 膨胀；运行环境（约 ${runtimeSizeLabel()}）与模型均按需下载至本地数据目录，推理隔离子进程空闲 60 秒自动释放内存。`,
-                        )}
+                        {t('desktop.settingsGeneral.0MbAppBundleOverhead', { p0: runtimeSizeLabel() })}
                       </small>
                     </div>
                     <Show when={rt().runtimeInstalled || rt().installedModels.length > 0}>
@@ -406,7 +391,7 @@ export function DictationSettings() {
                         disabled={installAction.pending() || Boolean(rt().downloading)}
                         onClick={() => removeModel(undefined)}
                       >
-                        {tr('Remove all local files', '清理全部本机语音文件')}
+                        {t('desktop.settingsGeneral.removeAllLocalFiles')}
                       </Action>
                     </Show>
                   </div>
@@ -414,13 +399,13 @@ export function DictationSettings() {
                   <div class="dictation-runtime-meta">
                     <span class={['dictation-status-pill', { 'is-ready': rt().runtimeInstalled }]}>
                       {rt().runtimeInstalled
-                        ? tr('Runtime installed', '运行时已安装')
-                        : tr('Runtime not downloaded', '运行时未下载')}
+                        ? t('desktop.settingsGeneral.runtimeInstalled')
+                        : t('desktop.settingsGeneral.runtimeNotDownloaded')}
                     </span>
                     <span class="dictation-status-pill">
                       {rt().workerRunning
-                        ? tr('Worker active', '推理进程活跃中')
-                        : tr('Worker idle (0 MB RAM)', '空闲休眠（0 内存占用）')}
+                        ? t('desktop.settingsGeneral.workerActive')
+                        : t('desktop.settingsGeneral.workerIdle0MbRam')}
                     </span>
                   </div>
 
@@ -443,13 +428,13 @@ export function DictationSettings() {
                               <div class="dictation-model-title">
                                 <strong>{model.name}</strong>
                                 <Show when={model.recommended}>
-                                  <span class="dictation-rec-badge">{tr('Recommended', '推荐')}</span>
+                                  <span class="dictation-rec-badge">{t('desktop.settingsGeneral.recommended')}</span>
                                 </Show>
                                 <span class="muted">
-                                  {formatMb(model.downloadBytes)} · {tr(model.languages, model.languagesZh)}
+                                  {formatMb(model.downloadBytes)} · {ti(model.languagesKey)}
                                 </span>
                               </div>
-                              <small class="muted">{tr(model.summary, model.summaryZh)}</small>
+                              <small class="muted">{ti(model.summaryKey)}</small>
                               <Show when={activeDownload()}>
                                 {(progress) => (
                                   <div class="dictation-progress-block" role="status" aria-live="polite">
@@ -478,7 +463,7 @@ export function DictationSettings() {
                                         onClick={() => installModel(model.id)}
                                       >
                                         <Icon name="cloud" />
-                                        {tr('Download', '按需下载')}
+                                        {t('desktop.settingsGeneral.download2')}
                                       </Action>
                                     }
                                   >
@@ -487,22 +472,24 @@ export function DictationSettings() {
                                       onClick={() =>
                                         updateConfig(
                                           { localModelId: model.id },
-                                          tr('Active offline model updated', '已切换离线语音模型'),
+                                          t('desktop.settingsGeneral.activeOfflineModelUpdated'),
                                         )
                                       }
                                     >
-                                      {selected() ? tr('Selected', '当前使用') : tr('Use model', '启用')}
+                                      {selected()
+                                        ? t('desktop.settingsGeneral.selected')
+                                        : t('desktop.settingsGeneral.useModel')}
                                     </Action>
                                     <Action
                                       disabled={installAction.pending() || Boolean(rt().downloading)}
                                       onClick={() => removeModel(model.id)}
                                     >
-                                      {tr('Remove', '删除')}
+                                      {t('desktop.settingsGeneral.remove2')}
                                     </Action>
                                   </Show>
                                 }
                               >
-                                <Action onClick={cancelInstall}>{tr('Cancel', '取消')}</Action>
+                                <Action onClick={cancelInstall}>{t('common.action.cancel')}</Action>
                               </Show>
                             </div>
                           </div>

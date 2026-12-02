@@ -7,6 +7,7 @@ import { usePreferences } from '../../i18n/preferences';
 import { Action, Modal } from '../../ui/components';
 import { ErrorNotice } from '../../ui/live';
 import { EntitySchedules } from '../operations/EntitySchedules';
+import { EntityWebhooks } from '../operations/EntityWebhooks';
 import { GroupCreateForm } from '../groups/GroupCreateModal';
 import type { BotGroup } from '../groups/live-types';
 import { InspectorCapabilities } from '../../shared/inspector/InspectorCapabilities';
@@ -25,7 +26,7 @@ import type { Bot, Conversation, Memory } from './live-types';
  * (Runtime, Workspace, Capabilities, Schedules), and subtle shortcut footer hint.
  */
 export function BotInspector(props: { bot: Bot; session?: Conversation }) {
-  const { t, tr } = usePreferences();
+  const { t } = usePreferences();
   const shortcutOverrides = useShortcutOverrides();
   const [tab, setTab] = createSignal<'overview' | 'files' | 'memory' | 'activity'>('overview');
   const [inviteOpen, setInviteOpen] = createSignal(false);
@@ -41,7 +42,7 @@ export function BotInspector(props: { bot: Bot; session?: Conversation }) {
   const policy = (): ExecutorPermissionPolicy => props.bot.permissionPolicy ?? 'workspace_auto';
   const botHasWorkspace = () => Boolean(props.bot.workspacePath || props.bot.hasWorkspace);
   const toggleShortcutLabel = () =>
-    formatShortcutDisplay(resolveShortcutChord('toggleInspector', shortcutOverrides()), tr);
+    formatShortcutDisplay(resolveShortcutChord('toggleInspector', shortcutOverrides()), t);
 
   function saveBotPatch(
     patch: Partial<{
@@ -82,12 +83,12 @@ export function BotInspector(props: { bot: Bot; session?: Conversation }) {
   return (
     <>
       <InspectorTabs
-        label={t('details')}
+        label={t('desktop.base.details')}
         items={[
-          { value: 'overview', label: t('overview') },
-          ...(botHasWorkspace() ? [{ value: 'files' as const, label: tr('Files', '文件') }] : []),
-          { value: 'memory', label: t('memory'), count: memories.data()?.length },
-          { value: 'activity', label: t('activity') },
+          { value: 'overview', label: t('desktop.base.overview') },
+          ...(botHasWorkspace() ? [{ value: 'files' as const, label: t('desktop.bots.files') }] : []),
+          { value: 'memory', label: t('desktop.base.memory'), count: memories.data()?.length },
+          { value: 'activity', label: t('desktop.base.activity') },
         ]}
         value={tab()}
         onChange={setTab}
@@ -97,7 +98,7 @@ export function BotInspector(props: { bot: Bot; session?: Conversation }) {
 
       <Show when={tab() === 'overview'}>
         <section class="detail-section">
-          <h3>{tr('Runtime', '运行参数')}</h3>
+          <h3>{t('desktop.nav.runtime')}</h3>
           <div class="inspector-group">
             <ModelSelectionRow
               embedded
@@ -132,24 +133,31 @@ export function BotInspector(props: { bot: Bot; session?: Conversation }) {
           hasWorkspace={botHasWorkspace()}
           onToggleShell={(allowShell) => saveBotPatch({ allowShell })}
         />
-        <EntitySchedules owner={executor()} archived={props.bot.archived} />
+        <EntitySchedules
+          owner={executor()}
+          defaultSessionId={
+            props.session && (!props.session.purpose || props.session.purpose === 'chat') ? props.session.id : undefined
+          }
+          archived={props.bot.archived}
+        />
+        <EntityWebhooks target={executor()} archived={props.bot.archived} />
         <Show when={!props.bot.archived && (allBots.data() ?? []).length >= 2}>
           <div class="group-inspector-section">
             <Action icon="plus" onClick={() => setInviteOpen(true)}>
-              {tr('Start group chat with this BOT…', '拉入其他 BOT 发起群聊…')}
+              {t('desktop.bots.startGroupChatWithThis')}
             </Action>
           </div>
         </Show>
         <div class="inspector-footer-hint">
           <div class="inspector-footer-hint-bar">
-            <span>{tr('Toggle inspector', '收起或展开右侧检查器')}</span>
+            <span>{t('desktop.nav.shortcut.toggleInspector')}</span>
             <kbd class="inspector-kbd">{toggleShortcutLabel()}</kbd>
           </div>
         </div>
       </Show>
 
       <Show when={inviteOpen()}>
-        <Modal title={tr('Start group chat', '拉入其他 BOT 发起群聊')} onClose={() => setInviteOpen(false)}>
+        <Modal title={t('desktop.bots.startGroupChat')} onClose={() => setInviteOpen(false)}>
           <GroupCreateForm
             bots={allBots.data() ?? []}
             botGroups={botGroups.data() ?? []}

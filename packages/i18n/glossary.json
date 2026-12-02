@@ -1,0 +1,26 @@
+{
+  "schemaVersion": 1,
+  "rules": [
+    {
+      "id": "bot-term-zh",
+      "locale": "zh-CN",
+      "preferred": "助手",
+      "forbidden": ["机器人", "智能体"],
+      "description": "Use 助手 for BOT in Simplified Chinese UI copy."
+    },
+    {
+      "id": "flow-term-zh",
+      "locale": "zh-CN",
+      "preferred": "流程",
+      "forbidden": ["工作流"],
+      "description": "Use 流程 for Flow in Simplified Chinese UI copy."
+    },
+    {
+      "id": "attention-term-zh",
+      "locale": "zh-CN",
+      "preferred": "待处理",
+      "forbidden": ["待办", "收件箱"],
+      "description": "Use 待处理 for Attention in Simplified Chinese UI copy."
+    }
+  ]
+}

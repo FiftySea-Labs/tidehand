@@ -21,7 +21,7 @@ import {
   type MobileWorkspaceFileEntry,
 } from '../features/files/diffAndFilesStore';
 import { buildWorkspaceFileTree, flattenVisibleWorkspaceTree } from '../features/files/workspaceTree';
-import { translateMobile, type MobileLanguage } from '../i18n';
+import { tMobile, translateMobile, type MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { Reicon } from './Reicon';
 import { HighlightedCodeText } from './RichMessageContent';
@@ -176,7 +176,7 @@ export function UnifiedDiffModal(props: {
         setConflicts(res.conflicts.map((c) => c.path));
         setUndoFeedback(translateMobile(props.language, 'diffUndoConflict'));
       } else {
-        setUndoFeedback(props.language === 'zh-CN' ? '已重新应用本轮改动' : 'Changes reapplied on Mac');
+        setUndoFeedback(tMobile(props.language, 'mobile.workspace.changesReappliedOnMac'));
       }
     } catch (err) {
       setUndoFeedback(err instanceof Error ? err.message : translateMobile(props.language, 'diffUndoConflict'));
@@ -249,7 +249,7 @@ export function UnifiedDiffModal(props: {
               ]}
             >
               <Text style={{ color: theme.colors.onAction, fontSize: 12.5, fontWeight: '600' }}>
-                {props.language === 'zh-CN' ? '重新应用' : 'Reapply'}
+                {tMobile(props.language, 'mobile.workspace.reapply')}
               </Text>
             </Pressable>
           ) : null}

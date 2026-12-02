@@ -7,8 +7,8 @@ import { usePreferences } from '../i18n/preferences';
  * degrades cleanly to a static indicator under reduced motion.
  */
 export function StreamingIndicator(props: { label?: string; compact?: boolean; class?: string }) {
-  const { tr } = usePreferences();
-  const displayLabel = () => props.label ?? (props.compact ? '' : tr('Thinking…', '正在思考…'));
+  const { t } = usePreferences();
+  const displayLabel = () => props.label ?? (props.compact ? '' : t('desktop.execution.thinking'));
 
   return (
     <span

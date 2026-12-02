@@ -271,7 +271,7 @@ test('AC-M02-6: zombie socket heartbeat timeout tears down silent relay and LAN 
   const server = createServer();
   const wss = new WebSocketServer({ server });
   let connectionCount = 0;
-  let respondToPings = false;
+  const respondToPings = false;
   wss.on('connection', (ws) => {
     connectionCount++;
     ws.send(

@@ -11,7 +11,7 @@ import {
   resetRichContentCacheStats,
   tokenizeCodeLineCached,
 } from '../features/bots/richContentCache';
-import type { MobileLanguage } from '../i18n';
+import { tMobile, type MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { Reicon } from './Reicon';
 
@@ -229,12 +229,8 @@ const CollapsibleCodeBlock = React.memo(function CollapsibleCodeBlock(props: {
             }}
           >
             {props.isCopied
-              ? props.uiLanguage === 'zh-CN'
-                ? '已复制'
-                : 'Copied'
-              : props.uiLanguage === 'zh-CN'
-                ? '复制'
-                : 'Copy'}
+              ? tMobile(props.uiLanguage, 'common.action.copied')
+              : tMobile(props.uiLanguage, 'common.action.copy')}
           </Text>
         </Pressable>
       </View>
@@ -256,12 +252,10 @@ const CollapsibleCodeBlock = React.memo(function CollapsibleCodeBlock(props: {
         >
           <Text style={{ color: theme.colors.accent, fontSize: 12, fontWeight: '600' }}>
             {expanded
-              ? props.uiLanguage === 'zh-CN'
-                ? '收起代码'
-                : 'Collapse code'
-              : props.uiLanguage === 'zh-CN'
-                ? `展开剩余 ${lines.length - COLLAPSED_CODE_LINE_THRESHOLD} 行`
-                : `Show ${lines.length - COLLAPSED_CODE_LINE_THRESHOLD} more lines`}
+              ? tMobile(props.uiLanguage, 'mobile.bots.collapseCode')
+              : tMobile(props.uiLanguage, 'mobile.bots.showMoreLines', {
+                  p0: lines.length - COLLAPSED_CODE_LINE_THRESHOLD,
+                })}
           </Text>
         </Pressable>
       ) : null}
@@ -374,7 +368,7 @@ export const RichMessageContent = React.memo(function RichMessageContent(props: 
             >
               <View style={[styles.codeHeader, { borderBottomColor: theme.colors.border }]}>
                 <Text style={{ color: theme.colors.muted, fontSize: 11.5, fontWeight: '600' }}>
-                  {props.language === 'zh-CN' ? `表格 · ${block.rows.length} 行` : `Table · ${block.rows.length} rows`}
+                  {tMobile(props.language, 'mobile.bots.tableRows', { count: block.rows.length })}
                 </Text>
                 <Pressable
                   onPress={() => void handleCopyText(key, tableToCsv(block.headers, block.rows))}
@@ -395,12 +389,8 @@ export const RichMessageContent = React.memo(function RichMessageContent(props: 
                     }}
                   >
                     {isCopied
-                      ? props.language === 'zh-CN'
-                        ? '已复制 CSV'
-                        : 'CSV copied'
-                      : props.language === 'zh-CN'
-                        ? '复制 CSV'
-                        : 'Copy CSV'}
+                      ? tMobile(props.language, 'mobile.bots.csvCopied')
+                      : tMobile(props.language, 'mobile.bots.copyCsv')}
                   </Text>
                 </Pressable>
               </View>

@@ -1,26 +1,26 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { formatRemoteScheduleHuman } from '@tidehand/remote-protocol';
-import type { MobileBotSummary } from '../features/bots/botChatStore';
+import type { MobileBotSummary, MobileConversationItem } from '../features/bots/botChatStore';
 import type { MobileFlowSummary, MobileScheduleSummary } from '../features/flows/flowStore';
 import { formatRemoteErrorMessage } from '../features/security/aclPermissions';
-import type { MobileLanguage } from '../i18n';
+import { tMobile, type MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { KeyboardAwareBottomSheet } from './KeyboardAwareBottomSheet';
 import { Reicon } from './Reicon';
 
 type ScheduleFrequency = 'daily' | 'weekdays' | 'weekly' | 'monthly' | 'hourly' | 'interval' | 'once' | 'cron';
 
-const FREQUENCIES: Array<{ id: ScheduleFrequency; zh: string; en: string }> = [
-  { id: 'weekdays', zh: '工作日', en: 'Weekdays' },
-  { id: 'daily', zh: '每天', en: 'Daily' },
-  { id: 'weekly', zh: '每周', en: 'Weekly' },
-  { id: 'monthly', zh: '每月', en: 'Monthly' },
-  { id: 'hourly', zh: '每小时', en: 'Hourly' },
-  { id: 'interval', zh: '固定间隔', en: 'Interval' },
-  { id: 'once', zh: '仅一次', en: 'Once' },
-  { id: 'cron', zh: 'Cron', en: 'Cron' },
-];
+const FREQUENCIES = [
+  { id: 'weekdays' as ScheduleFrequency, labelKey: 'mobile.scheduleFreq.weekdays' as const },
+  { id: 'daily' as ScheduleFrequency, labelKey: 'mobile.scheduleFreq.daily' as const },
+  { id: 'weekly' as ScheduleFrequency, labelKey: 'mobile.scheduleFreq.weekly' as const },
+  { id: 'monthly' as ScheduleFrequency, labelKey: 'mobile.scheduleFreq.monthly' as const },
+  { id: 'hourly' as ScheduleFrequency, labelKey: 'mobile.scheduleFreq.hourly' as const },
+  { id: 'interval' as ScheduleFrequency, labelKey: 'mobile.scheduleFreq.interval' as const },
+  { id: 'once' as ScheduleFrequency, labelKey: 'mobile.scheduleFreq.once' as const },
+  { id: 'cron' as ScheduleFrequency, labelKey: 'mobile.scheduleFreq.cron' as const },
+] as const;
 
 function resolveLocalTimeZone(): string {
   try {
@@ -40,6 +40,8 @@ export function ScheduleEditorModal(props: {
   rule?: MobileScheduleSummary | null;
   bots: readonly MobileBotSummary[];
   flows: readonly MobileFlowSummary[];
+  sessions?: readonly MobileConversationItem[];
+  defaultSessionId?: string;
   defaultTarget?: { mode: 'bot' | 'flow'; targetId: string };
   onPreview: (timing: Record<string, unknown>) => Promise<{ nextAt?: number; next: number[] }>;
   onSave: (input: Record<string, unknown>) => Promise<MobileScheduleSummary | undefined>;
@@ -51,6 +53,8 @@ export function ScheduleEditorModal(props: {
   const [name, setName] = useState('');
   const [mode, setMode] = useState<'bot' | 'flow'>('flow');
   const [targetId, setTargetId] = useState('');
+  const [deliveryMode, setDeliveryMode] = useState<'conversation' | 'background'>('background');
+  const [sessionId, setSessionId] = useState('');
   const [instruction, setInstruction] = useState('');
   const [frequency, setFrequency] = useState<ScheduleFrequency>('weekdays');
   const [time, setTime] = useState('09:00');
@@ -76,6 +80,9 @@ export function ScheduleEditorModal(props: {
       setName(props.rule.name);
       setMode(props.rule.mode ?? 'flow');
       setTargetId(props.rule.targetId ?? '');
+      const existingSess = (props.rule as { sessionId?: string }).sessionId ?? '';
+      setDeliveryMode(existingSess ? 'conversation' : 'background');
+      setSessionId(existingSess);
       setInstruction('');
       setFrequency((props.rule.frequency as ScheduleFrequency) || 'daily');
       setTime(props.rule.time ?? '09:00');
@@ -90,9 +97,12 @@ export function ScheduleEditorModal(props: {
       const defMode = props.defaultTarget?.mode ?? (props.flows.length > 0 ? 'flow' : 'bot');
       const defTarget =
         props.defaultTarget?.targetId ?? (defMode === 'flow' ? (props.flows[0]?.id ?? '') : (props.bots[0]?.id ?? ''));
+      const defSess = defMode === 'bot' ? (props.defaultSessionId ?? '') : '';
       setName('');
       setMode(defMode);
       setTargetId(defTarget);
+      setDeliveryMode(defSess ? 'conversation' : 'background');
+      setSessionId(defSess);
       setInstruction('');
       setFrequency('weekdays');
       setTime('09:00');
@@ -182,6 +192,19 @@ export function ScheduleEditorModal(props: {
     setBusy(true);
     setErrorText(null);
     try {
+      const existingRuleSessionId = (props.rule as { sessionId?: string } | null | undefined)?.sessionId;
+      const keepExistingSession =
+        isEdit &&
+        Boolean(existingRuleSessionId) &&
+        sessionId === existingRuleSessionId &&
+        targetId === props.rule?.targetId &&
+        targetChatSessions.length === 0;
+      const validSessionId =
+        mode === 'bot' &&
+        deliveryMode === 'conversation' &&
+        (targetChatSessions.some((s) => s.id === sessionId) || keepExistingSession)
+          ? sessionId
+          : undefined;
       const payload: Record<string, unknown> = {
         ...(props.rule ? { id: props.rule.id, expectedVersion: props.rule.version } : {}),
         name: name.trim(),
@@ -189,7 +212,12 @@ export function ScheduleEditorModal(props: {
         mode,
         targetId,
         enabled: props.rule ? props.rule.enabled : true,
-        ...(mode === 'bot' ? { instruction: instruction.trim() || name.trim() } : { input: {} }),
+        ...(mode === 'bot'
+          ? {
+              instruction: instruction.trim() || name.trim(),
+              sessionId: validSessionId,
+            }
+          : { input: {} }),
         ...timingPayload,
       };
       await props.onSave(payload);
@@ -220,18 +248,42 @@ export function ScheduleEditorModal(props: {
   }
 
   const targets = mode === 'flow' ? props.flows : props.bots;
+  const targetChatSessions = useMemo(
+    () =>
+      (props.sessions ?? []).filter((s) => s.botId === targetId && !s.archived && (!s.purpose || s.purpose === 'chat')),
+    [props.sessions, targetId],
+  );
+
+  function selectModeAndTarget(nextMode: 'bot' | 'flow', nextTargetId: string) {
+    setMode(nextMode);
+    setTargetId(nextTargetId);
+    if (nextMode !== 'bot') {
+      setDeliveryMode('background');
+      setSessionId('');
+      return;
+    }
+    const matching = (props.sessions ?? []).filter(
+      (s) => s.botId === nextTargetId && !s.archived && (!s.purpose || s.purpose === 'chat'),
+    );
+    if (matching.length === 0) {
+      setDeliveryMode('background');
+      setSessionId('');
+    } else if (!matching.some((s) => s.id === sessionId)) {
+      const nextDefault =
+        props.defaultSessionId && matching.some((s) => s.id === props.defaultSessionId)
+          ? props.defaultSessionId
+          : matching[0]!.id;
+      setSessionId(deliveryMode === 'conversation' ? nextDefault : '');
+    }
+  }
 
   return (
     <KeyboardAwareBottomSheet visible={props.visible} onClose={props.onClose} maxHeightRatio={0.9}>
       <View style={[styles.sheetHead, { borderBottomColor: theme.colors.border }]}>
         <Text style={{ color: theme.colors.text, fontSize: 16, fontWeight: '700', flex: 1 }}>
           {isEdit
-            ? props.language === 'zh-CN'
-              ? '编辑定时'
-              : 'Edit schedule'
-            : props.language === 'zh-CN'
-              ? '新建定时'
-              : 'New schedule'}
+            ? tMobile(props.language, 'mobile.flows.editSchedule')
+            : tMobile(props.language, 'mobile.flows.newSchedule')}
         </Text>
         <Pressable onPress={props.onClose} hitSlop={8}>
           <Reicon name="x" color={theme.colors.muted} size={17} />
@@ -249,10 +301,10 @@ export function ScheduleEditorModal(props: {
         <View style={styles.chipRow}>
           {(
             [
-              ['workdays9', props.language === 'zh-CN' ? '工作日 09:00' : 'Weekdays 09:00'],
-              ['fri16', props.language === 'zh-CN' ? '周五 16:00' : 'Fri 16:00'],
-              ['every2h', props.language === 'zh-CN' ? '每 2 小时' : 'Every 2h'],
-              ['month1', props.language === 'zh-CN' ? '每月 1 日' : '1st of month'],
+              ['workdays9', tMobile(props.language, 'mobile.flows.weekdays0900')],
+              ['fri16', tMobile(props.language, 'mobile.flows.fri1600')],
+              ['every2h', tMobile(props.language, 'mobile.flows.every2h')],
+              ['month1', tMobile(props.language, 'mobile.flows.1stOfMonth')],
             ] as const
           ).map(([id, label]) => (
             <Pressable
@@ -267,13 +319,13 @@ export function ScheduleEditorModal(props: {
 
         <View style={{ gap: 6 }}>
           <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-            {props.language === 'zh-CN' ? '定时名称 *' : 'Schedule name *'}
+            {tMobile(props.language, 'mobile.flows.scheduleName')}
           </Text>
           <TextInput
             maxLength={160}
             value={name}
             onChangeText={setName}
-            placeholder={props.language === 'zh-CN' ? '例如：晨间简报推送' : 'e.g. Morning briefing'}
+            placeholder={tMobile(props.language, 'mobile.flows.eGMorningBriefing')}
             placeholderTextColor={theme.colors.muted}
             style={[
               styles.input,
@@ -286,13 +338,13 @@ export function ScheduleEditorModal(props: {
         {!isEdit ? (
           <View style={{ gap: 8 }}>
             <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-              {props.language === 'zh-CN' ? '执行对象' : 'Target'}
+              {tMobile(props.language, 'mobile.flows.target')}
             </Text>
             <View style={[styles.segTrack, { backgroundColor: theme.colors.quiet }]}>
               {(
                 [
-                  ['flow', props.language === 'zh-CN' ? '流程 (Flow)' : 'Flow'],
-                  ['bot', 'BOT'],
+                  ['flow', tMobile(props.language, 'mobile.flows.flow')],
+                  ['bot', tMobile(props.language, 'domain.nav.bot')],
                 ] as const
               ).map(([m, label]) => {
                 const active = mode === m;
@@ -300,8 +352,7 @@ export function ScheduleEditorModal(props: {
                   <Pressable
                     key={m}
                     onPress={() => {
-                      setMode(m);
-                      setTargetId(m === 'flow' ? (props.flows[0]?.id ?? '') : (props.bots[0]?.id ?? ''));
+                      selectModeAndTarget(m, m === 'flow' ? (props.flows[0]?.id ?? '') : (props.bots[0]?.id ?? ''));
                     }}
                     style={[styles.segBtn, { backgroundColor: active ? theme.colors.surface : 'transparent' }]}
                   >
@@ -324,7 +375,7 @@ export function ScheduleEditorModal(props: {
                 return (
                   <Pressable
                     key={item.id}
-                    onPress={() => setTargetId(item.id)}
+                    onPress={() => selectModeAndTarget(mode, item.id)}
                     style={[
                       styles.chip,
                       {
@@ -344,36 +395,106 @@ export function ScheduleEditorModal(props: {
         ) : null}
 
         {mode === 'bot' ? (
-          <View style={{ gap: 6 }}>
-            <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-              {props.language === 'zh-CN' ? '触发时发送给 BOT 的指令 *' : 'Prompt sent to BOT *'}
-            </Text>
-            <TextInput
-              multiline
-              value={instruction}
-              onChangeText={setInstruction}
-              placeholder={
-                props.language === 'zh-CN' ? '例如：汇总昨日待办并给出今日优先级' : 'e.g. Summarize pending work'
-              }
-              placeholderTextColor={theme.colors.muted}
-              style={[
-                styles.input,
-                {
-                  minHeight: 72,
-                  textAlignVertical: 'top',
-                  backgroundColor: theme.colors.background,
-                  borderColor: theme.colors.border,
-                  color: theme.colors.text,
-                },
-              ]}
-            />
+          <View style={{ gap: 10 }}>
+            {targetChatSessions.length > 0 ? (
+              <View style={{ gap: 8 }}>
+                <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
+                  {tMobile(props.language, 'mobile.flows.resultDelivery')}
+                </Text>
+                <View style={[styles.segTrack, { backgroundColor: theme.colors.quiet }]}>
+                  {(
+                    [
+                      ['conversation', tMobile(props.language, 'mobile.flows.conversation')],
+                      ['background', tMobile(props.language, 'mobile.flows.background')],
+                    ] as const
+                  ).map(([dm, label]) => {
+                    const active = deliveryMode === dm;
+                    return (
+                      <Pressable
+                        key={dm}
+                        onPress={() => {
+                          setDeliveryMode(dm);
+                          if (dm === 'conversation' && !targetChatSessions.some((s) => s.id === sessionId)) {
+                            const nextDefault =
+                              props.defaultSessionId && targetChatSessions.some((s) => s.id === props.defaultSessionId)
+                                ? props.defaultSessionId
+                                : (targetChatSessions[0]?.id ?? '');
+                            setSessionId(nextDefault);
+                          }
+                        }}
+                        style={[styles.segBtn, { backgroundColor: active ? theme.colors.surface : 'transparent' }]}
+                      >
+                        <Text
+                          style={{
+                            color: active ? theme.colors.text : theme.colors.muted,
+                            fontSize: 13,
+                            fontWeight: active ? '600' : '500',
+                          }}
+                        >
+                          {label}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+                {deliveryMode === 'conversation' ? (
+                  <View style={styles.chipRow}>
+                    {targetChatSessions.slice(0, 8).map((sess) => {
+                      const active = sessionId === sess.id;
+                      return (
+                        <Pressable
+                          key={sess.id}
+                          onPress={() => setSessionId(sess.id)}
+                          style={[
+                            styles.chip,
+                            {
+                              backgroundColor: active ? theme.colors.selected : theme.colors.quiet,
+                              borderColor: active ? theme.colors.accent : 'transparent',
+                            },
+                          ]}
+                        >
+                          <Text
+                            style={{ color: active ? theme.colors.accent : theme.colors.text, fontSize: 12 }}
+                            numberOfLines={1}
+                          >
+                            {sess.title}
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+                ) : null}
+              </View>
+            ) : null}
+            <View style={{ gap: 6 }}>
+              <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
+                {tMobile(props.language, 'mobile.flows.promptSentToBot')}
+              </Text>
+              <TextInput
+                multiline
+                value={instruction}
+                onChangeText={setInstruction}
+                placeholder={tMobile(props.language, 'mobile.flows.eGSummarizePendingWork')}
+                placeholderTextColor={theme.colors.muted}
+                style={[
+                  styles.input,
+                  {
+                    minHeight: 72,
+                    textAlignVertical: 'top',
+                    backgroundColor: theme.colors.background,
+                    borderColor: theme.colors.border,
+                    color: theme.colors.text,
+                  },
+                ]}
+              />
+            </View>
           </View>
         ) : null}
 
         {/* Frequency */}
         <View style={{ gap: 8 }}>
           <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-            {props.language === 'zh-CN' ? '触发频率' : 'Frequency'}
+            {tMobile(props.language, 'mobile.flows.frequency')}
           </Text>
           <View style={styles.chipRow}>
             {FREQUENCIES.map((f) => {
@@ -394,7 +515,7 @@ export function ScheduleEditorModal(props: {
                   ]}
                 >
                   <Text style={{ color: active ? theme.colors.accent : theme.colors.textSecondary, fontSize: 12.5 }}>
-                    {props.language === 'zh-CN' ? f.zh : f.en}
+                    {tMobile(props.language, f.labelKey)}
                   </Text>
                 </Pressable>
               );
@@ -411,7 +532,7 @@ export function ScheduleEditorModal(props: {
           frequency === 'once' ? (
             <View style={{ gap: 4 }}>
               <Text style={{ color: theme.colors.muted, fontSize: 12 }}>
-                {props.language === 'zh-CN' ? '时间 (HH:MM)' : 'Time (HH:MM)'}
+                {tMobile(props.language, 'mobile.flows.timeHhMm')}
               </Text>
               <TextInput
                 value={time}
@@ -433,7 +554,7 @@ export function ScheduleEditorModal(props: {
           {frequency === 'weekly' ? (
             <View style={{ gap: 4 }}>
               <Text style={{ color: theme.colors.muted, fontSize: 12 }}>
-                {props.language === 'zh-CN' ? '星期（0=周日, 1=周一 … 6=周六）' : 'Weekday (0=Sun … 6=Sat)'}
+                {tMobile(props.language, 'mobile.flows.weekday0Sun6Sat')}
               </Text>
               <TextInput
                 value={weekday}
@@ -454,7 +575,7 @@ export function ScheduleEditorModal(props: {
           {frequency === 'monthly' ? (
             <View style={{ gap: 4 }}>
               <Text style={{ color: theme.colors.muted, fontSize: 12 }}>
-                {props.language === 'zh-CN' ? '每月第几天 (1-31)' : 'Day of month (1-31)'}
+                {tMobile(props.language, 'mobile.flows.dayOfMonth131')}
               </Text>
               <TextInput
                 value={dayOfMonth}
@@ -475,7 +596,7 @@ export function ScheduleEditorModal(props: {
           {frequency === 'hourly' ? (
             <View style={{ gap: 4 }}>
               <Text style={{ color: theme.colors.muted, fontSize: 12 }}>
-                {props.language === 'zh-CN' ? '每小时第几分钟 (0-59)' : 'Minute of hour (0-59)'}
+                {tMobile(props.language, 'mobile.flows.minuteOfHour059')}
               </Text>
               <TextInput
                 value={minute}
@@ -496,7 +617,7 @@ export function ScheduleEditorModal(props: {
           {frequency === 'interval' ? (
             <View style={{ gap: 4 }}>
               <Text style={{ color: theme.colors.muted, fontSize: 12 }}>
-                {props.language === 'zh-CN' ? '间隔分钟数（≥5）' : 'Interval minutes (≥5)'}
+                {tMobile(props.language, 'mobile.flows.intervalMinutes5')}
               </Text>
               <TextInput
                 value={intervalMinutes}
@@ -517,7 +638,7 @@ export function ScheduleEditorModal(props: {
           {frequency === 'once' ? (
             <View style={{ gap: 4 }}>
               <Text style={{ color: theme.colors.muted, fontSize: 12 }}>
-                {props.language === 'zh-CN' ? '日期 (YYYY-MM-DD)' : 'Date (YYYY-MM-DD)'}
+                {tMobile(props.language, 'mobile.flows.dateYyyyMmDd')}
               </Text>
               <TextInput
                 value={date}
@@ -539,7 +660,7 @@ export function ScheduleEditorModal(props: {
           {frequency === 'cron' ? (
             <View style={{ gap: 4 }}>
               <Text style={{ color: theme.colors.muted, fontSize: 12 }}>
-                {props.language === 'zh-CN' ? '5 段 Cron 表达式' : '5-field Cron expression'}
+                {tMobile(props.language, 'mobile.flows.5FieldCronExpression')}
               </Text>
               <TextInput
                 value={cronExpr}
@@ -570,7 +691,7 @@ export function ScheduleEditorModal(props: {
             </Text>
             <Pressable onPress={() => void handlePreview()} hitSlop={8}>
               <Text style={{ color: theme.colors.accent, fontSize: 12.5, fontWeight: '600' }}>
-                {props.language === 'zh-CN' ? '预览 4 次' : 'Preview 4×'}
+                {tMobile(props.language, 'mobile.flows.preview4')}
               </Text>
             </Pressable>
           </View>
@@ -595,12 +716,8 @@ export function ScheduleEditorModal(props: {
             {busy
               ? '…'
               : isEdit
-                ? props.language === 'zh-CN'
-                  ? '保存定时'
-                  : 'Save schedule'
-                : props.language === 'zh-CN'
-                  ? '创建定时'
-                  : 'Create schedule'}
+                ? tMobile(props.language, 'mobile.flows.saveSchedule')
+                : tMobile(props.language, 'mobile.flows.createSchedule')}
           </Text>
         </Pressable>
 
@@ -612,12 +729,8 @@ export function ScheduleEditorModal(props: {
           >
             <Text style={{ color: theme.colors.dangerFg, fontSize: 14, fontWeight: '600' }}>
               {confirmDelete
-                ? props.language === 'zh-CN'
-                  ? '再次点击确认删除此定时'
-                  : 'Tap again to confirm delete'
-                : props.language === 'zh-CN'
-                  ? '删除此定时'
-                  : 'Delete schedule'}
+                ? tMobile(props.language, 'mobile.flows.tapAgainToConfirmDelete')
+                : tMobile(props.language, 'mobile.flows.deleteSchedule')}
             </Text>
           </Pressable>
         ) : null}

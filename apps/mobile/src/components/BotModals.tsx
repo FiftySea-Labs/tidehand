@@ -9,7 +9,7 @@ import {
   type ResolvedMobileModelSelection,
 } from '../features/bots/modelSelection';
 import { formatRemoteErrorMessage } from '../features/security/aclPermissions';
-import { translateMobile, type MobileLanguage } from '../i18n';
+import { tMobile, translateMobile, type MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { KeyboardAwareBottomSheet } from './KeyboardAwareBottomSheet';
 import { Reicon } from './Reicon';
@@ -32,6 +32,20 @@ export function SessionSwitcherModal(props: {
   const [editTitle, setEditTitle] = useState('');
   const [busyId, setBusyId] = useState<string | null>(null);
   const [errorText, setErrorText] = useState<string | null>(null);
+  const [showSystem, setShowSystem] = useState(false);
+
+  const chatConversations = useMemo(
+    () => props.conversations.filter((c) => !c.purpose || c.purpose === 'chat'),
+    [props.conversations],
+  );
+  const systemConversations = useMemo(
+    () => props.conversations.filter((c) => Boolean(c.purpose && c.purpose !== 'chat')),
+    [props.conversations],
+  );
+  const visibleConversations = useMemo(
+    () => (showSystem ? [...chatConversations, ...systemConversations] : chatConversations),
+    [chatConversations, showSystem, systemConversations],
+  );
 
   useEffect(() => {
     if (!props.visible) {
@@ -39,6 +53,7 @@ export function SessionSwitcherModal(props: {
       setEditTitle('');
       setBusyId(null);
       setErrorText(null);
+      setShowSystem(false);
     }
   }, [props.visible]);
 
@@ -79,6 +94,15 @@ export function SessionSwitcherModal(props: {
       const active = conv.id === props.activeSessionId;
       const isEditing = editingId === conv.id;
       const isBusy = busyId === conv.id;
+      const isSystem = Boolean(conv.purpose && conv.purpose !== 'chat');
+      const sourceTag =
+        conv.purpose === 'schedule'
+          ? tMobile(props.language, 'mobile.bots.schedule')
+          : conv.purpose === 'call'
+            ? tMobile(props.language, 'mobile.bots.delegation')
+            : conv.purpose === 'channel'
+              ? tMobile(props.language, 'mobile.bots.channel')
+              : null;
       return (
         <View
           style={[
@@ -150,12 +174,14 @@ export function SessionSwitcherModal(props: {
                   }}
                   numberOfLines={1}
                 >
+                  {sourceTag ? `[${sourceTag}] ` : ''}
                   {conv.title || conv.id}
                 </Text>
                 {active ? <Reicon name="check" color={theme.colors.accent} size={15} boxSize={18} /> : null}
               </Pressable>
-              {props.allowCreate !== false &&
-              (props.onRename || (props.onArchive && props.conversations.length > 1)) ? (
+              {!isSystem &&
+              props.allowCreate !== false &&
+              (props.onRename || (props.onArchive && chatConversations.length > 1)) ? (
                 <View style={styles.sessionRowActions}>
                   {props.onRename ? (
                     <Pressable
@@ -171,11 +197,11 @@ export function SessionSwitcherModal(props: {
                       style={styles.sessionRowActionBtn}
                     >
                       <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '500' }}>
-                        {props.language === 'zh-CN' ? '改名' : 'Rename'}
+                        {tMobile(props.language, 'mobile.bots.rename')}
                       </Text>
                     </Pressable>
                   ) : null}
-                  {props.onArchive && props.conversations.length > 1 ? (
+                  {props.onArchive && chatConversations.length > 1 ? (
                     <Pressable
                       testID={`sessionSwitcher.archive.${conv.id}`}
                       accessibilityRole="button"
@@ -185,7 +211,7 @@ export function SessionSwitcherModal(props: {
                       style={styles.sessionRowActionBtn}
                     >
                       <Text style={{ color: theme.colors.dangerFg, fontSize: 12, fontWeight: '500' }}>
-                        {props.language === 'zh-CN' ? '归档' : 'Archive'}
+                        {tMobile(props.language, 'common.action.archive')}
                       </Text>
                     </Pressable>
                   ) : null}
@@ -196,7 +222,7 @@ export function SessionSwitcherModal(props: {
         </View>
       );
     },
-    [busyId, editTitle, editingId, props, theme],
+    [busyId, chatConversations.length, editTitle, editingId, props, theme],
   );
 
   if (!props.visible) return null;
@@ -232,7 +258,7 @@ export function SessionSwitcherModal(props: {
       ) : null}
 
       <FlatList
-        data={props.conversations}
+        data={visibleConversations}
         extraData={`${props.activeSessionId ?? ''}:${editingId ?? ''}:${busyId ?? ''}:${editTitle}`}
         keyExtractor={keyExtractor}
         renderItem={renderConversationRow}
@@ -241,17 +267,43 @@ export function SessionSwitcherModal(props: {
         initialNumToRender={12}
         maxToRenderPerBatch={10}
         windowSize={5}
+        ListFooterComponent={
+          systemConversations.length > 0 ? (
+            <Pressable
+              onPress={() => setShowSystem((prev) => !prev)}
+              style={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                paddingHorizontal: 18,
+                paddingVertical: 12,
+                borderTopWidth: StyleSheet.hairlineWidth,
+                borderTopColor: theme.colors.border,
+              }}
+            >
+              <Text style={{ color: theme.colors.muted, fontSize: 12.5, fontWeight: '600' }}>
+                {tMobile(props.language, 'mobile.bots.automationSourceRecords', { count: systemConversations.length })}
+              </Text>
+              <Reicon
+                name={showSystem ? 'chevronDown' : 'chevronRight'}
+                color={theme.colors.muted}
+                size={14}
+                boxSize={16}
+              />
+            </Pressable>
+          ) : null
+        }
       />
     </KeyboardAwareBottomSheet>
   );
 }
 
-const EFFORT_OPTIONS: ReadonlyArray<{ id: MobileEffortLevel; en: string; zh: string }> = [
-  { id: '', en: 'Default', zh: '默认' },
-  { id: 'low', en: 'Low', zh: '轻度' },
-  { id: 'medium', en: 'Medium', zh: '标准' },
-  { id: 'high', en: 'High', zh: '深度' },
-];
+const EFFORT_OPTIONS = [
+  { id: '' as MobileEffortLevel, labelKey: 'mobile.effort.default' as const },
+  { id: 'low' as MobileEffortLevel, labelKey: 'mobile.effort.low' as const },
+  { id: 'medium' as MobileEffortLevel, labelKey: 'mobile.effort.medium' as const },
+  { id: 'high' as MobileEffortLevel, labelKey: 'mobile.effort.high' as const },
+] as const;
 
 /** Lightweight model/route + reasoning effort selector modal for remote BOTs (M09 / P1-3). */
 export function ModelPickerModal(props: {
@@ -304,11 +356,11 @@ export function ModelPickerModal(props: {
   const currentMetaParts: string[] = [];
   if (resolved.providerName) currentMetaParts.push(resolved.providerName);
   if (currentEffortText) currentMetaParts.push(currentEffortText);
-  if (resolved.fast) currentMetaParts.push(props.language === 'zh-CN' ? '极速' : 'Fast');
+  if (resolved.fast) currentMetaParts.push(tMobile(props.language, 'mobile.bots.fast'));
   if (resolved.source === 'workspace') {
-    currentMetaParts.push(props.language === 'zh-CN' ? '跟随工作区默认' : 'Workspace default');
+    currentMetaParts.push(tMobile(props.language, 'mobile.bots.workspaceDefault'));
   } else if (resolved.source === 'bot') {
-    currentMetaParts.push(props.language === 'zh-CN' ? '当前 BOT 指定' : 'BOT override');
+    currentMetaParts.push(tMobile(props.language, 'mobile.bots.botOverride'));
   }
 
   const routes = activeCatalog?.routes ?? [];
@@ -353,11 +405,11 @@ export function ModelPickerModal(props: {
       >
         <View style={styles.currentHeaderRow}>
           <Text style={{ color: theme.colors.muted, fontSize: 11.5, fontWeight: '600' }}>
-            {props.language === 'zh-CN' ? '当前使用' : 'Currently using'}
+            {tMobile(props.language, 'mobile.bots.currentlyUsing')}
           </Text>
           {resolved.unavailable ? (
             <Text style={{ color: theme.colors.dangerFg, fontSize: 11.5, fontWeight: '600' }}>
-              {props.language === 'zh-CN' ? '桌面端已移除，请重新选择' : 'Removed on Mac — select another'}
+              {tMobile(props.language, 'mobile.bots.removedOnMacSelectAnother')}
             </Text>
           ) : null}
         </View>
@@ -380,7 +432,7 @@ export function ModelPickerModal(props: {
 
       <View style={[styles.effortBar, { borderBottomColor: theme.colors.border }]}>
         <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-          {props.language === 'zh-CN' ? '思考力度' : 'Reasoning effort'}
+          {tMobile(props.language, 'mobile.bots.reasoningEffort')}
         </Text>
         <View style={styles.effortPills}>
           {EFFORT_OPTIONS.map((opt) => {
@@ -404,7 +456,7 @@ export function ModelPickerModal(props: {
                     fontWeight: selected ? '600' : '500',
                   }}
                 >
-                  {props.language === 'zh-CN' ? opt.zh : opt.en}
+                  {tMobile(props.language, opt.labelKey)}
                 </Text>
               </Pressable>
             );
@@ -426,7 +478,7 @@ export function ModelPickerModal(props: {
                 fontWeight: fast ? '600' : '500',
               }}
             >
-              {props.language === 'zh-CN' ? `极速模式${fast ? ' ✓' : ''}` : `Fast${fast ? ' ✓' : ''}`}
+              {tMobile(props.language, 'mobile.bots.fast2', { fast: fast ? ' ✓' : '' })}
             </Text>
           </Pressable>
         </View>
@@ -442,7 +494,7 @@ export function ModelPickerModal(props: {
         ListEmptyComponent={
           <View style={styles.emptyBox}>
             <Text style={{ color: theme.colors.muted, fontSize: 13.5 }}>
-              {props.language === 'zh-CN' ? '桌面端暂无可用模型连接' : 'No active models configured on Mac'}
+              {tMobile(props.language, 'mobile.bots.noActiveModelsConfiguredOn')}
             </Text>
           </View>
         }
@@ -478,7 +530,7 @@ export function ModelPickerModal(props: {
                     {route.name}
                   </Text>
                   <Text style={{ color: theme.colors.muted, fontSize: 12 }}>
-                    {props.language === 'zh-CN' ? '智能路由' : 'Route'}
+                    {tMobile(props.language, 'mobile.bots.route')}
                   </Text>
                 </View>
                 {isSelected ? (

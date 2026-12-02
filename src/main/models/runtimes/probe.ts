@@ -8,7 +8,7 @@ import { promisify } from 'node:util';
 import { HostError } from '../../../shared/host';
 import type { ManagedRuntime } from '../../../shared/model-runtimes';
 import { assertCodexThreadPermissions, codexThreadPermissions } from '../codex-permissions';
-import { ChildProcesses, processEnv, ProtocolClient, workspace } from '../process';
+import { type ChildProcesses, processEnv, ProtocolClient, workspace } from '../process';
 import type { RuntimeAsset } from './assets';
 
 const execute = promisify(execFile);

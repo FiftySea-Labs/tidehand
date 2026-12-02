@@ -52,7 +52,7 @@ export function CapabilityTarget(props: {
   return (
     <>
       <SelectField
-        label={t('executor')}
+        label={t('desktop.base.executor')}
         value={props.chosen}
         required
         onChange={props.onChange}
@@ -63,7 +63,7 @@ export function CapabilityTarget(props: {
             .filter((item) => !item.archived || refValue(item) === props.chosen)
             .map((item) => ({
               value: refValue(item),
-              label: `${t(item.kind === 'bot' ? 'botMode' : 'flowMode')} · ${item.name}`,
+              label: `${t(item.kind === 'bot' ? 'desktop.base.botMode' : 'desktop.base.flowMode')} · ${item.name}`,
               disabled: item.archived,
             })),
         ]}

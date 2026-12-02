@@ -22,7 +22,7 @@ import { useShallow } from 'zustand/react/shallow';
 import { useRemoteActions } from '../../src/context/RemoteAppContext';
 import { useHostSessionStore } from '../../src/stores/remoteStores';
 import { formatPairCountdown } from '../../src/features/pairing/pairCountdown';
-import { translateMobile, type MobileLanguage } from '../../src/i18n';
+import { tMobile, translateMobile, type MobileLanguage } from '../../src/i18n';
 import { useMobileTheme } from '../../src/theme/ThemeProvider';
 import { consumePendingPairPayload, subscribePendingPair } from '../../src/transport/pairIntentStore';
 
@@ -103,7 +103,7 @@ export default function PairScreen() {
     setLocalError(null);
     const parsed = parsePairUri(uriInput.trim());
     if (!parsed) {
-      setLocalError(language === 'zh-CN' ? '配对链接格式无效，请从 Mac 设置页重新复制。' : 'Invalid pairing link.');
+      setLocalError(tMobile(language, 'mobile.pair.invalidPairingLink'));
       return;
     }
     await runPair(parsed);
@@ -168,9 +168,7 @@ export default function PairScreen() {
             marginTop: 10,
           }}
         >
-          {language === 'zh-CN'
-            ? '在 Mac 端打开「设置 → 远程与手机」生成配对二维码，扫码即可建立全链路端到端加密连接。'
-            : 'Open Settings → Remote & mobile on your Mac and scan the QR code to establish an end-to-end encrypted link.'}
+          {tMobile(language, 'mobile.pair.openSettingsRemoteMobileOn')}
         </Text>
 
         {pairingState.verifyCode ? (
@@ -206,13 +204,9 @@ export default function PairScreen() {
               {busy ? <ActivityIndicator size="small" color={theme.colors.accent} /> : null}
               <Text style={{ color: theme.colors.muted, fontSize: 13 }}>
                 {pairingState.phase === 'awaiting_approval'
-                  ? language === 'zh-CN'
-                    ? '等待 Mac 端点击「允许」…'
-                    : 'Waiting for approval on Mac…'
+                  ? tMobile(language, 'mobile.pair.waitingForApprovalOnMac')
                   : pairingState.phase === 'connecting'
-                    ? language === 'zh-CN'
-                      ? '正在建立加密通道…'
-                      : 'Establishing encrypted session…'
+                    ? tMobile(language, 'mobile.pair.establishingEncryptedSession')
                     : (pairingState.hostHint ?? '')}
               </Text>
             </View>
@@ -228,12 +222,8 @@ export default function PairScreen() {
                 }}
               >
                 {countdown.expired
-                  ? language === 'zh-CN'
-                    ? '配对二维码已过期，请在 Mac 端刷新二维码'
-                    : 'Pairing QR expired — refresh on Mac'
-                  : language === 'zh-CN'
-                    ? `二维码剩余有效时间 ${countdown.label}`
-                    : `QR expires in ${countdown.label}`}
+                  ? tMobile(language, 'mobile.pair.pairingQrExpiredRefreshOn')
+                  : tMobile(language, 'mobile.pair.qrExpiresIn', { label: countdown.label })}
               </Text>
             ) : null}
             {busy ? (
@@ -328,12 +318,8 @@ export default function PairScreen() {
                 }}
               >
                 {countdown.expired
-                  ? language === 'zh-CN'
-                    ? '此链接已过期，请从 Mac 端重新生成'
-                    : 'This pairing link has expired — regenerate on Mac'
-                  : language === 'zh-CN'
-                    ? `链接有效倒计时 ${countdown.label}`
-                    : `Link valid for ${countdown.label}`}
+                  ? tMobile(language, 'mobile.pair.thisPairingLinkHasExpired')
+                  : tMobile(language, 'mobile.pair.linkValidFor', { label: countdown.label })}
               </Text>
             ) : null}
             <Pressable
@@ -351,7 +337,7 @@ export default function PairScreen() {
               ]}
             >
               <Text style={{ color: theme.colors.onAction, fontSize: 14, fontWeight: '600' }}>
-                {language === 'zh-CN' ? '连接此 Mac' : 'Connect'}
+                {tMobile(language, 'mobile.pair.connect')}
               </Text>
             </Pressable>
           </View>
@@ -360,9 +346,7 @@ export default function PairScreen() {
         <View style={[styles.footerNote, { borderTopColor: theme.colors.border, marginTop: 36, paddingTop: 18 }]}>
           <Reicon name="lock" color={theme.colors.muted} size={14} boxSize={18} />
           <Text style={{ color: theme.colors.muted, fontSize: 12, lineHeight: 18, flex: 1 }}>
-            {language === 'zh-CN'
-              ? '免注册账号 · 局域网直连优先 · Ed25519 + X25519 + AES-256-GCM 端到端加密'
-              : 'Accountless · LAN direct first · Ed25519 + X25519 + AES-256-GCM E2EE'}
+            {tMobile(language, 'mobile.pair.accountlessLanDirectFirstEd25519')}
           </Text>
         </View>
       </ScrollView>

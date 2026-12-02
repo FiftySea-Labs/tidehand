@@ -15,7 +15,7 @@ import type { MobileChatAttachment, MobileChatMessage } from '../features/bots/b
 import type { MobileControlActionRecord } from '../features/bots/controlAndInsightsStore';
 import type { MobileArtifactRecord, MobileTurnChangeSetSummary } from '../features/files/diffAndFilesStore';
 import { formatRemoteErrorMessage } from '../features/security/aclPermissions';
-import { translateMobile, type MobileLanguage } from '../i18n';
+import { tMobile, translateMobile, type MobileLanguage } from '../i18n';
 import { useSessionQueued, useSessionStream } from '../stores/remoteStores';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { AppliedActionList } from './AppliedActionList';
@@ -29,6 +29,8 @@ import { TurnChangesCard } from './TurnChangesAndDiff';
 const messageKeyExtractor = (item: MobileChatMessage) => item.id;
 
 const messageItemType = (item: MobileChatMessage): string => {
+  if (item.kind === 'delegation_result') return 'delegation-result';
+  if (item.role === 'system') return 'system-marker';
   if (item.role === 'user') {
     return item.attachments?.length ? 'user-media' : 'user-text';
   }
@@ -60,6 +62,93 @@ const BotChatMessageRow = React.memo(function BotChatMessageRow(props: {
 }) {
   const { theme } = useMobileTheme();
   const { msg, language } = props;
+
+  if (msg.kind === 'delegation_result' && msg.delegation) {
+    const d = msg.delegation;
+    const isErr = Boolean(d.error && !d.resultExcerpt);
+    const summaryText = d.resultExcerpt?.trim() || d.error?.trim() || d.requestSummary;
+    const durLabel =
+      typeof d.durationMs === 'number'
+        ? d.durationMs < 1000
+          ? `${d.durationMs}ms`
+          : `${Math.round(d.durationMs / 1000)}s`
+        : undefined;
+    const statusText =
+      d.status === 'succeeded'
+        ? tMobile(language, 'mobile.bots.done')
+        : d.status === 'cancelled'
+          ? tMobile(language, 'domain.status.cancelled')
+          : d.status === 'failed'
+            ? tMobile(language, 'domain.status.failed')
+            : d.status;
+    return (
+      <Pressable onLongPress={() => props.onLongPress(msg)} style={styles.messageRow}>
+        <View
+          style={{
+            borderRadius: 14,
+            borderWidth: StyleSheet.hairlineWidth,
+            borderColor: theme.colors.border,
+            backgroundColor: theme.colors.quiet,
+            paddingHorizontal: 14,
+            paddingVertical: 10,
+            gap: 6,
+          }}
+        >
+          <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flex: 1 }}>
+              <Reicon name="bots" color={theme.colors.muted} size={14} boxSize={16} />
+              <Text style={{ color: theme.colors.text, fontSize: 13, fontWeight: '600' }} numberOfLines={1}>
+                {d.targetBotName}
+              </Text>
+              <Text
+                style={{
+                  color: isErr ? theme.colors.dangerFg : theme.colors.muted,
+                  fontSize: 11.5,
+                  fontWeight: '500',
+                }}
+              >
+                · {statusText}
+                {durLabel ? ` · ${durLabel}` : ''}
+              </Text>
+            </View>
+          </View>
+          {summaryText ? (
+            <Text
+              style={{
+                color: isErr ? theme.colors.dangerFg : theme.colors.textSecondary,
+                fontSize: 13,
+                lineHeight: 19,
+              }}
+              numberOfLines={6}
+            >
+              {summaryText}
+            </Text>
+          ) : null}
+        </View>
+      </Pressable>
+    );
+  }
+
+  if (msg.role === 'system') {
+    return (
+      <View style={[styles.messageRow, { alignItems: 'center' }]}>
+        <View
+          style={{
+            paddingHorizontal: 12,
+            paddingVertical: 4,
+            borderRadius: 999,
+            borderWidth: StyleSheet.hairlineWidth,
+            borderColor: theme.colors.border,
+            backgroundColor: theme.colors.surface,
+          }}
+        >
+          <Text style={{ color: theme.colors.muted, fontSize: 12 }} numberOfLines={1}>
+            {msg.kind === 'compaction' ? tMobile(language, 'mobile.bots.contextCompacted') : msg.text}
+          </Text>
+        </View>
+      </View>
+    );
+  }
 
   if (msg.role === 'user') {
     return (
@@ -250,15 +339,13 @@ const BotLiveStreamFooter = React.memo(function BotLiveStreamFooter(props: {
                       if (!nextText || !props.sessionId) return;
                       void props
                         .onUpdateQueuedMessage(props.sessionId, q.runId, nextText)
-                        .then(() =>
-                          props.onNotice(props.language === 'zh-CN' ? '已更新排队消息' : 'Queued message updated'),
-                        )
+                        .then(() => props.onNotice(tMobile(props.language, 'mobile.bots.queuedMessageUpdated')))
                         .catch((err) => props.onNotice(formatRemoteErrorMessage(err, props.language)));
                     }}
                     hitSlop={6}
                   >
                     <Text style={{ color: theme.colors.accent, fontSize: 12, fontWeight: '600' }}>
-                      {props.language === 'zh-CN' ? '保存' : 'Save'}
+                      {tMobile(props.language, 'common.action.save')}
                     </Text>
                   </Pressable>
                   <Pressable onPress={() => setEditingQueuedRunId(null)} hitSlop={6}>
@@ -279,7 +366,7 @@ const BotLiveStreamFooter = React.memo(function BotLiveStreamFooter(props: {
                       hitSlop={6}
                     >
                       <Text style={{ color: theme.colors.textSecondary, fontSize: 11.5, fontWeight: '600' }}>
-                        {props.language === 'zh-CN' ? '编辑' : 'Edit'}
+                        {tMobile(props.language, 'common.action.edit')}
                       </Text>
                     </Pressable>
                   ) : null}
@@ -294,7 +381,7 @@ const BotLiveStreamFooter = React.memo(function BotLiveStreamFooter(props: {
                       hitSlop={6}
                     >
                       <Text style={{ color: theme.colors.accent, fontSize: 11.5, fontWeight: '600' }}>
-                        {props.language === 'zh-CN' ? '插话' : 'Steer'}
+                        {tMobile(props.language, 'mobile.bots.steer')}
                       </Text>
                     </Pressable>
                   ) : null}

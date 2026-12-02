@@ -5,6 +5,8 @@
  * can verify catalog parity directly.
  */
 
+import type { SharedStaticKey } from '@tidehand/i18n/shared';
+
 export const MOBILE_APP_ICON_IDS = [
   'default',
   'porcelain',
@@ -19,21 +21,20 @@ export type MobileAppIconId = (typeof MOBILE_APP_ICON_IDS)[number];
 
 export interface MobileAppIconDescriptor {
   id: MobileAppIconId;
-  labelEn: string;
-  labelZh: string;
+  labelKey: SharedStaticKey;
   iosAlternateName: string | null;
 }
 
 const IOS_ALTERNATE_PREFIX = 'AppIcon-';
 
 export const MOBILE_APP_ICON_CATALOG: readonly MobileAppIconDescriptor[] = [
-  { id: 'default', labelEn: 'Classic', labelZh: '经典暖炭', iosAlternateName: null },
-  { id: 'porcelain', labelEn: 'Porcelain', labelZh: '瓷白暖石', iosAlternateName: `${IOS_ALTERNATE_PREFIX}porcelain` },
-  { id: 'abyssal', labelEn: 'Abyssal', labelZh: '深海潮蓝', iosAlternateName: `${IOS_ALTERNATE_PREFIX}abyssal` },
-  { id: 'coral', labelEn: 'Coral', labelZh: '珊瑚赤潮', iosAlternateName: `${IOS_ALTERNATE_PREFIX}coral` },
-  { id: 'copper', labelEn: 'Copper', labelZh: '暖铜金属', iosAlternateName: `${IOS_ALTERNATE_PREFIX}copper` },
-  { id: 'glass', labelEn: 'Glass', labelZh: '凝霜玻璃', iosAlternateName: `${IOS_ALTERNATE_PREFIX}glass` },
-  { id: 'blueprint', labelEn: 'Line', labelZh: '极简线条', iosAlternateName: `${IOS_ALTERNATE_PREFIX}blueprint` },
+  { id: 'default', labelKey: 'presets.appIcon.default', iosAlternateName: null },
+  { id: 'porcelain', labelKey: 'presets.appIcon.porcelain', iosAlternateName: `${IOS_ALTERNATE_PREFIX}porcelain` },
+  { id: 'abyssal', labelKey: 'presets.appIcon.abyssal', iosAlternateName: `${IOS_ALTERNATE_PREFIX}abyssal` },
+  { id: 'coral', labelKey: 'presets.appIcon.coral', iosAlternateName: `${IOS_ALTERNATE_PREFIX}coral` },
+  { id: 'copper', labelKey: 'presets.appIcon.copper', iosAlternateName: `${IOS_ALTERNATE_PREFIX}copper` },
+  { id: 'glass', labelKey: 'presets.appIcon.glass', iosAlternateName: `${IOS_ALTERNATE_PREFIX}glass` },
+  { id: 'blueprint', labelKey: 'presets.appIcon.blueprint', iosAlternateName: `${IOS_ALTERNATE_PREFIX}blueprint` },
 ] as const;
 
 export function isMobileAppIconId(value: unknown): value is MobileAppIconId {

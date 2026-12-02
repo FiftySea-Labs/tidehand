@@ -30,6 +30,7 @@ export type ScheduleRuleRecord = Item &
   Timing & {
     version: number;
     owner: ObjectRef;
+    createdBy?: ObjectRef;
     name: string;
     mode: 'bot' | 'flow';
     targetId: string;
@@ -365,7 +366,11 @@ export function scheduleSpecsForRun(run: Run, principalPolicy?: PrincipalAclPoli
 
 function ownsSchedule(run: Run, rule: ScheduleRuleRecord): boolean {
   const { kind, id } = run.request.executor;
-  return (rule.owner.kind === kind && rule.owner.id === id) || (rule.mode === kind && rule.targetId === id);
+  return (
+    (rule.owner.kind === kind && rule.owner.id === id) ||
+    (rule.mode === kind && rule.targetId === id) ||
+    (rule.createdBy?.kind === kind && rule.createdBy?.id === id)
+  );
 }
 
 function getActiveRule(store: Store, scheduleId: string): ScheduleRuleRecord {
@@ -680,10 +685,13 @@ export async function executeScheduleTool(
     }
 
     intent();
+    const canonicalOwner: ObjectRef = { kind: mode, id: targetId };
+    const createdByCaller = canonicalOwner.kind !== 'bot' || canonicalOwner.id !== botId;
     const rule: ScheduleRuleRecord = {
       id: randomUUID(),
       version: 1,
-      owner: { kind: 'bot', id: botId },
+      owner: canonicalOwner,
+      ...(createdByCaller ? { createdBy: { kind: 'bot', id: botId } } : {}),
       name: input.name,
       mode,
       targetId,

@@ -8,16 +8,16 @@ export function BotForm(props: { bot?: ExampleBot }) {
   const { t } = usePreferences();
   return (
     <PreviewForm>
-      <Field label={t('name')} value={props.bot && t(props.bot.name)} />
-      <Field label={t('role')} value={props.bot && t(props.bot.role)} multiline />
+      <Field label={t('desktop.base.name')} value={props.bot && t(props.bot.name)} />
+      <Field label={t('desktop.base.role')} value={props.bot && t(props.bot.role)} multiline />
       <label class="field">
-        <span>{t('model')}</span>
+        <span>{t('desktop.base.model')}</span>
         <select>
-          <option>{t('inheritDefault')}</option>
+          <option>{t('desktop.base.inheritDefault')}</option>
         </select>
       </label>
       <a class="text-link" href={href('settings/models')}>
-        {t('models')}
+        {t('desktop.base.models')}
         <Icon name="next" />
       </a>
     </PreviewForm>

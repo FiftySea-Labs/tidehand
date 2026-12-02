@@ -34,7 +34,7 @@ export function SideQuestionView(props: {
   onQuoteToMain: (answerText: string) => void;
   onBackToInspector: () => void;
 }) {
-  const { tr } = usePreferences();
+  const { t } = usePreferences();
   const [draft, setDraft] = createSignal('');
   const [asking, setAsking] = createSignal(false);
   const [error, setError] = createSignal<unknown>();
@@ -114,12 +114,12 @@ export function SideQuestionView(props: {
   }
 
   return (
-    <div class="side-q-root" aria-label={tr('Side question', '无状态侧问')}>
+    <div class="side-q-root" aria-label={t('desktop.bots.sideQuestion')}>
       <div class="side-q-head">
         <div class="side-q-title">
           <Icon name="help" />
-          <strong>{tr('Side question', '无状态侧问')}</strong>
-          <span class="side-q-pill">{tr('Ephemeral · No tools', '不污染主对话 · 无工具')}</span>
+          <strong>{t('desktop.bots.sideQuestion')}</strong>
+          <span class="side-q-pill">{t('desktop.bots.ephemeralNoTools')}</span>
         </div>
         <div class="side-q-head-actions">
           <Show when={props.entries.length > 0}>
@@ -131,7 +131,7 @@ export function SideQuestionView(props: {
                 setError(undefined);
               }}
             >
-              {tr('Clear', '清空')}
+              {t('common.action.clear')}
             </button>
           </Show>
         </div>
@@ -142,12 +142,7 @@ export function SideQuestionView(props: {
           when={props.entries.length > 0 || asking()}
           fallback={
             <div class="side-q-empty">
-              <p class="muted">
-                {tr(
-                  'Ask quick questions about this conversation without adding to main context or invoking tools.',
-                  '针对当前对话随时旁问，不写入主历史、不消耗主上下文、不调用工具；关闭即清空。',
-                )}
-              </p>
+              <p class="muted">{t('desktop.bots.askQuickQuestionsAboutThis')}</p>
             </div>
           }
         >
@@ -165,11 +160,11 @@ export function SideQuestionView(props: {
                   <div class="side-q-answer-actions">
                     <button type="button" class="side-q-action-btn" onClick={() => void copyAnswer(entry)}>
                       <Icon name={copiedId() === entry.id ? 'check' : 'copy'} />
-                      <span>{copiedId() === entry.id ? tr('Copied', '已复制') : tr('Copy', '复制')}</span>
+                      <span>{copiedId() === entry.id ? t('common.action.copied') : t('common.action.copy')}</span>
                     </button>
                     <button type="button" class="side-q-action-btn" onClick={() => props.onQuoteToMain(entry.answer)}>
                       <Icon name="chat" />
-                      <span>{tr('Quote to main chat', '引用到主对话')}</span>
+                      <span>{t('desktop.bots.quoteToMainChat')}</span>
                     </button>
                   </div>
                 </div>
@@ -178,7 +173,7 @@ export function SideQuestionView(props: {
           </For>
           <Show when={asking()}>
             <div class="side-q-loading muted">
-              <StreamingIndicator label={tr('Thinking privately…', '临时旁问思考中…')} />
+              <StreamingIndicator label={t('desktop.bots.thinkingPrivately')} />
             </div>
           </Show>
         </Show>
@@ -190,7 +185,7 @@ export function SideQuestionView(props: {
         {(q) => (
           <div class="side-q-staged-quote">
             <span class="side-q-staged-quote-text">{q().slice(0, 140)}</span>
-            <IconButton icon="close" label={tr('Remove quote', '移除引文')} onClick={props.onClearQuote} />
+            <IconButton icon="close" label={t('desktop.bots.removeQuote')} onClick={props.onClearQuote} />
           </div>
         )}
       </Show>
@@ -206,7 +201,7 @@ export function SideQuestionView(props: {
           ref={inputRef}
           rows={2}
           disabled={asking() || props.bot.archived}
-          placeholder={tr('Ask a side question…', '输入临时侧问…')}
+          placeholder={t('desktop.bots.askASideQuestion')}
           value={draft()}
           onInput={(e) => setDraft(e.currentTarget.value)}
           onKeyDown={(e) => {
@@ -219,7 +214,7 @@ export function SideQuestionView(props: {
         <button
           type="submit"
           class="icon-button send-button side-q-send"
-          aria-label={tr('Ask side question', '发送侧问')}
+          aria-label={t('desktop.bots.askSideQuestion')}
           disabled={!draft().trim() || asking() || props.bot.archived}
         >
           <Icon name="send" />

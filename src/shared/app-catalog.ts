@@ -1,3 +1,5 @@
+import type { SharedStaticKey } from '@tidehand/i18n/shared';
+
 export type AppCatalogCategory = 'productivity' | 'development' | 'macos' | 'knowledge';
 export type McpTransportKind = 'stdio' | 'http';
 export type McpAuthKind = 'none' | 'headers' | 'oauth';
@@ -5,8 +7,7 @@ export type McpAuthKind = 'none' | 'headers' | 'oauth';
 export interface AppCatalogCredentialField {
   kind: 'header' | 'env';
   key: string;
-  label: string;
-  labelZh: string;
+  labelKey: SharedStaticKey;
   prefix?: string;
   placeholder?: string;
 }
@@ -14,9 +15,8 @@ export interface AppCatalogCredentialField {
 export interface AppCatalogEntry {
   id: string;
   name: string;
-  nameZh?: string;
-  tagline: string;
-  taglineZh: string;
+  nameKey: SharedStaticKey;
+  taglineKey: SharedStaticKey;
   category: AppCatalogCategory;
   transport: McpTransportKind;
   authKind: McpAuthKind;
@@ -37,8 +37,8 @@ export const APP_CATALOG: readonly AppCatalogEntry[] = [
   {
     id: 'notion',
     name: 'Notion',
-    tagline: 'Pages, databases, and workspace search',
-    taglineZh: '文档页面、数据库与工作区检索',
+    nameKey: 'presets.appCatalog.notion.name',
+    taglineKey: 'presets.appCatalog.notion.tagline',
     category: 'productivity',
     transport: 'http',
     authKind: 'oauth',
@@ -49,8 +49,8 @@ export const APP_CATALOG: readonly AppCatalogEntry[] = [
   {
     id: 'linear',
     name: 'Linear',
-    tagline: 'Issues, cycles, triage, and project updates',
-    taglineZh: '任务议题、迭代周期与项目进度',
+    nameKey: 'presets.appCatalog.linear.name',
+    taglineKey: 'presets.appCatalog.linear.tagline',
     category: 'development',
     transport: 'http',
     authKind: 'oauth',
@@ -61,9 +61,8 @@ export const APP_CATALOG: readonly AppCatalogEntry[] = [
   {
     id: 'feishu-docs',
     name: 'Feishu',
-    nameZh: '飞书云文档',
-    tagline: 'Cloud documents, messages, and groups',
-    taglineZh: '飞书云文档读写与消息群组检索',
+    nameKey: 'presets.appCatalog.feishuDocs.name',
+    taglineKey: 'presets.appCatalog.feishuDocs.tagline',
     category: 'productivity',
     transport: 'http',
     authKind: 'oauth',
@@ -74,8 +73,8 @@ export const APP_CATALOG: readonly AppCatalogEntry[] = [
   {
     id: 'figma',
     name: 'Figma',
-    tagline: 'Design files, frames, and component specs',
-    taglineZh: '设计稿、画板与组件规范读取',
+    nameKey: 'presets.appCatalog.figma.name',
+    taglineKey: 'presets.appCatalog.figma.tagline',
     category: 'productivity',
     transport: 'http',
     authKind: 'oauth',
@@ -86,8 +85,8 @@ export const APP_CATALOG: readonly AppCatalogEntry[] = [
   {
     id: 'github',
     name: 'GitHub',
-    tagline: 'Repositories, pull requests, issues, and code',
-    taglineZh: '代码仓库、PR、议题与代码检索',
+    nameKey: 'presets.appCatalog.github.name',
+    taglineKey: 'presets.appCatalog.github.tagline',
     category: 'development',
     transport: 'http',
     authKind: 'headers',
@@ -96,8 +95,7 @@ export const APP_CATALOG: readonly AppCatalogEntry[] = [
       kind: 'header',
       key: 'Authorization',
       prefix: 'Bearer ',
-      label: 'Personal Access Token',
-      labelZh: 'GitHub 访问令牌（PAT）',
+      labelKey: 'presets.appCatalog.github.patLabel',
       placeholder: 'ghp_... or github_pat_...',
     },
     docsUrl: 'https://github.com/github/github-mcp-server',
@@ -105,8 +103,8 @@ export const APP_CATALOG: readonly AppCatalogEntry[] = [
   {
     id: 'atlassian',
     name: 'Atlassian',
-    tagline: 'Jira issues and Confluence knowledge base',
-    taglineZh: 'Jira 议题与 Confluence 知识库',
+    nameKey: 'presets.appCatalog.atlassian.name',
+    taglineKey: 'presets.appCatalog.atlassian.tagline',
     category: 'productivity',
     transport: 'http',
     authKind: 'oauth',
@@ -117,9 +115,8 @@ export const APP_CATALOG: readonly AppCatalogEntry[] = [
   {
     id: 'apple-apps',
     name: 'Apple Apps',
-    nameZh: 'Apple 原生应用',
-    tagline: 'Mail, Calendar, Notes, Reminders, Contacts on this Mac',
-    taglineZh: '本机邮件、日历、备忘录、提醒事项与通讯录',
+    nameKey: 'presets.appCatalog.appleApps.name',
+    taglineKey: 'presets.appCatalog.appleApps.tagline',
     category: 'macos',
     transport: 'stdio',
     authKind: 'none',
@@ -131,8 +128,8 @@ export const APP_CATALOG: readonly AppCatalogEntry[] = [
   {
     id: 'vercel',
     name: 'Vercel',
-    tagline: 'Deployments, projects, and runtime logs',
-    taglineZh: '项目部署、域名与运行日志',
+    nameKey: 'presets.appCatalog.vercel.name',
+    taglineKey: 'presets.appCatalog.vercel.tagline',
     category: 'development',
     transport: 'http',
     authKind: 'oauth',
@@ -143,8 +140,8 @@ export const APP_CATALOG: readonly AppCatalogEntry[] = [
   {
     id: 'supabase',
     name: 'Supabase',
-    tagline: 'Databases, migrations, and project config',
-    taglineZh: '数据库查询、迁移与项目配置',
+    nameKey: 'presets.appCatalog.supabase.name',
+    taglineKey: 'presets.appCatalog.supabase.tagline',
     category: 'development',
     transport: 'http',
     authKind: 'oauth',
@@ -155,8 +152,8 @@ export const APP_CATALOG: readonly AppCatalogEntry[] = [
   {
     id: 'sentry',
     name: 'Sentry',
-    tagline: 'Error tracking, stack traces, and releases',
-    taglineZh: '线上报错追踪、堆栈分析与发布版本',
+    nameKey: 'presets.appCatalog.sentry.name',
+    taglineKey: 'presets.appCatalog.sentry.tagline',
     category: 'development',
     transport: 'http',
     authKind: 'oauth',
@@ -167,8 +164,8 @@ export const APP_CATALOG: readonly AppCatalogEntry[] = [
   {
     id: 'cloudflare-docs',
     name: 'Cloudflare Docs',
-    tagline: 'Official Workers, Pages, and platform docs',
-    taglineZh: 'Cloudflare 官方文档检索（免登录）',
+    nameKey: 'presets.appCatalog.cloudflareDocs.name',
+    taglineKey: 'presets.appCatalog.cloudflareDocs.tagline',
     category: 'knowledge',
     transport: 'http',
     authKind: 'none',
@@ -178,8 +175,8 @@ export const APP_CATALOG: readonly AppCatalogEntry[] = [
   {
     id: 'context7',
     name: 'Context7',
-    tagline: 'Up-to-date library and framework documentation',
-    taglineZh: '实时开发库与框架官方文档查询',
+    nameKey: 'presets.appCatalog.context7.name',
+    taglineKey: 'presets.appCatalog.context7.tagline',
     category: 'knowledge',
     transport: 'http',
     authKind: 'none',

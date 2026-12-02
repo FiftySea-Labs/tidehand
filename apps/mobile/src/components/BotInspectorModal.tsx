@@ -29,7 +29,7 @@ import {
 import type { MobileScheduleSummary } from '../features/flows/flowStore';
 import { formatRemoteErrorMessage } from '../features/security/aclPermissions';
 import { formatRemoteScheduleHuman } from '@tidehand/remote-protocol';
-import type { MobileLanguage } from '../i18n';
+import { tMobile, type MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { ContextRing } from './ContextRing';
 import { KeyboardAwareBottomSheet } from './KeyboardAwareBottomSheet';
@@ -201,9 +201,9 @@ export function BotInspectorModal(props: {
   const modelMetaParts: string[] = [];
   if (props.resolvedModel?.providerName) modelMetaParts.push(props.resolvedModel.providerName);
   if (modelEffortLabel) modelMetaParts.push(modelEffortLabel);
-  if (props.resolvedModel?.fast) modelMetaParts.push(props.language === 'zh-CN' ? '极速' : 'Fast');
+  if (props.resolvedModel?.fast) modelMetaParts.push(tMobile(props.language, 'mobile.bots.fast'));
   if (props.resolvedModel?.source === 'workspace') {
-    modelMetaParts.push(props.language === 'zh-CN' ? '跟随默认' : 'Default');
+    modelMetaParts.push(tMobile(props.language, 'mobile.bots.default'));
   }
   const contextPercent = contextSnap ? Math.max(0, Math.min(100, Math.round(contextSnap.percent))) : 0;
   const contextBarColor =
@@ -219,7 +219,7 @@ export function BotInspectorModal(props: {
   if (bot?.hasWorkspace && props.canReadWorkspace) {
     actionRows.push({
       key: 'files',
-      label: props.language === 'zh-CN' ? '浏览工作区文件' : 'Browse workspace files',
+      label: tMobile(props.language, 'mobile.bots.browseWorkspaceFiles'),
       onPress: () => {
         props.onClose();
         props.onOpenWorkspaceFiles();
@@ -229,7 +229,7 @@ export function BotInspectorModal(props: {
   if (props.canEditBot && props.onEditBot) {
     actionRows.push({
       key: 'edit',
-      label: props.language === 'zh-CN' ? '编辑 BOT 资料与安全策略' : 'Edit BOT profile & safety',
+      label: tMobile(props.language, 'mobile.bots.editBotProfileSafety'),
       testID: 'botInspector.editBot',
       onPress: () => {
         props.onClose();
@@ -240,7 +240,7 @@ export function BotInspectorModal(props: {
   if (props.canInspectCapabilities && props.onOpenCapabilities) {
     actionRows.push({
       key: 'capabilities',
-      label: props.language === 'zh-CN' ? 'AI 能力与扩展 (MCP / 技能)' : 'AI Capabilities (MCP / Skills)',
+      label: tMobile(props.language, 'mobile.bots.aiCapabilitiesMcpSkills'),
       testID: 'botInspector.capabilities',
       onPress: () => {
         props.onClose();
@@ -251,7 +251,7 @@ export function BotInspectorModal(props: {
   if (props.canCreateSchedule && props.onCreateSchedule) {
     actionRows.push({
       key: 'schedule',
-      label: props.language === 'zh-CN' ? '为此 BOT 添加定时' : 'Add schedule for this BOT',
+      label: tMobile(props.language, 'mobile.bots.addScheduleForThisBot'),
       onPress: () => {
         props.onClose();
         props.onCreateSchedule?.();
@@ -261,7 +261,7 @@ export function BotInspectorModal(props: {
   if (props.canStartGroupChat) {
     actionRows.push({
       key: 'group',
-      label: props.language === 'zh-CN' ? '拉入其他 BOT 发起群聊…' : 'Start group chat with this BOT…',
+      label: tMobile(props.language, 'mobile.bots.startGroupChatWithThis'),
       accent: true,
       testID: 'botInspector.startGroupChat',
       onPress: () => {
@@ -312,17 +312,13 @@ export function BotInspectorModal(props: {
         <View style={[styles.segTrack, { backgroundColor: theme.colors.quiet }]}>
           {(
             [
-              ['overview', props.language === 'zh-CN' ? '概览' : 'Overview'],
-              ['memory', props.language === 'zh-CN' ? '记忆' : 'Memory'],
+              ['overview', tMobile(props.language, 'mobile.bots.overview')],
+              ['memory', tMobile(props.language, 'mobile.bots.memory')],
               [
                 'activity',
                 openFollowUps.length > 0
-                  ? props.language === 'zh-CN'
-                    ? `动态 (${openFollowUps.length})`
-                    : `Activity (${openFollowUps.length})`
-                  : props.language === 'zh-CN'
-                    ? '动态'
-                    : 'Activity',
+                  ? tMobile(props.language, 'mobile.bots.activity', { count: openFollowUps.length })
+                  : tMobile(props.language, 'mobile.bots.activity2'),
               ],
             ] as const
           ).map(([key, label]) => {
@@ -376,7 +372,7 @@ export function BotInspectorModal(props: {
             >
               <View style={{ flex: 1, gap: 2 }}>
                 <Text style={{ color: theme.colors.muted, fontSize: 11.5, fontWeight: '600' }}>
-                  {props.language === 'zh-CN' ? '当前模型' : 'Model'}
+                  {tMobile(props.language, 'mobile.bots.model')}
                 </Text>
                 <Text
                   style={{
@@ -386,11 +382,11 @@ export function BotInspectorModal(props: {
                   }}
                   numberOfLines={1}
                 >
-                  {props.resolvedModel?.label ?? (props.language === 'zh-CN' ? '加载中…' : 'Loading…')}
+                  {props.resolvedModel?.label ?? tMobile(props.language, 'mobile.bots.loading')}
                 </Text>
                 {props.resolvedModel?.unavailable ? (
                   <Text style={{ color: theme.colors.dangerFg, fontSize: 12 }} numberOfLines={1}>
-                    {props.language === 'zh-CN' ? '桌面端已移除，点此重新选择' : 'Removed on Mac — tap to change'}
+                    {tMobile(props.language, 'mobile.bots.removedOnMacTapTo')}
                   </Text>
                 ) : modelMetaParts.length > 0 ? (
                   <Text style={{ color: theme.colors.muted, fontSize: 12 }} numberOfLines={1}>
@@ -415,7 +411,7 @@ export function BotInspectorModal(props: {
                     <ContextRing percent={contextPercent} size={16} strokeWidth={2.1} />
                     <View style={{ flex: 1 }}>
                       <Text style={{ color: theme.colors.muted, fontSize: 11.5, fontWeight: '600' }}>
-                        {props.language === 'zh-CN' ? '当前会话上下文' : 'Session context'}
+                        {tMobile(props.language, 'mobile.bots.sessionContext')}
                       </Text>
                       <Text style={{ color: theme.colors.text, fontSize: 13, fontWeight: '600' }} numberOfLines={1}>
                         {formatCompactTokens(contextSnap.usedTokens)} / {formatCompactTokens(contextSnap.windowTokens)}{' '}
@@ -434,7 +430,7 @@ export function BotInspectorModal(props: {
                             setContextSnap(next);
                             props.onContextUpdated?.(next);
                           },
-                          props.language === 'zh-CN' ? '已完成上下文压缩' : 'Conversation compacted',
+                          tMobile(props.language, 'mobile.bots.conversationCompacted'),
                         )
                       }
                       style={[
@@ -443,7 +439,7 @@ export function BotInspectorModal(props: {
                       ]}
                     >
                       <Text style={{ color: theme.colors.text, fontSize: 12, fontWeight: '600' }}>
-                        {busy ? '…' : props.language === 'zh-CN' ? '压缩' : 'Compact'}
+                        {busy ? '…' : tMobile(props.language, 'mobile.bots.compact')}
                       </Text>
                     </Pressable>
                   ) : null}
@@ -505,7 +501,7 @@ export function BotInspectorModal(props: {
           {props.archivedConversations.length > 0 && props.canChat ? (
             <View style={{ gap: 8 }}>
               <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-                {props.language === 'zh-CN' ? '已归档会话' : 'Archived conversations'}
+                {tMobile(props.language, 'mobile.bots.archivedConversations')}
               </Text>
               <View
                 style={[styles.panel, { borderColor: theme.colors.border, backgroundColor: theme.colors.background }]}
@@ -529,13 +525,13 @@ export function BotInspectorModal(props: {
                       onPress={() =>
                         void run(
                           () => props.onRestoreConversation(bot.id, conv.id, conv.version),
-                          props.language === 'zh-CN' ? '已恢复会话' : 'Conversation restored',
+                          tMobile(props.language, 'mobile.bots.conversationRestored'),
                         )
                       }
                       hitSlop={6}
                     >
                       <Text style={{ color: theme.colors.accent, fontSize: 12.5, fontWeight: '600' }}>
-                        {props.language === 'zh-CN' ? '恢复' : 'Restore'}
+                        {tMobile(props.language, 'common.action.restore')}
                       </Text>
                     </Pressable>
                   </View>
@@ -567,11 +563,11 @@ export function BotInspectorModal(props: {
                 >
                   <View style={styles.rowBetween}>
                     <Text style={{ color: theme.colors.text, fontSize: 13, fontWeight: '600' }}>
-                      {props.language === 'zh-CN' ? '核心记忆预算' : 'Essential memory budget'}
+                      {tMobile(props.language, 'mobile.bots.essentialMemoryBudget')}
                     </Text>
                     <Text style={{ color: theme.colors.muted, fontSize: 12 }}>
-                      {memoryBudget.essentialCount} {props.language === 'zh-CN' ? '核心' : 'essential'} ·{' '}
-                      {memoryBudget.searchableCount} {props.language === 'zh-CN' ? '检索' : 'searchable'}
+                      {memoryBudget.essentialCount} {tMobile(props.language, 'mobile.bots.essential')} ·{' '}
+                      {memoryBudget.searchableCount} {tMobile(props.language, 'mobile.bots.searchable')}
                     </Text>
                   </View>
                   <View style={[styles.barTrack, { backgroundColor: theme.colors.quiet }]}>
@@ -594,7 +590,7 @@ export function BotInspectorModal(props: {
               <TextInput
                 value={memoryQuery}
                 onChangeText={handleMemoryQueryChange}
-                placeholder={props.language === 'zh-CN' ? '检索本 BOT 记忆…' : 'Search BOT memories…'}
+                placeholder={tMobile(props.language, 'mobile.bots.searchBotMemories')}
                 placeholderTextColor={theme.colors.muted}
                 style={[
                   styles.input,
@@ -611,7 +607,7 @@ export function BotInspectorModal(props: {
                   <TextInput
                     value={newMemoryDraft}
                     onChangeText={setNewMemoryDraft}
-                    placeholder={props.language === 'zh-CN' ? '新增一条长期记忆…' : 'Add a new memory…'}
+                    placeholder={tMobile(props.language, 'mobile.bots.addANewMemory')}
                     placeholderTextColor={theme.colors.muted}
                     style={[
                       styles.input,
@@ -634,7 +630,7 @@ export function BotInspectorModal(props: {
                           setMemoryItems(refreshed.items);
                           setMemoryBudget(refreshed.budget);
                         },
-                        props.language === 'zh-CN' ? '已保存记忆' : 'Memory saved',
+                        tMobile(props.language, 'mobile.bots.memorySaved'),
                       )
                     }
                     style={[
@@ -647,7 +643,7 @@ export function BotInspectorModal(props: {
                     ]}
                   >
                     <Text style={{ color: theme.colors.onAction, fontSize: 12.5, fontWeight: '600' }}>
-                      {props.language === 'zh-CN' ? '添加' : 'Add'}
+                      {tMobile(props.language, 'common.action.add')}
                     </Text>
                   </Pressable>
                 </View>
@@ -656,9 +652,7 @@ export function BotInspectorModal(props: {
               {memoryCandidates.length > 0 && props.canReviewMemoryCandidates ? (
                 <View style={{ gap: 8 }}>
                   <Text style={{ color: theme.colors.accent, fontSize: 12, fontWeight: '600' }}>
-                    {props.language === 'zh-CN'
-                      ? `待审核候选记忆（${memoryCandidates.length}）`
-                      : `Pending memory candidates (${memoryCandidates.length})`}
+                    {tMobile(props.language, 'mobile.bots.pendingMemoryCandidates', { count: memoryCandidates.length })}
                   </Text>
                   {memoryCandidates.map((cand) => (
                     <View
@@ -685,7 +679,7 @@ export function BotInspectorModal(props: {
                                   setMemoryBudget(refreshed.budget);
                                   setMemoryCandidates(cands);
                                 },
-                                props.language === 'zh-CN' ? '已采纳记忆' : 'Candidate approved',
+                                tMobile(props.language, 'mobile.bots.candidateApproved'),
                               )
                             }
                             style={[
@@ -694,7 +688,7 @@ export function BotInspectorModal(props: {
                             ]}
                           >
                             <Text style={{ color: theme.colors.accent, fontSize: 12, fontWeight: '600' }}>
-                              {props.language === 'zh-CN' ? '采纳' : 'Approve'}
+                              {tMobile(props.language, 'mobile.bots.approve')}
                             </Text>
                           </Pressable>
                         ) : null}
@@ -707,7 +701,7 @@ export function BotInspectorModal(props: {
                                   await props.onRejectCandidate!(bot.id, cand.id, cand.version);
                                   setMemoryCandidates((prev) => prev.filter((x) => x.id !== cand.id));
                                 },
-                                props.language === 'zh-CN' ? '已忽略候选' : 'Candidate rejected',
+                                tMobile(props.language, 'mobile.bots.candidateRejected'),
                               )
                             }
                             style={[
@@ -716,7 +710,7 @@ export function BotInspectorModal(props: {
                             ]}
                           >
                             <Text style={{ color: theme.colors.textSecondary, fontSize: 12 }}>
-                              {props.language === 'zh-CN' ? '拒绝' : 'Reject'}
+                              {tMobile(props.language, 'mobile.bots.reject')}
                             </Text>
                           </Pressable>
                         ) : null}
@@ -729,7 +723,7 @@ export function BotInspectorModal(props: {
           }
           ListEmptyComponent={
             <Text style={{ color: theme.colors.muted, fontSize: 13 }}>
-              {memoryError ?? (props.language === 'zh-CN' ? '暂无匹配记忆' : 'No memories found')}
+              {memoryError ?? tMobile(props.language, 'mobile.bots.noMemoriesFound')}
             </Text>
           }
           renderItem={({ item }: ListRenderItemInfo<MobileMemoryItem>) => (
@@ -740,12 +734,8 @@ export function BotInspectorModal(props: {
               <View style={styles.rowBetween}>
                 <Text style={{ color: theme.colors.muted, fontSize: 11.5 }}>
                   {item.tier === 'essential'
-                    ? props.language === 'zh-CN'
-                      ? '核心常驻'
-                      : 'Essential'
-                    : props.language === 'zh-CN'
-                      ? '按需检索'
-                      : 'Searchable'}
+                    ? tMobile(props.language, 'mobile.bots.essential2')
+                    : tMobile(props.language, 'mobile.bots.searchable2')}
                 </Text>
                 {props.canWriteMemory && props.onDeleteMemory ? (
                   <Pressable
@@ -758,13 +748,13 @@ export function BotInspectorModal(props: {
                           setMemoryItems(refreshed.items);
                           setMemoryBudget(refreshed.budget);
                         },
-                        props.language === 'zh-CN' ? '已删除记忆' : 'Memory deleted',
+                        tMobile(props.language, 'mobile.bots.memoryDeleted'),
                       )
                     }
                     hitSlop={6}
                   >
                     <Text style={{ color: theme.colors.dangerFg, fontSize: 11.5, fontWeight: '600' }}>
-                      {props.language === 'zh-CN' ? '删除' : 'Delete'}
+                      {tMobile(props.language, 'common.action.delete')}
                     </Text>
                   </Pressable>
                 ) : null}
@@ -789,20 +779,30 @@ export function BotInspectorModal(props: {
           maxToRenderPerBatch={12}
           windowSize={7}
           sections={[
-            {
-              key: 'followups',
-              title: props.language === 'zh-CN' ? '待跟进事项 (Follow-Ups)' : 'Follow-Ups',
-              data:
-                openFollowUps.length > 0
-                  ? openFollowUps.map((item) => ({ kind: 'followup' as const, item }))
-                  : [{ kind: 'empty_followups' as const }],
-            },
+            ...(openFollowUps.length > 0
+              ? [
+                  {
+                    key: 'followups',
+                    title: tMobile(props.language, 'mobile.bots.legacyFollowUps'),
+                    data: openFollowUps.map((item) => ({ kind: 'followup' as const, item })),
+                  },
+                ]
+              : []),
             ...(botSchedules.length > 0
               ? [
                   {
                     key: 'schedules',
-                    title: props.language === 'zh-CN' ? '关联定时' : 'Linked schedules',
+                    title: tMobile(props.language, 'mobile.bots.linkedSchedules'),
                     data: botSchedules.map((item) => ({ kind: 'schedule' as const, item })),
+                  },
+                ]
+              : []),
+            ...(openFollowUps.length === 0 && botSchedules.length === 0
+              ? [
+                  {
+                    key: 'empty',
+                    title: tMobile(props.language, 'mobile.bots.activity2'),
+                    data: [{ kind: 'empty_followups' as const }],
                   },
                 ]
               : []),
@@ -826,7 +826,7 @@ export function BotInspectorModal(props: {
             if (entry.kind === 'empty_followups') {
               return (
                 <Text style={{ color: theme.colors.muted, fontSize: 13 }}>
-                  {props.language === 'zh-CN' ? '当前没有待处理的跟进提醒' : 'No open follow-ups'}
+                  {tMobile(props.language, 'mobile.bots.noOpenFollowUps')}
                 </Text>
               );
             }
@@ -843,12 +843,8 @@ export function BotInspectorModal(props: {
                   <Text style={{ color: theme.colors.muted, fontSize: 12 }}>
                     {formatRemoteScheduleHuman(rule, props.language)} ·{' '}
                     {rule.enabled
-                      ? props.language === 'zh-CN'
-                        ? '已开启'
-                        : 'Enabled'
-                      : props.language === 'zh-CN'
-                        ? '已暂停'
-                        : 'Paused'}
+                      ? tMobile(props.language, 'mobile.bots.enabled')
+                      : tMobile(props.language, 'common.state.paused')}
                   </Text>
                 </View>
               );
@@ -875,7 +871,7 @@ export function BotInspectorModal(props: {
                       autoFocus
                       value={replyDraft}
                       onChangeText={setReplyDraft}
-                      placeholder={props.language === 'zh-CN' ? '输入回复内容…' : 'Type reply…'}
+                      placeholder={tMobile(props.language, 'mobile.bots.typeReply')}
                       placeholderTextColor={theme.colors.muted}
                       style={[
                         styles.input,
@@ -903,7 +899,7 @@ export function BotInspectorModal(props: {
                         ]}
                       >
                         <Text style={{ color: theme.colors.onAction, fontSize: 12.5, fontWeight: '600' }}>
-                          {props.language === 'zh-CN' ? '发送回复' : 'Send reply'}
+                          {tMobile(props.language, 'mobile.bots.sendReply')}
                         </Text>
                       </Pressable>
                       <Pressable
@@ -917,7 +913,7 @@ export function BotInspectorModal(props: {
                         ]}
                       >
                         <Text style={{ color: theme.colors.textSecondary, fontSize: 12.5 }}>
-                          {props.language === 'zh-CN' ? '取消' : 'Cancel'}
+                          {tMobile(props.language, 'common.action.cancel')}
                         </Text>
                       </Pressable>
                     </View>
@@ -936,7 +932,7 @@ export function BotInspectorModal(props: {
                         ]}
                       >
                         <Text style={{ color: theme.colors.onAction, fontSize: 12, fontWeight: '600' }}>
-                          {props.language === 'zh-CN' ? '回复' : 'Respond'}
+                          {tMobile(props.language, 'mobile.inbox.respond')}
                         </Text>
                       </Pressable>
                     ) : null}
@@ -954,7 +950,7 @@ export function BotInspectorModal(props: {
                       ]}
                     >
                       <Text style={{ color: theme.colors.textSecondary, fontSize: 12 }}>
-                        {props.language === 'zh-CN' ? '忽略' : 'Ignore'}
+                        {tMobile(props.language, 'mobile.inbox.ignore')}
                       </Text>
                     </Pressable>
                     <Pressable
@@ -971,7 +967,7 @@ export function BotInspectorModal(props: {
                       ]}
                     >
                       <Text style={{ color: theme.colors.textSecondary, fontSize: 12 }}>
-                        {props.language === 'zh-CN' ? '关闭' : 'Close'}
+                        {tMobile(props.language, 'common.action.close')}
                       </Text>
                     </Pressable>
                   </View>
@@ -1007,7 +1003,7 @@ export function RewindPreviewModal(props: {
         >
           <View style={[styles.sheetHead, { borderBottomColor: theme.colors.border }]}>
             <Text style={{ color: theme.colors.text, fontSize: 16, fontWeight: '700', flex: 1 }}>
-              {props.language === 'zh-CN' ? '时光回溯确认' : 'Confirm conversation rewind'}
+              {tMobile(props.language, 'mobile.bots.confirmConversationRewind')}
             </Text>
             <Pressable onPress={props.onClose} hitSlop={8}>
               <Reicon name="x" color={theme.colors.muted} size={17} />
@@ -1017,17 +1013,16 @@ export function RewindPreviewModal(props: {
           {preview ? (
             <ScrollView contentContainerStyle={{ padding: 18, gap: 14 }} style={{ maxHeight: 440 }}>
               <Text style={{ color: theme.colors.text, fontSize: 14, lineHeight: 20 }}>
-                {props.language === 'zh-CN'
-                  ? `将移除此消息之后的 ${preview.removedMessageCount} 条记录（${preview.removedUserTurns} 轮对话），并回滚相关工作区文件变更。`
-                  : `This will remove ${preview.removedMessageCount} later messages (${preview.removedUserTurns} turns) and revert associated workspace changes.`}
+                {tMobile(props.language, 'mobile.bots.thisWillRemoveLaterMessages', {
+                  removedMessageCount: preview.removedMessageCount,
+                  removedUserTurns: preview.removedUserTurns,
+                })}
               </Text>
 
               {preview.filesToRevert.length > 0 ? (
                 <View style={{ gap: 6 }}>
                   <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-                    {props.language === 'zh-CN'
-                      ? `受影响文件（${preview.filesToRevert.length}）`
-                      : `Files to revert (${preview.filesToRevert.length})`}
+                    {tMobile(props.language, 'mobile.bots.filesToRevert', { count: preview.filesToRevert.length })}
                   </Text>
                   {preview.filesToRevert.slice(0, 12).map((f) => (
                     <Text
@@ -1048,9 +1043,7 @@ export function RewindPreviewModal(props: {
               {preview.hasConflicts ? (
                 <View style={[styles.noticeBar, { backgroundColor: theme.colors.dangerBg, borderRadius: 12 }]}>
                   <Text style={{ color: theme.colors.dangerFg, fontSize: 12.5, lineHeight: 18 }}>
-                    {props.language === 'zh-CN'
-                      ? '检测到工作区文件后续被手动修改，确认回溯将覆盖当前工作区变更（宿主会自动保留回滚前快照）。'
-                      : 'Some workspace files were modified afterward. Confirming will overwrite them (host keeps a pre-rollback snapshot).'}
+                    {tMobile(props.language, 'mobile.bots.someWorkspaceFilesWereModified')}
                   </Text>
                 </View>
               ) : null}
@@ -1064,7 +1057,7 @@ export function RewindPreviewModal(props: {
                   ]}
                 >
                   <Text style={{ color: theme.colors.text, fontSize: 14, fontWeight: '600' }}>
-                    {props.language === 'zh-CN' ? '取消' : 'Cancel'}
+                    {tMobile(props.language, 'common.action.cancel')}
                   </Text>
                 </Pressable>
                 <Pressable
@@ -1076,7 +1069,7 @@ export function RewindPreviewModal(props: {
                   ]}
                 >
                   <Text style={{ color: theme.colors.onAction, fontSize: 14, fontWeight: '600' }}>
-                    {props.committing ? '…' : props.language === 'zh-CN' ? '确认回溯' : 'Confirm rewind'}
+                    {props.committing ? '…' : tMobile(props.language, 'mobile.bots.confirmRewind')}
                   </Text>
                 </Pressable>
               </View>
@@ -1110,7 +1103,7 @@ export function RunDetailInspectModal(props: {
     <KeyboardAwareBottomSheet visible={props.visible} onClose={props.onClose}>
       <View style={[styles.sheetHead, { borderBottomColor: theme.colors.border }]}>
         <Text style={{ color: theme.colors.text, fontSize: 16, fontWeight: '700', flex: 1 }}>
-          {props.language === 'zh-CN' ? '推理与工具执行明细' : 'Reasoning & tool steps'}
+          {tMobile(props.language, 'mobile.bots.reasoningToolSteps')}
         </Text>
         <Pressable onPress={props.onClose} hitSlop={8}>
           <Reicon name="x" color={theme.colors.muted} size={17} />
@@ -1120,11 +1113,11 @@ export function RunDetailInspectModal(props: {
       <ScrollView contentContainerStyle={{ padding: 16, gap: 12 }} style={{ maxHeight: 460 }}>
         {props.loading ? (
           <Text style={{ color: theme.colors.muted, fontSize: 13.5 }}>
-            {props.language === 'zh-CN' ? '正在加载执行记录…' : 'Loading run details…'}
+            {tMobile(props.language, 'mobile.bots.loadingRunDetails')}
           </Text>
         ) : !props.detail ? (
           <Text style={{ color: theme.colors.muted, fontSize: 13.5 }}>
-            {props.language === 'zh-CN' ? '暂无执行明细' : 'No execution details available'}
+            {tMobile(props.language, 'mobile.bots.noExecutionDetailsAvailable')}
           </Text>
         ) : (
           <>
@@ -1146,9 +1139,7 @@ export function RunDetailInspectModal(props: {
               <RunActivityPanel language={props.language} reasoningText={props.detail.reasoning ?? ''} steps={steps} />
             ) : (
               <Text style={{ color: theme.colors.muted, fontSize: 13.5 }}>
-                {props.language === 'zh-CN'
-                  ? '本次回复未调用工具或输出思考过程'
-                  : 'No tool calls or reasoning trace recorded'}
+                {tMobile(props.language, 'mobile.bots.noToolCallsOrReasoning')}
               </Text>
             )}
           </>

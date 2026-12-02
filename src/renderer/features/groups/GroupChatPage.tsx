@@ -1,3 +1,4 @@
+import type { DesktopTranslate } from '@tidehand/i18n/desktop';
 import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
 import type { Run } from '../../../shared/host';
 import {
@@ -38,21 +39,18 @@ import '../../shared/execution/execution.css';
 import '../bots/bots.css';
 import './groups.css';
 
-function routingReasonLabel(
-  reason: GroupRoutingReason | undefined,
-  tr: (en: string, zh: string) => string,
-): string | undefined {
+function routingReasonLabel(reason: GroupRoutingReason | undefined, t: DesktopTranslate): string | undefined {
   switch (reason) {
     case 'lead':
-      return tr('Lead', '主持回复');
+      return t('desktop.nav.lead');
     case 'mention_all':
       return '@all';
     case 'reply':
-      return tr('Reply', '引用回复');
+      return t('desktop.bots.reply');
     case 'auto':
-      return tr('Auto-routed', '自动分派');
+      return t('desktop.nav.autoRouted');
     case 'handoff':
-      return tr('Handoff', '协作接力');
+      return t('desktop.nav.handoff');
     default:
       return undefined;
   }
@@ -66,7 +64,7 @@ export function GroupChatPage(props: {
   canManage: boolean;
   panel: WorkspacePanel;
 }) {
-  const { tr, language } = usePreferences();
+  const { language, t, format } = usePreferences();
   const sessions = createHostQuery<GroupSession[]>(
     'groupChats.sessions.list',
     () => ({ groupChatId: props.groupChat.id }),
@@ -237,9 +235,9 @@ export function GroupChatPage(props: {
   return (
     <WorkspaceLayout
       name={`${props.groupChat.name} · ${memberBots().length}`}
-      inspectorLabel={tr('Group details', '群聊详情')}
+      inspectorLabel={t('desktop.nav.groupDetails')}
       inspectorTitle={props.groupChat.name}
-      inspectorSubtitle={tr(`${memberBots().length} BOTs in group`, `${memberBots().length} 位 BOT 成员`)}
+      inspectorSubtitle={t('desktop.nav.botsInGroup', { count: memberBots().length })}
       mark={<GroupAvatar members={memberBots()} size="small" />}
       scrollRef={bindScrollRef}
       panel={props.panel}
@@ -283,14 +281,9 @@ export function GroupChatPage(props: {
               <GroupAvatar members={memberBots()} size="large" />
               <Empty
                 icon="chat"
-                label={tr(
-                  `Start collaborating with ${memberBots()
-                    .map((b) => b.name)
-                    .join(', ')}`,
-                  `与 ${memberBots()
-                    .map((b) => b.name)
-                    .join('、')} 开始群聊协作`,
-                )}
+                label={t('desktop.groups.startCollaboratingWith', {
+                  members: format().list(memberBots().map((b) => b.name)),
+                })}
               />
             </div>
           }
@@ -334,7 +327,7 @@ export function GroupChatPage(props: {
                       <button
                         type="button"
                         class="msg-action-btn"
-                        title={tr('Copy', '复制')}
+                        title={t('common.action.copy')}
                         onClick={() => void copyMessage(msg)}
                       >
                         <Icon name={copiedId() === msg.id ? 'check' : 'copy'} />
@@ -343,7 +336,7 @@ export function GroupChatPage(props: {
                         <button
                           type="button"
                           class="msg-action-btn"
-                          title={tr('Reply', '引用回复')}
+                          title={t('desktop.bots.reply')}
                           onClick={() => setReplyTo(msg)}
                         >
                           <Icon name="chat" />
@@ -359,7 +352,7 @@ export function GroupChatPage(props: {
                 name: msg.sender.displayName,
               };
               const run = msg.runId ? runsById().get(msg.runId) : undefined;
-              const badge = routingReasonLabel(msg.routingMeta?.reason, tr);
+              const badge = routingReasonLabel(msg.routingMeta?.reason, t);
 
               return (
                 <article class="message-bot" data-message-id={msg.id}>
@@ -393,7 +386,7 @@ export function GroupChatPage(props: {
                       <button
                         type="button"
                         class="msg-action-btn"
-                        title={tr('Copy', '复制')}
+                        title={t('common.action.copy')}
                         onClick={() => void copyMessage(msg)}
                       >
                         <Icon name={copiedId() === msg.id ? 'check' : 'copy'} />
@@ -402,7 +395,7 @@ export function GroupChatPage(props: {
                         <button
                           type="button"
                           class="msg-action-btn"
-                          title={tr('Reply to this BOT', '引用回复该 BOT')}
+                          title={t('desktop.nav.replyToThisBot')}
                           onClick={() => setReplyTo(msg)}
                         >
                           <Icon name="chat" />
@@ -412,7 +405,7 @@ export function GroupChatPage(props: {
                         <button
                           type="button"
                           class="msg-action-btn"
-                          title={tr('Retry', '重试')}
+                          title={t('common.action.retry')}
                           onClick={() => retryMemberRun(run!.id)}
                         >
                           <Icon name="refresh" />
@@ -439,7 +432,7 @@ export function GroupChatPage(props: {
                     <div class="message-author">
                       <Avatar bot={senderBot()} size="small" />
                       <strong>{senderBot().name}</strong>
-                      <span class="group-routing-badge">{tr('Responding…', '回复中…')}</span>
+                      <span class="group-routing-badge">{t('desktop.nav.responding')}</span>
                     </div>
                     <MessageSteps run={run()} active />
                     <Show

@@ -2,7 +2,7 @@ import { createSignal, For, Match, Show, Switch } from 'solid-js';
 import type { AttachmentMeta, Data, ModelSelection } from '../../../shared/host';
 import { createHostQuery, HostFailure, invoke, requestId } from '../../app/host';
 import { RemoteLockBox } from '../../app/remote-context';
-import { usePreferences } from '../../i18n/preferences';
+import { useI18n, usePreferences } from '../../i18n/preferences';
 import { Action, ChoiceGroup, Field, IconButton } from '../../ui/components';
 import { Icon } from '../../ui/icons';
 import { CheckField, LiveForm, SelectField, SwitchControl } from '../../ui/live';
@@ -73,7 +73,7 @@ export function FlowInputFields(props: {
   values: Record<string, string>;
   onChange: (key: string, value: string) => void;
 }) {
-  const { tr } = usePreferences();
+  const { t } = usePreferences();
   const [attachedNames, setAttachedNames] = createSignal<Record<string, string>>({});
 
   async function pickFiles(field: FlowInput) {
@@ -186,7 +186,7 @@ export function FlowInputFields(props: {
                   </span>
                   <Show when={props.flowId}>
                     <Action icon="attachment" onClick={() => void pickFiles(field)}>
-                      {field.type === 'image' ? tr('Choose image', '选择图片') : tr('Choose file', '选择文件')}
+                      {field.type === 'image' ? t('desktop.flows.chooseImage') : t('desktop.flows.chooseFile')}
                     </Action>
                   </Show>
                 </div>
@@ -200,7 +200,7 @@ export function FlowInputFields(props: {
                           <button
                             type="button"
                             class="mini-icon-btn"
-                            title={tr('Remove', '移除')}
+                            title={t('common.action.remove')}
                             onClick={() => {
                               const next = parseListValue(currentVal()).filter((id) => id !== attId);
                               props.onChange(field.name, field.multiple ? JSON.stringify(next) : (next[0] ?? ''));
@@ -222,15 +222,9 @@ export function FlowInputFields(props: {
                     {field.name}
                     {field.required ? ' *' : ''}
                   </span>
-                  <RemoteLockBox
-                    inline
-                    reason={tr(
-                      'Selecting a host directory is not supported in relay mode. Run on the host computer.',
-                      '中继模式暂不支持选择被控主机目录，请在被控主机本机操作。',
-                    )}
-                  >
+                  <RemoteLockBox inline reason={t('desktop.flows.selectingAHostDirectoryIs')}>
                     <Action icon="folder" onClick={() => void pickDirectory(field)}>
-                      {currentVal() ? tr('Change folder', '更换目录') : tr('Choose folder', '选择目录')}
+                      {currentVal() ? t('desktop.flows.changeFolder') : t('desktop.flows.chooseFolder')}
                     </Action>
                   </RemoteLockBox>
                 </div>
@@ -241,7 +235,7 @@ export function FlowInputFields(props: {
                     <button
                       type="button"
                       class="mini-icon-btn"
-                      title={tr('Clear', '清除')}
+                      title={t('desktop.flows.clear')}
                       onClick={() => props.onChange(field.name, '')}
                     >
                       <Icon name="close" />
@@ -272,7 +266,8 @@ export function gatherInputs(fields: FlowInput[], values: Record<string, string>
 }
 
 export function FlowEditor(props: { flow?: Flow; onSave: (flow: Flow) => void }) {
-  const { t, tr, language } = usePreferences();
+  const { t } = usePreferences();
+  const { t: ti } = useI18n();
   const newStep = (): FlowStep => ({ id: requestId(), instruction: '', required: true, kind: 'instruction' });
   const newInput = () => ({
     id: requestId(),
@@ -320,7 +315,7 @@ export function FlowEditor(props: { flow?: Flow; onSave: (flow: Flow) => void })
   );
 
   function applyTemplate(tpl: BuiltinFlowTemplate) {
-    setName(language() === 'zh-CN' ? tpl.nameZh : tpl.name);
+    setName(ti(tpl.nameKey));
     setGoal(tpl.goal);
     setSteps(tpl.steps.map((step) => ({ ...step, id: requestId() })));
     setFields(
@@ -403,13 +398,13 @@ export function FlowEditor(props: { flow?: Flow; onSave: (flow: Flow) => void })
     >
       <Show when={!props.flow && (templates.data()?.length ?? 0) > 0}>
         <div class="flow-template-strip">
-          <span class="field-label">{tr('Start from a template', '从精选模板快速创建')}</span>
+          <span class="field-label">{t('desktop.flows.startFromATemplate')}</span>
           <div class="flow-template-grid">
             <For each={templates.data()}>
               {(tpl) => (
                 <button type="button" class="flow-template-card" onClick={() => applyTemplate(tpl)}>
-                  <strong>{language() === 'zh-CN' ? tpl.nameZh : tpl.name}</strong>
-                  <span class="muted">{language() === 'zh-CN' ? tpl.descriptionZh : tpl.description}</span>
+                  <strong>{ti(tpl.nameKey)}</strong>
+                  <span class="muted">{ti(tpl.descriptionKey)}</span>
                 </button>
               )}
             </For>
@@ -417,26 +412,26 @@ export function FlowEditor(props: { flow?: Flow; onSave: (flow: Flow) => void })
         </div>
       </Show>
 
-      <Field label={t('name')} value={name()} onInput={setName} required />
-      <Field label={t('goal')} value={goal()} onInput={setGoal} required multiline />
+      <Field label={t('desktop.base.name')} value={name()} onInput={setName} required />
+      <Field label={t('desktop.base.goal')} value={goal()} onInput={setGoal} required multiline />
       <div class="flow-output-mode-row">
-        <span class="field-label">{tr('Output format', '输出形态')}</span>
+        <span class="field-label">{t('desktop.flows.outputFormat')}</span>
         <ChoiceGroup<FlowOutputMode>
-          label={tr('Output format', '输出形态')}
+          label={t('desktop.flows.outputFormat')}
           value={outputMode()}
           items={[
             { value: 'markdown', label: 'Markdown' },
             { value: 'json', label: 'JSON' },
-            { value: 'table', label: tr('Table', '表格') },
+            { value: 'table', label: t('desktop.flows.table') },
           ]}
           onChange={setOutputMode}
         />
       </div>
-      <Field label={t('output')} required value={output()} onInput={setOutput} multiline />
-      <Field label={tr('Completion criteria', '完成条件')} value={completion()} onInput={setCompletion} multiline />
+      <Field label={t('desktop.base.output')} required value={output()} onInput={setOutput} multiline />
+      <Field label={t('desktop.flows.completionCriteria')} value={completion()} onInput={setCompletion} multiline />
 
       <fieldset class="live-fieldset">
-        <legend>{t('steps')}</legend>
+        <legend>{t('desktop.base.steps')}</legend>
         <For each={steps().map((step) => step.id)}>
           {(id, index) => {
             const item = () => steps().find((step) => step.id === id)!;
@@ -446,22 +441,22 @@ export function FlowEditor(props: { flow?: Flow; onSave: (flow: Flow) => void })
               <div class="live-row">
                 <div class="live-step-head">
                   <strong>
-                    {tr('Step', '步骤')} {index() + 1}
+                    {t('desktop.flows.step')} {index() + 1}
                   </strong>
                   <IconButton
                     icon="close"
-                    label={tr('Remove step', '移除步骤')}
+                    label={t('desktop.flows.removeStep')}
                     disabled={steps().length <= 1}
                     onClick={() => setSteps((all) => all.filter((step) => step.id !== id))}
                   />
                 </div>
                 <SelectField
-                  label={tr('Step type', '步骤类型')}
+                  label={t('desktop.flows.stepType')}
                   value={item().kind ?? 'instruction'}
                   items={[
-                    { value: 'instruction', label: tr('Instruction', '指令') },
-                    { value: 'object_call', label: tr('Call a BOT', '调用 BOT') },
-                    { value: 'tool', label: tr('Use a tool', '使用工具') },
+                    { value: 'instruction', label: t('desktop.flows.instruction') },
+                    { value: 'object_call', label: t('desktop.flows.callABot') },
+                    { value: 'tool', label: t('desktop.flows.useATool') },
                   ]}
                   onChange={(kind) =>
                     update({ kind: kind as FlowStep['kind'], targetBotId: undefined, toolName: undefined })
@@ -469,13 +464,13 @@ export function FlowEditor(props: { flow?: Flow; onSave: (flow: Flow) => void })
                 />
                 <Show when={item().kind === 'object_call'}>
                   <SelectField
-                    label={tr('Target BOT', '目标 BOT')}
+                    label={t('desktop.flows.targetBot')}
                     value={item().targetBotId ?? ''}
                     items={[
-                      { value: '', label: tr('Choose at run time', '运行时选择') },
+                      { value: '', label: t('desktop.flows.chooseAtRunTime') },
                       ...(bots.data() ?? []).map((bot) => ({ value: bot.id, label: bot.name })),
                       ...(item().targetBotId && !(bots.data() ?? []).some((bot) => bot.id === item().targetBotId)
-                        ? [{ value: item().targetBotId!, label: tr('Unavailable BOT', '目标 BOT 不可用') }]
+                        ? [{ value: item().targetBotId!, label: t('desktop.flows.unavailableBot') }]
                         : []),
                     ]}
                     onChange={(value) => update({ targetBotId: value || undefined })}
@@ -483,11 +478,11 @@ export function FlowEditor(props: { flow?: Flow; onSave: (flow: Flow) => void })
                 </Show>
                 <Show when={item().kind === 'tool'}>
                   <SelectField
-                    label={tr('Tool', '工具')}
+                    label={t('desktop.flows.tool')}
                     value={item().toolName ?? ''}
                     items={[
-                      { value: '', label: tr('Choose at run time', '运行时选择') },
-                      { value: 'read_file', label: tr('Read local file', '读取本机文件') },
+                      { value: '', label: t('desktop.flows.chooseAtRunTime') },
+                      { value: 'read_file', label: t('desktop.flows.readLocalFile') },
                       ...(servers.data() ?? [])
                         .filter((server) => server.enabled)
                         .flatMap((server) =>
@@ -502,21 +497,21 @@ export function FlowEditor(props: { flow?: Flow; onSave: (flow: Flow) => void })
                         (server) =>
                           server.enabled && server.tools.some((tool) => tool.qualifiedName === item().toolName),
                       )
-                        ? [{ value: item().toolName!, label: tr('Unavailable tool', '工具不可用') }]
+                        ? [{ value: item().toolName!, label: t('desktop.flows.unavailableTool') }]
                         : []),
                     ]}
                     onChange={(value) => update({ toolName: value || undefined })}
                   />
                 </Show>
                 <Field
-                  label={t('instructions')}
+                  label={t('desktop.base.instructions')}
                   value={item().instruction}
                   onInput={(instruction) => update({ instruction })}
                   required
                   multiline
                 />
                 <CheckField
-                  label={tr('Required', '必需')}
+                  label={t('desktop.flows.required')}
                   checked={item().required}
                   onChange={(required) => update({ required })}
                 />
@@ -525,12 +520,12 @@ export function FlowEditor(props: { flow?: Flow; onSave: (flow: Flow) => void })
           }}
         </For>
         <Action icon="plus" onClick={() => setSteps((all) => [...all, newStep()])}>
-          {tr('Add step', '添加步骤')}
+          {t('desktop.flows.addStep')}
         </Action>
       </fieldset>
 
       <fieldset class="live-fieldset">
-        <legend>{t('inputs')}</legend>
+        <legend>{t('desktop.base.inputs')}</legend>
         <For each={fields().map((field) => field.id)}>
           {(id) => {
             const item = () => fields().find((field) => field.id === id)!;
@@ -539,38 +534,38 @@ export function FlowEditor(props: { flow?: Flow; onSave: (flow: Flow) => void })
             return (
               <div class="live-row">
                 <div class="live-step-head">
-                  <strong>{item().name || tr('Input field', '输入字段')}</strong>
+                  <strong>{item().name || t('desktop.flows.inputField')}</strong>
                   <IconButton
                     icon="close"
-                    label={tr('Remove field', '移除字段')}
+                    label={t('desktop.flows.removeField')}
                     onClick={() => setFields((all) => all.filter((field) => field.id !== id))}
                   />
                 </div>
                 <Field
-                  label={t('name')}
+                  label={t('desktop.base.name')}
                   required
                   value={item().name}
                   onInput={(fieldName) => update({ name: fieldName })}
                 />
                 <SelectField
-                  label={tr('Type', '类型')}
+                  label={t('desktop.flows.type')}
                   value={item().type}
                   items={[
-                    { value: 'text', label: tr('Text', '单行文本') },
-                    { value: 'textarea', label: tr('Long text', '多行文本') },
-                    { value: 'select', label: tr('Choice', '选项') },
-                    { value: 'number', label: tr('Number', '数字') },
-                    { value: 'boolean', label: tr('Toggle (yes/no)', '开关（是/否）') },
-                    { value: 'json', label: tr('JSON value', 'JSON 值') },
-                    { value: 'file', label: tr('File attachment', '文件附件') },
-                    { value: 'image', label: tr('Image attachment', '图片附件') },
-                    { value: 'directory', label: tr('Local folder', '本地目录') },
+                    { value: 'text', label: t('desktop.flows.text') },
+                    { value: 'textarea', label: t('desktop.flows.longText') },
+                    { value: 'select', label: t('desktop.flows.choice') },
+                    { value: 'number', label: t('desktop.flows.number') },
+                    { value: 'boolean', label: t('desktop.flows.toggleYesNo') },
+                    { value: 'json', label: t('desktop.flows.jsonValue') },
+                    { value: 'file', label: t('desktop.flows.fileAttachment') },
+                    { value: 'image', label: t('desktop.flows.imageAttachment') },
+                    { value: 'directory', label: t('desktop.flows.localFolder') },
                   ]}
                   onChange={(type) => update({ type: type as InputType, value: '', multiple: false })}
                 />
                 <Show when={item().type === 'select'}>
                   <Field
-                    label={tr('Options (comma separated)', '可选项（逗号分隔）')}
+                    label={t('desktop.flows.optionsCommaSeparated')}
                     required
                     value={item().optionsText}
                     onInput={(optionsText) => update({ optionsText })}
@@ -578,19 +573,19 @@ export function FlowEditor(props: { flow?: Flow; onSave: (flow: Flow) => void })
                 </Show>
                 <Show when={item().type === 'select' || item().type === 'file' || item().type === 'image'}>
                   <CheckField
-                    label={tr('Allow multiple', '允许多选')}
+                    label={t('desktop.flows.allowMultiple')}
                     checked={item().multiple}
                     onChange={(multiple) => update({ multiple })}
                   />
                 </Show>
                 <CheckField
-                  label={tr('Required', '必填')}
+                  label={t('common.state.required')}
                   checked={item().required}
                   onChange={(required) => update({ required })}
                 />
                 <Show when={item().type !== 'file' && item().type !== 'image'}>
                   <Field
-                    label={tr('Default value', '默认值')}
+                    label={t('desktop.flows.defaultValue')}
                     value={item().value}
                     onInput={(value) => update({ value })}
                   />
@@ -600,26 +595,26 @@ export function FlowEditor(props: { flow?: Flow; onSave: (flow: Flow) => void })
           }}
         </For>
         <Action icon="plus" onClick={() => setFields((all) => [...all, newInput()])}>
-          {tr('Add input', '添加输入')}
+          {t('desktop.flows.addInput')}
         </Action>
       </fieldset>
 
       <Show when={fields().some((f) => f.name.trim() && f.type !== 'file' && f.type !== 'image')}>
         <fieldset class="live-fieldset">
-          <legend>{tr('Input presets', '快捷输入预设')}</legend>
+          <legend>{t('desktop.flows.inputPresets')}</legend>
           <For each={presets()}>
             {(preset) => (
               <div class="live-row">
                 <div class="live-step-head">
-                  <strong>{preset.name || tr('Preset', '预设')}</strong>
+                  <strong>{preset.name || t('desktop.flows.preset')}</strong>
                   <IconButton
                     icon="close"
-                    label={tr('Remove preset', '移除预设')}
+                    label={t('desktop.flows.removePreset')}
                     onClick={() => setPresets((all) => all.filter((p) => p.id !== preset.id))}
                   />
                 </div>
                 <Field
-                  label={tr('Preset name', '预设名称')}
+                  label={t('desktop.flows.presetName')}
                   required
                   value={preset.name}
                   onInput={(presetName) =>
@@ -645,14 +640,14 @@ export function FlowEditor(props: { flow?: Flow; onSave: (flow: Flow) => void })
             )}
           </For>
           <Action icon="plus" onClick={() => setPresets((all) => [...all, { id: requestId(), name: '', values: {} }])}>
-            {tr('Add preset', '添加预设')}
+            {t('desktop.flows.addPreset')}
           </Action>
         </fieldset>
       </Show>
 
       <ModelPicker
-        label={t('model')}
-        emptyLabel={t('inheritDefault')}
+        label={t('desktop.base.model')}
+        emptyLabel={t('desktop.base.inheritDefault')}
         selection={selection()}
         onChange={setSelection}
       />

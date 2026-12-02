@@ -1,7 +1,7 @@
-import { createUniqueId, For, onSettled, Show, type ParentProps } from 'solid-js';
+import type { DesktopStaticKey } from '@tidehand/i18n/desktop';
 import type { JSX } from '@solidjs/web';
+import { createUniqueId, For, onSettled, Show, type ParentProps } from 'solid-js';
 import { usePreferences } from '../i18n/preferences';
-import type { Message } from '../i18n/en';
 import { Icon, type IconName } from './icons';
 
 export function IconButton(props: {
@@ -139,7 +139,7 @@ export function Modal(props: ParentProps<{ title: string; onClose: () => void; c
       <div class="dialog-body">
         <header>
           <h2 id={title}>{props.title}</h2>
-          <IconButton icon="close" label={t('close')} onClick={() => dialog.close()} />
+          <IconButton icon="close" label={t('desktop.base.close')} onClick={() => dialog.close()} />
         </header>
         <div class="dialog-content">{props.children}</div>
       </div>
@@ -147,15 +147,15 @@ export function Modal(props: ParentProps<{ title: string; onClose: () => void; c
   );
 }
 
-export function PreviewForm(props: ParentProps<{ finish?: Message }>) {
+export function PreviewForm(props: ParentProps<{ finish?: DesktopStaticKey }>) {
   const { t } = usePreferences();
   return (
     <div class="preview-form">
       {props.children}
       <footer>
-        <span>{t('unavailable')}</span>
+        <span>{t('desktop.base.unavailable')}</span>
         <Action primary disabled>
-          {t(props.finish ?? 'save')}
+          {t(props.finish ?? 'desktop.base.save')}
         </Action>
       </footer>
     </div>

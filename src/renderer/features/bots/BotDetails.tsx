@@ -18,11 +18,11 @@ export function BotDetails(props: { bot: ExampleBot; schedules: readonly Example
   return (
     <>
       <InspectorTabs
-        label={t('details')}
+        label={t('desktop.base.details')}
         items={[
-          { value: 'overview', label: t('overview') },
-          { value: 'memory', label: t('memory') },
-          { value: 'activity', label: t('activity') },
+          { value: 'overview', label: t('desktop.base.overview') },
+          { value: 'memory', label: t('desktop.base.memory') },
+          { value: 'activity', label: t('desktop.base.activity') },
         ]}
         value={tab()}
         onChange={setTab}
@@ -30,59 +30,59 @@ export function BotDetails(props: { bot: ExampleBot; schedules: readonly Example
       <Switch>
         <Match when={tab() === 'overview'}>
           <section class="detail-section">
-            <h3>{t('schedules')}</h3>
+            <h3>{t('desktop.base.schedules')}</h3>
             <ScheduleLinks schedules={schedules()} />
           </section>
           <section class="detail-section">
             <button type="button" class="detail-row" onClick={() => setDialog('edit')}>
               <Icon name="sparkles" />
               <span class="entry-copy">
-                <strong>{t('model')}</strong>
-                <span>{t('workspaceDefault')}</span>
+                <strong>{t('desktop.base.model')}</strong>
+                <span>{t('desktop.base.workspaceDefault')}</span>
               </span>
               <Icon name="next" />
             </button>
             <a class="detail-row" href={href('settings/skills')}>
               <Icon name="layers" />
               <span class="entry-copy">
-                <strong>{t('capabilities')}</strong>
-                <span>{t('noCapabilities')}</span>
+                <strong>{t('desktop.base.capabilities')}</strong>
+                <span>{t('desktop.base.noCapabilities')}</span>
               </span>
               <Icon name="next" />
             </a>
           </section>
         </Match>
         <Match when={tab() === 'memory'}>
-          <Empty icon="layers" compact label={t('noMemory')}>
+          <Empty icon="layers" compact label={t('desktop.base.noMemory')}>
             <Action icon="plus" onClick={() => setDialog('memory')}>
-              {t('addMemory')}
+              {t('desktop.base.addMemory')}
             </Action>
           </Empty>
           <section class="detail-section">
-            <h3>{t('memoryCandidates')}</h3>
-            <p class="muted">{t('noSuggestions')}</p>
+            <h3>{t('desktop.base.memoryCandidates')}</h3>
+            <p class="muted">{t('desktop.base.noSuggestions')}</p>
           </section>
         </Match>
         <Match when={tab() === 'activity'}>
-          <Empty icon="clock" compact label={t('noActivity')} />
+          <Empty icon="clock" compact label={t('desktop.base.noActivity')} />
           <section class="detail-section">
-            <h3>{t('followUps')}</h3>
+            <h3>{t('desktop.base.followUps')}</h3>
             <a class="text-link" href={href('inbox')}>
-              {t('inbox')}
+              {t('desktop.base.inbox')}
               <Icon name="next" />
             </a>
           </section>
         </Match>
       </Switch>
       <Show when={dialog() === 'edit'}>
-        <Modal title={t('configure')} onClose={() => setDialog(undefined)}>
+        <Modal title={t('desktop.base.configure')} onClose={() => setDialog(undefined)}>
           <BotForm bot={props.bot} />
         </Modal>
       </Show>
       <Show when={dialog() === 'memory'}>
-        <Modal title={t('newMemory')} onClose={() => setDialog(undefined)}>
+        <Modal title={t('desktop.base.newMemory')} onClose={() => setDialog(undefined)}>
           <PreviewForm>
-            <Field label={t('memory')} multiline />
+            <Field label={t('desktop.base.memory')} multiline />
           </PreviewForm>
         </Modal>
       </Show>

@@ -1,4 +1,4 @@
-import type { MobileLanguage } from '../../i18n';
+import { tMobile, type MobileLanguage } from '../../i18n';
 import type { MobileModelCatalog } from './botChatStore';
 
 export type MobileEffortLevel = '' | 'low' | 'medium' | 'high';
@@ -35,14 +35,9 @@ export function formatCompactTokens(tokens: number | undefined | null): string {
 
 export function formatEffortLabel(effort: MobileEffortLevel, language: MobileLanguage, short = false): string | null {
   if (!effort) return null;
-  if (language === 'zh-CN') {
-    if (effort === 'low') return short ? '轻' : '轻度';
-    if (effort === 'medium') return short ? '中' : '标准';
-    return short ? '深' : '深度';
-  }
-  if (effort === 'low') return short ? 'Low' : 'Low';
-  if (effort === 'medium') return short ? 'Med' : 'Medium';
-  return short ? 'High' : 'High';
+  if (effort === 'low') return tMobile(language, short ? 'mobile.effort.short.low' : 'mobile.effort.low');
+  if (effort === 'medium') return tMobile(language, short ? 'mobile.effort.short.medium' : 'mobile.effort.medium');
+  return tMobile(language, short ? 'mobile.effort.short.high' : 'mobile.effort.high');
 }
 
 function normalizeEffort(value: unknown): MobileEffortLevel {
@@ -98,7 +93,7 @@ export function resolveEffectiveModelSelection(params: {
 
   if (!raw) {
     return {
-      label: language === 'zh-CN' ? '未配置模型' : 'No model configured',
+      label: tMobile(language, 'mobile.bots.noModelConfigured'),
       effort: '',
       fast: false,
       source: 'unset',
@@ -129,7 +124,7 @@ export function resolveEffectiveModelSelection(params: {
     }
     return {
       selectionKey,
-      label: modelId || (language === 'zh-CN' ? '已失效模型' : 'Unavailable model'),
+      label: modelId || tMobile(language, 'mobile.bots.unavailableModel'),
       providerName: connById.get(connectionId)?.name,
       effort,
       fast,
@@ -147,7 +142,7 @@ export function resolveEffectiveModelSelection(params: {
       return {
         selectionKey,
         label: modelKey ? `${matchedRoute.name} · ${modelKey.split('/').pop() ?? modelKey}` : matchedRoute.name,
-        providerName: language === 'zh-CN' ? '智能路由' : 'Route',
+        providerName: tMobile(language, 'mobile.bots.route'),
         effort,
         fast,
         source,
@@ -156,8 +151,8 @@ export function resolveEffectiveModelSelection(params: {
     }
     return {
       selectionKey,
-      label: modelKey?.split('/').pop() || routeId || (language === 'zh-CN' ? '已失效路由' : 'Unavailable route'),
-      providerName: language === 'zh-CN' ? '智能路由' : 'Route',
+      label: modelKey?.split('/').pop() || routeId || tMobile(language, 'mobile.bots.unavailableRoute'),
+      providerName: tMobile(language, 'mobile.bots.route'),
       effort,
       fast,
       source,
@@ -166,7 +161,7 @@ export function resolveEffectiveModelSelection(params: {
   }
 
   return {
-    label: language === 'zh-CN' ? '默认模型' : 'Default model',
+    label: tMobile(language, 'mobile.bots.defaultModel'),
     effort,
     fast,
     source,

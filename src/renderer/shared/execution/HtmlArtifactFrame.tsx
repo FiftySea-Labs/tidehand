@@ -29,7 +29,7 @@ export function HtmlArtifactFrame(props: {
   onInsertDraft?: (text: string) => void;
   onNotice?: (text: string) => void;
 }) {
-  const { tr } = usePreferences();
+  const { t } = usePreferences();
   const { resolved: appearanceResolved, themeSignature } = useResolvedTheme();
   const [viewMode, setViewMode] = createSignal<'preview' | 'code'>(props.defaultView ?? 'preview');
   const [height, setHeight] = createSignal(
@@ -167,7 +167,7 @@ export function HtmlArtifactFrame(props: {
         content: props.html,
       });
       if (saved.saved) {
-        props.onNotice?.(tr(`Exported ${stem}.${ext}`, `已导出 ${stem}.${ext}`));
+        props.onNotice?.(t('desktop.execution.exported', { stem, ext }));
       }
     } catch {
       // Ignore user cancel or write failure.
@@ -181,7 +181,7 @@ export function HtmlArtifactFrame(props: {
     try {
       await invoke('artifactSandbox.openLink', { url });
     } catch {
-      props.onNotice?.(tr('Unable to open external link', '无法打开外部链接'));
+      props.onNotice?.(t('desktop.execution.unableToOpenExternalLink'));
     }
   }
 
@@ -204,10 +204,10 @@ export function HtmlArtifactFrame(props: {
         <span class="artifact-title">
           <Icon name="sparkles" />
           <strong>{props.title}</strong>
-          <span class="artifact-badge">{props.lang === 'svg' ? 'SVG' : tr('HTML Sandbox', 'HTML 沙箱')}</span>
+          <span class="artifact-badge">{props.lang === 'svg' ? 'SVG' : t('desktop.execution.htmlSandbox')}</span>
         </span>
         <div class="artifact-actions">
-          <div class="artifact-mode-group" role="group" aria-label={tr('View mode', '视图切换')}>
+          <div class="artifact-mode-group" role="group" aria-label={t('desktop.execution.viewMode')}>
             <button
               type="button"
               class="md-code-copy"
@@ -215,7 +215,7 @@ export function HtmlArtifactFrame(props: {
               disabled={props.streaming}
               onClick={() => setViewMode('preview')}
             >
-              <span>{tr('Preview', '预览')}</span>
+              <span>{t('common.action.preview')}</span>
             </button>
             <button
               type="button"
@@ -223,30 +223,30 @@ export function HtmlArtifactFrame(props: {
               aria-pressed={viewMode() === 'code' ? 'true' : 'false'}
               onClick={() => setViewMode('code')}
             >
-              <span>{tr('Code', '源码')}</span>
+              <span>{t('desktop.execution.code')}</span>
             </button>
           </div>
           <Show when={viewMode() === 'preview' && sandboxUrl()}>
-            <IconButton icon="eye" label={tr('Expand preview', '全屏放大预览')} onClick={() => setExpanded(true)} />
+            <IconButton icon="eye" label={t('desktop.execution.expandPreview')} onClick={() => setExpanded(true)} />
           </Show>
-          <IconButton icon="upload" label={tr('Export file', '导出文件')} onClick={() => void exportHtml()} />
+          <IconButton icon="upload" label={t('desktop.execution.exportFile')} onClick={() => void exportHtml()} />
           <button type="button" class="md-code-copy" onClick={() => void copySource()}>
             <Icon name={copied() ? 'check' : 'copy'} />
-            <span>{copied() ? tr('Copied', '已复制') : tr('Copy', '复制')}</span>
+            <span>{copied() ? t('common.action.copied') : t('common.action.copy')}</span>
           </button>
         </div>
       </div>
 
       <Show when={pendingLink()}>
         {(url) => (
-          <div class="artifact-confirm-bar" role="region" aria-label={tr('Confirm external link', '确认打开外部链接')}>
+          <div class="artifact-confirm-bar" role="region" aria-label={t('desktop.execution.confirmExternalLink')}>
             <span class="artifact-confirm-text">
-              {tr('Open external link?', '确认在浏览器打开外部链接？')} <code>{url()}</code>
+              {t('desktop.execution.openExternalLink')} <code>{url()}</code>
             </span>
             <div class="artifact-confirm-actions">
-              <Action onClick={() => setPendingLink(undefined)}>{tr('Cancel', '取消')}</Action>
+              <Action onClick={() => setPendingLink(undefined)}>{t('common.action.cancel')}</Action>
               <Action primary onClick={() => void confirmOpenLink()}>
-                {tr('Open', '打开')}
+                {t('common.action.open')}
               </Action>
             </div>
           </div>
@@ -255,18 +255,18 @@ export function HtmlArtifactFrame(props: {
 
       <Show when={pendingMessage()}>
         {(msg) => (
-          <div class="artifact-confirm-bar" role="region" aria-label={tr('Message from preview', '来自预览页的消息')}>
+          <div class="artifact-confirm-bar" role="region" aria-label={t('desktop.execution.messageFromPreview')}>
             <span class="artifact-confirm-text">
-              {tr('Preview wants to send:', '预览页请求发送消息：')} “{msg().slice(0, 120)}”
+              {t('desktop.execution.previewWantsToSend')} “{msg().slice(0, 120)}”
             </span>
             <div class="artifact-confirm-actions">
-              <Action onClick={() => setPendingMessage(undefined)}>{tr('Dismiss', '忽略')}</Action>
+              <Action onClick={() => setPendingMessage(undefined)}>{t('desktop.execution.dismiss')}</Action>
               <Show when={props.onInsertDraft}>
-                <Action onClick={() => confirmPendingMessage(false)}>{tr('Insert draft', '填入输入框')}</Action>
+                <Action onClick={() => confirmPendingMessage(false)}>{t('desktop.execution.insertDraft')}</Action>
               </Show>
               <Show when={props.onSendMessage}>
                 <Action primary onClick={() => confirmPendingMessage(true)}>
-                  {tr('Send', '发送')}
+                  {t('common.action.send')}
                 </Action>
               </Show>
             </div>
@@ -286,12 +286,7 @@ export function HtmlArtifactFrame(props: {
           when={!loadError()}
           fallback={
             <div class="artifact-fallback">
-              <p class="muted">
-                {tr(
-                  'Preview unavailable (content may exceed 512 KB limit).',
-                  '沙箱预览不可用（内容可能超过 512 KB 上限）。',
-                )}
-              </p>
+              <p class="muted">{t('desktop.execution.previewUnavailableContentMayExceed')}</p>
               <pre class="md-code-pre">
                 <code>{props.html.slice(0, 4000)}</code>
               </pre>

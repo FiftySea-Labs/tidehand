@@ -1,5 +1,6 @@
 import '../transport/polyfills';
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import type React from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { AppState, Platform, type AppStateStatus } from 'react-native';
 import Constants from 'expo-constants';
 import * as FileSystem from 'expo-file-system';
@@ -20,7 +21,7 @@ import {
   type RelayEnvironment,
   type RemoteRpcClient,
 } from '@tidehand/remote-protocol';
-import type { MobileLanguage } from '../i18n';
+import { clearFormatCaches, setCurrentMobileLanguage, type MobileLanguage } from '../i18n';
 import {
   createAttentionController,
   type A2uiSurfaceActionInput,
@@ -423,7 +424,11 @@ interface RemoteAppContextValue {
     payload: Record<string, unknown>,
     name?: string,
   ) => Promise<{ flow: MobileFlowSummary | null; pausedByDefault: boolean } | undefined>;
-  handoffFlowToBot: (runId: string, botId: string) => Promise<{ sessionId?: string; runId?: string } | undefined>;
+  handoffFlowToBot: (
+    runId: string,
+    botId: string,
+    options?: { sessionMode?: 'new' | 'latest'; note?: string },
+  ) => Promise<{ sessionId?: string; runId?: string } | undefined>;
   toggleSchedule: (rule: MobileScheduleSummary) => Promise<void>;
   runScheduleNow: (scheduleId: string) => Promise<string | undefined>;
   listScheduleOccurrences: (scheduleId: string, limit?: number) => Promise<MobileScheduleOccurrence[]>;
@@ -545,6 +550,12 @@ interface RemoteAppContextValue {
     anchorMessageId?: string,
   ) => Promise<MobileSideQuestionResult | null>;
   deleteConversationMessage: (botId: string, sessionId: string, messageId: string) => Promise<void>;
+  listBotTasks: (
+    botId: string,
+    sessionId?: string,
+    includeTerminal?: boolean,
+  ) => Promise<import('../features/bots/botChatStore').MobileAsyncBotTask[]>;
+  cancelBotTask: (taskId: string) => Promise<void>;
   searchGlobal: (query: string, limit?: number) => Promise<MobileGlobalSearchHit[]>;
   getUsageSummary: (range?: 'today' | '7d' | '30d' | 'all') => Promise<MobileUsageSummary | null>;
   getUsageBreakdown: (
@@ -757,6 +768,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
 
   const languageRef = useRef<MobileLanguage>(language);
   languageRef.current = language;
+  setCurrentMobileLanguage(language);
   const relayEnvRef = useRef<RelayEnvironment>(relayEnv);
   relayEnvRef.current = relayEnv;
   const relayEnvHydratedRef = useRef(false);
@@ -1945,6 +1957,9 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
 
     const appSub = AppState.addEventListener('change', (next) => {
       const mapped = mapAppState(next);
+      if (mapped === 'active') {
+        clearFormatCaches();
+      }
       void poolRef.current?.onAppStateChange(mapped);
       if (mapped === 'active' && networkKindRef.current === 'wifi' && activeHostRef.current) {
         setTimeout(() => {
@@ -2770,9 +2785,13 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
   }, []);
 
   const handoffFlowToBot = useCallback(
-    async (runId: string, botId: string): Promise<{ sessionId?: string; runId?: string } | undefined> => {
+    async (
+      runId: string,
+      botId: string,
+      options?: { sessionMode?: 'new' | 'latest'; note?: string },
+    ): Promise<{ sessionId?: string; runId?: string } | undefined> => {
       if (!flowCtrlRef.current) return undefined;
-      return flowCtrlRef.current.handoffToBot(runId, botId);
+      return flowCtrlRef.current.handoffToBot(runId, botId, options);
     },
     [],
   );
@@ -3271,6 +3290,37 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     [getActiveRpc, loadBotConversation],
   );
 
+  const listBotTasks = useCallback(
+    async (
+      botId: string,
+      sessionId?: string,
+      includeTerminal = false,
+    ): Promise<import('../features/bots/botChatStore').MobileAsyncBotTask[]> => {
+      const rpc = getActiveRpc();
+      if (!rpc) return [];
+      try {
+        const rows = await rpc.invoke<import('../features/bots/botChatStore').MobileAsyncBotTask[]>('botTasks.list', {
+          botId,
+          ...(sessionId ? { sessionId } : {}),
+          includeTerminal,
+        });
+        return Array.isArray(rows) ? rows : [];
+      } catch {
+        return [];
+      }
+    },
+    [getActiveRpc],
+  );
+
+  const cancelBotTask = useCallback(
+    async (taskId: string) => {
+      const rpc = getActiveRpc();
+      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
+      await rpc.invoke('botTasks.cancel', { taskId });
+    },
+    [getActiveRpc],
+  );
+
   const disconnectAndReset = useCallback(async () => {
     const activeId = activeHostRef.current?.hostId;
     if (activeId) {
@@ -3493,7 +3543,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     async (rpc: RemoteRpcClient, groupChatId: string, groupSessionId: string, runIds: string[], roundId?: string) => {
       if (runIds.length === 0) return;
       activeGroupSessionRef.current.set(groupChatId, groupSessionId);
-      let botIdByRunId = new Map<string, string>();
+      const botIdByRunId = new Map<string, string>();
       if (roundId) {
         const round = await rpc.invoke<MobileGroupRound>('groupChats.rounds.get', { roundId }).catch(() => null);
         if (round && Array.isArray(round.targetBotIds) && Array.isArray(round.activeRunIds)) {
@@ -4246,6 +4296,8 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
       rejectMemoryCandidate,
       askSideQuestion,
       deleteConversationMessage,
+      listBotTasks,
+      cancelBotTask,
       searchGlobal,
       getUsageSummary,
       getUsageBreakdown,
@@ -4374,6 +4426,8 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
       rejectMemoryCandidate,
       askSideQuestion,
       deleteConversationMessage,
+      listBotTasks,
+      cancelBotTask,
       searchGlobal,
       getUsageSummary,
       getUsageBreakdown,

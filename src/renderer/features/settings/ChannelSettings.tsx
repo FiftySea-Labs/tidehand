@@ -1,3 +1,4 @@
+import type { DesktopTranslate } from '@tidehand/i18n/desktop';
 import { createSignal, For, onCleanup, Show } from 'solid-js';
 import { createHostQuery, invoke, refreshHostViews } from '../../app/host';
 import { RemoteLockBox, useRemoteContext } from '../../app/remote-context';
@@ -9,10 +10,10 @@ import type { ChannelItem } from './capability-types';
 
 type PlatformKind = 'feishu' | 'telegram' | 'slack' | 'discord' | 'dingtalk' | 'wecom';
 
-function platformBadge(item: ChannelItem, tr: (en: string, zh: string) => string): string {
+function platformBadge(item: ChannelItem, t: DesktopTranslate): string {
   switch (item.platform) {
     case 'feishu':
-      return item.feishuDomain === 'lark' ? 'Lark WS' : tr('Feishu WS', '飞书长连接');
+      return item.feishuDomain === 'lark' ? 'Lark WS' : t('desktop.settingsRemote.feishuWs');
     case 'telegram':
       return 'Telegram';
     case 'slack':
@@ -20,16 +21,16 @@ function platformBadge(item: ChannelItem, tr: (en: string, zh: string) => string
     case 'discord':
       return 'Discord';
     case 'dingtalk':
-      return tr('DingTalk', '钉钉');
+      return t('desktop.settingsRemote.dingtalk');
     case 'wecom':
-      return tr('WeCom', '企业微信');
+      return t('desktop.settingsRemote.wecom');
   }
 }
 
-function defaultChannelName(platform: PlatformKind, tr: (en: string, zh: string) => string): string {
+function defaultChannelName(platform: PlatformKind, t: DesktopTranslate): string {
   switch (platform) {
     case 'feishu':
-      return tr('Feishu Bot', '飞书助手');
+      return t('desktop.settingsRemote.feishuBot');
     case 'telegram':
       return 'Telegram Bot';
     case 'slack':
@@ -37,9 +38,9 @@ function defaultChannelName(platform: PlatformKind, tr: (en: string, zh: string)
     case 'discord':
       return 'Discord Bot';
     case 'dingtalk':
-      return tr('DingTalk Robot', '钉钉机器人');
+      return t('desktop.settingsRemote.dingtalkRobot');
     case 'wecom':
-      return tr('WeCom Robot', '企业微信机器人');
+      return t('desktop.settingsRemote.wecomRobot');
   }
 }
 
@@ -51,7 +52,7 @@ function channelDotClass(item: ChannelItem): string {
 }
 
 export function ChannelSettings() {
-  const { t, tr } = usePreferences();
+  const { t } = usePreferences();
   const remote = useRemoteContext();
   const channels = createHostQuery<ChannelItem[]>('channels.list', () => (remote.isRemote() ? undefined : {}), true);
   const bots = createHostQuery<Bot[]>('bots.list', () => ({}), true);
@@ -63,10 +64,10 @@ export function ChannelSettings() {
     <>
       <div class="model-settings-header">
         <div class="model-settings-top">
-          <h2>{t('channels')}</h2>
+          <h2>{t('desktop.base.channels')}</h2>
           <RemoteLockBox inline class="live-actions model-settings-actions">
             <Action primary icon="plus" onClick={() => setEditor('feishu')}>
-              {t('addChannel')}
+              {t('desktop.base.addChannel')}
             </Action>
           </RemoteLockBox>
         </div>
@@ -84,103 +85,73 @@ export function ChannelSettings() {
                 <li class="apps-catalog-row">
                   <div class="apps-catalog-main">
                     <div class="apps-catalog-title">
-                      <strong>{tr('Feishu / Lark', '飞书 / Lark')}</strong>
-                      <span class="status-chip">{tr('WebSocket · Local', '长连接 · 本机直连')}</span>
+                      <strong>{t('desktop.settingsRemote.feishuLark')}</strong>
+                      <span class="status-chip">{t('desktop.settingsRemote.websocketLocal')}</span>
                     </div>
-                    <p class="muted">
-                      {tr(
-                        'Connect a self-built Feishu app with App ID & Secret. No public server required.',
-                        '使用自建应用 App ID 与 App Secret 长连接接入，无需公网服务器。',
-                      )}
-                    </p>
+                    <p class="muted">{t('desktop.settingsRemote.connectASelfBuiltFeishu')}</p>
                   </div>
                   <div class="apps-catalog-actions">
-                    <Action onClick={() => setEditor('feishu')}>{tr('Connect', '接入')}</Action>
+                    <Action onClick={() => setEditor('feishu')}>{t('common.action.connect')}</Action>
                   </div>
                 </li>
                 <li class="apps-catalog-row">
                   <div class="apps-catalog-main">
                     <div class="apps-catalog-title">
                       <strong>Telegram</strong>
-                      <span class="status-chip">{tr('Long Polling · Local', '长轮询 · 本机直连')}</span>
+                      <span class="status-chip">{t('desktop.settingsRemote.longPollingLocal')}</span>
                     </div>
-                    <p class="muted">
-                      {tr(
-                        'Connect a Telegram bot using a @BotFather token. Supports DM, groups, and approval buttons.',
-                        '填入 @BotFather 令牌即可本机直连，支持私聊、群聊与审批按钮。',
-                      )}
-                    </p>
+                    <p class="muted">{t('desktop.settingsRemote.connectATelegramBotUsing')}</p>
                   </div>
                   <div class="apps-catalog-actions">
-                    <Action onClick={() => setEditor('telegram')}>{tr('Connect', '接入')}</Action>
+                    <Action onClick={() => setEditor('telegram')}>{t('common.action.connect')}</Action>
                   </div>
                 </li>
                 <li class="apps-catalog-row">
                   <div class="apps-catalog-main">
                     <div class="apps-catalog-title">
                       <strong>Slack</strong>
-                      <span class="status-chip">{tr('Bot API · Block Kit', 'Bot API · 交互审批')}</span>
+                      <span class="status-chip">{t('desktop.settingsRemote.botApiBlockKit')}</span>
                     </div>
-                    <p class="muted">
-                      {tr(
-                        'Connect a Slack app using a Bot User OAuth Token (xoxb-…) with Block Kit approval actions.',
-                        '填入 Slack Bot Token（xoxb-…）接入，支持频道消息与 Block Kit 审批卡片。',
-                      )}
-                    </p>
+                    <p class="muted">{t('desktop.settingsRemote.connectASlackAppUsing')}</p>
                   </div>
                   <div class="apps-catalog-actions">
-                    <Action onClick={() => setEditor('slack')}>{tr('Connect', '接入')}</Action>
+                    <Action onClick={() => setEditor('slack')}>{t('common.action.connect')}</Action>
                   </div>
                 </li>
                 <li class="apps-catalog-row">
                   <div class="apps-catalog-main">
                     <div class="apps-catalog-title">
                       <strong>Discord</strong>
-                      <span class="status-chip">{tr('Bot REST · Components', 'Bot 接口 · 按钮卡片')}</span>
+                      <span class="status-chip">{t('desktop.settingsRemote.botRestComponents')}</span>
                     </div>
-                    <p class="muted">
-                      {tr(
-                        'Connect a Discord bot token for DM/channel delivery and interactive approval buttons.',
-                        '填入 Discord Bot Token 接入，支持频道消息与交互按钮审批。',
-                      )}
-                    </p>
+                    <p class="muted">{t('desktop.settingsRemote.connectADiscordBotToken')}</p>
                   </div>
                   <div class="apps-catalog-actions">
-                    <Action onClick={() => setEditor('discord')}>{tr('Connect', '接入')}</Action>
+                    <Action onClick={() => setEditor('discord')}>{t('common.action.connect')}</Action>
                   </div>
                 </li>
                 <li class="apps-catalog-row">
                   <div class="apps-catalog-main">
                     <div class="apps-catalog-title">
-                      <strong>{tr('DingTalk', '钉钉机器人')}</strong>
-                      <span class="status-chip">{tr('HMAC-SHA256 Webhook', '加签 Webhook')}</span>
+                      <strong>{t('desktop.settingsRemote.dingtalk2')}</strong>
+                      <span class="status-chip">{t('desktop.settingsRemote.hmacSha256Webhook')}</span>
                     </div>
-                    <p class="muted">
-                      {tr(
-                        'Connect a DingTalk custom robot webhook with optional HMAC-SHA256 signing secret.',
-                        '接入钉钉自定义群机器人 Webhook，支持官方加签密钥安全校验。',
-                      )}
-                    </p>
+                    <p class="muted">{t('desktop.settingsRemote.connectADingtalkCustomRobot')}</p>
                   </div>
                   <div class="apps-catalog-actions">
-                    <Action onClick={() => setEditor('dingtalk')}>{tr('Connect', '接入')}</Action>
+                    <Action onClick={() => setEditor('dingtalk')}>{t('common.action.connect')}</Action>
                   </div>
                 </li>
                 <li class="apps-catalog-row">
                   <div class="apps-catalog-main">
                     <div class="apps-catalog-title">
-                      <strong>{tr('WeCom', '企业微信机器人')}</strong>
-                      <span class="status-chip">{tr('Markdown Webhook', 'Webhook 推送')}</span>
+                      <strong>{t('desktop.settingsRemote.wecom2')}</strong>
+                      <span class="status-chip">{t('desktop.settingsRemote.markdownWebhook')}</span>
                     </div>
-                    <p class="muted">
-                      {tr(
-                        'Connect an Enterprise WeChat group robot webhook for redacted flow & approval updates.',
-                        '接入企业微信群机器人 Webhook，安全推送脱敏流程摘要与审批提醒。',
-                      )}
-                    </p>
+                    <p class="muted">{t('desktop.settingsRemote.connectAnEnterpriseWechatGroup')}</p>
                   </div>
                   <div class="apps-catalog-actions">
-                    <Action onClick={() => setEditor('wecom')}>{tr('Connect', '接入')}</Action>
+                    <Action onClick={() => setEditor('wecom')}>{t('common.action.connect')}</Action>
                   </div>
                 </li>
               </ul>
@@ -195,52 +166,52 @@ export function ChannelSettings() {
                     <div class="apps-catalog-title">
                       <span class={channelDotClass(item)} />
                       <strong>{item.name}</strong>
-                      <span class="status-chip">{platformBadge(item, tr)}</span>
+                      <span class="status-chip">{platformBadge(item, t)}</span>
                       <Show
                         when={item.ownerUserId}
-                        fallback={<span class="status-chip">{tr('Waiting first DM', '等待首次私聊认主')}</span>}
+                        fallback={<span class="status-chip">{t('desktop.settingsRemote.waitingFirstDm')}</span>}
                       >
-                        <span class="status-chip passed">{tr('Owner bound', '已认主')}</span>
+                        <span class="status-chip passed">{t('desktop.settingsRemote.ownerBound')}</span>
                       </Show>
                     </div>
                     <Status value={item.enabled ? item.status : 'offline'} />
                   </div>
                   <p class="muted app-server-target">
                     {botName(item.defaultBotId)
-                      ? tr(`Default BOT: ${botName(item.defaultBotId)}`, `默认 BOT：${botName(item.defaultBotId)}`)
-                      : tr('No default BOT selected', '未绑定默认 BOT')}
+                      ? t('desktop.settingsRemote.defaultBot', { defaultBotId: botName(item.defaultBotId) ?? '' })
+                      : t('desktop.settingsRemote.noDefaultBotSelected')}
                     {' · '}
                     {item.groupPolicy === 'mention_only'
-                      ? tr('Group @mention (Owner DM approval)', '群聊 @触发（非只读审批仅发主人私聊）')
-                      : tr('Groups disabled', '群聊已关闭')}
+                      ? t('desktop.settingsRemote.groupMentionOwnerDmApproval')
+                      : t('desktop.settingsRemote.groupsDisabled')}
                   </p>
                   <Show when={item.errorCode}>
                     <ErrorNotice error={item.errorCode} />
                   </Show>
                   <div class="live-actions row-secondary">
-                    <Action onClick={() => setEditor(item)}>{t('edit')}</Action>
+                    <Action onClick={() => setEditor(item)}>{t('desktop.base.edit')}</Action>
                     <CommandButton
                       action="channels.reconnect"
-                      label={tr('Reconnect', '重连')}
+                      label={t('desktop.settingsRemote.reconnect')}
                       disabled={!item.enabled}
                       input={() => ({ id: item.id, expectedVersion: item.version })}
                     />
                     <Show when={item.status === 'connected' && item.ownerDmChatId}>
                       <CommandButton
                         action="channels.testSend"
-                        label={tr('Test message', '发送测试')}
+                        label={t('desktop.settingsRemote.testMessage')}
                         input={() => ({ id: item.id, expectedVersion: item.version })}
                       />
                     </Show>
                     <CommandButton
                       action="channels.setEnabled"
-                      label={item.enabled ? tr('Pause', '停用') : tr('Enable', '启用')}
+                      label={item.enabled ? t('desktop.bots.pause') : t('common.action.enable')}
                       input={() => ({ id: item.id, expectedVersion: item.version, enabled: !item.enabled })}
                     />
                     <CommandButton
                       action="channels.delete"
-                      label={tr('Remove', '移除')}
-                      confirm={tr('Remove this channel connection?', '移除此消息渠道？')}
+                      label={t('common.action.remove')}
+                      confirm={t('desktop.settingsRemote.removeThisChannelConnection')}
                       input={() => ({ id: item.id, expectedVersion: item.version })}
                     />
                   </div>
@@ -275,9 +246,9 @@ function ChannelEditorModal(props: {
   bots: Bot[];
   onClose: () => void;
 }) {
-  const { t, tr } = usePreferences();
+  const { t } = usePreferences();
   const [platform, setPlatform] = createSignal<PlatformKind>(props.channel?.platform ?? props.initialPlatform);
-  const [name, setName] = createSignal(props.channel?.name ?? defaultChannelName(props.initialPlatform, tr));
+  const [name, setName] = createSignal(props.channel?.name ?? defaultChannelName(props.initialPlatform, t));
   const [feishuDomain, setFeishuDomain] = createSignal<'feishu' | 'lark'>(props.channel?.feishuDomain ?? 'feishu');
   const [feishuAuthMode, setFeishuAuthMode] = createSignal<'qr' | 'manual'>(props.channel ? 'manual' : 'qr');
   const [qrState, setQrState] = createSignal<{
@@ -321,7 +292,7 @@ function ChannelEditorModal(props: {
     try {
       const started = await invoke<NonNullable<ReturnType<typeof qrState>>>('channels.feishu.qrBegin', {
         channelId: props.channel?.id,
-        name: name().trim() || defaultChannelName('feishu', tr),
+        name: name().trim() || defaultChannelName('feishu', t),
         defaultBotId: defaultBotId() || undefined,
         groupPolicy: groupPolicy(),
         pushSchedules: pushSchedules(),
@@ -380,7 +351,7 @@ function ChannelEditorModal(props: {
 
   return (
     <Modal
-      title={props.channel ? tr('Edit channel', '编辑消息渠道') : tr('Connect channel', '接入消息渠道')}
+      title={props.channel ? t('desktop.settingsRemote.editChannel') : t('desktop.settingsRemote.connectChannel')}
       onClose={props.onClose}
     >
       <LiveForm
@@ -419,25 +390,25 @@ function ChannelEditorModal(props: {
       >
         <Show when={!props.channel}>
           <SelectField
-            label={tr('Platform', '平台')}
+            label={t('desktop.settingsRemote.platform')}
             value={platform()}
             onChange={(value) => {
               const next = value as PlatformKind;
               setPlatform(next);
-              setName(defaultChannelName(next, tr));
+              setName(defaultChannelName(next, t));
             }}
             items={[
-              { value: 'feishu', label: tr('Feishu / Lark', '飞书 / Lark') },
+              { value: 'feishu', label: t('desktop.settingsRemote.feishuLark') },
               { value: 'telegram', label: 'Telegram' },
               { value: 'slack', label: 'Slack' },
               { value: 'discord', label: 'Discord' },
-              { value: 'dingtalk', label: tr('DingTalk', '钉钉机器人') },
-              { value: 'wecom', label: tr('WeCom', '企业微信机器人') },
+              { value: 'dingtalk', label: t('desktop.settingsRemote.dingtalk2') },
+              { value: 'wecom', label: t('desktop.settingsRemote.wecom2') },
             ]}
           />
         </Show>
 
-        <Field label={t('name')} required value={name()} onInput={setName} />
+        <Field label={t('desktop.base.name')} required value={name()} onInput={setName} />
 
         <Show
           when={platform() === 'feishu'}
@@ -451,18 +422,18 @@ function ChannelEditorModal(props: {
                       ? 'Bot User OAuth Token (xoxb-…)'
                       : platform() === 'discord'
                         ? 'Discord Bot Token'
-                        : tr('Bot Token (@BotFather)', 'Bot Token（来自 @BotFather）')
+                        : t('desktop.settingsRemote.botTokenBotfather')
                   }
                   type="password"
                   required={!props.channel}
                   value={botToken()}
                   onInput={setBotToken}
-                  placeholder={props.channel ? tr('Leave empty to keep saved token', '留空保持已存令牌') : ''}
+                  placeholder={props.channel ? t('desktop.settingsRemote.leaveEmptyToKeepSaved') : ''}
                 />
               }
             >
               <Field
-                label={tr('Webhook URL (HTTPS)', '机器人 Webhook URL（HTTPS）')}
+                label={t('desktop.settingsRemote.webhookUrlHttps')}
                 type="url"
                 required={!props.channel}
                 value={webhookUrl()}
@@ -475,7 +446,7 @@ function ChannelEditorModal(props: {
               />
               <Show when={platform() === 'dingtalk'}>
                 <Field
-                  label={tr('Signing secret (optional)', '加签密钥 SEC…（可选）')}
+                  label={t('desktop.settingsRemote.signingSecretOptional')}
                   type="password"
                   value={webhookSecret()}
                   onInput={setWebhookSecret}
@@ -486,29 +457,29 @@ function ChannelEditorModal(props: {
           }
         >
           <div class="field">
-            <span>{tr('Region', '服务区域')}</span>
+            <span>{t('desktop.settingsRemote.region')}</span>
             <ChoiceGroup
-              label={tr('Region', '服务区域')}
+              label={t('desktop.settingsRemote.region')}
               value={feishuDomain()}
               onChange={setFeishuDomain}
               items={[
-                { value: 'feishu', label: tr('Feishu (China)', '飞书（国内）') },
+                { value: 'feishu', label: t('desktop.settingsRemote.feishuChina') },
                 { value: 'lark', label: 'Lark (Global)' },
               ]}
             />
           </div>
           <div class="field">
-            <span>{tr('Connection method', '接入方式')}</span>
+            <span>{t('desktop.settingsRemote.connectionMethod')}</span>
             <ChoiceGroup
-              label={tr('Connection method', '接入方式')}
+              label={t('desktop.settingsRemote.connectionMethod')}
               value={feishuAuthMode()}
               onChange={(mode) => {
                 setFeishuAuthMode(mode);
                 if (mode === 'manual') cancelQrSession();
               }}
               items={[
-                { value: 'qr', label: tr('Scan QR (Recommended)', '扫码一键绑定（推荐）') },
-                { value: 'manual', label: tr('Manual App ID & Secret', '手动填写 App ID / Secret') },
+                { value: 'qr', label: t('desktop.settingsRemote.scanQrRecommended') },
+                { value: 'manual', label: t('desktop.settingsRemote.manualAppIdSecret') },
               ]}
             />
           </div>
@@ -520,43 +491,38 @@ function ChannelEditorModal(props: {
                   when={qrState()?.qrDataUrl}
                   fallback={
                     <div class="feishu-qr-empty">
-                      <p class="muted">
-                        {tr(
-                          'Scan with Feishu or Lark mobile app to create and bind a personal bot automatically. Credentials stay locally on this Mac.',
-                          '使用飞书或 Lark 手机端扫码即可自动创建并绑定个人助手，密钥全程仅保存在本机。',
-                        )}
-                      </p>
+                      <p class="muted">{t('desktop.settingsRemote.scanWithFeishuOrLark')}</p>
                       <Action primary disabled={qrLoading()} onClick={() => void startFeishuQr()}>
                         {qrLoading()
-                          ? tr('Generating QR…', '正在生成二维码…')
-                          : tr('Generate QR code', '生成扫码二维码')}
+                          ? t('desktop.settingsRemote.generatingQr')
+                          : t('desktop.settingsRemote.generateQrCode')}
                       </Action>
                     </div>
                   }
                 >
                   {(qrUrl) => (
                     <div class="feishu-qr-active">
-                      <img class="feishu-qr-img" src={qrUrl()} alt={tr('Feishu QR code', '飞书授权二维码')} />
+                      <img class="feishu-qr-img" src={qrUrl()} alt={t('desktop.settingsRemote.feishuQrCode')} />
                       <div class="feishu-qr-info">
                         <strong>
                           {qrState()?.status === 'connecting'
-                            ? tr('Authorized, connecting…', '已授权，正在建立连接…')
+                            ? t('desktop.settingsRemote.authorizedConnecting')
                             : qrState()?.status === 'expired'
-                              ? tr('QR code expired', '二维码已过期')
+                              ? t('desktop.settingsRemote.qrCodeExpired')
                               : qrState()?.status === 'denied'
-                                ? tr('Authorization declined', '已拒绝授权')
+                                ? t('desktop.settingsRemote.authorizationDeclined')
                                 : qrState()?.status === 'error'
-                                  ? tr('Binding failed', '绑定失败')
-                                  : tr('Scan with Feishu / Lark', '请使用飞书 / Lark 扫码确认')}
+                                  ? t('desktop.settingsRemote.bindingFailed')
+                                  : t('desktop.settingsRemote.scanWithFeishuLark')}
                         </strong>
                         <Show when={qrState()?.userCode}>
                           <span class="muted">
-                            {tr('Code:', '确认码：')} <code>{qrState()!.userCode}</code>
+                            {t('desktop.settingsRemote.code')} <code>{qrState()!.userCode}</code>
                           </span>
                         </Show>
                         <div class="live-actions">
-                          <Action onClick={() => void startFeishuQr()}>{tr('Refresh QR', '刷新二维码')}</Action>
-                          <Action onClick={cancelQrSession}>{tr('Cancel', '取消')}</Action>
+                          <Action onClick={() => void startFeishuQr()}>{t('desktop.settingsRemote.refreshQr')}</Action>
+                          <Action onClick={cancelQrSession}>{t('common.action.cancel')}</Action>
                         </div>
                       </div>
                     </div>
@@ -571,7 +537,7 @@ function ChannelEditorModal(props: {
               required={!props.channel}
               value={appId()}
               onInput={setAppId}
-              placeholder={props.channel ? tr('Leave empty to keep saved credentials', '留空保持已存凭证') : 'cli_...'}
+              placeholder={props.channel ? t('desktop.settingsRemote.leaveEmptyToKeepSaved2') : 'cli_...'}
             />
             <Field
               label="App Secret"
@@ -579,68 +545,57 @@ function ChannelEditorModal(props: {
               required={!props.channel}
               value={appSecret()}
               onInput={setAppSecret}
-              placeholder={props.channel ? tr('Leave empty to keep saved secret', '留空保持已存密钥') : ''}
+              placeholder={props.channel ? t('desktop.settingsRemote.leaveEmptyToKeepSaved3') : ''}
             />
           </Show>
         </Show>
 
         <SelectField
-          label={tr('Default BOT', '默认响应 BOT')}
+          label={t('desktop.settingsRemote.defaultBot2')}
           value={defaultBotId()}
           onChange={setDefaultBotId}
           items={[
-            { value: '', label: tr('None selected', '暂不绑定') },
+            { value: '', label: t('desktop.settingsRemote.noneSelected') },
             ...props.bots.map((bot) => ({ value: bot.id, label: bot.name })),
           ]}
         />
 
         <div class="field">
-          <span>{tr('Group chats', '群聊策略')}</span>
+          <span>{t('desktop.settingsRemote.groupChats')}</span>
           <ChoiceGroup
-            label={tr('Group chats', '群聊策略')}
+            label={t('desktop.settingsRemote.groupChats')}
             value={groupPolicy()}
             onChange={setGroupPolicy}
             items={[
-              { value: 'mention_only', label: tr('@mention only', '仅响应 @机器人') },
-              { value: 'disabled', label: tr('Disabled', '关闭群聊') },
+              { value: 'mention_only', label: t('desktop.settingsRemote.mentionOnly') },
+              { value: 'disabled', label: t('desktop.settingsRemote.disabled') },
             ]}
           />
         </div>
 
         <SwitchField
-          label={tr('Push scheduled run summaries', '推送定时结果')}
-          description={tr(
-            'Send redacted results to owner DM when bound BOT schedules finish.',
-            '绑定的 BOT 定时执行完成时向主人私聊发送脱敏摘要。',
-          )}
+          label={t('desktop.settingsRemote.pushScheduledRunSummaries')}
+          description={t('desktop.settingsRemote.sendRedactedResultsToOwner')}
           checked={pushSchedules()}
           onChange={setPushSchedules}
         />
         <SwitchField
-          label={tr('Forward scheduled approvals to owner DM', '转发定时审批到主人私聊')}
-          description={tr(
-            'Send interactive approval cards when a background scheduled run requires owner confirmation.',
-            '后台定时运行触发高危操作审批时，转发至主人私聊确认。',
-          )}
+          label={t('desktop.settingsRemote.forwardScheduledApprovalsToOwner')}
+          description={t('desktop.settingsRemote.sendInteractiveApprovalCardsWhen')}
           checked={pushScheduleApprovals()}
           onChange={setPushScheduleApprovals}
         />
         <SwitchField
-          label={tr('Push BOT follow-ups', '推送 BOT 主动跟进')}
+          label={t('desktop.settingsRemote.pushBotFollowUps')}
           checked={pushFollowUps()}
           onChange={setPushFollowUps}
         />
 
         <details class="live-disclosure">
-          <summary>{tr('Owner & access security', '认主与访问安全')}</summary>
-          <p class="muted">
-            {tr(
-              'First direct message automatically claims owner (TOFU). Group non-read-only approvals are always routed only to owner DM and desktop.',
-              '首次私聊自动认主；群聊中所有非只读工具调用均强制审批，且审批仅发往主人私聊与桌面端。',
-            )}
-          </p>
+          <summary>{t('desktop.settingsRemote.ownerAccessSecurity')}</summary>
+          <p class="muted">{t('desktop.settingsRemote.firstDirectMessageAutomaticallyClaims')}</p>
           <Field
-            label={tr('Owner User ID (optional)', '主人用户 ID（可选）')}
+            label={t('desktop.settingsRemote.ownerUserIdOptional')}
             value={ownerUserId()}
             onInput={setOwnerUserId}
             placeholder={platform() === 'feishu' ? 'ou_...' : '123456789'}

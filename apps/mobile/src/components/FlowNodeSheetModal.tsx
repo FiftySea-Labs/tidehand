@@ -17,7 +17,7 @@ import {
 import type { MobileBotSummary } from '../features/bots/botChatStore';
 import type { MobileFlowStepSummary, MobileFlowSummary } from '../features/flows/flowStore';
 import { formatRemoteErrorMessage } from '../features/security/aclPermissions';
-import type { MobileLanguage } from '../i18n';
+import { tMobile, type MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { KeyboardAwareBottomSheet } from './KeyboardAwareBottomSheet';
 import { Reicon } from './Reicon';
@@ -32,20 +32,19 @@ const STEP_KIND_CHOICES: readonly FlowStepKindShared[] = [
 ];
 
 function stepKindName(kind: FlowStepKindShared, lang: MobileLanguage): string {
-  const zh = lang === 'zh-CN';
   switch (kind) {
     case 'object_call':
-      return zh ? '调用 BOT' : 'BOT';
+      return tMobile(lang, 'mobile.flows.bot');
     case 'flow_call':
-      return zh ? '子 Flow' : 'Sub-Flow';
+      return tMobile(lang, 'mobile.flows.subFlow2');
     case 'tool':
-      return zh ? '工具' : 'Tool';
+      return tMobile(lang, 'mobile.flows.tool');
     case 'condition':
-      return zh ? '条件判断' : 'Condition';
+      return tMobile(lang, 'mobile.flows.condition');
     case 'approval':
-      return zh ? '人工审批' : 'Approval';
+      return tMobile(lang, 'mobile.flows.approval3');
     default:
-      return zh ? '指令步骤' : 'Step';
+      return tMobile(lang, 'mobile.flows.step5');
   }
 }
 
@@ -70,7 +69,6 @@ export function FlowNodeSheetModal(props: {
   onClose: () => void;
 }) {
   const { theme } = useMobileTheme();
-  const zh = props.language === 'zh-CN';
 
   const [title, setTitle] = useState('');
   const [kind, setKind] = useState<FlowStepKindShared>('instruction');
@@ -145,7 +143,7 @@ export function FlowNodeSheetModal(props: {
   async function handleSaveNode() {
     if (!step || !props.canEdit || busy) return;
     if (!instruction.trim()) {
-      setErrorText(zh ? '执行指令不能为空' : 'Step instruction is required.');
+      setErrorText(tMobile(props.language, 'mobile.flows.stepInstructionIsRequired'));
       return;
     }
     if (parsedSpec.problems.length > 0) {
@@ -198,7 +196,7 @@ export function FlowNodeSheetModal(props: {
   async function handleDeleteNode() {
     if (!step || !flow || !props.canEdit || busy) return;
     if ((flow.steps?.length ?? 0) <= 1) {
-      setErrorText(zh ? '至少保留一个步骤节点' : 'At least one step must remain.');
+      setErrorText(tMobile(props.language, 'mobile.flows.atLeastOneStepMust'));
       return;
     }
     if (!confirmDelete) {
@@ -254,7 +252,7 @@ export function FlowNodeSheetModal(props: {
             >
               <Reicon name="play" color={theme.colors.onAction} size={14} boxSize={18} />
               <Text style={{ color: theme.colors.onAction, fontSize: 13, fontWeight: '600' }}>
-                {zh ? '从此节点运行' : 'Run from here'}
+                {tMobile(props.language, 'mobile.flows.runFromHere')}
               </Text>
             </Pressable>
             <Pressable
@@ -268,7 +266,7 @@ export function FlowNodeSheetModal(props: {
               ]}
             >
               <Text style={{ color: theme.colors.text, fontSize: 13, fontWeight: '600' }}>
-                {zh ? '单步调试' : 'Run solo'}
+                {tMobile(props.language, 'mobile.flows.runSolo')}
               </Text>
             </Pressable>
           </View>
@@ -278,7 +276,7 @@ export function FlowNodeSheetModal(props: {
         {props.stepState ? (
           <View style={{ gap: 8 }}>
             <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-              {zh ? '最近一次节点输出' : 'Latest step output'}
+              {tMobile(props.language, 'mobile.flows.latestStepOutput')}
             </Text>
             {props.stepState.error ? (
               <View style={[styles.codeBox, { backgroundColor: theme.colors.dangerBg }]}>
@@ -313,7 +311,7 @@ export function FlowNodeSheetModal(props: {
         <View style={{ gap: 12 }}>
           <View style={{ gap: 6 }}>
             <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-              {zh ? '节点名称' : 'Node title'}
+              {tMobile(props.language, 'mobile.flows.nodeTitle')}
             </Text>
             <TextInput
               editable={props.canEdit}
@@ -334,7 +332,7 @@ export function FlowNodeSheetModal(props: {
 
           <View style={{ gap: 6 }}>
             <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-              {zh ? '节点类型' : 'Node kind'}
+              {tMobile(props.language, 'mobile.flows.nodeKind')}
             </Text>
             <View style={styles.chipRow}>
               {STEP_KIND_CHOICES.map((choice) => {
@@ -369,7 +367,7 @@ export function FlowNodeSheetModal(props: {
 
           <View style={{ gap: 6 }}>
             <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-              {zh ? '执行指令（支持 {{字段}} 模板）' : 'Instruction (supports {{field}})'}
+              {tMobile(props.language, 'mobile.flows.instructionSupportsTemplate', { token: '{{field}}' })}
             </Text>
             <TextInput
               editable={props.canEdit}
@@ -392,7 +390,7 @@ export function FlowNodeSheetModal(props: {
           {kind === 'object_call' ? (
             <View style={{ gap: 6 }}>
               <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-                {zh ? '目标 BOT' : 'Target BOT'}
+                {tMobile(props.language, 'mobile.flows.targetBot')}
               </Text>
               <View style={styles.chipRow}>
                 {props.bots.map((bot) => {
@@ -423,7 +421,7 @@ export function FlowNodeSheetModal(props: {
           {kind === 'flow_call' ? (
             <View style={{ gap: 6 }}>
               <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-                {zh ? '目标子 Flow' : 'Target Sub-Flow'}
+                {tMobile(props.language, 'mobile.flows.targetSubFlow')}
               </Text>
               <View style={styles.chipRow}>
                 {props.flows
@@ -456,7 +454,7 @@ export function FlowNodeSheetModal(props: {
           {kind === 'tool' ? (
             <View style={{ gap: 6 }}>
               <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-                {zh ? '工具名称' : 'Tool name'}
+                {tMobile(props.language, 'mobile.flows.toolName')}
               </Text>
               <TextInput
                 editable={props.canEdit}
@@ -480,12 +478,8 @@ export function FlowNodeSheetModal(props: {
             <View style={{ gap: 6 }}>
               <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
                 {deterministicCheck
-                  ? zh
-                    ? '条件规则 · 零 Token 确定性求值'
-                    : 'Condition · Deterministic (0 tokens)'
-                  : zh
-                    ? '条件规则（如 score >= 80 and ok = true）'
-                    : 'Condition rule (e.g. score >= 80)'}
+                  ? tMobile(props.language, 'mobile.flows.conditionDeterministic0Tokens')
+                  : tMobile(props.language, 'mobile.flows.conditionRuleEGScore')}
               </Text>
               <TextInput
                 editable={props.canEdit}
@@ -509,14 +503,14 @@ export function FlowNodeSheetModal(props: {
           {kind === 'approval' ? (
             <View style={{ gap: 6 }}>
               <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-                {zh ? '审批提示文案' : 'Approval prompt'}
+                {tMobile(props.language, 'mobile.flows.approvalPrompt')}
               </Text>
               <TextInput
                 editable={props.canEdit}
                 multiline
                 value={approvalPrompt}
                 onChangeText={setApprovalPrompt}
-                placeholder={zh ? '确认继续执行 {{title}}？' : 'Approve continuing with {{title}}?'}
+                placeholder={tMobile(props.language, 'mobile.flows.approvalPromptPlaceholder', { token: '{{title}}' })}
                 placeholderTextColor={theme.colors.muted}
                 style={[
                   styles.input,
@@ -534,7 +528,7 @@ export function FlowNodeSheetModal(props: {
           {kind !== 'condition' && kind !== 'approval' ? (
             <View style={{ gap: 6 }}>
               <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-                {zh ? '强类型输出字段（可选，每行一个）' : 'Typed output fields (optional)'}
+                {tMobile(props.language, 'mobile.flows.typedOutputFieldsOptional')}
               </Text>
               <TextInput
                 editable={props.canEdit}
@@ -563,7 +557,7 @@ export function FlowNodeSheetModal(props: {
           {isLoopTarget ? (
             <View style={styles.switchRow}>
               <Text style={{ color: theme.colors.text, fontSize: 13.5, fontWeight: '500' }}>
-                {zh ? `循环上限次数：${maxIterations}` : `Max loop iterations: ${maxIterations}`}
+                {tMobile(props.language, 'mobile.flows.maxLoopIterations', { maxIterations })}
               </Text>
               <View style={{ flexDirection: 'row', gap: 8 }}>
                 <Pressable
@@ -586,7 +580,7 @@ export function FlowNodeSheetModal(props: {
 
           <View style={styles.switchRow}>
             <Text style={{ color: theme.colors.text, fontSize: 13.5, fontWeight: '500' }}>
-              {zh ? '必填步骤' : 'Required step'}
+              {tMobile(props.language, 'mobile.flows.requiredStep')}
             </Text>
             <Switch value={required} disabled={!props.canEdit} onValueChange={setRequired} />
           </View>
@@ -597,12 +591,8 @@ export function FlowNodeSheetModal(props: {
           <View style={{ gap: 10 }}>
             <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
               {isBranching
-                ? zh
-                  ? '分支连线（点选连接或取消）'
-                  : 'Branch connections (tap to toggle)'
-                : zh
-                  ? '下游连线（点选连接或取消）'
-                  : 'Next step connections (tap to toggle)'}
+                ? tMobile(props.language, 'mobile.flows.branchConnectionsTapToToggle')
+                : tMobile(props.language, 'mobile.flows.nextStepConnectionsTapTo')}
             </Text>
             {isBranching ? (
               (['yes', 'no'] as const).map((branch) => (
@@ -614,7 +604,9 @@ export function FlowNodeSheetModal(props: {
                       fontWeight: '600',
                     }}
                   >
-                    {branch === 'yes' ? (zh ? '是 (Yes) →' : 'Yes →') : zh ? '否 (No) →' : 'No →'}
+                    {branch === 'yes'
+                      ? tMobile(props.language, 'mobile.flows.yes')
+                      : tMobile(props.language, 'mobile.flows.no')}
                   </Text>
                   <View style={styles.chipRow}>
                     {otherSteps.map((target) => {
@@ -683,7 +675,9 @@ export function FlowNodeSheetModal(props: {
                 style={[styles.deleteBtn, { backgroundColor: theme.colors.dangerBg }]}
               >
                 <Text style={{ color: theme.colors.dangerFg, fontSize: 13, fontWeight: '600' }}>
-                  {confirmDelete ? (zh ? '确认删除' : 'Confirm delete') : zh ? '删除节点' : 'Delete'}
+                  {confirmDelete
+                    ? tMobile(props.language, 'mobile.flows.confirmDelete')
+                    : tMobile(props.language, 'mobile.flows.delete')}
                 </Text>
               </Pressable>
             ) : null}
@@ -693,7 +687,9 @@ export function FlowNodeSheetModal(props: {
               style={[styles.saveBtn, { backgroundColor: theme.colors.action }]}
             >
               <Text style={{ color: theme.colors.onAction, fontSize: 13.5, fontWeight: '600' }}>
-                {busy ? (zh ? '保存中…' : 'Saving…') : zh ? '保存节点' : 'Save node'}
+                {busy
+                  ? tMobile(props.language, 'mobile.flows.saving')
+                  : tMobile(props.language, 'mobile.flows.saveNode')}
               </Text>
             </Pressable>
           </View>

@@ -1,4 +1,5 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type React from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   FlatList,
   Keyboard,
@@ -58,6 +59,7 @@ import {
   useSessionMessages,
 } from '../../../src/stores/remoteStores';
 import type {
+  MobileAsyncBotTask,
   MobileChatAttachment,
   MobileChatMessage,
   MobileConversationItem,
@@ -112,7 +114,7 @@ import {
   formatRemoteErrorMessage,
   isOwnerAcl,
 } from '../../../src/features/security/aclPermissions';
-import { translateMobile } from '../../../src/i18n';
+import { tMobile, translateMobile } from '../../../src/i18n';
 import { useMobileTheme } from '../../../src/theme/ThemeProvider';
 
 interface NativeProgressiveBlurProps {
@@ -222,6 +224,8 @@ export default function BotChatScreen() {
     saveSchedule,
     askSideQuestion,
     deleteConversationMessage,
+    listBotTasks,
+    cancelBotTask,
     createGroupChatFromBot,
     respondAttention,
     submitA2uiAction,
@@ -253,6 +257,8 @@ export default function BotChatScreen() {
   const [showSessions, setShowSessions] = useState(false);
   const [showModels, setShowModels] = useState(false);
   const [showWorkspaceFiles, setShowWorkspaceFiles] = useState(false);
+  const [activeDelegations, setActiveDelegations] = useState<MobileAsyncBotTask[]>([]);
+  const [delegationsExpanded, setDelegationsExpanded] = useState(false);
   const [showHeaderMenu, setShowHeaderMenu] = useState(false);
   const [showInspector, setShowInspector] = useState(false);
   const [showCapabilities, setShowCapabilities] = useState(false);
@@ -374,7 +380,14 @@ export default function BotChatScreen() {
   const allowWriteMemory = canWriteBotMemoryOnHost(effectiveAcl, botId, hostCapabilities);
   const allowManageV1 = hostCapabilities.has('mobile-manage-v1');
   const conversations = useBotConversations(botId);
-  const resolvedSessionId = sessionId ?? initialSessionParam ?? conversations[0]?.id;
+  const defaultChatSessionId = useMemo(
+    () =>
+      conversations.find((c) => !c.archived && (!c.purpose || c.purpose === 'chat'))?.id ??
+      conversations.find((c) => !c.archived)?.id ??
+      conversations[0]?.id,
+    [conversations],
+  );
+  const resolvedSessionId = sessionId ?? initialSessionParam ?? defaultChatSessionId;
   const activeConversation = useMemo(
     () => conversations.find((c) => c.id === resolvedSessionId),
     [conversations, resolvedSessionId],
@@ -395,6 +408,20 @@ export default function BotChatScreen() {
   );
   const activeStreamRunId = activeStreamMeta.runId;
   const isStreaming = activeStreamMeta.isStreaming;
+
+  useEffect(() => {
+    if (!botId || !resolvedSessionId || !allowManageV1) {
+      setActiveDelegations([]);
+      return;
+    }
+    let cancelled = false;
+    void listBotTasks(botId, resolvedSessionId, false).then((rows) => {
+      if (!cancelled) setActiveDelegations(rows);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [allowManageV1, botId, isStreaming, listBotTasks, messages.length, resolvedSessionId]);
 
   const readyAttachmentIds = useMemo(
     () => attachments.filter((a) => a.status === 'ready' && a.attachmentId).map((a) => a.attachmentId!),
@@ -963,7 +990,7 @@ export default function BotChatScreen() {
     } catch (err) {
       const code = err instanceof Error ? err.message : '';
       if (code === 'CLIPBOARD_NO_IMAGE') {
-        flashNotice(language === 'zh-CN' ? '剪贴板中没有可粘贴的图片' : 'No image found in clipboard');
+        flashNotice(tMobile(language, 'mobile.bots.noImageFoundInClipboard'));
       } else {
         flashNotice(code || translateMobile(language, 'chatUploadFailed'));
       }
@@ -1081,11 +1108,7 @@ export default function BotChatScreen() {
   async function handleSend() {
     if (!botId) return;
     if (!canChat) {
-      flashNotice(
-        language === 'zh-CN'
-          ? '当前共享角色仅可只读查看此 BOT 对话'
-          : 'Your shared access role is read-only for this BOT',
-      );
+      flashNotice(tMobile(language, 'mobile.bots.yourSharedAccessRoleIs'));
       return;
     }
     try {
@@ -1116,7 +1139,7 @@ export default function BotChatScreen() {
         ? quotedMessage.text.trim()
           ? quotedMessage.text.split('\n')[0]!.slice(0, 160)
           : quotedMessage.imageName
-            ? `[${language === 'zh-CN' ? '图片' : 'Image'}: ${quotedMessage.imageName}]`
+            ? `[${tMobile(language, 'mobile.bots.image')}: ${quotedMessage.imageName}]`
             : ''
         : '';
       const text = quoteLabel ? `> ${quoteLabel}\n\n${rawText}` : rawText;
@@ -1139,7 +1162,7 @@ export default function BotChatScreen() {
 
       if (editTargetId && rawText.trim()) {
         await editAndResendBotMessage(botId, targetSessionId, editTargetId, rawText.trim());
-        flashNotice(language === 'zh-CN' ? '已编辑并重新发送' : 'Edited and resent');
+        flashNotice(tMobile(language, 'mobile.bots.editedAndResent'));
         return;
       }
 
@@ -1285,7 +1308,7 @@ export default function BotChatScreen() {
               }}
               hitSlop={8}
               accessibilityRole="button"
-              accessibilityLabel={language === 'zh-CN' ? '更多操作' : 'More actions'}
+              accessibilityLabel={tMobile(language, 'common.action.moreActions')}
               testID="chat.headerMoreButton"
             >
               <LiquidGlassSurface
@@ -1342,13 +1365,11 @@ export default function BotChatScreen() {
                   ) : null}
                   <Text style={{ color: theme.colors.textSecondary, fontSize: 12, flex: 1 }} numberOfLines={1}>
                     {editingMessageId
-                      ? language === 'zh-CN'
-                        ? '正在编辑消息并重发'
-                        : 'Editing message to resend'
-                      : `${language === 'zh-CN' ? '引用：' : 'Quoting: '}${
+                      ? tMobile(language, 'mobile.bots.editingMessageToResend')
+                      : `${tMobile(language, 'mobile.bots.quoting')}${
                           quotedMessage?.text.trim()
                             ? quotedMessage.text
-                            : (quotedMessage?.imageName ?? (language === 'zh-CN' ? '[图片]' : '[Image]'))
+                            : (quotedMessage?.imageName ?? tMobile(language, 'mobile.bots.image2'))
                         }`}
                   </Text>
                   <Pressable
@@ -1434,6 +1455,83 @@ export default function BotChatScreen() {
                       </Pressable>
                     </View>
                   ))}
+                </View>
+              ) : null}
+
+              {/* Compact active background delegations pill above composer */}
+              {activeDelegations.length > 0 ? (
+                <View style={{ marginBottom: 6, gap: 6 }}>
+                  <Pressable
+                    onPress={() => setDelegationsExpanded((v) => !v)}
+                    style={[
+                      styles.composerStatusPill,
+                      {
+                        alignSelf: 'flex-start',
+                        backgroundColor: theme.colors.surface,
+                        borderColor: theme.colors.border,
+                      },
+                    ]}
+                  >
+                    <View
+                      style={{
+                        width: 6,
+                        height: 6,
+                        borderRadius: 999,
+                        backgroundColor: theme.colors.accent,
+                      }}
+                    />
+                    <Text style={{ color: theme.colors.text, fontSize: 12, fontWeight: '500' }}>
+                      {tMobile(language, 'mobile.bots.delegationsRunning', { count: activeDelegations.length })}
+                    </Text>
+                    <Reicon
+                      name={delegationsExpanded ? 'chevronDown' : 'chevronRight'}
+                      color={theme.colors.muted}
+                      size={12}
+                      boxSize={14}
+                    />
+                  </Pressable>
+                  {delegationsExpanded ? (
+                    <View
+                      style={{
+                        borderRadius: 14,
+                        borderWidth: StyleSheet.hairlineWidth,
+                        borderColor: theme.colors.border,
+                        backgroundColor: theme.colors.surface,
+                        paddingHorizontal: 12,
+                        paddingVertical: 6,
+                      }}
+                    >
+                      {activeDelegations.map((task, idx) => (
+                        <View
+                          key={task.id}
+                          style={{
+                            flexDirection: 'row',
+                            alignItems: 'center',
+                            gap: 8,
+                            paddingVertical: 6,
+                            borderTopWidth: idx > 0 ? StyleSheet.hairlineWidth : 0,
+                            borderTopColor: theme.colors.border,
+                          }}
+                        >
+                          <Text style={{ color: theme.colors.text, fontSize: 12.5, flex: 1 }} numberOfLines={1}>
+                            {task.targetBotName} · {task.requestSummary}
+                          </Text>
+                          <Pressable
+                            onPress={() => {
+                              void cancelBotTask(task.id)
+                                .then(() => {
+                                  setActiveDelegations((prev) => prev.filter((t) => t.id !== task.id));
+                                })
+                                .catch(() => {});
+                            }}
+                            hitSlop={6}
+                          >
+                            <Reicon name="x" color={theme.colors.dangerFg} size={14} boxSize={16} />
+                          </Pressable>
+                        </View>
+                      ))}
+                    </View>
+                  ) : null}
                 </View>
               ) : null}
 
@@ -1529,9 +1627,7 @@ export default function BotChatScreen() {
                 >
                   <Reicon name="lock" color={theme.colors.muted} size={15} boxSize={18} />
                   <Text style={{ color: theme.colors.textSecondary, fontSize: 13.5, flex: 1 }}>
-                    {language === 'zh-CN'
-                      ? '主机主人已将你对此 BOT 的权限设为只读'
-                      : 'Read-only access to this BOT (set by host owner)'}
+                    {tMobile(language, 'mobile.bots.readOnlyAccessToThis')}
                   </Text>
                 </LiquidGlassSurface>
               ) : (
@@ -1712,14 +1808,14 @@ export default function BotChatScreen() {
                 onPress={async () => {
                   if (actionMenuMsg?.text) {
                     await Clipboard.setStringAsync(actionMenuMsg.text).catch(() => {});
-                    flashNotice(language === 'zh-CN' ? '已复制消息全文' : 'Message copied');
+                    flashNotice(tMobile(language, 'mobile.bots.messageCopied'));
                   }
                   setActionMenuMsg(null);
                 }}
                 style={styles.sheetRow}
               >
                 <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
-                  {language === 'zh-CN' ? '复制全文' : 'Copy text'}
+                  {tMobile(language, 'mobile.bots.copyText')}
                 </Text>
               </Pressable>
               {canChat && (actionMenuMsg?.text || actionMenuMsg?.attachments?.length) ? (
@@ -1744,7 +1840,7 @@ export default function BotChatScreen() {
                   ]}
                 >
                   <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
-                    {language === 'zh-CN' ? '引用回复' : 'Quote reply'}
+                    {tMobile(language, 'mobile.bots.quoteReply')}
                   </Text>
                 </Pressable>
               ) : null}
@@ -1762,7 +1858,7 @@ export default function BotChatScreen() {
                   ]}
                 >
                   <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
-                    {language === 'zh-CN' ? '编辑并重发' : 'Edit & resend'}
+                    {tMobile(language, 'mobile.bots.editResend')}
                   </Text>
                 </Pressable>
               ) : null}
@@ -1781,7 +1877,7 @@ export default function BotChatScreen() {
                   ]}
                 >
                   <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
-                    {language === 'zh-CN' ? '重新生成' : 'Regenerate'}
+                    {tMobile(language, 'mobile.bots.regenerate')}
                   </Text>
                 </Pressable>
               ) : null}
@@ -1798,7 +1894,7 @@ export default function BotChatScreen() {
                   ]}
                 >
                   <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
-                    {language === 'zh-CN' ? '查看推理与工具明细' : 'Inspect reasoning & tool steps'}
+                    {tMobile(language, 'mobile.bots.inspectReasoningToolSteps')}
                   </Text>
                 </Pressable>
               ) : null}
@@ -1823,7 +1919,7 @@ export default function BotChatScreen() {
                               }
                             })
                             .catch(() => {});
-                          flashNotice(language === 'zh-CN' ? '已从此消息分支出新会话' : 'Forked into new conversation');
+                          flashNotice(tMobile(language, 'mobile.bots.forkedIntoNewConversation'));
                         }
                       })
                       .catch((err) => {
@@ -1837,7 +1933,7 @@ export default function BotChatScreen() {
                   ]}
                 >
                   <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
-                    {language === 'zh-CN' ? '从此处分支新会话' : 'Fork conversation here'}
+                    {tMobile(language, 'mobile.bots.forkConversationHere')}
                   </Text>
                 </Pressable>
               ) : null}
@@ -1855,7 +1951,7 @@ export default function BotChatScreen() {
                   ]}
                 >
                   <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
-                    {language === 'zh-CN' ? '侧边快问（不污染上下文）' : 'Ask side question'}
+                    {tMobile(language, 'mobile.bots.askSideQuestion')}
                   </Text>
                 </Pressable>
               ) : null}
@@ -1876,7 +1972,7 @@ export default function BotChatScreen() {
                   ]}
                 >
                   <Text style={{ color: theme.colors.dangerFg, fontSize: 15, fontWeight: '500' }}>
-                    {language === 'zh-CN' ? '时光回溯到此消息' : 'Rewind to this message'}
+                    {tMobile(language, 'mobile.bots.rewindToThisMessage')}
                   </Text>
                 </Pressable>
               ) : null}
@@ -1886,7 +1982,7 @@ export default function BotChatScreen() {
                     const mid = actionMenuMsg.id;
                     setActionMenuMsg(null);
                     void deleteConversationMessage(botId, resolvedSessionId, mid)
-                      .then(() => flashNotice(language === 'zh-CN' ? '已删除该消息' : 'Message deleted'))
+                      .then(() => flashNotice(tMobile(language, 'mobile.bots.messageDeleted')))
                       .catch((err) => flashNotice(formatRemoteErrorMessage(err, language)));
                   }}
                   style={[
@@ -1895,7 +1991,7 @@ export default function BotChatScreen() {
                   ]}
                 >
                   <Text style={{ color: theme.colors.dangerFg, fontSize: 15, fontWeight: '500' }}>
-                    {language === 'zh-CN' ? '删除此条消息' : 'Delete message'}
+                    {tMobile(language, 'mobile.bots.deleteMessage')}
                   </Text>
                 </Pressable>
               ) : null}
@@ -1931,7 +2027,7 @@ export default function BotChatScreen() {
                   value={searchQuery}
                   onChangeText={handleSearchQueryChange}
                   returnKeyType="search"
-                  placeholder={language === 'zh-CN' ? '搜索本 BOT 历史消息…' : 'Search BOT messages…'}
+                  placeholder={tMobile(language, 'mobile.bots.searchBotMessages')}
                   placeholderTextColor={theme.colors.muted}
                   style={[styles.searchInputField, { color: theme.colors.text }]}
                 />
@@ -1943,20 +2039,18 @@ export default function BotChatScreen() {
               </View>
               <Pressable onPress={() => setShowSearchModal(false)} hitSlop={8} style={{ paddingHorizontal: 4 }}>
                 <Text style={{ color: theme.colors.textSecondary, fontSize: 14.5, fontWeight: '600' }}>
-                  {language === 'zh-CN' ? '取消' : 'Cancel'}
+                  {tMobile(language, 'common.action.cancel')}
                 </Text>
               </Pressable>
             </View>
 
             {searchQuery.trim().length === 0 ? (
               <Text style={{ color: theme.colors.muted, fontSize: 13.5, textAlign: 'center', marginTop: 32 }}>
-                {language === 'zh-CN'
-                  ? '输入关键词搜索会话标题与历史消息'
-                  : 'Type a keyword to search sessions and messages'}
+                {tMobile(language, 'mobile.bots.typeAKeywordToSearch')}
               </Text>
             ) : searchResults.length === 0 ? (
               <Text style={{ color: theme.colors.muted, fontSize: 13.5, textAlign: 'center', marginTop: 32 }}>
-                {language === 'zh-CN' ? '未找到匹配的消息' : 'No matching messages found'}
+                {tMobile(language, 'mobile.bots.noMatchingMessagesFound')}
               </Text>
             ) : (
               <FlatList
@@ -2042,7 +2136,7 @@ export default function BotChatScreen() {
                 {
                   key: 'inspector',
                   icon: 'bots' as const,
-                  label: language === 'zh-CN' ? 'BOT 详情与记忆' : 'BOT details & memory',
+                  label: tMobile(language, 'mobile.bots.botDetailsMemory'),
                   visible: true,
                   onPress: () => {
                     setShowHeaderMenu(false);
@@ -2052,7 +2146,7 @@ export default function BotChatScreen() {
                 {
                   key: 'search',
                   icon: 'search' as const,
-                  label: language === 'zh-CN' ? '搜索消息' : 'Search messages',
+                  label: tMobile(language, 'mobile.bots.searchMessages'),
                   visible: true,
                   onPress: () => {
                     setShowHeaderMenu(false);
@@ -2064,7 +2158,7 @@ export default function BotChatScreen() {
                 {
                   key: 'files',
                   icon: 'fileText' as const,
-                  label: language === 'zh-CN' ? '工作区文件' : 'Workspace files',
+                  label: tMobile(language, 'mobile.bots.workspaceFiles'),
                   visible: Boolean(bot?.hasWorkspace && canReadWorkspace),
                   onPress: () => {
                     setShowHeaderMenu(false);
@@ -2074,7 +2168,7 @@ export default function BotChatScreen() {
                 {
                   key: 'model',
                   icon: 'sliders' as const,
-                  label: language === 'zh-CN' ? '切换模型' : 'Switch model',
+                  label: tMobile(language, 'mobile.bots.switchModel'),
                   visible: Boolean(canSwitchModel),
                   onPress: () => {
                     setShowHeaderMenu(false);
@@ -2197,6 +2291,8 @@ export default function BotChatScreen() {
           language={language}
           bots={bots}
           flows={flows}
+          sessions={conversations}
+          defaultSessionId={resolvedSessionId}
           defaultTarget={botId ? { mode: 'bot', targetId: botId } : undefined}
           onPreview={previewSchedule}
           onSave={saveSchedule}
@@ -2214,7 +2310,7 @@ export default function BotChatScreen() {
           <View style={{ gap: 12 }}>
             <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
               <Text style={{ color: theme.colors.text, fontSize: 15.5, fontWeight: '700' }}>
-                {language === 'zh-CN' ? '侧边快问' : 'Side question'}
+                {tMobile(language, 'mobile.bots.sideQuestion')}
               </Text>
               <Pressable onPress={() => setSideQuestionAnchor(null)} hitSlop={8}>
                 <Reicon name="x" color={theme.colors.muted} size={16} />
@@ -2225,7 +2321,7 @@ export default function BotChatScreen() {
                 autoFocus
                 value={sideQuestionInput}
                 onChangeText={setSideQuestionInput}
-                placeholder={language === 'zh-CN' ? '问一个临时小问题（不写入主对话）…' : 'Ask a quick side question…'}
+                placeholder={tMobile(language, 'mobile.bots.askAQuickSideQuestion')}
                 placeholderTextColor={theme.colors.muted}
                 style={{
                   flex: 1,
@@ -2268,7 +2364,7 @@ export default function BotChatScreen() {
                 }}
               >
                 <Text style={{ color: theme.colors.onAction, fontSize: 13, fontWeight: '600' }}>
-                  {sideQuestionBusy ? '…' : language === 'zh-CN' ? '提问' : 'Ask'}
+                  {sideQuestionBusy ? '…' : tMobile(language, 'mobile.bots.ask')}
                 </Text>
               </Pressable>
             </View>
@@ -2307,7 +2403,7 @@ export default function BotChatScreen() {
             try {
               await commitRewind(rewindPreview.botId, rewindPreview.sessionId, rewindPreview.targetMessageId);
               setRewindPreview(null);
-              flashNotice(language === 'zh-CN' ? '已回溯对话与工作区改动' : 'Rewound conversation & workspace changes');
+              flashNotice(tMobile(language, 'mobile.bots.rewoundConversationWorkspaceChanges'));
             } catch (err) {
               flashNotice(formatRemoteErrorMessage(err, language));
             } finally {
@@ -2339,7 +2435,7 @@ export default function BotChatScreen() {
                 [
                   ['camera', translateMobile(language, 'chatAttachCamera')],
                   ['library', translateMobile(language, 'chatAttachLibrary')],
-                  ['clipboard', language === 'zh-CN' ? '粘贴剪贴板图片' : 'Paste image from clipboard'],
+                  ['clipboard', tMobile(language, 'mobile.bots.pasteImageFromClipboard')],
                   ['file', translateMobile(language, 'chatAttachFile')],
                 ] as const
               ).map(([kind, label], idx) => (

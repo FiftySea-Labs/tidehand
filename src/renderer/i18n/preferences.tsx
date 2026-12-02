@@ -1,11 +1,26 @@
-import { createContext, createEffect, createSignal, onCleanup, useContext, type ParentProps } from 'solid-js';
+import {
+  type AppFormat,
+  createFormat,
+  formatHostError,
+  formatStatusLabel,
+  type HostErrorDetails,
+  type SupportedLocale,
+} from '@tidehand/i18n';
+import { type DesktopTranslate, translateForDesktop } from '@tidehand/i18n/desktop';
+import {
+  createContext,
+  createEffect,
+  createMemo,
+  createSignal,
+  onCleanup,
+  type ParentProps,
+  useContext,
+} from 'solid-js';
 import type { AppearanceMode } from '../../shared/appearance';
 import type { TideHandBridge } from '../../shared/host';
 import { useAppearance } from '../theme/context';
-import { en, type Message } from './en';
-import { zh } from './zh';
 
-export type Language = 'en' | 'zh-CN';
+export type Language = SupportedLocale;
 export type Theme = AppearanceMode;
 
 declare global {
@@ -73,12 +88,17 @@ function createPreferences() {
       .catch(() => {});
   }
 
-  const t = (key: Message) => (language() === 'zh-CN' ? zh : en)[key];
+  const desktopTranslator = createMemo(() => translateForDesktop(language()));
+  const t: DesktopTranslate = (key, ...params) => desktopTranslator()(key, ...params);
+  const format = createMemo<AppFormat>(() => createFormat(language()));
+  const formatError = (error: unknown, details?: HostErrorDetails) => formatHostError(error, language(), details);
+  const formatStatus = (value: string) => formatStatusLabel(value, language());
+
   createEffect(
     () => language(),
     (value) => {
       document.documentElement.lang = value;
-      document.title = value === 'zh-CN' ? zh.app : en.app;
+      document.title = translateForDesktop(value)('common.appName');
     },
   );
   createEffect(
@@ -93,7 +113,6 @@ function createPreferences() {
     },
   );
 
-  const tr = (english: string, chinese: string) => (language() === 'zh-CN' ? chinese : english);
   return {
     language,
     theme,
@@ -102,7 +121,9 @@ function createPreferences() {
     setLanguage,
     setTheme,
     t,
-    tr,
+    format,
+    formatError,
+    formatStatus,
   };
 }
 
@@ -114,4 +135,31 @@ export function PreferencesProvider(props: ParentProps) {
 
 export function usePreferences() {
   return useContext(PreferencesContext);
+}
+
+/**
+ * Typed internationalization hook backed by `@tidehand/i18n/desktop`.
+ */
+export function useI18n() {
+  const prefs = useContext(PreferencesContext);
+  if (!prefs) {
+    const fallbackT = translateForDesktop('en');
+    const fallbackFmt = createFormat('en');
+    return {
+      language: () => 'en' as Language,
+      setLanguage: (_next: Language) => {},
+      t: fallbackT,
+      format: () => fallbackFmt,
+      formatError: (error: unknown, details?: HostErrorDetails) => formatHostError(error, 'en', details),
+      formatStatus: (value: string) => formatStatusLabel(value, 'en'),
+    };
+  }
+  return {
+    language: prefs.language,
+    setLanguage: prefs.setLanguage,
+    t: prefs.t,
+    format: prefs.format,
+    formatError: prefs.formatError,
+    formatStatus: prefs.formatStatus,
+  };
 }
