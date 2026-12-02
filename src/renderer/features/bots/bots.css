@@ -60,6 +60,8 @@
 .tone-swatch {
   width: 28px;
   height: 28px;
+  flex: none;
+  aspect-ratio: 1 / 1;
   border-radius: 50%;
   border: 2px solid transparent;
   transition:
