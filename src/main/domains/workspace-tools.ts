@@ -2,6 +2,8 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
+import type { FileDiffPreview } from '@tidehand/remote-protocol';
+import { structuredPatch } from 'diff';
 import { z } from 'zod';
 import { HostError, type Data, type Execution, type Item, type Run, type Store } from '../../shared/host';
 import { getBotGrantMode, type PrincipalAclPolicy } from '../remote/acl';
@@ -1046,13 +1048,42 @@ export function executeSearchFiles(
   return { matches, truncated, engine: 'node' };
 }
 
+export interface WorkspaceWriteApprovalPreview {
+  operation: 'create' | 'edit';
+  fileExists: boolean;
+  fileBytes: number;
+  diffPreview?: FileDiffPreview;
+}
+
+const MAX_DIFF_PREVIEW_LINES = 8;
+const MAX_DIFF_PREVIEW_CHARS = 1200;
+
+function buildWorkspaceDiffPreview(relPath: string, before: string, after: string): FileDiffPreview {
+  const patch = structuredPatch(relPath, relPath, before, after, '', '', { context: 1 });
+  let addedLines = 0;
+  let removedLines = 0;
+  const previewLines: string[] = [];
+  for (const hunk of patch.hunks) {
+    for (const line of hunk.lines) {
+      if (line.startsWith('+')) addedLines++;
+      else if (line.startsWith('-')) removedLines++;
+      if (previewLines.length < MAX_DIFF_PREVIEW_LINES && !line.startsWith('\\')) {
+        previewLines.push(line.length > 160 ? `${line.slice(0, 160)}…` : line);
+      }
+    }
+  }
+  const joined = previewLines.join('\n');
+  const hunks = joined.length > MAX_DIFF_PREVIEW_CHARS ? `${joined.slice(0, MAX_DIFF_PREVIEW_CHARS)}…` : joined;
+  return { addedLines, removedLines, hunks };
+}
+
 export async function executeWorkspaceWrite(
   store: Store,
   execution: Execution,
   name: 'write_file' | 'edit_file',
   rawInput: Data,
   intent: () => void,
-  approveWrite: (relPath: string) => Promise<void>,
+  approveWrite: (relPath: string, preview?: WorkspaceWriteApprovalPreview) => Promise<void>,
   turnChanges?: TurnChanges,
   principalPolicy?: PrincipalAclPolicy,
   dataRoot?: string,
@@ -1099,15 +1130,40 @@ export async function executeWorkspaceWrite(
   if (!relPath || isSensitiveWorkspacePath(relPath)) throw new HostError('SENSITIVE_PATH_BLOCKED');
 
   const isGroupChannel = isExternalGroupChannel(execution.run);
-  if (ws.policy === 'ask' || isGroupChannel) {
-    await approveWrite(relPath);
-  }
 
   if (name === 'write_file') {
     const writeInput = parsed as z.infer<typeof writeFileSchema>;
     const bytes = Buffer.byteLength(writeInput.content, 'utf8');
     if (bytes > MAX_CONTROLLED_WRITE_BYTES) {
       throw new HostError('FILE_TOO_LARGE', { maxBytes: MAX_CONTROLLED_WRITE_BYTES });
+    }
+    const fileExists = existsSync(candidate);
+    let before = '';
+    let beforeLoaded = !fileExists;
+    if (fileExists) {
+      try {
+        const stat = statSync(candidate);
+        if (stat.size <= MAX_READ_BYTES) {
+          before = readFileSync(candidate, 'utf8');
+          beforeLoaded = true;
+        }
+      } catch {
+        before = '';
+        beforeLoaded = false;
+      }
+    }
+    if (ws.policy === 'ask' || isGroupChannel) {
+      // Never compute a misleading pure-add diff when overwriting an existing file larger than MAX_READ_BYTES.
+      const diffPreview =
+        beforeLoaded && bytes <= MAX_READ_BYTES
+          ? buildWorkspaceDiffPreview(relPath, before, writeInput.content)
+          : undefined;
+      await approveWrite(relPath, {
+        operation: fileExists ? 'edit' : 'create',
+        fileExists,
+        fileBytes: bytes,
+        diffPreview,
+      });
     }
     intent();
     if (!ws.isEphemeralOutput) turnChanges?.capturePreimage(execution.run.id, candidate);
@@ -1127,6 +1183,19 @@ export async function executeWorkspaceWrite(
   const bytes = Buffer.byteLength(next, 'utf8');
   if (bytes > MAX_CONTROLLED_WRITE_BYTES) {
     throw new HostError('FILE_TOO_LARGE', { maxBytes: MAX_CONTROLLED_WRITE_BYTES });
+  }
+  if (ws.policy === 'ask' || isGroupChannel) {
+    const currentBytes = Buffer.byteLength(current, 'utf8');
+    const diffPreview =
+      currentBytes <= MAX_READ_BYTES && bytes <= MAX_READ_BYTES
+        ? buildWorkspaceDiffPreview(relPath, current, next)
+        : undefined;
+    await approveWrite(relPath, {
+      operation: 'edit',
+      fileExists: true,
+      fileBytes: bytes,
+      diffPreview,
+    });
   }
   intent();
   if (!ws.isEphemeralOutput) turnChanges?.capturePreimage(execution.run.id, candidate);

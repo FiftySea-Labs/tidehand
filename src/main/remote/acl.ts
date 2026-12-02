@@ -1778,6 +1778,20 @@ export function createRemoteAclEnforcer(params: {
         return { allowed: true };
       }
 
+      case 'attention.getFullPayload': {
+        const attentionId =
+          typeof input.attentionId === 'string' && input.attentionId.trim() ? input.attentionId.trim() : '';
+        const record = attentionId
+          ? params.store.get<Item & { runId?: string }>('attention_requests', attentionId)
+          : undefined;
+        if (!record?.runId) return { allowed: false, code: 'ATTENTION_NOT_FOUND' };
+        const run = params.store.get<Run>('runs', record.runId);
+        if (!run) return { allowed: false, code: 'ATTENTION_NOT_FOUND' };
+        const access = resolveRunAccess(params.store, policy, run);
+        if (!access.readable) return { allowed: false, code: 'ATTENTION_NOT_FOUND' };
+        return { allowed: true };
+      }
+
       case 'attention.respond': {
         const attentionId =
           typeof input.attentionId === 'string'

@@ -1,4 +1,8 @@
-import { RemoteProtocolError, type RemoteRpcClient } from '@tidehand/remote-protocol';
+import {
+  RemoteProtocolError,
+  type AttentionFullPayloadResponse,
+  type RemoteRpcClient,
+} from '@tidehand/remote-protocol';
 
 export interface MobileAttentionItem {
   id: string;
@@ -226,6 +230,10 @@ export function createAttentionController(
         ...params,
         requestId: makeId(),
       });
+    },
+
+    async getFullPayload(attentionId: string): Promise<AttentionFullPayloadResponse> {
+      return client.invoke<AttentionFullPayloadResponse>('attention.getFullPayload', { attentionId });
     },
 
     dispose() {

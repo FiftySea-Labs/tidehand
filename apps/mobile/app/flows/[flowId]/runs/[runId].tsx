@@ -98,6 +98,7 @@ export default function FlowRunDetailScreen() {
     cancelRun,
     handoffFlowToBot,
     respondAttention,
+    getAttentionFullPayload,
     respondSwitchOffer,
     listRunArtifacts,
     downloadArtifact,
@@ -454,6 +455,7 @@ export default function FlowRunDetailScreen() {
             language={language}
             compact
             onRespond={respondAttention}
+            onLoadFullPayload={getAttentionFullPayload}
             onRespondSwitchOffer={respondSwitchOffer}
           />
         ))}

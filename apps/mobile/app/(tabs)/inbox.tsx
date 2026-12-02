@@ -12,6 +12,7 @@ import {
 } from 'react-native';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { extractAttentionPresentation, resolveLocalizedText } from '@tidehand/remote-protocol';
 import { AttentionCard } from '../../src/components/AttentionCard';
 import { FLOATING_TAB_BAR_CLEARANCE } from '../../src/components/FloatingGlassTabBar';
 import { useKeyboardHeight } from '../../src/components/KeyboardAwareBottomSheet';
@@ -38,6 +39,21 @@ function formatResolvedAttentionTitle(
   language: MobileLanguage,
 ): string {
   const details = item.details ?? {};
+  const presentation = extractAttentionPresentation(details);
+  if (presentation) {
+    const translateAny = (key: string, params?: Record<string, string | number>) =>
+      (tMobile as (lang: MobileLanguage, k: string, p?: Record<string, string | number>) => string)(
+        language,
+        key,
+        params,
+      );
+    const intent = resolveLocalizedText(presentation.intentTitle, translateAny);
+    if (presentation.targetLabel && !UUID_LIKE_RE.test(presentation.targetLabel)) {
+      return `${intent} · ${presentation.targetLabel}`;
+    }
+    return intent;
+  }
+
   const summary = typeof details.summary === 'string' && details.summary.trim() ? details.summary.trim() : '';
   const title = typeof details.title === 'string' && details.title.trim() ? details.title.trim() : '';
   const toolName = typeof details.toolName === 'string' && details.toolName.trim() ? details.toolName.trim() : '';
@@ -64,6 +80,8 @@ function formatResolvedAttentionTitle(
     schedule_create: 'mobile.inbox.tool.schedule_create',
     schedule_update: 'mobile.inbox.tool.schedule_update',
     schedule_delete: 'mobile.inbox.tool.schedule_delete',
+    create_bot: 'mobile.inbox.tool.bot_create',
+    update_bot: 'mobile.inbox.tool.bot_update',
     bot_create: 'mobile.inbox.tool.bot_create',
     bot_update: 'mobile.inbox.tool.bot_update',
     run_shell: 'mobile.inbox.tool.run_shell',
@@ -76,7 +94,7 @@ function formatResolvedAttentionTitle(
   }
 
   if (candidate && !UUID_LIKE_RE.test(candidate)) return candidate;
-  if (item.kind === 'question') return tMobile(language, 'mobile.inbox.kind.question');
+  if (item.kind === 'input' || item.kind === 'question') return tMobile(language, 'mobile.inbox.kind.question');
   if (item.kind === 'switch_offer') return tMobile(language, 'mobile.inbox.kind.switchOffer');
   return tMobile(language, 'mobile.inbox.kind.toolApproval');
 }
@@ -131,13 +149,24 @@ const PendingInboxRow = React.memo(function PendingInboxRow(props: {
     hostId: string,
     attId: string,
     decision: 'allow' | 'deny',
-    opts?: { answer?: string; selectedOption?: string; allowAlways?: boolean },
+    opts?: { answer?: string; confirmedHighRisk?: boolean; rememberForSession?: boolean },
   ) => Promise<void>;
+  onLoadFullPayload: (
+    hostId: string,
+    attId: string,
+  ) => Promise<{
+    attentionId: string;
+    rawArguments: string;
+    fullByteLength: number;
+    truncated: boolean;
+    capped?: boolean;
+  } | null>;
   onRespondSwitchOffer: (params: { runId: string; accept: boolean; candidateIndex?: number }) => Promise<void>;
   onOpenSource: (hostId: string, botId?: string, flowId?: string, sessionId?: string) => Promise<void>;
 }) {
   const { theme } = useMobileTheme();
-  const { item, isFocused, showHostAlias, language, onRespond, onRespondSwitchOffer, onOpenSource } = props;
+  const { item, isFocused, showHostAlias, language, onRespond, onLoadFullPayload, onRespondSwitchOffer, onOpenSource } =
+    props;
   const requestedBy = (item as { requestedByDisplayName?: string }).requestedByDisplayName;
   const delegated = (item as { delegatedToOwner?: boolean }).delegatedToOwner === true;
 
@@ -172,7 +201,9 @@ const PendingInboxRow = React.memo(function PendingInboxRow(props: {
       <AttentionCard
         item={item}
         language={language}
+        hideDelegationBanner
         onRespond={(attId, decision, opts) => onRespond(item.hostId, attId, decision, opts)}
+        onLoadFullPayload={(attId) => onLoadFullPayload(item.hostId, attId)}
         onRespondSwitchOffer={onRespondSwitchOffer}
         onOpenSource={(botId, flowId, sessionId) => onOpenSource(item.hostId, botId, flowId, sessionId)}
       />
@@ -249,6 +280,7 @@ export default function InboxTab() {
     switchHost,
     respondAttention,
     respondHostAttention,
+    getAttentionFullPayload,
     respondSwitchOffer,
     listBotFollowUps,
     respondFollowUp,
@@ -446,7 +478,7 @@ export default function InboxTab() {
       hostId: string,
       attId: string,
       decision: 'allow' | 'deny',
-      opts?: { answer?: string; selectedOption?: string; allowAlways?: boolean },
+      opts?: { answer?: string; confirmedHighRisk?: boolean; rememberForSession?: boolean },
     ) => {
       if (hostId && hostId !== activeHost?.hostId) {
         await respondHostAttention(hostId, attId, decision, opts);
@@ -455,6 +487,11 @@ export default function InboxTab() {
       }
     },
     [activeHost?.hostId, respondAttention, respondHostAttention],
+  );
+
+  const handleLoadFullPayload = useCallback(
+    (hostId: string, attId: string) => getAttentionFullPayload(attId, hostId),
+    [getAttentionFullPayload],
   );
 
   const handleOpenPendingSource = useCallback(
@@ -516,6 +553,7 @@ export default function InboxTab() {
             language={language}
             activeHostId={activeHost?.hostId}
             onRespond={handleRespondPending}
+            onLoadFullPayload={handleLoadFullPayload}
             onRespondSwitchOffer={respondSwitchOffer}
             onOpenSource={handleOpenPendingSource}
           />
