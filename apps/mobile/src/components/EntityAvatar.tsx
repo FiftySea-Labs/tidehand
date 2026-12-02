@@ -1,5 +1,6 @@
 import React, { useEffect } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
+import { Image as ExpoImage } from 'expo-image';
 import Animated, {
   Easing,
   useAnimatedStyle,
@@ -22,6 +23,7 @@ import {
   resolveFlowAvatar,
   TIDEKIN_SHAPES,
 } from '@tidehand/avatar-kit';
+import { useMobileAvatarImageUri } from '../features/media/avatarCache';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import type { MobileTheme } from '../theme/tokens';
 
@@ -347,6 +349,7 @@ export const MobileEntityAvatar = React.memo(function MobileEntityAvatar(props: 
   const iconSize = props.entity === 'flow' ? Math.round(size * 0.56) : Math.round(size * 0.78);
   const badgeSize = Math.max(10, Math.round(size * 0.27));
   const cutoutColor = props.cutoutColor ?? theme.colors.surface;
+  const imageUri = useMobileAvatarImageUri(props.config.kind === 'image' ? props.config.assetId : undefined);
 
   const badgeColor =
     state === 'waiting'
@@ -419,6 +422,13 @@ export const MobileEntityAvatar = React.memo(function MobileEntityAvatar(props: 
           <Text style={{ fontSize: Math.round(size * 0.52), lineHeight: Math.round(size * 0.6) }}>
             {props.config.emoji}
           </Text>
+        ) : props.config.kind === 'image' && imageUri ? (
+          <ExpoImage
+            source={{ uri: imageUri }}
+            style={{ width: size, height: size }}
+            contentFit="cover"
+            cachePolicy="memory-disk"
+          />
         ) : (
           <Text style={{ color: palette.fg, fontSize: Math.round(size * 0.44), fontWeight: '700' }}>
             {entityInitial(props.name)}

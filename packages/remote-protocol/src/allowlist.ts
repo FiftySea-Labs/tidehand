@@ -36,6 +36,7 @@ export const REMOTE_READ_ACTIONS = [
   'attention.list',
   'models.list',
   'appearance.get',
+  'avatars.get',
   'attachments.list',
   'artifacts.list',
   'turnChanges.list',
@@ -77,6 +78,7 @@ export const REMOTE_WRITE_ACTIONS = [
   'remote.transferCommit',
   'remote.transferCancel',
   'remote.botSelectModel',
+  'avatars.upload',
   'controlActions.undo',
 ] as const;
 
@@ -254,6 +256,7 @@ export const COALESCABLE_READ_ACTIONS: ReadonlySet<string> = new Set([
   'attention.list',
   'schedules.list',
   'models.list',
+  'avatars.get',
   'remote.hostSummary',
   'conversations.openBot',
   'search.global',

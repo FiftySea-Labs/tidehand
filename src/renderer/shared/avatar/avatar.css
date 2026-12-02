@@ -543,3 +543,341 @@
 .tone-swatch-rose {
   background: var(--tone-rose-swatch);
 }
+
+/* Unified Avatar Picker (Editor inline + Inspector popover) */
+.avatar-popover-anchor {
+  position: relative;
+  display: inline-flex;
+  justify-content: center;
+}
+
+.avatar-popover-trigger {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  border-radius: 50%;
+}
+
+.avatar-popover-trigger:disabled {
+  cursor: default;
+}
+
+.avatar-popover-edit-pill {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--surface);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  opacity: 0;
+  transform: scale(0.9);
+  transition:
+    opacity var(--duration-fast) ease,
+    transform var(--duration-fast) ease;
+  pointer-events: none;
+}
+
+.avatar-popover-edit-pill svg {
+  width: 13px;
+  height: 13px;
+}
+
+.avatar-popover-trigger:hover .avatar-popover-edit-pill,
+.avatar-popover-trigger:focus-visible .avatar-popover-edit-pill,
+.avatar-popover-trigger[aria-expanded="true"] .avatar-popover-edit-pill {
+  opacity: 1;
+  transform: scale(1);
+}
+
+.avatar-popover-panel {
+  position: absolute;
+  top: calc(100% + 12px);
+  left: 50%;
+  transform: translateX(-50%);
+  width: 288px;
+  z-index: 40;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  padding: 16px;
+  box-shadow: var(--shadow-float);
+}
+
+.avatar-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.avatar-picker-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.avatar-picker-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.avatar-picker-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    background var(--duration-fast) ease,
+    border-color var(--duration-fast) ease;
+}
+
+.avatar-picker-pill:hover:not(:disabled) {
+  background: var(--hover);
+}
+
+.avatar-picker-pill.is-selected,
+.avatar-picker-pill-primary {
+  background: var(--action);
+  color: var(--on-action);
+  border-color: transparent;
+}
+
+.avatar-picker-pill-primary:hover:not(:disabled) {
+  background: var(--action);
+  opacity: 0.92;
+}
+
+.avatar-picker-pill svg {
+  width: 14px;
+  height: 14px;
+}
+
+.avatar-picker-tabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 10px;
+  background: var(--sidebar);
+}
+
+.avatar-picker-tab {
+  flex: 1;
+  height: 28px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    background var(--duration-fast) ease,
+    color var(--duration-fast) ease;
+}
+
+.avatar-picker-tab:hover {
+  color: var(--ink);
+}
+
+.avatar-picker-tab.is-active {
+  background: var(--surface);
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.avatar-picker-panel {
+  min-height: 112px;
+}
+
+.avatar-picker-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.avatar-picker-grid-6 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.avatar-picker-cell {
+  display: grid;
+  place-items: center;
+  padding: 6px;
+  border-radius: 12px;
+  border: 1px solid transparent;
+  background: transparent;
+  cursor: pointer;
+  transition:
+    background var(--duration-fast) ease,
+    border-color var(--duration-fast) ease;
+}
+
+.avatar-picker-cell:hover:not(:disabled) {
+  background: var(--hover);
+}
+
+.avatar-picker-cell.is-selected {
+  background: var(--selected);
+  border-color: var(--action);
+}
+
+.avatar-picker-emoji-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.avatar-picker-emoji-input {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 14px;
+}
+
+.avatar-picker-emoji-grid {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.avatar-picker-emoji-btn {
+  height: 34px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+}
+
+.avatar-picker-emoji-btn:hover:not(:disabled) {
+  background: var(--hover);
+}
+
+.avatar-picker-emoji-btn.is-selected {
+  background: var(--selected);
+  border-color: var(--action);
+}
+
+.avatar-picker-file-input {
+  display: none;
+}
+
+.avatar-picker-photo-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-height: 112px;
+}
+
+.avatar-picker-photo-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.avatar-picker-photo-hint {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.avatar-picker-cropper {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+
+.avatar-picker-crop-stage {
+  position: relative;
+  width: 144px;
+  height: 144px;
+  overflow: hidden;
+  background: var(--sidebar);
+  border: 1px solid var(--line);
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+
+.avatar-picker-crop-stage:active {
+  cursor: grabbing;
+}
+
+.avatar-picker-crop-stage-bot {
+  border-radius: 50%;
+}
+
+.avatar-picker-crop-stage-flow {
+  border-radius: 40px;
+}
+
+.avatar-picker-crop-img {
+  position: absolute;
+  pointer-events: none;
+  user-select: none;
+  max-width: none;
+}
+
+.avatar-picker-zoom-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.avatar-picker-zoom-row input[type="range"] {
+  flex: 1;
+  accent-color: var(--action);
+}
+
+.avatar-picker-error {
+  margin: 8px 0 0;
+  font-size: 12px;
+  color: var(--status-danger);
+  text-align: center;
+}
+
+.avatar-picker-tones {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}

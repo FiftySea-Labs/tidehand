@@ -691,6 +691,7 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
               layout?: unknown;
               executionMode?: string;
               paused?: boolean;
+              avatar?: unknown;
               version: number;
             }
           >('flows', existingId)
@@ -741,6 +742,11 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
           ? { paused: input.paused === true }
           : existing?.paused !== undefined
             ? { paused: existing.paused }
+            : {}),
+        ...(Object.hasOwn(input, 'avatar')
+          ? { avatar: input.avatar }
+          : existing?.avatar !== undefined
+            ? { avatar: existing.avatar }
             : {}),
         permissionPolicy: nextPermissionPolicy,
         allowShell: existing

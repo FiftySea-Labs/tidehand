@@ -1140,6 +1140,7 @@ export function createRemoteAclEnforcer(params: {
       case 'followUps.list':
       case 'models.list':
       case 'appearance.get':
+      case 'avatars.get':
       case 'remote.hostSummary':
       case 'remote.syncSnapshot':
       case 'remote.pushRegister':
@@ -1179,6 +1180,16 @@ export function createRemoteAclEnforcer(params: {
       case 'memory.applyCandidate':
       case 'memory.rejectCandidate':
         return { allowed: false, code: 'ACL_FORBIDDEN' };
+
+      case 'avatars.upload': {
+        if (policy.bots.canCreateDedicatedBot) {
+          return { allowed: true };
+        }
+        const hasDedicatedBot = params.store
+          .list<Item & { dedicatedPrincipalId?: string; archived?: boolean }>('bots')
+          .some((b) => !b.archived && b.dedicatedPrincipalId === policy.id);
+        return hasDedicatedBot ? { allowed: true } : { allowed: false, code: 'ACL_FORBIDDEN' };
+      }
 
       case 'remote.botCreate': {
         if (!policy.bots.canCreateDedicatedBot) {

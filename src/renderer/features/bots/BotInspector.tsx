@@ -1,9 +1,10 @@
-import type { AvatarLiveState } from '@tidehand/avatar-kit';
+import { resolveBotAvatar, type AvatarLiveState, type EntityAvatarConfig } from '@tidehand/avatar-kit';
 import { createSignal, Show } from 'solid-js';
 import type { ExecutorPermissionPolicy, ModelSelection } from '../../../shared/host';
 import { createHostAction, createHostQuery, invoke, refreshHostViews } from '../../app/host';
 import { go } from '../../app/navigation';
 import { usePreferences } from '../../i18n/preferences';
+import { AvatarPickerPopover } from '../../shared/avatar/AvatarPicker';
 import { Action, ChoiceGroup, Modal } from '../../ui/components';
 import { ErrorNotice } from '../../ui/live';
 import { EntitySchedules } from '../operations/EntitySchedules';
@@ -41,6 +42,8 @@ export function BotInspector(props: { bot: Bot; session?: Conversation; liveStat
       workspacePath: string;
       permissionPolicy: ExecutorPermissionPolicy;
       allowShell: boolean;
+      avatar: EntityAvatarConfig;
+      avatarColor: string;
     }>,
   ) {
     void action.execute(
@@ -74,7 +77,16 @@ export function BotInspector(props: { bot: Bot; session?: Conversation; liveStat
   return (
     <>
       <div class="inspector-identity">
-        <Avatar bot={props.bot} size="large" state={props.liveState} alive />
+        <AvatarPickerPopover
+          entity="bot"
+          entityId={props.bot.id}
+          name={props.bot.name}
+          value={resolveBotAvatar(props.bot)}
+          disabled={props.bot.archived}
+          onChange={(next) => saveBotPatch({ avatar: next, avatarColor: next.tone })}
+        >
+          <Avatar bot={props.bot} size="large" state={props.liveState} alive />
+        </AvatarPickerPopover>
         <h2>{props.bot.name}</h2>
         <span class="live-wrap">{props.bot.summary || props.bot.role}</span>
       </div>

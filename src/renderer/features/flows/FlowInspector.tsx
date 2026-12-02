@@ -1,9 +1,10 @@
-import type { AvatarLiveState } from '@tidehand/avatar-kit';
+import { resolveFlowAvatar, type AvatarLiveState, type EntityAvatarConfig } from '@tidehand/avatar-kit';
 import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
 import { detectLoopEdges, type FlowStepExecutionState } from '../../../shared/flow-graph';
 import type { ExecutorPermissionPolicy, ModelSelection } from '../../../shared/host';
 import { createHostAction, createHostQuery, invoke, refreshHostViews } from '../../app/host';
 import { usePreferences } from '../../i18n/preferences';
+import { AvatarPickerPopover } from '../../shared/avatar/AvatarPicker';
 import { Action, ChoiceGroup } from '../../ui/components';
 import { Icon } from '../../ui/icons';
 import { ErrorNotice, SelectField, SwitchControl } from '../../ui/live';
@@ -77,6 +78,7 @@ export function FlowInspector(props: {
       allowWorkspaceWrite: boolean;
       allowShell: boolean;
       preRunGuard: FlowPreRunGuard;
+      avatar: EntityAvatarConfig;
     }>,
   ) {
     void action.execute(
@@ -110,7 +112,16 @@ export function FlowInspector(props: {
       fallback={
         <>
           <div class="inspector-identity">
-            <FlowAvatar flow={props.flow} size="large" state={props.liveState} />
+            <AvatarPickerPopover
+              entity="flow"
+              entityId={props.flow.id}
+              name={props.flow.name}
+              value={resolveFlowAvatar(props.flow)}
+              disabled={props.flow.archived}
+              onChange={(next) => saveFlowPatch({ avatar: next })}
+            >
+              <FlowAvatar flow={props.flow} size="large" state={props.liveState} />
+            </AvatarPickerPopover>
             <h2 class="live-wrap">{props.flow.name}</h2>
           </div>
 
