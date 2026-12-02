@@ -260,4 +260,7 @@ export const enErrors = defineMessages('errors', {
   'errors.host.AVATAR_NOT_FOUND': 'This custom avatar image is no longer available.',
   'errors.host.LIBRARY_ITEM_NOT_FOUND': 'This library file is no longer available.',
   'errors.host.DANGEROUS_FILE_BLOCKED': 'Direct execution of executable files is blocked for safety.',
+  'errors.host.INVALID_MODEL_ENV_VAR':
+    'Invalid environment variable. Use uppercase letters, digits, and underscores, provide a value for new variables, and avoid protected system keys.',
+  'errors.host.MODEL_TEST_UNAVAILABLE': 'Connection testing is not available for this provider type.',
 });

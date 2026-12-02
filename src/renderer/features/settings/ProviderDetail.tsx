@@ -12,7 +12,7 @@ import { providerPreset } from '../../../shared/provider-presets';
 import { createHostAction, createHostQuery, invoke, refreshHostViews } from '../../app/host';
 import { href } from '../../app/navigation';
 import { RemoteLockBox } from '../../app/remote-context';
-import { usePreferences } from '../../i18n/preferences';
+import { useI18n, usePreferences } from '../../i18n/preferences';
 import { Action, Modal } from '../../ui/components';
 import { Icon } from '../../ui/icons';
 import { CommandButton, ErrorNotice, Loading, SelectField, SwitchField, timestamp } from '../../ui/live';
@@ -55,8 +55,13 @@ export function ProviderDetail(props: {
   onAddModel: () => void;
 }) {
   const { t, language } = usePreferences();
+  const { formatError } = useI18n();
   const [tab, setTab] = createSignal<'account' | 'catalogue'>('account');
   const [feedback, setFeedback] = createSignal('');
+  const [testingConn, setTestingConn] = createSignal(false);
+  const [testResult, setTestResult] = createSignal<
+    { ok: boolean; latencyMs: number; modelCount?: number; error?: string } | undefined
+  >();
   const [loginUrl, setLoginUrl] = createSignal<string>();
   const [renewOAuth, setRenewOAuth] = createSignal(false);
   const [lifecycle, setLifecycle] = createSignal<LifecycleAction>();
@@ -252,6 +257,36 @@ export function ProviderDetail(props: {
           <span class="muted">{subtitle()}</span>
         </div>
         <RemoteLockBox inline class="actions">
+          <Show when={props.connection.enabled && !props.connection.disconnected}>
+            <Action
+              icon="play"
+              disabled={testingConn() || action.pending()}
+              onClick={() => {
+                setTestingConn(true);
+                setTestResult(undefined);
+                void invoke<{ ok: boolean; latencyMs: number; modelCount?: number; error?: string }>(
+                  'models.testConnection',
+                  { connectionId: props.connection.id },
+                )
+                  .then((res) => {
+                    setTestResult(res);
+                    refreshHostViews();
+                  })
+                  .catch((err) => {
+                    const code =
+                      err && typeof err === 'object' && 'code' in err
+                        ? String((err as { code?: unknown }).code)
+                        : 'MODEL_TEST_FAILED';
+                    setTestResult({ ok: false, latencyMs: 0, error: code });
+                  })
+                  .finally(() => setTestingConn(false));
+              }}
+            >
+              {testingConn()
+                ? t('desktop.settingsModels.testingConnection')
+                : t('desktop.settingsModels.testConnection')}
+            </Action>
+          </Show>
           <Action icon="edit" onClick={props.onEdit}>
             {t('desktop.base.edit')}
           </Action>
@@ -355,6 +390,26 @@ export function ProviderDetail(props: {
           </div>
         </RemoteLockBox>
       </header>
+
+      <Show when={testResult()}>
+        {(res) => (
+          <div class={['connection-test-status', res().ok ? 'is-ok' : 'is-fail']} role="status">
+            <Icon name={res().ok ? 'check' : 'close'} />
+            <span>
+              {res().ok
+                ? res().modelCount !== undefined
+                  ? t('desktop.settingsModels.connectionOkModels', {
+                      ms: res().latencyMs,
+                      count: res().modelCount!,
+                    })
+                  : t('desktop.settingsModels.connectionOkLatency', { ms: res().latencyMs })
+                : t('desktop.settingsModels.connectionTestFailed', {
+                    code: formatError(res().error ?? 'MODEL_TEST_FAILED').message,
+                  })}
+            </span>
+          </div>
+        )}
+      </Show>
 
       <div class="provider-subtabs" role="tablist" aria-label={props.connection.name}>
         <button

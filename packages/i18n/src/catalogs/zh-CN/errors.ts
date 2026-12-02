@@ -215,4 +215,7 @@ export const zhCNErrors = defineTranslation(enErrors, {
   'errors.host.AVATAR_NOT_FOUND': '该自定义头像图片已不可用。',
   'errors.host.LIBRARY_ITEM_NOT_FOUND': '该资料库文件已不可用。',
   'errors.host.DANGEROUS_FILE_BLOCKED': '出于安全原因，已禁止直接启动可执行文件。',
+  'errors.host.INVALID_MODEL_ENV_VAR':
+    '环境变量无效：请使用大写字母、数字或下划线命名，为新增变量填写值，且不要覆盖受保护的系统与隔离目录键。',
+  'errors.host.MODEL_TEST_UNAVAILABLE': '当前供应商类型暂不支持连接级测试。',
 });

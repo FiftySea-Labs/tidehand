@@ -36,11 +36,23 @@ type ActiveChoice = ProviderPreset | 'custom' | 'antigravity' | 'opencode' | 'ac
  * Custom Provider, OpenCode ACP, ACP Plugin Engine, OAuth/Device-Code, and
  * cloud/local guidance flows.
  */
-export function ProviderWizard(props: { onClose: () => void }) {
+function initialChoiceForKind(kind?: 'codex' | 'claude' | 'antigravity' | 'opencode'): ActiveChoice | undefined {
+  if (!kind) return undefined;
+  if (kind === 'antigravity') return 'antigravity';
+  if (kind === 'opencode') return 'opencode';
+  if (kind === 'codex') return providerPresets.find((item) => item.id === 'openai-api');
+  if (kind === 'claude') return providerPresets.find((item) => item.id === 'anthropic-api');
+  return undefined;
+}
+
+export function ProviderWizard(props: {
+  initialKind?: 'codex' | 'claude' | 'antigravity' | 'opencode';
+  onClose: () => void;
+}) {
   const { t, language } = usePreferences();
   const { t: ti } = useI18n();
   const [query, setQuery] = createSignal('');
-  const [active, setActive] = createSignal<ActiveChoice>();
+  const [active, setActive] = createSignal<ActiveChoice | undefined>(initialChoiceForKind(props.initialKind));
   const [useApiKey, setUseApiKey] = createSignal(false);
   const guidance = createHostQuery<CloudGuidanceInfo>('models.cloudGuidance');
   const term = () => query().trim().toLocaleLowerCase();

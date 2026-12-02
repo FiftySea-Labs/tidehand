@@ -1,3 +1,4 @@
+import { MAX_OLLAMA_CAPABILITY_PROBE_MODELS, probeOllamaCapabilities } from './ollama-capabilities';
 import type { Connection } from './types';
 
 export interface LocalModelServerProbe {
@@ -6,7 +7,14 @@ export interface LocalModelServerProbe {
   baseUrl: string;
   protocol: 'openai-chat';
   reachable: boolean;
-  models: Array<{ modelId: string; name: string }>;
+  models: Array<{
+    modelId: string;
+    name: string;
+    thinking?: boolean;
+    vision?: boolean;
+    tools?: boolean;
+    contextWindow?: number;
+  }>;
   alreadyConnected: boolean;
   connectionId?: string;
 }
@@ -71,7 +79,7 @@ export async function discoverLocalModelServers(
     fetchJsonWithTimeout(fetchImpl, `${lmStudioRoot}/v1/models`, timeoutMs),
   ]);
 
-  const ollamaModels: Array<{ modelId: string; name: string }> = [];
+  const ollamaModels: LocalModelServerProbe['models'] = [];
   if (ollamaRaw && typeof ollamaRaw === 'object' && Array.isArray((ollamaRaw as { models?: unknown[] }).models)) {
     for (const entry of (ollamaRaw as { models: Array<{ name?: unknown; model?: unknown }> }).models) {
       const id =
@@ -81,6 +89,23 @@ export async function discoverLocalModelServers(
             ? entry.model.trim()
             : '';
       if (id) ollamaModels.push({ modelId: id, name: id });
+    }
+  }
+
+  if (ollamaModels.length > 0) {
+    const capsMap = await probeOllamaCapabilities(
+      ollamaRoot,
+      ollamaModels.slice(0, MAX_OLLAMA_CAPABILITY_PROBE_MODELS).map((m) => m.modelId),
+      { fetchImpl, timeoutMs: Math.min(timeoutMs, 2_500) },
+    );
+    for (const model of ollamaModels) {
+      const caps = capsMap.get(model.modelId);
+      if (caps) {
+        if (caps.thinking) model.thinking = true;
+        if (caps.vision) model.vision = true;
+        if (caps.tools) model.tools = true;
+        if (caps.contextWindow) model.contextWindow = caps.contextWindow;
+      }
     }
   }
 
@@ -102,7 +127,7 @@ export async function discoverLocalModelServers(
       baseUrl: ollamaBaseUrl,
       protocol: 'openai-chat',
       reachable: ollamaRaw !== null,
-      models: ollamaModels.slice(0, 60),
+      models: ollamaModels.slice(0, MAX_OLLAMA_CAPABILITY_PROBE_MODELS),
       alreadyConnected: Boolean(ollamaConn),
       ...(ollamaConn ? { connectionId: ollamaConn.id } : {}),
     },

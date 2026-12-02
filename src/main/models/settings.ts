@@ -13,6 +13,13 @@ import { isManagedRuntime, type ManagedRuntime, type RuntimeStatus } from '../..
 import { refreshAccountQuota } from './account-quota';
 import { readExternalConnectionQuota, supportsConnectionQuota } from './quota-providers';
 import { providerPreset, modelProtocol } from '../../shared/provider-presets';
+import {
+  applyConnectionEnvVarPatch,
+  connectionEnvSecretKey,
+  parseEnvVarPatch,
+  readConnectionEnvVars,
+  removeConnectionEnvVars,
+} from './env-vars';
 import type { LocalScanContext } from './local-import';
 import { discoverLocalModelServers } from './local-servers';
 import type { OAuthService } from './oauth';
@@ -150,10 +157,12 @@ export async function credentialsFor(
   connection: Connection,
   oauth?: OAuthService,
 ): Promise<Credentials> {
-  if (!connection.secretId) return {};
+  const envVars = await readConnectionEnvVars(secrets, connection.id);
+  const withEnv = (creds: Credentials): Credentials => (envVars ? { ...creds, envVars } : creds);
+  if (!connection.secretId) return withEnv({});
   if (connection.authMode === 'oauth' && oauth) {
     const resolved = await oauth.resolveCredentials(connection.secretId);
-    if (resolved) return resolved;
+    if (resolved) return withEnv(resolved);
   }
   let raw: string | undefined;
   try {
@@ -163,7 +172,7 @@ export async function credentialsFor(
   }
   if (!raw) throw new HostError('MODEL_CREDENTIAL_UNAVAILABLE');
   try {
-    return readCredentials(record(JSON.parse(raw)));
+    return withEnv(readCredentials(record(JSON.parse(raw))));
   } catch {
     throw new HostError('MODEL_CREDENTIAL_UNAVAILABLE');
   }
@@ -174,7 +183,16 @@ function configuredEntries(raw: unknown): ListedModel[] {
   return raw.map((item) => {
     const entry = record(item);
     const id = modelId(entry.modelId);
-    return { modelId: id, name: asText(entry.name ?? id, 256) };
+    return {
+      modelId: id,
+      name: asText(entry.name ?? id, 256),
+      ...(entry.thinking === true ? { efforts: ['medium', 'high'] } : {}),
+      ...(entry.vision === true ? { images: true } : {}),
+      ...(entry.tools === true ? { tools: true } : {}),
+      ...(typeof entry.contextWindow === 'number' && Number.isInteger(entry.contextWindow) && entry.contextWindow > 0
+        ? { contextWindow: entry.contextWindow }
+        : {}),
+    };
   });
 }
 
@@ -267,6 +285,7 @@ export function modelSettings(
         verified: old?.verified ?? false,
         configured: !!fingerprint || connection.configuredModels || old?.configured,
         tools: Boolean(old?.tools || entry.tools === true),
+        images: entry.images ?? old?.images,
         efforts: entry.efforts ?? old?.efforts ?? [],
         fastTier: entry.fastTier,
         price: old?.price ?? entry.price,
@@ -474,6 +493,8 @@ export function modelSettings(
       const identityChanged = destinationChanged || replacement || input.resetAccount === true;
       const credentials = replacement ? readCredentials(input.clearCredentials === true ? {} : input) : undefined;
       const id = previous?.id ?? randomUUID();
+      const envPatch = Object.hasOwn(input, 'envVars') ? parseEnvVarPatch(input.envVars) : undefined;
+      let customEnvKeys = previous?.customEnvKeys;
       const newSecret = credentials?.apiKey || credentials?.headers ? 'model-' + randomUUID() : undefined;
       const secretId = replacement ? newSecret : previous?.secretId;
       const connection: Connection = {
@@ -485,6 +506,7 @@ export function modelSettings(
         secretId,
         protocol,
         presetId: preset?.id ?? previous?.presetId,
+        ...(customEnvKeys ? { customEnvKeys } : {}),
         authMode:
           currentKind === 'codex' || currentKind === 'claude' || currentKind === 'antigravity'
             ? (previous?.authMode ?? (secretId ? 'api-key' : undefined))
@@ -555,11 +577,37 @@ export function modelSettings(
       ) {
         throw new HostError('MODEL_PROTOCOL_UNAVAILABLE');
       }
+      const envSecretKey = connectionEnvSecretKey(id);
+      let envMutated = false;
+      let previousEnvRaw: string | undefined;
+      const rollbackEnvVars = async () => {
+        if (!envMutated) return;
+        if (previousEnvRaw !== undefined) {
+          await secrets.set(envSecretKey, previousEnvRaw).catch(() => {});
+        } else {
+          await secrets.remove(envSecretKey).catch(() => {});
+        }
+      };
+      if (envPatch) {
+        try {
+          previousEnvRaw = await secrets.get(envSecretKey);
+          const nextKeys = await applyConnectionEnvVarPatch(secrets, id, envPatch);
+          envMutated = true;
+          customEnvKeys = nextKeys.length > 0 ? nextKeys : undefined;
+          if (customEnvKeys) connection.customEnvKeys = customEnvKeys;
+          else delete connection.customEnvKeys;
+        } catch (error) {
+          await rollbackEnvVars();
+          if (error instanceof HostError) throw error;
+          throw new HostError('MODEL_CREDENTIAL_UNAVAILABLE');
+        }
+      }
       if (newSecret) {
         try {
           await secrets.set(newSecret, JSON.stringify(credentials));
         } catch {
           await secrets.remove(newSecret).catch(() => {});
+          await rollbackEnvVars();
           throw new HostError('MODEL_CREDENTIAL_UNAVAILABLE');
         }
       }
@@ -574,6 +622,7 @@ export function modelSettings(
         });
       } catch (error) {
         if (newSecret) await secrets.remove(newSecret).catch(() => {});
+        await rollbackEnvVars();
         throw error;
       }
       if (replacement && previous?.secretId) await secrets.remove(previous.secretId).catch(() => {});
@@ -685,6 +734,7 @@ export function modelSettings(
         }
       });
       if (connection.secretId) await secrets.remove(connection.secretId).catch(() => {});
+      if (removed) await removeConnectionEnvVars(secrets, connection.id);
       if (connection.kind === 'codex') await runtime.codex.forgetProfile?.(connection).catch(() => {});
       if (connection.kind === 'claude') await runtime.claude.forgetProfile?.(connection).catch(() => {});
       if (connection.kind === 'antigravity') await runtime.antigravity.forgetProfile?.(connection).catch(() => {});
@@ -720,6 +770,30 @@ export function modelSettings(
         }),
         connection,
       );
+    },
+    'models.setModelsVisibility': (input) => {
+      const connection = connectionOf(input.connectionId ?? input.id);
+      if (typeof input.visible !== 'boolean') throw new HostError('INVALID_MODEL_INPUT');
+      const targetIds = Array.isArray(input.modelIds)
+        ? new Set(input.modelIds.map((value) => modelId(value)))
+        : undefined;
+      const hidden = !input.visible;
+      let updated = 0;
+      store.transaction(() => {
+        const models = store
+          .list<Model>(TABLE.model)
+          .filter(
+            (item) =>
+              item.connectionId === connection.id && item.identityEpoch === connection.identityEpoch && item.available,
+          );
+        for (const item of models) {
+          if (targetIds && !targetIds.has(item.modelId)) continue;
+          if (Boolean(item.hidden) === hidden) continue;
+          store.put<Model>(TABLE.model, { ...item, hidden });
+          updated += 1;
+        }
+      });
+      return { updated, visible: input.visible };
     },
     'models.previewImpact': (input) =>
       impacts(asText(input.id ?? input.connectionId, 128), input.kind === 'route' ? 'route' : 'connection'),
@@ -789,9 +863,10 @@ export function modelSettings(
       let models: ListedModel[];
       let fingerprint: string | undefined;
       try {
+        const creds = await credentialsFor(secrets, connection, extras?.oauth);
         const inspect = runtime[connection.kind].inspectAccount;
-        if (inspect) ({ models, fingerprint } = await inspect(connection));
-        else models = await detect(connection, await credentialsFor(secrets, connection, extras?.oauth));
+        if (inspect) ({ models, fingerprint } = await inspect(connection, creds));
+        else models = await detect(connection, creds);
         if (models.length > 2_000) throw new HostError('MODEL_CATALOG_TOO_LARGE');
       } catch (error) {
         const code = failureCode(error, 'MODEL_CATALOG_FAILED');
@@ -966,6 +1041,62 @@ export function modelSettings(
         return result;
       } catch (error) {
         throw new HostError(failureCode(error, 'MODEL_AUTH_FAILED'));
+      }
+    },
+    'models.testConnection': async (input) => {
+      const connection = connectionOf(input.connectionId ?? input.id);
+      if (!connection.enabled) throw new HostError('MODEL_CONNECTION_DISABLED');
+      const started = Date.now();
+      const rt = runtime[connection.kind];
+      const safeWriteProbe = (patch: Partial<Connection>) => {
+        try {
+          writeProbe(connection, patch);
+        } catch (err) {
+          if (err instanceof HostError && err.code === 'MODEL_VERSION_CONFLICT') return;
+          throw err;
+        }
+      };
+      try {
+        let modelCount: number | undefined;
+        const creds = await credentialsFor(secrets, connection, extras?.oauth);
+        if (rt.catalog) {
+          const models = await rt.catalog(connection, creds);
+          modelCount = models.length;
+          safeWriteProbe({ authStatus: 'passed', catalogStatus: 'passed', error: undefined });
+        } else if (rt.inspectAccount) {
+          const observed = await rt.inspectAccount(connection, creds);
+          modelCount = observed.models.length;
+          safeWriteProbe({
+            authStatus: 'passed',
+            catalogStatus: 'passed',
+            accountFingerprint: observed.fingerprint,
+            error: undefined,
+          });
+        } else if (rt.inspectLocal) {
+          const probed = await rt.inspectLocal();
+          if (!probed.available) throw new HostError('MODEL_RUNTIME_MISSING');
+          safeWriteProbe({ authStatus: 'passed', error: undefined });
+        } else {
+          throw new HostError('MODEL_TEST_UNAVAILABLE');
+        }
+        return {
+          ok: true,
+          latencyMs: Math.max(1, Date.now() - started),
+          ...(modelCount !== undefined ? { modelCount } : {}),
+        };
+      } catch (error) {
+        const code = failureCode(error, 'MODEL_TEST_FAILED');
+        safeWriteProbe({
+          ...(code === 'MODEL_AUTH_FAILED' || code === 'MODEL_AUTH_REQUIRED' || code === 'MODEL_ACCOUNT_CHANGED'
+            ? { authStatus: 'failed' }
+            : {}),
+          error: code,
+        });
+        return {
+          ok: false,
+          latencyMs: Math.max(1, Date.now() - started),
+          error: code,
+        };
       }
     },
     'models.test': async (input) => {

@@ -49,9 +49,14 @@ export function claudeProfiles(root: string, localHome?: string) {
     );
   }
 
-  async function readCliStatus(binary: string, configDir: string, signal?: AbortSignal): Promise<ClaudeLoginStatus> {
+  async function readCliStatus(
+    binary: string,
+    configDir: string,
+    signal?: AbortSignal,
+    extraEnv?: Record<string, string>,
+  ): Promise<ClaudeLoginStatus> {
     const proxyEnv = await buildModelProxyEnv({ targetUrl: 'https://claude.ai' });
-    const env = processEnv(configDir, binary, { ...proxyEnv, CLAUDE_CONFIG_DIR: configDir });
+    const env = processEnv(configDir, binary, { ...proxyEnv, ...(extraEnv ?? {}), CLAUDE_CONFIG_DIR: configDir });
     try {
       const { stdout } = await execute(binary, ['auth', 'status', '--json'], {
         cwd: homedir(),

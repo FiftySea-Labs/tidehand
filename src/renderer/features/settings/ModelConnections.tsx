@@ -1,12 +1,16 @@
+import type { ModelSelection } from '../../../shared/host';
+import type { RuntimesInventoryResponse, ToolRuntimeSnapshot } from '../../../shared/model-runtimes';
 import { modelProtocols, type ModelProtocol } from '../../../shared/provider-presets';
 import { createSignal, For, Show } from 'solid-js';
-import { createHostQuery, HostFailure, invoke } from '../../app/host';
+import { createHostAction, createHostQuery, HostFailure, invoke, refreshHostViews } from '../../app/host';
+import { href } from '../../app/navigation';
 import { RemoteLockBox, useRemoteContext } from '../../app/remote-context';
 import { usePreferences } from '../../i18n/preferences';
 import { LocalPathField } from '../../ui/LocalPathField';
 import { Action, Empty, Field, Modal } from '../../ui/components';
 import { Icon } from '../../ui/icons';
 import { CheckField, ErrorNotice, LiveForm, Loading, SelectField } from '../../ui/live';
+import { ModelPicker, modelLabel } from './ModelPicker';
 import { ModelSettingsHeader } from './ModelSectionTabs';
 import { ProviderDetail } from './ProviderDetail';
 import { ProviderImport } from './ProviderImport';
@@ -23,8 +27,17 @@ export function ModelConnections(_props: { page?: string }) {
   const { t } = usePreferences();
   const remote = useRemoteContext();
   const catalog = createHostQuery<ModelDirectory>('models.list', undefined, true);
+  const runtimes = createHostQuery<RuntimesInventoryResponse>(
+    'models.runtimesInventory',
+    () =>
+      remote.isRemote() ? undefined : { checkUpdates: false, ids: ['codex', 'claude', 'antigravity', 'opencode'] },
+    true,
+  );
+  const defaultAction = createHostAction();
+  const [pickingDefault, setPickingDefault] = createSignal(false);
   const [editor, setEditor] = createSignal<ModelConnection>();
   const [adding, setAdding] = createSignal(false);
+  const [addingKind, setAddingKind] = createSignal<'codex' | 'claude' | 'antigravity' | 'opencode' | undefined>();
   const [manual, setManual] = createSignal<ModelConnection>();
   const [query, setQuery] = createSignal('');
   const [active, setActive] = createSignal<string>();
@@ -44,6 +57,21 @@ export function ModelConnections(_props: { page?: string }) {
   const activeRows = () => visible().filter((row) => row.enabled && !row.disconnected);
   const inactiveRows = () => visible().filter((row) => !row.enabled || row.disconnected);
   const selected = () => visible().find((row) => row.id === active()) ?? activeRows()[0] ?? inactiveRows()[0];
+  const defaultModelName = () => modelLabel(catalog.data(), catalog.data()?.selection);
+  const detectedSuggestions = (): ToolRuntimeSnapshot[] => {
+    const tools = runtimes.data()?.tools ?? [];
+    const connectedKinds = new Set(
+      (catalog.data()?.connections ?? [])
+        .filter((row) => !row.removed && !row.disconnected && row.enabled)
+        .map((row) => row.kind),
+    );
+    return tools.filter(
+      (tool) =>
+        (tool.id === 'codex' || tool.id === 'claude' || tool.id === 'antigravity' || tool.id === 'opencode') &&
+        tool.source !== 'missing' &&
+        !connectedKinds.has(tool.id),
+    );
+  };
 
   const modelCount = (connectionId: string) =>
     (catalog.data()?.models ?? []).filter((model) => model.connectionId === connectionId && model.available !== false)
@@ -170,7 +198,14 @@ export function ModelConnections(_props: { page?: string }) {
             <Action icon="upload" onClick={() => setImportMode('local')}>
               {t('desktop.settingsModels.import')}
             </Action>
-            <Action primary icon="plus" onClick={() => setAdding(true)}>
+            <Action
+              primary
+              icon="plus"
+              onClick={() => {
+                setAddingKind(undefined);
+                setAdding(true);
+              }}
+            >
               {t('desktop.base.addConnection')}
             </Action>
           </RemoteLockBox>
@@ -178,11 +213,56 @@ export function ModelConnections(_props: { page?: string }) {
       />
       <Loading active={catalog.loading()} />
       <ErrorNotice error={catalog.error()} onRetry={catalog.refresh} />
+      <Show when={catalog.data()}>
+        <div class="default-model-bar">
+          <div class="default-model-bar-label">
+            <span>{t('desktop.base.defaultModel')}</span>
+            <a class="text-link" href={href('settings/models/routes')}>
+              {t('desktop.settingsModels.manageAllDefaults')}
+            </a>
+          </div>
+          <RemoteLockBox inline>
+            <button
+              type="button"
+              class={['model-value-button', { 'is-placeholder': !defaultModelName() }]}
+              onClick={() => setPickingDefault(true)}
+            >
+              <span>{defaultModelName() || t('desktop.base.noModel')}</span>
+              <Icon name="down" />
+            </button>
+          </RemoteLockBox>
+        </div>
+      </Show>
       <Show
         when={catalog.data()?.connections.some((row) => !row.removed)}
         fallback={
           <Show when={!catalog.loading()}>
             <Empty icon="link" compact label={t('desktop.base.noConnections')} />
+            <Show when={detectedSuggestions().length > 0}>
+              <div class="detected-cli-section detected-cli-standalone">
+                <div class="detected-cli-head">{t('desktop.settingsModels.detectedLocalClis')}</div>
+                <For each={detectedSuggestions()}>
+                  {(tool) => (
+                    <div class="detected-cli-row">
+                      <div class="detected-cli-info">
+                        <strong>{tool.displayName}</strong>
+                        <Show when={tool.installedVersion}>
+                          <span class="runtime-version-mono">v{tool.installedVersion}</span>
+                        </Show>
+                      </div>
+                      <Action
+                        onClick={() => {
+                          setAddingKind(tool.id as 'codex' | 'claude' | 'antigravity' | 'opencode');
+                          setAdding(true);
+                        }}
+                      >
+                        {t('desktop.settingsModels.quickConnect')}
+                      </Action>
+                    </div>
+                  )}
+                </For>
+              </div>
+            </Show>
           </Show>
         }
       >
@@ -222,6 +302,31 @@ export function ModelConnections(_props: { page?: string }) {
                 </Show>
               </Show>
             </div>
+            <Show when={!remote.isRemote() && detectedSuggestions().length > 0}>
+              <div class="detected-cli-section">
+                <div class="detected-cli-head">{t('desktop.settingsModels.detectedLocalClis')}</div>
+                <For each={detectedSuggestions()}>
+                  {(tool) => (
+                    <button
+                      type="button"
+                      class="detected-cli-nav-row"
+                      onClick={() => {
+                        setAddingKind(tool.id as 'codex' | 'claude' | 'antigravity' | 'opencode');
+                        setAdding(true);
+                      }}
+                    >
+                      <span class="detected-cli-info">
+                        <span>{tool.displayName}</span>
+                        <Show when={tool.installedVersion}>
+                          <small class="runtime-version-mono">v{tool.installedVersion}</small>
+                        </Show>
+                      </span>
+                      <span class="detected-cli-action">{t('desktop.settingsModels.quickConnect')}</span>
+                    </button>
+                  )}
+                </For>
+              </div>
+            </Show>
           </aside>
           <Show when={selected()?.id} keyed>
             {(id) => {
@@ -249,13 +354,41 @@ export function ModelConnections(_props: { page?: string }) {
         <LocalServersModal onClose={() => setLocalServersOpen(false)} onConnected={() => catalog.refresh()} />
       </Show>
       <Show when={adding()}>
-        <ProviderWizard onClose={() => setAdding(false)} />
+        <ProviderWizard
+          initialKind={addingKind()}
+          onClose={() => {
+            setAdding(false);
+            setAddingKind(undefined);
+          }}
+        />
       </Show>
       <Show when={editor()} keyed>
         {(item) => <ConnectionEditor connection={item} onClose={() => setEditor(undefined)} />}
       </Show>
       <Show when={manual()} keyed>
         {(item) => <ManualModelEditor connection={item} onClose={() => setManual(undefined)} />}
+      </Show>
+      <Show when={pickingDefault() && catalog.data()}>
+        <Modal title={t('desktop.base.defaultModel')} onClose={() => setPickingDefault(false)}>
+          <div class="live-stack">
+            <ModelPicker
+              label={t('desktop.base.defaultModel')}
+              emptyLabel={t('desktop.base.noModel')}
+              selection={catalog.data()?.selection}
+              autoOpen
+              onChange={(selection?: ModelSelection) => {
+                void defaultAction.execute(
+                  () => invoke('models.setDefault', { scope: 'flow', selection: selection ?? null }),
+                  () => {
+                    refreshHostViews();
+                    setPickingDefault(false);
+                  },
+                );
+              }}
+            />
+            <ErrorNotice error={defaultAction.error()} />
+          </div>
+        </Modal>
       </Show>
     </>
   );
@@ -272,6 +405,17 @@ function ConnectionEditor(props: { connection: ModelConnection; onClose: () => v
   const [protocol, setProtocol] = createSignal<ModelProtocol>(props.connection.protocol ?? 'openai-chat');
   const [clear, setClear] = createSignal(false);
   const [savedVersion, setSavedVersion] = createSignal(props.connection.version);
+  const [envRows, setEnvRows] = createSignal<Array<{ id: number; key: string; value: string; persisted: boolean }>>(
+    (props.connection.customEnvKeys ?? []).map((envKey, index) => ({
+      id: index + 1,
+      key: envKey,
+      value: '',
+      persisted: true,
+    })),
+  );
+  const [removedEnvKeys, setRemovedEnvKeys] = createSignal<string[]>([]);
+  const [envTouched, setEnvTouched] = createSignal(false);
+  let nextEnvRowId = (props.connection.customEnvKeys?.length ?? 0) + 1;
   const withEndpoint = () => kind() === 'pi' || kind() === 'opencode';
   const productChangesDestination = () =>
     !!props.connection &&
@@ -304,6 +448,28 @@ function ConnectionEditor(props: { connection: ModelConnection; onClose: () => v
               throw new HostFailure('INVALID_INPUT');
             }
           }
+          const envPatch: Array<{ key: string; value?: string; remove?: boolean }> = [];
+          if (envTouched()) {
+            const activeKeys = new Set<string>();
+            for (const row of envRows()) {
+              const trimmedKey = row.key.trim();
+              if (!trimmedKey && !row.value) continue;
+              if (!trimmedKey || (!row.persisted && row.value.length === 0) || activeKeys.has(trimmedKey)) {
+                throw new HostFailure('INVALID_MODEL_ENV_VAR');
+              }
+              activeKeys.add(trimmedKey);
+              if (row.value.length > 0) {
+                envPatch.push({ key: trimmedKey, value: row.value });
+              } else if (row.persisted) {
+                envPatch.push({ key: trimmedKey });
+              }
+            }
+            for (const removedKey of removedEnvKeys()) {
+              if (!activeKeys.has(removedKey)) {
+                envPatch.push({ key: removedKey, remove: true });
+              }
+            }
+          }
           const saved = await invoke<ModelConnection>('models.saveConnection', {
             id: props.connection?.id,
             expectedVersion: savedVersion(),
@@ -314,6 +480,7 @@ function ConnectionEditor(props: { connection: ModelConnection; onClose: () => v
             executable: executable().trim(),
             ...(kind() !== 'codex' && key() && !clear() ? { apiKey: key() } : {}),
             ...(headersValue ? { headers: headersValue } : {}),
+            ...(envTouched() ? { envVars: envPatch } : {}),
             clearCredentials: clear(),
           });
           setSavedVersion(saved.version);
@@ -398,6 +565,74 @@ function ConnectionEditor(props: { connection: ModelConnection; onClose: () => v
               onChange={setExecutable}
               choices={['file']}
             />
+            <div class="env-var-editor">
+              <div class="env-var-editor-head">
+                <span>{t('desktop.settingsModels.customEnvVars')}</span>
+                <button
+                  type="button"
+                  class="text-link"
+                  onClick={() => {
+                    setEnvTouched(true);
+                    setEnvRows((prev) => [...prev, { id: nextEnvRowId++, key: '', value: '', persisted: false }]);
+                  }}
+                >
+                  {t('desktop.settingsModels.addEnvVar')}
+                </button>
+              </div>
+              <For each={envRows()}>
+                {(row) => (
+                  <div class="env-var-row">
+                    <input
+                      type="text"
+                      class="env-var-key"
+                      aria-label={t('desktop.settingsModels.envVarKey')}
+                      placeholder="CUSTOM_ENV_KEY"
+                      value={row.key}
+                      disabled={row.persisted}
+                      onInput={(event) => {
+                        const nextVal = event.currentTarget.value.toUpperCase();
+                        setEnvTouched(true);
+                        setEnvRows((prev) =>
+                          prev.map((item) => (item.id === row.id ? { ...item, key: nextVal } : item)),
+                        );
+                      }}
+                    />
+                    <input
+                      type="password"
+                      class="env-var-val"
+                      aria-label={t('desktop.settingsModels.envVarValue')}
+                      placeholder={
+                        row.persisted
+                          ? t('desktop.settingsModels.envVarSavedPlaceholder')
+                          : t('desktop.settingsModels.envVarValue')
+                      }
+                      value={row.value}
+                      onInput={(event) => {
+                        const nextVal = event.currentTarget.value;
+                        setEnvTouched(true);
+                        setEnvRows((prev) =>
+                          prev.map((item) => (item.id === row.id ? { ...item, value: nextVal } : item)),
+                        );
+                      }}
+                    />
+                    <button
+                      type="button"
+                      class="icon-button"
+                      aria-label={t('desktop.settingsModels.removeEnvVar')}
+                      onClick={() => {
+                        setEnvTouched(true);
+                        if (row.persisted && row.key.trim()) {
+                          setRemovedEnvKeys((prev) => [...new Set([...prev, row.key.trim()])]);
+                        }
+                        setEnvRows((prev) => prev.filter((item) => item.id !== row.id));
+                      }}
+                    >
+                      <Icon name="close" />
+                    </button>
+                  </div>
+                )}
+              </For>
+            </div>
           </details>
         </Show>
         <Show when={needsConfirm()}>
@@ -438,7 +673,14 @@ interface LocalServerEntry {
   baseUrl: string;
   protocol: 'openai-chat';
   reachable: boolean;
-  models: Array<{ modelId: string; name: string }>;
+  models: Array<{
+    modelId: string;
+    name: string;
+    thinking?: boolean;
+    vision?: boolean;
+    tools?: boolean;
+    contextWindow?: number;
+  }>;
   alreadyConnected: boolean;
   connectionId?: string;
 }
