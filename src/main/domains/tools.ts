@@ -21,6 +21,7 @@ import {
 } from '../../shared/host';
 import { formatToolStepErrorDetail } from '../../shared/tool-errors';
 import { redactOutboundText, redactValue } from '../diagnostics/redact';
+import { buildAttentionPresentation, truncateUtf8Safe } from './attention-presenter';
 import { digest, id, integer, object, optionalText, terminal, text, version } from './common';
 import { checkExecutor, executorRef, type createSkills } from './skills';
 import {
@@ -1758,6 +1759,7 @@ export function createTools(
       sessionScopeKey?: string;
       sessionScopeLabel?: string;
       extraDetails?: Data;
+      presenterRawInput?: Data;
     },
   ) {
     const local = mcp.find(name);
@@ -1815,6 +1817,21 @@ export function createTools(
       execution.run.request.executor.kind === 'bot'
         ? store.get<Item & { name?: string }>('bots', execution.run.request.executor.id)
         : undefined;
+    const executorFlow =
+      execution.run.request.executor.kind === 'flow'
+        ? store.get<Item & { name?: string; definition?: { name?: string } }>(
+            'flows',
+            execution.run.request.executor.id,
+          )
+        : undefined;
+    const flowName =
+      typeof executorFlow?.definition?.name === 'string'
+        ? executorFlow.definition.name
+        : typeof executorFlow?.name === 'string'
+          ? executorFlow.name
+          : undefined;
+    const targetSessionId =
+      typeof execution.run.request.target.sessionId === 'string' ? execution.run.request.target.sessionId : undefined;
     const groupChatId = execution.run.request.target.groupChatId;
     const groupChatName =
       typeof execution.run.request.origin?.groupChatName === 'string'
@@ -1822,7 +1839,7 @@ export function createTools(
         : groupChatId
           ? store.get<Item & { name?: string }>('group_chats', groupChatId)?.name
           : undefined;
-    const response = await execution.ask('approval', {
+    const baseDetails: Data = {
       type:
         options?.approvalType ??
         (local ? 'local_mcp_tool' : isBrowser ? 'controlled_browser' : isComputer ? 'computer_use' : 'object_action'),
@@ -1842,18 +1859,38 @@ export function createTools(
       argumentSummary: summary === '{}' ? undefined : summary.slice(0, 1200),
       executor: execution.run.request.executor,
       ...(executorBot?.name ? { botId: executorBot.id, botName: executorBot.name } : {}),
+      ...(executorFlow ? { flowId: executorFlow.id, ...(flowName ? { flowName } : {}) } : {}),
+      ...(targetSessionId ? { sessionId: targetSessionId } : {}),
       ...(isNativeGroupChat && groupChatId ? { groupChatId, ...(groupChatName ? { groupChatName } : {}) } : {}),
       scheduleId: execution.run.request.origin?.scheduleId,
       target,
       riskLevel,
       ...(isGroupChannel ? { approvalRoute: 'owner_dm_only' } : {}),
       ...(sessionApprovalEligible
-        ? { sessionApprovalEligible: true, sessionScopeLabel: options?.sessionScopeLabel }
+        ? {
+            sessionApprovalEligible: true,
+            sessionScopeKey: options?.sessionScopeKey,
+            sessionScopeLabel: options?.sessionScopeLabel,
+          }
         : {}),
       ...(ruleEligible ? { ruleApprovalEligible: true } : {}),
       ...(options?.destructive ? { destructive: true } : {}),
       ...(options?.extraDetails ?? {}),
       reason: options?.sensitiveReason ?? (isGroupChannel ? 'GROUP_CHAT_MUTATION_APPROVAL' : 'TOOL_APPROVAL_REQUIRED'),
+    };
+    const presented = buildAttentionPresentation(baseDetails, 'approval', {
+      executor: execution.run.request.executor,
+      executorName: executorBot?.name ?? flowName,
+      rawInput: options?.presenterRawInput ?? input,
+      redactText: options?.redactText,
+      sessionScopeKey: options?.sessionScopeKey,
+    });
+    const response = await execution.ask('approval', {
+      ...baseDetails,
+      presentation: presented.presentation,
+      ...(presented.fullRawArguments && presented.presentation.technical.truncated
+        ? { __fullRawArguments: presented.fullRawArguments }
+        : {}),
     });
     if (response.decision !== 'allow') throw new HostError('TOOL_APPROVAL_DENIED');
     if (sessionApprovalEligible && options?.sessionScopeKey) {
@@ -2112,12 +2149,60 @@ export function createTools(
         name as 'write_file' | 'edit_file',
         input,
         intent,
-        async (relPath) => {
+        async (relPath, writePreview) => {
+          const MAX_FILE_PAYLOAD_PREVIEW_BYTES = 128 * 1024;
+          const capTextField = (raw: string): { value: string; totalBytes: number; clipped: boolean } => {
+            const totalBytes = Buffer.byteLength(raw, 'utf8');
+            if (totalBytes <= MAX_FILE_PAYLOAD_PREVIEW_BYTES) {
+              return { value: raw, totalBytes, clipped: false };
+            }
+            return {
+              value: `${truncateUtf8Safe(raw, MAX_FILE_PAYLOAD_PREVIEW_BYTES)}\n…`,
+              totalBytes,
+              clipped: true,
+            };
+          };
+          let presenterRawInput: Data;
+          if (name === 'write_file') {
+            if (typeof input.content === 'string') {
+              const capped = capTextField(input.content);
+              presenterRawInput = {
+                path: relPath,
+                content: capped.value,
+                ...(capped.clipped ? { contentTotalBytes: capped.totalBytes, contentPreviewTruncated: true } : {}),
+              };
+            } else {
+              presenterRawInput = { path: relPath };
+            }
+          } else {
+            const oldCapped = typeof input.oldText === 'string' ? capTextField(input.oldText) : undefined;
+            const newCapped = typeof input.newText === 'string' ? capTextField(input.newText) : undefined;
+            presenterRawInput = {
+              path: relPath,
+              ...(oldCapped ? { oldText: oldCapped.value } : {}),
+              ...(oldCapped?.clipped ? { oldTextTotalBytes: oldCapped.totalBytes } : {}),
+              ...(newCapped ? { newText: newCapped.value } : {}),
+              ...(newCapped?.clipped ? { newTextTotalBytes: newCapped.totalBytes } : {}),
+              ...(oldCapped?.clipped || newCapped?.clipped ? { contentPreviewTruncated: true } : {}),
+              ...(input.replaceAll === true ? { replaceAll: true } : {}),
+            };
+          }
           await approve(execution, name, { path: relPath }, undefined, {
             destinationOverride: `Workspace (${relPath})`,
             riskLevel: 'low',
             sessionScopeKey: 'workspace:edit',
             sessionScopeLabel: 'Edit workspace files',
+            presenterRawInput,
+            ...(writePreview
+              ? {
+                  extraDetails: {
+                    fileOperation: writePreview.operation,
+                    fileExists: writePreview.fileExists,
+                    fileBytes: writePreview.fileBytes,
+                    ...(writePreview.diffPreview ? { diffPreview: writePreview.diffPreview } : {}),
+                  },
+                }
+              : {}),
           });
         },
         extras?.turnChanges,

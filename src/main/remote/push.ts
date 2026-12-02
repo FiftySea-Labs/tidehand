@@ -1,6 +1,10 @@
+import { resolveLocale } from '@tidehand/i18n';
+import { translateForMain } from '@tidehand/i18n/main';
 import {
   decodeBase64Url,
   DEVICE_LOCATION_REQUEST_TYPE,
+  extractAttentionPresentation,
+  resolveLocalizedText,
   sealPushNotification,
   type PushQuickAction,
   type RemoteCryptoProvider,
@@ -213,22 +217,54 @@ export function createRemotePushService(options: RemotePushServiceOptions) {
     const isFromNonOwner = requesterPrincipalId !== OWNER_PRINCIPAL_ID;
     const requesterPolicy = isFromNonOwner ? aclStore.resolvePolicy(requesterPrincipalId) : undefined;
 
+    const storedSettings = options.store.get<Item & { language?: string }>('settings', 'desktop');
+    const t = translateForMain(resolveLocale(storedSettings?.language));
+    const translateAny = (key: string, params?: Record<string, string | number>) =>
+      (t as (k: string, p?: Record<string, string | number>) => string)(key, params);
+    const presentation = extractAttentionPresentation(record.details);
+    const isTruncated = presentation?.technical.truncated === true;
+    const canQuickApprove =
+      record.kind === 'approval' &&
+      !highRisk &&
+      !isTruncated &&
+      (presentation ? presentation.notification.canQuickApprove : true);
+
     const toolLabel =
       typeof record.details?.toolName === 'string'
         ? record.details.toolName
         : typeof record.details?.tool === 'string'
           ? record.details.tool
           : 'Action';
-    const summary =
-      typeof record.details?.summary === 'string'
+    const intentText = presentation ? resolveLocalizedText(presentation.intentTitle, translateAny) : toolLabel;
+    const summary = presentation
+      ? resolveLocalizedText(presentation.notification.body, translateAny)
+      : typeof record.details?.summary === 'string'
         ? record.details.summary
         : typeof record.details?.question === 'string'
           ? record.details.question
           : 'Approval required';
 
     const isLocationRequest = record.kind === 'input' && record.details?.type === DEVICE_LOCATION_REQUEST_TYPE;
-    const title =
-      record.kind === 'approval'
+    const title = presentation
+      ? record.kind === 'approval' && isFromNonOwner && requesterPolicy
+        ? resolveLocalizedText(
+            {
+              key: 'attention.push.delegatedTitle',
+              params: { requester: requesterPolicy.displayName, intent: intentText },
+              fallback: `[${requesterPolicy.displayName}] ${intentText}`,
+            },
+            translateAny,
+          )
+        : resolveLocalizedText(
+            {
+              ...presentation.notification.title,
+              params: presentation.notification.title.params
+                ? { ...presentation.notification.title.params, intent: intentText }
+                : undefined,
+            },
+            translateAny,
+          )
+      : record.kind === 'approval'
         ? isFromNonOwner && requesterPolicy
           ? `[${requesterPolicy.displayName}] Approve ${toolLabel}`
           : `Approve ${toolLabel}`
@@ -265,15 +301,14 @@ export function createRemotePushService(options: RemotePushServiceOptions) {
           collapseId: `th:${host.hostId}:att:${record.id}`,
           attentionId: record.id,
           runId: record.runId,
-          requiresUnlock: highRisk || isLocationRequest,
-          // AC-M14-4: High-risk F10 approvals NEVER attach lock-screen quick-approve buttons.
-          quickActions:
-            record.kind === 'approval' && !highRisk
-              ? [
-                  { id: 'allow_once', label: 'Allow once' },
-                  { id: 'deny', label: 'Decline' },
-                ]
-              : [],
+          requiresUnlock: highRisk || isTruncated || isLocationRequest,
+          // AC-M14-4: High-risk or truncated F10 approvals NEVER attach lock-screen quick-approve buttons.
+          quickActions: canQuickApprove
+            ? [
+                { id: 'allow_once', label: translateAny('attention.ui.allowOnce') },
+                { id: 'deny', label: translateAny('attention.ui.deny') },
+              ]
+            : [],
         },
       );
     };
