@@ -796,6 +796,8 @@ export function FlowPage(props: { flow: Flow; panel: WorkspacePanel; runId?: str
                         onSelectRun={openRunInRunsPane}
                         onRerun={(target) => setRerunTarget(target)}
                         onHandoff={(target) => setHandoffTarget(target)}
+                        onRunFromStep={runFromStep}
+                        onRunSoloStep={runSoloStep}
                         onNotice={showNotice}
                       />
                     )}

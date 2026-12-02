@@ -2320,6 +2320,25 @@ export function createRemoteAclEnforcer(params: {
       });
     }
 
+    if (action === 'runs.children' && Array.isArray(value)) {
+      return value.filter((item) => {
+        if (!item || typeof item !== 'object') return false;
+        const row = item as { childRunId?: string; target?: { kind?: string; id?: string } };
+        if (row.target?.kind === 'bot' && typeof row.target.id === 'string') {
+          if (!isBotReadable(getBotGrantMode(policy, row.target.id))) return false;
+        } else if (row.target?.kind === 'flow' && typeof row.target.id === 'string') {
+          if (getFlowGrantMode(policy, row.target.id) === 'none') return false;
+        } else {
+          return false;
+        }
+        if (typeof row.childRunId === 'string' && row.childRunId) {
+          const childRun = params.store.get<Run>('runs', row.childRunId);
+          if (childRun && !resolveRunAccess(params.store, policy, childRun).readable) return false;
+        }
+        return true;
+      });
+    }
+
     if (action === 'followUps.list' && Array.isArray(value)) {
       return value.filter((item) => {
         if (!item || typeof item !== 'object') return false;

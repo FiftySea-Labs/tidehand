@@ -373,10 +373,11 @@ try {
 
   // Click jump link to our seeded RunDetail (`run-or-0`)
   await win.locator('a[href="#/runs/run-or-0"]').first().click();
-  await win.waitForSelector('.page-sections', { timeout: 8_000 });
+  await win.waitForSelector('.run-canvas', { timeout: 8_000 });
+  await win.locator('.run-disclosure-strip.is-audit').click();
   await win.waitForTimeout(350);
-  const runText = await win.locator('body').innerText();
-  assert.ok(runText.includes('Token 用量') && runText.includes('TTFT'), 'Run detail should show Token 用量 and TTFT');
+  const runText = await win.locator('body').textContent();
+  assert.ok(runText?.includes('Token 用量') && runText.includes('TTFT'), 'Run detail should show Token 用量 and TTFT');
   await win.screenshot({ path: join(evidenceDir, 'run-detail-usage.png') });
 
   // Narrow 420px check

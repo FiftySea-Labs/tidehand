@@ -1,356 +1,342 @@
-import type { DesktopTranslate } from '@tidehand/i18n/desktop';
-import { strategyLabel } from '../settings/route-labels';
-import { createMemo, createSignal, For, Show } from 'solid-js';
+import { resolveBotAvatar, resolveFlowAvatar } from '@tidehand/avatar-kit';
+import type { HostErrorDetails } from '@tidehand/i18n';
+import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
 import type { Run } from '../../../shared/host';
 import { activeRunStatuses, createHostQuery } from '../../app/host';
-import { href } from '../../app/navigation';
-import { usePreferences } from '../../i18n/preferences';
-import { Action, ChoiceGroup, Empty, KeyValues, PageHead } from '../../ui/components';
+import { go, href } from '../../app/navigation';
+import { useI18n } from '../../i18n/preferences';
+import { EntityAvatar } from '../../shared/avatar/EntityAvatar';
+import { RunDetailCanvas } from '../../shared/execution/run-detail/RunDetailCanvas';
+import {
+  formatCompactDuration,
+  formatRunTriggerLabel,
+  isAttentionRunStatus,
+  isFailedRunStatus,
+  summarizeRunListExcerpt,
+} from '../../shared/execution/run-detail/run-detail-utils';
+import { ChoiceGroup, Empty } from '../../ui/components';
 import { Icon } from '../../ui/icons';
-import { CommandButton, ErrorNotice, Loading, Status, timestamp } from '../../ui/live';
+import { ErrorNotice, Loading, Status, timestamp } from '../../ui/live';
 import type { Bot } from '../bots/live-types';
 import type { Flow } from '../flows/live-types';
-import { RunEvidence } from './RunEvidence';
-import { SwitchOfferBanner } from './SwitchOfferBanner';
-import { FeedbackBundleModal } from '../diagnostics/FeedbackBundleModal';
-import { formatCompactTokens, formatDurationMs, formatUsd } from '../usage/usage-format';
 
-function formatRunTrigger(trigger: Run['request']['trigger'], t: DesktopTranslate): string {
-  switch (trigger) {
-    case 'bot_message':
-      return t('desktop.base.chat');
-    case 'group_message':
-      return t('desktop.nav.groupChat');
-    case 'flow_manual':
-      return t('desktop.base.manual');
-    case 'object_call':
-      return t('desktop.operations.delegation');
-    case 'schedule':
-      return t('desktop.base.scheduled');
-    case 'schedule_trial':
-      return t('desktop.operations.scheduleTrial');
-    case 'follow_up':
-      return t('desktop.base.followUps');
-    case 'memory_review':
-      return t('desktop.bots.experienceReview');
-  }
-}
+type RunFilterView = 'background' | 'live' | 'attention' | 'all';
 
 const NOISE_TRIGGERS = new Set<Run['request']['trigger']>(['bot_message', 'group_message', 'memory_review']);
+const SPLIT_MIN_WIDTH = 900;
 
+function statusDotClass(status: Run['status']): string {
+  if (status === 'succeeded' || status === 'partial') return 'is-ok';
+  if (isFailedRunStatus(status)) return 'is-failed';
+  if (status === 'waiting_approval' || status === 'waiting_input') return 'is-waiting';
+  if (activeRunStatuses.has(status)) return 'is-live';
+  return '';
+}
+
+/**
+ * Standalone Desktop Runs workspace (`#/runs` & `#/runs/:runId`).
+ * Renders a Master-Detail split pane at standard desktop widths (>= 900px) and
+ * stacks into single-column list/detail views on compact windows.
+ */
 export function DesktopRuns(props: { runId?: string; bots: Bot[]; flows: Flow[] }) {
-  const { t, language } = usePreferences();
-  const [view, setView] = createSignal<'background' | 'live' | 'all'>('background');
-  const item = createHostQuery<Run>('runs.get', () => (props.runId ? { runId: props.runId } : undefined), true);
-  const history = createHostQuery<Run[]>('runs.list', () => (props.runId ? undefined : {}), true);
-  const visible = createMemo(() =>
-    (history.data() ?? []).filter((run) => {
-      if (view() === 'live') return activeRunStatuses.has(run.status);
-      if (view() === 'background') return !NOISE_TRIGGERS.has(run.request.trigger);
-      return true;
-    }),
+  const { t, language, formatError } = useI18n();
+  const [view, setView] = createSignal<RunFilterView>('background');
+  const [query, setQuery] = createSignal('');
+  const [containerWidth, setContainerWidth] = createSignal(1120);
+  const [selectedId, setSelectedId] = createSignal<string | undefined>(props.runId);
+  let rootRef: HTMLElement | undefined;
+
+  const history = createHostQuery<Run[]>('runs.list', () => ({}), true);
+
+  // Synchronize route param changes into selected run id.
+  createEffect(
+    () => props.runId,
+    (id) => {
+      if (id) setSelectedId(id);
+    },
   );
-  const botNamesById = createMemo(() => new Map(props.bots.map((b) => [b.id, b.name])));
-  const flowNamesById = createMemo(() => new Map(props.flows.map((f) => [f.id, f.name])));
+
+  // Measure workspace width to switch cleanly between split and single-column layouts.
+  function bindRoot(el: HTMLElement) {
+    rootRef = el;
+    setContainerWidth(el.clientWidth || window.innerWidth);
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver((entries) => {
+      const w = entries[0]?.contentRect.width ?? el.clientWidth;
+      if (w > 0) setContainerWidth(Math.round(w));
+    });
+    ro.observe(el);
+    onCleanup(() => ro.disconnect());
+  }
+
+  const isNarrow = () => containerWidth() < SPLIT_MIN_WIDTH;
+
+  const botsById = createMemo(() => new Map(props.bots.map((b) => [b.id, b])));
+  const flowsById = createMemo(() => new Map(props.flows.map((f) => [f.id, f])));
+
+  const targetNamesById = createMemo(() => {
+    const map = new Map<string, string>();
+    for (const bot of props.bots) map.set(bot.id, bot.name);
+    for (const flow of props.flows) map.set(flow.id, flow.name);
+    return map;
+  });
+
   const executorName = (run: Run) =>
-    (run.request.executor.kind === 'bot' ? botNamesById() : flowNamesById()).get(run.request.executor.id) ??
-    run.request.executor.id;
+    (run.request.executor.kind === 'bot'
+      ? botsById().get(run.request.executor.id)?.name
+      : flowsById().get(run.request.executor.id)?.name) ?? run.request.executor.id;
+
+  const formatErrMessage = (error: unknown, detail?: Run['errorDetail']) =>
+    formatError(error, detail as HostErrorDetails | undefined).message;
+
+  // Ensure a deep-linked run (e.g. a chat message run) is visible in the rail once per route target
+  // without overriding subsequent manual filter changes on background list refreshes.
+  let anchoredRunId: string | undefined;
+  createEffect(
+    () => ({ runId: props.runId, list: history.data() }),
+    ({ runId, list }) => {
+      if (!runId) {
+        anchoredRunId = undefined;
+        return;
+      }
+      if (!list || anchoredRunId === runId) return;
+      const target = list.find((r) => r.id === runId);
+      if (!target) return;
+      anchoredRunId = runId;
+      if (view() === 'background' && NOISE_TRIGGERS.has(target.request.trigger)) {
+        setView('all');
+      }
+    },
+  );
+
+  const visible = createMemo(() => {
+    const q = query().trim().toLowerCase();
+    return (history.data() ?? []).filter((run) => {
+      const v = view();
+      if (v === 'live' && !activeRunStatuses.has(run.status)) return false;
+      if (v === 'background' && NOISE_TRIGGERS.has(run.request.trigger)) return false;
+      if (v === 'attention' && !isAttentionRunStatus(run.status)) return false;
+      if (!q) return true;
+      const name = executorName(run).toLowerCase();
+      const trigger = formatRunTriggerLabel(run.request.trigger, t).toLowerCase();
+      const excerpt = (run.text ?? '').slice(0, 240).toLowerCase();
+      const err = (run.error ?? '').toLowerCase();
+      return (
+        name.includes(q) ||
+        trigger.includes(q) ||
+        excerpt.includes(q) ||
+        err.includes(q) ||
+        run.id.toLowerCase().includes(q)
+      );
+    });
+  });
+
+  // In split mode, auto-select the newest visible run when none is explicitly selected.
+  const activeRunId = createMemo(() => {
+    if (props.runId) return props.runId;
+    if (isNarrow()) return undefined;
+    const list = visible();
+    const current = selectedId();
+    if (current && list.some((r) => r.id === current)) return current;
+    return list[0]?.id;
+  });
+
+  // Fetch full authoritative Run payload via `runs.get` (includes full steps, reasoning, uiBlocks, result).
+  const fullRun = createHostQuery<Run>('runs.get', () => (activeRunId() ? { runId: activeRunId() } : undefined), true);
+
+  const resolvedRun = createMemo(() => {
+    const id = activeRunId();
+    if (!id) return undefined;
+    const fetched = fullRun.data();
+    if (fetched && fetched.id === id) return fetched;
+    return (history.data() ?? []).find((r) => r.id === id);
+  });
+
+  function selectRun(id: string) {
+    setSelectedId(id);
+    if (props.runId || isNarrow()) {
+      go(`runs/${id}`);
+    }
+  }
+
+  // Keyboard ArrowUp / ArrowDown navigation across the left rail when not typing in an input.
+  function handleKeyDown(event: KeyboardEvent) {
+    if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
+    const targetEl = event.target as HTMLElement | null;
+    if (targetEl?.closest('input, textarea, select, [contenteditable="true"]')) return;
+    const list = visible();
+    if (list.length === 0) return;
+    const currentId = activeRunId();
+    const idx = list.findIndex((r) => r.id === currentId);
+    const nextIdx =
+      event.key === 'ArrowDown' ? (idx < 0 ? 0 : Math.min(list.length - 1, idx + 1)) : idx <= 0 ? 0 : idx - 1;
+    const next = list[nextIdx];
+    if (next && next.id !== currentId) {
+      event.preventDefault();
+      selectRun(next.id);
+      queueMicrotask(() => {
+        const el = rootRef?.querySelector(`[data-run-row-id="${CSS.escape(next.id)}"]`);
+        el?.scrollIntoView({ block: 'nearest' });
+      });
+    }
+  }
+
+  const showRail = () => !isNarrow() || !props.runId;
+  const showStage = () => !isNarrow() || Boolean(props.runId);
 
   return (
-    <Show
-      when={props.runId}
-      fallback={
-        <section class="page">
-          <PageHead title={t('desktop.base.runs')} />
-          <ChoiceGroup
-            label={t('desktop.base.runs')}
-            items={[
-              { value: 'background', label: t('desktop.operations.automationBackground') },
-              { value: 'live', label: t('desktop.flows.inProgress') },
-              { value: 'all', label: t('desktop.base.all') },
-            ]}
-            value={view()}
-            onChange={setView}
-          />
+    <section ref={bindRoot} class={['runs-workspace', { 'is-narrow': isNarrow() }]} onKeyDown={handleKeyDown}>
+      <Show when={showRail()}>
+        <aside class="runs-rail" aria-label={t('desktop.base.runs')}>
+          <div class="runs-rail-header">
+            <h1>{t('desktop.base.runs')}</h1>
+            <Show when={visible().length > 0}>
+              <span class="runs-rail-count">{t('desktop.operations.runsCount', { count: visible().length })}</span>
+            </Show>
+          </div>
+
+          <div class="runs-rail-filters">
+            <ChoiceGroup<RunFilterView>
+              label={t('desktop.base.runs')}
+              items={[
+                { value: 'background', label: t('desktop.operations.automationShort') },
+                { value: 'live', label: t('desktop.flows.inProgress') },
+                { value: 'attention', label: t('desktop.operations.attentionFilter') },
+                { value: 'all', label: t('desktop.base.all') },
+              ]}
+              value={view()}
+              onChange={setView}
+            />
+            <div class="runs-rail-search-wrap">
+              <Icon name="search" />
+              <input
+                type="search"
+                class="runs-rail-search"
+                value={query()}
+                placeholder={t('desktop.operations.searchRuns')}
+                aria-label={t('desktop.operations.searchRuns')}
+                onInput={(e) => setQuery(e.currentTarget.value)}
+              />
+            </div>
+          </div>
+
           <Loading active={history.loading()} />
           <ErrorNotice error={history.error()} onRetry={history.refresh} />
+
           <Show
-            when={visible().length}
+            when={visible().length > 0}
             fallback={
               <Show when={!history.loading()}>
-                <Empty icon="clock" label={t('desktop.base.noRuns')} />
+                <Empty
+                  compact
+                  icon="clock"
+                  label={history.data()?.length ? t('desktop.flows.noMatchingRuns') : t('desktop.base.noRuns')}
+                />
               </Show>
             }
           >
-            <div class="entry-list">
+            <div class="runs-rail-scroll">
               <For each={visible()}>
-                {(run) => (
-                  <a class="entry" href={href(`runs/${run.id}`)}>
-                    <span class="item-mark">
-                      <Icon name="clock" />
-                    </span>
-                    <span class="entry-copy">
-                      <strong>{executorName(run)}</strong>
-                      <span>
-                        {formatRunTrigger(run.request.trigger, t)} · {timestamp(run.createdAt, language())}
+                {(run) => {
+                  const isFlow = () => run.request.executor.kind === 'flow';
+                  const name = () => executorName(run);
+                  const dur = () =>
+                    formatCompactDuration(run.startedAt ?? run.createdAt, run.endedAt, run.timing?.durationMs);
+                  const excerpt = () => summarizeRunListExcerpt(run, t, formatErrMessage);
+                  const botRecord = () => (!isFlow() ? botsById().get(run.request.executor.id) : undefined);
+                  const flowRecord = () => (isFlow() ? flowsById().get(run.request.executor.id) : undefined);
+                  const selected = () => activeRunId() === run.id;
+
+                  return (
+                    <a
+                      data-run-row-id={run.id}
+                      class="runs-rail-row"
+                      href={href(`runs/${run.id}`)}
+                      aria-current={selected() ? 'true' : undefined}
+                      onClick={(e) => {
+                        if (!isNarrow() && !e.metaKey && !e.ctrlKey && !e.shiftKey) {
+                          e.preventDefault();
+                          selectRun(run.id);
+                        }
+                      }}
+                    >
+                      <span class="runs-rail-row-top">
+                        <span class="runs-rail-row-identity">
+                          <EntityAvatar
+                            entity={isFlow() ? 'flow' : 'bot'}
+                            config={
+                              isFlow()
+                                ? resolveFlowAvatar(flowRecord() ?? { id: run.request.executor.id })
+                                : resolveBotAvatar(botRecord() ?? { id: run.request.executor.id })
+                            }
+                            name={name()}
+                            size="xs"
+                          />
+                          <span class="runs-rail-row-name">{name()}</span>
+                        </span>
+                        <Show when={dur()}>{(d) => <span class="runs-rail-row-dur">{d()}</span>}</Show>
                       </span>
-                    </span>
-                    <Status value={run.status} />
-                    <Icon name="next" />
-                  </a>
-                )}
+                      <span class="runs-rail-row-meta">
+                        <span class={`run-status-dot ${statusDotClass(run.status)}`} />
+                        <Status value={run.status} />
+                        <span>· {formatRunTriggerLabel(run.request.trigger, t)}</span>
+                        <span>· {timestamp(run.createdAt, language())}</span>
+                      </span>
+                      <Show when={excerpt()}>
+                        {(ex) => (
+                          <span class={['runs-rail-row-excerpt', { 'is-error': ex().tone === 'error' }]}>
+                            {ex().text}
+                          </span>
+                        )}
+                      </Show>
+                    </a>
+                  );
+                }}
               </For>
             </div>
           </Show>
-        </section>
-      }
-    >
-      <section class="page">
-        <a class="breadcrumb" href={href('runs')}>
-          <Icon name="back" />
-          {t('desktop.base.runs')}
-        </a>
-        <Loading active={item.loading()} />
-        <ErrorNotice error={item.error()} onRetry={item.refresh} />
-        <Show when={item.data()}>{(run) => <DesktopRunDetail run={run()} name={executorName(run())} />}</Show>
-      </section>
-    </Show>
-  );
-}
+        </aside>
+      </Show>
 
-type Artifact = { id: string; name?: string; fileName?: string; label?: string };
-
-function RunArtifacts(props: { run: Run }) {
-  const { t } = usePreferences();
-  const artifacts = createHostQuery<Artifact[]>('artifacts.list', () => ({ runId: props.run.id }));
-  return (
-    <>
-      <div class="live-actions">
-        <CommandButton
-          action="artifacts.saveResult"
-          label={t('desktop.operations.saveResultFile')}
-          disabled={!['succeeded', 'partial'].includes(props.run.status) || !props.run.text}
-          input={() => ({ runId: props.run.id })}
-        />
-      </div>
-      <ErrorNotice error={artifacts.error()} onRetry={artifacts.refresh} />
-      <ul class="live-rows">
-        <For each={artifacts.data()}>
-          {(artifact) => (
-            <li class="live-row">
-              <div class="live-step-head">
-                <span>{artifact.name ?? artifact.fileName ?? artifact.label ?? artifact.id}</span>
-                <CommandButton
-                  action="artifacts.export"
-                  label={t('common.action.export')}
-                  input={() => ({ runId: props.run.id, artifactId: artifact.id })}
-                />
-              </div>
-            </li>
-          )}
-        </For>
-      </ul>
-    </>
-  );
-}
-
-function DesktopRunDetail(props: { run: Run; name: string }) {
-  const { t, language } = usePreferences();
-  const [diagOpen, setDiagOpen] = createSignal(false);
-  const origin = () => props.run.request.origin;
-  const sessionUrl = () => {
-    const target = props.run.request.target;
-    if (props.run.request.trigger === 'group_message' && target.groupChatId) {
-      return target.groupSessionId
-        ? `groups/${target.groupChatId}/${target.groupSessionId}`
-        : `groups/${target.groupChatId}`;
-    }
-    return `bots/${props.run.request.executor.id}/${target.sessionId ?? ''}`;
-  };
-  const model = () => props.run.actualModel;
-  const source = () =>
-    ['modelId', 'connectionName', 'harness']
-      .map((key) => model()?.[key])
-      .filter((value): value is string => typeof value === 'string')
-      .join(' · ');
-  const routed = () => {
-    const reason = model()?.routingReason;
-    const route = model()?.routeName;
-    const effective = model()?.effectiveRoute;
-    const fallback = model()?.decision === 'fallback' ? t('desktop.operations.sourceSwitched') : undefined;
-    if (typeof route !== 'string' || typeof reason !== 'string') return '';
-    return [route, effective !== route ? effective : undefined, strategyLabel(reason, t), fallback]
-      .filter(Boolean)
-      .join(' · ');
-  };
-  const trigger = () => formatRunTrigger(props.run.request.trigger, t);
-  const usageSummary = () => {
-    const u = props.run.usage;
-    if (!u) return '';
-    const total =
-      u.totalTokens ??
-      (u.inputTokens ?? 0) +
-        (u.outputTokens ?? 0) +
-        (u.cacheReadTokens ?? u.cachedTokens ?? 0) +
-        (u.cacheWriteTokens ?? 0) +
-        (u.reasoningTokens ?? 0);
-    if (total <= 0) return '';
-    const parts = [formatCompactTokens(total)];
-    const detail: string[] = [];
-    if (u.inputTokens !== undefined) detail.push(`${t('desktop.operations.in')} ${formatCompactTokens(u.inputTokens)}`);
-    if (u.outputTokens !== undefined)
-      detail.push(`${t('desktop.operations.out')} ${formatCompactTokens(u.outputTokens)}`);
-    const cacheRead = u.cacheReadTokens ?? u.cachedTokens;
-    if (cacheRead && cacheRead > 0) detail.push(`${t('desktop.operations.cache')} ${formatCompactTokens(cacheRead)}`);
-    if (u.reasoningTokens && u.reasoningTokens > 0)
-      detail.push(`${t('desktop.operations.think')} ${formatCompactTokens(u.reasoningTokens)}`);
-    if (detail.length) parts.push(`(${detail.join(' · ')})`);
-    if (typeof u.reportedCostUsd === 'number' && u.reportedCostUsd > 0) parts.push(formatUsd(u.reportedCostUsd));
-    return parts.join(' ');
-  };
-  const timingSummary = () => {
-    const tm = props.run.timing;
-    const duration =
-      tm?.durationMs ??
-      (props.run.endedAt ? Math.max(0, props.run.endedAt - (props.run.startedAt ?? props.run.createdAt)) : undefined);
-    const parts: string[] = [];
-    if (tm?.ttftMs !== undefined) parts.push(`TTFT ${formatDurationMs(tm.ttftMs)}`);
-    if (duration !== undefined) parts.push(formatDurationMs(duration));
-    if (tm?.tokensPerSec !== undefined) parts.push(`${tm.tokensPerSec} tok/s`);
-    return parts.join(' · ');
-  };
-  return (
-    <>
-      <PageHead
-        title={props.name}
-        actions={
-          <>
-            <Show when={activeRunStatuses.has(props.run.status)}>
-              <CommandButton
-                action="runs.cancel"
-                label={t('common.action.stop')}
-                disabled={props.run.status === 'cancelling'}
-                input={() => ({ runId: props.run.id })}
-              />
-            </Show>
-            <Show when={!activeRunStatuses.has(props.run.status) && props.run.request.executor.kind === 'flow'}>
-              <a class="action" href={href(`flows/${props.run.request.executor.id}/reuse/${props.run.id}`)}>
-                {t('desktop.flows.runAgain2')}
+      <Show when={showStage()}>
+        <div class="runs-stage">
+          <div class="runs-stage-inner">
+            <Show when={isNarrow() && props.runId}>
+              <a class="breadcrumb" href={href('runs')}>
+                <Icon name="back" />
+                {t('desktop.base.runs')}
               </a>
             </Show>
-            <Action icon="upload" onClick={() => setDiagOpen(true)}>
-              {t('desktop.operations.exportDiagnostics')}
-            </Action>
-          </>
-        }
-      />
-      <KeyValues
-        items={[
-          [t('desktop.base.status'), <Status value={props.run.status} />],
-          [t('desktop.base.trigger'), trigger()],
-          [t('desktop.base.started'), timestamp(props.run.startedAt ?? props.run.createdAt, language())],
-          [t('desktop.operations.finished'), timestamp(props.run.endedAt, language())],
-          [t('desktop.base.modelUsed'), source() || '—'],
-          ...(routed() ? [[t('desktop.operations.routing'), routed()] as [string, string]] : []),
-          ...(usageSummary() ? [[t('desktop.operations.usage'), usageSummary()] as [string, string]] : []),
-          ...(timingSummary() ? [[t('desktop.operations.latency'), timingSummary()] as [string, string]] : []),
-          ...(props.run.modelRetryAt
-            ? [
-                [t('desktop.operations.earliestQuotaReset'), timestamp(props.run.modelRetryAt, language())] as [
-                  string,
-                  string,
-                ],
-              ]
-            : []),
-        ]}
-      />
-      <div class="page-sections">
-        <div class="live-actions">
-          <Show when={props.run.request.executor.kind === 'bot' && props.run.request.target.sessionId}>
-            <a class="text-link" href={href(sessionUrl())}>
-              {t('desktop.base.session')}
-            </a>
-          </Show>
-          <Show when={props.run.request.executor.kind === 'flow'}>
-            <a class="text-link" href={href(`flows/${props.run.request.executor.id}`)}>
-              {t('desktop.base.definition')}
-            </a>
-          </Show>
-          <Show when={typeof origin()?.scheduleId === 'string'}>
-            <a class="text-link" href={href(`schedules/${origin()?.scheduleId}`)}>
-              {t('desktop.base.schedules')}
-            </a>
-          </Show>
-          <Show when={props.run.request.parentRunId}>
-            <a class="text-link" href={href(`runs/${props.run.request.parentRunId}`)}>
-              {t('desktop.operations.parentRun')}
-            </a>
-          </Show>
-          <Show when={['waiting_input', 'waiting_approval'].includes(props.run.status)}>
-            <a class="text-link" href={href('inbox')}>
-              {t('desktop.base.inbox')}
-            </a>
-          </Show>
+
+            <Loading active={Boolean(activeRunId()) && fullRun.loading() && !resolvedRun()} />
+            <ErrorNotice error={fullRun.error()} onRetry={fullRun.refresh} />
+
+            <Show
+              when={resolvedRun()}
+              fallback={
+                <Show when={!history.loading() && !fullRun.loading()}>
+                  <Empty icon="clock" label={t('desktop.operations.selectRunToInspect')} />
+                </Show>
+              }
+            >
+              {(run) => {
+                const isFlow = () => run().request.executor.kind === 'flow';
+                return (
+                  <RunDetailCanvas
+                    run={run()}
+                    mode="standalone"
+                    executorName={executorName(run())}
+                    bot={!isFlow() ? botsById().get(run().request.executor.id) : undefined}
+                    flow={isFlow() ? flowsById().get(run().request.executor.id) : undefined}
+                    targetNamesById={targetNamesById()}
+                    onSelectRun={(id) => selectRun(id)}
+                  />
+                );
+              }}
+            </Show>
+          </div>
         </div>
-        <Show when={props.run.needsVerification}>
-          <p class="inline-feedback" role="status">
-            {t('desktop.operations.checkTheRecordedOutcomeBefore')}
-          </p>
-        </Show>
-        <ErrorNotice error={props.run.error} detail={props.run.errorDetail} />
-        <Show when={props.run.errorDetail?.protocolMessage || props.run.errorDetail?.stderrTail?.length}>
-          <details>
-            <summary class="text-link">{t('desktop.operations.diagnosticDetails')}</summary>
-            <pre class="live-code">
-              {[
-                props.run.errorDetail?.errRef ? `Error Ref: ${props.run.errorDetail.errRef}` : undefined,
-                props.run.errorDetail?.protocolCode !== undefined
-                  ? `Protocol Code: ${props.run.errorDetail.protocolCode}`
-                  : undefined,
-                props.run.errorDetail?.protocolMessage
-                  ? `Message: ${props.run.errorDetail.protocolMessage}`
-                  : undefined,
-                props.run.errorDetail?.field ? `Field: ${props.run.errorDetail.field}` : undefined,
-                props.run.errorDetail?.stderrTail?.length
-                  ? `Stderr:\n${props.run.errorDetail.stderrTail.join('\n')}`
-                  : undefined,
-              ]
-                .filter(Boolean)
-                .join('\n')}
-            </pre>
-          </details>
-        </Show>
-        <Show when={props.run.error && !activeRunStatuses.has(props.run.status)}>
-          <SwitchOfferBanner
-            run={props.run}
-            onSwitched={(id) => {
-              location.hash = '#/runs/' + id;
-            }}
-          />
-        </Show>
-        <section>
-          <h2>{t('desktop.base.result')}</h2>
-          <Show when={props.run.text || props.run.result} fallback={<p class="muted">—</p>}>
-            <Show when={props.run.text}>
-              <p class="live-wrap">{props.run.text}</p>
-            </Show>
-            <Show when={!props.run.text && props.run.result}>
-              <pre class="live-code">{JSON.stringify(props.run.result, null, 2)}</pre>
-            </Show>
-          </Show>
-          <RunArtifacts run={props.run} />
-        </section>
-        <RunEvidence run={props.run} />
-        <Show when={diagOpen()}>
-          <FeedbackBundleModal
-            mode="run"
-            runId={props.run.id}
-            errorRef={props.run.errorDetail?.errRef}
-            desktop
-            onClose={() => setDiagOpen(false)}
-          />
-        </Show>
-      </div>
-    </>
+      </Show>
+    </section>
   );
 }

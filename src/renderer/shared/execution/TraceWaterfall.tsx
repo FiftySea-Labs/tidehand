@@ -33,9 +33,14 @@ function formatCount(n: number | undefined): string {
  * (queue, first-token/reasoning, tool & child-BOT steps, generation) alongside
  * token and throughput metrics.
  */
-export function TraceWaterfall(props: { run: Run; defaultOpen?: boolean }) {
+export function TraceWaterfall(props: {
+  run: Run;
+  defaultOpen?: boolean;
+  embedded?: boolean;
+  onSelectStep?: (stepId: string) => void;
+}) {
   const { t } = usePreferences();
-  const [open, setOpen] = createSignal(props.defaultOpen === true);
+  const [open, setOpen] = createSignal(props.defaultOpen === true || props.embedded === true);
 
   const totalTokens = createMemo(() => {
     const u = props.run.usage;
@@ -141,44 +146,72 @@ export function TraceWaterfall(props: { run: Run; defaultOpen?: boolean }) {
 
   return (
     <Show when={hasData()}>
-      <section class="trace-waterfall" aria-label={t('desktop.execution.executionTraceWaterfall')}>
-        <button
-          type="button"
-          class="trace-waterfall-toggle"
-          aria-expanded={open() ? 'true' : 'false'}
-          onClick={() => setOpen((v) => !v)}
-        >
-          <Icon name="clock" />
-          <span>{summaryLabel()}</span>
-          <Icon name={open() ? 'up' : 'down'} />
-        </button>
+      <section
+        class={['trace-waterfall', { 'is-embedded': props.embedded }]}
+        aria-label={t('desktop.execution.executionTraceWaterfall')}
+      >
+        <Show when={!props.embedded}>
+          <button
+            type="button"
+            class="trace-waterfall-toggle"
+            aria-expanded={open() ? 'true' : 'false'}
+            onClick={() => setOpen((v) => !v)}
+          >
+            <Icon name="clock" />
+            <span>{summaryLabel()}</span>
+            <Icon name={open() ? 'up' : 'down'} />
+          </button>
+        </Show>
 
-        <Show when={open()}>
+        <Show when={props.embedded || open()}>
           <div class="trace-waterfall-panel">
             <Show when={spans().length > 0}>
               <div class="trace-lane-list">
                 <For each={spans()}>
-                  {(span) => (
-                    <div class="trace-lane">
+                  {(span) => {
+                    const clickable = () =>
+                      Boolean(
+                        props.onSelectStep &&
+                          (span.kind === 'tool' || span.kind === 'child_run' || span.kind === 'memory'),
+                      );
+                    return (
                       <div
-                        class="trace-lane-label"
-                        title={span.summary ? `${span.label} — ${span.summary}` : span.label}
+                        class={['trace-lane', { 'is-clickable': clickable() }]}
+                        role={clickable() ? 'button' : undefined}
+                        tabindex={clickable() ? 0 : undefined}
+                        onClick={() => {
+                          if (clickable()) props.onSelectStep?.(span.id);
+                        }}
+                        onKeyDown={(e) => {
+                          if (clickable() && (e.key === 'Enter' || e.key === ' ')) {
+                            e.preventDefault();
+                            props.onSelectStep?.(span.id);
+                          }
+                        }}
                       >
-                        <span class={`trace-dot is-${span.status}`} />
-                        <span class="trace-lane-name">{span.label}</span>
-                      </div>
-                      <div class="trace-lane-track">
                         <div
-                          class={`trace-bar is-${span.kind} is-${span.status}`}
-                          style={{ left: `${span.offsetPct}%`, width: `${span.widthPct}%` }}
-                          title={`${span.label}: ${formatMs(span.durationMs)}`}
-                        />
+                          class="trace-lane-label"
+                          title={span.summary ? `${span.label} — ${span.summary}` : span.label}
+                        >
+                          <span class={`trace-dot is-${span.status}`} />
+                          <span class="trace-lane-name">{span.label}</span>
+                        </div>
+                        <div class="trace-lane-track">
+                          <div
+                            class={`trace-bar is-${span.kind} is-${span.status}`}
+                            style={{ left: `${span.offsetPct}%`, width: `${span.widthPct}%` }}
+                            title={`${span.label}: ${formatMs(span.durationMs)}`}
+                          />
+                        </div>
+                        <span class="trace-lane-dur">{formatMs(span.durationMs)}</span>
                       </div>
-                      <span class="trace-lane-dur">{formatMs(span.durationMs)}</span>
-                    </div>
-                  )}
+                    );
+                  }}
                 </For>
               </div>
+              <Show when={props.onSelectStep && (props.run.steps?.length ?? 0) > 0}>
+                <p class="trace-waterfall-hint muted">{t('desktop.operations.waterfallHint')}</p>
+              </Show>
             </Show>
 
             <Show when={props.run.usage || props.run.timing?.tokensPerSec}>
