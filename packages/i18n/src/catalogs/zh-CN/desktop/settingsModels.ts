@@ -405,6 +405,13 @@ export const zhCNDesktopSettingsModels = defineTranslation(enDesktopSettingsMode
   'desktop.settingsModels.youCanMergeOrSplit': '后续随时可在供应商详情页中合并或拆出。',
   'desktop.settingsModels.yourGeminiApiKeyIs':
     '你的 Gemini API Key 仅保存在 macOS 钥匙串中，只在隔离的 Antigravity 子进程内按需注入。',
+  'desktop.settingsModels.antigravityPasteCodeOption': '改用粘贴授权码登录',
+  'desktop.settingsModels.antigravityPasteCodeHint':
+    '在浏览器中完成 Google 授权后，复制页面给出的授权码并粘贴到下方即可完成接入。',
+  'desktop.settingsModels.antigravityAuthCodeLabel': 'Google 授权码',
+  'desktop.settingsModels.antigravitySubmitCode': '验证授权码',
+  'desktop.settingsModels.antigravityOpenVerification': '打开 Google 账号验证',
+  'desktop.settingsModels.antigravityVerifyingSignIn': '正在校验 Google 登录…',
   'desktop.settingsModels.yourOpencodeApiKeyIs':
     '你的 OpenCode API Key 仅存储在 macOS 钥匙串中，仅在隔离的 OpenCode 子进程内按需注入。',
 });

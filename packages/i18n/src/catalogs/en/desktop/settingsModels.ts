@@ -426,6 +426,13 @@ export const enDesktopSettingsModels = defineMessages('desktop.settingsModels', 
   'desktop.settingsModels.youCanMergeOrSplit': 'You can merge or split accounts anytime in provider details.',
   'desktop.settingsModels.yourGeminiApiKeyIs':
     'Your Gemini API key is stored in macOS Keychain and injected only into the isolated Antigravity process.',
+  'desktop.settingsModels.antigravityPasteCodeOption': 'Paste authorization code instead',
+  'desktop.settingsModels.antigravityPasteCodeHint':
+    'Open the Google sign-in page, copy the authorization code shown after consent, and paste it below.',
+  'desktop.settingsModels.antigravityAuthCodeLabel': 'Authorization code',
+  'desktop.settingsModels.antigravitySubmitCode': 'Verify code',
+  'desktop.settingsModels.antigravityOpenVerification': 'Open Google verification',
+  'desktop.settingsModels.antigravityVerifyingSignIn': 'Verifying Google sign-in…',
   'desktop.settingsModels.yourOpencodeApiKeyIs':
     'Your OpenCode API key is stored in macOS Keychain and injected only into the isolated OpenCode process.',
 });

@@ -1,10 +1,14 @@
+import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdir, readFile, rm, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
+import { promisify } from 'node:util';
 import { HostError } from '../../shared/host';
 import { discoverLocalCli } from './acp-bridge';
 import { record, str, type Connection } from './types';
+
+const execute = promisify(execFile);
 
 export const ANTIGRAVITY_TOKEN_FILE = 'antigravity-oauth-token';
 const LEGACY_TOKEN_FILE = 'acp_token.json';
@@ -17,13 +21,32 @@ export type AntigravityTokenInfo = {
   tokenPath?: string;
   email?: string;
   legacy?: boolean;
+  keychain?: boolean;
 };
+
+export type AntigravityProfileOptions = {
+  /** Override macOS Keychain metadata existence probe (for deterministic unit tests). */
+  checkKeychain?: () => Promise<boolean>;
+};
+
+async function defaultCheckMacKeychain(): Promise<boolean> {
+  if (process.platform !== 'darwin') return false;
+  try {
+    // Metadata-only existence check (no `-w` flag, never reads or outputs secret bytes).
+    await execute('/usr/bin/security', ['find-generic-password', '-s', 'gemini', '-a', 'antigravity'], {
+      timeout: 2_500,
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 /**
  * Manages isolated TideHand Antigravity profile directories and read-only
  * detection of existing local Google Antigravity CLI sign-ins.
  */
-export function antigravityProfiles(root: string, localHome?: string) {
+export function antigravityProfiles(root: string, localHome?: string, options?: AntigravityProfileOptions) {
   function localGeminiHome(): string {
     if (localHome) return localHome;
     const envDir = process.env.GEMINI_HOME;
@@ -73,6 +96,10 @@ export function antigravityProfiles(root: string, localHome?: string) {
       const found = await readTokenFromDir(geminiHome, appDataDir);
       if (found) return found;
     }
+    const checkKeychain = options?.checkKeychain ?? (localHome ? undefined : defaultCheckMacKeychain);
+    if (checkKeychain && (await checkKeychain())) {
+      return { found: true, appDataDir: 'antigravity-cli', keychain: true };
+    }
     return { found: false, appDataDir: 'antigravity-cli' };
   }
 
@@ -120,7 +147,7 @@ export function antigravityProfiles(root: string, localHome?: string) {
         available: true,
         executable,
         label: token.email || 'Google Antigravity',
-        detail: executable ? 'LOCAL_READY' : 'TOKEN_READY_RUNTIME_MANAGED',
+        detail: token.keychain ? 'LOCAL_KEYCHAIN_READY' : executable ? 'LOCAL_READY' : 'TOKEN_READY_RUNTIME_MANAGED',
       };
     }
     return {

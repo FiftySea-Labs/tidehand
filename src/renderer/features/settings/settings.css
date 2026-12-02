@@ -1604,6 +1604,15 @@
   justify-content: space-between;
   gap: 8px;
 }
+.provider-code-entry {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 8px;
+}
+.provider-code-entry .field {
+  margin: 0;
+}
 .placement-picker {
   display: grid;
   gap: 12px;

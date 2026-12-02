@@ -54,7 +54,8 @@ export function OAuthConnect(props: {
           if (next.phase === 'pending' || next.phase === 'device-code') {
             poll(sessionId);
           } else if (next.phase === 'authorized' && !next.hasExistingPoolPeers && !props.connectionId) {
-            // Single account for this vendor: commit immediately unless pool peers exist or user wants explicit choice.
+            // Single account for this vendor: commit immediately without an extra save click.
+            finishConnection(next.sessionId);
           }
         })
         .catch(() => {
@@ -98,11 +99,11 @@ export function OAuthConnect(props: {
     );
   }
 
-  function finishConnection() {
-    const current = session();
-    if (!current || current.phase !== 'authorized') return;
+  function finishConnection(explicitSessionId?: string) {
+    const id = explicitSessionId ?? (session()?.phase === 'authorized' ? session()?.sessionId : undefined);
+    if (!id || commitAction.pending()) return;
     void commitAction.execute(
-      () => invoke('models.commitOAuthConnection', { sessionId: current.sessionId, poolMode: poolMode() }),
+      () => invoke('models.commitOAuthConnection', { sessionId: id, poolMode: poolMode() }),
       () => {
         refreshHostViews();
         props.onClose();
@@ -214,7 +215,7 @@ export function OAuthConnect(props: {
             fallback={
               <div class="dialog-footer-actions">
                 <Action onClick={props.onClose}>{t('common.action.cancel')}</Action>
-                <Action primary disabled={commitAction.pending()} onClick={finishConnection}>
+                <Action primary disabled={commitAction.pending()} onClick={() => finishConnection()}>
                   {commitAction.pending() ? t('common.action.saving') : t('desktop.settingsModels.saveConnection')}
                 </Action>
               </div>
@@ -230,7 +231,7 @@ export function OAuthConnect(props: {
                 commitAction.pending() ? t('common.action.saving') : t('desktop.settingsModels.saveConnection')
               }
               onBack={props.onClose}
-              onConfirm={finishConnection}
+              onConfirm={() => finishConnection()}
             />
           </Show>
         </div>

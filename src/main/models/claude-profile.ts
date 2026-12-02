@@ -7,6 +7,7 @@ import { promisify } from 'node:util';
 import { HostError } from '../../shared/host';
 import { discoverLocalCli } from './acp-bridge';
 import { processEnv, type ChildProcesses } from './process';
+import { buildModelProxyEnv } from './proxy-env';
 import { record, str, type Connection } from './types';
 
 const execute = promisify(execFile);
@@ -49,7 +50,8 @@ export function claudeProfiles(root: string, localHome?: string) {
   }
 
   async function readCliStatus(binary: string, configDir: string, signal?: AbortSignal): Promise<ClaudeLoginStatus> {
-    const env = processEnv(configDir, binary, { CLAUDE_CONFIG_DIR: configDir });
+    const proxyEnv = await buildModelProxyEnv({ targetUrl: 'https://claude.ai' });
+    const env = processEnv(configDir, binary, { ...proxyEnv, CLAUDE_CONFIG_DIR: configDir });
     try {
       const { stdout } = await execute(binary, ['auth', 'status', '--json'], {
         cwd: homedir(),
@@ -126,11 +128,13 @@ export function claudeProfiles(root: string, localHome?: string) {
     signal: AbortSignal,
   ): Promise<{ ok: boolean; authUrl?: string; reason?: string }> {
     const configDir = await prepare(connection);
+    const proxyEnv = await buildModelProxyEnv({ targetUrl: 'https://claude.ai' });
     const child = processes.start(
       binary,
       ['auth', 'login'],
       configDir,
       processEnv(configDir, binary, {
+        ...proxyEnv,
         CLAUDE_CONFIG_DIR: configDir,
       }),
     );

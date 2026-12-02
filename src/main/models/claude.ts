@@ -7,6 +7,7 @@ import { createControlledToolBridge, wrapPromptEnvelope } from './acp-bridge';
 import { claudeProfiles } from './claude-profile';
 import { evaluateNativeToolDecision } from './execution-profile';
 import { completion, executablePath, processEnv, ProtocolClient, workspace, type ChildProcesses } from './process';
+import { buildModelProxyEnv } from './proxy-env';
 import {
   isRefusedSessionMessage,
   record,
@@ -402,12 +403,13 @@ export function createClaude(processes: ChildProcesses, root?: string, localHome
         } else {
           extraEnv = { ...extraEnv, ANTHROPIC_API_KEY: input.credentials.apiKey };
         }
+        const proxyEnv = await buildModelProxyEnv({ targetUrl: 'https://api.anthropic.com' });
         const client = new ProtocolClient(
           processes.start(
             node,
             [script, sdkPath(input.connection.executable)],
             join(dir, 'work'),
-            processEnv(dir, node, extraEnv),
+            processEnv(dir, node, { ...proxyEnv, ...extraEnv }),
           ),
           'pi',
         );

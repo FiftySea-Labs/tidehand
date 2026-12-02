@@ -60,6 +60,7 @@ import { createLogger } from './diagnostics/logger';
 import { createDomains } from './domains';
 import { registerRuntimeFetch } from './domains/skill-registry';
 import { createModels } from './models';
+import { registerModelNetworkFetch, registerModelProxyResolver } from './models/proxy-env';
 import { fetchRuntimeAsset } from './models/runtimes/electron-download';
 import { HostError } from '../shared/host';
 import type { SystemAppearanceState } from '../shared/appearance';
@@ -74,13 +75,18 @@ if (systemCaResult.applied) {
   mainLog.info('Loaded OS system CA certificates into Node TLS store', { addedCount: systemCaResult.addedCount });
 }
 
-// Inject Electron's proxy-aware net.fetch into shared registry domain code without
-// introducing an `electron` import into the headless server bundle.
-registerRuntimeFetch(((input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) =>
+// Inject Electron's proxy-aware net.fetch into shared registry and model domain code
+// without introducing an `electron` import into the headless server bundle.
+const electronRuntimeFetch = ((input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) =>
   net.fetch(
     input as Parameters<typeof net.fetch>[0],
     init as Parameters<typeof net.fetch>[1],
-  )) as unknown as typeof fetch);
+  )) as unknown as typeof fetch;
+registerRuntimeFetch(electronRuntimeFetch);
+registerModelNetworkFetch(electronRuntimeFetch);
+registerModelProxyResolver((url) =>
+  app.isReady() ? session.defaultSession.resolveProxy(url) : Promise.resolve('DIRECT'),
+);
 
 const DEFAULT_WINDOW_SIZE = { width: 1440, height: 900 };
 const MIN_WINDOW_SIZE = { width: 360, height: 540 };

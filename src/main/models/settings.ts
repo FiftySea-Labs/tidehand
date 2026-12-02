@@ -958,8 +958,9 @@ export function modelSettings(
       if (!connection.enabled && !connection.disconnected) throw new HostError('MODEL_CONNECTION_DISABLED');
       const login = runtime[connection.kind].login;
       if (!login) throw new HostError('MODEL_AUTH_FLOW_UNAVAILABLE');
+      const mode = input.mode === 'code' ? 'code' : 'browser';
       try {
-        const result = await login(connection);
+        const result = await login(connection, { mode });
         const authUrl = str(result.authUrl);
         if (authUrl) extras?.onAuthUrl?.(authUrl);
         return result;

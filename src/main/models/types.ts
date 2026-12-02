@@ -174,7 +174,17 @@ export interface Runtime {
   quota?(connection: Connection): Promise<RouteQuota>;
   cancelLogin?(connection: Connection): void;
   loginError?(connection: Connection): string | undefined;
-  login?(connection: Connection): Promise<Data>;
+  loginStatus?(connection: Connection):
+    | {
+        phase: 'starting' | 'waiting_browser' | 'waiting_code' | 'verifying' | 'completed' | 'failed' | 'cancelled';
+        authUrl?: string;
+        errorCode?: string;
+        errorDetail?: string;
+        validationUrl?: string;
+      }
+    | undefined;
+  submitLoginCode?(connection: Connection, code: string): void;
+  login?(connection: Connection, options?: { mode?: 'browser' | 'code' }): Promise<Data>;
   run(input: RuntimeInput): Promise<RuntimeOutput>;
   close?(): void;
 }

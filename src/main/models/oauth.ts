@@ -6,6 +6,7 @@ import {
   type OAuthSessionStatus,
   type ProviderOAuthDescriptor,
 } from '../../shared/provider-oauth';
+import { getModelNetworkFetch } from './proxy-env';
 import { record, str, type Credentials, type Secrets } from './types';
 
 export type OAuthTokenBlob = {
@@ -119,7 +120,7 @@ function readJwtSub(idToken: string | undefined): string | undefined {
  * Includes cancellation, retry, renewal, and single-flight proactive token refresh.
  */
 export function createOAuthService(secrets: Secrets, options: OAuthServiceOptions = {}) {
-  const fetchImpl = options.fetchImpl ?? fetch;
+  const fetchImpl: typeof fetch = (input, init) => (options.fetchImpl ?? getModelNetworkFetch())(input, init);
   const now = options.now ?? Date.now;
   const sleep = options.sleep ?? defaultSleep;
   const sessions = new Map<string, ActiveOAuthSession>();
