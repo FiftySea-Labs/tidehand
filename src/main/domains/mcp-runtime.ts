@@ -37,6 +37,7 @@ export interface RuntimeSearchOptions {
   homeDir?: string;
   envPath?: string;
   extraDirs?: readonly string[];
+  includeSystemDirs?: boolean;
 }
 
 /**
@@ -49,10 +50,10 @@ export function trustedSearchDirs(options?: RuntimeSearchOptions): string[] {
   const dirs: string[] = [];
   const home = options?.homeDir ?? process.env.HOME ?? homedir();
   const envPath = options?.envPath ?? process.env.PATH ?? '';
+  const includeSystem = options?.includeSystemDirs !== false;
   const candidates = [
     ...(options?.extraDirs ?? []),
-    '/opt/homebrew/bin',
-    '/usr/local/bin',
+    ...(includeSystem ? ['/opt/homebrew/bin', '/usr/local/bin'] : []),
     ...(home
       ? [
           join(home, '.local', 'bin'),
@@ -66,10 +67,7 @@ export function trustedSearchDirs(options?: RuntimeSearchOptions): string[] {
           join(home, '.cargo', 'bin'),
         ]
       : []),
-    '/usr/bin',
-    '/bin',
-    '/usr/sbin',
-    '/sbin',
+    ...(includeSystem ? ['/usr/bin', '/bin', '/usr/sbin', '/sbin'] : []),
     ...(envPath ? envPath.split(delimiter) : []),
   ];
   for (const dir of candidates) {

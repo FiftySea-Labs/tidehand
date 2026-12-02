@@ -225,11 +225,12 @@ describe('Apps & Tools Phase 1 — Stdio Runtime Discovery, Tolerance, Diagnosti
 
       const resolvedNpx = resolveExecutableBinary('npx', {
         homeDir: fakeHome,
-        envPath: '/usr/bin:/bin',
+        envPath: '',
+        includeSystemDirs: false,
       });
       assert.equal(resolvedNpx.command.endsWith(join('v26.13.1', 'bin', 'npx')), true);
 
-      const probed = probeLocalRuntimes({ homeDir: fakeHome, envPath: '/usr/bin:/bin' });
+      const probed = probeLocalRuntimes({ homeDir: fakeHome, envPath: '', includeSystemDirs: false });
       assert.ok(probed.npx?.includes('v26.13.1'));
       assert.ok(probed.uvx);
 
