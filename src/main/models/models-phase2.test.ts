@@ -16,7 +16,7 @@ import {
 import { searchSettingsPlaces } from '../../shared/settings-places';
 import { openWorkspace } from '../storage/sqlite';
 import { createModels } from './index';
-import type { RuntimeAsset } from './runtimes/assets';
+import { darwinArm64Assets, type RuntimeAsset } from './runtimes/assets';
 import type { RuntimeManager } from './runtimes/manager';
 import { MIN_SUPPORTED_RUNTIME_VERSIONS, parseRuntimeVersionOutput } from './runtimes/probe';
 import { createRuntimeUpdateService } from './runtimes/update-service';
@@ -317,6 +317,7 @@ describe('Models Phase 2 — Unified Runtime Version & Update Center', () => {
       fetchImpl: fetchMock as unknown as typeof fetch,
       isBusy: () => busy,
       startScheduler: false,
+      pinnedAssetsOverride: darwinArm64Assets,
       probeLocalTool: async (id) =>
         id === 'codex' ? { path: '/opt/homebrew/bin/codex', version: '0.176.0', source: 'local' } : {},
     });

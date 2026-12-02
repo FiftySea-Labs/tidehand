@@ -215,6 +215,7 @@ export type RuntimeUpdateServiceOptions = {
   startScheduler?: boolean;
   ghTokenProvider?: () => Promise<string | undefined>;
   probeLocalTool?: (id: ToolRuntimeId) => Promise<LocalProbeResult>;
+  pinnedAssetsOverride?: Readonly<Partial<Record<ManagedRuntime, RuntimeAsset>>>;
   now?: () => number;
 };
 
@@ -246,7 +247,7 @@ async function isExecutable(candidate: string): Promise<boolean> {
 
 export function createRuntimeUpdateService(options: RuntimeUpdateServiceOptions) {
   const now = options.now ?? (() => Date.now());
-  const pinnedAssets = resolveManagedRuntimeAssets();
+  const pinnedAssets = options.pinnedAssetsOverride ?? resolveManagedRuntimeAssets();
   const versionCache = new Map<string, VersionStatCacheEntry>();
   const upstreamCache = new Map<ToolRuntimeId, CachedUpstreamEntry>();
   const inflightChecks = new Map<ToolRuntimeId, Promise<void>>();
