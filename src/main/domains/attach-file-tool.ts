@@ -154,7 +154,10 @@ export function executeAttachFile(deps: {
   rawInput: Data;
   principalPolicy?: PrincipalAclPolicy;
   dataRoot?: string;
-  stageRunAttachment?: (run: Run, params: { name: string; mimeType?: string; bytes: Buffer }) => AttachmentMeta;
+  stageRunAttachment?: (
+    run: Run,
+    params: { name: string; mimeType?: string; bytes: Buffer; caption?: string; origin?: 'deliverable' | 'generated' },
+  ) => AttachmentMeta;
 }): Data {
   const { store, execution, activeGrants, rawInput, principalPolicy, dataRoot, stageRunAttachment } = deps;
   if (!stageRunAttachment) {
@@ -180,6 +183,8 @@ export function executeAttachFile(deps: {
   const meta = stageRunAttachment(execution.run, {
     name: displayName,
     bytes,
+    ...(input.caption ? { caption: input.caption } : {}),
+    origin: 'deliverable',
   });
   recordRunDeliverableAttachment(store, execution.run.id, meta);
 

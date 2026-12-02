@@ -7,6 +7,7 @@ export const workspaceItems = [
   { key: 'flows', icon: 'checklist' },
   { key: 'schedules', icon: 'calendar' },
   { key: 'runs', icon: 'clock' },
+  { key: 'library', icon: 'library' },
   { key: 'inbox', icon: 'inbox' },
 ] as const satisfies readonly { key: string; icon: IconName }[];
 
@@ -42,8 +43,9 @@ export const settingsGroups = [
 
 export type SettingsPage = (typeof settingsItems)[number]['key'] | 'routes';
 
-const STATIC_NAV_TARGETS = new Set(['home', 'inbox', 'runs', 'schedules', 'bots', 'flows']);
+const STATIC_NAV_TARGETS = new Set(['home', 'inbox', 'runs', 'library', 'schedules', 'bots', 'flows']);
 const ENTITY_NAV_TARGET_RE = /^(?:bots|flows|groups|runs)\/[A-Za-z0-9._:-]{1,128}$/;
+const LIBRARY_NAV_TARGET_RE = /^library\/[A-Za-z0-9._:%-]{1,512}$/;
 
 /**
  * Validates and normalizes an internal desktop navigation target received from
@@ -52,11 +54,15 @@ const ENTITY_NAV_TARGET_RE = /^(?:bots|flows|groups|runs)\/[A-Za-z0-9._:-]{1,128
  */
 export function normalizeDesktopNavigationTarget(raw: string): string | undefined {
   const trimmed = raw.trim().replace(/^#\/?/, '').replace(/^\/+/, '');
-  if (!trimmed || trimmed.length > 200) return undefined;
+  if (!trimmed || trimmed.length > 560) return undefined;
   const normalized = trimmed === 'attention' ? 'inbox' : trimmed;
   if (STATIC_NAV_TARGETS.has(normalized)) return normalized;
   if (isValidSettingsRoutePath(normalized)) return normalized;
-  if (ENTITY_NAV_TARGET_RE.test(normalized)) {
+  if (LIBRARY_NAV_TARGET_RE.test(normalized)) {
+    const [, idPart] = normalized.split('/');
+    if (idPart && idPart !== '.' && idPart !== '..') return normalized;
+  }
+  if (trimmed.length <= 200 && ENTITY_NAV_TARGET_RE.test(normalized)) {
     const [, idPart] = normalized.split('/');
     if (idPart && idPart !== '.' && idPart !== '..') return normalized;
   }

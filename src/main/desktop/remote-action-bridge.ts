@@ -2,7 +2,11 @@ import { writeFile } from 'node:fs/promises';
 import { basename } from 'node:path';
 import type { Data, HostResponse, ObjectRef } from '../../shared/host';
 import { classifyAttachment } from '../domains/attachments';
-import { downloadAttachmentFromRemoteHost, type DesktopRemoteClientPool } from '../remote-client';
+import {
+  downloadArtifactFromRemoteHost,
+  downloadAttachmentFromRemoteHost,
+  type DesktopRemoteClientPool,
+} from '../remote-client';
 
 /**
  * Full capability set advertised by the Desktop Remote Client during E2EE session
@@ -21,6 +25,7 @@ export const DESKTOP_REMOTE_CAPABILITY_LIST = [
   'search-v1',
   'usage-v1',
   'capabilities-manage-v1',
+  'library-v1',
 ] as const;
 
 export const DESKTOP_REMOTE_CAPABILITIES: ReadonlySet<string> = new Set(DESKTOP_REMOTE_CAPABILITY_LIST);
@@ -28,6 +33,8 @@ export const DESKTOP_REMOTE_CAPABILITIES: ReadonlySet<string> = new Set(DESKTOP_
 const BRIDGED_REMOTE_ACTIONS: ReadonlySet<string> = new Set([
   'attachments.read',
   'attachments.export',
+  'library.preview',
+  'library.revealOrOpen',
   'bots.save',
   'bots.archive',
   'bots.restore',
@@ -156,6 +163,107 @@ export async function tryHandleDesktopRemoteBridgeAction(
       if (!outputPath) return { ok: true, value: false };
       await writeFile(outputPath, downloaded.bytes, { mode: 0o600 });
       return { ok: true, value: true };
+    } catch (error) {
+      return mapError(error);
+    }
+  }
+
+  if (action === 'library.preview') {
+    const session = remoteClients.getSession(activeHostId);
+    if (!session) return { ok: false, error: { code: 'HOST_OFFLINE', details: { hostId: activeHostId } } };
+    try {
+      const preview = (await remoteClients.invokeHost(activeHostId, 'library.preview', input)) as {
+        item?: {
+          id?: string;
+          entryKind?: string;
+          mimeType?: string;
+          provenance?: { runId?: string };
+        };
+        previewKind?: string;
+        dataUrl?: string;
+        reason?: string;
+      };
+      if (
+        preview &&
+        preview.reason === 'TRANSFER_REQUIRED' &&
+        !preview.dataUrl &&
+        (preview.previewKind === 'image' || preview.previewKind === 'pdf')
+      ) {
+        const itemId =
+          typeof preview.item?.id === 'string'
+            ? preview.item.id
+            : typeof input.itemId === 'string'
+              ? input.itemId.trim()
+              : '';
+        let downloadedBytes: Buffer | undefined;
+        let downloadedMime: string | undefined;
+        if (itemId.startsWith('att:')) {
+          const dl = await downloadAttachmentFromRemoteHost(session.rpc, { attachmentId: itemId.slice(4) });
+          downloadedBytes = dl.bytes;
+          downloadedMime = dl.mimeType;
+        } else if (itemId.startsWith('art:') && preview.item?.provenance?.runId) {
+          const dl = await downloadArtifactFromRemoteHost(session.rpc, {
+            runId: preview.item.provenance.runId,
+            artifactId: itemId.slice(4),
+          });
+          downloadedBytes = dl.bytes;
+        }
+        if (downloadedBytes && downloadedBytes.byteLength <= 15 * 1024 * 1024) {
+          const mime =
+            preview.previewKind === 'pdf'
+              ? 'application/pdf'
+              : downloadedMime?.startsWith('image/')
+                ? downloadedMime
+                : preview.item?.mimeType?.startsWith('image/')
+                  ? preview.item.mimeType
+                  : 'image/png';
+          const { reason: _dropReason, ...rest } = preview;
+          return {
+            ok: true,
+            value: {
+              ...rest,
+              dataUrl: `data:${mime};base64,${downloadedBytes.toString('base64')}`,
+            },
+          };
+        }
+      }
+      return { ok: true, value: preview };
+    } catch (error) {
+      return mapError(error);
+    }
+  }
+
+  if (action === 'library.revealOrOpen') {
+    if (input.mode !== 'export') {
+      return { ok: false, error: { code: 'ACTION_UNSUPPORTED' } };
+    }
+    const session = remoteClients.getSession(activeHostId);
+    if (!session) return { ok: false, error: { code: 'HOST_OFFLINE', details: { hostId: activeHostId } } };
+    if (!pickSaveFile) return { ok: false, error: { code: 'ACTION_UNSUPPORTED' } };
+    const itemId = typeof input.itemId === 'string' ? input.itemId.trim() : '';
+    if (!itemId) return { ok: false, error: { code: 'INVALID_INPUT', details: { field: 'itemId' } } };
+    try {
+      if (itemId.startsWith('att:')) {
+        const attachmentId = itemId.slice(4);
+        const downloaded = await downloadAttachmentFromRemoteHost(session.rpc, { attachmentId });
+        const safeName = downloaded.name.replace(/[/\\\0]/g, '_') || 'document';
+        const outputPath = await pickSaveFile(safeName);
+        if (!outputPath) return { ok: true, value: { ok: false, cancelled: true } };
+        await writeFile(outputPath, downloaded.bytes, { mode: 0o600 });
+        return { ok: true, value: { ok: true, exported: true } };
+      }
+      if (itemId.startsWith('art:')) {
+        const artifactId = itemId.slice(4);
+        const runId = typeof input.runId === 'string' ? input.runId.trim() : '';
+        if (!runId) return { ok: false, error: { code: 'INVALID_INPUT', details: { field: 'runId' } } };
+        const downloaded = await downloadArtifactFromRemoteHost(session.rpc, { runId, artifactId });
+        const safeName = downloaded.name.replace(/[/\\\0]/g, '_') || 'artifact';
+        const outputPath = await pickSaveFile(safeName);
+        if (!outputPath) return { ok: true, value: { ok: false, cancelled: true } };
+        await writeFile(outputPath, downloaded.bytes, { mode: 0o600 });
+        return { ok: true, value: { ok: true, exported: true } };
+      }
+      return { ok: false, error: { code: 'ACTION_UNSUPPORTED' } };
     } catch (error) {
       return mapError(error);
     }

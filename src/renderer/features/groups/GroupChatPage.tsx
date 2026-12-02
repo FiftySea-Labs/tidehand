@@ -23,6 +23,7 @@ import { Icon } from '../../ui/icons';
 import { ErrorNotice, Loading, timestamp } from '../../ui/live';
 import { StreamingIndicator } from '../../ui/StreamingIndicator';
 import { createChatScrollController } from '../../shared/execution/chat-scroll';
+import { consumeJumpMessage } from '../library/library-helpers';
 import { ImageGenerationBlock } from '../../shared/execution/ImageGenerationBlock';
 import { InlineAttentionCard } from '../../shared/execution/InlineAttentionCard';
 import { MarkdownContent } from '../../shared/execution/MarkdownContent';
@@ -130,9 +131,29 @@ export function GroupChatPage(props: {
     return activeRuns().filter((r) => !settledRunIds.has(r.id));
   });
 
+  let groupScrollEl: HTMLDivElement | undefined;
   function bindScrollRef(el: HTMLDivElement) {
+    groupScrollEl = el;
     scrollController.attach(el);
   }
+
+  createEffect(
+    () => transcript().length,
+    (count) => {
+      if (count === 0 || !groupScrollEl) return;
+      const targetMsgId = consumeJumpMessage();
+      if (!targetMsgId) return;
+      requestAnimationFrame(() => {
+        const node = groupScrollEl?.querySelector(`[data-message-id="${CSS.escape(targetMsgId)}"]`);
+        if (node) {
+          node.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          node.classList.remove('library-jump-highlight');
+          node.classList.add('library-jump-highlight');
+          setTimeout(() => node.classList.remove('library-jump-highlight'), 1700);
+        }
+      });
+    },
+  );
 
   createEffect(
     () => {

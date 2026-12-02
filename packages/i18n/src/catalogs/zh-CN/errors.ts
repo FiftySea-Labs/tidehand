@@ -213,4 +213,6 @@ export const zhCNErrors = defineTranslation(enErrors, {
   'errors.host.AVATAR_TOO_LARGE': '头像图片超过 128 KB 上限，请换一张图片重试。',
   'errors.host.UNSUPPORTED_AVATAR_FORMAT': '不支持该头像图片格式，请使用 WebP、PNG 或 JPEG。',
   'errors.host.AVATAR_NOT_FOUND': '该自定义头像图片已不可用。',
+  'errors.host.LIBRARY_ITEM_NOT_FOUND': '该资料库文件已不可用。',
+  'errors.host.DANGEROUS_FILE_BLOCKED': '出于安全原因，已禁止直接启动可执行文件。',
 });

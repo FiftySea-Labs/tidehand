@@ -3,6 +3,7 @@ import { enDesktopBase } from './base';
 import { enDesktopBots } from './bots';
 import { enDesktopExecution } from './execution';
 import { enDesktopFlows } from './flows';
+import { enDesktopLibrary } from './library';
 import { enDesktopNav } from './nav';
 import { enDesktopOperations } from './operations';
 import { enDesktopSettingsCapabilities } from './settingsCapabilities';
@@ -92,6 +93,7 @@ export const enDesktop = {
   ...enDesktopNav,
   ...enDesktopBots,
   ...enDesktopFlows,
+  ...enDesktopLibrary,
   ...enDesktopOperations,
   ...enDesktopExecution,
   ...enDesktopUsage,

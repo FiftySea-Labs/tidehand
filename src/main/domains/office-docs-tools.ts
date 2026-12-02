@@ -72,7 +72,7 @@ function colLettersToIndex(letters: string): number {
 // Minimal RFC-4180 CSV parser & standard OOXML (.xlsx / .docx / .pptx) codecs
 // ---------------------------------------------------------------------------
 
-function parseCsvRows(text: string): string[][] {
+function parseCsvRows(text: string, delimiter = ','): string[][] {
   const rows: string[][] = [];
   let row: string[] = [];
   let cell = '';
@@ -90,7 +90,7 @@ function parseCsvRows(text: string): string[][] {
       }
     } else if (ch === '"') {
       inQuotes = true;
-    } else if (ch === ',') {
+    } else if (ch === delimiter) {
       row.push(cell);
       cell = '';
     } else if (ch === '\n' || ch === '\r') {
@@ -460,6 +460,150 @@ function buildPptxBytes(deck: {
       `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${presRels.join('')}</Relationships>`,
   );
   return zipSync(entries, { level: 6 });
+}
+
+export function previewSpreadsheetBuffer(
+  buffer: Uint8Array,
+  ext: string,
+  requestedSheet?: string,
+  maxRows = 100,
+): { sheets: string[]; activeSheet: string; rows: string[][]; totalRows: number; truncated: boolean } {
+  const lower = ext.toLowerCase();
+  const limit = Math.max(1, Math.min(MAX_SHEET_ROWS_RETURNED, Math.floor(maxRows)));
+  if (lower === '.csv' || lower === '.tsv') {
+    const rawText = strFromU8(buffer);
+    const allRows = parseCsvRows(redact(rawText), lower === '.tsv' ? '\t' : ',');
+    const slice = allRows.slice(0, limit).map((row) => row.slice(0, MAX_SHEET_COLS_RETURNED));
+    return {
+      sheets: ['Sheet1'],
+      activeSheet: 'Sheet1',
+      rows: slice,
+      totalRows: allRows.length,
+      truncated: allRows.length > limit,
+    };
+  }
+  const wb = readXlsxWorkbook(buffer, requestedSheet);
+  const slice = wb.rows.slice(0, limit).map((row) => row.slice(0, MAX_SHEET_COLS_RETURNED));
+  return {
+    sheets: wb.sheets,
+    activeSheet: wb.activeSheet,
+    rows: slice,
+    totalRows: wb.rows.length,
+    truncated: wb.rows.length > limit,
+  };
+}
+
+export function previewDocxBuffer(
+  buffer: Uint8Array,
+  maxParagraphs = 120,
+): { paragraphs: string[]; truncated: boolean } {
+  let entryCount = 0;
+  let declaredTotalBytes = 0;
+  const files = unzipSync(buffer, {
+    filter(file) {
+      entryCount += 1;
+      if (entryCount > MAX_XLSX_ZIP_ENTRIES) {
+        throw new HostError('DOCUMENT_TOO_LARGE', { reason: 'DOCX archive exceeds maximum entry limit.' });
+      }
+      if (file.name !== 'word/document.xml') return false;
+      const size = typeof file.originalSize === 'number' && Number.isFinite(file.originalSize) ? file.originalSize : 0;
+      if (size > MAX_XLSX_ENTRY_BYTES) {
+        throw new HostError('DOCUMENT_TOO_LARGE', { reason: 'DOCX document XML exceeds size limit.' });
+      }
+      declaredTotalBytes += size;
+      if (declaredTotalBytes > MAX_XLSX_TOTAL_UNCOMPRESSED_BYTES) {
+        throw new HostError('DOCUMENT_TOO_LARGE', { reason: 'DOCX archive exceeds uncompressed size limit.' });
+      }
+      return true;
+    },
+  });
+  const docBuf = files['word/document.xml'];
+  if (!docBuf) {
+    throw new HostError('INVALID_DOCUMENT', { reason: 'DOCX archive is missing word/document.xml.' });
+  }
+  if (docBuf.byteLength > MAX_XLSX_ENTRY_BYTES) {
+    throw new HostError('DOCUMENT_TOO_LARGE', { reason: 'DOCX document XML exceeds size limit.' });
+  }
+  const xml = strFromU8(docBuf);
+  const paragraphs: string[] = [];
+  let truncated = false;
+  for (const pMatch of xml.matchAll(/<w:p\b[^>]*>([\s\S]*?)<\/w:p>/g)) {
+    const chunks: string[] = [];
+    for (const tMatch of pMatch[1]!.matchAll(/<w:t\b[^>]*>([\s\S]*?)<\/w:t>/g)) {
+      chunks.push(unescapeXml(tMatch[1]!));
+    }
+    const line = redact(chunks.join('')).trim();
+    if (!line) continue;
+    if (paragraphs.length >= maxParagraphs) {
+      truncated = true;
+      break;
+    }
+    paragraphs.push(line);
+  }
+  return { paragraphs, truncated };
+}
+
+export function previewPptxBuffer(
+  buffer: Uint8Array,
+  maxSlides = 40,
+): { slides: Array<{ index: number; title: string; lines: string[] }>; truncated: boolean } {
+  let entryCount = 0;
+  let declaredTotalBytes = 0;
+  const files = unzipSync(buffer, {
+    filter(file) {
+      entryCount += 1;
+      if (entryCount > MAX_XLSX_ZIP_ENTRIES) {
+        throw new HostError('DOCUMENT_TOO_LARGE', { reason: 'PPTX archive exceeds maximum entry limit.' });
+      }
+      if (!/^ppt\/slides\/slide\d+\.xml$/i.test(file.name)) return false;
+      const size = typeof file.originalSize === 'number' && Number.isFinite(file.originalSize) ? file.originalSize : 0;
+      if (size > MAX_XLSX_ENTRY_BYTES) {
+        throw new HostError('DOCUMENT_TOO_LARGE', { reason: `PPTX entry ${file.name} exceeds size limit.` });
+      }
+      declaredTotalBytes += size;
+      if (declaredTotalBytes > MAX_XLSX_TOTAL_UNCOMPRESSED_BYTES) {
+        throw new HostError('DOCUMENT_TOO_LARGE', { reason: 'PPTX archive exceeds uncompressed size limit.' });
+      }
+      return true;
+    },
+  });
+  let actualTotalBytes = 0;
+  for (const [name, content] of Object.entries(files)) {
+    if (content.byteLength > MAX_XLSX_ENTRY_BYTES) {
+      throw new HostError('DOCUMENT_TOO_LARGE', { reason: `PPTX entry ${name} exceeds size limit.` });
+    }
+    actualTotalBytes += content.byteLength;
+    if (actualTotalBytes > MAX_XLSX_TOTAL_UNCOMPRESSED_BYTES) {
+      throw new HostError('DOCUMENT_TOO_LARGE', { reason: 'PPTX archive exceeds uncompressed size limit.' });
+    }
+  }
+  const slideEntries = Object.entries(files)
+    .map(([name, bytes]) => {
+      const m = /slide(\d+)\.xml$/i.exec(name);
+      return { index: m ? Number.parseInt(m[1]!, 10) : 0, bytes };
+    })
+    .filter((entry) => entry.index > 0)
+    .sort((a, b) => a.index - b.index);
+  const truncated = slideEntries.length > maxSlides;
+  const slides = slideEntries.slice(0, maxSlides).map((entry) => {
+    const xml = strFromU8(entry.bytes);
+    const paras: string[] = [];
+    for (const pMatch of xml.matchAll(/<a:p\b[^>]*>([\s\S]*?)<\/a:p>/g)) {
+      const chunks: string[] = [];
+      for (const tMatch of pMatch[1]!.matchAll(/<a:t\b[^>]*>([\s\S]*?)<\/a:t>/g)) {
+        chunks.push(unescapeXml(tMatch[1]!));
+      }
+      const line = redact(chunks.join('')).trim();
+      if (line) paras.push(line);
+    }
+    const [title, ...rest] = paras;
+    return {
+      index: entry.index,
+      title: title ?? `Slide ${entry.index}`,
+      lines: rest.slice(0, 24),
+    };
+  });
+  return { slides, truncated };
 }
 
 // ---------------------------------------------------------------------------

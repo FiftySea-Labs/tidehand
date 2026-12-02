@@ -1,5 +1,6 @@
 import type { AvatarLiveState, EntityAvatarConfig } from '@tidehand/avatar-kit';
-import { createSignal, Show } from 'solid-js';
+import { createEffect, createSignal, Show } from 'solid-js';
+import { consumeOpenInspectorFiles } from '../library/library-helpers';
 import type { ExecutorPermissionPolicy, ModelSelection } from '../../../shared/host';
 import { createHostAction, createHostQuery, invoke, refreshHostViews } from '../../app/host';
 import { go } from '../../app/navigation';
@@ -31,6 +32,15 @@ export function BotInspector(props: { bot: Bot; session?: Conversation; liveStat
   const shortcutOverrides = useShortcutOverrides();
   const [tab, setTab] = createSignal<'overview' | 'files' | 'memory' | 'activity'>('overview');
   const [inviteOpen, setInviteOpen] = createSignal(false);
+
+  createEffect(
+    () => props.bot.id,
+    (botId) => {
+      if (consumeOpenInspectorFiles(botId)) {
+        setTab('files');
+      }
+    },
+  );
   const allBots = createHostQuery<Bot[]>('bots.list', () => ({ includeArchived: false }));
   const botGroups = createHostQuery<BotGroup[]>('botGroups.list', () => ({}));
   const memories = createHostQuery<Memory[]>(

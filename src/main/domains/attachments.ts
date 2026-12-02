@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import {
   closeSync,
   constants,
+  existsSync,
   fstatSync,
   fsyncSync,
   mkdirSync,
@@ -18,6 +19,7 @@ import {
   HostError,
   type AttachmentKind,
   type AttachmentMeta,
+  type AttachmentOrigin,
   type Data,
   type Handlers,
   type ObjectRef,
@@ -257,7 +259,12 @@ export function createAttachments(store: Store, root?: string, assertOwner?: (ow
       annotationSummary?: ImageAnnotationSummary;
       originalAttachmentId?: string;
       sessionId?: string;
+      groupChatId?: string;
+      messageId?: string;
       runId?: string;
+      uploadedByPrincipalId?: string;
+      origin?: AttachmentOrigin;
+      caption?: string;
     },
   ): AttachmentMeta {
     assertOwner?.(owner);
@@ -269,12 +276,25 @@ export function createAttachments(store: Store, root?: string, assertOwner?: (ow
     const id = randomUUID();
     writeBlob(id, bytes);
     const dims = kind === 'image' ? parseImageDimensions(bytes) : undefined;
+    const resolvedOrigin: AttachmentOrigin =
+      extras?.origin ??
+      (extras?.originalAttachmentId || extras?.annotationSummary
+        ? 'annotation'
+        : extras?.runId
+          ? 'deliverable'
+          : 'upload');
+    const cleanCaption = extras?.caption?.trim().slice(0, 240);
     const meta: AttachmentMeta = {
       id,
       botId: owner.kind === 'bot' ? owner.id : '',
       owner,
       ...(extras?.sessionId ? { sessionId: extras.sessionId } : {}),
+      ...(extras?.groupChatId ? { groupChatId: extras.groupChatId } : {}),
+      ...(extras?.messageId ? { messageId: extras.messageId } : {}),
       ...(extras?.runId ? { runId: extras.runId } : {}),
+      ...(extras?.uploadedByPrincipalId ? { uploadedByPrincipalId: extras.uploadedByPrincipalId } : {}),
+      origin: resolvedOrigin,
+      ...(cleanCaption ? { caption: cleanCaption } : {}),
       name,
       mimeType,
       bytes: bytes.length,
@@ -287,6 +307,29 @@ export function createAttachments(store: Store, root?: string, assertOwner?: (ow
       createdAt: Date.now(),
     };
     return store.put<AttachmentMeta>('attachments', meta);
+  }
+
+  function updateMetadata(
+    attachmentId: string,
+    patch: Partial<Pick<AttachmentMeta, 'sessionId' | 'groupChatId' | 'messageId' | 'origin' | 'caption'>>,
+  ): AttachmentMeta | undefined {
+    const existing = store.get<AttachmentMeta>('attachments', attachmentId);
+    if (!existing) return undefined;
+    const next: AttachmentMeta = {
+      ...existing,
+      ...(patch.sessionId !== undefined ? { sessionId: patch.sessionId } : {}),
+      ...(patch.groupChatId !== undefined ? { groupChatId: patch.groupChatId } : {}),
+      ...(patch.messageId !== undefined ? { messageId: patch.messageId } : {}),
+      ...(patch.origin !== undefined ? { origin: patch.origin } : {}),
+      ...(patch.caption !== undefined ? { caption: patch.caption } : {}),
+    };
+    return store.put<AttachmentMeta>('attachments', next);
+  }
+
+  function blobExists(attachmentId: string): boolean {
+    const dest = blobPath(attachmentId);
+    if (!dest) return memoryBlobs.has(attachmentId);
+    return existsSync(dest);
   }
 
   function bindToSession(botId: string, sessionId: string, attachmentIds: string[]): AttachmentMeta[] {
@@ -452,6 +495,8 @@ export function createAttachments(store: Store, root?: string, assertOwner?: (ow
   return {
     handlers,
     stageBytes,
+    updateMetadata,
+    blobExists,
     bindToSession,
     resolveForPrompt,
     removeSessionAttachments,

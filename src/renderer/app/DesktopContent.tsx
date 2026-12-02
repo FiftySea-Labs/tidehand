@@ -8,6 +8,7 @@ import type { BotGroup, GroupChat } from '../features/groups/live-types';
 import { DesktopAttention } from '../features/operations/DesktopAttention';
 import { DesktopRuns } from '../features/operations/DesktopRuns';
 import { DesktopSchedules } from '../features/operations/DesktopSchedules';
+import { DesktopLibrary } from '../features/library/DesktopLibrary';
 import { Settings } from '../features/settings/Settings';
 import { DesktopFlowCatalog, FlowPage } from '../features/flows/FlowPage';
 import type { Flow } from '../features/flows/live-types';
@@ -166,6 +167,11 @@ export function DesktopContent(props: {
             reuseRunId={props.parts[2] === 'reuse' ? props.parts[3] : undefined}
           />
         )}
+      </Match>
+      <Match when={props.page === 'library'}>
+        <main id="main-content" class="library-page-host" tabindex={-1}>
+          <DesktopLibrary itemId={props.parts[1]} bots={props.bots} />
+        </main>
       </Match>
     </Switch>
   );

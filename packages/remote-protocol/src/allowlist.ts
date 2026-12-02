@@ -186,6 +186,11 @@ export const REMOTE_CAPABILITY_ACTIONS: Readonly<Record<string, { capability: st
   'groupChats.sessions.archive': { capability: 'composer-ux-v1', kind: 'write' },
   'groupChats.sessions.restore': { capability: 'composer-ux-v1', kind: 'write' },
   'groupChats.sessions.delete': { capability: 'composer-ux-v1', kind: 'write' },
+  // Workspace Library aggregation, lightweight preview & cross-bot reuse (library-v1)
+  'library.list': { capability: 'library-v1', kind: 'read' },
+  'library.get': { capability: 'library-v1', kind: 'read' },
+  'library.preview': { capability: 'library-v1', kind: 'read' },
+  'library.stageToTarget': { capability: 'library-v1', kind: 'write' },
 };
 
 /**
@@ -202,6 +207,7 @@ export const REMOTE_DENIED_DESKTOP_ACTIONS = [
   'bots.revealWorkspace',
   'attachments.stageFromPath',
   'attachments.reveal',
+  'library.revealOrOpen',
   'settings.revealData',
   'settings.openLoginItemsSettings',
   'settings.updateNotifications',

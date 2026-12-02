@@ -333,6 +333,17 @@
 .workspace-menu {
   position-area: top span-left;
 }
+.library-page-host {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+}
+.library-page-host:focus {
+  outline: none;
+}
 .conversation-menu {
   position-area: bottom span-left;
 }

@@ -34,6 +34,11 @@ import { AvatarPickerPopover } from '../../shared/avatar/AvatarPicker';
 import { runToAvatarSnapshot } from '../../shared/avatar/live-state';
 import { Avatar } from './Avatar';
 import { BotComposer } from './BotComposer';
+import {
+  consumeComposerHandoff,
+  consumeJumpMessage,
+  OPEN_INSPECTOR_FILES_STORAGE_KEY,
+} from '../library/library-helpers';
 import { BotEditor, DeleteBotModal } from './BotEditor';
 import { BotInspector } from './BotInspector';
 import { InlineAttentionCard } from '../../shared/execution/InlineAttentionCard';
@@ -418,6 +423,55 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
         }
         if (selected() !== jumpId) go(`bots/${props.bot.id}/${jumpId}`);
       }
+    },
+  );
+
+  // Honor Library composer draft handoff (pre-attaches staged file without auto-sending).
+  createEffect(
+    () => ({ botId: props.bot.id, sessionId: selected() }),
+    ({ botId, sessionId }) => {
+      const handoff = consumeComposerHandoff(botId, sessionId);
+      if (!handoff) return;
+      setStagedAttachments((current) =>
+        current.some((item) => item.id === handoff.attachment.id) ? current : [...current, handoff.attachment],
+      );
+      if (handoff.note && !draft().trim()) {
+        setDraft(handoff.note);
+      }
+      queueMicrotask(() => input?.focus());
+    },
+  );
+
+  // Open inspector automatically when jumping to a BOT's isolated workspace document from Library.
+  createEffect(
+    () => props.bot.id,
+    (botId) => {
+      try {
+        if (sessionStorage.getItem(OPEN_INSPECTOR_FILES_STORAGE_KEY) === botId && !props.panel.open) {
+          props.panel.toggle();
+        }
+      } catch {
+        // Ignore storage restrictions.
+      }
+    },
+  );
+
+  // Honor Library message provenance jump once transcript items mount.
+  createEffect(
+    () => transcript().length,
+    (count) => {
+      if (count === 0 || !scroll) return;
+      const targetMsgId = consumeJumpMessage();
+      if (!targetMsgId) return;
+      requestAnimationFrame(() => {
+        const node = scroll?.querySelector(`[data-message-id="${CSS.escape(targetMsgId)}"]`);
+        if (node) {
+          node.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          node.classList.remove('library-jump-highlight');
+          node.classList.add('library-jump-highlight');
+          setTimeout(() => node.classList.remove('library-jump-highlight'), 1700);
+        }
+      });
     },
   );
 

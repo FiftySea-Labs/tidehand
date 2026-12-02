@@ -641,6 +641,14 @@ export function createBots(
       const boundAttachments =
         rawAttachments.length && attachments ? attachments.bindToSession(botId, session.id, rawAttachments) : [];
       const messageId = typeof oldMessageId === 'string' ? oldMessageId : id();
+      if (boundAttachments.length && attachments) {
+        for (const att of boundAttachments) {
+          attachments.updateMetadata(att.id, {
+            messageId,
+            origin: att.origin ?? 'upload',
+          });
+        }
+      }
       const runOrigin: Data | undefined = retry
         ? { ...(explicitOrigin ?? {}), retryOf: retry.id, ...(modelOverride ? { switchOnce: true } : {}) }
         : explicitOrigin;
@@ -2442,8 +2450,18 @@ export function createBots(
       run.request.trigger === 'bot_message' &&
       run.status === 'succeeded' &&
       (typeof messageId === 'string' || isDelegationWakeup);
+    const assistantMessageId = 'run:' + run.id;
+    if (stagedAttachments.length && attachments) {
+      for (const att of stagedAttachments) {
+        attachments.updateMetadata(att.id, {
+          sessionId: session.id,
+          messageId: assistantMessageId,
+          origin: att.origin ?? 'deliverable',
+        });
+      }
+    }
     writeMessage(session, 'assistant', run.text, {
-      id: 'run:' + run.id,
+      id: assistantMessageId,
       runId: run.id,
       userMessageId: typeof messageId === 'string' ? messageId : undefined,
       completedSeq: completed ? session.completedSeq + 1 : undefined,
