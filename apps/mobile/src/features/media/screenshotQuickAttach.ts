@@ -79,43 +79,118 @@ export function useScreenshotQuickAttachEnabled(): boolean {
   );
 }
 
+export type ScreenshotCandidateAsset = {
+  id: string;
+  filename?: string;
+  uri?: string;
+  creationTime?: number;
+  mediaSubtypes?: string[];
+};
+
+export type FetchScreenshotResult =
+  | { ok: true; asset: PickedMobileAssetMeta }
+  | { ok: false; code: 'PERMISSION_DENIED' | 'LIMITED_LIBRARY' | 'NOT_FOUND' | 'UNAVAILABLE' };
+
+const SCREENSHOT_LOOKBACK_MS = 10_000;
+const SCREENSHOT_STRICT_WINDOW_MS = 5_000;
+const SCREENSHOT_FORWARD_SLACK_MS = 15_000;
+
 /**
- * Fetches ONLY the single newest photo asset after explicit user confirmation.
+ * Pure matching helper that selects only a photo captured around `screenshotAtMs`,
+ * preferring explicit screenshot metadata (`mediaSubtypes: ['screenshot']` on iOS or
+ * screenshot filename/path on Android) and NEVER falling back to unrelated older photos.
  */
-export async function fetchMostRecentScreenshotAsset(): Promise<PickedMobileAssetMeta | null> {
+export function selectMatchingScreenshotAsset<T extends ScreenshotCandidateAsset>(
+  assets: readonly T[],
+  screenshotAtMs: number,
+): T | null {
+  if (!Number.isFinite(screenshotAtMs) || screenshotAtMs <= 0) return null;
+  const minTime = screenshotAtMs - SCREENSHOT_LOOKBACK_MS;
+  const maxTime = screenshotAtMs + SCREENSHOT_FORWARD_SLACK_MS;
+
+  const recent = assets.filter((asset) => {
+    const created = typeof asset.creationTime === 'number' ? asset.creationTime : 0;
+    return created >= minTime && created <= maxTime;
+  });
+  if (recent.length === 0) return null;
+
+  const isTaggedScreenshot = (asset: T): boolean => {
+    if (Array.isArray(asset.mediaSubtypes) && asset.mediaSubtypes.includes('screenshot')) {
+      return true;
+    }
+    const nameOrUri = `${asset.filename ?? ''} ${asset.uri ?? ''}`;
+    return /screenshot/i.test(nameOrUri);
+  };
+
+  const tagged = recent.find(isTaggedScreenshot);
+  if (tagged) return tagged;
+
+  const tight = recent.find((asset) => (asset.creationTime ?? 0) >= screenshotAtMs - SCREENSHOT_STRICT_WINDOW_MS);
+  return tight ?? null;
+}
+
+/**
+ * Fetches ONLY a freshly captured screenshot matching `screenshotAtMs` after explicit
+ * user tap. Refuses to silently pick stale photos under limited library access or when
+ * OS screenshot persistence lags, retrying briefly before returning `NOT_FOUND`.
+ */
+export async function fetchMostRecentScreenshotAsset(screenshotAtMs: number): Promise<FetchScreenshotResult> {
+  if (!Number.isFinite(screenshotAtMs) || screenshotAtMs <= 0) {
+    return { ok: false, code: 'NOT_FOUND' };
+  }
+
   let MediaLibrary: typeof import('expo-media-library');
   try {
     MediaLibrary = await import('expo-media-library');
   } catch {
-    return null;
+    return { ok: false, code: 'UNAVAILABLE' };
   }
 
   const perm = await MediaLibrary.requestPermissionsAsync(false, ['photo']).catch(() => null);
-  if (!perm?.granted) return null;
+  if (!perm?.granted) {
+    return { ok: false, code: 'PERMISSION_DENIED' };
+  }
+  if (perm.accessPrivileges === 'limited') {
+    return { ok: false, code: 'LIMITED_LIBRARY' };
+  }
 
-  const page = await MediaLibrary.getAssetsAsync({
-    first: 1,
-    mediaType: [MediaLibrary.MediaType.photo],
-    sortBy: [[MediaLibrary.SortBy.creationTime, false]],
-  }).catch(() => null);
+  const createdAfter = Math.max(0, screenshotAtMs - SCREENSHOT_LOOKBACK_MS);
+  const maxAttempts = 3;
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    const page = await MediaLibrary.getAssetsAsync({
+      first: 5,
+      mediaType: [MediaLibrary.MediaType.photo],
+      createdAfter,
+      sortBy: [[MediaLibrary.SortBy.creationTime, false]],
+    }).catch(() => null);
 
-  const asset = page?.assets?.[0];
-  if (!asset) return null;
+    const matched = page?.assets ? selectMatchingScreenshotAsset(page.assets, screenshotAtMs) : null;
+    if (matched) {
+      const info = await MediaLibrary.getAssetInfoAsync(matched).catch(() => null);
+      // Strictly require a readable local file URI (`localUri`) — never pass raw `ph://`.
+      const localUri = info?.localUri;
+      if (localUri && !localUri.startsWith('ph://')) {
+        const name = matched.filename || `screenshot-${Date.now()}.png`;
+        const lower = name.toLowerCase();
+        const mimeType = lower.endsWith('.png') ? 'image/png' : lower.endsWith('.webp') ? 'image/webp' : 'image/jpeg';
+        return {
+          ok: true,
+          asset: {
+            name,
+            mimeType,
+            uri: localUri,
+            isImage: true,
+          },
+        };
+      }
+    }
 
-  const info = await MediaLibrary.getAssetInfoAsync(asset).catch(() => null);
-  const uri = info?.localUri || asset.uri;
-  if (!uri) return null;
+    if (attempt < maxAttempts - 1) {
+      await new Promise((resolve) => setTimeout(resolve, 350));
+    }
+  }
 
-  const name = asset.filename || `screenshot-${Date.now()}.png`;
-  const lower = name.toLowerCase();
-  const mimeType = lower.endsWith('.png') ? 'image/png' : lower.endsWith('.webp') ? 'image/webp' : 'image/jpeg';
-
-  return {
-    name,
-    mimeType,
-    uri,
-    isImage: true,
-  };
+  return { ok: false, code: 'NOT_FOUND' };
 }
 
 /** Test-only reset helper. */

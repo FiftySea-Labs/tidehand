@@ -319,6 +319,7 @@ export default function BotChatScreen() {
   const [locatingAttachment, setLocatingAttachment] = useState(false);
   const [showScreenshotPill, setShowScreenshotPill] = useState(false);
   const screenshotTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const screenshotCapturedAtRef = useRef<number>(0);
   const locationPrefs = useLocationPreferences();
   const screenshotQuickAttachEnabled = useScreenshotQuickAttachEnabled();
   const [feedbackNotice, setFeedbackNotice] = useState<string | null>(null);
@@ -1140,26 +1141,51 @@ export default function BotChatScreen() {
     }
   }
 
+  const MAX_DRAFT_ATTACHMENTS = 8;
+
   async function enqueuePickedAssets(assets: readonly PickedMobileAssetMeta[]) {
-    for (const picked of assets) {
-      const localId = `att-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-      const abort = new AbortController();
-      // Show optimistic chip + thumbnail immediately before reading & hashing bytes (P5).
-      setAttachments((prev) => [
-        ...prev,
-        {
-          localId,
-          name: picked.name,
-          status: 'preparing',
-          percent: 0,
-          uri: picked.uri,
-          isImage: picked.isImage,
-          sourceAsset: picked,
-          abort,
-        },
-      ]);
-      void uploadAssetForItem(localId, picked, abort);
+    const remaining = Math.max(0, MAX_DRAFT_ATTACHMENTS - attachments.length);
+    if (remaining <= 0) {
+      flashNotice(tMobile(language, 'mobile.bots.attachmentLimitReached', { max: MAX_DRAFT_ATTACHMENTS }));
+      return;
     }
+    const batch = assets.slice(0, remaining);
+    if (assets.length > remaining) {
+      flashNotice(tMobile(language, 'mobile.bots.attachmentLimitReached', { max: MAX_DRAFT_ATTACHMENTS }));
+    }
+
+    const queued = batch.map((picked) => ({
+      localId: `att-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      picked,
+      abort: new AbortController(),
+    }));
+
+    // Show optimistic chips + thumbnails immediately before reading & hashing bytes (P5).
+    setAttachments((prev) => [
+      ...prev,
+      ...queued.map(({ localId, picked, abort }) => ({
+        localId,
+        name: picked.name,
+        status: 'preparing' as const,
+        percent: 0,
+        uri: picked.uri,
+        isImage: picked.isImage,
+        sourceAsset: picked,
+        abort,
+      })),
+    ]);
+
+    // Upload at most 2 attachments concurrently to avoid saturating mobile bandwidth/memory.
+    const concurrency = 2;
+    let cursor = 0;
+    const workers = Array.from({ length: Math.min(concurrency, queued.length) }, async () => {
+      while (cursor < queued.length) {
+        const current = queued[cursor++];
+        if (!current) break;
+        await uploadAssetForItem(current.localId, current.picked, current.abort);
+      }
+    });
+    await Promise.all(workers);
   }
 
   async function handleAttachRecentScreenshot() {
@@ -1169,12 +1195,30 @@ export default function BotChatScreen() {
     }
     setShowScreenshotPill(false);
     if (!botId) return;
-    const asset = await fetchMostRecentScreenshotAsset();
-    if (!asset) {
+    const result = await fetchMostRecentScreenshotAsset(screenshotCapturedAtRef.current);
+    if (!result.ok) {
+      if (result.code === 'PERMISSION_DENIED') {
+        Alert.alert(
+          tMobile(language, 'mobile.bots.screenshotPermissionDeniedTitle'),
+          tMobile(language, 'mobile.bots.screenshotPermissionDeniedBody'),
+          [
+            { text: tMobile(language, 'mobile.inbox.decline'), style: 'cancel' },
+            {
+              text: tMobile(language, 'mobile.inbox.locationOpenSettings'),
+              onPress: () => void Linking.openSettings().catch(() => {}),
+            },
+          ],
+        );
+        return;
+      }
+      if (result.code === 'LIMITED_LIBRARY') {
+        flashNotice(tMobile(language, 'mobile.bots.screenshotLimitedLibraryHint'));
+        return;
+      }
       flashNotice(tMobile(language, 'mobile.bots.screenshotAttachFailed'));
       return;
     }
-    await enqueuePickedAssets([asset]);
+    await enqueuePickedAssets([result.asset]);
   }
 
   // Foreground screenshot quick-attach listener (P1-2): never reads photos until user taps the pill.
@@ -1189,6 +1233,7 @@ export default function BotChatScreen() {
       .then((ScreenCapture) => {
         if (!active || typeof ScreenCapture.addScreenshotListener !== 'function') return;
         sub = ScreenCapture.addScreenshotListener(() => {
+          screenshotCapturedAtRef.current = Date.now();
           setShowScreenshotPill(true);
           if (screenshotTimerRef.current) clearTimeout(screenshotTimerRef.current);
           screenshotTimerRef.current = setTimeout(() => {
@@ -1211,10 +1256,15 @@ export default function BotChatScreen() {
   async function handlePickAndUpload(kind: 'camera' | 'library' | 'file' | 'clipboard') {
     setShowAttachSheet(false);
     if (!botId) return;
+    const remaining = Math.max(0, MAX_DRAFT_ATTACHMENTS - attachments.length);
+    if (remaining <= 0) {
+      flashNotice(tMobile(language, 'mobile.bots.attachmentLimitReached', { max: MAX_DRAFT_ATTACHMENTS }));
+      return;
+    }
     let pickedList: PickedMobileAssetMeta[] = [];
     try {
       if (kind === 'library') {
-        pickedList = await selectPhotosFromLibrary(4);
+        pickedList = await selectPhotosFromLibrary(Math.min(4, remaining));
       } else {
         const single =
           kind === 'camera'

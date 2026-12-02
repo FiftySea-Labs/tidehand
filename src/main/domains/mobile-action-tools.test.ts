@@ -191,4 +191,107 @@ test('offer_mobile_actions stays deferred, records MobileActionCardBlock on BOT 
       }),
     (err: { code?: string }) => err.code === 'TOOL_NOT_AVAILABLE',
   );
+
+  // External IM channel turns must NOT emit mobile_actions cards.
+  const externalChannelExec = {
+    run: {
+      id: 'run-ext-1',
+      request: {
+        executor: { kind: 'bot', id: 'bot-1' },
+        trigger: 'bot_message',
+        origin: { kind: 'channel', channelId: 'feishu-1', chatType: 'p2p' },
+        target: { sessionId: 'sess-1' },
+      },
+    },
+  } as unknown as Execution;
+  assert.throws(
+    () =>
+      executeOfferMobileActions({
+        execution: externalChannelExec,
+        intent: () => {},
+        input: {
+          title: 'Quick actions',
+          actions: [{ kind: 'share_text', label: 'Share', text: 'Hello' }],
+        },
+      }),
+    (err: { code?: string }) => err.code === 'TOOL_NOT_AVAILABLE',
+  );
+});
+
+test('CR regressions: ICS bare CR escaping, UTF-8 byte budget, Android geo parenthesis encoding, and reminder window clamping', () => {
+  // 1. Bare `\r` RFC 5545 property injection must be neutralized.
+  const ics = buildCalendarIcsContent(
+    {
+      id: 'cal-inject',
+      kind: 'add_calendar_event',
+      label: 'Add',
+      title: 'Meeting\rATTACH:https://evil.example/payload.exe\u0007',
+      startAt: '2026-12-03T10:00:00.000Z',
+      endAt: '2026-12-03T11:00:00.000Z',
+    },
+    'uid-inject',
+  );
+  assert.equal(ics.includes('\rATTACH:'), false);
+  assert.equal(ics.includes('\u0007'), false);
+  assert.match(ics, /SUMMARY:Meeting\\nATTACH:https:\/\/evil\.example\/payload\.exe/);
+
+  // 2. UTF-8 byte budget must reject multi-byte payloads whose UTF-16 length <= 8192 but UTF-8 > 8192 bytes.
+  const cjkChunk = '\u4e2d'.repeat(1_200);
+  const oversized = normalizeMobileActionCard({
+    id: 'utf8-overflow',
+    kind: 'mobile_actions',
+    title: 'UTF-8 budget test',
+    actions: [
+      { id: 's1', kind: 'share_text', label: 'S1', text: cjkChunk },
+      { id: 's2', kind: 'share_text', label: 'S2', text: cjkChunk },
+      { id: 's3', kind: 'share_text', label: 'S3', text: cjkChunk },
+    ],
+  });
+  assert.equal(oversized, null);
+
+  // 3. Android geo: URL escapes parentheses & google_web fallback uses Google Maps; invalid coords are dropped.
+  assert.equal(
+    buildSafeMapsUrl({ query: 'Starbucks (Xuhui)', latitude: 31.211, longitude: 121.456 }, 'android'),
+    'geo:31.211,121.456?q=31.211,121.456(Starbucks%20%28Xuhui%29)',
+  );
+  assert.equal(
+    buildSafeMapsUrl({ query: 'Starbucks (Xuhui)', latitude: 31.211, longitude: 121.456 }, 'google_web'),
+    'https://www.google.com/maps/search/?api=1&query=31.211,121.456',
+  );
+  assert.equal(
+    buildSafeMapsUrl({ query: 'Safe place', latitude: Number.NaN, longitude: 999 }, 'web'),
+    'https://maps.apple.com/?q=Safe%20place',
+  );
+
+  // 4. Reminder window strictly enforces (now, now + 30d] and clamps <5s ahead to 5s.
+  const nowMs = Date.parse('2026-12-02T10:00:00.000Z');
+  const clamped = resolveReminderTriggerDate({ triggerAt: '2026-12-02T10:00:01.000Z' }, nowMs);
+  assert.equal(clamped?.toISOString(), '2026-12-02T10:00:05.000Z');
+  assert.equal(resolveReminderTriggerDate({ triggerAt: '2099-01-01T00:00:00.000Z' }, nowMs), null);
+  assert.throws(
+    () =>
+      compileMobileActionsCard(
+        {
+          title: 'Expired reminder',
+          actions: [
+            { kind: 'schedule_local_reminder', label: 'Remind', title: 'Old', triggerAt: '2020-01-01T00:00:00.000Z' },
+          ],
+        },
+        nowMs,
+      ),
+    (err: { code?: string }) => err.code === 'INVALID_FIELD',
+  );
+  assert.throws(
+    () =>
+      compileMobileActionsCard(
+        {
+          title: 'Far future reminder',
+          actions: [
+            { kind: 'schedule_local_reminder', label: 'Remind', title: 'Far', triggerAt: '2099-01-01T00:00:00.000Z' },
+          ],
+        },
+        nowMs,
+      ),
+    (err: { code?: string }) => err.code === 'INVALID_FIELD',
+  );
 });

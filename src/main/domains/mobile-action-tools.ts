@@ -11,6 +11,7 @@ import {
   MAX_MOBILE_ACTIONS_PER_CARD,
   MAX_REMINDER_DELAY_MINUTES,
   normalizeMobileActionCard,
+  resolveReminderTriggerDate,
   type MobileActionCardBlock,
 } from '@tidehand/remote-protocol';
 import { z } from 'zod';
@@ -93,7 +94,7 @@ export const OFFER_MOBILE_ACTIONS_SPEC: BuiltinToolSpec = defineBuiltinTool({
   exposure: 'deferred',
 });
 
-export function compileMobileActionsCard(input: Data): MobileActionCardBlock {
+export function compileMobileActionsCard(input: Data, nowMs = Date.now()): MobileActionCardBlock {
   const parsed = parseToolArguments(
     OFFER_MOBILE_ACTIONS_SPEC.name,
     offerMobileActionsSchema,
@@ -113,15 +114,27 @@ export function compileMobileActionsCard(input: Data): MobileActionCardBlock {
       reason: 'Each action must include valid coordinates, endAt > startAt, or a valid reminder trigger.',
     });
   }
+  for (const action of block.actions) {
+    if (action.kind === 'schedule_local_reminder' && !resolveReminderTriggerDate(action, nowMs)) {
+      throw new HostError('INVALID_FIELD', {
+        field: 'actions',
+        reason: 'Reminder triggerAt must be in the future and within 30 days.',
+      });
+    }
+  }
   return block;
 }
 
 export function executeOfferMobileActions(deps: { execution: Execution; input: Data; intent: () => void }): Data {
   const { execution, input, intent } = deps;
-  if (execution.run.request.executor.kind !== 'bot' || execution.run.request.trigger !== 'bot_message') {
+  if (
+    execution.run.request.executor.kind !== 'bot' ||
+    execution.run.request.trigger !== 'bot_message' ||
+    execution.run.request.origin?.kind === 'channel'
+  ) {
     throw new HostError('TOOL_NOT_AVAILABLE', {
       toolName: OFFER_MOBILE_ACTIONS_SPEC.name,
-      reason: 'offer_mobile_actions is only available in interactive BOT conversations.',
+      reason: 'offer_mobile_actions is only available in interactive TideHand Desktop/Mobile BOT conversations.',
     });
   }
   const block = compileMobileActionsCard(input);

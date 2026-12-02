@@ -68,9 +68,14 @@ export type MobileActionCardBlock = {
 
 const SAFE_ACTION_ID_RE = /^[a-zA-Z0-9_-]{1,64}$/;
 
+const CONTROL_CHAR_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g;
+const UTF8_ENCODER = new TextEncoder();
+const MAX_REMINDER_WINDOW_MS = MAX_REMINDER_DELAY_MINUTES * 60_000;
+const MIN_REMINDER_AHEAD_MS = 5_000;
+
 function cleanString(raw: unknown, maxLen: number): string | undefined {
   if (typeof raw !== 'string') return undefined;
-  const trimmed = raw.trim();
+  const trimmed = raw.replace(CONTROL_CHAR_RE, '').trim();
   if (!trimmed) return undefined;
   return trimmed.length > maxLen ? trimmed.slice(0, maxLen) : trimmed;
 }
@@ -205,8 +210,12 @@ export function normalizeMobileActionCard(raw: unknown): MobileActionCardBlock |
     ...(description ? { description } : {}),
     actions,
   };
-  if (JSON.stringify(block).length > MAX_MOBILE_ACTION_CARD_BYTES) return null;
+  if (UTF8_ENCODER.encode(JSON.stringify(block)).byteLength > MAX_MOBILE_ACTION_CARD_BYTES) return null;
   return block;
+}
+
+function encodeGeoLabel(value: string): string {
+  return encodeURIComponent(value).replace(/\(/g, '%28').replace(/\)/g, '%29');
 }
 
 /**
@@ -214,19 +223,26 @@ export function normalizeMobileActionCard(raw: unknown): MobileActionCardBlock |
  */
 export function buildSafeMapsUrl(
   action: Pick<MobileMapsAction, 'query' | 'latitude' | 'longitude'>,
-  platform: 'ios' | 'android' | 'web',
+  platform: 'ios' | 'android' | 'web' | 'google_web',
 ): string {
-  const encodedQuery = encodeURIComponent(action.query);
-  const hasCoords = action.latitude !== undefined && action.longitude !== undefined;
+  const safeQuery = cleanString(action.query, 200) ?? '';
+  const encodedQuery = encodeURIComponent(safeQuery);
+  const hasCoords = isBoundedCoord(action.latitude, -90, 90) && isBoundedCoord(action.longitude, -180, 180);
   if (platform === 'ios') {
     return hasCoords
       ? `maps://?q=${encodedQuery}&ll=${action.latitude},${action.longitude}`
       : `maps://?q=${encodedQuery}`;
   }
   if (platform === 'android') {
+    const geoLabel = encodeGeoLabel(safeQuery);
     return hasCoords
-      ? `geo:${action.latitude},${action.longitude}?q=${action.latitude},${action.longitude}(${encodedQuery})`
-      : `geo:0,0?q=${encodedQuery}`;
+      ? `geo:${action.latitude},${action.longitude}?q=${action.latitude},${action.longitude}(${geoLabel})`
+      : `geo:0,0?q=${geoLabel}`;
+  }
+  if (platform === 'google_web') {
+    return hasCoords
+      ? `https://www.google.com/maps/search/?api=1&query=${action.latitude},${action.longitude}`
+      : `https://www.google.com/maps/search/?api=1&query=${encodedQuery}`;
   }
   return hasCoords
     ? `https://maps.apple.com/?q=${encodedQuery}&ll=${action.latitude},${action.longitude}`
@@ -234,7 +250,8 @@ export function buildSafeMapsUrl(
 }
 
 /**
- * Resolves a reminder action into a future trigger Date (clamped at least 5s ahead).
+ * Resolves a reminder action into a future trigger Date within (now, now + 30d],
+ * clamped at least 5 seconds ahead to avoid instant misfires.
  */
 export function resolveReminderTriggerDate(
   action: Pick<MobileReminderAction, 'triggerAt' | 'delayMinutes'>,
@@ -244,16 +261,27 @@ export function resolveReminderTriggerDate(
     const targetMs = Date.parse(action.triggerAt);
     if (Number.isNaN(targetMs)) return null;
     if (targetMs <= nowMs) return null;
-    return new Date(targetMs);
+    if (targetMs > nowMs + MAX_REMINDER_WINDOW_MS) return null;
+    return new Date(Math.max(targetMs, nowMs + MIN_REMINDER_AHEAD_MS));
   }
-  if (typeof action.delayMinutes === 'number' && Number.isFinite(action.delayMinutes) && action.delayMinutes >= 1) {
+  if (
+    typeof action.delayMinutes === 'number' &&
+    Number.isFinite(action.delayMinutes) &&
+    action.delayMinutes >= 1 &&
+    action.delayMinutes <= MAX_REMINDER_DELAY_MINUTES
+  ) {
     return new Date(nowMs + Math.round(action.delayMinutes) * 60_000);
   }
   return null;
 }
 
 function escapeIcsText(value: string): string {
-  return value.replace(/\\/g, '\\\\').replace(/;/g, '\\;').replace(/,/g, '\\,').replace(/\r?\n/g, '\\n');
+  return value
+    .replace(CONTROL_CHAR_RE, '')
+    .replace(/\\/g, '\\\\')
+    .replace(/;/g, '\\;')
+    .replace(/,/g, '\\,')
+    .replace(/\r\n|\r|\n/g, '\\n');
 }
 
 function formatIcsUtc(iso: string): string {

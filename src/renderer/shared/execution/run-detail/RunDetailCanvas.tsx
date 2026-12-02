@@ -508,7 +508,7 @@ export function RunDetailCanvas(props: {
                     ) : block.kind === 'image_generation' ? (
                       <ImageGenerationBlock block={block} owner={props.run.request.executor} />
                     ) : block.kind === 'mobile_actions' ? (
-                      <MobileActionsCard block={block} />
+                      <MobileActionsCard block={block} onNotice={emitNotice} />
                     ) : (
                       <A2uiCard
                         block={block}

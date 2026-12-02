@@ -83,6 +83,10 @@ export const MobileActionsBlockCard = React.memo(function MobileActionsBlockCard
       if (result.code === 'CANCELED') {
         return;
       }
+      if (result.code === 'INVALID_TIME') {
+        setFeedback({ ok: false, text: tMobile(language, 'mobile.bots.mobileActionReminderExpired') });
+        return;
+      }
       if (result.code === 'PERMISSION_DENIED') {
         setFeedback({
           ok: false,
@@ -144,7 +148,7 @@ export const MobileActionsBlockCard = React.memo(function MobileActionsBlockCard
                   boxSize={20}
                 />
               </View>
-              <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+              <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
                 <Text style={{ color: theme.colors.text, fontSize: 13.5, fontWeight: '600' }} numberOfLines={1}>
                   {action.label}
                 </Text>
@@ -195,40 +199,40 @@ export const MobileActionsBlockCard = React.memo(function MobileActionsBlockCard
 const styles = StyleSheet.create({
   card: {
     borderWidth: StyleSheet.hairlineWidth,
-    borderRadius: 18,
+    borderRadius: 16,
     overflow: 'hidden',
     marginTop: 8,
   },
   header: {
-    paddingHorizontal: 14,
+    paddingHorizontal: 16,
     paddingVertical: 12,
     gap: 4,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
   list: {
-    paddingHorizontal: 14,
+    paddingHorizontal: 16,
   },
   row: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
-    paddingVertical: 11,
+    gap: 12,
+    paddingVertical: 12,
   },
   iconBox: {
     width: 32,
     height: 32,
-    borderRadius: 10,
+    borderRadius: 8,
     alignItems: 'center',
     justifyContent: 'center',
   },
   ctaPill: {
-    paddingHorizontal: 11,
-    paddingVertical: 6,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
     borderRadius: 999,
   },
   footer: {
-    paddingHorizontal: 14,
-    paddingVertical: 9,
+    paddingHorizontal: 16,
+    paddingVertical: 8,
     borderTopWidth: StyleSheet.hairlineWidth,
   },
 });

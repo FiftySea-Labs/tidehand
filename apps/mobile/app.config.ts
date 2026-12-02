@@ -94,6 +94,7 @@ export default {
           },
         },
         NSBonjourServices: ['_tidehand._tcp'],
+        LSApplicationQueriesSchemes: ['maps'],
         NSLocalNetworkUsageDescription:
           'TideHand uses your local Wi-Fi network to connect directly to your Mac with end-to-end encryption.',
         NSCameraUsageDescription:
@@ -132,6 +133,12 @@ export default {
         'android.permission.USE_BIOMETRIC',
         'android.permission.USE_FINGERPRINT',
         ...(enableSelfUpdateApk ? ['android.permission.REQUEST_INSTALL_PACKAGES'] : []),
+      ],
+      // Strip excess audio/video/write-storage permissions merged by expo-media-library@17.1.x.
+      blockedPermissions: [
+        'android.permission.READ_MEDIA_VIDEO',
+        'android.permission.READ_MEDIA_AUDIO',
+        'android.permission.WRITE_EXTERNAL_STORAGE',
       ],
       intentFilters: [
         {
@@ -193,7 +200,6 @@ export default {
         {
           photosPermission: 'TideHand accesses the screenshot you choose to attach to a conversation.',
           savePhotosPermission: false,
-          granularPermissions: ['photo'],
         },
       ],
       [

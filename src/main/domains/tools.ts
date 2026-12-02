@@ -1264,14 +1264,16 @@ export function createTools(
           registerSpec(GET_FLOW_RUN_SPEC);
         }
         if (run.request.trigger === 'bot_message') {
-          const isGroupChannel = run.request.origin?.kind === 'channel' && run.request.origin?.chatType === 'group';
+          const isExternalChannel = run.request.origin?.kind === 'channel';
+          const isGroupChannel = isExternalChannel && run.request.origin?.chatType === 'group';
           const isNativeGroupChat = run.request.origin?.isGroupChat === true;
           registerSpec(RENDER_INTERACTIVE_CARD_SPEC);
-          registerSpec(OFFER_MOBILE_ACTIONS_SPEC);
+          if (!isExternalChannel) {
+            registerSpec(OFFER_MOBILE_ACTIONS_SPEC);
+          }
           for (const spec of SETTINGS_TOOL_SPECS) registerSpec(spec);
           if (!isGroupChannel && !isNativeGroupChat) {
             registerSpec(ASK_USER_SPEC);
-            const isExternalChannel = run.request.origin?.kind === 'channel';
             const targetSessionId =
               typeof run.request.target?.sessionId === 'string' ? run.request.target.sessionId : '';
             const targetSession = targetSessionId

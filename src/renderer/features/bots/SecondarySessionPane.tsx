@@ -453,7 +453,7 @@ export function SecondarySessionPane(props: {
                               onPreviewAttachment={(att) => props.onPreviewAttachment(att, false)}
                             />
                           ) : block.kind === 'mobile_actions' ? (
-                            <MobileActionsCard block={block} />
+                            <MobileActionsCard block={block} onNotice={props.onNotice} />
                           ) : (
                             <A2uiCard block={block} disabled />
                           )
