@@ -40,6 +40,38 @@ function readLanguage(): Language {
   }
 }
 
+export type PreferenceBridgeEvent = {
+  language?: 'en' | 'zh-CN';
+  behavior?: { remoteChatContentEnabled?: unknown };
+  hostContextChanged?: boolean;
+  runtime?: unknown;
+  appearance?: unknown;
+};
+
+/**
+ * Applies preference-relevant main-process push events without issuing IPC calls
+ * on unrelated high-frequency broadcasts (e.g. streaming `{ runtime }` or `{ appearance }` updates).
+ */
+export function applyPreferenceBridgeEvent(
+  event: PreferenceBridgeEvent,
+  handlers: {
+    setLanguage: (lang: Language) => void;
+    setRemoteChatContent: (enabled: boolean) => void;
+    refreshRemoteChatContent: () => void;
+  },
+): void {
+  if (event.language === 'en' || event.language === 'zh-CN') {
+    handlers.setLanguage(event.language);
+  }
+  if (typeof event.behavior?.remoteChatContentEnabled === 'boolean') {
+    handlers.setRemoteChatContent(event.behavior.remoteChatContentEnabled);
+    return;
+  }
+  if (event.hostContextChanged) {
+    handlers.refreshRemoteChatContent();
+  }
+}
+
 function createPreferences() {
   const appearance = useAppearance();
   const [language, setLanguageSignal] = createSignal<Language>(readLanguage());
@@ -60,10 +92,24 @@ function createPreferences() {
 
   const bridge = window.tidehand;
   if (bridge) {
+    const syncRemoteContent = () => {
+      void bridge
+        .invoke('settings.get', {})
+        .then((response) => {
+          if (!response.ok || !response.value || typeof response.value !== 'object') return;
+          const val = response.value as { behavior?: { remoteChatContentEnabled?: unknown } };
+          if (typeof val.behavior?.remoteChatContentEnabled === 'boolean') {
+            setRemoteChatContentSignal(val.behavior.remoteChatContentEnabled);
+          }
+        })
+        .catch(() => {});
+    };
     const unlisten = bridge.subscribe((event) => {
-      if (event.language === 'en' || event.language === 'zh-CN') {
-        setLanguageSignal(event.language);
-      }
+      applyPreferenceBridgeEvent(event, {
+        setLanguage: setLanguageSignal,
+        setRemoteChatContent: setRemoteChatContentSignal,
+        refreshRemoteChatContent: syncRemoteContent,
+      });
     });
     onCleanup(unlisten);
     void bridge

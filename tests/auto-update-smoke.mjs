@@ -27,6 +27,9 @@ try {
     location.hash = '#/settings/general';
   });
   await page.getByRole('button', { name: '简体中文', exact: true }).click();
+  await page.evaluate(() => {
+    location.hash = '#/settings/updates';
+  });
   await page.getByText('软件更新').waitFor({ timeout: 5_000 });
   assert.equal(await page.getByText('更新源').count(), 0, 'Update source selector must be removed (M3)');
   await page.waitForTimeout(250);

@@ -2,6 +2,7 @@ import type { IconFunction } from 'reicon/createIcon';
 import ArrowLeft from 'reicon/icons/ArrowLeft';
 import ArrowSwapHorizontal from 'reicon/icons/ArrowSwapHorizontal';
 import ArrowUp from 'reicon/icons/ArrowUp';
+import Bell from 'reicon/icons/Bell';
 import Calendar from 'reicon/icons/Calendar';
 import ChartBar from 'reicon/icons/ChartBar';
 import ChatRound from 'reicon/icons/ChatRound';
@@ -15,7 +16,9 @@ import Cloud from 'reicon/icons/Cloud';
 import Compass from 'reicon/icons/Compass';
 import Copy from 'reicon/icons/Copy';
 import Cpu from 'reicon/icons/Cpu';
+import Database from 'reicon/icons/Database';
 import Devices from 'reicon/icons/Devices';
+import Download from 'reicon/icons/Download';
 import Edit from 'reicon/icons/Edit';
 import Eye from 'reicon/icons/Eye';
 import EyeOff from 'reicon/icons/EyeOff';
@@ -28,6 +31,7 @@ import History from 'reicon/icons/History';
 import Home from 'reicon/icons/Home';
 import Inbox from 'reicon/icons/Inbox';
 import Key from 'reicon/icons/Key';
+import Keyboard from 'reicon/icons/Keyboard';
 import Layers from 'reicon/icons/Layers';
 import Layout from 'reicon/icons/Layout';
 import Link from 'reicon/icons/Link';
@@ -61,6 +65,7 @@ import X from 'reicon/icons/X';
 export const icons = {
   back: ArrowLeft,
   send: ArrowUp,
+  bell: Bell,
   calendar: Calendar,
   chart: ChartBar,
   chat: ChatRound,
@@ -74,7 +79,9 @@ export const icons = {
   compass: Compass,
   copy: Copy,
   cpu: Cpu,
+  database: Database,
   devices: Devices,
+  download: Download,
   edit: Edit,
   eye: Eye,
   eyeOff: EyeOff,
@@ -87,6 +94,7 @@ export const icons = {
   home: Home,
   inbox: Inbox,
   key: Key,
+  keyboard: Keyboard,
   layers: Layers,
   split: Layout,
   link: Link,

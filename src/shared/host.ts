@@ -526,6 +526,7 @@ export interface Models {
   steer?(runId: string, message: PromptMessage): Promise<'steered' | 'unsupported' | 'no_active_turn'>;
   steerCapability?(selection?: ModelSelection, scope?: ObjectRef['kind']): SteerMode;
   prepareConfiguredRuntimes?(): void;
+  activeRuntimeDownloadCount?(): number;
   supportsReadOnly?(selection?: ModelSelection, scope?: ObjectRef['kind']): boolean;
   searchWebWithCodex?(
     query: string,
@@ -555,6 +556,7 @@ export interface TideHandBridge {
       pairUri?: string;
       hostContextChanged?: boolean;
       language?: 'en' | 'zh-CN';
+      behavior?: import('./settings-places').DesktopBehavior;
       runtime?: import('./model-runtimes').RuntimeStatus;
       appearance?: import('./appearance').AppearanceSnapshot;
     }) => void,

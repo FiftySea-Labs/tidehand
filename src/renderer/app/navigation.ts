@@ -13,20 +13,32 @@ export const workspaceItems = [
 export type EntityKind = 'bots' | 'flows';
 export const operationsItems = workspaceItems.slice(2);
 
+export type SettingsGroupKey = 'preferences' | 'ai' | 'connections' | 'system';
+
 export const settingsItems = [
-  { key: 'general', icon: 'settings' },
-  { key: 'appearance', icon: 'palette' },
-  { key: 'models', icon: 'link' },
-  { key: 'voice', icon: 'mic' },
-  { key: 'usage', icon: 'chart' },
-  { key: 'skills', icon: 'sparkles' },
-  { key: 'mcp', icon: 'plug' },
-  { key: 'channels', icon: 'chat' },
-  { key: 'remote', icon: 'devices' },
-  { key: 'permissions', icon: 'shield' },
-  { key: 'notifications', icon: 'inbox' },
-  { key: 'diagnostics', icon: 'terminal' },
-] as const satisfies readonly { key: string; icon: IconName }[];
+  { key: 'general', icon: 'settings', group: 'preferences' },
+  { key: 'appearance', icon: 'palette', group: 'preferences' },
+  { key: 'notifications', icon: 'bell', group: 'preferences' },
+  { key: 'shortcuts', icon: 'keyboard', group: 'preferences' },
+  { key: 'models', icon: 'link', group: 'ai' },
+  { key: 'voice', icon: 'mic', group: 'ai' },
+  { key: 'skills', icon: 'sparkles', group: 'ai' },
+  { key: 'mcp', icon: 'plug', group: 'ai' },
+  { key: 'usage', icon: 'chart', group: 'ai' },
+  { key: 'channels', icon: 'chat', group: 'connections' },
+  { key: 'remote', icon: 'devices', group: 'connections' },
+  { key: 'permissions', icon: 'shield', group: 'connections' },
+  { key: 'data', icon: 'database', group: 'system' },
+  { key: 'updates', icon: 'download', group: 'system' },
+  { key: 'diagnostics', icon: 'terminal', group: 'system' },
+] as const satisfies readonly { key: string; icon: IconName; group: SettingsGroupKey }[];
+
+export const settingsGroups = [
+  { key: 'preferences', labelKey: 'desktop.base.settingsGroupPreferences' },
+  { key: 'ai', labelKey: 'desktop.base.settingsGroupAi' },
+  { key: 'connections', labelKey: 'desktop.base.settingsGroupConnections' },
+  { key: 'system', labelKey: 'desktop.base.settingsGroupSystem' },
+] as const;
 
 export type SettingsPage = (typeof settingsItems)[number]['key'] | 'routes';
 

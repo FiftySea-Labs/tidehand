@@ -213,10 +213,19 @@ export function createRuntimeManager(options: Options) {
     }
     return (await ensure(kind, signal)).path;
   };
+  function activeDownloadCount(): number {
+    let count = 0;
+    for (const state of states.values()) {
+      if (state.phase === 'downloading' || state.phase === 'verifying' || state.phase === 'installing') count += 1;
+    }
+    return count;
+  }
+
   return {
     status,
     ensure,
     executable,
+    activeDownloadCount,
     async close() {
       shutdown.abort();
       await Promise.allSettled([...tasks.values()].map((task) => task.promise));

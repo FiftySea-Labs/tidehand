@@ -556,7 +556,7 @@ function buildSectionDiscovery(
       section: 'shortcuts',
       tier: 'direct_undo',
       effective: 'immediate',
-      settingsPath: 'settings/general',
+      settingsPath: 'settings/shortcuts',
       available: Boolean(desk),
       current: desk?.shortcuts ?? null,
       defaults: {},
@@ -902,7 +902,7 @@ export async function executeSettingsTool(deps: ExecuteSettingsToolDeps): Promis
           effective: 'immediate',
           settingsPath: 'settings/notifications',
         },
-        { section: 'shortcuts', tier: 'direct_undo', effective: 'immediate', settingsPath: 'settings/general' },
+        { section: 'shortcuts', tier: 'direct_undo', effective: 'immediate', settingsPath: 'settings/shortcuts' },
         {
           section: 'bot',
           tier: 'direct_undo',
@@ -1026,7 +1026,7 @@ export async function executeSettingsTool(deps: ExecuteSettingsToolDeps): Promis
       throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name, section: parsed.section });
     }
     const before = bridge.getDesktopSettings();
-    const settingsPath = parsed.section === 'notifications' ? 'settings/notifications' : 'settings/general';
+    const settingsPath = parsed.section === 'notifications' ? 'settings/notifications' : 'settings/shortcuts';
     const label = parsed.section === 'notifications' ? 'Notifications' : 'Shortcuts';
     if (!directApplyAllowed) {
       await approve(
@@ -1412,7 +1412,7 @@ export async function executeSettingsTool(deps: ExecuteSettingsToolDeps): Promis
       targetId: 'shortcuts',
       targetName: 'Shortcuts',
       summary: `Updated ${summarizePatchKeys('shortcuts', cleanPatch)}`,
-      settingsPath: 'settings/general',
+      settingsPath: 'settings/shortcuts',
       beforeSnapshot: { shortcuts: { ...before.shortcuts } },
       afterVersion: after.version,
     });
@@ -1420,7 +1420,7 @@ export async function executeSettingsTool(deps: ExecuteSettingsToolDeps): Promis
       ok: true,
       section,
       effective: 'immediate' satisfies SettingsEffectiveTiming,
-      settingsPath: 'settings/general',
+      settingsPath: 'settings/shortcuts',
       applied: cleanPatch,
       current: after.shortcuts,
       ...(controlAction ? { controlActionId: controlAction.id, directApplied: directApplyAllowed } : {}),

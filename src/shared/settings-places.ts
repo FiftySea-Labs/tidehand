@@ -35,11 +35,20 @@ export const DEFAULT_DESKTOP_BEHAVIOR: DesktopBehavior = {
   remoteChatContentEnabled: false,
 };
 
-export const ALLOWED_SHORTCUT_IDS = new Set(['search', 'toggleSidebar', 'newItem', 'findInChat', 'switchHost']);
+export const ALLOWED_SHORTCUT_IDS = new Set([
+  'search',
+  'toggleSidebar',
+  'toggleInspector',
+  'newItem',
+  'findInChat',
+  'switchHost',
+]);
 
 export type SettingsPlaceId =
   | 'general'
   | 'appearance'
+  | 'notifications'
+  | 'shortcuts'
   | 'models'
   | 'routes'
   | 'voice'
@@ -50,7 +59,8 @@ export type SettingsPlaceId =
   | 'channels'
   | 'remote'
   | 'permissions'
-  | 'notifications'
+  | 'data'
+  | 'updates'
   | 'diagnostics';
 
 export type SettingsPlacePolicy = 'direct_undo' | 'confirm' | 'owner_ui_only' | 'secret_handoff';
@@ -73,7 +83,7 @@ export const SETTINGS_PLACES: readonly SettingsPlace[] = [
     summaryKey: 'presets.settingsPlace.general.summary',
     keywordsKey: 'presets.settingsPlace.general.keywords',
     policy: 'direct_undo',
-    aiSections: ['language', 'shortcuts', 'desktop_behavior'],
+    aiSections: ['language', 'desktop_behavior'],
   },
   {
     id: 'appearance',
@@ -83,6 +93,24 @@ export const SETTINGS_PLACES: readonly SettingsPlace[] = [
     keywordsKey: 'presets.settingsPlace.appearance.keywords',
     policy: 'direct_undo',
     aiSections: ['appearance'],
+  },
+  {
+    id: 'notifications',
+    path: 'settings/notifications',
+    titleKey: 'presets.settingsPlace.notifications.title',
+    summaryKey: 'presets.settingsPlace.notifications.summary',
+    keywordsKey: 'presets.settingsPlace.notifications.keywords',
+    policy: 'direct_undo',
+    aiSections: ['notifications'],
+  },
+  {
+    id: 'shortcuts',
+    path: 'settings/shortcuts',
+    titleKey: 'presets.settingsPlace.shortcuts.title',
+    summaryKey: 'presets.settingsPlace.shortcuts.summary',
+    keywordsKey: 'presets.settingsPlace.shortcuts.keywords',
+    policy: 'direct_undo',
+    aiSections: ['shortcuts'],
   },
   {
     id: 'models',
@@ -108,14 +136,6 @@ export const SETTINGS_PLACES: readonly SettingsPlace[] = [
     titleKey: 'presets.settingsPlace.voice.title',
     summaryKey: 'presets.settingsPlace.voice.summary',
     keywordsKey: 'presets.settingsPlace.voice.keywords',
-    policy: 'owner_ui_only',
-  },
-  {
-    id: 'usage',
-    path: 'settings/usage',
-    titleKey: 'presets.settingsPlace.usage.title',
-    summaryKey: 'presets.settingsPlace.usage.summary',
-    keywordsKey: 'presets.settingsPlace.usage.keywords',
     policy: 'owner_ui_only',
   },
   {
@@ -146,6 +166,14 @@ export const SETTINGS_PLACES: readonly SettingsPlace[] = [
     aiSections: ['browser'],
   },
   {
+    id: 'usage',
+    path: 'settings/usage',
+    titleKey: 'presets.settingsPlace.usage.title',
+    summaryKey: 'presets.settingsPlace.usage.summary',
+    keywordsKey: 'presets.settingsPlace.usage.keywords',
+    policy: 'owner_ui_only',
+  },
+  {
     id: 'channels',
     path: 'settings/channels',
     titleKey: 'presets.settingsPlace.channels.title',
@@ -170,13 +198,20 @@ export const SETTINGS_PLACES: readonly SettingsPlace[] = [
     policy: 'owner_ui_only',
   },
   {
-    id: 'notifications',
-    path: 'settings/notifications',
-    titleKey: 'presets.settingsPlace.notifications.title',
-    summaryKey: 'presets.settingsPlace.notifications.summary',
-    keywordsKey: 'presets.settingsPlace.notifications.keywords',
-    policy: 'direct_undo',
-    aiSections: ['notifications'],
+    id: 'data',
+    path: 'settings/data',
+    titleKey: 'presets.settingsPlace.data.title',
+    summaryKey: 'presets.settingsPlace.data.summary',
+    keywordsKey: 'presets.settingsPlace.data.keywords',
+    policy: 'owner_ui_only',
+  },
+  {
+    id: 'updates',
+    path: 'settings/updates',
+    titleKey: 'presets.settingsPlace.updates.title',
+    summaryKey: 'presets.settingsPlace.updates.summary',
+    keywordsKey: 'presets.settingsPlace.updates.keywords',
+    policy: 'owner_ui_only',
   },
   {
     id: 'diagnostics',

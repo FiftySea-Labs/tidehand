@@ -10,14 +10,21 @@ export const enPresets = defineMessages('presets', {
   'presets.appIcon.blueprint': 'Line',
   'presets.settingsPlace.general.title': 'General',
   'presets.settingsPlace.general.summary':
-    'Interface language, desktop background/sleep behavior, launch at login, keyboard shortcuts, local data path, and portable export.',
-  'presets.settingsPlace.general.keywords':
-    'general,language,chinese,english,shortcut,shortcuts,background,sleep,login,startup,data,export,import',
+    'Interface language, desktop background/sleep behavior, and launch at login.',
+  'presets.settingsPlace.general.keywords': 'general,language,chinese,english,background,sleep,login,startup,tray',
   'presets.settingsPlace.appearance.title': 'Appearance',
   'presets.settingsPlace.appearance.summary':
     'Light/Dark/Auto mode, theme presets, custom themes, accent color, Clasp Tide app icon, font size, layout density, contrast, reduced motion, fonts, chat width/style, and sidebar vibrancy.',
   'presets.settingsPlace.appearance.keywords':
     'appearance,theme,dark,light,auto,color,accent,coral,stone,slate,sage,paper,icon,app icon,font,size,density,compact,spacious,contrast,motion,vibrancy,chat width,bubble',
+  'presets.settingsPlace.notifications.title': 'Notifications',
+  'presets.settingsPlace.notifications.summary':
+    'Desktop notification toggles for approvals, run completion, run failure, sound, and summary previews.',
+  'presets.settingsPlace.notifications.keywords': 'notification,notifications,alert,alerts,sound,mute,summarize',
+  'presets.settingsPlace.shortcuts.title': 'Keyboard Shortcuts',
+  'presets.settingsPlace.shortcuts.summary':
+    'Customize, disable, or reset global desktop keyboard shortcuts for search, sidebar, inspector, and host switching.',
+  'presets.settingsPlace.shortcuts.keywords': 'shortcut,shortcuts,keyboard,hotkey,keybinding,keymap',
   'presets.settingsPlace.models.title': 'Models & Providers',
   'presets.settingsPlace.models.summary':
     'Model provider connections, API keys, OAuth sign-in, model catalog, pricing, and default model selection.',
@@ -39,35 +46,42 @@ export const enPresets = defineMessages('presets', {
   'presets.settingsPlace.skills.summary':
     'Local skill directories, GitHub skill installation, and skill enablement across BOTs and Flows.',
   'presets.settingsPlace.skills.keywords': 'skill,skills,plugin',
-  'presets.settingsPlace.mcp.title': 'MCP Apps & Servers',
+  'presets.settingsPlace.mcp.title': 'Apps & Tools',
   'presets.settingsPlace.mcp.summary':
-    'Local stdio and Streamable HTTP MCP servers, OAuth connections, read-only hint trust, and app catalog installation.',
-  'presets.settingsPlace.mcp.keywords': 'mcp,server,servers,integration,integrations,app,apps,oauth',
+    'MCP servers, app catalog, web search engine, built-in browser, computer use, and local API.',
+  'presets.settingsPlace.mcp.keywords':
+    'mcp,server,servers,integration,integrations,app,apps,tool,tools,oauth,search,browser,computer use,local api',
   'presets.settingsPlace.browser.title': 'Built-in Browser & Profiles',
   'presets.settingsPlace.browser.summary':
     'Built-in Chromium browser toggle, isolated Profiles (Default / Own / Named), localhost access policy, domain allowlist, and human takeover controls.',
   'presets.settingsPlace.browser.keywords': 'browser,profile,profiles,chromium,playwright,web,cookie,login,localhost',
-  'presets.settingsPlace.channels.title': 'IM Channels',
+  'presets.settingsPlace.channels.title': 'Channels & Webhooks',
   'presets.settingsPlace.channels.summary':
-    'Direct Feishu, Telegram, Slack, Discord, DingTalk, and WeCom bot channel bindings and credentials.',
-  'presets.settingsPlace.channels.keywords': 'channel,channels,im,feishu,lark,telegram,slack,discord,dingtalk,wecom',
+    'Direct Feishu, Telegram, Slack, Discord, DingTalk, WeCom channels and inbound webhook triggers.',
+  'presets.settingsPlace.channels.keywords':
+    'channel,channels,im,feishu,lark,telegram,slack,discord,dingtalk,wecom,webhook,webhooks',
   'presets.settingsPlace.remote.title': 'Remote Access & Devices',
   'presets.settingsPlace.remote.summary':
     'Mobile companion pairing QR codes, paired devices, M18 family sharing ACL, LAN discovery, and E2EE relay server settings.',
   'presets.settingsPlace.remote.keywords': 'remote,mobile,phone,pair,pairing,qr,device,devices,acl,family,relay,lan',
-  'presets.settingsPlace.permissions.title': 'Permissions & Sandbox',
+  'presets.settingsPlace.permissions.title': 'Permissions & Security',
   'presets.settingsPlace.permissions.summary':
-    'Authorized folders, saved approval rules, controlled browser, macOS computer use, and local data security.',
+    'Chat remote content privacy, authorized folders, saved approval rules, and encrypted secret vault.',
   'presets.settingsPlace.permissions.keywords':
-    'permission,permissions,approval,sandbox,folder,folders,browser,computer use,cua,shell,security',
-  'presets.settingsPlace.notifications.title': 'Notifications',
-  'presets.settingsPlace.notifications.summary':
-    'Desktop notification toggles for approvals, run completion, run failure, sound, and summary previews.',
-  'presets.settingsPlace.notifications.keywords': 'notification,notifications,alert,alerts,sound,mute,summarize',
-  'presets.settingsPlace.diagnostics.title': 'Diagnostics & Updates',
+    'permission,permissions,approval,sandbox,folder,folders,security,privacy,remote content,vault,secret',
+  'presets.settingsPlace.data.title': 'Data & Backups',
+  'presets.settingsPlace.data.summary':
+    'Local data directory, default BOT workspaces folder, portable ZIP export/import, and workspace snapshots.',
+  'presets.settingsPlace.data.keywords':
+    'data,storage,folder,workspace,backup,backups,snapshot,restore,export,import,zip,portable',
+  'presets.settingsPlace.updates.title': 'Updates & About',
+  'presets.settingsPlace.updates.summary':
+    'Current app version, Git commit, update checks, automatic downloads, idle auto-install, and release channel.',
+  'presets.settingsPlace.updates.keywords': 'update,updates,upgrade,version,about,commit,channel,beta,stable,release',
+  'presets.settingsPlace.diagnostics.title': 'Diagnostics & Logs',
   'presets.settingsPlace.diagnostics.summary':
-    'Application logs, crash reports, diagnostic bundle export, and desktop update channel/status.',
-  'presets.settingsPlace.diagnostics.keywords': 'diagnostics,log,logs,debug,crash,update,updates,version',
+    'Application health, logs, crash dumps, logging preferences, and diagnostic bundle export.',
+  'presets.settingsPlace.diagnostics.keywords': 'diagnostics,log,logs,debug,crash,health,trace',
   'presets.providerGuidance.bedrock.summary':
     'Native AWS SigV4 signing is not bundled yet. Use an OpenAI/Anthropic-compatible Bedrock gateway via Custom provider, or configure AWS credentials once native signing lands.',
   'presets.providerGuidance.bedrock.credentialNote':

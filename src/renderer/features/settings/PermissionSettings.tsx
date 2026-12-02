@@ -1,13 +1,14 @@
 import { createSignal, For, Show } from 'solid-js';
-import type { ApprovalRuleRecord, ObjectRef, RunRequest } from '../../../shared/host';
-import { createHostQuery, invoke } from '../../app/host';
+import type { ApprovalRuleRecord, RunRequest } from '../../../shared/host';
+import { createHostAction, createHostQuery, invoke } from '../../app/host';
 import { RemoteLockBox, useRemoteContext } from '../../app/remote-context';
 import { usePreferences } from '../../i18n/preferences';
 import { LocalPathField } from '../../ui/LocalPathField';
 import { Action, Empty, Field, Modal } from '../../ui/components';
-import { CommandButton, ErrorNotice, LiveForm, Loading, SelectField, timestamp } from '../../ui/live';
+import { CommandButton, ErrorNotice, LiveForm, Loading, SelectField, SwitchField, timestamp } from '../../ui/live';
 import type { ScheduleListResult } from '../operations/live-types';
 import { CapabilityTarget, createExecutorDirectory, parseRef, refValue } from './CapabilityTarget';
+import type { DesktopSettingsData } from './DesktopPreferences';
 import type { Grant, McpServer } from './capability-types';
 
 interface VaultPublicEntry {
@@ -21,41 +22,37 @@ interface VaultPublicEntry {
   updatedAt: number;
 }
 
-interface InboundWebhookEntry {
-  id: string;
-  version: number;
-  name: string;
-  target: ObjectRef;
-  enabled: boolean;
-  secretHint: string;
-  triggerCount: number;
-  lastTriggeredAt?: number;
-  createdAt: number;
-}
-
 export function PermissionSettings() {
-  const { t, language } = usePreferences();
+  const { t, language, setRemoteChatContentEnabled } = usePreferences();
   const remote = useRemoteContext();
   const localOnly = () => (remote.isRemote() ? undefined : {});
+  const desktopSettings = createHostQuery<DesktopSettingsData>('settings.get', () => ({}), true);
+  const privacyAction = createHostAction();
   const grants = createHostQuery<Grant[]>('grants.list', localOnly);
   const approvalRules = createHostQuery<ApprovalRuleRecord[]>('approvalRules.list', localOnly, true);
   const vault = createHostQuery<VaultPublicEntry[]>('vault.list', localOnly, true);
-  const webhooks = createHostQuery<InboundWebhookEntry[]>('webhooks.list', localOnly, true);
   const targets = createExecutorDirectory();
   const [editor, setEditor] = createSignal<Grant | 'new'>();
   const [vaultModalOpen, setVaultModalOpen] = createSignal(false);
-  const [webhookModalOpen, setWebhookModalOpen] = createSignal(false);
-  const [revealedSecret, setRevealedSecret] = createSignal<{ name: string; secret: string }>();
-  const [copiedSecret, setCopiedSecret] = createSignal(false);
 
-  async function copyRevealed(value: string) {
-    try {
-      await navigator.clipboard?.writeText(value);
-      setCopiedSecret(true);
-      setTimeout(() => setCopiedSecret(false), 1500);
-    } catch {
-      // Ignore clipboard failures.
-    }
+  function toggleRemoteChatContent(enabled: boolean) {
+    const current = desktopSettings.data();
+    if (!current) return;
+    void privacyAction.execute(
+      () =>
+        invoke('settings.updateBehavior', {
+          expectedVersion: current.version,
+          behavior: {
+            keepRunningInBackground: current.behavior?.keepRunningInBackground ?? true,
+            preventSleepDuringRuns: current.behavior?.preventSleepDuringRuns ?? true,
+            remoteChatContentEnabled: enabled,
+          },
+        }),
+      () => {
+        setRemoteChatContentEnabled(enabled);
+        desktopSettings.refresh();
+      },
+    );
   }
 
   return (
@@ -68,6 +65,25 @@ export function PermissionSettings() {
           </Action>
         </RemoteLockBox>
       </header>
+
+      <Show when={desktopSettings.data()}>
+        {(current) => (
+          <div class="settings-rows">
+            <h3>{t('desktop.settingsGeneral.privacyAndContent')}</h3>
+            <ErrorNotice error={privacyAction.error()} />
+            <div class="setting-row">
+              <SwitchField
+                label={t('desktop.settingsGeneral.loadRemoteContentInChats')}
+                description={t('desktop.settingsGeneral.offByDefaultToPrevent')}
+                checked={current().behavior?.remoteChatContentEnabled ?? false}
+                disabled={privacyAction.pending()}
+                onChange={(checked) => toggleRemoteChatContent(checked)}
+              />
+            </div>
+          </div>
+        )}
+      </Show>
+
       <RemoteLockBox>
         <Loading active={grants.loading()} />
         <ErrorNotice error={grants.error()} onRetry={grants.refresh} />
@@ -185,68 +201,6 @@ export function PermissionSettings() {
             </For>
           </ul>
         </Show>
-
-        {/* Inbound Webhooks section */}
-        <header class="settings-section-head settings-subsection-head">
-          <h3>{t('desktop.settingsGeneral.inboundWebhooks')}</h3>
-          <Action icon="plus" onClick={() => setWebhookModalOpen(true)}>
-            {t('desktop.operations.newWebhook')}
-          </Action>
-        </header>
-        <ErrorNotice error={webhooks.error()} onRetry={webhooks.refresh} />
-        <Show
-          when={webhooks.data()?.length}
-          fallback={
-            <Show when={!webhooks.loading()}>
-              <Empty icon="link" compact label={t('desktop.settingsGeneral.noInboundWebhooksConfigured')} />
-            </Show>
-          }
-        >
-          <ul class="live-rows">
-            <For each={webhooks.data()}>
-              {(hook) => (
-                <li class="live-row">
-                  <div class="live-step-head">
-                    <div class="apps-catalog-title">
-                      <strong>{hook.name}</strong>
-                      <span class="status-chip">{targets.label(hook.target)}</span>
-                      <span class="status-chip">{hook.secretHint}</span>
-                      <span class={`status-chip ${hook.enabled ? 'passed' : ''}`}>
-                        {hook.enabled ? t('common.state.enabled') : t('desktop.settingsModels.paused')}
-                      </span>
-                    </div>
-                    <span class="muted">{t('desktop.settingsGeneral.runs', { triggerCount: hook.triggerCount })}</span>
-                  </div>
-                  <div class="live-actions row-secondary">
-                    <CommandButton
-                      action="webhooks.setEnabled"
-                      label={hook.enabled ? t('desktop.bots.pause') : t('common.action.enable')}
-                      input={() => ({ id: hook.id, enabled: !hook.enabled })}
-                      onSuccess={() => webhooks.refresh()}
-                    />
-                    <CommandButton
-                      action="webhooks.rotateSecret"
-                      label={t('desktop.settingsGeneral.rotateSecret')}
-                      input={() => ({ id: hook.id })}
-                      onSuccess={(res) => {
-                        const data = res as { signingSecret?: string };
-                        if (data?.signingSecret) setRevealedSecret({ name: hook.name, secret: data.signingSecret });
-                        webhooks.refresh();
-                      }}
-                    />
-                    <CommandButton
-                      action="webhooks.delete"
-                      label={t('common.action.delete')}
-                      confirm={t('desktop.settingsGeneral.deleteWebhook', { name: hook.name })}
-                      input={() => ({ id: hook.id })}
-                      onSuccess={() => webhooks.refresh()}
-                    />
-                  </div>
-                </li>
-              )}
-            </For>
-          </ul>
-        </Show>
       </RemoteLockBox>
 
       <Show when={editor()} keyed>
@@ -266,38 +220,6 @@ export function PermissionSettings() {
           }}
           onClose={() => setVaultModalOpen(false)}
         />
-      </Show>
-      <Show when={webhookModalOpen()}>
-        <WebhookCreateModal
-          targets={targets}
-          onCreated={(name, signingSecret) => {
-            setWebhookModalOpen(false);
-            setRevealedSecret({ name, secret: signingSecret });
-            webhooks.refresh();
-          }}
-          onClose={() => setWebhookModalOpen(false)}
-        />
-      </Show>
-      <Show when={revealedSecret()} keyed>
-        {(item) => (
-          <Modal
-            title={t('desktop.settingsGeneral.signingSecret', { name: item.name })}
-            onClose={() => setRevealedSecret(undefined)}
-          >
-            <div class="live-stack">
-              <p class="muted">{t('desktop.settingsGeneral.copyThisHmacSha256Signing')}</p>
-              <pre class="live-code">
-                <code>{item.secret}</code>
-              </pre>
-              <div class="live-actions">
-                <Action primary icon={copiedSecret() ? 'check' : 'copy'} onClick={() => void copyRevealed(item.secret)}>
-                  {copiedSecret() ? t('common.action.copied') : t('desktop.operations.copySecret')}
-                </Action>
-                <Action onClick={() => setRevealedSecret(undefined)}>{t('desktop.base.close')}</Action>
-              </div>
-            </div>
-          </Modal>
-        )}
       </Show>
     </>
   );
@@ -354,42 +276,6 @@ function VaultEntryModal(props: { onSaved: () => void; onClose: () => void }) {
           value={description()}
           onInput={setDescription}
         />
-      </LiveForm>
-    </Modal>
-  );
-}
-
-function WebhookCreateModal(props: {
-  targets: ReturnType<typeof createExecutorDirectory>;
-  onCreated: (name: string, signingSecret: string) => void;
-  onClose: () => void;
-}) {
-  const { t } = usePreferences();
-  const [name, setName] = createSignal('');
-  const [target, setTarget] = createSignal('');
-  return (
-    <Modal title={t('desktop.settingsGeneral.newInboundWebhook')} onClose={props.onClose}>
-      <LiveForm
-        disabled={!name().trim() || !parseRef(target())}
-        onSubmit={() =>
-          invoke<{ signingSecret: string }>('webhooks.create', {
-            name: name().trim(),
-            target: parseRef(target()),
-          })
-        }
-        onSuccess={(res) => {
-          const data = res as { signingSecret?: string };
-          props.onCreated(name().trim(), data?.signingSecret ?? '');
-        }}
-      >
-        <Field
-          label={t('desktop.settingsGeneral.webhookName')}
-          required
-          value={name()}
-          onInput={setName}
-          placeholder="GitHub Push"
-        />
-        <CapabilityTarget chosen={target()} onChange={setTarget} directory={props.targets} />
       </LiveForm>
     </Modal>
   );

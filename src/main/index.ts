@@ -344,7 +344,7 @@ function setMenu(language: 'en' | 'zh-CN') {
           {
             label: t('main.menu.checkUpdates'),
             click: () => {
-              openPath('settings/general');
+              openPath('settings/updates');
               void host?.updates.checkForUpdates();
             },
           },
@@ -385,7 +385,7 @@ function setMenu(language: 'en' | 'zh-CN') {
           {
             label: t('main.menu.checkUpdates'),
             click: () => {
-              openPath('settings/general');
+              openPath('settings/updates');
               void host?.updates.checkForUpdates();
             },
           },
@@ -733,9 +733,15 @@ async function startDesktopApp() {
   const loginItem = createLoginItemService({
     isPackaged: app.isPackaged,
     appName: app.getName(),
-    getElectronOpenAtLogin: () => {
+    getElectronLoginItemStatus: () => {
       const info = app.getLoginItemSettings();
-      return process.platform === 'win32' ? Boolean(info.executableWillLaunchAtLogin) : Boolean(info.openAtLogin);
+      const openAtLogin =
+        process.platform === 'win32' ? Boolean(info.executableWillLaunchAtLogin) : Boolean(info.openAtLogin);
+      const status = (info as { status?: string }).status;
+      return {
+        openAtLogin,
+        requiresApproval: process.platform === 'darwin' && status === 'requires-approval',
+      };
     },
     setElectronOpenAtLogin: (enabled) => {
       app.setLoginItemSettings({ openAtLogin: enabled });
@@ -798,7 +804,10 @@ async function startDesktopApp() {
             policyBaseUrl,
           },
           isWindowFocused: () => [...windows].some((w) => !w.isDestroyed() && w.isFocused()),
-          onBehaviorChange: () => syncTrayState(),
+          onBehaviorChange: (behavior) => {
+            syncTrayState();
+            broadcastToWindows({ behavior, scopes: ['settings'] });
+          },
           onLanguageChange: (language) => {
             setMenu(language);
             syncTrayState();
@@ -832,6 +841,8 @@ async function startDesktopApp() {
         openPath,
       );
       host.resume(true);
+      // Sync application menu immediately to the persisted user language before creating tray/window.
+      setMenu(host.getLanguage());
     } catch (error) {
       const errorCode = error instanceof HostError ? error.code : 'STARTUP_FAILED';
       const errorMessage = error instanceof Error ? error.message : String(error);
@@ -936,7 +947,7 @@ async function startDesktopApp() {
       syncTrayState();
     },
     onCheckUpdates: () => {
-      openPath('settings/general');
+      openPath('settings/updates');
       void host?.updates.checkForUpdates();
     },
     onQuit: () => app.quit(),
@@ -1060,8 +1071,8 @@ app.on('before-quit', (event) => {
 });
 
 app.on('window-all-closed', () => {
-  const keepInBackground = host?.getBehavior().keepRunningInBackground ?? false;
-  if (process.platform !== 'darwin' && !keepInBackground) {
+  const keepInBackground = host ? host.getBehavior().keepRunningInBackground : false;
+  if (!keepInBackground) {
     app.quit();
   }
 });
