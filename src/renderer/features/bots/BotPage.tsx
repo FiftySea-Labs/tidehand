@@ -976,8 +976,9 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
             <Icon name="cpu" />
             <span>{t('desktop.bots.connectAnAiModelProvider')}</span>
           </span>
-          <a class="action primary" href={href('settings/models')}>
-            {t('desktop.bots.configureModel')}
+          <a class="cold-start-link" href={href('settings/models')}>
+            <span>{t('desktop.bots.configureModel')}</span>
+            <Icon name="next" />
           </a>
         </div>
       </Show>

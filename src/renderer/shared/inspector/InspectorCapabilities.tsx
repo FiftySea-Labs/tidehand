@@ -224,36 +224,41 @@ function useCapabilitiesModel(props: InspectorCapabilitiesProps) {
  * Replaces the old flat list of inline toggles with a calm status readout that
  * drills into `InspectorCapabilitiesSubpage`.
  */
-export function InspectorCapabilitiesSummary(props: InspectorCapabilitiesProps & { onOpenDetail: () => void }) {
+export function InspectorCapabilitiesSummary(
+  props: InspectorCapabilitiesProps & { embedded?: boolean; onOpenDetail: () => void },
+) {
   const { t } = usePreferences();
   const model = useCapabilitiesModel(props);
+
+  const row = (
+    <button type="button" class="inspector-summary-row" onClick={() => props.onOpenDetail()}>
+      <div class="inspector-summary-top">
+        <span class="inspector-group-label">
+          <Icon name="layers" />
+          <span>{t('desktop.execution.appsSkills')}</span>
+        </span>
+        <span
+          class={['inspector-summary-badge', model.summary().optedOutCount === 0 ? 'is-all-active' : 'is-partial'].join(
+            ' ',
+          )}
+        >
+          <span class="inspector-status-dot" aria-hidden="true" />
+          <span>{model.summary().badgeText}</span>
+          <Icon name="next" />
+        </span>
+      </div>
+      <span class="inspector-summary-sub">{model.summary().subLine}</span>
+    </button>
+  );
+
+  if (props.embedded) return row;
 
   return (
     <section class="detail-section inspector-calm-section">
       <div class="inspector-section-head">
         <h3>{t('desktop.execution.capabilitiesSection')}</h3>
       </div>
-      <div class="inspector-calm-list">
-        <button type="button" class="inspector-summary-row" onClick={() => props.onOpenDetail()}>
-          <div class="inspector-summary-top">
-            <span class="inspector-group-label">
-              <Icon name="layers" />
-              <span>{t('desktop.execution.appsSkills')}</span>
-            </span>
-            <span
-              class={[
-                'inspector-summary-badge',
-                model.summary().optedOutCount === 0 ? 'is-all-active' : 'is-partial',
-              ].join(' ')}
-            >
-              <span class="inspector-status-dot" aria-hidden="true" />
-              <span>{model.summary().badgeText}</span>
-              <Icon name="next" />
-            </span>
-          </div>
-          <span class="inspector-summary-sub">{model.summary().subLine}</span>
-        </button>
-      </div>
+      <div class="inspector-calm-list">{row}</div>
     </section>
   );
 }

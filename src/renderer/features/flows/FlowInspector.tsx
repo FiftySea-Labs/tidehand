@@ -1,5 +1,5 @@
 import type { AvatarLiveState, EntityAvatarConfig } from '@tidehand/avatar-kit';
-import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, For, Match, Show, Switch } from 'solid-js';
 import {
   detectLoopEdges,
   type FlowBranch,
@@ -18,10 +18,9 @@ import {
   InspectorCapabilitiesSubpage,
   InspectorCapabilitiesSummary,
 } from '../../shared/inspector/InspectorCapabilities';
-import { InspectorTabs } from '../../shared/inspector/InspectorTabs';
 import { ModelSelectionRow } from '../../shared/inspector/ModelSelectionRow';
 import { PermissionPolicySection } from '../../shared/inspector/PermissionPolicySection';
-import { WorkspaceFolderSection } from '../../shared/inspector/WorkspaceFolderSection';
+import { WorkspaceDetailSubpage, WorkspaceSummaryRow } from '../../shared/inspector/WorkspaceFolderSection';
 import { FlowNodeInspector } from './canvas/FlowNodeInspector';
 import type { Flow, FlowNotifyPolicy, FlowPreRunGuard, FlowPreRunGuardMode, FlowStep } from './live-types';
 
@@ -42,15 +41,14 @@ function stepKindIcon(kind?: FlowStepKindShared): IconName {
   }
 }
 
-/**
- * Quiet Flow inspector organized into three scannable tabs:
- * Overview (goal, clickable step index, inputs/output, version snapshots),
- * Triggers (schedules, webhooks, notifications, 0-token guard),
- * and Runtime (model, permissions, workspace, capabilities).
- * Switches cleanly to FlowNodeInspector when a canvas node is selected.
- */
-export type FlowInspectorSubpage = 'none' | 'capabilities';
+export type FlowInspectorSubpage = 'none' | 'definition' | 'workspace' | 'capabilities' | 'guard';
 
+/**
+ * Calm, zero-tab Flow inspector aligned with BOT inspector visual rhythm:
+ * 1. Overview (3 airy sections: Description + Steps summary, Runtime & Capabilities, Automation + Notifications/Guard).
+ * 2. Four in-inspector drill-down subpages (`definition`, `workspace`, `capabilities`, `guard`).
+ * 3. Selected canvas node editor (`FlowNodeInspector`) with step-numbered back navigation.
+ */
 export function FlowInspector(props: {
   flow: Flow;
   liveState?: AvatarLiveState;
@@ -66,22 +64,26 @@ export function FlowInspector(props: {
   onRunSoloStep?: (stepId: string) => void;
 }) {
   const { t } = usePreferences();
-  const [tab, setTab] = createSignal<'overview' | 'triggers' | 'runtime'>('overview');
   const [localSubpage, setLocalSubpage] = createSignal<FlowInspectorSubpage>('none');
+  const [goalExpanded, setGoalExpanded] = createSignal(false);
   const subpage = () => props.subpage ?? localSubpage();
   const setSubpage = (next: FlowInspectorSubpage) => {
     setLocalSubpage(next);
     props.onSubpageChange?.(next);
   };
+
+  const [inspectVersion, setInspectVersion] = createSignal<number | undefined>();
+  const [guardPathDraft, setGuardPathDraft] = createSignal(props.flow.preRunGuard?.path ?? '');
+  const action = createHostAction();
+
   createEffect(
     () => props.flow.id,
     () => {
       setLocalSubpage('none');
+      setInspectVersion(undefined);
+      setGoalExpanded(false);
     },
   );
-  const [inspectVersion, setInspectVersion] = createSignal<number | undefined>();
-  const [guardPathDraft, setGuardPathDraft] = createSignal(props.flow.preRunGuard?.path ?? '');
-  const action = createHostAction();
 
   createEffect(
     () => props.flow.preRunGuard?.path ?? '',
@@ -103,13 +105,41 @@ export function FlowInspector(props: {
   const policy = (): ExecutorPermissionPolicy => props.flow.permissionPolicy ?? 'workspace_auto';
   const guardMode = (): FlowPreRunGuardMode => props.flow.preRunGuard?.mode ?? 'none';
   const versions = () => Array.from({ length: props.flow.version }, (_, idx) => props.flow.version - idx);
+  const isViewingHistorical = () => Boolean(inspectVersion() && inspectVersion() !== props.flow.version);
   const historical = createHostQuery<Flow>('flows.version', () =>
-    inspectVersion() && inspectVersion() !== props.flow.version
-      ? { flowId: props.flow.id, version: inspectVersion() }
-      : undefined,
+    isViewingHistorical() ? { flowId: props.flow.id, version: inspectVersion() } : undefined,
   );
-  const displayed = () =>
-    (inspectVersion() && inspectVersion() !== props.flow.version ? historical.data() : undefined) ?? props.flow;
+  const displayed = () => (isViewingHistorical() ? historical.data() : undefined) ?? props.flow;
+
+  const shouldClampGoal = () => (props.flow.goal?.trim().length ?? 0) > 68;
+
+  const outputModeSummary = () => {
+    if (props.flow.outputMode === 'table') return t('desktop.flows.tableOutput');
+    if (props.flow.outputMode === 'json') return t('desktop.flows.jsonOutput');
+    return t('desktop.flows.markdownOutput');
+  };
+
+  const definitionSubline = () => {
+    const inputsPart =
+      props.flow.inputFields.length > 0
+        ? t('desktop.flows.inputsCount', { count: props.flow.inputFields.length })
+        : t('desktop.flows.noInputs');
+    return `${inputsPart} · ${outputModeSummary()} · v${props.flow.version}`;
+  };
+
+  const notifyBadgeLabel = () => {
+    const notify = props.flow.notifyPolicy ?? 'always';
+    if (notify === 'on_error_only') return t('desktop.flows.errors');
+    if (notify === 'never') return t('common.state.off');
+    return t('desktop.flows.always');
+  };
+
+  const guardSubline = () => {
+    const parts: string[] = [];
+    if (props.flow.silentWhenNoUpdate) parts.push(t('desktop.flows.quietShort'));
+    if (props.flow.workspacePath && guardMode() !== 'none') parts.push(t('desktop.flows.guardActiveShort'));
+    return parts.join(' · ');
+  };
 
   function saveFlowPatch(
     patch: Partial<{
@@ -153,126 +183,226 @@ export function FlowInspector(props: {
     <Show
       when={selectedStep()}
       fallback={
-        <Show
-          when={subpage() === 'none'}
+        <Switch
           fallback={
             <>
               <ErrorNotice error={action.error()} />
-              <InspectorCapabilitiesSubpage
-                executor={executor()}
+
+              {/* Group 1: Description & Steps/Definition Summary */}
+              <section class="detail-section inspector-calm-section">
+                <div class="inspector-section-head inspector-hover-row">
+                  <h3>{t('desktop.flows.descriptionSection')}</h3>
+                  <Show when={!props.flow.archived && props.onEditBasics}>
+                    <div class="inspector-hover-actions">
+                      <button
+                        type="button"
+                        class="mini-icon-btn"
+                        title={t('desktop.flows.editBasics')}
+                        aria-label={t('desktop.flows.editBasics')}
+                        onClick={() => props.onEditBasics?.()}
+                      >
+                        <Icon name="edit" />
+                      </button>
+                    </div>
+                  </Show>
+                </div>
+
+                <Show when={props.flow.goal?.trim()}>
+                  <div class="flow-goal-block">
+                    <p class={['flow-goal-text', { 'is-clamped': shouldClampGoal() && !goalExpanded() }]}>
+                      {props.flow.goal}
+                    </p>
+                    <Show when={shouldClampGoal()}>
+                      <button
+                        type="button"
+                        class="flow-goal-toggle"
+                        aria-expanded={goalExpanded() ? 'true' : 'false'}
+                        onClick={() => setGoalExpanded((v) => !v)}
+                      >
+                        <span>{goalExpanded() ? t('desktop.flows.collapseGoal') : t('desktop.flows.expandGoal')}</span>
+                        <Icon name={goalExpanded() ? 'up' : 'down'} />
+                      </button>
+                    </Show>
+                  </div>
+                </Show>
+
+                <div class="inspector-calm-list">
+                  <button type="button" class="inspector-summary-row" onClick={() => setSubpage('definition')}>
+                    <div class="inspector-summary-top">
+                      <span class="inspector-group-label">
+                        <Icon name="checklist" />
+                        <span>{t('desktop.flows.stepsAndDefinition')}</span>
+                      </span>
+                      <span class="inspector-group-pill">
+                        <span>{t('desktop.flows.stepsCount', { count: props.flow.steps.length })}</span>
+                        <Icon name="next" />
+                      </span>
+                    </div>
+                    <span class="inspector-summary-sub">{definitionSubline()}</span>
+                  </button>
+                </div>
+              </section>
+
+              {/* Group 2: Runtime & Capabilities (Unified with BOT Inspector) */}
+              <section class="detail-section inspector-calm-section">
+                <h3>{t('desktop.flows.runtimeAndCapabilities')}</h3>
+                <div class="inspector-calm-list">
+                  <ModelSelectionRow
+                    embedded
+                    executor={executor()}
+                    selection={props.flow.selection}
+                    archived={props.flow.archived}
+                    onSave={(selection) => saveFlowPatch({ selection })}
+                  />
+                  <PermissionPolicySection
+                    embedded
+                    executorKind="flow"
+                    policy={policy()}
+                    archived={props.flow.archived}
+                    onChange={(permissionPolicy) => saveFlowPatch({ permissionPolicy })}
+                  />
+                  <WorkspaceSummaryRow
+                    executor={executor()}
+                    workspacePath={props.flow.workspacePath}
+                    hasWorkspace={props.flow.hasWorkspace}
+                    workspaceLabel={props.flow.workspaceLabel}
+                    archived={props.flow.archived}
+                    onSaveWorkspace={(workspacePath) => saveFlowPatch({ workspacePath })}
+                    onOpenDetail={() => setSubpage('workspace')}
+                  />
+                  <InspectorCapabilitiesSummary
+                    embedded
+                    executor={executor()}
+                    archived={props.flow.archived}
+                    allowShell={props.flow.allowShell === true}
+                    browserProfile={props.flow.browserProfile}
+                    hasWorkspace={Boolean(props.flow.workspacePath)}
+                    onToggleShell={(allowShell) => saveFlowPatch({ allowShell })}
+                    onOpenDetail={() => setSubpage('capabilities')}
+                  />
+                </div>
+              </section>
+
+              {/* Group 3: Automation + Notifications & Guard */}
+              <EntityAutomationSection
+                owner={executor()}
                 archived={props.flow.archived}
-                allowShell={props.flow.allowShell === true}
-                browserProfile={props.flow.browserProfile}
-                hasWorkspace={Boolean(props.flow.workspacePath)}
-                onToggleShell={(allowShell) => saveFlowPatch({ allowShell })}
+                footerRow={
+                  <button type="button" class="inspector-summary-row" onClick={() => setSubpage('guard')}>
+                    <div class="inspector-summary-top">
+                      <span class="inspector-group-label">
+                        <Icon name="sliders" />
+                        <span>{t('desktop.flows.notificationsAndGuard')}</span>
+                      </span>
+                      <span class="inspector-group-pill">
+                        <span>{notifyBadgeLabel()}</span>
+                        <Icon name="next" />
+                      </span>
+                    </div>
+                    <Show when={guardSubline()}>
+                      <span class="inspector-summary-sub">{guardSubline()}</span>
+                    </Show>
+                  </button>
+                }
               />
             </>
           }
         >
-          <InspectorTabs
-            label={t('desktop.base.flowDetails')}
-            items={[
-              { value: 'overview', label: t('desktop.flows.overview') },
-              { value: 'triggers', label: t('desktop.flows.triggers') },
-              { value: 'runtime', label: t('desktop.flows.runtime') },
-            ]}
-            value={tab()}
-            onChange={(next) => {
-              setSubpage('none');
-              setTab(next);
-            }}
-          />
+          {/* Subpage 1: Steps & Definition + Historical Versions */}
+          <Match when={subpage() === 'definition'}>
+            <div class="inspector-subpage">
+              <ErrorNotice error={action.error()} />
 
-          <ErrorNotice error={action.error()} />
-
-          <Show when={tab() === 'overview'}>
-            <section class="detail-section">
-              <div class="inspector-section-head">
-                <h3>{t('desktop.base.goal')}</h3>
-                <div class="flow-inspector-head-tools">
-                  <Show when={!props.flow.archived && props.onEditBasics}>
-                    <button type="button" class="text-link" onClick={() => props.onEditBasics?.()}>
-                      {t('desktop.base.edit')}
-                    </button>
-                  </Show>
-                  <Show
-                    when={props.flow.version > 1}
-                    fallback={<span class="flow-meta-pill">v{props.flow.version}</span>}
-                  >
-                    <SelectMenu
-                      variant="compact"
-                      align="end"
-                      class="flow-version-select"
-                      ariaLabel={t('desktop.flows.definitionVersion')}
-                      value={String(inspectVersion() ?? props.flow.version)}
-                      options={versions().map((v) => ({
-                        value: String(v),
-                        label: `v${v}${v === props.flow.version ? t('desktop.flows.current') : ''}`,
-                      }))}
-                      onChange={(nextValue) => {
-                        const next = Number(nextValue);
-                        setInspectVersion(next === props.flow.version ? undefined : next);
-                      }}
-                    />
-                  </Show>
+              <Show when={props.flow.version > 1}>
+                <div class="inspector-subpage-banner">
+                  <span>{t('desktop.flows.definitionVersion')}</span>
+                  <SelectMenu
+                    variant="compact"
+                    align="end"
+                    class="flow-version-select"
+                    ariaLabel={t('desktop.flows.definitionVersion')}
+                    value={String(inspectVersion() ?? props.flow.version)}
+                    options={versions().map((v) => ({
+                      value: String(v),
+                      label: `v${v}${v === props.flow.version ? t('desktop.flows.current') : ''}`,
+                    }))}
+                    onChange={(nextValue) => {
+                      const next = Number(nextValue);
+                      setInspectVersion(next === props.flow.version ? undefined : next);
+                    }}
+                  />
                 </div>
-              </div>
-              <div class="inspector-group">
-                <div class="flow-def-block">
-                  <p class="live-wrap">{displayed().goal}</p>
-                </div>
+              </Show>
 
-                <Show when={displayed().steps.length}>
-                  <div class="flow-def-block">
+              <Show when={isViewingHistorical()}>
+                <div class="inspector-subpage-banner">
+                  <span>
+                    {t('desktop.flows.viewingVersionSnapshot', { version: inspectVersion() ?? props.flow.version })}
+                  </span>
+                  <button type="button" class="inspector-subpage-reset" onClick={() => setInspectVersion(undefined)}>
+                    {t('desktop.flows.backToCurrentVersion', { version: props.flow.version })}
+                  </button>
+                </div>
+              </Show>
+
+              <Show when={displayed().steps.length > 0}>
+                <section class="inspector-subpage-group">
+                  <div class="inspector-subpage-group-head">
                     <h4>{t('desktop.base.steps')}</h4>
-                    <div class="flow-step-index">
-                      <For each={displayed().steps}>
-                        {(step, idx) => {
-                          const st = () => props.stepResults?.[step.id]?.status;
-                          const isCurrentVersion = () => !inspectVersion() || inspectVersion() === props.flow.version;
-                          return (
-                            <button
-                              type="button"
-                              class={['flow-step-index-row', { 'is-active': props.selectedStepId === step.id }]}
-                              disabled={!isCurrentVersion()}
-                              onClick={() => props.onSelectStep?.(step.id)}
-                            >
-                              <span class="flow-step-index-icon">
-                                <Icon name={stepKindIcon(step.kind)} />
-                              </span>
-                              <span class="flow-step-index-copy">
-                                <span class="flow-step-index-title">
-                                  {idx() + 1}. {step.title?.trim() || step.instruction}
-                                </span>
-                              </span>
-                              <Show when={st()}>
-                                {(status) => (
-                                  <span
-                                    class={[
-                                      'flow-run-dot',
-                                      `is-${status() === 'succeeded' || status() === 'cached' ? 'success' : status() === 'failed' ? 'danger' : status() === 'running' ? 'live' : 'warning'}`,
-                                    ]}
-                                  />
-                                )}
-                              </Show>
-                            </button>
-                          );
-                        }}
-                      </For>
-                    </div>
+                    <Show when={!isViewingHistorical()}>
+                      <span>{t('desktop.flows.clickToFocusCanvas')}</span>
+                    </Show>
                   </div>
-                </Show>
+                  <div class="flow-step-index">
+                    <For each={displayed().steps}>
+                      {(step, idx) => {
+                        const st = () => props.stepResults?.[step.id]?.status;
+                        return (
+                          <button
+                            type="button"
+                            class={['flow-step-index-row', { 'is-active': props.selectedStepId === step.id }]}
+                            disabled={isViewingHistorical()}
+                            title={`${idx() + 1}. ${step.title?.trim() || step.instruction}`}
+                            onClick={() => props.onSelectStep?.(step.id)}
+                          >
+                            <span class="flow-step-index-icon">
+                              <Icon name={stepKindIcon(step.kind)} />
+                            </span>
+                            <span class="flow-step-index-copy">
+                              <span class="flow-step-index-title">
+                                {idx() + 1}. {step.title?.trim() || step.instruction}
+                              </span>
+                            </span>
+                            <Show when={st()}>
+                              {(status) => (
+                                <span
+                                  class={[
+                                    'flow-run-dot',
+                                    `is-${status() === 'succeeded' || status() === 'cached' ? 'success' : status() === 'failed' ? 'danger' : status() === 'running' ? 'live' : 'warning'}`,
+                                  ]}
+                                />
+                              )}
+                            </Show>
+                          </button>
+                        );
+                      }}
+                    </For>
+                  </div>
+                </section>
+              </Show>
 
-                <Show when={displayed().inputFields.length}>
-                  <div class="flow-def-block">
-                    <div class="flow-def-row-head">
-                      <h4>{t('desktop.base.inputs')}</h4>
-                      <Show when={!props.flow.archived && props.onEditBasics}>
-                        <button type="button" class="text-link" onClick={() => props.onEditBasics?.()}>
-                          {t('desktop.base.edit')}
-                        </button>
-                      </Show>
-                    </div>
+              <section class="inspector-subpage-group">
+                <div class="inspector-subpage-group-head">
+                  <h4>{t('desktop.flows.inputOutputContract')}</h4>
+                </div>
+                <div class="flow-def-block">
+                  <div class="flow-def-row-head">
+                    <h4>{t('desktop.base.inputs')}</h4>
+                    <Show when={!displayed().inputFields.length}>
+                      <span class="muted">{t('desktop.flows.noInputs')}</span>
+                    </Show>
+                  </div>
+                  <Show when={displayed().inputFields.length > 0}>
                     <ul class="flow-def-list">
                       <For each={displayed().inputFields}>
                         {(field) => (
@@ -285,8 +415,8 @@ export function FlowInspector(props: {
                         )}
                       </For>
                     </ul>
-                  </div>
-                </Show>
+                  </Show>
+                </div>
 
                 <Show when={displayed().output}>
                   <div class="flow-def-block">
@@ -308,191 +438,200 @@ export function FlowInspector(props: {
                     <p class="live-wrap">{displayed().completion}</p>
                   </div>
                 </Show>
-              </div>
-            </section>
-          </Show>
-
-          <Show when={tab() === 'triggers'}>
-            <EntityAutomationSection owner={executor()} archived={props.flow.archived} />
-            <section class="detail-section">
-              <h3>{t('desktop.flows.notificationsQuietMode')}</h3>
-              <ChoiceGroup<FlowNotifyPolicy>
-                label={t('desktop.flows.completionNotifications')}
-                value={props.flow.notifyPolicy ?? 'always'}
-                items={[
-                  { value: 'always', label: t('desktop.flows.always') },
-                  { value: 'on_error_only', label: t('desktop.flows.errors') },
-                  { value: 'never', label: t('common.state.off') },
-                ]}
-                onChange={(notifyPolicy) => {
-                  if (!props.flow.archived) saveFlowPatch({ notifyPolicy });
-                }}
-              />
-              <div class="inspector-group">
-                <div class="inspector-group-row">
-                  <span class="inspector-group-label">
-                    <Icon name="eyeOff" />
-                    <span>{t('desktop.flows.quietWhenNoUpdate')}</span>
-                  </span>
-                  <SwitchControl
-                    label={t('desktop.flows.quietWhenNoUpdate')}
-                    checked={props.flow.silentWhenNoUpdate === true}
-                    disabled={props.flow.archived}
-                    onChange={(silentWhenNoUpdate) => saveFlowPatch({ silentWhenNoUpdate })}
-                  />
-                </div>
-              </div>
-            </section>
-            <Show when={props.flow.workspacePath}>
-              <section class="detail-section">
-                <h3>{t('desktop.flows.preRunGuard0Token')}</h3>
-                <SelectField
-                  label={t('desktop.flows.skipCondition')}
-                  value={guardMode()}
-                  items={[
-                    { value: 'none', label: t('common.state.off') },
-                    { value: 'workspace_changed', label: t('desktop.flows.onlyWhenWorkspaceChanged') },
-                    { value: 'git_dirty', label: t('desktop.flows.onlyWhenGitHasChanges') },
-                    { value: 'file_exists', label: t('desktop.flows.onlyWhenTargetFileExists') },
-                  ]}
-                  onChange={(next) => {
-                    const mode = next as FlowPreRunGuardMode;
-                    if (props.flow.archived) return;
-                    if (mode === 'file_exists') {
-                      const candidate = guardPathDraft().trim() || 'README.md';
-                      setGuardPathDraft(candidate);
-                      saveFlowPatch({
-                        preRunGuard: {
-                          mode,
-                          path: candidate,
-                          applyOnManual: props.flow.preRunGuard?.applyOnManual === true,
-                        },
-                      });
-                      return;
-                    }
-                    saveFlowPatch({
-                      preRunGuard:
-                        mode === 'none'
-                          ? { mode: 'none' }
-                          : { mode, applyOnManual: props.flow.preRunGuard?.applyOnManual === true },
-                    });
-                  }}
-                />
-                <Show when={guardMode() === 'file_exists'}>
-                  <div class="flow-guard-path-row">
-                    <input
-                      type="text"
-                      class="flow-guard-path-input"
-                      placeholder="e.g. reports/latest.csv"
-                      value={guardPathDraft()}
-                      disabled={props.flow.archived}
-                      onInput={(e) => setGuardPathDraft(e.currentTarget.value)}
-                    />
-                    <Action
-                      disabled={
-                        props.flow.archived ||
-                        !guardPathDraft().trim() ||
-                        guardPathDraft().trim() === props.flow.preRunGuard?.path
-                      }
-                      onClick={() =>
-                        saveFlowPatch({
-                          preRunGuard: {
-                            mode: 'file_exists',
-                            path: guardPathDraft().trim(),
-                            applyOnManual: props.flow.preRunGuard?.applyOnManual === true,
-                          },
-                        })
-                      }
-                    >
-                      {t('desktop.base.save')}
-                    </Action>
-                  </div>
-                </Show>
-                <Show when={guardMode() !== 'none'}>
-                  <div class="inspector-group">
-                    <div class="inspector-group-row">
-                      <span class="inspector-group-label">
-                        <Icon name="clock" />
-                        <span>{t('desktop.flows.applyOnManualRuns')}</span>
-                      </span>
-                      <SwitchControl
-                        label={t('desktop.flows.applyOnManualRuns')}
-                        checked={props.flow.preRunGuard?.applyOnManual === true}
-                        disabled={props.flow.archived}
-                        onChange={(applyOnManual) =>
-                          saveFlowPatch({
-                            preRunGuard: {
-                              mode: guardMode(),
-                              ...(guardMode() === 'file_exists' && props.flow.preRunGuard?.path
-                                ? { path: props.flow.preRunGuard.path }
-                                : {}),
-                              applyOnManual,
-                            },
-                          })
-                        }
-                      />
-                    </div>
-                  </div>
-                </Show>
               </section>
-            </Show>
-          </Show>
+            </div>
+          </Match>
 
-          <Show when={tab() === 'runtime'}>
-            <section class="detail-section">
-              <h3>{t('desktop.nav.runtime')}</h3>
-              <div class="inspector-group">
-                <ModelSelectionRow
-                  embedded
-                  executor={executor()}
-                  selection={props.flow.selection}
-                  archived={props.flow.archived}
-                  onSave={(selection) => saveFlowPatch({ selection })}
-                />
-                <PermissionPolicySection
-                  embedded
-                  executorKind="flow"
-                  policy={policy()}
-                  archived={props.flow.archived}
-                  onChange={(permissionPolicy) => saveFlowPatch({ permissionPolicy })}
-                />
-              </div>
-            </section>
-            <WorkspaceFolderSection
+          {/* Subpage 2: Workspace & Folders (+ Flow Workspace Write Toggle) */}
+          <Match when={subpage() === 'workspace'}>
+            <ErrorNotice error={action.error()} />
+            <WorkspaceDetailSubpage
               executor={executor()}
               workspacePath={props.flow.workspacePath}
               hasWorkspace={props.flow.hasWorkspace}
               workspaceLabel={props.flow.workspaceLabel}
               archived={props.flow.archived}
               onSaveWorkspace={(workspacePath) => saveFlowPatch({ workspacePath })}
+              extraContent={
+                <Show when={props.flow.workspacePath}>
+                  <div class="inspector-subpage-row">
+                    <span class="inspector-subpage-row-info">
+                      <Icon name="edit" />
+                      <span class="inspector-subpage-row-copy">
+                        <strong>{t('desktop.flows.allowWorkspaceWrites')}</strong>
+                      </span>
+                    </span>
+                    <SwitchControl
+                      label={t('desktop.flows.allowWorkspaceWrites')}
+                      checked={props.flow.allowWorkspaceWrite === true}
+                      disabled={props.flow.archived}
+                      onChange={(allowWorkspaceWrite) => saveFlowPatch({ allowWorkspaceWrite })}
+                    />
+                  </div>
+                </Show>
+              }
             />
-            <Show when={props.flow.workspacePath}>
-              <div class="inspector-group">
-                <div class="inspector-group-row">
-                  <span class="inspector-group-label">
-                    <Icon name="edit" />
-                    <span>{t('desktop.flows.allowWorkspaceWrites')}</span>
-                  </span>
-                  <SwitchControl
-                    label={t('desktop.flows.allowWorkspaceWrites')}
-                    checked={props.flow.allowWorkspaceWrite === true}
-                    disabled={props.flow.archived}
-                    onChange={(allowWorkspaceWrite) => saveFlowPatch({ allowWorkspaceWrite })}
-                  />
-                </div>
-              </div>
-            </Show>
-            <InspectorCapabilitiesSummary
+          </Match>
+
+          {/* Subpage 3: Apps & Skills (Opt-out Capabilities) */}
+          <Match when={subpage() === 'capabilities'}>
+            <ErrorNotice error={action.error()} />
+            <InspectorCapabilitiesSubpage
               executor={executor()}
               archived={props.flow.archived}
               allowShell={props.flow.allowShell === true}
               browserProfile={props.flow.browserProfile}
               hasWorkspace={Boolean(props.flow.workspacePath)}
               onToggleShell={(allowShell) => saveFlowPatch({ allowShell })}
-              onOpenDetail={() => setSubpage('capabilities')}
             />
-          </Show>
-        </Show>
+          </Match>
+
+          {/* Subpage 4: Notifications, Quiet Mode & 0-Token Pre-Run Guard */}
+          <Match when={subpage() === 'guard'}>
+            <div class="inspector-subpage">
+              <ErrorNotice error={action.error()} />
+
+              <section class="inspector-subpage-group">
+                <div class="inspector-subpage-group-head">
+                  <h4>{t('desktop.flows.notificationsQuietMode')}</h4>
+                </div>
+                <ChoiceGroup<FlowNotifyPolicy>
+                  label={t('desktop.flows.completionNotifications')}
+                  value={props.flow.notifyPolicy ?? 'always'}
+                  items={[
+                    { value: 'always', label: t('desktop.flows.always') },
+                    { value: 'on_error_only', label: t('desktop.flows.errors') },
+                    { value: 'never', label: t('common.state.off') },
+                  ]}
+                  onChange={(notifyPolicy) => {
+                    if (!props.flow.archived) saveFlowPatch({ notifyPolicy });
+                  }}
+                />
+                <div class="inspector-calm-list">
+                  <div class="inspector-subpage-row">
+                    <span class="inspector-subpage-row-info">
+                      <Icon name="eyeOff" />
+                      <span class="inspector-subpage-row-copy">
+                        <strong>{t('desktop.flows.quietWhenNoUpdate')}</strong>
+                      </span>
+                    </span>
+                    <SwitchControl
+                      label={t('desktop.flows.quietWhenNoUpdate')}
+                      checked={props.flow.silentWhenNoUpdate === true}
+                      disabled={props.flow.archived}
+                      onChange={(silentWhenNoUpdate) => saveFlowPatch({ silentWhenNoUpdate })}
+                    />
+                  </div>
+                </div>
+              </section>
+
+              <section class="inspector-subpage-group">
+                <div class="inspector-subpage-group-head">
+                  <h4>{t('desktop.flows.preRunGuard0Token')}</h4>
+                </div>
+                <Show
+                  when={props.flow.workspacePath}
+                  fallback={
+                    <div class="inspector-subpage-banner">
+                      <span>{t('desktop.flows.bindWorkspaceForGuard')}</span>
+                    </div>
+                  }
+                >
+                  <SelectField
+                    label={t('desktop.flows.skipCondition')}
+                    value={guardMode()}
+                    items={[
+                      { value: 'none', label: t('common.state.off') },
+                      { value: 'workspace_changed', label: t('desktop.flows.onlyWhenWorkspaceChanged') },
+                      { value: 'git_dirty', label: t('desktop.flows.onlyWhenGitHasChanges') },
+                      { value: 'file_exists', label: t('desktop.flows.onlyWhenTargetFileExists') },
+                    ]}
+                    onChange={(next) => {
+                      const mode = next as FlowPreRunGuardMode;
+                      if (props.flow.archived) return;
+                      if (mode === 'file_exists') {
+                        const candidate = guardPathDraft().trim() || 'README.md';
+                        setGuardPathDraft(candidate);
+                        saveFlowPatch({
+                          preRunGuard: {
+                            mode,
+                            path: candidate,
+                            applyOnManual: props.flow.preRunGuard?.applyOnManual === true,
+                          },
+                        });
+                        return;
+                      }
+                      saveFlowPatch({
+                        preRunGuard:
+                          mode === 'none'
+                            ? { mode: 'none' }
+                            : { mode, applyOnManual: props.flow.preRunGuard?.applyOnManual === true },
+                      });
+                    }}
+                  />
+                  <Show when={guardMode() === 'file_exists'}>
+                    <div class="flow-guard-path-row">
+                      <input
+                        type="text"
+                        class="flow-guard-path-input"
+                        placeholder="e.g. reports/latest.csv"
+                        value={guardPathDraft()}
+                        disabled={props.flow.archived}
+                        onInput={(e) => setGuardPathDraft(e.currentTarget.value)}
+                      />
+                      <Action
+                        disabled={
+                          props.flow.archived ||
+                          !guardPathDraft().trim() ||
+                          guardPathDraft().trim() === props.flow.preRunGuard?.path
+                        }
+                        onClick={() =>
+                          saveFlowPatch({
+                            preRunGuard: {
+                              mode: 'file_exists',
+                              path: guardPathDraft().trim(),
+                              applyOnManual: props.flow.preRunGuard?.applyOnManual === true,
+                            },
+                          })
+                        }
+                      >
+                        {t('desktop.base.save')}
+                      </Action>
+                    </div>
+                  </Show>
+                  <Show when={guardMode() !== 'none'}>
+                    <div class="inspector-calm-list">
+                      <div class="inspector-subpage-row">
+                        <span class="inspector-subpage-row-info">
+                          <Icon name="clock" />
+                          <span class="inspector-subpage-row-copy">
+                            <strong>{t('desktop.flows.applyOnManualRuns')}</strong>
+                          </span>
+                        </span>
+                        <SwitchControl
+                          label={t('desktop.flows.applyOnManualRuns')}
+                          checked={props.flow.preRunGuard?.applyOnManual === true}
+                          disabled={props.flow.archived}
+                          onChange={(applyOnManual) =>
+                            saveFlowPatch({
+                              preRunGuard: {
+                                mode: guardMode(),
+                                ...(guardMode() === 'file_exists' && props.flow.preRunGuard?.path
+                                  ? { path: props.flow.preRunGuard.path }
+                                  : {}),
+                                applyOnManual,
+                              },
+                            })
+                          }
+                        />
+                      </div>
+                    </div>
+                  </Show>
+                </Show>
+              </section>
+            </div>
+          </Match>
+        </Switch>
       }
     >
       {(step) => (

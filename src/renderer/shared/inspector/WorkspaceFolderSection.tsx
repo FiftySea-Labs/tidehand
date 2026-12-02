@@ -1,3 +1,4 @@
+import type { JSX } from '@solidjs/web';
 import { For, Show } from 'solid-js';
 import type { ObjectRef } from '../../../shared/host';
 import { createHostAction, createHostQuery, invoke, refreshHostViews } from '../../app/host';
@@ -162,7 +163,7 @@ export function WorkspaceSummaryRow(props: WorkspaceFolderProps & { onOpenDetail
  * In-inspector drill-down subpage for managing the primary workspace directory and
  * read-only folder grants.
  */
-export function WorkspaceDetailSubpage(props: WorkspaceFolderProps) {
+export function WorkspaceDetailSubpage(props: WorkspaceFolderProps & { extraContent?: JSX.Element }) {
   const { t } = usePreferences();
   const model = useWorkspaceFolderModel(props);
 
@@ -222,6 +223,7 @@ export function WorkspaceDetailSubpage(props: WorkspaceFolderProps) {
               </RemoteLockBox>
             </Show>
           </div>
+          {props.extraContent}
         </div>
       </section>
 

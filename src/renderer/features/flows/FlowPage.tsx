@@ -581,18 +581,40 @@ export function FlowPage(props: { flow: Flow; panel: WorkspacePanel; runId?: str
         }
         inspectorLeading={
           selectedStepId() ? (
-            <button type="button" class="inspector-header-back" onClick={() => setSelectedStepId(undefined)}>
-              <Icon name="back" />
-              <span>{t('desktop.flows.flowOverview')}</span>
-            </button>
-          ) : inspectorSubpage() === 'capabilities' ? (
+            (() => {
+              const idx = props.flow.steps.findIndex((s) => s.id === selectedStepId());
+              const step = idx >= 0 ? props.flow.steps[idx] : undefined;
+              const label = step
+                ? `${idx + 1}. ${step.title?.trim() || step.instruction}`
+                : t('desktop.flows.flowOverview');
+              return (
+                <button
+                  type="button"
+                  class="inspector-header-back is-subpage-title"
+                  title={label}
+                  onClick={() => setSelectedStepId(undefined)}
+                >
+                  <Icon name="back" />
+                  <span>{label}</span>
+                </button>
+              );
+            })()
+          ) : inspectorSubpage() !== 'none' ? (
             <button
               type="button"
               class="inspector-header-back is-subpage-title"
               onClick={() => setInspectorSubpage('none')}
             >
               <Icon name="back" />
-              <span>{t('desktop.execution.appsSkills')}</span>
+              <span>
+                {inspectorSubpage() === 'definition'
+                  ? t('desktop.flows.stepsAndDefinition')
+                  : inspectorSubpage() === 'workspace'
+                    ? t('desktop.execution.workspaceFolders')
+                    : inspectorSubpage() === 'guard'
+                      ? t('desktop.flows.notificationsAndGuard')
+                      : t('desktop.execution.appsSkills')}
+              </span>
             </button>
           ) : undefined
         }
@@ -635,76 +657,104 @@ export function FlowPage(props: { flow: Flow; panel: WorkspacePanel; runId?: str
           <Show
             when={selectedStepId()}
             fallback={
-              <div class="inspector-more-wrap">
-                <button
-                  type="button"
-                  class="icon-button inspector-chrome-btn"
-                  popovertarget={moreMenuId}
-                  aria-label={t('common.action.moreActions')}
-                  title={t('common.action.moreActions')}
-                >
-                  <Icon name="more" />
-                </button>
-                <div ref={moreMenuRef} id={moreMenuId} popover="auto" class="action-popover inspector-more-menu">
-                  <Show when={!props.flow.archived}>
+              <Show
+                when={inspectorSubpage() === 'none'}
+                fallback={
+                  <>
+                    <Show when={inspectorSubpage() === 'capabilities'}>
+                      <a
+                        class="icon-button inspector-chrome-btn"
+                        href={href('settings/mcp')}
+                        title={t('desktop.execution.openGlobalCapabilities')}
+                        aria-label={t('desktop.execution.openGlobalCapabilities')}
+                      >
+                        <Icon name="settings" />
+                      </a>
+                    </Show>
+                    <Show when={inspectorSubpage() === 'definition' && !props.flow.archived}>
+                      <IconButton
+                        class="inspector-chrome-btn"
+                        icon="edit"
+                        label={t('desktop.flows.editBasics')}
+                        onClick={() => setEditing(true)}
+                      />
+                    </Show>
+                  </>
+                }
+              >
+                <div class="inspector-more-wrap">
+                  <button
+                    type="button"
+                    class="icon-button inspector-chrome-btn"
+                    popovertarget={moreMenuId}
+                    aria-label={t('common.action.moreActions')}
+                    title={t('common.action.moreActions')}
+                  >
+                    <Icon name="more" />
+                  </button>
+                  <div ref={moreMenuRef} id={moreMenuId} popover="auto" class="action-popover inspector-more-menu">
+                    <Show when={!props.flow.archived}>
+                      <button
+                        type="button"
+                        class="nav-link"
+                        onClick={() => {
+                          moreMenuRef?.hidePopover?.();
+                          setEditing(true);
+                        }}
+                      >
+                        <Icon name="edit" />
+                        <span>{t('desktop.flows.editBasics')}</span>
+                      </button>
+                      <button
+                        type="button"
+                        class="nav-link"
+                        onClick={() => {
+                          moreMenuRef?.hidePopover?.();
+                          togglePaused();
+                        }}
+                      >
+                        <Icon name={props.flow.paused ? 'play' : 'clock'} />
+                        <span>{props.flow.paused ? t('desktop.flows.resume') : t('desktop.flows.pause')}</span>
+                      </button>
+                    </Show>
                     <button
                       type="button"
                       class="nav-link"
                       onClick={() => {
                         moreMenuRef?.hidePopover?.();
-                        setEditing(true);
+                        exportFlowFile();
                       }}
                     >
-                      <Icon name="edit" />
-                      <span>{t('desktop.flows.editBasics')}</span>
+                      <Icon name="copy" />
+                      <span>{t('desktop.flows.exportFlowJson')}</span>
                     </button>
                     <button
                       type="button"
                       class="nav-link"
                       onClick={() => {
                         moreMenuRef?.hidePopover?.();
-                        togglePaused();
+                        setImporting(true);
                       }}
                     >
-                      <Icon name={props.flow.paused ? 'play' : 'clock'} />
-                      <span>{props.flow.paused ? t('desktop.flows.resume') : t('desktop.flows.pause')}</span>
+                      <Icon name="upload" />
+                      <span>{t('desktop.flows.importFlowJson')}</span>
                     </button>
-                  </Show>
-                  <button
-                    type="button"
-                    class="nav-link"
-                    onClick={() => {
-                      moreMenuRef?.hidePopover?.();
-                      exportFlowFile();
-                    }}
-                  >
-                    <Icon name="copy" />
-                    <span>{t('desktop.flows.exportFlowJson')}</span>
-                  </button>
-                  <button
-                    type="button"
-                    class="nav-link"
-                    onClick={() => {
-                      moreMenuRef?.hidePopover?.();
-                      setImporting(true);
-                    }}
-                  >
-                    <Icon name="upload" />
-                    <span>{t('desktop.flows.importFlowJson')}</span>
-                  </button>
-                  <button
-                    type="button"
-                    class="nav-link danger-link"
-                    onClick={() => {
-                      moreMenuRef?.hidePopover?.();
-                      setArchiveConfirm(true);
-                    }}
-                  >
-                    <Icon name="trash" />
-                    <span>{props.flow.archived ? t('desktop.flows.restoreFlow') : t('desktop.flows.archiveFlow')}</span>
-                  </button>
+                    <button
+                      type="button"
+                      class="nav-link danger-link"
+                      onClick={() => {
+                        moreMenuRef?.hidePopover?.();
+                        setArchiveConfirm(true);
+                      }}
+                    >
+                      <Icon name="trash" />
+                      <span>
+                        {props.flow.archived ? t('desktop.flows.restoreFlow') : t('desktop.flows.archiveFlow')}
+                      </span>
+                    </button>
+                  </div>
                 </div>
-              </div>
+              </Show>
             }
           >
             {(stepId) => (

@@ -1,3 +1,4 @@
+import type { JSX } from '@solidjs/web';
 import { createSignal, createUniqueId, For, Show } from 'solid-js';
 import type { ObjectRef } from '../../../shared/host';
 import { formatScheduleHuman } from '../../../shared/schedule-human';
@@ -31,7 +32,12 @@ interface WebhookItem {
  * Combines Schedules and non-empty Webhooks under one heading, hides empty Webhook
  * placeholders, and reveals secondary row actions (trial run, edit, delete) on hover/focus.
  */
-export function EntityAutomationSection(props: { owner: ObjectRef; defaultSessionId?: string; archived: boolean }) {
+export function EntityAutomationSection(props: {
+  owner: ObjectRef;
+  defaultSessionId?: string;
+  archived: boolean;
+  footerRow?: JSX.Element;
+}) {
   const { t, language } = usePreferences();
   const remote = useRemoteContext();
   const addMenuId = createUniqueId();
@@ -354,6 +360,7 @@ export function EntityAutomationSection(props: { owner: ObjectRef; defaultSessio
               )}
             </For>
           </Show>
+          {props.footerRow}
         </div>
       </section>
 

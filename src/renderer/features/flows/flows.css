@@ -343,7 +343,57 @@
   justify-items: start;
 }
 
-/* Inspector overview & step index */
+/* Inspector overview, clamped goal & step index */
+.flow-goal-block {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  min-width: 0;
+  margin-bottom: 4px;
+}
+
+.flow-goal-text {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--muted);
+  word-break: break-word;
+}
+
+.flow-goal-text.is-clamped {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.flow-goal-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  border: 0;
+  background: transparent;
+  padding: 2px 6px;
+  margin-left: -6px;
+  border-radius: 6px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text);
+  cursor: pointer;
+  transition: background-color var(--duration-fast);
+}
+
+.flow-goal-toggle:hover {
+  background: var(--hover);
+}
+
+.flow-goal-toggle .icon {
+  width: 13px;
+  height: 13px;
+  color: var(--muted);
+}
+
 .flow-inspector-head-tools {
   display: inline-flex;
   align-items: center;
@@ -351,20 +401,23 @@
 }
 
 .flow-step-index {
-  display: grid;
+  display: flex;
+  flex-direction: column;
   gap: 2px;
-  margin-top: 4px;
+  margin-top: 2px;
+  min-width: 0;
 }
 
 .flow-step-index-row {
   display: flex;
   align-items: center;
   gap: 8px;
-  width: 100%;
-  padding: 6px 8px;
+  width: calc(100% + 16px);
+  min-width: 0;
+  padding: 7px 8px;
   margin-inline: -8px;
   border: 0;
-  border-radius: 8px;
+  border-radius: 9px;
   background: transparent;
   color: var(--text);
   font-size: 13px;
@@ -437,9 +490,11 @@
 }
 .flow-def-block {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 4px;
   padding: 10px 0;
-  font-size: 13.5px;
+  font-size: 13px;
+  min-width: 0;
 }
 .flow-def-block + .flow-def-block {
   border-top: 1px solid var(--line);
