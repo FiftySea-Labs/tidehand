@@ -338,7 +338,9 @@ export function App() {
   const setting = () =>
     parts()[1] === 'routes' || (parts()[1] === 'models' && parts()[2] === 'routes')
       ? 'routes'
-      : (settingsItems.find((item) => item.key === parts()[1])?.key ?? 'general');
+      : parts()[1] === 'runtimes' || (parts()[1] === 'models' && parts()[2] === 'runtimes')
+        ? 'runtimes'
+        : (settingsItems.find((item) => item.key === parts()[1])?.key ?? 'general');
   const navigationBots = createMemo(() =>
     desktop
       ? (liveBots.data() ?? [])

@@ -6,7 +6,7 @@ import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { HostError } from '../../../shared/host';
-import type { ManagedRuntime } from '../../../shared/model-runtimes';
+import { compareSemver, parseSemverString, type ManagedRuntime } from '../../../shared/model-runtimes';
 import { assertCodexThreadPermissions, codexThreadPermissions } from '../codex-permissions';
 import { type ChildProcesses, processEnv, ProtocolClient, workspace } from '../process';
 import type { RuntimeAsset } from './assets';
@@ -90,6 +90,23 @@ async function verifyCodexLayout(executable: string, asset: RuntimeAsset, strict
   );
 }
 
+export const MIN_SUPPORTED_RUNTIME_VERSIONS: Readonly<Record<ManagedRuntime, string>> = {
+  codex: '0.145.0',
+  pi: '1.5.0',
+  antigravity: '1.5.0',
+  opencode: '2.0.0',
+};
+
+export function parseRuntimeVersionOutput(kind: ManagedRuntime, raw: string): string | undefined {
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  if (kind === 'codex') {
+    const match = trimmed.match(/codex-cli\s+v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)/iu);
+    if (match?.[1]) return match[1];
+  }
+  return parseSemverString(trimmed);
+}
+
 export async function probeRuntime(
   kind: ManagedRuntime,
   executable: string,
@@ -97,21 +114,36 @@ export async function probeRuntime(
   processes: ChildProcesses,
   signal: AbortSignal,
   managed: boolean,
-) {
+): Promise<string> {
   signal.throwIfAborted();
-  await verifyNative(executable, signal, asset.team);
-  if (kind === 'codex') {
-    await verifyCodexLayout(executable, asset, managed);
-  } else if (kind === 'antigravity' || kind === 'opencode') {
-    if ((await fileDigest(executable)) !== asset.executables[asset.entry])
-      throw new HostError('MODEL_RUNTIME_INCOMPATIBLE');
+  if (managed) {
+    await verifyNative(executable, signal, asset.team);
+    if (kind === 'codex') {
+      await verifyCodexLayout(executable, asset, true);
+    } else if (kind === 'antigravity' || kind === 'opencode') {
+      const expectedHash = asset.executables[asset.entry];
+      if (expectedHash && (await fileDigest(executable)) !== expectedHash) {
+        throw new HostError('MODEL_RUNTIME_INCOMPATIBLE');
+      }
+    } else {
+      const expectedHash = asset.executables[asset.entry];
+      if (expectedHash && (await fileDigest(executable)) !== expectedHash) {
+        throw new HostError('MODEL_RUNTIME_INCOMPATIBLE');
+      }
+      const assets = await lstat(join(dirname(executable), 'assets'));
+      if (!assets.isDirectory()) throw new HostError('MODEL_RUNTIME_INCOMPATIBLE');
+    }
   } else {
-    if ((await fileDigest(executable)) !== asset.executables[asset.entry])
-      throw new HostError('MODEL_RUNTIME_INCOMPATIBLE');
-    const assets = await lstat(join(dirname(executable), 'assets'));
-    if (!assets.isDirectory()) throw new HostError('MODEL_RUNTIME_INCOMPATIBLE');
+    // Local system binaries are validated by regular executable permissions, native architecture
+    // compatibility, minimum supported semver, and live protocol handshake rather than pinned
+    // SHA-256 hashes so user-upgraded local CLIs remain accepted.
+    await regularExecutable(executable);
+    if (process.platform === 'darwin' && process.arch === 'arm64') {
+      if (!(await hasArm64(executable))) throw new HostError('MODEL_RUNTIME_INCOMPATIBLE');
+    }
   }
 
+  let detectedVersion = asset.version;
   await workspace(async (dir) => {
     const profile = join(dir, kind);
     await mkdir(profile, { mode: 0o700 });
@@ -143,13 +175,26 @@ export async function probeRuntime(
       timeout: kind === 'antigravity' || kind === 'opencode' ? 30_000 : 8_000,
     });
     const trimmedVersion = stdout.trim();
-    const versionMatches =
-      kind === 'codex'
-        ? trimmedVersion === 'codex-cli ' + asset.version
-        : kind === 'opencode'
-          ? trimmedVersion === asset.version || trimmedVersion.endsWith(' ' + asset.version)
-          : trimmedVersion === asset.version;
-    if (!versionMatches) throw new HostError('MODEL_RUNTIME_INCOMPATIBLE');
+    const parsedVersion = parseRuntimeVersionOutput(kind, trimmedVersion);
+    if (managed) {
+      const versionMatches =
+        kind === 'codex'
+          ? trimmedVersion === 'codex-cli ' + asset.version || parsedVersion === asset.version
+          : kind === 'opencode'
+            ? trimmedVersion === asset.version ||
+              trimmedVersion.endsWith(' ' + asset.version) ||
+              parsedVersion === asset.version
+            : trimmedVersion === asset.version || parsedVersion === asset.version;
+      if (!versionMatches) throw new HostError('MODEL_RUNTIME_INCOMPATIBLE');
+      detectedVersion = parsedVersion ?? asset.version;
+    } else {
+      const minVersion = MIN_SUPPORTED_RUNTIME_VERSIONS[kind];
+      const cmp = compareSemver(parsedVersion, minVersion);
+      if (!parsedVersion || cmp === undefined || cmp < 0) {
+        throw new HostError('MODEL_RUNTIME_INCOMPATIBLE');
+      }
+      detectedVersion = parsedVersion;
+    }
     signal.throwIfAborted();
     const args =
       kind === 'codex'
@@ -196,6 +241,7 @@ export async function probeRuntime(
       client.close();
     }
   });
+  return detectedVersion;
 }
 
 export async function loginPaths() {

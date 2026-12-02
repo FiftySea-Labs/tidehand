@@ -10,6 +10,7 @@ import {
 import type { DiagnosticsState } from '../../../shared/diagnostics';
 import type { UpdateChannel, UpdateSourceMode } from '../../../shared/update-policy';
 import { createHostAction, createHostQuery, invoke } from '../../app/host';
+import { href } from '../../app/navigation';
 import { usePreferences } from '../../i18n/preferences';
 import { Action, ChoiceGroup, KeyValues } from '../../ui/components';
 import { ErrorNotice, Loading, SwitchField, timestamp } from '../../ui/live';
@@ -422,6 +423,12 @@ export function UpdatesAboutSettings(props: { desktop?: boolean }) {
                     ]}
                     onChange={(channel) => updatePrefs({ channel })}
                   />
+                </div>
+                <div class="setting-row">
+                  <span>{t('desktop.settingsModels.runtimesUpdatesCrossLink')}</span>
+                  <a class="action" href={href('settings/models/runtimes')}>
+                    {t('desktop.settingsModels.runtimesOpenCenter')}
+                  </a>
                 </div>
               </div>
             );

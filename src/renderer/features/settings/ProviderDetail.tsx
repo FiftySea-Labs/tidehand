@@ -1,7 +1,12 @@
 import type { DesktopTranslate } from '@tidehand/i18n/desktop';
 import { createSignal, createUniqueId, For, onCleanup, Show } from 'solid-js';
 import { computeQuotaPaceRemainingPercent } from '../../../shared/model-routing';
-import { isManagedRuntime, type ManagedRuntime } from '../../../shared/model-runtimes';
+import {
+  isManagedRuntime,
+  type ManagedRuntime,
+  type RuntimesInventoryResponse,
+  type ToolRuntimeId,
+} from '../../../shared/model-runtimes';
 import { providerOAuthDescriptor } from '../../../shared/provider-oauth';
 import { providerPreset } from '../../../shared/provider-presets';
 import { createHostAction, createHostQuery, invoke, refreshHostViews } from '../../app/host';
@@ -375,7 +380,9 @@ export function ProviderDetail(props: {
         <RemoteLockBox class="provider-account-panel">
           <Show
             when={
-              props.connection.enabled && isManagedRuntime(props.connection.kind) ? props.connection.kind : undefined
+              isManagedRuntime(props.connection.kind) || props.connection.kind === 'claude'
+                ? (props.connection.kind as ManagedRuntime | 'claude')
+                : undefined
             }
             keyed
           >
@@ -860,12 +867,25 @@ function LifecycleConfirmModal(props: { connection: ModelConnection; mode: Lifec
   );
 }
 
-function ConnectionRuntime(props: { kind: ManagedRuntime; connection: ModelConnection }) {
+function ConnectionRuntime(props: { kind: ManagedRuntime | 'claude'; connection: ModelConnection }) {
   const { t } = usePreferences();
-  const runtime = createRuntimePreparation(props.kind);
+  const managedKind = isManagedRuntime(props.kind) ? props.kind : undefined;
+  const runtime = managedKind ? createRuntimePreparation(managedKind) : undefined;
+  const inventory = createHostQuery<RuntimesInventoryResponse>(
+    'models.runtimesInventory',
+    () => ({ ids: [props.kind as ToolRuntimeId], checkUpdates: false }),
+    true,
+  );
   const action = createHostAction();
-  const working = () => ['locating', 'downloading', 'verifying', 'installing'].includes(runtime.status().phase);
+  const [checking, setChecking] = createSignal(false);
+  const [copied, setCopied] = createSignal(false);
+  const [unverifiedNotice, setUnverifiedNotice] = createSignal('');
+  const snap = () => inventory.data()?.tools[0];
+  const working = () =>
+    Boolean(runtime && ['locating', 'downloading', 'verifying', 'installing'].includes(runtime.status().phase));
+
   function prepare(useManaged = false) {
+    if (!runtime) return;
     void action.execute(async () => {
       await runtime.prepare();
       if (useManaged)
@@ -873,14 +893,106 @@ function ConnectionRuntime(props: { kind: ManagedRuntime; connection: ModelConne
           connectionId: props.connection.id,
           expectedVersion: props.connection.version,
         });
+      await inventory.refresh();
     });
   }
+
+  function checkOne() {
+    setUnverifiedNotice('');
+    setChecking(true);
+    void action
+      .execute(async () => {
+        await invoke('models.runtimesInventory', { ids: [props.kind], checkUpdates: true, force: true });
+        await inventory.refresh();
+      })
+      .finally(() => setChecking(false));
+  }
+
+  function upgradeManaged() {
+    if (!managedKind) return;
+    setUnverifiedNotice('');
+    void action.execute(async () => {
+      try {
+        await invoke('models.updateRuntime', { id: managedKind, mode: 'latest' });
+      } catch (err) {
+        const code = err && typeof err === 'object' && 'code' in err ? String((err as { code?: unknown }).code) : '';
+        if (code === 'MODEL_RUNTIME_UPDATE_UNVERIFIED') {
+          setUnverifiedNotice(t('desktop.settingsModels.runtimesUpdateUnverified'));
+          return;
+        }
+        throw err;
+      }
+      await inventory.refresh();
+    });
+  }
+
+  function copyUpgrade(cmd: string) {
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(cmd).catch(() => {});
+    }
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2_000);
+  }
+
+  function sourceLabel(source?: string) {
+    switch (source) {
+      case 'managed':
+        return t('desktop.settingsModels.runtimesSourceManaged');
+      case 'local':
+        return t('desktop.settingsModels.runtimesSourceLocal');
+      case 'override':
+        return t('desktop.settingsModels.runtimesSourceOverride');
+      default:
+        return t('desktop.settingsModels.runtimesSourceMissing');
+    }
+  }
+
   return (
-    <>
-      <Show when={runtime.pending() || (!props.connection.executable && working())}>
-        <RuntimeProgress status={runtime.status()} onCancel={runtime.pending() ? runtime.cancel : undefined} />
+    <div class="runtime-inline-wrap">
+      <Show when={snap()}>
+        {(tool) => (
+          <div class="runtime-inline-strip">
+            <div class="runtime-inline-info">
+              <span class="muted">{t('desktop.settingsModels.runtimesInlineLabel')}</span>
+              <span class="runtime-version-mono">{tool().installedVersion ? `v${tool().installedVersion}` : '—'}</span>
+              <span class="runtime-source-chip" data-source={tool().source}>
+                {sourceLabel(tool().source)}
+              </span>
+              <Show when={tool().updateAvailable && tool().latestVersion}>
+                <span class="runtime-status-text tone-accent">
+                  {t('desktop.settingsModels.runtimesUpdateAvailable', { version: tool().latestVersion ?? '' })}
+                </span>
+              </Show>
+            </div>
+            <div class="runtime-inline-actions">
+              <Show when={managedKind && tool().source === 'managed' && tool().updateAvailable}>
+                <Action primary disabled={action.pending() || working()} onClick={upgradeManaged}>
+                  {t('desktop.settingsModels.runtimesUpdate')}
+                </Action>
+              </Show>
+              <Show when={tool().source !== 'managed' && tool().updateAvailable && tool().upgradeCommand}>
+                <Action onClick={() => copyUpgrade(tool().upgradeCommand!)}>
+                  {copied()
+                    ? t('desktop.settingsModels.runtimesCopied')
+                    : t('desktop.settingsModels.runtimesCopyCommand')}
+                </Action>
+              </Show>
+              <Action disabled={checking() || action.pending()} onClick={checkOne}>
+                {checking()
+                  ? t('desktop.settingsModels.runtimesChecking')
+                  : t('desktop.settingsModels.runtimesCheckUpdates')}
+              </Action>
+              <a class="text-link" href={href('settings/models/runtimes')}>
+                {t('desktop.settingsModels.runtimesManageLink')}
+              </a>
+            </div>
+          </div>
+        )}
       </Show>
-      <Show when={props.connection.executable}>
+      <Show when={runtime && (runtime.pending() || (!props.connection.executable && working()))}>
+        <RuntimeProgress status={runtime!.status()} onCancel={runtime!.pending() ? runtime!.cancel : undefined} />
+      </Show>
+      <Show when={props.connection.executable && managedKind}>
         <div class="provider-info-row">
           <span class="muted">{t('desktop.settingsModels.runtimeOverride')}</span>
           <Action disabled={action.pending()} onClick={() => prepare(true)}>
@@ -888,10 +1000,13 @@ function ConnectionRuntime(props: { kind: ManagedRuntime; connection: ModelConne
           </Action>
         </div>
       </Show>
-      <Show when={!props.connection.executable && runtime.status().phase === 'failed'}>
-        <ErrorNotice error={runtime.status().error} showCode={false} onRetry={() => prepare()} />
+      <Show when={unverifiedNotice()}>
+        <p class="muted">{unverifiedNotice()}</p>
+      </Show>
+      <Show when={runtime && !props.connection.executable && runtime.status().phase === 'failed'}>
+        <ErrorNotice error={runtime!.status().error} showCode={false} onRetry={() => prepare()} />
       </Show>
       <ErrorNotice error={action.error()} showCode={false} />
-    </>
+    </div>
   );
 }

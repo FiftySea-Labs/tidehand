@@ -1,0 +1,398 @@
+import assert from 'node:assert/strict';
+import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, it } from 'node:test';
+import { REMOTE_DENIED_DESKTOP_ACTIONS } from '../../../packages/remote-protocol/src/allowlist';
+import type { Item, Store } from '../../shared/host';
+import {
+  ALL_TOOL_RUNTIME_IDS,
+  compareSemver,
+  DEFAULT_RUNTIME_UPDATE_PREFERENCES,
+  parseSemverString,
+  type ManagedRuntime,
+  type RuntimesInventoryResponse,
+} from '../../shared/model-runtimes';
+import { searchSettingsPlaces } from '../../shared/settings-places';
+import { openWorkspace } from '../storage/sqlite';
+import { createModels } from './index';
+import type { RuntimeAsset } from './runtimes/assets';
+import type { RuntimeManager } from './runtimes/manager';
+import { MIN_SUPPORTED_RUNTIME_VERSIONS, parseRuntimeVersionOutput } from './runtimes/probe';
+import { createRuntimeUpdateService } from './runtimes/update-service';
+import type { Secrets } from './types';
+
+function createMemoryStore(): Store {
+  const tables = new Map<string, Map<string, Item>>();
+  const ensureTable = (name: string) => {
+    let table = tables.get(name);
+    if (!table) {
+      table = new Map();
+      tables.set(name, table);
+    }
+    return table;
+  };
+  return {
+    get<T extends Item = Item>(table: string, id: string): T | undefined {
+      return ensureTable(table).get(id) as T | undefined;
+    },
+    list<T extends Item = Item>(table: string): T[] {
+      return [...ensureTable(table).values()] as T[];
+    },
+    put<T extends Item>(table: string, item: T): T {
+      ensureTable(table).set(item.id, item);
+      return item;
+    },
+    remove(table: string, id: string): void {
+      ensureTable(table).delete(id);
+    },
+    transaction<T>(write: () => T): T {
+      return write();
+    },
+  };
+}
+
+function memorySecrets(): Secrets {
+  const map = new Map<string, string>();
+  return {
+    async get(id) {
+      return map.get(id);
+    },
+    async set(id, value) {
+      map.set(id, value);
+    },
+    async remove(id) {
+      map.delete(id);
+    },
+  };
+}
+
+function createFakeManaged(active: Partial<Record<ManagedRuntime, { path: string; version: string }>> = {}) {
+  const invalidated: ManagedRuntime[] = [];
+  const installedAssets: Array<{ kind: ManagedRuntime; asset: RuntimeAsset }> = [];
+  const restored: ManagedRuntime[] = [];
+  const manager = {
+    status: (kind: ManagedRuntime) => ({ kind, phase: 'idle' as const }),
+    ensure: async () => {
+      throw new Error('unexpected ensure');
+    },
+    executable: async () => {
+      throw new Error('unexpected executable');
+    },
+    activeDownloadCount: () => 0,
+    invalidate: (kind: ManagedRuntime) => {
+      invalidated.push(kind);
+    },
+    readActiveManaged: async (kind: ManagedRuntime) => active[kind],
+    installSpecificAsset: async (kind: ManagedRuntime, asset: RuntimeAsset) => {
+      installedAssets.push({ kind, asset });
+      active[kind] = { path: `/managed/${kind}/${asset.version}`, version: asset.version };
+      return { path: `/managed/${kind}/${asset.version}`, source: 'managed' as const, version: asset.version };
+    },
+    restorePinned: async (kind: ManagedRuntime) => {
+      restored.push(kind);
+      return { path: `/managed/${kind}/pinned`, source: 'managed' as const, version: '0.172.0' };
+    },
+    close: async () => {},
+  } as unknown as RuntimeManager;
+  return { manager, invalidated, installedAssets, restored };
+}
+
+describe('Models Phase 2 — Unified Runtime Version & Update Center', () => {
+  const tempDirs: string[] = [];
+
+  afterEach(async () => {
+    while (tempDirs.length > 0) {
+      const dir = tempDirs.pop()!;
+      await rm(dir, { recursive: true, force: true }).catch(() => {});
+    }
+  });
+
+  it('parses and compares semver strings accurately across CLI formats', () => {
+    assert.equal(parseSemverString('codex-cli 0.175.0'), '0.175.0');
+    assert.equal(parseSemverString('rust-v0.172.0'), '0.172.0');
+    assert.equal(parseSemverString('Python 3.13.2'), '3.13.2');
+    assert.equal(parseSemverString('v22.14.0'), '22.14.0');
+    assert.equal(parseRuntimeVersionOutput('codex', 'codex-cli 0.180.1'), '0.180.1');
+
+    assert.equal(compareSemver('0.172.0', '0.175.0'), -1);
+    assert.equal(compareSemver('0.175.0', '0.172.0'), 1);
+    assert.equal(compareSemver('2.2.5', '2.2.5'), 0);
+    assert.equal(compareSemver('2.2.5-beta.1', '2.2.5'), -1);
+    assert.equal(compareSemver(MIN_SUPPORTED_RUNTIME_VERSIONS.codex, '0.172.0'), -1);
+  });
+
+  it('serves offline-first inventory with zero network requests and detects sherpa-onnx marker', async () => {
+    const dataRoot = await mkdtemp(join(tmpdir(), 'tidehand-phase2-'));
+    tempDirs.push(dataRoot);
+    const sherpaDir = join(dataRoot, 'dictation-runtimes', 'sherpa-onnx');
+    await mkdir(join(sherpaDir, 'bin'), { recursive: true });
+    const entryBin = join(sherpaDir, 'bin', 'sherpa-onnx-offline');
+    await writeFile(entryBin, '#!/bin/sh\necho ok\n', { mode: 0o755 });
+    await chmod(entryBin, 0o755);
+    await writeFile(
+      join(sherpaDir, 'installed.json'),
+      JSON.stringify({ id: 'sherpa-onnx', version: '2.0.3', entry: 'bin/sherpa-onnx-offline' }),
+    );
+
+    const store = createMemoryStore();
+    const { manager } = createFakeManaged({
+      codex: { path: '/managed/codex/bin/codex', version: '0.172.0' },
+    });
+    let fetchCalls = 0;
+
+    const service = createRuntimeUpdateService({
+      store,
+      dataRoot,
+      managed: manager,
+      fetchImpl: (async () => {
+        fetchCalls += 1;
+        throw new Error('unexpected network call');
+      }) as unknown as typeof fetch,
+      startScheduler: false,
+      probeLocalTool: async (id) => {
+        if (id === 'python') return { path: '/opt/homebrew/bin/python3', version: '3.13.1', source: 'local' };
+        if (id === 'sherpa-onnx') {
+          return { path: entryBin, version: '2.0.3', source: 'managed' };
+        }
+        return {};
+      },
+    });
+
+    try {
+      const inv = await service.inventory({ checkUpdates: false });
+      assert.equal(fetchCalls, 0);
+      assert.deepEqual(
+        inv.tools.map((t) => t.id),
+        [...ALL_TOOL_RUNTIME_IDS],
+      );
+      assert.deepEqual(inv.preferences, DEFAULT_RUNTIME_UPDATE_PREFERENCES);
+      assert.equal(inv.tools.filter((t) => t.group === 'harness').length, 5);
+      assert.equal(inv.tools.filter((t) => t.group === 'toolchain').length, 5);
+
+      const codex = inv.tools.find((t) => t.id === 'codex')!;
+      assert.equal(codex.source, 'managed');
+      assert.equal(codex.installedVersion, '0.172.0');
+      assert.equal(codex.updateAvailable, false);
+
+      const sherpa = inv.tools.find((t) => t.id === 'sherpa-onnx')!;
+      assert.equal(sherpa.source, 'managed');
+      assert.equal(sherpa.installedVersion, '2.0.3');
+    } finally {
+      service.close();
+    }
+  });
+
+  it('coalesces concurrent online checks, retries anonymously on GitHub 401/403, never downgrades, and preserves cache offline', async () => {
+    const store = createMemoryStore();
+    const { manager } = createFakeManaged({
+      codex: { path: '/managed/codex/bin/codex', version: '0.172.0' },
+    });
+
+    let codexCalls = 0;
+    let offline = false;
+    const sha256 = 'a'.repeat(64);
+    const fetchMock = async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (offline) throw new Error('ENETUNREACH');
+      const url = String(input);
+      const auth = (init?.headers as Record<string, string> | undefined)?.Authorization;
+
+      if (url.includes('openai/codex/releases/latest')) {
+        codexCalls += 1;
+        if (auth) {
+          return new Response('Unauthorized', { status: 401 });
+        }
+        return Response.json({
+          tag_name: 'rust-v0.180.0',
+          html_url: 'https://github.com/openai/codex/releases/tag/rust-v0.180.0',
+          assets: [
+            {
+              name: 'codex-package-aarch64-apple-darwin.tar.gz',
+              browser_download_url:
+                'https://github.com/openai/codex/releases/download/rust-v0.180.0/codex-package-aarch64-apple-darwin.tar.gz',
+              size: 180_000_000,
+              digest: `sha256:${sha256}`,
+            },
+          ],
+        });
+      }
+      if (url.includes('registry.npmjs.org/@opencode')) {
+        return Response.json({ version: '2.2.5' });
+      }
+      if (url.includes('registry.npmjs.org/@anthropic-ai')) {
+        return Response.json({ version: '2.1.10' });
+      }
+      if (url.includes('endoflife.date/api/python.json')) {
+        return Response.json([{ cycle: '3.13', latest: '3.13.3' }]);
+      }
+      if (url.includes('nodejs.org/dist/index.json')) {
+        return Response.json([{ version: 'v22.14.0', lts: 'Jod' }]);
+      }
+      if (url.includes('trycua/cua/releases')) {
+        return Response.json([
+          {
+            tag_name: 'cua-driver-rs-v0.53.0',
+            html_url: 'https://github.com/trycua/cua/releases/tag/cua-driver-rs-v0.53.0',
+          },
+        ]);
+      }
+      return Response.json({ tag_name: 'v1.6.5', html_url: 'https://github.com/example/releases/tag/v1.6.5' });
+    };
+
+    const service = createRuntimeUpdateService({
+      store,
+      dataRoot: '/tmp/tidehand-test',
+      managed: manager,
+      fetchImpl: fetchMock as unknown as typeof fetch,
+      ghTokenProvider: async () => 'expired-token',
+      startScheduler: false,
+      probeLocalTool: async (id) => {
+        if (id === 'opencode') return { path: '/opt/homebrew/bin/opencode', version: '2.3.0', source: 'local' };
+        if (id === 'python') return { path: '/opt/homebrew/bin/python3', version: '3.13.1', source: 'local' };
+        return {};
+      },
+    });
+
+    try {
+      const [first, second] = await Promise.all([
+        service.inventory({ checkUpdates: true, ids: ['codex', 'opencode', 'python'] }),
+        service.inventory({ checkUpdates: true, ids: ['codex', 'opencode', 'python'] }),
+      ]);
+      // One auth attempt (401) + one anonymous retry (200), coalesced across both concurrent calls.
+      assert.equal(codexCalls, 2);
+
+      const codex = first.tools.find((t) => t.id === 'codex')!;
+      assert.equal(codex.latestVersion, '0.180.0');
+      assert.equal(codex.updateAvailable, true);
+      assert.equal(codex.checkStatus, 'checked');
+      assert.equal(second.tools.find((t) => t.id === 'codex')?.latestVersion, '0.180.0');
+
+      const opencode = first.tools.find((t) => t.id === 'opencode')!;
+      assert.equal(opencode.installedVersion, '2.3.0');
+      assert.equal(opencode.latestVersion, '2.2.5');
+      assert.equal(opencode.updateAvailable, false);
+
+      const python = first.tools.find((t) => t.id === 'python')!;
+      assert.equal(python.latestVersion, '3.13.3');
+      assert.equal(python.updateAvailable, true);
+
+      // Offline failure preserves cached latestVersion & checkedAt while setting checkStatus='failed'.
+      offline = true;
+      const offlineInv = await service.inventory({ checkUpdates: true, ids: ['codex'] });
+      const offlineCodex = offlineInv.tools[0]!;
+      assert.equal(offlineCodex.checkStatus, 'failed');
+      assert.equal(offlineCodex.latestVersion, '0.180.0');
+      assert.ok((offlineCodex.checkedAt ?? 0) > 0);
+    } finally {
+      service.close();
+    }
+  });
+
+  it('persists preferences, switches runtime sources, respects busy guard, and installs verified upstream updates', async () => {
+    const store = createMemoryStore();
+    const { manager, invalidated, installedAssets, restored } = createFakeManaged({
+      codex: { path: '/managed/codex/bin/codex', version: '0.172.0' },
+    });
+    let busy = true;
+    const sha256 = 'b'.repeat(64);
+    const fetchMock = async () =>
+      Response.json({
+        tag_name: 'rust-v0.181.0',
+        html_url: 'https://github.com/openai/codex/releases/tag/rust-v0.181.0',
+        assets: [
+          {
+            name: 'codex-package-aarch64-apple-darwin.tar.gz',
+            browser_download_url:
+              'https://github.com/openai/codex/releases/download/rust-v0.181.0/codex-package-aarch64-apple-darwin.tar.gz',
+            size: 180_000_000,
+            digest: `sha256:${sha256}`,
+          },
+        ],
+      });
+
+    const service = createRuntimeUpdateService({
+      store,
+      dataRoot: '/tmp/tidehand-test',
+      managed: manager,
+      fetchImpl: fetchMock as unknown as typeof fetch,
+      isBusy: () => busy,
+      startScheduler: false,
+      probeLocalTool: async (id) =>
+        id === 'codex' ? { path: '/opt/homebrew/bin/codex', version: '0.176.0', source: 'local' } : {},
+    });
+
+    try {
+      const updatedPrefs = service.updatePreferences({ autoCheck: false, autoUpdateManaged: true });
+      assert.deepEqual(updatedPrefs, { autoCheck: false, autoUpdateManaged: true });
+
+      const localSnap = await service.setSourcePreference('codex', 'local');
+      assert.ok(invalidated.includes('codex'));
+      assert.equal(localSnap.source, 'local');
+      assert.equal(localSnap.installedVersion, '0.176.0');
+
+      await service.setSourcePreference('codex', 'managed');
+
+      const deferred = await service.updateRuntime('codex', 'latest');
+      assert.equal(deferred.phase, 'pending_apply');
+      assert.equal(installedAssets.length, 0);
+
+      busy = false;
+      const upgraded = await service.updateRuntime('codex', 'latest');
+      assert.equal(installedAssets.length, 1);
+      assert.equal(installedAssets[0]!.asset.version, '0.181.0');
+      assert.equal(installedAssets[0]!.asset.sha256, sha256);
+      assert.equal(upgraded.installedVersion, '0.181.0');
+
+      await service.updateRuntime('codex', 'pinned');
+      assert.deepEqual(restored, ['codex']);
+    } finally {
+      service.close();
+    }
+
+    const reloaded = createRuntimeUpdateService({
+      store,
+      dataRoot: '/tmp/tidehand-test',
+      managed: manager,
+      startScheduler: false,
+    });
+    assert.deepEqual(reloaded.getPreferences(), { autoCheck: false, autoUpdateManaged: true });
+    reloaded.close();
+  });
+
+  it('wires runtime IPC handlers in createModels and registers remote deny-list & settings search', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'tidehand-phase2-host-'));
+    tempDirs.push(dir);
+    const store = openWorkspace(dir);
+    const models = createModels(store, memorySecrets(), {
+      runtimeRoot: join(dir, 'model-runtimes'),
+      dataRoot: dir,
+      startRuntimeUpdateScheduler: false,
+    });
+    try {
+      const inv = (await models.handlers['models.runtimesInventory']({
+        checkUpdates: false,
+        ids: ['python', 'node'],
+      })) as RuntimesInventoryResponse;
+      assert.equal(inv.tools.length, 2);
+      assert.deepEqual(inv.preferences, DEFAULT_RUNTIME_UPDATE_PREFERENCES);
+
+      const prefs = await models.handlers['models.updateRuntimePreferences']({
+        autoCheck: false,
+        autoUpdateManaged: true,
+      });
+      assert.deepEqual(prefs, { autoCheck: false, autoUpdateManaged: true });
+    } finally {
+      await models.close?.();
+      store.close();
+    }
+
+    assert.ok(REMOTE_DENIED_DESKTOP_ACTIONS.includes('models.updateRuntimePreferences'));
+    assert.ok(REMOTE_DENIED_DESKTOP_ACTIONS.includes('models.setRuntimeSource'));
+    assert.ok(REMOTE_DENIED_DESKTOP_ACTIONS.includes('models.updateRuntime'));
+    assert.ok(REMOTE_DENIED_DESKTOP_ACTIONS.includes('models.updateAllRuntimes'));
+
+    assert.ok(searchSettingsPlaces('python').some((p) => p.id === 'runtimes'));
+    assert.ok(searchSettingsPlaces('opencode').some((p) => p.id === 'runtimes'));
+    assert.ok(searchSettingsPlaces('运行环境').some((p) => p.id === 'runtimes'));
+  });
+});

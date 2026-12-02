@@ -29,6 +29,11 @@ export const zhCNPresets = defineTranslation(enPresets, {
   'presets.settingsPlace.routes.title': '模型路由',
   'presets.settingsPlace.routes.summary': '多供应商降级路由、多账号池、智能分流规则与跨供应商交接策略。',
   'presets.settingsPlace.routes.keywords': '路由,降级,账号池,交接',
+  'presets.settingsPlace.runtimes.title': '运行环境与依赖工具',
+  'presets.settingsPlace.runtimes.summary':
+    '查看并更新 AI 模型引擎（Codex、Claude、Antigravity、OpenCode、Pi）与本机依赖工具链（Python、uv、Node.js、CUA、Sherpa-ONNX）的版本与来源。',
+  'presets.settingsPlace.runtimes.keywords':
+    '运行环境,运行时,工具链,版本,更新,升级,命令行,依赖,python,uv,node,opencode,codex,claude,antigravity,pi',
   'presets.settingsPlace.voice.title': '语音与听写',
   'presets.settingsPlace.voice.summary': '本地语音听写引擎、麦克风权限、热词与语音播报设置。',
   'presets.settingsPlace.voice.keywords': '语音,听写,麦克风,播报',

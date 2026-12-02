@@ -1,7 +1,13 @@
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { HostError, type Models, type PromptMessage, type SteerMode, type Store } from '../../shared/host';
-import { isManagedRuntime, type RuntimeStatus } from '../../shared/model-runtimes';
+import {
+  isManagedRuntime,
+  isToolRuntimeId,
+  type RuntimeSourcePreference,
+  type RuntimeStatus,
+  type ToolRuntimeId,
+} from '../../shared/model-runtimes';
 import type { TrackProcess } from '../runtime/process-registry';
 import { createAcpPluginRuntime } from './acp-plugins';
 import { createAntigravity } from './antigravity';
@@ -16,6 +22,7 @@ import { ChildProcesses } from './process';
 import { defaultSelection, modelSettings } from './settings';
 import { resolve, TABLE } from './routes';
 import { createRuntimeManager } from './runtimes/manager';
+import { createRuntimeUpdateService, type RuntimeUpdateService } from './runtimes/update-service';
 import type { RuntimeFetch } from './runtimes/download';
 import type { Connection, Kind, Model, Runtime, Secrets } from './types';
 
@@ -24,6 +31,7 @@ export function createModels(
   secrets: Secrets,
   options: {
     runtimeRoot?: string;
+    dataRoot?: string;
     runtimes?: Partial<Record<Kind, Runtime>>;
     trackProcess?: TrackProcess;
     onRuntimeChange?: (status: RuntimeStatus) => void;
@@ -31,16 +39,28 @@ export function createModels(
     oauthOptions?: OAuthServiceOptions;
     localScanContext?: () => LocalScanContext;
     onAuthUrl?: (url: string) => void;
+    startRuntimeUpdateScheduler?: boolean;
   } = {},
 ): Models {
   const processes = new ChildProcesses(options.trackProcess);
   const root = options.runtimeRoot ?? join(homedir(), 'Library', 'Application Support', 'TideHand', 'model-runtimes');
+  const dataRoot = options.dataRoot ?? dirname(root);
+  let runtimeUpdates: RuntimeUpdateService | undefined;
+  let activeExecutions = 0;
   const managed = createRuntimeManager({
     root: join(root, 'installed'),
     processes,
     development: !process.versions.electron || process.defaultApp === true,
     onChange: options.onRuntimeChange,
     fetchAsset: options.fetchAsset,
+    sourcePreference: (kind) => runtimeUpdates?.getSourcePreference(kind) ?? 'auto',
+  });
+  runtimeUpdates = createRuntimeUpdateService({
+    store,
+    dataRoot,
+    managed,
+    isBusy: () => activeExecutions > 0 || managed.activeDownloadCount() > 0,
+    startScheduler: options.startRuntimeUpdateScheduler ?? Boolean(process.versions.electron),
   });
   const oauth = createOAuthService(secrets, {
     ...options.oauthOptions,
@@ -113,6 +133,34 @@ export function createModels(
         if (current?.version !== connection.version) throw new HostError('MODEL_VERSION_CONFLICT');
         store.put(TABLE.connection, { ...current, executable: undefined, version: current.version + 1 });
       },
+      'models.runtimesInventory': async (input) => {
+        const ids = Array.isArray(input?.ids) ? (input.ids.filter(isToolRuntimeId) as ToolRuntimeId[]) : undefined;
+        return runtimeUpdates!.inventory({
+          checkUpdates: input?.checkUpdates === true,
+          force: input?.force === true,
+          ...(ids && ids.length > 0 ? { ids } : {}),
+        });
+      },
+      'models.updateRuntimePreferences': (input) => {
+        return runtimeUpdates!.updatePreferences({
+          ...(typeof input?.autoCheck === 'boolean' ? { autoCheck: input.autoCheck } : {}),
+          ...(typeof input?.autoUpdateManaged === 'boolean' ? { autoUpdateManaged: input.autoUpdateManaged } : {}),
+        });
+      },
+      'models.setRuntimeSource': async ({ id, preference }) => {
+        if (!isManagedRuntime(id) || (preference !== 'auto' && preference !== 'managed' && preference !== 'local')) {
+          throw new HostError('INVALID_MODEL_RUNTIME');
+        }
+        return runtimeUpdates!.setSourcePreference(id, preference as RuntimeSourcePreference);
+      },
+      'models.updateRuntime': async ({ id, mode }) => {
+        if (!isManagedRuntime(id)) throw new HostError('INVALID_MODEL_RUNTIME');
+        const resolvedMode = mode === 'pinned' ? 'pinned' : 'latest';
+        return runtimeUpdates!.updateRuntime(id, resolvedMode);
+      },
+      'models.updateAllRuntimes': async () => {
+        return runtimeUpdates!.updateAllRuntimes();
+      },
     },
     prepareConfiguredRuntimes() {
       const configured = new Set(
@@ -135,12 +183,14 @@ export function createModels(
     },
     activeRuntimeDownloadCount: () => managed.activeDownloadCount(),
     async execute(execution) {
+      activeExecutions += 1;
       try {
         return await dispatch(store, secrets, runtimes, execution, oauth, (handler) => {
           if (handler) activeSteers.set(execution.run.id, handler);
           else activeSteers.delete(execution.run.id);
         });
       } finally {
+        activeExecutions = Math.max(0, activeExecutions - 1);
         activeSteers.delete(execution.run.id);
       }
     },
@@ -260,6 +310,7 @@ export function createModels(
       };
     },
     async close() {
+      runtimeUpdates?.close();
       for (const request of requests.values()) request.abort();
       oauth.close();
       await managed.close();
