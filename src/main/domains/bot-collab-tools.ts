@@ -22,13 +22,19 @@ import {
   type Runs,
   type Store,
 } from '../../shared/host';
-import { getBotGrantMode, isBotWritable, isOwnerPolicy, type PrincipalAclPolicy } from '../remote/acl';
+import { getBotGrantMode, isBotWritable, type PrincipalAclPolicy } from '../remote/acl';
 import type { Bots } from './bots';
 import { digest, id, optionalText, terminal, text } from './common';
 import type { createGroupChats } from './group-chats';
 import type { createCalls } from './object-calls';
 import { assertNoSecretFields, assertOwnerSettingsWrite } from './settings-tools';
 import { defineBuiltinTool, parseToolArguments, type BuiltinToolSpec } from './tool-registry';
+import {
+  extractPreservedParentOrigin,
+  isExternalGroupChannel,
+  isNonOwnerRun,
+  resolveNonOwnerAclPolicy,
+} from './trusted-policy';
 
 const ASYNC_TASKS_TABLE = 'async_bot_tasks';
 
@@ -124,34 +130,7 @@ export const manageGroupChatSchema = z.strictObject({
     .describe('Message text to post into the group chat (for send).'),
 });
 
-const PRESERVED_PARENT_ORIGIN_FIELDS = [
-  'principalId',
-  'deviceId',
-  'deviceName',
-  'platform',
-  'aclVersion',
-  'kind',
-  'channelId',
-  'chatId',
-  'chatType',
-  'threadId',
-  'senderName',
-  'senderId',
-  'isOwner',
-  'externalChat',
-  'isGroupChat',
-  'groupChatId',
-  'groupChatName',
-] as const;
-
-export function extractPreservedParentOrigin(parentOrigin: Data | undefined): Data {
-  const out: Data = {};
-  if (!parentOrigin) return out;
-  for (const field of PRESERVED_PARENT_ORIGIN_FIELDS) {
-    if (parentOrigin[field] !== undefined) out[field] = parentOrigin[field];
-  }
-  return out;
-}
+export { extractPreservedParentOrigin };
 
 export const START_BOT_TASK_SPEC: BuiltinToolSpec = defineBuiltinTool({
   name: 'start_bot_task',
@@ -342,15 +321,9 @@ export async function executeBotCollabTool(deps: ExecuteBotCollabDeps): Promise<
         reason: 'Side threads cannot spawn nested side threads.',
       });
     }
-    const isNonOwnerChannel = run.request.origin?.kind === 'channel' && run.request.origin?.isOwner !== true;
-    const isGroupChannel = run.request.origin?.kind === 'channel' && run.request.origin?.chatType === 'group';
+    const isGroupChannel = isExternalGroupChannel(run);
     const isNativeGroupChat = run.request.origin?.isGroupChat === true || Boolean(run.request.target.groupChatId);
-    if (
-      (principalPolicy && !isOwnerPolicy(principalPolicy)) ||
-      isNonOwnerChannel ||
-      isGroupChannel ||
-      isNativeGroupChat
-    ) {
+    if (isNonOwnerRun(run, principalPolicy) || isGroupChannel || isNativeGroupChat) {
       throw new HostError('TOOL_NOT_AVAILABLE', {
         toolName: name,
         reason: 'Parallel side threads are only available in owner 1:1 conversations.',
@@ -447,10 +420,9 @@ export async function executeBotCollabTool(deps: ExecuteBotCollabDeps): Promise<
     if (parsed.botId === callerBotId) {
       throw new HostError('OBJECT_CALL_CYCLE', { botId: parsed.botId });
     }
-    if (principalPolicy && !isOwnerPolicy(principalPolicy)) {
-      if (!isBotWritable(getBotGrantMode(principalPolicy, parsed.botId))) {
-        throw new HostError('BOT_NOT_FOUND', { botId: parsed.botId });
-      }
+    const memberAcl = resolveNonOwnerAclPolicy(principalPolicy);
+    if (nonOwnerRun && (!memberAcl || !isBotWritable(getBotGrantMode(memberAcl, parsed.botId)))) {
+      throw new HostError('BOT_NOT_FOUND', { botId: parsed.botId });
     }
     const targetBot = bots().active(parsed.botId);
     const childRef: ObjectRef = { kind: 'bot', id: targetBot.id };
@@ -481,16 +453,13 @@ export async function executeBotCollabTool(deps: ExecuteBotCollabDeps): Promise<
       typeof run.request.target.sessionId === 'string' && run.request.target.sessionId.trim()
         ? run.request.target.sessionId.trim()
         : undefined;
+    const preservedParentOrigin = extractPreservedParentOrigin(parentOrigin);
     const propagatedOrigin: Data = {
+      ...preservedParentOrigin,
       callId: key,
       asyncTask: true,
       caller: run.request.executor,
       ...(parentSessionId ? { parentSessionId } : {}),
-      ...(typeof parentOrigin.principalId === 'string' ? { principalId: parentOrigin.principalId } : {}),
-      ...(typeof parentOrigin.deviceId === 'string' ? { deviceId: parentOrigin.deviceId } : {}),
-      ...(typeof parentOrigin.deviceName === 'string' ? { deviceName: parentOrigin.deviceName } : {}),
-      ...(typeof parentOrigin.platform === 'string' ? { platform: parentOrigin.platform } : {}),
-      ...(typeof parentOrigin.aclVersion === 'number' ? { aclVersion: parentOrigin.aclVersion } : {}),
     };
     const childRun = runs.start({
       requestId: `async-task:${digest(key)}`,
@@ -510,7 +479,6 @@ export async function executeBotCollabTool(deps: ExecuteBotCollabDeps): Promise<
       typeof parentOrigin.delegationWakeupDepth === 'number' && Number.isFinite(parentOrigin.delegationWakeupDepth)
         ? Math.max(0, Math.trunc(parentOrigin.delegationWakeupDepth))
         : 0;
-    const preservedParentOrigin = extractPreservedParentOrigin(parentOrigin);
     const notifyOnComplete = parsed.notifyOnComplete !== false;
     const taskRecord: AsyncBotTaskRecord =
       existingTask ??

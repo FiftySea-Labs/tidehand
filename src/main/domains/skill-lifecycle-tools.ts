@@ -679,7 +679,7 @@ export async function executeSkillLifecycleTool(deps: ExecuteSkillLifecycleDeps)
   }
 
   // Unbinding (tightening -> Tier 1)
-  if (!directApplyAllowed) {
+  if (!directApplyAllowed && !trustedAutoApprove) {
     await approve(
       name,
       {

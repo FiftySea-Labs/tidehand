@@ -568,7 +568,10 @@ export async function executeBotLifecycleTool(deps: ExecuteBotLifecycleDeps): Pr
     const allowShell = parsed.allowShell === true;
     const highRisk = permissionPolicy === 'trusted' || allowShell;
 
-    if (!trustedAutoApprove) {
+    // Even under `trusted` owner mode, creating a high-privilege BOT (`trusted` policy
+    // or `allowShell: true`) requires explicit owner confirmation so a BOT cannot
+    // silently mint a shell-enabled or trusted proxy to bypass its own capability limits.
+    if (!trustedAutoApprove || highRisk) {
       await approve(
         name,
         {
@@ -588,6 +591,7 @@ export async function executeBotLifecycleTool(deps: ExecuteBotLifecycleDeps): Pr
         {
           destinationOverride: `Create BOT · ${parsed.name}`,
           sensitiveReason: highRisk ? 'BOT_CREATE_HIGH_PRIVILEGE' : 'BOT_CREATE_CONFIRMATION',
+          destructive: highRisk,
           riskLevel: highRisk ? 'high' : 'medium',
           approvalType: 'bot_lifecycle',
         },
@@ -733,7 +737,23 @@ export async function executeBotLifecycleTool(deps: ExecuteBotLifecycleDeps): Pr
     const permissionWidened =
       POLICY_RANK[nextPolicy] > POLICY_RANK[currentPolicy] || (nextAllowShell === true && existing.allowShell !== true);
 
-    if (!trustedAutoApprove) {
+    // One-way anti-self-escalation ratchet (matching `settings-tools.ts`):
+    // a BOT may never widen its own permissionPolicy or enable allowShell for itself.
+    if (existing.id === callerBotId && permissionWidened) {
+      throw new HostError('SETTINGS_PERMISSION_WIDEN_FORBIDDEN', {
+        botId: existing.id,
+        currentPolicy,
+        requestedPolicy: nextPolicy,
+        currentAllowShell: existing.allowShell === true,
+        requestedAllowShell: nextAllowShell,
+        reason:
+          'A BOT cannot widen its own permission policy or enable shell access for itself. Ask the user to change permissions in the BOT inspector.',
+      });
+    }
+
+    // Widening another BOT's permission policy or enabling shell access always
+    // requires explicit owner confirmation, even under `trusted` mode.
+    if (!trustedAutoApprove || permissionWidened) {
       await approve(
         name,
         {
@@ -750,6 +770,7 @@ export async function executeBotLifecycleTool(deps: ExecuteBotLifecycleDeps): Pr
         {
           destinationOverride: `Update BOT · ${existing.name}`,
           sensitiveReason: permissionWidened ? 'BOT_PERMISSION_WIDEN_CONFIRMATION' : 'BOT_UPDATE_CONFIRMATION',
+          destructive: permissionWidened,
           riskLevel: permissionWidened ? 'high' : 'medium',
           approvalType: 'bot_lifecycle',
         },

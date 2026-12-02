@@ -14,6 +14,7 @@ import type { NormalizedImportCookie } from './cookie-import';
 import type { BrowserLaneManager } from './lanes';
 import { buildChromeSpoofUserAgent } from './profiles';
 import {
+  classifyBrowserEvaluateSensitivity,
   classifyElementSensitivity,
   detectPageSignals,
   inspectNavigationUrl,
@@ -588,6 +589,39 @@ export function createPlaywrightBrowserDriver(options: {
         reason: 'BROWSER_SCRIPT_REVIEW',
         targetDescription: 'Sandboxed browser script',
       };
+    }
+
+    if (toolName === 'browser_evaluate') {
+      const expr = String(input.expression ?? '');
+      let pageContext: { url?: string; hasPasswordInput?: boolean; hasPaymentInput?: boolean; isTainted?: boolean } =
+        {};
+      const existing = sessions.get(ctx.profile.key);
+      if (existing) {
+        try {
+          const { tabId, page } = await resolvePage(
+            existing,
+            typeof input.tabId === 'string' ? input.tabId : undefined,
+          );
+          const url = page.url();
+          const isTainted = taint.isTainted(tabId, url);
+          const domFlags = isTainted
+            ? { hasPasswordInput: true, hasPaymentInput: false }
+            : await page
+                .evaluate(() => ({
+                  hasPasswordInput: Boolean(document.querySelector('input[type="password"]')),
+                  hasPaymentInput: Boolean(
+                    document.querySelector(
+                      'input[autocomplete^="cc-"], input[name*="card" i], input[name*="cvv" i], input[name*="cvc" i], iframe[src*="stripe.com"], iframe[src*="paypal.com"]',
+                    ),
+                  ),
+                }))
+                .catch(() => ({ hasPasswordInput: false, hasPaymentInput: false }));
+          pageContext = { url, isTainted, ...domFlags };
+        } catch {
+          // Fall back to expression-only inspection if the tab is not ready.
+        }
+      }
+      return classifyBrowserEvaluateSensitivity(expr, pageContext);
     }
 
     const action =

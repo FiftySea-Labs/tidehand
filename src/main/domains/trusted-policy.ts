@@ -1,6 +1,45 @@
-import type { ExecutorPermissionPolicy, Run } from '../../shared/host';
+import type { Data, ExecutorPermissionPolicy, Run } from '../../shared/host';
 import type { BrowserInspection } from '../browser/types';
 import { isOwnerPolicy, type PrincipalAclPolicy } from '../remote/acl';
+
+/**
+ * Security-relevant origin provenance fields that must always be propagated
+ * from a parent run to child runs (`delegate_to_bot`, `invoke_flow`,
+ * `invoke_bot`, `start_bot_task`, `start_side_task`) so child executors never
+ * escape SEC-03 external group-channel or non-owner boundaries.
+ */
+export const PRESERVED_PARENT_ORIGIN_FIELDS = [
+  'principalId',
+  'deviceId',
+  'deviceName',
+  'platform',
+  'aclVersion',
+  'kind',
+  'channelId',
+  'chatId',
+  'chatType',
+  'threadId',
+  'senderName',
+  'senderId',
+  'isOwner',
+  'externalChat',
+  'isGroupChat',
+  'groupChatId',
+  'groupChatName',
+] as const;
+
+/**
+ * Extracts security and channel provenance fields from a parent run's origin
+ * so cross-object delegations preserve external group and non-owner boundaries.
+ */
+export function extractPreservedParentOrigin(parentOrigin: Data | undefined): Data {
+  const out: Data = {};
+  if (!parentOrigin) return out;
+  for (const field of PRESERVED_PARENT_ORIGIN_FIELDS) {
+    if (parentOrigin[field] !== undefined) out[field] = parentOrigin[field];
+  }
+  return out;
+}
 
 const BROWSER_TRUSTED_REDLINE_REASONS: ReadonlySet<string> = new Set([
   'PASSWORD_FIELD',
@@ -34,6 +73,15 @@ export function isNonOwnerChannelDm(run: Run): boolean {
  */
 export function isNonOwnerRun(run: Run, principalPolicy?: PrincipalAclPolicy): boolean {
   return Boolean((principalPolicy && !isOwnerPolicy(principalPolicy)) || isNonOwnerChannelDm(run));
+}
+
+/**
+ * Returns the explicit non-owner remote ACL policy when present, or `undefined`
+ * for owner policies (preventing external IM non-owner DMs from accidentally
+ * inheriting the local host owner fallback policy's grants).
+ */
+export function resolveNonOwnerAclPolicy(principalPolicy?: PrincipalAclPolicy): PrincipalAclPolicy | undefined {
+  return principalPolicy && !isOwnerPolicy(principalPolicy) ? principalPolicy : undefined;
 }
 
 /**

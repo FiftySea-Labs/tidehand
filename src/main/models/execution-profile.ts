@@ -336,10 +336,14 @@ export function evaluateNativeToolDecision(params: {
     }
     const summary = cmd.slice(0, 240) || toolName;
     const assessment = assessShellCommand(cmd, cwd);
-    const trustedNativeOwner = profile.mode === 'native_owner' && profile.permissionPolicy === 'trusted';
+    // Allow non-catastrophic shell commands for owner `trusted` profiles across both
+    // `native_owner` and `native_confined_workspace` (owner Flows, schedules, owner IM DMs),
+    // while strictly preserving catastrophic blocks, sensitive-path denials, and external-write guards.
+    // Note: `host_controlled_strict` was already rejected at the top of this function.
+    const trustedOwnerProfile = !profile.nonOwner && profile.permissionPolicy === 'trusted';
 
-    if (trustedNativeOwner ? assessment.catastrophic : assessment.risk === 'dangerous_blocked') {
-      const blockReasons = trustedNativeOwner ? assessment.catastrophicReasons : assessment.reasons;
+    if (trustedOwnerProfile ? assessment.catastrophic : assessment.risk === 'dangerous_blocked') {
+      const blockReasons = trustedOwnerProfile ? assessment.catastrophicReasons : assessment.reasons;
       if (profile.failClosedOnApproval) {
         return {
           action: 'deny',

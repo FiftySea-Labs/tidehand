@@ -399,6 +399,7 @@ export async function executeEngineeringTool(deps: {
     options?: {
       destinationOverride?: string;
       sensitiveReason?: string;
+      destructive?: boolean;
       riskLevel?: 'low' | 'medium' | 'high';
       approvalType?: string;
     },
@@ -678,6 +679,7 @@ export async function executeEngineeringTool(deps: {
           sensitiveReason: sshShellAssessment.catastrophic
             ? 'SHELL_DANGEROUS_COMMAND_REVIEW'
             : 'SSH_REMOTE_EXECUTION_CONFIRMATION',
+          destructive: sshShellAssessment.catastrophic,
           riskLevel: 'high',
           approvalType: 'engineering_ssh',
         },

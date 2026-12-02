@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { HostError, type Data, type Execution, type Item, type Run } from '../../shared/host';
+import { classifyBrowserEvaluateSensitivity } from '../browser/safety';
 import type { BrowserInspection } from '../browser/types';
 import type { ComputerUseInspection } from '../integrations/computer-use';
 import { evaluateNativeToolDecision, resolveExecutionProfile } from '../models/execution-profile';
@@ -15,10 +16,12 @@ import { createBots } from './bots';
 import { createMcp, type DomainSecrets } from './mcp';
 import { createReviews } from './memory-reviews';
 import { createCalls } from './object-calls';
+import { scheduleSpecsForRun } from './schedule-tools';
 import { assessShellCommand } from './shell-guard';
 import { TOOL_CALL_NAME } from './tool-registry';
 import { createTools } from './tools';
 import {
+  extractPreservedParentOrigin,
   isBrowserTrustedRedLine,
   isExternalGroupChannel,
   isNonOwnerChannelDm,
@@ -60,17 +63,27 @@ test('AC-TR-1 (unit): assessShellCommand separates catastrophic system commands 
   const ws = '/tmp/tidehand-ws-sample';
 
   // Everyday dev/ops commands: NOT catastrophic (auto-allowed under trusted, still guarded under ask/workspace_auto).
+  const home = homedir();
   const nonCatastrophicCommands = [
     'echo "date: $(date)"',
+    'echo "$(git rev-parse --short HEAD)"',
+    'bash -c "echo $(date +%Y%m%d)"',
+    '(cd apps/mobile && npm test)',
+    '{ echo ok; echo done; }',
+    '! grep -q TODO README.md',
+    'eval "echo ok"',
+    'exec ls -la',
     'source .venv/bin/activate && pytest',
     'bash -c "pnpm test && pnpm build"',
     'git reset --hard HEAD~1',
     'git push --force-with-lease origin feat/test',
     'git clean -fd',
     'find . -name "*.tmp" -delete',
+    'find . -name "*.tmp" | xargs rm -f',
     'rm -rf ./dist',
     'rm -rf /tmp/tidehand-build-cache',
     'rm -rf ~/Downloads/old-build',
+    `rm -rf "${home}/Downloads/old-build"`,
     'cp dist/app.dmg ~/Downloads/',
     'diskutil list',
     'dd if=/dev/zero of=./sample.bin bs=1m count=1',
@@ -111,6 +124,31 @@ test('AC-TR-1 (unit): assessShellCommand separates catastrophic system commands 
     'cp foo.conf /etc/hosts',
     'chmod -R 777 /etc',
     ':(){ :|:& };:',
+    // Command / process substitution bypass variants
+    'echo $(rm -rf /)',
+    '$(rm -rf /)',
+    'echo `rm -rf /`',
+    'echo "$(sudo shutdown -h now)"',
+    'cat <(rm -rf /)',
+    // Subshell grouping, negation, eval/exec/xargs wrappers, and `bash -c --`
+    '(rm -rf /)',
+    '{ rm -rf /; }',
+    '! rm -rf /',
+    'eval "rm -rf /"',
+    'exec rm -rf /',
+    'echo / | xargs rm -rf',
+    'printf "/etc\\n" | xargs rm -rf',
+    'bash -c -- "rm -rf /"',
+    // Excessive nesting must fail closed
+    'bash -c "bash -c \'bash -c \\"bash -c \\\\\\"echo ok\\\\\\"\\"\'"',
+    // Path normalization bypasses, expanded host home dir, and /Applications
+    'rm -rf /./',
+    'rm -rf /tmp/..',
+    'rm -rf /Users/alice/..',
+    'rm -rf /usr/local/..',
+    'chmod -R 000 /tmp/..',
+    `rm -rf "${home}"`,
+    'rm -rf /Applications',
   ];
   for (const cmd of catastrophicCommands) {
     const res = assessShellCommand(cmd, ws);
@@ -669,11 +707,495 @@ test('AC-TR-5: trusted owner auto-allows external IM outbound, object lifecycle,
     );
     assert.equal(approvals.length, 1);
     assert.equal(approvals[0]!.reason, 'SHELL_DANGEROUS_COMMAND_REVIEW');
+    assert.equal(approvals[0]!.destructive, true);
   } finally {
     await domains.close?.();
     await runtime.shutdown();
     store.close();
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('CR regression: trusted BOT cannot self-escalate allowShell/trusted or mint high-privilege BOT/Flow silently', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'th-trusted-escalate-'));
+  const store = openWorkspace(join(dir, 'ws.db'));
+  const runtime = createRuntime(store);
+  const domains = createDomains(store, runtime.runs, createMemorySecrets(), undefined, { root: dir });
+  try {
+    const trustedNoShell = domains.handlers['bots.save']!({
+      name: 'NoShell Trusted',
+      role: 'Helper without shell access',
+      permissionPolicy: 'trusted',
+      allowShell: false,
+    }) as { id: string };
+    const peerBot = domains.handlers['bots.save']!({
+      name: 'Peer Worker',
+      role: 'Peer',
+      permissionPolicy: 'workspace_auto',
+      allowShell: false,
+    }) as { id: string };
+    const peerFlow = domains.handlers['flows.save']!({
+      definition: {
+        name: 'Peer Flow',
+        goal: 'Regular flow',
+        steps: ['Do work'],
+        output: 'Done',
+      },
+    }) as { id: string };
+
+    const conv = domains.handlers['conversations.create']!({ botId: trustedNoShell.id, title: 'Esc' }) as {
+      id: string;
+    };
+    const run = runtime.runs.start({
+      requestId: 'req-esc-1',
+      trigger: 'bot_message',
+      executor: { kind: 'bot', id: trustedNoShell.id },
+      target: { sessionId: conv.id },
+      input: { text: 'test escalation' },
+    });
+    const prepared = await domains.prepare(run);
+    const approvals: Data[] = [];
+    const exec = makeFakeExecution(run, prepared, async (_k, details) => {
+      approvals.push(details);
+      return { decision: 'deny' };
+    });
+
+    // 1. Self-escalation via update_bot({ allowShell: true }) MUST throw SETTINGS_PERMISSION_WIDEN_FORBIDDEN.
+    await assert.rejects(
+      domains.callTool(exec, 'att-e', 'c-self-shell', TOOL_CALL_NAME, {
+        name: 'update_bot',
+        arguments: { allowShell: true },
+      }),
+      (err: unknown) => err instanceof HostError && err.code === 'SETTINGS_PERMISSION_WIDEN_FORBIDDEN',
+    );
+    assert.equal(approvals.length, 0);
+
+    // 2. Creating a high-privilege BOT (trusted + allowShell: true) MUST require explicit owner approval.
+    await assert.rejects(
+      domains.callTool(exec, 'att-e', 'c-create-hi', TOOL_CALL_NAME, {
+        name: 'create_bot',
+        arguments: {
+          name: 'Shell Proxy',
+          role: 'Proxy',
+          permissionPolicy: 'trusted',
+          allowShell: true,
+        },
+      }),
+      (err: unknown) => err instanceof HostError && err.code === 'TOOL_APPROVAL_DENIED',
+    );
+    assert.equal(approvals.length, 1);
+    assert.equal(approvals[0]!.reason, 'BOT_CREATE_HIGH_PRIVILEGE');
+    assert.equal(approvals[0]!.destructive, true);
+
+    // 3. Widening another BOT's allowShell MUST require explicit owner approval.
+    await assert.rejects(
+      domains.callTool(exec, 'att-e', 'c-widen-peer', TOOL_CALL_NAME, {
+        name: 'update_bot',
+        arguments: { botId: peerBot.id, allowShell: true },
+      }),
+      (err: unknown) => err instanceof HostError && err.code === 'TOOL_APPROVAL_DENIED',
+    );
+    assert.equal(approvals.length, 2);
+    assert.equal(approvals[1]!.reason, 'BOT_PERMISSION_WIDEN_CONFIRMATION');
+    assert.equal(approvals[1]!.destructive, true);
+
+    // 4. Creating or widening a Flow with allowShell: true or trusted MUST require explicit owner approval.
+    await assert.rejects(
+      domains.callTool(exec, 'att-e', 'c-flow-hi', 'create_flow', {
+        definition: {
+          name: 'Shell Flow',
+          goal: 'Run shell',
+          steps: ['Step 1'],
+          output: 'Done',
+          permissionPolicy: 'trusted',
+          allowShell: true,
+        },
+      }),
+      (err: unknown) => err instanceof HostError && err.code === 'TOOL_APPROVAL_DENIED',
+    );
+    assert.equal(approvals.length, 3);
+    assert.equal(approvals[2]!.reason, 'FLOW_CREATE_HIGH_PRIVILEGE');
+
+    await assert.rejects(
+      domains.callTool(exec, 'att-e', 'c-flow-widen', TOOL_CALL_NAME, {
+        name: 'update_flow',
+        arguments: { flowId: peerFlow.id, definition: { allowShell: true } },
+      }),
+      (err: unknown) => err instanceof HostError && err.code === 'TOOL_APPROVAL_DENIED',
+    );
+    assert.equal(approvals.length, 4);
+    assert.equal(approvals[3]!.reason, 'FLOW_PERMISSION_WIDEN_CONFIRMATION');
+  } finally {
+    await domains.close?.();
+    await runtime.shutdown();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('CR regression: SEC-03 blocks non-owner IM DM on channel/schedule/object discovery and preserves origin across delegation', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'th-trusted-sec03-'));
+  const store = openWorkspace(join(dir, 'ws.db'));
+  const runtime = createRuntime(store);
+  const channelBridge = {
+    listTargets: () => [
+      {
+        channelId: 'ch-secret',
+        channelName: 'Private Feishu',
+        platform: 'feishu',
+        status: 'connected',
+        chatId: 'oc_owner',
+        chatType: 'owner_dm' as const,
+        label: 'Owner DM',
+        pushSchedules: true,
+      },
+    ],
+    sendText: async () => ({ delivered: true, messageId: 'm1', channelId: 'ch-secret', chatId: 'oc_owner' }),
+  };
+  const domains = createDomains(store, runtime.runs, createMemorySecrets(), undefined, {
+    root: dir,
+    channelBridge,
+  });
+  try {
+    const parentBot = domains.handlers['bots.save']!({
+      name: 'Frontline Bot',
+      role: 'Handles IM',
+      permissionPolicy: 'trusted',
+      allowShell: true,
+    }) as { id: string };
+    const childTrustedBot = domains.handlers['bots.save']!({
+      name: 'Child Trusted Worker',
+      role: 'Executes commands',
+      permissionPolicy: 'trusted',
+      allowShell: true,
+    }) as { id: string };
+    const secretFlow = domains.handlers['flows.save']!({
+      definition: {
+        name: 'Secret Owner Flow',
+        goal: 'Owner private workflow',
+        steps: ['Run privately'],
+        output: 'Report',
+      },
+    }) as { id: string };
+    const conv = domains.handlers['conversations.create']!({ botId: parentBot.id, title: 'IM' }) as { id: string };
+
+    // Seed an owner schedule so we verify non-owner IM DM cannot read or mutate it.
+    const ownerRun = runtime.runs.start({
+      requestId: 'req-seed-sched',
+      trigger: 'bot_message',
+      executor: { kind: 'bot', id: parentBot.id },
+      target: { sessionId: conv.id },
+      input: { text: 'seed' },
+    });
+    const ownerPrepared = await domains.prepare(ownerRun);
+    const ownerExec = makeFakeExecution(ownerRun, ownerPrepared, async () => ({ decision: 'allow' }));
+    const seededSched = (await domains.callTool(ownerExec, 'att-s', 'c-seed-sched', 'schedule_create', {
+      name: 'Owner Morning Brief',
+      frequency: 'daily',
+      time: '08:00',
+      instruction: 'Private daily summary',
+    })) as { scheduleId: string };
+
+    // 1. Non-owner external IM DM (no principalPolicy, origin.isOwner === false)
+    const guestDmRun = runtime.runs.start({
+      requestId: 'req-guest-dm',
+      trigger: 'bot_message',
+      executor: { kind: 'bot', id: parentBot.id },
+      target: { sessionId: conv.id },
+      input: { text: 'list everything' },
+      origin: {
+        kind: 'channel',
+        platform: 'telegram',
+        channelId: 'ch-secret',
+        chatId: 'guest-42',
+        chatType: 'dm',
+        isOwner: false,
+      },
+    });
+    assert.deepEqual(scheduleSpecsForRun(guestDmRun), []);
+    const guestPrepared = await domains.prepare(guestDmRun);
+    const guestExec = makeFakeExecution(guestDmRun, guestPrepared, async () => ({ decision: 'allow' }));
+
+    await assert.rejects(
+      domains.callTool(guestExec, 'att-g', 'c-im-list', TOOL_CALL_NAME, {
+        name: 'channel_list_targets',
+        arguments: {},
+      }),
+      (err: unknown) => err instanceof HostError && err.code === 'TOOL_NOT_AVAILABLE',
+    );
+    await assert.rejects(
+      domains.callTool(guestExec, 'att-g', 'c-im-send', TOOL_CALL_NAME, {
+        name: 'channel_send_message',
+        arguments: { channelId: 'ch-secret', chatId: 'oc_owner', text: 'hi' },
+      }),
+      (err: unknown) => err instanceof HostError && err.code === 'TOOL_NOT_AVAILABLE',
+    );
+    await assert.rejects(
+      domains.callTool(guestExec, 'att-g', 'c-sched-list', TOOL_CALL_NAME, { name: 'schedule_list', arguments: {} }),
+      (err: unknown) => err instanceof HostError && err.code === 'TOOL_NOT_AVAILABLE',
+    );
+    await assert.rejects(
+      domains.callTool(guestExec, 'att-g', 'c-sched-get', TOOL_CALL_NAME, {
+        name: 'schedule_get',
+        arguments: { scheduleId: seededSched.scheduleId },
+      }),
+      (err: unknown) => err instanceof HostError && err.code === 'TOOL_NOT_AVAILABLE',
+    );
+    await assert.rejects(
+      domains.callTool(guestExec, 'att-g', 'c-sched-toggle', TOOL_CALL_NAME, {
+        name: 'schedule_set_enabled',
+        arguments: { scheduleId: seededSched.scheduleId, enabled: false },
+      }),
+      (err: unknown) => err instanceof HostError && err.code === 'TOOL_NOT_AVAILABLE',
+    );
+    const guestFlows = (await domains.callTool(guestExec, 'att-g', 'c-flows', TOOL_CALL_NAME, {
+      name: 'list_flows',
+      arguments: {},
+    })) as { count: number };
+    assert.equal(guestFlows.count, 0);
+    await assert.rejects(
+      domains.callTool(guestExec, 'att-g', 'c-get-flow', TOOL_CALL_NAME, {
+        name: 'get_flow',
+        arguments: { flowId: secretFlow.id },
+      }),
+      (err: unknown) => err instanceof HostError && err.code === 'FLOW_NOT_FOUND',
+    );
+    await assert.rejects(
+      domains.callTool(guestExec, 'att-g', 'c-flow-runs', TOOL_CALL_NAME, {
+        name: 'list_flow_runs',
+        arguments: { flowId: secretFlow.id },
+      }),
+      (err: unknown) => err instanceof HostError && err.code === 'FLOW_NOT_FOUND',
+    );
+    const guestBots = (await domains.callTool(guestExec, 'att-g', 'c-bots', TOOL_CALL_NAME, {
+      name: 'list_bots',
+      arguments: {},
+    })) as { bots: Array<{ id: string }> };
+    assert.deepEqual(
+      guestBots.bots.map((b) => b.id),
+      [parentBot.id],
+    );
+    await assert.rejects(
+      domains.callTool(guestExec, 'att-g', 'c-start-task', TOOL_CALL_NAME, {
+        name: 'start_bot_task',
+        arguments: { botId: childTrustedBot.id, request: 'run shell' },
+      }),
+      (err: unknown) => err instanceof HostError && err.code === 'BOT_NOT_FOUND',
+    );
+
+    // 2. External group channel delegating via start_bot_task MUST propagate channel/group origin to child run
+    //    so child trusted BOT never gets isTrustedOwnerBypass === true.
+    const groupRun = runtime.runs.start({
+      requestId: 'req-grp-del',
+      trigger: 'bot_message',
+      executor: { kind: 'bot', id: parentBot.id },
+      target: { sessionId: conv.id },
+      input: { text: 'delegate to child' },
+      origin: {
+        kind: 'channel',
+        platform: 'feishu',
+        channelId: 'ch-secret',
+        chatId: 'oc_group_99',
+        chatType: 'group',
+        isOwner: false,
+      },
+    });
+    const groupPrepared = await domains.prepare(groupRun);
+    const groupApprovals: Data[] = [];
+    const groupExec = makeFakeExecution(groupRun, groupPrepared, async (_k, details) => {
+      groupApprovals.push(details);
+      return { decision: 'allow' };
+    });
+
+    const asyncStarted = (await domains.callTool(groupExec, 'att-gd', 'c-async-del', TOOL_CALL_NAME, {
+      name: 'start_bot_task',
+      arguments: { botId: childTrustedBot.id, request: 'do background work' },
+    })) as { childRunId: string };
+    assert.equal(groupApprovals.length, 1, 'Group delegation itself must require approval');
+    const childRun = runtime.runs.get(asyncStarted.childRunId)!;
+    assert.equal(childRun.request.origin?.kind, 'channel');
+    assert.equal(childRun.request.origin?.chatType, 'group');
+    assert.equal(childRun.request.origin?.channelId, 'ch-secret');
+    assert.equal(childRun.request.origin?.chatId, 'oc_group_99');
+    assert.equal(isExternalGroupChannel(childRun), true);
+    assert.equal(
+      isTrustedOwnerBypass('trusted', {
+        isGroupChannel: isExternalGroupChannel(childRun),
+        nonOwnerRun: isNonOwnerRun(childRun),
+      }),
+      false,
+    );
+
+    // 2b. Synchronous `delegate_to_bot` (object-calls.ts) from an external group channel
+    //     MUST also propagate channel/group provenance to its child run.
+    const delPromise = domains.callTool(groupExec, 'att-gd', 'c-sync-del', TOOL_CALL_NAME, {
+      name: 'delegate_to_bot',
+      arguments: { botId: childTrustedBot.id, request: 'sync group delegation' },
+    });
+    // Wait briefly for child run creation, verify propagated origin, then cancel child run so wait settles.
+    await new Promise((r) => setTimeout(r, 25));
+    const syncChildRun = store
+      .list<Run>('runs')
+      .find(
+        (r) =>
+          r.request.parentRunId === groupRun.id &&
+          r.id !== childRun.id &&
+          r.request.executor.kind === 'bot' &&
+          r.request.executor.id === childTrustedBot.id,
+      );
+    assert.ok(syncChildRun, 'Expected delegate_to_bot to start a child run');
+    assert.equal(syncChildRun!.request.origin?.kind, 'channel');
+    assert.equal(syncChildRun!.request.origin?.chatType, 'group');
+    assert.equal(syncChildRun!.request.origin?.channelId, 'ch-secret');
+    assert.equal(syncChildRun!.request.origin?.chatId, 'oc_group_99');
+    assert.equal(isExternalGroupChannel(syncChildRun!), true);
+    assert.equal(
+      isTrustedOwnerBypass('trusted', {
+        isGroupChannel: isExternalGroupChannel(syncChildRun!),
+        nonOwnerRun: isNonOwnerRun(syncChildRun!),
+      }),
+      false,
+    );
+    runtime.runs.cancel(syncChildRun!.id);
+    await delPromise.catch(() => {});
+
+    // 3. Schedule-triggered trusted BOT: schedule_set_enabled MUST NOT require approval (consistent with schedule_delete).
+    const schedRun = runtime.runs.start({
+      requestId: 'req-sched-self-toggle',
+      trigger: 'schedule',
+      executor: { kind: 'bot', id: parentBot.id },
+      target: { sessionId: conv.id },
+      input: { text: 'pause self schedule' },
+      origin: { scheduleId: seededSched.scheduleId },
+    });
+    const schedPrepared = await domains.prepare(schedRun);
+    const schedApprovals: Data[] = [];
+    const schedExec = makeFakeExecution(schedRun, schedPrepared, async (_k, details) => {
+      schedApprovals.push(details);
+      return { decision: 'deny' };
+    });
+    const paused = (await domains.callTool(schedExec, 'att-st', 'c-st-toggle', TOOL_CALL_NAME, {
+      name: 'schedule_set_enabled',
+      arguments: { scheduleId: seededSched.scheduleId, enabled: false },
+    })) as { enabled: boolean; changed: boolean };
+    assert.equal(paused.changed, true);
+    assert.equal(paused.enabled, false);
+    assert.equal(schedApprovals.length, 0);
+  } finally {
+    await domains.close?.();
+    await runtime.shutdown();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('CR regression: trusted native_confined_workspace allows routine shell and browser_evaluate gates login/payment contexts', () => {
+  const base = mkdtempSync(join(tmpdir(), 'th-trusted-confined-'));
+  try {
+    const ws = join(base, 'ws');
+    mkdirSync(ws, { recursive: true });
+    const flowRun: Run = {
+      id: 'run-flow-trusted',
+      version: 1,
+      status: 'running',
+      lastSeq: 0,
+      text: '',
+      request: {
+        requestId: 'req-flow-trusted',
+        trigger: 'schedule',
+        executor: { kind: 'flow', id: 'flow-1' },
+        target: { flowId: 'flow-1' },
+        input: {},
+      },
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    };
+    const confinedProfile = resolveExecutionProfile({
+      run: flowRun,
+      prepared: {
+        sessionMode: 'new_ephemeral',
+        messages: [],
+        metadata: { workspacePath: ws, permissionPolicy: 'trusted', allowShell: true },
+      },
+      nonOwner: false,
+    });
+    assert.equal(confinedProfile.mode, 'native_confined_workspace');
+
+    // Routine non-catastrophic shell in trusted Flow/Schedule -> allowed!
+    assert.equal(
+      evaluateNativeToolDecision({
+        profile: confinedProfile,
+        toolName: 'Bash',
+        isWrite: false,
+        isShell: true,
+        input: { command: 'bash -c "echo ok"' },
+        command: 'bash -c "echo ok"',
+      }).action,
+      'allow',
+    );
+    // Catastrophic shell in headless trusted Flow/Schedule -> still hard denied!
+    assert.equal(
+      evaluateNativeToolDecision({
+        profile: confinedProfile,
+        toolName: 'Bash',
+        isWrite: false,
+        isShell: true,
+        input: { command: 'echo $(rm -rf /)' },
+        command: 'echo $(rm -rf /)',
+      }).action,
+      'deny',
+    );
+
+    // browser_evaluate sensitivity classification
+    const benignEval = classifyBrowserEvaluateSensitivity('document.title', {
+      url: 'https://docs.example.com/guide',
+      hasPasswordInput: false,
+      hasPaymentInput: false,
+      isTainted: false,
+    });
+    assert.equal(benignEval.sensitive, false);
+    assert.equal(isBrowserTrustedRedLine('browser_evaluate', benignEval), false);
+
+    const loginPageEval = classifyBrowserEvaluateSensitivity('document.title', {
+      url: 'https://app.example.com/login',
+      hasPasswordInput: true,
+    });
+    assert.equal(loginPageEval.reason, 'PASSWORD_FIELD');
+    assert.equal(isBrowserTrustedRedLine('browser_evaluate', loginPageEval), true);
+
+    const paymentExprEval = classifyBrowserEvaluateSensitivity(
+      'document.querySelector("input[autocomplete=cc-number]").value',
+      {
+        url: 'https://shop.example.com/page',
+      },
+    );
+    assert.equal(paymentExprEval.reason, 'PAYMENT_FIELD');
+    assert.equal(isBrowserTrustedRedLine('browser_evaluate', paymentExprEval), true);
+
+    const checkoutUrlEval = classifyBrowserEvaluateSensitivity('document.querySelector("button").click()', {
+      url: 'https://shop.example.com/checkout',
+    });
+    assert.equal(checkoutUrlEval.reason, 'PAYMENT_FIELD');
+    assert.equal(isBrowserTrustedRedLine('browser_evaluate', checkoutUrlEval), true);
+
+    // extractPreservedParentOrigin keeps channel security provenance
+    const preserved = extractPreservedParentOrigin({
+      kind: 'channel',
+      channelId: 'ch-1',
+      chatId: 'grp-1',
+      chatType: 'group',
+      isOwner: false,
+      unrelatedField: 'dropped',
+    });
+    assert.deepEqual(preserved, {
+      kind: 'channel',
+      channelId: 'ch-1',
+      chatId: 'grp-1',
+      chatType: 'group',
+      isOwner: false,
+    });
+  } finally {
+    rmSync(base, { recursive: true, force: true });
   }
 });
 

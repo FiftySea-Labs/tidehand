@@ -14,7 +14,6 @@ import {
   getFlowGrantMode,
   isBotReadable,
   isBotWritable,
-  isOwnerPolicy,
   resolveRunPrincipalId,
   type PrincipalAclPolicy,
   type RemoteAclStore,
@@ -24,6 +23,7 @@ import { digest, object, optionalText, text, terminal } from './common';
 import type { Bot, Bots } from './bots';
 import { recordFlowStep, type Flow, type Flows } from './flows';
 import { defineBuiltinTool, parseToolArguments, type BuiltinToolSpec } from './tool-registry';
+import { extractPreservedParentOrigin, isNonOwnerRun, resolveNonOwnerAclPolicy } from './trusted-policy';
 
 type Call = Item & {
   rootRunId: string;
@@ -382,14 +382,15 @@ export interface WorkspaceRosterBotView {
 
 export function buildVisibleWorkspaceRoster(
   store: Store,
-  options: { selfBotId?: string; principalPolicy?: PrincipalAclPolicy } = {},
+  options: { selfBotId?: string; principalPolicy?: PrincipalAclPolicy; nonOwnerRun?: boolean } = {},
 ): {
   selfGroup?: { id: string; name: string };
   groups: WorkspaceRosterGroupView[];
   bots: WorkspaceRosterBotView[];
 } {
-  const { selfBotId, principalPolicy } = options;
-  const isRestricted = Boolean(principalPolicy && !isOwnerPolicy(principalPolicy));
+  const { selfBotId, principalPolicy, nonOwnerRun } = options;
+  const memberAcl = resolveNonOwnerAclPolicy(principalPolicy);
+  const isRestricted = Boolean(nonOwnerRun || memberAcl);
   const rawGroups = store
     .list<BotGroup>(BOT_GROUPS_TABLE)
     .sort((a, b) => (a.order ?? 0) - (b.order ?? 0) || a.createdAt - b.createdAt || a.id.localeCompare(b.id));
@@ -398,7 +399,12 @@ export function buildVisibleWorkspaceRoster(
   const visibleBots = store
     .list<Bot>('bots')
     .filter((bot) => !bot.archived && !bot.deleted)
-    .filter((bot) => !isRestricted || isBotReadable(getBotGrantMode(principalPolicy!, bot.id)))
+    .filter((bot) => {
+      if (!isRestricted) return true;
+      if (memberAcl) return isBotReadable(getBotGrantMode(memberAcl, bot.id));
+      // External IM non-owner guests have no remote ACL grants: only expose the current BOT.
+      return Boolean(selfBotId && bot.id === selfBotId);
+    })
     .sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
 
   const memberIdsByGroup = new Map<string, string[]>();
@@ -521,12 +527,13 @@ export function executeListBots(
   rawInput: Data,
   principalPolicy?: PrincipalAclPolicy,
   selfBotId?: string,
+  nonOwnerRun = false,
 ): Data {
   const input = parseToolArguments(LIST_BOTS_SPEC.name, listBotsSchema, rawInput, LIST_BOTS_SPEC.inputSchema);
   const needle = input.query?.toLowerCase();
   const groupFilter = input.groupId;
   const limit = input.limit ?? 30;
-  const roster = buildVisibleWorkspaceRoster(store, { selfBotId, principalPolicy });
+  const roster = buildVisibleWorkspaceRoster(store, { selfBotId, principalPolicy, nonOwnerRun });
 
   const filtered = roster.bots.filter((bot) => {
     if (groupFilter) {
@@ -554,17 +561,23 @@ export function executeListBots(
   };
 }
 
-export function executeListFlows(store: Store, rawInput: Data, principalPolicy?: PrincipalAclPolicy): Data {
+export function executeListFlows(
+  store: Store,
+  rawInput: Data,
+  principalPolicy?: PrincipalAclPolicy,
+  nonOwnerRun = false,
+): Data {
   const input = parseToolArguments(LIST_FLOWS_SPEC.name, listFlowsSchema, rawInput, LIST_FLOWS_SPEC.inputSchema);
   const needle = input.query?.toLowerCase();
   const limit = input.limit ?? 20;
+  const memberAcl = resolveNonOwnerAclPolicy(principalPolicy);
   const activeFlows = store
     .list<Flow>('flows')
     .filter((flow) => !flow.archived && !flow.deleted)
-    .filter(
-      (flow) =>
-        !principalPolicy || isOwnerPolicy(principalPolicy) || getFlowGrantMode(principalPolicy, flow.id) !== 'none',
-    )
+    .filter((flow) => {
+      if (nonOwnerRun && !memberAcl) return false;
+      return !memberAcl || getFlowGrantMode(memberAcl, flow.id) !== 'none';
+    })
     .filter((flow) => !needle || flow.name.toLowerCase().includes(needle) || flow.goal.toLowerCase().includes(needle))
     .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))
     .slice(0, limit);
@@ -587,13 +600,15 @@ export function executeListFlows(store: Store, rawInput: Data, principalPolicy?:
   };
 }
 
-export function executeGetFlow(flows: Flows, rawInput: Data, principalPolicy?: PrincipalAclPolicy): Data {
+export function executeGetFlow(
+  flows: Flows,
+  rawInput: Data,
+  principalPolicy?: PrincipalAclPolicy,
+  nonOwnerRun = false,
+): Data {
   const input = parseToolArguments(GET_FLOW_SPEC.name, getFlowSchema, rawInput, GET_FLOW_SPEC.inputSchema);
-  if (
-    principalPolicy &&
-    !isOwnerPolicy(principalPolicy) &&
-    getFlowGrantMode(principalPolicy, input.flowId) === 'none'
-  ) {
+  const memberAcl = resolveNonOwnerAclPolicy(principalPolicy);
+  if ((nonOwnerRun && !memberAcl) || (memberAcl && getFlowGrantMode(memberAcl, input.flowId) === 'none')) {
     throw new HostError('FLOW_NOT_FOUND');
   }
   const flow = flows.active(input.flowId);
@@ -626,7 +641,8 @@ export function createCalls(store: Store, runs: Runs, bots: Bots, flows: Flows, 
   function target(execution: Execution, name: string, input: Data): ObjectRef | undefined {
     const parent = execution.run.request.executor;
     const policy = resolvePolicy(execution);
-    const nonOwner = Boolean(policy && !isOwnerPolicy(policy));
+    const memberAcl = resolveNonOwnerAclPolicy(policy);
+    const nonOwner = isNonOwnerRun(execution.run, policy);
     if (name === 'create_flow' && parent.kind === 'bot') {
       if (nonOwner) throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
       // Validate the full Flow definition before prompting user approval so invalid proposals fail fast.
@@ -657,17 +673,19 @@ export function createCalls(store: Store, runs: Runs, bots: Bots, flows: Flows, 
       if (parsed.botId === parent.id) {
         throw new HostError('OBJECT_CALL_CYCLE', { botId: parsed.botId });
       }
-      if (policy && nonOwner) {
-        const mode = getBotGrantMode(policy, parsed.botId);
-        if (!isBotWritable(mode)) throw new HostError('BOT_NOT_FOUND');
+      if (nonOwner) {
+        if (!memberAcl || !isBotWritable(getBotGrantMode(memberAcl, parsed.botId))) {
+          throw new HostError('BOT_NOT_FOUND');
+        }
       }
       const item = bots.active(parsed.botId);
       return { kind: 'bot', id: item.id };
     }
     if (name === 'invoke_flow' && (parent.kind === 'bot' || parent.kind === 'flow')) {
       const flowId = text(input.flowId, 'flowId', 200);
-      if (policy && nonOwner) {
-        const mode = getFlowGrantMode(policy, flowId);
+      if (nonOwner) {
+        if (!memberAcl) throw new HostError('FLOW_NOT_FOUND');
+        const mode = getFlowGrantMode(memberAcl, flowId);
         if (mode === 'none') throw new HostError('FLOW_NOT_FOUND');
         if (mode !== 'run') throw new HostError('ACL_FORBIDDEN');
       }
@@ -688,9 +706,10 @@ export function createCalls(store: Store, runs: Runs, bots: Bots, flows: Flows, 
     }
     if (name === 'invoke_bot' && parent.kind === 'flow') {
       const botId = text(input.botId, 'botId', 200);
-      if (policy && nonOwner) {
-        const mode = getBotGrantMode(policy, botId);
-        if (!isBotWritable(mode)) throw new HostError('BOT_NOT_FOUND');
+      if (nonOwner) {
+        if (!memberAcl || !isBotWritable(getBotGrantMode(memberAcl, botId))) {
+          throw new HostError('BOT_NOT_FOUND');
+        }
       }
       const item = bots.active(botId);
       text(input.request, 'request');
@@ -772,14 +791,10 @@ export function createCalls(store: Store, runs: Runs, bots: Bots, flows: Flows, 
       const parentOrigin = execution.run.request.origin ?? {};
       const fromStepId = child.kind === 'flow' ? optionalText(input.fromStepId, 'fromStepId', 120) : undefined;
       const propagatedOrigin: Data = {
+        ...extractPreservedParentOrigin(parentOrigin),
         callId: key,
         caller: execution.run.request.executor,
         ...(fromStepId ? { fromStepId } : {}),
-        ...(typeof parentOrigin.principalId === 'string' ? { principalId: parentOrigin.principalId } : {}),
-        ...(typeof parentOrigin.deviceId === 'string' ? { deviceId: parentOrigin.deviceId } : {}),
-        ...(typeof parentOrigin.deviceName === 'string' ? { deviceName: parentOrigin.deviceName } : {}),
-        ...(typeof parentOrigin.platform === 'string' ? { platform: parentOrigin.platform } : {}),
-        ...(typeof parentOrigin.aclVersion === 'number' ? { aclVersion: parentOrigin.aclVersion } : {}),
       };
       const callerRef = execution.run.request.executor;
       const callerRecord = store.get<Item & { name?: string }>(

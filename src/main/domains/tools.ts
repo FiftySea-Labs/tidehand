@@ -2303,14 +2303,14 @@ export function createTools(
       if (name === LIST_BOTS_SPEC.name) {
         intent();
         const selfBotId = execution.run.request.executor.kind === 'bot' ? execution.run.request.executor.id : undefined;
-        return executeListBots(store, input, runPolicy, selfBotId);
+        return executeListBots(store, input, runPolicy, selfBotId, nonOwnerRun);
       }
       if (execution.run.request.executor.kind !== 'bot' || !extras?.flows) {
         throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
       }
       intent();
-      if (name === 'list_flows') return executeListFlows(store, input, runPolicy);
-      return executeGetFlow(extras.flows(), input, runPolicy);
+      if (name === 'list_flows') return executeListFlows(store, input, runPolicy, nonOwnerRun);
+      return executeGetFlow(extras.flows(), input, runPolicy, nonOwnerRun);
     }
 
     if (name === DELETE_FLOW_SPEC.name) {
@@ -2523,7 +2523,8 @@ export function createTools(
         const existing = extras.memory.get(botId, parsed.memoryId);
         const ws = resolveExecutorWorkspace(store, execution.run, runPolicy, extras?.dataRoot);
         const directApply = canDirectApplyControlAction(execution.run, ws.policy, nonOwnerRun);
-        if (!directApply) {
+        const trustedAutoApprove = isTrustedOwnerBypass(ws.policy, { isGroupChannel, nonOwnerRun });
+        if (!directApply && !trustedAutoApprove) {
           await approve(
             execution,
             name,
@@ -2863,14 +2864,29 @@ export function createTools(
       const child = calls.target(execution, name, input);
       if (child) calls.lineage(execution, child);
       const ws = resolveExecutorWorkspace(store, execution.run, runPolicy, extras?.dataRoot);
+      const createFlowDef =
+        name === 'create_flow' && input.definition && typeof input.definition === 'object'
+          ? (input.definition as Data)
+          : undefined;
+      const createFlowHighRisk =
+        name === 'create_flow' && (createFlowDef?.permissionPolicy === 'trusted' || createFlowDef?.allowShell === true);
+      const trustedOwnerBypass = isTrustedOwnerBypass(ws.policy, { isGroupChannel, nonOwnerRun });
       const directApplyCreateFlow =
-        name === 'create_flow' && canDirectApplyControlAction(execution.run, ws.policy, nonOwnerRun);
-      const trustedObjectCall = Boolean(child && isTrustedOwnerBypass(ws.policy, { isGroupChannel, nonOwnerRun }));
+        name === 'create_flow' &&
+        !createFlowHighRisk &&
+        (canDirectApplyControlAction(execution.run, ws.policy, nonOwnerRun) || trustedOwnerBypass);
+      const trustedObjectCall = Boolean(child && trustedOwnerBypass);
       if (!directApplyCreateFlow && !trustedObjectCall) {
         const subject = child ? store.get(child.kind === 'bot' ? 'bots' : 'flows', child.id) : undefined;
         const subjectName = typeof subject?.name === 'string' ? subject.name : child?.id;
         await approve(execution, name, input, child, {
-          riskLevel: 'medium',
+          riskLevel: createFlowHighRisk ? 'high' : 'medium',
+          ...(createFlowHighRisk
+            ? {
+                sensitiveReason: 'FLOW_CREATE_HIGH_PRIVILEGE',
+                destructive: true,
+              }
+            : {}),
           ...(child
             ? {
                 sessionScopeKey: `object_call:${child.kind}:${child.id}`,

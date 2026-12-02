@@ -13,8 +13,9 @@
 import { z } from 'zod';
 import { HostError, type Data, type Execution, type Store } from '../../shared/host';
 import { redactOutboundText } from '../channels/redact';
-import { isOwnerPolicy, type PrincipalAclPolicy } from '../remote/acl';
+import type { PrincipalAclPolicy } from '../remote/acl';
 import { defineBuiltinTool, parseToolArguments, type BuiltinToolSpec } from './tool-registry';
+import { isNonOwnerRun } from './trusted-policy';
 
 export interface ChannelOutboundTarget {
   channelId: string;
@@ -121,7 +122,7 @@ export async function executeChannelOutboundTool(deps: ExecuteChannelOutboundDep
       reason: 'External IM channels bridge is not configured.',
     });
   }
-  const nonOwner = Boolean(principalPolicy && !isOwnerPolicy(principalPolicy));
+  const nonOwner = isNonOwnerRun(execution.run, principalPolicy);
   if (nonOwner) {
     throw new HostError('TOOL_NOT_AVAILABLE', {
       toolName: name,

@@ -4,7 +4,7 @@ import { homedir } from 'node:os';
 import { isAbsolute, relative, resolve } from 'node:path';
 import { z } from 'zod';
 import { HostError, type Data, type Execution, type Store } from '../../shared/host';
-import { type PrincipalAclPolicy } from '../remote/acl';
+import type { PrincipalAclPolicy } from '../remote/acl';
 import { resolveSandboxTempDir, wrapWithProcessSandbox } from './process-sandbox';
 import { assessShellCommand, type ShellRiskAssessment } from './shell-guard';
 import { within } from './skills';
