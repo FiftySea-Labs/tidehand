@@ -1,3 +1,4 @@
+import type { AvatarLiveState, EntityAvatarConfig } from '@tidehand/avatar-kit';
 import { createSignal, Show } from 'solid-js';
 import type { ExecutorPermissionPolicy, ModelSelection } from '../../../shared/host';
 import { createHostAction, createHostQuery, invoke, refreshHostViews } from '../../app/host';
@@ -25,7 +26,7 @@ import type { Bot, Conversation, Memory } from './live-types';
  * sticky underline tabs with live counts, borderless Key-Value property sections
  * (Runtime, Workspace, Capabilities, Schedules), and subtle shortcut footer hint.
  */
-export function BotInspector(props: { bot: Bot; session?: Conversation }) {
+export function BotInspector(props: { bot: Bot; session?: Conversation; liveState?: AvatarLiveState }) {
   const { t } = usePreferences();
   const shortcutOverrides = useShortcutOverrides();
   const [tab, setTab] = createSignal<'overview' | 'files' | 'memory' | 'activity'>('overview');
@@ -50,6 +51,8 @@ export function BotInspector(props: { bot: Bot; session?: Conversation }) {
       workspacePath: string;
       permissionPolicy: ExecutorPermissionPolicy;
       allowShell: boolean;
+      avatar: EntityAvatarConfig;
+      avatarColor: string;
     }>,
   ) {
     void action.execute(

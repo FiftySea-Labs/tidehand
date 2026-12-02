@@ -185,11 +185,22 @@
   text-align: left;
   transition: background-color var(--motion-fast) var(--ease-out);
 }
-.inspector-header-identity.is-editable {
+.inspector-header-identity.is-editable,
+.inspector-header-copy.is-editable {
   -webkit-app-region: no-drag;
   cursor: pointer;
 }
-.inspector-header-identity.is-editable:hover {
+.inspector-header-copy.is-editable {
+  border: 0;
+  background: transparent;
+  padding: 2px 6px;
+  margin: -2px -6px;
+  border-radius: 8px;
+  text-align: left;
+  transition: background-color var(--motion-fast) var(--ease-out);
+}
+.inspector-header-identity.is-editable:hover,
+.inspector-header-copy.is-editable:hover {
   background: var(--hover);
 }
 .inspector-header-mark {
@@ -197,9 +208,12 @@
   align-items: center;
   justify-content: center;
   flex: none;
+  -webkit-app-region: no-drag;
 }
 .inspector-header-mark .item-mark,
-.inspector-header-mark .avatar-small {
+.inspector-header-mark .avatar-small,
+.inspector-header-mark .entity-avatar-small,
+.inspector-header-mark .entity-avatar-sm {
   width: 26px;
   height: 26px;
   border-radius: 8px;

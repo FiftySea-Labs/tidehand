@@ -1,3 +1,4 @@
+import { resolveEntityAvatarState, resolveFlowAvatar, type EntityAvatarConfig } from '@tidehand/avatar-kit';
 import { createSignal, createUniqueId, For, Show } from 'solid-js';
 import {
   resolveFlowGraph,
@@ -20,7 +21,10 @@ import { usePreferences } from '../../i18n/preferences';
 import { Action, ChoiceGroup, Empty, Field, Modal, PageHead } from '../../ui/components';
 import { Icon } from '../../ui/icons';
 import { CommandButton, ErrorNotice, Loading } from '../../ui/live';
+import { AvatarPickerPopover } from '../../shared/avatar/AvatarPicker';
+import { runToAvatarSnapshot } from '../../shared/avatar/live-state';
 import { InlineAttentionCard } from '../../shared/execution/InlineAttentionCard';
+import { FlowAvatar } from './FlowAvatar';
 import { FlowCanvas } from './canvas/FlowCanvas';
 import { FlowEditor } from './FlowEditor';
 import { FlowHandoffModal } from './FlowHandoffModal';
@@ -68,9 +72,7 @@ export function DesktopFlowCatalog(props: { flows: Flow[]; onNew: () => void; in
           <For each={visible()}>
             {(flow) => (
               <a class="entry" href={href(`flows/${flow.id}`)}>
-                <span class="item-mark">
-                  <Icon name="checklist" />
-                </span>
+                <FlowAvatar flow={flow} size="medium" state={flow.paused ? 'offline' : 'idle'} />
                 <span class="entry-copy">
                   <strong>{flow.name}</strong>
                   <span>{flow.goal}</span>
@@ -120,6 +122,12 @@ export function FlowPage(props: { flow: Flow; panel: WorkspacePanel; runId?: str
     props.runId ? (fromHistory() ?? (owns(requested.data()) ? requested.data() : undefined)) : history.data()?.[0];
   const activeRun = () =>
     (history.data() ?? []).find((run) => activeRunStatuses.has(run.status) && run.status !== 'queued');
+  const flowLiveState = () =>
+    resolveEntityAvatarState({
+      runs: (history.data() ?? []).map((run) => runToAvatarSnapshot(run, { selected: true })),
+      archived: props.flow.archived,
+      paused: props.flow.paused,
+    });
   const flowPath = () => `flows/${props.flow.id}`;
 
   function showNotice(text: string) {
@@ -360,11 +368,41 @@ export function FlowPage(props: { flow: Flow; panel: WorkspacePanel; runId?: str
           count: props.flow.steps.length,
         })}
         onEditInspectorIdentity={!selectedStepId() ? () => setEditing(true) : undefined}
-        mark={
-          <span class="item-mark">
-            <Icon name="checklist" />
-          </span>
+        inspectorMark={
+          <AvatarPickerPopover
+            entity="flow"
+            entityId={props.flow.id}
+            name={props.flow.name}
+            value={resolveFlowAvatar(props.flow)}
+            disabled={props.flow.archived}
+            onChange={(next: EntityAvatarConfig) => {
+              void quickAction.execute(
+                () =>
+                  invoke('flows.save', {
+                    id: props.flow.id,
+                    expectedVersion: props.flow.version,
+                    name: props.flow.name,
+                    goal: props.flow.goal,
+                    steps: props.flow.steps,
+                    edges: props.flow.edges,
+                    layout: props.flow.layout,
+                    executionMode: props.flow.executionMode,
+                    paused: props.flow.paused,
+                    inputFields: props.flow.inputFields,
+                    output: props.flow.output,
+                    completion: props.flow.completion,
+                    avatar: next,
+                  }),
+                () => {
+                  refreshHostViews();
+                },
+              );
+            }}
+          >
+            <FlowAvatar flow={props.flow} size="small" state={flowLiveState()} />
+          </AvatarPickerPopover>
         }
+        mark={<FlowAvatar flow={props.flow} size="small" state={flowLiveState()} />}
         inspectorActions={
           <div class="inspector-more-wrap">
             <button
@@ -406,6 +444,7 @@ export function FlowPage(props: { flow: Flow; panel: WorkspacePanel; runId?: str
           <Show when={props.panel.open}>
             <FlowInspector
               flow={props.flow}
+              liveState={flowLiveState()}
               selectedStepId={selectedStepId()}
               stepResults={stepResults()}
               onSelectStep={setSelectedStepId}

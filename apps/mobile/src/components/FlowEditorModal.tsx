@@ -1,11 +1,15 @@
+import { type EntityAvatarConfig, resolveFlowAvatar } from '@tidehand/avatar-kit';
 import { useEffect, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 import type { FlowInputFieldType } from '@tidehand/remote-protocol';
+import { useRemoteApp } from '../context/RemoteAppContext';
 import type { MobileFlowTemplate } from '../features/bots/controlAndInsightsStore';
 import type { MobileFlowOutputMode, MobileFlowSummary } from '../features/flows/flowStore';
 import { formatRemoteErrorMessage } from '../features/security/aclPermissions';
 import { tMobile, type MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
+import { AvatarPickerSheet } from './AvatarPickerSheet';
+import { MobileFlowAvatar } from './EntityAvatar';
 import { KeyboardAwareBottomSheet } from './KeyboardAwareBottomSheet';
 import { Reicon } from './Reicon';
 
@@ -50,10 +54,13 @@ export function FlowEditorModal(props: {
   onClose: () => void;
 }) {
   const { theme } = useMobileTheme();
+  const { uploadAvatar } = useRemoteApp();
   const isEdit = props.mode === 'edit' && Boolean(props.flow);
   const [templates, setTemplates] = useState<MobileFlowTemplate[]>([]);
   const [name, setName] = useState('');
   const [goal, setGoal] = useState('');
+  const [avatar, setAvatar] = useState<EntityAvatarConfig>(() => resolveFlowAvatar({ id: 'new-flow' }));
+  const [avatarPickerOpen, setAvatarPickerOpen] = useState(false);
   const [outputMode, setOutputMode] = useState<MobileFlowOutputMode>('markdown');
   const [outputSpec, setOutputSpec] = useState('');
   const [completion, setCompletion] = useState('');
@@ -69,9 +76,11 @@ export function FlowEditorModal(props: {
     if (!props.visible) return;
     setErrorText(null);
     setConfirmArchive(false);
+    setAvatarPickerOpen(false);
     if (isEdit && props.flow) {
       setName(props.flow.name);
       setGoal(props.flow.goal ?? '');
+      setAvatar(resolveFlowAvatar(props.flow));
       setOutputMode(props.flow.outputMode ?? 'markdown');
       setOutputSpec(props.flow.output ?? '');
       setCompletion('');
@@ -93,6 +102,7 @@ export function FlowEditorModal(props: {
     } else {
       setName('');
       setGoal('');
+      setAvatar(resolveFlowAvatar({ id: 'new-flow' }));
       setOutputMode('markdown');
       setOutputSpec('');
       setCompletion('');
@@ -197,6 +207,7 @@ export function FlowEditorModal(props: {
         outputMode,
         allowWebSearch,
         silentWhenNoUpdate,
+        avatar,
       };
       const saved = await props.onSaveFlow(payload);
       props.onClose();
@@ -271,6 +282,31 @@ export function FlowEditorModal(props: {
             </ScrollView>
           </View>
         ) : null}
+
+        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+          <Pressable
+            onPress={() => setAvatarPickerOpen(true)}
+            style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}
+          >
+            <MobileFlowAvatar
+              flow={{
+                id: props.flow?.id ?? (name.trim() || 'new-flow'),
+                name: name.trim() || 'F',
+                avatar,
+              }}
+              size={48}
+              cutoutColor={theme.colors.surface}
+            />
+            <View style={{ gap: 2 }}>
+              <Text style={{ color: theme.colors.text, fontSize: 13.5, fontWeight: '600' }}>
+                {tMobile(props.language, 'common.avatar.title')}
+              </Text>
+              <Text style={{ color: theme.colors.action, fontSize: 12.5, fontWeight: '500' }}>
+                {tMobile(props.language, 'common.avatar.edit')}
+              </Text>
+            </View>
+          </Pressable>
+        </View>
 
         <View style={{ gap: 6 }}>
           <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
@@ -548,6 +584,17 @@ export function FlowEditorModal(props: {
           </Pressable>
         ) : null}
       </ScrollView>
+      <AvatarPickerSheet
+        visible={avatarPickerOpen}
+        language={props.language}
+        entity="flow"
+        entityId={props.flow?.id ?? (name.trim() || 'new-flow')}
+        name={name.trim() || 'F'}
+        value={avatar}
+        onUploadPhoto={uploadAvatar}
+        onChange={setAvatar}
+        onClose={() => setAvatarPickerOpen(false)}
+      />
     </KeyboardAwareBottomSheet>
   );
 }

@@ -255,4 +255,7 @@ export const enErrors = defineMessages('errors', {
   'errors.host.REMOTE_PRIVILEGE_REQUIRED':
     'Elevating host privileges or workspace paths requires direct access on the host computer.',
   'errors.host.ACTION_UNSUPPORTED': 'This operation is unavailable.',
+  'errors.host.AVATAR_TOO_LARGE': 'Avatar image exceeds the 128 KB limit. Choose a smaller photo.',
+  'errors.host.UNSUPPORTED_AVATAR_FORMAT': 'Unsupported avatar image format. Use WebP, PNG, or JPEG.',
+  'errors.host.AVATAR_NOT_FOUND': 'This custom avatar image is no longer available.',
 });

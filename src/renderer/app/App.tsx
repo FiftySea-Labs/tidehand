@@ -1,6 +1,8 @@
+import type { AvatarLiveState } from '@tidehand/avatar-kit';
 import { createEffect, createMemo, createSignal, For, Match, onCleanup, Show, Switch } from 'solid-js';
 import type { DiagnosticsState } from '../../shared/diagnostics';
 import type { Run } from '../../shared/host';
+import { computeEntityAvatarStates } from '../shared/avatar/live-state';
 import { BotEditor } from '../features/bots/BotEditor';
 import type { Bot } from '../features/bots/live-types';
 import { GroupCreateForm } from '../features/groups/GroupCreateModal';
@@ -346,6 +348,7 @@ export function App() {
             name: item.name,
             title: item.summary || item.role,
             avatarColor: item.avatarColor,
+            avatar: item.avatar,
             groupId: item.groupId,
             updatedAt: item.updatedAt,
           }))
@@ -416,7 +419,16 @@ export function App() {
         : example
           ? t(`desktop.base.${example.status}`)
           : t('desktop.base.noRecentRun');
-      return { id: item.id, name: item.name, title };
+      return {
+        id: item.id,
+        name: item.name,
+        title,
+        ...('avatar' in item && item.avatar ? { avatar: item.avatar } : {}),
+        ...('allowShell' in item && item.allowShell ? { allowShell: true } : {}),
+        ...('allowWebSearch' in item && item.allowWebSearch ? { allowWebSearch: true } : {}),
+        ...('executionMode' in item && item.executionMode ? { executionMode: item.executionMode } : {}),
+        ...('edges' in item && item.edges ? { edges: item.edges } : {}),
+      };
     });
   });
   const selectedBot = () => (page() === 'home' ? navigationBots()[0]?.id : page() === 'bots' ? parts()[1] : undefined);
@@ -455,6 +467,42 @@ export function App() {
       }
     }
     return keys;
+  });
+  const entityStates = createMemo<ReadonlyMap<string, AvatarLiveState>>(() => {
+    if (!desktop) {
+      const previewMap = new Map<string, AvatarLiveState>();
+      for (const item of runs()) {
+        const key = `flow:${item.flowId}`;
+        if (item.status === 'waiting') previewMap.set(key, 'waiting');
+        else if (item.status === 'completed' && !previewMap.has(key)) previewMap.set(key, 'done');
+      }
+      if (previewParams.get('previewStates') === '1') {
+        previewMap.set('bot:harbor', 'working');
+        previewMap.set('bot:atlas', 'thinking');
+        previewMap.set('bot:quill', 'waiting');
+        previewMap.set('flow:weekly', 'working');
+        previewMap.set('flow:review', 'waiting');
+      }
+      return previewMap;
+    }
+    const selectedKey = selectedBot()
+      ? `bot:${selectedBot()}`
+      : selectedGroupChat()
+        ? `group:${selectedGroupChat()}`
+        : selectedFlow()
+          ? `flow:${selectedFlow()}`
+          : undefined;
+    const remoteEntry =
+      activeHostId() === 'local' ? undefined : remoteHosts().find((entry) => entry.hostId === activeHostId());
+    return computeEntityAvatarStates({
+      runs: liveRuns.data() ?? [],
+      waitingKeys: waitingKeys(),
+      bots: liveBots.data() ?? [],
+      flows: liveFlows.data() ?? [],
+      groupChats: activeGroupChats(),
+      selectedKey,
+      hostOnline: remoteEntry ? remoteEntry.connectionState.kind === 'online' : true,
+    });
   });
   const recognized = () =>
     page() === 'home' ||
@@ -610,6 +658,7 @@ export function App() {
           selectedFlow={selectedFlow()}
           pinnedKeys={pinnedKeys()}
           waitingKeys={waitingKeys()}
+          entityStates={entityStates()}
           pinOrder={liveSidebarPrefs.data()?.pins}
           itemOrder={liveSidebarPrefs.data()?.itemOrder}
           sortMode={liveSidebarPrefs.data()?.sortMode}

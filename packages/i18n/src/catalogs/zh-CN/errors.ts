@@ -210,4 +210,7 @@ export const zhCNErrors = defineTranslation(enErrors, {
   'errors.host.REMOTE_HOST_ACTION_LOCAL_ONLY': '中继模式暂不支持修改，请在被控主机本机操作。',
   'errors.host.REMOTE_PRIVILEGE_REQUIRED': '涉及提高宿主机权限或修改工作区目录，请在被控主机本机操作。',
   'errors.host.ACTION_UNSUPPORTED': '此操作当前不可用。',
+  'errors.host.AVATAR_TOO_LARGE': '头像图片超过 128 KB 上限，请换一张图片重试。',
+  'errors.host.UNSUPPORTED_AVATAR_FORMAT': '不支持该头像图片格式，请使用 WebP、PNG 或 JPEG。',
+  'errors.host.AVATAR_NOT_FOUND': '该自定义头像图片已不可用。',
 });

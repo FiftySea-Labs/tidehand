@@ -15,6 +15,7 @@ import { type Href, useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useShallow } from 'zustand/react/shallow';
 import { BotEditorModal } from '../../src/components/BotEditorModal';
+import { MobileBotAvatar, MobileGroupAvatar } from '../../src/components/EntityAvatar';
 import { FLOATING_TAB_BAR_CLEARANCE } from '../../src/components/FloatingGlassTabBar';
 import { GlobalSearchModal } from '../../src/components/GlobalSearchModal';
 import { GroupCreateModal } from '../../src/components/GroupChatModals';
@@ -50,31 +51,7 @@ import {
 import { useMobileTheme } from '../../src/theme/ThemeProvider';
 import type { MobileTheme } from '../../src/theme/tokens';
 
-interface AvatarPalette {
-  bg: string;
-  fg: string;
-}
-
 type RosterEntry = MobileRosterEntry;
-
-const LIGHT_AVATAR_PALETTES: readonly AvatarPalette[] = [
-  { bg: '#F7E7E2', fg: '#B93E28' },
-  { bg: '#E6EEF8', fg: '#2556A6' },
-  { bg: '#E6F1EA', fg: '#1F6B46' },
-  { bg: '#F6EFE1', fg: '#8F5512' },
-];
-
-const DARK_AVATAR_PALETTES: readonly AvatarPalette[] = [
-  { bg: '#3A2520', fg: '#FFA08E' },
-  { bg: '#1D2C42', fg: '#8CBCFF' },
-  { bg: '#1B3126', fg: '#78D7A5' },
-  { bg: '#352A18', fg: '#F3C172' },
-];
-
-function resolveBotAvatarPalette(index: number, scheme: 'light' | 'dark'): AvatarPalette {
-  const list = scheme === 'dark' ? DARK_AVATAR_PALETTES : LIGHT_AVATAR_PALETTES;
-  return list[index % list.length]!;
-}
 
 function displayHostName(raw?: string): string {
   const trimmed = raw?.trim();
@@ -146,9 +123,9 @@ const BotRosterRow = React.memo(function BotRosterRow(props: {
   onPressBot: (botId: string) => void;
   onLongPressEntry: (entry: RosterEntry) => void;
 }) {
-  const { entry, cardIndex, isFirst, isLast, isRunning, hasPendingAttention, readOnly, language, theme } = props;
+  const { entry, isFirst, isLast, isRunning, hasPendingAttention, readOnly, language, theme } = props;
   const bot = entry.bot;
-  const palette = resolveBotAvatarPalette(cardIndex, theme.scheme);
+  const liveState = bot.archived ? 'offline' : hasPendingAttention ? 'waiting' : isRunning ? 'working' : 'idle';
 
   return (
     <Pressable
@@ -170,20 +147,7 @@ const BotRosterRow = React.memo(function BotRosterRow(props: {
         },
       ]}
     >
-      <View style={[styles.avatar, { backgroundColor: palette.bg }]}>
-        <Text style={{ color: palette.fg, fontSize: 16, fontWeight: '700' }}>{bot.name.slice(0, 1).toUpperCase()}</Text>
-        {isRunning || hasPendingAttention ? (
-          <View
-            style={[
-              styles.liveDot,
-              {
-                backgroundColor: hasPendingAttention ? theme.colors.action : theme.colors.success,
-                borderColor: theme.colors.surface,
-              },
-            ]}
-          />
-        ) : null}
-      </View>
+      <MobileBotAvatar bot={bot} size={42} state={liveState} cutoutColor={theme.colors.surface} />
 
       <View style={styles.botCopy}>
         <View style={styles.botTitleLine}>
@@ -236,7 +200,6 @@ const GroupRosterRow = React.memo(function GroupRosterRow(props: {
 }) {
   const { entry, isFirst, isLast, members, subtitle, readOnly, language, theme } = props;
   const gc = entry.groupChat;
-  const avatarItems = members.length > 0 ? members.slice(0, 4) : [{ id: gc.id, name: gc.name }];
 
   return (
     <Pressable
@@ -258,16 +221,7 @@ const GroupRosterRow = React.memo(function GroupRosterRow(props: {
         },
       ]}
     >
-      <View style={[styles.groupAvatarGrid, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]}>
-        {avatarItems.map((m, mIdx) => {
-          const mp = resolveBotAvatarPalette(mIdx, theme.scheme);
-          return (
-            <View key={m.id} style={[styles.groupAvatarCell, { backgroundColor: mp.bg }]}>
-              <Text style={{ color: mp.fg, fontSize: 10, fontWeight: '700' }}>{m.name.slice(0, 1).toUpperCase()}</Text>
-            </View>
-          );
-        })}
-      </View>
+      <MobileGroupAvatar members={members} fallbackId={gc.id} fallbackName={gc.name} size={42} />
 
       <View style={styles.botCopy}>
         <View style={styles.botTitleLine}>

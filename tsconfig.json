@@ -12,6 +12,7 @@
     "skipLibCheck": true,
     "paths": {
       "solid-recharts": ["./src/renderer/types/solid-recharts.d.ts"],
+      "@tidehand/avatar-kit": ["./packages/avatar-kit/src/index.ts"],
       "@tidehand/i18n": ["./packages/i18n/src/index.ts"],
       "@tidehand/i18n/shared": ["./packages/i18n/src/shared.ts"],
       "@tidehand/i18n/desktop": ["./packages/i18n/src/desktop.ts"],
@@ -30,6 +31,7 @@
   },
   "include": [
     "src",
+    "packages/avatar-kit/src",
     "packages/i18n/src",
     "packages/remote-protocol/src",
     "packages/remote-client/src",

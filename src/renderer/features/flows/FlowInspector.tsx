@@ -1,3 +1,4 @@
+import type { AvatarLiveState, EntityAvatarConfig } from '@tidehand/avatar-kit';
 import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
 import { detectLoopEdges, type FlowStepExecutionState } from '../../../shared/flow-graph';
 import type { ExecutorPermissionPolicy, ModelSelection } from '../../../shared/host';
@@ -24,6 +25,7 @@ import type { Flow, FlowNotifyPolicy, FlowPreRunGuard, FlowPreRunGuardMode, Flow
  */
 export function FlowInspector(props: {
   flow: Flow;
+  liveState?: AvatarLiveState;
   selectedStepId?: string;
   stepResults?: Record<string, FlowStepExecutionState>;
   onSelectStep?: (stepId: string | undefined) => void;
@@ -76,6 +78,7 @@ export function FlowInspector(props: {
       allowWorkspaceWrite: boolean;
       allowShell: boolean;
       preRunGuard: FlowPreRunGuard;
+      avatar: EntityAvatarConfig;
     }>,
   ) {
     void action.execute(
@@ -90,6 +93,7 @@ export function FlowInspector(props: {
           layout: props.flow.layout,
           executionMode: props.flow.executionMode,
           paused: props.flow.paused,
+          ...(props.flow.avatar !== undefined ? { avatar: props.flow.avatar } : {}),
           inputFields: props.flow.inputFields,
           output: props.flow.output,
           completion: props.flow.completion,

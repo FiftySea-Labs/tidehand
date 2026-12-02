@@ -452,6 +452,7 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
           role: string;
           summary?: string;
           avatarColor?: string;
+          avatar?: unknown;
           workspacePath?: string;
           permissionPolicy?: string;
           autoCompactThreshold?: number;
@@ -489,6 +490,7 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
       };
       if (typeof input.summary === 'string') payload.summary = input.summary;
       if (typeof input.avatarColor === 'string') payload.avatarColor = input.avatarColor;
+      if (input.avatar !== undefined) payload.avatar = input.avatar;
       if (Array.isArray(input.starterPrompts)) payload.starterPrompts = input.starterPrompts;
       if (typeof input.allowWebSearch === 'boolean') payload.allowWebSearch = input.allowWebSearch;
       if (typeof input.autoCompactThreshold === 'number') payload.autoCompactThreshold = input.autoCompactThreshold;
@@ -571,6 +573,7 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
           role: string;
           summary?: string;
           avatarColor?: string;
+          avatar?: unknown;
           workspacePath?: string;
           permissionPolicy?: string;
           allowShell?: boolean;
@@ -606,6 +609,11 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
         role: Object.hasOwn(input, 'role') ? input.role : existing.role,
         summary: Object.hasOwn(input, 'summary') ? input.summary : existing.summary,
         avatarColor: Object.hasOwn(input, 'avatarColor') ? input.avatarColor : existing.avatarColor,
+        ...(Object.hasOwn(input, 'avatar')
+          ? { avatar: input.avatar }
+          : existing.avatar !== undefined
+            ? { avatar: existing.avatar }
+            : {}),
         starterPrompts: Object.hasOwn(input, 'starterPrompts') ? input.starterPrompts : existing.starterPrompts,
         allowWebSearch: Object.hasOwn(input, 'allowWebSearch')
           ? input.allowWebSearch === true
@@ -683,6 +691,7 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
               layout?: unknown;
               executionMode?: string;
               paused?: boolean;
+              avatar?: unknown;
               version: number;
             }
           >('flows', existingId)
@@ -733,6 +742,11 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
           ? { paused: input.paused === true }
           : existing?.paused !== undefined
             ? { paused: existing.paused }
+            : {}),
+        ...(Object.hasOwn(input, 'avatar')
+          ? { avatar: input.avatar }
+          : existing?.avatar !== undefined
+            ? { avatar: existing.avatar }
             : {}),
         permissionPolicy: nextPermissionPolicy,
         allowShell: existing

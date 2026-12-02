@@ -210,39 +210,32 @@ export function WorkspaceLayout(
               <Show
                 when={props.inspectorLeading}
                 fallback={
-                  <Show
-                    when={props.onEditInspectorIdentity}
-                    fallback={
-                      <div class="inspector-header-identity">
-                        <span class="inspector-header-mark" aria-hidden="true">
-                          {headerMark()}
-                        </span>
+                  <div class="inspector-header-identity">
+                    <span class="inspector-header-mark">{headerMark()}</span>
+                    <Show
+                      when={props.onEditInspectorIdentity}
+                      fallback={
                         <div class="inspector-header-copy">
                           <strong>{headerTitle()}</strong>
                           <Show when={props.inspectorSubtitle}>
                             <span>{props.inspectorSubtitle}</span>
                           </Show>
                         </div>
-                      </div>
-                    }
-                  >
-                    <button
-                      type="button"
-                      class="inspector-header-identity is-editable"
-                      title={t('desktop.base.edit')}
-                      onClick={() => props.onEditInspectorIdentity?.()}
+                      }
                     >
-                      <span class="inspector-header-mark" aria-hidden="true">
-                        {headerMark()}
-                      </span>
-                      <div class="inspector-header-copy">
+                      <button
+                        type="button"
+                        class="inspector-header-copy is-editable"
+                        title={t('desktop.base.edit')}
+                        onClick={() => props.onEditInspectorIdentity?.()}
+                      >
                         <strong>{headerTitle()}</strong>
                         <Show when={props.inspectorSubtitle}>
                           <span>{props.inspectorSubtitle}</span>
                         </Show>
-                      </div>
-                    </button>
-                  </Show>
+                      </button>
+                    </Show>
+                  </div>
                 }
               >
                 {props.inspectorLeading}

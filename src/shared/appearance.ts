@@ -6,6 +6,7 @@
  * and the renderer (instant zero-flicker styling & live settings preview).
  */
 
+import { AVATAR_TONE_IDS, AVATAR_TONE_PALETTES } from '@tidehand/avatar-kit';
 import { APP_ICON_CATALOG, APP_ICON_IDS, DEFAULT_APP_ICON_ID, isAppIconId, type AppIconId } from './app-icons';
 import {
   type CustomThemeDocumentV1,
@@ -616,6 +617,21 @@ export const BUILTIN_THEME_PRESETS: Record<BuiltinThemePresetId, ThemePresetDefi
   },
 };
 
+function buildAvatarToneCssVars(scheme: ColorScheme): Record<string, string> {
+  const vars: Record<string, string> = {};
+  const palettes = AVATAR_TONE_PALETTES[scheme];
+  for (const tone of AVATAR_TONE_IDS) {
+    const palette = palettes[tone];
+    vars[`--tone-${tone}-bg`] = palette.bg;
+    vars[`--tone-${tone}-fg`] = palette.fg;
+    vars[`--tone-${tone}-eye`] = palette.eye;
+    vars[`--tone-${tone}-swatch`] = palette.swatch;
+  }
+  // Legacy alias kept for older selectors.
+  vars['--tone-slate-swatch'] = palettes.cobalt.swatch;
+  return vars;
+}
+
 /**
  * Host-owned semantic status, syntax, diff, chart, and avatar-tone tokens.
  * Kept independent of accent overrides so warning/danger/success never lose meaning.
@@ -636,6 +652,9 @@ const SEMANTIC_EXEMPT_TOKENS: Record<ColorScheme, Record<string, string>> = {
     '--status-info': '#1d5fd6',
     '--status-info-bg': '#eaf1fe',
     '--status-info-fg': '#174aa8',
+    '--avatar-ring-thinking': 'rgba(110, 78, 199, 0.34)',
+    '--avatar-ring-waiting': 'rgba(168, 98, 9, 0.34)',
+    '--avatar-ring-error': 'rgba(197, 45, 40, 0.36)',
     '--syntax-keyword': '#b53d2a',
     '--syntax-string': '#1e6e48',
     '--syntax-number': '#96560d',
@@ -656,17 +675,7 @@ const SEMANTIC_EXEMPT_TOKENS: Record<ColorScheme, Record<string, string>> = {
     '--chart-6': '#be3c5d',
     '--chart-grid': 'rgba(24, 24, 24, 0.1)',
     '--chart-axis': '#6a6a6a',
-    '--tone-coral-bg': 'rgba(201, 70, 48, 0.13)',
-    '--tone-coral-fg': '#b83c27',
-    '--tone-coral-swatch': '#d8553e',
-    '--tone-slate-swatch': '#64748b',
-    '--tone-sage-bg': 'rgba(31, 122, 76, 0.13)',
-    '--tone-sage-fg': '#1a6a42',
-    '--tone-sage-swatch': '#238654',
-    '--tone-amber-bg': 'rgba(184, 107, 13, 0.14)',
-    '--tone-amber-fg': '#925309',
-    '--tone-amber-swatch': '#c47616',
-    '--tone-ink-swatch': '#262524',
+    ...buildAvatarToneCssVars('light'),
   },
   dark: {
     '--on-status': '#0b120e',
@@ -683,6 +692,9 @@ const SEMANTIC_EXEMPT_TOKENS: Record<ColorScheme, Record<string, string>> = {
     '--status-info': '#7eb6ff',
     '--status-info-bg': '#192a42',
     '--status-info-fg': '#b2d4ff',
+    '--avatar-ring-thinking': 'rgba(184, 158, 255, 0.34)',
+    '--avatar-ring-waiting': 'rgba(242, 180, 88, 0.36)',
+    '--avatar-ring-error': 'rgba(255, 129, 122, 0.38)',
     '--syntax-keyword': '#ff9480',
     '--syntax-string': '#83dcb0',
     '--syntax-number': '#f2be6b',
@@ -703,17 +715,7 @@ const SEMANTIC_EXEMPT_TOKENS: Record<ColorScheme, Record<string, string>> = {
     '--chart-6': '#f486a5',
     '--chart-grid': 'rgba(255, 255, 255, 0.1)',
     '--chart-axis': '#a69f99',
-    '--tone-coral-bg': 'rgba(228, 127, 109, 0.18)',
-    '--tone-coral-fg': '#ff9a87',
-    '--tone-coral-swatch': '#e8664e',
-    '--tone-slate-swatch': '#94a3b8',
-    '--tone-sage-bg': 'rgba(111, 214, 160, 0.16)',
-    '--tone-sage-fg': '#8adab2',
-    '--tone-sage-swatch': '#38a86c',
-    '--tone-amber-bg': 'rgba(242, 180, 88, 0.16)',
-    '--tone-amber-fg': '#f3c375',
-    '--tone-amber-swatch': '#e09f3e',
-    '--tone-ink-swatch': '#d4d4dc',
+    ...buildAvatarToneCssVars('dark'),
   },
 };
 

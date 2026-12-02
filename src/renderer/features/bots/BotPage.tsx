@@ -1,3 +1,4 @@
+import { resolveBotAvatar, resolveEntityAvatarState, type EntityAvatarConfig } from '@tidehand/avatar-kit';
 import { createEffect, createMemo, createSignal, createUniqueId, For, onCleanup, Show } from 'solid-js';
 import type { ControlActionRecord, Run } from '../../../shared/host';
 import {
@@ -28,6 +29,8 @@ import { createChatScrollController } from '../../shared/execution/chat-scroll';
 import { HtmlArtifactFrame } from '../../shared/execution/HtmlArtifactFrame';
 import { ImageGenerationBlock } from '../../shared/execution/ImageGenerationBlock';
 import { summarizeAnnotationRegions, type ImageAnnotationItem } from '../../../shared/image-annotation';
+import { AvatarPickerPopover } from '../../shared/avatar/AvatarPicker';
+import { runToAvatarSnapshot } from '../../shared/avatar/live-state';
 import { Avatar } from './Avatar';
 import { BotComposer } from './BotComposer';
 import { BotEditor, DeleteBotModal } from './BotEditor';
@@ -186,6 +189,14 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
       }
     },
   );
+
+  const botLiveState = createMemo(() => {
+    const list = runs.data() ?? [];
+    return resolveEntityAvatarState({
+      runs: list.map((run) => runToAvatarSnapshot(run, { selected: true })),
+      archived: props.bot.archived,
+    });
+  });
 
   const cursor = () => (olderCursor() === undefined ? messages.data()?.nextBeforeSeq : (olderCursor() ?? undefined));
   const transcript = createMemo(() => {
@@ -1041,7 +1052,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
                 fallback={<Empty icon="chat" label={t('desktop.base.noConversation')} />}
               >
                 <div class="starter-empty">
-                  <Avatar bot={props.bot} size="large" />
+                  <Avatar bot={props.bot} size="large" state={botLiveState()} alive />
                   <h2>{props.bot.name}</h2>
                   <div class="starter-prompts" role="group" aria-label={t('desktop.bots.starterPrompts')}>
                     <For each={props.bot.starterPrompts}>
@@ -1107,7 +1118,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
             <article class="message-bot is-streaming">
               <div class="message-copy">
                 <div class="message-author">
-                  <Avatar bot={props.bot} size="small" />
+                  <Avatar bot={props.bot} size="small" state={botLiveState()} />
                   <strong>{props.bot.name}</strong>
                   <Show when={activeRun()}>{(value) => <Status value={value().status} />}</Show>
                 </div>
@@ -1254,7 +1265,34 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
               </button>
             ) : undefined
           }
-          mark={<Avatar bot={props.bot} size="small" />}
+          inspectorMark={
+            <AvatarPickerPopover
+              entity="bot"
+              entityId={props.bot.id}
+              name={props.bot.name}
+              value={resolveBotAvatar(props.bot)}
+              disabled={props.bot.archived}
+              onChange={(next: EntityAvatarConfig) => {
+                void action.execute(
+                  () =>
+                    invoke('bots.save', {
+                      id: props.bot.id,
+                      expectedVersion: props.bot.version,
+                      name: props.bot.name,
+                      role: props.bot.role,
+                      avatar: next,
+                      avatarColor: next.tone,
+                    }),
+                  () => {
+                    refreshHostViews();
+                  },
+                );
+              }}
+            >
+              <Avatar bot={props.bot} size="small" state={botLiveState()} alive />
+            </AvatarPickerPopover>
+          }
+          mark={<Avatar bot={props.bot} size="small" state={botLiveState()} />}
           actions={
             <>
               <IconButton
@@ -1341,7 +1379,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
             <Show when={props.panel.open}>
               <Show
                 when={rightRailMode() === 'side_question'}
-                fallback={<BotInspector bot={props.bot} session={session()} />}
+                fallback={<BotInspector bot={props.bot} session={session()} liveState={botLiveState()} />}
               >
                 <SideQuestionView
                   bot={props.bot}
