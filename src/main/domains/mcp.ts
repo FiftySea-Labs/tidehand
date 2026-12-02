@@ -13,8 +13,17 @@ import {
   type ToolDefinition,
 } from '../../shared/host';
 import { buildModelProxyEnv } from '../models/proxy-env';
+import { redactText } from '../diagnostics/redact';
 import { bool, digest, id, object, optionalText, text, version } from './common';
 import { HttpMcpConnection, normalizeRemoteMcpUrl, sanitizeUrlForLog, type McpTransport } from './mcp-http';
+import {
+  discoverLocalCliMcpConfigs,
+  exportMcpServersRedactedJson,
+  parseMcpImportJson,
+  type ExistingMcpSummary,
+  type McpImportSource,
+  type ParsedMcpImportEntry,
+} from './mcp-import';
 import { McpOAuthManager, McpOAuthProxy } from './mcp-oauth';
 import { buildTrustedRuntimePath, probeLocalRuntimes, resolveExecutableBinary } from './mcp-runtime';
 import { normalizeToolDescription, normalizeToolInputSchema, validateToolArguments } from './mcp-schema';
@@ -56,6 +65,7 @@ export type McpServerRecord = Item & {
   // Shared metadata
   enabled: boolean;
   status: string;
+  lastErrorDetail?: string;
   tools: McpToolEntry[];
   disabledTools?: string[];
   progressiveDiscovery?: McpProgressiveDiscoveryMode;
@@ -190,6 +200,33 @@ function sanitizeDiagnosticDetails(details: Data | undefined): Data | undefined 
     }
   }
   return Object.keys(safe).length ? safe : undefined;
+}
+
+function extractSanitizedErrorDetail(error: HostError): string | undefined {
+  const details = error.details;
+  if (!details) return undefined;
+  const parts: string[] = [];
+  if (typeof details.status === 'number') parts.push(`HTTP ${details.status}`);
+  if (typeof details.rpcCode === 'number') parts.push(`RPC ${details.rpcCode}`);
+  if (typeof details.rpcMessage === 'string' && details.rpcMessage.trim()) {
+    parts.push(redactText(details.rpcMessage.trim(), { maxLength: 240 }));
+  } else if (typeof details.protocolMessage === 'string' && details.protocolMessage.trim()) {
+    parts.push(redactText(details.protocolMessage.trim(), { maxLength: 240 }));
+  } else if (typeof details.message === 'string' && details.message.trim()) {
+    parts.push(redactText(details.message.trim(), { maxLength: 400 }));
+  }
+  if (Array.isArray(details.stderrTail) && details.stderrTail.length > 0 && !details.message) {
+    const tail = details.stderrTail
+      .filter((line): line is string => typeof line === 'string' && Boolean(line.trim()))
+      .slice(-5)
+      .join('\n');
+    if (tail) parts.push(redactText(tail, { maxLength: 400 }));
+  }
+  if (typeof details.reason === 'string' && details.reason.trim() && parts.length === 0) {
+    parts.push(details.reason.trim());
+  }
+  const combined = parts.join(' · ').trim();
+  return combined ? combined.slice(0, 600) : undefined;
 }
 
 function logMcpDiagnostic(stage: string, server: McpServerRecord, error: unknown): void {
@@ -364,6 +401,7 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
   const connections = new Map<string, Set<McpTransport>>();
   const stdioPool = new Map<string, PooledStdioSession>();
   const stdioPoolPending = new Map<string, Promise<PooledStdioSession>>();
+  const testingServerIds = new Set<string>();
   const stdioIdleMs = options?.stdioIdleMs ?? DEFAULT_STDIO_IDLE_MS;
   // Delegate lazily to the host-registered proxy-aware fetch (e.g. Electron `net.fetch`)
   // unless an explicit override was injected for tests.
@@ -410,7 +448,7 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
         .find(
           (row) =>
             row.status !== 'removed' &&
-            row.enabled &&
+            (row.enabled || testingServerIds.has(row.id)) &&
             row.transport === 'http' &&
             row.accountKey &&
             proxy.routeKeyFor(row.id, row.accountKey) === routeKey,
@@ -434,9 +472,11 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
     fetchImpl,
   );
 
-  function requireCurrent(server: McpServerRecord) {
+  function requireCurrent(server: McpServerRecord, allowDisabled = false) {
     const latest = get(server.id);
-    if (latest.version !== server.version || !latest.enabled) throw new HostError('MCP_SERVER_CHANGED');
+    if (latest.version !== server.version || (!allowDisabled && !latest.enabled)) {
+      throw new HostError('MCP_SERVER_CHANGED');
+    }
     if (server.transport === 'stdio') {
       if (
         resolveExecutableBinary(server.command).commandFingerprint !== server.commandFingerprint ||
@@ -466,12 +506,12 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
     connections.delete(serverId);
   }
 
-  async function buildStdioEnv(server: McpServerRecord): Promise<NodeJS.ProcessEnv> {
+  async function buildStdioEnv(server: McpServerRecord, allowDisabled = false): Promise<NodeJS.ProcessEnv> {
     const credentialJson = server.secretRef && (await secrets?.get(server.secretRef));
     if (server.secretRef && !credentialJson) throw new HostError('MCP_SECRET_UNAVAILABLE');
     const sensitive = credentialJson ? environment(JSON.parse(credentialJson), true) : {};
     const proxyEnv = await buildModelProxyEnv({ targetUrl: 'https://registry.npmjs.org/' });
-    requireCurrent(server);
+    requireCurrent(server, allowDisabled);
     return {
       PATH: buildTrustedRuntimePath(server.command),
       HOME: process.env.HOME || homedir(),
@@ -588,10 +628,11 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
     signal: AbortSignal | undefined,
     executorKey: string,
     work: (connection: McpTransport) => Promise<T>,
+    allowDisabled = false,
   ) {
     let connection: McpTransport;
     if (server.transport === 'http') {
-      requireCurrent(server);
+      requireCurrent(server, allowDisabled);
       if (!server.url || !server.accountKey) throw new HostError('MCP_URL_INVALID');
       if (server.authKind === 'oauth' || server.authKind === 'headers' || server.secretRef) {
         // Route authenticated HTTP MCP servers through the local OAuth/header proxy so
@@ -602,7 +643,7 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
         connection = new HttpMcpConnection(server.url, server.headers ?? {}, signal, fetchImpl);
       }
     } else {
-      const env = await buildStdioEnv(server);
+      const env = await buildStdioEnv(server, allowDisabled);
       connection = new StdioConnection(server.command, server.args, server.cwd, env, signal, track);
     }
 
@@ -639,6 +680,41 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
       environmentIdentity: '',
     });
 
+  function countOptedOutExecutors(serverId: string): number {
+    const optOuts = store.list<Item & { serverId?: string; executor?: { kind?: string; id?: string } }>(
+      'mcp_server_optouts',
+    );
+    let count = 0;
+    for (const row of optOuts) {
+      if (row.serverId !== serverId || !row.executor?.id) continue;
+      const scope = row.executor.kind === 'flow' ? 'flows' : 'bots';
+      const target = store.get<Item & { archived?: boolean; deleted?: boolean }>(scope, row.executor.id);
+      if (target && !target.archived && !target.deleted) count++;
+    }
+    return count;
+  }
+
+  function listExistingSummaries(): ExistingMcpSummary[] {
+    return store
+      .list<McpServerRecord>(table)
+      .filter((row) => row.status !== 'removed')
+      .map(normalizeServerRow)
+      .map((row) => ({
+        id: row.id,
+        name: row.name,
+        transport: row.transport,
+        url: row.url,
+        command: row.command,
+        args: row.args,
+        cwd: row.cwd,
+        env: row.env,
+        secretNames: row.secretNames,
+        headers: row.headers,
+        secretHeaderNames: row.secretHeaderNames,
+        authKind: row.authKind,
+      }));
+  }
+
   function publicView(server: McpServerRecord) {
     const {
       secretRef: _s,
@@ -647,7 +723,10 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
       environmentIdentity: _e,
       ...rest
     } = normalizeServerRow(server);
-    return rest;
+    return {
+      ...rest,
+      optedOutCount: countOptedOutExecutors(server.id),
+    };
   }
 
   const handlers: Handlers = {
@@ -993,17 +1072,19 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
     'tools.testConnection': async (input) => {
       const server = requested(input);
       evictPooledStdio(server.id, 'MCP_SERVER_CHANGED');
+      testingServerIds.add(server.id);
       try {
-        const found = await connect(server, undefined, 'test', (connection) => discover(connection, server.id));
+        const found = await connect(server, undefined, 'test', (connection) => discover(connection, server.id), true);
         const latest = get(server.id);
-        if (latest.environmentIdentity !== server.environmentIdentity || !latest.enabled) {
+        if (latest.environmentIdentity !== server.environmentIdentity) {
           throw new HostError('MCP_SERVER_CHANGED');
         }
         // Keep storage version stable when a connection probe confirms no material
-        // change in readiness, negotiated protocol, or discovered tool schemas.
+        // change in readiness, negotiated protocol, error detail, or discovered tool schemas.
         if (
           latest.status === 'ready' &&
           latest.protocol === found.protocol &&
+          !latest.lastErrorDetail &&
           toolsFingerprint(latest.tools) === toolsFingerprint(found.tools)
         ) {
           return publicView(latest);
@@ -1014,6 +1095,7 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
             protocol: found.protocol,
             tools: found.tools,
             status: 'ready',
+            lastErrorDetail: undefined,
             version: latest.version + 1,
             updatedAt: Date.now(),
           }),
@@ -1021,22 +1103,141 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
       } catch (error) {
         logMcpDiagnostic('testConnection', server, error);
         const failure = error instanceof HostError ? error : new HostError('MCP_CONNECTION_FAILED');
+        const detail = extractSanitizedErrorDetail(failure);
         const latest = store.get<McpServerRecord>(table, server.id);
         if (
           latest &&
           latest.status !== 'removed' &&
           latest.environmentIdentity === server.environmentIdentity &&
-          latest.status !== failure.code
+          (latest.status !== failure.code || latest.lastErrorDetail !== detail)
         ) {
           store.put<McpServerRecord>(table, {
             ...latest,
             status: failure.code,
+            lastErrorDetail: detail,
             version: latest.version + 1,
             updatedAt: Date.now(),
           });
         }
         throw failure;
+      } finally {
+        testingServerIds.delete(server.id);
       }
+    },
+
+    'tools.retrustCommand': (input) => {
+      const server = requested(input);
+      if (server.transport !== 'stdio') throw new HostError('INVALID_FIELD', { field: 'transport' });
+      const binary = resolveExecutableBinary(server.command);
+      const cwd = inspectDirectory(server.cwd);
+      const identity = digest([binary.commandFingerprint, cwd, server.args, server.env, server.secretRef]);
+      stop(server.id);
+      return publicView(
+        store.put<McpServerRecord>(table, {
+          ...server,
+          ...binary,
+          cwd,
+          environmentIdentity: identity,
+          status: 'configured',
+          lastErrorDetail: undefined,
+          version: server.version + 1,
+          updatedAt: Date.now(),
+        }),
+      );
+    },
+
+    'tools.previewImport': (input) => {
+      const rawJson = text(input.rawJson, 'rawJson', 512 * 1024);
+      const parsed = parseMcpImportJson(rawJson, listExistingSummaries(), 'json');
+      return { entries: parsed.map((item) => item.preview) };
+    },
+
+    'tools.discoverLocalConfigs': (input) => {
+      const homeDir = optionalText(input.homeDir, 'homeDir', 1024);
+      const found = discoverLocalCliMcpConfigs(listExistingSummaries(), homeDir ? { homeDir } : undefined);
+      return {
+        sourcesScanned: found.sourcesScanned,
+        entries: found.entries.map((item) => item.preview),
+      };
+    },
+
+    'tools.importConfig': async (input) => {
+      const skipDuplicates = input.skipDuplicates !== false;
+      let candidates: ParsedMcpImportEntry[] = [];
+
+      if (typeof input.rawJson === 'string' && input.rawJson.trim()) {
+        const allParsed = parseMcpImportJson(input.rawJson, listExistingSummaries(), 'json');
+        const selectedKeys = Array.isArray(input.selectedKeys)
+          ? new Set(input.selectedKeys.filter((k): k is string => typeof k === 'string'))
+          : null;
+        candidates = selectedKeys ? allParsed.filter((item) => selectedKeys.has(item.preview.key)) : allParsed;
+      } else if (Array.isArray(input.fromLocalCli)) {
+        const homeDir = optionalText(input.homeDir, 'homeDir', 1024);
+        const found = discoverLocalCliMcpConfigs(listExistingSummaries(), homeDir ? { homeDir } : undefined);
+        const requestedPairs = new Set(
+          input.fromLocalCli
+            .filter((pair): pair is { source: McpImportSource; key: string } =>
+              Boolean(
+                pair && typeof pair === 'object' && typeof pair.source === 'string' && typeof pair.key === 'string',
+              ),
+            )
+            .map((pair) => `${pair.source}:${pair.key}`),
+        );
+        candidates = found.entries.filter((item) => requestedPairs.has(`${item.preview.source}:${item.preview.key}`));
+      } else {
+        throw new HostError('INVALID_INPUT');
+      }
+
+      const imported: ReturnType<typeof publicView>[] = [];
+      const skipped: Array<{ key: string; name: string; reason: string }> = [];
+      const errors: Array<{ key: string; name: string; code: string }> = [];
+
+      for (const item of candidates) {
+        if (!item.preview.valid) {
+          errors.push({ key: item.preview.key, name: item.preview.name, code: item.preview.error ?? 'INVALID_INPUT' });
+          continue;
+        }
+        if (skipDuplicates && item.preview.duplicateOf) {
+          skipped.push({ key: item.preview.key, name: item.preview.name, reason: 'duplicate' });
+          continue;
+        }
+        try {
+          const payload: Data =
+            item.preview.transport === 'http'
+              ? {
+                  transport: 'http',
+                  name: item.preview.name,
+                  url: item.preview.url,
+                  authKind: item.preview.authKind ?? 'oauth',
+                  ...(Object.keys(item.headers).length ? { headers: item.headers } : {}),
+                  ...(Object.keys(item.secretHeaders).length ? { secretHeaders: item.secretHeaders } : {}),
+                }
+              : {
+                  transport: 'stdio',
+                  name: item.preview.name,
+                  command: item.preview.command,
+                  args: item.preview.args ?? [],
+                  ...(item.preview.cwd ? { cwd: item.preview.cwd } : {}),
+                  ...(Object.keys(item.env).length ? { env: item.env } : {}),
+                  ...(Object.keys(item.secretEnv).length ? { secretEnv: item.secretEnv } : {}),
+                };
+          const saved = (await handlers['tools.save']!(payload)) as ReturnType<typeof publicView>;
+          imported.push(saved);
+        } catch (err) {
+          const code = err instanceof HostError ? err.code : 'APPLICATION_ERROR';
+          errors.push({ key: item.preview.key, name: item.preview.name, code });
+        }
+      }
+
+      return { imported, skipped, errors };
+    },
+
+    'tools.exportConfig': () => {
+      const summaries = listExistingSummaries();
+      return {
+        count: summaries.length,
+        json: exportMcpServersRedactedJson(summaries),
+      };
     },
 
     'tools.oauthStart': async (input) => {

@@ -697,38 +697,46 @@ export class McpOAuthProxy {
       return;
     }
 
-    if (req.method !== 'POST') {
+    const method = (req.method ?? 'POST').toUpperCase();
+    if (method !== 'POST' && method !== 'GET' && method !== 'DELETE') {
       res.writeHead(405, { 'content-type': 'application/json' }).end(JSON.stringify({ error: 'METHOD_NOT_ALLOWED' }));
       return;
     }
 
-    const chunks: Buffer[] = [];
-    let total = 0;
-    for await (const chunk of req) {
-      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-      total += buf.byteLength;
-      if (total > MAX_PROXY_BODY) {
-        res.writeHead(413, { 'content-type': 'application/json' }).end(JSON.stringify({ error: 'PAYLOAD_TOO_LARGE' }));
-        return;
-      }
-      chunks.push(buf);
-    }
-    const body = Buffer.concat(chunks, total);
+    let body: Buffer | undefined;
     let rpcId: unknown = null;
-    try {
-      const parsed = JSON.parse(body.toString('utf8')) as Data;
-      if (parsed && typeof parsed === 'object') rpcId = parsed.id ?? null;
-    } catch {
-      // Forward raw body if not JSON.
+    if (method === 'POST') {
+      const chunks: Buffer[] = [];
+      let total = 0;
+      for await (const chunk of req) {
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        total += buf.byteLength;
+        if (total > MAX_PROXY_BODY) {
+          res
+            .writeHead(413, { 'content-type': 'application/json' })
+            .end(JSON.stringify({ error: 'PAYLOAD_TOO_LARGE' }));
+          return;
+        }
+        chunks.push(buf);
+      }
+      body = Buffer.concat(chunks, total);
+      try {
+        const parsed = JSON.parse(body.toString('utf8')) as Data;
+        if (parsed && typeof parsed === 'object') rpcId = parsed.id ?? null;
+      } catch {
+        // Forward raw body if not JSON.
+      }
     }
 
     const forwardOnce = async (forceRefresh: boolean): Promise<Response> => {
       const headers: Record<string, string> = {
-        'content-type': (req.headers['content-type'] as string | undefined) ?? 'application/json',
         accept: (req.headers.accept as string | undefined) ?? 'application/json, text/event-stream',
         'user-agent': 'TideHand/0.1',
         ...target.headers,
       };
+      if (method === 'POST') {
+        headers['content-type'] = (req.headers['content-type'] as string | undefined) ?? 'application/json';
+      }
       if (typeof req.headers['mcp-session-id'] === 'string') {
         headers['mcp-session-id'] = req.headers['mcp-session-id'];
       }
@@ -742,7 +750,11 @@ export class McpOAuthProxy {
         const token = await this.oauth.getValidAccessToken(target.serverId, target.oauthRef, forceRefresh);
         headers.Authorization = `Bearer ${token}`;
       }
-      return fetchSameOriginSafe(target.upstreamUrl, { method: 'POST', headers, body }, this.fetchImpl);
+      return fetchSameOriginSafe(
+        target.upstreamUrl,
+        { method, headers, ...(body !== undefined ? { body: new Uint8Array(body) } : {}) },
+        this.fetchImpl,
+      );
     };
 
     try {

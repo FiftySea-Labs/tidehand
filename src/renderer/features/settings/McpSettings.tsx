@@ -11,8 +11,15 @@ import { CommandButton, ErrorNotice, Loading, Status, SwitchControl } from '../.
 import { SelectMenu } from '../../ui/SelectMenu';
 import { AppCatalogConnectModal } from './AppCatalogConnectModal';
 import { LocalCapabilitiesSettings } from './LocalCapabilitiesSettings';
-import { McpEditorModal } from './McpEditorModal';
-import type { AppCatalogResponse, AppCatalogViewEntry, McpServer } from './capability-types';
+import { McpEditorModal, type McpEditorPreset } from './McpEditorModal';
+import { McpExportModal, McpImportModal } from './McpImportExportModal';
+import type {
+  AppCatalogResponse,
+  AppCatalogViewEntry,
+  McpImportPreviewItem,
+  McpServer,
+  RegistryInputFieldHint,
+} from './capability-types';
 
 type AppsTab = 'catalog' | 'connected' | 'local';
 type CategoryFilter = 'all' | AppCatalogCategory;
@@ -37,6 +44,11 @@ export function McpSettings(props: { initialTab?: AppsTab } = {}) {
   const remote = useRemoteContext();
   const servers = createHostQuery<McpServer[]>('tools.list', () => ({}), true);
   const catalog = createHostQuery<AppCatalogResponse>('apps.catalog', () => (remote.isRemote() ? undefined : {}), true);
+  const localCliConfigs = createHostQuery<{ sourcesScanned: string[]; entries: McpImportPreviewItem[] }>(
+    'tools.discoverLocalConfigs',
+    () => (remote.isRemote() ? undefined : {}),
+    true,
+  );
   const [tab, setTab] = createSignal<AppsTab>(props.initialTab ?? (remote.isRemote() ? 'connected' : 'catalog'));
   createEffect(
     () => props.initialTab,
@@ -46,8 +58,34 @@ export function McpSettings(props: { initialTab?: AppsTab } = {}) {
   );
   const [category, setCategory] = createSignal<CategoryFilter>('all');
   const [query, setQuery] = createSignal('');
-  const [editor, setEditor] = createSignal<McpServer | 'new'>();
+  const [editor, setEditor] = createSignal<McpServer | 'new' | { preset: McpEditorPreset }>();
+  const [importModalMode, setImportModalMode] = createSignal<'json' | 'local'>();
+  const [exportOpen, setExportOpen] = createSignal(false);
   const [registryOpen, setRegistryOpen] = createSignal(false);
+  const [retrustingServerId, setRetrustingServerId] = createSignal('');
+
+  const importableLocalCliCount = createMemo(
+    () => (localCliConfigs.data()?.entries ?? []).filter((item) => item.valid && !item.duplicateOf).length,
+  );
+
+  async function retrustServerBinary(server: McpServer) {
+    if (retrustingServerId()) return;
+    setRetrustingServerId(server.id);
+    setTestErrors((prev) => {
+      const next = { ...prev };
+      delete next[server.id];
+      return next;
+    });
+    try {
+      await invoke('tools.retrustCommand', { serverId: server.id, expectedVersion: server.version });
+      servers.refresh();
+      catalog.refresh();
+    } catch (err) {
+      setTestErrors((prev) => ({ ...prev, [server.id]: err }));
+    } finally {
+      setRetrustingServerId('');
+    }
+  }
   const [connectingEntry, setConnectingEntry] = createSignal<AppCatalogViewEntry>();
   const [oauthServerId, setOauthServerId] = createSignal('');
   const [oauthAuthorizeUrl, setOauthAuthorizeUrl] = createSignal('');
@@ -289,6 +327,10 @@ export function McpSettings(props: { initialTab?: AppsTab } = {}) {
         <div class="model-settings-top">
           <h2>{t('desktop.base.mcp')}</h2>
           <RemoteLockBox inline class="live-actions model-settings-actions">
+            <Action onClick={() => setImportModalMode('json')}>{t('desktop.settingsCapabilities.importJson')}</Action>
+            <Show when={(servers.data()?.length ?? 0) > 0}>
+              <Action onClick={() => setExportOpen(true)}>{t('desktop.settingsCapabilities.exportJson')}</Action>
+            </Show>
             <Action icon="globe" onClick={() => setRegistryOpen(true)}>
               {t('desktop.settingsCapabilities.registry')}
             </Action>
@@ -333,6 +375,14 @@ export function McpSettings(props: { initialTab?: AppsTab } = {}) {
 
       <Show when={tab() === 'catalog'}>
         <RemoteLockBox class="apps-catalog-panel">
+          <Show when={importableLocalCliCount() > 0}>
+            <div class="mcp-discovery-banner">
+              <p>{t('desktop.settingsCapabilities.localCliDetected', { count: importableLocalCliCount() })}</p>
+              <Action onClick={() => setImportModalMode('local')}>
+                {t('desktop.settingsCapabilities.reviewAndImport')}
+              </Action>
+            </div>
+          </Show>
           <div class="catalogue-toolbar">
             <label class="search-field compact-search">
               <Icon name="search" />
@@ -420,6 +470,14 @@ export function McpSettings(props: { initialTab?: AppsTab } = {}) {
 
       <Show when={tab() === 'connected'}>
         <div class="apps-connected-panel">
+          <Show when={!remote.isRemote() && importableLocalCliCount() > 0}>
+            <div class="mcp-discovery-banner">
+              <p>{t('desktop.settingsCapabilities.localCliDetected', { count: importableLocalCliCount() })}</p>
+              <Action onClick={() => setImportModalMode('local')}>
+                {t('desktop.settingsCapabilities.reviewAndImport')}
+              </Action>
+            </div>
+          </Show>
           <Loading active={servers.loading()} />
           <ErrorNotice error={servers.error()} onRetry={servers.refresh} />
           <Show
@@ -445,6 +503,14 @@ export function McpSettings(props: { initialTab?: AppsTab } = {}) {
                           <span class={statusDotClass(server)} />
                           <strong>{server.name}</strong>
                           <span class="status-chip">{transportChip(server, t)}</span>
+                          <Show when={server.protocol}>
+                            <span class="status-chip">MCP {server.protocol}</span>
+                          </Show>
+                          <Show when={(server.optedOutCount ?? 0) > 0}>
+                            <span class="status-chip warn">
+                              {t('desktop.settingsCapabilities.optedOutCount', { count: server.optedOutCount! })}
+                            </span>
+                          </Show>
                           <Show when={isProgressiveActive()}>
                             <span class="status-chip info">{t('desktop.settingsCapabilities.progressive')}</span>
                           </Show>
@@ -518,9 +584,20 @@ export function McpSettings(props: { initialTab?: AppsTab } = {}) {
                               />
                             </Show>
                           </Show>
+                          <Show when={server.transport === 'stdio' && server.status === 'MCP_COMMAND_CHANGED'}>
+                            <Action
+                              primary
+                              disabled={retrustingServerId() === server.id}
+                              onClick={() => void retrustServerBinary(server)}
+                            >
+                              {retrustingServerId() === server.id
+                                ? t('desktop.settingsCapabilities.working')
+                                : t('desktop.settingsCapabilities.retrustBinary')}
+                            </Action>
+                          </Show>
                           <Action onClick={() => setEditor(server)}>{t('desktop.base.edit')}</Action>
                           <Action
-                            disabled={!server.enabled || testingServerId() === server.id}
+                            disabled={testingServerId() === server.id}
                             onClick={() => void runTestConnection(server)}
                           >
                             {testingServerId() === server.id
@@ -546,6 +623,12 @@ export function McpSettings(props: { initialTab?: AppsTab } = {}) {
                         error={testErrors()[server.id] ?? oauthErrors()[server.id] ?? toolErrors()[server.id]}
                         showCode={false}
                       />
+                      <Show when={server.lastErrorDetail && server.status !== 'ready'}>
+                        <details class="live-disclosure mcp-diagnostic-detail">
+                          <summary>{t('desktop.settingsCapabilities.diagnosticDetail')}</summary>
+                          <pre class="mcp-diagnostic-pre">{server.lastErrorDetail}</pre>
+                        </details>
+                      </Show>
                       <Show when={server.tools.length}>
                         <details class="live-disclosure app-tools-disclosure">
                           <summary>
@@ -638,16 +721,37 @@ export function McpSettings(props: { initialTab?: AppsTab } = {}) {
       </Show>
 
       <Show when={editor()} keyed>
-        {(server) => (
+        {(target) => (
           <McpEditorModal
-            server={server === 'new' ? undefined : server}
+            server={target === 'new' || 'preset' in target ? undefined : target}
+            preset={typeof target === 'object' && 'preset' in target ? target.preset : undefined}
             onClose={() => {
               setEditor(undefined);
               servers.refresh();
               catalog.refresh();
+              localCliConfigs.refresh();
             }}
           />
         )}
+      </Show>
+
+      <Show when={importModalMode()} keyed>
+        {(mode) => (
+          <McpImportModal
+            initialMode={mode}
+            onImported={() => {
+              servers.refresh();
+              catalog.refresh();
+              localCliConfigs.refresh();
+              setTab('connected');
+            }}
+            onClose={() => setImportModalMode(undefined)}
+          />
+        )}
+      </Show>
+
+      <Show when={exportOpen()}>
+        <McpExportModal onClose={() => setExportOpen(false)} />
       </Show>
 
       <Show when={connectingEntry()} keyed>
@@ -667,9 +771,14 @@ export function McpSettings(props: { initialTab?: AppsTab } = {}) {
 
       <Show when={registryOpen()}>
         <McpRegistryModal
+          onConfigure={(preset) => {
+            setRegistryOpen(false);
+            setEditor({ preset });
+          }}
           onInstalled={() => {
             servers.refresh();
             catalog.refresh();
+            localCliConfigs.refresh();
             setTab('connected');
           }}
           onClose={() => setRegistryOpen(false)}
@@ -687,11 +796,17 @@ interface RegistryMcpItem {
   command?: string;
   args?: string[];
   url?: string;
+  envVars?: RegistryInputFieldHint[];
+  headers?: RegistryInputFieldHint[];
   version?: string;
   verified?: boolean;
 }
 
-function McpRegistryModal(props: { onInstalled: () => void; onClose: () => void }) {
+function McpRegistryModal(props: {
+  onConfigure: (preset: McpEditorPreset) => void;
+  onInstalled: () => void;
+  onClose: () => void;
+}) {
   const { t } = usePreferences();
   const [search, setSearch] = createSignal('');
   const [busyId, setBusyId] = createSignal('');
@@ -702,15 +817,34 @@ function McpRegistryModal(props: { onInstalled: () => void; onClose: () => void 
     false,
   );
 
+  function needsGuidedSetup(entry: RegistryMcpItem): boolean {
+    return Boolean(entry.transport === 'http' || entry.envVars?.length || entry.headers?.length);
+  }
+
   async function installEntry(entry: RegistryMcpItem) {
+    if (needsGuidedSetup(entry)) {
+      props.onConfigure({
+        name: entry.name,
+        transport: entry.transport,
+        url: entry.url,
+        authKind: entry.headers?.length ? 'headers' : 'oauth',
+        command: entry.command,
+        args: entry.args ?? [],
+        envHints: entry.envVars,
+        headerHints: entry.headers,
+      });
+      return;
+    }
     setBusyId(entry.id);
     setError(undefined);
     try {
-      await invoke('tools.save', {
+      const saved = await invoke<McpServer>('tools.save', {
         name: entry.name,
         transport: entry.transport,
-        ...(entry.transport === 'http' ? { url: entry.url } : { command: entry.command, args: entry.args ?? [] }),
+        command: entry.command,
+        args: entry.args ?? [],
       });
+      await invoke('tools.testConnection', { serverId: saved.id, expectedVersion: saved.version }).catch(() => {});
       props.onInstalled();
       props.onClose();
     } catch (err) {
@@ -753,6 +887,9 @@ function McpRegistryModal(props: { onInstalled: () => void; onClose: () => void 
                     <Show when={entry.verified}>
                       <span class="status-chip passed">{t('desktop.settingsCapabilities.verified')}</span>
                     </Show>
+                    <Show when={entry.envVars?.length || entry.headers?.length}>
+                      <span class="status-chip">{t('desktop.settingsCapabilities.requiresSetup')}</span>
+                    </Show>
                   </div>
                   <Show when={entry.id !== entry.name}>
                     <small class="muted">{entry.id}</small>
@@ -763,7 +900,9 @@ function McpRegistryModal(props: { onInstalled: () => void; onClose: () => void 
                   <Action primary disabled={busyId() === entry.id} onClick={() => void installEntry(entry)}>
                     {busyId() === entry.id
                       ? t('desktop.settingsCapabilities.installing')
-                      : t('desktop.settingsCapabilities.install')}
+                      : needsGuidedSetup(entry)
+                        ? t('desktop.settingsCapabilities.configureAndInstall')
+                        : t('desktop.settingsCapabilities.install')}
                   </Action>
                 </div>
               </li>

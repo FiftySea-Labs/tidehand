@@ -210,4 +210,28 @@ export const zhCNDesktopSettingsCapabilities = defineTranslation(enDesktopSettin
   'desktop.settingsCapabilities.savedLeaveBlankToKeep': '已保存 · 留空保持不变',
   'desktop.settingsCapabilities.signedInButConnectionTestFailed':
     '已完成登录，但 MCP 端点连通性校验失败。可在下方重试检测。',
+  'desktop.settingsCapabilities.importJson': '导入',
+  'desktop.settingsCapabilities.exportJson': '导出',
+  'desktop.settingsCapabilities.importMcpServers': '导入 MCP 服务',
+  'desktop.settingsCapabilities.exportMcpConfig': '导出 MCP 配置（已脱敏）',
+  'desktop.settingsCapabilities.pasteMcpJson': '粘贴 JSON',
+  'desktop.settingsCapabilities.fromLocalCli': '本机 CLI 发现',
+  'desktop.settingsCapabilities.mcpJsonPlaceholder': '粘贴 Claude Desktop、Cursor 或 VS Code 的 mcpServers JSON 配置…',
+  'desktop.settingsCapabilities.parsePreview': '解析预览',
+  'desktop.settingsCapabilities.importSelected': '导入所选（{count}）',
+  'desktop.settingsCapabilities.localCliDetected': '在本机 CLI 配置中发现 {count} 个可导入的 MCP 服务',
+  'desktop.settingsCapabilities.reviewAndImport': '查看并导入',
+  'desktop.settingsCapabilities.alreadyConnectedAs': '已接入（{name}）',
+  'desktop.settingsCapabilities.secretKeysCount': '{count} 项密文',
+  'desktop.settingsCapabilities.noLocalCliMcpFound':
+    '未在 ~/.claude.json、~/.cursor/mcp.json 或 ~/.codex/config.toml 中发现可导入的 MCP 服务。',
+  'desktop.settingsCapabilities.exportRedactedNote':
+    '所有敏感请求头与加密环境变量已替换为空占位符，导出结果不会包含任何明文密钥。',
+  'desktop.settingsCapabilities.copyJson': '复制 JSON',
+  'desktop.settingsCapabilities.retrustBinary': '重新信任可执行文件',
+  'desktop.settingsCapabilities.diagnosticDetail': '诊断详情',
+  'desktop.settingsCapabilities.requiresSetup': '需填参数',
+  'desktop.settingsCapabilities.configureAndInstall': '配置并安装',
+  'desktop.settingsCapabilities.switchedToRemoteHttp': '已识别为远程 URL，自动切换为远程 HTTP 连接。',
+  'desktop.settingsCapabilities.importedSummary': '已导入 {imported} 项 · 跳过 {skipped} 项',
 });

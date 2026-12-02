@@ -2,6 +2,14 @@ import { HostError, type Handlers } from '../../shared/host';
 import { optionalText } from './common';
 import { resolveRuntimeFetch } from './skill-registry';
 
+export interface RegistryInputFieldHint {
+  name: string;
+  description?: string;
+  required?: boolean;
+  secret?: boolean;
+  defaultValue?: string;
+}
+
 export interface RegistryMcpEntry {
   id: string;
   name: string;
@@ -10,6 +18,8 @@ export interface RegistryMcpEntry {
   command?: string;
   args?: string[];
   url?: string;
+  envVars?: RegistryInputFieldHint[];
+  headers?: RegistryInputFieldHint[];
   repository?: string;
   version?: string;
   verified?: boolean;
@@ -45,6 +55,14 @@ const CURATED_FALLBACK_MCP: readonly RegistryMcpEntry[] = [
     transport: 'stdio',
     command: 'npx',
     args: ['-y', '@modelcontextprotocol/server-github'],
+    envVars: [
+      {
+        name: 'GITHUB_PERSONAL_ACCESS_TOKEN',
+        description: 'GitHub Personal Access Token for repository API access.',
+        required: true,
+        secret: true,
+      },
+    ],
     repository: 'https://github.com/modelcontextprotocol/servers',
     verified: true,
   },
@@ -263,6 +281,31 @@ interface NormalizedCandidate {
   updatedAtMs: number;
 }
 
+function parseRegistryFieldHints(raw: unknown): RegistryInputFieldHint[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: RegistryInputFieldHint[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const rec = item as Record<string, unknown>;
+    const name = typeof rec.name === 'string' ? rec.name.trim() : '';
+    if (!name || name.length > 80) continue;
+    const description =
+      typeof rec.description === 'string' && rec.description.trim() ? rec.description.trim().slice(0, 200) : undefined;
+    const required = rec.isRequired === true || rec.required === true;
+    const secret = rec.isSecret === true || rec.secret === true || /token|key|secret|pass|auth|cookie/i.test(name);
+    const defaultValue = typeof rec.default === 'string' && rec.default ? rec.default.slice(0, 200) : undefined;
+    out.push({
+      name,
+      ...(description ? { description } : {}),
+      ...(required ? { required: true } : {}),
+      ...(secret ? { secret: true } : {}),
+      ...(defaultValue ? { defaultValue } : {}),
+    });
+    if (out.length >= 16) break;
+  }
+  return out.length ? out : undefined;
+}
+
 function normalizeRemoteServer(item: unknown): NormalizedCandidate | null {
   if (!item || typeof item !== 'object' || Array.isArray(item)) return null;
   const raw = item as Record<string, unknown>;
@@ -294,7 +337,7 @@ function normalizeRemoteServer(item: unknown): NormalizedCandidate | null {
 
   // Prefer remote streamable HTTP endpoint if declared, otherwise derive npx/uvx stdio command from packages.
   if (Array.isArray(server.remotes)) {
-    const httpRemote = server.remotes.find((r): r is { url: string } =>
+    const httpRemote = server.remotes.find((r): r is { url: string; headers?: unknown } =>
       Boolean(
         r &&
           typeof r === 'object' &&
@@ -303,6 +346,7 @@ function normalizeRemoteServer(item: unknown): NormalizedCandidate | null {
       ),
     );
     if (httpRemote) {
+      const headers = parseRegistryFieldHints(httpRemote.headers);
       return {
         isLatest,
         updatedAtMs,
@@ -312,6 +356,7 @@ function normalizeRemoteServer(item: unknown): NormalizedCandidate | null {
           description,
           transport: 'http',
           url: httpRemote.url,
+          ...(headers ? { headers } : {}),
           repository,
           version,
         },
@@ -336,6 +381,7 @@ function normalizeRemoteServer(item: unknown): NormalizedCandidate | null {
             ? rec.name.trim()
             : '';
       if (!identifier) continue;
+      const envVars = parseRegistryFieldHints(rec.environmentVariables ?? rec.environment_variables);
       if (regType === 'npm') {
         return {
           isLatest,
@@ -347,6 +393,7 @@ function normalizeRemoteServer(item: unknown): NormalizedCandidate | null {
             transport: 'stdio',
             command: 'npx',
             args: ['-y', identifier],
+            ...(envVars ? { envVars } : {}),
             repository,
             version,
           },
@@ -363,6 +410,7 @@ function normalizeRemoteServer(item: unknown): NormalizedCandidate | null {
             transport: 'stdio',
             command: 'uvx',
             args: [identifier],
+            ...(envVars ? { envVars } : {}),
             repository,
             version,
           },

@@ -212,4 +212,28 @@ export const enDesktopSettingsCapabilities = defineMessages('desktop.settingsCap
   'desktop.settingsCapabilities.savedLeaveBlankToKeep': 'Saved · leave blank to keep',
   'desktop.settingsCapabilities.signedInButConnectionTestFailed':
     'Signed in, but verifying the MCP endpoint failed. You can retry the connection check below.',
+  'desktop.settingsCapabilities.importJson': 'Import',
+  'desktop.settingsCapabilities.exportJson': 'Export',
+  'desktop.settingsCapabilities.importMcpServers': 'Import MCP servers',
+  'desktop.settingsCapabilities.exportMcpConfig': 'Export MCP configuration',
+  'desktop.settingsCapabilities.pasteMcpJson': 'Paste JSON',
+  'desktop.settingsCapabilities.fromLocalCli': 'From local CLI',
+  'desktop.settingsCapabilities.mcpJsonPlaceholder': 'Paste Claude Desktop, Cursor, or VS Code mcpServers JSON…',
+  'desktop.settingsCapabilities.parsePreview': 'Preview',
+  'desktop.settingsCapabilities.importSelected': 'Import selected ({count})',
+  'desktop.settingsCapabilities.localCliDetected': 'Detected {count} MCP server(s) in local CLI configs',
+  'desktop.settingsCapabilities.reviewAndImport': 'Review & import',
+  'desktop.settingsCapabilities.alreadyConnectedAs': 'Already connected ({name})',
+  'desktop.settingsCapabilities.secretKeysCount': '{count} secret(s)',
+  'desktop.settingsCapabilities.noLocalCliMcpFound':
+    'No importable MCP servers found in ~/.claude.json, ~/.cursor/mcp.json, or ~/.codex/config.toml.',
+  'desktop.settingsCapabilities.exportRedactedNote':
+    'Secret headers and secret environment variables are replaced with empty placeholders and never exported.',
+  'desktop.settingsCapabilities.copyJson': 'Copy JSON',
+  'desktop.settingsCapabilities.retrustBinary': 'Re-trust binary',
+  'desktop.settingsCapabilities.diagnosticDetail': 'Diagnostic detail',
+  'desktop.settingsCapabilities.requiresSetup': 'Setup required',
+  'desktop.settingsCapabilities.configureAndInstall': 'Configure',
+  'desktop.settingsCapabilities.switchedToRemoteHttp': 'Detected URL and switched connection type to Remote HTTP.',
+  'desktop.settingsCapabilities.importedSummary': 'Imported {imported} server(s) · Skipped {skipped}',
 });
