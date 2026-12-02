@@ -245,6 +245,14 @@ test('FlowEditorModal input field helpers preserve defaultValue, placeholder, an
       multiple: true,
       placeholder: 'Upload CSVs',
     },
+    {
+      name: 'tags',
+      type: 'select',
+      required: false,
+      multiple: true,
+      options: ['a', 'b'],
+      defaultValue: ['a'],
+    },
   ]);
   const roundTripped = serializeEditableFlowFields(hydrated);
   assert.deepEqual(roundTripped[0], {
@@ -259,6 +267,14 @@ test('FlowEditorModal input field helpers preserve defaultValue, placeholder, an
     type: 'file',
     required: false,
     placeholder: 'Upload CSVs',
+    multiple: true,
+  });
+  assert.deepEqual(roundTripped[2], {
+    name: 'tags',
+    type: 'select',
+    required: false,
+    options: ['a', 'b'],
+    defaultValue: ['a'],
     multiple: true,
   });
 

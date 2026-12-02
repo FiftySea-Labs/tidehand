@@ -150,7 +150,8 @@ export default function FlowRunDetailScreen() {
     setRefreshing(true);
     try {
       const detail = await getFlowDetail(flowId);
-      const resolvedFlow = detail?.flow ?? cachedFlow;
+      const fallbackFlow = useFlowStore.getState().flows.find((f) => f.id === flowId) ?? null;
+      const resolvedFlow = detail?.flow ?? fallbackFlow;
       if (detail) {
         setFlow(detail.flow);
       }
@@ -217,7 +218,6 @@ export default function FlowRunDetailScreen() {
   }, [
     flowId,
     runId,
-    cachedFlow,
     getFlowDetail,
     inspectRunDetail,
     attachFlowRun,

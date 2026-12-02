@@ -444,7 +444,7 @@ export interface EditableFlowField {
   multiple?: boolean;
 }
 
-const MULTIPLE_CAPABLE_FIELD_TYPES = new Set<FlowInputFieldType>(['file', 'image']);
+const MULTIPLE_CAPABLE_FIELD_TYPES = new Set<FlowInputFieldType>(['select', 'file', 'image']);
 
 /**
  * Hydrates Flow input fields into editor rows while faithfully retaining

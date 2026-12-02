@@ -169,12 +169,12 @@ export default function FlowDetailScreen() {
   } = useRemoteActions();
 
   const cachedFlow = flows.find((t) => t.id === flowId);
-  const canExecuteFlow = canRunFlow(effectiveAcl, flowId);
-  const allowManageFlow = canManageFlowsOnHost(effectiveAcl, hostCapabilities);
-  const allowEditSchedule = canEditSchedulesOnHost(effectiveAcl, hostCapabilities);
-  const allowToggleSchedule = canManageSchedules(effectiveAcl);
-
   const [flow, setFlow] = useState<MobileFlowSummary | null>(cachedFlow ?? null);
+  const isArchived = flow?.archived === true;
+  const canExecuteFlow = canRunFlow(effectiveAcl, flowId) && !isArchived;
+  const allowManageFlow = canManageFlowsOnHost(effectiveAcl, hostCapabilities) && !isArchived;
+  const allowEditSchedule = canEditSchedulesOnHost(effectiveAcl, hostCapabilities) && !isArchived;
+  const allowToggleSchedule = canManageSchedules(effectiveAcl) && !isArchived;
   const [history, setHistory] = useState<MobileFlowRunRecord[]>([]);
   const [refreshing, setRefreshing] = useState(false);
   const [activeTab, setActiveTab] = useState<'flow' | 'runs'>('flow');
