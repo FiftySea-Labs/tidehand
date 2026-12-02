@@ -191,6 +191,12 @@ test('AC-APPLE-7: verify-ios-release enforces bundle IDs, shared Keychain entitl
       CFBundleShortVersionString: '0.1.0',
       CFBundleVersion: '2',
       ITSAppUsesNonExemptEncryption: false,
+      NSCalendarsUsageDescription: 'TideHand adds events to your calendar only when you tap Add to Calendar.',
+      NSCalendarsFullAccessUsageDescription: 'TideHand adds events to your calendar only when you tap Add to Calendar.',
+      NSRemindersUsageDescription:
+        'TideHand requests reminders access only if you choose to save a reminder from an action card.',
+      NSRemindersFullAccessUsageDescription:
+        'TideHand requests reminders access only if you choose to save a reminder from an action card.',
       UIApplicationSceneManifest: {
         UIApplicationSupportsMultipleScenes: false,
         UISceneConfigurations: {
@@ -308,6 +314,18 @@ test('AC-APPLE-7: verify-ios-release enforces bundle IDs, shared Keychain entitl
   equal(badShareGroup.ok, false);
   ok(badShareGroup.errors.some((e: string) => e.includes('Share Extension CFBundleVersion')));
   ok(badShareGroup.errors.some((e: string) => e.includes('Share Extension entitlements missing App Group')));
+
+  // Missing NSRemindersFullAccessUsageDescription triggers expo-calendar OnCreate EXFatal on iOS 17+ cold launch.
+  const { NSRemindersFullAccessUsageDescription: _omit, ...plistMissingReminders } = validMeta.mainPlist;
+  const missingReminders = evaluateIosReleaseMetadata(
+    {
+      ...multiExtMeta,
+      mainPlist: plistMissingReminders,
+    },
+    { requireOta: true },
+  );
+  equal(missingReminders.ok, false);
+  ok(missingReminders.errors.some((e: string) => e.includes('NSRemindersFullAccessUsageDescription')));
 });
 
 test('AC-APPLE-7: generateOtaCodeSigningCertificate produces valid X.509 cert and repo bundles public ota-cert.pem only', () => {

@@ -10,6 +10,12 @@ export const EXPECTED_IOS_BUNDLE_ID = 'com.fiftysea.tidehand.mobile';
 export const EXPECTED_IOS_EXTENSION_BUNDLE_ID = 'com.fiftysea.tidehand.mobile.notification-service';
 export const EXPECTED_IOS_SHARE_EXTENSION_BUNDLE_ID = 'com.fiftysea.tidehand.mobile.share-extension';
 export const EXPECTED_IOS_APP_GROUP = 'group.com.fiftysea.tidehand.mobile';
+export const REQUIRED_IOS_CALENDAR_PLIST_KEYS = [
+  'NSCalendarsUsageDescription',
+  'NSCalendarsFullAccessUsageDescription',
+  'NSRemindersUsageDescription',
+  'NSRemindersFullAccessUsageDescription',
+];
 
 function resolveExtensionEntry(meta, expectedBundleId, fallbackKeyPrefix, nameHint) {
   const plistKey = `${fallbackKeyPrefix}Plist`;
@@ -51,6 +57,14 @@ export function evaluateIosReleaseMetadata(meta, options = {}) {
     meta.mainPlist?.UIApplicationSceneManifest?.UISceneConfigurations?.UIWindowSceneSessionRoleApplication;
   if (!Array.isArray(sceneRoles) || sceneRoles.length === 0) {
     errors.push('Main Info.plist missing UIApplicationSceneManifest (required for iOS 27+ UIScene lifecycle).');
+  }
+  if (options.requireCalendarPListKeys !== false) {
+    for (const key of REQUIRED_IOS_CALENDAR_PLIST_KEYS) {
+      const value = meta.mainPlist?.[key];
+      if (typeof value !== 'string' || !value.trim()) {
+        errors.push(`Main Info.plist missing ${key} (required by expo-calendar OnCreate to prevent iOS launch EXFatal).`);
+      }
+    }
   }
 
   const mainGroups = meta.mainEntitlements['com.apple.security.application-groups'];

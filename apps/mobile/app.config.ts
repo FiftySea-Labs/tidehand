@@ -68,7 +68,7 @@ export default {
     updates: updatesConfig,
     ios: {
       bundleIdentifier: BUNDLE_ID,
-      buildNumber: '25',
+      buildNumber: '26',
       supportsTablet: true,
       ...(appleTeamId ? { appleTeamId } : {}),
       entitlements: {
@@ -112,7 +112,7 @@ export default {
     },
     android: {
       package: ANDROID_PACKAGE,
-      versionCode: 12,
+      versionCode: 13,
       edgeToEdgeEnabled: true,
       softwareKeyboardLayoutMode: 'resize',
       ...(googleServicesFile ? { googleServicesFile } : {}),
@@ -192,7 +192,12 @@ export default {
         'expo-calendar',
         {
           calendarPermission: 'TideHand adds events to your calendar only when you tap Add to Calendar.',
-          remindersPermission: false,
+          // `expo-calendar@14.1.x` invokes `RemindersPermissionRequester.getPermissions()`
+          // unconditionally inside `CalendarModule.OnCreate` on iOS cold launch and calls
+          // `EXFatal` if `NSRemindersFullAccessUsageDescription` / `NSRemindersUsageDescription`
+          // are absent. TideHand never calls `requestRemindersPermissionsAsync` at runtime.
+          remindersPermission:
+            'TideHand requests reminders access only if you choose to save a reminder from an action card.',
         },
       ],
       [
