@@ -10,7 +10,7 @@ import {
 import { APP_CATALOG } from '../../shared/app-catalog';
 import { HostError, type Item, type Runs, type Store } from '../../shared/host';
 import { createComputerUse } from '../integrations/computer-use';
-import { createCuaSafetyGuard } from '../integrations/cua-safety';
+import { createCuaSafetyGuard, parseMacSecureInputFromIoreg } from '../integrations/cua-safety';
 import { createLocalAgentApi } from '../local-agent/index';
 import { createWebSearch } from './web-search';
 
@@ -120,13 +120,43 @@ describe('Apps & Tools Phase 3: Web Search live test, CUA safety & cancel, Local
     assert.equal(await guard.runGuarded(true, async () => 'ok-mutating'), 'ok-mutating');
   });
 
-  it('computer.cancelInstall aborts an in-flight download cleanly without leaving error status', async () => {
+  it('parseMacSecureInputFromIoreg parses root IOConsoleUsers output accurately', () => {
+    const normalRoot = `
++-o Root  <class IORegistryEntry, id 0x100000100>
+  {
+    "IOConsoleUsers" = ({"kCGSSessionOnConsoleKey"=Yes,"kCGSessionLoginDoneKey"=Yes,"kCGSSessionUserIDKey"=501})
+  }
+`;
+    const zeroPid = `
++-o Root  <class IORegistryEntry, id 0x100000100>
+  {
+    "IOConsoleUsers" = ({"kCGSSessionOnConsoleKey"=Yes,"kCGSSessionSecureInputPID"=0})
+  }
+`;
+    const activeSecureInput = `
++-o Root  <class IORegistryEntry, id 0x100000100>
+  {
+    "IOConsoleUsers" = ({"kCGSSessionOnConsoleKey"=Yes,"kCGSSessionSecureInputPID"=612,"kCGSessionLoginDoneKey"=Yes})
+  }
+`;
+    assert.equal(parseMacSecureInputFromIoreg(''), false);
+    assert.equal(parseMacSecureInputFromIoreg(normalRoot), false);
+    assert.equal(parseMacSecureInputFromIoreg(zeroPid), false);
+    assert.equal(parseMacSecureInputFromIoreg(activeSecureInput), true);
+  });
+
+  it('computer.cancelInstall aborts cleanly and allows immediate retry without reusing the cancelled promise', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'tidehand-p3-cua-cancel-'));
     try {
       const store = createMemoryStore();
-      let releaseFetch!: () => void;
-      const fetchStarted = new Promise<void>((resolve) => {
-        releaseFetch = resolve;
+      let fetchCalls = 0;
+      let releaseFirst!: () => void;
+      const firstStarted = new Promise<void>((resolve) => {
+        releaseFirst = resolve;
+      });
+      let releaseSecond!: () => void;
+      const secondStarted = new Promise<void>((resolve) => {
+        releaseSecond = resolve;
       });
 
       const computer = createComputerUse(store, dir, {
@@ -143,27 +173,43 @@ describe('Apps & Tools Phase 3: Web Search live test, CUA safety & cancel, Local
           binarySha256: '0'.repeat(64),
           executable: 'cua-driver',
         },
-        fetchAsset: (_url, init) =>
-          new Promise((_resolve, reject) => {
-            releaseFetch();
+        fetchAsset: (_url, init) => {
+          fetchCalls += 1;
+          const callNum = fetchCalls;
+          return new Promise((_resolve, reject) => {
+            if (callNum === 1) releaseFirst();
+            if (callNum === 2) releaseSecond();
             init?.signal?.addEventListener('abort', () => {
               reject(new DOMException('Aborted', 'AbortError'));
             });
-          }),
+          });
+        },
       });
 
-      const installPromise = Promise.resolve(computer.handlers['computer.installDriver']!({}));
-      await fetchStarted;
+      const firstInstall = Promise.resolve(computer.handlers['computer.installDriver']!({}));
+      await firstStarted;
 
       const afterCancel = (await computer.handlers['computer.cancelInstall']!({})) as {
         driver: { status: string; lastError?: string };
       };
-      const settled = (await installPromise) as { driver: { status: string; lastError?: string } };
-
       assert.equal(afterCancel.driver.status, 'not_installed');
       assert.equal(afterCancel.driver.lastError, undefined);
-      assert.equal(settled.driver.status, 'not_installed');
-      assert.equal(settled.driver.lastError, undefined);
+
+      // Immediately retry before awaiting the cancelled first promise — must start a fresh fetch.
+      const secondInstall = Promise.resolve(computer.handlers['computer.installDriver']!({}));
+      await secondStarted;
+      assert.equal(fetchCalls, 2);
+
+      await firstInstall;
+      const midView = (await computer.handlers['computer.settings']!({})) as {
+        driver: { status: string; lastError?: string };
+      };
+      assert.equal(midView.driver.status, 'downloading');
+
+      await computer.handlers['computer.cancelInstall']!({});
+      const settledSecond = (await secondInstall) as { driver: { status: string; lastError?: string } };
+      assert.equal(settledSecond.driver.status, 'not_installed');
+      assert.equal(settledSecond.driver.lastError, undefined);
       await computer.close();
     } finally {
       rmSync(dir, { recursive: true, force: true });

@@ -216,6 +216,11 @@ export const enErrors = defineMessages('errors', {
     'Could not download cua-driver from GitHub Releases. Check your network and retry.',
   'errors.host.COMPUTER_DRIVER_START_FAILED': 'cua-driver daemon could not start. Check permissions and try again.',
   'errors.host.COMPUTER_UNSUPPORTED': 'Computer Use is only available on macOS.',
+  'errors.host.CUA_SCREEN_LOCKED':
+    'Desktop automation paused because your screen is locked. Unlock your Mac to continue.',
+  'errors.host.CUA_SECURE_INPUT_ACTIVE':
+    'Desktop automation paused because a password or secure input field is active.',
+  'errors.host.CUA_USER_YIELDED': 'Desktop automation yielded control because manual pointer movement was detected.',
   'errors.host.DICTATION_DOWNLOAD_NETWORK':
     'Could not reach the download server. Check your network or system proxy and try again.',
   'errors.host.DICTATION_DOWNLOAD_TIMEOUT':

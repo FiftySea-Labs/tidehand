@@ -164,7 +164,7 @@ export function ConfirmActionModal(props: {
           <Action disabled={busy()} onClick={props.onClose}>
             {t('common.action.cancel')}
           </Action>
-          <Action primary disabled={busy()} onClick={() => void confirm()}>
+          <Action primary={!props.danger} danger={props.danger} disabled={busy()} onClick={() => void confirm()}>
             {props.confirmLabel}
           </Action>
         </div>
