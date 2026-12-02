@@ -30,6 +30,11 @@ import { BOT_CAPABILITY_PROMPT } from './capability-prompt';
 import { digest, heading, integer, optionalText, requestId, terminal, text, version } from './common';
 import { estimateTokens, readWorkspaceInstructions, selectMemoriesForBudget } from './context';
 import {
+  resolveConversationRuntimeState,
+  type ConversationRuntimeSummary,
+  type StructuredContextRef,
+} from '@tidehand/composer-kit';
+import {
   formatGroupTranscriptJsonlRow,
   neutralizeGroupFence,
   parseGroupMentions,
@@ -85,6 +90,9 @@ export interface GroupSession extends Item {
   nextSeq: number;
   completedSeq: number;
   botCursors: Record<string, GroupBotCursor>;
+  pinned?: boolean;
+  lastReadAt?: number;
+  lastBotMessageAt?: number;
   archived: boolean;
   createdAt: number;
   updatedAt: number;
@@ -689,8 +697,10 @@ export function createGroupChats(
         prepared.metadata.nextCursorSeq > prevCursor.lastDeliveredSeq
           ? prepared.metadata.nextCursorSeq
           : prevCursor.lastDeliveredSeq;
+      const silentReply = Boolean(run.text && isNoReplyText(run.text) && !run.uiBlocks?.length);
       store.put<GroupSession>(GROUP_SESSIONS_TABLE, {
         ...freshSession,
+        ...(hasContent && !silentReply ? { lastBotMessageAt: Date.now() } : {}),
         botCursors: {
           ...(freshSession.botCursors ?? {}),
           [bot.id]: {
@@ -719,6 +729,7 @@ export function createGroupChats(
     requestKeyPrefix: string;
     replyPreview?: string;
     attachmentIds?: string[];
+    contextRefs?: StructuredContextRef[];
   }): { round?: GroupRound; runIds: string[] } {
     if (params.targets.length === 0) return { runIds: [] };
     const now = Date.now();
@@ -740,6 +751,7 @@ export function createGroupChats(
           text: params.triggerMessage.text,
           messageId: params.triggerMessage.id,
           routingReason: params.routingReason,
+          ...(params.contextRefs?.length ? { contextRefs: params.contextRefs } : {}),
           ...(params.replyPreview ? { replyPreview: params.replyPreview } : {}),
         },
         inputRefs: params.attachmentIds?.length ? params.attachmentIds : undefined,
@@ -1106,10 +1118,168 @@ export function createGroupChats(
     'groupChats.sessions.list': (input) => {
       const groupChatId = text(input.groupChatId ?? input.id, 'groupChatId', 200);
       getGroupChat(groupChatId);
+      const groupRuns = store
+        .list<Run>('runs')
+        .filter((r) => r.request.trigger === 'group_message' && r.request.target.groupChatId === groupChatId);
+      const runsBySession = new Map<string, Run[]>();
+      for (const r of groupRuns) {
+        const sid = r.request.target.groupSessionId ?? r.request.target.sessionId;
+        if (!sid) continue;
+        const arr = runsBySession.get(sid);
+        if (arr) arr.push(r);
+        else runsBySession.set(sid, [r]);
+      }
+      const pendingAttentionByRun = new Map<string, number>();
+      for (const att of store.list<Item & { runId?: string; status?: string }>('attention')) {
+        if (att.status !== 'pending' || typeof att.runId !== 'string') continue;
+        pendingAttentionByRun.set(att.runId, (pendingAttentionByRun.get(att.runId) ?? 0) + 1);
+      }
       return store
         .list<GroupSession>(GROUP_SESSIONS_TABLE)
         .filter((s) => s.groupChatId === groupChatId && (input.includeArchived === true || !s.archived))
-        .sort((a, b) => b.updatedAt - a.updatedAt);
+        .map((s) => {
+          const sRuns = (runsBySession.get(s.id) ?? []).sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0));
+          const activeRuns = sRuns.filter((r) => !terminal.has(r.status));
+          const queuedCount = activeRuns.filter((r) => r.status === 'queued').length;
+          const isRunning = activeRuns.length > 0;
+          let pendingAttentionCount = 0;
+          for (const r of activeRuns) pendingAttentionCount += pendingAttentionByRun.get(r.id) ?? 0;
+          const latestRun = sRuns[0];
+          const hasRecentError =
+            Boolean(latestRun && latestRun.status === 'failed') &&
+            (latestRun?.endedAt ?? latestRun?.createdAt ?? 0) > (s.lastReadAt ?? 0);
+          const unreadDone =
+            !isRunning && typeof s.lastBotMessageAt === 'number' && s.lastBotMessageAt > (s.lastReadAt ?? 0);
+          const runtimeSummary: ConversationRuntimeSummary = {
+            state: resolveConversationRuntimeState({
+              pendingAttentionCount,
+              hasRecentError,
+              isRunning,
+              unreadDone,
+            }),
+            queuedCount,
+            pendingAttentionCount,
+            unreadDone,
+            ...(s.pinned ? { pinned: true } : {}),
+            ...(hasRecentError && latestRun?.error ? { lastError: latestRun.error } : {}),
+          };
+          return { ...s, runtimeSummary };
+        })
+        .sort((a, b) => {
+          const pinDiff = (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0);
+          if (pinDiff !== 0) return pinDiff;
+          return (b.updatedAt ?? 0) - (a.updatedAt ?? 0);
+        });
+    },
+
+    'groupChats.sessions.rename': (input) => {
+      const groupChatId = text(input.groupChatId ?? input.id, 'groupChatId', 200);
+      const groupSessionId = text(input.groupSessionId ?? input.sessionId, 'groupSessionId', 200);
+      const title = text(input.title, 'title', 120);
+      const updated = store.transaction(() => {
+        const session = getGroupSession(groupChatId, groupSessionId);
+        return store.put<GroupSession>(GROUP_SESSIONS_TABLE, {
+          ...session,
+          title,
+          version: session.version + 1,
+          updatedAt: Date.now(),
+        });
+      });
+      extras?.onGroupChanged?.(groupChatId, groupSessionId);
+      return updated;
+    },
+
+    'groupChats.sessions.setPinned': (input) => {
+      const groupChatId = text(input.groupChatId ?? input.id, 'groupChatId', 200);
+      const groupSessionId = text(input.groupSessionId ?? input.sessionId, 'groupSessionId', 200);
+      if (typeof input.pinned !== 'boolean') {
+        throw new HostError('INVALID_FIELD', { field: 'pinned', reason: 'Expected boolean.' });
+      }
+      const updated = store.transaction(() => {
+        const session = getGroupSession(groupChatId, groupSessionId);
+        return store.put<GroupSession>(GROUP_SESSIONS_TABLE, {
+          ...session,
+          pinned: input.pinned as boolean,
+          version: session.version + 1,
+          updatedAt: Date.now(),
+        });
+      });
+      extras?.onGroupChanged?.(groupChatId, groupSessionId);
+      return updated;
+    },
+
+    'groupChats.sessions.markRead': (input) => {
+      const groupChatId = text(input.groupChatId ?? input.id, 'groupChatId', 200);
+      const groupSessionId = text(input.groupSessionId ?? input.sessionId, 'groupSessionId', 200);
+      return store.transaction(() => {
+        const session = getGroupSession(groupChatId, groupSessionId);
+        const now = Date.now();
+        return store.put<GroupSession>(GROUP_SESSIONS_TABLE, {
+          ...session,
+          lastReadAt: Math.max(now, session.lastBotMessageAt ?? 0),
+        });
+      });
+    },
+
+    'groupChats.sessions.archive': (input) => {
+      const groupChatId = text(input.groupChatId ?? input.id, 'groupChatId', 200);
+      const groupSessionId = text(input.groupSessionId ?? input.sessionId, 'groupSessionId', 200);
+      const updated = store.transaction(() => {
+        const session = getGroupSession(groupChatId, groupSessionId);
+        return store.put<GroupSession>(GROUP_SESSIONS_TABLE, {
+          ...session,
+          archived: true,
+          pinned: false,
+          version: session.version + 1,
+          updatedAt: Date.now(),
+        });
+      });
+      extras?.onGroupChanged?.(groupChatId, groupSessionId);
+      return updated;
+    },
+
+    'groupChats.sessions.restore': (input) => {
+      const groupChatId = text(input.groupChatId ?? input.id, 'groupChatId', 200);
+      const groupSessionId = text(input.groupSessionId ?? input.sessionId, 'groupSessionId', 200);
+      const updated = store.transaction(() => {
+        getActiveGroupChat(groupChatId);
+        const session = getGroupSession(groupChatId, groupSessionId);
+        return store.put<GroupSession>(GROUP_SESSIONS_TABLE, {
+          ...session,
+          archived: false,
+          version: session.version + 1,
+          updatedAt: Date.now(),
+        });
+      });
+      extras?.onGroupChanged?.(groupChatId, groupSessionId);
+      return updated;
+    },
+
+    'groupChats.sessions.delete': (input) => {
+      const groupChatId = text(input.groupChatId ?? input.id, 'groupChatId', 200);
+      const groupSessionId = text(input.groupSessionId ?? input.sessionId, 'groupSessionId', 200);
+      if (input.confirmed !== true) throw new HostError('CONFIRM_REQUIRED');
+      store.transaction(() => {
+        const session = getGroupSession(groupChatId, groupSessionId);
+        const activeRuns = store
+          .list<Run>('runs')
+          .filter(
+            (r) =>
+              r.request.trigger === 'group_message' &&
+              (r.request.target.groupSessionId === session.id || r.request.target.sessionId === session.id) &&
+              !terminal.has(r.status),
+          );
+        if (activeRuns.length > 0) throw new HostError('CONVERSATION_BUSY');
+        for (const msg of listSessionMessages(groupChatId, session.id)) {
+          store.remove(GROUP_MESSAGES_TABLE, msg.id);
+        }
+        for (const round of store.list<GroupRound>(GROUP_ROUNDS_TABLE)) {
+          if (round.groupSessionId === session.id) store.remove(GROUP_ROUNDS_TABLE, round.id);
+        }
+        store.remove(GROUP_SESSIONS_TABLE, session.id);
+      });
+      extras?.onGroupChanged?.(groupChatId, groupSessionId);
+      return { deleted: true, groupSessionId };
     },
 
     'groupChats.sessions.create': (input) => {
@@ -1264,6 +1434,25 @@ export function createGroupChats(
           },
         );
 
+        const contextRefs: StructuredContextRef[] = Array.isArray(input.contextRefs)
+          ? (input.contextRefs as unknown[])
+              .slice(0, 32)
+              .filter((e): e is Record<string, unknown> => Boolean(e && typeof e === 'object'))
+              .filter(
+                (e) =>
+                  typeof e.kind === 'string' &&
+                  ['bot', 'file', 'dir', 'skill', 'flow', 'session'].includes(e.kind) &&
+                  typeof e.id === 'string' &&
+                  e.id.trim().length > 0,
+              )
+              .map((e) => ({
+                kind: e.kind as StructuredContextRef['kind'],
+                id: String(e.id).trim(),
+                label:
+                  typeof e.label === 'string' && e.label.trim() ? e.label.trim().slice(0, 200) : String(e.id).trim(),
+              }))
+          : [];
+
         const { round, runIds } = dispatchMemberRuns({
           groupChat,
           session: store.get<GroupSession>(GROUP_SESSIONS_TABLE, session.id) ?? session,
@@ -1275,6 +1464,7 @@ export function createGroupChats(
           requestKeyPrefix: `group:${groupChatId}:${reqId}`,
           replyPreview,
           attachmentIds,
+          ...(contextRefs.length ? { contextRefs } : {}),
         });
 
         const output = {

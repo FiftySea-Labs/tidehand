@@ -53,6 +53,7 @@ import { createVault } from './vault';
 import { createInboundWebhooks } from './webhooks';
 import { createPortability } from './portability';
 import { createWorkspaceFiles } from './workspace-files';
+import { createComposerMentions } from './composer-mentions';
 import { createRemoteAclStore, type RemoteAclStore } from '../remote/acl';
 
 export interface CreateDomainsOptions {
@@ -400,6 +401,11 @@ export function createDomains(
     },
   });
   const workspaceFiles = createWorkspaceFiles(store, (botId) => bots.active(botId));
+  const composerMentions = createComposerMentions(store, {
+    workspaceFiles,
+    skills,
+    aclStore,
+  });
   const botTasks = createBotTasksDomain(store, runs, bots);
   const globalSearch = createGlobalSearch(store, aclStore);
   const portability = createPortability(store, bots, flows);
@@ -442,6 +448,7 @@ export function createDomains(
       ...attachments.handlers,
       ...avatars.handlers,
       ...workspaceFiles.handlers,
+      ...composerMentions.handlers,
       ...globalSearch.handlers,
       ...portability.handlers,
       ...mcpApps.handlers,
@@ -541,6 +548,44 @@ export function createDomains(
             ? await bots.prepare(run)
             : flows.prepare(run);
       if (run.request.trigger !== 'follow_up') skills.decorate(run, prepared);
+      if (
+        run.request.executor.kind === 'bot' &&
+        (run.request.trigger === 'bot_message' || run.request.trigger === 'group_message')
+      ) {
+        const rawUserText = typeof run.request.input?.text === 'string' ? run.request.input.text : '';
+        const rawContextRefs = Array.isArray(run.request.input?.contextRefs)
+          ? (run.request.input.contextRefs as import('@tidehand/composer-kit').StructuredContextRef[])
+          : undefined;
+        const alreadyBoundSkillIds = new Set<string>(
+          Array.isArray(prepared.metadata?.skills)
+            ? (prepared.metadata.skills as Array<{ id?: string }>)
+                .map((s) => s.id)
+                .filter((v): v is string => typeof v === 'string')
+            : [],
+        );
+        const principalId =
+          typeof run.request.origin?.principalId === 'string' ? run.request.origin.principalId : undefined;
+        const contextBlock = await composerMentions.resolveContextMentions({
+          botId: run.request.executor.id,
+          isGroupChat: run.request.trigger === 'group_message',
+          rawText: rawUserText,
+          contextRefs: rawContextRefs,
+          principalId,
+          alreadyBoundSkillIds,
+        });
+        if (contextBlock) {
+          const lastUser = [...prepared.messages].reverse().find((m) => m.role === 'user');
+          if (lastUser) {
+            lastUser.content = `${contextBlock}\n\n${lastUser.content}`;
+            if (Array.isArray(lastUser.parts) && lastUser.parts.length > 0) {
+              const firstText = lastUser.parts.find((p) => p.type === 'text');
+              if (firstText && firstText.type === 'text') {
+                firstText.text = `${contextBlock}\n\n${firstText.text}`;
+              }
+            }
+          }
+        }
+      }
       tools.decorate(run, prepared);
       if (
         run.request.executor.kind === 'bot' &&

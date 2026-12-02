@@ -1,20 +1,45 @@
-import { translateForDesktop } from '@tidehand/i18n/desktop';
-import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
+import {
+  detectComposerTrigger,
+  filterSlashCommands,
+  handleAtomicMentionBackspace,
+  insertTrackedMention,
+  parseSlashInvocation,
+  rankMentionCandidates,
+  reconcileTrackedDraftEdit,
+  removeTriggerRange,
+  serializeDraftToWire,
+  splitDraftDisplaySegments,
+  type MentionCandidate,
+  type MentionFilterCategory,
+  type SlashCommandSpec,
+  type StructuredContextRef,
+  type TrackedDraftMention,
+  type TrayContextRef,
+} from '@tidehand/composer-kit';
+import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
 import type { Run } from '../../../shared/host';
+import { invoke } from '../../app/host';
 import { usePreferences } from '../../i18n/preferences';
 import { Icon } from '../../ui/icons';
-import { Avatar } from '../bots/Avatar';
 import type { Bot } from '../bots/live-types';
-import { formatBotMentionToken, renderMentionDisplayText, type GroupChat, type GroupMessage } from './live-types';
+import { loadMentionRecency, recordMentionUsage } from '../bots/mention-recency';
+import { UnifiedMentionPalette } from '../bots/UnifiedMentionPalette';
+import { renderMentionDisplayText, type GroupChat, type GroupMessage } from './live-types';
 
-type MentionChoice =
-  | { kind: 'all'; id: '__all__'; label: string; subtitle: string }
-  | { kind: 'bot'; id: string; bot: Bot; label: string; subtitle: string };
+type MentionCatalogResponse = {
+  hasWorkspace: boolean;
+  truncatedFiles: boolean;
+  items: MentionCandidate[];
+};
+
+const MENTION_CATALOG_TTL_MS = 60_000;
+const groupCatalogCache = new Map<string, { fetchedAt: number; data: MentionCatalogResponse }>();
 
 /**
  * Floating pill composer for Multi-BOT Group Chats.
- * Prioritizes `@BOT` and `@all` autocomplete and serializes picked mentions to
- * structured `@[DisplayName](bot:<botId>)` wire tokens so same-name BOTs never collide.
+ * Shares `@tidehand/composer-kit` and `UnifiedMentionPalette` with 1:1 BOT chats so
+ * `@all`, group members, workspace files/directories, skills, flows, sessions, and `/` commands
+ * work identically across Desktop and Mobile.
  */
 export function GroupComposer(props: {
   groupChat: GroupChat;
@@ -24,138 +49,372 @@ export function GroupComposer(props: {
   readOnly?: boolean;
   sending?: boolean;
   onClearReply: () => void;
-  onSend: (wireText: string) => void;
+  onSend: (wireText: string, contextRefs?: StructuredContextRef[]) => void;
+  onNewConversation?: () => void;
+  onNotice?: (text: string) => void;
   onCancelMemberRun: (runId: string) => void;
   onCancelRound: () => void;
 }) {
   const { t } = usePreferences();
   const [draft, setDraft] = createSignal('');
-  const [pickedMentions, setPickedMentions] = createSignal<Array<{ label: string; botId: string }>>([]);
-  const [paletteIndex, setPaletteIndex] = createSignal(0);
   const [caretPos, setCaretPos] = createSignal(0);
+  const [selEndPos, setSelEndPos] = createSignal(0);
+  const [trackedMentions, setTrackedMentions] = createSignal<TrackedDraftMention[]>([]);
+  const [trayContextRefs, setTrayContextRefs] = createSignal<TrayContextRef[]>([]);
+  const [mentionCategory, setMentionCategory] = createSignal<MentionFilterCategory>('all');
+  const [drillDir, setDrillDir] = createSignal<string>();
+  const [paletteIndex, setPaletteIndex] = createSignal(0);
+  const [dismissedTriggerKey, setDismissedTriggerKey] = createSignal<string>();
+  const [catalogData, setCatalogData] = createSignal<MentionCatalogResponse>();
+  const [catalogLoading, setCatalogLoading] = createSignal(false);
+  const [recencyMap, setRecencyMap] = createSignal<Record<string, number>>(loadMentionRecency());
   let textareaRef: HTMLTextAreaElement | undefined;
+  let backdropRef: HTMLDivElement | undefined;
 
   const botsById = createMemo(() => new Map(props.members.map((b) => [b.id, b])));
   const leadBot = createMemo(() => botsById().get(props.groupChat.leadBotId) ?? props.members[0]);
 
-  const mentionMatch = createMemo(() => {
-    const pos = caretPos();
-    const before = draft().slice(0, pos);
-    const match = /(?:^|\s)@([^\s]*)$/.exec(before);
-    if (!match) return undefined;
-    const query = (match[1] ?? '').toLowerCase();
-    const tokenStart = pos - query.length - 1;
-    return { query, tokenStart, tokenEnd: pos };
+  const rawTrigger = createMemo(() => {
+    const candidateNames = (catalogData()?.items ?? [])
+      .filter((i) => i.kind === 'bot' || i.kind === 'flow')
+      .map((i) => i.label);
+    return detectComposerTrigger(draft(), caretPos(), selEndPos(), {
+      allowSlash: true,
+      allowDunhaoSlash: true,
+      trackedSpans: trackedMentions(),
+      candidateNames,
+    });
   });
 
-  const mentionChoices = createMemo<MentionChoice[]>(() => {
-    const m = mentionMatch();
-    if (!m) return [];
-    const q = m.query;
-    const out: MentionChoice[] = [];
-    const zhAllAlias = translateForDesktop('zh-CN')('desktop.groups.allMentionAlias');
-    if ('all'.startsWith(q) || 'everyone'.startsWith(q) || zhAllAlias.startsWith(q) || !q) {
-      out.push({
-        kind: 'all',
-        id: '__all__',
-        label: '@all',
-        subtitle: t('desktop.nav.askAllMembersInParallel', { count: props.members.length }),
-      });
-    }
-    for (const bot of props.members) {
-      const hay = `${bot.name} ${bot.summary ?? ''} ${bot.role}`.toLowerCase();
-      if (!q || hay.includes(q)) {
-        out.push({
-          kind: 'bot',
-          id: bot.id,
-          bot,
-          label: bot.name,
-          subtitle: bot.summary || bot.role,
-        });
-      }
-    }
-    return out.slice(0, 9);
+  const trigger = createMemo(() => {
+    const match = rawTrigger();
+    if (!match) return undefined;
+    const key = `${match.mode}:${match.start}:${match.query}`;
+    if (dismissedTriggerKey() === key) return undefined;
+    return match;
   });
 
   createEffect(
-    () => mentionChoices().length,
+    () => {
+      const match = rawTrigger();
+      return match ? `${match.mode}:${match.start}:${match.query}` : undefined;
+    },
+    (key) => {
+      if (!key || (dismissedTriggerKey() && dismissedTriggerKey() !== key)) {
+        setDismissedTriggerKey(undefined);
+      }
+    },
+  );
+
+  createEffect(
+    () => trigger()?.mode,
+    (mode) => {
+      if (mode !== 'mention') {
+        setDrillDir(undefined);
+        setMentionCategory('all');
+      }
+    },
+  );
+
+  // Reset draft tracking when switching group chats.
+  createEffect(
+    () => props.groupChat.id,
+    () => {
+      setTrackedMentions([]);
+      setTrayContextRefs([]);
+      setDrillDir(undefined);
+      setMentionCategory('all');
+    },
+  );
+
+  // Build an instant local fallback catalog of @all + group members while the host catalog loads.
+  const localMemberCandidates = createMemo<MentionCandidate[]>(() => {
+    const items: MentionCandidate[] = [
+      {
+        kind: 'all',
+        id: '__all__',
+        label: 'all',
+        subtitle: String(props.members.length),
+      },
+    ];
+    for (const member of props.members) {
+      items.push({
+        kind: 'bot',
+        id: member.id,
+        label: member.name,
+        subtitle: member.summary || member.role,
+        groupMember: true,
+        lead: member.id === props.groupChat.leadBotId,
+      });
+    }
+    return items;
+  });
+
+  // Fetch full 7-entity catalog (group members + lead BOT workspace files/dirs + skills + flows + sessions).
+  createEffect(
+    () => ({ active: trigger(), groupChatId: props.groupChat.id }),
+    ({ active, groupChatId }) => {
+      if (!active || active.mode !== 'mention') return;
+      const cacheKey = `group:${groupChatId}`;
+      const cached = groupCatalogCache.get(cacheKey);
+      const now = Date.now();
+      if (cached && now - cached.fetchedAt < MENTION_CATALOG_TTL_MS) {
+        setCatalogData(cached.data);
+        if (!cached.data.truncatedFiles || !active.query.trim()) return;
+      }
+      let cancelled = false;
+      const query = cached && cached.data.truncatedFiles ? active.query.trim() : '';
+      const delay = query ? 180 : 0;
+      const timer = setTimeout(() => {
+        setCatalogLoading(true);
+        void invoke<MentionCatalogResponse>('composer.mentionCatalog', {
+          groupChatId,
+          ...(query ? { query } : {}),
+          fileLimit: 600,
+        })
+          .then((res) => {
+            if (cancelled) return;
+            if (!query) groupCatalogCache.set(cacheKey, { fetchedAt: Date.now(), data: res });
+            setCatalogData(res);
+          })
+          .catch(() => {})
+          .finally(() => {
+            if (!cancelled) setCatalogLoading(false);
+          });
+      }, delay);
+      onCleanup(() => {
+        cancelled = true;
+        clearTimeout(timer);
+      });
+    },
+  );
+
+  const slashItems = createMemo<SlashCommandSpec[]>(() => {
+    const active = trigger();
+    if (!active || active.mode !== 'slash') return [];
+    return filterSlashCommands(active.query, { platform: 'desktop', isGroupChat: true });
+  });
+
+  const mentionItems = createMemo(() => {
+    const active = trigger();
+    if (!active || active.mode !== 'mention') return [];
+    const items = catalogData()?.items?.length ? catalogData()!.items : localMemberCandidates();
+    return rankMentionCandidates(items, active.query, {
+      category: mentionCategory(),
+      isGroupChat: true,
+      recencyMap: recencyMap(),
+      directoryPrefix: drillDir(),
+      limit: 12,
+    });
+  });
+
+  const paletteCount = () => (trigger()?.mode === 'slash' ? slashItems().length : mentionItems().length);
+
+  createEffect(
+    () => ({ mode: trigger()?.mode, count: paletteCount(), cat: mentionCategory(), dir: drillDir() }),
     () => {
       setPaletteIndex(0);
     },
   );
 
-  function insertMention(choice: MentionChoice) {
-    const m = mentionMatch();
-    if (!m) return;
-    const current = draft();
-    const insertText = choice.kind === 'all' ? '@all ' : `@${choice.label} `;
-    const next = current.slice(0, m.tokenStart) + insertText + current.slice(m.tokenEnd);
-    setDraft(next);
-    if (choice.kind === 'bot') {
-      setPickedMentions((prev) => {
-        if (prev.some((p) => p.label === choice.label && p.botId === choice.id)) return prev;
-        return [...prev, { label: choice.label, botId: choice.id }];
-      });
+  const highlightSegments = createMemo(() => splitDraftDisplaySegments(draft(), trackedMentions()));
+  const hasPayload = () => draft().trim().length > 0 || trayContextRefs().length > 0;
+
+  function syncBackdropScroll() {
+    if (textareaRef && backdropRef) {
+      backdropRef.scrollTop = textareaRef.scrollTop;
+      backdropRef.scrollLeft = textareaRef.scrollLeft;
     }
-    const nextCaret = m.tokenStart + insertText.length;
+  }
+
+  function applyDraftChange(nextText: string, nextCaret: number, nextEnd = nextCaret) {
+    const prev = draft();
+    setTrackedMentions((spans) => reconcileTrackedDraftEdit(prev, nextText, spans));
+    setDraft(nextText);
     setCaretPos(nextCaret);
+    setSelEndPos(nextEnd);
+  }
+
+  function focusAt(caret: number) {
+    setCaretPos(caret);
+    setSelEndPos(caret);
     queueMicrotask(() => {
       if (textareaRef) {
         textareaRef.focus();
-        textareaRef.setSelectionRange(nextCaret, nextCaret);
+        textareaRef.setSelectionRange(caret, caret);
+        syncBackdropScroll();
       }
     });
   }
 
-  function serializeDraftToWire(raw: string): string {
-    let out = raw;
-    // Replace picked `@DisplayName` spans (longest label first) with structured wire tokens.
-    const picks = [...pickedMentions()].sort((a, b) => b.label.length - a.label.length);
-    for (const pick of picks) {
-      const token = formatBotMentionToken({ id: pick.botId, name: pick.label });
-      const escaped = pick.label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      out = out.replace(new RegExp(`@${escaped}(?=$|[\\s,，.。!！?？:：;；)）\\]】])`, 'g'), token);
+  function stepBackDir() {
+    const cur = drillDir();
+    if (!cur) return;
+    const parentIdx = cur.lastIndexOf('/');
+    setDrillDir(parentIdx > 0 ? cur.slice(0, parentIdx) : undefined);
+  }
+
+  function insertMentionCandidate(candidate: MentionCandidate) {
+    const active = trigger();
+    if (!active || active.mode !== 'mention') return;
+    setRecencyMap(recordMentionUsage(candidate.kind, candidate.id));
+    if (candidate.kind === 'file' || candidate.kind === 'dir') {
+      const trayKind: 'file' | 'dir' = candidate.kind;
+      const removed = removeTriggerRange(draft(), trackedMentions(), { start: active.start, end: active.end });
+      setDraft(removed.text);
+      setTrackedMentions(removed.tracked);
+      setTrayContextRefs((prev) => {
+        if (prev.some((ref) => ref.kind === trayKind && ref.id === candidate.id)) return prev;
+        return [
+          ...prev,
+          {
+            kind: trayKind,
+            id: candidate.id,
+            label: candidate.label,
+            subtitle: candidate.relPath ?? candidate.subtitle,
+            size: candidate.size,
+          },
+        ];
+      });
+      setDrillDir(undefined);
+      focusAt(removed.caret);
+      return;
     }
-    return out;
+
+    const res = insertTrackedMention(
+      draft(),
+      trackedMentions(),
+      { start: active.start, end: active.end },
+      {
+        kind: candidate.kind,
+        id: candidate.id,
+        label: candidate.label,
+      },
+    );
+    setDraft(res.text);
+    setTrackedMentions(res.tracked);
+    focusAt(res.caret);
+  }
+
+  function runSlashCommand(spec: SlashCommandSpec) {
+    if (spec.id === 'new') {
+      setDraft('');
+      setTrackedMentions([]);
+      setTrayContextRefs([]);
+      setCaretPos(0);
+      setSelEndPos(0);
+      props.onNewConversation?.();
+      return;
+    }
+    if (spec.id === 'help') {
+      setDraft('');
+      setTrackedMentions([]);
+      setCaretPos(0);
+      setSelEndPos(0);
+      props.onNotice?.('/new · /help · @');
+      return;
+    }
+    setDraft(`/${spec.id} `);
+    focusAt(spec.id.length + 2);
   }
 
   function submit() {
     if (props.readOnly || props.sending) return;
-    const trimmed = draft().trim();
-    if (!trimmed) return;
-    const wire = serializeDraftToWire(trimmed);
+    if (!hasPayload()) return;
+
+    const rawTrimmed = draft().trim();
+    const slash = parseSlashInvocation(rawTrimmed);
+    if (slash && trayContextRefs().length === 0) {
+      const spec = filterSlashCommands(slash.id, { platform: 'desktop', isGroupChat: true }).find(
+        (c) => c.id === slash.id,
+      );
+      if (spec) {
+        runSlashCommand(spec);
+        return;
+      }
+    }
+
+    const serialized = serializeDraftToWire(draft(), trackedMentions(), trayContextRefs());
+    const wire = serialized.wireText.trim();
+    const refs = serialized.contextRefs;
+    if (!wire && refs.length === 0) return;
     setDraft('');
-    setPickedMentions([]);
+    setTrackedMentions([]);
+    setTrayContextRefs([]);
     setCaretPos(0);
-    props.onSend(wire);
+    setSelEndPos(0);
+    props.onSend(wire, refs.length ? refs : undefined);
   }
 
   function handleKeyDown(event: KeyboardEvent) {
-    const choices = mentionChoices();
-    if (choices.length > 0) {
-      if (event.key === 'ArrowDown') {
+    // Never intercept keys during IME composition (prevents Enter from prematurely picking candidates).
+    if (event.isComposing || event.keyCode === 229) return;
+
+    const active = trigger();
+    if (active) {
+      const count = paletteCount();
+      if (event.key === 'ArrowDown' && count > 0) {
         event.preventDefault();
-        setPaletteIndex((i) => (i + 1) % choices.length);
+        setPaletteIndex((i) => (i + 1) % count);
         return;
       }
-      if (event.key === 'ArrowUp') {
+      if (event.key === 'ArrowUp' && count > 0) {
         event.preventDefault();
-        setPaletteIndex((i) => (i - 1 + choices.length) % choices.length);
+        setPaletteIndex((i) => (i - 1 + count) % count);
         return;
       }
-      if (event.key === 'Enter' || event.key === 'Tab') {
+      if (event.key === 'ArrowRight' && active.mode === 'mention' && count > 0) {
+        const picked = mentionItems()[paletteIndex()]?.item;
+        if (picked?.kind === 'dir') {
+          event.preventDefault();
+          setDrillDir(picked.relPath ?? picked.id);
+          return;
+        }
+      }
+      if (event.key === 'ArrowLeft' && active.mode === 'mention' && drillDir()) {
         event.preventDefault();
-        const selected = choices[paletteIndex()] ?? choices[0];
-        if (selected) insertMention(selected);
+        stepBackDir();
+        return;
+      }
+      if ((event.key === 'Enter' || event.key === 'Tab') && count > 0) {
+        event.preventDefault();
+        if (active.mode === 'slash') {
+          const cmd = slashItems()[paletteIndex()] ?? slashItems()[0];
+          if (cmd) runSlashCommand(cmd);
+        } else {
+          const picked = mentionItems()[paletteIndex()] ?? mentionItems()[0];
+          if (picked) insertMentionCandidate(picked.item);
+        }
         return;
       }
       if (event.key === 'Escape') {
         event.preventDefault();
-        setCaretPos(0);
+        if (drillDir()) {
+          setDrillDir(undefined);
+        } else {
+          setDismissedTriggerKey(`${active.mode}:${active.start}:${active.query}`);
+        }
         return;
       }
     }
-    if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+
+    // Two-step atomic backspace for tracked inline mention chips.
+    if (event.key === 'Backspace' && textareaRef) {
+      const start = textareaRef.selectionStart ?? draft().length;
+      const end = textareaRef.selectionEnd ?? start;
+      if (start === end) {
+        const atomic = handleAtomicMentionBackspace(draft(), start, trackedMentions());
+        if (atomic.handled) {
+          event.preventDefault();
+          setDraft(atomic.text);
+          setTrackedMentions(atomic.tracked);
+          focusAt(atomic.caret);
+          return;
+        }
+      }
+    }
+
+    if (event.key === 'Enter' && !event.shiftKey) {
       event.preventDefault();
       submit();
     }
@@ -172,6 +431,8 @@ export function GroupComposer(props: {
     const lead = leadBot();
     return lead ? t('desktop.nav.typeToMentionLeadResponds', { name: lead.name }) : t('desktop.nav.typeToMentionABot');
   });
+
+  const isDisabled = () => Boolean(props.readOnly || props.groupChat.archived || props.members.length === 0);
 
   return (
     <div class="composer-wrap">
@@ -200,38 +461,27 @@ export function GroupComposer(props: {
       </Show>
 
       <div class="group-composer-wrap">
-        <Show when={mentionChoices().length > 0}>
-          <div class="group-mention-palette" role="listbox" aria-label={t('desktop.nav.mentionABot')}>
-            <For each={mentionChoices()}>
-              {(choice, idx) => (
-                <button
-                  type="button"
-                  role="option"
-                  aria-selected={idx() === paletteIndex() ? 'true' : 'false'}
-                  class={['group-mention-option', { 'is-active': idx() === paletteIndex() }]}
-                  onMouseDown={(e) => {
-                    e.preventDefault();
-                    insertMention(choice);
-                  }}
-                >
-                  <Show
-                    when={choice.kind === 'bot'}
-                    fallback={
-                      <span class="avatar avatar-small">
-                        <Icon name="sparkles" />
-                      </span>
-                    }
-                  >
-                    <Avatar bot={(choice as Extract<MentionChoice, { kind: 'bot' }>).bot} size="small" />
-                  </Show>
-                  <span class="group-mention-option-copy">
-                    <strong>{choice.kind === 'bot' ? `@${choice.label}` : choice.label}</strong>
-                    <span>{choice.subtitle}</span>
-                  </span>
-                </button>
-              )}
-            </For>
-          </div>
+        <Show when={trigger()}>
+          {(active) => (
+            <UnifiedMentionPalette
+              mode={active().mode}
+              isGroupChat
+              mentionItems={mentionItems()}
+              slashItems={slashItems()}
+              activeIndex={paletteIndex()}
+              category={mentionCategory()}
+              drillDir={drillDir()}
+              loading={catalogLoading()}
+              hasWorkspace={catalogData()?.hasWorkspace ?? true}
+              botsById={botsById()}
+              onCategoryChange={setMentionCategory}
+              onStepBackDir={stepBackDir}
+              onDrillDir={setDrillDir}
+              onHover={setPaletteIndex}
+              onSelectMention={insertMentionCandidate}
+              onSelectSlash={runSlashCommand}
+            />
+          )}
         </Show>
 
         <Show when={props.replyTo}>
@@ -258,30 +508,85 @@ export function GroupComposer(props: {
           <span>{routingHint()}</span>
         </div>
 
-        <div class="composer">
-          <textarea
-            ref={textareaRef}
-            rows={1}
-            disabled={props.readOnly || props.groupChat.archived || props.members.length === 0}
-            value={draft()}
-            placeholder={props.readOnly ? t('desktop.nav.readOnlyAccess') : t('desktop.nav.messageTheGroupTypeTo')}
-            onInput={(e) => {
-              setDraft(e.currentTarget.value);
-              setCaretPos(e.currentTarget.selectionStart ?? e.currentTarget.value.length);
-            }}
-            onClick={(e) => setCaretPos(e.currentTarget.selectionStart ?? draft().length)}
-            onKeyUp={(e) => setCaretPos(e.currentTarget.selectionStart ?? draft().length)}
-            onKeyDown={handleKeyDown}
-          />
-          <button
-            type="button"
-            class="icon-button send-button"
-            disabled={props.readOnly || props.sending || !draft().trim() || props.members.length === 0}
-            aria-label={t('desktop.nav.sendMessage')}
-            onClick={submit}
-          >
-            <Icon name="send" />
-          </button>
+        <div class="composer composer-group-pill">
+          <Show when={trayContextRefs().length > 0}>
+            <div class="composer-chips">
+              <For each={trayContextRefs()}>
+                {(ctx) => (
+                  <span class={`composer-chip ctx-tray-chip is-${ctx.kind}`} title={ctx.id}>
+                    <Icon name={ctx.kind === 'dir' ? 'folder' : 'file'} />
+                    <span class="composer-chip-name">{ctx.label}</span>
+                    <button
+                      type="button"
+                      class="composer-chip-remove"
+                      aria-label={t('common.action.remove')}
+                      onClick={() =>
+                        setTrayContextRefs((list) =>
+                          list.filter((item) => !(item.kind === ctx.kind && item.id === ctx.id)),
+                        )
+                      }
+                    >
+                      <Icon name="close" />
+                    </button>
+                  </span>
+                )}
+              </For>
+            </div>
+          </Show>
+
+          <div class="composer-group-input-row">
+            <div class="composer-editor-stack">
+              <div ref={backdropRef} class="composer-editor-backdrop" aria-hidden="true">
+                <For each={highlightSegments()}>
+                  {(seg) =>
+                    seg.kind === 'mention' ? (
+                      <span class={`composer-chip-inline is-${seg.mention.kind}`}>{seg.text}</span>
+                    ) : (
+                      <>{seg.text}</>
+                    )
+                  }
+                </For>
+                {draft().endsWith('\n') ? '\n ' : ''}
+              </div>
+              <textarea
+                ref={textareaRef}
+                rows={1}
+                disabled={isDisabled()}
+                value={draft()}
+                placeholder={props.readOnly ? t('desktop.nav.readOnlyAccess') : t('desktop.nav.messageTheGroupTypeTo')}
+                onInput={(e) => {
+                  const next = e.currentTarget.value;
+                  const s = e.currentTarget.selectionStart ?? next.length;
+                  const end = e.currentTarget.selectionEnd ?? s;
+                  applyDraftChange(next, s, end);
+                  syncBackdropScroll();
+                }}
+                onScroll={syncBackdropScroll}
+                onClick={(e) => {
+                  setCaretPos(e.currentTarget.selectionStart ?? draft().length);
+                  setSelEndPos(e.currentTarget.selectionEnd ?? draft().length);
+                }}
+                onKeyUp={(e) => {
+                  setCaretPos(e.currentTarget.selectionStart ?? draft().length);
+                  setSelEndPos(e.currentTarget.selectionEnd ?? draft().length);
+                }}
+                onSelect={(e) => {
+                  setCaretPos(e.currentTarget.selectionStart ?? draft().length);
+                  setSelEndPos(e.currentTarget.selectionEnd ?? draft().length);
+                }}
+                onKeyDown={handleKeyDown}
+              />
+            </div>
+            <button
+              type="button"
+              class="icon-button send-button"
+              disabled={props.readOnly || props.sending || !hasPayload() || props.members.length === 0}
+              aria-label={t('desktop.nav.sendMessage')}
+              onClick={submit}
+            >
+              <Icon name="send" />
+            </button>
+          </div>
         </div>
       </div>
     </div>

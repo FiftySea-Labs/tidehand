@@ -1,4 +1,10 @@
-import { createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
+import {
+  matchesSessionFilter,
+  mergeLocalDraftIntoRuntimeState,
+  type ConversationRuntimeState,
+  type SessionFilterTab,
+} from '@tidehand/composer-kit';
+import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
 import { createHostAction, createHostQuery, invoke, refreshHostViews } from '../../app/host';
 import { usePreferences } from '../../i18n/preferences';
 import { Action, Empty, Field, Modal } from '../../ui/components';
@@ -8,17 +14,21 @@ import type { Bot, Conversation, ConversationMessage } from './live-types';
 import { formatCompactSessionTime, groupSessionsByRecency, type SessionRecencyBucket } from './session-grouping';
 
 /**
- * Quiet Command Popover for switching, creating, searching, splitting, renaming,
- * archiving, exporting, and deleting conversations within a single BOT.
+ * Quiet Command Popover for switching, filtering, pinning, creating, searching,
+ * splitting, stopping, compacting, renaming, archiving, exporting, and directly
+ * deleting conversations within a single BOT.
  */
 export function SessionPopover(props: {
   bot: Bot;
   sessions: Conversation[];
   selected?: string;
+  draftSessionId?: string;
   canSplit?: boolean;
   secondarySessionId?: string;
   onSelect: (id: string) => void;
   onOpenSplit?: (id: string) => void;
+  onStopSession?: (sessionId: string) => void;
+  onCompactSession?: (sessionId: string) => void;
   onExport?: (sessionId: string) => void;
   onPromoteToFlow?: (sessionId: string) => void;
 }) {
@@ -26,20 +36,28 @@ export function SessionPopover(props: {
   let wrapRef: HTMLDivElement | undefined;
   const [open, setOpen] = createSignal(false);
   const [query, setQuery] = createSignal('');
+  const [filterTab, setFilterTab] = createSignal<SessionFilterTab>('all');
   const [showSystem, setShowSystem] = createSignal(false);
-  const [showArchived, setShowArchived] = createSignal(false);
   const [renaming, setRenaming] = createSignal<Conversation>();
   const [titleDraft, setTitleDraft] = createSignal('');
   const [deleting, setDeleting] = createSignal<Conversation>();
+  const [menuSessionId, setMenuSessionId] = createSignal<string>();
 
   const onPointerDown = (event: PointerEvent) => {
     if (!open()) return;
-    if (wrapRef && !wrapRef.contains(event.target as Node)) setOpen(false);
+    if (wrapRef && !wrapRef.contains(event.target as Node)) {
+      setOpen(false);
+      setMenuSessionId(undefined);
+    }
   };
   const onKeyDown = (event: KeyboardEvent) => {
     if (open() && event.key === 'Escape') {
       event.preventDefault();
-      setOpen(false);
+      if (menuSessionId()) {
+        setMenuSessionId(undefined);
+      } else {
+        setOpen(false);
+      }
     }
   };
   document.addEventListener('pointerdown', onPointerDown);
@@ -49,22 +67,82 @@ export function SessionPopover(props: {
     document.removeEventListener('keydown', onKeyDown);
   });
 
+  createEffect(open, (isOpen) => {
+    if (!isOpen) setMenuSessionId(undefined);
+  });
+
   const search = createHostQuery<{ session: Conversation; message?: ConversationMessage }[]>(
     'conversations.search',
     () =>
       open() && query().trim()
-        ? { botId: props.bot.id, query: query().trim(), includeArchived: showArchived() }
+        ? { botId: props.bot.id, query: query().trim(), includeArchived: filterTab() === 'archived' }
         : undefined,
   );
 
-  const activeChatSessions = createMemo(() =>
-    props.sessions.filter((s) => !s.archived && (!s.purpose || s.purpose === 'chat')),
-  );
-  const groupedChatSessions = createMemo(() => groupSessionsByRecency(activeChatSessions()));
+  function effectiveState(session: Conversation): ConversationRuntimeState {
+    return mergeLocalDraftIntoRuntimeState(
+      session.runtimeSummary,
+      Boolean(props.draftSessionId && props.draftSessionId === session.id),
+    );
+  }
+
+  const chatSessions = createMemo(() => props.sessions.filter((s) => !s.purpose || s.purpose === 'chat'));
+  const activeChatSessions = createMemo(() => chatSessions().filter((s) => !s.archived));
   const activeSystemSessions = createMemo(() =>
     props.sessions.filter((s) => !s.archived && Boolean(s.purpose && s.purpose !== 'chat')),
   );
   const archivedSessions = createMemo(() => props.sessions.filter((s) => s.archived));
+
+  const counts = createMemo(() => {
+    let active = 0;
+    let attention = 0;
+    for (const s of activeChatSessions()) {
+      const st = effectiveState(s);
+      if (st === 'running') active += 1;
+      if (st === 'awaiting' || st === 'error') attention += 1;
+    }
+    return {
+      all: activeChatSessions().length,
+      active,
+      attention,
+      archived: archivedSessions().length,
+    };
+  });
+
+  // Highest-priority background indicator badge for the top-right history button.
+  const triggerBadgeState = createMemo<ConversationRuntimeState>(() => {
+    let best: ConversationRuntimeState = 'idle';
+    for (const s of activeChatSessions()) {
+      const st = effectiveState(s);
+      if (st === 'awaiting') return 'awaiting';
+      if (st === 'error' && best !== 'error') best = 'error';
+      else if (st === 'running' && best !== 'error') best = 'running';
+      else if (st === 'unread_done' && best === 'idle') best = 'unread_done';
+    }
+    return best;
+  });
+
+  const filteredChatSessions = createMemo(() => {
+    const tab = filterTab();
+    if (tab === 'archived') return archivedSessions();
+    return activeChatSessions().filter((s) =>
+      matchesSessionFilter({ archived: s.archived, state: effectiveState(s) }, tab),
+    );
+  });
+
+  const pinnedSessions = createMemo(() =>
+    filterTab() === 'archived'
+      ? []
+      : filteredChatSessions()
+          .filter((s) => s.pinned)
+          .sort((a, b) => b.updatedAt - a.updatedAt),
+  );
+
+  const unpinnedGrouped = createMemo(() =>
+    groupSessionsByRecency(
+      filterTab() === 'archived' ? filteredChatSessions() : filteredChatSessions().filter((s) => !s.pinned),
+    ),
+  );
 
   const showFooter = () =>
     Boolean(props.selected && ((props.onPromoteToFlow && !props.bot.archived) || props.onExport));
@@ -84,25 +162,35 @@ export function SessionPopover(props: {
 
   function choose(sessionId: string) {
     setOpen(false);
+    setMenuSessionId(undefined);
     props.onSelect(sessionId);
   }
 
   function startRename(session: Conversation) {
     setOpen(false);
+    setMenuSessionId(undefined);
     setRenaming(session);
     setTitleDraft(session.title);
   }
 
   function startDelete(session: Conversation) {
     setOpen(false);
+    setMenuSessionId(undefined);
     setDeleting(session);
   }
+
+  const filterTabs = (): Array<{ id: SessionFilterTab; label: string; count: number }> => [
+    { id: 'all', label: t('common.session.filterAll'), count: counts().all },
+    { id: 'active', label: t('common.session.filterActive'), count: counts().active },
+    { id: 'attention', label: t('common.session.filterAttention'), count: counts().attention },
+    { id: 'archived', label: t('common.session.filterArchived'), count: counts().archived },
+  ];
 
   return (
     <div ref={wrapRef} class="session-popover-wrap">
       <button
         type="button"
-        class={['icon-button outlined', { 'is-active': open() }]}
+        class={['icon-button outlined session-trigger-btn', { 'is-active': open() }]}
         aria-expanded={open() ? 'true' : 'false'}
         aria-haspopup="dialog"
         aria-label={t('desktop.base.conversations')}
@@ -110,6 +198,9 @@ export function SessionPopover(props: {
         onClick={() => setOpen((v) => !v)}
       >
         <Icon name="history" />
+        <Show when={triggerBadgeState() !== 'idle'}>
+          <span class={`session-trigger-dot is-${triggerBadgeState()}`} aria-hidden="true" />
+        </Show>
       </button>
 
       <Show when={open()}>
@@ -138,17 +229,90 @@ export function SessionPopover(props: {
             </button>
           </div>
 
+          {/* 4-way status filter pills */}
+          <Show when={!query().trim()}>
+            <div class="session-filter-tabs" role="tablist">
+              <For each={filterTabs()}>
+                {(tab) => (
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={filterTab() === tab.id ? 'true' : 'false'}
+                    class={['session-filter-tab', { 'is-active': filterTab() === tab.id }]}
+                    onClick={() => setFilterTab(tab.id)}
+                  >
+                    <span>{tab.label}</span>
+                    <Show when={tab.count > 0}>
+                      <span class="session-filter-count">{tab.count}</span>
+                    </Show>
+                  </button>
+                )}
+              </For>
+            </div>
+          </Show>
+
           {/* Scrollable recency-grouped session list or live search results */}
           <div class="session-popover-list">
             <Show
               when={query().trim()}
               fallback={
                 <>
+                  <Show when={pinnedSessions().length > 0}>
+                    <div class="session-group">
+                      <div class="session-group-label">{t('common.session.groupPinned')}</div>
+                      <For each={pinnedSessions()}>
+                        {(item) => (
+                          <SessionRow
+                            botId={props.bot.id}
+                            session={item}
+                            runtimeState={effectiveState(item)}
+                            current={item.id === props.selected}
+                            canSplit={props.canSplit && item.id !== props.selected && !item.archived}
+                            isSecondary={item.id === props.secondarySessionId}
+                            menuOpen={menuSessionId() === item.id}
+                            onToggleMenu={() => setMenuSessionId((cur) => (cur === item.id ? undefined : item.id))}
+                            onCloseMenu={() => setMenuSessionId(undefined)}
+                            compactTime={formatCompactSessionTime(item.updatedAt, Date.now(), compactTimeLabels())}
+                            onSelect={() => choose(item.id)}
+                            onOpenSplit={
+                              props.onOpenSplit
+                                ? () => {
+                                    setOpen(false);
+                                    props.onOpenSplit?.(item.id);
+                                  }
+                                : undefined
+                            }
+                            onStop={props.onStopSession ? () => props.onStopSession?.(item.id) : undefined}
+                            onCompact={props.onCompactSession ? () => props.onCompactSession?.(item.id) : undefined}
+                            onExport={
+                              props.onExport
+                                ? () => {
+                                    setOpen(false);
+                                    props.onExport?.(item.id);
+                                  }
+                                : undefined
+                            }
+                            onPromoteToFlow={
+                              props.onPromoteToFlow && !props.bot.archived
+                                ? () => {
+                                    setOpen(false);
+                                    props.onPromoteToFlow?.(item.id);
+                                  }
+                                : undefined
+                            }
+                            onRename={() => startRename(item)}
+                            onDelete={() => startDelete(item)}
+                          />
+                        )}
+                      </For>
+                    </div>
+                  </Show>
+
                   <Show
-                    when={groupedChatSessions().length}
+                    when={unpinnedGrouped().length > 0 || pinnedSessions().length > 0}
                     fallback={<Empty icon="chat" compact label={t('desktop.base.noConversation')} />}
                   >
-                    <For each={groupedChatSessions()}>
+                    <For each={unpinnedGrouped()}>
                       {(group) => (
                         <div class="session-group">
                           <div class="session-group-label">{bucketLabel(group.bucket)}</div>
@@ -157,9 +321,13 @@ export function SessionPopover(props: {
                               <SessionRow
                                 botId={props.bot.id}
                                 session={item}
+                                runtimeState={effectiveState(item)}
                                 current={item.id === props.selected}
                                 canSplit={props.canSplit && item.id !== props.selected && !item.archived}
                                 isSecondary={item.id === props.secondarySessionId}
+                                menuOpen={menuSessionId() === item.id}
+                                onToggleMenu={() => setMenuSessionId((cur) => (cur === item.id ? undefined : item.id))}
+                                onCloseMenu={() => setMenuSessionId(undefined)}
                                 compactTime={formatCompactSessionTime(item.updatedAt, Date.now(), compactTimeLabels())}
                                 onSelect={() => choose(item.id)}
                                 onOpenSplit={
@@ -167,6 +335,24 @@ export function SessionPopover(props: {
                                     ? () => {
                                         setOpen(false);
                                         props.onOpenSplit?.(item.id);
+                                      }
+                                    : undefined
+                                }
+                                onStop={props.onStopSession ? () => props.onStopSession?.(item.id) : undefined}
+                                onCompact={props.onCompactSession ? () => props.onCompactSession?.(item.id) : undefined}
+                                onExport={
+                                  props.onExport
+                                    ? () => {
+                                        setOpen(false);
+                                        props.onExport?.(item.id);
+                                      }
+                                    : undefined
+                                }
+                                onPromoteToFlow={
+                                  props.onPromoteToFlow && !props.bot.archived
+                                    ? () => {
+                                        setOpen(false);
+                                        props.onPromoteToFlow?.(item.id);
                                       }
                                     : undefined
                                 }
@@ -180,7 +366,7 @@ export function SessionPopover(props: {
                     </For>
                   </Show>
 
-                  <Show when={activeSystemSessions().length}>
+                  <Show when={filterTab() === 'all' && activeSystemSessions().length > 0}>
                     <button
                       type="button"
                       class="session-archive-toggle"
@@ -198,37 +384,12 @@ export function SessionPopover(props: {
                           <SessionRow
                             botId={props.bot.id}
                             session={item}
+                            runtimeState={effectiveState(item)}
                             current={item.id === props.selected}
                             systemRecord
-                            compactTime={formatCompactSessionTime(item.updatedAt, Date.now(), compactTimeLabels())}
-                            onSelect={() => choose(item.id)}
-                            onRename={() => startRename(item)}
-                            onDelete={() => startDelete(item)}
-                          />
-                        )}
-                      </For>
-                    </Show>
-                  </Show>
-
-                  <Show when={archivedSessions().length}>
-                    <button
-                      type="button"
-                      class="session-archive-toggle"
-                      aria-expanded={showArchived() ? 'true' : 'false'}
-                      onClick={() => setShowArchived((v) => !v)}
-                    >
-                      <span>
-                        {t('desktop.base.archived')} ({archivedSessions().length})
-                      </span>
-                      <Icon name={showArchived() ? 'up' : 'down'} />
-                    </button>
-                    <Show when={showArchived()}>
-                      <For each={archivedSessions()}>
-                        {(item) => (
-                          <SessionRow
-                            botId={props.bot.id}
-                            session={item}
-                            current={item.id === props.selected}
+                            menuOpen={menuSessionId() === item.id}
+                            onToggleMenu={() => setMenuSessionId((cur) => (cur === item.id ? undefined : item.id))}
+                            onCloseMenu={() => setMenuSessionId(undefined)}
                             compactTime={formatCompactSessionTime(item.updatedAt, Date.now(), compactTimeLabels())}
                             onSelect={() => choose(item.id)}
                             onRename={() => startRename(item)}
@@ -352,18 +513,26 @@ export function SessionPopover(props: {
 function SessionRow(props: {
   botId: string;
   session: Conversation;
+  runtimeState: ConversationRuntimeState;
   current: boolean;
   systemRecord?: boolean;
   canSplit?: boolean;
   isSecondary?: boolean;
+  menuOpen: boolean;
+  onToggleMenu: () => void;
+  onCloseMenu: () => void;
   compactTime: string;
   onSelect: () => void;
   onOpenSplit?: () => void;
+  onStop?: () => void;
+  onCompact?: () => void;
+  onExport?: () => void;
+  onPromoteToFlow?: () => void;
   onRename: () => void;
   onDelete: () => void;
 }) {
   const { t } = usePreferences();
-  const archiveAction = createHostAction();
+  const rowAction = createHostAction();
   const isSystem = () =>
     props.systemRecord === true || Boolean(props.session.purpose && props.session.purpose !== 'chat');
   const sourceBadge = () => {
@@ -372,11 +541,14 @@ function SessionRow(props: {
     if (props.session.purpose === 'channel') return t('desktop.bots.channel');
     return undefined;
   };
+  const queuedCount = () => props.session.runtimeSummary?.queuedCount ?? 0;
+  const contextPercent = () => props.session.runtimeSummary?.contextPercent;
 
-  function toggleArchive(event: MouseEvent) {
-    event.stopPropagation();
+  function toggleArchive(event?: MouseEvent) {
+    event?.stopPropagation();
+    props.onCloseMenu();
     const action = props.session.archived ? 'conversations.restore' : 'conversations.archive';
-    void archiveAction.execute(
+    void rowAction.execute(
       () =>
         invoke(action, {
           botId: props.botId,
@@ -387,24 +559,72 @@ function SessionRow(props: {
     );
   }
 
+  function togglePin(event?: MouseEvent) {
+    event?.stopPropagation();
+    props.onCloseMenu();
+    void rowAction.execute(
+      () =>
+        invoke('conversations.setPinned', {
+          botId: props.botId,
+          sessionId: props.session.id,
+          pinned: !props.session.pinned,
+        }),
+      () => refreshHostViews(),
+    );
+  }
+
   return (
-    <div class={['session-row', { 'is-current': props.current }]}>
+    <div
+      class={['session-row', { 'is-current': props.current, 'is-menu-open': props.menuOpen }]}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        props.onToggleMenu();
+      }}
+    >
       <button
         type="button"
         class="session-row-btn"
         aria-current={props.current ? 'true' : undefined}
         onClick={props.onSelect}
+        onDblClick={(e) => {
+          if (!isSystem() && !props.session.archived) {
+            e.preventDefault();
+            props.onRename();
+          }
+        }}
       >
-        <Show when={props.session.purpose === 'schedule'}>
-          <span class="session-row-leading-icon">
-            <Icon name="clock" />
-          </span>
+        {/* Single highest-priority 6-state indicator */}
+        <Show
+          when={props.runtimeState !== 'idle'}
+          fallback={
+            <Show when={props.session.purpose === 'schedule'}>
+              <span class="session-row-leading-icon">
+                <Icon name="clock" />
+              </span>
+            </Show>
+          }
+        >
+          <Show
+            when={props.runtimeState === 'draft'}
+            fallback={<span class={`session-state-dot is-${props.runtimeState}`} aria-hidden="true" />}
+          >
+            <span class="session-row-leading-icon is-draft">
+              <Icon name="edit" />
+            </span>
+          </Show>
         </Show>
+
         <span class="session-row-title-line">
-          <Show when={props.current}>
+          <Show when={props.current && props.runtimeState === 'idle'}>
             <span class="session-current-dot" aria-hidden="true" />
           </Show>
           <strong>{props.session.title}</strong>
+          <Show when={props.runtimeState === 'awaiting'}>
+            <span class="session-status-pill is-awaiting">{t('common.session.statusAwaiting')}</span>
+          </Show>
+          <Show when={props.runtimeState === 'running' && queuedCount() > 0}>
+            <span class="session-status-pill is-queue">+{queuedCount()}</span>
+          </Show>
           <Show when={sourceBadge()}>{(badge) => <span class="session-fork-badge">{badge()}</span>}</Show>
           <Show when={props.session.forkedFromSessionId}>
             <span class="session-fork-badge">{t('desktop.bots.fork')}</span>
@@ -413,17 +633,32 @@ function SessionRow(props: {
             <span class="session-fork-badge">{t('desktop.bots.split')}</span>
           </Show>
         </span>
+        <Show when={typeof contextPercent() === 'number' && contextPercent()! >= 60}>
+          <span class="session-ctx-pct">{contextPercent()}%</span>
+        </Show>
         <span class="session-row-time">{props.compactTime}</span>
       </button>
 
       {/* Hover/focus-only overlay actions — zero layout width at rest */}
       <div class="session-row-actions">
+        <Show when={props.runtimeState === 'running' && props.onStop}>
+          <button
+            type="button"
+            class="session-row-action-chip is-danger"
+            onClick={(e) => {
+              e.stopPropagation();
+              props.onStop?.();
+            }}
+          >
+            {t('common.session.actionStop')}
+          </button>
+        </Show>
         <Show when={!isSystem() && props.canSplit && props.onOpenSplit}>
           <button
             type="button"
             class="mini-icon-btn"
-            title={t('desktop.bots.openSideBySide')}
-            aria-label={t('desktop.bots.openSideBySide')}
+            title={t('common.session.actionSplit')}
+            aria-label={t('common.session.actionSplit')}
             onClick={(e) => {
               e.stopPropagation();
               props.onOpenSplit?.();
@@ -432,45 +667,129 @@ function SessionRow(props: {
             <Icon name="split" />
           </button>
         </Show>
-        <Show when={!isSystem() && !props.session.archived}>
-          <button
-            type="button"
-            class="mini-icon-btn"
-            title={t('desktop.base.edit')}
-            aria-label={t('desktop.base.edit')}
-            onClick={(e) => {
-              e.stopPropagation();
-              props.onRename();
-            }}
-          >
-            <Icon name="edit" />
-          </button>
-        </Show>
-        <Show when={!isSystem() || props.session.archived}>
-          <button
-            type="button"
-            class="session-row-action-chip"
-            disabled={archiveAction.pending()}
-            onClick={toggleArchive}
-          >
-            {props.session.archived ? t('common.action.restore') : t('common.action.archive')}
-          </button>
-        </Show>
-        <Show when={props.session.archived}>
-          <button
-            type="button"
-            class="mini-icon-btn danger"
-            title={t('common.action.delete')}
-            aria-label={t('common.action.delete')}
-            onClick={(e) => {
-              e.stopPropagation();
-              props.onDelete();
-            }}
-          >
-            <Icon name="trash" />
-          </button>
-        </Show>
+        <button
+          type="button"
+          class="mini-icon-btn"
+          aria-expanded={props.menuOpen ? 'true' : 'false'}
+          aria-haspopup="menu"
+          title={t('common.action.moreActions')}
+          aria-label={t('common.action.moreActions')}
+          onClick={(e) => {
+            e.stopPropagation();
+            props.onToggleMenu();
+          }}
+        >
+          <Icon name="more" />
+        </button>
       </div>
+
+      {/* Unified per-conversation quick-action menu (… / right-click) */}
+      <Show when={props.menuOpen}>
+        <div role="menu" class="action-popover session-row-more-menu" onClick={(e) => e.stopPropagation()}>
+          <Show when={props.runtimeState === 'running' && props.onStop}>
+            <button
+              type="button"
+              role="menuitem"
+              class="nav-link danger-link"
+              onClick={() => {
+                props.onCloseMenu();
+                props.onStop?.();
+              }}
+            >
+              <Icon name="close" />
+              <span>{t('common.session.actionStop')}</span>
+            </button>
+          </Show>
+          <Show when={!isSystem() && !props.session.archived}>
+            <button type="button" role="menuitem" class="nav-link" onClick={togglePin}>
+              <Icon name="pin" />
+              <span>{props.session.pinned ? t('common.session.actionUnpin') : t('common.session.actionPin')}</span>
+            </button>
+            <button type="button" role="menuitem" class="nav-link" onClick={props.onRename}>
+              <Icon name="edit" />
+              <span>{t('common.session.actionRename')}</span>
+            </button>
+          </Show>
+          <Show when={!isSystem() && props.canSplit && props.onOpenSplit}>
+            <button
+              type="button"
+              role="menuitem"
+              class="nav-link"
+              onClick={() => {
+                props.onCloseMenu();
+                props.onOpenSplit?.();
+              }}
+            >
+              <Icon name="split" />
+              <span>{t('common.session.actionSplit')}</span>
+            </button>
+          </Show>
+          <Show when={!isSystem() && !props.session.archived && props.onCompact}>
+            <button
+              type="button"
+              role="menuitem"
+              class="nav-link"
+              onClick={() => {
+                props.onCloseMenu();
+                props.onCompact?.();
+              }}
+            >
+              <Icon name="layers" />
+              <span>
+                {t('common.session.actionCompact')}
+                {typeof contextPercent() === 'number' ? ` (${contextPercent()}%)` : ''}
+              </span>
+            </button>
+          </Show>
+          <Show when={props.onExport}>
+            <button
+              type="button"
+              role="menuitem"
+              class="nav-link"
+              onClick={() => {
+                props.onCloseMenu();
+                props.onExport?.();
+              }}
+            >
+              <Icon name="upload" />
+              <span>{t('common.session.actionExport')}</span>
+            </button>
+          </Show>
+          <Show when={!isSystem() && !props.session.archived && props.onPromoteToFlow}>
+            <button
+              type="button"
+              role="menuitem"
+              class="nav-link"
+              onClick={() => {
+                props.onCloseMenu();
+                props.onPromoteToFlow?.();
+              }}
+            >
+              <Icon name="checklist" />
+              <span>{t('common.session.actionSaveFlow')}</span>
+            </button>
+          </Show>
+          <div class="msg-more-divider" />
+          <Show when={!isSystem() || props.session.archived}>
+            <button
+              type="button"
+              role="menuitem"
+              class="nav-link"
+              disabled={rowAction.pending()}
+              onClick={toggleArchive}
+            >
+              <Icon name="history" />
+              <span>
+                {props.session.archived ? t('common.session.actionRestore') : t('common.session.actionArchive')}
+              </span>
+            </button>
+          </Show>
+          <button type="button" role="menuitem" class="nav-link danger-link" onClick={props.onDelete}>
+            <Icon name="trash" />
+            <span>{t('common.session.actionDelete')}</span>
+          </button>
+        </div>
+      </Show>
     </div>
   );
 }

@@ -26,6 +26,14 @@ export interface SidebarPreferences {
   updatedAt: number;
 }
 
+import {
+  formatMentionToken,
+  renderMentionDisplayText as renderComposerMentionDisplayText,
+  splitMentionSegments as splitComposerMentionSegments,
+  type ConversationRuntimeSummary,
+  type MentionTextSegment,
+} from '@tidehand/composer-kit';
+
 export type GroupDefaultResponder = 'lead' | 'mentions_only' | 'auto';
 export type GroupRoutingReason = 'mention' | 'mention_all' | 'reply' | 'lead' | 'auto' | 'handoff';
 
@@ -56,6 +64,10 @@ export interface GroupSession {
   visibility?: 'private' | 'shared';
   nextSeq: number;
   completedSeq: number;
+  pinned?: boolean;
+  lastReadAt?: number;
+  lastBotMessageAt?: number;
+  runtimeSummary?: ConversationRuntimeSummary;
   archived: boolean;
   createdAt: number;
   updatedAt: number;
@@ -112,36 +124,18 @@ export interface GroupRound {
   updatedAt: number;
 }
 
-const WIRE_MENTION_RE = /@\[([^\]]{1,120})\]\(bot:([A-Za-z0-9._:-]{1,128})\)/g;
-
 export function formatBotMentionToken(bot: { id: string; name: string }): string {
-  const safeName = bot.name.replace(/[\[\]()]/g, '').trim() || bot.id;
-  return `@[${safeName}](bot:${bot.id})`;
+  const safeName = bot.name.replace(/[[\]()]/g, '').trim() || bot.id;
+  return formatMentionToken('bot', bot.id, safeName);
 }
 
 export function renderMentionDisplayText(raw: string): string {
-  return raw.replace(WIRE_MENTION_RE, (_, displayName: string) => `@${displayName}`);
+  return renderComposerMentionDisplayText(raw);
 }
 
-export interface MentionSegment {
-  kind: 'text' | 'mention';
-  text: string;
-  botId?: string;
-}
+export type MentionSegment = MentionTextSegment;
 
 export function splitMentionSegments(raw: string): MentionSegment[] {
-  const segments: MentionSegment[] = [];
-  let lastIndex = 0;
-  for (const match of raw.matchAll(WIRE_MENTION_RE)) {
-    const start = match.index ?? 0;
-    if (start > lastIndex) {
-      segments.push({ kind: 'text', text: raw.slice(lastIndex, start) });
-    }
-    segments.push({ kind: 'mention', text: `@${match[1]}`, botId: match[2] });
-    lastIndex = start + match[0].length;
-  }
-  if (lastIndex < raw.length) {
-    segments.push({ kind: 'text', text: raw.slice(lastIndex) });
-  }
+  const segments = splitComposerMentionSegments(raw, { highlightAllBroadcast: true });
   return segments.length > 0 ? segments : [{ kind: 'text', text: raw }];
 }

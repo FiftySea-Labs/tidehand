@@ -1,4 +1,10 @@
-import { createEffect, createSignal, For, onCleanup, Show } from 'solid-js';
+import {
+  buildAssistantFoldSummary,
+  isAssistantMessageCollapsible,
+  renderMentionDisplayText,
+  shouldAutoCollapseUserMessage,
+} from '@tidehand/composer-kit';
+import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
 import type { ControlActionRecord, Run } from '../../../shared/host';
 import { href } from '../../app/navigation';
 import { usePreferences } from '../../i18n/preferences';
@@ -13,6 +19,7 @@ import { HtmlArtifactFrame } from '../../shared/execution/HtmlArtifactFrame';
 import { ImageGenerationBlock } from '../../shared/execution/ImageGenerationBlock';
 import { Avatar } from './Avatar';
 import { formatCompactTokens } from './ContextGauge';
+import { MentionInlineText } from './MentionInlineText';
 import { MarkdownContent } from '../../shared/execution/MarkdownContent';
 import { McpAppFrame } from '../../shared/execution/McpAppFrame';
 import { MessageSteps } from '../../shared/execution/MessageSteps';
@@ -59,7 +66,20 @@ export function MessageItem(props: {
   const [showCompactionSummary, setShowCompactionSummary] = createSignal(false);
   const [moreOpen, setMoreOpen] = createSignal(false);
   const [delegationExpanded, setDelegationExpanded] = createSignal(false);
+  const [userExpanded, setUserExpanded] = createSignal(false);
+  const [assistantFolded, setAssistantFolded] = createSignal(false);
   let moreWrapRef: HTMLDivElement | undefined;
+
+  // Auto-expand collapsed user/assistant messages when find-in-conversation matches them.
+  createEffect(
+    () => props.searchHit,
+    (hit) => {
+      if (hit) {
+        setUserExpanded(true);
+        setAssistantFolded(false);
+      }
+    },
+  );
 
   createEffect(moreOpen, (open) => {
     if (!open) return;
@@ -82,7 +102,7 @@ export function MessageItem(props: {
 
   async function copyMessage() {
     try {
-      await navigator.clipboard.writeText(props.message.text);
+      await navigator.clipboard.writeText(renderMentionDisplayText(props.message.text));
       setCopied(true);
       setTimeout(() => setCopied(false), 1500);
     } catch {
@@ -171,6 +191,10 @@ export function MessageItem(props: {
   if (props.message.role === 'user') {
     const hasUserOverflow = () =>
       Boolean(props.onSideQuestion || !props.archived || (!props.busy && !props.archived && props.onRewind));
+    const userFoldInfo = createMemo(() =>
+      shouldAutoCollapseUserMessage(renderMentionDisplayText(props.message.text), { platform: 'desktop' }),
+    );
+    const isUserCollapsed = () => userFoldInfo().shouldCollapse && !userExpanded();
     return (
       <div
         data-message-id={props.message.id}
@@ -200,7 +224,26 @@ export function MessageItem(props: {
                     </div>
                   )}
                 </Show>
-                <p class="live-wrap">{props.message.text}</p>
+                <div class={['user-msg-fold', { 'is-collapsed': isUserCollapsed() }]}>
+                  <p class="live-wrap">
+                    <MentionInlineText text={props.message.text} />
+                  </p>
+                  <Show when={isUserCollapsed()}>
+                    <div class="user-msg-fold-mask" aria-hidden="true" />
+                  </Show>
+                </div>
+                <Show when={userFoldInfo().shouldCollapse}>
+                  <div class="user-msg-fold-bar">
+                    <button type="button" class="user-msg-fold-btn" onClick={() => setUserExpanded((v) => !v)}>
+                      <span>
+                        {userExpanded()
+                          ? t('common.longMsg.collapse')
+                          : t('common.longMsg.expandAll', { lines: userFoldInfo().estimatedLines })}
+                      </span>
+                      <Icon name={userExpanded() ? 'up' : 'down'} />
+                    </button>
+                  </div>
+                </Show>
                 <Show when={props.message.attachments?.length}>
                   <div class="message-attachments">
                     <For each={props.message.attachments}>
@@ -353,6 +396,10 @@ export function MessageItem(props: {
   }
 
   const uiBlocks = () => props.message.uiBlocks ?? props.run?.uiBlocks ?? [];
+  const assistantCollapsible = createMemo(() => isAssistantMessageCollapsible(props.message.text));
+  const assistantSummary = createMemo(() =>
+    assistantCollapsible() ? buildAssistantFoldSummary(props.message.text) : undefined,
+  );
   const hasBotOverflow = () =>
     Boolean(
       (isSpeechTtsSupported() && props.message.text.trim()) ||
@@ -370,27 +417,64 @@ export function MessageItem(props: {
           'is-search-hit': props.searchHit,
           'is-search-active': props.searchActive,
           'is-menu-open': moreOpen(),
+          'is-folded': assistantFolded(),
         },
       ]}
     >
       <div class="message-copy">
-        <div class="message-author">
-          <Avatar bot={props.bot} size="small" />
-          <strong>{props.bot.name}</strong>
-          <time>{timestamp(props.message.createdAt, language())}</time>
-        </div>
-        <MessageSteps run={props.run} />
-        <Show when={props.message.text.trim()}>
-          <div class="message-bubble">
-            <MarkdownContent
-              text={props.message.text}
-              disabled={props.archived || props.busy}
-              onA2uiAction={(act, summary, blockId) => props.onA2uiAction?.(props.message.id, act, summary, blockId)}
-              onArtifactMessage={props.onMcpAppMessage}
-              onArtifactDraft={props.onInsertDraft}
-              onNotice={props.onNotice}
-            />
-          </div>
+        <Show
+          when={assistantCollapsible() && assistantFolded() && assistantSummary()}
+          fallback={
+            <>
+              <div class="message-author">
+                <Avatar bot={props.bot} size="small" />
+                <strong>{props.bot.name}</strong>
+                <time>{timestamp(props.message.createdAt, language())}</time>
+                <Show when={assistantCollapsible()}>
+                  <button type="button" class="assistant-fold-pill" onClick={() => setAssistantFolded(true)}>
+                    <Icon name="up" />
+                    <span>{t('common.longMsg.collapseReply')}</span>
+                  </button>
+                </Show>
+              </div>
+              <MessageSteps run={props.run} />
+              <Show when={props.message.text.trim()}>
+                <div class="message-bubble">
+                  <MarkdownContent
+                    text={props.message.text}
+                    disabled={props.archived || props.busy}
+                    onA2uiAction={(act, summary, blockId) =>
+                      props.onA2uiAction?.(props.message.id, act, summary, blockId)
+                    }
+                    onArtifactMessage={props.onMcpAppMessage}
+                    onArtifactDraft={props.onInsertDraft}
+                    onNotice={props.onNotice}
+                  />
+                </div>
+              </Show>
+            </>
+          }
+        >
+          {(summary) => (
+            <div class="assistant-folded-card">
+              <Avatar bot={props.bot} size="small" />
+              <div class="assistant-folded-copy">
+                <strong>{summary().headline}</strong>
+                <span>
+                  {summary().codeBlockCount > 0
+                    ? t('common.longMsg.foldedMetaWithCode', {
+                        chars: summary().charCount.toLocaleString(),
+                        blocks: summary().codeBlockCount,
+                      })
+                    : t('common.longMsg.foldedMeta', { chars: summary().charCount.toLocaleString() })}
+                </span>
+              </div>
+              <button type="button" class="assistant-expand-pill" onClick={() => setAssistantFolded(false)}>
+                <span>{t('common.longMsg.expandReply')}</span>
+                <Icon name="down" />
+              </button>
+            </div>
+          )}
         </Show>
         <Show when={props.message.attachments?.length}>
           <div class="message-attachments">

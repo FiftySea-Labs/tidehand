@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
+import { Alert, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
+import { matchesSessionFilter, type SessionFilterTab } from '@tidehand/composer-kit';
 import type { MobileBotSummary } from '../features/bots/botChatStore';
 import type { MobileBotGroup, MobileGroupChat, MobileGroupSession } from '../features/groups/groupChatStore';
 import { formatRemoteErrorMessage } from '../features/security/aclPermissions';
@@ -400,10 +401,19 @@ export function GroupInspectorModal(props: {
   onToggleArchive: () => Promise<void>;
   onSelectSession: (sessionId: string) => void;
   onCreateSession: () => Promise<void>;
+  onRenameSession?: (sessionId: string, title: string) => Promise<void>;
+  onTogglePinSession?: (sessionId: string, nextPinned: boolean) => Promise<void>;
+  onArchiveSession?: (sessionId: string) => Promise<void>;
+  onRestoreSession?: (sessionId: string) => Promise<void>;
+  onDeleteSession?: (sessionId: string) => Promise<void>;
   onClose: () => void;
 }) {
   const { theme } = useMobileTheme();
   const [tab, setTab] = useState<'overview' | 'members' | 'sessions'>('overview');
+  const [sessionFilter, setSessionFilter] = useState<SessionFilterTab>('all');
+  const [sessionMenuId, setSessionMenuId] = useState<string | null>(null);
+  const [renamingSessionId, setRenamingSessionId] = useState<string | null>(null);
+  const [renameSessionDraft, setRenameSessionDraft] = useState('');
   const [nameDraft, setNameDraft] = useState(props.groupChat?.name ?? '');
   const [instructionsDraft, setInstructionsDraft] = useState(props.groupChat?.instructions ?? '');
   const [busy, setBusy] = useState(false);
@@ -770,45 +780,293 @@ export function GroupInspectorModal(props: {
               </Pressable>
             ) : null}
 
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={{ flexDirection: 'row', gap: 6 }}
+            >
+              {(
+                [
+                  ['all', tMobile(props.language, 'common.session.filterAll')],
+                  ['active', tMobile(props.language, 'common.session.filterActive')],
+                  ['attention', tMobile(props.language, 'common.session.filterAttention')],
+                  ['archived', tMobile(props.language, 'common.session.filterArchived')],
+                ] as const
+              ).map(([fid, label]) => {
+                const activeFilter = sessionFilter === fid;
+                return (
+                  <Pressable
+                    key={fid}
+                    onPress={() => setSessionFilter(fid)}
+                    style={{
+                      paddingHorizontal: 10,
+                      paddingVertical: 5,
+                      borderRadius: 999,
+                      backgroundColor: activeFilter ? theme.colors.text : theme.colors.quiet,
+                    }}
+                  >
+                    <Text
+                      style={{
+                        color: activeFilter ? theme.colors.surface : theme.colors.textSecondary,
+                        fontSize: 12,
+                        fontWeight: activeFilter ? '600' : '500',
+                      }}
+                    >
+                      {label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </ScrollView>
+
             <View
               style={[
                 styles.pickerList,
                 { borderColor: theme.colors.border, backgroundColor: theme.colors.background },
               ]}
             >
-              {props.sessions.map((sess, idx) => {
-                const active = sess.id === props.activeSessionId;
-                return (
-                  <Pressable
-                    key={sess.id}
-                    onPress={() => {
-                      props.onSelectSession(sess.id);
-                      props.onClose();
-                    }}
-                    style={[
-                      styles.memberRow,
-                      {
-                        backgroundColor: active ? theme.colors.selected : 'transparent',
+              {[...props.sessions]
+                .filter((sess) =>
+                  matchesSessionFilter(
+                    { archived: sess.archived, state: sess.runtimeSummary?.state ?? 'idle' },
+                    sessionFilter,
+                  ),
+                )
+                .sort((a, b) => {
+                  const pa = a.pinned ? 1 : 0;
+                  const pb = b.pinned ? 1 : 0;
+                  if (pa !== pb) return pb - pa;
+                  return (b.updatedAt ?? 0) - (a.updatedAt ?? 0);
+                })
+                .map((sess, idx) => {
+                  const active = sess.id === props.activeSessionId;
+                  const st = sess.runtimeSummary?.state ?? 'idle';
+                  const dotColor =
+                    st === 'awaiting'
+                      ? theme.colors.warning
+                      : st === 'error'
+                        ? theme.colors.danger
+                        : st === 'running'
+                          ? theme.colors.accent
+                          : st === 'unread_done'
+                            ? theme.colors.success
+                            : null;
+                  const menuOpen = sessionMenuId === sess.id;
+                  const isRenaming = renamingSessionId === sess.id;
+                  return (
+                    <View
+                      key={sess.id}
+                      style={{
                         borderTopWidth: idx === 0 ? 0 : StyleSheet.hairlineWidth,
                         borderTopColor: theme.colors.border,
-                      },
-                    ]}
-                  >
-                    <Text
-                      style={{
-                        color: theme.colors.text,
-                        fontSize: 14,
-                        fontWeight: active ? '600' : '400',
-                        flex: 1,
                       }}
-                      numberOfLines={1}
                     >
-                      {sess.title || sess.id}
-                    </Text>
-                    {active ? <Reicon name="check" color={theme.colors.accent} size={15} boxSize={18} /> : null}
-                  </Pressable>
-                );
-              })}
+                      {isRenaming ? (
+                        <View style={[styles.memberRow, { gap: 8 }]}>
+                          <TextInput
+                            autoFocus
+                            value={renameSessionDraft}
+                            onChangeText={setRenameSessionDraft}
+                            onSubmitEditing={() => {
+                              const next = renameSessionDraft.trim();
+                              if (next && props.onRenameSession) {
+                                void run(() => props.onRenameSession!(sess.id, next));
+                              }
+                              setRenamingSessionId(null);
+                            }}
+                            style={[
+                              styles.input,
+                              {
+                                flex: 1,
+                                backgroundColor: theme.colors.surface,
+                                borderColor: theme.colors.accent,
+                                color: theme.colors.text,
+                                paddingVertical: 6,
+                              },
+                            ]}
+                          />
+                          <Pressable
+                            onPress={() => {
+                              const next = renameSessionDraft.trim();
+                              if (next && props.onRenameSession) {
+                                void run(() => props.onRenameSession!(sess.id, next));
+                              }
+                              setRenamingSessionId(null);
+                            }}
+                            hitSlop={8}
+                          >
+                            <Reicon name="check" color={theme.colors.accent} size={16} boxSize={20} />
+                          </Pressable>
+                          <Pressable onPress={() => setRenamingSessionId(null)} hitSlop={8}>
+                            <Reicon name="x" color={theme.colors.muted} size={15} boxSize={18} />
+                          </Pressable>
+                        </View>
+                      ) : (
+                        <View
+                          style={[
+                            styles.memberRow,
+                            { backgroundColor: active ? theme.colors.selected : 'transparent', gap: 8 },
+                          ]}
+                        >
+                          <Pressable
+                            onPress={() => {
+                              props.onSelectSession(sess.id);
+                              props.onClose();
+                            }}
+                            style={{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: 8 }}
+                          >
+                            {dotColor ? (
+                              <View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: dotColor }} />
+                            ) : null}
+                            <Text
+                              style={{
+                                color: theme.colors.text,
+                                fontSize: 14,
+                                fontWeight: active ? '600' : '400',
+                                flex: 1,
+                              }}
+                              numberOfLines={1}
+                            >
+                              {sess.title || sess.id}
+                            </Text>
+                            {sess.pinned && !sess.archived ? (
+                              <Text style={{ color: theme.colors.muted, fontSize: 11, fontWeight: '600' }}>
+                                {tMobile(props.language, 'common.session.groupPinned')}
+                              </Text>
+                            ) : null}
+                            {active ? <Reicon name="check" color={theme.colors.accent} size={15} boxSize={18} /> : null}
+                          </Pressable>
+                          {props.canCreateSession && !gc.archived ? (
+                            <Pressable
+                              onPress={() => setSessionMenuId((cur) => (cur === sess.id ? null : sess.id))}
+                              hitSlop={8}
+                            >
+                              <Reicon name="moreHorizontal" color={theme.colors.muted} size={16} boxSize={20} />
+                            </Pressable>
+                          ) : null}
+                        </View>
+                      )}
+                      {menuOpen && !isRenaming ? (
+                        <View
+                          style={{
+                            flexDirection: 'row',
+                            flexWrap: 'wrap',
+                            gap: 8,
+                            paddingHorizontal: 14,
+                            paddingVertical: 8,
+                            backgroundColor: theme.colors.quiet,
+                            borderTopWidth: StyleSheet.hairlineWidth,
+                            borderTopColor: theme.colors.border,
+                          }}
+                        >
+                          {!sess.archived && props.onTogglePinSession ? (
+                            <Pressable
+                              onPress={() => {
+                                setSessionMenuId(null);
+                                void run(() => props.onTogglePinSession!(sess.id, !sess.pinned));
+                              }}
+                              style={{
+                                paddingHorizontal: 10,
+                                paddingVertical: 5,
+                                borderRadius: 999,
+                                backgroundColor: theme.colors.raised,
+                              }}
+                            >
+                              <Text style={{ color: theme.colors.text, fontSize: 12 }}>
+                                {sess.pinned
+                                  ? tMobile(props.language, 'common.session.actionUnpin')
+                                  : tMobile(props.language, 'common.session.actionPin')}
+                              </Text>
+                            </Pressable>
+                          ) : null}
+                          {!sess.archived && props.onRenameSession ? (
+                            <Pressable
+                              onPress={() => {
+                                setSessionMenuId(null);
+                                setRenamingSessionId(sess.id);
+                                setRenameSessionDraft(sess.title || '');
+                              }}
+                              style={{
+                                paddingHorizontal: 10,
+                                paddingVertical: 5,
+                                borderRadius: 999,
+                                backgroundColor: theme.colors.raised,
+                              }}
+                            >
+                              <Text style={{ color: theme.colors.text, fontSize: 12 }}>
+                                {tMobile(props.language, 'common.session.actionRename')}
+                              </Text>
+                            </Pressable>
+                          ) : null}
+                          {sess.archived && props.onRestoreSession ? (
+                            <Pressable
+                              onPress={() => {
+                                setSessionMenuId(null);
+                                void run(() => props.onRestoreSession!(sess.id));
+                              }}
+                              style={{
+                                paddingHorizontal: 10,
+                                paddingVertical: 5,
+                                borderRadius: 999,
+                                backgroundColor: theme.colors.raised,
+                              }}
+                            >
+                              <Text style={{ color: theme.colors.text, fontSize: 12 }}>
+                                {tMobile(props.language, 'common.session.actionRestore')}
+                              </Text>
+                            </Pressable>
+                          ) : !sess.archived && props.onArchiveSession ? (
+                            <Pressable
+                              onPress={() => {
+                                setSessionMenuId(null);
+                                void run(() => props.onArchiveSession!(sess.id));
+                              }}
+                              style={{
+                                paddingHorizontal: 10,
+                                paddingVertical: 5,
+                                borderRadius: 999,
+                                backgroundColor: theme.colors.raised,
+                              }}
+                            >
+                              <Text style={{ color: theme.colors.text, fontSize: 12 }}>
+                                {tMobile(props.language, 'common.session.actionArchive')}
+                              </Text>
+                            </Pressable>
+                          ) : null}
+                          {props.onDeleteSession ? (
+                            <Pressable
+                              onPress={() => {
+                                setSessionMenuId(null);
+                                Alert.alert(
+                                  tMobile(props.language, 'common.session.actionDelete'),
+                                  sess.title || sess.id,
+                                  [
+                                    { text: tMobile(props.language, 'common.action.cancel'), style: 'cancel' },
+                                    {
+                                      text: tMobile(props.language, 'common.action.delete'),
+                                      style: 'destructive',
+                                      onPress: () => void run(() => props.onDeleteSession!(sess.id)),
+                                    },
+                                  ],
+                                );
+                              }}
+                              style={{
+                                paddingHorizontal: 10,
+                                paddingVertical: 5,
+                                borderRadius: 999,
+                                backgroundColor: theme.colors.dangerBg,
+                              }}
+                            >
+                              <Text style={{ color: theme.colors.dangerFg, fontSize: 12, fontWeight: '600' }}>
+                                {tMobile(props.language, 'common.session.actionDelete')}
+                              </Text>
+                            </Pressable>
+                          ) : null}
+                        </View>
+                      ) : null}
+                    </View>
+                  );
+                })}
             </View>
           </>
         ) : null}

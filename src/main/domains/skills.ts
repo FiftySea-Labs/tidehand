@@ -721,8 +721,16 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
         throw new HostError('SKILL_CHANGED', { id: active.id });
     }
   }
+  function readActiveSkillContent(skillId: string): { id: string; name: string; content: string } | undefined {
+    const row = store.get<Skill>('skills', skillId);
+    if (!row || !row.enabled || row.status === 'removed') return undefined;
+    const snap = refresh(row);
+    if (!snap.content || snap.skill.status !== 'ready') return undefined;
+    return { id: snap.skill.id, name: snap.skill.name, content: snap.content };
+  }
+
   function close() {
     for (const skillId of [...watchers.keys()]) unwatchSkill(skillId);
   }
-  return { handlers, decorate, validatePrepared, close };
+  return { handlers, decorate, validatePrepared, readActiveSkillContent, close };
 }

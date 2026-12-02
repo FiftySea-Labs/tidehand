@@ -1270,10 +1270,44 @@ export function createRemoteAclEnforcer(params: {
       }
 
       case 'conversations.delete':
-      case 'conversations.deleteMessage': {
+      case 'conversations.deleteMessage':
+      case 'conversations.setPinned':
+      case 'conversations.markRead': {
         const botId = readBotId(input);
         const sessionId = typeof input.sessionId === 'string' ? input.sessionId.trim() : '';
-        return checkSessionAccess(policy, botId, sessionId, true);
+        return checkSessionAccess(policy, botId, sessionId, action !== 'conversations.markRead');
+      }
+
+      case 'composer.mentionCatalog': {
+        const botId = readBotId(input);
+        const groupChatId = readGroupChatId(input);
+        if (groupChatId) {
+          return checkGroupChatReadable(policy, groupChatId);
+        }
+        if (botId) {
+          if (!isBotReadable(getBotGrantMode(policy, botId))) {
+            return { allowed: false, code: 'BOT_NOT_FOUND' };
+          }
+          return { allowed: true };
+        }
+        return { allowed: true };
+      }
+
+      case 'groupChats.sessions.rename':
+      case 'groupChats.sessions.setPinned':
+      case 'groupChats.sessions.markRead':
+      case 'groupChats.sessions.archive':
+      case 'groupChats.sessions.restore':
+      case 'groupChats.sessions.delete': {
+        const groupChatId = readGroupChatId(input);
+        const groupSessionId =
+          typeof input.groupSessionId === 'string'
+            ? input.groupSessionId.trim()
+            : typeof input.sessionId === 'string'
+              ? input.sessionId.trim()
+              : '';
+        if (!groupChatId || !groupSessionId) return { allowed: false, code: 'CONVERSATION_NOT_FOUND' };
+        return checkGroupSessionAccess(policy, groupChatId, groupSessionId, action !== 'groupChats.sessions.markRead');
       }
 
       case 'groupChats.get':

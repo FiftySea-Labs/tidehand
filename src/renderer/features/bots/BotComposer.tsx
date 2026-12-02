@@ -1,3 +1,21 @@
+import {
+  detectComposerTrigger,
+  filterSlashCommands,
+  handleAtomicMentionBackspace,
+  insertTrackedMention,
+  parseSlashInvocation,
+  rankMentionCandidates,
+  reconcileTrackedDraftEdit,
+  removeTriggerRange,
+  serializeDraftToWire,
+  splitDraftDisplaySegments,
+  type MentionCandidate,
+  type MentionFilterCategory,
+  type SlashCommandSpec,
+  type StructuredContextRef,
+  type TrackedDraftMention,
+  type TrayContextRef,
+} from '@tidehand/composer-kit';
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
 import type { ModelSelection, Run } from '../../../shared/host';
 import type { ImageAnnotationItem } from '../../../shared/image-annotation';
@@ -11,9 +29,10 @@ import { StreamingIndicator } from '../../ui/StreamingIndicator';
 import { modelLabel, ModelPicker } from '../settings/ModelPicker';
 import type { ModelDirectory } from '../settings/model-types';
 import { formatBytes } from '../../shared/execution/AttachmentPreviewModal';
-import { ComposerPalette, type PaletteItem } from './ComposerPalette';
 import { ContextGauge } from './ContextGauge';
+import { loadMentionRecency, recordMentionUsage } from './mention-recency';
 import { PermissionPolicyPill } from './PermissionPolicyPill';
+import { UnifiedMentionPalette } from './UnifiedMentionPalette';
 import { createDictationController } from './useDictation';
 import type {
   AttachmentMeta,
@@ -24,18 +43,14 @@ import type {
   SteerMode,
 } from './live-types';
 
-type SkillSummary = {
-  id: string;
-  name: string;
-  enabled: boolean;
-  status: string;
-  bindings?: Array<{ kind: string; id: string }>;
+type MentionCatalogResponse = {
+  hasWorkspace: boolean;
+  truncatedFiles: boolean;
+  items: MentionCandidate[];
 };
 
-type WorkspaceFilesResponse = {
-  roots: string[];
-  items: Array<{ path: string; displayPath: string; name: string; size: number }>;
-};
+const MENTION_CATALOG_TTL_MS = 60_000;
+const desktopCatalogCache = new Map<string, { fetchedAt: number; data: MentionCatalogResponse }>();
 
 const LONG_PASTE_CHARS = 4_000;
 const LONG_PASTE_LINES = 24;
@@ -80,11 +95,12 @@ export function BotComposer(props: {
   onRemoveAttachment?: (attachmentId: string) => void;
   replyTo?: ConversationMessage;
   onClearReply: () => void;
-  onSend: (text: string, attachmentIds: string[]) => void;
+  onSend: (text: string, attachmentIds: string[], contextRefs?: StructuredContextRef[]) => void;
   onSteer?: (text: string, attachmentIds: string[]) => void;
   onStop: () => void;
   onNewConversation: () => void;
   onCompact?: (focus?: string) => void;
+  onTogglePlanMode?: () => void;
   onExport?: () => void;
   onSideQuestion?: (question?: string) => void;
   onPreviewAttachment: (attachment: AttachmentMeta) => void;
@@ -109,149 +125,134 @@ export function BotComposer(props: {
   const [plusMenuOpen, setPlusMenuOpen] = createSignal(false);
   const [paletteIndex, setPaletteIndex] = createSignal(0);
   const [paletteDismissedFor, setPaletteDismissedFor] = createSignal<string>();
+  const [caretPos, setCaretPos] = createSignal(0);
+  const [selEndPos, setSelEndPos] = createSignal(0);
+  const [trackedMentions, setTrackedMentions] = createSignal<TrackedDraftMention[]>([]);
+  const [trayContextRefs, setTrayContextRefs] = createSignal<TrayContextRef[]>([]);
+  const [mentionCategory, setMentionCategory] = createSignal<MentionFilterCategory>('all');
+  const [drillDir, setDrillDir] = createSignal<string | undefined>(undefined);
+  const [recencyMap, setRecencyMap] = createSignal<Record<string, number>>(loadMentionRecency());
+  const [catalogData, setCatalogData] = createSignal<MentionCatalogResponse | undefined>(undefined);
+  const [catalogLoading, setCatalogLoading] = createSignal(false);
   let plusWrapRef: HTMLDivElement | undefined;
   let queueListEl: HTMLUListElement | undefined;
   let textareaEl: HTMLTextAreaElement | undefined;
+  let backdropEl: HTMLDivElement | undefined;
+  let lastDraftSeen = props.draft;
   const queueAction = createHostAction();
   const modelAction = createHostAction();
   const steerCapability = createHostQuery<{ mode: SteerMode }>('runs.steerCapability', () => ({ botId: props.bot.id }));
+  const allBotsQuery = createHostQuery<Bot[]>('bots.list', () => ({ includeArchived: false }));
+  const botsById = createMemo(() => new Map((allBotsQuery.data() ?? []).map((b) => [b.id, b])));
   const nativeSteer = () => steerCapability.data()?.mode === 'native';
 
-  // Detect active `/` slash command or `@` workspace file reference trigger from the current draft.
-  const trigger = createMemo<{ mode: 'slash' | 'mention'; query: string; start: number } | undefined>(() => {
-    const val = props.draft;
-    if (!val || paletteDismissedFor() === val) return undefined;
-    const slashMatch = val.match(/^\/([^\s]*)$/);
-    if (slashMatch) return { mode: 'slash', query: slashMatch[1] ?? '', start: 0 };
-    const mentionMatch = val.match(/(?:^|\s)@([^\s]*)$/);
-    if (mentionMatch) {
-      const token = `@${mentionMatch[1] ?? ''}`;
-      return { mode: 'mention', query: mentionMatch[1] ?? '', start: val.lastIndexOf(token) };
-    }
-    return undefined;
-  });
-
-  const [debouncedMentionQuery, setDebouncedMentionQuery] = createSignal<string | undefined>(undefined);
+  // Reset tracked mentions and tray context refs when draft is cleared externally (e.g. after send or session switch).
   createEffect(
-    () => (trigger()?.mode === 'mention' ? (trigger()?.query ?? '') : undefined),
-    (raw) => {
-      if (raw === undefined) {
-        setDebouncedMentionQuery(undefined);
-        return;
+    () => props.draft,
+    (val) => {
+      if (!val && (trackedMentions().length > 0 || trayContextRefs().length > 0)) {
+        setTrackedMentions([]);
+        setTrayContextRefs([]);
+        setCaretPos(0);
+        setSelEndPos(0);
       }
-      if (raw === '') {
-        setDebouncedMentionQuery('');
-        return;
+      if (val !== lastDraftSeen) {
+        if (val && trackedMentions().length > 0) {
+          setTrackedMentions((prev) => reconcileTrackedDraftEdit(lastDraftSeen, val, prev));
+        }
+        lastDraftSeen = val;
       }
-      const timer = setTimeout(() => setDebouncedMentionQuery(raw), 180);
-      onCleanup(() => clearTimeout(timer));
     },
   );
 
-  const skillsQuery = createHostQuery<SkillSummary[]>('skills.list', () =>
-    trigger()?.mode === 'slash' ? {} : undefined,
-  );
-  const filesQuery = createHostQuery<WorkspaceFilesResponse>('workspace.listFiles', () => {
-    const q = debouncedMentionQuery();
-    return q !== undefined ? { botId: props.bot.id, query: q, limit: 25 } : undefined;
+  // Caret-aware trigger detection supporting mid-sentence `@`, full-width `＠`, and doc-start `/` or `、`.
+  const trigger = createMemo(() => {
+    const val = props.draft;
+    if (!val || paletteDismissedFor() === val) return undefined;
+    const candidateNames = (catalogData()?.items ?? [])
+      .filter((i) => i.kind === 'bot' || i.kind === 'flow')
+      .map((i) => i.label);
+    return detectComposerTrigger(val, caretPos(), selEndPos(), {
+      allowSlash: true,
+      allowDunhaoSlash: true,
+      trackedSpans: trackedMentions(),
+      candidateNames,
+    });
   });
 
-  const paletteItems = createMemo<PaletteItem[]>(() => {
+  // Reset category & directory drill-down whenever the trigger closes.
+  createEffect(
+    () => trigger()?.mode,
+    (mode) => {
+      if (mode !== 'mention') {
+        setDrillDir(undefined);
+        setMentionCategory('all');
+      }
+    },
+  );
+
+  // Fetch unified 7-entity mention catalog with 60s client TTL cache + debounced fallback when truncated.
+  createEffect(
+    () => ({ active: trigger(), botId: props.bot.id }),
+    ({ active, botId }) => {
+      if (!active || active.mode !== 'mention') return;
+      const cacheKey = `bot:${botId}`;
+      const cached = desktopCatalogCache.get(cacheKey);
+      const now = Date.now();
+      if (cached && now - cached.fetchedAt < MENTION_CATALOG_TTL_MS) {
+        setCatalogData(cached.data);
+        if (!cached.data.truncatedFiles || !active.query.trim()) return;
+      }
+      let cancelled = false;
+      const query = cached && cached.data.truncatedFiles ? active.query.trim() : '';
+      const delay = query ? 180 : 0;
+      const timer = setTimeout(() => {
+        setCatalogLoading(true);
+        void invoke<MentionCatalogResponse>('composer.mentionCatalog', {
+          botId,
+          ...(query ? { query } : {}),
+          fileLimit: 600,
+        })
+          .then((res) => {
+            if (cancelled) return;
+            if (!query) desktopCatalogCache.set(cacheKey, { fetchedAt: Date.now(), data: res });
+            setCatalogData(res);
+          })
+          .catch(() => {})
+          .finally(() => {
+            if (!cancelled) setCatalogLoading(false);
+          });
+      }, delay);
+      onCleanup(() => {
+        cancelled = true;
+        clearTimeout(timer);
+      });
+    },
+  );
+
+  const slashItems = createMemo<SlashCommandSpec[]>(() => {
     const active = trigger();
-    if (!active) return [];
-    const q = active.query.toLowerCase();
-    if (active.mode === 'slash') {
-      const builtins: PaletteItem[] = [
-        {
-          id: 'cmd-new',
-          kind: 'command',
-          title: '/new',
-          subtitle: t('desktop.bots.startAFreshConversation'),
-          icon: 'plus',
-          payload: 'new',
-        },
-        {
-          id: 'cmd-compact',
-          kind: 'command',
-          title: '/compact',
-          subtitle: t('desktop.bots.compactOlderMessagesIntoA'),
-          icon: 'layers',
-          payload: 'compact',
-        },
-        {
-          id: 'cmd-model',
-          kind: 'command',
-          title: '/model',
-          subtitle: t('desktop.bots.switchModelOrReasoningEffort'),
-          icon: 'sparkles',
-          payload: 'model',
-        },
-        {
-          id: 'cmd-export',
-          kind: 'command',
-          title: '/export',
-          subtitle: t('desktop.bots.exportThisConversationAsMarkdown'),
-          icon: 'upload',
-          payload: 'export',
-        },
-        {
-          id: 'cmd-side',
-          kind: 'command',
-          title: '/side',
-          subtitle: t('desktop.bots.askAStatelessSideQuestion'),
-          icon: 'help',
-          payload: 'side',
-        },
-        {
-          id: 'cmd-to-flow',
-          kind: 'command',
-          title: '/to-flow',
-          subtitle: t('desktop.bots.promoteThisConversationIntoA'),
-          icon: 'checklist',
-          payload: 'to-flow',
-        },
-        {
-          id: 'cmd-help',
-          kind: 'command',
-          title: '/help',
-          subtitle: t('desktop.bots.keyboardShortcutsSlashCommands'),
-          icon: 'terminal',
-          payload: 'help',
-        },
-      ];
-      const boundSkills: PaletteItem[] = (skillsQuery.data() ?? [])
-        .filter(
-          (skill) =>
-            skill.enabled &&
-            skill.status === 'ready' &&
-            skill.bindings?.some((b) => b.kind === 'bot' && b.id === props.bot.id),
-        )
-        .map((skill) => ({
-          id: `skill-${skill.id}`,
-          kind: 'skill',
-          title: `/${skill.name}`,
-          subtitle: t('desktop.bots.invokeBoundSkill'),
-          meta: 'Skill',
-          icon: 'sparkles',
-          payload: skill.name,
-        }));
-      return [...builtins, ...boundSkills].filter(
-        (item) => !q || item.title.toLowerCase().includes(q) || (item.subtitle?.toLowerCase().includes(q) ?? false),
-      );
-    }
-    return (filesQuery.data()?.items ?? []).map((file) => ({
-      id: `file-${file.path}`,
-      kind: 'file',
-      title: file.name,
-      subtitle: file.displayPath,
-      meta: String(file.size),
-      icon: 'file',
-      payload: file.path,
-    }));
+    if (!active || active.mode !== 'slash') return [];
+    return filterSlashCommands(active.query, { platform: 'desktop', isGroupChat: false });
   });
+
+  const mentionItems = createMemo(() => {
+    const active = trigger();
+    if (!active || active.mode !== 'mention') return [];
+    const items = catalogData()?.items ?? [];
+    return rankMentionCandidates(items, active.query, {
+      category: mentionCategory(),
+      isGroupChat: false,
+      recencyMap: recencyMap(),
+      directoryPrefix: drillDir(),
+      limit: 12,
+    });
+  });
+
+  const paletteCount = () => (trigger()?.mode === 'slash' ? slashItems().length : mentionItems().length);
 
   createEffect(
-    () => ({ mode: trigger()?.mode, count: paletteItems().length }),
+    () => ({ mode: trigger()?.mode, count: paletteCount(), cat: mentionCategory(), dir: drillDir() }),
     () => {
       setPaletteIndex(0);
     },
@@ -277,7 +278,11 @@ export function BotComposer(props: {
   const disabled = () => props.bot.archived || props.session?.archived === true;
   const inProgress = () => !!props.activeRun;
   const selection = () => props.bot.selection ?? props.models?.botSelection;
-  const hasPayload = () => props.draft.trim().length > 0 || pastes().length > 0 || props.stagedAttachments.length > 0;
+  const hasPayload = () =>
+    props.draft.trim().length > 0 ||
+    pastes().length > 0 ||
+    props.stagedAttachments.length > 0 ||
+    trayContextRefs().length > 0;
 
   function insertTextAtCursor(snippet: string) {
     const clean = snippet.trim();
@@ -386,49 +391,94 @@ export function BotComposer(props: {
     }
   }
 
-  async function selectPaletteItem(item: PaletteItem) {
-    const active = trigger();
-    if (item.kind === 'command') {
-      props.setDraft('');
-      setPaletteDismissedFor(undefined);
-      if (item.payload === 'new') props.onNewConversation();
-      else if (item.payload === 'compact') props.onCompact?.();
-      else if (item.payload === 'model') setModelPopoverOpen(true);
-      else if (item.payload === 'export') props.onExport?.();
-      else if (item.payload === 'side') props.onSideQuestion?.();
-      else if (item.payload === 'to-flow') {
-        const promptText = t('desktop.bots.pleaseDistillTheWorkflowWe');
-        props.setDraft(promptText);
-        queueMicrotask(() => textareaEl?.focus());
-      } else if (item.payload === 'help') setHelpOpen(true);
-      return;
-    }
-    if (item.kind === 'skill') {
-      const next = `[Skill: ${item.payload}] `;
-      props.setDraft(next);
-      setPaletteDismissedFor(undefined);
-      queueMicrotask(() => textareaEl?.focus());
-      return;
-    }
-    if (item.kind === 'file') {
-      const before = active ? props.draft.slice(0, active.start) : props.draft;
-      props.setDraft(before);
-      setPaletteDismissedFor(undefined);
-      setAttachError(undefined);
-      setUploading(true);
-      try {
-        const meta = await invoke<AttachmentMeta>('attachments.stageFromPath', {
-          botId: props.bot.id,
-          path: item.payload,
-        });
-        props.setStagedAttachments((current) => (current.some((a) => a.id === meta.id) ? current : [...current, meta]));
-      } catch (err) {
-        setAttachError(err);
-      } finally {
-        setUploading(false);
+  function syncSelectionFromTextarea() {
+    if (!textareaEl) return;
+    setCaretPos(textareaEl.selectionStart ?? props.draft.length);
+    setSelEndPos(textareaEl.selectionEnd ?? props.draft.length);
+  }
+
+  function applyDraftWithCaret(nextText: string, nextTracked: TrackedDraftMention[], nextCaret: number) {
+    lastDraftSeen = nextText;
+    setTrackedMentions(nextTracked);
+    props.setDraft(nextText);
+    setCaretPos(nextCaret);
+    setSelEndPos(nextCaret);
+    queueMicrotask(() => {
+      if (textareaEl) {
+        textareaEl.focus();
+        textareaEl.setSelectionRange(nextCaret, nextCaret);
+      }
+    });
+  }
+
+  function executeSlashCommand(cmdId: SlashCommandSpec['id'], arg = '') {
+    lastDraftSeen = '';
+    setTrackedMentions([]);
+    props.setDraft('');
+    setCaretPos(0);
+    setSelEndPos(0);
+    setPaletteDismissedFor(undefined);
+    if (cmdId === 'new') props.onNewConversation();
+    else if (cmdId === 'compact') props.onCompact?.(arg || undefined);
+    else if (cmdId === 'model') setModelPopoverOpen(true);
+    else if (cmdId === 'plan') props.onTogglePlanMode?.();
+    else if (cmdId === 'export') props.onExport?.();
+    else if (cmdId === 'side') props.onSideQuestion?.(arg || undefined);
+    else if (cmdId === 'to-flow') {
+      const base = t('desktop.bots.pleaseDistillTheWorkflowWe');
+      if (arg) {
+        props.onSend(`${base}\n\n${t('desktop.bots.focus')} ${arg}`, []);
+      } else {
+        lastDraftSeen = base;
+        props.setDraft(base);
+        setCaretPos(base.length);
+        setSelEndPos(base.length);
         queueMicrotask(() => textareaEl?.focus());
       }
+    } else if (cmdId === 'help') setHelpOpen(true);
+  }
+
+  function selectMentionCandidate(item: MentionCandidate) {
+    const active = trigger();
+    if (!active || active.mode !== 'mention') return;
+    setRecencyMap(recordMentionUsage(item.kind, item.id));
+    setPaletteDismissedFor(undefined);
+    setDrillDir(undefined);
+
+    if (item.kind === 'file' || item.kind === 'dir') {
+      const trayKind: 'file' | 'dir' = item.kind;
+      const removed = removeTriggerRange(props.draft, trackedMentions(), { start: active.start, end: active.end });
+      setTrayContextRefs((prev) => {
+        if (prev.some((entry) => entry.kind === trayKind && entry.id === item.id)) return prev;
+        return [
+          ...prev,
+          {
+            kind: trayKind,
+            id: item.id,
+            label: item.label,
+            subtitle: item.relPath ?? item.subtitle,
+            size: item.size,
+          },
+        ];
+      });
+      applyDraftWithCaret(removed.text, removed.tracked, removed.caret);
+      return;
     }
+
+    const inserted = insertTrackedMention(
+      props.draft,
+      trackedMentions(),
+      { start: active.start, end: active.end },
+      { kind: item.kind, id: item.id, label: item.label },
+    );
+    applyDraftWithCaret(inserted.text, inserted.tracked, inserted.caret);
+  }
+
+  function stepBackDir() {
+    const cur = drillDir();
+    if (!cur) return;
+    const slash = cur.lastIndexOf('/');
+    setDrillDir(slash > 0 ? cur.slice(0, slash) : undefined);
   }
 
   function submit(event?: Event) {
@@ -436,94 +486,113 @@ export function BotComposer(props: {
     if (disabled() || props.pending || uploading() || !hasPayload()) return;
     const trimmed = props.draft.trim();
     // Execute explicit slash commands even when typed with arguments (e.g. `/compact keep metrics`).
-    if (trimmed.startsWith('/') && pastes().length === 0 && props.stagedAttachments.length === 0) {
-      const [rawCmd, ...rest] = trimmed.split(/\s+/);
-      const cmd = rawCmd.toLowerCase();
-      const arg = rest.join(' ').trim();
-      if (cmd === '/new') {
-        props.setDraft('');
-        props.onNewConversation();
-        return;
-      }
-      if (cmd === '/compact') {
-        props.setDraft('');
-        props.onCompact?.(arg || undefined);
-        return;
-      }
-      if (cmd === '/model') {
-        props.setDraft('');
-        setModelPopoverOpen(true);
-        return;
-      }
-      if (cmd === '/export') {
-        props.setDraft('');
-        props.onExport?.();
-        return;
-      }
-      if (cmd === '/side') {
-        props.setDraft('');
-        props.onSideQuestion?.(arg || undefined);
-        return;
-      }
-      if (cmd === '/to-flow') {
-        props.setDraft('');
-        const base = t('desktop.bots.pleaseDistillTheWorkflowWe');
-        props.onSend(arg ? `${base}\n\n${t('desktop.bots.focus')} ${arg}` : base, []);
-        return;
-      }
-      if (cmd === '/help') {
-        props.setDraft('');
-        setHelpOpen(true);
+    if (
+      trimmed.startsWith('/') &&
+      pastes().length === 0 &&
+      props.stagedAttachments.length === 0 &&
+      trayContextRefs().length === 0
+    ) {
+      const parsedSlash = parseSlashInvocation(trimmed, { isGroupChat: false });
+      if (parsedSlash) {
+        executeSlashCommand(parsedSlash.id, parsedSlash.arg);
         return;
       }
     }
-    const combined = [trimmed, ...pastes().map((item) => item.text)].filter(Boolean).join('\n\n');
+    const { wireText, contextRefs } = serializeDraftToWire(props.draft, trackedMentions(), trayContextRefs());
+    const combined = [wireText, ...pastes().map((item) => item.text)].filter(Boolean).join('\n\n');
     const attachmentIds = props.stagedAttachments.map((item) => item.id);
     setPastes([]);
+    setTrackedMentions([]);
+    setTrayContextRefs([]);
     setHistoryIndex(-1);
-    props.onSend(combined, attachmentIds);
+    props.onSend(
+      combined || (contextRefs.length ? 'Please inspect the referenced context.' : ''),
+      attachmentIds,
+      contextRefs,
+    );
   }
 
   function submitSteer() {
     if (disabled() || props.pending || uploading() || !hasPayload() || !inProgress()) return;
-    const trimmed = props.draft.trim();
-    const combined = [trimmed, ...pastes().map((item) => item.text)].filter(Boolean).join('\n\n');
+    const { wireText, contextRefs } = serializeDraftToWire(props.draft, trackedMentions(), trayContextRefs());
+    const combined = [wireText, ...pastes().map((item) => item.text)].filter(Boolean).join('\n\n');
     const attachmentIds = props.stagedAttachments.map((item) => item.id);
     if (!combined) return;
     setPastes([]);
+    setTrackedMentions([]);
+    setTrayContextRefs([]);
     setHistoryIndex(-1);
     if (props.onSteer) {
       props.onSteer(combined, attachmentIds);
     } else {
-      props.onSend(combined, attachmentIds);
+      props.onSend(combined, attachmentIds, contextRefs);
     }
   }
 
   function handleKeyDown(event: KeyboardEvent) {
-    if (event.isComposing) return;
+    if (event.isComposing || event.keyCode === 229 || event.key === 'Process') return;
     const active = trigger();
-    const items = paletteItems();
-    if (active && items.length > 0) {
+    const count = paletteCount();
+    if (active && count > 0) {
       if (event.key === 'ArrowDown') {
         event.preventDefault();
-        setPaletteIndex((idx) => (idx + 1) % items.length);
+        setPaletteIndex((idx) => (idx + 1) % count);
         return;
       }
       if (event.key === 'ArrowUp') {
         event.preventDefault();
-        setPaletteIndex((idx) => (idx - 1 + items.length) % items.length);
+        setPaletteIndex((idx) => (idx - 1 + count) % count);
+        return;
+      }
+      if (event.key === 'ArrowRight' && active.mode === 'mention') {
+        const focused = mentionItems()[paletteIndex()]?.item;
+        if (focused?.kind === 'dir') {
+          event.preventDefault();
+          setDrillDir(focused.relPath ?? focused.id);
+          return;
+        }
+      }
+      if (event.key === 'ArrowLeft' && active.mode === 'mention' && drillDir()) {
+        event.preventDefault();
+        stepBackDir();
         return;
       }
       if (event.key === 'Tab' || (event.key === 'Enter' && !event.shiftKey)) {
         event.preventDefault();
-        const chosen = items[paletteIndex()];
-        if (chosen) void selectPaletteItem(chosen);
+        if (active.mode === 'slash') {
+          const chosen = slashItems()[paletteIndex()];
+          if (chosen) executeSlashCommand(chosen.id);
+        } else {
+          const chosen = mentionItems()[paletteIndex()]?.item;
+          if (chosen) selectMentionCandidate(chosen);
+        }
         return;
       }
       if (event.key === 'Escape') {
         event.preventDefault();
-        setPaletteDismissedFor(props.draft);
+        if (drillDir()) {
+          stepBackDir();
+        } else {
+          setPaletteDismissedFor(props.draft);
+        }
         return;
+      }
+    }
+    if (event.key === 'Backspace' && textareaEl) {
+      const start = textareaEl.selectionStart ?? props.draft.length;
+      const end = textareaEl.selectionEnd ?? start;
+      if (start === end) {
+        if (active?.mode === 'mention' && !active.query && drillDir()) {
+          event.preventDefault();
+          stepBackDir();
+          return;
+        }
+        const bs = handleAtomicMentionBackspace(props.draft, start, trackedMentions());
+        if (bs.handled) {
+          event.preventDefault();
+          applyDraftWithCaret(bs.text, bs.tracked, bs.caret);
+          return;
+        }
       }
     }
     if (event.key === 'Tab' && !event.shiftKey && inProgress() && hasPayload()) {
@@ -820,24 +889,54 @@ export function BotComposer(props: {
         </Show>
         <Show when={trigger()}>
           {(active) => (
-            <ComposerPalette
+            <UnifiedMentionPalette
               mode={active().mode}
-              items={paletteItems()}
+              isGroupChat={false}
+              hasWorkspace={catalogData()?.hasWorkspace ?? Boolean(props.bot.hasWorkspace || props.bot.workspacePath)}
+              category={mentionCategory()}
+              onCategoryChange={setMentionCategory}
+              drillDir={drillDir()}
+              onStepBackDir={stepBackDir}
+              onDrillDir={(rel) => setDrillDir(rel)}
+              mentionItems={mentionItems()}
+              slashItems={slashItems()}
+              botsById={botsById()}
               activeIndex={paletteIndex()}
-              loading={active().mode === 'mention' && filesQuery.loading()}
-              emptyText={
-                active().mode === 'mention' && (filesQuery.data()?.roots.length ?? 0) === 0
-                  ? t('desktop.bots.bindAWorkspaceFolderIn')
-                  : t('desktop.bots.noMatches')
-              }
+              loading={active().mode === 'mention' && catalogLoading()}
               onHover={setPaletteIndex}
-              onSelect={(item) => void selectPaletteItem(item)}
+              onSelectMention={selectMentionCandidate}
+              onSelectSlash={(cmd) => executeSlashCommand(cmd.id)}
             />
           )}
         </Show>
         <form class="composer live-composer" onSubmit={submit}>
-          <Show when={props.stagedAttachments.length > 0 || pastes().length > 0}>
+          <Show when={props.stagedAttachments.length > 0 || pastes().length > 0 || trayContextRefs().length > 0}>
             <div class="composer-attachments-strip">
+              <For each={trayContextRefs()}>
+                {(refItem) => (
+                  <div class="staged-chip ctx-tray-chip" data-context-kind={refItem.kind}>
+                    <span class="staged-chip-main">
+                      <Icon name={refItem.kind === 'dir' ? 'folder' : 'file'} />
+                      <span>{refItem.label}</span>
+                      <Show when={refItem.subtitle && refItem.subtitle !== refItem.label}>
+                        <small class="muted">{refItem.subtitle}</small>
+                      </Show>
+                    </span>
+                    <button
+                      type="button"
+                      class="staged-chip-remove"
+                      aria-label={t('common.action.remove')}
+                      onClick={() =>
+                        setTrayContextRefs((list) =>
+                          list.filter((entry) => !(entry.kind === refItem.kind && entry.id === refItem.id)),
+                        )
+                      }
+                    >
+                      <Icon name="close" />
+                    </button>
+                  </div>
+                )}
+              </For>
               <For each={props.stagedAttachments}>
                 {(att) => {
                   const markCount = () =>
@@ -899,23 +998,52 @@ export function BotComposer(props: {
             </div>
           </Show>
 
-          <textarea
-            ref={(el) => {
-              textareaEl = el;
-              props.inputRef(el);
-            }}
-            rows={1}
-            aria-label={t('desktop.base.message')}
-            placeholder={inProgress() ? t('desktop.bots.queueAFollowUpMessage') : t('desktop.base.message')}
-            value={props.draft}
-            disabled={disabled()}
-            onInput={(event) => {
-              setHistoryIndex(-1);
-              props.setDraft(event.currentTarget.value);
-            }}
-            onKeyDown={handleKeyDown}
-            onPaste={handlePaste}
-          />
+          <div class={['composer-editor-stack', { 'has-inline-chips': trackedMentions().length > 0 }]}>
+            <Show when={trackedMentions().length > 0}>
+              <div ref={backdropEl} class="composer-editor-backdrop" aria-hidden="true">
+                <For each={splitDraftDisplaySegments(props.draft, trackedMentions())}>
+                  {(seg) =>
+                    seg.kind === 'mention' ? (
+                      <mark class={['composer-chip-inline', `is-${seg.mention.kind}`]}>{seg.text}</mark>
+                    ) : (
+                      <>{seg.text}</>
+                    )
+                  }
+                </For>
+                {props.draft.endsWith('\n') ? '\n ' : ''}
+              </div>
+            </Show>
+            <textarea
+              ref={(el) => {
+                textareaEl = el;
+                props.inputRef(el);
+              }}
+              rows={1}
+              aria-label={t('desktop.base.message')}
+              placeholder={inProgress() ? t('desktop.bots.queueAFollowUpMessage') : t('desktop.base.message')}
+              value={props.draft}
+              disabled={disabled()}
+              onInput={(event) => {
+                const next = event.currentTarget.value;
+                const prev = lastDraftSeen;
+                const prevSel = { start: caretPos(), end: selEndPos() };
+                lastDraftSeen = next;
+                setHistoryIndex(-1);
+                setTrackedMentions((items) => reconcileTrackedDraftEdit(prev, next, items, prevSel));
+                props.setDraft(next);
+                setCaretPos(event.currentTarget.selectionStart ?? next.length);
+                setSelEndPos(event.currentTarget.selectionEnd ?? next.length);
+              }}
+              onClick={syncSelectionFromTextarea}
+              onKeyUp={syncSelectionFromTextarea}
+              onSelect={syncSelectionFromTextarea}
+              onScroll={(e) => {
+                if (backdropEl) backdropEl.scrollTop = e.currentTarget.scrollTop;
+              }}
+              onKeyDown={handleKeyDown}
+              onPaste={handlePaste}
+            />
+          </div>
 
           <ErrorNotice error={props.error ?? attachError() ?? queueAction.error() ?? modelAction.error()} />
 
