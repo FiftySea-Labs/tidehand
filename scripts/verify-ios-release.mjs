@@ -8,7 +8,25 @@ const execFileAsync = promisify(execFile);
 
 export const EXPECTED_IOS_BUNDLE_ID = 'com.fiftysea.tidehand.mobile';
 export const EXPECTED_IOS_EXTENSION_BUNDLE_ID = 'com.fiftysea.tidehand.mobile.notification-service';
+export const EXPECTED_IOS_SHARE_EXTENSION_BUNDLE_ID = 'com.fiftysea.tidehand.mobile.share-extension';
 export const EXPECTED_IOS_APP_GROUP = 'group.com.fiftysea.tidehand.mobile';
+
+function resolveExtensionEntry(meta, expectedBundleId, fallbackKeyPrefix, nameHint) {
+  const plistKey = `${fallbackKeyPrefix}Plist`;
+  const entitlementsKey = `${fallbackKeyPrefix}Entitlements`;
+  if (Array.isArray(meta.extensions)) {
+    const byBundleId = meta.extensions.find((ext) => ext?.plist?.CFBundleIdentifier === expectedBundleId);
+    if (byBundleId) return { plist: byBundleId.plist, entitlements: byBundleId.entitlements ?? {} };
+    const byName = meta.extensions.find(
+      (ext) => typeof ext?.name === 'string' && ext.name.toLowerCase().includes(nameHint),
+    );
+    if (byName) return { plist: byName.plist, entitlements: byName.entitlements ?? {} };
+  }
+  if (meta[plistKey]) {
+    return { plist: meta[plistKey], entitlements: meta[entitlementsKey] ?? {} };
+  }
+  return null;
+}
 
 /**
  * Evaluates extracted iOS `.ipa` plist & entitlements metadata against
@@ -18,6 +36,7 @@ export function evaluateIosReleaseMetadata(meta, options = {}) {
   const errors = [];
   const expectedBundleId = options.expectedBundleId ?? EXPECTED_IOS_BUNDLE_ID;
   const expectedExtBundleId = options.expectedExtBundleId ?? `${expectedBundleId}.notification-service`;
+  const expectedShareExtBundleId = options.expectedShareExtBundleId ?? `${expectedBundleId}.share-extension`;
   const expectedAppGroup = options.expectedAppGroup ?? `group.${expectedBundleId}`;
 
   if (meta.mainPlist.CFBundleIdentifier !== expectedBundleId) {
@@ -55,30 +74,58 @@ export function evaluateIosReleaseMetadata(meta, options = {}) {
     errors.push(`Expected aps-environment="${options.expectedApsEnvironment}", got "${apsEnv ?? 'missing'}".`);
   }
 
-  if (!meta.extensionPlist) {
+  const notifExt = resolveExtensionEntry(meta, expectedExtBundleId, 'extension', 'notification');
+  if (!notifExt) {
     errors.push('Embedded Notification Service Extension (.appex) not found inside PlugIns/.');
   } else {
-    if (meta.extensionPlist.CFBundleIdentifier !== expectedExtBundleId) {
+    if (notifExt.plist.CFBundleIdentifier !== expectedExtBundleId) {
       errors.push(
-        `Extension bundle ID mismatch: expected "${expectedExtBundleId}", got "${meta.extensionPlist.CFBundleIdentifier ?? 'missing'}".`,
+        `Extension bundle ID mismatch: expected "${expectedExtBundleId}", got "${notifExt.plist.CFBundleIdentifier ?? 'missing'}".`,
       );
     }
-    if (meta.extensionPlist.CFBundleShortVersionString !== meta.mainPlist.CFBundleShortVersionString) {
+    if (notifExt.plist.CFBundleShortVersionString !== meta.mainPlist.CFBundleShortVersionString) {
       errors.push('Extension CFBundleShortVersionString does not match main app.');
     }
-    if (meta.extensionPlist.CFBundleVersion !== meta.mainPlist.CFBundleVersion) {
+    if (notifExt.plist.CFBundleVersion !== meta.mainPlist.CFBundleVersion) {
       errors.push('Extension CFBundleVersion does not match main app.');
     }
-    const extGroups = meta.extensionEntitlements?.['com.apple.security.application-groups'];
+    const extGroups = notifExt.entitlements?.['com.apple.security.application-groups'];
     if (!Array.isArray(extGroups) || !extGroups.includes(expectedAppGroup)) {
       errors.push(`Extension entitlements missing App Group "${expectedAppGroup}".`);
     }
-    const extKeychain = meta.extensionEntitlements?.['keychain-access-groups'];
+    const extKeychain = notifExt.entitlements?.['keychain-access-groups'];
     if (
       !Array.isArray(extKeychain) ||
       !extKeychain.some((g) => typeof g === 'string' && g.endsWith(expectedAppGroup))
     ) {
       errors.push(`Extension entitlements missing keychain-access-groups ending with "${expectedAppGroup}".`);
+    }
+  }
+
+  const checkShareExt =
+    options.requireShareExtension === true ||
+    (options.requireShareExtension !== false &&
+      (Array.isArray(meta.extensions) || meta.shareExtensionPlist !== undefined));
+  if (checkShareExt) {
+    const shareExt = resolveExtensionEntry(meta, expectedShareExtBundleId, 'shareExtension', 'share');
+    if (!shareExt) {
+      errors.push('Embedded Share Extension (.appex) not found inside PlugIns/.');
+    } else {
+      if (shareExt.plist.CFBundleIdentifier !== expectedShareExtBundleId) {
+        errors.push(
+          `Share Extension bundle ID mismatch: expected "${expectedShareExtBundleId}", got "${shareExt.plist.CFBundleIdentifier ?? 'missing'}".`,
+        );
+      }
+      if (shareExt.plist.CFBundleShortVersionString !== meta.mainPlist.CFBundleShortVersionString) {
+        errors.push('Share Extension CFBundleShortVersionString does not match main app.');
+      }
+      if (shareExt.plist.CFBundleVersion !== meta.mainPlist.CFBundleVersion) {
+        errors.push('Share Extension CFBundleVersion does not match main app.');
+      }
+      const shareGroups = shareExt.entitlements?.['com.apple.security.application-groups'];
+      if (!Array.isArray(shareGroups) || !shareGroups.includes(expectedAppGroup)) {
+        errors.push(`Share Extension entitlements missing App Group "${expectedAppGroup}".`);
+      }
     }
   }
 
@@ -150,23 +197,37 @@ export async function inspectIosIpa(ipaPath) {
     const expoPlist = existsSync(expoPlistPath) ? await readPlistJson(expoPlistPath) : null;
 
     const pluginsDir = join(appDir, 'PlugIns');
-    let extensionPlist = null;
-    let extensionEntitlements = null;
+    const extensions = [];
     if (existsSync(pluginsDir)) {
-      const appexName = readdirSync(pluginsDir).find((name) => name.endsWith('.appex'));
-      if (appexName) {
+      const appexNames = readdirSync(pluginsDir)
+        .filter((name) => name.endsWith('.appex'))
+        .sort();
+      for (const appexName of appexNames) {
         const appexDir = join(pluginsDir, appexName);
-        extensionPlist = await readPlistJson(join(appexDir, 'Info.plist'));
-        extensionEntitlements = await readCodesignEntitlementsJson(appexDir);
+        const plist = await readPlistJson(join(appexDir, 'Info.plist'));
+        const entitlements = await readCodesignEntitlementsJson(appexDir);
+        extensions.push({ name: appexName, plist, entitlements });
       }
     }
+
+    const notifEntry =
+      extensions.find((ext) => ext.plist?.CFBundleIdentifier?.endsWith('.notification-service')) ??
+      extensions.find((ext) => ext.name.toLowerCase().includes('notification')) ??
+      null;
+    const shareEntry =
+      extensions.find((ext) => ext.plist?.CFBundleIdentifier?.endsWith('.share-extension')) ??
+      extensions.find((ext) => ext.name.toLowerCase().includes('share')) ??
+      null;
 
     return {
       mainPlist,
       mainEntitlements,
       expoPlist,
-      extensionPlist,
-      extensionEntitlements,
+      extensions,
+      extensionPlist: notifEntry?.plist ?? null,
+      extensionEntitlements: notifEntry?.entitlements ?? null,
+      shareExtensionPlist: shareEntry?.plist ?? null,
+      shareExtensionEntitlements: shareEntry?.entitlements ?? null,
     };
   } finally {
     rmSync(workDir, { recursive: true, force: true });
@@ -198,7 +259,7 @@ async function main() {
   }
   console.info(
     `[tidehand:verify-ios] OK ${meta.mainPlist.CFBundleIdentifier} v${meta.mainPlist.CFBundleShortVersionString} (${meta.mainPlist.CFBundleVersion}), ` +
-      `aps=${meta.mainEntitlements['aps-environment']}, ext=${meta.extensionPlist?.CFBundleIdentifier ?? 'none'}`,
+      `aps=${meta.mainEntitlements['aps-environment']}, ext=${meta.extensionPlist?.CFBundleIdentifier ?? 'none'}, shareExt=${meta.shareExtensionPlist?.CFBundleIdentifier ?? 'none'}`,
   );
 }
 

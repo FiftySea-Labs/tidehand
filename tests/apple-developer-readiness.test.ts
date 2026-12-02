@@ -245,6 +245,69 @@ test('AC-APPLE-7: verify-ios-release enforces bundle IDs, shared Keychain entitl
   );
   equal(missingKeychain.ok, false);
   ok(missingKeychain.errors.some((e: string) => e.includes('keychain-access-groups')));
+
+  // Multi-extension IPAs must resolve both Notification Service and Share extensions regardless of directory order.
+  const multiExtMeta = {
+    mainPlist: validMeta.mainPlist,
+    mainEntitlements: validMeta.mainEntitlements,
+    expoPlist: validMeta.expoPlist,
+    extensions: [
+      {
+        name: 'TideHandShareExtension.appex',
+        plist: {
+          CFBundleIdentifier: 'com.fiftysea.tidehand.mobile.share-extension',
+          CFBundleShortVersionString: '0.1.0',
+          CFBundleVersion: '2',
+        },
+        entitlements: {
+          'com.apple.security.application-groups': ['group.com.fiftysea.tidehand.mobile'],
+        },
+      },
+      {
+        name: 'TideHandNotificationService.appex',
+        plist: validMeta.extensionPlist,
+        entitlements: validMeta.extensionEntitlements,
+      },
+    ],
+  };
+  equal(
+    evaluateIosReleaseMetadata(multiExtMeta, {
+      requireOta: true,
+      expectedOtaUrl: 'https://ota.tidehand.app/manifest',
+      expectedApsEnvironment: 'production',
+      expectedRuntimeVersion: 'fp-abc',
+    }).ok,
+    true,
+  );
+
+  // Missing Share Extension or mismatched Share Extension App Group / version must fail verification.
+  const missingShareExt = evaluateIosReleaseMetadata(
+    {
+      ...multiExtMeta,
+      extensions: [multiExtMeta.extensions[1]],
+    },
+    { requireOta: true },
+  );
+  equal(missingShareExt.ok, false);
+  ok(missingShareExt.errors.some((e: string) => e.includes('Share Extension')));
+
+  const badShareGroup = evaluateIosReleaseMetadata(
+    {
+      ...multiExtMeta,
+      extensions: [
+        {
+          ...multiExtMeta.extensions[0],
+          plist: { ...multiExtMeta.extensions[0].plist, CFBundleVersion: '99' },
+          entitlements: { 'com.apple.security.application-groups': ['group.wrong'] },
+        },
+        multiExtMeta.extensions[1],
+      ],
+    },
+    { requireOta: true },
+  );
+  equal(badShareGroup.ok, false);
+  ok(badShareGroup.errors.some((e: string) => e.includes('Share Extension CFBundleVersion')));
+  ok(badShareGroup.errors.some((e: string) => e.includes('Share Extension entitlements missing App Group')));
 });
 
 test('AC-APPLE-7: generateOtaCodeSigningCertificate produces valid X.509 cert and repo bundles public ota-cert.pem only', () => {
