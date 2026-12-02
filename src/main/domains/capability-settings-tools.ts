@@ -152,31 +152,37 @@ export function buildMcpDiscovery(store: Store, botId: string): Data {
 }
 
 export function buildSkillsDiscovery(store: Store, botId: string, skills?: ReturnType<typeof createSkills>): Data {
-  const rows = (skills?.handlers['skills.list']?.({}) ?? []) as SkillRow[];
+  const rows = (skills?.handlers['skills.list']?.({}) ?? []) as Array<
+    SkillRow & { description?: string; optOuts?: ObjectRef[] }
+  >;
   return {
     section: 'skills',
     tier: 'confirm',
     effective: 'next_turn',
     settingsPath: 'settings/skills',
     available: Boolean(skills),
-    note: 'Existing local Skills can be unbound/disabled (Tier 1 Direct-Apply+Undo) or bound/enabled (Tier 2 confirmation). Installing or deleting Skills requires open_settings_link(page="skills").',
+    note: 'Enabled local Skills are active for all BOTs by default unless explicitly opted out. Use unbind/set_enabled(false) (Tier 1 Direct-Apply+Undo) to disable, or bind/set_enabled(true) (Tier 2 confirmation) to re-enable. Installing or deleting Skills requires open_settings_link(page="skills").',
     allowed: {
       skillId: 'existing Skill ID',
       action: ['bind', 'unbind', 'set_enabled'],
       enabled: 'boolean (required for set_enabled)',
       required: 'boolean (optional for bind, default false)',
     },
-    skills: rows.map((row) => ({
-      id: row.id,
-      version: row.version,
-      name: row.name,
-      enabled: row.enabled,
-      status: row.status,
-      boundToCurrentBot: Array.isArray(row.bindings)
-        ? row.bindings.some((b) => b.kind === 'bot' && b.id === botId)
-        : false,
-      ...(row.sourceUrl ? { sourceUrl: row.sourceUrl } : {}),
-    })),
+    skills: rows.map((row) => {
+      const optedOut = Array.isArray(row.optOuts)
+        ? row.optOuts.some((ref) => ref.kind === 'bot' && ref.id === botId)
+        : Boolean(store.get('skill_optouts', `bot:${botId}:${row.id}`));
+      return {
+        id: row.id,
+        version: row.version,
+        name: row.name,
+        ...(row.description ? { description: row.description } : {}),
+        enabled: row.enabled,
+        status: row.status,
+        boundToCurrentBot: row.enabled && row.status === 'ready' && !optedOut,
+        ...(row.sourceUrl ? { sourceUrl: row.sourceUrl } : {}),
+      };
+    }),
   };
 }
 
@@ -834,17 +840,17 @@ export function restoreSkillControlAction(
         ? { kind: 'bot', id: beforeSnapshot.botId }
         : undefined;
   if (op === 'bind' && snapExecutor) {
-    const key = `${skill.id}:${snapExecutor.kind}:${snapExecutor.id}`;
-    if (!store.get('capability_refs', key)) {
-      throw new HostError('CONTROL_ACTION_STALE', { reason: 'This Skill binding was already removed.' });
+    const optOutKey = `${snapExecutor.kind}:${snapExecutor.id}:${skill.id}`;
+    if (store.get('skill_optouts', optOutKey)) {
+      throw new HostError('CONTROL_ACTION_STALE', { reason: 'This Skill was already opted out.' });
     }
     skills.handlers['skills.unbind']({ skillId: skill.id, executor: snapExecutor });
     return;
   }
   if (op === 'unbind' && snapExecutor) {
-    const key = `${skill.id}:${snapExecutor.kind}:${snapExecutor.id}`;
-    if (!skill.enabled || store.get('capability_refs', key)) {
-      throw new HostError('CONTROL_ACTION_STALE', { reason: 'This Skill or binding was modified again.' });
+    const optOutKey = `${snapExecutor.kind}:${snapExecutor.id}:${skill.id}`;
+    if (!skill.enabled || !store.get('skill_optouts', optOutKey)) {
+      throw new HostError('CONTROL_ACTION_STALE', { reason: 'This Skill or opt-out state was modified again.' });
     }
     skills.handlers['skills.bind']({
       skillId: skill.id,

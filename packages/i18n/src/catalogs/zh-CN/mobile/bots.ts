@@ -243,5 +243,8 @@ export const zhCNMobileBots = defineTranslation(enMobileBots, {
   'mobile.bots.workspaceDefault': '跟随工作区默认',
   'mobile.bots.workspaceFiles': '工作区文件',
   'mobile.bots.yourMacWillProbeLive': 'Mac 主机将先探测该服务连通性，若探活失败会自动回滚关闭。',
+  'mobile.bots.activeOnBot': '生效中',
+  'mobile.bots.offOnBot': '已关闭',
+  'mobile.bots.defaultOnAllBots': '默认生效',
   'mobile.bots.yourSharedAccessRoleIs': '当前共享角色仅可只读查看此助手对话',
 });

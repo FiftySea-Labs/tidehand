@@ -31,7 +31,7 @@ import { FlowAvatar } from './FlowAvatar';
 import { FlowCanvas } from './canvas/FlowCanvas';
 import { FlowEditor } from './FlowEditor';
 import { FlowHandoffModal } from './FlowHandoffModal';
-import { FlowInspector } from './FlowInspector';
+import { FlowInspector, type FlowInspectorSubpage } from './FlowInspector';
 import { FlowRunList } from './FlowRunList';
 import { FlowRunViewport } from './FlowRunViewport';
 import { FlowStartModal } from './FlowStartModal';
@@ -95,6 +95,13 @@ export function FlowPage(props: { flow: Flow; panel: WorkspacePanel; runId?: str
   const [surface, setSurface] = createSignal<'canvas' | 'runs'>(props.runId ? 'runs' : 'canvas');
   const [viewedRunId, setViewedRunId] = createSignal<string | undefined>(props.runId);
   const [selectedStepId, setSelectedStepId] = createSignal<string | undefined>();
+  const [inspectorSubpage, setInspectorSubpage] = createSignal<FlowInspectorSubpage>('none');
+  createEffect(
+    () => props.flow.id,
+    () => {
+      setInspectorSubpage('none');
+    },
+  );
   const [starting, setStarting] = createSignal(false);
   const [startStepOptions, setStartStepOptions] = createSignal<
     { fromStepId?: string; onlyStepId?: string } | undefined
@@ -495,7 +502,11 @@ export function FlowPage(props: { flow: Flow; panel: WorkspacePanel; runId?: str
                 count: props.flow.steps.length,
               })
         }
-        onEditInspectorIdentity={!selectedStepId() && !props.flow.archived ? () => setEditing(true) : undefined}
+        onEditInspectorIdentity={
+          !selectedStepId() && inspectorSubpage() === 'none' && !props.flow.archived
+            ? () => setEditing(true)
+            : undefined
+        }
         headerLeading={
           <div class="flow-header-seg-wrap">
             <ChoiceGroup
@@ -573,6 +584,15 @@ export function FlowPage(props: { flow: Flow; panel: WorkspacePanel; runId?: str
             <button type="button" class="inspector-header-back" onClick={() => setSelectedStepId(undefined)}>
               <Icon name="back" />
               <span>{t('desktop.flows.flowOverview')}</span>
+            </button>
+          ) : inspectorSubpage() === 'capabilities' ? (
+            <button
+              type="button"
+              class="inspector-header-back is-subpage-title"
+              onClick={() => setInspectorSubpage('none')}
+            >
+              <Icon name="back" />
+              <span>{t('desktop.execution.appsSkills')}</span>
             </button>
           ) : undefined
         }
@@ -705,6 +725,8 @@ export function FlowPage(props: { flow: Flow; panel: WorkspacePanel; runId?: str
               flow={props.flow}
               liveState={flowLiveState()}
               selectedStepId={selectedStepId()}
+              subpage={inspectorSubpage()}
+              onSubpageChange={setInspectorSubpage}
               stepResults={stepResults()}
               onSelectStep={handleSelectStep}
               onEditBasics={() => setEditing(true)}

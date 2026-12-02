@@ -13,9 +13,11 @@ import { Action, ChoiceGroup } from '../../ui/components';
 import { Icon, type IconName } from '../../ui/icons';
 import { SelectMenu } from '../../ui/SelectMenu';
 import { ErrorNotice, SelectField, SwitchControl } from '../../ui/live';
-import { EntitySchedules } from '../operations/EntitySchedules';
-import { EntityWebhooks } from '../operations/EntityWebhooks';
-import { InspectorCapabilities } from '../../shared/inspector/InspectorCapabilities';
+import { EntityAutomationSection } from '../operations/EntityAutomationSection';
+import {
+  InspectorCapabilitiesSubpage,
+  InspectorCapabilitiesSummary,
+} from '../../shared/inspector/InspectorCapabilities';
 import { InspectorTabs } from '../../shared/inspector/InspectorTabs';
 import { ModelSelectionRow } from '../../shared/inspector/ModelSelectionRow';
 import { PermissionPolicySection } from '../../shared/inspector/PermissionPolicySection';
@@ -47,10 +49,14 @@ function stepKindIcon(kind?: FlowStepKindShared): IconName {
  * and Runtime (model, permissions, workspace, capabilities).
  * Switches cleanly to FlowNodeInspector when a canvas node is selected.
  */
+export type FlowInspectorSubpage = 'none' | 'capabilities';
+
 export function FlowInspector(props: {
   flow: Flow;
   liveState?: AvatarLiveState;
   selectedStepId?: string;
+  subpage?: FlowInspectorSubpage;
+  onSubpageChange?: (next: FlowInspectorSubpage) => void;
   stepResults?: Record<string, FlowStepExecutionState>;
   onSelectStep?: (stepId: string | undefined) => void;
   onEditBasics?: () => void;
@@ -61,6 +67,18 @@ export function FlowInspector(props: {
 }) {
   const { t } = usePreferences();
   const [tab, setTab] = createSignal<'overview' | 'triggers' | 'runtime'>('overview');
+  const [localSubpage, setLocalSubpage] = createSignal<FlowInspectorSubpage>('none');
+  const subpage = () => props.subpage ?? localSubpage();
+  const setSubpage = (next: FlowInspectorSubpage) => {
+    setLocalSubpage(next);
+    props.onSubpageChange?.(next);
+  };
+  createEffect(
+    () => props.flow.id,
+    () => {
+      setLocalSubpage('none');
+    },
+  );
   const [inspectVersion, setInspectVersion] = createSignal<number | undefined>();
   const [guardPathDraft, setGuardPathDraft] = createSignal(props.flow.preRunGuard?.path ?? '');
   const action = createHostAction();
@@ -135,7 +153,22 @@ export function FlowInspector(props: {
     <Show
       when={selectedStep()}
       fallback={
-        <>
+        <Show
+          when={subpage() === 'none'}
+          fallback={
+            <>
+              <ErrorNotice error={action.error()} />
+              <InspectorCapabilitiesSubpage
+                executor={executor()}
+                archived={props.flow.archived}
+                allowShell={props.flow.allowShell === true}
+                browserProfile={props.flow.browserProfile}
+                hasWorkspace={Boolean(props.flow.workspacePath)}
+                onToggleShell={(allowShell) => saveFlowPatch({ allowShell })}
+              />
+            </>
+          }
+        >
           <InspectorTabs
             label={t('desktop.base.flowDetails')}
             items={[
@@ -144,7 +177,10 @@ export function FlowInspector(props: {
               { value: 'runtime', label: t('desktop.flows.runtime') },
             ]}
             value={tab()}
-            onChange={setTab}
+            onChange={(next) => {
+              setSubpage('none');
+              setTab(next);
+            }}
           />
 
           <ErrorNotice error={action.error()} />
@@ -277,8 +313,7 @@ export function FlowInspector(props: {
           </Show>
 
           <Show when={tab() === 'triggers'}>
-            <EntitySchedules owner={executor()} archived={props.flow.archived} />
-            <EntityWebhooks target={executor()} archived={props.flow.archived} />
+            <EntityAutomationSection owner={executor()} archived={props.flow.archived} />
             <section class="detail-section">
               <h3>{t('desktop.flows.notificationsQuietMode')}</h3>
               <ChoiceGroup<FlowNotifyPolicy>
@@ -447,16 +482,17 @@ export function FlowInspector(props: {
                 </div>
               </div>
             </Show>
-            <InspectorCapabilities
+            <InspectorCapabilitiesSummary
               executor={executor()}
               archived={props.flow.archived}
               allowShell={props.flow.allowShell === true}
               browserProfile={props.flow.browserProfile}
               hasWorkspace={Boolean(props.flow.workspacePath)}
               onToggleShell={(allowShell) => saveFlowPatch({ allowShell })}
+              onOpenDetail={() => setSubpage('capabilities')}
             />
           </Show>
-        </>
+        </Show>
       }
     >
       {(step) => (

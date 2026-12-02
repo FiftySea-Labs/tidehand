@@ -301,11 +301,20 @@ export function inspectSessionContext(
   const selectedMemories = selectMemoriesForBudget(params.memories);
   const memoryTokens = selectedMemories.reduce((sum, item) => sum + estimateTokens(item.text), 0);
 
-  // Estimate bound skills and MCP tools footprint for this BOT.
-  const skillBindings = store
-    .list<Item & { skillId: string; executor: { kind: string; id: string } }>('capability_refs')
-    .filter((ref) => ref.executor?.kind === 'bot' && ref.executor?.id === params.botId);
-  const skillsTokens = skillBindings.length * 450;
+  // Estimate active skills (compact catalog index) and MCP tools footprint for this BOT.
+  const skillOptOuts = new Set(
+    store
+      .list<Item & { skillId: string; executor: { kind: string; id: string } }>('skill_optouts')
+      .filter((row) => row.executor?.kind === 'bot' && row.executor?.id === params.botId)
+      .map((row) => row.skillId),
+  );
+  const activeSkills = store
+    .list<Item & { enabled?: boolean; status?: string; name?: string; description?: string }>('skills')
+    .filter((row) => row.enabled === true && row.status !== 'removed' && !skillOptOuts.has(row.id));
+  const skillsTokens = activeSkills.reduce(
+    (sum, row) => sum + estimateTokens(`- [${row.id}] ${row.name ?? ''}: ${row.description ?? ''}`),
+    activeSkills.length > 0 ? 24 : 0,
+  );
 
   const toolGrants = store
     .list<Item & { revoked?: boolean; executor: { kind: string; id: string } }>('grants')

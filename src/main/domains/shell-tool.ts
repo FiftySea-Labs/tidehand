@@ -18,32 +18,16 @@ const SECRET_OUTPUT_PATTERN =
   /\b(?:sk-[a-zA-Z0-9_-]{16,}|gh[pousr]_[a-zA-Z0-9]{20,}|xox[baprs]-[a-zA-Z0-9-]{10,}|AIza[0-9A-Za-z_-]{20,}|Bearer\s+[a-zA-Z0-9._-]{16,})\b/g;
 
 export const runShellSchema = z.strictObject({
-  command: z.string().trim().min(1).max(4000).describe('POSIX shell command to execute inside the bound workspace.'),
-  cwd: z
-    .string()
-    .trim()
-    .min(1)
-    .max(4096)
-    .optional()
-    .describe('Optional relative subdirectory inside the bound workspace.'),
-  timeoutMs: z
-    .number()
-    .int()
-    .min(1000)
-    .max(MAX_SHELL_TIMEOUT_MS)
-    .optional()
-    .describe('Execution timeout in milliseconds (default 30000, max 120000).'),
-  allowNetwork: z
-    .boolean()
-    .optional()
-    .describe('Request network access inside the sandbox (defaults to false; requires explicit approval).'),
+  command: z.string().trim().min(1).max(4000).describe('Shell command in workspace.'),
+  cwd: z.string().trim().min(1).max(4096).optional().describe('Relative subdir.'),
+  timeoutMs: z.number().int().min(1000).max(MAX_SHELL_TIMEOUT_MS).optional().describe('Timeout ms.'),
+  allowNetwork: z.boolean().optional().describe('Allow network (default false).'),
 });
 
 export const RUN_SHELL_SPEC: BuiltinToolSpec = defineBuiltinTool({
   name: 'run_shell',
   domain: 'workspace',
-  description:
-    'Run a controlled shell command inside the bound workspace with OS sandbox confinement and command safety review.',
+  description: 'Run sandboxed shell command in workspace.',
   guidance:
     'Use for running builds, tests, git inspection, or workspace scripts. Prefer dedicated workspace read/write tools for simple file I/O.',
   schema: runShellSchema,

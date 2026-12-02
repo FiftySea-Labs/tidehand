@@ -246,5 +246,8 @@ export const enMobileBots = defineMessages('mobile.bots', {
   'mobile.bots.workspaceFiles': 'Workspace files',
   'mobile.bots.yourMacWillProbeLive':
     'Your Mac will probe live connectivity and automatically roll back if probing fails.',
+  'mobile.bots.activeOnBot': 'Active',
+  'mobile.bots.offOnBot': 'Off',
+  'mobile.bots.defaultOnAllBots': 'Default active',
   'mobile.bots.yourSharedAccessRoleIs': 'Your shared access role is read-only for this BOT',
 });

@@ -238,7 +238,7 @@ export const scheduleRunNowSchema = z.strictObject({
 export const SCHEDULE_CREATE_SPEC: BuiltinToolSpec = defineBuiltinTool({
   name: 'schedule_create',
   domain: 'schedule',
-  description: 'Create scheduled trigger (default mode="bot" bound to chat; mode="flow" for existing Flow).',
+  description: 'Create scheduled trigger (bot or flow).',
   guidance:
     'Write a self-contained instruction naming tools/sources, steps, and output format; never refer to prior chat as "as before". Omit timeZone to use local host timezone.',
   schema: scheduleCreateSchema,

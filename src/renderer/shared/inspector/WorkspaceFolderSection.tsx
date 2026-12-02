@@ -18,10 +18,7 @@ function isInternalBotWorkspacePath(path: string, kind: ObjectRef['kind']): bool
   return kind === 'bot' && DEFAULT_BOT_WORKSPACE_PATTERN.test(path.trim());
 }
 
-/**
- * Bound workspace directory and F10 read-only folder grants section shared by BOT and Flow inspectors.
- */
-export function WorkspaceFolderSection(props: {
+export interface WorkspaceFolderProps {
   executor: ObjectRef;
   workspacePath?: string;
   hasWorkspace?: boolean;
@@ -29,13 +26,16 @@ export function WorkspaceFolderSection(props: {
   archived?: boolean;
   onSaveWorkspace: (path: string) => void;
   onUseDefaultWorkspace?: () => void;
-}) {
+}
+
+function useWorkspaceFolderModel(props: WorkspaceFolderProps) {
   const { t } = usePreferences();
   const remote = useRemoteContext();
   const remoteWorkspaceReason = () => t('desktop.execution.workspaceFoldersAndDirectoryGrants');
   const grants = createHostQuery<Grant[]>('grants.list', () => (remote.isRemote() ? undefined : {}), true);
   const action = createHostAction();
   const hasBoundWorkspace = () => Boolean(props.workspacePath || props.hasWorkspace);
+
   const displayWorkspaceLabel = () => {
     if (props.workspacePath) {
       if (isInternalBotWorkspacePath(props.workspacePath, props.executor.kind)) {
@@ -92,28 +92,218 @@ export function WorkspaceFolderSection(props: {
     );
   }
 
+  return {
+    remote,
+    remoteWorkspaceReason,
+    action,
+    hasBoundWorkspace,
+    displayWorkspaceLabel,
+    folderGrants,
+    pickWorkspace,
+    revealWorkspace,
+    addAuthorizedFolder,
+    revokeFolder,
+  };
+}
+
+/**
+ * Compact single-row Workspace summary inside the Runtime section of the Overview tab.
+ * Reveals a quick "Show in Finder" icon on hover and drills into `WorkspaceDetailSubpage` on click.
+ */
+export function WorkspaceSummaryRow(props: WorkspaceFolderProps & { onOpenDetail: () => void }) {
+  const { t } = usePreferences();
+  const model = useWorkspaceFolderModel(props);
+  const canReveal = () => !model.remote.isRemote() && Boolean(props.workspacePath) && props.executor.kind === 'bot';
+
+  const summaryLabel = () => {
+    const base = model.displayWorkspaceLabel();
+    const extra = model.folderGrants().length;
+    return extra > 0 ? `${base} · ${t('desktop.execution.extraFoldersCount', { count: extra })}` : base;
+  };
+
   return (
-    <section class="detail-section">
+    <div class="inspector-group-row inspector-hover-row inspector-summary-link-row">
+      <button
+        type="button"
+        class="inspector-summary-link-main"
+        title={props.workspacePath ?? props.workspaceLabel}
+        onClick={() => props.onOpenDetail()}
+      >
+        <span class="inspector-group-label">
+          <Icon name="folder" />
+          <span>{t('desktop.execution.workspace')}</span>
+        </span>
+        <span class="inspector-group-pill">
+          <span>{summaryLabel()}</span>
+          <Icon name="next" />
+        </span>
+      </button>
+      <Show when={canReveal()}>
+        <div class="inspector-hover-actions">
+          <button
+            type="button"
+            class="mini-icon-btn"
+            title={t('desktop.execution.openInFinder', { workspacePath: props.workspacePath ?? '' })}
+            aria-label={t('desktop.execution.showInFinder')}
+            onClick={(e) => {
+              e.stopPropagation();
+              model.revealWorkspace();
+            }}
+          >
+            <Icon name="folder" />
+          </button>
+        </div>
+      </Show>
+    </div>
+  );
+}
+
+/**
+ * In-inspector drill-down subpage for managing the primary workspace directory and
+ * read-only folder grants.
+ */
+export function WorkspaceDetailSubpage(props: WorkspaceFolderProps) {
+  const { t } = usePreferences();
+  const model = useWorkspaceFolderModel(props);
+
+  return (
+    <div class="inspector-subpage">
+      <ErrorNotice error={model.action.error()} />
+
+      <section class="inspector-subpage-group">
+        <div class="inspector-subpage-group-head">
+          <h4>{t('desktop.execution.primaryWorkspace')}</h4>
+        </div>
+        <div class="inspector-calm-list">
+          <div class="inspector-subpage-row">
+            <span class="inspector-subpage-row-info">
+              <Icon name="folder" />
+              <span class="inspector-subpage-row-copy">
+                <Show
+                  when={!model.remote.isRemote() && props.workspacePath && props.executor.kind === 'bot'}
+                  fallback={
+                    <strong title={props.workspacePath ?? props.workspaceLabel}>{model.displayWorkspaceLabel()}</strong>
+                  }
+                >
+                  <button
+                    type="button"
+                    class="inspector-path-link"
+                    title={t('desktop.execution.openInFinder', { workspacePath: props.workspacePath ?? '' })}
+                    onClick={model.revealWorkspace}
+                  >
+                    {model.displayWorkspaceLabel()}
+                  </button>
+                </Show>
+                <Show when={props.workspacePath}>
+                  <small title={props.workspacePath}>{shortFolderName(props.workspacePath ?? '')}</small>
+                </Show>
+              </span>
+            </span>
+            <Show when={!props.archived}>
+              <RemoteLockBox inline class="inspector-inline-actions" reason={model.remoteWorkspaceReason()}>
+                <Show when={!model.hasBoundWorkspace() && props.onUseDefaultWorkspace}>
+                  <button type="button" class="inspector-subpage-reset" onClick={() => props.onUseDefaultWorkspace?.()}>
+                    {t('desktop.execution.default')}
+                  </button>
+                </Show>
+                <button type="button" class="inspector-subpage-reset" onClick={() => void model.pickWorkspace()}>
+                  {model.hasBoundWorkspace() ? t('desktop.execution.change') : t('desktop.execution.bind')}
+                </button>
+                <Show when={model.hasBoundWorkspace()}>
+                  <button
+                    type="button"
+                    class="mini-icon-btn"
+                    title={t('desktop.execution.clearWorkspace')}
+                    onClick={() => props.onSaveWorkspace('')}
+                  >
+                    <Icon name="close" />
+                  </button>
+                </Show>
+              </RemoteLockBox>
+            </Show>
+          </div>
+        </div>
+      </section>
+
+      <section class="inspector-subpage-group">
+        <div class="inspector-subpage-group-head">
+          <h4>{t('desktop.execution.readOnlyFolders')}</h4>
+          <Show when={!props.archived}>
+            <RemoteLockBox inline reason={model.remoteWorkspaceReason()}>
+              <button type="button" class="inspector-subpage-reset" onClick={() => void model.addAuthorizedFolder()}>
+                {t('desktop.execution.readOnly')}
+              </button>
+            </RemoteLockBox>
+          </Show>
+        </div>
+        <div class="inspector-calm-list">
+          <Show
+            when={model.folderGrants().length > 0}
+            fallback={
+              <div class="inspector-subpage-banner">
+                <span>{t('desktop.execution.noReadOnlyFolders')}</span>
+              </div>
+            }
+          >
+            <For each={model.folderGrants()}>
+              {(grant) => (
+                <div class="inspector-subpage-row">
+                  <span class="inspector-subpage-row-info">
+                    <Icon name="folder" />
+                    <span class="inspector-subpage-row-copy">
+                      <strong title={grant.resourcePath}>{shortFolderName(grant.resourcePath ?? '')}</strong>
+                      <small>{t('common.state.readOnly')}</small>
+                    </span>
+                  </span>
+                  <Show when={!props.archived}>
+                    <button
+                      type="button"
+                      class="mini-icon-btn danger"
+                      title={t('desktop.execution.revokeFolder')}
+                      onClick={() => model.revokeFolder(grant)}
+                    >
+                      <Icon name="close" />
+                    </button>
+                  </Show>
+                </div>
+              )}
+            </For>
+          </Show>
+        </div>
+      </section>
+    </div>
+  );
+}
+
+/**
+ * Bound workspace directory and F10 read-only folder grants section shared by Flow inspectors.
+ */
+export function WorkspaceFolderSection(props: WorkspaceFolderProps) {
+  const { t } = usePreferences();
+  const model = useWorkspaceFolderModel(props);
+
+  return (
+    <section class="detail-section inspector-calm-section">
       <div class="inspector-section-head">
         <h3>{t('desktop.execution.workspaceFolders')}</h3>
         <Show when={!props.archived}>
-          <RemoteLockBox inline reason={remoteWorkspaceReason()}>
-            <button type="button" class="text-link" onClick={() => void addAuthorizedFolder()}>
+          <RemoteLockBox inline reason={model.remoteWorkspaceReason()}>
+            <button type="button" class="inspector-subpage-reset" onClick={() => void model.addAuthorizedFolder()}>
               {t('desktop.execution.readOnly')}
             </button>
           </RemoteLockBox>
         </Show>
       </div>
-      <ErrorNotice error={action.error()} />
-      <div class="inspector-group">
-        <div class="inspector-group-row">
+      <ErrorNotice error={model.action.error()} />
+      <div class="inspector-calm-list">
+        <div class="inspector-group-row inspector-hover-row">
           <span class="inspector-group-label inspector-path-label">
             <Icon name="folder" />
             <Show
-              when={!remote.isRemote() && props.workspacePath && props.executor.kind === 'bot'}
+              when={!model.remote.isRemote() && props.workspacePath && props.executor.kind === 'bot'}
               fallback={
                 <span class="inspector-path-copy" title={props.workspacePath ?? props.workspaceLabel}>
-                  {displayWorkspaceLabel()}
+                  {model.displayWorkspaceLabel()}
                 </span>
               }
             >
@@ -121,23 +311,27 @@ export function WorkspaceFolderSection(props: {
                 type="button"
                 class="inspector-path-link"
                 title={t('desktop.execution.openInFinder', { workspacePath: props.workspacePath ?? '' })}
-                onClick={revealWorkspace}
+                onClick={model.revealWorkspace}
               >
-                {displayWorkspaceLabel()}
+                {model.displayWorkspaceLabel()}
               </button>
             </Show>
           </span>
           <Show when={!props.archived}>
-            <RemoteLockBox inline class="inspector-inline-actions" reason={remoteWorkspaceReason()}>
-              <Show when={!hasBoundWorkspace() && props.onUseDefaultWorkspace}>
-                <button type="button" class="text-link" onClick={() => props.onUseDefaultWorkspace?.()}>
+            <RemoteLockBox
+              inline
+              class="inspector-inline-actions inspector-hover-actions"
+              reason={model.remoteWorkspaceReason()}
+            >
+              <Show when={!model.hasBoundWorkspace() && props.onUseDefaultWorkspace}>
+                <button type="button" class="inspector-subpage-reset" onClick={() => props.onUseDefaultWorkspace?.()}>
                   {t('desktop.execution.default')}
                 </button>
               </Show>
-              <button type="button" class="text-link" onClick={() => void pickWorkspace()}>
-                {hasBoundWorkspace() ? t('desktop.execution.change') : t('desktop.execution.bind')}
+              <button type="button" class="inspector-subpage-reset" onClick={() => void model.pickWorkspace()}>
+                {model.hasBoundWorkspace() ? t('desktop.execution.change') : t('desktop.execution.bind')}
               </button>
-              <Show when={hasBoundWorkspace()}>
+              <Show when={model.hasBoundWorkspace()}>
                 <button
                   type="button"
                   class="mini-icon-btn"
@@ -150,9 +344,9 @@ export function WorkspaceFolderSection(props: {
             </RemoteLockBox>
           </Show>
         </div>
-        <For each={folderGrants()}>
+        <For each={model.folderGrants()}>
           {(grant) => (
-            <div class="inspector-group-row">
+            <div class="inspector-group-row inspector-hover-row">
               <span class="inspector-group-label inspector-path-label">
                 <Icon name="folder" />
                 <span class="inspector-path-copy" title={grant.resourcePath}>
@@ -163,9 +357,9 @@ export function WorkspaceFolderSection(props: {
               <Show when={!props.archived}>
                 <button
                   type="button"
-                  class="mini-icon-btn danger"
+                  class="mini-icon-btn danger inspector-hover-actions"
                   title={t('desktop.execution.revokeFolder')}
-                  onClick={() => revokeFolder(grant)}
+                  onClick={() => model.revokeFolder(grant)}
                 >
                   <Icon name="close" />
                 </button>
