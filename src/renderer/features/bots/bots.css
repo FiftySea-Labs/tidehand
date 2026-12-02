@@ -3254,3 +3254,242 @@
   width: 100%;
   box-sizing: border-box;
 }
+
+/* Proactive BOT triggers: inspector summary link & check-in subpage */
+.inspector-summary-link-row {
+  width: calc(100% + 16px);
+  min-height: 38px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 8px;
+  margin: 0 -8px;
+  border: none;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--text);
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+  transition: background var(--motion-fast) var(--ease-out);
+}
+
+.inspector-summary-link-row:hover {
+  background: var(--quiet);
+}
+
+.inspector-summary-trailing {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  flex: none;
+}
+
+.proactive-summary-active {
+  color: var(--accent);
+  font-weight: 500;
+}
+
+.proactive-subpage {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.proactive-subpage .detail-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.proactive-subpage .inspector-setting-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 36px;
+}
+
+.proactive-subpage .inspector-setting-label {
+  min-width: 0;
+  flex: 1;
+  font-size: 13px;
+  color: var(--text);
+}
+
+.proactive-subpage .inspector-setting-control {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.proactive-run-now-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  padding: 4px 8px;
+  border-radius: 8px;
+  cursor: pointer;
+  transition:
+    background var(--motion-fast) var(--ease-out),
+    color var(--motion-fast) var(--ease-out);
+}
+
+.proactive-run-now-btn:hover:not(:disabled) {
+  background: var(--quiet);
+  color: var(--text);
+}
+
+.proactive-empty-note {
+  font-size: 12.5px;
+  margin: 4px 0 8px;
+}
+
+.proactive-checklist-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 0;
+}
+
+.proactive-checklist-toggle {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--text);
+  min-width: 0;
+  flex: 1;
+}
+
+.proactive-checklist-toggle input[type="checkbox"] {
+  margin-top: 3px;
+  accent-color: var(--accent);
+}
+
+.proactive-checklist-toggle span.is-disabled {
+  color: var(--muted);
+  text-decoration: line-through;
+}
+
+.proactive-row-remove {
+  opacity: 0;
+  transition: opacity var(--motion-fast) var(--ease-out);
+}
+
+.proactive-checklist-row:hover .proactive-row-remove,
+.proactive-checklist-row:focus-within .proactive-row-remove {
+  opacity: 1;
+}
+
+.proactive-checklist-form {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.proactive-checklist-form input {
+  flex: 1;
+  min-width: 0;
+  padding: 7px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--field-line);
+  background: transparent;
+  color: var(--text);
+  font-size: 12.5px;
+}
+
+.proactive-checklist-form input:focus {
+  outline: none;
+  border-color: var(--field-line-focus);
+}
+
+.proactive-add-btn {
+  flex: none;
+  padding: 7px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--field-line);
+  background: transparent;
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.proactive-add-btn:hover:not(:disabled) {
+  background: var(--quiet);
+}
+
+.proactive-metric-pill {
+  font-size: 11.5px;
+  color: var(--muted);
+  margin-right: 6px;
+}
+
+.proactive-audit-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.proactive-audit-row {
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.proactive-audit-row:last-child {
+  border-bottom: none;
+}
+
+.proactive-audit-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.proactive-audit-outcome {
+  font-weight: 500;
+  color: var(--text);
+}
+
+.proactive-audit-row[data-outcome="failed"] .proactive-audit-outcome {
+  color: var(--danger);
+}
+
+.proactive-audit-row[data-outcome="emitted"] .proactive-audit-outcome {
+  color: var(--accent);
+}
+
+.proactive-audit-time {
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+.proactive-audit-reason {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: var(--text-secondary);
+  line-height: 1.45;
+}
+
+.proactive-audit-meta {
+  margin-top: 4px;
+  display: flex;
+  gap: 10px;
+  font-size: 11px;
+  color: var(--muted);
+}

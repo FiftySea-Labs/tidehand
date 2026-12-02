@@ -42,6 +42,8 @@ export type ScheduleRuleRecord = Item &
     enabled: boolean;
     deleted?: boolean;
     catchUp?: boolean;
+    silentByDefault?: boolean;
+    urgent?: boolean;
     modelOverride?: ModelSelection;
     nextAt?: number;
     point?: TimePoint;
@@ -174,6 +176,11 @@ export const scheduleCreateSchema = z.strictObject({
   cronExpr: z.string().trim().min(1).max(120).optional(),
   timeZone: z.string().trim().min(1).max(100).optional(),
   catchUp: z.boolean().optional(),
+  silentByDefault: z
+    .boolean()
+    .optional()
+    .describe('When true, stay silent if nothing meaningful changed instead of posting noise.'),
+  urgent: z.boolean().optional().describe('When true, urgent findings can bypass Quiet Hours.'),
   enabled: z.boolean().optional(),
 });
 
@@ -713,6 +720,8 @@ export async function executeScheduleTool(
       ...(mode === 'flow' ? { input: validatedInput ?? {} } : {}),
       enabled,
       catchUp: input.catchUp === true && timing.frequency === 'once',
+      ...(input.silentByDefault !== undefined ? { silentByDefault: input.silentByDefault } : {}),
+      ...(input.urgent !== undefined ? { urgent: input.urgent } : {}),
       historyScope: input.historyScope === 'none' ? 'none' : 'recent',
       ...timing,
       point,

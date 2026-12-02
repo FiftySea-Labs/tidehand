@@ -17,6 +17,7 @@ export * from './flow-graph';
 export * from './push-seal';
 export * from './mobile-context';
 export * from './mobile-actions';
+export * from './proactive';
 export * from './crypto/base64url';
 export * from './crypto/types';
 export * from './crypto/pairing';

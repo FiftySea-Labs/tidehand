@@ -12,6 +12,7 @@ import { StreamingIndicator } from '../../ui/StreamingIndicator';
 import type { A2uiUserAction } from '../../shared/execution/a2ui';
 import { A2uiCard } from '../../shared/execution/A2uiCard';
 import { MobileActionsCard } from '../../shared/execution/MobileActionsCard';
+import { ProactiveFeedbackCard } from '../../shared/execution/ProactiveFeedbackCard';
 import { annotatedFileName, burnAnnotationsToPng } from '../../shared/execution/annotation-burn-in';
 import { createChatScrollController } from '../../shared/execution/chat-scroll';
 import { HtmlArtifactFrame } from '../../shared/execution/HtmlArtifactFrame';
@@ -454,6 +455,8 @@ export function SecondarySessionPane(props: {
                             />
                           ) : block.kind === 'mobile_actions' ? (
                             <MobileActionsCard block={block} onNotice={props.onNotice} />
+                          ) : block.kind === 'proactive_feedback' ? (
+                            <ProactiveFeedbackCard block={block} disabled onNotice={props.onNotice} />
                           ) : (
                             <A2uiCard block={block} disabled />
                           )

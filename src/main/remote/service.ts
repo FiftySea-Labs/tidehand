@@ -143,6 +143,7 @@ export interface RemoteServiceOptions {
   audit?: RemoteAuditStore;
   powerBlocker?: PowerBlocker;
   hasActiveRuns?: () => boolean;
+  dispatchWebhook?: (input: Record<string, unknown>) => Promise<Record<string, unknown>> | Record<string, unknown>;
   onChange?: () => void;
   lanHost?: string;
   lanPort?: number;
@@ -498,6 +499,7 @@ export function createRemoteService(options: RemoteServiceOptions) {
         gateway: options.gateway,
         onLanPairSubmitted: (sub) => pairing.ingestSubmission(sub, 'lan'),
         onConnectionChange: () => notifyChange(),
+        dispatchWebhook: options.dispatchWebhook,
         now,
       });
     }

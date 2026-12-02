@@ -29,7 +29,7 @@ export function runToAvatarSnapshot(run: Run, options: { selected?: boolean; now
 export function computeEntityAvatarStates(input: {
   runs: readonly Run[];
   waitingKeys: ReadonlySet<string>;
-  bots: readonly { id: string; archived?: boolean }[];
+  bots: readonly { id: string; archived?: boolean; unreadCount?: number }[];
   flows: readonly { id: string; archived?: boolean; paused?: boolean }[];
   groupChats?: readonly { id: string; archived?: boolean; memberBotIds: readonly string[] }[];
   selectedKey?: string;
@@ -60,10 +60,15 @@ export function computeEntityAvatarStates(input: {
 
   for (const bot of input.bots) {
     const key = `bot:${bot.id}`;
+    const baseRuns = runsByKey.get(key) ?? [];
+    const hasPersistentUnread = typeof bot.unreadCount === 'number' && bot.unreadCount > 0 && input.selectedKey !== key;
+    const effectiveRuns = hasPersistentUnread
+      ? [...baseRuns, { status: 'succeeded', hasActiveToolStep: false, unreadError: false, unreadDone: true }]
+      : baseRuns;
     states.set(
       key,
       resolveEntityAvatarState({
-        runs: runsByKey.get(key),
+        runs: effectiveRuns,
         hasPendingAttention: input.waitingKeys.has(key),
         archived: bot.archived,
         hostOnline: input.hostOnline,

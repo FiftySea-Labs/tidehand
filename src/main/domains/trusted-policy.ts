@@ -62,7 +62,9 @@ export function isUnattendedFailClosedRun(run: Run): boolean {
   return (
     run.request.trigger === 'schedule' ||
     run.request.trigger === 'schedule_trial' ||
+    run.request.trigger === 'proactive' ||
     run.request.origin?.kind === 'webhook' ||
+    run.request.origin?.kind === 'watcher' ||
     run.request.origin?.unattended === true
   );
 }

@@ -2556,3 +2556,115 @@
 :root[data-reduce-motion="true"] .img-gen-dot {
   opacity: 0.38;
 }
+
+/* Proactive BOT triggers: calm editorial feedback bar */
+.proactive-feedback-bar {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.proactive-feedback-eyebrow {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.proactive-feedback-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--accent);
+  flex: none;
+}
+
+.proactive-feedback-source {
+  color: var(--text-secondary);
+  font-weight: 500;
+}
+
+.proactive-feedback-sources {
+  color: var(--muted);
+}
+
+.proactive-feedback-state {
+  margin-left: auto;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.proactive-feedback-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.proactive-feedback-proposals {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.proactive-proposal-btn {
+  border: 1px solid var(--field-line);
+  background: transparent;
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 500;
+  padding: 6px 12px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition:
+    background var(--motion-fast) var(--ease-out),
+    border-color var(--motion-fast) var(--ease-out);
+}
+
+.proactive-proposal-btn:hover:not(:disabled) {
+  background: var(--quiet);
+  border-color: var(--field-line-focus);
+}
+
+.proactive-proposal-btn.is-primary {
+  background: var(--action);
+  border-color: var(--action);
+  color: var(--on-action);
+}
+
+.proactive-proposal-btn.is-primary:hover:not(:disabled) {
+  opacity: 0.92;
+}
+
+.proactive-proposal-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.proactive-feedback-micro {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-left: auto;
+}
+
+.proactive-micro-btn {
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11.5px;
+  padding: 2px 4px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: color var(--motion-fast) var(--ease-out);
+}
+
+.proactive-micro-btn:hover:not(:disabled) {
+  color: var(--text);
+}

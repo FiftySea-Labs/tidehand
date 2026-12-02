@@ -27,7 +27,12 @@ import {
 } from '../features/bots/modelSelection';
 import type { MobileScheduleSummary } from '../features/flows/flowStore';
 import { formatRemoteErrorMessage } from '../features/security/aclPermissions';
-import { formatRemoteScheduleHuman } from '@tidehand/remote-protocol';
+import {
+  formatRemoteScheduleHuman,
+  type BotEventWaitPublic,
+  type BotNotificationLevel,
+  type ProactiveConfigPublic,
+} from '@tidehand/remote-protocol';
 import { tMobile, type MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { ContextRing } from './ContextRing';
@@ -79,6 +84,16 @@ export function BotInspectorModal(props: {
   onRespondFollowUp: (botId: string, followUp: MobileFollowUpRecord, text: string) => Promise<void>;
   onIgnoreFollowUp: (botId: string, followUp: MobileFollowUpRecord) => Promise<void>;
   onCloseFollowUp: (botId: string, followUp: MobileFollowUpRecord) => Promise<void>;
+  proactiveSupported?: boolean;
+  onLoadProactiveConfig?: (botId: string) => Promise<ProactiveConfigPublic | null>;
+  onSaveProactiveConfig?: (input: {
+    botId: string;
+    enabled?: boolean;
+    cadence?: ProactiveConfigPublic['cadence'];
+  }) => Promise<ProactiveConfigPublic | null>;
+  onLoadWaits?: (botId: string) => Promise<BotEventWaitPublic[]>;
+  onCloseWait?: (waitId: string) => Promise<void>;
+  onSetBotNotificationLevel?: (botId: string, level: BotNotificationLevel) => Promise<void>;
   onOpenModelPicker: () => void;
   onOpenWorkspaceFiles: () => void;
   onOpenCapabilities?: () => void;
@@ -98,6 +113,11 @@ export function BotInspectorModal(props: {
   const [memoryQuery, setMemoryQuery] = useState('');
   const [memoryError, setMemoryError] = useState<string | null>(null);
   const [followUps, setFollowUps] = useState<MobileFollowUpRecord[]>([]);
+  const [proactiveConfig, setProactiveConfig] = useState<ProactiveConfigPublic | null>(null);
+  const [activeWaits, setActiveWaits] = useState<BotEventWaitPublic[]>([]);
+  const [botNotifyLevel, setBotNotifyLevel] = useState<BotNotificationLevel>(
+    (props.bot as { notificationLevel?: BotNotificationLevel } | undefined)?.notificationLevel ?? 'all',
+  );
   const [replyTargetId, setReplyTargetId] = useState<string | null>(null);
   const [replyDraft, setReplyDraft] = useState('');
   const [busy, setBusy] = useState(false);
@@ -171,6 +191,18 @@ export function BotInspectorModal(props: {
         .onLoadFollowUps(botId)
         .then(setFollowUps)
         .catch(() => setFollowUps([]));
+      if (props.proactiveSupported && props.onLoadProactiveConfig) {
+        void props
+          .onLoadProactiveConfig(botId)
+          .then(setProactiveConfig)
+          .catch(() => setProactiveConfig(null));
+      }
+      if (props.proactiveSupported && props.onLoadWaits) {
+        void props
+          .onLoadWaits(botId)
+          .then(setActiveWaits)
+          .catch(() => setActiveWaits([]));
+      }
     }
   }, [props.visible, tab, botId, props.sessionId]);
 
@@ -767,6 +799,8 @@ export function BotInspectorModal(props: {
 
       {bot && tab === 'activity' ? (
         <SectionList<
+          | { kind: 'proactive' }
+          | { kind: 'wait'; item: BotEventWaitPublic }
           | { kind: 'followup'; item: MobileFollowUpRecord }
           | { kind: 'schedule'; item: MobileScheduleSummary }
           | { kind: 'empty_followups' },
@@ -780,6 +814,24 @@ export function BotInspectorModal(props: {
           maxToRenderPerBatch={12}
           windowSize={7}
           sections={[
+            ...(props.proactiveSupported
+              ? [
+                  {
+                    key: 'proactive',
+                    title: tMobile(props.language, 'mobile.bots.proactiveCheckin'),
+                    data: [{ kind: 'proactive' as const }],
+                  },
+                ]
+              : []),
+            ...(activeWaits.length > 0
+              ? [
+                  {
+                    key: 'waits',
+                    title: tMobile(props.language, 'mobile.bots.proactiveWaits'),
+                    data: activeWaits.map((item) => ({ kind: 'wait' as const, item })),
+                  },
+                ]
+              : []),
             ...(openFollowUps.length > 0
               ? [
                   {
@@ -798,7 +850,10 @@ export function BotInspectorModal(props: {
                   },
                 ]
               : []),
-            ...(openFollowUps.length === 0 && botSchedules.length === 0
+            ...(!props.proactiveSupported &&
+            activeWaits.length === 0 &&
+            openFollowUps.length === 0 &&
+            botSchedules.length === 0
               ? [
                   {
                     key: 'empty',
@@ -809,7 +864,11 @@ export function BotInspectorModal(props: {
               : []),
           ]}
           keyExtractor={(entry) =>
-            entry.kind === 'empty_followups' ? 'empty-followups' : `${entry.kind}-${entry.item.id}`
+            entry.kind === 'empty_followups'
+              ? 'empty-followups'
+              : entry.kind === 'proactive'
+                ? 'proactive-config'
+                : `${entry.kind}-${entry.item.id}`
           }
           renderSectionHeader={({ section }) => (
             <Text
@@ -817,13 +876,145 @@ export function BotInspectorModal(props: {
                 color: theme.colors.muted,
                 fontSize: 12,
                 fontWeight: '600',
-                marginTop: section.key === 'schedules' ? 8 : 0,
+                marginTop: section.key === 'proactive' ? 0 : 8,
               }}
             >
               {section.title}
             </Text>
           )}
           renderItem={({ item: entry }) => {
+            if (entry.kind === 'proactive') {
+              const enabled = Boolean(proactiveConfig?.enabled);
+              const cadence = proactiveConfig?.cadence ?? '30m';
+              return (
+                <View
+                  style={[
+                    styles.memoryRow,
+                    { borderColor: theme.colors.border, backgroundColor: theme.colors.background, gap: 10 },
+                  ]}
+                >
+                  <View style={styles.rowBetween}>
+                    <Text style={{ color: theme.colors.text, fontSize: 13.5, fontWeight: '600' }}>
+                      {enabled
+                        ? `${tMobile(props.language, 'mobile.bots.proactiveOn')} · ${cadence}`
+                        : tMobile(props.language, 'mobile.bots.proactiveOff')}
+                    </Text>
+                    {props.canEditBot && props.onSaveProactiveConfig ? (
+                      <Pressable
+                        disabled={busy}
+                        onPress={() =>
+                          void run(async () => {
+                            const updated = await props.onSaveProactiveConfig!({
+                              botId: bot.id,
+                              enabled: !enabled,
+                            });
+                            if (updated) setProactiveConfig(updated);
+                          })
+                        }
+                        style={[
+                          styles.pillBtn,
+                          {
+                            backgroundColor: enabled ? theme.colors.selected : theme.colors.quiet,
+                            borderColor: enabled ? theme.colors.accent : theme.colors.border,
+                          },
+                        ]}
+                      >
+                        <Text
+                          style={{
+                            color: enabled ? theme.colors.accent : theme.colors.textSecondary,
+                            fontSize: 12,
+                            fontWeight: '600',
+                          }}
+                        >
+                          {tMobile(props.language, enabled ? 'common.state.on' : 'common.state.off')}
+                        </Text>
+                      </Pressable>
+                    ) : null}
+                  </View>
+                  {props.canEditBot && props.onSetBotNotificationLevel ? (
+                    <View style={{ gap: 6 }}>
+                      <Text style={{ color: theme.colors.muted, fontSize: 11.5 }}>
+                        {tMobile(props.language, 'mobile.bots.proactiveNotifyLevel')}
+                      </Text>
+                      <View style={{ flexDirection: 'row', gap: 6, flexWrap: 'wrap' }}>
+                        {(
+                          [
+                            ['all', tMobile(props.language, 'mobile.inbox.all')],
+                            ['needs_me', tMobile(props.language, 'mobile.settings.needsMe')],
+                            ['muted', tMobile(props.language, 'common.state.off')],
+                          ] as const
+                        ).map(([lvl, label]) => {
+                          const active = botNotifyLevel === lvl;
+                          return (
+                            <Pressable
+                              key={lvl}
+                              disabled={busy}
+                              onPress={() =>
+                                void run(async () => {
+                                  await props.onSetBotNotificationLevel!(bot.id, lvl);
+                                  setBotNotifyLevel(lvl);
+                                })
+                              }
+                              style={[
+                                styles.pillBtn,
+                                {
+                                  backgroundColor: active ? theme.colors.selected : theme.colors.quiet,
+                                  borderColor: active ? theme.colors.accent : theme.colors.border,
+                                },
+                              ]}
+                            >
+                              <Text
+                                style={{
+                                  color: active ? theme.colors.accent : theme.colors.textSecondary,
+                                  fontSize: 11.5,
+                                  fontWeight: active ? '600' : '500',
+                                }}
+                              >
+                                {label}
+                              </Text>
+                            </Pressable>
+                          );
+                        })}
+                      </View>
+                    </View>
+                  ) : null}
+                </View>
+              );
+            }
+            if (entry.kind === 'wait') {
+              const wait = entry.item;
+              return (
+                <View
+                  style={[
+                    styles.memoryRow,
+                    { borderColor: theme.colors.border, backgroundColor: theme.colors.background },
+                  ]}
+                >
+                  <View style={styles.rowBetween}>
+                    <Text style={{ color: theme.colors.text, fontSize: 13.5, fontWeight: '600', flex: 1 }}>
+                      {wait.label}
+                    </Text>
+                    {props.canEditBot && props.onCloseWait ? (
+                      <Pressable
+                        disabled={busy}
+                        onPress={() =>
+                          void run(async () => {
+                            await props.onCloseWait!(wait.id);
+                            setActiveWaits((prev) => prev.filter((w) => w.id !== wait.id));
+                          })
+                        }
+                        hitSlop={6}
+                      >
+                        <Text style={{ color: theme.colors.muted, fontSize: 11.5 }}>
+                          {tMobile(props.language, 'common.action.cancel')}
+                        </Text>
+                      </Pressable>
+                    ) : null}
+                  </View>
+                  <Text style={{ color: theme.colors.muted, fontSize: 11.5 }}>{wait.sourceKind}</Text>
+                </View>
+              );
+            }
             if (entry.kind === 'empty_followups') {
               return (
                 <Text style={{ color: theme.colors.muted, fontSize: 13 }}>

@@ -13,6 +13,7 @@ import {
   type Data,
   type Domains,
   type HostChangeDetail,
+  type Item,
   type Models,
   type ObjectRef,
   type Runs,
@@ -61,7 +62,7 @@ import type { EngineeringCapabilities } from '../domains/engineering-tools';
 import { registerArtifactView } from '../desktop/artifact-sandbox';
 import type { LoginItemService } from '../desktop/login-item';
 import { registerMcpAppView } from '../desktop/mcp-sandbox';
-import { evaluateRunNotification, type FlowNotifyPolicy } from '../desktop/notification-policy';
+import { evaluateRunNotification, isProactiveRun, type FlowNotifyPolicy } from '../desktop/notification-policy';
 import { createUpdateService, type UpdateBackend } from '../desktop/updater';
 import { createCoreSecrets, type SecretBackend } from './secrets';
 import { createCoreSettings, type CoreSettingsHooks, type DesktopBehavior } from './settings';
@@ -95,6 +96,10 @@ export type ChannelCapableDomains = Domains & {
     origin: Data;
   }): { runId: string; sessionId: string; messageId: string };
   startFlowWithOrigin?(input: Data, origin: Data): { runId: string };
+  setGetGlobalQuietHours?(fn: () => import('@tidehand/remote-protocol').QuietHoursConfig): void;
+  startWatchers?(): void;
+  dispatchWebhook?(input: Data): Promise<Data> | Data;
+  wakeWait?(input: Data): Data;
   attachmentPath?(ownerOrBotId: ObjectRef | string, attachmentId: string): { path?: string; dangerous?: boolean };
   stageAttachmentBuffer?(params: { owner: ObjectRef; name: string; mimeType?: string; bytes: Buffer }): AttachmentMeta;
   readAttachmentBytes?(
@@ -113,6 +118,7 @@ export interface CoreHostPlatformHooks {
   openPath?: (targetPath: string) => Promise<boolean>;
   showItemInFolder?: (targetPath: string) => void;
   copyToClipboard?: (text: string) => boolean;
+  setBadgeCount?: (count: number) => void;
   showOpenDialog?: (options: {
     kind: 'file' | 'directory';
     multiSelections?: boolean;
@@ -241,6 +247,31 @@ export function createCoreHost(
       ) {
         domains?.invalidateLibraryWorkspaceCache?.();
       }
+      if (
+        platform.setBadgeCount &&
+        (!detail?.scopes ||
+          detail.scopes.some((s) => s === 'attention_requests' || s === 'bot_sessions' || s === 'bots'))
+      ) {
+        const pendingAtt = store
+          .list<Item & { status?: string }>('attention_requests')
+          .filter((r) => r.status === 'pending').length;
+        const unreadBots = new Set<string>();
+        for (const sess of store.list<
+          Item & {
+            botId?: string;
+            purpose?: string;
+            archived?: boolean;
+            lastAssistantMessageAt?: number;
+            lastReadAt?: number;
+          }
+        >('bot_sessions')) {
+          if (sess.archived || sess.purpose !== 'chat' || !sess.botId) continue;
+          if (sess.lastAssistantMessageAt && (!sess.lastReadAt || sess.lastAssistantMessageAt > sess.lastReadAt)) {
+            unreadBots.add(sess.botId);
+          }
+        }
+        platform.setBadgeCount(pendingAtt + unreadBots.size);
+      }
       onChange(detail);
     }, 50);
   });
@@ -368,6 +399,14 @@ export function createCoreHost(
     startFlow: (input, origin) => {
       if (!domains.startFlowWithOrigin) throw new HostError('ACTION_UNSUPPORTED');
       return domains.startFlowWithOrigin(input, origin);
+    },
+    dispatchWebhook: (input) => {
+      if (!domains.dispatchWebhook) throw new HostError('ACTION_UNSUPPORTED');
+      return domains.dispatchWebhook(input);
+    },
+    wakeWait: (input) => {
+      if (!domains.wakeWait) throw new HostError('ACTION_UNSUPPORTED');
+      return domains.wakeWait(input);
     },
     onChange,
   });
@@ -661,6 +700,10 @@ export function createCoreHost(
     ...(resolvedDefaultRelayUrl ? { defaultRelayUrl: resolvedDefaultRelayUrl } : {}),
     ...(envRelayConfig ? { relayConfig: envRelayConfig } : {}),
     hasActiveRuns: () => countActiveRuns() > 0,
+    dispatchWebhook: (input) => {
+      if (!domains.dispatchWebhook) throw new HostError('ACTION_UNSUPPORTED');
+      return domains.dispatchWebhook(input);
+    },
     onChange,
   });
 
@@ -771,9 +814,17 @@ export function createCoreHost(
         : undefined;
     const botRecord =
       run.request.executor.kind === 'bot'
-        ? store.get<{ id: string; name?: string }>('bots', run.request.executor.id)
+        ? store.get<{ id: string; name?: string; notificationLevel?: 'all' | 'needs_me' | 'muted' }>(
+            'bots',
+            run.request.executor.id,
+          )
         : undefined;
-    const decision = evaluateRunNotification(run, flowRecord?.notifyPolicy);
+    const quietHours = settings?.getQuietHours?.();
+    const decision = evaluateRunNotification(run, {
+      flowNotifyPolicy: flowRecord?.notifyPolicy,
+      botNotificationLevel: botRecord?.notificationLevel,
+      quietHours,
+    });
     if (decision.deliver && (run.status === 'succeeded' || run.status === 'failed' || run.status === 'partial')) {
       const groupRecord = run.request.target.groupChatId
         ? store.get<{ id: string; name?: string }>('group_chats', run.request.target.groupChatId)
@@ -797,7 +848,11 @@ export function createCoreHost(
           entityName,
           status: run.status,
           summary: typeof run.text === 'string' && run.text.trim() ? run.text.trim().slice(0, 180) : failureText,
-          noUpdate: run.noUpdate === true,
+          noUpdate: run.result?.noUpdate === true,
+          isProactive: isProactiveRun(run),
+          botNotificationLevel: botRecord?.notificationLevel,
+          urgent: run.request.origin?.urgent === true || run.result?.proactiveUrgent === true,
+          quietHours,
         })
         .catch((error) => {
           remoteLog.warn('Failed to dispatch sealed run push', { runId: run.id, error });
@@ -876,6 +931,8 @@ export function createCoreHost(
     },
     ...platform.settingsHooks,
   });
+  domains.setGetGlobalQuietHours?.(() => settings.getQuietHours());
+  domains.startWatchers?.();
 
   domains.setSettingsBridge?.({
     ...(adapters.appearance

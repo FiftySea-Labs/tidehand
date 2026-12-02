@@ -1,4 +1,4 @@
-import type { MobileActionCardBlock } from '@tidehand/remote-protocol';
+import type { MobileActionCardBlock, ProactiveFeedbackUiBlock } from '@tidehand/remote-protocol';
 import type { ImageAnnotationSummary } from './image-annotation';
 
 export type Data = Record<string, unknown>;
@@ -61,6 +61,7 @@ export type ControlActionKind =
   | 'bot_settings_update'
   | 'mcp_settings_update'
   | 'skill_settings_update'
+  | 'proactive_config_update'
   | 'settings_link';
 
 export type ControlActionRecord = Item & {
@@ -271,6 +272,7 @@ export interface RunRequest {
     | 'object_call'
     | 'schedule'
     | 'schedule_trial'
+    | 'proactive'
     | 'follow_up'
     | 'memory_review';
   executor: ObjectRef;
@@ -423,7 +425,8 @@ export type UiBlock =
   | A2uiSurfaceBlock
   | HtmlArtifactUiBlock
   | ImageGenerationUiBlock
-  | MobileActionCardBlock;
+  | MobileActionCardBlock
+  | ProactiveFeedbackUiBlock;
 
 export type RunErrorCandidate = {
   connectionName?: string;

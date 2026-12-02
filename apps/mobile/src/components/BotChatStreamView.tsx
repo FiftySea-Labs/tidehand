@@ -67,6 +67,13 @@ const BotChatMessageRow = React.memo(function BotChatMessageRow(props: {
     owner?: { kind: 'bot' | 'flow'; id: string },
   ) => Promise<{ name: string; mimeType: string; bytes: Uint8Array; sha256: string; localUri?: string }>;
   onSubmitA2ui: (input: A2uiSurfaceActionInput) => Promise<void>;
+  onProactiveFeedbackAction?: (input: {
+    blockId: string;
+    messageId?: string;
+    action: 'act' | 'dismiss' | 'throttle' | 'pause';
+    actionId?: string;
+    prompt?: string;
+  }) => Promise<void>;
   onPreviewArtifact: (runId: string, artifact: MobileArtifactRecord) => void;
   onOpenDiff: (changeSetId: string) => void;
   onUndoControlAction: (actionId: string) => Promise<void>;
@@ -383,6 +390,7 @@ const BotChatMessageRow = React.memo(function BotChatMessageRow(props: {
           canDownloadAttachments={props.allowDownloadAttach}
           onDownloadAttachment={props.onDownloadAttachment}
           onSubmitA2ui={props.onSubmitA2ui}
+          onProactiveFeedbackAction={props.onProactiveFeedbackAction}
         />
       ))}
       {msg.runId && msgArtifacts && msgArtifacts.length > 0 ? (
@@ -711,6 +719,13 @@ export interface BotChatMessageListProps {
     owner?: { kind: 'bot' | 'flow'; id: string },
   ) => Promise<{ name: string; mimeType: string; bytes: Uint8Array; sha256: string; localUri?: string }>;
   onSubmitA2ui: (input: A2uiSurfaceActionInput) => Promise<void>;
+  onProactiveFeedbackAction?: (input: {
+    blockId: string;
+    messageId?: string;
+    action: 'act' | 'dismiss' | 'throttle' | 'pause';
+    actionId?: string;
+    prompt?: string;
+  }) => Promise<void>;
   onPreviewArtifact: (runId: string, artifact: MobileArtifactRecord) => void;
   onOpenDiff: (changeSetId: string) => void;
   onUndoControlAction: (actionId: string) => Promise<void>;
@@ -792,6 +807,7 @@ export const BotChatMessageList = React.memo(function BotChatMessageList(props: 
             onOpenAttachment={props.onOpenAttachment}
             onDownloadAttachment={props.onDownloadAttachment}
             onSubmitA2ui={props.onSubmitA2ui}
+            onProactiveFeedbackAction={props.onProactiveFeedbackAction}
             onPreviewArtifact={props.onPreviewArtifact}
             onOpenDiff={props.onOpenDiff}
             onUndoControlAction={props.onUndoControlAction}
@@ -816,6 +832,7 @@ export const BotChatMessageList = React.memo(function BotChatMessageList(props: 
       props.onOpenAttachment,
       props.onOpenDiff,
       props.onPreviewArtifact,
+      props.onProactiveFeedbackAction,
       props.onResolveImageUri,
       props.onSubmitA2ui,
       props.onUndoControlAction,

@@ -74,6 +74,8 @@ export function formatRunTriggerLabel(trigger: Run['request']['trigger'], t: Des
       return t('desktop.base.scheduled');
     case 'schedule_trial':
       return t('desktop.operations.scheduleTrial');
+    case 'proactive':
+      return t('desktop.operations.proactive');
     case 'follow_up':
       return t('desktop.base.followUps');
     case 'memory_review':

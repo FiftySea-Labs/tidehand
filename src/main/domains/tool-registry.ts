@@ -14,6 +14,7 @@ export type BuiltinToolDomain =
   | 'web'
   | 'browser'
   | 'schedule'
+  | 'proactive'
   | 'flow_bot'
   | 'memory_history'
   | 'presentation'

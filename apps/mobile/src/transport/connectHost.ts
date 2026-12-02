@@ -40,6 +40,7 @@ export const MOBILE_REMOTE_CAPABILITIES = [
   MOBILE_DEVICE_HANDOFF_CAPABILITY,
   'composer-ux-v1',
   'library-v1',
+  'proactive-v1',
   MOBILE_ACTION_HANDOFF_CAPABILITY,
 ] as const;
 

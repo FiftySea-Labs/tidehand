@@ -20,6 +20,7 @@ import {
   extractAttentionPresentation,
   formatBytesCompact,
   normalizeMobileActionCard,
+  normalizeProactiveFeedbackBlock,
   resolveLocalizedText,
   type AttentionIconName,
   type BrowserSensitiveKind,
@@ -43,6 +44,7 @@ import { useMobileTheme } from '../theme/ThemeProvider';
 import { ArtifactPreviewModal, type MobileArtifactPreviewPayload } from './ArtifactPreviewModal';
 import { MobileImageGenerationBlock, type MobileImageGenerationBlockData } from './ImageGenerationBlock';
 import { MobileActionsBlockCard } from './MobileActionsBlockCard';
+import { ProactiveFeedbackBlockCard } from './ProactiveFeedbackBlockCard';
 import { Reicon, type ReiconName } from './Reicon';
 
 interface MobileAskQuestion {
@@ -1629,6 +1631,13 @@ export const InteractiveUiBlockCard = React.memo(function InteractiveUiBlockCard
     runId?: string;
     messageId?: string;
   }) => Promise<void>;
+  onProactiveFeedbackAction?: (input: {
+    blockId: string;
+    messageId?: string;
+    action: 'act' | 'dismiss' | 'throttle' | 'pause';
+    actionId?: string;
+    prompt?: string;
+  }) => Promise<void>;
 }) {
   const { theme } = useMobileTheme();
   const { block, language } = props;
@@ -1744,6 +1753,22 @@ export const InteractiveUiBlockCard = React.memo(function InteractiveUiBlockCard
     const parsedCard = normalizeMobileActionCard(block);
     if (!parsedCard) return null;
     return <MobileActionsBlockCard block={parsedCard} language={language} />;
+  }
+
+  if (kind === 'proactive_feedback') {
+    const parsedProactive = normalizeProactiveFeedbackBlock(block);
+    if (!parsedProactive) return null;
+    return (
+      <ProactiveFeedbackBlockCard
+        block={parsedProactive}
+        language={language}
+        onFeedbackAction={
+          props.onProactiveFeedbackAction
+            ? (act) => props.onProactiveFeedbackAction!({ ...act, messageId: props.messageId })
+            : undefined
+        }
+      />
+    );
   }
 
   if (kind !== 'a2ui') return null;

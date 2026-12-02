@@ -52,6 +52,8 @@ export interface LocalAgentApiHooks {
     origin: Data;
   }): { runId: string; sessionId: string; messageId: string };
   startFlow(input: Data, origin: Data): { runId: string };
+  dispatchWebhook?(input: Data): Promise<Data> | Data;
+  wakeWait?(input: Data): Data;
   onChange?(): void;
 }
 
@@ -109,7 +111,11 @@ function writeJson(res: ServerResponse, status: number, body: Data): void {
 const BODY_READ_TIMEOUT_MS = 10_000;
 const LAST_USED_TOUCH_INTERVAL_MS = 60_000;
 
-async function readJsonBody(req: IncomingMessage, timeoutMs: number = BODY_READ_TIMEOUT_MS): Promise<Data> {
+async function readRawBody(
+  req: IncomingMessage,
+  maxBytes = MAX_BODY_BYTES,
+  timeoutMs: number = BODY_READ_TIMEOUT_MS,
+): Promise<string> {
   const chunks: Buffer[] = [];
   let total = 0;
   let timedOut = false;
@@ -122,7 +128,7 @@ async function readJsonBody(req: IncomingMessage, timeoutMs: number = BODY_READ_
     for await (const chunk of req) {
       const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
       total += buf.byteLength;
-      if (total > MAX_BODY_BYTES) throw new HostError('PAYLOAD_TOO_LARGE');
+      if (total > maxBytes) throw new HostError('PAYLOAD_TOO_LARGE');
       chunks.push(buf);
     }
   } catch (error) {
@@ -133,9 +139,14 @@ async function readJsonBody(req: IncomingMessage, timeoutMs: number = BODY_READ_
     clearTimeout(timer);
   }
   if (timedOut) throw new HostError('REQUEST_TIMEOUT');
-  if (!chunks.length) return {};
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+async function readJsonBody(req: IncomingMessage, timeoutMs: number = BODY_READ_TIMEOUT_MS): Promise<Data> {
+  const raw = await readRawBody(req, MAX_BODY_BYTES, timeoutMs);
+  if (!raw.trim()) return {};
   try {
-    const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    const parsed = JSON.parse(raw);
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new HostError('INVALID_INPUT');
     return parsed as Data;
   } catch (error) {
@@ -313,6 +324,66 @@ export function createLocalAgentApi(store: Store, runs: Runs, profileRoot: strin
     try {
       if (method === 'GET' && pathname === '/v1/health') {
         writeJson(res, 200, { ok: true, protocol: 1, product: 'TideHand', instance });
+        return;
+      }
+
+      const webhookMatch = /^\/webhooks\/([A-Za-z0-9_-]+)$/.exec(pathname);
+      if (method === 'POST' && webhookMatch) {
+        if (!hooks.dispatchWebhook) {
+          writeJson(res, 501, { error: 'WEBHOOKS_UNAVAILABLE' });
+          return;
+        }
+        const rawBody = await readRawBody(req, 524_288);
+        const signature =
+          (typeof req.headers['x-tidehand-signature'] === 'string' ? req.headers['x-tidehand-signature'] : undefined) ??
+          (typeof req.headers['webhook-signature'] === 'string' ? req.headers['webhook-signature'] : undefined) ??
+          (typeof req.headers['x-hub-signature-256'] === 'string' ? req.headers['x-hub-signature-256'] : undefined);
+        const timestamp =
+          (typeof req.headers['x-tidehand-timestamp'] === 'string' ? req.headers['x-tidehand-timestamp'] : undefined) ??
+          (typeof req.headers['webhook-timestamp'] === 'string' ? req.headers['webhook-timestamp'] : undefined);
+        const webhookIdHeader = typeof req.headers['webhook-id'] === 'string' ? req.headers['webhook-id'] : undefined;
+        const deliveryId =
+          (typeof req.headers['x-tidehand-delivery-id'] === 'string'
+            ? req.headers['x-tidehand-delivery-id']
+            : undefined) ??
+          webhookIdHeader ??
+          (typeof req.headers['x-github-delivery'] === 'string' ? req.headers['x-github-delivery'] : undefined);
+        const eventType =
+          (typeof req.headers['x-tidehand-event'] === 'string' ? req.headers['x-tidehand-event'] : undefined) ??
+          (typeof req.headers['x-github-event'] === 'string' ? req.headers['x-github-event'] : undefined);
+        const waitId = url.searchParams.get('waitId') ?? undefined;
+        const result = await hooks.dispatchWebhook({
+          id: webhookMatch[1]!,
+          rawBody,
+          signature,
+          timestamp,
+          webhookIdHeader,
+          deliveryId,
+          eventType,
+          waitId,
+          enqueue: true,
+        });
+        const status = result.deduplicated === true || result.filtered === true ? 200 : 202;
+        writeJson(res, status, result);
+        return;
+      }
+
+      const waitWakeMatch = /^\/v1\/waits\/([A-Za-z0-9_-]+)\/wake$/.exec(pathname);
+      if (method === 'POST' && waitWakeMatch) {
+        authenticate(req, ['runs:write']);
+        if (!hooks.wakeWait) {
+          writeJson(res, 501, { error: 'WAITS_UNAVAILABLE' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        const result = hooks.wakeWait({
+          waitId: waitWakeMatch[1]!,
+          summary: body.summary,
+          payload: body.payload,
+          exitCode: body.exitCode,
+          sourceLabel: body.sourceLabel,
+        });
+        writeJson(res, result.woken ? 202 : 200, result);
         return;
       }
 
@@ -524,11 +595,15 @@ export function createLocalAgentApi(store: Store, runs: Runs, profileRoot: strin
     } catch (error) {
       if (error instanceof HostError) {
         const status =
-          error.code === 'UNAUTHORIZED'
+          error.code === 'UNAUTHORIZED' || error.code === 'WEBHOOK_SIGNATURE_INVALID'
             ? 401
-            : error.code === 'FORBIDDEN_SCOPE'
+            : error.code === 'FORBIDDEN_SCOPE' || error.code === 'WEBHOOK_DISABLED'
               ? 403
-              : error.code === 'RUN_NOT_FOUND' || error.code === 'BOT_NOT_FOUND' || error.code === 'FLOW_NOT_FOUND'
+              : error.code === 'WEBHOOK_NOT_FOUND' ||
+                  error.code === 'WAIT_NOT_FOUND' ||
+                  error.code === 'RUN_NOT_FOUND' ||
+                  error.code === 'BOT_NOT_FOUND' ||
+                  error.code === 'FLOW_NOT_FOUND'
                 ? 404
                 : error.code === 'REQUEST_TIMEOUT'
                   ? 408

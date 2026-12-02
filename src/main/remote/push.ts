@@ -4,9 +4,12 @@ import {
   decodeBase64Url,
   DEVICE_LOCATION_REQUEST_TYPE,
   extractAttentionPresentation,
+  isInQuietHours,
   resolveLocalizedText,
   sealPushNotification,
+  type BotNotificationLevel,
   type PushQuickAction,
+  type QuietHoursConfig,
   type RemoteCryptoProvider,
   type SealedPushEnvelope,
 } from '@tidehand/remote-protocol';
@@ -337,11 +340,22 @@ export function createRemotePushService(options: RemotePushServiceOptions) {
     status: 'succeeded' | 'failed' | 'partial';
     summary?: string;
     noUpdate?: boolean;
+    isProactive?: boolean;
+    botNotificationLevel?: BotNotificationLevel;
+    urgent?: boolean;
+    quietHours?: QuietHoursConfig;
   }): Promise<number> {
     if (params.noUpdate) return 0; // AC-M14-1: silent skip when noUpdate === true.
     const level = currentPushLevel();
     if (level === 'off') return 0;
-    if (level === 'needs_me' && params.status !== 'failed') return 0;
+    if (params.botNotificationLevel === 'muted' && params.status !== 'failed') return 0;
+    const effectiveLevel =
+      params.botNotificationLevel === 'all' ? 'all' : params.botNotificationLevel === 'needs_me' ? 'needs_me' : level;
+    if (effectiveLevel === 'needs_me' && params.status !== 'failed' && params.isProactive !== true) return 0;
+    if (params.quietHours?.enabled && isInQuietHours(Date.now(), params.quietHours)) {
+      const canBypass = params.quietHours.allowUrgent && (params.status === 'failed' || params.urgent === true);
+      if (!canBypass) return 0;
+    }
     // Suppress mobile completion/failure buzz while the user is actively focused on the desktop window.
     if (options.isDesktopFocusedAndActive?.()) return 0;
 

@@ -3386,3 +3386,29 @@
   border-color: var(--text);
   transform: scale(1.1);
 }
+
+/* Quiet hours settings controls */
+.quiet-hours-window-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 16px;
+  padding: 8px 0;
+}
+
+.quiet-hours-time-field {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.quiet-hours-time-field input[type="time"] {
+  padding: 5px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--field-line);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 13px;
+}

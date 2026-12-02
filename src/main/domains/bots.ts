@@ -84,7 +84,9 @@ import {
 } from '@tidehand/composer-kit';
 import { BOT_CAPABILITY_PROMPT } from './capability-prompt';
 import { formatWorkspaceRosterPrompt } from './object-calls';
+import type { ProactiveFeedbackUiBlock } from '@tidehand/remote-protocol';
 import { consumeRunDeliverableAttachments } from './attach-file-tool';
+import { recordGuardBaseline } from './flow-guard';
 
 const PERMISSION_POLICIES = new Set<BotPermissionPolicy>(['ask', 'workspace_auto', 'trusted']);
 
@@ -100,6 +102,7 @@ export type Bot = Item & {
   permissionPolicyExplicit?: boolean;
   allowWebSearch?: boolean;
   allowShell?: boolean;
+  notificationLevel?: 'all' | 'needs_me' | 'muted';
   browserProfile?: BrowserProfileBinding;
   autoCompactThreshold?: number;
   starterPrompts?: string[];
@@ -354,6 +357,12 @@ export function createBots(
     onTurnSettled?: (botId: string, sessionId: string) => void;
     onPreCompaction?: (botId: string) => void;
     onSessionBoundary?: (botId: string) => void;
+    onProactiveSettle?: (run: Run) => {
+      suppressChatMessage?: boolean;
+      deferredToBriefing?: boolean;
+      feedbackBlock?: ProactiveFeedbackUiBlock;
+      urgent?: boolean;
+    };
   },
 ) {
   const autoCompactFailures = new Map<string, number>();
@@ -782,13 +791,36 @@ export function createBots(
     if (busy) throw new HostError('CONVERSATION_BUSY');
   }
 
+  const countUnreadForBot = (botId: string): number => {
+    let unread = 0;
+    for (const sess of store.list<Session>('bot_sessions')) {
+      if (sess.botId !== botId || sess.archived || sess.purpose !== 'chat') continue;
+      if (sess.lastAssistantMessageAt && (!sess.lastReadAt || sess.lastAssistantMessageAt > sess.lastReadAt)) {
+        unread += 1;
+      }
+    }
+    return unread;
+  };
+
   const handlers: Handlers = {
-    'bots.list': (input) =>
-      store
+    'bots.list': (input) => {
+      const unreadByBot = new Map<string, number>();
+      for (const sess of store.list<Session>('bot_sessions')) {
+        if (sess.archived || sess.purpose !== 'chat') continue;
+        if (sess.lastAssistantMessageAt && (!sess.lastReadAt || sess.lastAssistantMessageAt > sess.lastReadAt)) {
+          unreadByBot.set(sess.botId, (unreadByBot.get(sess.botId) ?? 0) + 1);
+        }
+      }
+      return store
         .list<Bot>('bots')
         .filter((row) => input.includeArchived === true || !row.archived)
-        .sort((a, b) => b.updatedAt - a.updatedAt),
-    'bots.get': (input) => get(text(input.id ?? input.botId, 'botId', 200)),
+        .sort((a, b) => b.updatedAt - a.updatedAt)
+        .map((row) => ({ ...row, unreadCount: unreadByBot.get(row.id) ?? 0 }));
+    },
+    'bots.get': (input) => {
+      const bot = get(text(input.id ?? input.botId, 'botId', 200));
+      return { ...bot, unreadCount: countUnreadForBot(bot.id) };
+    },
     'bots.save': (input) => {
       let createdDefaultDir: string | undefined;
       try {
@@ -910,6 +942,28 @@ export function createBots(
         };
         return store.put<Bot>('bots', next);
       }),
+    'bots.setNotificationLevel': (input) =>
+      store.transaction(() => {
+        const bot = active(text(input.id ?? input.botId, 'botId', 200));
+        if (input.expectedVersion !== undefined) version(bot, input.expectedVersion);
+        const rawLevel = input.level ?? input.notificationLevel;
+        const notificationLevel =
+          rawLevel === 'all' || rawLevel === 'needs_me' || rawLevel === 'muted'
+            ? rawLevel
+            : rawLevel === null || rawLevel === '' || rawLevel === 'inherit'
+              ? undefined
+              : (() => {
+                  throw new HostError('INVALID_FIELD', { field: 'notificationLevel' });
+                })();
+        const next: Bot = {
+          ...bot,
+          ...(notificationLevel ? { notificationLevel } : { notificationLevel: undefined }),
+          version: bot.version + 1,
+          updatedAt: Date.now(),
+        };
+        if (!notificationLevel) delete next.notificationLevel;
+        return store.put<Bot>('bots', next);
+      }),
     'bots.ensureDefaultWorkspace': (input) => {
       if (!extras?.dataRoot) throw new HostError('STORAGE_UNAVAILABLE');
       const dataRoot = extras.dataRoot;
@@ -1013,6 +1067,11 @@ export function createBots(
           'session_compactions',
           'turn_change_sets',
           'control_actions',
+          'proactive_audit_logs',
+          'pending_briefings',
+          'proactive_feedback_stats',
+          'bot_event_waits',
+          'workspace_watchers',
         ] as const) {
           for (const rec of store.list<Item & { botId?: string }>(table)) {
             if (rec.botId === botId) store.remove(table, rec.id);
@@ -1023,6 +1082,7 @@ export function createBots(
           'memory_review_settings',
           'memory_review_cursors',
           'follow_up_settings',
+          'proactive_configs',
         ] as const) {
           if (store.get(keyedTable, botId)) store.remove(keyedTable, botId);
         }
@@ -2052,7 +2112,10 @@ export function createBots(
         ...handoffNotes.map((message) => message.text.slice(0, 2000)),
       );
     }
-    const sessionMode = isSchedule || run.request.trigger === 'follow_up' ? 'new_ephemeral' : 'resume_owned';
+    const sessionMode =
+      isSchedule || run.request.trigger === 'follow_up' || run.request.trigger === 'proactive'
+        ? 'new_ephemeral'
+        : 'resume_owned';
     const watermark = session.syncWatermark;
     const recentDelegations =
       historyScope === 'none'
@@ -2422,7 +2485,7 @@ export function createBots(
     clearEphemeralRunClientContext(run.id);
     const guardrailNotices = consumeRunGuardrailNotices(store, run.id);
     const hasGuardrailNotice = Boolean(guardrailNotices.unattendedBlocked || guardrailNotices.browserAuthRequired);
-    const noUpdateStage = store.get<Item & { reason?: string }>('flow_no_update_stage', run.id);
+    const noUpdateStage = store.get<Item & { reason?: string; nextDigest?: string }>('flow_no_update_stage', run.id);
     if (noUpdateStage) {
       store.remove('flow_no_update_stage', run.id);
     }
@@ -2437,16 +2500,62 @@ export function createBots(
             : {}),
         },
       });
-    } else if (noUpdateStage && run.request.trigger === 'schedule' && run.status === 'succeeded') {
-      store.put<Run>('runs', {
+    } else if (
+      noUpdateStage &&
+      (run.request.trigger === 'schedule' ||
+        run.request.trigger === 'proactive' ||
+        run.request.origin?.kind === 'webhook') &&
+      run.status === 'succeeded'
+    ) {
+      run = store.put<Run>('runs', {
         ...run,
         result: {
           ...(run.result ?? {}),
           noUpdate: true,
           ...(noUpdateStage.reason ? { noUpdateReason: noUpdateStage.reason } : {}),
+          ...(noUpdateStage.nextDigest ? { nextDigest: noUpdateStage.nextDigest } : {}),
+        },
+      });
+      extras?.onProactiveSettle?.(run);
+      return;
+    }
+
+    const proactiveOutcome = !hasGuardrailNotice ? extras?.onProactiveSettle?.(run) : undefined;
+    if (proactiveOutcome?.suppressChatMessage) {
+      store.put<Run>('runs', {
+        ...run,
+        result: {
+          ...(run.result ?? {}),
+          ...(proactiveOutcome.deferredToBriefing ? { deferredToBriefing: true } : { noUpdate: true }),
         },
       });
       return;
+    }
+    if (proactiveOutcome?.feedbackBlock || proactiveOutcome?.urgent) {
+      run = store.put<Run>('runs', {
+        ...run,
+        ...(proactiveOutcome.feedbackBlock
+          ? { uiBlocks: [...(run.uiBlocks ?? []), proactiveOutcome.feedbackBlock] }
+          : {}),
+        result: {
+          ...(run.result ?? {}),
+          proactiveEmitted: true,
+          ...(proactiveOutcome.urgent ? { proactiveUrgent: true } : {}),
+        },
+      });
+    }
+    // Update BOT schedule zero-token pre-run guard baseline on successful completion.
+    if (
+      run.request.trigger === 'schedule' &&
+      run.status === 'succeeded' &&
+      typeof run.request.origin?.scheduleId === 'string' &&
+      typeof run.request.origin?.preRunGuardFingerprint === 'string'
+    ) {
+      recordGuardBaseline(
+        store,
+        `schedule:${run.request.origin.scheduleId}`,
+        run.request.origin.preRunGuardFingerprint,
+      );
     }
     const sessionId = run.request.target.sessionId;
     const session = sessionId ? store.get<Session>('bot_sessions', sessionId) : undefined;
@@ -2460,10 +2569,20 @@ export function createBots(
       return;
     const messageId = prepared?.metadata?.userMessageId ?? run.request.input?.messageId;
     const isDelegationWakeup = run.request.origin?.delegationWakeup === true;
+    const isWaitWake = run.request.origin?.kind === 'wait_wake';
     const completed =
       run.request.trigger === 'bot_message' &&
       run.status === 'succeeded' &&
-      (typeof messageId === 'string' || isDelegationWakeup);
+      (typeof messageId === 'string' || isDelegationWakeup || isWaitWake);
+    const shouldMarkSessionUnread =
+      (completed ||
+        ((run.request.trigger === 'schedule' ||
+          run.request.trigger === 'schedule_trial' ||
+          run.request.trigger === 'proactive') &&
+          (run.status === 'succeeded' || run.status === 'partial') &&
+          session.purpose === 'chat')) &&
+      run.result?.noUpdate !== true &&
+      run.result?.deferredToBriefing !== true;
     const assistantMessageId = 'run:' + run.id;
     if (stagedAttachments.length && attachments) {
       for (const att of stagedAttachments) {
@@ -2482,22 +2601,24 @@ export function createBots(
       ...(run.uiBlocks?.length ? { uiBlocks: run.uiBlocks } : {}),
       ...(stagedAttachments.length ? { attachments: stagedAttachments } : {}),
     });
-    if (completed) {
+    if (completed || shouldMarkSessionUnread) {
       const freshSession = store.get<Session>('bot_sessions', session.id) ?? session;
-      const syncSnap = prepared?.metadata?.syncSnapshot as SessionSyncWatermark | undefined;
+      const syncSnap = completed ? (prepared?.metadata?.syncSnapshot as SessionSyncWatermark | undefined) : undefined;
       store.put<Session>('bot_sessions', {
         ...freshSession,
         lastAssistantMessageAt: Date.now(),
         ...(syncSnap && typeof syncSnap === 'object' ? { syncWatermark: syncSnap } : {}),
       });
-      const consumedDigestIds = prepared?.metadata?.consumedDigestIds;
-      if (Array.isArray(consumedDigestIds) && consumedDigestIds.length > 0) {
-        markScheduleDigestsConsumed(consumedDigestIds.filter((v): v is string => typeof v === 'string'));
-      }
-      const bot = store.get<Bot>('bots', session.botId);
-      if (bot && !bot.archived) {
-        maybeAutoCompact(bot, freshSession, run);
-        extras?.onTurnSettled?.(bot.id, freshSession.id);
+      if (completed) {
+        const consumedDigestIds = prepared?.metadata?.consumedDigestIds;
+        if (Array.isArray(consumedDigestIds) && consumedDigestIds.length > 0) {
+          markScheduleDigestsConsumed(consumedDigestIds.filter((v): v is string => typeof v === 'string'));
+        }
+        const bot = store.get<Bot>('bots', session.botId);
+        if (bot && !bot.archived) {
+          maybeAutoCompact(bot, freshSession, run);
+          extras?.onTurnSettled?.(bot.id, freshSession.id);
+        }
       }
     }
     const scheduleId = run.request.origin?.scheduleId;

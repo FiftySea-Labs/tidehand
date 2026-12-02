@@ -244,6 +244,12 @@ export default function BotChatScreen() {
     respondFollowUp,
     ignoreFollowUp,
     closeFollowUp,
+    getProactiveConfig,
+    saveProactiveConfig,
+    sendProactiveFeedbackAction,
+    listBotWaits,
+    closeBotWait,
+    setBotNotificationLevel,
     getConversationContext,
     compactConversation,
     forkConversation,
@@ -1684,6 +1690,17 @@ export default function BotChatScreen() {
             onRespondAttention={respondAttention}
             onLoadAttentionFullPayload={getAttentionFullPayload}
             onRespondSwitchOffer={respondSwitchOffer}
+            onProactiveFeedbackAction={async (input) => {
+              if (hostCapabilities.has('proactive-v1')) {
+                await sendProactiveFeedbackAction({
+                  botId,
+                  sessionId: resolvedSessionId,
+                  ...input,
+                });
+              } else if (input.action === 'act' && input.prompt && resolvedSessionId) {
+                await sendBotMessage(botId, resolvedSessionId, input.prompt);
+              }
+            }}
             onUpdateQueuedMessage={updateQueuedMessage}
             onPromoteQueuedToSteer={promoteQueuedToSteer}
             onReorderQueuedMessages={reorderQueuedMessages}
@@ -2940,6 +2957,12 @@ export default function BotChatScreen() {
         onRespondFollowUp={respondFollowUp}
         onIgnoreFollowUp={ignoreFollowUp}
         onCloseFollowUp={closeFollowUp}
+        proactiveSupported={hostCapabilities.has('proactive-v1')}
+        onLoadProactiveConfig={getProactiveConfig}
+        onSaveProactiveConfig={saveProactiveConfig}
+        onLoadWaits={listBotWaits}
+        onCloseWait={closeBotWait}
+        onSetBotNotificationLevel={setBotNotificationLevel}
         onOpenModelPicker={() => queueModalAfterDismiss(() => void handleOpenModelPicker())}
         onOpenWorkspaceFiles={() => queueModalAfterDismiss(() => setShowWorkspaceFiles(true))}
         onOpenCapabilities={() => queueModalAfterDismiss(() => setShowCapabilities(true))}

@@ -46,6 +46,40 @@ import type { createGroupChats } from './group-chats';
 import { ASK_USER_SPEC, executeAskUser } from './ask-user-tool';
 import { executeRequestUserLocation, REQUEST_USER_LOCATION_SPEC } from './device-location-tool';
 import { executeOfferMobileActions, OFFER_MOBILE_ACTIONS_SPEC } from './mobile-action-tools';
+import type { ProactiveDomain } from './proactive';
+import {
+  executeProactiveTool,
+  isBackgroundProactiveEligibleRun,
+  PROACTIVE_CHECKLIST_MANAGE_SPEC,
+  PROACTIVE_EMIT_FEEDBACK_SPEC,
+  PROACTIVE_RECENT_ACTIVITY_SPEC,
+  PROACTIVE_STAY_SILENT_SPEC,
+  PROACTIVE_TOOL_NAMES,
+} from './proactive-tools';
+import {
+  AWAIT_EVENT_SPEC,
+  CLOSE_WAIT_SPEC,
+  LIST_WAITS_SPEC,
+  WAIT_TOOL_NAMES,
+  WAIT_TOOL_SPECS,
+  type WaitsDomain,
+} from './waits';
+import {
+  WATCHER_CREATE_SPEC,
+  WATCHER_LIST_SPEC,
+  WATCHER_SET_ENABLED_SPEC,
+  WATCHER_TOOL_NAMES,
+  WATCHER_TOOL_SPECS,
+  type WatchersDomain,
+} from './watchers';
+import {
+  WEBHOOK_CREATE_SPEC,
+  WEBHOOK_LIST_SPEC,
+  WEBHOOK_SET_ENABLED_SPEC,
+  WEBHOOK_TOOL_NAMES,
+  WEBHOOK_TOOL_SPECS,
+  type createInboundWebhooks,
+} from './webhooks';
 import {
   executeSecretHandoffTool,
   REQUEST_MCP_SETUP_SPEC,
@@ -731,6 +765,19 @@ function stepLabel(name: string, input: Data, serverName?: string, toolLabel?: s
   if (name === MANAGE_GROUP_CHAT_SPEC.name) return 'Manage group chat';
   if (name === CHANNEL_LIST_TARGETS_SPEC.name) return 'List external IM targets';
   if (name === CHANNEL_SEND_MESSAGE_SPEC.name) return 'Send external IM message';
+  if (name === PROACTIVE_EMIT_FEEDBACK_SPEC.name) return 'Emit proactive feedback';
+  if (name === PROACTIVE_STAY_SILENT_SPEC.name) return 'Stay silent (no update)';
+  if (name === PROACTIVE_RECENT_ACTIVITY_SPEC.name) return 'Inspect proactive audit log';
+  if (name === PROACTIVE_CHECKLIST_MANAGE_SPEC.name) return 'Update proactive checklist';
+  if (name === AWAIT_EVENT_SPEC.name) return 'Register async event wait';
+  if (name === LIST_WAITS_SPEC.name) return 'List pending event waits';
+  if (name === CLOSE_WAIT_SPEC.name) return 'Close event wait';
+  if (name === WATCHER_LIST_SPEC.name) return 'List workspace watchers';
+  if (name === WATCHER_CREATE_SPEC.name) return 'Create workspace watcher';
+  if (name === WATCHER_SET_ENABLED_SPEC.name) return 'Toggle workspace watcher';
+  if (name === WEBHOOK_LIST_SPEC.name) return 'List inbound webhooks';
+  if (name === WEBHOOK_CREATE_SPEC.name) return 'Create inbound webhook';
+  if (name === WEBHOOK_SET_ENABLED_SPEC.name) return 'Toggle inbound webhook';
   if (name === DOCS_INSPECT_PDF_SPEC.name) return 'Inspect PDF document';
   if (name === DOCS_READ_SHEET_SPEC.name) return 'Read spreadsheet';
   if (name === DOCS_MAKE_XLSX_SPEC.name) return 'Create Excel spreadsheet';
@@ -857,6 +904,10 @@ export function createTools(
     getEngineeringCapabilities?: () => EngineeringCapabilities | undefined;
     engineeringCommandRunner?: EngineeringCommandRunner;
     onSessionBoundary?: (botId: string) => void;
+    proactive?: ProactiveDomain;
+    waits?: WaitsDomain;
+    watchers?: WatchersDomain;
+    webhooks?: ReturnType<typeof createInboundWebhooks>;
   },
 ) {
   const active = new Map<string, Promise<Outcome>>();
@@ -1337,7 +1388,24 @@ export function createTools(
             if (engCaps?.android === true) {
               for (const spec of ANDROID_TOOL_SPECS) registerSpec(spec);
             }
+            if (extras?.proactive) {
+              registerSpec(PROACTIVE_RECENT_ACTIVITY_SPEC);
+              registerSpec(PROACTIVE_CHECKLIST_MANAGE_SPEC);
+            }
+            if (extras?.waits) {
+              for (const spec of WAIT_TOOL_SPECS) registerSpec(spec);
+            }
+            if (extras?.watchers) {
+              for (const spec of WATCHER_TOOL_SPECS) registerSpec(spec);
+            }
+            if (extras?.webhooks) {
+              for (const spec of WEBHOOK_TOOL_SPECS) registerSpec(spec);
+            }
           }
+        }
+        if (extras?.proactive && isBackgroundProactiveEligibleRun(run)) {
+          registerSpec(PROACTIVE_EMIT_FEEDBACK_SPEC);
+          registerSpec(PROACTIVE_STAY_SILENT_SPEC);
         }
         if (run.request.trigger === 'schedule' || run.request.trigger === 'schedule_trial') {
           if (!nonOwner && extras?.getChannelBridge?.()) {
@@ -1400,7 +1468,8 @@ export function createTools(
         registerSpec(DOCS_READ_SHEET_SPEC);
         for (const spec of CODE_NAV_SPECS) registerSpec(spec);
       }
-      if (ws.allowWorkspaceWrite) {
+      const isReadOnlyHeartbeat = run.request.trigger === 'proactive' && run.request.origin?.readOnlyOnly === true;
+      if (ws.allowWorkspaceWrite && !isReadOnlyHeartbeat) {
         for (const spec of WORKSPACE_WRITE_SPECS) registerSpec(spec);
         registerSpec(DOCS_MAKE_XLSX_SPEC);
         registerSpec(DOCS_MAKE_DOCX_SPEC);
@@ -1413,8 +1482,8 @@ export function createTools(
         registerSpec({ ...READ_SKILL_SPEC, exposure: 'direct' });
       }
       // Controlled run_shell: default ON (opt-out) for interactive BOTs with a workspace;
-      // default OFF (opt-in) for unattended Flows. NEVER exposed to non-owner ACL principals.
-      if (!nonOwner && ws.workspacePath) {
+      // default OFF (opt-in) for unattended Flows; ALWAYS disabled for read-only proactive heartbeats.
+      if (!nonOwner && !isReadOnlyHeartbeat && ws.workspacePath) {
         const entityTable = run.request.executor.kind === 'bot' ? 'bots' : 'flows';
         const entity = store.get<Item & { allowShell?: boolean }>(entityTable, run.request.executor.id);
         const shellAllowed = isShellAllowed(run.request.executor.kind, entity);
@@ -1447,7 +1516,7 @@ export function createTools(
             }
           }
         }
-        if (computer?.isReady()) {
+        if (computer?.isReady() && !isReadOnlyHeartbeat) {
           const hasWildcard = used.has(COMPUTER_USE_GRANT_NAME);
           // Once globally enabled & authorized by the user, Computer Use defaults ON (opt-out) for BOTs
           // while remaining explicit opt-in for unattended Flows.
@@ -1458,9 +1527,14 @@ export function createTools(
           }
         }
         // Apps (MCP servers) are enabled by default for all executors once ready, unless explicitly opted out.
+        // For Read-Only-First Heartbeat check-ins, expose only MCP tools explicitly marked `readOnlyHint: true`.
         const authorizedMcp = mcp
           .listTools()
-          .filter((item) => !isMcpServerOptedOut(run.request.executor, item.server.id));
+          .filter(
+            (item) =>
+              !isMcpServerOptedOut(run.request.executor, item.server.id) &&
+              (!isReadOnlyHeartbeat || item.tool.annotations?.readOnlyHint === true),
+          );
         const autoDeferMcp = authorizedMcp.length > MCP_PROGRESSIVE_DISCOVERY_THRESHOLD;
         for (const item of authorizedMcp) {
           mcpToolServerMap[item.tool.qualifiedName] = item.server.id;
@@ -2579,6 +2653,86 @@ export function createTools(
         approve: async (toolName, previewPayload, options) => {
           await approve(execution, toolName, previewPayload, undefined, options);
         },
+      });
+    }
+
+    // Proactive check-in, event wait, workspace watcher, and webhook tools
+    if (PROACTIVE_TOOL_NAMES.has(name)) {
+      if (!extras?.proactive) throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
+      const ws = resolveExecutorWorkspace(store, execution.run, runPolicy, extras?.dataRoot);
+      const trustedAutoApprove = isTrustedOwnerBypass(ws.policy, { isGroupChannel, nonOwnerRun });
+      return executeProactiveTool({
+        store,
+        proactive: extras.proactive,
+        execution,
+        name,
+        input,
+        intent,
+        principalPolicy: runPolicy,
+        trustedAutoApprove,
+        approve: async (toolName, previewPayload, options) => {
+          await approve(execution, toolName, previewPayload, undefined, options);
+        },
+      });
+    }
+    if (WAIT_TOOL_NAMES.has(name)) {
+      if (!extras?.waits) throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
+      return extras.waits.executeTool({
+        execution,
+        name,
+        input,
+        intent,
+        principalPolicy: runPolicy,
+      });
+    }
+    if (WATCHER_TOOL_NAMES.has(name)) {
+      if (!extras?.watchers) throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
+      const ws = resolveExecutorWorkspace(store, execution.run, runPolicy, extras?.dataRoot);
+      const trustedAutoApprove = isTrustedOwnerBypass(ws.policy, { isGroupChannel, nonOwnerRun });
+      return extras.watchers.executeTool({
+        execution,
+        name,
+        input,
+        intent,
+        principalPolicy: runPolicy,
+        trustedAutoApprove,
+        approve: async (toolName, previewPayload) => {
+          await approve(execution, toolName, previewPayload);
+        },
+      });
+    }
+    if (WEBHOOK_TOOL_NAMES.has(name)) {
+      if (!extras?.webhooks) throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
+      const ws = resolveExecutorWorkspace(store, execution.run, runPolicy, extras?.dataRoot);
+      const trustedAutoApprove = isTrustedOwnerBypass(ws.policy, { isGroupChannel, nonOwnerRun });
+      return extras.webhooks.executeTool({
+        execution,
+        name,
+        input,
+        intent,
+        principalPolicy: runPolicy,
+        trustedAutoApprove,
+        approve: async (toolName, previewPayload) => {
+          await approve(execution, toolName, previewPayload);
+        },
+      });
+    }
+
+    // Read-Only-First enforcement for Proactive Heartbeat check-ins (defense-in-depth).
+    if (
+      execution.run.request.trigger === 'proactive' &&
+      execution.run.request.origin?.readOnlyOnly === true &&
+      (workspaceWriteTools.has(name) ||
+        name === RUN_SHELL_SPEC.name ||
+        name === CHANNEL_SEND_MESSAGE_SPEC.name ||
+        name === DOCS_MAKE_XLSX_SPEC.name ||
+        name === DOCS_MAKE_DOCX_SPEC.name ||
+        name === DOCS_MAKE_PPTX_SPEC.name)
+    ) {
+      throw new HostError('PROACTIVE_READ_ONLY_BLOCKED', {
+        toolName: name,
+        reason:
+          'Proactive check-ins run in read-only mode. Emit a proposal action via proactive_emit_feedback so the owner can approve and run it interactively.',
       });
     }
 
