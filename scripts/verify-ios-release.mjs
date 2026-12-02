@@ -62,7 +62,9 @@ export function evaluateIosReleaseMetadata(meta, options = {}) {
     for (const key of REQUIRED_IOS_CALENDAR_PLIST_KEYS) {
       const value = meta.mainPlist?.[key];
       if (typeof value !== 'string' || !value.trim()) {
-        errors.push(`Main Info.plist missing ${key} (required by expo-calendar OnCreate to prevent iOS launch EXFatal).`);
+        errors.push(
+          `Main Info.plist missing ${key} (required by expo-calendar OnCreate to prevent iOS launch EXFatal).`,
+        );
       }
     }
   }
