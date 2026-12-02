@@ -1,7 +1,9 @@
+import { enAttention } from './catalogs/en/attention';
 import { enCommon } from './catalogs/en/common';
 import { enErrors } from './catalogs/en/errors';
 import { enMain } from './catalogs/en/main/index';
 import { enPresets } from './catalogs/en/presets';
+import { zhCNAttention } from './catalogs/zh-CN/attention';
 import { zhCNCommon } from './catalogs/zh-CN/common';
 import { zhCNErrors } from './catalogs/zh-CN/errors';
 import { zhCNMain } from './catalogs/zh-CN/main/index';
@@ -11,6 +13,7 @@ import { createTranslate, type NoParamKey, type Translate } from './message';
 
 export const enMainCatalog = {
   ...enCommon,
+  ...enAttention,
   ...enPresets,
   ...enErrors,
   ...enMain,
@@ -18,6 +21,7 @@ export const enMainCatalog = {
 
 export const zhCNMainCatalog = {
   ...zhCNCommon,
+  ...zhCNAttention,
   ...zhCNPresets,
   ...zhCNErrors,
   ...zhCNMain,

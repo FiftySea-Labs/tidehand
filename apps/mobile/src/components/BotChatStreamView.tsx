@@ -241,8 +241,11 @@ const BotLiveStreamFooter = React.memo(function BotLiveStreamFooter(props: {
   onRespondAttention: (
     attentionId: string,
     decision: 'allow' | 'deny',
-    options?: { answer?: string; confirmedHighRisk?: boolean },
+    options?: { answer?: string; confirmedHighRisk?: boolean; rememberForSession?: boolean },
   ) => Promise<void>;
+  onLoadAttentionFullPayload?: (
+    attentionId: string,
+  ) => Promise<{ attentionId: string; rawArguments: string; fullByteLength: number; truncated: false } | null>;
   onRespondSwitchOffer: (params: { runId: string; accept: boolean; candidateIndex?: number }) => Promise<void>;
   onUpdateQueuedMessage: (sessionId: string, runId: string, text: string) => Promise<void>;
   onPromoteQueuedToSteer: (sessionId: string, runId: string) => Promise<void>;
@@ -255,6 +258,12 @@ const BotLiveStreamFooter = React.memo(function BotLiveStreamFooter(props: {
   const queuedItems = useSessionQueued(props.sessionId);
   const [editingQueuedRunId, setEditingQueuedRunId] = useState<string | null>(null);
   const [editingQueuedDraft, setEditingQueuedDraft] = useState('');
+  const [attentionsCollapsed, setAttentionsCollapsed] = useState(false);
+  const [activeAttentionIdx, setActiveAttentionIdx] = useState(0);
+
+  const attentionCount = props.inlineAttentions.length;
+  const clampedIdx = attentionCount > 0 ? Math.min(activeAttentionIdx, attentionCount - 1) : 0;
+  const activeAttention = attentionCount > 0 ? props.inlineAttentions[clampedIdx] : undefined;
 
   const isStreaming =
     sessionStream?.status === 'running' || sessionStream?.status === 'queued' || sessionStream?.status === 'preparing';
@@ -296,16 +305,63 @@ const BotLiveStreamFooter = React.memo(function BotLiveStreamFooter(props: {
         </View>
       ) : null}
 
-      {props.inlineAttentions.map((item) => (
-        <AttentionCard
-          key={item.id}
-          item={item}
-          language={props.language}
-          compact
-          onRespond={props.onRespondAttention}
-          onRespondSwitchOffer={props.onRespondSwitchOffer}
-        />
-      ))}
+      {attentionCount > 0 ? (
+        <View style={{ gap: 8 }}>
+          <Pressable
+            onPress={() => setAttentionsCollapsed((v) => !v)}
+            style={[
+              styles.queueBox,
+              {
+                backgroundColor: theme.colors.surface,
+                borderColor: theme.colors.border,
+                flexDirection: 'row',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                paddingVertical: 8,
+              },
+            ]}
+          >
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+              <Text style={{ color: theme.colors.textSecondary, fontSize: 12, fontWeight: '600' }}>
+                {attentionsCollapsed
+                  ? tMobile(props.language, 'attention.ui.expandQueue', { count: attentionCount })
+                  : tMobile(props.language, 'attention.ui.queueSummary', {
+                      current: clampedIdx + 1,
+                      total: attentionCount,
+                    })}
+              </Text>
+              {!attentionsCollapsed && attentionCount > 1 ? (
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                  <Pressable
+                    hitSlop={8}
+                    onPress={() => setActiveAttentionIdx((idx) => (idx - 1 + attentionCount) % attentionCount)}
+                  >
+                    <Text style={{ color: theme.colors.accent, fontSize: 13, fontWeight: '700' }}>‹</Text>
+                  </Pressable>
+                  <Pressable hitSlop={8} onPress={() => setActiveAttentionIdx((idx) => (idx + 1) % attentionCount)}>
+                    <Text style={{ color: theme.colors.accent, fontSize: 13, fontWeight: '700' }}>›</Text>
+                  </Pressable>
+                </View>
+              ) : null}
+            </View>
+            <Text style={{ color: theme.colors.accent, fontSize: 12, fontWeight: '600' }}>
+              {attentionsCollapsed ? '⌃' : `${tMobile(props.language, 'attention.ui.collapseQueue')} ⌄`}
+            </Text>
+          </Pressable>
+
+          {!attentionsCollapsed && activeAttention ? (
+            <AttentionCard
+              key={activeAttention.id}
+              item={activeAttention}
+              language={props.language}
+              compact
+              onRespond={props.onRespondAttention}
+              onLoadFullPayload={props.onLoadAttentionFullPayload}
+              onRespondSwitchOffer={props.onRespondSwitchOffer}
+            />
+          ) : null}
+        </View>
+      ) : null}
 
       {queuedItems.length > 0 ? (
         <View style={[styles.queueBox, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]}>
@@ -448,8 +504,11 @@ export interface BotChatMessageListProps {
   onRespondAttention: (
     attentionId: string,
     decision: 'allow' | 'deny',
-    options?: { answer?: string; confirmedHighRisk?: boolean },
+    options?: { answer?: string; confirmedHighRisk?: boolean; rememberForSession?: boolean },
   ) => Promise<void>;
+  onLoadAttentionFullPayload?: (
+    attentionId: string,
+  ) => Promise<{ attentionId: string; rawArguments: string; fullByteLength: number; truncated: false } | null>;
   onRespondSwitchOffer: (params: { runId: string; accept: boolean; candidateIndex?: number }) => Promise<void>;
   onUpdateQueuedMessage: (sessionId: string, runId: string, text: string) => Promise<void>;
   onPromoteQueuedToSteer: (sessionId: string, runId: string) => Promise<void>;
@@ -577,6 +636,7 @@ export const BotChatMessageList = React.memo(function BotChatMessageList(props: 
         onDownloadAttachment={props.onDownloadAttachment}
         onSubmitA2ui={props.onSubmitA2ui}
         onRespondAttention={props.onRespondAttention}
+        onLoadAttentionFullPayload={props.onLoadAttentionFullPayload}
         onRespondSwitchOffer={props.onRespondSwitchOffer}
         onUpdateQueuedMessage={props.onUpdateQueuedMessage}
         onPromoteQueuedToSteer={props.onPromoteQueuedToSteer}
@@ -591,6 +651,7 @@ export const BotChatMessageList = React.memo(function BotChatMessageList(props: 
       props.language,
       props.onCancelRun,
       props.onDownloadAttachment,
+      props.onLoadAttentionFullPayload,
       props.onNotice,
       props.onPromoteQueuedToSteer,
       props.onReorderQueuedMessages,

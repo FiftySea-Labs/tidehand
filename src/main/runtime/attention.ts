@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
+import { extractAttentionPresentation } from '@tidehand/remote-protocol';
 import { HostError, type Data, type Handlers, type Item, type Run, type Store } from '../../shared/host';
+import { buildAttentionPresentation } from '../domains/attention-presenter';
 import { queryAttentionRecords, queryPendingAttentionRecords } from '../storage/indexed-queries';
 
 export type AttentionRecord = Item & {
@@ -19,9 +21,11 @@ export type AttentionListener = {
 
 export function createAttention(store: Store, getRun: (id: string) => Run | undefined, now: () => number) {
   const answers = new Map<string, (value: Data | undefined) => void>();
+  const fullPayloads = new Map<string, string>();
   const listeners = new Set<AttentionListener>();
 
   function close(record: AttentionRecord, status: string, value?: Data) {
+    fullPayloads.delete(record.id);
     const updated = store.put<AttentionRecord>('attention_requests', {
       ...record,
       status,
@@ -47,6 +51,32 @@ export function createAttention(store: Store, getRun: (id: string) => Run | unde
 
   const handlers: Handlers = {
     'attention.list': () => queryAttentionRecords<AttentionRecord>(store),
+    'attention.getFullPayload': (input) => {
+      if (typeof input.attentionId !== 'string' || !input.attentionId.trim()) {
+        throw new HostError('INVALID_INPUT');
+      }
+      const record = store.get<AttentionRecord>('attention_requests', input.attentionId);
+      if (!record) throw new HostError('NOT_FOUND');
+      const cached = fullPayloads.get(record.id);
+      if (cached !== undefined) {
+        return {
+          attentionId: record.id,
+          rawArguments: cached,
+          fullByteLength: Buffer.byteLength(cached, 'utf8'),
+          truncated: false as const,
+        };
+      }
+      const pres = extractAttentionPresentation(record.details);
+      const fallbackRaw =
+        pres?.technical.rawArguments ??
+        (typeof record.details.argumentSummary === 'string' ? record.details.argumentSummary : '');
+      return {
+        attentionId: record.id,
+        rawArguments: fallbackRaw,
+        fullByteLength: Buffer.byteLength(fallbackRaw, 'utf8'),
+        truncated: false as const,
+      };
+    },
     'attention.respond': (input) => {
       if (typeof input.attentionId !== 'string' || typeof input.requestId !== 'string')
         throw new HostError('INVALID_INPUT');
@@ -147,16 +177,39 @@ export function createAttention(store: Store, getRun: (id: string) => Run | unde
       const next = typeof rule?.nextAt === 'number' ? rule.nextAt : Infinity;
       const expiresAt =
         typeof scheduleId === 'string' ? Math.min(timestamp + 86_400_000, next) : timestamp + 86_400_000;
+      const { __fullRawArguments, ...cleanDetails } = details as Data & { __fullRawArguments?: unknown };
+      let fullRaw = typeof __fullRawArguments === 'string' ? __fullRawArguments : undefined;
+      let enrichedDetails: Data = cleanDetails;
+      if (!extractAttentionPresentation(cleanDetails)) {
+        const executorItem = store.get<Item & { name?: string }>(
+          run.request.executor.kind === 'bot' ? 'bots' : 'flows',
+          run.request.executor.id,
+        );
+        const built = buildAttentionPresentation(cleanDetails, kind, {
+          executor: run.request.executor,
+          executorName: typeof executorItem?.name === 'string' ? executorItem.name : undefined,
+        });
+        enrichedDetails = {
+          ...cleanDetails,
+          presentation: built.presentation,
+        };
+        if (built.fullRawArguments && built.presentation.technical.truncated) {
+          fullRaw = built.fullRawArguments;
+        }
+      }
       const record: AttentionRecord = {
         id: randomUUID(),
         version: 1,
         runId: run.id,
         kind,
         status: 'pending',
-        details,
+        details: enrichedDetails,
         createdAt: timestamp,
         expiresAt,
       };
+      if (fullRaw !== undefined) {
+        fullPayloads.set(record.id, fullRaw);
+      }
       store.put('attention_requests', record);
       return new Promise<Data>((resolve, reject) => {
         const timeout = setTimeout(

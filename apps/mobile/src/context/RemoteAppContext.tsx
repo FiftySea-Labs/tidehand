@@ -390,14 +390,18 @@ interface RemoteAppContextValue {
   respondAttention: (
     attentionId: string,
     decision: 'allow' | 'deny',
-    options?: { answer?: string; confirmedHighRisk?: boolean },
+    options?: { answer?: string; confirmedHighRisk?: boolean; rememberForSession?: boolean },
   ) => Promise<void>;
   respondHostAttention: (
     hostId: string,
     attentionId: string,
     decision: 'allow' | 'deny',
-    options?: { answer?: string; confirmedHighRisk?: boolean },
+    options?: { answer?: string; confirmedHighRisk?: boolean; rememberForSession?: boolean },
   ) => Promise<void>;
+  getAttentionFullPayload: (
+    attentionId: string,
+    hostId?: string,
+  ) => Promise<{ attentionId: string; rawArguments: string; fullByteLength: number; truncated: false } | null>;
   submitA2uiAction: (input: A2uiSurfaceActionInput) => Promise<void>;
   respondSwitchOffer: (params: { runId: string; accept: boolean; candidateIndex?: number }) => Promise<void>;
   getFlowDetail: (flowId: string) => Promise<{ flow: MobileFlowSummary; history: MobileFlowRunRecord[] } | null>;
@@ -2652,7 +2656,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
       hostId: string,
       attentionId: string,
       decision: 'allow' | 'deny',
-      options?: { answer?: string; confirmedHighRisk?: boolean },
+      options?: { answer?: string; confirmedHighRisk?: boolean; rememberForSession?: boolean },
     ) => {
       const attCtrl = attentionCtrlsByHostRef.current.get(hostId);
       if (!attCtrl) return;
@@ -2661,6 +2665,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
         decision,
         answer: options?.answer,
         confirmedHighRisk: options?.confirmedHighRisk ?? false,
+        ...(options?.rememberForSession === true ? { rememberForSession: true } : {}),
       });
       const all = attCtrl.listAll();
       poolRef.current?.updateHostAttentions(hostId, all);
@@ -2680,7 +2685,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     async (
       attentionId: string,
       decision: 'allow' | 'deny',
-      options?: { answer?: string; confirmedHighRisk?: boolean },
+      options?: { answer?: string; confirmedHighRisk?: boolean; rememberForSession?: boolean },
     ) => {
       const hostId = activeHostRef.current?.hostId;
       if (!hostId) return;
@@ -2688,6 +2693,14 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     },
     [respondHostAttention],
   );
+
+  const getAttentionFullPayload = useCallback(async (attentionId: string, hostId?: string) => {
+    const resolvedHostId = hostId ?? activeHostRef.current?.hostId;
+    if (!resolvedHostId) return null;
+    const attCtrl = attentionCtrlsByHostRef.current.get(resolvedHostId);
+    if (!attCtrl) return null;
+    return attCtrl.getFullPayload(attentionId).catch(() => null);
+  }, []);
 
   const submitA2uiAction = useCallback(async (input: A2uiSurfaceActionInput) => {
     const hostId = activeHostRef.current?.hostId;
@@ -4353,6 +4366,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
       inspectRunDetail,
       respondAttention,
       respondHostAttention,
+      getAttentionFullPayload,
       submitA2uiAction,
       respondSwitchOffer,
       getFlowDetail,
@@ -4485,6 +4499,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
       inspectRunDetail,
       respondAttention,
       respondHostAttention,
+      getAttentionFullPayload,
       submitA2uiAction,
       respondSwitchOffer,
       getFlowDetail,

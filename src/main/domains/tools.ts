@@ -20,6 +20,7 @@ import {
   type ValidatePreparedContext,
 } from '../../shared/host';
 import { formatToolStepErrorDetail } from '../../shared/tool-errors';
+import { buildAttentionPresentation } from './attention-presenter';
 import { digest, id, integer, object, optionalText, terminal, text, version } from './common';
 import { checkExecutor, executorRef, type createSkills } from './skills';
 import {
@@ -1683,6 +1684,21 @@ export function createTools(
       execution.run.request.executor.kind === 'bot'
         ? store.get<Item & { name?: string }>('bots', execution.run.request.executor.id)
         : undefined;
+    const executorFlow =
+      execution.run.request.executor.kind === 'flow'
+        ? store.get<Item & { name?: string; definition?: { name?: string } }>(
+            'flows',
+            execution.run.request.executor.id,
+          )
+        : undefined;
+    const flowName =
+      typeof executorFlow?.definition?.name === 'string'
+        ? executorFlow.definition.name
+        : typeof executorFlow?.name === 'string'
+          ? executorFlow.name
+          : undefined;
+    const targetSessionId =
+      typeof execution.run.request.target.sessionId === 'string' ? execution.run.request.target.sessionId : undefined;
     const groupChatId = execution.run.request.target.groupChatId;
     const groupChatName =
       typeof execution.run.request.origin?.groupChatName === 'string'
@@ -1690,7 +1706,7 @@ export function createTools(
         : groupChatId
           ? store.get<Item & { name?: string }>('group_chats', groupChatId)?.name
           : undefined;
-    const response = await execution.ask('approval', {
+    const baseDetails: Data = {
       type:
         options?.approvalType ??
         (local ? 'local_mcp_tool' : isBrowser ? 'controlled_browser' : isComputer ? 'computer_use' : 'object_action'),
@@ -1710,18 +1726,38 @@ export function createTools(
       argumentSummary: summary === '{}' ? undefined : summary.slice(0, 1200),
       executor: execution.run.request.executor,
       ...(executorBot?.name ? { botId: executorBot.id, botName: executorBot.name } : {}),
+      ...(executorFlow ? { flowId: executorFlow.id, ...(flowName ? { flowName } : {}) } : {}),
+      ...(targetSessionId ? { sessionId: targetSessionId } : {}),
       ...(isNativeGroupChat && groupChatId ? { groupChatId, ...(groupChatName ? { groupChatName } : {}) } : {}),
       scheduleId: execution.run.request.origin?.scheduleId,
       target,
       riskLevel,
       ...(isGroupChannel ? { approvalRoute: 'owner_dm_only' } : {}),
       ...(sessionApprovalEligible
-        ? { sessionApprovalEligible: true, sessionScopeLabel: options?.sessionScopeLabel }
+        ? {
+            sessionApprovalEligible: true,
+            sessionScopeKey: options?.sessionScopeKey,
+            sessionScopeLabel: options?.sessionScopeLabel,
+          }
         : {}),
       ...(ruleEligible ? { ruleApprovalEligible: true } : {}),
       ...(options?.destructive ? { destructive: true } : {}),
       ...(options?.extraDetails ?? {}),
       reason: options?.sensitiveReason ?? (isGroupChannel ? 'GROUP_CHAT_MUTATION_APPROVAL' : 'TOOL_APPROVAL_REQUIRED'),
+    };
+    const presented = buildAttentionPresentation(baseDetails, 'approval', {
+      executor: execution.run.request.executor,
+      executorName: executorBot?.name ?? flowName,
+      rawInput: input,
+      redactText: options?.redactText,
+      sessionScopeKey: options?.sessionScopeKey,
+    });
+    const response = await execution.ask('approval', {
+      ...baseDetails,
+      presentation: presented.presentation,
+      ...(presented.fullRawArguments && presented.presentation.technical.truncated
+        ? { __fullRawArguments: presented.fullRawArguments }
+        : {}),
     });
     if (response.decision !== 'allow') throw new HostError('TOOL_APPROVAL_DENIED');
     if (sessionApprovalEligible && options?.sessionScopeKey) {
@@ -1982,12 +2018,22 @@ export function createTools(
         name as 'write_file' | 'edit_file',
         input,
         intent,
-        async (relPath) => {
+        async (relPath, writePreview) => {
           await approve(execution, name, { path: relPath }, undefined, {
             destinationOverride: `Workspace (${relPath})`,
             riskLevel: 'low',
             sessionScopeKey: 'workspace:edit',
             sessionScopeLabel: 'Edit workspace files',
+            ...(writePreview
+              ? {
+                  extraDetails: {
+                    fileOperation: writePreview.operation,
+                    fileExists: writePreview.fileExists,
+                    fileBytes: writePreview.fileBytes,
+                    ...(writePreview.diffPreview ? { diffPreview: writePreview.diffPreview } : {}),
+                  },
+                }
+              : {}),
           });
         },
         extras?.turnChanges,

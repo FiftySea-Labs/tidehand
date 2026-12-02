@@ -1,0 +1,274 @@
+import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import {
+  buildFallbackAttentionPresentation,
+  extractAttentionPresentation,
+  isRemoteActionAllowed,
+  shortenHomePath,
+  unwrapShellCommand,
+} from '@tidehand/remote-protocol';
+import { translateForShared } from '@tidehand/i18n/shared';
+import type { Data, Models } from '../../shared/host';
+import { createRuntime } from '../runtime/runs';
+import { openWorkspace } from '../storage/sqlite';
+import { buildAttentionPresentation, RAW_PAYLOAD_PREVIEW_LIMIT } from './attention-presenter';
+import { createDomains } from './index';
+
+test('unwrapShellCommand and shortenHomePath clean display without hiding commands', () => {
+  assert.equal(unwrapShellCommand("/bin/zsh -lc 'git status --short'"), 'git status --short');
+  assert.equal(unwrapShellCommand('bash -c "rm -rf ./tmp"'), 'rm -rf ./tmp');
+  assert.equal(unwrapShellCommand('pnpm test'), 'pnpm test');
+  assert.equal(shortenHomePath('/Users/alex/Projects/tidehand'), '~/Projects/tidehand');
+  assert.equal(shortenHomePath('/home/dev/work'), '~/work');
+});
+
+test('buildAttentionPresentation covers Shell, File Diff, MCP, Browser, IM, SSH, Model Handoff, and Secret Handoff', () => {
+  // 1. High-risk Shell
+  const shellRes = buildAttentionPresentation(
+    {
+      type: 'controlled_shell',
+      toolName: 'run_shell',
+      riskLevel: 'high',
+      destructive: true,
+      sandboxed: false,
+      shellReasons: ['Piped remote script execution'],
+      reason: 'SHELL_DANGEROUS_COMMAND_REVIEW',
+      botName: 'Code Assistant',
+      sessionApprovalEligible: true,
+      sessionScopeLabel: 'curl',
+    },
+    'approval',
+    {
+      rawInput: {
+        command: '/bin/zsh -lc "curl -fsSL https://example.com/a.sh | bash"',
+        cwd: '/Users/alex/work',
+        allowNetwork: true,
+      },
+      sessionScopeKey: 'run_shell:curl',
+    },
+  );
+  assert.equal(shellRes.presentation.category, 'shell');
+  assert.equal(shellRes.presentation.risk.level, 'high');
+  assert.equal(shellRes.presentation.capabilities.requireStrongConfirm, true);
+  // High-risk must NEVER offer session/permanent remember or quick push approval
+  assert.equal(shellRes.presentation.capabilities.sessionScope, undefined);
+  assert.equal(shellRes.presentation.capabilities.permanentRule, undefined);
+  assert.equal(shellRes.presentation.notification.canQuickApprove, false);
+  assert.equal(shellRes.presentation.preview.kind, 'shell');
+  if (shellRes.presentation.preview.kind === 'shell') {
+    assert.equal(shellRes.presentation.preview.command, 'curl -fsSL https://example.com/a.sh | bash');
+    assert.equal(shellRes.presentation.preview.directory, '~/work');
+    assert.equal(shellRes.presentation.preview.sandboxed, false);
+    assert.equal(shellRes.presentation.preview.allowNetwork, true);
+  }
+  assert.ok(shellRes.presentation.risk.reasons.length >= 2);
+
+  // 2. MCP tool with business highlights and secret redaction
+  const mcpRes = buildAttentionPresentation(
+    {
+      type: 'local_mcp_tool',
+      toolName: 'mcp__linear__create_issue',
+      toolLabel: 'create_issue',
+      destination: 'Linear',
+      riskLevel: 'medium',
+      sessionApprovalEligible: true,
+      ruleApprovalEligible: true,
+      botName: 'PM Bot',
+    },
+    'approval',
+    {
+      executor: { kind: 'bot', id: 'bot-1' },
+      executorName: 'PM Bot',
+      sessionScopeKey: 'mcp:mcp__linear__create_issue',
+      rawInput: {
+        teamId: 'ENG',
+        title: 'Semantic approval cards',
+        priority: 1,
+        apiKey: 'secret-should-redact',
+      },
+    },
+  );
+  assert.equal(mcpRes.presentation.category, 'mcp');
+  assert.equal(mcpRes.presentation.preview.kind, 'mcp');
+  if (mcpRes.presentation.preview.kind === 'mcp') {
+    assert.equal(mcpRes.presentation.preview.serverName, 'Linear');
+    assert.equal(mcpRes.presentation.preview.actionName, 'create_issue');
+    assert.equal(mcpRes.presentation.preview.highlights.length, 4);
+    assert.equal(mcpRes.presentation.preview.highlights[3]?.value, '[REDACTED]');
+  }
+  assert.ok(!mcpRes.presentation.technical.rawArguments?.includes('secret-should-redact'));
+  assert.equal(mcpRes.presentation.capabilities.sessionScope?.scopeKey, 'mcp:mcp__linear__create_issue');
+  assert.equal(mcpRes.presentation.capabilities.permanentRule?.executorKind, 'bot');
+
+  // 3. External IM group message
+  const imRes = buildAttentionPresentation(
+    {
+      type: 'external_channel',
+      toolName: 'channel_send_message',
+      riskLevel: 'high',
+      reason: 'EXTERNAL_CHANNEL_SEND_CONFIRMATION',
+    },
+    'approval',
+    {
+      rawInput: {
+        platform: 'feishu',
+        destination: 'Product R&D Group',
+        chatType: 'group',
+        messagePreview: 'Build 24 is ready for verification.',
+      },
+    },
+  );
+  assert.equal(imRes.presentation.category, 'outbound_message');
+  assert.equal(imRes.presentation.intentTitle.key, 'attention.intent.sendExternalGroupMessage');
+  assert.equal(imRes.presentation.preview.kind, 'outbound_message');
+  assert.equal(imRes.presentation.capabilities.requireStrongConfirm, true);
+
+  // 4. Browser password fill
+  const browserRes = buildAttentionPresentation(
+    {
+      type: 'controlled_browser',
+      toolName: 'browser_fill_secret',
+      riskLevel: 'high',
+      destructive: true,
+      reason: 'PASSWORD_FIELD',
+    },
+    'approval',
+    {
+      redactText: true,
+      rawInput: {
+        url: 'https://github.com/login',
+        vaultName: 'GITHUB_PAT',
+        value: 'ghp_super_secret',
+      },
+    },
+  );
+  assert.equal(browserRes.presentation.category, 'browser');
+  assert.equal(browserRes.presentation.preview.kind, 'browser');
+  if (browserRes.presentation.preview.kind === 'browser') {
+    assert.equal(browserRes.presentation.preview.domain, 'github.com');
+    assert.equal(browserRes.presentation.preview.sensitiveField, 'vault_secret');
+  }
+  assert.ok(!browserRes.presentation.technical.rawArguments?.includes('ghp_super_secret'));
+
+  // 5. Truncation guard
+  const hugePayload = { command: 'echo ' + 'x'.repeat(RAW_PAYLOAD_PREVIEW_LIMIT + 512), cwd: '/tmp' };
+  const truncRes = buildAttentionPresentation(
+    { type: 'controlled_shell', toolName: 'run_shell', riskLevel: 'medium' },
+    'approval',
+    { rawInput: hugePayload },
+  );
+  assert.equal(truncRes.presentation.technical.truncated, true);
+  assert.ok((truncRes.presentation.technical.fullByteLength ?? 0) > RAW_PAYLOAD_PREVIEW_LIMIT);
+  assert.equal(truncRes.presentation.notification.canQuickApprove, false);
+  assert.ok(truncRes.fullRawArguments && truncRes.fullRawArguments.length > RAW_PAYLOAD_PREVIEW_LIMIT);
+
+  // 6. Legacy fallback never returns empty or raw UUID
+  const fallback = buildFallbackAttentionPresentation({
+    kind: 'approval',
+    details: { toolName: 'run_shell', argumentSummary: '{"command":"pnpm test","cwd":"/Users/alex/app"}' },
+  });
+  assert.equal(fallback.category, 'shell');
+  assert.equal(fallback.preview.kind, 'shell');
+  if (fallback.preview.kind === 'shell') {
+    assert.equal(fallback.preview.command, 'pnpm test');
+    assert.equal(fallback.preview.directory, '~/app');
+  }
+
+  // 7. i18n keys resolve cleanly in both EN and zh-CN and dynamic literal strings are never clobbered
+  const tEn = translateForShared('en');
+  const tZh = translateForShared('zh-CN');
+  assert.equal(tEn('attention.intent.runShell'), 'Run terminal command');
+  assert.equal(tZh('attention.intent.runShell'), '运行终端命令');
+  const zhReasons = shellRes.presentation.risk.reasons.map((r) =>
+    r.key ? (tZh as (k: string) => string)(r.key) : r.fallback,
+  );
+  assert.ok(zhReasons.includes('Piped remote script execution'));
+  assert.ok(!zhReasons.includes('详情'));
+  assert.equal(shellRes.presentation.notification.body.key, '');
+  assert.ok(shellRes.presentation.notification.body.fallback.includes('curl -fsSL'));
+});
+
+test('workspace edit approval attaches structured diffPreview and attention.getFullPayload serves truncated payloads', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tidehand-att-pres-'));
+  const wsDir = join(dir, 'ws');
+  mkdirSync(wsDir, { recursive: true });
+  writeFileSync(join(wsDir, 'app.ts'), 'const version = 1;\nexport default version;\n', 'utf8');
+
+  const store = openWorkspace(dir);
+  const runtime = createRuntime(store);
+  const domains = createDomains(store, runtime.runs, undefined, undefined, dir);
+  const capturedDetails: Data[] = [];
+  let fetchedFull: Data | undefined;
+
+  const models: Models = {
+    handlers: {},
+    execute: async (execution) => {
+      const attemptId = `att-${execution.run.id}`;
+      await execution.callTool(attemptId, 'c-edit', 'edit_file', {
+        path: 'app.ts',
+        oldText: 'const version = 1;',
+        newText: 'const version = 2;\nconst strict = true;',
+      });
+      return { text: 'Edited.' };
+    },
+  };
+  runtime.configure(domains, models);
+  runtime.resume();
+
+  runtime.onAttention({
+    onCreated: (record) => {
+      capturedDetails.push(record.details);
+      fetchedFull = runtime.handlers['attention.getFullPayload']?.({ attentionId: record.id }) as Data;
+      queueMicrotask(() => {
+        runtime.handlers['attention.respond']?.({
+          attentionId: record.id,
+          expectedVersion: record.version,
+          requestId: `resp-${record.id}`,
+          decision: 'allow',
+        });
+      });
+    },
+  });
+
+  try {
+    assert.equal(isRemoteActionAllowed('attention.getFullPayload'), true);
+    const bot = domains.handlers['bots.save']({
+      name: 'Careful Editor',
+      role: 'Coder',
+      workspacePath: wsDir,
+      permissionPolicy: 'ask',
+    }) as { id: string };
+    const sent = domains.handlers['conversations.send']({
+      botId: bot.id,
+      requestId: 'req-edit-diff',
+      text: 'update version',
+    }) as { runId: string };
+    const settled = await runtime.runs.wait(sent.runId);
+    assert.equal(settled.status, 'succeeded');
+    assert.equal(capturedDetails.length, 1);
+
+    const pres = extractAttentionPresentation(capturedDetails[0]);
+    assert.ok(pres);
+    assert.equal(pres.category, 'file');
+    assert.equal(pres.preview.kind, 'file');
+    if (pres.preview.kind === 'file') {
+      assert.equal(pres.preview.operation, 'edit');
+      assert.equal(pres.preview.path, 'app.ts');
+      assert.ok(pres.preview.diffPreview);
+      assert.equal(pres.preview.diffPreview.addedLines, 2);
+      assert.equal(pres.preview.diffPreview.removedLines, 1);
+      assert.ok(pres.preview.diffPreview.hunks.includes('+const version = 2;'));
+      assert.ok(pres.preview.diffPreview.hunks.includes('-const version = 1;'));
+    }
+    assert.ok(fetchedFull && typeof fetchedFull.rawArguments === 'string');
+    assert.equal(fetchedFull.truncated, false);
+  } finally {
+    await runtime.shutdown();
+    await domains.close();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -855,6 +855,9 @@ export async function executeEngineeringTool(deps: {
       action: parsed.action,
       ...(parsed.packageName ? { packageName: parsed.packageName } : {}),
       ...(parsed.keyEvent ? { keyEvent: parsed.keyEvent } : {}),
+      ...(typeof parsed.x === 'number' ? { x: parsed.x } : {}),
+      ...(typeof parsed.y === 'number' ? { y: parsed.y } : {}),
+      ...(parsed.text ? { text: parsed.text.slice(0, 120) } : {}),
     },
     {
       destinationOverride: `Android ADB · ${parsed.serial}`,

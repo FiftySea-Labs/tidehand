@@ -231,6 +231,7 @@ export default function BotChatScreen() {
     cancelBotTask,
     createGroupChatFromBot,
     respondAttention,
+    getAttentionFullPayload,
     submitA2uiAction,
     respondSwitchOffer,
     uploadAttachment,
@@ -1283,6 +1284,7 @@ export default function BotChatScreen() {
             onOpenDiff={handleOpenDiffCb}
             onUndoControlAction={handleUndoControlAction}
             onRespondAttention={respondAttention}
+            onLoadAttentionFullPayload={getAttentionFullPayload}
             onRespondSwitchOffer={respondSwitchOffer}
             onUpdateQueuedMessage={updateQueuedMessage}
             onPromoteQueuedToSteer={promoteQueuedToSteer}

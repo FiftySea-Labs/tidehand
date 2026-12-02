@@ -1,0 +1,732 @@
+import {
+  buildFallbackAttentionPresentation,
+  extractAttentionPresentation,
+  formatBytesCompact,
+  resolveLocalizedText,
+  type AttentionFullPayloadResponse,
+  type AttentionIconName,
+  type AttentionPresentation,
+  type BrowserSensitiveKind,
+  type LocalizedText,
+} from '@tidehand/remote-protocol';
+import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
+import { invoke } from '../../app/host';
+import { href } from '../../app/navigation';
+import type { Bot } from '../../features/bots/live-types';
+import type { AttentionItem } from '../../features/operations/live-types';
+import { usePreferences } from '../../i18n/preferences';
+import { Action, Field } from '../../ui/components';
+import { Icon, type IconName } from '../../ui/icons';
+import { ErrorNotice, Status, timestamp } from '../../ui/live';
+import { AttentionStructuredInput, isStructuredInputAttention } from './AttentionStructuredInput';
+
+function mapAttentionIcon(icon: AttentionIconName): IconName {
+  switch (icon) {
+    case 'terminal':
+      return 'terminal';
+    case 'file':
+      return 'file';
+    case 'plug':
+      return 'plug';
+    case 'globe':
+      return 'globe';
+    case 'monitor':
+      return 'monitor';
+    case 'send':
+      return 'send';
+    case 'server':
+      return 'devices';
+    case 'bot':
+      return 'sparkles';
+    case 'sliders':
+      return 'sliders';
+    case 'swap':
+      return 'swap';
+    case 'key':
+      return 'key';
+    case 'help':
+      return 'help';
+    default:
+      return 'shield';
+  }
+}
+
+function sensitiveBadgeKey(kind: BrowserSensitiveKind): string {
+  switch (kind) {
+    case 'password':
+      return 'attention.ui.sensitivePassword';
+    case 'payment':
+      return 'attention.ui.sensitivePayment';
+    case 'oauth':
+      return 'attention.ui.sensitiveOAuth';
+    case 'upload':
+      return 'attention.ui.sensitiveUpload';
+    case 'vault_secret':
+      return 'attention.ui.sensitiveVault';
+    case 'localhost':
+      return 'attention.ui.sensitiveLocalhost';
+  }
+}
+
+export function resolveDesktopPresentation(item: AttentionItem): AttentionPresentation {
+  return (
+    extractAttentionPresentation(item.details) ??
+    buildFallbackAttentionPresentation({ kind: item.kind, details: item.details })
+  );
+}
+
+/**
+ * Unified 4-layer semantic authorization & input card shared by inline BOT/Flow surfaces
+ * and the Desktop Operations Inbox so both surfaces maintain full parity.
+ */
+export function AttentionCardView(props: {
+  item: AttentionItem;
+  surface: 'inline' | 'inbox';
+  executorKind?: 'bot' | 'flow';
+  bot?: Bot;
+  pending: boolean;
+  actionPending?: boolean;
+  error?: unknown;
+  onRespond: (
+    item: AttentionItem,
+    decision: 'allow' | 'deny',
+    options?: { rememberForSession?: boolean; rememberRule?: boolean; answer?: string },
+  ) => void;
+  onUpgradeWorkspaceAuto?: (item: AttentionItem) => void;
+}) {
+  const { t, language } = usePreferences();
+  const translateAny = (key: string, params?: Record<string, string | number>) =>
+    (t as (k: string, p?: Record<string, string | number>) => string)(key, params);
+  const trLoc = (text: LocalizedText | undefined) => resolveLocalizedText(text, translateAny);
+
+  const [answer, setAnswer] = createSignal('');
+  const [structuredState, setStructuredState] = createSignal<{ answer: string; canSubmit: boolean }>({
+    answer: '',
+    canSubmit: false,
+  });
+  const [armedHighRisk, setArmedHighRisk] = createSignal(false);
+  const [rawExpanded, setRawExpanded] = createSignal(false);
+  const [copiedJson, setCopiedJson] = createSignal(false);
+  const [loadedFullJson, setLoadedFullJson] = createSignal<string | undefined>(undefined);
+  const [loadingFull, setLoadingFull] = createSignal(false);
+
+  createEffect(
+    () => props.item.id,
+    () => {
+      setAnswer('');
+      setStructuredState({ answer: '', canSubmit: false });
+      setArmedHighRisk(false);
+      setRawExpanded(false);
+      setCopiedJson(false);
+      setLoadedFullJson(undefined);
+      setLoadingFull(false);
+    },
+  );
+
+  const presentation = createMemo(() => resolveDesktopPresentation(props.item));
+  const isApproval = () => props.item.kind === 'approval';
+  const isBrowserHandoff = () => presentation().category === 'browser_handoff';
+  const isHighRisk = () => presentation().capabilities.requireStrongConfirm;
+  const isTruncatedLocked = () => isApproval() && presentation().technical.truncated && loadedFullJson() === undefined;
+
+  const browserProfileKey = () =>
+    typeof props.item.details.profileKey === 'string' ? props.item.details.profileKey : 'default';
+
+  const canUpgradeWorkspaceAuto = () =>
+    Boolean(
+      props.onUpgradeWorkspaceAuto &&
+        isApproval() &&
+        !isBrowserHandoff() &&
+        !isHighRisk() &&
+        presentation().category !== 'model_handoff' &&
+        props.bot &&
+        !props.bot.archived &&
+        (props.bot.permissionPolicy ?? 'workspace_auto') === 'ask',
+    );
+
+  const canSubmitInput = () => {
+    if (isApproval()) return true;
+    if (isStructuredInputAttention(props.item)) {
+      return structuredState().canSubmit === true;
+    }
+    return answer().trim().length > 0;
+  };
+
+  const resolveInputAnswer = () => {
+    if (isApproval()) return undefined;
+    if (isStructuredInputAttention(props.item)) {
+      return structuredState().answer;
+    }
+    return answer().trim();
+  };
+
+  const rawJsonText = () => loadedFullJson() ?? presentation().technical.rawArguments;
+
+  const expiryLabel = () => {
+    const exp = props.item.expiresAt;
+    if (!exp) return '';
+    const diffMs = exp - Date.now();
+    if (diffMs <= 60_000) return translateAny('attention.ui.expiresSoon');
+    const mins = Math.ceil(diffMs / 60_000);
+    if (mins < 60) return translateAny('attention.ui.expiresInMinutes', { minutes: mins });
+    const hours = Math.max(1, Math.round(diffMs / 3_600_000));
+    return translateAny('attention.ui.expiresInHours', { hours });
+  };
+
+  async function handleLoadFullPayload() {
+    if (loadingFull()) return;
+    setLoadingFull(true);
+    try {
+      const res = await invoke<AttentionFullPayloadResponse>('attention.getFullPayload', {
+        attentionId: props.item.id,
+      });
+      setLoadedFullJson(res.rawArguments);
+      setRawExpanded(true);
+    } catch {
+      // Keep locked if full payload fetch failed.
+    } finally {
+      setLoadingFull(false);
+    }
+  }
+
+  async function handleCopyJson() {
+    const text = rawJsonText();
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedJson(true);
+      window.setTimeout(() => setCopiedJson(false), 1800);
+    } catch {
+      /* ignore clipboard error */
+    }
+  }
+
+  function handlePrimaryAllow() {
+    if (props.actionPending || isTruncatedLocked()) return;
+    if (!isApproval() && !canSubmitInput()) return;
+    if (isApproval() && isHighRisk() && !armedHighRisk()) {
+      setArmedHighRisk(true);
+      return;
+    }
+    setArmedHighRisk(false);
+    props.onRespond(props.item, 'allow', {
+      answer: resolveInputAnswer(),
+    });
+  }
+
+  function handleDeny() {
+    if (props.actionPending) return;
+    setArmedHighRisk(false);
+    props.onRespond(props.item, 'deny');
+  }
+
+  const isMac = typeof navigator !== 'undefined' && /Mac/i.test(navigator.platform || navigator.userAgent);
+  const approveShortcutLabel = isMac ? '⌘↵' : 'Ctrl↵';
+
+  const primaryLabel = () => {
+    if (isTruncatedLocked()) return translateAny('attention.ui.loadFullFirst');
+    if (isApproval() && isHighRisk()) {
+      return armedHighRisk() ? translateAny('attention.ui.highRiskStep2') : translateAny('attention.ui.highRiskStep1');
+    }
+    if (presentation().capabilities.allowOnceLabel) {
+      return trLoc(presentation().capabilities.allowOnceLabel);
+    }
+    return isApproval() ? translateAny('attention.ui.allowOnce') : translateAny('attention.ui.sendAnswer');
+  };
+
+  const denyLabel = () =>
+    presentation().capabilities.denyLabel
+      ? trLoc(presentation().capabilities.denyLabel)
+      : translateAny('attention.ui.deny');
+
+  return (
+    <section
+      class={[
+        'inline-attention-card',
+        'sem-attention-card',
+        { 'is-danger': isHighRisk(), 'is-inbox': props.surface === 'inbox' },
+      ]}
+      tabindex={props.pending ? 0 : undefined}
+      onKeyDown={(event) => {
+        if (!props.pending || event.isComposing || props.actionPending) return;
+        const targetEl = event.target as HTMLElement | null;
+        const insideEditable = Boolean(targetEl?.closest('input, textarea, select'));
+        const insideInteractive = Boolean(targetEl?.closest('button, a, input, textarea, select'));
+        // Safety invariant (D1): Enter never instant-approves high-risk or truncated cards.
+        if (
+          isApproval() &&
+          !isHighRisk() &&
+          !isTruncatedLocked() &&
+          event.key === 'Enter' &&
+          !event.shiftKey &&
+          !insideInteractive
+        ) {
+          event.preventDefault();
+          handlePrimaryAllow();
+        } else if (event.key === 'Escape' && !insideEditable) {
+          event.preventDefault();
+          handleDeny();
+        }
+      }}
+    >
+      {/* Layer 1: At-a-Glance Intent, Actor, Risk & Expiry */}
+      <div class="inline-attention-head">
+        <span class="inline-attention-title">
+          <Icon name={mapAttentionIcon(presentation().icon)} />
+          <strong>{trLoc(presentation().intentTitle)}</strong>
+          <Show when={presentation().actorLabel}>{(actor) => <span class="sem-attention-actor">{actor()}</span>}</Show>
+        </span>
+        <div class="sem-attention-meta-right">
+          <Show when={props.pending && presentation().risk.level === 'high'}>
+            <span class="sem-risk-badge is-high">{translateAny('attention.risk.high')}</span>
+          </Show>
+          <Show when={props.pending && presentation().risk.level === 'medium' && isApproval()}>
+            <span class="sem-risk-badge is-medium">{translateAny('attention.risk.medium')}</span>
+          </Show>
+          <Show when={props.pending} fallback={<Status value={props.item.status} />}>
+            <Show when={expiryLabel()}>
+              {(exp) => (
+                <span class="muted inline-attention-expiry" title={timestamp(props.item.expiresAt, language())}>
+                  {exp()}
+                </span>
+              )}
+            </Show>
+          </Show>
+        </div>
+      </div>
+
+      {/* Layer 1b: Explicit Blocking / Risk Reasons */}
+      <Show when={presentation().risk.reasons.length > 0}>
+        <div class={['sem-reason-strip', { 'is-high': isHighRisk() }]}>
+          <span class="sem-reason-dot" aria-hidden="true" />
+          <span class="sem-reason-text">
+            {presentation()
+              .risk.reasons.map((r) => trLoc(r))
+              .join(' · ')}
+          </span>
+        </div>
+      </Show>
+
+      {/* Layer 2: Scenario-Specific Key Preview */}
+      <div class="sem-preview">
+        {(() => {
+          const pv = presentation().preview;
+          if (pv.kind === 'shell') {
+            return (
+              <div class="sem-preview-shell">
+                <pre class="sem-cmd-strip">
+                  <span class="sem-cmd-prompt">$ </span>
+                  {pv.command}
+                </pre>
+                <div class="sem-meta-tags">
+                  <Show when={pv.directory}>
+                    {(dir) => (
+                      <span class="sem-meta-item">
+                        {translateAny('attention.ui.directory')} <code class="sem-meta-mono">{dir()}</code>
+                      </span>
+                    )}
+                  </Show>
+                  <span class={['sem-pill', pv.sandboxed ? 'is-ok' : 'is-danger']}>
+                    {pv.sandboxed ? translateAny('attention.ui.sandboxed') : translateAny('attention.ui.unsandboxed')}
+                  </span>
+                  <span class={['sem-pill', pv.allowNetwork ? 'is-warn' : '']}>
+                    {pv.allowNetwork
+                      ? translateAny('attention.ui.networkAllowed')
+                      : translateAny('attention.ui.networkOffline')}
+                  </span>
+                </div>
+              </div>
+            );
+          }
+
+          if (pv.kind === 'file') {
+            const opKey =
+              pv.operation === 'create'
+                ? 'attention.ui.fileCreate'
+                : pv.operation === 'delete'
+                  ? 'attention.ui.fileDelete'
+                  : pv.operation === 'export'
+                    ? 'attention.ui.fileExport'
+                    : 'attention.ui.fileEdit';
+            return (
+              <div class="sem-preview-file">
+                <div class="sem-target-line">
+                  <span class="sem-pill is-info">{translateAny(opKey)}</span>
+                  <code class="sem-path-mono">{pv.path}</code>
+                  <Show when={pv.diffPreview}>
+                    {(diff) => (
+                      <>
+                        <span class="sem-pill is-ok">+{diff().addedLines}</span>
+                        <Show when={diff().removedLines > 0}>
+                          <span class="sem-pill is-danger">-{diff().removedLines}</span>
+                        </Show>
+                      </>
+                    )}
+                  </Show>
+                </div>
+                <Show when={pv.diffPreview?.hunks}>
+                  {(hunks) => (
+                    <div class="sem-diff-box">
+                      <For each={hunks().split('\n')}>
+                        {(line) => (
+                          <div
+                            class={[
+                              'sem-diff-line',
+                              {
+                                'is-add': line.startsWith('+'),
+                                'is-del': line.startsWith('-'),
+                              },
+                            ]}
+                          >
+                            {line}
+                          </div>
+                        )}
+                      </For>
+                    </div>
+                  )}
+                </Show>
+              </div>
+            );
+          }
+
+          if (pv.kind === 'mcp') {
+            return (
+              <div class="sem-preview-mcp">
+                <div class="sem-target-line">
+                  <span>
+                    {translateAny('attention.ui.server')} <strong>{pv.serverName}</strong>
+                  </span>
+                  <span class="muted">·</span>
+                  <span>
+                    {translateAny('attention.ui.action')} <code class="sem-meta-mono">{pv.actionName}</code>
+                  </span>
+                  <span class={['sem-pill', pv.readOnly ? 'is-ok' : 'is-warn']}>
+                    {pv.readOnly ? translateAny('attention.ui.readOnly') : translateAny('attention.ui.writesExternal')}
+                  </span>
+                </div>
+                <Show when={pv.highlights.length > 0}>
+                  <dl class="sem-biz-kv">
+                    <For each={pv.highlights}>
+                      {(row) => (
+                        <>
+                          <dt>{row.label}</dt>
+                          <dd class={row.mono ? 'sem-meta-mono' : undefined}>{row.value}</dd>
+                        </>
+                      )}
+                    </For>
+                  </dl>
+                </Show>
+              </div>
+            );
+          }
+
+          if (pv.kind === 'browser') {
+            return (
+              <div class="sem-preview-browser">
+                <Show when={pv.note}>{(note) => <p class="inline-attention-copy">{note()}</p>}</Show>
+                <div class="sem-target-line">
+                  <Show when={pv.domain}>
+                    {(domain) => (
+                      <span>
+                        {translateAny('attention.ui.targetDomain')} <strong>{domain()}</strong>
+                      </span>
+                    )}
+                  </Show>
+                  <Show when={pv.pathHint}>{(p) => <code class="sem-meta-mono">{p()}</code>}</Show>
+                  <Show when={pv.sensitiveField}>
+                    {(sf) => <span class="sem-pill is-danger">{translateAny(sensitiveBadgeKey(sf()))}</span>}
+                  </Show>
+                  <Show when={pv.vaultName}>{(vn) => <span class="sem-pill">{vn()}</span>}</Show>
+                </div>
+                <Show when={pv.elementHint}>
+                  {(hint) => (
+                    <div class="sem-meta-tags">
+                      <code class="sem-meta-mono">{hint()}</code>
+                    </div>
+                  )}
+                </Show>
+              </div>
+            );
+          }
+
+          if (pv.kind === 'outbound_message') {
+            return (
+              <div class="sem-preview-im">
+                <div class="sem-target-line">
+                  <span class="sem-pill is-info">
+                    {pv.platform} ·{' '}
+                    {pv.chatType === 'group'
+                      ? translateAny('attention.ui.groupChat')
+                      : translateAny('attention.ui.directMessage')}
+                  </span>
+                  <strong>{pv.recipient}</strong>
+                </div>
+                <Show when={pv.messagePreview}>
+                  {(msg) => <blockquote class="sem-quote-preview">{msg()}</blockquote>}
+                </Show>
+              </div>
+            );
+          }
+
+          if (pv.kind === 'remote_exec') {
+            return (
+              <div class="sem-preview-shell">
+                <div class="sem-target-line">
+                  <span class="sem-pill is-danger">
+                    {pv.protocol === 'ssh'
+                      ? translateAny('attention.ui.sshHost')
+                      : translateAny('attention.ui.androidDevice')}
+                  </span>
+                  <strong>{pv.hostLabel}</strong>
+                  <Show when={pv.targetDetail}>{(d) => <code class="sem-meta-mono">{d()}</code>}</Show>
+                </div>
+                <Show when={pv.commandOrAction}>
+                  {(cmd) => (
+                    <pre class="sem-cmd-strip">
+                      <Show when={pv.protocol === 'ssh'}>
+                        <span class="sem-cmd-prompt">$ </span>
+                      </Show>
+                      {cmd()}
+                    </pre>
+                  )}
+                </Show>
+                <Show when={pv.extraFields && pv.extraFields.length > 0}>
+                  <dl class="sem-biz-kv">
+                    <For each={pv.extraFields ?? []}>
+                      {(row) => (
+                        <>
+                          <dt>{row.label}</dt>
+                          <dd class="sem-meta-mono">{row.value}</dd>
+                        </>
+                      )}
+                    </For>
+                  </dl>
+                </Show>
+              </div>
+            );
+          }
+
+          if (pv.kind === 'model_handoff') {
+            return (
+              <div class="sem-preview-handoff">
+                <div class="sem-handoff-flow">
+                  <Show when={pv.fromLabel}>
+                    {(from) => (
+                      <>
+                        <span>{from()}</span>
+                        <span class="muted">→</span>
+                      </>
+                    )}
+                  </Show>
+                  <strong class="sem-handoff-target">
+                    {pv.toLabel}
+                    <Show when={pv.modelId}>{(m) => ` · ${m()}`}</Show>
+                  </strong>
+                </div>
+                <Show when={pv.dataCategories.length > 0 || typeof pv.messageCount === 'number'}>
+                  <div class="sem-meta-tags">
+                    <span class="muted">{translateAny('attention.ui.dataToSend')}:</span>
+                    <For each={pv.dataCategories}>{(cat) => <span class="sem-pill">{trLoc(cat)}</span>}</For>
+                    <Show when={typeof pv.messageCount === 'number'}>
+                      <span class="sem-pill">
+                        {translateAny('attention.ui.messagesCount', { count: pv.messageCount! })}
+                      </span>
+                    </Show>
+                  </div>
+                </Show>
+              </div>
+            );
+          }
+
+          // Generic key_value preview
+          return (
+            <div class="sem-preview-kv">
+              <Show when={pv.note && presentation().category !== 'ask_user'}>
+                {(note) => <p class="inline-attention-copy">{note()}</p>}
+              </Show>
+              <Show when={pv.messagePreview}>
+                {(msg) => <blockquote class="sem-quote-preview">{msg()}</blockquote>}
+              </Show>
+              <Show when={pv.rows.length > 0}>
+                <dl class="sem-biz-kv">
+                  <For each={pv.rows}>
+                    {(row) => (
+                      <>
+                        <dt>{trLoc(row.label)}</dt>
+                        <dd class={row.mono ? 'sem-meta-mono' : undefined}>{row.value}</dd>
+                      </>
+                    )}
+                  </For>
+                </dl>
+              </Show>
+            </div>
+          );
+        })()}
+      </div>
+
+      {/* Structured Input Body (ask_user, secret_handoff, mcp_setup, free-text input) */}
+      <Show when={props.pending && !isApproval()}>
+        <Show
+          when={isStructuredInputAttention(props.item)}
+          fallback={<Field label={t('desktop.execution.yourAnswer')} multiline value={answer()} onInput={setAnswer} />}
+        >
+          <AttentionStructuredInput item={props.item} onChange={setStructuredState} />
+        </Show>
+      </Show>
+
+      {/* Truncation Guard Banner (locks Allow until full payload is loaded) */}
+      <Show when={props.pending && isTruncatedLocked()}>
+        <div class="sem-truncate-guard">
+          <span>
+            {translateAny('attention.ui.truncatedWarning', {
+              size: formatBytesCompact(presentation().technical.fullByteLength ?? 0),
+            })}
+          </span>
+          <button
+            type="button"
+            class="sem-truncate-btn"
+            disabled={loadingFull()}
+            onClick={() => void handleLoadFullPayload()}
+          >
+            {loadingFull()
+              ? translateAny('attention.ui.loadingFullPayload')
+              : translateAny('attention.ui.loadFullPayload')}
+          </button>
+        </div>
+      </Show>
+
+      {/* Layer 3: Collapsed Technical Details (Expand on Demand) */}
+      <Show
+        when={rawJsonText() && presentation().category !== 'ask_user' && presentation().category !== 'secret_handoff'}
+      >
+        <div class="sem-tech-section">
+          <div class="sem-tech-bar">
+            <button
+              type="button"
+              class="sem-tech-toggle"
+              aria-expanded={rawExpanded() ? 'true' : 'false'}
+              onClick={() => setRawExpanded((prev) => !prev)}
+            >
+              <Icon name={rawExpanded() ? 'down' : 'next'} />
+              <span>
+                {rawExpanded()
+                  ? translateAny('attention.ui.hideRawParams')
+                  : translateAny('attention.ui.inspectRawParams')}
+              </span>
+              <code class="sem-tech-tool">{presentation().technical.toolName}</code>
+            </button>
+            <Show when={rawExpanded()}>
+              <button type="button" class="sem-copy-btn" onClick={() => void handleCopyJson()}>
+                <Icon name={copiedJson() ? 'check' : 'copy'} />
+                <span>
+                  {copiedJson() ? translateAny('attention.ui.copied') : translateAny('attention.ui.copyJson')}
+                </span>
+              </button>
+            </Show>
+          </div>
+          <Show when={rawExpanded()}>
+            <pre class="sem-tech-json">{rawJsonText()}</pre>
+          </Show>
+        </div>
+      </Show>
+
+      <Show when={props.surface === 'inbox'}>
+        <div class="sem-inbox-meta">
+          <span class="muted">
+            {t('desktop.operations.requested')} {timestamp(props.item.createdAt, language())}
+          </span>
+          <a class="text-link" href={href(`runs/${props.item.runId}`)}>
+            {t('desktop.base.runDetails')}
+          </a>
+        </div>
+      </Show>
+
+      <ErrorNotice error={props.error} />
+
+      {/* Layer 4: Honest Decision Action Footer */}
+      <Show when={props.pending}>
+        <div class="inline-attention-footer sem-attention-footer">
+          <div class="inline-attention-secondary-links">
+            <Show when={isApproval() && isHighRisk()}>
+              <span class="sem-highrisk-hint">{translateAny('attention.ui.highRiskFooterHint')}</span>
+            </Show>
+            <Show when={presentation().capabilities.permanentRule}>
+              {(rule) => {
+                const scopeText = () => trLoc(rule().label);
+                return (
+                  <button
+                    type="button"
+                    class="text-link inline-attention-upgrade"
+                    title={trLoc(rule().detail)}
+                    disabled={props.actionPending || isTruncatedLocked()}
+                    onClick={() =>
+                      props.onRespond(props.item, 'allow', { rememberForSession: true, rememberRule: true })
+                    }
+                  >
+                    {rule().executorKind === 'flow'
+                      ? translateAny('attention.ui.rememberRuleForFlow', { scope: scopeText() })
+                      : translateAny('attention.ui.rememberRuleForBot', { scope: scopeText() })}
+                  </button>
+                );
+              }}
+            </Show>
+            <Show when={canUpgradeWorkspaceAuto()}>
+              <button
+                type="button"
+                class="text-link inline-attention-upgrade"
+                disabled={props.actionPending || isTruncatedLocked()}
+                onClick={() => props.onUpgradeWorkspaceAuto?.(props.item)}
+              >
+                {translateAny('attention.ui.switchWorkspaceAuto')}
+              </button>
+            </Show>
+          </div>
+          <div class="inline-attention-actions">
+            <Show when={isBrowserHandoff()}>
+              <Action
+                disabled={props.actionPending}
+                onClick={() => void invoke('browser.openWindow', { profileKey: browserProfileKey() }).catch(() => {})}
+              >
+                {translateAny('attention.ui.openBrowser')}
+              </Action>
+            </Show>
+            <Action disabled={props.actionPending} onClick={handleDeny}>
+              {denyLabel()} <kbd>Esc</kbd>
+            </Action>
+            <Show when={presentation().capabilities.sessionScope}>
+              {(scope) => (
+                <button
+                  type="button"
+                  class="action"
+                  disabled={props.actionPending || isTruncatedLocked()}
+                  title={trLoc(scope().detail)}
+                  onClick={() => props.onRespond(props.item, 'allow', { rememberForSession: true })}
+                >
+                  {translateAny('attention.ui.allowSessionScoped', { scope: trLoc(scope().label) })}
+                </button>
+              )}
+            </Show>
+            <button
+              type="button"
+              class={[
+                'action',
+                isApproval() && isHighRisk()
+                  ? armedHighRisk()
+                    ? 'sem-btn-danger-armed'
+                    : 'sem-btn-danger-arm'
+                  : 'primary',
+              ]}
+              disabled={props.actionPending || isTruncatedLocked() || (!isApproval() && !canSubmitInput())}
+              onClick={handlePrimaryAllow}
+            >
+              {primaryLabel()}
+              <Show when={isApproval() && !isHighRisk() && !isTruncatedLocked()}>
+                <kbd>{approveShortcutLabel}</kbd>
+              </Show>
+            </button>
+          </div>
+        </div>
+      </Show>
+    </section>
+  );
+}

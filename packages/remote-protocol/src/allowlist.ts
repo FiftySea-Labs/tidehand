@@ -34,6 +34,7 @@ export const REMOTE_READ_ACTIONS = [
   'runs.children',
   'runs.steerCapability',
   'attention.list',
+  'attention.getFullPayload',
   'models.list',
   'appearance.get',
   'avatars.get',
