@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Alert, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import * as Clipboard from 'expo-clipboard';
 import Constants from 'expo-constants';
 import * as FileSystem from 'expo-file-system';
@@ -24,6 +24,11 @@ import { MOBILE_APP_ICON_PREVIEWS } from '../../src/features/appearance/appIconP
 import { formatMobileClientBuild, formatRemoteHostBuild } from '../../src/features/diagnostics/buildInfo';
 import { buildRedactedMobileDiagnostics } from '../../src/features/diagnostics/connectionDiagnostics';
 import { formatHostHealthSummary } from '../../src/features/hosts/hostHealth';
+import {
+  clearAllSessionLocationGrants,
+  setLocationCapabilityEnabled,
+  useLocationPreferences,
+} from '../../src/features/location/locationPreferences';
 import {
   canInspectCapabilitiesOnHost,
   canManageCapabilitiesOnHost,
@@ -164,6 +169,7 @@ export default function SettingsTab() {
   const [pushLevel, setPushLevel] = useState<'needs_me' | 'all' | 'off'>('needs_me');
   const [pushTestBusy, setPushTestBusy] = useState(false);
   const [pushTestFeedback, setPushTestFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+  const locationPrefs = useLocationPreferences();
 
   const isOnline = connectionState.kind === 'online';
   const ownerAccess = isOwnerAcl(effectiveAcl);
@@ -865,6 +871,74 @@ export default function SettingsTab() {
                   </Pressable>
                 );
               })}
+            </View>
+          </View>
+
+          <View
+            style={{
+              padding: 18,
+              gap: 10,
+              borderBottomColor: theme.colors.border,
+              borderBottomWidth: StyleSheet.hairlineWidth,
+            }}
+          >
+            <View style={styles.settingRowLeft}>
+              <Reicon name="mapPin" color={theme.colors.textSecondary} size={17} />
+              <View style={{ flex: 1 }}>
+                <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
+                  {tMobile(language, 'mobile.settings.locationCapability')}
+                </Text>
+                <Text style={{ color: theme.colors.muted, fontSize: 12, marginTop: 2 }}>
+                  {tMobile(language, 'mobile.settings.locationCapabilityHint')}
+                </Text>
+              </View>
+            </View>
+            <View style={styles.pills}>
+              {([true, false] as const).map((enabledOption) => {
+                const active = locationPrefs.enabled === enabledOption;
+                return (
+                  <Pressable
+                    key={enabledOption ? 'on' : 'off'}
+                    onPress={() => {
+                      tapHaptic();
+                      setLocationCapabilityEnabled(enabledOption);
+                    }}
+                    style={[
+                      styles.sizePill,
+                      {
+                        backgroundColor: active ? theme.colors.selected : theme.colors.quiet,
+                        borderColor: active ? theme.colors.accent : 'transparent',
+                      },
+                    ]}
+                  >
+                    <Text
+                      style={{
+                        color: active ? theme.colors.accent : theme.colors.textSecondary,
+                        fontSize: 12.5,
+                        fontWeight: active ? '600' : '500',
+                      }}
+                    >
+                      {tMobile(language, enabledOption ? 'mobile.settings.on' : 'mobile.settings.off')}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+              {locationPrefs.sessionCityGrantCount > 0 ? (
+                <Pressable
+                  onPress={() => {
+                    tapHaptic();
+                    clearAllSessionLocationGrants();
+                    Alert.alert(tMobile(language, 'mobile.settings.locationSessionGrantsCleared'));
+                  }}
+                  style={[styles.sizePill, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]}
+                >
+                  <Text style={{ color: theme.colors.textSecondary, fontSize: 12.5, fontWeight: '500' }}>
+                    {tMobile(language, 'mobile.settings.locationClearSessionGrants', {
+                      count: locationPrefs.sessionCityGrantCount,
+                    })}
+                  </Text>
+                </Pressable>
+              ) : null}
             </View>
           </View>
 

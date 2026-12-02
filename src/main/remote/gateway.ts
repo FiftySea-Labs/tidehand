@@ -2,11 +2,15 @@ import { createHash } from 'node:crypto';
 import {
   COALESCABLE_READ_ACTIONS,
   computeAllowlistHash,
+  DEVICE_LOCATION_REQUEST_TYPE,
   evaluateHandshakeCompatibility,
   getRemoteActionKind,
   isValidPayloadValue,
   MAX_FRAME_BYTES,
   MIN_SUPPORTED_MOBILE_VERSION,
+  MOBILE_CONTEXT_CAPABILITY,
+  MOBILE_DEVICE_HANDOFF_CAPABILITY,
+  normalizeMobileClientContext,
   REMOTE_PROTOCOL_VERSION,
   RemoteProtocolError,
   type RemoteMessage,
@@ -120,6 +124,8 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
         'search-v1',
         'usage-v1',
         'capabilities-manage-v1',
+        MOBILE_CONTEXT_CAPABILITY,
+        MOBILE_DEVICE_HANDOFF_CAPABILITY,
       ]
     : [
         'diff-v1',
@@ -135,6 +141,8 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
         'search-v1',
         'usage-v1',
         'capabilities-manage-v1',
+        MOBILE_CONTEXT_CAPABILITY,
+        MOBILE_DEVICE_HANDOFF_CAPABILITY,
       ];
   const hostCapabilities = new Set(deps.supportedCapabilities ?? defaultCapabilities);
   const deviceCapabilities = new Map<string, Set<string>>();
@@ -1142,6 +1150,13 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
       effectiveInput = check.normalizedInput;
     }
 
+    if (action === 'conversations.send' && Object.hasOwn(effectiveInput, 'clientContext')) {
+      const { clientContext: rawClientContext, ...restInput } = effectiveInput;
+      const isMobileClient = device.clientKind !== 'desktop';
+      const normalizedContext = isMobileClient ? normalizeMobileClientContext(rawClientContext) : null;
+      effectiveInput = normalizedContext ? { ...restInput, clientContext: normalizedContext } : restInput;
+    }
+
     const execute = async (): Promise<HostResponse> => {
       const nativeResult = await executeGatewayNativeAction(action, effectiveInput, device, policy);
       let response: HostResponse;
@@ -1169,12 +1184,19 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
         if (action === 'attention.respond') {
           const decision = sanitizedInput.decision === 'deny' ? 'deny' : 'allow';
           const highRisk = sanitizedInput.confirmedHighRisk === true;
+          const attentionId = typeof sanitizedInput.attentionId === 'string' ? sanitizedInput.attentionId.trim() : '';
+          const attentionRecord = attentionId
+            ? deps.store.get<Item & { details?: Data }>('attention_requests', attentionId)
+            : undefined;
+          const isLocationRequest = attentionRecord?.details?.type === DEVICE_LOCATION_REQUEST_TYPE;
           deps.audit?.record({
             deviceId: device.deviceId,
             deviceName: device.deviceName,
             event: highRisk ? 'high_risk.confirmed' : 'attention.responded',
             action,
-            summary: `Attention ${decision}${highRisk ? ' (high-risk confirmed)' : ''}`,
+            summary: isLocationRequest
+              ? `Location ${decision === 'allow' ? 'shared' : 'declined'}`
+              : `Attention ${decision}${highRisk ? ' (high-risk confirmed)' : ''}`,
             outcome: response.ok ? 'ok' : 'error',
           });
         } else if (

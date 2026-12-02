@@ -1,4 +1,8 @@
-import type { MobileNetworkKind } from '@tidehand/remote-protocol';
+import {
+  MOBILE_CONTEXT_CAPABILITY,
+  MOBILE_DEVICE_HANDOFF_CAPABILITY,
+  type MobileNetworkKind,
+} from '@tidehand/remote-protocol';
 import { portableCompressionProvider } from '@tidehand/remote-protocol/noble';
 import {
   connectPairedHost as connectSharedPairedHost,
@@ -31,6 +35,8 @@ export const MOBILE_REMOTE_CAPABILITIES = [
   'search-v1',
   'usage-v1',
   'capabilities-manage-v1',
+  MOBILE_CONTEXT_CAPABILITY,
+  MOBILE_DEVICE_HANDOFF_CAPABILITY,
 ] as const;
 
 export interface ConnectPairedHostOptions {

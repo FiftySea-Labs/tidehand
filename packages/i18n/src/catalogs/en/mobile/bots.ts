@@ -118,6 +118,12 @@ export const enMobileBots = defineMessages('mobile.bots', {
   'mobile.bots.loading': 'Loading…',
   'mobile.bots.loadingImage': 'Loading image… {loadingPct0}%',
   'mobile.bots.loadingRunDetails': 'Loading run details…',
+  'mobile.bots.locationAttachedCity': 'City · {label}',
+  'mobile.bots.locationAttachedPrecise': 'Precise · {label}',
+  'mobile.bots.locationDisabledInSettings': 'Location sharing is turned off in Settings',
+  'mobile.bots.locationFailed': 'Could not read current location',
+  'mobile.bots.locationShareCity': 'Location (city)',
+  'mobile.bots.locationSharePrecise': 'Location (precise)',
   'mobile.bots.macAutomaticallyAssignsAnIsolated':
     'Mac automatically assigns an isolated workspace; enabling Trusted mode and custom host paths stay Mac-only.',
   'mobile.bots.makeLead': 'Make lead',

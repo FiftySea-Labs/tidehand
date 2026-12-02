@@ -1,8 +1,10 @@
 import type React from 'react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Alert,
   FlatList,
   Keyboard,
+  Linking,
   Platform,
   Pressable,
   ScrollView,
@@ -86,6 +88,9 @@ import type {
   MobileTurnChangeSetSummary,
 } from '../../../src/features/files/diffAndFilesStore';
 import { classifyArtifactPreviewKind, uint8ArrayToBase64 } from '../../../src/features/media/binaryUtils';
+import type { MobileLocationPrecision, MobileLocationSnapshot } from '@tidehand/remote-protocol';
+import { readCurrentDeviceLocation } from '../../../src/features/location/locationClient';
+import { useLocationPreferences } from '../../../src/features/location/locationPreferences';
 import { selectImageFromClipboard } from '../../../src/features/media/clipboardImage';
 import {
   consumeIncomingShareForBot,
@@ -288,6 +293,9 @@ export default function BotChatScreen() {
   const [composerFocused, setComposerFocused] = useState(false);
   const [showAttachSheet, setShowAttachSheet] = useState(false);
   const [attachments, setAttachments] = useState<ComposerAttachmentItem[]>([]);
+  const [attachedLocation, setAttachedLocation] = useState<MobileLocationSnapshot | null>(null);
+  const [locatingAttachment, setLocatingAttachment] = useState(false);
+  const locationPrefs = useLocationPreferences();
   const [feedbackNotice, setFeedbackNotice] = useState<string | null>(null);
   const [voiceListening, setVoiceListening] = useState(false);
   const [selectedModelKey, setSelectedModelKey] = useState<string | undefined>(undefined);
@@ -1024,6 +1032,40 @@ export default function BotChatScreen() {
     }
   }
 
+  async function handleAttachLocation(precision: MobileLocationPrecision) {
+    setShowAttachSheet(false);
+    if (!locationPrefs.enabled) {
+      flashNotice(tMobile(language, 'mobile.bots.locationDisabledInSettings'));
+      return;
+    }
+    if (locatingAttachment) return;
+    setLocatingAttachment(true);
+    try {
+      const reading = await readCurrentDeviceLocation({ precision, mayAskPermission: true });
+      if (reading.status === 'found') {
+        setAttachedLocation(reading.snapshot);
+        return;
+      }
+      if (reading.status === 'blocked') {
+        Alert.alert(
+          tMobile(language, 'mobile.inbox.locationBlockedTitle'),
+          tMobile(language, 'mobile.inbox.locationBlockedMessage'),
+          [
+            { text: tMobile(language, 'mobile.inbox.decline'), style: 'cancel' },
+            {
+              text: tMobile(language, 'mobile.inbox.locationOpenSettings'),
+              onPress: () => void Linking.openSettings().catch(() => {}),
+            },
+          ],
+        );
+        return;
+      }
+      flashNotice(tMobile(language, 'mobile.bots.locationFailed'));
+    } finally {
+      setLocatingAttachment(false);
+    }
+  }
+
   async function handlePickAndUpload(kind: 'camera' | 'library' | 'file' | 'clipboard') {
     setShowAttachSheet(false);
     if (!botId) return;
@@ -1204,8 +1246,10 @@ export default function BotChatScreen() {
           localUri: a.uri,
         }));
       const editTargetId = editingMessageId;
+      const locationToSend = attachedLocation ?? undefined;
       setDraft('');
       setAttachments([]);
+      setAttachedLocation(null);
       setQuotedMessage(null);
       setEditingMessageId(null);
       nearBottomRef.current = true;
@@ -1216,7 +1260,7 @@ export default function BotChatScreen() {
         return;
       }
 
-      if (isStreaming && attachmentIds.length === 0 && text.trim()) {
+      if (isStreaming && attachmentIds.length === 0 && !locationToSend && text.trim()) {
         const res = await steerOrQueueBotMessage(botId, targetSessionId, activeStreamRunId, text);
         flashNotice(translateMobile(language, res.delivery === 'steered' ? 'chatSteeredHint' : 'chatQueuedHint'));
         return;
@@ -1228,6 +1272,7 @@ export default function BotChatScreen() {
         text,
         attachmentIds.length ? attachmentIds : undefined,
         attachmentPreviews.length ? attachmentPreviews : undefined,
+        locationToSend,
       );
     } catch (err) {
       flashNotice(formatRemoteErrorMessage(err, language));
@@ -1238,7 +1283,7 @@ export default function BotChatScreen() {
   const showComposerStatusStrip =
     canChat && !anyModalOpen && (chatKeyboardHeight > 0 || (Platform.OS === 'web' && composerFocused));
   const composerExtraHeight =
-    (attachments.length > 0 ? 44 : 0) +
+    (attachments.length > 0 || attachedLocation ? 44 : 0) +
     (quotedMessage || editingMessageId ? 40 : 0) +
     (showComposerStatusStrip ? 38 : 0);
   // The list container shrinks by `chatKeyboardHeight`, so `bottomComposerClearance`
@@ -1448,8 +1493,41 @@ export default function BotChatScreen() {
                 </View>
               ) : null}
 
-              {attachments.length > 0 ? (
+              {attachments.length > 0 || attachedLocation ? (
                 <View style={styles.attachChipsRow}>
+                  {attachedLocation ? (
+                    <View
+                      style={[
+                        styles.attachChip,
+                        {
+                          backgroundColor: theme.colors.selected,
+                          borderColor: theme.colors.accent,
+                        },
+                      ]}
+                    >
+                      <Reicon name="mapPin" color={theme.colors.accent} size={13} boxSize={16} />
+                      <Text
+                        style={{
+                          color: theme.colors.accent,
+                          fontSize: 12,
+                          fontWeight: '600',
+                          maxWidth: 180,
+                        }}
+                        numberOfLines={1}
+                      >
+                        {tMobile(
+                          language,
+                          attachedLocation.precision === 'precise'
+                            ? 'mobile.bots.locationAttachedPrecise'
+                            : 'mobile.bots.locationAttachedCity',
+                          { label: attachedLocation.label },
+                        )}
+                      </Text>
+                      <Pressable onPress={() => setAttachedLocation(null)} hitSlop={8}>
+                        <Reicon name="x" color={theme.colors.accent} size={12} boxSize={14} />
+                      </Pressable>
+                    </View>
+                  ) : null}
                   {attachments.map((att) => (
                     <View
                       key={att.localId}
@@ -2466,6 +2544,46 @@ export default function BotChatScreen() {
                   <Reicon name="chevronRight" color={theme.colors.muted} size={15} boxSize={18} />
                 </Pressable>
               ))}
+              {locationPrefs.enabled ? (
+                <>
+                  <Pressable
+                    onPress={() => void handleAttachLocation('city')}
+                    style={[
+                      styles.sheetRow,
+                      {
+                        borderTopWidth: StyleSheet.hairlineWidth,
+                        borderTopColor: theme.colors.border,
+                      },
+                    ]}
+                  >
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                      <Reicon name="mapPin" color={theme.colors.accent} size={16} boxSize={18} />
+                      <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
+                        {tMobile(language, 'mobile.bots.locationShareCity')}
+                      </Text>
+                    </View>
+                    <Reicon name="chevronRight" color={theme.colors.muted} size={15} boxSize={18} />
+                  </Pressable>
+                  <Pressable
+                    onPress={() => void handleAttachLocation('precise')}
+                    style={[
+                      styles.sheetRow,
+                      {
+                        borderTopWidth: StyleSheet.hairlineWidth,
+                        borderTopColor: theme.colors.border,
+                      },
+                    ]}
+                  >
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                      <Reicon name="mapPin" color={theme.colors.textSecondary} size={16} boxSize={18} />
+                      <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
+                        {tMobile(language, 'mobile.bots.locationSharePrecise')}
+                      </Text>
+                    </View>
+                    <Reicon name="chevronRight" color={theme.colors.muted} size={15} boxSize={18} />
+                  </Pressable>
+                </>
+              ) : null}
             </Pressable>
           </Pressable>
         )}

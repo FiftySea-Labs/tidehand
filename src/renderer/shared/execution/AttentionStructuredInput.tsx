@@ -21,7 +21,7 @@ export interface AskUserQuestion {
 
 export function isStructuredInputAttention(item: AttentionItem): boolean {
   const kind = item.details.type;
-  return kind === 'ask_user' || kind === 'secret_handoff' || kind === 'mcp_setup';
+  return kind === 'ask_user' || kind === 'secret_handoff' || kind === 'mcp_setup' || kind === 'device_location_request';
 }
 
 export function formatAttentionToolLabel(value: unknown, t: DesktopTranslate): string | undefined {
@@ -63,6 +63,8 @@ export function formatAttentionToolLabel(value: unknown, t: DesktopTranslate): s
       return t('desktop.execution.sendExternalImMessage');
     case 'ask_user':
       return t('desktop.execution.clarificationQuestions');
+    case 'request_user_location':
+      return t('desktop.execution.locationRequested');
     case 'request_secret_handoff':
       return t('desktop.execution.saveCredentialToVault');
     case 'request_mcp_setup':
@@ -156,6 +158,7 @@ export function AttentionStructuredInput(props: {
 
   // secret_handoff / mcp_setup password state (never persisted in DOM history)
   const [secretValue, setSecretValue] = createSignal('');
+  const [locationText, setLocationText] = createSignal('');
 
   createEffect(
     () => props.item.id,
@@ -166,12 +169,17 @@ export function AttentionStructuredInput(props: {
       setOtherText({});
       setTextValues({});
       setSecretValue('');
+      setLocationText('');
     },
   );
 
   createEffect(
     () => {
       const kind = type();
+      if (kind === 'device_location_request') {
+        const place = locationText().trim();
+        return { answer: place, canSubmit: place.length > 0 };
+      }
       if (kind === 'secret_handoff') {
         const val = secretValue().trim();
         return { answer: val, canSubmit: val.length > 0 };
@@ -389,6 +397,20 @@ export function AttentionStructuredInput(props: {
             onInput={(e) => setSecretValue(e.currentTarget.value)}
           />
           <p class="attention-privacy-note">{t('desktop.execution.tokenIsStoredInThe')}</p>
+        </div>
+      </Show>
+
+      <Show when={type() === 'device_location_request'}>
+        <div class="attention-secret-block">
+          <input
+            class="attention-text-input"
+            type="text"
+            autocomplete="off"
+            placeholder={t('desktop.execution.enterCityOrPlace')}
+            value={locationText()}
+            onInput={(e) => setLocationText(e.currentTarget.value)}
+          />
+          <p class="attention-privacy-note">{t('desktop.execution.locationUsedOnlyForThisTurn')}</p>
         </div>
       </Show>
     </div>

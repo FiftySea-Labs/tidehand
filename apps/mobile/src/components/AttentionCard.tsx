@@ -1,13 +1,24 @@
-import React, { useState } from 'react';
-import { Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Alert, AppState, Linking, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import { WebView } from 'react-native-webview';
+import {
+  DEVICE_LOCATION_REQUEST_TYPE,
+  encodeLocationAttentionAnswer,
+  type MobileLocationPrecision,
+} from '@tidehand/remote-protocol';
 import {
   buildSandboxedArtifactHtml,
   isArtifactNavigationAllowed,
   isHighRiskAttention,
   type MobileAttentionItem,
 } from '../features/attention/attentionStore';
+import { readCurrentDeviceLocation } from '../features/location/locationClient';
+import {
+  isSessionCityLocationAllowed,
+  setSessionCityLocationAllowed,
+  useLocationPreferences,
+} from '../features/location/locationPreferences';
 import { tMobile, translateMobile, type MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { ArtifactPreviewModal, type MobileArtifactPreviewPayload } from './ArtifactPreviewModal';
@@ -60,10 +71,17 @@ export const AttentionCard = React.memo(function AttentionCard(props: {
   const [answerDraft, setAnswerDraft] = useState('');
   const [selectedOptions, setSelectedOptions] = useState<string[]>([]);
   const [submitting, setSubmitting] = useState(false);
+  const [locating, setLocating] = useState(false);
+  const [locationError, setLocationError] = useState<string | null>(null);
+  const [manualLocationMode, setManualLocationMode] = useState(false);
+  const [rememberCityForSession, setRememberCityForSession] = useState(false);
+  const autoSharedRef = useRef<string | null>(null);
+  const locationPrefs = useLocationPreferences();
 
   const details = item.details ?? {};
   const isSwitchOffer = details.kind === 'switch_offer' || Boolean(details.switchOffer);
   const isInput = item.kind === 'input';
+  const isLocationRequest = isInput && details.type === DEVICE_LOCATION_REQUEST_TYPE;
   const delegatedToOwner = !isInput && !isSwitchOffer && item.delegatedToOwner === true;
   const requestedByName =
     typeof item.requestedByDisplayName === 'string' && item.requestedByDisplayName.trim()
@@ -111,6 +129,71 @@ export const AttentionCard = React.memo(function AttentionCard(props: {
     }
   }
 
+  const handleShareLocation = useCallback(
+    async (precision: MobileLocationPrecision, automatic = false) => {
+      if (submitting || locating) return;
+      setLocationError(null);
+      setLocating(true);
+      try {
+        const reading = await readCurrentDeviceLocation({
+          precision,
+          mayAskPermission: !automatic,
+        });
+        if (reading.status === 'found') {
+          setSubmitting(true);
+          if (!automatic && Platform.OS === 'ios') {
+            void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+          }
+          const encoded = encodeLocationAttentionAnswer(reading.snapshot);
+          await props.onRespond(item.id, 'allow', { answer: encoded });
+          if (precision === 'city' && rememberCityForSession && sourceBotId && sourceSessionId) {
+            setSessionCityLocationAllowed({ botId: sourceBotId, sessionId: sourceSessionId }, true);
+          }
+          return;
+        }
+        if (automatic) return;
+        if (Platform.OS === 'ios') {
+          void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
+        }
+        if (reading.status === 'disabled') {
+          setManualLocationMode(true);
+          setLocationError(tMobile(language, 'mobile.bots.locationDisabledInSettings'));
+          return;
+        }
+        if (reading.status === 'blocked') {
+          Alert.alert(
+            tMobile(language, 'mobile.inbox.locationBlockedTitle'),
+            tMobile(language, 'mobile.inbox.locationBlockedMessage'),
+            [
+              { text: tMobile(language, 'mobile.inbox.decline'), style: 'cancel' },
+              {
+                text: tMobile(language, 'mobile.inbox.locationOpenSettings'),
+                onPress: () => void Linking.openSettings().catch(() => {}),
+              },
+            ],
+          );
+          setManualLocationMode(true);
+          return;
+        }
+        setLocationError(tMobile(language, 'mobile.inbox.locationUnavailable'));
+      } finally {
+        setLocating(false);
+        setSubmitting(false);
+      }
+    },
+    [item.id, language, locating, props, rememberCityForSession, sourceBotId, sourceSessionId, submitting],
+  );
+
+  // Foreground-only automatic city-level share when the user opted in for this session.
+  useEffect(() => {
+    if (!isLocationRequest || !locationPrefs.enabled || !sourceBotId || !sourceSessionId) return;
+    if (AppState.currentState !== 'active') return;
+    if (autoSharedRef.current === item.id) return;
+    if (!isSessionCityLocationAllowed({ botId: sourceBotId, sessionId: sourceSessionId })) return;
+    autoSharedRef.current = item.id;
+    void handleShareLocation('city', true);
+  }, [handleShareLocation, isLocationRequest, item.id, locationPrefs.enabled, sourceBotId, sourceSessionId]);
+
   async function handleApproval(decision: 'allow' | 'deny', rememberForSession = false) {
     if (submitting) return;
     if (decision === 'allow' && highRisk && !armedHighRisk) {
@@ -157,8 +240,10 @@ export const AttentionCard = React.memo(function AttentionCard(props: {
       >
         <View style={styles.bannerLeft}>
           <Reicon
-            name={highRisk ? 'shieldAlert' : 'shieldCheck'}
-            color={highRisk ? theme.colors.dangerFg : theme.colors.textSecondary}
+            name={isLocationRequest ? 'mapPin' : highRisk ? 'shieldAlert' : 'shieldCheck'}
+            color={
+              highRisk ? theme.colors.dangerFg : isLocationRequest ? theme.colors.accent : theme.colors.textSecondary
+            }
             size={15}
             boxSize={18}
           />
@@ -172,13 +257,15 @@ export const AttentionCard = React.memo(function AttentionCard(props: {
           >
             {isSwitchOffer
               ? tMobile(language, 'mobile.inbox.modelSwitchOffer')
-              : isInput
-                ? tMobile(language, 'mobile.inbox.inputRequested')
-                : delegatedToOwner
-                  ? tMobile(language, 'mobile.inbox.waitingForHostOwner')
-                  : highRisk
-                    ? tMobile(language, 'mobile.inbox.highRiskConfirmTwice')
-                    : tMobile(language, 'mobile.inbox.toolConfirmation')}
+              : isLocationRequest
+                ? tMobile(language, 'mobile.inbox.locationRequested')
+                : isInput
+                  ? tMobile(language, 'mobile.inbox.inputRequested')
+                  : delegatedToOwner
+                    ? tMobile(language, 'mobile.inbox.waitingForHostOwner')
+                    : highRisk
+                      ? tMobile(language, 'mobile.inbox.highRiskConfirmTwice')
+                      : tMobile(language, 'mobile.inbox.toolConfirmation')}
           </Text>
           {requestedByName ? (
             <Text style={{ color: theme.colors.accent, fontSize: 11.5, fontWeight: '600' }} numberOfLines={1}>
@@ -239,7 +326,154 @@ export const AttentionCard = React.memo(function AttentionCard(props: {
           </View>
         ) : null}
 
-        {isInput ? (
+        {isLocationRequest ? (
+          <View style={{ gap: 10 }}>
+            <Text style={{ color: theme.colors.textSecondary, fontSize: 12, lineHeight: 17 }}>
+              {locating
+                ? tMobile(language, 'mobile.inbox.locationLocating')
+                : tMobile(language, 'mobile.inbox.locationPrivacyNote')}
+            </Text>
+
+            {locationError ? (
+              <Text style={{ color: theme.colors.dangerFg, fontSize: 12, lineHeight: 17 }}>{locationError}</Text>
+            ) : null}
+
+            {!manualLocationMode && locationPrefs.enabled ? (
+              <>
+                <Pressable
+                  disabled={submitting || locating}
+                  onPress={() => void handleShareLocation('city', false)}
+                  style={[
+                    styles.btn,
+                    {
+                      backgroundColor: theme.colors.action,
+                      borderRadius: theme.radius.pill,
+                      opacity: submitting || locating ? 0.55 : 1,
+                    },
+                  ]}
+                >
+                  <Text style={{ color: theme.colors.onAction, fontSize: 13.5, fontWeight: '600' }}>
+                    {tMobile(language, 'mobile.inbox.locationShareCity')}
+                  </Text>
+                </Pressable>
+
+                <View style={styles.actions}>
+                  <Pressable
+                    disabled={submitting || locating}
+                    onPress={() => void handleShareLocation('precise', false)}
+                    style={[
+                      styles.btn,
+                      {
+                        backgroundColor: theme.colors.quiet,
+                        borderRadius: theme.radius.pill,
+                        flex: 1,
+                        opacity: submitting || locating ? 0.55 : 1,
+                      },
+                    ]}
+                  >
+                    <Text style={{ color: theme.colors.text, fontSize: 13, fontWeight: '600' }}>
+                      {tMobile(language, 'mobile.inbox.locationSharePrecise')}
+                    </Text>
+                  </Pressable>
+
+                  <Pressable
+                    disabled={submitting || locating}
+                    onPress={() => void handleApproval('deny')}
+                    style={[styles.btn, { backgroundColor: theme.colors.quiet, borderRadius: theme.radius.pill }]}
+                  >
+                    <Text style={{ color: theme.colors.textSecondary, fontSize: 13, fontWeight: '600' }}>
+                      {tMobile(language, 'mobile.inbox.locationDeclined')}
+                    </Text>
+                  </Pressable>
+                </View>
+
+                <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                  {sourceBotId && sourceSessionId ? (
+                    <Pressable
+                      onPress={() => setRememberCityForSession((v) => !v)}
+                      hitSlop={6}
+                      style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}
+                    >
+                      <View
+                        style={{
+                          width: 15,
+                          height: 15,
+                          borderRadius: 4,
+                          borderWidth: 1.5,
+                          borderColor: rememberCityForSession ? theme.colors.accent : theme.colors.border,
+                          backgroundColor: rememberCityForSession ? theme.colors.accent : 'transparent',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                        }}
+                      >
+                        {rememberCityForSession ? (
+                          <Reicon name="check" color={theme.colors.onAction} size={10} boxSize={12} />
+                        ) : null}
+                      </View>
+                      <Text style={{ color: theme.colors.textSecondary, fontSize: 12 }}>
+                        {tMobile(language, 'mobile.inbox.locationRememberCitySession')}
+                      </Text>
+                    </Pressable>
+                  ) : (
+                    <View />
+                  )}
+
+                  <Pressable onPress={() => setManualLocationMode(true)} hitSlop={6}>
+                    <Text style={{ color: theme.colors.accent, fontSize: 12, fontWeight: '500' }}>
+                      {tMobile(language, 'mobile.inbox.locationEnterManually')}
+                    </Text>
+                  </Pressable>
+                </View>
+              </>
+            ) : (
+              <>
+                <TextInput
+                  value={answerDraft}
+                  onChangeText={setAnswerDraft}
+                  placeholder={tMobile(language, 'mobile.inbox.locationManualPlaceholder')}
+                  placeholderTextColor={theme.colors.muted}
+                  style={[
+                    styles.inputBox,
+                    {
+                      backgroundColor: theme.colors.background,
+                      borderColor: theme.colors.fieldBorder,
+                      color: theme.colors.text,
+                      fontSize: theme.typography.base,
+                    },
+                  ]}
+                />
+                <View style={styles.actions}>
+                  <Pressable
+                    disabled={submitting}
+                    onPress={() => void handleApproval('deny')}
+                    style={[styles.btn, { backgroundColor: theme.colors.quiet, borderRadius: theme.radius.pill }]}
+                  >
+                    <Text style={{ color: theme.colors.text, fontSize: 13.5, fontWeight: '600' }}>
+                      {translateMobile(language, 'attentionDeny')}
+                    </Text>
+                  </Pressable>
+                  <Pressable
+                    disabled={submitting || !answerDraft.trim()}
+                    onPress={() => void submitInput()}
+                    style={[
+                      styles.btn,
+                      {
+                        backgroundColor: theme.colors.action,
+                        borderRadius: theme.radius.pill,
+                        flex: 1,
+                        opacity: submitting || !answerDraft.trim() ? 0.45 : 1,
+                      },
+                    ]}
+                  >
+                    <Text style={{ color: theme.colors.onAction, fontSize: 13.5, fontWeight: '600' }}>
+                      {tMobile(language, 'mobile.inbox.respond')}
+                    </Text>
+                  </Pressable>
+                </View>
+              </>
+            )}
+          </View>
+        ) : isInput ? (
           <View style={{ gap: 10 }}>
             {options.length > 0 ? (
               <View style={styles.optionRow}>

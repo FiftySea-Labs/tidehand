@@ -1123,6 +1123,27 @@ export function createRemoteAclEnforcer(params: {
   }
 
   function authorizeRpc(policy: PrincipalAclPolicy, action: string, input: Data): AclDecision {
+    if (action === 'attention.respond') {
+      const attentionId =
+        typeof input.attentionId === 'string'
+          ? input.attentionId.trim()
+          : typeof input.id === 'string'
+            ? input.id.trim()
+            : '';
+      const record = attentionId
+        ? params.store.get<Item & { runId?: string; kind?: string; details?: Data }>('attention_requests', attentionId)
+        : undefined;
+      if (record?.details?.requesterOnly === true && record.runId) {
+        const run = params.store.get<Run>('runs', record.runId);
+        if (run) {
+          const runAccess = resolveRunAccess(params.store, policy, run);
+          if (policy.id !== runAccess.ownerPrincipalId) {
+            return { allowed: false, code: 'ACL_FORBIDDEN', details: { reason: 'REQUESTER_ONLY' } };
+          }
+        }
+      }
+    }
+
     if (isOwnerPolicy(policy)) return { allowed: true };
 
     switch (action) {
@@ -2102,6 +2123,12 @@ export function createRemoteAclEnforcer(params: {
     if (!access.readable) return undefined;
 
     const requesterId = access.ownerPrincipalId;
+    // Privacy-bound device capability requests (e.g. location) are strictly visible only to the initiating principal.
+    if (record.details && typeof record.details === 'object' && (record.details as Data).requesterOnly === true) {
+      if (policy.id !== requesterId) return undefined;
+      return record;
+    }
+
     if (owner) {
       if (requesterId !== OWNER_PRINCIPAL_ID) {
         const requester = params.aclStore.resolvePolicy(requesterId);

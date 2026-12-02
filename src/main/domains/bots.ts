@@ -1,6 +1,7 @@
 import { existsSync, realpathSync, statSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import { type EntityAvatarConfig, normalizeAvatarTone, normalizeEntityAvatarConfig } from '@tidehand/avatar-kit';
+import { normalizeMobileClientContext } from '@tidehand/remote-protocol';
 import { normalizeBrowserProfileBinding, type BrowserProfileBinding } from '../../shared/browser';
 import {
   HostError,
@@ -21,6 +22,12 @@ import {
 } from '../../shared/host';
 import type { Attachments } from './attachments';
 import { ensureDefaultBotWorkspace, isDefaultBotWorkspace, rollbackCreatedBotWorkspace } from './bot-workspace';
+import {
+  clearEphemeralRunClientContext,
+  formatMobileTurnContextLines,
+  getEphemeralRunClientContext,
+  setEphemeralRunClientContext,
+} from './device-location-tool';
 import {
   canAccessBotMemory,
   canAccessSession,
@@ -602,6 +609,10 @@ export function createBots(
       const runOrigin: Data | undefined = retry
         ? { ...(explicitOrigin ?? {}), retryOf: retry.id, ...(modelOverride ? { switchOnce: true } : {}) }
         : explicitOrigin;
+      const clientContext =
+        !retry && explicitOrigin?.kind === 'remote_mobile' && Object.hasOwn(input, 'clientContext')
+          ? normalizeMobileClientContext(input.clientContext)
+          : null;
       const run = runs.start({
         requestId: 'conversation:' + botId + ':' + key,
         trigger: 'bot_message',
@@ -616,6 +627,10 @@ export function createBots(
         ...(modelOverride ? { modelOverride } : {}),
         origin: runOrigin,
       });
+      if (clientContext) {
+        // Keep mobile context (especially precise GPS coordinates) strictly in memory for this run only.
+        setEphemeralRunClientContext(run.id, clientContext);
+      }
       if (!retry) {
         writeMessage(session, 'user', messageText, {
           id: messageId,
@@ -1957,6 +1972,10 @@ export function createBots(
         ...unreadDigests.map((row) => `- [${row.title}] ${row.summary.slice(0, 600)}`),
       );
     }
+    const mobileClientContext = getEphemeralRunClientContext(run.id);
+    if (mobileClientContext) {
+      turnDeltaLines.push(...formatMobileTurnContextLines(mobileClientContext));
+    }
     if (turnDeltaLines.length > 0) {
       const deltaBlock = `<turn-context>\n${turnDeltaLines.join('\n').slice(0, 4000)}\n</turn-context>`;
       current = `${deltaBlock}\n\n${current}`;
@@ -2244,6 +2263,7 @@ export function createBots(
   }
 
   function settle(run: Run, prepared: PreparedRun | undefined) {
+    clearEphemeralRunClientContext(run.id);
     const noUpdateStage = store.get<Item & { reason?: string }>('flow_no_update_stage', run.id);
     if (noUpdateStage) {
       store.remove('flow_no_update_stage', run.id);
