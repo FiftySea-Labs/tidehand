@@ -201,7 +201,15 @@ test('P1 CR regressions: screenshot matcher rejects stale photos, prefers screen
   assert.match(cfgSrc, /'android\.permission\.READ_MEDIA_VIDEO'/);
   assert.match(cfgSrc, /'android\.permission\.READ_MEDIA_AUDIO'/);
   assert.match(cfgSrc, /'android\.permission\.WRITE_EXTERNAL_STORAGE'/);
-  assert.match(cfgSrc, /remindersPermission:\s*false/);
+  assert.doesNotMatch(cfgSrc, /remindersPermission:\s*false/);
+  assert.match(cfgSrc, /remindersPermission:\s*\n?\s*'[^']+'/);
+
+  // Guard against Metro `metroImportAll` crash: runtime dynamic `import('react-native')` evaluates
+  // removed `PushNotificationIOS` getter and triggers a fatal `NativeEventEmitter` crash on iOS launch.
+  const executorSrc = fs
+    .readFileSync(path.resolve(process.cwd(), 'src/features/actions/mobileActionExecutor.ts'), 'utf8')
+    .replace(/\/\/.*$/gm, '');
+  assert.doesNotMatch(executorSrc, /(?<!typeof\s)\bimport\(\s*['"]react-native['"]\s*\)/);
 });
 
 test('P1 CR regression: botChatStore ignores incomplete ui_block stubs and ingests full mobile_actions streaming blocks', () => {

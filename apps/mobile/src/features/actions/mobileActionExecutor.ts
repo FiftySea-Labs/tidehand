@@ -25,6 +25,19 @@ export const LOCAL_REMINDER_CHANNEL_ID = 'tidehand_reminders';
 
 let reminderNotificationSetupDone = false;
 
+function loadReactNative(): typeof import('react-native') | null {
+  try {
+    // Use CommonJS `require` rather than `await import('react-native')`: Metro compiles
+    // dynamic `import()` to `metroImportAll`, which eagerly evaluates every lazy getter on
+    // `react-native` (including removed `PushNotificationIOS` -> `new NativeEventEmitter(null)`
+    // fatal crash under React Native New Architecture).
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    return require('react-native') as typeof import('react-native');
+  } catch {
+    return null;
+  }
+}
+
 export type MobileActionExecutionResult =
   | { ok: true; kind: MobileHandoffAction['kind'] }
   | { ok: false; code: 'PERMISSION_DENIED' | 'INVALID_TIME' | 'UNAVAILABLE' | 'CANCELED' | 'FAILED' };
@@ -63,8 +76,8 @@ export async function ensureLocalReminderNotificationSetup(): Promise<void> {
         }),
       });
     }
-    const { Platform } = await import('react-native');
-    if (Platform.OS === 'android' && typeof Notifications.setNotificationChannelAsync === 'function') {
+    const rn = loadReactNative();
+    if (rn?.Platform.OS === 'android' && typeof Notifications.setNotificationChannelAsync === 'function') {
       await Notifications.setNotificationChannelAsync(LOCAL_REMINDER_CHANNEL_ID, {
         name: 'Reminders',
         importance: Notifications.AndroidImportance.HIGH,
@@ -79,7 +92,9 @@ export async function ensureLocalReminderNotificationSetup(): Promise<void> {
 }
 
 async function executeOpenMaps(action: MobileMapsAction): Promise<MobileActionExecutionResult> {
-  const { Linking, Platform } = await import('react-native');
+  const rn = loadReactNative();
+  if (!rn) return { ok: false, code: 'UNAVAILABLE' };
+  const { Linking, Platform } = rn;
   const platform = Platform.OS === 'android' ? 'android' : Platform.OS === 'ios' ? 'ios' : 'web';
   const primaryUrl = buildSafeMapsUrl(action, platform);
   try {
@@ -107,7 +122,9 @@ async function executeAddCalendarEvent(action: MobileCalendarAction): Promise<Mo
   }
 
   try {
-    const { Platform } = await import('react-native');
+    const rn = loadReactNative();
+    if (!rn) return { ok: false, code: 'UNAVAILABLE' };
+    const { Platform } = rn;
     const eventPayload = {
       title: action.title,
       startDate: new Date(action.startAt),
@@ -194,7 +211,9 @@ async function executeScheduleLocalReminder(action: MobileReminderAction): Promi
       return { ok: false, code: 'PERMISSION_DENIED' };
     }
 
-    const { Platform } = await import('react-native');
+    const rn = loadReactNative();
+    if (!rn) return { ok: false, code: 'UNAVAILABLE' };
+    const { Platform } = rn;
     await Notifications.scheduleNotificationAsync({
       content: {
         title: action.title,
@@ -216,7 +235,9 @@ async function executeScheduleLocalReminder(action: MobileReminderAction): Promi
 
 async function executeShareText(action: MobileShareTextAction): Promise<MobileActionExecutionResult> {
   try {
-    const { Share } = await import('react-native');
+    const rn = loadReactNative();
+    if (!rn) return { ok: false, code: 'UNAVAILABLE' };
+    const { Share } = rn;
     await Share.share({
       ...(action.title ? { title: action.title } : {}),
       message: action.text,
