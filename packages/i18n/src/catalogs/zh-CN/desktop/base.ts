@@ -200,6 +200,7 @@ export const zhCNDesktopBase = defineTranslation(enDesktopBase, {
   'desktop.base.role': '职责',
   'desktop.base.routeType': '路由类型',
   'desktop.base.routes': '智能路由',
+  'desktop.base.runtimes': '运行环境',
   'desktop.base.run': '运行流程',
   'desktop.base.runDate': '今天 09:44',
   'desktop.base.runDetails': '运行详情',

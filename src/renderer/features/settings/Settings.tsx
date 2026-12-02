@@ -15,6 +15,7 @@ import { GeneralSettings } from './GeneralSettings';
 import { McpSettings } from './McpSettings';
 import { ModelConnections } from './ModelConnections';
 import { ModelRoutes } from './ModelRoutes';
+import { ModelRuntimes } from './ModelRuntimes';
 import { PermissionSettings } from './PermissionSettings';
 import { RemoteSettings } from './RemoteSettings';
 import { SetupForm, type SetupKind } from './SetupForm';
@@ -53,7 +54,7 @@ export function Settings(props: {
       }
     }
     for (const place of searchSettingsPlaces(q, SETTINGS_PLACES.length)) {
-      if (place.id === 'routes') matched.add('models');
+      if (place.id === 'routes' || place.id === 'runtimes') matched.add('models');
       else if (place.id === 'browser') matched.add('mcp');
       else matched.add(place.id);
     }
@@ -119,7 +120,8 @@ export function Settings(props: {
                         class="nav-link"
                         href={href(`settings/${item.key}`)}
                         aria-current={
-                          props.page === item.key || (props.page === 'routes' && item.key === 'models')
+                          props.page === item.key ||
+                          ((props.page === 'routes' || props.page === 'runtimes') && item.key === 'models')
                             ? 'page'
                             : undefined
                         }
@@ -159,7 +161,7 @@ export function Settings(props: {
             <Match when={props.page === 'diagnostics'}>
               <DiagnosticsSettings desktop={props.desktop} />
             </Match>
-            <Match when={props.page === 'models' || props.page === 'routes'}>
+            <Match when={props.page === 'models' || props.page === 'routes' || props.page === 'runtimes'}>
               <Show
                 when={props.desktop}
                 fallback={
@@ -175,15 +177,31 @@ export function Settings(props: {
                         >
                           {t('desktop.base.routes')}
                         </a>
+                        <a
+                          href={href('settings/models/runtimes')}
+                          aria-current={props.page === 'runtimes' ? 'page' : undefined}
+                        >
+                          {t('desktop.base.runtimes')}
+                        </a>
                       </nav>
                     </div>
-                    <SetupSettings kind={props.page as 'models' | 'routes'} />
+                    <Show
+                      when={props.page !== 'runtimes'}
+                      fallback={<p class="muted">{t('desktop.base.unavailable')}</p>}
+                    >
+                      <SetupSettings kind={props.page as 'models' | 'routes'} />
+                    </Show>
                   </>
                 }
               >
-                <Show when={props.page === 'routes'} fallback={<ModelConnections page={props.page} />}>
-                  <ModelRoutes botId={props.botId} routeId={props.routeId} />
-                </Show>
+                <Switch fallback={<ModelConnections page={props.page === 'routes' ? 'routes' : 'models'} />}>
+                  <Match when={props.page === 'routes'}>
+                    <ModelRoutes botId={props.botId} routeId={props.routeId} />
+                  </Match>
+                  <Match when={props.page === 'runtimes'}>
+                    <ModelRuntimes />
+                  </Match>
+                </Switch>
               </Show>
             </Match>
             <Match when={props.page === 'voice'}>
@@ -221,6 +239,7 @@ export function Settings(props: {
                 props.page !== 'usage' &&
                 props.page !== 'voice' &&
                 props.page !== 'remote' &&
+                props.page !== 'runtimes' &&
                 props.page
               }
               keyed

@@ -51,6 +51,7 @@ export type SettingsPlaceId =
   | 'shortcuts'
   | 'models'
   | 'routes'
+  | 'runtimes'
   | 'voice'
   | 'usage'
   | 'skills'
@@ -127,6 +128,15 @@ export const SETTINGS_PLACES: readonly SettingsPlace[] = [
     titleKey: 'presets.settingsPlace.routes.title',
     summaryKey: 'presets.settingsPlace.routes.summary',
     keywordsKey: 'presets.settingsPlace.routes.keywords',
+    policy: 'owner_ui_only',
+    aiSections: ['models'],
+  },
+  {
+    id: 'runtimes',
+    path: 'settings/models/runtimes',
+    titleKey: 'presets.settingsPlace.runtimes.title',
+    summaryKey: 'presets.settingsPlace.runtimes.summary',
+    keywordsKey: 'presets.settingsPlace.runtimes.keywords',
     policy: 'owner_ui_only',
     aiSections: ['models'],
   },

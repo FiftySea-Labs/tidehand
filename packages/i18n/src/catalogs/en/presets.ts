@@ -34,6 +34,11 @@ export const enPresets = defineMessages('presets', {
   'presets.settingsPlace.routes.summary':
     'Multi-provider fallback routes, account pools, smart routing rules, and cross-provider handoff policy.',
   'presets.settingsPlace.routes.keywords': 'route,routes,routing,fallback,pool,handoff',
+  'presets.settingsPlace.runtimes.title': 'Runtimes & CLI Tools',
+  'presets.settingsPlace.runtimes.summary':
+    'Installed versions, update checks, source switching, and updates for AI harnesses (Codex, Claude, Antigravity, OpenCode, Pi) and supporting tools (Python, uv, Node.js, CUA, Sherpa-ONNX).',
+  'presets.settingsPlace.runtimes.keywords':
+    'runtime,runtimes,cli,harness,codex,claude,antigravity,opencode,pi,python,uv,node,cua,sherpa,version,update,upgrade,toolchain',
   'presets.settingsPlace.voice.title': 'Voice & Dictation',
   'presets.settingsPlace.voice.summary':
     'Local speech-to-text dictation engine, microphone permissions, hotwords, and text-to-speech playback.',
