@@ -476,13 +476,7 @@ export function Sidebar(props: {
     <aside class="sidebar" id="workspace-navigation">
       <div class="sidebar-drag-zone" aria-hidden="true" />
       <div class="sidebar-tools">
-        <a
-          class="brand-emblem"
-          href={href('')}
-          aria-label={t('desktop.base.app')}
-          title={t('desktop.base.app')}
-          onClick={props.onNavigate}
-        >
+        <span class="brand-emblem" role="img" aria-label={t('desktop.base.app')}>
           <svg class="brand-emblem-mark" viewBox="220 220 584 584" fill="none" aria-hidden="true">
             <path
               class="brand-emblem-arm-accent"
@@ -499,7 +493,7 @@ export function Sidebar(props: {
               stroke-linejoin="round"
             />
           </svg>
-        </a>
+        </span>
         <div class="sidebar-tool-buttons">
           <button
             id="workspace-search"

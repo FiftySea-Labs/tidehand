@@ -144,11 +144,8 @@
   border-radius: 10px;
   background: transparent;
   flex: none;
-  transition: background-color 140ms ease;
-  -webkit-app-region: no-drag;
-}
-.brand-emblem:hover {
-  background: var(--quiet);
+  pointer-events: none;
+  user-select: none;
 }
 .brand-emblem-mark {
   width: 26px;
