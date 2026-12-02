@@ -297,6 +297,7 @@ test('Codex dynamicTools bridge executes controlled write_file/edit_file inside 
       botId: bot.id,
       requestId: 'codex-ws-write',
       text: 'Create hello-test.md and update line 2',
+      origin: { toolExecutionMode: 'host_controlled_strict' },
     });
     const run = await h.runtime.runs.wait(sent.runId);
     equal(run.status, 'succeeded');
@@ -480,6 +481,7 @@ test('Codex passes developerInstructions on start/resume, migrates legacy handle
       sessionId: session.id,
       requestId: 'req-create-1',
       text: 'CREATE_FILE',
+      origin: { toolExecutionMode: 'host_controlled_strict' },
     });
     const run1 = await h.runtime.runs.wait(sent1.runId);
     equal(run1.status, 'succeeded');
@@ -498,6 +500,7 @@ test('Codex passes developerInstructions on start/resume, migrates legacy handle
       sessionId: session.id,
       requestId: 'req-edit-2',
       text: 'EDIT_FILE',
+      origin: { toolExecutionMode: 'host_controlled_strict' },
     });
     const run2 = await h.runtime.runs.wait(sent2.runId);
     equal(run2.status, 'succeeded');
@@ -515,6 +518,7 @@ test('Codex passes developerInstructions on start/resume, migrates legacy handle
       botId: askBot.id,
       requestId: 'req-ask-1',
       text: 'ASK_WRITE',
+      origin: { toolExecutionMode: 'host_controlled_strict' },
     });
     // Wait until approval request appears.
     let approval: { id: string; version: number; status: string } | undefined;

@@ -56,8 +56,10 @@ import {
   persistCompaction,
   readWorkspaceInstructions,
   resolveContextWindow,
+  selectEligibleCompactionMessages,
   selectHistoryWithinBudget,
   selectMemoriesForBudget,
+  type CompactionSummarizer,
 } from './context';
 import { BOT_CAPABILITY_PROMPT } from './capability-prompt';
 import { formatWorkspaceRosterPrompt } from './object-calls';
@@ -89,6 +91,24 @@ export type Bot = Item & {
   historyEpoch: number;
 };
 
+export type SessionSyncWatermark = {
+  memoryEpoch?: number;
+  rosterFingerprint?: string;
+  profileVersion?: number;
+  lastDelegationSeq?: number;
+};
+
+export type ScheduleDigestRecord = Item & {
+  id: string;
+  botId: string;
+  scheduleId?: string;
+  title: string;
+  summary: string;
+  runId: string;
+  createdAt: number;
+  consumedAt?: number;
+};
+
 export type Session = Item & {
   version: number;
   botId: string;
@@ -99,6 +119,8 @@ export type Session = Item & {
   visibility?: 'private' | 'shared';
   forkedFromSessionId?: string;
   forkedFromMessageId?: string;
+  planMode?: boolean;
+  syncWatermark?: SessionSyncWatermark;
   archived: boolean;
   createdAt: number;
   updatedAt: number;
@@ -133,7 +155,7 @@ export type Message = Item & {
   replyToMessageId?: string;
   replyPreview?: string;
   uiBlocks?: UiBlock[];
-  kind?: 'compaction' | 'delegation_result';
+  kind?: 'compaction' | 'delegation_result' | 'handoff';
   compaction?: { beforeTokens: number; afterTokens: number; coveredUntilSeq: number; auto?: boolean };
   delegation?: DelegationResultMeta;
 };
@@ -231,6 +253,50 @@ function redactSecretTokens(raw: string): string {
   );
 }
 
+/**
+ * Formats cache-friendly runtime environment metadata (local date, weekday, IANA timezone, OS)
+ * plus optional external IM channel framing for interactive BOT turns.
+ */
+function formatRuntimeEnvironmentContext(run: Run, nowMs = Date.now()): string[] {
+  const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+  const dateObj = new Date(nowMs);
+  let dateLabel = dateObj.toISOString().slice(0, 10);
+  let weekday = '';
+  try {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: tz,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).formatToParts(dateObj);
+    const part = (kind: string) => parts.find((p) => p.type === kind)?.value ?? '';
+    const built = `${part('year')}-${part('month')}-${part('day')}`;
+    if (/^\d{4}-\d{2}-\d{2}$/.test(built)) dateLabel = built;
+    weekday = new Intl.DateTimeFormat('en-US', { timeZone: tz, weekday: 'long' }).format(dateObj);
+  } catch {
+    // Fall back to UTC ISO date when Intl timezone formatting is unavailable.
+  }
+  const osLabel = process.platform === 'darwin' ? 'macOS' : process.platform === 'win32' ? 'Windows' : 'Linux';
+  const lines = [
+    `Runtime context: Local date ${dateLabel}${weekday ? ` (${weekday})` : ''}, timezone ${tz}, OS ${osLabel}.`,
+  ];
+  if (run.request.origin?.kind === 'channel') {
+    const provider =
+      (typeof run.request.origin.platform === 'string' && run.request.origin.platform.trim()
+        ? run.request.origin.platform.trim()
+        : undefined) ??
+      (typeof run.request.origin.provider === 'string' && run.request.origin.provider.trim()
+        ? run.request.origin.provider.trim()
+        : undefined) ??
+      'external IM';
+    const chatType = run.request.origin.chatType === 'group' ? 'group' : 'direct';
+    lines.push(
+      `Channel context: External IM channel (${provider}, ${chatType} chat). Keep replies concise and readable on mobile chat clients.`,
+    );
+  }
+  return lines;
+}
+
 export function createBots(
   store: Store,
   runs: Runs,
@@ -243,9 +309,69 @@ export function createBots(
     dataRoot?: string;
     aclStore?: RemoteAclStore;
     onScheduleChanged?: (scheduleId: string) => void;
+    getCompactionSummarizer?: () => CompactionSummarizer | undefined;
+    getUserProfile?: () => { version: number; text: string };
+    onTurnSettled?: (botId: string, sessionId: string) => void;
+    onPreCompaction?: (botId: string) => void;
+    onSessionBoundary?: (botId: string) => void;
   },
 ) {
   const autoCompactFailures = new Map<string, number>();
+  const inFlightCompactions = new Map<string, Promise<void>>();
+  const SCHEDULE_DIGESTS_TABLE = 'schedule_digests';
+  const SCHEDULE_DIGEST_MAX_ENTRY_CHARS = 1_500;
+  const SCHEDULE_DIGEST_MAX_UNREAD_BYTES = 6_144;
+
+  function appendScheduleDigest(params: {
+    botId: string;
+    scheduleId?: string;
+    title: string;
+    summary: string;
+    runId: string;
+  }): void {
+    const cleanSummary = redactSecretTokens(params.summary.trim()).slice(0, SCHEDULE_DIGEST_MAX_ENTRY_CHARS);
+    if (!cleanSummary) return;
+    const digestId = `sdig:${params.runId}`;
+    if (store.get<ScheduleDigestRecord>(SCHEDULE_DIGESTS_TABLE, digestId)) return;
+    store.put<ScheduleDigestRecord>(SCHEDULE_DIGESTS_TABLE, {
+      id: digestId,
+      botId: params.botId,
+      ...(params.scheduleId ? { scheduleId: params.scheduleId } : {}),
+      title: params.title.slice(0, 120),
+      summary: cleanSummary,
+      runId: params.runId,
+      createdAt: Date.now(),
+    });
+    // Enforce a rolling 6 KB cap per BOT on unread standalone schedule digests.
+    const unread = store
+      .list<ScheduleDigestRecord>(SCHEDULE_DIGESTS_TABLE)
+      .filter((row) => row.botId === params.botId && !row.consumedAt)
+      .sort((a, b) => a.createdAt - b.createdAt);
+    let totalBytes = unread.reduce((sum, row) => sum + Buffer.byteLength(row.summary, 'utf8'), 0);
+    for (const oldest of unread) {
+      if (totalBytes <= SCHEDULE_DIGEST_MAX_UNREAD_BYTES) break;
+      store.remove(SCHEDULE_DIGESTS_TABLE, oldest.id);
+      totalBytes -= Buffer.byteLength(oldest.summary, 'utf8');
+    }
+  }
+
+  function listUnreadScheduleDigests(botId: string): ScheduleDigestRecord[] {
+    return store
+      .list<ScheduleDigestRecord>(SCHEDULE_DIGESTS_TABLE)
+      .filter((row) => row.botId === botId && !row.consumedAt)
+      .sort((a, b) => a.createdAt - b.createdAt)
+      .slice(-8);
+  }
+
+  function markScheduleDigestsConsumed(ids: readonly string[]): void {
+    const now = Date.now();
+    for (const digestId of ids) {
+      const row = store.get<ScheduleDigestRecord>(SCHEDULE_DIGESTS_TABLE, digestId);
+      if (row && !row.consumedAt) {
+        store.put<ScheduleDigestRecord>(SCHEDULE_DIGESTS_TABLE, { ...row, consumedAt: now });
+      }
+    }
+  }
   const get = (botId: string) => read<Bot>(store, 'bots', botId, 'BOT_NOT_FOUND');
 
   // DEC-01 Option A: smoothly migrate legacy non-archived BOTs that use an isolated default
@@ -371,7 +497,9 @@ export function createBots(
   }
 
   function latestSessionReportedTokens(botId: string, sessionId: string): number | undefined {
+    const compaction = latestCompaction(store, botId, sessionId);
     const db = (store as Store & { db?: import('node:sqlite').DatabaseSync }).db;
+    let recent: Run | undefined;
     if (db) {
       const row = db
         .prepare(
@@ -385,21 +513,25 @@ export function createBots(
            LIMIT 1`,
         )
         .get(botId, sessionId) as { body?: string } | undefined;
-      if (!row?.body) return undefined;
-      const recent = JSON.parse(row.body) as Run;
-      return extractReportedContextTokens(recent?.usage ?? (recent?.result?.usage as Data | undefined));
+      if (row?.body) recent = JSON.parse(row.body) as Run;
+    } else {
+      recent = store
+        .list<Run>('runs')
+        .filter(
+          (r) =>
+            r.request.executor.kind === 'bot' &&
+            r.request.executor.id === botId &&
+            r.request.target.sessionId === sessionId &&
+            r.status === 'succeeded',
+        )
+        .sort((a, b) => (b.endedAt ?? b.createdAt) - (a.endedAt ?? a.createdAt))[0];
     }
-    const recent = store
-      .list<Run>('runs')
-      .filter(
-        (r) =>
-          r.request.executor.kind === 'bot' &&
-          r.request.executor.id === botId &&
-          r.request.target.sessionId === sessionId &&
-          r.status === 'succeeded',
-      )
-      .sort((a, b) => (b.endedAt ?? b.createdAt) - (a.endedAt ?? a.createdAt))[0];
-    return extractReportedContextTokens(recent?.usage ?? (recent?.result?.usage as Data | undefined));
+    if (!recent) return undefined;
+    // Ignore stale pre-compaction reported token counts until a newer turn completes after compaction.
+    if (compaction && compaction.createdAt >= (recent.endedAt ?? recent.createdAt)) {
+      return undefined;
+    }
+    return extractReportedContextTokens(recent.usage ?? (recent.result?.usage as Data | undefined));
   }
 
   function submit(input: Data, retry?: Run) {
@@ -1095,6 +1227,22 @@ export function createBots(
         store.remove('bot_sessions', row.id);
         return { sessionId: row.id };
       }),
+    'conversations.setPlanMode': (input) =>
+      store.transaction(() => {
+        const botId = text(input.botId, 'botId', 200);
+        const sessionId = text(input.sessionId, 'sessionId', 200);
+        if (typeof input.enabled !== 'boolean') {
+          throw new HostError('INVALID_FIELD', { field: 'enabled', reason: 'Expected boolean.' });
+        }
+        active(botId);
+        const session = getSession(botId, sessionId, true);
+        return store.put<Session>('bot_sessions', {
+          ...session,
+          planMode: input.enabled,
+          version: session.version + 1,
+          updatedAt: Date.now(),
+        });
+      }),
     'conversations.deleteMessage': (input) =>
       store.transaction(() => {
         const botId = text(input.botId, 'botId', 200);
@@ -1191,46 +1339,113 @@ export function createBots(
         lastReportedContextTokens: sessionId ? latestSessionReportedTokens(botId, sessionId) : undefined,
       });
     },
-    'conversations.compact': (input) =>
-      store.transaction(() => {
-        const botId = text(input.botId, 'botId', 200);
-        const sessionId = text(input.sessionId, 'sessionId', 200);
-        const instructions = optionalText(input.instructions, 'instructions', 500);
-        const bot = active(botId);
-        const session = getSession(botId, sessionId, true);
+    'conversations.compact': async (input) => {
+      const botId = text(input.botId, 'botId', 200);
+      const sessionId = text(input.sessionId, 'sessionId', 200);
+      const instructions = optionalText(input.instructions, 'instructions', 500);
+      const existingCompact = inFlightCompactions.get(sessionId);
+      if (existingCompact) {
+        await existingCompact.catch(() => {});
+      }
+
+      const work = (async () => {
+        const botSnapshot = active(botId);
+        getSession(botId, sessionId, true);
         ensureNoActiveRunForSession(sessionId);
-        const messages = sessionMessages(botId, sessionId);
-        const remembered = memory(botId);
-        const before = inspectSessionContext(store, {
-          botId,
-          sessionId,
-          botName: bot.name,
-          botRole: bot.role,
-          workspacePath: bot.workspacePath,
-          selection: bot.selection,
-          memories: remembered.essentialItems ?? remembered.items,
-          messages,
-          lastReportedContextTokens: latestSessionReportedTokens(botId, sessionId),
+        const snapshotMessages = sessionMessages(botId, sessionId);
+        const latestBefore = latestCompaction(store, botId, sessionId);
+        const uncompactedBefore = latestBefore
+          ? snapshotMessages.filter((m) => m.seq > latestBefore.coveredUntilSeq)
+          : snapshotMessages;
+        const eligibleBefore = selectEligibleCompactionMessages(uncompactedBefore, 0);
+        if (eligibleBefore.length < 2) throw new HostError('NOTHING_TO_COMPACT');
+        const beforeHistoryEpoch = botSnapshot.historyEpoch;
+        const beforeCompactionId = latestBefore?.id;
+        const targetMaxSeq = eligibleBefore[eligibleBefore.length - 1]!.seq;
+        const eligibleIds = eligibleBefore.map((m) => m.id);
+
+        let summaryOverride: string | undefined;
+        const summarizer = extras?.getCompactionSummarizer?.();
+        if (summarizer) {
+          try {
+            summaryOverride = await summarizer({
+              botId: botSnapshot.id,
+              botName: botSnapshot.name,
+              selection: botSnapshot.selection,
+              messages: eligibleBefore,
+              instructions,
+            });
+          } catch {
+            summaryOverride = undefined;
+          }
+        }
+
+        return store.transaction(() => {
+          const bot = active(botId);
+          const session = getSession(botId, sessionId, true);
+          ensureNoActiveRunForSession(sessionId);
+          const messages = sessionMessages(botId, sessionId);
+          const latest = latestCompaction(store, botId, sessionId);
+          const liveIds = new Set(messages.map((m) => m.id));
+          if (
+            bot.historyEpoch !== beforeHistoryEpoch ||
+            latest?.id !== beforeCompactionId ||
+            eligibleIds.some((idVal) => !liveIds.has(idVal))
+          ) {
+            throw new HostError('CONVERSATION_BUSY');
+          }
+          // Restrict compaction strictly to the exact messages summarized before `await summarizer()`
+          // so any concurrent turn that arrived after targetMaxSeq is never silently swallowed.
+          const uncompacted = messages.filter(
+            (m) => (!latest || m.seq > latest.coveredUntilSeq) && m.seq <= targetMaxSeq,
+          );
+          const remembered = memory(botId);
+          const before = inspectSessionContext(store, {
+            botId,
+            sessionId,
+            botName: bot.name,
+            botRole: bot.role,
+            workspacePath: bot.workspacePath,
+            selection: bot.selection,
+            memories: remembered.essentialItems ?? remembered.items,
+            messages,
+            lastReportedContextTokens: latestSessionReportedTokens(botId, sessionId),
+          });
+          const compaction = persistCompaction(store, {
+            botId,
+            sessionId,
+            messages: uncompacted,
+            beforeTokens: before.usedTokens,
+            instructions,
+            summaryOverride,
+          });
+          writeMessage(session, 'system', compaction.summary, {
+            kind: 'compaction',
+            compaction: {
+              beforeTokens: compaction.beforeTokens,
+              afterTokens: compaction.afterTokens,
+              coveredUntilSeq: compaction.coveredUntilSeq,
+            },
+          });
+          store.put<Bot>('bots', { ...bot, historyEpoch: bot.historyEpoch + 1, updatedAt: Date.now() });
+          autoCompactFailures.delete(sessionId);
+          return compaction;
         });
-        const compaction = persistCompaction(store, {
-          botId,
-          sessionId,
-          messages,
-          beforeTokens: before.usedTokens,
-          instructions,
-        });
-        writeMessage(session, 'system', compaction.summary, {
-          kind: 'compaction',
-          compaction: {
-            beforeTokens: compaction.beforeTokens,
-            afterTokens: compaction.afterTokens,
-            coveredUntilSeq: compaction.coveredUntilSeq,
-          },
-        });
-        store.put<Bot>('bots', { ...bot, historyEpoch: bot.historyEpoch + 1, updatedAt: Date.now() });
-        autoCompactFailures.delete(sessionId);
-        return compaction;
-      }),
+      })();
+
+      const settledMarker = work.then(
+        () => {},
+        () => {},
+      );
+      inFlightCompactions.set(sessionId, settledMarker);
+      try {
+        return await work;
+      } finally {
+        if (inFlightCompactions.get(sessionId) === settledMarker) {
+          inFlightCompactions.delete(sessionId);
+        }
+      }
+    },
     'conversations.fork': (input) =>
       store.transaction(() => {
         const botId = text(input.botId, 'botId', 200);
@@ -1496,16 +1711,41 @@ export function createBots(
     },
   };
 
-  function prepare(run: Run): PreparedRun {
-    const bot = active(run.request.executor.id);
+  async function prepare(run: Run): Promise<PreparedRun> {
+    let bot = active(run.request.executor.id);
     const session = getSession(bot.id, text(run.request.target.sessionId, 'sessionId', 200), true);
-    const remembered = memory(bot.id);
+    const pendingCompact = inFlightCompactions.get(session.id);
+    if (pendingCompact) {
+      await pendingCompact.catch(() => {});
+      bot = active(run.request.executor.id);
+    }
     const input = run.request.input ?? {};
+    const instruction = input.text ?? input.instruction ?? input.request;
+    let current = typeof instruction === 'string' ? text(instruction, 'instruction') : JSON.stringify(input);
+    if (typeof input.replyPreview === 'string' && input.replyPreview.trim()) {
+      current = `Replying to earlier message: "${input.replyPreview.trim()}"\n\n${current}`;
+    }
+
+    const isSchedule = run.request.trigger === 'schedule' || run.request.trigger === 'schedule_trial';
+    const historyScope = input.historyScope;
+
+    // Pre-turn budget guard: compact earlier turns before sending if current input would exceed the threshold.
+    if (run.request.trigger === 'bot_message' && historyScope !== 'none') {
+      const preMessages = sessionMessages(bot.id, session.id);
+      const preOwn = preMessages.find((message) => message.id === input.messageId);
+      const incomingTokens = estimateTokens(current);
+      await runAutoCompactAsync(bot.id, session.id, {
+        incomingInputTokens: incomingTokens,
+        excludeFromSeq: preOwn?.seq,
+        selectionOverride: run.request.modelOverride,
+      });
+      bot = active(run.request.executor.id);
+    }
+
+    const remembered = memory(bot.id);
     const messages = sessionMessages(bot.id, session.id);
     const ownMessage = messages.find((message) => message.id === input.messageId);
     const attemptTime = run.createdAt;
-    const isSchedule = run.request.trigger === 'schedule' || run.request.trigger === 'schedule_trial';
-    const historyScope = input.historyScope;
     const maxMessages =
       historyScope === 'none'
         ? 0
@@ -1542,13 +1782,27 @@ export function createBots(
     const workspaceDoc = readWorkspaceInstructions(bot.workspacePath);
     const callerPolicy = extras?.aclStore?.resolvePolicy(resolveRunPrincipalId(run));
     const memoryAllowed = !callerPolicy || canAccessBotMemory(callerPolicy, bot.id);
-    const nonOwnerRun = Boolean(callerPolicy && !isOwnerPolicy(callerPolicy));
+    const isNonOwnerChannel = run.request.origin?.kind === 'channel' && run.request.origin?.isOwner !== true;
+    const nonOwnerRun = Boolean((callerPolicy && !isOwnerPolicy(callerPolicy)) || isNonOwnerChannel);
+    const isGroupChannel = run.request.origin?.kind === 'channel' && run.request.origin?.chatType === 'group';
+    const isNativeGroupChat = run.request.origin?.isGroupChat === true || Boolean(run.request.target.groupChatId);
+    const isOwnerInteractive1on1 = !nonOwnerRun && !isGroupChannel && !isNativeGroupChat;
+    const profileAllowed = isOwnerInteractive1on1 && run.request.trigger !== 'follow_up';
+    const userProfile = profileAllowed ? extras?.getUserProfile?.() : undefined;
     const essentialPool = memoryAllowed
       ? (remembered.essentialItems ?? remembered.items.filter((item) => item.tier !== 'searchable'))
       : [];
     const selectedMemories = memoryAllowed ? selectMemoriesForBudget(essentialPool) : [];
     const system = ['You are ' + bot.name + '.', bot.role];
     const handoffSystem = system.join('\n');
+    if (run.request.trigger !== 'follow_up') {
+      system.push(...formatRuntimeEnvironmentContext(run, attemptTime));
+    }
+    if (session.planMode === true) {
+      system.push(
+        '[Plan Mode Active: Read-only planning and analysis only. Do not modify workspace files, run mutating commands, change settings, or save memories until the user exits Plan Mode.]',
+      );
+    }
     if (bot.workspacePath) {
       const policy = nonOwnerRun ? 'ask' : (bot.permissionPolicy ?? 'ask');
       const workspaceTools = 'list_files, search_files, read_file, write_file, and edit_file';
@@ -1590,12 +1844,15 @@ export function createBots(
     if (workspaceDoc) {
       system.push(`Workspace instructions (${workspaceDoc.fileName}):\n${workspaceDoc.content}`);
     }
+    if (userProfile?.text) {
+      system.push(`Global user profile:\n${userProfile.text}`);
+    }
     if (selectedMemories.length) {
       system.push('User-confirmed preferences:', ...selectedMemories.map((item) => item.text));
     }
     if (memoryAllowed && ((remembered.searchableCount ?? 0) > 0 || run.request.trigger === 'bot_message')) {
       system.push(
-        'You can call read-only tools memory_search, memory_list, and session_history_search to retrieve additional confirmed memories or past conversation snippets on demand.',
+        'Memory tools: call memory_search, memory_list, and session_history_search to retrieve confirmed memories or past conversations on demand; proactively call propose_memory when the user states a lasting preference, recurring rule, personal/project fact, or correction of how you work.',
       );
     } else if (!memoryAllowed && run.request.trigger === 'bot_message') {
       system.push(
@@ -1617,6 +1874,15 @@ export function createBots(
     const activeSelection = run.request.modelOverride ?? bot.selection;
     const windowTokens = resolveContextWindow(store, activeSelection);
     const compaction = historyScope === 'none' ? undefined : latestCompaction(store, bot.id, session.id);
+    const handoffNotes = messages.filter((message) => message.kind === 'handoff' && message.text.trim()).slice(-2);
+    if (handoffNotes.length > 0) {
+      system.push(
+        'Handoff context from previous conversation:',
+        ...handoffNotes.map((message) => message.text.slice(0, 2000)),
+      );
+    }
+    const sessionMode = isSchedule || run.request.trigger === 'follow_up' ? 'new_ephemeral' : 'resume_owned';
+    const watermark = session.syncWatermark;
     const recentDelegations =
       historyScope === 'none'
         ? []
@@ -1629,7 +1895,10 @@ export function createBots(
                 (!compaction || message.seq > compaction.coveredUntilSeq),
             )
             .slice(-5);
-    if (recentDelegations.length > 0) {
+    // On fresh sessions (no watermark yet), include recent delegation results in system;
+    // on resumed owned sessions, emit only newly arrived delegations via <turn-context>
+    // so the system prefix remains KV-cache stable.
+    if (recentDelegations.length > 0 && !(sessionMode === 'resume_owned' && watermark)) {
       system.push(
         'Recent background delegation results in this conversation:',
         ...recentDelegations.map((message) => {
@@ -1640,10 +1909,57 @@ export function createBots(
       );
     }
 
-    const instruction = input.text ?? input.instruction ?? input.request;
-    let current = typeof instruction === 'string' ? text(instruction, 'instruction') : JSON.stringify(input);
-    if (typeof input.replyPreview === 'string' && input.replyPreview.trim()) {
-      current = `Replying to earlier message: "${input.replyPreview.trim()}"\n\n${current}`;
+    const turnDeltaLines: string[] = [];
+    if (sessionMode === 'resume_owned' && watermark) {
+      if (memoryAllowed && remembered.epoch !== watermark.memoryEpoch) {
+        if (selectedMemories.length > 0) {
+          turnDeltaLines.push(
+            'Updated confirmed memories:',
+            ...selectedMemories.slice(0, 12).map((item) => `- ${item.text.slice(0, 180)}`),
+          );
+        } else {
+          turnDeltaLines.push(
+            'Updated confirmed memories: none currently active (disregard previously injected memories).',
+          );
+        }
+      }
+      if (profileAllowed && userProfile && userProfile.version !== watermark.profileVersion) {
+        if (userProfile.text) {
+          turnDeltaLines.push(`Updated global user profile:\n${userProfile.text.slice(0, 1000)}`);
+        } else {
+          turnDeltaLines.push(
+            'Updated global user profile: cleared (disregard previously injected global user profile).',
+          );
+        }
+      }
+      if (workspaceRoster.fingerprint !== watermark.rosterFingerprint && workspaceRoster.text) {
+        turnDeltaLines.push(workspaceRoster.text.slice(0, 1000));
+      }
+      const newDelegations = recentDelegations.filter((m) => m.seq > (watermark.lastDelegationSeq ?? 0));
+      if (newDelegations.length > 0) {
+        turnDeltaLines.push(
+          'New background task results:',
+          ...newDelegations.map((message) => {
+            const d = message.delegation!;
+            const outcome = d.resultExcerpt || d.error || d.requestSummary;
+            return `- ${d.targetBotName} (${d.status}): ${outcome.slice(0, 600)}`;
+          }),
+        );
+      }
+    }
+    const unreadDigests =
+      isOwnerInteractive1on1 && session.purpose === 'chat' && run.request.trigger === 'bot_message'
+        ? listUnreadScheduleDigests(bot.id)
+        : [];
+    if (unreadDigests.length > 0) {
+      turnDeltaLines.push(
+        'Recent standalone schedule updates since your last turn:',
+        ...unreadDigests.map((row) => `- [${row.title}] ${row.summary.slice(0, 600)}`),
+      );
+    }
+    if (turnDeltaLines.length > 0) {
+      const deltaBlock = `<turn-context>\n${turnDeltaLines.join('\n').slice(0, 4000)}\n</turn-context>`;
+      current = `${deltaBlock}\n\n${current}`;
     }
 
     const attachmentIds = run.request.inputRefs ?? ownMessage?.attachments?.map((a) => a.id) ?? [];
@@ -1663,25 +1979,39 @@ export function createBots(
       system.push(selectedHistory.summary);
     }
 
+    const coalescedHistory: Array<{ role: 'user' | 'assistant'; content: string }> = [];
+    for (const message of selectedHistory.history) {
+      const role = message.role as 'user' | 'assistant';
+      const prev = coalescedHistory[coalescedHistory.length - 1];
+      if (prev && prev.role === role) {
+        prev.content = `${prev.content}\n\n${message.text}`;
+      } else {
+        coalescedHistory.push({ role, content: message.text });
+      }
+    }
+
+    const syncSnapshot: SessionSyncWatermark = {
+      memoryEpoch: remembered.epoch,
+      rosterFingerprint: workspaceRoster.fingerprint,
+      profileVersion: userProfile?.version ?? 0,
+      lastDelegationSeq: recentDelegations.at(-1)?.seq ?? watermark?.lastDelegationSeq ?? 0,
+    };
+
     return {
       messages: [
         { role: 'system', content: system.join('\n') },
-        ...selectedHistory.history.map((message) => ({
-          role: message.role as 'user' | 'assistant',
-          content: message.text,
-        })),
+        ...coalescedHistory,
         { role: 'user', content: current, ...(currentParts ? { parts: currentParts } : {}) },
       ],
       selection: activeSelection,
-      sessionMode: isSchedule || run.request.trigger === 'follow_up' ? 'new_ephemeral' : 'resume_owned',
+      sessionMode,
       sessionRef: session.id,
       contextFingerprint: digest({
         botId: bot.id,
         version: bot.version,
         history: bot.historyEpoch,
-        memory: remembered.epoch,
         compaction: compaction?.id,
-        roster: workspaceRoster.fingerprint,
+        planMode: session.planMode === true,
       }),
       metadata: {
         botId: bot.id,
@@ -1693,6 +2023,14 @@ export function createBots(
         historyIds: selectedHistory.history.map((message) => message.id),
         memoryIds: selectedMemories.map((item) => item.id),
         memoryEpoch: remembered.epoch,
+        syncSnapshot,
+        ...(unreadDigests.length > 0 ? { consumedDigestIds: unreadDigests.map((row) => row.id) } : {}),
+        ...(session.planMode === true ? { planMode: true } : {}),
+        ...(bot.workspacePath ? { workspacePath: bot.workspacePath } : {}),
+        permissionPolicy: bot.permissionPolicy ?? 'workspace_auto',
+        allowShell: bot.allowShell === true,
+        ...(nonOwnerRun ? { nonOwner: true } : {}),
+        ...(extras?.dataRoot ? { dataRoot: extras.dataRoot } : {}),
         // Web search is a foundational default-on capability for normal BOT runs
         // and disabled only for non-interactive follow-up evaluations.
         ...(run.request.trigger !== 'follow_up' ? { allowWebSearch: true } : {}),
@@ -1709,15 +2047,170 @@ export function createBots(
     const bot = active(run.request.executor.id);
     const sessionId = text(run.request.target.sessionId, 'sessionId', 200);
     getSession(bot.id, sessionId, true);
-    if (
-      prepared.metadata?.botVersion !== bot.version ||
-      prepared.metadata?.historyEpoch !== bot.historyEpoch ||
-      prepared.metadata?.memoryEpoch !== memory(bot.id).epoch
-    )
+    if (prepared.metadata?.botVersion !== bot.version || prepared.metadata?.historyEpoch !== bot.historyEpoch)
       throw new HostError('BOT_CONTEXT_CHANGED');
   }
 
+  function commitAutoCompaction(
+    botId: string,
+    sessionId: string,
+    uncompacted: Message[],
+    beforeTokens: number,
+    summaryOverride?: string,
+    keepRecent = 2,
+  ): void {
+    const bot = store.get<Bot>('bots', botId);
+    const session = store.get<Session>('bot_sessions', sessionId);
+    if (!bot || bot.archived || !session || session.botId !== botId || session.archived) return;
+    extras?.onPreCompaction?.(bot.id);
+    const compaction = persistCompaction(store, {
+      botId: bot.id,
+      sessionId: session.id,
+      messages: uncompacted,
+      beforeTokens,
+      keepRecent,
+      minReductionRatio: 0.15,
+      summaryOverride,
+    });
+    const freshSession = store.get<Session>('bot_sessions', session.id) ?? session;
+    writeMessage(freshSession, 'system', compaction.summary, {
+      kind: 'compaction',
+      compaction: {
+        beforeTokens: compaction.beforeTokens,
+        afterTokens: compaction.afterTokens,
+        coveredUntilSeq: compaction.coveredUntilSeq,
+        auto: true,
+      },
+    });
+    store.put<Bot>('bots', { ...bot, historyEpoch: bot.historyEpoch + 1, updatedAt: Date.now() });
+    autoCompactFailures.delete(session.id);
+  }
+
+  async function runAutoCompactAsync(
+    botId: string,
+    sessionId: string,
+    options?: {
+      completedRun?: Run;
+      incomingInputTokens?: number;
+      excludeFromSeq?: number;
+      selectionOverride?: ModelSelection;
+    },
+  ): Promise<void> {
+    const existing = inFlightCompactions.get(sessionId);
+    if (existing) {
+      await existing.catch(() => {});
+      return;
+    }
+    const failures = autoCompactFailures.get(sessionId) ?? 0;
+    if (failures >= 3) return;
+
+    const work = (async () => {
+      try {
+        const bot = store.get<Bot>('bots', botId);
+        const session = store.get<Session>('bot_sessions', sessionId);
+        if (!bot || bot.archived || !session || session.botId !== botId || session.archived) return;
+        const allMessages = sessionMessages(bot.id, session.id);
+        const messages =
+          typeof options?.excludeFromSeq === 'number'
+            ? allMessages.filter((m) => m.seq < options.excludeFromSeq!)
+            : allMessages;
+        const remembered = memory(bot.id);
+        const reported =
+          extractReportedContextTokens(
+            options?.completedRun?.usage ?? (options?.completedRun?.result?.usage as Data | undefined),
+          ) ?? latestSessionReportedTokens(bot.id, session.id);
+        const selectionUsed = options?.selectionOverride ?? bot.selection;
+        const breakdown = inspectSessionContext(store, {
+          botId: bot.id,
+          sessionId: session.id,
+          botName: bot.name,
+          botRole: bot.role,
+          workspacePath: bot.workspacePath,
+          selection: selectionUsed,
+          memories: remembered.essentialItems ?? remembered.items,
+          messages,
+          lastReportedContextTokens: reported,
+        });
+        const threshold = bot.autoCompactThreshold ?? 0.8;
+        if (breakdown.windowTokens <= 0) return;
+        const projectedTokens = breakdown.usedTokens + Math.max(0, options?.incomingInputTokens ?? 0);
+        if (projectedTokens / breakdown.windowTokens < threshold) return;
+        if (breakdown.messageCount < 6) return;
+
+        const latest = latestCompaction(store, bot.id, session.id);
+        const uncompacted = latest ? messages.filter((m) => m.seq > latest.coveredUntilSeq) : messages;
+        const eligible = selectEligibleCompactionMessages(uncompacted, 2);
+        if (eligible.length < 2) return;
+        const beforeHistoryEpoch = bot.historyEpoch;
+        const beforeCompactionId = latest?.id;
+        const targetMaxSeq = eligible[eligible.length - 1]!.seq;
+        const eligibleIds = eligible.map((m) => m.id);
+
+        let summaryOverride: string | undefined;
+        const summarizer = extras?.getCompactionSummarizer?.();
+        if (summarizer) {
+          try {
+            summaryOverride = await summarizer({
+              botId: bot.id,
+              botName: bot.name,
+              selection: selectionUsed,
+              messages: eligible,
+            });
+          } catch {
+            summaryOverride = undefined;
+          }
+        }
+        store.transaction(() => {
+          const freshBot = store.get<Bot>('bots', bot.id);
+          const freshSession = store.get<Session>('bot_sessions', session.id);
+          if (
+            !freshBot ||
+            freshBot.archived ||
+            !freshSession ||
+            freshSession.botId !== bot.id ||
+            freshSession.archived
+          ) {
+            return;
+          }
+          const latestNow = latestCompaction(store, bot.id, session.id);
+          const liveMessages = sessionMessages(bot.id, session.id);
+          const liveIds = new Set(liveMessages.map((m) => m.id));
+          // Discard stale compaction if rewind, delete, or another compaction changed session history while summarizing.
+          if (
+            freshBot.historyEpoch !== beforeHistoryEpoch ||
+            latestNow?.id !== beforeCompactionId ||
+            eligibleIds.some((idVal) => !liveIds.has(idVal))
+          ) {
+            return;
+          }
+          const targetMessages = liveMessages.filter(
+            (m) => (!latestNow || m.seq > latestNow.coveredUntilSeq) && m.seq <= targetMaxSeq,
+          );
+          if (targetMessages.length < 2) return;
+          commitAutoCompaction(bot.id, session.id, targetMessages, breakdown.usedTokens, summaryOverride, 0);
+        });
+      } catch {
+        autoCompactFailures.set(sessionId, failures + 1);
+      }
+    })();
+
+    inFlightCompactions.set(sessionId, work);
+    try {
+      await work;
+    } finally {
+      if (inFlightCompactions.get(sessionId) === work) {
+        inFlightCompactions.delete(sessionId);
+      }
+    }
+  }
+
   function maybeAutoCompact(bot: Bot, session: Session, completedRun?: Run) {
+    if (extras?.getCompactionSummarizer?.()) {
+      queueMicrotask(() => {
+        void runAutoCompactAsync(bot.id, session.id, { completedRun });
+      });
+      return;
+    }
     const failures = autoCompactFailures.get(session.id) ?? 0;
     if (failures >= 3) return;
     try {
@@ -1744,26 +2237,7 @@ export function createBots(
 
       const latest = latestCompaction(store, bot.id, session.id);
       const uncompacted = latest ? messages.filter((m) => m.seq > latest.coveredUntilSeq) : messages;
-      const compaction = persistCompaction(store, {
-        botId: bot.id,
-        sessionId: session.id,
-        messages: uncompacted,
-        beforeTokens: breakdown.usedTokens,
-        keepRecent: 2,
-        minReductionRatio: 0.15,
-      });
-      const freshSession = store.get<Session>('bot_sessions', session.id) ?? session;
-      writeMessage(freshSession, 'system', compaction.summary, {
-        kind: 'compaction',
-        compaction: {
-          beforeTokens: compaction.beforeTokens,
-          afterTokens: compaction.afterTokens,
-          coveredUntilSeq: compaction.coveredUntilSeq,
-          auto: true,
-        },
-      });
-      store.put<Bot>('bots', { ...bot, historyEpoch: bot.historyEpoch + 1, updatedAt: Date.now() });
-      autoCompactFailures.delete(session.id);
+      commitAutoCompaction(bot.id, session.id, uncompacted, breakdown.usedTokens);
     } catch {
       autoCompactFailures.set(session.id, failures + 1);
     }
@@ -1796,8 +2270,11 @@ export function createBots(
     )
       return;
     const messageId = prepared?.metadata?.userMessageId;
+    const isDelegationWakeup = run.request.origin?.delegationWakeup === true;
     const completed =
-      run.request.trigger === 'bot_message' && run.status === 'succeeded' && typeof messageId === 'string';
+      run.request.trigger === 'bot_message' &&
+      run.status === 'succeeded' &&
+      (typeof messageId === 'string' || isDelegationWakeup);
     writeMessage(session, 'assistant', run.text, {
       id: 'run:' + run.id,
       runId: run.id,
@@ -1807,8 +2284,23 @@ export function createBots(
       ...(stagedAttachments.length ? { attachments: stagedAttachments } : {}),
     });
     if (completed) {
+      const freshSession = store.get<Session>('bot_sessions', session.id) ?? session;
+      const syncSnap = prepared?.metadata?.syncSnapshot as SessionSyncWatermark | undefined;
+      if (syncSnap && typeof syncSnap === 'object') {
+        store.put<Session>('bot_sessions', {
+          ...freshSession,
+          syncWatermark: syncSnap,
+        });
+      }
+      const consumedDigestIds = prepared?.metadata?.consumedDigestIds;
+      if (Array.isArray(consumedDigestIds) && consumedDigestIds.length > 0) {
+        markScheduleDigestsConsumed(consumedDigestIds.filter((v): v is string => typeof v === 'string'));
+      }
       const bot = store.get<Bot>('bots', session.botId);
-      if (bot && !bot.archived) maybeAutoCompact(bot, session, run);
+      if (bot && !bot.archived) {
+        maybeAutoCompact(bot, freshSession, run);
+        extras?.onTurnSettled?.(bot.id, freshSession.id);
+      }
     }
     const scheduleId = run.request.origin?.scheduleId;
     const openItem = run.result?.openItem;
@@ -1821,6 +2313,15 @@ export function createBots(
       if (typeof openItem === 'string' && openItem.trim()) {
         store.put('schedule_open_items', { id: key, text: openItem.slice(0, 4000), runId: run.id });
       } else if (openItem === null) store.remove('schedule_open_items', key);
+      if (run.request.trigger === 'schedule' && session.purpose === 'schedule' && run.text?.trim()) {
+        appendScheduleDigest({
+          botId: session.botId,
+          scheduleId,
+          title: session.title || 'Scheduled run',
+          summary: run.text,
+          runId: run.id,
+        });
+      }
     }
   }
 
@@ -2017,6 +2518,16 @@ export function createBots(
     });
   }
 
+  function appendHandoffMessage(botId: string, sessionId: string, summary: string) {
+    return store.transaction(() => {
+      active(botId);
+      const session = getSession(botId, sessionId, true);
+      const clean = redactSecretTokens(summary.trim()).slice(0, 2000);
+      if (!clean) return undefined;
+      return writeMessage(session, 'system', clean, { kind: 'handoff' });
+    });
+  }
+
   return {
     handlers,
     get,
@@ -2033,6 +2544,8 @@ export function createBots(
     readSessionHistory,
     appendSteeredMessage,
     appendDelegationResult,
+    appendHandoffMessage,
+    listUnreadScheduleDigests,
   };
 }
 

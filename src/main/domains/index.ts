@@ -3,6 +3,7 @@ import {
   HostError,
   type Data,
   type Domains,
+  type Item,
   type ObjectRef,
   type PreparedRun,
   type Run,
@@ -20,6 +21,7 @@ import { createAvatars } from './avatars';
 import { createApprovalRules } from './approval-rules';
 import { createBotGroups } from './bot-groups';
 import { createControlActions } from './control-actions';
+import type { CompactionSummarizer } from './context';
 import { createBots, type Bots } from './bots';
 import { createBotTasksDomain } from './bot-collab-tools';
 import { createGroupChats } from './group-chats';
@@ -37,6 +39,7 @@ import { restoreMcpControlAction, restoreSkillControlAction } from './capability
 import { restoreBotLifecycleControlAction } from './bot-lifecycle-tools';
 import { restoreSkillLifecycleControlAction } from './skill-lifecycle-tools';
 import { restoreFlowUpdateControlAction } from './flow-lifecycle-tools';
+import { restoreSessionControlAction } from './session-tools';
 import type { SettingsBridge } from './settings-tools';
 import type { ChannelBridge } from './channel-outbound-tools';
 import type { EngineeringCapabilities, EngineeringCommandRunner } from './engineering-tools';
@@ -80,6 +83,7 @@ export function createDomains(
   setSettingsBridge(bridge: SettingsBridge): void;
   setChannelBridge(bridge: ChannelBridge): void;
   setEngineeringCapabilities(caps: EngineeringCapabilities): void;
+  setCompactionSummarizer(fn: CompactionSummarizer | undefined): void;
   submitChannelMessage(params: {
     botId: string;
     sessionKey: string;
@@ -113,6 +117,7 @@ export function createDomains(
   let codexSearchDelegate: CodexSearchDelegate | undefined;
   let settingsBridge: SettingsBridge | undefined;
   let channelBridge: ChannelBridge | undefined = options.channelBridge;
+  let compactionSummarizer: CompactionSummarizer | undefined;
   let engineeringCapabilities: EngineeringCapabilities = {
     ssh: options.engineeringCapabilities?.ssh === true,
     android: options.engineeringCapabilities?.android === true,
@@ -149,6 +154,17 @@ export function createDomains(
       dataRoot: root,
       aclStore,
       onScheduleChanged: (scheduleId) => scheduleChangeHook?.(scheduleId),
+      getCompactionSummarizer: () => compactionSummarizer,
+      getUserProfile: () => memory.getUserProfile(),
+      onTurnSettled: (botId) => {
+        reviews.maybeTriggerEventReview(botId, 'turn_milestone');
+      },
+      onPreCompaction: (botId) => {
+        reviews.maybeTriggerEventReview(botId, 'pre_compaction');
+      },
+      onSessionBoundary: (botId) => {
+        reviews.maybeTriggerEventReview(botId, 'session_boundary');
+      },
     },
   );
   const botGroups = createBotGroups(store, {
@@ -192,6 +208,15 @@ export function createDomains(
     onScheduleChanged: (scheduleId, exemptRunId) => scheduleChangeHook?.(scheduleId, exemptRunId),
     restoreMemory: (botId, memoryId, expectedVersion) => {
       memory.restoreEffective(botId, memoryId, expectedVersion);
+    },
+    undoDirectMemory: (botId, memoryId, expectedVersion, beforeSnapshot) => {
+      memory.undoDirectSave(botId, memoryId, expectedVersion, beforeSnapshot);
+    },
+    restoreUserProfile: (beforeSnapshot, expectedVersion) => {
+      memory.restoreUserProfile(beforeSnapshot, expectedVersion);
+    },
+    restoreSessionLifecycle: (kind, targetId, beforeSnapshot, expectedVersion) => {
+      restoreSessionControlAction(store, kind, targetId, beforeSnapshot, expectedVersion);
     },
     restoreAppearance: (beforeSnapshot, expectedAfterSnapshot) => {
       if (!settingsBridge?.getAppearance || !settingsBridge?.updateAppearance) {
@@ -256,10 +281,35 @@ export function createDomains(
       if (Object.hasOwn(beforeSnapshot, 'allowShell')) {
         nextPayload.allowShell = beforeSnapshot.allowShell === true;
       }
+      if (Object.hasOwn(beforeSnapshot, 'autoCompactThreshold')) {
+        nextPayload.autoCompactThreshold =
+          typeof beforeSnapshot.autoCompactThreshold === 'number' ? beforeSnapshot.autoCompactThreshold : null;
+      }
       if (Object.hasOwn(beforeSnapshot, 'selection')) {
         nextPayload.selection = beforeSnapshot.selection ?? undefined;
       }
       bots.handlers['bots.save'](nextPayload);
+      if (
+        Object.hasOwn(beforeSnapshot, 'memoryReviewEnabled') ||
+        Object.hasOwn(beforeSnapshot, 'memoryReviewCadence')
+      ) {
+        const currentReview = store.get<Item & { version?: number; enabled?: boolean; cadence?: string }>(
+          'memory_review_settings',
+          botId,
+        );
+        if (currentReview) {
+          store.put('memory_review_settings', {
+            ...currentReview,
+            version: (currentReview.version ?? 0) + 1,
+            ...(typeof beforeSnapshot.memoryReviewEnabled === 'boolean'
+              ? { enabled: beforeSnapshot.memoryReviewEnabled }
+              : {}),
+            ...(typeof beforeSnapshot.memoryReviewCadence === 'string'
+              ? { cadence: beforeSnapshot.memoryReviewCadence }
+              : {}),
+          });
+        }
+      }
     },
     restoreMcpSettings: (serverId, beforeSnapshot, expectedVersion) => {
       restoreMcpControlAction(
@@ -329,6 +379,9 @@ export function createDomains(
     getChannelBridge: () => channelBridge,
     getEngineeringCapabilities: () => engineeringCapabilities,
     engineeringCommandRunner: options.engineeringCommandRunner,
+    onSessionBoundary: (botId) => {
+      reviews.maybeTriggerEventReview(botId, 'session_boundary');
+    },
     stageRunAttachment: (run, params) =>
       attachments.stageBytes(run.request.executor, params.name, params.bytes, params.mimeType, {
         sessionId: run.request.target.sessionId,
@@ -433,6 +486,9 @@ export function createDomains(
         android: caps.android === true,
       };
     },
+    setCompactionSummarizer(fn) {
+      compactionSummarizer = fn;
+    },
     ensureSession: bots.ensureSession,
     submitChannelMessage: bots.submitChannelMessage,
     appendSteeredMessage: bots.appendSteeredMessage,
@@ -475,14 +531,14 @@ export function createDomains(
       followUps.tick(now);
       reviews.tick(now);
     },
-    prepare(run) {
+    async prepare(run) {
       if (run.request.trigger === 'memory_review') return reviews.prepare(run);
       if (run.request.trigger === 'follow_up') followUps.check(run);
       const prepared =
         run.request.trigger === 'group_message'
           ? groupChats.prepare(run)
           : run.request.executor.kind === 'bot'
-            ? bots.prepare(run)
+            ? await bots.prepare(run)
             : flows.prepare(run);
       if (run.request.trigger !== 'follow_up') skills.decorate(run, prepared);
       tools.decorate(run, prepared);

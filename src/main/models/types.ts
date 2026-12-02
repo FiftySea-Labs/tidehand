@@ -2,6 +2,7 @@ import type { ModelProtocol } from '../../shared/provider-presets';
 import type { ModelPrice, RouteQuota, RouteStrategy, RouteWindow } from '../../shared/model-routing';
 import { HostError } from '../../shared/host';
 import type { AttachmentMeta, Data, Execution, Item, PromptMessage, ToolDefinition, UiBlock } from '../../shared/host';
+import type { ToolExecutionProfile } from './execution-profile';
 
 export type Kind = 'codex' | 'pi' | 'opencode' | 'claude' | 'antigravity' | 'acp-plugin';
 export type Check = 'unverified' | 'passed' | 'failed';
@@ -140,6 +141,8 @@ export type RuntimeInput = {
   effort?: string;
   fastTier?: string;
   allowWebSearch?: boolean;
+  executionProfile?: ToolExecutionProfile;
+  dataRoot?: string;
   onQuota?(quota: RouteQuota): void;
   credentials: Credentials;
   probe?: boolean;
@@ -158,6 +161,7 @@ export type RuntimeInput = {
   onSteerReady?(handler: ((message: PromptMessage) => Promise<boolean>) | undefined): void;
   callTool(callId: string, name: string, input: Data): Promise<unknown>;
   ask(details: Data): Promise<Data>;
+  askApproval?(details: Data): Promise<Data>;
 };
 export interface Runtime {
   tools: boolean;
@@ -198,6 +202,17 @@ export function asText(value: unknown, max: number): string {
 }
 export function failureCode(error: unknown, fallback = 'MODEL_RUNTIME_FAILED'): string {
   return error instanceof HostError ? error.code : fallback;
+}
+
+const REFUSED_SESSION_RE =
+  /\bsession_turn_limit_exceeded\b|\b(?:invalid|unknown|expired|missing)[ _-]?(?:session|thread)(?:[ _-]?id)?\b|\b(?:session|thread|conversation)[ _-]?(?:not[ _-]?found|expired|invalid|closed|missing)\b|\b(?:prompt is too long|context_length_exceeded|context_too_long|maximum context length)\b|\b(?:unreadable|corrupt(?:ed)?)\s+(?:session|history|thread)\b/iu;
+
+/**
+ * Identifies upstream provider errors indicating that a persisted native session handle
+ * can no longer accept turns and should be rotated to a fresh session with history replay.
+ */
+export function isRefusedSessionMessage(raw?: string): boolean {
+  return typeof raw === 'string' && raw.length > 0 && REFUSED_SESSION_RE.test(raw);
 }
 
 export function validModelId(value: unknown): string {

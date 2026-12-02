@@ -3,7 +3,19 @@ import { bool, digest, id, integer, lookupText, optionalText, read, text, versio
 import type { Bots } from './bots';
 
 export const ESSENTIAL_MEMORY_BUDGET_BYTES = 8_192;
+export const GLOBAL_USER_PROFILE_MAX_BYTES = 2_048;
+export const GLOBAL_USER_PROFILE_TABLE = 'global_user_profile';
+const GLOBAL_USER_PROFILE_ID = 'owner';
 const RETRIEVAL_RESPONSE_BUDGET_BYTES = 8_192;
+const PROFILE_SECRET_RE =
+  /\b(?:sk-[a-zA-Z0-9_-]{16,}|gh[pousr]_[a-zA-Z0-9]{20,}|xox[baprs]-[a-zA-Z0-9-]{10,}|AIza[0-9A-Za-z_-]{20,}|Bearer\s+[a-zA-Z0-9._-]{16,})\b/g;
+
+export type GlobalUserProfileRecord = Item & {
+  id: 'owner';
+  version: number;
+  text: string;
+  updatedAt: number;
+};
 
 export type Memory = Item & {
   version: number;
@@ -11,6 +23,7 @@ export type Memory = Item & {
   text: string;
   tier?: MemoryTier;
   enabled: boolean;
+  userEdited?: boolean;
   sourceRefs: string[];
   updatedAt: number;
 };
@@ -110,7 +123,11 @@ export function createMemory(store: Store, getBots: () => Bots) {
     return normalized;
   }
 
-  function save(input: Data, adoptedRefs?: string[], options?: { autoDemoteOnOverflow?: boolean }) {
+  function save(
+    input: Data,
+    adoptedRefs?: string[],
+    options?: { autoDemoteOnOverflow?: boolean; forceEnabled?: boolean; userEdited?: boolean },
+  ) {
     return store.transaction(() => {
       const botId = text(input.botId, 'botId', 200);
       getBots().active(botId);
@@ -120,7 +137,7 @@ export function createMemory(store: Store, getBots: () => Bots) {
       const sourceRefs =
         adoptedRefs ?? (input.sourceRefs === undefined ? (previous?.sourceRefs ?? []) : refs(botId, input.sourceRefs));
       const body = text(input.text, 'text', 4000);
-      const enabled = previous?.enabled ?? true;
+      const enabled = options?.forceEnabled === true ? true : (previous?.enabled ?? true);
       let tier = Object.hasOwn(input, 'tier') ? normalizeTier(input.tier) : effectiveTier(previous ?? {});
 
       if (enabled && tier === 'essential') {
@@ -137,6 +154,7 @@ export function createMemory(store: Store, getBots: () => Bots) {
         }
       }
 
+      const userEdited = options?.userEdited === true ? true : previous?.userEdited;
       return saveRevision({
         id: previous?.id ?? id(),
         version: (previous?.version ?? 0) + 1,
@@ -144,6 +162,7 @@ export function createMemory(store: Store, getBots: () => Bots) {
         text: body,
         tier,
         enabled,
+        ...(userEdited ? { userEdited: true } : {}),
         sourceRefs,
         updatedAt: Date.now(),
       });
@@ -284,7 +303,63 @@ export function createMemory(store: Store, getBots: () => Bots) {
     };
   }
 
+  function getUserProfile(): GlobalUserProfileRecord & { bytes: number; maxBytes: number } {
+    const existing = store.get<GlobalUserProfileRecord>(GLOBAL_USER_PROFILE_TABLE, GLOBAL_USER_PROFILE_ID);
+    const body = existing?.text ?? '';
+    return {
+      id: GLOBAL_USER_PROFILE_ID,
+      version: existing?.version ?? 0,
+      text: body,
+      updatedAt: existing?.updatedAt ?? 0,
+      bytes: Buffer.byteLength(body, 'utf8'),
+      maxBytes: GLOBAL_USER_PROFILE_MAX_BYTES,
+    };
+  }
+
+  function saveUserProfile(input: Data): GlobalUserProfileRecord & { bytes: number; maxBytes: number } {
+    return store.transaction(() => {
+      const existing = store.get<GlobalUserProfileRecord>(GLOBAL_USER_PROFILE_TABLE, GLOBAL_USER_PROFILE_ID);
+      if (existing || input.expectedVersion !== undefined) {
+        if (existing) version(existing, input.expectedVersion);
+        else if (input.expectedVersion !== 0) {
+          throw new HostError('VERSION_CONFLICT', { id: GLOBAL_USER_PROFILE_ID, version: 0 });
+        }
+      }
+      const rawText = typeof input.text === 'string' ? input.text.trim() : '';
+      if (typeof input.text !== 'string') {
+        throw new HostError('INVALID_FIELD', { field: 'text', reason: 'Expected string.' });
+      }
+      if (PROFILE_SECRET_RE.test(rawText)) {
+        throw new HostError('SETTINGS_SECRET_FIELD_FORBIDDEN', {
+          field: 'text',
+          reason: 'Global user profile must not contain API keys, tokens, or credentials.',
+        });
+      }
+      const bytes = Buffer.byteLength(rawText, 'utf8');
+      if (bytes > GLOBAL_USER_PROFILE_MAX_BYTES) {
+        throw new HostError('USER_PROFILE_BUDGET_EXCEEDED', {
+          bytes,
+          maxBytes: GLOBAL_USER_PROFILE_MAX_BYTES,
+        });
+      }
+      const saved = store.put<GlobalUserProfileRecord>(GLOBAL_USER_PROFILE_TABLE, {
+        id: GLOBAL_USER_PROFILE_ID,
+        version: (existing?.version ?? 0) + 1,
+        text: rawText,
+        updatedAt: Date.now(),
+      });
+      return { ...saved, bytes, maxBytes: GLOBAL_USER_PROFILE_MAX_BYTES };
+    });
+  }
+
+  function restoreUserProfile(beforeSnapshot: Data, expectedVersion: number) {
+    const prevText = typeof beforeSnapshot.text === 'string' ? beforeSnapshot.text : '';
+    return saveUserProfile({ text: prevText, expectedVersion });
+  }
+
   const handlers: Handlers = {
+    'profile.get': () => getUserProfile(),
+    'profile.save': (input) => saveUserProfile(input),
     'memory.list': (input) => {
       const botId = text(input.botId, 'botId', 200);
       getBots().get(botId);
@@ -309,7 +384,7 @@ export function createMemory(store: Store, getBots: () => Bots) {
         totalActiveCount: snap.items.length,
       };
     },
-    'memory.save': (input) => save(input),
+    'memory.save': (input) => save(input, undefined, { userEdited: true }),
     'memory.setTier': (input) =>
       store.transaction(() => {
         const botId = text(input.botId, 'botId', 200);
@@ -487,6 +562,124 @@ export function createMemory(store: Store, getBots: () => Bots) {
   }
 
   /**
+   * Directly creates or updates an active BOT memory during an owner 1:1 turn
+   * under `workspace_auto` or `trusted` policy (paired with a reversible
+   * `save_memory` control action for one-click Undo). Deduplicates exact
+   * normalized matches against existing active memories.
+   */
+  function saveDirect(
+    botId: string,
+    input: { text: string; targetMemoryId?: string },
+    sourceRefs: readonly string[],
+  ): {
+    memory: Memory;
+    created: boolean;
+    duplicate: boolean;
+    beforeSnapshot?: Data;
+  } {
+    return store.transaction(() => {
+      getBots().active(botId);
+      const body = text(input.text, 'text', 2000);
+      const validRefs = refs(botId, [...sourceRefs]);
+      const normalized = body.trim().toLowerCase();
+      const targetId = optionalText(input.targetMemoryId, 'targetMemoryId', 200);
+      if (targetId) {
+        const target = get(botId, targetId);
+        if (target.enabled && target.text.trim().toLowerCase() === normalized) {
+          return { memory: { ...target, tier: effectiveTier(target) }, created: false, duplicate: true };
+        }
+        const beforeSnapshot: Data = {
+          id: target.id,
+          version: target.version,
+          text: target.text,
+          tier: effectiveTier(target),
+          enabled: target.enabled,
+        };
+        const saved = save(
+          {
+            botId,
+            id: target.id,
+            expectedVersion: target.version,
+            text: body,
+          },
+          validRefs,
+          { autoDemoteOnOverflow: true, forceEnabled: true },
+        );
+        return { memory: saved, created: false, duplicate: false, beforeSnapshot };
+      }
+
+      const duplicate = store
+        .list<Memory>('memories')
+        .find((row) => row.botId === botId && row.enabled && row.text.trim().toLowerCase() === normalized);
+      if (duplicate) {
+        return { memory: { ...duplicate, tier: effectiveTier(duplicate) }, created: false, duplicate: true };
+      }
+
+      const saved = save(
+        {
+          botId,
+          text: body,
+        },
+        validRefs,
+        { autoDemoteOnOverflow: true },
+      );
+      return { memory: saved, created: true, duplicate: false };
+    });
+  }
+
+  /**
+   * Reverts a direct-applied `save_memory` control action with optimistic version
+   * verification: disables a newly created memory, or restores the previous revision
+   * when an existing memory was updated.
+   */
+  function undoDirectSave(botId: string, memoryId: string, expectedVersion: number, beforeSnapshot?: Data) {
+    return store.transaction(() => {
+      getBots().active(botId);
+      const row = get(botId, text(memoryId, 'memoryId', 200));
+      version(row, expectedVersion);
+      if (beforeSnapshot && typeof beforeSnapshot.version === 'number') {
+        const prevRevision = store.get<Revision>('memory_revisions', row.id + ':' + beforeSnapshot.version);
+        const restoredText =
+          prevRevision?.text ?? (typeof beforeSnapshot.text === 'string' ? beforeSnapshot.text : row.text);
+        const restoredEnabled =
+          prevRevision?.enabled ?? (typeof beforeSnapshot.enabled === 'boolean' ? beforeSnapshot.enabled : true);
+        let restoredTier = effectiveTier({
+          tier:
+            prevRevision?.tier ??
+            (beforeSnapshot.tier === 'essential' || beforeSnapshot.tier === 'searchable'
+              ? beforeSnapshot.tier
+              : row.tier),
+        });
+        if (restoredEnabled && restoredTier === 'essential') {
+          const projected = essentialBytesFor(botId, {
+            id: row.id,
+            text: restoredText,
+            enabled: true,
+            tier: restoredTier,
+          });
+          if (projected > ESSENTIAL_MEMORY_BUDGET_BYTES) restoredTier = 'searchable';
+        }
+        return saveRevision({
+          ...row,
+          version: row.version + 1,
+          text: restoredText,
+          tier: restoredTier,
+          enabled: restoredEnabled,
+          sourceRefs: prevRevision?.sourceRefs ?? row.sourceRefs,
+          updatedAt: Date.now(),
+        });
+      }
+      if (!row.enabled) return row;
+      return saveRevision({
+        ...row,
+        enabled: false,
+        version: row.version + 1,
+        updatedAt: Date.now(),
+      });
+    });
+  }
+
+  /**
    * Disables an active effective memory while preserving its full revision history so it can be reverted.
    */
   function revokeEffective(botId: string, memoryId: string) {
@@ -538,8 +731,13 @@ export function createMemory(store: Store, getBots: () => Bots) {
     invalidate,
     propose,
     proposeDirect,
+    saveDirect,
+    undoDirectSave,
     revokeEffective,
     restoreEffective,
+    getUserProfile,
+    saveUserProfile,
+    restoreUserProfile,
     refs,
     searchEffective,
     listEffectivePage,

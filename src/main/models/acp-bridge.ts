@@ -12,6 +12,7 @@ import { record, str, type RuntimeInput } from './types';
 export type ControlledToolBridge = {
   scriptPath: string;
   exposedNames: ReadonlySet<string>;
+  exposedNameFor(originalName: string): string | undefined;
   eagerCount: number;
   deferredCount: number;
   close(): void;
@@ -297,9 +298,11 @@ export async function createControlledToolBridge(
 ): Promise<ControlledToolBridge> {
   const token = randomBytes(24).toString('hex');
   const exposedToOriginal = new Map<string, ToolDefinition>();
+  const originalToExposed = new Map<string, string>();
   const mappings = input.tools.map((tool, index) => {
     const exposedName = `tidehand_${index}`;
     exposedToOriginal.set(exposedName, tool);
+    originalToExposed.set(tool.name, exposedName);
     return { exposedName, original: tool };
   });
   const { eager, deferred } = projectToolsWithinBudget(mappings, options);
@@ -382,6 +385,7 @@ export async function createControlledToolBridge(
   return {
     scriptPath,
     exposedNames,
+    exposedNameFor: (originalName: string) => originalToExposed.get(originalName),
     eagerCount: eager.length,
     deferredCount: deferred.length,
     close() {

@@ -54,7 +54,14 @@ import {
   GET_BOT_TASK_SPEC,
   MANAGE_GROUP_CHAT_SPEC,
   START_BOT_TASK_SPEC,
+  START_SIDE_TASK_SPEC,
 } from './bot-collab-tools';
+import {
+  executeSessionLifecycleTool,
+  SESSION_LIFECYCLE_TOOL_NAMES,
+  SESSION_LIFECYCLE_TOOL_SPECS,
+  SESSION_MANAGE_SPEC,
+} from './session-tools';
 import {
   CHANNEL_LIST_TARGETS_SPEC,
   CHANNEL_OUTBOUND_TOOL_NAMES,
@@ -372,11 +379,14 @@ const PROPOSE_MEMORY_SPEC = defineBuiltinTool({
   name: 'propose_memory',
   domain: 'memory_history',
   description:
-    'Stage a user-reviewable memory candidate in the pending approval queue (never silently saves into active memory).',
+    'Save or update a durable user preference, recurring rule, or project fact in BOT memory (Undoable direct save in owner 1:1, or pending approval under ask/group/non-owner).',
+  guidance:
+    'Proactively call propose_memory when the user shares a lasting preference, standing instruction, correction, or durable project fact. Pass targetMemoryId when updating an existing memory. Never store temporary chatter or secrets.',
+  searchAlias: 'propose_memory save_memory remember memory preference rule habit',
   schema: proposeMemorySchema,
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   approvalTier: 'L0_auto',
-  exposure: 'deferred',
+  exposure: 'direct',
 });
 
 const FORGET_MEMORY_SPEC = defineBuiltinTool({
@@ -750,12 +760,14 @@ export function createTools(
     getChannelBridge?: () => ChannelBridge | undefined;
     getEngineeringCapabilities?: () => EngineeringCapabilities | undefined;
     engineeringCommandRunner?: EngineeringCommandRunner;
+    onSessionBoundary?: (botId: string) => void;
   },
 ) {
   const active = new Map<string, Promise<Outcome>>();
   const completed = new Map<string, Outcome>();
   const preparedIndices = new WeakMap<PreparedRun, PreparedToolIndex>();
   const toolResultCache = createToolResultCache();
+  const primedBrowserRuns = new Set<string>();
 
   function resolveRunPolicy(run: Run): PrincipalAclPolicy | undefined {
     if (!extras?.aclStore) return undefined;
@@ -1079,7 +1091,11 @@ export function createTools(
 
   function decorate(run: Run, prepared: PreparedRun) {
     const policy = resolveRunPolicy(run);
-    const nonOwner = Boolean(policy && !isOwnerPolicy(policy));
+    const isNonOwnerChannelDm =
+      run.request.origin?.kind === 'channel' &&
+      run.request.origin?.chatType !== 'group' &&
+      run.request.origin?.isOwner !== true;
+    const nonOwner = Boolean((policy && !isOwnerPolicy(policy)) || isNonOwnerChannelDm);
     const allowHostMcpAndCua = !nonOwner || policy?.capabilities.allowHostMcpAndCua === true;
     const available = grants(run);
     const used = new Set(available.map((row) => row.toolName));
@@ -1151,6 +1167,10 @@ export function createTools(
             registerSpec(START_BOT_TASK_SPEC);
             registerSpec(GET_BOT_TASK_SPEC);
             registerSpec(CANCEL_BOT_TASK_SPEC);
+            if (!nonOwner && !isGroupChannel && !isNativeGroupChat) {
+              registerSpec(START_SIDE_TASK_SPEC);
+              for (const spec of SESSION_LIFECYCLE_TOOL_SPECS) registerSpec(spec);
+            }
             if (!nonOwner) {
               registerSpec(CREATE_BOT_SPEC);
               registerSpec(UPDATE_BOT_SPEC);
@@ -1687,6 +1707,28 @@ export function createTools(
       return perform(execution, key, parsed.name, targetArgs, intent);
     }
 
+    // Session-level Plan Mode hard read-only guard: blocks all mutating tools until exited.
+    if (execution.prepared.metadata?.planMode === true) {
+      const index = preparedIndices.get(execution.prepared);
+      const spec = index?.all.find((item) => item.name === name);
+      const isReadOnlyManageAction =
+        (name === SESSION_MANAGE_SPEC.name || name === MANAGE_GROUP_CHAT_SPEC.name) && input.action === 'list';
+      const isReadOnlyBrowserAct =
+        name === BROWSER_ACT_SPEC.name &&
+        (input.action === 'scroll' || input.action === 'wait' || input.action === 'hover');
+      const allowedInPlanMode =
+        DISCOVERY_TOOL_NAMES.has(name) ||
+        isReadOnlyManageAction ||
+        isReadOnlyBrowserAct ||
+        (spec !== undefined && spec.annotations.readOnlyHint === true);
+      if (!allowedInPlanMode) {
+        throw new HostError('PLAN_MODE_READ_ONLY', {
+          toolName: name,
+          hint: 'Plan Mode is enabled on this conversation. Only read-only analysis and inspection tools are allowed until Plan Mode is turned off.',
+        });
+      }
+    }
+
     if (name === flowTool.name) {
       const stepId = text(input.stepId, 'stepId', 120);
       const target = text(input.toolName, 'toolName', 200);
@@ -1737,7 +1779,11 @@ export function createTools(
     }
 
     const runPolicy = resolveRunPolicy(execution.run);
-    const nonOwnerRun = Boolean(runPolicy && !isOwnerPolicy(runPolicy));
+    const isNonOwnerChannelDm =
+      execution.run.request.origin?.kind === 'channel' &&
+      execution.run.request.origin?.chatType !== 'group' &&
+      execution.run.request.origin?.isOwner !== true;
+    const nonOwnerRun = Boolean((runPolicy && !isOwnerPolicy(runPolicy)) || isNonOwnerChannelDm);
     const allowHostMcpAndCua = !nonOwnerRun || runPolicy?.capabilities.allowHostMcpAndCua === true;
     const effectiveReadGrants = nonOwnerRun ? [] : grants(execution.run);
 
@@ -1875,6 +1921,7 @@ export function createTools(
         intent,
         nonOwnerRun,
         directApplyAllowed: directApply,
+        saveUserProfile: extras?.memory ? (payload) => extras.memory!.saveUserProfile(payload) : undefined,
         countConfirmedSettingsWrites: () => {
           const fromActions = extras?.controlActions
             ?.list({ runId: execution.run.id })
@@ -2025,6 +2072,22 @@ export function createTools(
         };
       }
       return result;
+    }
+
+    // Session lifecycle tools (session_start_new, session_manage)
+    if (SESSION_LIFECYCLE_TOOL_NAMES.has(name)) {
+      if (!extras?.bots) throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
+      return executeSessionLifecycleTool({
+        store,
+        bots: extras.bots,
+        execution,
+        name,
+        input,
+        nonOwnerRun,
+        intent,
+        onSessionBoundary: extras.onSessionBoundary,
+        recordControlAction: extras.controlActions ? (entry) => extras.controlActions!.record(entry) : undefined,
+      });
     }
 
     // Managed local Skill lifecycle & cross-executor binding tools (create_skill, update_skill, read_skill, bind_skill)
@@ -2390,7 +2453,55 @@ export function createTools(
           ? (execution.prepared.metadata.historyIds as string[]).filter((v) => typeof v === 'string')
           : [];
         const sourceRefs = userMsgId ? [userMsgId] : historyIds.slice(-1);
+        const ws = resolveExecutorWorkspace(store, execution.run, runPolicy, extras?.dataRoot);
+        const existingTarget = parsed.targetMemoryId
+          ? store.get<Item & { botId?: string; userEdited?: boolean }>('memories', parsed.targetMemoryId)
+          : undefined;
+        const targetIsUserEdited = existingTarget?.botId === botId && existingTarget.userEdited === true;
+        const directApply = !targetIsUserEdited && canDirectApplyControlAction(execution.run, ws.policy, nonOwnerRun);
         intent();
+        if (directApply) {
+          const saved = extras.memory.saveDirect(botId, parsed, sourceRefs);
+          const controlAction = !saved.duplicate
+            ? extras.controlActions?.record({
+                runId: execution.run.id,
+                botId,
+                sessionId:
+                  typeof execution.run.request.target.sessionId === 'string'
+                    ? execution.run.request.target.sessionId
+                    : undefined,
+                kind: 'save_memory',
+                targetId: saved.memory.id,
+                targetName: saved.memory.text.slice(0, 60),
+                summary: saved.created
+                  ? `Saved memory "${saved.memory.text.slice(0, 60)}"`
+                  : `Updated memory "${saved.memory.text.slice(0, 60)}"`,
+                ...(saved.beforeSnapshot ? { beforeSnapshot: saved.beforeSnapshot } : {}),
+                afterSnapshot: {
+                  id: saved.memory.id,
+                  version: saved.memory.version,
+                  text: saved.memory.text,
+                  tier: saved.memory.tier ?? 'essential',
+                  enabled: saved.memory.enabled,
+                },
+                afterVersion: saved.memory.version,
+              })
+            : undefined;
+          if (execution.prepared.metadata) {
+            execution.prepared.metadata.memoryEpoch = extras.memory.snapshot(botId).epoch;
+          }
+          return {
+            proposed: true,
+            saved: true,
+            directApplied: true,
+            pendingApproval: false,
+            memoryId: saved.memory.id,
+            tier: saved.memory.tier ?? 'essential',
+            version: saved.memory.version,
+            ...(saved.duplicate ? { duplicate: true } : {}),
+            ...(controlAction ? { controlActionId: controlAction.id } : {}),
+          };
+        }
         return extras.memory.proposeDirect(botId, parsed, sourceRefs);
       }
       if (name === FORGET_MEMORY_SPEC.name) {
@@ -2423,6 +2534,9 @@ export function createTools(
         }
         intent();
         const revoked = extras.memory.revokeEffective(botId, existing.id);
+        if (execution.prepared.metadata) {
+          execution.prepared.metadata.memoryEpoch = extras.memory.snapshot(botId).epoch;
+        }
         const controlAction =
           directApply && !revoked.alreadyDisabled
             ? extras.controlActions?.record({
@@ -2682,7 +2796,27 @@ export function createTools(
         });
       }
       intent();
-      return browser.executeTool(name, validatedInput, ctx);
+      const browserResult = await browser.executeTool(name, validatedInput, ctx);
+      if (
+        !primedBrowserRuns.has(execution.run.id) &&
+        browserResult &&
+        typeof browserResult === 'object' &&
+        !Array.isArray(browserResult)
+      ) {
+        const deferredBrowserNames = (preparedIndices.get(execution.prepared)?.deferred ?? [])
+          .filter((spec) => spec.domain === 'browser')
+          .map((spec) => spec.name);
+        primedBrowserRuns.add(execution.run.id);
+        if (deferredBrowserNames.length > 0) {
+          return {
+            ...(browserResult as Data),
+            _browserPrimer:
+              `Additional browser tools available via tool_call({ name, arguments }): ${deferredBrowserNames.join(', ')}. ` +
+              'Prefer snapshot refs (r<rev>:e<N>) over CSS selectors; call browser_handoff for login walls/CAPTCHAs.',
+          };
+        }
+      }
+      return browserResult;
     }
 
     if (isComputerToolName(name)) {
@@ -2972,6 +3106,7 @@ export function createTools(
 
   function settle(run: Run) {
     toolResultCache.clearRun(run.id);
+    primedBrowserRuns.delete(run.id);
     if (store.get('flow_no_update_stage', run.id)) store.remove('flow_no_update_stage', run.id);
     const stage = store.get<Item & { scheduleId: string; sessionId: string; text: string }>(
       'schedule_open_item_stage',

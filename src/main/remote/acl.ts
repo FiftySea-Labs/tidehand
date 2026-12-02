@@ -1501,10 +1501,19 @@ export function createRemoteAclEnforcer(params: {
         return checkQuota(policy);
       }
 
+      case 'profile.get':
+      case 'profile.save': {
+        if (!isOwnerPolicy(policy)) {
+          return { allowed: false, code: 'ACL_FORBIDDEN', details: { ownerOnly: true } };
+        }
+        return { allowed: true };
+      }
+
       case 'conversations.rename':
       case 'conversations.archive':
       case 'conversations.restore':
-      case 'conversations.compact': {
+      case 'conversations.compact':
+      case 'conversations.setPlanMode': {
         const botId = readBotId(input);
         const sessionId =
           typeof input.sessionId === 'string'

@@ -25,7 +25,16 @@ import { piProxy } from './pi-proxy';
 import { darwinArm64Assets } from './runtimes/assets';
 import type { ResolveRuntime } from './runtimes/manager';
 import { probeRuntime } from './runtimes/probe';
-import { record, RunError, str, type Connection, type ListedModel, type Runtime, type RuntimeOutput } from './types';
+import {
+  isRefusedSessionMessage,
+  record,
+  RunError,
+  str,
+  type Connection,
+  type ListedModel,
+  type Runtime,
+  type RuntimeOutput,
+} from './types';
 
 function extractToolName(params: Record<string, unknown>): string | undefined {
   const toolCall = record(params.toolCall);
@@ -108,6 +117,9 @@ export function classifyOpenCodePromptError(error: unknown): RunError {
     )
   ) {
     return new RunError('MODEL_AUTH_FAILED', 'unexecuted', false);
+  }
+  if (isRefusedSessionMessage(combined)) {
+    return new RunError('MODEL_SESSION_REFUSED', 'unexecuted', true);
   }
   if (errorName === 'provider.rate-limit' || /\brate[ _-]?limit|\btoo many requests\b|\b429\b/iu.test(combined)) {
     return new RunError('MODEL_RATE_LIMITED', 'unexecuted', true);
@@ -392,11 +404,13 @@ export function createOpenCode(processes: ChildProcesses, root?: string, resolve
               : [];
 
           let sessionId: string | undefined;
+          let resumed = false;
           let prompting = false;
           if (input.sessionMode === 'resume_owned' && input.handle) {
             try {
               await client.call('session/load', { sessionId: input.handle, cwd, mcpServers });
               sessionId = input.handle;
+              resumed = true;
             } catch {
               sessionId = undefined;
             }
@@ -434,6 +448,8 @@ export function createOpenCode(processes: ChildProcesses, root?: string, resolve
 
           let text = '';
           let usage: Record<string, unknown> | undefined;
+          let noProgressCompactions = 0;
+          let toolCallsSinceCompaction = 0;
           const complete = completion<RuntimeOutput>(input.signal, () => {
             client.tell('session/cancel', { sessionId });
           });
@@ -446,6 +462,27 @@ export function createOpenCode(processes: ChildProcesses, root?: string, resolve
             if (frame.method !== 'session/update' || params.sessionId !== sessionId) return;
             complete.touch();
             const update = record(params.update);
+            if (update.sessionUpdate === 'tool_call') {
+              toolCallsSinceCompaction += 1;
+            }
+            const updateMeta = record(update._meta);
+            const compactionMeta = record(updateMeta['opencode/compaction']);
+            const isCompactionCompleted =
+              (update.sessionUpdate === 'session_info_update' && compactionMeta.status === 'completed') ||
+              (update.sessionUpdate === 'compaction' && update.status === 'completed');
+            if (isCompactionCompleted) {
+              if (toolCallsSinceCompaction < 3) {
+                noProgressCompactions += 1;
+                if (noProgressCompactions >= 3) {
+                  client.tell('session/cancel', { sessionId });
+                  complete.reject(new RunError('MODEL_COMPACTION_LOOP', 'failed', false));
+                  return;
+                }
+              } else {
+                noProgressCompactions = 0;
+              }
+              toolCallsSinceCompaction = 0;
+            }
             if (update.sessionUpdate === 'agent_message_chunk') {
               const delta = str(record(update.content).text);
               if (delta) {
@@ -493,12 +530,13 @@ export function createOpenCode(processes: ChildProcesses, root?: string, resolve
             if (input.signal.aborted) throw new RunError('EXECUTION_CANCELLED', 'cancelled');
             if (!custom) input.sent();
             prompting = true;
+            const promptMessages = resumed && input.messages.length > 0 ? input.messages.slice(-1) : input.messages;
             void client
               .call(
                 'session/prompt',
                 {
                   sessionId,
-                  prompt: [{ type: 'text', text: wrapPromptEnvelope(input.messages) }],
+                  prompt: [{ type: 'text', text: wrapPromptEnvelope(promptMessages) }],
                 },
                 DEFAULT_MAX_RUN_TIMEOUT_MS,
               )

@@ -30,9 +30,11 @@ import {
 import { credentialsFor, defaultSelection, readCrossProviderHandoffPolicy } from './settings';
 import { computeSwitchOffer } from './switch-offer';
 import { applyNoUiToolsFallback } from '../domains/rich-output-prompt';
+import { filterRedundantHostTools, isNonOwnerChannelOrigin, resolveExecutionProfile } from './execution-profile';
 import { hasNativeRuntimeWebSearch } from './web-search-native';
 import {
   failureCode,
+  isRefusedSessionMessage,
   RunError,
   type Connection,
   type Kind,
@@ -122,9 +124,10 @@ export async function dispatch(
       : undefined;
   const handoffPolicy = readCrossProviderHandoffPolicy(store);
   const nonOwnerOrigin =
-    typeof run.request.origin?.principalId === 'string' &&
-    run.request.origin.principalId.trim().length > 0 &&
-    run.request.origin.principalId.trim() !== 'owner';
+    (typeof run.request.origin?.principalId === 'string' &&
+      run.request.origin.principalId.trim().length > 0 &&
+      run.request.origin.principalId.trim() !== 'owner') ||
+    isNonOwnerChannelOrigin(run.request.origin);
   const isGroupChannel = run.request.origin?.kind === 'channel' && run.request.origin?.chatType === 'group';
   const explicitSwitch = Boolean(
     !nonOwnerOrigin &&
@@ -248,6 +251,8 @@ export async function dispatch(
   let reservedDestination: string | undefined;
   let retry: typeof snapshot | undefined;
   const retried = new Set<string>();
+  let rotatedStaleSession = false;
+  let forceFreshSession = false;
 
   function latest(candidate: NonNullable<typeof initial>, allocation: typeof snapshot) {
     if (hostedRole && store.get(TABLE.settings, 'role-defaults')?.version !== hostedRole.version) {
@@ -295,16 +300,27 @@ export async function dispatch(
     if (!candidate?.connection || !candidate.model) break;
     const { connection, model } = candidate;
     const allowWebSearch = execution.prepared.metadata?.allowWebSearch === true;
+    const executionProfile = resolveExecutionProfile({
+      run,
+      prepared,
+      nonOwner: nonOwnerOrigin || prepared.metadata?.nonOwner === true,
+    });
+    const dataRoot =
+      typeof prepared.metadata?.dataRoot === 'string' && prepared.metadata.dataRoot.trim()
+        ? prepared.metadata.dataRoot.trim()
+        : undefined;
     const webSearchConfig = store.get<Item & { provider?: string }>('web_search_settings', 'default');
     const customSearchProvider = typeof webSearchConfig?.provider === 'string' && webSearchConfig.provider !== 'auto';
     const rawTools =
       modelSupportsTools(connection, model) && runtimes[connection.kind].tools ? (prepared.tools ?? []) : [];
     // Hide TideHand's duplicate `web_search` function tool when the selected runtime
-    // provides native first-party web search and no custom BYO search provider is configured.
-    const tools =
+    // provides native first-party web search and no custom BYO search provider is configured,
+    // and deduplicate host file/shell bridge tools when native CLI workspace tools are enabled.
+    const webDedupedTools =
       allowWebSearch && hasNativeRuntimeWebSearch(connection.kind) && !customSearchProvider
         ? rawTools.filter((tool) => tool.name !== 'web_search')
         : rawTools;
+    const tools = filterRedundantHostTools(webDedupedTools, executionProfile, connection.kind);
     const identity = destination(connection);
     attempted.add(candidate.key);
     const fromConnection = lastConnection?.id ?? previous?.connectionId;
@@ -373,6 +389,7 @@ export async function dispatch(
     if (execution.signal.aborted) throw new HostError('EXECUTION_CANCELLED');
     if (latest(candidate, next).status !== 'eligible') throw new HostError('MODEL_CANDIDATE_UNAVAILABLE');
     const wantOwned =
+      !forceFreshSession &&
       !!preferred?.handle &&
       preferred.connectionId === connection.id &&
       preferred.identityEpoch === connection.identityEpoch &&
@@ -479,6 +496,8 @@ export async function dispatch(
         effort,
         fastTier,
         allowWebSearch,
+        executionProfile,
+        ...(dataRoot ? { dataRoot } : {}),
         contextWindow: model.contextWindow,
         maxOutput: model.maxOutput,
         endpoint: model.endpoint,
@@ -538,6 +557,12 @@ export async function dispatch(
           }
           return execution.ask('input', details);
         },
+        askApproval(details) {
+          if (executionProfile.failClosedOnApproval) {
+            return Promise.resolve({ decision: 'deny', unattended: true });
+          }
+          return execution.ask('approval', details);
+        },
       });
       if (!sent || !accepted) throw new HostError('MODEL_PROTOCOL_ERROR');
       execution.phase(attemptId, 'terminal', { accepted, output, effect });
@@ -565,6 +590,27 @@ export async function dispatch(
       if (outcome === 'cancelled' || (!sent && execution.signal.aborted)) {
         execution.phase(attemptId, 'terminal', { cancelled: true, accepted, output, effect });
         throw new HostError('EXECUTION_CANCELLED');
+      }
+      const refusedStaleSession =
+        wantOwned &&
+        !rotatedStaleSession &&
+        !output &&
+        !effect &&
+        Boolean(sessionId) &&
+        (code === 'MODEL_SESSION_REFUSED' ||
+          isRefusedSessionMessage(error instanceof Error ? error.message : String(error ?? '')));
+      if (refusedStaleSession && sessionId) {
+        rotatedStaleSession = true;
+        forceFreshSession = true;
+        store.remove(TABLE.session, sessionId);
+        execution.phase(attemptId, 'rejected_unexecuted', {
+          code: 'MODEL_SESSION_REFUSED',
+          sent,
+          rotatedSession: true,
+        });
+        attempted.delete(candidate.key);
+        retry = next;
+        continue;
       }
       if (!sent || (outcome === 'unexecuted' && !accepted && !output && !effect)) {
         execution.phase(attemptId, 'rejected_unexecuted', { code, sent });
