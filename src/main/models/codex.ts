@@ -159,7 +159,12 @@ export function createCodex(
     dir: string,
     timeout?: number,
     signal?: AbortSignal,
-    options?: { allowWebSearch?: boolean; allowNativeShell?: boolean; cwd?: string },
+    options?: {
+      allowWebSearch?: boolean;
+      allowNativeShell?: boolean;
+      cwd?: string;
+      extraEnv?: Record<string, string>;
+    },
   ) {
     const exe = await resolveExecutable(connection.executable, 'codex', signal);
     signal?.throwIfAborted();
@@ -188,7 +193,7 @@ export function createCodex(
           'app-server',
         ],
         options?.cwd ?? join(dir, 'work'),
-        processEnv(dir, exe, { ...proxyEnv, CODEX_HOME: profile }),
+        processEnv(dir, exe, { ...proxyEnv, ...(options?.extraEnv ?? {}), CODEX_HOME: profile }),
       ),
       'jsonrpc',
     );
@@ -371,6 +376,7 @@ export function createCodex(
           allowWebSearch: input.allowWebSearch === true,
           allowNativeShell: nativeWorkspaceEnabled && execProfile?.allowNativeShell === true,
           cwd,
+          extraEnv: input.credentials.envVars,
         });
         try {
           const identity = await account(client);

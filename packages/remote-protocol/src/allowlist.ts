@@ -231,6 +231,8 @@ export const REMOTE_DENIED_DESKTOP_ACTIONS = [
   'models.setRuntimeSource',
   'models.updateRuntime',
   'models.updateAllRuntimes',
+  'models.testConnection',
+  'models.setModelsVisibility',
   'tools.save',
   'tools.delete',
   'tools.oauthStart',

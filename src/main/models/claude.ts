@@ -409,7 +409,7 @@ export function createClaude(processes: ChildProcesses, root?: string, localHome
             node,
             [script, sdkPath(input.connection.executable)],
             join(dir, 'work'),
-            processEnv(dir, node, { ...proxyEnv, ...extraEnv }),
+            processEnv(dir, node, { ...proxyEnv, ...(input.credentials.envVars ?? {}), ...extraEnv }),
           ),
           'pi',
         );

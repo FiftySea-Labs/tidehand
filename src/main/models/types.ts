@@ -42,6 +42,7 @@ export type Connection = Item & {
   concurrency?: number;
   allowCredits?: boolean;
   presetId?: string;
+  customEnvKeys?: string[];
   configuredModels?: boolean;
   protocol?: ModelProtocol;
   accountFingerprint?: string;
@@ -64,6 +65,7 @@ export type Model = Item & {
   disabled?: boolean;
   overrides?: { name?: string; contextWindow?: number; maxOutput?: number; images?: boolean; defaultEffort?: string };
   tools: boolean;
+  images?: boolean;
   efforts: string[];
   fastTier?: string;
   price?: ModelPrice;
@@ -94,7 +96,7 @@ export type Route = Item & {
   autoFallback: boolean;
   candidates: CandidateConfig[];
 };
-export type Credentials = { apiKey?: string; headers?: Record<string, string> };
+export type Credentials = { apiKey?: string; headers?: Record<string, string>; envVars?: Record<string, string> };
 export type Secrets = {
   get(id: string): Promise<string | undefined>;
   set(id: string, value: string): Promise<void>;
@@ -112,6 +114,7 @@ export type ListedModel = {
   endpoint?: string;
   protocol?: ModelProtocol;
   tools?: boolean;
+  images?: boolean;
 };
 export type OwnedSession = Item & {
   connectionId: string;

@@ -27,6 +27,7 @@ export interface ModelConnection {
   pluginEngineId?: string;
   pluginCapabilities?: PluginCapabilitiesView;
   presetId?: string;
+  customEnvKeys?: string[];
   enabled: boolean;
   identityEpoch: number;
   hasCredential: boolean;

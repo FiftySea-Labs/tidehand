@@ -296,6 +296,7 @@ export function createAntigravity(
     const isLocalSystem = connection.authMode === 'local' && !localHome;
     const env = processEnv(isLocalSystem ? homedir() : dir, binary, {
       ...proxyEnv,
+      ...(credentials.envVars ?? {}),
       AGY_CLI_DISABLE_AUTO_UPDATE: 'true',
       GEMINI_HOME: state.geminiDir,
       // Force file-based token storage inside the profile's antigravity-acp folder for

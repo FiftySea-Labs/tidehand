@@ -5,6 +5,7 @@ import { modelProtocol } from '../../shared/provider-presets';
 import { HostError, type Data, type RunUsage } from '../../shared/host';
 import { normalizeGenericUsage } from '../usage/normalize';
 import { assertEndpointStatus, endpoint, readLimited } from './network';
+import { probeOllamaCapabilities, resolveOllamaRoot } from './ollama-capabilities';
 import { completion, executablePath, processEnv, ProtocolClient, workspace, type ChildProcesses } from './process';
 import { buildModelProxyEnv } from './proxy-env';
 import { piProxy } from './pi-proxy';
@@ -59,7 +60,7 @@ export function createPi(
       assertEndpointStatus(response);
       const items = record(JSON.parse(await readLimited(response.body, 2 * 1024 * 1024))).data;
       if (!Array.isArray(items)) throw new HostError('MODEL_PROTOCOL_ERROR');
-      return items.flatMap((item) => {
+      const listed: ListedModel[] = items.flatMap((item) => {
         const modelId = str(record(item).id);
         return modelId
           ? [
@@ -70,6 +71,22 @@ export function createPi(
             ]
           : [];
       });
+      const ollamaRoot = resolveOllamaRoot(connection.baseUrl, connection.presetId);
+      if (ollamaRoot && listed.length > 0) {
+        const capsMap = await probeOllamaCapabilities(
+          ollamaRoot,
+          listed.map((item) => item.modelId),
+        );
+        for (const item of listed) {
+          const caps = capsMap.get(item.modelId);
+          if (!caps) continue;
+          if (caps.thinking) item.efforts = ['medium', 'high'];
+          if (caps.vision) item.images = true;
+          if (caps.tools) item.tools = true;
+          if (caps.contextWindow) item.contextWindow = caps.contextWindow;
+        }
+      }
+      return listed;
     },
     async run(input) {
       const protocol = modelProtocol(input.protocol ?? input.connection.protocol);
@@ -142,7 +159,11 @@ export function createPi(
               executable,
               args,
               workDir,
-              processEnv(dir, executable, { ...proxyEnv, PI_CODING_AGENT_DIR: config }),
+              processEnv(dir, executable, {
+                ...proxyEnv,
+                ...(input.credentials.envVars ?? {}),
+                PI_CODING_AGENT_DIR: config,
+              }),
             ),
             'pi',
           );

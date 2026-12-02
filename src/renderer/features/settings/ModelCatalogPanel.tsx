@@ -27,18 +27,33 @@ export function ModelCatalogPanel(props: {
 }) {
   const { t } = usePreferences();
   const [query, setQuery] = createSignal('');
+  const [filter, setFilter] = createSignal<'all' | 'visible' | 'reasoning' | 'vision' | 'tools'>('all');
   const [editing, setEditing] = createSignal<string>();
   const [feedback, setFeedback] = createSignal('');
   const action = createHostAction();
 
   const filtered = createMemo(() => {
     const term = query().trim().toLocaleLowerCase();
-    return props.models.filter((model) => !term || (model.name + ' ' + model.id).toLocaleLowerCase().includes(term));
+    const mode = filter();
+    return props.models.filter((model) => {
+      if (term && !(model.name + ' ' + model.id).toLocaleLowerCase().includes(term)) return false;
+      if (mode === 'visible') return !model.hidden;
+      if (mode === 'reasoning') return (model.efforts?.length ?? 0) > 0;
+      if (mode === 'vision') return model.images === true;
+      if (mode === 'tools') return model.tools === true;
+      return true;
+    });
   });
 
   const shownModels = createMemo(() => filtered().filter((model) => !model.hidden));
   const hiddenModels = createMemo(() => filtered().filter((model) => model.hidden));
   const activeModel = createMemo(() => props.models.find((model) => model.id === editing()));
+
+  function setBulkVisibility(visible: boolean) {
+    const targetIds = filtered().map((item) => item.id);
+    if (!targetIds.length) return;
+    run('models.setModelsVisibility', { modelIds: targetIds, visible });
+  }
 
   function run(command: string, input: Record<string, unknown> = {}) {
     setFeedback('');
@@ -73,6 +88,9 @@ export function ModelCatalogPanel(props: {
             </Show>
             <Show when={tokens}>
               <span>{tokens}</span>
+            </Show>
+            <Show when={(model.efforts?.length ?? 0) > 0}>
+              <span>{t('desktop.settingsModels.reasoning')}</span>
             </Show>
             <Show when={model.images}>
               <span>{t('desktop.settingsModels.images')}</span>
@@ -131,6 +149,55 @@ export function ModelCatalogPanel(props: {
           </Show>
         </div>
       </div>
+
+      <Show when={props.models.length > 0}>
+        <div class="catalogue-filter-bar">
+          <div class="catalogue-filter-pills" role="group" aria-label={t('desktop.base.capabilities')}>
+            {(
+              [
+                ['all', 'desktop.settingsModels.filterAll'],
+                ['visible', 'desktop.settingsModels.filterVisible'],
+                ['reasoning', 'desktop.settingsModels.filterReasoning'],
+                ['vision', 'desktop.settingsModels.filterVision'],
+                ['tools', 'desktop.settingsModels.filterTools'],
+              ] as const
+            ).map(([key, labelKey]) => (
+              <button
+                type="button"
+                class={['catalogue-filter-pill', { 'is-active': filter() === key }]}
+                aria-pressed={filter() === key ? 'true' : 'false'}
+                onClick={() => setFilter(key)}
+              >
+                {t(labelKey)}
+              </button>
+            ))}
+          </div>
+          <Show when={filtered().length > 1}>
+            <div class="catalogue-bulk-actions">
+              <Show when={hiddenModels().length > 0}>
+                <button
+                  type="button"
+                  class="text-link"
+                  disabled={action.pending()}
+                  onClick={() => setBulkVisibility(true)}
+                >
+                  {t('desktop.settingsModels.showAll')}
+                </button>
+              </Show>
+              <Show when={shownModels().length > 0}>
+                <button
+                  type="button"
+                  class="text-link"
+                  disabled={action.pending()}
+                  onClick={() => setBulkVisibility(false)}
+                >
+                  {t('desktop.settingsModels.hideAll')}
+                </button>
+              </Show>
+            </div>
+          </Show>
+        </div>
+      </Show>
 
       <Show when={feedback()}>
         <p class="muted" role="status">

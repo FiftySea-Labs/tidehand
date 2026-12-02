@@ -187,7 +187,10 @@ export function createAcpPluginRuntime(processes: ChildProcesses): Runtime {
         const bridge = input.tools.length ? await createControlledToolBridge(dir, bridgedInput) : undefined;
         let rpc: ProtocolClient | undefined;
         try {
-          const client = new ProtocolClient(processes.start(command, args, cwd, processEnv(dir, command)), 'jsonrpc');
+          const client = new ProtocolClient(
+            processes.start(command, args, cwd, processEnv(dir, command, input.credentials.envVars ?? {})),
+            'jsonrpc',
+          );
           rpc = client;
           const hello = await client.call('initialize', {
             protocolVersion: 1,
