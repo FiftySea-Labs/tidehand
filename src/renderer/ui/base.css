@@ -205,6 +205,16 @@ strong {
 .action.primary:hover:not(:disabled) {
   background: var(--action-hover);
 }
+.action.danger {
+  background: var(--status-danger-bg);
+  color: var(--status-danger-fg);
+  border-color: var(--status-danger);
+  font-weight: 600;
+  box-shadow: none;
+}
+.action.danger:hover:not(:disabled) {
+  opacity: 0.88;
+}
 .action:disabled {
   opacity: 0.52;
   box-shadow: none;

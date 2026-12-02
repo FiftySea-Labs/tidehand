@@ -35,6 +35,7 @@ export function Action(
   props: ParentProps<{
     icon?: IconName;
     primary?: boolean;
+    danger?: boolean;
     disabled?: boolean;
     onClick?: (event: MouseEvent) => void;
   }>,
@@ -42,7 +43,7 @@ export function Action(
   return (
     <button
       type="button"
-      class={props.primary ? 'action primary' : 'action'}
+      class={props.danger ? 'action danger' : props.primary ? 'action primary' : 'action'}
       disabled={props.disabled}
       onClick={props.onClick}
     >

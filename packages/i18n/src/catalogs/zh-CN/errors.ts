@@ -185,6 +185,9 @@ export const zhCNErrors = defineTranslation(enErrors, {
   'errors.host.COMPUTER_DRIVER_INSTALL_FAILED': '无法从 GitHub 下载 cua-driver，请检查网络后重试。',
   'errors.host.COMPUTER_DRIVER_START_FAILED': 'cua-driver 守护进程启动失败，请检查权限后重试。',
   'errors.host.COMPUTER_UNSUPPORTED': '桌面控制仅支持在 macOS 上运行。',
+  'errors.host.CUA_SCREEN_LOCKED': '检测到屏幕已锁定，已暂停桌面自动化操作，请解锁后继续。',
+  'errors.host.CUA_SECURE_INPUT_ACTIVE': '检测到密码或安全输入框处于激活状态，已拦截桌面自动化操作。',
+  'errors.host.CUA_USER_YIELDED': '检测到手动移动鼠标，桌面自动化已主动让出控制权。',
   'errors.host.DICTATION_DOWNLOAD_NETWORK': '无法连接下载服务器。请检查网络连接或系统代理设置后重试。',
   'errors.host.DICTATION_DOWNLOAD_TIMEOUT': '下载超时或传输中断。请检查网络稳定性后重试，已校验完成的文件会自动跳过。',
   'errors.host.DICTATION_DOWNLOAD_UNAVAILABLE':

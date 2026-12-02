@@ -216,9 +216,11 @@ export class CuaDriverRuntime {
   private downloadReceivedBytes?: number;
   private downloadTotalBytes?: number;
   private driverPermissions?: CuaPermissionsState;
-  private installPromise?: Promise<CuaDriverSnapshot>;
-  private installAbortController?: AbortController;
-  private installCancelled = false;
+  private activeInstall?: {
+    abortController: AbortController;
+    cancelled: boolean;
+    promise: Promise<CuaDriverSnapshot>;
+  };
   private startPromise?: Promise<CuaDriverSnapshot>;
   private epoch = 0;
 
@@ -294,13 +296,15 @@ export class CuaDriverRuntime {
   }
 
   /**
-   * Cancels an in-flight driver download cleanly without leaving an error state.
+   * Cancels an in-flight driver download cleanly without leaving an error state
+   * and immediately detaches the cancelled attempt so a subsequent retry starts fresh.
    */
   cancelInstall(): CuaDriverSnapshot {
-    if (this.installAbortController) {
-      this.installCancelled = true;
-      this.installAbortController.abort();
-      this.installAbortController = undefined;
+    const current = this.activeInstall;
+    if (current) {
+      current.cancelled = true;
+      this.activeInstall = undefined;
+      current.abortController.abort();
     }
     if (this.status === 'downloading') {
       this.status = this.resolveBinary() ? 'installed' : 'not_installed';
@@ -317,7 +321,9 @@ export class CuaDriverRuntime {
    * the pinned `trycua/cua` binary into TideHand's workspace runtime directory.
    */
   async installDriver(signal?: AbortSignal): Promise<CuaDriverSnapshot> {
-    if (this.installPromise) return this.installPromise;
+    if (this.activeInstall && !this.activeInstall.cancelled) {
+      return this.activeInstall.promise;
+    }
     const pinned = this.pinned;
     if (!pinned) throw new HostError('COMPUTER_UNSUPPORTED');
 
@@ -327,13 +333,21 @@ export class CuaDriverRuntime {
       return this.snapshot();
     }
 
+    const abortController = new AbortController();
+    const attempt: {
+      abortController: AbortController;
+      cancelled: boolean;
+      promise: Promise<CuaDriverSnapshot>;
+    } = {
+      abortController,
+      cancelled: false,
+      promise: Promise.resolve(this.snapshot()),
+    };
+
     const runInstall = async (): Promise<CuaDriverSnapshot> => {
-      const abortController = new AbortController();
-      this.installAbortController = abortController;
-      this.installCancelled = false;
       const combinedSignal = signal ? AbortSignal.any([signal, abortController.signal]) : abortController.signal;
       const runtimeDir = dirname(managedCuaDriverPath(this.profileRoot, pinned.version));
-      const stagingDir = join(runtimeDir, `.staging-${Date.now()}`);
+      const stagingDir = join(runtimeDir, `.staging-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
       const archivePath = join(stagingDir, pinned.asset);
       const extractDir = join(stagingDir, 'extracted');
       const finalBinaryPath = managedCuaDriverPath(this.profileRoot, pinned.version);
@@ -361,10 +375,15 @@ export class CuaDriverRuntime {
           this.fetchAsset,
           combinedSignal,
           (received) => {
+            if (this.activeInstall !== attempt || attempt.cancelled) return;
             this.downloadReceivedBytes = received;
             this.onStateChange?.();
           },
         );
+
+        if (attempt.cancelled || abortController.signal.aborted) {
+          return this.snapshot();
+        }
 
         const extractedBin = await unpackCuaDriverArchive(archivePath, extractDir, pinned.expandedLimit);
         const actualBinarySha = sha256File(extractedBin);
@@ -376,38 +395,44 @@ export class CuaDriverRuntime {
         renameSync(extractedBin, finalBinaryPath);
         chmodSync(finalBinaryPath, 0o755);
 
-        this.status = 'installed';
-        this.downloadReceivedBytes = undefined;
-        this.downloadTotalBytes = undefined;
-        this.lastError = undefined;
-        this.onStateChange?.();
-        return this.snapshot();
-      } catch (error) {
-        this.downloadReceivedBytes = undefined;
-        this.downloadTotalBytes = undefined;
-        if (this.installCancelled || abortController.signal.aborted) {
-          this.status = this.resolveBinary() ? 'installed' : 'not_installed';
+        if (this.activeInstall === attempt) {
+          this.status = 'installed';
+          this.downloadReceivedBytes = undefined;
+          this.downloadTotalBytes = undefined;
           this.lastError = undefined;
           this.onStateChange?.();
+        }
+        return this.snapshot();
+      } catch (error) {
+        if (attempt.cancelled || abortController.signal.aborted) {
+          if (this.activeInstall === attempt) {
+            this.status = this.resolveBinary() ? 'installed' : 'not_installed';
+            this.downloadReceivedBytes = undefined;
+            this.downloadTotalBytes = undefined;
+            this.lastError = undefined;
+            this.onStateChange?.();
+          }
           return this.snapshot();
         }
-        this.status = 'error';
-        this.lastError = error instanceof HostError ? error.code : 'COMPUTER_DRIVER_INSTALL_FAILED';
-        this.onStateChange?.();
+        if (this.activeInstall === attempt) {
+          this.status = 'error';
+          this.downloadReceivedBytes = undefined;
+          this.downloadTotalBytes = undefined;
+          this.lastError = error instanceof HostError ? error.code : 'COMPUTER_DRIVER_INSTALL_FAILED';
+          this.onStateChange?.();
+        }
         throw error instanceof HostError ? error : new HostError('COMPUTER_DRIVER_INSTALL_FAILED');
       } finally {
-        if (this.installAbortController === abortController) {
-          this.installAbortController = undefined;
+        if (this.activeInstall === attempt) {
+          this.activeInstall = undefined;
         }
-        this.installCancelled = false;
         rmSync(stagingDir, { recursive: true, force: true });
       }
     };
 
-    this.installPromise = runInstall().finally(() => {
-      this.installPromise = undefined;
-    });
-    return this.installPromise;
+    attempt.promise = runInstall();
+    this.activeInstall = attempt;
+    return attempt.promise;
   }
 
   /**

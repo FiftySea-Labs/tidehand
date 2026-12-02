@@ -123,6 +123,16 @@ export function createCuaSafetyGuard(options: CuaSafetyGuardOptions = {}) {
 export type CuaSafetyGuard = ReturnType<typeof createCuaSafetyGuard>;
 
 /**
+ * Parses `ioreg -l -w 0 -d 1` root registry output to detect whether macOS
+ * WindowServer currently has Secure Event Input (a password field) active via
+ * `kCGSSessionSecureInputPID` inside `IOConsoleUsers`.
+ */
+export function parseMacSecureInputFromIoreg(output: string): boolean {
+  if (!output) return false;
+  return /"kCGSSessionSecureInputPID"\s*=\s*[1-9]\d*/u.test(output);
+}
+
+/**
  * Builds step-by-step macOS TCC permission guidance with System Settings deep links
  * for Screen Recording and Accessibility.
  */

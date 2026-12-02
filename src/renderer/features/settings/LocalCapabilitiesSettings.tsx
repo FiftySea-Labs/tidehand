@@ -1,6 +1,7 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
 import type { RuntimesInventoryResponse, ToolRuntimeSnapshot } from '../../../shared/model-runtimes';
 import { createHostQuery, invoke, refreshHostViews } from '../../app/host';
+import { href } from '../../app/navigation';
 import { RemoteLockBox, useRemoteContext } from '../../app/remote-context';
 import { usePreferences } from '../../i18n/preferences';
 import { Action, ChoiceGroup, Field, Modal } from '../../ui/components';
@@ -78,10 +79,10 @@ function redactProxyUrlForTitle(raw?: string): string {
   }
 }
 
-function formatCompactTimestamp(ts?: number): string {
+function formatCompactTimestamp(ts: number | undefined, locale?: string): string {
   if (!ts) return '';
   try {
-    return new Intl.DateTimeFormat(undefined, {
+    return new Intl.DateTimeFormat(locale || undefined, {
       month: 'short',
       day: 'numeric',
       hour: '2-digit',
@@ -99,7 +100,7 @@ function formatCompactTimestamp(ts?: number): string {
  * unified Runtime Version & Update Center.
  */
 export function LocalCapabilitiesSettings() {
-  const { t } = usePreferences();
+  const { t, language } = usePreferences();
   const remote = useRemoteContext();
   const localOnlyParams = () => (remote.isRemote() ? undefined : {});
   const webSearch = createHostQuery<WebSearchSettingsState>('webSearch.settings', localOnlyParams, true);
@@ -108,7 +109,7 @@ export function LocalCapabilitiesSettings() {
   const computer = createHostQuery<ComputerUseSettingsState>('computer.settings', localOnlyParams, true);
   const cuaRuntimeInventory = createHostQuery<RuntimesInventoryResponse>(
     'models.runtimesInventory',
-    () => (remote.isRemote() ? undefined : { ids: ['cua-driver'] }),
+    () => (remote.isRemote() ? undefined : { ids: ['cua-driver'], checkUpdates: false }),
     true,
   );
 
@@ -139,6 +140,21 @@ export function LocalCapabilitiesSettings() {
       computer.refresh();
     } catch (err) {
       setError(err);
+    } finally {
+      setBusyKey('');
+    }
+  }
+
+  /** Variant for confirmation modals that propagates errors so the modal stays open and displays them inline. */
+  async function runConfirmedAction(key: string, fn: () => Promise<unknown>) {
+    setBusyKey(key);
+    try {
+      await fn();
+      refreshHostViews();
+      webSearch.refresh();
+      browser.refresh();
+      localApi.refresh();
+      computer.refresh();
     } finally {
       setBusyKey('');
     }
@@ -552,7 +568,7 @@ export function LocalCapabilitiesSettings() {
                                   confirmLabel: t('desktop.settingsCapabilities.clearData'),
                                   danger: true,
                                   onConfirm: () =>
-                                    runBusy(`clear:${key()}`, () =>
+                                    runConfirmedAction(`clear:${key()}`, () =>
                                       invoke('browser.profiles.clearData', { profileKey: key() }),
                                     ),
                                 })
@@ -570,7 +586,7 @@ export function LocalCapabilitiesSettings() {
                                     confirmLabel: t('common.action.delete'),
                                     danger: true,
                                     onConfirm: () =>
-                                      runBusy(`delete:${profile.id}`, () =>
+                                      runConfirmedAction(`delete:${profile.id}`, () =>
                                         invoke('browser.profiles.delete', { id: profile.id }),
                                       ),
                                   })
@@ -772,7 +788,7 @@ export function LocalCapabilitiesSettings() {
                           }),
                           confirmLabel: t('desktop.settingsCapabilities.revokeAll'),
                           danger: true,
-                          onConfirm: () => runBusy('revoke-all', () => invoke('localApi.revokeAll')),
+                          onConfirm: () => runConfirmedAction('revoke-all', () => invoke('localApi.revokeAll')),
                         })
                       }
                     >
@@ -792,7 +808,7 @@ export function LocalCapabilitiesSettings() {
                               <small class="muted">
                                 {client.lastUsedAt
                                   ? t('desktop.settingsCapabilities.lastActiveAt', {
-                                      time: formatCompactTimestamp(client.lastUsedAt),
+                                      time: formatCompactTimestamp(client.lastUsedAt, language()),
                                     })
                                   : t('desktop.settingsCapabilities.neverUsed')}
                               </small>
@@ -809,7 +825,7 @@ export function LocalCapabilitiesSettings() {
                                   confirmLabel: t('desktop.settingsCapabilities.revoke'),
                                   danger: true,
                                   onConfirm: () =>
-                                    runBusy(`revoke:${client.id}`, () =>
+                                    runConfirmedAction(`revoke:${client.id}`, () =>
                                       invoke('localApi.revokeClient', {
                                         clientId: client.id,
                                         expectedVersion: client.version,
@@ -905,7 +921,7 @@ export function LocalCapabilitiesSettings() {
                   </Action>
                   <Action
                     onClick={() => {
-                      location.hash = '/settings/models';
+                      location.hash = href('settings/models/runtimes');
                     }}
                   >
                     {t('desktop.settingsCapabilities.openRuntimeCenter')}

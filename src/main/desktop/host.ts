@@ -3,6 +3,7 @@ import { clipboard, dialog, powerMonitor, powerSaveBlocker, screen, shell, syste
 import type { HostChangeDetail } from '../../shared/host';
 import { createCoreHost, type CoreHostAdapters, type CoreHostPlatformHooks } from '../core/host';
 import type { MacPermissionsSnapshot } from '../integrations/computer-use';
+import { parseMacSecureInputFromIoreg } from '../integrations/cua-safety';
 import { fetchRuntimeAsset } from '../models/runtimes/electron-download';
 import { electronSecretBackend } from './secrets';
 import { createElectronSettingsPlatformHooks } from './settings';
@@ -30,30 +31,12 @@ function probeMacPermissions(): MacPermissionsSnapshot {
 
 let cachedSecureInput = { checkedAt: 0, active: false };
 const SECURE_INPUT_CACHE_MS = 500;
+let screenLocked = false;
+let screenLockMonitorBound = false;
 
-function isMacSecureInputActive(): boolean {
-  if (process.platform !== 'darwin') return false;
-  const now = Date.now();
-  if (now - cachedSecureInput.checkedAt < SECURE_INPUT_CACHE_MS) {
-    return cachedSecureInput.active;
-  }
-  try {
-    const out = execFileSync('/usr/sbin/ioreg', ['-l', '-w', '0', '-r', '-c', 'IOHIDSystem'], {
-      encoding: 'utf8',
-      timeout: 400,
-      stdio: ['ignore', 'pipe', 'ignore'],
-    });
-    const active = /"kCGSSessionSecureInputPID"\s*=\s*[1-9]\d*/u.test(out);
-    cachedSecureInput = { checkedAt: now, active };
-    return active;
-  } catch {
-    cachedSecureInput = { checkedAt: now, active: false };
-    return false;
-  }
-}
-
-function createElectronPlatformHooks(): CoreHostPlatformHooks {
-  let screenLocked = false;
+function ensureScreenLockMonitor(): void {
+  if (screenLockMonitorBound) return;
+  screenLockMonitorBound = true;
   try {
     powerMonitor.on('lock-screen', () => {
       screenLocked = true;
@@ -64,6 +47,32 @@ function createElectronPlatformHooks(): CoreHostPlatformHooks {
   } catch {
     // Ignore when powerMonitor is unavailable in non-GUI tests.
   }
+}
+
+function isMacSecureInputActive(): boolean {
+  if (process.platform !== 'darwin') return false;
+  const now = Date.now();
+  if (now - cachedSecureInput.checkedAt < SECURE_INPUT_CACHE_MS) {
+    return cachedSecureInput.active;
+  }
+  try {
+    // `kCGSSessionSecureInputPID` lives in `IOConsoleUsers` on the IORegistry root (`-d 1`), not under `IOHIDSystem`.
+    const out = execFileSync('/usr/sbin/ioreg', ['-l', '-w', '0', '-d', '1'], {
+      encoding: 'utf8',
+      timeout: 400,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    const active = parseMacSecureInputFromIoreg(out);
+    cachedSecureInput = { checkedAt: now, active };
+    return active;
+  } catch {
+    cachedSecureInput = { checkedAt: now, active: false };
+    return false;
+  }
+}
+
+function createElectronPlatformHooks(): CoreHostPlatformHooks {
+  ensureScreenLockMonitor();
 
   return {
     secretBackend: electronSecretBackend,
