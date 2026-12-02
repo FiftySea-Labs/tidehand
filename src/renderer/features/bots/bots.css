@@ -964,10 +964,19 @@
   padding: 6px;
   animation: popoverFloatIn var(--motion-fast) var(--ease-out) both;
 }
+.composer-policy-menu .nav-link:hover {
+  background: var(--quiet);
+}
 .composer-policy-menu .nav-link.is-active {
-  background: var(--selected);
+  background: transparent;
   color: var(--text);
-  font-weight: 500;
+  font-weight: 600;
+}
+.composer-policy-menu .nav-link.is-active:hover {
+  background: var(--quiet);
+}
+.composer-policy-menu .nav-link.is-active > .icon {
+  color: var(--accent);
 }
 .composer-policy-divider {
   height: 1px;
@@ -1256,21 +1265,18 @@
   transition: background-color var(--motion-instant) var(--ease-out);
 }
 .session-row.is-current {
-  background: var(--quiet);
-}
-.session-row.is-current::before {
-  content: "";
-  position: absolute;
-  left: 0;
-  top: 7px;
-  bottom: 7px;
-  width: 2.5px;
-  border-radius: 2px;
-  background: var(--accent);
+  background: transparent;
 }
 .session-row:hover,
 .session-row:focus-within {
-  background: var(--hover);
+  background: var(--quiet);
+}
+.session-current-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent-outline);
+  flex: none;
 }
 .session-row-btn {
   flex: 1 1 auto;
@@ -1330,7 +1336,7 @@
   align-items: center;
   gap: 2px;
   padding-left: 10px;
-  background: var(--hover);
+  background: var(--quiet);
   border-radius: 6px;
   opacity: 0;
   pointer-events: none;
@@ -1535,7 +1541,11 @@
 }
 
 .session-entry[aria-current="true"] {
-  background: var(--selected);
+  background: transparent;
+  font-weight: 600;
+}
+.session-entry[aria-current="true"]:hover {
+  background: var(--quiet);
 }
 .detail-section .live-row {
   padding-inline: 8px;

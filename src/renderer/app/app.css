@@ -336,8 +336,23 @@
 .conversation-menu {
   position-area: bottom span-left;
 }
+.conversation-menu .nav-link:hover {
+  background: var(--quiet);
+}
 .conversation-menu .nav-link[aria-current="true"] {
-  background: var(--selected);
+  background: transparent;
+  font-weight: 600;
+}
+.conversation-menu .nav-link[aria-current="true"]::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent-outline);
+  flex: none;
+}
+.conversation-menu .nav-link[aria-current="true"]:hover {
+  background: var(--quiet);
 }
 
 /* Primary workspace container — extends cleanly to top edge */
@@ -607,8 +622,17 @@
 .host-option {
   align-items: center;
 }
+.host-option:hover {
+  background: var(--quiet);
+}
 .host-option[aria-current="true"] {
-  background: var(--selected);
+  background: transparent;
+}
+.host-option[aria-current="true"]:hover {
+  background: var(--quiet);
+}
+.host-option[aria-current="true"] > .icon:last-child {
+  color: var(--accent);
 }
 .host-option-copy {
   display: grid;

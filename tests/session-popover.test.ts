@@ -51,7 +51,40 @@ test('SessionPopover implements Proposal A Quiet Command layout with hover-overl
   assert.match(tsx, /class="session-popover-footer"/);
   assert.match(tsx, /groupSessionsByRecency/);
   assert.doesNotMatch(tsx, /session-export-btn/, 'Must not render unlabeled top-row icon circles');
-  assert.match(css, /\.session-row\.is-current::before/);
+  assert.match(tsx, /class="session-current-dot"/);
+  assert.match(css, /\.session-row\.is-current\s*\{[^}]*background:\s*transparent;/s);
+  assert.match(css, /\.session-current-dot\s*\{[^}]*border-radius:\s*50%;/s);
   assert.match(css, /\.session-row-actions\s*\{[^}]*position:\s*absolute;/s);
   assert.match(css, /@keyframes session-popover-in/);
+});
+
+test('desktop dropdowns and sub-lists keep active rows transparent to prevent stacked gray bars on hover', () => {
+  const checks: Array<[string, RegExp]> = [
+    [
+      'src/renderer/features/bots/bots.css',
+      /\.composer-policy-menu \.nav-link\.is-active\s*\{[^}]*background:\s*transparent;/s,
+    ],
+    [
+      'src/renderer/app/workspace/workspace.css',
+      /\.inspector-policy-option\.is-active\s*\{[^}]*background:\s*transparent;/s,
+    ],
+    [
+      'src/renderer/features/settings/settings.css',
+      /\.picker-option-btn\[aria-pressed="true"\]\s*\{[^}]*background:\s*transparent;/s,
+    ],
+    ['src/renderer/app/app.css', /\.host-option\[aria-current="true"\]\s*\{[^}]*background:\s*transparent;/s],
+    [
+      'src/renderer/features/flows/flows.css',
+      /\.flow-run-row\[aria-current="true"\]\s*\{[^}]*background:\s*transparent;/s,
+    ],
+    ['src/renderer/features/groups/groups.css', /\.group-picker-row\.is-selected\s*\{[^}]*background:\s*transparent;/s],
+    [
+      'src/renderer/features/diagnostics/diagnostics.css',
+      /\.diag-file-item\[aria-current="true"\]\s*\{[^}]*background:\s*transparent;/s,
+    ],
+  ];
+  for (const [rel, pattern] of checks) {
+    const content = readFileSync(join(process.cwd(), rel), 'utf8');
+    assert.match(content, pattern, `${rel} active row must use transparent background`);
+  }
 });

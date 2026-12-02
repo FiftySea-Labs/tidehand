@@ -608,11 +608,14 @@ button.inspector-group-row:hover,
   transition: background-color var(--motion-instant) var(--ease-out);
 }
 .inspector-policy-option:hover {
-  background: var(--hover);
+  background: var(--quiet);
 }
 .inspector-policy-option.is-active {
-  background: var(--selected);
+  background: transparent;
   font-weight: 600;
+}
+.inspector-policy-option.is-active:hover {
+  background: var(--quiet);
 }
 .inspector-policy-option .icon {
   width: 14px;

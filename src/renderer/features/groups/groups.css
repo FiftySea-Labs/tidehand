@@ -297,10 +297,17 @@
   border-bottom: 0;
 }
 .group-picker-row:hover {
-  background: var(--hover);
+  background: var(--quiet);
 }
 .group-picker-row.is-selected {
-  background: var(--selected);
+  background: transparent;
+}
+.group-picker-row.is-selected:hover {
+  background: var(--quiet);
+}
+.group-picker-row.is-selected .group-picker-copy strong {
+  color: var(--text);
+  font-weight: 600;
 }
 .group-picker-row.is-locked {
   opacity: 0.85;

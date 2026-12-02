@@ -401,6 +401,9 @@ function SessionRow(props: {
           </span>
         </Show>
         <span class="session-row-title-line">
+          <Show when={props.current}>
+            <span class="session-current-dot" aria-hidden="true" />
+          </Show>
           <strong>{props.session.title}</strong>
           <Show when={sourceBadge()}>{(badge) => <span class="session-fork-badge">{badge()}</span>}</Show>
           <Show when={props.session.forkedFromSessionId}>
