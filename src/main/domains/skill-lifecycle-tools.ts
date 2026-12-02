@@ -323,9 +323,13 @@ export async function executeSkillLifecycleTool(deps: ExecuteSkillLifecycleDeps)
   }
 
   // -------------------------------------------------------------------------
-  // read_skill (L0 read-only; available to both BOTs and Flows for progressive disclosure)
+  // read_skill (L0 read-only; owner-only progressive disclosure for BOTs and Flows)
   // -------------------------------------------------------------------------
   if (name === READ_SKILL_SPEC.name) {
+    // SEC-03: Non-owner principals (remote members or non-owner IM DMs) may never read host local skills.
+    if (nonOwnerRun) {
+      throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
+    }
     const parsed = parseToolArguments(name, readSkillSchema, input, READ_SKILL_SPEC.inputSchema);
     const skill = store.get<StoredSkill>('skills', parsed.skillId);
     if (!skill || skill.status === 'removed') {
@@ -339,14 +343,18 @@ export async function executeSkillLifecycleTool(deps: ExecuteSkillLifecycleDeps)
       }
     }
     const content = readBoundedFile(skill.path, skill.root, MAX_SKILL_MD_BYTES);
-    const bindings = store
-      .list<StoredBinding>('capability_refs')
-      .filter((row) => row.skillId === skill.id)
-      .map((row) => ({ kind: row.executor.kind, id: row.executor.id, required: row.required === true }));
-    const optOuts = store
-      .list<Item & { skillId: string; executor: ObjectRef }>('skill_optouts')
-      .filter((row) => row.skillId === skill.id)
-      .map((row) => row.executor);
+    const topologyMeta = isInteractiveOwnerBot
+      ? {
+          bindings: store
+            .list<StoredBinding>('capability_refs')
+            .filter((row) => row.skillId === skill.id)
+            .map((row) => ({ kind: row.executor.kind, id: row.executor.id, required: row.required === true })),
+          optOuts: store
+            .list<Item & { skillId: string; executor: ObjectRef }>('skill_optouts')
+            .filter((row) => row.skillId === skill.id)
+            .map((row) => row.executor),
+        }
+      : {};
     intent();
     return {
       skill: {
@@ -357,8 +365,7 @@ export async function executeSkillLifecycleTool(deps: ExecuteSkillLifecycleDeps)
         status: skill.status,
         managed: isManagedSkillPath(skill.path, dataRoot),
         ...(skill.sourceUrl ? { sourceUrl: skill.sourceUrl } : {}),
-        bindings,
-        optOuts,
+        ...topologyMeta,
         activeForCurrentExecutor: skill.enabled && !skills.isOptedOut(run.request.executor, skill.id),
         content,
       },

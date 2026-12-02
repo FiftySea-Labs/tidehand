@@ -34,6 +34,7 @@ import {
 import type { TurnChanges } from './turn-changes';
 import { queryAllSessionMessages, queryBotSessions, querySessionMessagesPage } from '../storage/indexed-queries';
 import {
+  bool,
   digest,
   heading,
   id,
@@ -840,7 +841,7 @@ export function createBots(
       store.transaction(() => {
         const bot = active(text(input.id ?? input.botId, 'botId', 200));
         if (input.expectedVersion !== undefined) version(bot, input.expectedVersion);
-        const allowShell = input.allowShell !== false;
+        const allowShell = bool(input.allowShell, 'allowShell');
         const next: Bot = {
           ...bot,
           allowShell,

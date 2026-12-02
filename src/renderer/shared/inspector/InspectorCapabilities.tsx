@@ -148,12 +148,17 @@ function useCapabilitiesModel(props: InspectorCapabilitiesProps) {
       activeSkillCount;
 
     // Count items explicitly turned off relative to executor defaults.
-    let optedOutCount = 0;
-    if (hasShellRow && isBot() && !shellActive()) optedOutCount++;
-    if (hasBrowserRow && !browserActiveForExecutor()) optedOutCount++;
-    if (hasComputer && isBot() && !isComputerActive()) optedOutCount++;
-    optedOutCount += readyServers().length - activeMcpCount;
-    optedOutCount += enabledSkills().length - activeSkillCount;
+    const optedOutMcpCount = readyServers().length - activeMcpCount;
+    const optedOutSkillCount = enabledSkills().length - activeSkillCount;
+    let localOnlyOptedOutCount = 0;
+    if (hasShellRow && isBot() && !shellActive()) localOnlyOptedOutCount++;
+    if (hasBrowserRow && !browserActiveForExecutor()) localOnlyOptedOutCount++;
+    if (hasComputer && isBot() && !isComputerActive()) localOnlyOptedOutCount++;
+    const optedOutCount = optedOutMcpCount + optedOutSkillCount + localOnlyOptedOutCount;
+    // In remote mode, local-only host capabilities (Shell re-enable, Browser, Computer Use) are
+    // locked by security guardrails and cannot be bulk-restored remotely.
+    const restorableOptedOutCount =
+      optedOutMcpCount + optedOutSkillCount + (remote.isRemote() ? 0 : localOnlyOptedOutCount);
 
     const parts: string[] = [];
     if (hasShellRow && shellActive()) {
@@ -191,6 +196,7 @@ function useCapabilitiesModel(props: InspectorCapabilitiesProps) {
       totalCount,
       activeCount,
       optedOutCount,
+      restorableOptedOutCount,
       activeMcpCount,
       activeSkillCount,
       badgeText,
@@ -406,7 +412,7 @@ export function InspectorCapabilitiesSubpage(props: InspectorCapabilitiesProps) 
         }
       }
       await Promise.all(tasks);
-      if (model.isBot() && props.hasWorkspace !== false && props.allowShell === false) {
+      if (!model.remote.isRemote() && model.isBot() && props.hasWorkspace !== false && props.allowShell === false) {
         props.onToggleShell?.(true);
       }
       refreshHostViews();
@@ -430,7 +436,7 @@ export function InspectorCapabilitiesSubpage(props: InspectorCapabilitiesProps) 
           fallback={<span>{t('desktop.execution.optOutHintDefault')}</span>}
         >
           <span>{t('desktop.execution.optOutBannerCount', { count: model.summary().optedOutCount })}</span>
-          <Show when={!props.archived}>
+          <Show when={!props.archived && model.summary().restorableOptedOutCount > 0}>
             <button
               type="button"
               class="inspector-subpage-reset"

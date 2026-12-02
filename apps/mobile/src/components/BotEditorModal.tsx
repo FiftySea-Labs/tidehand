@@ -146,7 +146,7 @@ export function BotEditorModal(props: {
         if (tightenToAsk && props.bot.permissionPolicy !== 'ask') {
           patch.permissionPolicy = 'ask';
         }
-        if (disableShell && props.bot.allowShell) {
+        if (disableShell && props.bot.allowShell !== false) {
           patch.allowShell = false;
         }
         result = await props.onSaveUpdate(props.bot.id, props.bot.version ?? 1, patch);
@@ -437,7 +437,7 @@ export function BotEditorModal(props: {
               </View>
             ) : null}
 
-            {isEdit && props.bot?.allowShell ? (
+            {isEdit && props.bot?.allowShell !== false ? (
               <View style={styles.rowBetween}>
                 <Text style={{ color: theme.colors.text, fontSize: 14, flex: 1 }}>
                   {tMobile(props.language, 'mobile.bots.disableShellExecution')}

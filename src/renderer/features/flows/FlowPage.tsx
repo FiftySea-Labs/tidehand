@@ -99,6 +99,7 @@ export function FlowPage(props: { flow: Flow; panel: WorkspacePanel; runId?: str
   createEffect(
     () => props.flow.id,
     () => {
+      setSelectedStepId(undefined);
       setInspectorSubpage('none');
     },
   );

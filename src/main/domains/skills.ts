@@ -25,6 +25,7 @@ import {
   type Run,
   type Store,
 } from '../../shared/host';
+import { isOwnerPolicy, resolveRunPrincipalId, type RemoteAclStore } from '../remote/acl';
 import { bool, digest, id, object, optionalText, text, version } from './common';
 import type { Flows, FlowSkill } from './flows';
 import { fetchRemoteSkillPreview, resolveRuntimeFetch, type SkillRegistrySource } from './skill-registry';
@@ -327,6 +328,7 @@ function discoverLocalSkills(extraDirs: string[], existingPaths: Set<string>, da
 
 export interface CreateSkillsOptions {
   dataRoot?: string;
+  aclStore?: RemoteAclStore;
   fetchImpl?: typeof fetch;
   watchEnabled?: boolean;
   onHotReload?: (skillId: string) => void;
@@ -357,7 +359,7 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
   function activeFor(executor: ObjectRef): Skill[] {
     return store
       .list<Skill>(skills)
-      .filter((row) => row.enabled && row.status !== 'removed' && !isOptedOut(executor, row.id));
+      .filter((row) => row.enabled && row.status === 'ready' && !isOptedOut(executor, row.id));
   }
   function refresh(skill: Skill) {
     try {
@@ -710,6 +712,9 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
       store.transaction(() => {
         const row = change(input);
         unwatchSkill(row.id);
+        for (const opt of store.list<SkillOptOut>(optOutsTable)) {
+          if (opt.skillId === row.id) store.remove(optOutsTable, opt.id);
+        }
         return store.put<Skill>(skills, {
           ...row,
           enabled: false,
@@ -759,7 +764,13 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
 
   function decorate(run: Run, prepared: PreparedRun) {
     const executor = run.request.executor;
-    const requiredPins = requiredPinsFor(executor, prepared);
+    const principalPolicy = options?.aclStore?.resolvePolicy(resolveRunPrincipalId(run));
+    const isNonOwnerChannelDm =
+      run.request.origin?.kind === 'channel' &&
+      run.request.origin?.chatType !== 'group' &&
+      run.request.origin?.isOwner !== true;
+    const nonOwner = Boolean((principalPolicy && !isOwnerPolicy(principalPolicy)) || isNonOwnerChannelDm);
+    const requiredPins = nonOwner ? [] : requiredPinsFor(executor, prepared);
     const requiredIds = new Set(requiredPins.map((ref) => ref.skillId));
     const active: Array<{ id: string; version: number; digest: string; mode: 'inline' | 'catalog' }> = [];
     const diagnostics: Data[] = [];
@@ -799,9 +810,12 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
 
     // Tier 1: All other enabled, non-opted-out skills are exposed via a compact catalog index;
     // models load full instructions on demand via `read_skill({ skillId })`.
-    const catalogCandidates = activeFor(executor)
-      .filter((row) => !requiredIds.has(row.id))
-      .sort((a, b) => a.name.localeCompare(b.name));
+    // SEC-03: Never expose local host skill catalog to non-owner principals.
+    const catalogCandidates = nonOwner
+      ? []
+      : activeFor(executor)
+          .filter((row) => !requiredIds.has(row.id))
+          .sort((a, b) => a.name.localeCompare(b.name));
     const catalogLines: string[] = [];
     let catalogBudget = MAX_SKILL_CATALOG_CHARS;
     for (const candidate of catalogCandidates) {
@@ -876,5 +890,14 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
   function close() {
     for (const skillId of [...watchers.keys()]) unwatchSkill(skillId);
   }
-  return { handlers, decorate, validatePrepared, close, isOptedOut, activeFor };
+  return {
+    handlers,
+    decorate,
+    validatePrepared,
+    close,
+    isOptedOut,
+    activeFor,
+    computeSkillBindingDigest,
+    computeRequiredSkillDigest,
+  };
 }

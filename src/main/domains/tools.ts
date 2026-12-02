@@ -195,7 +195,7 @@ import {
   WORKSPACE_WRITE_SPECS,
   WRITE_FILE_SPEC,
 } from './workspace-tools';
-import { executeRunShell, RUN_SHELL_SPEC } from './shell-tool';
+import { executeRunShell, isShellAllowed, RUN_SHELL_SPEC } from './shell-tool';
 import { executeWebFetch, WEB_FETCH_SPEC } from './web-fetch';
 import { WEB_SEARCH_SPEC, type createWebSearch } from './web-search';
 import {
@@ -1309,9 +1309,10 @@ export function createTools(
         registerSpec(DOCS_MAKE_DOCX_SPEC);
         registerSpec(DOCS_MAKE_PPTX_SPEC);
       }
-      // Expose read_skill directly whenever this executor has active local Skills so models can load
-      // full SKILL.md instructions on demand from the compact catalog index in one step.
-      if (extras?.skills && extras.skills.activeFor(run.request.executor).length > 0) {
+      // Expose read_skill directly for owner runs whenever this executor has active local Skills so
+      // models can load full SKILL.md instructions on demand from the compact catalog index in one step.
+      // SEC-03: Never expose local host skills to non-owner principals.
+      if (!nonOwner && extras?.skills && extras.skills.activeFor(run.request.executor).length > 0) {
         registerSpec({ ...READ_SKILL_SPEC, exposure: 'direct' });
       }
       // Controlled run_shell: default ON (opt-out) for interactive BOTs with a workspace;
@@ -1319,8 +1320,7 @@ export function createTools(
       if (!nonOwner && ws.workspacePath) {
         const entityTable = run.request.executor.kind === 'bot' ? 'bots' : 'flows';
         const entity = store.get<Item & { allowShell?: boolean }>(entityTable, run.request.executor.id);
-        const shellAllowed =
-          run.request.executor.kind === 'bot' ? entity?.allowShell !== false : entity?.allowShell === true;
+        const shellAllowed = isShellAllowed(run.request.executor.kind, entity);
         if (shellAllowed) {
           registerSpec(RUN_SHELL_SPEC);
         }
@@ -1481,8 +1481,7 @@ export function createTools(
       entityTable,
       run.request.executor.id,
     );
-    const shellAllowed =
-      run.request.executor.kind === 'bot' ? entity?.allowShell !== false : entity?.allowShell === true;
+    const shellAllowed = isShellAllowed(run.request.executor.kind, entity);
     return digest([
       policy ? [policy.id, policy.version] : null,
       shellAllowed,
@@ -2030,14 +2029,11 @@ export function createTools(
           'bots',
           execution.run.request.executor.id,
         );
-        if (entity?.allowShell !== true && Array.isArray(execution.prepared.tools)) {
+        if (!isShellAllowed('bot', entity) && Array.isArray(execution.prepared.tools)) {
           execution.prepared.tools = execution.prepared.tools.filter((tool) => tool.name !== RUN_SHELL_SPEC.name);
         }
         let nextSkillMeta: Data = {};
         if (result.section === 'skills') {
-          const bindings = store
-            .list<Item & { skillId: string; executor: ObjectRef; required: boolean }>('capability_refs')
-            .filter((row) => row.executor.kind === 'bot' && row.executor.id === execution.run.request.executor.id);
           const activeSkills = Array.isArray(execution.prepared.metadata?.skills)
             ? (execution.prepared.metadata.skills as Array<{ id: string; version: number; digest: string }>).filter(
                 (item) => {
@@ -2046,8 +2042,14 @@ export function createTools(
                 },
               )
             : undefined;
+          const executor = execution.run.request.executor;
           nextSkillMeta = {
-            skillBindingDigest: digest(bindings.map((ref) => [ref.skillId, ref.required]).sort()),
+            ...(extras?.skills
+              ? {
+                  skillBindingDigest: extras.skills.computeSkillBindingDigest(executor, execution.prepared),
+                  requiredSkillDigest: extras.skills.computeRequiredSkillDigest(executor, execution.prepared),
+                }
+              : {}),
             ...(activeSkills ? { skills: activeSkills } : {}),
           };
         }
@@ -2120,7 +2122,7 @@ export function createTools(
           'bots',
           execution.run.request.executor.id,
         );
-        if (entity?.allowShell !== true && Array.isArray(execution.prepared.tools)) {
+        if (!isShellAllowed('bot', entity) && Array.isArray(execution.prepared.tools)) {
           execution.prepared.tools = execution.prepared.tools.filter((tool) => tool.name !== RUN_SHELL_SPEC.name);
         }
         execution.prepared.metadata = {
@@ -2880,9 +2882,11 @@ export function createTools(
     if (isComputerToolName(name)) {
       if (!allowHostMcpAndCua) throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
       if (!computer || !computer.isEnabled()) throw new HostError('COMPUTER_DISABLED');
-      const hasGrant = grants(execution.run).some(
-        (grant) => grant.toolName === COMPUTER_USE_GRANT_NAME || grant.toolName === name,
-      );
+      const botDefaultComputerUse =
+        execution.run.request.executor.kind === 'bot' && !isComputerUseOptedOut(execution.run.request.executor);
+      const hasGrant =
+        botDefaultComputerUse ||
+        grants(execution.run).some((grant) => grant.toolName === COMPUTER_USE_GRANT_NAME || grant.toolName === name);
       if (!hasGrant) throw new HostError('TOOL_PERMISSION_REQUIRED');
       const inspection = computer.inspectToolCall(name, input);
       const isGroupChannel =

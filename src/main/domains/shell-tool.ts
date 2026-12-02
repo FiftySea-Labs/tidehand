@@ -102,6 +102,15 @@ function resolveShellCwd(
   return { realWorkspace, realCwd, displayCwd: rel };
 }
 
+/**
+ * Single source of truth for controlled shell availability:
+ * - Interactive BOTs default ON (opt-out: enabled unless explicitly `false`).
+ * - Unattended Flows default OFF (opt-in: enabled only when explicitly `true`).
+ */
+export function isShellAllowed(kind: 'bot' | 'flow', entity?: { allowShell?: boolean }): boolean {
+  return kind === 'bot' ? entity?.allowShell !== false : entity?.allowShell === true;
+}
+
 export async function executeRunShell(
   store: Store,
   execution: Execution,
@@ -118,7 +127,7 @@ export async function executeRunShell(
 
   const entityTable = execution.run.request.executor.kind === 'bot' ? 'bots' : 'flows';
   const entity = store.get<{ id: string; allowShell?: boolean }>(entityTable, execution.run.request.executor.id);
-  if (entity?.allowShell !== true) {
+  if (!isShellAllowed(execution.run.request.executor.kind, entity)) {
     throw new HostError('TOOL_NOT_AVAILABLE', { toolName: RUN_SHELL_SPEC.name });
   }
 

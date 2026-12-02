@@ -310,7 +310,7 @@ export function inspectSessionContext(
   );
   const activeSkills = store
     .list<Item & { enabled?: boolean; status?: string; name?: string; description?: string }>('skills')
-    .filter((row) => row.enabled === true && row.status !== 'removed' && !skillOptOuts.has(row.id));
+    .filter((row) => row.enabled === true && row.status === 'ready' && !skillOptOuts.has(row.id));
   const skillsTokens = activeSkills.reduce(
     (sum, row) => sum + estimateTokens(`- [${row.id}] ${row.name ?? ''}: ${row.description ?? ''}`),
     activeSkills.length > 0 ? 24 : 0,

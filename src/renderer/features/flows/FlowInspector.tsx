@@ -1,5 +1,5 @@
 import type { AvatarLiveState, EntityAvatarConfig } from '@tidehand/avatar-kit';
-import { createEffect, createMemo, createSignal, For, Match, Show, Switch } from 'solid-js';
+import { createEffect, createMemo, createSignal, For, Match, onCleanup, Show, Switch } from 'solid-js';
 import {
   detectLoopEdges,
   type FlowBranch,
@@ -66,11 +66,34 @@ export function FlowInspector(props: {
   const { t } = usePreferences();
   const [localSubpage, setLocalSubpage] = createSignal<FlowInspectorSubpage>('none');
   const [goalExpanded, setGoalExpanded] = createSignal(false);
+  const [goalOverflowing, setGoalOverflowing] = createSignal(false);
+  let goalParagraphEl: HTMLParagraphElement | undefined;
+  let goalResizeObserver: ResizeObserver | undefined;
   const subpage = () => props.subpage ?? localSubpage();
   const setSubpage = (next: FlowInspectorSubpage) => {
     setLocalSubpage(next);
     props.onSubpageChange?.(next);
   };
+
+  function measureGoalOverflow() {
+    const el = goalParagraphEl;
+    if (!el || goalExpanded()) return;
+    setGoalOverflowing(el.scrollHeight > el.clientHeight + 1);
+  }
+
+  function bindGoalParagraph(el: HTMLParagraphElement) {
+    goalParagraphEl = el;
+    goalResizeObserver?.disconnect();
+    if (typeof ResizeObserver !== 'undefined') {
+      goalResizeObserver = new ResizeObserver(() => measureGoalOverflow());
+      goalResizeObserver.observe(el);
+    }
+    queueMicrotask(measureGoalOverflow);
+  }
+
+  onCleanup(() => {
+    goalResizeObserver?.disconnect();
+  });
 
   const [inspectVersion, setInspectVersion] = createSignal<number | undefined>();
   const [guardPathDraft, setGuardPathDraft] = createSignal(props.flow.preRunGuard?.path ?? '');
@@ -89,6 +112,14 @@ export function FlowInspector(props: {
     () => props.flow.preRunGuard?.path ?? '',
     (next) => {
       setGuardPathDraft(next);
+    },
+  );
+
+  createEffect(
+    () => props.flow.goal,
+    () => {
+      setGoalExpanded(false);
+      queueMicrotask(measureGoalOverflow);
     },
   );
 
@@ -111,7 +142,8 @@ export function FlowInspector(props: {
   );
   const displayed = () => (isViewingHistorical() ? historical.data() : undefined) ?? props.flow;
 
-  const shouldClampGoal = () => (props.flow.goal?.trim().length ?? 0) > 68;
+  const flowHasWorkspace = () => Boolean(props.flow.workspacePath || props.flow.hasWorkspace);
+  const canToggleGoal = () => goalOverflowing() || goalExpanded();
 
   const outputModeSummary = () => {
     if (props.flow.outputMode === 'table') return t('desktop.flows.tableOutput');
@@ -137,7 +169,7 @@ export function FlowInspector(props: {
   const guardSubline = () => {
     const parts: string[] = [];
     if (props.flow.silentWhenNoUpdate) parts.push(t('desktop.flows.quietShort'));
-    if (props.flow.workspacePath && guardMode() !== 'none') parts.push(t('desktop.flows.guardActiveShort'));
+    if (flowHasWorkspace() && guardMode() !== 'none') parts.push(t('desktop.flows.guardActiveShort'));
     return parts.join(' · ');
   };
 
@@ -209,10 +241,10 @@ export function FlowInspector(props: {
 
                 <Show when={props.flow.goal?.trim()}>
                   <div class="flow-goal-block">
-                    <p class={['flow-goal-text', { 'is-clamped': shouldClampGoal() && !goalExpanded() }]}>
+                    <p ref={bindGoalParagraph} class={['flow-goal-text', { 'is-clamped': !goalExpanded() }]}>
                       {props.flow.goal}
                     </p>
-                    <Show when={shouldClampGoal()}>
+                    <Show when={canToggleGoal()}>
                       <button
                         type="button"
                         class="flow-goal-toggle"
@@ -276,7 +308,7 @@ export function FlowInspector(props: {
                     archived={props.flow.archived}
                     allowShell={props.flow.allowShell === true}
                     browserProfile={props.flow.browserProfile}
-                    hasWorkspace={Boolean(props.flow.workspacePath)}
+                    hasWorkspace={flowHasWorkspace()}
                     onToggleShell={(allowShell) => saveFlowPatch({ allowShell })}
                     onOpenDetail={() => setSubpage('capabilities')}
                   />
@@ -453,7 +485,7 @@ export function FlowInspector(props: {
               archived={props.flow.archived}
               onSaveWorkspace={(workspacePath) => saveFlowPatch({ workspacePath })}
               extraContent={
-                <Show when={props.flow.workspacePath}>
+                <Show when={flowHasWorkspace()}>
                   <div class="inspector-subpage-row">
                     <span class="inspector-subpage-row-info">
                       <Icon name="edit" />
@@ -481,7 +513,7 @@ export function FlowInspector(props: {
               archived={props.flow.archived}
               allowShell={props.flow.allowShell === true}
               browserProfile={props.flow.browserProfile}
-              hasWorkspace={Boolean(props.flow.workspacePath)}
+              hasWorkspace={flowHasWorkspace()}
               onToggleShell={(allowShell) => saveFlowPatch({ allowShell })}
             />
           </Match>
@@ -530,7 +562,7 @@ export function FlowInspector(props: {
                   <h4>{t('desktop.flows.preRunGuard0Token')}</h4>
                 </div>
                 <Show
-                  when={props.flow.workspacePath}
+                  when={flowHasWorkspace()}
                   fallback={
                     <div class="inspector-subpage-banner">
                       <span>{t('desktop.flows.bindWorkspaceForGuard')}</span>

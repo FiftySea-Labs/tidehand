@@ -35,6 +35,7 @@ import { BOT_GROUPS_TABLE, type BotGroup, type createBotGroups } from './bot-gro
 import type { Bot, Bots } from './bots';
 import { terminal } from './common';
 import type { createMcp, McpServerRecord } from './mcp';
+import { isShellAllowed } from './shell-tool';
 import {
   assertNoSecretFields,
   assertOwnerSettingsWrite,
@@ -515,7 +516,7 @@ export async function executeBotLifecycleTool(deps: ExecuteBotLifecycleDeps): Pr
         groupName: group?.name ?? null,
         workspacePath: bot.workspacePath ?? null,
         permissionPolicy: bot.permissionPolicy ?? 'workspace_auto',
-        allowShell: bot.allowShell === true,
+        allowShell: isShellAllowed('bot', bot),
         browserProfile: bot.browserProfile ?? { mode: 'default' },
         selection: bot.selection ?? null,
         starterPrompts: bot.starterPrompts ?? [],
@@ -672,7 +673,7 @@ export async function executeBotLifecycleTool(deps: ExecuteBotLifecycleDeps): Pr
       name: created.name,
       workspacePath: created.workspacePath ?? null,
       permissionPolicy: created.permissionPolicy ?? 'workspace_auto',
-      allowShell: created.allowShell === true,
+      allowShell: isShellAllowed('bot', created),
       wroteAgentsMd,
       boundSkillIds,
       optedOutMcpIds,
@@ -725,9 +726,10 @@ export async function executeBotLifecycleTool(deps: ExecuteBotLifecycleDeps): Pr
 
     const currentPolicy: ExecutorPermissionPolicy = existing.permissionPolicy ?? 'workspace_auto';
     const nextPolicy: ExecutorPermissionPolicy = parsed.permissionPolicy ?? currentPolicy;
-    const nextAllowShell = parsed.allowShell !== undefined ? parsed.allowShell : existing.allowShell === true;
+    const currentAllowShell = isShellAllowed('bot', existing);
+    const nextAllowShell = parsed.allowShell !== undefined ? parsed.allowShell : currentAllowShell;
     const permissionWidened =
-      POLICY_RANK[nextPolicy] > POLICY_RANK[currentPolicy] || (nextAllowShell === true && existing.allowShell !== true);
+      POLICY_RANK[nextPolicy] > POLICY_RANK[currentPolicy] || (nextAllowShell === true && !currentAllowShell);
 
     await approve(
       name,
@@ -764,7 +766,7 @@ export async function executeBotLifecycleTool(deps: ExecuteBotLifecycleDeps): Pr
       avatarColor: latest.avatarColor ?? null,
       groupId: latest.groupId ?? null,
       permissionPolicy: latest.permissionPolicy ?? 'workspace_auto',
-      allowShell: latest.allowShell === true,
+      allowShell: isShellAllowed('bot', latest),
       browserProfile: latest.browserProfile ?? null,
       selection: latest.selection ?? null,
       starterPrompts: latest.starterPrompts ?? null,
@@ -809,7 +811,7 @@ export async function executeBotLifecycleTool(deps: ExecuteBotLifecycleDeps): Pr
             groupId: latest.groupId ?? '',
             selection: latest.selection ?? undefined,
             permissionPolicy: latest.permissionPolicy,
-            allowShell: latest.allowShell === true,
+            allowShell: isShellAllowed('bot', latest),
             browserProfile: latest.browserProfile,
             starterPrompts: latest.starterPrompts ?? [],
           });
@@ -1189,7 +1191,9 @@ export function restoreBotLifecycleControlAction(deps: {
       ...(typeof beforeSnapshot.avatarColor === 'string' ? { avatarColor: beforeSnapshot.avatarColor } : {}),
       groupId: typeof beforeSnapshot.groupId === 'string' ? beforeSnapshot.groupId : '',
       permissionPolicy: beforeSnapshot.permissionPolicy ?? 'workspace_auto',
-      allowShell: beforeSnapshot.allowShell === true,
+      allowShell: isShellAllowed('bot', {
+        allowShell: typeof beforeSnapshot.allowShell === 'boolean' ? beforeSnapshot.allowShell : undefined,
+      }),
       browserProfile: beforeSnapshot.browserProfile ?? null,
       selection: beforeSnapshot.selection ?? undefined,
       starterPrompts: Array.isArray(beforeSnapshot.starterPrompts) ? beforeSnapshot.starterPrompts : [],
