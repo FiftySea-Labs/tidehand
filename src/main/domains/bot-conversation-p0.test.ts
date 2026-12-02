@@ -1362,11 +1362,13 @@ test('CR regression: bots.prepare coalesces consecutive assistant turns and save
     await h.waitRun(t2.runId);
     assert.deepEqual(rolesSeen, ['system', 'user', 'assistant', 'user']);
 
-    // saveDirect targeting a disabled memory must re-enable it cleanly, and Undo disables it again.
+    // saveDirect targeting a disabled AI-saved memory must re-enable it cleanly, and Undo disables it again.
     const created = h.domains.handlers['memory.save']({ botId: bot.id, text: 'Old rule' }) as {
       id: string;
       version: number;
     };
+    const storedCreated = h.store.get<Item & { userEdited?: boolean }>('memories', created.id)!;
+    h.store.put('memories', { ...storedCreated, userEdited: false });
     h.domains.handlers['memory.setEnabled']({
       botId: bot.id,
       id: created.id,

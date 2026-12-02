@@ -392,7 +392,8 @@ export function assertOwnerSettingsWrite(store: Store, run: Run, nonOwnerRun: bo
       reason: 'Automated triggers cannot modify product settings.',
     });
   }
-  if (nonOwnerRun) {
+  const isNonOwnerChannel = run.request.origin?.kind === 'channel' && run.request.origin?.isOwner !== true;
+  if (nonOwnerRun || isNonOwnerChannel) {
     throw new HostError('SETTINGS_OWNER_REQUIRED', {
       section,
       reason: 'Only the host owner can change product settings.',
@@ -819,6 +820,12 @@ export interface ExecuteSettingsToolDeps {
   intent: () => void;
   nonOwnerRun: boolean;
   directApplyAllowed: boolean;
+  saveUserProfile?: (input: { text: string; expectedVersion?: number }) => {
+    version: number;
+    text: string;
+    bytes: number;
+    maxBytes: number;
+  };
   countConfirmedSettingsWrites: () => number;
   approve: (
     toolName: string,
@@ -856,6 +863,7 @@ export async function executeSettingsTool(deps: ExecuteSettingsToolDeps): Promis
     intent,
     nonOwnerRun,
     directApplyAllowed,
+    saveUserProfile,
     countConfirmedSettingsWrites,
     approve,
     bridge,
@@ -1116,6 +1124,14 @@ export async function executeSettingsTool(deps: ExecuteSettingsToolDeps): Promis
     if (bytes > 2048) {
       throw new HostError('USER_PROFILE_BUDGET_EXCEEDED', { bytes, maxBytes: 2048 });
     }
+    const PROFILE_SECRET_GUARD_RE =
+      /\b(?:sk-[a-zA-Z0-9_-]{16,}|gh[pousr]_[a-zA-Z0-9]{20,}|xox[baprs]-[a-zA-Z0-9-]{10,}|AIza[0-9A-Za-z_-]{20,}|AKIA[0-9A-Z]{16}|Bearer\s+[a-zA-Z0-9._-]{16,})\b|-----BEGIN\s+(?:[A-Z]+\s+)?PRIVATE\s+KEY-----/i;
+    if (PROFILE_SECRET_GUARD_RE.test(trimmed)) {
+      throw new HostError('SETTINGS_SECRET_FIELD_FORBIDDEN', {
+        field: 'patch.text',
+        reason: 'Global user profile must not contain API keys, tokens, or credentials.',
+      });
+    }
     const existing = store.get<Item & { version?: number; text?: string }>('global_user_profile', 'owner');
     const prevVersion = existing?.version ?? 0;
     const prevText = typeof existing?.text === 'string' ? existing.text : '';
@@ -1131,15 +1147,14 @@ export async function executeSettingsTool(deps: ExecuteSettingsToolDeps): Promis
       );
     }
     intent();
-    const saved = store.put<Item & { id: 'owner'; version: number; text: string; updatedAt: number }>(
-      'global_user_profile',
-      {
-        id: 'owner',
-        version: prevVersion + 1,
-        text: trimmed,
-        updatedAt: Date.now(),
-      },
-    );
+    const saved = saveUserProfile
+      ? saveUserProfile({ text: trimmed, expectedVersion: prevVersion })
+      : store.put<Item & { id: 'owner'; version: number; text: string; updatedAt: number }>('global_user_profile', {
+          id: 'owner',
+          version: prevVersion + 1,
+          text: trimmed,
+          updatedAt: Date.now(),
+        });
     const controlAction = recordControlAction?.({
       runId: run.id,
       botId,
@@ -1463,13 +1478,21 @@ export async function executeSettingsTool(deps: ExecuteSettingsToolDeps): Promis
   }
 
   if (section === 'bot') {
-    const allowedKeys = new Set(['name', 'summary', 'permissionPolicy', 'allowShell', 'autoCompactThreshold']);
+    const allowedKeys = new Set([
+      'name',
+      'summary',
+      'permissionPolicy',
+      'allowShell',
+      'autoCompactThreshold',
+      'memoryReviewEnabled',
+      'memoryReviewCadence',
+    ]);
     for (const key of Object.keys(patch)) {
       if (!allowedKeys.has(key)) {
         throw new HostError('INVALID_FIELD', {
           field: `patch.${key}`,
           reason:
-            'Allowed bot fields: name, summary, permissionPolicy (tighten only), allowShell (false only), autoCompactThreshold (0.60..0.90).',
+            'Allowed bot fields: name, summary, permissionPolicy (tighten only), allowShell (false only), autoCompactThreshold (0.60..0.90), memoryReviewEnabled, memoryReviewCadence.',
         });
       }
     }
@@ -1479,6 +1502,25 @@ export async function executeSettingsTool(deps: ExecuteSettingsToolDeps): Promis
     let nextPolicy: ExecutorPermissionPolicy = currentPolicy;
     let nextAllowShell = currentBot.allowShell === true;
     let nextAutoCompactThreshold: number | undefined = currentBot.autoCompactThreshold;
+    const validCadences = new Set(['daily', 'weekly', 'biweekly', 'monthly', 'off']);
+    const existingReviewSettings = store.get<
+      Item & {
+        botId?: string;
+        enabled?: boolean;
+        version?: number;
+        hour?: number;
+        minute?: number;
+        timezone?: string;
+        sessionIds?: string[];
+        autoAllChatSessions?: boolean;
+        eventDriven?: boolean;
+        cadence?: string;
+        useBacklogGate?: boolean;
+      }
+    >('memory_review_settings', currentBot.id);
+    let nextMemoryReviewEnabled = existingReviewSettings?.enabled ?? false;
+    let nextMemoryReviewCadence = existingReviewSettings?.cadence ?? 'daily';
+    const hasReviewPatch = Object.hasOwn(patch, 'memoryReviewEnabled') || Object.hasOwn(patch, 'memoryReviewCadence');
 
     if (Object.hasOwn(patch, 'name')) {
       if (typeof patch.name !== 'string' || !patch.name.trim() || patch.name.trim().length > 120) {
@@ -1549,6 +1591,21 @@ export async function executeSettingsTool(deps: ExecuteSettingsToolDeps): Promis
         });
       }
     }
+    if (Object.hasOwn(patch, 'memoryReviewEnabled')) {
+      if (typeof patch.memoryReviewEnabled !== 'boolean') {
+        throw new HostError('INVALID_FIELD', { field: 'patch.memoryReviewEnabled', reason: 'Expected boolean.' });
+      }
+      nextMemoryReviewEnabled = patch.memoryReviewEnabled;
+    }
+    if (Object.hasOwn(patch, 'memoryReviewCadence')) {
+      if (typeof patch.memoryReviewCadence !== 'string' || !validCadences.has(patch.memoryReviewCadence)) {
+        throw new HostError('INVALID_FIELD', {
+          field: 'patch.memoryReviewCadence',
+          reason: 'Expected one of: daily, weekly, biweekly, monthly, off.',
+        });
+      }
+      nextMemoryReviewCadence = patch.memoryReviewCadence;
+    }
 
     if (!directApplyAllowed) {
       await approve(
@@ -1568,6 +1625,12 @@ export async function executeSettingsTool(deps: ExecuteSettingsToolDeps): Promis
       permissionPolicy: currentPolicy,
       allowShell: currentBot.allowShell === true,
       autoCompactThreshold: currentBot.autoCompactThreshold ?? null,
+      ...(hasReviewPatch
+        ? {
+            memoryReviewEnabled: existingReviewSettings?.enabled ?? false,
+            memoryReviewCadence: existingReviewSettings?.cadence ?? 'daily',
+          }
+        : {}),
     };
     const saved = bots().handlers['bots.save']({
       id: currentBot.id,
@@ -1581,6 +1644,22 @@ export async function executeSettingsTool(deps: ExecuteSettingsToolDeps): Promis
         ? { autoCompactThreshold: nextAutoCompactThreshold ?? null }
         : {}),
     }) as StoredBot;
+    if (hasReviewPatch) {
+      store.put('memory_review_settings', {
+        id: currentBot.id,
+        botId: currentBot.id,
+        version: (existingReviewSettings?.version ?? 0) + 1,
+        enabled: nextMemoryReviewEnabled,
+        hour: existingReviewSettings?.hour ?? 2,
+        minute: existingReviewSettings?.minute ?? 0,
+        timezone: existingReviewSettings?.timezone ?? (Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'),
+        sessionIds: existingReviewSettings?.sessionIds ?? [],
+        autoAllChatSessions: existingReviewSettings?.autoAllChatSessions ?? true,
+        eventDriven: existingReviewSettings?.eventDriven ?? true,
+        cadence: nextMemoryReviewCadence,
+        useBacklogGate: existingReviewSettings?.useBacklogGate ?? true,
+      });
+    }
     const controlAction = recordControlAction?.({
       runId: run.id,
       botId,
@@ -1604,6 +1683,8 @@ export async function executeSettingsTool(deps: ExecuteSettingsToolDeps): Promis
         permissionPolicy: saved.permissionPolicy ?? 'workspace_auto',
         allowShell: saved.allowShell === true,
         autoCompactThreshold: saved.autoCompactThreshold ?? 0.8,
+        memoryReviewEnabled: nextMemoryReviewEnabled,
+        memoryReviewCadence: nextMemoryReviewCadence,
       },
       ...(controlAction ? { controlActionId: controlAction.id, directApplied: directApplyAllowed } : {}),
     };

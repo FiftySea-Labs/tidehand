@@ -1782,7 +1782,8 @@ export function createBots(
     const workspaceDoc = readWorkspaceInstructions(bot.workspacePath);
     const callerPolicy = extras?.aclStore?.resolvePolicy(resolveRunPrincipalId(run));
     const memoryAllowed = !callerPolicy || canAccessBotMemory(callerPolicy, bot.id);
-    const nonOwnerRun = Boolean(callerPolicy && !isOwnerPolicy(callerPolicy));
+    const isNonOwnerChannel = run.request.origin?.kind === 'channel' && run.request.origin?.isOwner !== true;
+    const nonOwnerRun = Boolean((callerPolicy && !isOwnerPolicy(callerPolicy)) || isNonOwnerChannel);
     const isGroupChannel = run.request.origin?.kind === 'channel' && run.request.origin?.chatType === 'group';
     const isNativeGroupChat = run.request.origin?.isGroupChat === true || Boolean(run.request.target.groupChatId);
     const isOwnerInteractive1on1 = !nonOwnerRun && !isGroupChannel && !isNativeGroupChat;
@@ -1880,6 +1881,8 @@ export function createBots(
         ...handoffNotes.map((message) => message.text.slice(0, 2000)),
       );
     }
+    const sessionMode = isSchedule || run.request.trigger === 'follow_up' ? 'new_ephemeral' : 'resume_owned';
+    const watermark = session.syncWatermark;
     const recentDelegations =
       historyScope === 'none'
         ? []
@@ -1892,7 +1895,10 @@ export function createBots(
                 (!compaction || message.seq > compaction.coveredUntilSeq),
             )
             .slice(-5);
-    if (recentDelegations.length > 0) {
+    // On fresh sessions (no watermark yet), include recent delegation results in system;
+    // on resumed owned sessions, emit only newly arrived delegations via <turn-context>
+    // so the system prefix remains KV-cache stable.
+    if (recentDelegations.length > 0 && !(sessionMode === 'resume_owned' && watermark)) {
       system.push(
         'Recent background delegation results in this conversation:',
         ...recentDelegations.map((message) => {
@@ -1903,8 +1909,6 @@ export function createBots(
       );
     }
 
-    const sessionMode = isSchedule || run.request.trigger === 'follow_up' ? 'new_ephemeral' : 'resume_owned';
-    const watermark = session.syncWatermark;
     const turnDeltaLines: string[] = [];
     if (sessionMode === 'resume_owned' && watermark) {
       if (memoryAllowed && remembered.epoch !== watermark.memoryEpoch) {
@@ -1919,8 +1923,14 @@ export function createBots(
           );
         }
       }
-      if (profileAllowed && userProfile && userProfile.version !== watermark.profileVersion && userProfile.text) {
-        turnDeltaLines.push(`Updated global user profile:\n${userProfile.text.slice(0, 1000)}`);
+      if (profileAllowed && userProfile && userProfile.version !== watermark.profileVersion) {
+        if (userProfile.text) {
+          turnDeltaLines.push(`Updated global user profile:\n${userProfile.text.slice(0, 1000)}`);
+        } else {
+          turnDeltaLines.push(
+            'Updated global user profile: cleared (disregard previously injected global user profile).',
+          );
+        }
       }
       if (workspaceRoster.fingerprint !== watermark.rosterFingerprint && workspaceRoster.text) {
         turnDeltaLines.push(workspaceRoster.text.slice(0, 1000));
@@ -2018,6 +2028,7 @@ export function createBots(
         ...(session.planMode === true ? { planMode: true } : {}),
         ...(bot.workspacePath ? { workspacePath: bot.workspacePath } : {}),
         permissionPolicy: bot.permissionPolicy ?? 'workspace_auto',
+        allowShell: bot.allowShell === true,
         ...(nonOwnerRun ? { nonOwner: true } : {}),
         ...(extras?.dataRoot ? { dataRoot: extras.dataRoot } : {}),
         // Web search is a foundational default-on capability for normal BOT runs

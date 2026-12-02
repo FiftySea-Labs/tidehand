@@ -401,10 +401,11 @@ export function createCodex(
             dynamicToolMeta,
             nativeWorkspaceEnabled,
           );
+          const threadPerms = codexThreadPermissions(cwd, execProfile);
           const setup = {
             model: input.modelId,
             cwd,
-            ...codexThreadPermissions(cwd, execProfile),
+            ...threadPerms,
             ...(developerInstructions ? { developerInstructions } : {}),
           };
           const opened = handle
@@ -440,7 +441,11 @@ export function createCodex(
           client.disconnect = complete.reject;
           client.request = async (method, params) => {
             if (method.includes('requestApproval')) {
-              if (!nativeWorkspaceEnabled || !execProfile) return { decision: 'decline' };
+              if (!nativeWorkspaceEnabled || !execProfile || input.signal.aborted) return { decision: 'decline' };
+              if (params.threadId !== threadId || (turnId && params.turnId && params.turnId !== turnId)) {
+                return { decision: 'decline' };
+              }
+              input.accepted({ threadId, turnId });
               const isShell = method.toLowerCase().includes('command');
               const isWrite = !isShell;
               const rawCmd = params.command;
@@ -714,7 +719,7 @@ export function createCodex(
               const answer = await client.call('turn/start', {
                 threadId,
                 cwd,
-                approvalPolicy: 'never',
+                approvalPolicy: threadPerms.approvalPolicy,
                 effort: input.effort,
                 model: input.modelId,
                 serviceTierForTurn: input.fastTier,

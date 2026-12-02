@@ -1091,7 +1091,11 @@ export function createTools(
 
   function decorate(run: Run, prepared: PreparedRun) {
     const policy = resolveRunPolicy(run);
-    const nonOwner = Boolean(policy && !isOwnerPolicy(policy));
+    const isNonOwnerChannelDm =
+      run.request.origin?.kind === 'channel' &&
+      run.request.origin?.chatType !== 'group' &&
+      run.request.origin?.isOwner !== true;
+    const nonOwner = Boolean((policy && !isOwnerPolicy(policy)) || isNonOwnerChannelDm);
     const allowHostMcpAndCua = !nonOwner || policy?.capabilities.allowHostMcpAndCua === true;
     const available = grants(run);
     const used = new Set(available.map((row) => row.toolName));
@@ -1161,10 +1165,10 @@ export function createTools(
             registerSpec(GET_BOT_SPEC);
             registerSpec(DELEGATE_TO_BOT_SPEC);
             registerSpec(START_BOT_TASK_SPEC);
-            registerSpec(START_SIDE_TASK_SPEC);
             registerSpec(GET_BOT_TASK_SPEC);
             registerSpec(CANCEL_BOT_TASK_SPEC);
             if (!nonOwner && !isGroupChannel && !isNativeGroupChat) {
+              registerSpec(START_SIDE_TASK_SPEC);
               for (const spec of SESSION_LIFECYCLE_TOOL_SPECS) registerSpec(spec);
             }
             if (!nonOwner) {
@@ -1775,7 +1779,11 @@ export function createTools(
     }
 
     const runPolicy = resolveRunPolicy(execution.run);
-    const nonOwnerRun = Boolean(runPolicy && !isOwnerPolicy(runPolicy));
+    const isNonOwnerChannelDm =
+      execution.run.request.origin?.kind === 'channel' &&
+      execution.run.request.origin?.chatType !== 'group' &&
+      execution.run.request.origin?.isOwner !== true;
+    const nonOwnerRun = Boolean((runPolicy && !isOwnerPolicy(runPolicy)) || isNonOwnerChannelDm);
     const allowHostMcpAndCua = !nonOwnerRun || runPolicy?.capabilities.allowHostMcpAndCua === true;
     const effectiveReadGrants = nonOwnerRun ? [] : grants(execution.run);
 
@@ -1913,6 +1921,7 @@ export function createTools(
         intent,
         nonOwnerRun,
         directApplyAllowed: directApply,
+        saveUserProfile: extras?.memory ? (payload) => extras.memory!.saveUserProfile(payload) : undefined,
         countConfirmedSettingsWrites: () => {
           const fromActions = extras?.controlActions
             ?.list({ runId: execution.run.id })
@@ -2445,7 +2454,11 @@ export function createTools(
           : [];
         const sourceRefs = userMsgId ? [userMsgId] : historyIds.slice(-1);
         const ws = resolveExecutorWorkspace(store, execution.run, runPolicy, extras?.dataRoot);
-        const directApply = canDirectApplyControlAction(execution.run, ws.policy, nonOwnerRun);
+        const existingTarget = parsed.targetMemoryId
+          ? store.get<Item & { botId?: string; userEdited?: boolean }>('memories', parsed.targetMemoryId)
+          : undefined;
+        const targetIsUserEdited = existingTarget?.botId === botId && existingTarget.userEdited === true;
+        const directApply = !targetIsUserEdited && canDirectApplyControlAction(execution.run, ws.policy, nonOwnerRun);
         intent();
         if (directApply) {
           const saved = extras.memory.saveDirect(botId, parsed, sourceRefs);

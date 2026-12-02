@@ -3,6 +3,7 @@ import {
   HostError,
   type Data,
   type Domains,
+  type Item,
   type ObjectRef,
   type PreparedRun,
   type Run,
@@ -288,6 +289,27 @@ export function createDomains(
         nextPayload.selection = beforeSnapshot.selection ?? undefined;
       }
       bots.handlers['bots.save'](nextPayload);
+      if (
+        Object.hasOwn(beforeSnapshot, 'memoryReviewEnabled') ||
+        Object.hasOwn(beforeSnapshot, 'memoryReviewCadence')
+      ) {
+        const currentReview = store.get<Item & { version?: number; enabled?: boolean; cadence?: string }>(
+          'memory_review_settings',
+          botId,
+        );
+        if (currentReview) {
+          store.put('memory_review_settings', {
+            ...currentReview,
+            version: (currentReview.version ?? 0) + 1,
+            ...(typeof beforeSnapshot.memoryReviewEnabled === 'boolean'
+              ? { enabled: beforeSnapshot.memoryReviewEnabled }
+              : {}),
+            ...(typeof beforeSnapshot.memoryReviewCadence === 'string'
+              ? { cadence: beforeSnapshot.memoryReviewCadence }
+              : {}),
+          });
+        }
+      }
     },
     restoreMcpSettings: (serverId, beforeSnapshot, expectedVersion) => {
       restoreMcpControlAction(

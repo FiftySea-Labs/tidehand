@@ -35,14 +35,14 @@ export function codexThreadPermissions(cwd: string, executionProfile?: ToolExecu
       : {
           type: 'workspaceWrite',
           writableRoots: [cwd],
-          networkAccess: executionProfile.allowNativeWeb === true,
+          networkAccess: false,
         },
     permissions: profileId,
     config: {
       default_permissions: profileId,
       ['permissions.' + profileId]: {
         filesystem: { ':root': 'deny', [cwd]: readOnly ? 'read' : 'write' },
-        network: { enabled: executionProfile.allowNativeWeb === true },
+        network: { enabled: false },
       },
     },
   };

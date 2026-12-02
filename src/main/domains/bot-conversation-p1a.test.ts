@@ -586,3 +586,111 @@ test('P1-4: app_settings_discover serves diagnostics/usage/quota/user_profile, b
     await h.cleanup();
   }
 });
+
+test('CR regression: blocks non-owner IM DM profile leak, user_profile secrets, userEdited overwrite, and supports review cadence Undo & profile clear delta', async () => {
+  const h = makeHarness();
+  try {
+    const bot = h.domains.handlers['bots.save']({
+      name: 'Security Bot',
+      role: 'Enforces strict owner boundaries.',
+      workspacePath: h.wsDir,
+      permissionPolicy: 'workspace_auto',
+    }) as { id: string };
+
+    // Seed owner global profile + a user-edited memory.
+    const prof = h.domains.handlers['profile.save']({ text: 'Owner private preference alpha' }) as { version: number };
+    const manualMem = h.domains.handlers['memory.save']({
+      botId: bot.id,
+      text: 'Manually edited rule: always use bun',
+    }) as { id: string; userEdited?: boolean };
+    assert.equal(manualMem.userEdited, true);
+
+    // 1. External IM non-owner DM (`isOwner: false`, no principalId) must NOT see global profile or write settings.
+    let guestDmSystem = '';
+    let guestSettingsErr = '';
+    h.setModel(async (execution) => {
+      guestDmSystem = execution.prepared.messages[0]?.content ?? '';
+      try {
+        await execution.callTool('att-g', 'c-gs', 'app_settings_update', {
+          section: 'user_profile',
+          patch: { text: 'hijacked' },
+        });
+      } catch (err) {
+        guestSettingsErr = err instanceof HostError ? err.code : String(err);
+      }
+      return { text: 'guest dm reply' };
+    });
+    const guestDm = h.domains.handlers['conversations.send']({
+      botId: bot.id,
+      requestId: 'req-cr-guest-dm',
+      text: 'Hello from allowedUsers guest DM',
+      origin: { kind: 'channel', platform: 'telegram', chatType: 'dm', isOwner: false, externalChat: true },
+    }) as { runId: string };
+    await h.waitRun(guestDm.runId);
+    assert.equal(guestDmSystem.includes('Owner private preference alpha'), false);
+    assert.equal(guestSettingsErr, 'SETTINGS_OWNER_REQUIRED');
+
+    // 2. Owner 1:1: app_settings_update(user_profile) blocks secrets; propose_memory on userEdited forces pending;
+    //    bot memoryReviewEnabled/memoryReviewCadence persists and supports Undo.
+    let secretErr = '';
+    let memProposalRes: Data = {};
+    let reviewActionId = '';
+    h.setModel(async (execution) => {
+      try {
+        await execution.callTool('att-o1', 'c-sec', 'app_settings_update', {
+          section: 'user_profile',
+          patch: { text: 'Use key sk-1234567890abcdefghijklmnop' },
+        });
+      } catch (err) {
+        secretErr = err instanceof HostError ? err.code : String(err);
+      }
+      memProposalRes = (await execution.callTool('att-o1', 'c-mem', 'propose_memory', {
+        targetMemoryId: manualMem.id,
+        text: 'AI tried to overwrite user-edited rule',
+      })) as Data;
+      const revUpdated = (await execution.callTool('att-o1', 'c-rev', 'app_settings_update', {
+        section: 'bot',
+        patch: { memoryReviewEnabled: true, memoryReviewCadence: 'weekly' },
+      })) as { controlActionId: string; current: { memoryReviewEnabled: boolean; memoryReviewCadence: string } };
+      assert.equal(revUpdated.current.memoryReviewEnabled, true);
+      assert.equal(revUpdated.current.memoryReviewCadence, 'weekly');
+      reviewActionId = revUpdated.controlActionId;
+      return { text: 'done' };
+    });
+    const ownerTurn1 = h.domains.handlers['conversations.send']({
+      botId: bot.id,
+      requestId: 'req-cr-owner-1',
+      text: 'Run checks',
+    }) as { sessionId: string; runId: string };
+    await h.waitRun(ownerTurn1.runId);
+    assert.equal(secretErr, 'SETTINGS_SECRET_FIELD_FORBIDDEN');
+    assert.equal(memProposalRes.pendingApproval, true);
+    assert.equal(memProposalRes.directApplied, undefined);
+    // Original user-edited memory must remain untouched.
+    const untouched = h.store.get<Item & { text: string }>('memories', manualMem.id);
+    assert.equal(untouched?.text, 'Manually edited rule: always use bun');
+    // Undo review settings change restores previous state.
+    h.domains.handlers['controlActions.undo']({ actionId: reviewActionId });
+    const restoredRev = h.store.get<Item & { enabled?: boolean; cadence?: string }>('memory_review_settings', bot.id);
+    assert.equal(restoredRev?.enabled, false);
+    assert.equal(restoredRev?.cadence, 'daily');
+
+    // 3. Clearing global user profile emits a cleared notice in <turn-context> on the resumed turn.
+    h.domains.handlers['profile.save']({ text: '', expectedVersion: prof.version });
+    let resumedUserTurn = '';
+    h.setModel(async (execution) => {
+      resumedUserTurn = execution.prepared.messages.at(-1)?.content ?? '';
+      return { text: 'cleared acknowledged' };
+    });
+    const ownerTurn2 = h.domains.handlers['conversations.send']({
+      botId: bot.id,
+      sessionId: ownerTurn1.sessionId,
+      requestId: 'req-cr-owner-2',
+      text: 'Next turn after clearing profile',
+    }) as { runId: string };
+    await h.waitRun(ownerTurn2.runId);
+    assert.ok(resumedUserTurn.includes('Updated global user profile: cleared'));
+  } finally {
+    await h.cleanup();
+  }
+});

@@ -1,19 +1,19 @@
 import { existsSync, realpathSync } from 'node:fs';
 import { dirname, isAbsolute, normalize, relative, resolve } from 'node:path';
-import type { Data, PreparedRun, Run, ToolDefinition } from '../../shared/host';
+import type { Data, ExecutorPermissionPolicy, PreparedRun, Run, ToolDefinition } from '../../shared/host';
+import { assessShellCommand } from '../domains/shell-guard';
 import type { Kind } from './types';
 
 export type ToolExecutionMode = 'native_owner' | 'native_confined_workspace' | 'host_controlled_strict';
 
-export type BotPermissionPolicy = 'ask' | 'workspace_auto' | 'full_access';
-
 export interface ToolExecutionProfile {
   mode: ToolExecutionMode;
+  nonOwner: boolean;
   allowNativeFileTools: boolean;
   allowNativeShell: boolean;
   allowNativeWeb: boolean;
   workspacePath?: string;
-  permissionPolicy: BotPermissionPolicy;
+  permissionPolicy: ExecutorPermissionPolicy;
   planMode: boolean;
   denySensitivePaths: boolean;
   requireHostApprovalForExternalWrite: boolean;
@@ -28,8 +28,16 @@ export interface NativeToolDecision {
 }
 
 /**
+ * Returns true when an external IM channel message comes from a non-owner
+ * (including `allowedUsers` guests whose DM carries `isOwner: false`).
+ */
+export function isNonOwnerChannelOrigin(origin: Data | undefined): boolean {
+  return origin?.kind === 'channel' && origin?.isOwner !== true;
+}
+
+/**
  * Engines whose native CLI file/shell tools align cleanly with TideHand's
- * host-enforced permission & sandbox boundaries in Phase 1 (Batch 2B).
+ * host-enforced permission & sandbox boundaries.
  */
 export const NATIVE_CLI_ALIGNED_KINDS = new Set<Kind>(['claude', 'codex']);
 
@@ -62,18 +70,6 @@ const SENSITIVE_BASENAMES = new Set([
 ]);
 
 const SENSITIVE_DIR_SEGMENTS = new Set(['.ssh', '.gnupg', '.aws', '.kube']);
-
-const DANGEROUS_SHELL_PATTERNS: RegExp[] = [
-  /\brm\s+-[a-zA-Z]*r[a-zA-Z]*f[a-zA-Z]*\s+\/(?:\s|$)/u,
-  /\brm\s+-[a-zA-Z]*f[a-zA-Z]*r[a-zA-Z]*\s+\/(?:\s|$)/u,
-  /\bsudo\b/u,
-  /\bmkfs(?:\.[a-z0-9]+)?\b/u,
-  /\bdd\s+if=/u,
-  /\bcurl\b[^|\n]*\|\s*(?:ba|z|da)?sh\b/u,
-  /\bwget\b[^|\n]*\|\s*(?:ba|z|da)?sh\b/u,
-  /\bgit\s+push\s+[^\n]*(?:--force|-f)\b/u,
-  /\bchmod\s+777\b/u,
-];
 
 const SENSITIVE_SHELL_RE =
   /(?:~\/|\/|^|\s)(?:\.ssh|\.gnupg|\.aws|\.kube|\.netrc|\.npmrc|\.env(?:\.[a-zA-Z0-9_-]+)?|\.git\/hooks|id_rsa|id_ed25519)\b/u;
@@ -171,10 +167,6 @@ export function extractPathsFromToolInput(input: Data, cwd: string): string[] {
   return [...new Set(found)];
 }
 
-export function isDangerousShellCommand(command: string): boolean {
-  return DANGEROUS_SHELL_PATTERNS.some((pattern) => pattern.test(command));
-}
-
 function shellTouchesSensitiveTarget(command: string, dataRoot?: string): boolean {
   if (SENSITIVE_SHELL_RE.test(command)) return true;
   if (dataRoot && command.includes(dataRoot)) return true;
@@ -185,13 +177,16 @@ function shellTouchesSensitiveTarget(command: string, dataRoot?: string): boolea
  * Resolves the 3-tier native CLI tool execution profile for a run.
  *
  * Security invariants:
- * - Non-owner remote members, external IM group chats, native group chats,
- *   memory reviews, follow-ups, and workspace-less runs ALWAYS receive
- *   `host_controlled_strict`.
+ * - Non-owner remote members, external IM non-owner DMs (`isOwner !== true`),
+ *   external IM group chats, native group chats, memory reviews, follow-ups,
+ *   and workspace-less runs ALWAYS receive `host_controlled_strict`.
+ * - Owner external IM DMs receive `native_confined_workspace` (workspace-scoped,
+ *   interactive approval via IM DM cards rather than silent external escape).
  * - Headless flows, unattended schedules, and async background delegations
  *   receive `native_confined_workspace` (workspace-only, fail-closed on approval).
- * - Owner 1:1 interactive conversations with a bound workspace receive
- *   `native_owner` (governed by `permissionPolicy` and `planMode`).
+ * - Owner 1:1 desktop/mobile conversations with a bound workspace receive
+ *   `native_owner` (governed by `permissionPolicy`, explicit `allowShell`, and `planMode`).
+ * - Native Shell is NEVER enabled unless the BOT/Flow explicitly opted into `allowShell: true`.
  */
 export function resolveExecutionProfile(params: {
   run: Run;
@@ -203,13 +198,16 @@ export function resolveExecutionProfile(params: {
   const allowNativeWeb = meta.allowWebSearch === true;
   const planMode = meta.planMode === true;
   const rawPolicy = meta.permissionPolicy;
-  const permissionPolicy: BotPermissionPolicy =
-    rawPolicy === 'ask' || rawPolicy === 'full_access' || rawPolicy === 'workspace_auto' ? rawPolicy : 'workspace_auto';
+  const permissionPolicy: ExecutorPermissionPolicy =
+    rawPolicy === 'ask' || rawPolicy === 'trusted' || rawPolicy === 'workspace_auto' ? rawPolicy : 'workspace_auto';
+  const botAllowShell = meta.allowShell === true;
   const workspacePath =
     typeof meta.workspacePath === 'string' && meta.workspacePath.trim().length > 0
       ? meta.workspacePath.trim()
       : undefined;
 
+  const isNonOwnerChannel = isNonOwnerChannelOrigin(run.request.origin);
+  const effectiveNonOwner = nonOwner || isNonOwnerChannel;
   const isGroupChannel = run.request.origin?.kind === 'channel' && run.request.origin?.chatType === 'group';
   const isNativeGroupChat =
     run.request.origin?.isGroupChat === true ||
@@ -220,9 +218,10 @@ export function resolveExecutionProfile(params: {
     run.request.origin?.toolExecutionMode === 'host_controlled_strict' ||
     meta.toolExecutionMode === 'host_controlled_strict';
 
-  if (nonOwner || isGroupChannel || isNativeGroupChat || isInternalMetaRun || forcedStrict || !workspacePath) {
+  if (effectiveNonOwner || isGroupChannel || isNativeGroupChat || isInternalMetaRun || forcedStrict || !workspacePath) {
     return {
       mode: 'host_controlled_strict',
+      nonOwner: effectiveNonOwner,
       allowNativeFileTools: false,
       allowNativeShell: false,
       allowNativeWeb,
@@ -234,6 +233,11 @@ export function resolveExecutionProfile(params: {
     };
   }
 
+  const isOwnerChannelDm =
+    run.request.origin?.kind === 'channel' &&
+    run.request.origin?.isOwner === true &&
+    run.request.origin?.chatType !== 'group';
+
   const isHeadlessOrBackground =
     run.request.trigger === 'flow_manual' ||
     run.request.trigger === 'object_call' ||
@@ -242,11 +246,28 @@ export function resolveExecutionProfile(params: {
     run.request.origin?.sideThread === true ||
     run.request.origin?.asyncTask === true;
 
+  if (isOwnerChannelDm) {
+    return {
+      mode: 'native_confined_workspace',
+      nonOwner: false,
+      allowNativeFileTools: true,
+      allowNativeShell: botAllowShell && !planMode && permissionPolicy !== 'ask',
+      allowNativeWeb,
+      workspacePath,
+      permissionPolicy,
+      planMode,
+      denySensitivePaths: true,
+      requireHostApprovalForExternalWrite: true,
+      failClosedOnApproval: false,
+    };
+  }
+
   if (isHeadlessOrBackground) {
     return {
       mode: 'native_confined_workspace',
+      nonOwner: false,
       allowNativeFileTools: true,
-      allowNativeShell: !planMode && permissionPolicy !== 'ask',
+      allowNativeShell: botAllowShell && !planMode && permissionPolicy !== 'ask',
       allowNativeWeb,
       workspacePath,
       permissionPolicy,
@@ -259,21 +280,22 @@ export function resolveExecutionProfile(params: {
 
   return {
     mode: 'native_owner',
+    nonOwner: false,
     allowNativeFileTools: true,
-    allowNativeShell: !planMode,
+    allowNativeShell: botAllowShell && !planMode,
     allowNativeWeb,
     workspacePath,
     permissionPolicy,
     planMode,
     denySensitivePaths: true,
-    requireHostApprovalForExternalWrite: permissionPolicy !== 'full_access',
+    requireHostApprovalForExternalWrite: permissionPolicy !== 'trusted',
     failClosedOnApproval: false,
   };
 }
 
 /**
- * Evaluates a native CLI tool invocation (Claude `canUseTool` or Codex `requestApproval`)
- * against TideHand's unified security and permission policy.
+ * Evaluates a native CLI tool invocation (Claude `PreToolUse` / `canUseTool`
+ * or Codex `requestApproval`) against TideHand's unified security and permission policy.
  */
 export function evaluateNativeToolDecision(params: {
   profile: ToolExecutionProfile;
@@ -313,29 +335,23 @@ export function evaluateNativeToolDecision(params: {
       return { action: 'deny', reason: 'SENSITIVE_PATH_BLOCKED: command references a protected path or credential.' };
     }
     const summary = cmd.slice(0, 240) || toolName;
-    if (isDangerousShellCommand(cmd)) {
+    const assessment = assessShellCommand(cmd, cwd);
+
+    if (assessment.risk === 'dangerous_blocked') {
       if (profile.failClosedOnApproval) {
-        return { action: 'deny', reason: `High-risk shell command blocked in unattended mode: ${summary}` };
+        return {
+          action: 'deny',
+          reason: `High-risk shell command blocked in unattended mode: ${assessment.reasons.join('; ') || summary}`,
+        };
       }
       return {
         action: 'ask',
         riskLevel: 'high',
-        reason: 'High-risk shell command requires explicit owner approval.',
+        reason: assessment.reasons.join('; ') || 'High-risk shell command requires explicit owner approval.',
         argumentSummary: summary,
       };
     }
-    if (profile.permissionPolicy === 'ask') {
-      if (profile.failClosedOnApproval) {
-        return { action: 'deny', reason: 'Shell execution requires interactive approval under ask policy.' };
-      }
-      return {
-        action: 'ask',
-        riskLevel: 'medium',
-        reason: 'BOT permission policy requires approval before running shell commands.',
-        argumentSummary: summary,
-      };
-    }
-    // Check if an explicit cwd outside the workspace was requested.
+
     const outsidePath = paths.find((p) => !isWithinWorkspace(p, cwd));
     if (outsidePath && profile.requireHostApprovalForExternalWrite) {
       if (profile.failClosedOnApproval) {
@@ -348,6 +364,39 @@ export function evaluateNativeToolDecision(params: {
         argumentSummary: summary,
       };
     }
+
+    if (profile.permissionPolicy === 'ask') {
+      if (profile.failClosedOnApproval) {
+        return { action: 'deny', reason: 'Shell execution requires interactive approval under ask policy.' };
+      }
+      return {
+        action: 'ask',
+        riskLevel: 'medium',
+        reason: 'BOT permission policy requires approval before running shell commands.',
+        argumentSummary: summary,
+      };
+    }
+
+    if (profile.permissionPolicy === 'workspace_auto') {
+      if (assessment.risk === 'safe_readonly') {
+        return { action: 'allow' };
+      }
+      if (profile.failClosedOnApproval) {
+        return {
+          action: 'deny',
+          reason: `Non-readonly shell command blocked in unattended workspace_auto mode: ${assessment.reasons.join('; ') || summary}`,
+        };
+      }
+      return {
+        action: 'ask',
+        riskLevel: 'medium',
+        reason: assessment.reasons.join('; ') || 'Non-readonly shell command requires owner approval.',
+        argumentSummary: summary,
+      };
+    }
+
+    // `trusted` policy: safe_readonly and workspace_write inside workspace are permitted;
+    // dangerous_blocked and sensitive targets were already gated above.
     return { action: 'allow' };
   }
 
@@ -358,9 +407,17 @@ export function evaluateNativeToolDecision(params: {
   if (!isWrite) {
     if (!outsidePath) return { action: 'allow' };
     if (profile.mode === 'native_confined_workspace') {
-      return { action: 'deny', reason: `Read outside bound workspace is denied in confined mode: ${outsidePath}` };
+      if (profile.failClosedOnApproval) {
+        return { action: 'deny', reason: `Read outside bound workspace is denied in confined mode: ${outsidePath}` };
+      }
+      return {
+        action: 'ask',
+        riskLevel: 'medium',
+        reason: `Read outside bound workspace (${outsidePath}) requires owner approval.`,
+        argumentSummary: summary,
+      };
     }
-    if (profile.permissionPolicy === 'full_access') return { action: 'allow' };
+    if (profile.permissionPolicy === 'trusted') return { action: 'allow' };
     return {
       action: 'ask',
       riskLevel: 'medium',

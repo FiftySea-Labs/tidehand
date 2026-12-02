@@ -30,7 +30,7 @@ import {
 import { credentialsFor, defaultSelection, readCrossProviderHandoffPolicy } from './settings';
 import { computeSwitchOffer } from './switch-offer';
 import { applyNoUiToolsFallback } from '../domains/rich-output-prompt';
-import { filterRedundantHostTools, resolveExecutionProfile } from './execution-profile';
+import { filterRedundantHostTools, isNonOwnerChannelOrigin, resolveExecutionProfile } from './execution-profile';
 import { hasNativeRuntimeWebSearch } from './web-search-native';
 import {
   failureCode,
@@ -124,9 +124,10 @@ export async function dispatch(
       : undefined;
   const handoffPolicy = readCrossProviderHandoffPolicy(store);
   const nonOwnerOrigin =
-    typeof run.request.origin?.principalId === 'string' &&
-    run.request.origin.principalId.trim().length > 0 &&
-    run.request.origin.principalId.trim() !== 'owner';
+    (typeof run.request.origin?.principalId === 'string' &&
+      run.request.origin.principalId.trim().length > 0 &&
+      run.request.origin.principalId.trim() !== 'owner') ||
+    isNonOwnerChannelOrigin(run.request.origin);
   const isGroupChannel = run.request.origin?.kind === 'channel' && run.request.origin?.chatType === 'group';
   const explicitSwitch = Boolean(
     !nonOwnerOrigin &&

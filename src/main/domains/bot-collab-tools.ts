@@ -124,6 +124,35 @@ export const manageGroupChatSchema = z.strictObject({
     .describe('Message text to post into the group chat (for send).'),
 });
 
+const PRESERVED_PARENT_ORIGIN_FIELDS = [
+  'principalId',
+  'deviceId',
+  'deviceName',
+  'platform',
+  'aclVersion',
+  'kind',
+  'channelId',
+  'chatId',
+  'chatType',
+  'threadId',
+  'senderName',
+  'senderId',
+  'isOwner',
+  'externalChat',
+  'isGroupChat',
+  'groupChatId',
+  'groupChatName',
+] as const;
+
+export function extractPreservedParentOrigin(parentOrigin: Data | undefined): Data {
+  const out: Data = {};
+  if (!parentOrigin) return out;
+  for (const field of PRESERVED_PARENT_ORIGIN_FIELDS) {
+    if (parentOrigin[field] !== undefined) out[field] = parentOrigin[field];
+  }
+  return out;
+}
+
 export const START_BOT_TASK_SPEC: BuiltinToolSpec = defineBuiltinTool({
   name: 'start_bot_task',
   domain: 'flow_bot',
@@ -313,6 +342,20 @@ export async function executeBotCollabTool(deps: ExecuteBotCollabDeps): Promise<
         reason: 'Side threads cannot spawn nested side threads.',
       });
     }
+    const isNonOwnerChannel = run.request.origin?.kind === 'channel' && run.request.origin?.isOwner !== true;
+    const isGroupChannel = run.request.origin?.kind === 'channel' && run.request.origin?.chatType === 'group';
+    const isNativeGroupChat = run.request.origin?.isGroupChat === true || Boolean(run.request.target.groupChatId);
+    if (
+      (principalPolicy && !isOwnerPolicy(principalPolicy)) ||
+      isNonOwnerChannel ||
+      isGroupChannel ||
+      isNativeGroupChat
+    ) {
+      throw new HostError('TOOL_NOT_AVAILABLE', {
+        toolName: name,
+        reason: 'Parallel side threads are only available in owner 1:1 conversations.',
+      });
+    }
     const parsed = parseToolArguments(name, startSideTaskSchema, input, START_SIDE_TASK_SPEC.inputSchema);
     const parentSessionId =
       typeof run.request.target.sessionId === 'string' && run.request.target.sessionId.trim()
@@ -340,23 +383,7 @@ export async function executeBotCollabTool(deps: ExecuteBotCollabDeps): Promise<
       typeof parentOrigin.delegationWakeupDepth === 'number' && Number.isFinite(parentOrigin.delegationWakeupDepth)
         ? Math.max(0, Math.trunc(parentOrigin.delegationWakeupDepth))
         : 0;
-    const preservedParentOrigin: Data = {};
-    for (const field of [
-      'principalId',
-      'deviceId',
-      'deviceName',
-      'platform',
-      'aclVersion',
-      'kind',
-      'channelId',
-      'chatId',
-      'chatType',
-      'threadId',
-      'senderName',
-      'senderId',
-    ]) {
-      if (parentOrigin[field] !== undefined) preservedParentOrigin[field] = parentOrigin[field];
-    }
+    const preservedParentOrigin = extractPreservedParentOrigin(parentOrigin);
     const sideLabel = parsed.title?.trim() || parsed.request.slice(0, 48);
     const sideSessionRef = `side:${digest(key).slice(0, 16)}`;
     const sideSessionId = bots().ensureSession(selfBot.id, 'call', sideSessionRef, `Side Task · ${sideLabel}`);
@@ -483,28 +510,7 @@ export async function executeBotCollabTool(deps: ExecuteBotCollabDeps): Promise<
       typeof parentOrigin.delegationWakeupDepth === 'number' && Number.isFinite(parentOrigin.delegationWakeupDepth)
         ? Math.max(0, Math.trunc(parentOrigin.delegationWakeupDepth))
         : 0;
-    const preservedParentOrigin: Data = {};
-    for (const field of [
-      'principalId',
-      'deviceId',
-      'deviceName',
-      'platform',
-      'aclVersion',
-      'kind',
-      'channelId',
-      'chatId',
-      'chatType',
-      'threadId',
-      'senderName',
-      'senderId',
-      'isOwner',
-      'externalChat',
-      'isGroupChat',
-      'groupChatId',
-      'groupChatName',
-    ]) {
-      if (parentOrigin[field] !== undefined) preservedParentOrigin[field] = parentOrigin[field];
-    }
+    const preservedParentOrigin = extractPreservedParentOrigin(parentOrigin);
     const notifyOnComplete = parsed.notifyOnComplete !== false;
     const taskRecord: AsyncBotTaskRecord =
       existingTask ??

@@ -1793,6 +1793,9 @@ export function createFlows(
         outputMode: flow.outputMode ?? 'markdown',
         silentWhenNoUpdate: flow.silentWhenNoUpdate === true,
         allowWorkspaceWrite: flow.allowWorkspaceWrite === true,
+        ...(flow.workspacePath ? { workspacePath: flow.workspacePath } : {}),
+        permissionPolicy: flow.permissionPolicy ?? 'ask',
+        allowShell: flow.allowShell === true,
         // Web search is a foundational default-on capability for all Flow runs.
         allowWebSearch: true,
         ...(guardEval.fingerprint ? { guardFingerprint: guardEval.fingerprint } : {}),

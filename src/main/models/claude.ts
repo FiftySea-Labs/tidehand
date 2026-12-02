@@ -1,5 +1,5 @@
 import { createRequire } from 'node:module';
-import { writeFile } from 'node:fs/promises';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { HostError, type Data } from '../../shared/host';
 import { normalizeAnthropicUsage } from '../usage/normalize';
@@ -20,7 +20,22 @@ import {
 
 const CLAUDE_WRITE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
 const CLAUDE_SHELL_TOOLS = new Set(['Bash']);
-const CLAUDE_ALWAYS_DISALLOWED = ['EnterPlanMode', 'ExitPlanMode', 'AskUserQuestion', 'NotebookEdit', 'Task', 'Agent'];
+const CLAUDE_ALWAYS_DISALLOWED = [
+  'EnterPlanMode',
+  'ExitPlanMode',
+  'AskUserQuestion',
+  'NotebookEdit',
+  'Task',
+  'Agent',
+  'CronCreate',
+  'CronDelete',
+  'CronList',
+  'ScheduleWakeup',
+  'RemoteTrigger',
+  'ListAgents',
+  'Workflow',
+  'WebFetch',
+];
 
 const DEFAULT_CLAUDE_MODELS: ListedModel[] = [
   {
@@ -75,7 +90,7 @@ lines.on('line', async line => {
     if (waiter) {
       pendingCanUse.delete(frame.requestId);
       waiter({
-        behavior: frame.behavior === 'allow' ? 'allow' : 'deny',
+        behavior: frame.behavior === 'allow' ? 'allow' : frame.behavior === 'ask' ? 'ask' : 'deny',
         ...(frame.message ? { message: String(frame.message) } : {}),
       });
     }
@@ -140,6 +155,57 @@ lines.on('line', async line => {
         yield { type: 'user', message: { role: 'user', content: next }, parent_tool_use_id: null };
       }
     }
+    const requestHostCheck = (eventType, toolName, toolInput) => {
+      const requestId = 'cu_' + (++canUseCounter);
+      return new Promise((resolve) => {
+        pendingCanUse.set(requestId, resolve);
+        emit({
+          type: eventType,
+          requestId,
+          toolName,
+          input: toolInput && typeof toolInput === 'object' ? toolInput : {},
+        });
+      });
+    };
+    const hooks = nativeToolsEnabled
+      ? {
+          PreToolUse: [
+            {
+              hooks: [
+                async (hookInput) => {
+                  const toolName = typeof hookInput?.tool_name === 'string' ? hookInput.tool_name : '';
+                  const toolInput =
+                    hookInput?.tool_input && typeof hookInput.tool_input === 'object' ? hookInput.tool_input : {};
+                  if (!toolName || allowedTools.has(toolName)) {
+                    return { continue: true };
+                  }
+                  const res = await requestHostCheck('pre_tool_use', toolName, toolInput);
+                  if (res.behavior === 'deny') {
+                    return {
+                      continue: false,
+                      hookSpecificOutput: {
+                        hookEventName: 'PreToolUse',
+                        permissionDecision: 'deny',
+                        permissionDecisionReason: res.message || 'Blocked by TideHand policy',
+                      },
+                    };
+                  }
+                  if (res.behavior === 'allow') {
+                    return {
+                      continue: true,
+                      hookSpecificOutput: {
+                        hookEventName: 'PreToolUse',
+                        permissionDecision: 'allow',
+                      },
+                    };
+                  }
+                  return { continue: true };
+                },
+              ],
+            },
+          ],
+        }
+      : undefined;
     query = sdk.query({
       prompt: prompt(),
       options: {
@@ -161,24 +227,20 @@ lines.on('line', async line => {
             ? ['WebSearch']
             : [],
         ...(nativeToolsEnabled && disallowedTools.length > 0 ? { disallowedTools } : {}),
+        ...(hooks ? { hooks } : {}),
         mcpServers,
-        permissionMode: 'dontAsk',
+        permissionMode: nativeToolsEnabled ? 'default' : 'dontAsk',
         canUseTool: async (toolName, toolInput) => {
+          const normalizedInput = toolInput && typeof toolInput === 'object' ? toolInput : {};
           if (typeof toolName === 'string' && allowedTools.has(toolName)) {
-            return { behavior: 'allow' };
+            return { behavior: 'allow', updatedInput: normalizedInput };
           }
           if (nativeToolsEnabled && typeof toolName === 'string') {
-            const requestId = 'cu_' + (++canUseCounter);
-            const decision = await new Promise((resolve) => {
-              pendingCanUse.set(requestId, resolve);
-              emit({
-                type: 'can_use_tool',
-                requestId,
-                toolName,
-                input: toolInput && typeof toolInput === 'object' ? toolInput : {},
-              });
-            });
-            return decision;
+            const decision = await requestHostCheck('can_use_tool', toolName, normalizedInput);
+            if (decision.behavior === 'allow') {
+              return { behavior: 'allow', updatedInput: normalizedInput };
+            }
+            return { behavior: 'deny', message: decision.message || 'Denied by TideHand policy' };
           }
           return { behavior: 'deny', message: 'Tool unavailable outside TideHand controlled bridge' };
         },
@@ -318,8 +380,16 @@ export function createClaude(processes: ChildProcesses, root?: string, localHome
           ...(terminalMcpTools.length > 0 ? { CLAUDE_CODE_TERMINAL_MCP_TOOLS: terminalMcpTools.join(',') } : {}),
         };
         if (subscription) {
-          const configDir = await profiles.prepare(input.connection);
-          extraEnv = { ...extraEnv, CLAUDE_CONFIG_DIR: configDir };
+          const isGuestStrict =
+            input.executionProfile?.mode === 'host_controlled_strict' && input.executionProfile.nonOwner === true;
+          if (isGuestStrict) {
+            const guestConfigDir = join(dir, 'guest-claude-config');
+            await mkdir(guestConfigDir, { recursive: true, mode: 0o700 });
+            extraEnv = { ...extraEnv, CLAUDE_CONFIG_DIR: guestConfigDir };
+          } else {
+            const configDir = await profiles.prepare(input.connection);
+            extraEnv = { ...extraEnv, CLAUDE_CONFIG_DIR: configDir };
+          }
         } else {
           extraEnv = { ...extraEnv, ANTHROPIC_API_KEY: input.credentials.apiKey };
         }
@@ -346,10 +416,11 @@ export function createClaude(processes: ChildProcesses, root?: string, localHome
           client.notify = (event) => {
             complete.touch();
             if (
-              event.type === 'can_use_tool' &&
+              (event.type === 'can_use_tool' || event.type === 'pre_tool_use') &&
               typeof event.requestId === 'string' &&
               typeof event.toolName === 'string'
             ) {
+              const isPreHook = event.type === 'pre_tool_use';
               const requestId = event.requestId;
               const toolName = event.toolName;
               const toolInput = record(event.input);
@@ -371,7 +442,7 @@ export function createClaude(processes: ChildProcesses, root?: string, localHome
                   });
                   return;
                 }
-                if ((toolName === 'WebSearch' || toolName === 'WebFetch') && profile.allowNativeWeb) {
+                if (toolName === 'WebSearch' && profile.allowNativeWeb) {
                   client.tell('can_use_tool_result', { requestId, behavior: 'allow' });
                   return;
                 }
@@ -395,6 +466,11 @@ export function createClaude(processes: ChildProcesses, root?: string, localHome
                     behavior: 'deny',
                     message: decision.reason ?? 'Blocked by TideHand policy.',
                   });
+                  return;
+                }
+                if (isPreHook) {
+                  // Defer interactive 'ask' decisions to canUseTool so the SDK awaits host approval cleanly.
+                  client.tell('can_use_tool_result', { requestId, behavior: 'ask' });
                   return;
                 }
                 const releaseIdle = complete.hold();
