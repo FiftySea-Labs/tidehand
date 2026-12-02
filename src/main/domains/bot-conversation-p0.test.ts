@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -14,7 +14,11 @@ import {
   type Run,
   type ToolDefinition,
 } from '../../shared/host';
+import { createControlledToolBridge } from '../models/acp-bridge';
+import { createClaude } from '../models/claude';
 import { dispatch } from '../models/dispatch';
+import { createOpenCode } from '../models/opencode';
+import { ChildProcesses } from '../models/process';
 import { TABLE } from '../models/routes';
 import {
   isRefusedSessionMessage,
@@ -149,7 +153,7 @@ test('P0-1: conversations.compact uses LLM semantic summarizer and falls back cl
 test('P0-1: pre-turn budget guard compacts prior turns before sending oversized input', async () => {
   const h = makeHarness();
   try {
-    // Configure a 10000-token context window model so 4 normal turns stay below 60% (6000 tokens),
+    // Configure a 6000-token context window model so 4 normal turns stay below 60% (3600 tokens),
     // and a large 5th-turn paste pushes projected tokens over 60% right in prepare().
     const smallConn: Connection = {
       id: 'conn-small-ctx',
@@ -163,12 +167,12 @@ test('P0-1: pre-turn budget guard compacts prior turns before sending oversized 
       identityEpoch: 1,
     };
     const smallModel: Model = {
-      id: 'conn-small-ctx:small-10k',
+      id: 'conn-small-ctx:small-6k',
       connectionId: smallConn.id,
       identityEpoch: 1,
-      modelId: 'small-10k',
-      modelKey: 'small-10k',
-      name: 'Small 10K',
+      modelId: 'small-6k',
+      modelKey: 'small-6k',
+      name: 'Small 6K',
       source: 'manual',
       available: true,
       verified: true,
@@ -192,7 +196,7 @@ test('P0-1: pre-turn budget guard compacts prior turns before sending oversized 
       title: 'Pre-turn Budget',
     }) as { id: string };
 
-    // Create 4 normal turns (8 messages) totaling ~3000 tokens (including system prompt), below 60% of 10000.
+    // Create 4 normal turns (8 messages) totaling ~1600 tokens (including system prompt), below 60% of 6000.
     for (let i = 1; i <= 4; i++) {
       const sent = h.domains.handlers['conversations.send']({
         botId: bot.id,
@@ -508,7 +512,7 @@ test('P0-3: injects cache-friendly runtime/IM context and expands spillover to r
       text: 'What channel am I on?',
       origin: {
         kind: 'channel',
-        provider: 'telegram',
+        platform: 'feishu',
         chatType: 'group',
         chatId: '-100999',
       },
@@ -517,7 +521,7 @@ test('P0-3: injects cache-friendly runtime/IM context and expands spillover to r
 
     assert.ok(capturedSystem.includes('Runtime context: Local date'));
     assert.ok(capturedSystem.includes('OS '));
-    assert.ok(capturedSystem.includes('Channel context: External IM channel (telegram, group chat).'));
+    assert.ok(capturedSystem.includes('Channel context: External IM channel (feishu, group chat).'));
     // Must omit wall-clock HH:mm:ss to preserve KV prompt prefix cache stability.
     assert.doesNotMatch(capturedSystem, /Local date \d{4}-\d{2}-\d{2}T\d{2}:\d{2}/);
 
@@ -544,35 +548,49 @@ test('P0-3: injects cache-friendly runtime/IM context and expands spillover to r
     });
     assert.ok(typeof page1.content === 'string' && page1.content.includes('LINE_OUTPUT_0123456789'));
 
+    // Real read_file output shape uses `text` (must spill raw text without double-JSON escaping).
     const spilledFile = cache.spillIfNeeded('run-shell-1', 'read_file', {
       path: 'src/large.ts',
+      startLine: 1,
+      endLine: 2000,
       totalLines: 2000,
-      content: 'const x = 1;\n'.repeat(2_500),
+      text: 'const x = 1;\n'.repeat(2_500),
     }) as Data;
     assert.equal(spilledFile.overflowTruncated, true);
     assert.equal(spilledFile.path, 'src/large.ts');
+    assert.equal(spilledFile.startLine, 1);
     assert.equal(spilledFile.totalLines, 2000);
+    assert.ok(String(spilledFile.preview).startsWith('const x = 1;\n'));
 
     const spilledSearch = cache.spillIfNeeded('run-shell-1', 'search_files', {
-      matchCount: 900,
       matches: Array.from({ length: 900 }, (_, i) => ({ file: `f${i}.ts`, line: i, text: 'match_token_abcdef' })),
+      hasMore: false,
     }) as Data;
     assert.equal(spilledSearch.overflowTruncated, true);
-    assert.equal(spilledSearch.matchCount, 900);
+    assert.equal(spilledSearch.hasMore, false);
 
+    // Real docs_inspect_pdf output shape uses `text` and `pageCount`.
     const spilledPdf = cache.spillIfNeeded('run-shell-1', 'docs_inspect_pdf', {
       pageCount: 42,
-      content: 'PDF text content '.repeat(2_000),
+      text: 'PDF text content\n'.repeat(2_000),
     }) as Data;
     assert.equal(spilledPdf.overflowTruncated, true);
     assert.equal(spilledPdf.pageCount, 42);
+    assert.ok(String(spilledPdf.preview).startsWith('PDF text content\n'));
 
+    // Real docs_read_sheet output shape uses `activeSheet`, `sheets`, `totalRows`, `offsetRow`, `hasMore`.
     const spilledSheet = cache.spillIfNeeded('run-shell-1', 'docs_read_sheet', {
-      sheetName: 'Q4_Ledger',
-      content: 'row,col,val\n'.repeat(2_500),
+      activeSheet: 'Q4_Ledger',
+      sheets: ['Q4_Ledger', 'Summary'],
+      totalRows: 2500,
+      offsetRow: 0,
+      hasMore: true,
+      rows: Array.from({ length: 1500 }, (_, i) => [`r${i}`, 'val_abcdef', i]),
     }) as Data;
     assert.equal(spilledSheet.overflowTruncated, true);
-    assert.equal(spilledSheet.sheetName, 'Q4_Ledger');
+    assert.equal(spilledSheet.activeSheet, 'Q4_Ledger');
+    assert.equal(spilledSheet.totalRows, 2500);
+    assert.equal(spilledSheet.hasMore, true);
   } finally {
     await h.cleanup();
   }
@@ -868,6 +886,512 @@ test('P0-4: priority scheduler reserves 1 interactive headroom slot over backgro
         clearInterval(timer);
       }
     }
+  } finally {
+    await h.cleanup();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// CR Hardening Regressions: async compaction races, bridge terminal tools,
+// OpenCode session/load slicing & compaction-loop breaker, role coalescing
+// ---------------------------------------------------------------------------
+
+test('CR regression: manual compact does not swallow concurrent new turns and auto-compact aborts cleanly on rewind', async () => {
+  const h = makeHarness();
+  try {
+    const bot = h.domains.handlers['bots.save']({
+      name: 'Race Guard Bot',
+      role: 'Guards compaction boundaries.',
+      workspacePath: h.wsDir,
+      permissionPolicy: 'workspace_auto',
+    }) as { id: string };
+    const session = h.domains.handlers['conversations.create']({
+      botId: bot.id,
+      title: 'Race Test',
+    }) as { id: string };
+
+    for (let i = 1; i <= 3; i++) {
+      const sent = h.domains.handlers['conversations.send']({
+        botId: bot.id,
+        sessionId: session.id,
+        requestId: `req-race-${i}`,
+        text: `Initial turn ${i} `.repeat(10),
+      }) as { runId: string };
+      await h.waitRun(sent.runId);
+    }
+
+    // 1. Manual compact with a concurrent turn finishing during `await summarizer()`.
+    let releaseSummarizer!: () => void;
+    let summarizerStarted!: () => void;
+    const startedPromise = new Promise<void>((resolve) => {
+      summarizerStarted = resolve;
+    });
+    h.domains.setCompactionSummarizer(async () => {
+      summarizerStarted();
+      await new Promise<void>((resolve) => {
+        releaseSummarizer = resolve;
+      });
+      return '## Summary\n- Covered turns 1 to 3 only.';
+    });
+
+    const compactPromise = h.domains.handlers['conversations.compact']({
+      botId: bot.id,
+      sessionId: session.id,
+    }) as Promise<{ coveredUntilSeq: number }>;
+    await startedPromise;
+
+    // Concurrent Turn 4 is submitted while summarizer is still running: manual compact must reject
+    // with CONVERSATION_BUSY and NEVER swallow Turn 4, while Turn 4 completes cleanly.
+    const concurrentTurn = h.domains.handlers['conversations.send']({
+      botId: bot.id,
+      sessionId: session.id,
+      requestId: 'req-race-concurrent-4',
+      text: 'Brand new turn 4 that must NOT be swallowed!',
+    }) as { messageId: string; runId: string };
+
+    releaseSummarizer();
+    await assert.rejects(
+      () => compactPromise,
+      (err: unknown) => err instanceof HostError && err.code === 'CONVERSATION_BUSY',
+    );
+    const turn4Done = await h.waitRun(concurrentTurn.runId);
+    assert.equal(turn4Done.status, 'succeeded');
+    const msg4 = h.store.get<Message>('messages', concurrentTurn.messageId);
+    assert.ok(msg4);
+
+    // 2. Concurrent rewind during manual compact must reject stale commit (never poison history).
+    let releaseRewindSum!: () => void;
+    let rewindSumStarted!: () => void;
+    const rewindStarted = new Promise<void>((resolve) => {
+      rewindSumStarted = resolve;
+    });
+    h.domains.setCompactionSummarizer(async () => {
+      rewindSumStarted();
+      await new Promise<void>((resolve) => {
+        releaseRewindSum = resolve;
+      });
+      return '## Summary\n- Stale summary from before rewind.';
+    });
+
+    const sent5 = h.domains.handlers['conversations.send']({
+      botId: bot.id,
+      sessionId: session.id,
+      requestId: 'req-race-5',
+      text: 'Turn 5 before rewind',
+    }) as { messageId: string; runId: string };
+    await h.waitRun(sent5.runId);
+
+    const staleCompactPromise = h.domains.handlers['conversations.compact']({
+      botId: bot.id,
+      sessionId: session.id,
+    }) as Promise<unknown>;
+    await rewindStarted;
+
+    // Rewind removes msg4 + turn 5 (bumping bot.historyEpoch).
+    h.domains.handlers['conversations.rewindCommit']({
+      botId: bot.id,
+      sessionId: session.id,
+      targetMessageId: concurrentTurn.messageId,
+    });
+    releaseRewindSum();
+
+    await assert.rejects(
+      () => staleCompactPromise,
+      (err: unknown) => err instanceof HostError && err.code === 'CONVERSATION_BUSY',
+    );
+
+    // 3. Background post-turn auto-compact during a concurrent rewindCommit must silently discard stale summary.
+    const smallConn: Connection = {
+      id: 'conn-race-6k',
+      version: 1,
+      name: 'Race 6K',
+      kind: 'pi',
+      enabled: true,
+      configStatus: 'passed',
+      catalogStatus: 'passed',
+      authStatus: 'passed',
+      identityEpoch: 1,
+    };
+    const smallModel: Model = {
+      id: 'conn-race-6k:m6k',
+      connectionId: smallConn.id,
+      identityEpoch: 1,
+      modelId: 'm6k',
+      modelKey: 'm6k',
+      name: 'M6K',
+      source: 'manual',
+      available: true,
+      verified: true,
+      tools: true,
+      efforts: [],
+      contextWindow: 6_000,
+    };
+    h.store.put(TABLE.connection, smallConn);
+    h.store.put(TABLE.model, smallModel);
+    const autoBot = h.domains.handlers['bots.save']({
+      name: 'Auto Race Bot',
+      role: 'Tests post-turn auto compact vs rewind.',
+      workspacePath: h.wsDir,
+      permissionPolicy: 'workspace_auto',
+      autoCompactThreshold: 0.6,
+      selection: { kind: 'direct', connectionId: smallConn.id, modelId: smallModel.modelId },
+    }) as { id: string };
+    const autoSession = h.domains.handlers['conversations.create']({
+      botId: autoBot.id,
+      title: 'Auto Rewind Race',
+    }) as { id: string };
+
+    // Populate 3 turns under threshold first (without summarizer active yet).
+    h.domains.setCompactionSummarizer(undefined);
+    const sentMsgIds: string[] = [];
+    for (let i = 1; i <= 3; i++) {
+      const s = h.domains.handlers['conversations.send']({
+        botId: autoBot.id,
+        sessionId: autoSession.id,
+        requestId: `req-autorace-${i}`,
+        text: `Turn ${i}: detailed context `.repeat(30),
+      }) as { messageId: string; runId: string };
+      sentMsgIds.push(s.messageId);
+      await h.waitRun(s.runId);
+    }
+
+    // Install blocking summarizer for Turn 4's post-turn maybeAutoCompact.
+    let releaseAutoSum!: () => void;
+    let autoSumStarted!: () => void;
+    const autoSumStartedP = new Promise<void>((resolve) => {
+      autoSumStarted = resolve;
+    });
+    h.domains.setCompactionSummarizer(async () => {
+      autoSumStarted();
+      await new Promise<void>((resolve) => {
+        releaseAutoSum = resolve;
+      });
+      return '## Stale Auto Summary\n- Must NEVER be committed after rewind.';
+    });
+    h.setModel(async () => ({ text: 'BIG_REPLY '.repeat(1_200) }));
+    const s4 = h.domains.handlers['conversations.send']({
+      botId: autoBot.id,
+      sessionId: autoSession.id,
+      requestId: 'req-autorace-4',
+      text: 'Trigger post-turn auto compaction',
+    }) as { runId: string };
+    await h.waitRun(s4.runId);
+    await autoSumStartedP;
+
+    // Rewind to message #2 while background auto-compaction is awaiting summarizer.
+    h.domains.handlers['conversations.rewindCommit']({
+      botId: autoBot.id,
+      sessionId: autoSession.id,
+      targetMessageId: sentMsgIds[1]!,
+    });
+    releaseAutoSum();
+    await new Promise((resolve) => setTimeout(resolve, 40));
+
+    // Must NOT have committed any stale compaction into autoSession!
+    const compactions = h.store
+      .list<Item & { sessionId?: string; invalidated?: boolean }>('session_compactions')
+      .filter((c) => c.sessionId === autoSession.id && !c.invalidated);
+    assert.equal(compactions.length, 0, 'Stale auto-compaction must be discarded after rewind');
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test('CR regression: Claude bridge resolves CLAUDE_CODE_TERMINAL_MCP_TOOLS exposed names, env flags, and message.errors refused sessions', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tidehand-claude-cr-'));
+  const processes = new ChildProcesses();
+  try {
+    // 1. Verify acp-bridge exposes original->exposed mapping cleanly.
+    const bridge = await createControlledToolBridge(dir, {
+      connection: {
+        id: 'c1',
+        version: 1,
+        name: 'Claude',
+        kind: 'claude',
+        enabled: true,
+        configStatus: 'passed',
+        catalogStatus: 'passed',
+        authStatus: 'passed',
+        identityEpoch: 1,
+      },
+      credentials: { apiKey: 'sk-test' },
+      modelId: 'm1',
+      messages: [{ role: 'user', content: 'hi' }],
+      tools: [
+        { name: 'read_file', description: 'read', inputSchema: { type: 'object', properties: {} } },
+        {
+          name: 'schedule_report_no_update',
+          description: 'no update',
+          inputSchema: { type: 'object', properties: {} },
+        },
+      ],
+      sessionMode: 'new_ephemeral',
+      signal: new AbortController().signal,
+      sent() {},
+      accepted() {},
+      delta() {},
+      callTool: async () => ({}),
+      ask: async () => ({ decision: 'allow' }),
+    });
+    try {
+      assert.equal(bridge.exposedNameFor('schedule_report_no_update'), 'tidehand_1');
+      assert.equal(bridge.exposedNameFor('nonexistent_tool'), undefined);
+    } finally {
+      bridge.close();
+    }
+
+    // 2. Run Claude adapter against a mock SDK module to inspect env vars & message.errors refusal handling.
+    const mockSdkPath = join(dir, 'mock-claude-sdk.mjs');
+    const capturedEnvPath = join(dir, 'captured-env.json');
+    writeFileSync(
+      mockSdkPath,
+      `import { writeFileSync } from 'node:fs';
+export async function* query() {
+  writeFileSync(${JSON.stringify(capturedEnvPath)}, JSON.stringify({
+    todo: process.env.CLAUDE_CODE_TODO_REMINDER_MODE,
+    silent: process.env.CLAUDE_CODE_SILENT_TURN_REMINDER,
+    terminal: process.env.CLAUDE_CODE_TERMINAL_MCP_TOOLS,
+  }));
+  yield { type: 'result', subtype: 'error_during_execution', is_error: true, errors: ['Session not found: sess_expired'] };
+}
+`,
+    );
+
+    const claude = createClaude(processes, join(dir, 'profiles'));
+    await assert.rejects(
+      () =>
+        claude.run({
+          connection: {
+            id: 'c-claude',
+            version: 1,
+            name: 'Claude Mock',
+            kind: 'claude',
+            executable: mockSdkPath,
+            authMode: 'api-key',
+            enabled: true,
+            configStatus: 'passed',
+            catalogStatus: 'passed',
+            authStatus: 'passed',
+            identityEpoch: 1,
+          },
+          credentials: { apiKey: 'sk-ant-mock' },
+          modelId: 'claude-sonnet-5',
+          messages: [{ role: 'user', content: 'check' }],
+          tools: [
+            { name: 'read_file', description: 'read', inputSchema: { type: 'object', properties: {} } },
+            {
+              name: 'schedule_report_no_update',
+              description: 'silent exit',
+              inputSchema: { type: 'object', properties: {} },
+            },
+          ],
+          sessionMode: 'resume_owned',
+          handle: 'sess_expired',
+          signal: new AbortController().signal,
+          sent() {},
+          accepted() {},
+          delta() {},
+          callTool: async () => ({}),
+          ask: async () => ({ decision: 'allow' }),
+        }),
+      (err: unknown) => err instanceof HostError && err.code === 'MODEL_SESSION_REFUSED',
+    );
+
+    const { readFileSync } = await import('node:fs');
+    const envCaptured = JSON.parse(readFileSync(capturedEnvPath, 'utf8')) as {
+      todo: string;
+      silent: string;
+      terminal: string;
+    };
+    assert.equal(envCaptured.todo, 'off');
+    assert.equal(envCaptured.silent, '0');
+    assert.equal(envCaptured.terminal, 'mcp__tidehand__tidehand_1');
+  } finally {
+    await processes.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('CR regression: OpenCode session/load slices to latest turn and 3 no-progress compactions trip MODEL_COMPACTION_LOOP', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tidehand-opencode-cr-'));
+  const processes = new ChildProcesses();
+  try {
+    const fakeBin = join(dir, 'fake-opencode.mjs');
+    const promptLog = join(dir, 'prompt-log.json');
+    writeFileSync(
+      fakeBin,
+      `#!${process.execPath}
+import { createInterface } from 'node:readline';
+import { writeFileSync } from 'node:fs';
+const emit = (msg) => process.stdout.write(JSON.stringify(msg) + '\\n');
+const rl = createInterface({ input: process.stdin });
+rl.on('line', (line) => {
+  if (!line.trim()) return;
+  const req = JSON.parse(line);
+  if (req.method === 'initialize') {
+    emit({ jsonrpc: '2.0', id: req.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } });
+  } else if (req.method === 'session/load') {
+    emit({ jsonrpc: '2.0', id: req.id, result: { sessionId: req.params.sessionId } });
+  } else if (req.method === 'session/set_config_option') {
+    emit({
+      jsonrpc: '2.0',
+      id: req.id,
+      result: { configOptions: [{ id: req.params?.configId ?? 'model', currentValue: req.params?.value }] },
+    });
+  } else if (req.method === 'session/prompt') {
+    const sid = req.params.sessionId;
+    const text = req.params?.prompt?.[0]?.text ?? '';
+    writeFileSync(${JSON.stringify(promptLog)}, JSON.stringify({ text }));
+    if (text.includes('TRIGGER_COMPACT_LOOP')) {
+      for (let i = 0; i < 3; i++) {
+        emit({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: sid, update: { sessionUpdate: 'compaction', status: 'completed' } } });
+      }
+      return;
+    }
+    emit({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: sid, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'resumed ok' } } } });
+    emit({ jsonrpc: '2.0', id: req.id, result: { stopReason: 'end_turn' } });
+  } else if (req.id !== undefined) {
+    emit({ jsonrpc: '2.0', id: req.id, result: {} });
+  }
+});
+`,
+    );
+    chmodSync(fakeBin, 0o755);
+
+    const opencode = createOpenCode(processes, join(dir, 'profiles'));
+    const baseInput = {
+      connection: {
+        id: 'c-oc',
+        version: 1,
+        name: 'Fake OpenCode',
+        kind: 'opencode' as const,
+        executable: fakeBin,
+        enabled: true,
+        configStatus: 'passed' as const,
+        catalogStatus: 'passed' as const,
+        authStatus: 'passed' as const,
+        identityEpoch: 1,
+      },
+      credentials: { apiKey: 'sk-oc-mock' },
+      modelId: 'openai/oc-model',
+      tools: [],
+      sessionMode: 'resume_owned' as const,
+      handle: 'oc-sess-42',
+      signal: new AbortController().signal,
+      sent() {},
+      accepted() {},
+      delta() {},
+      callTool: async () => ({}),
+      ask: async () => ({ decision: 'allow' }),
+    };
+
+    // 1. Resumed session must send ONLY the latest user turn, not duplicated earlier history.
+    const res = await opencode.run({
+      ...baseInput,
+      messages: [
+        { role: 'system', content: 'You are Bot.' },
+        { role: 'user', content: 'OLD_HISTORY_TURN_1' },
+        { role: 'assistant', content: 'OLD_HISTORY_REPLY_1' },
+        { role: 'user', content: 'LATEST_TURN_ONLY' },
+      ],
+    });
+    assert.equal(res.text, 'resumed ok');
+    const { readFileSync } = await import('node:fs');
+    const logged = JSON.parse(readFileSync(promptLog, 'utf8')) as { text: string };
+    assert.ok(logged.text.includes('LATEST_TURN_ONLY'));
+    assert.equal(logged.text.includes('OLD_HISTORY_TURN_1'), false);
+
+    // 2. Three no-progress compaction updates must trip MODEL_COMPACTION_LOOP.
+    await assert.rejects(
+      () =>
+        opencode.run({
+          ...baseInput,
+          messages: [{ role: 'user', content: 'TRIGGER_COMPACT_LOOP' }],
+        }),
+      (err: unknown) => err instanceof HostError && err.code === 'MODEL_COMPACTION_LOOP',
+    );
+  } finally {
+    await processes.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('CR regression: bots.prepare coalesces consecutive assistant turns and saveDirect re-enables disabled targets', async () => {
+  const h = makeHarness();
+  try {
+    const bot = h.domains.handlers['bots.save']({
+      name: 'Coalesce Bot',
+      role: 'Tests role alternation and memory re-enable.',
+      workspacePath: h.wsDir,
+      permissionPolicy: 'workspace_auto',
+    }) as { id: string };
+    const session = h.domains.handlers['conversations.create']({ botId: bot.id, title: 'Roles' }) as { id: string };
+
+    // Turn 1 writes user + assistant.
+    const t1 = h.domains.handlers['conversations.send']({
+      botId: bot.id,
+      sessionId: session.id,
+      requestId: 'req-coal-1',
+      text: 'Hello',
+    }) as { runId: string };
+    await h.waitRun(t1.runId);
+
+    // Inject a second consecutive assistant message (as delegationWakeup does).
+    const wakeRun = h.runtime.runs.start({
+      requestId: 'req-coal-wake',
+      trigger: 'bot_message',
+      executor: { kind: 'bot', id: bot.id },
+      target: { sessionId: session.id },
+      input: { instruction: 'Synthesize wakeup' },
+      origin: { delegationWakeup: true },
+    });
+    await h.waitRun(wakeRun.id);
+
+    // Turn 2 must coalesce the two consecutive assistant turns into a single assistant entry.
+    let rolesSeen: string[] = [];
+    h.setModel(async (execution) => {
+      rolesSeen = execution.prepared.messages.map((m) => m.role);
+      return { text: 'ok' };
+    });
+    const t2 = h.domains.handlers['conversations.send']({
+      botId: bot.id,
+      sessionId: session.id,
+      requestId: 'req-coal-2',
+      text: 'Follow up',
+    }) as { runId: string };
+    await h.waitRun(t2.runId);
+    assert.deepEqual(rolesSeen, ['system', 'user', 'assistant', 'user']);
+
+    // saveDirect targeting a disabled memory must re-enable it cleanly, and Undo disables it again.
+    const created = h.domains.handlers['memory.save']({ botId: bot.id, text: 'Old rule' }) as {
+      id: string;
+      version: number;
+    };
+    h.domains.handlers['memory.setEnabled']({
+      botId: bot.id,
+      id: created.id,
+      expectedVersion: created.version,
+      enabled: false,
+    });
+    let reenabledRes: Data = {};
+    h.setModel(async (execution) => {
+      reenabledRes = (await execution.callTool('att-re', 'c-re', 'propose_memory', {
+        targetMemoryId: created.id,
+        text: 'Refreshed active rule',
+      })) as Data;
+      return { text: 'Updated.' };
+    });
+    const t3 = h.domains.handlers['conversations.send']({
+      botId: bot.id,
+      sessionId: session.id,
+      requestId: 'req-coal-3',
+      text: 'Refresh old rule',
+    }) as { runId: string };
+    await h.waitRun(t3.runId);
+    assert.equal(reenabledRes.saved, true);
+    assert.equal(h.store.get<Item & { enabled: boolean }>('memories', created.id)?.enabled, true);
+    h.domains.handlers['controlActions.undo']({ actionId: String(reenabledRes.controlActionId) });
+    assert.equal(h.store.get<Item & { enabled: boolean }>('memories', created.id)?.enabled, false);
   } finally {
     await h.cleanup();
   }

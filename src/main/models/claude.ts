@@ -156,6 +156,7 @@ lines.on('line', async line => {
           type: 'completed',
           success: message.subtype === 'success' && !message.is_error,
           text: message.result,
+          error: Array.isArray(message.errors) ? message.errors.filter(Boolean).join('; ') : undefined,
           usage: message.usage,
           totalCostUsd: typeof message.total_cost_usd === 'number' ? message.total_cost_usd : undefined,
         });
@@ -263,8 +264,9 @@ export function createClaude(processes: ChildProcesses, root?: string, localHome
         const bridge = input.tools.length ? await createControlledToolBridge(dir, bridgedInput) : undefined;
         const terminalMcpTools = bridge
           ? ['schedule_report_no_update', 'flow_report_no_update']
-              .filter((toolName) => bridge.exposedNames.has(toolName))
-              .map((toolName) => `mcp__tidehand__${toolName}`)
+              .map((toolName) => bridge.exposedNameFor(toolName))
+              .filter((exposedName): exposedName is string => Boolean(exposedName))
+              .map((exposedName) => `mcp__tidehand__${exposedName}`)
           : [];
         let extraEnv: NodeJS.ProcessEnv = {
           // Disable native auto-memory and repetitive turn/task reminders so TideHand stays the single source of truth.
