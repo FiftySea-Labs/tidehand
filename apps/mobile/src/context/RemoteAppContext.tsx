@@ -26,6 +26,17 @@ import {
   type RemoteRpcClient,
 } from '@tidehand/remote-protocol';
 import { clearFormatCaches, setCurrentMobileLanguage, type MobileLanguage } from '../i18n';
+import {
+  getRemoteLibraryItem,
+  listRemoteLibrary,
+  previewRemoteLibraryItem,
+  stageRemoteLibraryToBot,
+  type MobileLibraryItem,
+  type MobileLibraryListParams,
+  type MobileLibraryListResponse,
+  type MobileLibraryPreviewPayload,
+  type MobileLibraryStageToTargetResult,
+} from '../features/library/libraryClient';
 import { buildMobileClientContext } from '../features/location/locationClient';
 import { clearSessionLocationGrantsForHost } from '../features/location/locationPreferences';
 import { seedMobileAvatarCache, setMobileAvatarFetcher, type RemoteAvatarBlob } from '../features/media/avatarCache';
@@ -626,6 +637,10 @@ interface RemoteAppContextValue {
   ) => Promise<import('../features/bots/botChatStore').MobileAsyncBotTask[]>;
   cancelBotTask: (taskId: string) => Promise<void>;
   searchGlobal: (query: string, limit?: number) => Promise<MobileGlobalSearchHit[]>;
+  listLibrary: (params?: MobileLibraryListParams) => Promise<MobileLibraryListResponse>;
+  getLibraryItem: (itemId: string) => Promise<MobileLibraryItem>;
+  previewLibraryItem: (itemId: string, sheet?: string) => Promise<MobileLibraryPreviewPayload>;
+  stageLibraryItemToBot: (itemId: string, botId: string) => Promise<MobileLibraryStageToTargetResult>;
   getUsageSummary: (range?: 'today' | '7d' | '30d' | 'all') => Promise<MobileUsageSummary | null>;
   getUsageBreakdown: (
     range?: 'today' | '7d' | '30d' | 'all',
@@ -4465,6 +4480,42 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     [getActiveRpc],
   );
 
+  const listLibrary = useCallback(
+    async (params: MobileLibraryListParams = {}): Promise<MobileLibraryListResponse> => {
+      const rpc = getActiveRpc();
+      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
+      return listRemoteLibrary(rpc, params);
+    },
+    [getActiveRpc],
+  );
+
+  const getLibraryItem = useCallback(
+    async (itemId: string): Promise<MobileLibraryItem> => {
+      const rpc = getActiveRpc();
+      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
+      return getRemoteLibraryItem(rpc, itemId);
+    },
+    [getActiveRpc],
+  );
+
+  const previewLibraryItem = useCallback(
+    async (itemId: string, sheet?: string): Promise<MobileLibraryPreviewPayload> => {
+      const rpc = getActiveRpc();
+      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
+      return previewRemoteLibraryItem(rpc, itemId, sheet);
+    },
+    [getActiveRpc],
+  );
+
+  const stageLibraryItemToBot = useCallback(
+    async (itemId: string, botId: string): Promise<MobileLibraryStageToTargetResult> => {
+      const rpc = getActiveRpc();
+      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
+      return stageRemoteLibraryToBot(rpc, itemId, botId);
+    },
+    [getActiveRpc],
+  );
+
   const getUsageSummary = useCallback(
     async (range: 'today' | '7d' | '30d' | 'all' = '7d'): Promise<MobileUsageSummary | null> => {
       const rpc = getActiveRpc();
@@ -4758,6 +4809,10 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
       listBotTasks,
       cancelBotTask,
       searchGlobal,
+      listLibrary,
+      getLibraryItem,
+      previewLibraryItem,
+      stageLibraryItemToBot,
       getUsageSummary,
       getUsageBreakdown,
       getUsageQuotas,
@@ -4904,6 +4959,10 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
       listBotTasks,
       cancelBotTask,
       searchGlobal,
+      listLibrary,
+      getLibraryItem,
+      previewLibraryItem,
+      stageLibraryItemToBot,
       getUsageSummary,
       getUsageBreakdown,
       getUsageQuotas,

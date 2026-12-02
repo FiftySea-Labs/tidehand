@@ -428,7 +428,7 @@ const GroupChatMessageRow = React.memo(function GroupChatMessageRow(props: {
  * - Group Inspector modal (overview, members, archive/restore, session switcher/creator).
  */
 export default function GroupChatScreen() {
-  const { groupId } = useLocalSearchParams<{ groupId: string }>();
+  const { groupId, sessionId: initialSessionParam } = useLocalSearchParams<{ groupId: string; sessionId?: string }>();
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const { theme } = useMobileTheme();
@@ -475,8 +475,10 @@ export default function GroupChatScreen() {
   } = useRemoteActions();
 
   const decodedId = typeof groupId === 'string' ? decodeURIComponent(groupId) : '';
+  const initialSessionId =
+    typeof initialSessionParam === 'string' && initialSessionParam.trim() ? initialSessionParam.trim() : undefined;
   const groupChat = useMemo(() => groupChats.find((g) => g.id === decodedId), [groupChats, decodedId]);
-  const [sessionId, setSessionId] = useState<string | undefined>();
+  const [sessionId, setSessionId] = useState<string | undefined>(initialSessionId);
   const [draft, setDraft] = useState('');
   const [replyTo, setReplyTo] = useState<MobileGroupMessage | null>(null);
   const [actionMsg, setActionMsg] = useState<MobileGroupMessage | null>(null);
@@ -522,10 +524,10 @@ export default function GroupChatScreen() {
     const init = guard.beginRouteInit(decodedId);
     if (!init) return;
     if (init.routeChanged) {
-      setSessionId(undefined);
+      setSessionId(initialSessionId);
     }
     let active = true;
-    void loadGroupConversation(decodedId)
+    void loadGroupConversation(decodedId, initialSessionId)
       .then((sid) => {
         if (!active || !guard.isCurrent(init.seq)) return;
         if (sid) {
@@ -537,7 +539,7 @@ export default function GroupChatScreen() {
     return () => {
       active = false;
     };
-  }, [decodedId, loadGroupConversation]);
+  }, [decodedId, initialSessionId, loadGroupConversation]);
 
   const sessions = useGroupSessions(decodedId);
   const activeSessionId = sessionId ?? sessions.find((s) => !s.archived)?.id ?? sessions[0]?.id;
