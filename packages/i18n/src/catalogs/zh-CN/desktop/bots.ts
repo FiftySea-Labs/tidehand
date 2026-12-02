@@ -247,5 +247,7 @@ export const zhCNDesktopBots = defineTranslation(enDesktopBots, {
   'desktop.bots.workspaceFiles2': '引用工作区文件',
   'desktop.bots.workspaceFiles3': '关联工作区文件改动（{count} 个）',
   'desktop.bots.workspaceFolder': '默认工作区目录',
+  'desktop.bots.earlier': '更早',
+  'desktop.bots.previous7Days': '近 7 天',
   'desktop.bots.yourManuallyBoundLocalFolder': '该助手绑定的本机外部项目文件夹不会被删除。',
 });
