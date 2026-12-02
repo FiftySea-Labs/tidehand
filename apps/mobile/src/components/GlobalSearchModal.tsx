@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   FlatList,
-  Modal,
   Platform,
   Pressable,
   ScrollView,
@@ -16,6 +15,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import type { MobileGlobalSearchHit, MobileGlobalSearchKind } from '../features/bots/controlAndInsightsStore';
 import { formatRemoteErrorMessage } from '../features/security/aclPermissions';
 import { tMobile, type MobileLanguage } from '../i18n';
+import { SafeModal } from './SafeModal';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { Reicon, type ReiconName } from './Reicon';
 
@@ -165,10 +165,8 @@ export function GlobalSearchModal(props: {
     [props, theme, visibleHits.length],
   );
 
-  if (!props.visible) return null;
-
   return (
-    <Modal
+    <SafeModal
       visible={props.visible}
       animationType="slide"
       presentationStyle={Platform.OS === 'ios' ? 'pageSheet' : 'fullScreen'}
@@ -274,7 +272,7 @@ export function GlobalSearchModal(props: {
           />
         )}
       </SafeAreaView>
-    </Modal>
+    </SafeModal>
   );
 }
 

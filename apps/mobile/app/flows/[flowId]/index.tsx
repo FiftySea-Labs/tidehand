@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   FlatList,
-  Modal,
   Platform,
   Pressable,
   RefreshControl,
@@ -18,7 +17,8 @@ import type { FlowGraphOp, FlowStepExecutionState } from '@tidehand/remote-proto
 import * as FileSystem from 'expo-file-system';
 import * as Haptics from 'expo-haptics';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
+import { AnchoredHeaderMenu } from '../../../src/components/AnchoredHeaderMenu';
 import { AttentionCard } from '../../../src/components/AttentionCard';
 import { ArtifactPreviewModal, type MobileArtifactPreviewPayload } from '../../../src/components/ArtifactPreviewModal';
 import { FlowDagCanvas } from '../../../src/components/FlowDagCanvas';
@@ -28,6 +28,7 @@ import { FlowDefinitionModal, FlowStructuredResultView } from '../../../src/comp
 import { useKeyboardHeight } from '../../../src/components/KeyboardAwareBottomSheet';
 import { Reicon } from '../../../src/components/Reicon';
 import { RunActivityPanel } from '../../../src/components/RunActivityPanel';
+import { SafeModal } from '../../../src/components/SafeModal';
 import { ScheduleEditorModal } from '../../../src/components/ScheduleEditorModal';
 import { UnifiedDiffModal } from '../../../src/components/TurnChangesAndDiff';
 import { useRemoteActions } from '../../../src/context/RemoteAppContext';
@@ -303,6 +304,7 @@ export default function FlowDetailScreen() {
   const [showDiffModal, setShowDiffModal] = useState(false);
   const [loadingDiff, setLoadingDiff] = useState(false);
   const requestedArtifactRunIdsRef = useRef<Set<string>>(new Set());
+  const insets = useSafeAreaInsets();
   const keyboardHeight = useKeyboardHeight(
     !showDefinitionModal &&
       !showEditFlow &&
@@ -312,13 +314,6 @@ export default function FlowDetailScreen() {
       !handoffRunId &&
       !selectedStepId,
   );
-  const scheduleNextModal = useCallback((openNext: () => void) => {
-    if (Platform.OS === 'ios') {
-      setTimeout(openNext, 220);
-    } else {
-      openNext();
-    }
-  }, []);
 
   const isLiveRunning =
     liveRun?.status === 'running' || liveRun?.status === 'queued' || liveRun?.status === 'preparing';
@@ -1090,8 +1085,13 @@ export default function FlowDetailScreen() {
       />
 
       {/* BOT picker modal for flows.handoffToBot */}
-      {handoffRunId ? (
-        <Modal visible transparent animationType="fade" onRequestClose={() => setHandoffRunId(null)}>
+      <SafeModal
+        visible={Boolean(handoffRunId)}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setHandoffRunId(null)}
+      >
+        {() => (
           <Pressable style={styles.backdrop} onPress={() => setHandoffRunId(null)}>
             <Pressable
               onPress={() => {}}
@@ -1168,173 +1168,118 @@ export default function FlowDetailScreen() {
               </ScrollView>
             </Pressable>
           </Pressable>
-        </Modal>
-      ) : null}
+        )}
+      </SafeModal>
 
-      {showDefinitionModal ? (
-        <FlowDefinitionModal
-          visible={showDefinitionModal}
-          language={language}
-          flow={flow}
-          turnChanges={flowTurnChanges}
-          onLoadVersion={getFlowVersion}
-          onOpenDiff={(changeSetId) => void handleOpenDiff(changeSetId)}
-          onClose={() => setShowDefinitionModal(false)}
-        />
-      ) : null}
+      <AnchoredHeaderMenu
+        visible={showMoreMenu}
+        topOffset={insets.top + 52}
+        items={[
+          {
+            key: 'definition',
+            icon: 'fileText',
+            label: tMobile(language, 'mobile.flows.viewDefinitionVersions'),
+            onPress: () => setShowDefinitionModal(true),
+          },
+          ...(allowManageFlow
+            ? [
+                {
+                  key: 'pause',
+                  icon: (flow?.paused ? 'play' : 'stop') as 'play' | 'stop',
+                  label: flow?.paused
+                    ? tMobile(language, 'mobile.flows.resumeFlow')
+                    : tMobile(language, 'mobile.flows.pauseFlow'),
+                  onPress: () => void handleTogglePaused(),
+                },
+                {
+                  key: 'export',
+                  icon: 'copy' as const,
+                  label: tMobile(language, 'mobile.flows.exportFlowJson'),
+                  onPress: () => void handleExportFlow(),
+                },
+                {
+                  key: 'edit',
+                  icon: 'sliders' as const,
+                  label: tMobile(language, 'mobile.flows.editOrArchiveFlow'),
+                  onPress: () => setShowEditFlow(true),
+                },
+              ]
+            : []),
+          ...(allowCreateSchedule && flowId
+            ? [
+                {
+                  key: 'schedule',
+                  icon: 'clock' as const,
+                  label: tMobile(language, 'mobile.flows.addScheduleForThisFlow'),
+                  onPress: () => setShowAddSchedule(true),
+                },
+              ]
+            : []),
+        ]}
+        onClose={() => setShowMoreMenu(false)}
+        testID="flow.headerMoreMenu"
+      />
 
-      {showMoreMenu ? (
-        <Modal visible transparent animationType="fade" onRequestClose={() => setShowMoreMenu(false)}>
-          <Pressable style={styles.backdrop} onPress={() => setShowMoreMenu(false)}>
-            <Pressable
-              onPress={() => {}}
-              style={[styles.sheet, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
-            >
-              <Pressable
-                onPress={() => {
-                  setShowMoreMenu(false);
-                  scheduleNextModal(() => setShowDefinitionModal(true));
-                }}
-                style={styles.sheetRow}
-              >
-                <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
-                  {tMobile(language, 'mobile.flows.viewDefinitionVersions')}
-                </Text>
-                <Reicon name="chevronRight" color={theme.colors.muted} size={15} boxSize={18} />
-              </Pressable>
-              {allowManageFlow ? (
-                <>
-                  <Pressable
-                    onPress={() => {
-                      setShowMoreMenu(false);
-                      void handleTogglePaused();
-                    }}
-                    style={[
-                      styles.sheetRow,
-                      { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border },
-                    ]}
-                  >
-                    <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
-                      {flow?.paused
-                        ? tMobile(language, 'mobile.flows.resumeFlow')
-                        : tMobile(language, 'mobile.flows.pauseFlow')}
-                    </Text>
-                    <Reicon name="chevronRight" color={theme.colors.muted} size={15} boxSize={18} />
-                  </Pressable>
-                  <Pressable
-                    onPress={() => {
-                      setShowMoreMenu(false);
-                      void handleExportFlow();
-                    }}
-                    style={[
-                      styles.sheetRow,
-                      { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border },
-                    ]}
-                  >
-                    <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
-                      {tMobile(language, 'mobile.flows.exportFlowJson')}
-                    </Text>
-                    <Reicon name="chevronRight" color={theme.colors.muted} size={15} boxSize={18} />
-                  </Pressable>
-                  <Pressable
-                    onPress={() => {
-                      setShowMoreMenu(false);
-                      scheduleNextModal(() => setShowEditFlow(true));
-                    }}
-                    style={[
-                      styles.sheetRow,
-                      { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border },
-                    ]}
-                  >
-                    <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
-                      {tMobile(language, 'mobile.flows.editOrArchiveFlow')}
-                    </Text>
-                    <Reicon name="chevronRight" color={theme.colors.muted} size={15} boxSize={18} />
-                  </Pressable>
-                </>
-              ) : null}
-              {allowCreateSchedule && flowId ? (
-                <Pressable
-                  onPress={() => {
-                    setShowMoreMenu(false);
-                    scheduleNextModal(() => setShowAddSchedule(true));
-                  }}
-                  style={[
-                    styles.sheetRow,
-                    { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border },
-                  ]}
-                >
-                  <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
-                    {tMobile(language, 'mobile.flows.addScheduleForThisFlow')}
-                  </Text>
-                  <Reicon name="chevronRight" color={theme.colors.muted} size={15} boxSize={18} />
-                </Pressable>
-              ) : null}
-            </Pressable>
-          </Pressable>
-        </Modal>
-      ) : null}
+      <FlowDefinitionModal
+        visible={showDefinitionModal}
+        language={language}
+        flow={flow}
+        turnChanges={flowTurnChanges}
+        onLoadVersion={getFlowVersion}
+        onOpenDiff={(changeSetId) => void handleOpenDiff(changeSetId)}
+        onClose={() => setShowDefinitionModal(false)}
+      />
 
-      {selectedStep ? (
-        <FlowNodeSheetModal
-          visible={Boolean(selectedStep)}
-          language={language}
-          flow={flow}
-          step={selectedStep}
-          stepState={latestStepResults?.[selectedStep.id]}
-          bots={bots}
-          flows={flows}
-          canRun={canExecuteFlow}
-          canEdit={allowManageFlow}
-          onRunFromStep={(stepId) => void handleStart({ fromStepId: stepId })}
-          onRunSoloStep={(stepId) => void handleStart({ onlyStepId: stepId })}
-          onApplyOps={handleApplyGraphOps}
-          onClose={() => setSelectedStepId(null)}
-        />
-      ) : null}
+      <FlowNodeSheetModal
+        visible={Boolean(selectedStep)}
+        language={language}
+        flow={flow}
+        step={selectedStep}
+        stepState={selectedStep ? latestStepResults?.[selectedStep.id] : undefined}
+        bots={bots}
+        flows={flows}
+        canRun={canExecuteFlow}
+        canEdit={allowManageFlow}
+        onRunFromStep={(stepId) => void handleStart({ fromStepId: stepId })}
+        onRunSoloStep={(stepId) => void handleStart({ onlyStepId: stepId })}
+        onApplyOps={handleApplyGraphOps}
+        onClose={() => setSelectedStepId(null)}
+      />
 
-      {showEditFlow ? (
-        <FlowEditorModal
-          visible={showEditFlow}
-          language={language}
-          mode="edit"
-          flow={flow}
-          onLoadTemplates={listFlowTemplates}
-          onSaveFlow={saveFlow}
-          onArchiveFlow={archiveFlow}
-          onSaved={(updated) => setFlow(updated)}
-          onArchived={() => router.back()}
-          onClose={() => setShowEditFlow(false)}
-        />
-      ) : null}
+      <FlowEditorModal
+        visible={showEditFlow}
+        language={language}
+        mode="edit"
+        flow={flow}
+        onLoadTemplates={listFlowTemplates}
+        onSaveFlow={saveFlow}
+        onArchiveFlow={archiveFlow}
+        onSaved={(updated) => setFlow(updated)}
+        onArchived={() => router.back()}
+        onClose={() => setShowEditFlow(false)}
+      />
 
-      {showAddSchedule ? (
-        <ScheduleEditorModal
-          visible={showAddSchedule}
-          language={language}
-          bots={bots}
-          flows={flows}
-          defaultTarget={flowId ? { mode: 'flow', targetId: flowId } : undefined}
-          onPreview={previewSchedule}
-          onSave={saveSchedule}
-          onClose={() => setShowAddSchedule(false)}
-        />
-      ) : null}
+      <ScheduleEditorModal
+        visible={showAddSchedule}
+        language={language}
+        bots={bots}
+        flows={flows}
+        defaultTarget={flowId ? { mode: 'flow', targetId: flowId } : undefined}
+        onPreview={previewSchedule}
+        onSave={saveSchedule}
+        onClose={() => setShowAddSchedule(false)}
+      />
 
-      {showDiffModal ? (
-        <UnifiedDiffModal
-          visible={showDiffModal}
-          language={language}
-          detail={diffDetail}
-          loading={loadingDiff}
-          onUndo={handleUndoDiff}
-          onClose={() => setShowDiffModal(false)}
-        />
-      ) : null}
+      <UnifiedDiffModal
+        visible={showDiffModal}
+        language={language}
+        detail={diffDetail}
+        loading={loadingDiff}
+        onUndo={handleUndoDiff}
+        onClose={() => setShowDiffModal(false)}
+      />
 
-      {artifactPreview ? (
-        <ArtifactPreviewModal payload={artifactPreview} language={language} onClose={() => setArtifactPreview(null)} />
-      ) : null}
+      <ArtifactPreviewModal payload={artifactPreview} language={language} onClose={() => setArtifactPreview(null)} />
     </SafeAreaView>
   );
 }

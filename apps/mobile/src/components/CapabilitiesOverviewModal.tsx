@@ -2,7 +2,6 @@ import { useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
-  Modal,
   Platform,
   Pressable,
   ScrollView,
@@ -12,6 +11,7 @@ import {
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { SafeModal } from './SafeModal';
 import type {
   MobileMcpOptOut,
   MobileMcpServerSummary,
@@ -207,7 +207,7 @@ export function CapabilitiesOverviewModal(props: {
   }
 
   return (
-    <Modal
+    <SafeModal
       visible={props.visible}
       animationType="slide"
       presentationStyle={Platform.OS === 'ios' ? 'pageSheet' : 'fullScreen'}
@@ -447,7 +447,7 @@ export function CapabilitiesOverviewModal(props: {
           </Text>
         </ScrollView>
       </SafeAreaView>
-    </Modal>
+    </SafeModal>
   );
 }
 

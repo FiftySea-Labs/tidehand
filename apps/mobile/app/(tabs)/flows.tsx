@@ -696,64 +696,56 @@ export default function FlowsTab() {
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void handleRefresh()} />}
       />
 
-      {selectedSchedule ? (
-        <ScheduleOccurrencesModal
-          rule={selectedSchedule}
-          language={language}
-          onLoadOccurrences={(scheduleId) => listScheduleOccurrences(scheduleId, 20)}
-          onClose={() => setSelectedSchedule(null)}
-        />
-      ) : null}
-      {showCreateFlow ? (
-        <FlowEditorModal
-          visible={showCreateFlow}
-          language={language}
-          mode="create"
-          onLoadTemplates={listFlowTemplates}
-          onSaveFlow={saveFlow}
-          onSaved={(created) => router.push(`/flows/${encodeURIComponent(created.id)}`)}
-          onClose={() => setShowCreateFlow(false)}
-        />
-      ) : null}
-      {showScheduleEditor ? (
-        <ScheduleEditorModal
-          visible={showScheduleEditor}
-          language={language}
-          rule={editingSchedule}
-          bots={bots}
-          flows={safeFlows}
-          onPreview={previewSchedule}
-          onSave={saveSchedule}
-          onDelete={deleteSchedule}
-          onClose={() => {
-            setShowScheduleEditor(false);
-            setEditingSchedule(null);
-          }}
-        />
-      ) : null}
-      {showGlobalSearch ? (
-        <GlobalSearchModal
-          visible={showGlobalSearch}
-          language={language}
-          onSearch={searchGlobal}
-          onSelectHit={(hit) => {
-            if (hit.kind === 'group_chat' && (hit.groupChatId || hit.id)) {
-              router.push(`/groups/${encodeURIComponent(hit.groupChatId ?? hit.id)}`);
-            } else if (hit.kind === 'flow') {
-              router.push(`/flows/${encodeURIComponent(hit.id)}`);
-            } else if (hit.kind === 'schedule') {
-              setSegment('schedules');
-            } else if (hit.botId) {
-              router.push(
-                hit.sessionId
-                  ? `/bots/${encodeURIComponent(hit.botId)}?sessionId=${encodeURIComponent(hit.sessionId)}`
-                  : `/bots/${encodeURIComponent(hit.botId)}`,
-              );
-            }
-          }}
-          onClose={() => setShowGlobalSearch(false)}
-        />
-      ) : null}
+      <ScheduleOccurrencesModal
+        rule={selectedSchedule}
+        language={language}
+        onLoadOccurrences={(scheduleId) => listScheduleOccurrences(scheduleId, 20)}
+        onClose={() => setSelectedSchedule(null)}
+      />
+      <FlowEditorModal
+        visible={showCreateFlow}
+        language={language}
+        mode="create"
+        onLoadTemplates={listFlowTemplates}
+        onSaveFlow={saveFlow}
+        onSaved={(created) => router.push(`/flows/${encodeURIComponent(created.id)}`)}
+        onClose={() => setShowCreateFlow(false)}
+      />
+      <ScheduleEditorModal
+        visible={showScheduleEditor}
+        language={language}
+        rule={editingSchedule}
+        bots={bots}
+        flows={safeFlows}
+        onPreview={previewSchedule}
+        onSave={saveSchedule}
+        onDelete={deleteSchedule}
+        onClose={() => {
+          setShowScheduleEditor(false);
+          setEditingSchedule(null);
+        }}
+      />
+      <GlobalSearchModal
+        visible={showGlobalSearch}
+        language={language}
+        onSearch={searchGlobal}
+        onSelectHit={(hit) => {
+          if (hit.kind === 'group_chat' && (hit.groupChatId || hit.id)) {
+            router.push(`/groups/${encodeURIComponent(hit.groupChatId ?? hit.id)}`);
+          } else if (hit.kind === 'flow') {
+            router.push(`/flows/${encodeURIComponent(hit.id)}`);
+          } else if (hit.kind === 'schedule') {
+            setSegment('schedules');
+          } else if (hit.botId) {
+            router.push(
+              hit.sessionId
+                ? `/bots/${encodeURIComponent(hit.botId)}?sessionId=${encodeURIComponent(hit.sessionId)}`
+                : `/bots/${encodeURIComponent(hit.botId)}`,
+            );
+          }
+        }}
+        onClose={() => setShowGlobalSearch(false)}
+      />
     </SafeAreaView>
   );
 }

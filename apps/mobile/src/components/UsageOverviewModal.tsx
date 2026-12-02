@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import type {
   MobileUsageBreakdownRow,
@@ -10,6 +10,7 @@ import { formatRemoteErrorMessage } from '../features/security/aclPermissions';
 import { tMobile, type MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { Reicon } from './Reicon';
+import { SafeModal } from './SafeModal';
 
 function clampPercentWidth(numerator: number, denominator: number, minPct = 0): `${number}%` {
   if (!Number.isFinite(numerator) || numerator <= 0 || !Number.isFinite(denominator) || denominator <= 0) {
@@ -114,7 +115,7 @@ export function UsageOverviewModal(props: {
   const maxExecTokens = Math.max(1, ...breakdown.executor.map((r) => (Number.isFinite(r.tokens) ? r.tokens : 0)));
 
   return (
-    <Modal
+    <SafeModal
       visible={props.visible}
       animationType="slide"
       presentationStyle={Platform.OS === 'ios' ? 'pageSheet' : 'fullScreen'}
@@ -422,7 +423,7 @@ export function UsageOverviewModal(props: {
           )}
         </ScrollView>
       </SafeAreaView>
-    </Modal>
+    </SafeModal>
   );
 }
 

@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Modal,
   Platform,
   Pressable,
   RefreshControl,
@@ -27,7 +26,9 @@ import { LiquidGlassSurface } from '../../../src/components/LiquidGlassSurface';
 import { Reicon } from '../../../src/components/Reicon';
 import { RichMessageContent } from '../../../src/components/RichMessageContent';
 import { RunActivityPanel } from '../../../src/components/RunActivityPanel';
+import { SafeModal, useRetainedModalValue } from '../../../src/components/SafeModal';
 import { useRemoteActions } from '../../../src/context/RemoteAppContext';
+import { createModalTransitionController } from '../../../src/features/ui/modalTransition';
 import type { MobileBotSummary } from '../../../src/features/bots/botChatStore';
 import {
   formatMobileBotMentionToken,
@@ -492,6 +493,14 @@ export default function GroupChatScreen() {
 
   const anyModalOpen = showInspector || Boolean(actionMsg);
   const chatKeyboardHeight = useKeyboardHeight(!anyModalOpen);
+  const modalTransitionRef = useRef(createModalTransitionController());
+  const [retainedActionMsg, clearRetainedActionMsg] = useRetainedModalValue(actionMsg);
+  useEffect(() => {
+    const controller = modalTransitionRef.current;
+    return () => {
+      controller.cancel();
+    };
+  }, []);
   useEffect(() => {
     if (chatKeyboardHeight > 0 && nearBottomRef.current) {
       const t1 = setTimeout(() => {
@@ -676,287 +685,281 @@ export default function GroupChatScreen() {
           </View>
         </View>
 
-        {/* Floating composer dock — locked when a modal owns keyboard focus */}
-        {(() => {
-          const GroupComposerContainer = anyModalOpen ? View : KeyboardStickyView;
-          const groupComposerProps = anyModalOpen
-            ? { style: [styles.composerDock, { bottom: Math.max(insets.bottom - 2, 12) }] }
-            : {
-                offset: { closed: 0, opened: Math.max(insets.bottom - 10, 0) },
-                style: [styles.composerDock, { bottom: Math.max(insets.bottom - 2, 12) }],
-              };
-          return (
-            <GroupComposerContainer {...(groupComposerProps as object)}>
-              {notice ? (
-                <View
-                  style={[
-                    styles.noticePill,
-                    { backgroundColor: theme.colors.surface, borderColor: theme.colors.border },
-                  ]}
-                >
-                  <Text style={{ color: theme.colors.textSecondary, fontSize: 12, fontWeight: '500' }}>{notice}</Text>
-                </View>
-              ) : null}
+        {/* Floating composer dock — toggle KeyboardStickyView `enabled` instead of swapping container types */}
+        <KeyboardStickyView
+          enabled={!anyModalOpen}
+          offset={{ closed: 0, opened: Math.max(insets.bottom - 10, 0) }}
+          style={[styles.composerDock, { bottom: Math.max(insets.bottom - 2, 12) }]}
+        >
+          {notice ? (
+            <View
+              style={[styles.noticePill, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
+            >
+              <Text style={{ color: theme.colors.textSecondary, fontSize: 12, fontWeight: '500' }}>{notice}</Text>
+            </View>
+          ) : null}
 
-              {mentionQuery !== null && writable ? (
-                <ScrollView
-                  horizontal
-                  showsHorizontalScrollIndicator={false}
-                  contentContainerStyle={[
-                    styles.mentionBar,
-                    { borderColor: theme.colors.border, backgroundColor: theme.colors.surface },
-                  ]}
+          {mentionQuery !== null && writable ? (
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={[
+                styles.mentionBar,
+                { borderColor: theme.colors.border, backgroundColor: theme.colors.surface },
+              ]}
+            >
+              <Pressable
+                onPress={() => insertMention(undefined)}
+                style={[styles.mentionChip, { backgroundColor: theme.colors.quiet }]}
+              >
+                <Text style={{ color: theme.colors.accent, fontSize: 13, fontWeight: '600' }}>@all</Text>
+              </Pressable>
+              {mentionSuggestions.map((bot) => (
+                <Pressable
+                  key={bot.id}
+                  onPress={() => insertMention(bot)}
+                  style={[styles.mentionChip, { backgroundColor: theme.colors.quiet }]}
                 >
-                  <Pressable
-                    onPress={() => insertMention(undefined)}
-                    style={[styles.mentionChip, { backgroundColor: theme.colors.quiet }]}
-                  >
-                    <Text style={{ color: theme.colors.accent, fontSize: 13, fontWeight: '600' }}>@all</Text>
-                  </Pressable>
-                  {mentionSuggestions.map((bot) => (
-                    <Pressable
-                      key={bot.id}
-                      onPress={() => insertMention(bot)}
-                      style={[styles.mentionChip, { backgroundColor: theme.colors.quiet }]}
-                    >
-                      <Text style={{ color: theme.colors.text, fontSize: 13, fontWeight: '500' }}>@{bot.name}</Text>
-                    </Pressable>
-                  ))}
-                </ScrollView>
-              ) : null}
+                  <Text style={{ color: theme.colors.text, fontSize: 13, fontWeight: '500' }}>@{bot.name}</Text>
+                </Pressable>
+              ))}
+            </ScrollView>
+          ) : null}
 
-              {replyTo ? (
-                <View
-                  style={[
-                    styles.noticePill,
-                    {
-                      backgroundColor: theme.colors.surface,
-                      borderColor: theme.colors.border,
-                      flexDirection: 'row',
-                      alignItems: 'center',
-                      gap: 8,
-                    },
-                  ]}
-                >
-                  <Text style={{ color: theme.colors.textSecondary, fontSize: 12, flex: 1 }} numberOfLines={1}>
-                    {tMobile(language, 'mobile.bots.replyingTo', { displayName: replyTo.sender.displayName })}
-                    {renderMobileMentionText(replyTo.text)}
-                  </Text>
-                  <Pressable onPress={() => setReplyTo(null)} hitSlop={6}>
-                    <Reicon name="x" color={theme.colors.muted} size={13} boxSize={16} />
-                  </Pressable>
-                </View>
-              ) : null}
+          {replyTo ? (
+            <View
+              style={[
+                styles.noticePill,
+                {
+                  backgroundColor: theme.colors.surface,
+                  borderColor: theme.colors.border,
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  gap: 8,
+                },
+              ]}
+            >
+              <Text style={{ color: theme.colors.textSecondary, fontSize: 12, flex: 1 }} numberOfLines={1}>
+                {tMobile(language, 'mobile.bots.replyingTo', { displayName: replyTo.sender.displayName })}
+                {renderMobileMentionText(replyTo.text)}
+              </Text>
+              <Pressable onPress={() => setReplyTo(null)} hitSlop={6}>
+                <Reicon name="x" color={theme.colors.muted} size={13} boxSize={16} />
+              </Pressable>
+            </View>
+          ) : null}
 
-              {!writable ? (
-                <LiquidGlassSurface
-                  cornerRadius={24}
-                  glassStyle="regular"
-                  contentStyle={{
-                    paddingHorizontal: 18,
-                    paddingVertical: 14,
-                    flexDirection: 'row',
-                    alignItems: 'center',
-                    gap: 8,
-                  }}
+          {!writable ? (
+            <LiquidGlassSurface
+              cornerRadius={24}
+              glassStyle="regular"
+              contentStyle={{
+                paddingHorizontal: 18,
+                paddingVertical: 14,
+                flexDirection: 'row',
+                alignItems: 'center',
+                gap: 8,
+              }}
+            >
+              <Reicon name="lock" color={theme.colors.muted} size={15} boxSize={18} />
+              <Text style={{ color: theme.colors.textSecondary, fontSize: 13.5, flex: 1 }}>
+                {groupChat?.archived
+                  ? tMobile(language, 'mobile.bots.thisGroupChatIsArchived')
+                  : tMobile(language, 'mobile.bots.readOnlyAccess')}
+              </Text>
+            </LiquidGlassSurface>
+          ) : (
+            <LiquidGlassSurface cornerRadius={28} glassStyle="regular" interactive contentStyle={styles.composerInner}>
+              <TextInput
+                ref={inputRef}
+                style={[styles.input, { color: theme.colors.text, fontSize: theme.typography.base + 1 }]}
+                value={draft}
+                onChangeText={setDraft}
+                multiline
+                placeholder={
+                  voiceListening
+                    ? translateMobile(language, 'chatVoiceListening')
+                    : tMobile(language, 'mobile.bots.messageGroupToMention')
+                }
+                placeholderTextColor={voiceListening ? theme.colors.accent : theme.colors.muted}
+              />
+
+              <Pressable
+                onPress={() => void handleVoiceToggle()}
+                style={[styles.iconBtn, { backgroundColor: voiceListening ? theme.colors.selected : 'transparent' }]}
+              >
+                <Reicon
+                  name="mic"
+                  color={voiceListening ? theme.colors.accent : theme.colors.textSecondary}
+                  size={17}
+                  boxSize={22}
+                />
+              </Pressable>
+
+              {!draft.trim() && activeRoundId ? (
+                <Pressable
+                  onPress={() => void cancelGroupRound(activeRoundId)}
+                  style={[styles.sendCircle, { backgroundColor: theme.colors.text }]}
                 >
-                  <Reicon name="lock" color={theme.colors.muted} size={15} boxSize={18} />
-                  <Text style={{ color: theme.colors.textSecondary, fontSize: 13.5, flex: 1 }}>
-                    {groupChat?.archived
-                      ? tMobile(language, 'mobile.bots.thisGroupChatIsArchived')
-                      : tMobile(language, 'mobile.bots.readOnlyAccess')}
-                  </Text>
-                </LiquidGlassSurface>
+                  <Reicon name="stop" color={theme.colors.background} size={15} boxSize={20} />
+                </Pressable>
               ) : (
-                <LiquidGlassSurface
-                  cornerRadius={28}
-                  glassStyle="regular"
-                  interactive
-                  contentStyle={styles.composerInner}
+                <Pressable
+                  onPress={() => void handleSend()}
+                  disabled={sending || !draft.trim()}
+                  style={[
+                    styles.sendCircle,
+                    { backgroundColor: draft.trim() ? theme.colors.action : theme.colors.quiet },
+                  ]}
                 >
-                  <TextInput
-                    ref={inputRef}
-                    style={[styles.input, { color: theme.colors.text, fontSize: theme.typography.base + 1 }]}
-                    value={draft}
-                    onChangeText={setDraft}
-                    multiline
-                    placeholder={
-                      voiceListening
-                        ? translateMobile(language, 'chatVoiceListening')
-                        : tMobile(language, 'mobile.bots.messageGroupToMention')
-                    }
-                    placeholderTextColor={voiceListening ? theme.colors.accent : theme.colors.muted}
+                  <Reicon
+                    name="arrowUp"
+                    color={draft.trim() ? theme.colors.onAction : theme.colors.muted}
+                    size={16}
+                    boxSize={20}
                   />
-
-                  <Pressable
-                    onPress={() => void handleVoiceToggle()}
-                    style={[
-                      styles.iconBtn,
-                      { backgroundColor: voiceListening ? theme.colors.selected : 'transparent' },
-                    ]}
-                  >
-                    <Reicon
-                      name="mic"
-                      color={voiceListening ? theme.colors.accent : theme.colors.textSecondary}
-                      size={17}
-                      boxSize={22}
-                    />
-                  </Pressable>
-
-                  {!draft.trim() && activeRoundId ? (
-                    <Pressable
-                      onPress={() => void cancelGroupRound(activeRoundId)}
-                      style={[styles.sendCircle, { backgroundColor: theme.colors.text }]}
-                    >
-                      <Reicon name="stop" color={theme.colors.background} size={15} boxSize={20} />
-                    </Pressable>
-                  ) : (
-                    <Pressable
-                      onPress={() => void handleSend()}
-                      disabled={sending || !draft.trim()}
-                      style={[
-                        styles.sendCircle,
-                        { backgroundColor: draft.trim() ? theme.colors.action : theme.colors.quiet },
-                      ]}
-                    >
-                      <Reicon
-                        name="arrowUp"
-                        color={draft.trim() ? theme.colors.onAction : theme.colors.muted}
-                        size={16}
-                        boxSize={20}
-                      />
-                    </Pressable>
-                  )}
-                </LiquidGlassSurface>
+                </Pressable>
               )}
-            </GroupComposerContainer>
-          );
-        })()}
+            </LiquidGlassSurface>
+          )}
+        </KeyboardStickyView>
       </View>
 
       {/* Group message action menu (Copy / Quote / Retry) */}
-      {actionMsg ? (
-        <Modal visible transparent animationType="fade" onRequestClose={() => setActionMsg(null)}>
-          <Pressable style={styles.sheetBackdrop} onPress={() => setActionMsg(null)}>
-            <Pressable
-              onPress={() => {}}
-              style={[styles.sheet, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
-            >
+      <SafeModal
+        visible={Boolean(actionMsg)}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setActionMsg(null)}
+        onDismiss={() => {
+          clearRetainedActionMsg();
+          modalTransitionRef.current.notifyDismissed();
+        }}
+      >
+        {() => {
+          const menuMsg = retainedActionMsg;
+          return (
+            <Pressable style={styles.sheetBackdrop} onPress={() => setActionMsg(null)}>
               <Pressable
-                onPress={async () => {
-                  if (actionMsg?.text) {
-                    await Clipboard.setStringAsync(actionMsg.text).catch(() => {});
-                    flashNotice(tMobile(language, 'mobile.bots.messageCopied'));
-                  }
-                  setActionMsg(null);
-                }}
-                style={styles.sheetRow}
+                onPress={() => {}}
+                style={[styles.sheet, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
               >
-                <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
-                  {tMobile(language, 'mobile.bots.copyText')}
-                </Text>
+                <Pressable
+                  onPress={async () => {
+                    if (menuMsg?.text) {
+                      await Clipboard.setStringAsync(menuMsg.text).catch(() => {});
+                      flashNotice(tMobile(language, 'mobile.bots.messageCopied'));
+                    }
+                    setActionMsg(null);
+                  }}
+                  style={styles.sheetRow}
+                >
+                  <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
+                    {tMobile(language, 'mobile.bots.copyText')}
+                  </Text>
+                </Pressable>
+                {writable && menuMsg ? (
+                  <Pressable
+                    onPress={() => {
+                      setReplyTo(menuMsg);
+                      setActionMsg(null);
+                      modalTransitionRef.current.scheduleAfterDismiss(() => inputRef.current?.focus());
+                    }}
+                    style={[
+                      styles.sheetRow,
+                      { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border },
+                    ]}
+                  >
+                    <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
+                      {tMobile(language, 'mobile.bots.quoteReply')}
+                    </Text>
+                  </Pressable>
+                ) : null}
+                {writable && menuMsg?.sender.kind === 'bot' && menuMsg.runId ? (
+                  <Pressable
+                    onPress={() => {
+                      const rid = menuMsg.runId!;
+                      setActionMsg(null);
+                      void retryGroupMemberRun(rid).catch((err) =>
+                        flashNotice(formatRemoteErrorMessage(err, language)),
+                      );
+                    }}
+                    style={[
+                      styles.sheetRow,
+                      { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border },
+                    ]}
+                  >
+                    <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
+                      {tMobile(language, 'mobile.bots.retryThisBotReply')}
+                    </Text>
+                  </Pressable>
+                ) : null}
               </Pressable>
-              {writable && actionMsg ? (
-                <Pressable
-                  onPress={() => {
-                    setReplyTo(actionMsg);
-                    setActionMsg(null);
-                    inputRef.current?.focus();
-                  }}
-                  style={[
-                    styles.sheetRow,
-                    { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border },
-                  ]}
-                >
-                  <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
-                    {tMobile(language, 'mobile.bots.quoteReply')}
-                  </Text>
-                </Pressable>
-              ) : null}
-              {writable && actionMsg?.sender.kind === 'bot' && actionMsg.runId ? (
-                <Pressable
-                  onPress={() => {
-                    const rid = actionMsg.runId!;
-                    setActionMsg(null);
-                    void retryGroupMemberRun(rid).catch((err) => flashNotice(formatRemoteErrorMessage(err, language)));
-                  }}
-                  style={[
-                    styles.sheetRow,
-                    { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border },
-                  ]}
-                >
-                  <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
-                    {tMobile(language, 'mobile.bots.retryThisBotReply')}
-                  </Text>
-                </Pressable>
-              ) : null}
             </Pressable>
-          </Pressable>
-        </Modal>
-      ) : null}
+          );
+        }}
+      </SafeModal>
 
-      {showInspector ? (
-        <GroupInspectorModal
-          visible={showInspector}
-          language={language}
-          groupChat={groupChat}
-          allBots={bots}
-          botGroups={botGroups}
-          sessions={sessions}
-          activeSessionId={activeSessionId}
-          canManage={ownerAccess}
-          canCreateSession={writable}
-          onSavePatch={async (patch) => {
-            if (!groupChat) return;
-            await updateGroupChat(groupChat.id, groupChat.version, patch);
-          }}
-          onUpdateMembers={async (patch) => {
-            if (!groupChat) return;
-            await updateGroupChatMembers(groupChat.id, groupChat.version, patch);
-          }}
-          onToggleArchive={async () => {
-            if (!groupChat) return;
-            if (groupChat.archived) {
-              await restoreGroupChat(groupChat.id, groupChat.version);
-            } else {
-              await archiveGroupChat(groupChat.id, groupChat.version);
-            }
-          }}
-          onSelectSession={(sid) => {
-            setShowInspector(false);
-            const guard = sessionGuardRef.current!;
-            const seq = guard.beginManualSwitch();
-            setSessionId(sid);
-            void loadGroupConversation(decodedId, sid)
-              .then((resolved) => {
-                if (!guard.isCurrent(seq)) return;
-                if (resolved && resolved !== sid) {
-                  setSessionId(resolved);
-                }
-              })
-              .catch((err) => {
-                if (!guard.isCurrent(seq)) return;
-                flashNotice(formatRemoteErrorMessage(err, language));
-              });
-          }}
-          onCreateSession={async () => {
-            const guard = sessionGuardRef.current!;
-            const seq = guard.beginManualSwitch();
-            try {
-              const created = await createGroupSession(decodedId);
+      <GroupInspectorModal
+        visible={showInspector}
+        language={language}
+        groupChat={groupChat}
+        allBots={bots}
+        botGroups={botGroups}
+        sessions={sessions}
+        activeSessionId={activeSessionId}
+        canManage={ownerAccess}
+        canCreateSession={writable}
+        onSavePatch={async (patch) => {
+          if (!groupChat) return;
+          await updateGroupChat(groupChat.id, groupChat.version, patch);
+        }}
+        onUpdateMembers={async (patch) => {
+          if (!groupChat) return;
+          await updateGroupChatMembers(groupChat.id, groupChat.version, patch);
+        }}
+        onToggleArchive={async () => {
+          if (!groupChat) return;
+          if (groupChat.archived) {
+            await restoreGroupChat(groupChat.id, groupChat.version);
+          } else {
+            await archiveGroupChat(groupChat.id, groupChat.version);
+          }
+        }}
+        onSelectSession={(sid) => {
+          setShowInspector(false);
+          const guard = sessionGuardRef.current!;
+          const seq = guard.beginManualSwitch();
+          setSessionId(sid);
+          void loadGroupConversation(decodedId, sid)
+            .then((resolved) => {
               if (!guard.isCurrent(seq)) return;
-              if (created) {
-                setSessionId(created.id);
-                setShowInspector(false);
+              if (resolved && resolved !== sid) {
+                setSessionId(resolved);
               }
-            } catch (err) {
+            })
+            .catch((err) => {
               if (!guard.isCurrent(seq)) return;
               flashNotice(formatRemoteErrorMessage(err, language));
+            });
+        }}
+        onCreateSession={async () => {
+          const guard = sessionGuardRef.current!;
+          const seq = guard.beginManualSwitch();
+          try {
+            const created = await createGroupSession(decodedId);
+            if (!guard.isCurrent(seq)) return;
+            if (created) {
+              setSessionId(created.id);
+              setShowInspector(false);
             }
-          }}
-          onClose={() => setShowInspector(false)}
-        />
-      ) : null}
+          } catch (err) {
+            if (!guard.isCurrent(seq)) return;
+            flashNotice(formatRemoteErrorMessage(err, language));
+          }
+        }}
+        onClose={() => setShowInspector(false)}
+      />
     </View>
   );
 }

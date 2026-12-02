@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   FlatList,
-  Modal,
   Pressable,
   ScrollView,
   SectionList,
@@ -35,6 +34,7 @@ import { ContextRing } from './ContextRing';
 import { KeyboardAwareBottomSheet } from './KeyboardAwareBottomSheet';
 import { Reicon } from './Reicon';
 import { RunActivityPanel } from './RunActivityPanel';
+import { SafeModal, useRetainedModalValue } from './SafeModal';
 
 /**
  * Mobile BOT Inspector Sheet surfacing already-allowlisted Host capabilities:
@@ -85,6 +85,7 @@ export function BotInspectorModal(props: {
   onCreateSchedule?: () => void;
   onStartGroupChat: () => void;
   onClose: () => void;
+  onDismiss?: () => void;
 }) {
   const { theme } = useMobileTheme();
   const [tab, setTab] = useState<'overview' | 'memory' | 'activity'>('overview');
@@ -283,12 +284,11 @@ export function BotInspectorModal(props: {
     [botId, fetchMemories],
   );
 
-  if (!props.visible || !bot) return null;
-
   return (
     <KeyboardAwareBottomSheet
       visible={props.visible && Boolean(bot)}
       onClose={props.onClose}
+      onDismiss={props.onDismiss}
       maxHeightRatio={0.88}
       testID="botInspector.sheet"
     >
@@ -990,12 +990,22 @@ export function RewindPreviewModal(props: {
   committing: boolean;
   onConfirm: () => Promise<void>;
   onClose: () => void;
+  onDismiss?: () => void;
 }) {
   const { theme } = useMobileTheme();
-  const preview = props.preview;
+  const [preview, clearRetainedPreview] = useRetainedModalValue(props.preview);
 
   return (
-    <Modal visible={Boolean(preview)} transparent animationType="fade" onRequestClose={props.onClose}>
+    <SafeModal
+      visible={Boolean(props.preview)}
+      transparent
+      animationType="fade"
+      onRequestClose={props.onClose}
+      onDismiss={() => {
+        clearRetainedPreview();
+        props.onDismiss?.();
+      }}
+    >
       <Pressable style={styles.backdrop} onPress={props.onClose}>
         <Pressable
           onPress={() => {}}
@@ -1077,7 +1087,7 @@ export function RewindPreviewModal(props: {
           ) : null}
         </Pressable>
       </Pressable>
-    </Modal>
+    </SafeModal>
   );
 }
 
@@ -1090,6 +1100,7 @@ export function RunDetailInspectModal(props: {
   visible: boolean;
   language: MobileLanguage;
   onClose: () => void;
+  onDismiss?: () => void;
 }) {
   const { theme } = useMobileTheme();
   const steps = (props.detail?.steps ?? []).map((s, idx) => ({
@@ -1100,7 +1111,7 @@ export function RunDetailInspectModal(props: {
   }));
 
   return (
-    <KeyboardAwareBottomSheet visible={props.visible} onClose={props.onClose}>
+    <KeyboardAwareBottomSheet visible={props.visible} onClose={props.onClose} onDismiss={props.onDismiss}>
       <View style={[styles.sheetHead, { borderBottomColor: theme.colors.border }]}>
         <Text style={{ color: theme.colors.text, fontSize: 16, fontWeight: '700', flex: 1 }}>
           {tMobile(props.language, 'mobile.bots.reasoningToolSteps')}
