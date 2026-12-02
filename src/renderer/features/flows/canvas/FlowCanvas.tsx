@@ -1,6 +1,7 @@
 import type { DesktopTranslate } from '@tidehand/i18n/desktop';
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
 import {
+  FLOW_NODE_HEIGHT,
   FLOW_NODE_WIDTH,
   computeAutoLayout,
   detectLoopEdges,
@@ -16,8 +17,12 @@ import {
   type FlowStepKindShared,
   type FlowViewport,
 } from '../../../../shared/flow-graph';
+import type { Run } from '../../../../shared/host';
+import { activeRunStatuses } from '../../../app/host';
 import { usePreferences } from '../../../i18n/preferences';
 import { Icon, type IconName } from '../../../ui/icons';
+import { SelectMenu } from '../../../ui/SelectMenu';
+import { statusLabel as runStatusLabel } from '../../../ui/live';
 import type { Flow, FlowStep } from '../live-types';
 import {
   buildEdgePath,
@@ -51,7 +56,10 @@ function kindIcon(kind?: FlowStepKindShared): IconName {
   }
 }
 
-function statusLabel(status: FlowStepExecutionState['status'] | undefined, t: DesktopTranslate): string | undefined {
+function stepStatusLabel(
+  status: FlowStepExecutionState['status'] | undefined,
+  t: DesktopTranslate,
+): string | undefined {
   switch (status) {
     case 'running':
       return t('domain.status.running');
@@ -70,33 +78,44 @@ function statusLabel(status: FlowStepExecutionState['status'] | undefined, t: De
   }
 }
 
+function formatCompactDuration(startedAt?: number, endedAt?: number): string {
+  if (!startedAt) return '';
+  const seconds = Math.max(1, Math.round(((endedAt ?? Date.now()) - startedAt) / 1000));
+  if (seconds < 60) return `${seconds}s`;
+  return `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
+}
+
 function hasDualBranchPorts(kind?: FlowStepKindShared): boolean {
   return kind === 'condition' || kind === 'approval';
 }
 
 /**
- * Pure SolidJS 2.0 minimalist Visual Flow Canvas:
- * - Zero third-party graph dependencies
- * - Infinite pan/zoom stage with 20px neutral dot grid
- * - SVG Bezier edge layer (forward, Yes/No branch pills, dashed loop back-edges)
- * - HTML flat node cards with live run status, hover quick-run controls, and port drag-to-connect
- * - Local Undo/Redo (`Cmd/Ctrl+Z`, `Shift+Cmd/Ctrl+Z`) and floating pill toolbar
+ * Full-bleed minimalist Visual Flow Canvas:
+ * - Edge-to-edge neutral Stone stage with 20px dot grid
+ * - Top-left run overlay selector linking live/historical step states to the Runs split pane
+ * - Measured node heights so SVG Bezier curves stay locked to port dots
+ * - Compact 4-action authoring pill + independent bottom-left zoom corner HUD
+ * - Pure layout moves persist via `onCommitLayout` without bumping semantic Flow versions
  */
 export function FlowCanvas(props: {
   flow: Flow;
   selectedStepId?: string;
+  runs?: Run[];
+  selectedRun?: Run;
   stepResults?: Record<string, FlowStepExecutionState>;
   readOnly?: boolean;
   onSelectStep: (stepId: string | undefined) => void;
+  onSelectRun?: (runId: string) => void;
+  onOpenRunResult?: (runId: string) => void;
+  onEditBasics?: () => void;
   onCommitGraph: (next: { steps: FlowStep[]; edges: FlowEdge[]; layout?: { viewport: FlowViewport } }) => void;
+  onCommitLayout: (next: { positions: Record<string, FlowPoint>; layout: { viewport: FlowViewport } }) => void;
   onRunFromStep: (stepId: string) => void;
-  onRunSoloStep: (stepId: string) => void;
-  onTogglePaused: () => void;
-  onExportFlow: () => void;
-  onImportFlow: () => void;
+  onRegisterDeleteStep?: (fn: ((stepId: string) => void) | undefined) => void;
 }) {
-  const { t } = usePreferences();
+  const { t, language } = usePreferences();
   let hostRef: HTMLDivElement | undefined;
+  let userMovedViewport = false;
 
   const initialResolved = resolveFlowGraph(
     props.flow.steps.map((s) => ({ ...s, kind: s.kind ?? 'instruction' })),
@@ -104,10 +123,11 @@ export function FlowCanvas(props: {
   );
   const [steps, setSteps] = createSignal<FlowStep[]>(initialResolved.steps);
   const [edges, setEdges] = createSignal<FlowEdge[]>(initialResolved.edges);
-  const [viewport, setViewport] = createSignal<FlowViewport>(props.flow.layout?.viewport ?? { x: 48, y: 48, scale: 1 });
+  const [viewport, setViewport] = createSignal<FlowViewport>(props.flow.layout?.viewport ?? { x: 64, y: 64, scale: 1 });
   const [selectedEdgeId, setSelectedEdgeId] = createSignal<string | undefined>();
   const [addMenuOpen, setAddMenuOpen] = createSignal(false);
   const [isPanning, setIsPanning] = createSignal(false);
+  const [nodeHeights, setNodeHeights] = createSignal<Record<string, number>>({});
 
   // Local Undo / Redo stacks
   const [undoStack, setUndoStack] = createSignal<GraphSnapshot[]>([]);
@@ -127,10 +147,11 @@ export function FlowCanvas(props: {
     toPoint: FlowPoint;
   } | null>(null);
 
-  // Sync external flow updates (e.g., from Inspector edits or BOT update_flow tool)
+  // Sync external flow updates (e.g., from Inspector edits, layout updates, or BOT update_flow tool)
   createEffect(
-    () => ({ id: props.flow.id, version: props.flow.version }),
+    () => ({ id: props.flow.id, version: props.flow.version, steps: props.flow.steps, edges: props.flow.edges }),
     (next, prev) => {
+      if (draggingNode()) return;
       const resolved = resolveFlowGraph(
         props.flow.steps.map((s) => ({ ...s, kind: s.kind ?? 'instruction' })),
         props.flow.edges,
@@ -141,12 +162,32 @@ export function FlowCanvas(props: {
         setUndoStack([]);
         setRedoStack([]);
         setSelectedEdgeId(undefined);
+        userMovedViewport = Boolean(props.flow.layout?.viewport);
         if (props.flow.layout?.viewport) {
           setViewport(props.flow.layout.viewport);
         } else {
-          queueMicrotask(() => fitToView(resolved.steps));
+          requestAnimationFrame(() => fitToView(resolved.steps));
         }
       }
+    },
+  );
+
+  // Re-fit smoothly once the canvas container finishes initial width settlement (e.g. inspector open)
+  createEffect(
+    () => props.flow.id,
+    () => {
+      if (typeof ResizeObserver === 'undefined' || !hostRef) return;
+      let lastWidth = Math.round(hostRef.getBoundingClientRect().width);
+      const ro = new ResizeObserver((entries) => {
+        const w = Math.round(entries[0]?.contentRect.width ?? 0);
+        if (w <= 0 || w === lastWidth) return;
+        lastWidth = w;
+        if (!userMovedViewport && !props.flow.layout?.viewport) {
+          requestAnimationFrame(() => fitToView(steps()));
+        }
+      });
+      ro.observe(hostRef);
+      onCleanup(() => ro.disconnect());
     },
   );
 
@@ -158,6 +199,46 @@ export function FlowCanvas(props: {
   );
 
   const stepMap = createMemo(() => new Map(steps().map((s) => [s.id, s])));
+
+  // Anchor an entry "Inputs" pill cleanly to the left of the first root step
+  const entryPillAnchor = createMemo(() => {
+    const list = steps();
+    if (list.length === 0) return undefined;
+    const incoming = new Set(
+      edges()
+        .filter((e) => !loopEdgeIds().has(e.id))
+        .map((e) => e.to),
+    );
+    const roots = list.filter((s) => !incoming.has(s.id));
+    const anchor = roots[0] ?? list[0]!;
+    const pos = anchor.position ?? { x: 64, y: 64 };
+    const h = nodeHeights()[anchor.id] ?? FLOW_NODE_HEIGHT;
+    return {
+      targetStepId: anchor.id,
+      x: pos.x - 168,
+      y: Math.round(pos.y + h * 0.5 - 18),
+      fromPoint: { x: pos.x - 36, y: Math.round(pos.y + h * 0.5) },
+      toPoint: { x: pos.x, y: Math.round(pos.y + h * 0.5) },
+    };
+  });
+
+  function heightOf(stepId: string): number {
+    return nodeHeights()[stepId] ?? FLOW_NODE_HEIGHT;
+  }
+
+  function observeNodeHeight(stepId: string, el: HTMLDivElement) {
+    const update = () => {
+      const h = Math.round(el.offsetHeight);
+      if (h > 0 && nodeHeights()[stepId] !== h) {
+        setNodeHeights((prev) => ({ ...prev, [stepId]: h }));
+      }
+    };
+    update();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    onCleanup(() => ro.disconnect());
+  }
 
   function commit(nextSteps: FlowStep[], nextEdges: FlowEdge[], recordUndo = true) {
     if (recordUndo) {
@@ -174,6 +255,17 @@ export function FlowCanvas(props: {
       steps: synced,
       edges: nextEdges,
       layout: { viewport: viewport() },
+    });
+  }
+
+  function commitLayoutOnly(nextSteps: FlowStep[], nextViewport = viewport()) {
+    const positions: Record<string, FlowPoint> = {};
+    for (const s of nextSteps) {
+      if (s.position) positions[s.id] = s.position;
+    }
+    props.onCommitLayout({
+      positions,
+      layout: { viewport: nextViewport },
     });
   }
 
@@ -195,19 +287,45 @@ export function FlowCanvas(props: {
     commit(next.steps, next.edges, false);
   }
 
+  function collectFitPoints(targetSteps: FlowStep[], targetEdges = edges()): FlowPoint[] {
+    const positions = targetSteps.map((s) => s.position ?? { x: 64, y: 64 });
+    if (targetSteps.length === 0) return positions;
+    const loops = detectLoopEdges(
+      targetSteps.map((s) => ({ id: s.id, position: s.position })),
+      targetEdges,
+    );
+    const incoming = new Set(targetEdges.filter((e) => !loops.has(e.id)).map((e) => e.to));
+    const root = targetSteps.find((s) => !incoming.has(s.id)) ?? targetSteps[0]!;
+    const rootPos = root.position ?? { x: 64, y: 64 };
+    // Include left entry Inputs pill bounds AND right-side external Yes/No port label width (~48px)
+    const extraRightBounds: FlowPoint[] = [];
+    for (const s of targetSteps) {
+      if (hasDualBranchPorts(s.kind) && s.position) {
+        extraRightBounds.push({ x: s.position.x + 48, y: s.position.y });
+      }
+    }
+    return [{ x: rootPos.x - 168, y: rootPos.y }, ...positions, ...extraRightBounds];
+  }
+
   function fitToView(targetSteps = steps()) {
     if (!hostRef) return;
     const rect = hostRef.getBoundingClientRect();
-    const positions = targetSteps.map((s) => s.position ?? { x: 64, y: 64 });
-    setViewport(computeFitViewport(positions, rect.width, rect.height));
+    setViewport(computeFitViewport(collectFitPoints(targetSteps), rect.width, rect.height, 76));
   }
 
   function handleTidy() {
     if (props.readOnly) return;
     const layout = computeAutoLayout(steps(), edges());
     const nextSteps = steps().map((s) => ({ ...s, position: layout.get(s.id) ?? s.position }));
-    commit(nextSteps, edges());
-    queueMicrotask(() => fitToView(nextSteps));
+    setSteps(nextSteps);
+    if (hostRef) {
+      const rect = hostRef.getBoundingClientRect();
+      const nextVp = computeFitViewport(collectFitPoints(nextSteps), rect.width, rect.height, 76);
+      setViewport(nextVp);
+      commitLayoutOnly(nextSteps, nextVp);
+    } else {
+      commitLayoutOnly(nextSteps);
+    }
   }
 
   function handleAddNode(kind: FlowStepKindShared) {
@@ -218,9 +336,9 @@ export function FlowCanvas(props: {
     while (existingIds.has(`step_${n}`)) n++;
     const newId = `step_${n}`;
 
-    const last = steps()[steps().length - 1];
-    const basePos = last?.position
-      ? { x: last.position.x + FLOW_NODE_WIDTH + 64, y: last.position.y }
+    const anchor = props.selectedStepId ? stepMap().get(props.selectedStepId) : steps()[steps().length - 1];
+    const basePos = anchor?.position
+      ? { x: anchor.position.x + FLOW_NODE_WIDTH + 64, y: anchor.position.y }
       : { x: 80, y: 80 };
 
     const defaultTitles: Record<FlowStepKindShared, string> = {
@@ -252,7 +370,6 @@ export function FlowCanvas(props: {
     };
     const nextSteps = [...steps(), newStep];
     const nextEdges = [...edges()];
-    // Auto-connect from currently selected non-branching node for smooth authoring.
     if (props.selectedStepId && !hasDualBranchPorts(stepMap().get(props.selectedStepId)?.kind)) {
       nextEdges.push({
         id: makeEdgeId(props.selectedStepId, newId),
@@ -274,6 +391,30 @@ export function FlowCanvas(props: {
     );
   }
 
+  function deleteStepById(sid: string) {
+    if (!sid || props.readOnly || steps().length <= 1) return;
+    if (props.selectedStepId === sid) props.onSelectStep(undefined);
+    commit(
+      steps().filter((s) => s.id !== sid),
+      edges().filter((e) => e.from !== sid && e.to !== sid),
+    );
+  }
+
+  function deleteSelectedNode() {
+    const sid = props.selectedStepId;
+    if (!sid) return;
+    deleteStepById(sid);
+  }
+
+  // Register undoable step deletion with FlowPage so the inspector header trash icon supports Undo
+  createEffect(
+    () => props.onRegisterDeleteStep,
+    (register) => {
+      register?.(deleteStepById);
+      onCleanup(() => register?.(undefined));
+    },
+  );
+
   function connectNodes(fromId: string, toId: string, branch?: FlowBranch) {
     if (props.readOnly || fromId === toId) return;
     let nextEdges = [...edges()];
@@ -291,20 +432,25 @@ export function FlowCanvas(props: {
     commit(steps(), nextEdges);
   }
 
-  // Keyboard shortcuts for canvas (Undo/Redo, Delete edge)
+  // Keyboard shortcuts for canvas (Undo/Redo, Delete edge or selected node)
   createEffect(
     () => props.flow.id,
     () => {
       const onKeyDown = (e: KeyboardEvent) => {
         const target = e.target as HTMLElement | null;
-        if (target?.closest('input, textarea, select')) return;
+        if (target?.closest('input, textarea, select, [contenteditable="true"], dialog[open]')) return;
         if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
           e.preventDefault();
           if (e.shiftKey) handleRedo();
           else handleUndo();
-        } else if ((e.key === 'Delete' || e.key === 'Backspace') && selectedEdgeId()) {
-          e.preventDefault();
-          deleteSelectedEdge();
+        } else if (e.key === 'Delete' || e.key === 'Backspace') {
+          if (selectedEdgeId()) {
+            e.preventDefault();
+            deleteSelectedEdge();
+          } else if (props.selectedStepId && steps().length > 1) {
+            e.preventDefault();
+            deleteSelectedNode();
+          }
         }
       };
       window.addEventListener('keydown', onKeyDown);
@@ -316,6 +462,7 @@ export function FlowCanvas(props: {
   function onWheel(e: WheelEvent) {
     if (!hostRef) return;
     e.preventDefault();
+    userMovedViewport = true;
     const vp = viewport();
     if (e.ctrlKey || e.metaKey) {
       const rect = hostRef.getBoundingClientRect();
@@ -337,7 +484,13 @@ export function FlowCanvas(props: {
   // Pan background on pointer down
   function onCanvasPointerDown(e: PointerEvent) {
     if (e.button !== 0) return;
-    if ((e.target as HTMLElement | null)?.closest('.flow-node, .flow-canvas-toolbar, .flow-edge-label')) return;
+    if (
+      (e.target as HTMLElement | null)?.closest(
+        '.flow-node, .flow-canvas-toolbar, .flow-canvas-zoom-hud, .flow-canvas-run-hud, .flow-entry-pill, .flow-edge-label',
+      )
+    ) {
+      return;
+    }
     setAddMenuOpen(false);
     setSelectedEdgeId(undefined);
     props.onSelectStep(undefined);
@@ -355,6 +508,7 @@ export function FlowCanvas(props: {
     const flushPan = () => {
       panRaf = undefined;
       if (pendingPanX === lastAppliedX && pendingPanY === lastAppliedY) return;
+      userMovedViewport = true;
       lastAppliedX = pendingPanX;
       lastAppliedY = pendingPanY;
       setViewport({ ...orig, x: pendingPanX, y: pendingPanY });
@@ -380,10 +534,10 @@ export function FlowCanvas(props: {
     window.addEventListener('pointerup', onUp);
   }
 
-  // Node drag
+  // Node drag — persists coordinates via layout-only save so flow.version stays clean
   function onNodePointerDown(step: FlowStep, e: PointerEvent) {
     if (e.button !== 0) return;
-    if ((e.target as HTMLElement | null)?.closest('.flow-port, .flow-node-mini-btn')) return;
+    if ((e.target as HTMLElement | null)?.closest('.flow-port, .flow-node-quick-btn')) return;
     e.stopPropagation();
     setAddMenuOpen(false);
     setSelectedEdgeId(undefined);
@@ -436,7 +590,7 @@ export function FlowCanvas(props: {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       if (drag?.moved) {
-        commit(steps(), edges());
+        commitLayoutOnly(steps());
       }
     };
     window.addEventListener('pointermove', onMove);
@@ -448,7 +602,7 @@ export function FlowCanvas(props: {
     if (props.readOnly || e.button !== 0 || !hostRef) return;
     e.stopPropagation();
     const pos = step.position ?? { x: 64, y: 64 };
-    const startWorld = outputPortPoint(pos, branch);
+    const startWorld = outputPortPoint(pos, branch, heightOf(step.id));
     setDraftWire({ fromStepId: step.id, branch, fromPoint: startWorld, toPoint: startWorld });
 
     const onMove = (ev: PointerEvent) => {
@@ -481,6 +635,27 @@ export function FlowCanvas(props: {
     { kind: 'flow_call', label: t('desktop.flows.subFlow2') },
   ];
 
+  const runOptions = createMemo(() =>
+    (props.runs ?? []).slice(0, 12).map((run, idx) => {
+      const dur = formatCompactDuration(run.startedAt ?? run.createdAt, run.endedAt);
+      const labelPrefix = idx === 0 ? t('desktop.flows.latestRun') : `#${(props.runs?.length ?? 0) - idx}`;
+      const statusText = runStatusLabel(run.status, language());
+      return {
+        value: run.id,
+        label: [labelPrefix, statusText, dur].filter(Boolean).join(' · '),
+      };
+    }),
+  );
+
+  const selectedRunTone = () => {
+    const status = props.selectedRun?.status;
+    if (!status) return 'neutral';
+    if (activeRunStatuses.has(status)) return 'live';
+    if (status === 'succeeded') return 'success';
+    if (status === 'failed' || status === 'interrupted') return 'danger';
+    return 'warning';
+  };
+
   return (
     <div
       ref={hostRef}
@@ -488,6 +663,42 @@ export function FlowCanvas(props: {
       onWheel={onWheel}
       onPointerDown={onCanvasPointerDown}
     >
+      {/* Top-Left Run Overlay Anchor HUD */}
+      <Show when={props.selectedRun}>
+        {(run) => (
+          <div class="flow-canvas-run-hud">
+            <span class={['flow-run-dot', `is-${selectedRunTone()}`]} aria-hidden="true" />
+            <Show
+              when={runOptions().length > 1 && props.onSelectRun}
+              fallback={
+                <span class="flow-run-hud-text">
+                  {t('desktop.flows.latestRun')} · {runStatusLabel(run().status, language())}
+                  {formatCompactDuration(run().startedAt ?? run().createdAt, run().endedAt)
+                    ? ` ${formatCompactDuration(run().startedAt ?? run().createdAt, run().endedAt)}`
+                    : ''}
+                </span>
+              }
+            >
+              <SelectMenu
+                variant="compact"
+                class="flow-run-hud-select"
+                ariaLabel={t('desktop.base.runHistory')}
+                value={run().id}
+                options={runOptions()}
+                onChange={(nextId) => props.onSelectRun?.(nextId)}
+              />
+            </Show>
+            <Show when={props.onOpenRunResult}>
+              <span class="flow-toolbar-sep" />
+              <button type="button" class="flow-run-hud-link" onClick={() => props.onOpenRunResult?.(run().id)}>
+                <span>{t('desktop.flows.viewResult')}</span>
+                <Icon name="next" />
+              </button>
+            </Show>
+          </div>
+        )}
+      </Show>
+
       <div
         class="flow-canvas-stage"
         style={{ transform: `translate(${viewport().x}px, ${viewport().y}px) scale(${viewport().scale})` }}
@@ -506,14 +717,27 @@ export function FlowCanvas(props: {
               <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="currentColor" />
             </marker>
           </defs>
+          <Show when={entryPillAnchor()}>
+            {(anchor) => (
+              <path
+                class="flow-edge-path is-entry"
+                d={buildEdgePath(anchor().fromPoint, anchor().toPoint, false).d}
+                marker-end="url(#flow-arrow)"
+              />
+            )}
+          </Show>
           <For each={edges()}>
             {(edge) => {
               const fromStep = () => stepMap().get(edge.from);
               const toStep = () => stepMap().get(edge.to);
               const geom = () => {
                 const f = fromStep()?.position ?? { x: 64, y: 64 };
-                const t = toStep()?.position ?? { x: 400, y: 64 };
-                return buildEdgePath(outputPortPoint(f, edge.branch), inputPortPoint(t), loopEdgeIds().has(edge.id));
+                const tPos = toStep()?.position ?? { x: 400, y: 64 };
+                return buildEdgePath(
+                  outputPortPoint(f, edge.branch, heightOf(edge.from)),
+                  inputPortPoint(tPos, heightOf(edge.to)),
+                  loopEdgeIds().has(edge.id),
+                );
               };
               const isActive = () => {
                 const srcState = props.stepResults?.[edge.from];
@@ -554,15 +778,41 @@ export function FlowCanvas(props: {
           </Show>
         </svg>
 
-        {/* Edge Branch / Loop Badges */}
+        {/* Entry Inputs Indicator Pill — anchored flush to the left of the entry arrow */}
+        <Show when={entryPillAnchor()}>
+          {(anchor) => (
+            <button
+              type="button"
+              class="flow-entry-pill"
+              style={{ transform: `translate3d(${anchor().fromPoint.x}px, ${anchor().y}px, 0) translateX(-100%)` }}
+              onClick={(ev) => {
+                ev.stopPropagation();
+                props.onEditBasics?.();
+              }}
+            >
+              <Icon name="sliders" />
+              <span>
+                {props.flow.inputFields.length > 0
+                  ? t('desktop.flows.inputsCount', { count: props.flow.inputFields.length })
+                  : t('desktop.flows.noInputs')}
+              </span>
+            </button>
+          )}
+        </Show>
+
+        {/* Edge Loop / Selection Badges (Yes/No labels live cleanly outside output ports) */}
         <For each={edges()}>
           {(edge) => {
             const isLoop = () => loopEdgeIds().has(edge.id);
-            const showLabel = () => Boolean(edge.branch || isLoop() || selectedEdgeId() === edge.id);
+            const showLabel = () => Boolean(isLoop() || selectedEdgeId() === edge.id);
             const pos = () => {
               const f = stepMap().get(edge.from)?.position ?? { x: 64, y: 64 };
-              const t = stepMap().get(edge.to)?.position ?? { x: 400, y: 64 };
-              return buildEdgePath(outputPortPoint(f, edge.branch), inputPortPoint(t), isLoop()).labelPos;
+              const tPos = stepMap().get(edge.to)?.position ?? { x: 400, y: 64 };
+              return buildEdgePath(
+                outputPortPoint(f, edge.branch, heightOf(edge.from)),
+                inputPortPoint(tPos, heightOf(edge.to)),
+                isLoop(),
+              ).labelPos;
             };
             return (
               <Show when={showLabel()}>
@@ -610,7 +860,7 @@ export function FlowCanvas(props: {
           {(step) => {
             const state = () => props.stepResults?.[step().id];
             const status = () => state()?.status;
-            const badge = () => statusLabel(status(), t);
+            const badge = () => stepStatusLabel(status(), t);
             const dualPorts = () => hasDualBranchPorts(step().kind);
             const fieldCount = () => parseFlowAnswerSpec(step().answerSpec).fields.length;
             const isDeterministic = () => step().kind === 'condition' && parseFlowCheck(step().conditionExpr) !== null;
@@ -618,6 +868,7 @@ export function FlowCanvas(props: {
 
             return (
               <div
+                ref={(el) => observeNodeHeight(step().id, el)}
                 data-flow-node-id={step().id}
                 class={[
                   'flow-node',
@@ -627,33 +878,6 @@ export function FlowCanvas(props: {
                 style={{ transform: `translate3d(${pos().x}px, ${pos().y}px, 0)` }}
                 onPointerDown={(e) => onNodePointerDown(step(), e)}
               >
-                {/* Hover Quick Actions */}
-                <div class="flow-node-hover-actions">
-                  <button
-                    type="button"
-                    class="flow-node-mini-btn"
-                    disabled={props.flow.archived}
-                    onClick={(ev) => {
-                      ev.stopPropagation();
-                      props.onRunFromStep(step().id);
-                    }}
-                  >
-                    <Icon name="play" />
-                    <span>{t('desktop.flows.fromHere')}</span>
-                  </button>
-                  <button
-                    type="button"
-                    class="flow-node-mini-btn"
-                    disabled={props.flow.archived}
-                    onClick={(ev) => {
-                      ev.stopPropagation();
-                      props.onRunSoloStep(step().id);
-                    }}
-                  >
-                    <span>{t('desktop.flows.solo')}</span>
-                  </button>
-                </div>
-
                 {/* Input Port */}
                 <div class="flow-port flow-port-in" title={t('desktop.flows.input')} />
 
@@ -670,6 +894,20 @@ export function FlowCanvas(props: {
                       </span>
                     )}
                   </Show>
+                  <Show when={!props.readOnly}>
+                    <button
+                      type="button"
+                      class="flow-node-quick-btn"
+                      title={t('desktop.flows.quickRun')}
+                      aria-label={t('desktop.flows.quickRun')}
+                      onClick={(ev) => {
+                        ev.stopPropagation();
+                        props.onRunFromStep(step().id);
+                      }}
+                    >
+                      <Icon name="play" />
+                    </button>
+                  </Show>
                 </div>
 
                 <p class="flow-node-body">
@@ -680,21 +918,23 @@ export function FlowCanvas(props: {
                       : step().instruction}
                 </p>
 
-                <div class="flow-node-meta">
-                  <Show when={isDeterministic()}>
-                    <span class="flow-node-tag">{t('desktop.flows.0TokenCheck')}</span>
-                  </Show>
-                  <Show when={fieldCount() > 0}>
-                    <span class="flow-node-tag">
-                      {fieldCount()} {t('desktop.flows.fields')}
-                    </span>
-                  </Show>
-                  <Show when={!step().required}>
-                    <span class="flow-node-tag">{t('desktop.flows.optional')}</span>
-                  </Show>
-                </div>
+                <Show when={isDeterministic() || fieldCount() > 0 || !step().required}>
+                  <div class="flow-node-meta">
+                    <Show when={isDeterministic()}>
+                      <span class="flow-node-tag">{t('desktop.flows.0TokenCheck')}</span>
+                    </Show>
+                    <Show when={fieldCount() > 0}>
+                      <span class="flow-node-tag">
+                        {fieldCount()} {t('desktop.flows.fields')}
+                      </span>
+                    </Show>
+                    <Show when={!step().required}>
+                      <span class="flow-node-tag">{t('desktop.flows.optional')}</span>
+                    </Show>
+                  </div>
+                </Show>
 
-                {/* Output Port(s) */}
+                {/* Output Port(s) — branch badges sit cleanly outside card right edge */}
                 <Show
                   when={dualPorts()}
                   fallback={
@@ -705,18 +945,18 @@ export function FlowCanvas(props: {
                     />
                   }
                 >
-                  <span class="flow-port-badge is-yes">{t('common.state.yes')}</span>
                   <div
                     class="flow-port flow-port-out is-yes"
                     title={t('desktop.flows.dragYesBranch')}
                     onPointerDown={(e) => onPortPointerDown(step(), 'yes', e)}
                   />
-                  <span class="flow-port-badge is-no">{t('common.state.no')}</span>
+                  <span class="flow-port-badge is-yes">{t('common.state.yes')}</span>
                   <div
                     class="flow-port flow-port-out is-no"
                     title={t('desktop.flows.dragNoBranch')}
                     onPointerDown={(e) => onPortPointerDown(step(), 'no', e)}
                   />
+                  <span class="flow-port-badge is-no">{t('common.state.no')}</span>
                 </Show>
               </div>
             );
@@ -724,9 +964,41 @@ export function FlowCanvas(props: {
         </For>
       </div>
 
-      {/* Bottom Floating Pill Toolbar */}
-      <div class="flow-canvas-toolbar" role="toolbar" aria-label={t('desktop.flows.flowCanvasTools')}>
-        <Show when={!props.readOnly}>
+      {/* Bottom-Left Independent Zoom Corner HUD */}
+      <div class="flow-canvas-zoom-hud" aria-label={t('desktop.flows.flowCanvasTools')}>
+        <button
+          type="button"
+          class="flow-toolbar-btn is-icon"
+          onClick={() => setViewport((vp) => ({ ...vp, scale: clampZoom(vp.scale - 0.15) }))}
+          aria-label={t('desktop.flows.zoomOut')}
+        >
+          −
+        </button>
+        <button
+          type="button"
+          class="flow-toolbar-zoom"
+          title="100%"
+          onClick={() => setViewport((vp) => ({ ...vp, scale: 1 }))}
+        >
+          {Math.round(viewport().scale * 100)}%
+        </button>
+        <button
+          type="button"
+          class="flow-toolbar-btn is-icon"
+          onClick={() => setViewport((vp) => ({ ...vp, scale: clampZoom(vp.scale + 0.15) }))}
+          aria-label={t('desktop.flows.zoomIn')}
+        >
+          +
+        </button>
+        <span class="flow-toolbar-sep" />
+        <button type="button" class="flow-toolbar-btn" onClick={() => fitToView()} title={t('desktop.flows.fitToView')}>
+          {t('desktop.flows.fit')}
+        </button>
+      </div>
+
+      {/* Bottom-Center Compact 4-Action Authoring Pill */}
+      <Show when={!props.readOnly}>
+        <div class="flow-canvas-toolbar" role="toolbar" aria-label={t('desktop.flows.flowCanvasTools')}>
           <div style={{ position: 'relative' }}>
             <button type="button" class="flow-toolbar-btn is-primary" onClick={() => setAddMenuOpen((v) => !v)}>
               <Icon name="plus" />
@@ -749,12 +1021,13 @@ export function FlowCanvas(props: {
             <Icon name="split" />
             <span>{t('desktop.flows.tidy')}</span>
           </button>
+          <span class="flow-toolbar-sep" />
           <button
             type="button"
             class="flow-toolbar-btn"
             disabled={undoStack().length === 0}
             onClick={handleUndo}
-            title="⌘Z"
+            title={`${t('desktop.flows.undo')} (⌘Z)`}
           >
             {t('desktop.flows.undo')}
           </button>
@@ -763,58 +1036,12 @@ export function FlowCanvas(props: {
             class="flow-toolbar-btn"
             disabled={redoStack().length === 0}
             onClick={handleRedo}
-            title="⇧⌘Z"
+            title={`${t('desktop.flows.redo')} (⇧⌘Z)`}
           >
             {t('desktop.flows.redo')}
           </button>
-          <span class="flow-toolbar-sep" />
-        </Show>
-
-        <button
-          type="button"
-          class="flow-toolbar-btn"
-          onClick={() => setViewport((vp) => ({ ...vp, scale: clampZoom(vp.scale - 0.15) }))}
-          aria-label={t('desktop.flows.zoomOut')}
-        >
-          −
-        </button>
-        <span class="flow-toolbar-zoom">{Math.round(viewport().scale * 100)}%</span>
-        <button
-          type="button"
-          class="flow-toolbar-btn"
-          onClick={() => setViewport((vp) => ({ ...vp, scale: clampZoom(vp.scale + 0.15) }))}
-          aria-label={t('desktop.flows.zoomIn')}
-        >
-          +
-        </button>
-        <button type="button" class="flow-toolbar-btn" onClick={() => fitToView()} title={t('desktop.flows.fitToView')}>
-          {t('desktop.flows.fit')}
-        </button>
-
-        <span class="flow-toolbar-sep" />
-
-        <button type="button" class="flow-toolbar-btn" onClick={props.onTogglePaused}>
-          {props.flow.paused ? t('desktop.flows.resume') : t('desktop.flows.pause')}
-        </button>
-        <button
-          type="button"
-          class="flow-toolbar-btn"
-          onClick={props.onExportFlow}
-          title={t('desktop.flows.exportFlowJson')}
-        >
-          <Icon name="copy" />
-          <span>{t('common.action.export')}</span>
-        </button>
-        <button
-          type="button"
-          class="flow-toolbar-btn"
-          onClick={props.onImportFlow}
-          title={t('desktop.flows.importFlowJson')}
-        >
-          <Icon name="upload" />
-          <span>{t('common.action.import')}</span>
-        </button>
-      </div>
+        </div>
+      </Show>
     </div>
   );
 }

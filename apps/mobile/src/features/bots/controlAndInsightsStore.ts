@@ -291,9 +291,23 @@ export interface MobileRewindPreview {
 export interface MobileRunInspectDetail {
   id: string;
   status: string;
+  createdAt?: number;
+  startedAt?: number;
+  endedAt?: number;
   text?: string;
   reasoning?: string;
   error?: string;
+  result?: Record<string, unknown>;
+  request?: {
+    trigger?: string;
+    executor?: { kind?: string; id?: string };
+    input?: Record<string, unknown>;
+  };
+  actualModel?: {
+    modelId?: string;
+    connectionName?: string;
+    harness?: string;
+  };
   steps?: Array<{
     id: string;
     kind?: string;

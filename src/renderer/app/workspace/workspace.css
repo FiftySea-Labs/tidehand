@@ -33,6 +33,21 @@
   padding: 12px var(--workspace-inset) 10px 58px;
   -webkit-app-region: drag;
 }
+.entity-header.is-full-bleed {
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  padding-inline: 58px 18px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+}
+.entity-header-leading {
+  grid-column: 1;
+  justify-self: start;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  -webkit-app-region: no-drag;
+}
 .app-shell.is-desktop.sidebar-collapsed .entity-header {
   padding-left: 84px;
 }
@@ -80,6 +95,11 @@
   min-height: 0;
   overflow: auto;
   scrollbar-width: thin;
+}
+.entity-scroll.is-full-bleed {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
 }
 .entity-split-body {
   display: flex;

@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { PanResponder, Pressable, ScrollView, StyleSheet, Text, View, type LayoutChangeEvent } from 'react-native';
-import Svg, { Path } from 'react-native-svg';
+import Svg, { Path, Polygon } from 'react-native-svg';
 import {
   FLOW_NODE_HEIGHT,
   FLOW_NODE_WIDTH,
@@ -19,7 +19,7 @@ import { useMobileTheme } from '../theme/ThemeProvider';
 import { Reicon, type ReiconName } from './Reicon';
 
 const MIN_SCALE = 0.4;
-const MAX_SCALE = 1.45;
+const MAX_SCALE = 1.65;
 
 function clampScale(s: number): number {
   return Math.min(MAX_SCALE, Math.max(MIN_SCALE, s));
@@ -39,20 +39,29 @@ function inputPort(pos: FlowPoint): FlowPoint {
   return { x: pos.x, y: pos.y + Math.round(FLOW_NODE_HEIGHT * 0.5) };
 }
 
-function buildSvgEdge(from: FlowPoint, to: FlowPoint, isLoop: boolean): { d: string; label: FlowPoint } {
+function buildSvgEdge(
+  from: FlowPoint,
+  to: FlowPoint,
+  isLoop: boolean,
+): { d: string; label: FlowPoint; arrowPoints: string } {
+  const tipX = to.x;
+  const tipY = to.y;
+  const arrowPoints = `${tipX},${tipY} ${tipX - 8},${tipY - 4.5} ${tipX - 8},${tipY + 4.5}`;
   if (isLoop || to.x < from.x - 24) {
     const dropY = Math.max(from.y, to.y) + 84;
     const c1x = from.x + 60;
     const c2x = to.x - 60;
     return {
-      d: `M ${from.x} ${from.y} C ${c1x} ${dropY}, ${c2x} ${dropY}, ${to.x} ${to.y}`,
+      d: `M ${from.x} ${from.y} C ${c1x} ${dropY}, ${c2x} ${dropY}, ${to.x - 2} ${to.y}`,
       label: { x: Math.round((from.x + to.x) / 2), y: Math.round(dropY - 12) },
+      arrowPoints,
     };
   }
   const dx = Math.max(44, Math.abs(to.x - from.x) * 0.45);
   return {
-    d: `M ${from.x} ${from.y} C ${from.x + dx} ${from.y}, ${to.x - dx} ${to.y}, ${to.x} ${to.y}`,
+    d: `M ${from.x} ${from.y} C ${from.x + dx} ${from.y}, ${to.x - dx} ${to.y}, ${to.x - 2} ${to.y}`,
     label: { x: Math.round((from.x + to.x) / 2), y: Math.round((from.y + to.y) / 2) },
+    arrowPoints,
   };
 }
 
@@ -76,7 +85,7 @@ function kindIcon(kind: FlowStepKindShared | undefined): ReiconName {
 function kindLabel(kind: FlowStepKindShared | undefined, lang: MobileLanguage): string {
   switch (kind) {
     case 'object_call':
-      return 'BOT';
+      return tMobile(lang, 'domain.nav.bot');
     case 'flow_call':
       return tMobile(lang, 'mobile.flows.subFlow');
     case 'tool':
@@ -115,9 +124,8 @@ function statusMeta(
 }
 
 /**
- * Interactive touch-friendly Visual Flow DAG canvas for TideHand Mobile.
- * Uses the exact same `@tidehand/remote-protocol` auto-layout & loop-edge algorithms
- * as the Desktop SolidJS canvas, rendered cleanly via `react-native-svg` + native touch cards.
+ * Interactive touch-friendly Visual Flow DAG topology view for TideHand Mobile.
+ * Supports one-finger pan, two-finger pinch zoom, directional arrowheads, and live step status.
  */
 export const FlowDagCanvas = React.memo(function FlowDagCanvas(props: {
   flow: MobileFlowSummary;
@@ -126,18 +134,19 @@ export const FlowDagCanvas = React.memo(function FlowDagCanvas(props: {
   selectedStepId?: string;
   canEdit: boolean;
   busy?: boolean;
+  fullViewport?: boolean;
   onInteractionChange?: (active: boolean) => void;
   onSelectStep: (step: MobileFlowStepSummary) => void;
   onAddStep?: () => void;
   onTidy?: () => void;
-  onTogglePaused?: () => void;
-  onExport?: () => void;
 }) {
   const { theme } = useMobileTheme();
-  const [viewportSize, setViewportSize] = useState({ width: 340, height: 380 });
+  const [viewportSize, setViewportSize] = useState({ width: 340, height: props.fullViewport ? 500 : 416 });
   const [camera, setCamera] = useState({ x: 16, y: 16, scale: 0.72 });
   const cameraRef = useRef(camera);
   cameraRef.current = camera;
+  const viewportRef = useRef(viewportSize);
+  viewportRef.current = viewportSize;
   const onInteractionChangeRef = useRef(props.onInteractionChange);
   onInteractionChangeRef.current = props.onInteractionChange;
 
@@ -218,18 +227,73 @@ export const FlowDagCanvas = React.memo(function FlowDagCanvas(props: {
   useEffect(() => {
     fitToView();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [props.flow.id, graph.steps.length, viewportSize.width]);
+  }, [props.flow.id, graph.steps.length, viewportSize.width, viewportSize.height]);
 
   const panStartRef = useRef({ x: 0, y: 0 });
+  const pinchStartRef = useRef<{ dist: number; scale: number; x: number; y: number } | null>(null);
+  const wasPinchingRef = useRef(false);
   const panResponder = useMemo(
     () =>
       PanResponder.create({
-        onMoveShouldSetPanResponder: (_, gs) => Math.abs(gs.dx) > 6 || Math.abs(gs.dy) > 6,
-        onPanResponderGrant: () => {
+        onMoveShouldSetPanResponder: (evt, gs) =>
+          evt.nativeEvent.touches.length >= 2 || Math.abs(gs.dx) > 6 || Math.abs(gs.dy) > 6,
+        onPanResponderGrant: (evt) => {
           panStartRef.current = { x: cameraRef.current.x, y: cameraRef.current.y };
+          pinchStartRef.current = null;
+          wasPinchingRef.current = false;
+          if (evt.nativeEvent.touches.length >= 2) {
+            const [t1, t2] = evt.nativeEvent.touches;
+            if (t1 && t2) {
+              const dist = Math.hypot(t2.pageX - t1.pageX, t2.pageY - t1.pageY);
+              wasPinchingRef.current = true;
+              pinchStartRef.current = {
+                dist: Math.max(1, dist),
+                scale: cameraRef.current.scale,
+                x: cameraRef.current.x,
+                y: cameraRef.current.y,
+              };
+            }
+          }
           onInteractionChangeRef.current?.(true);
         },
-        onPanResponderMove: (_, gs) => {
+        onPanResponderMove: (evt, gs) => {
+          const touches = evt.nativeEvent.touches;
+          if (touches.length >= 2) {
+            const [t1, t2] = touches;
+            if (t1 && t2) {
+              const dist = Math.hypot(t2.pageX - t1.pageX, t2.pageY - t1.pageY);
+              wasPinchingRef.current = true;
+              if (!pinchStartRef.current) {
+                pinchStartRef.current = {
+                  dist: Math.max(1, dist),
+                  scale: cameraRef.current.scale,
+                  x: cameraRef.current.x,
+                  y: cameraRef.current.y,
+                };
+                return;
+              }
+              const nextScale = clampScale(pinchStartRef.current.scale * (dist / pinchStartRef.current.dist));
+              const ratio = nextScale / pinchStartRef.current.scale;
+              const cx = viewportRef.current.width / 2;
+              const cy = (viewportRef.current.height - 48) / 2;
+              setCamera({
+                scale: nextScale,
+                x: Math.round(cx - (cx - pinchStartRef.current.x) * ratio),
+                y: Math.round(cy - (cy - pinchStartRef.current.y) * ratio),
+              });
+            }
+            return;
+          }
+          // Re-anchor pan origin when lifting one finger after a pinch so the canvas never snaps back
+          if (wasPinchingRef.current || pinchStartRef.current) {
+            pinchStartRef.current = null;
+            wasPinchingRef.current = false;
+            panStartRef.current = {
+              x: cameraRef.current.x - gs.dx,
+              y: cameraRef.current.y - gs.dy,
+            };
+            return;
+          }
           setCamera((prev) => ({
             ...prev,
             x: Math.round(panStartRef.current.x + gs.dx),
@@ -237,9 +301,13 @@ export const FlowDagCanvas = React.memo(function FlowDagCanvas(props: {
           }));
         },
         onPanResponderRelease: () => {
+          pinchStartRef.current = null;
+          wasPinchingRef.current = false;
           onInteractionChangeRef.current?.(false);
         },
         onPanResponderTerminate: () => {
+          pinchStartRef.current = null;
+          wasPinchingRef.current = false;
           onInteractionChangeRef.current?.(false);
         },
       }),
@@ -292,6 +360,7 @@ export const FlowDagCanvas = React.memo(function FlowDagCanvas(props: {
     <View
       style={[
         styles.container,
+        props.fullViewport ? styles.fullViewportContainer : null,
         {
           backgroundColor: theme.colors.background,
           borderColor: theme.colors.border,
@@ -331,15 +400,17 @@ export const FlowDagCanvas = React.memo(function FlowDagCanvas(props: {
                     ? theme.colors.warning
                     : theme.colors.fieldBorder;
               return (
-                <Path
-                  key={edge.id}
-                  d={geom.d}
-                  fill="none"
-                  stroke={stroke}
-                  strokeWidth={isActive ? 2.6 : 2}
-                  strokeDasharray={isLoop ? '6,4' : undefined}
-                  strokeLinecap="round"
-                />
+                <React.Fragment key={edge.id}>
+                  <Path
+                    d={geom.d}
+                    fill="none"
+                    stroke={stroke}
+                    strokeWidth={isActive ? 2.6 : 2}
+                    strokeDasharray={isLoop ? '6,4' : undefined}
+                    strokeLinecap="round"
+                  />
+                  <Polygon points={geom.arrowPoints} fill={stroke} />
+                </React.Fragment>
               );
             })}
           </Svg>
@@ -503,7 +574,7 @@ export const FlowDagCanvas = React.memo(function FlowDagCanvas(props: {
         </View>
       </View>
 
-      {/* Compact Bottom Floating Pill Toolbar */}
+      {/* Compact Bottom Floating Pill Toolbar (canvas-only controls; lifecycle stays in ··· menu) */}
       <View
         style={[
           styles.toolbarWrap,
@@ -548,30 +619,6 @@ export const FlowDagCanvas = React.memo(function FlowDagCanvas(props: {
               {tMobile(props.language, 'mobile.flows.fit')}
             </Text>
           </Pressable>
-
-          {props.canEdit && props.onTogglePaused ? (
-            <Pressable disabled={props.busy} onPress={props.onTogglePaused} style={styles.toolBtn}>
-              <Text
-                style={{
-                  color: props.flow.paused ? theme.colors.warningFg : theme.colors.text,
-                  fontSize: 12,
-                  fontWeight: '500',
-                }}
-              >
-                {props.flow.paused
-                  ? tMobile(props.language, 'mobile.flows.resume')
-                  : tMobile(props.language, 'common.action.pause')}
-              </Text>
-            </Pressable>
-          ) : null}
-
-          {props.canEdit && props.onExport ? (
-            <Pressable disabled={props.busy} onPress={props.onExport} style={styles.toolBtn}>
-              <Text style={{ color: theme.colors.text, fontSize: 12, fontWeight: '500' }}>
-                {tMobile(props.language, 'common.action.export')}
-              </Text>
-            </Pressable>
-          ) : null}
         </ScrollView>
       </View>
     </View>
@@ -585,6 +632,12 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     overflow: 'hidden',
     position: 'relative',
+  },
+  fullViewportContainer: {
+    flex: 1,
+    height: undefined,
+    minHeight: 460,
+    borderRadius: 18,
   },
   viewport: {
     flex: 1,

@@ -1,8 +1,11 @@
 import { resolveEntityAvatarState, resolveFlowAvatar, type EntityAvatarConfig } from '@tidehand/avatar-kit';
-import { createSignal, createUniqueId, For, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, createUniqueId, For, Show } from 'solid-js';
 import {
+  makeEdgeId,
   resolveFlowGraph,
+  type FlowBranch,
   type FlowEdge,
+  type FlowPoint,
   type FlowStepExecutionState,
   type FlowViewport,
 } from '../../../shared/flow-graph';
@@ -18,7 +21,7 @@ import {
 import { go, href } from '../../app/navigation';
 import { WorkspaceLayout, type WorkspacePanel } from '../../app/workspace/WorkspaceLayout';
 import { usePreferences } from '../../i18n/preferences';
-import { Action, ChoiceGroup, Empty, Field, Modal, PageHead } from '../../ui/components';
+import { Action, ChoiceGroup, Empty, Field, IconButton, Modal, PageHead } from '../../ui/components';
 import { Icon } from '../../ui/icons';
 import { CommandButton, ErrorNotice, Loading } from '../../ui/live';
 import { AvatarPickerPopover } from '../../shared/avatar/AvatarPicker';
@@ -90,6 +93,7 @@ export function DesktopFlowCatalog(props: { flows: Flow[]; onNew: () => void; in
 export function FlowPage(props: { flow: Flow; panel: WorkspacePanel; runId?: string; reuseRunId?: string }) {
   const { t } = usePreferences();
   const [surface, setSurface] = createSignal<'canvas' | 'runs'>(props.runId ? 'runs' : 'canvas');
+  const [viewedRunId, setViewedRunId] = createSignal<string | undefined>(props.runId);
   const [selectedStepId, setSelectedStepId] = createSignal<string | undefined>();
   const [starting, setStarting] = createSignal(false);
   const [startStepOptions, setStartStepOptions] = createSignal<
@@ -105,23 +109,44 @@ export function FlowPage(props: { flow: Flow; panel: WorkspacePanel; runId?: str
   const [graphSaveError, setGraphSaveError] = createSignal<unknown>();
   const quickAction = createHostAction();
   let commitChain: Promise<void> = Promise.resolve();
-  let queuedGraphState: { flowId: string; version: number; steps: FlowStep[]; edges: FlowEdge[] } | undefined;
+  let queuedGraphState:
+    | { flowId: string; version: number; steps: FlowStep[]; edges: FlowEdge[]; layout?: Flow['layout'] }
+    | undefined;
+  let canvasDeleteStep: ((stepId: string) => void) | undefined;
   const moreMenuId = createUniqueId();
   let moreMenuRef: HTMLDivElement | undefined;
 
+  // Keep viewed run & surface reactive when navigating between `/flows/:id` and `/flows/:id/runs/:runId`
+  createEffect(
+    () => props.runId,
+    (nextRunId, prevRunId) => {
+      if (nextRunId && nextRunId !== prevRunId) {
+        setViewedRunId(nextRunId);
+        setSurface('runs');
+      } else if (!nextRunId && prevRunId) {
+        setSurface('canvas');
+      }
+    },
+  );
+
   const history = createHostQuery<Run[]>('flows.history', () => ({ flowId: props.flow.id }), true);
-  const fromHistory = () => history.data()?.find((item) => item.id === props.runId);
+  const activeRunId = () => viewedRunId() ?? props.runId;
+  const fromHistory = () => history.data()?.find((item) => item.id === activeRunId());
   const requested = createHostQuery<Run>(
     'runs.get',
-    () => (props.runId && !fromHistory() ? { runId: props.runId } : undefined),
+    () => (activeRunId() && !fromHistory() ? { runId: activeRunId() } : undefined),
     true,
   );
   const prior = createHostQuery<Run>('runs.get', () => (props.reuseRunId ? { runId: props.reuseRunId } : undefined));
   const owns = (item?: Run) => item?.request.executor.kind === 'flow' && item.request.executor.id === props.flow.id;
   const selected = () =>
-    props.runId ? (fromHistory() ?? (owns(requested.data()) ? requested.data() : undefined)) : history.data()?.[0];
+    activeRunId() ? (fromHistory() ?? (owns(requested.data()) ? requested.data() : undefined)) : history.data()?.[0];
   const activeRun = () =>
     (history.data() ?? []).find((run) => activeRunStatuses.has(run.status) && run.status !== 'queued');
+  const hasAttentionOrLive = () =>
+    (history.data() ?? []).some(
+      (run) => activeRunStatuses.has(run.status) || run.status === 'waiting_approval' || run.status === 'waiting_input',
+    );
   const flowLiveState = () =>
     resolveEntityAvatarState({
       runs: (history.data() ?? []).map((run) => runToAvatarSnapshot(run, { selected: true })),
@@ -130,6 +155,19 @@ export function FlowPage(props: { flow: Flow; panel: WorkspacePanel; runId?: str
     });
   const flowPath = () => `flows/${props.flow.id}`;
 
+  const activeProgress = createMemo(() => {
+    const running = activeRun();
+    if (!running) return undefined;
+    const total = props.flow.steps.length;
+    const results = running.result?.stepResults as Record<string, FlowStepExecutionState> | undefined;
+    if (!results) return { done: 0, total };
+    let done = 0;
+    for (const st of Object.values(results)) {
+      if (st.status === 'succeeded' || st.status === 'cached' || st.status === 'skipped') done += 1;
+    }
+    return { done, total };
+  });
+
   function showNotice(text: string) {
     setNotice(text);
     setTimeout(() => {
@@ -137,22 +175,31 @@ export function FlowPage(props: { flow: Flow; panel: WorkspacePanel; runId?: str
     }, 3200);
   }
 
-  function showRun(runId: string) {
+  function focusRun(runId: string, switchToRuns: boolean) {
     setStarting(false);
     setStartStepOptions(undefined);
     setRerunTarget(undefined);
+    setViewedRunId(runId);
     refreshHostViews();
+    if (switchToRuns) {
+      setSurface('runs');
+      go(`${flowPath()}/runs/${runId}`);
+    }
+  }
+
+  function openRunInRunsPane(runId: string) {
+    setViewedRunId(runId);
+    setSurface('runs');
     go(`${flowPath()}/runs/${runId}`);
   }
 
   function handlePrimaryRunClick() {
     if (props.flow.archived) return;
     setStartStepOptions(undefined);
-    // Zero-field Flows start immediately with one click; parameterized Flows open the input form.
     if (props.flow.inputFields.length === 0) {
       void quickAction.execute(
         () => invoke<{ runId: string }>('flows.start', { flowId: props.flow.id, requestId: requestId(), input: {} }),
-        (res) => showRun(res.runId),
+        (res) => focusRun(res.runId, surface() === 'runs'),
       );
       return;
     }
@@ -190,12 +237,13 @@ export function FlowPage(props: { flow: Flow; panel: WorkspacePanel; runId?: str
   function commitGraph(next: { steps: FlowStep[]; edges: FlowEdge[]; layout?: { viewport: FlowViewport } }) {
     if (props.flow.archived) return;
     const flowId = props.flow.id;
-    const layout = next.layout ?? props.flow.layout;
+    const layout =
+      next.layout ?? (queuedGraphState?.flowId === flowId ? queuedGraphState.layout : undefined) ?? props.flow.layout;
     const baseVersion =
       queuedGraphState && queuedGraphState.flowId === flowId
         ? Math.max(queuedGraphState.version, props.flow.version)
         : props.flow.version;
-    queuedGraphState = { flowId, version: baseVersion, steps: next.steps, edges: next.edges };
+    queuedGraphState = { flowId, version: baseVersion, steps: next.steps, edges: next.edges, layout };
 
     commitChain = commitChain
       .catch(() => {})
@@ -232,6 +280,51 @@ export function FlowPage(props: { flow: Flow; panel: WorkspacePanel; runId?: str
       });
   }
 
+  function commitLayout(next: { positions: Record<string, FlowPoint>; layout: { viewport: FlowViewport } }) {
+    if (props.flow.archived) return;
+    const flowId = props.flow.id;
+    // Synchronously stage updated positions into queuedGraphState so an immediate
+    // subsequent inspector edit never reverts the dragged node to stale coordinates.
+    const base = currentGraph();
+    const baseVersion =
+      queuedGraphState && queuedGraphState.flowId === flowId
+        ? Math.max(queuedGraphState.version, props.flow.version)
+        : props.flow.version;
+    queuedGraphState = {
+      flowId,
+      version: baseVersion,
+      steps: base.steps.map((s) => (next.positions[s.id] ? { ...s, position: next.positions[s.id] } : s)),
+      edges: base.edges,
+      layout: next.layout,
+    };
+
+    commitChain = commitChain
+      .catch(() => {})
+      .then(async () => {
+        setGraphSaveError(undefined);
+        try {
+          const saved = await invoke<Flow>('flows.saveLayout', {
+            flowId,
+            positions: next.positions,
+            layout: next.layout,
+          });
+          if (queuedGraphState && queuedGraphState.flowId === flowId) {
+            queuedGraphState = {
+              ...queuedGraphState,
+              version: Math.max(queuedGraphState.version, saved.version),
+              steps: queuedGraphState.steps.map((s) =>
+                next.positions[s.id] ? { ...s, position: next.positions[s.id] } : s,
+              ),
+              layout: next.layout,
+            };
+          }
+          refreshHostViews();
+        } catch (err) {
+          setGraphSaveError(err);
+        }
+      });
+  }
+
   function updateSelectedStep(stepId: string, patch: Partial<FlowStep>) {
     if (props.flow.archived) return;
     const graph = currentGraph();
@@ -239,8 +332,27 @@ export function FlowPage(props: { flow: Flow; panel: WorkspacePanel; runId?: str
     commitGraph({ steps: nextSteps, edges: graph.edges });
   }
 
+  function setStepConnection(fromStepId: string, targetStepId: string | undefined, branch?: FlowBranch) {
+    if (props.flow.archived) return;
+    const graph = currentGraph();
+    const nextEdges = graph.edges.filter((e) => !(e.from === fromStepId && (e.branch ?? undefined) === branch));
+    if (targetStepId && targetStepId !== fromStepId) {
+      nextEdges.push({
+        id: makeEdgeId(fromStepId, targetStepId, branch),
+        from: fromStepId,
+        to: targetStepId,
+        ...(branch ? { branch } : {}),
+      });
+    }
+    commitGraph({ steps: graph.steps, edges: nextEdges });
+  }
+
   function deleteSelectedStep(stepId: string) {
     if (props.flow.archived) return;
+    if (surface() === 'canvas' && canvasDeleteStep) {
+      canvasDeleteStep(stepId);
+      return;
+    }
     const graph = currentGraph();
     if (graph.steps.length <= 1) return;
     setSelectedStepId(undefined);
@@ -250,8 +362,16 @@ export function FlowPage(props: { flow: Flow; panel: WorkspacePanel; runId?: str
   }
 
   function needsRequiredInputPrompt(): boolean {
-    if (selected()) return false;
-    return props.flow.inputFields.some((f) => f.required && (f.defaultValue === undefined || f.defaultValue === ''));
+    const priorInput = selected()?.request.input;
+    return props.flow.inputFields.some((f) => {
+      if (!f.required) return false;
+      const hasDefault = f.defaultValue !== undefined && f.defaultValue !== '';
+      if (hasDefault) return false;
+      const priorVal = priorInput?.[f.name];
+      if (priorVal === undefined || priorVal === null || priorVal === '') return true;
+      if (Array.isArray(priorVal) && priorVal.length === 0) return true;
+      return false;
+    });
   }
 
   function runFromStep(stepId: string) {
@@ -269,8 +389,8 @@ export function FlowPage(props: { flow: Flow; panel: WorkspacePanel; runId?: str
           input: selected()?.request.input ?? {},
           fromStepId: stepId,
         }),
-      () => {
-        refreshHostViews();
+      (res) => {
+        focusRun(res.runId, false);
         showNotice(t('desktop.flows.startedFromStep', { stepId }));
       },
     );
@@ -291,8 +411,8 @@ export function FlowPage(props: { flow: Flow; panel: WorkspacePanel; runId?: str
           input: selected()?.request.input ?? {},
           onlyStepId: stepId,
         }),
-      () => {
-        refreshHostViews();
+      (res) => {
+        focusRun(res.runId, false);
         showNotice(t('desktop.flows.runningStepSolo', { stepId }));
       },
     );
@@ -359,15 +479,103 @@ export function FlowPage(props: { flow: Flow; panel: WorkspacePanel; runId?: str
   return (
     <>
       <WorkspaceLayout
+        fullBleed
         panel={props.panel}
         name={props.flow.name}
         inspectorLabel={t('desktop.base.flowDetails')}
         inspectorTitle={props.flow.name}
-        inspectorSubtitle={t('desktop.flows.stepsMeta', {
-          version: props.flow.version,
-          count: props.flow.steps.length,
-        })}
-        onEditInspectorIdentity={!selectedStepId() ? () => setEditing(true) : undefined}
+        inspectorSubtitle={
+          props.flow.paused
+            ? `${t('common.state.paused')} · ${t('desktop.flows.stepsMeta', {
+                version: props.flow.version,
+                count: props.flow.steps.length,
+              })}`
+            : t('desktop.flows.stepsMeta', {
+                version: props.flow.version,
+                count: props.flow.steps.length,
+              })
+        }
+        onEditInspectorIdentity={!selectedStepId() && !props.flow.archived ? () => setEditing(true) : undefined}
+        headerLeading={
+          <div class="flow-header-seg-wrap">
+            <ChoiceGroup
+              label={t('desktop.flows.flowView')}
+              items={[
+                { value: 'canvas', label: t('desktop.flows.canvas') },
+                { value: 'runs', label: t('desktop.base.runs') },
+              ]}
+              value={surface()}
+              onChange={(next) => {
+                setSurface(next);
+                if (next === 'canvas') {
+                  if (props.runId) go(flowPath());
+                } else if (selected()) {
+                  go(`${flowPath()}/runs/${selected()!.id}`);
+                }
+              }}
+            />
+            <Show when={hasAttentionOrLive() && surface() === 'canvas'}>
+              <span class="flow-header-live-dot" title={t('desktop.flows.inProgress')} />
+            </Show>
+            <Show when={props.flow.paused}>
+              <span class="flow-paused-dot" title={t('common.state.paused')} />
+            </Show>
+          </div>
+        }
+        actions={
+          <div class="flow-header-actions">
+            <Show
+              when={activeRun()}
+              fallback={
+                <>
+                  <Show when={props.flow.inputFields.length === 0 && !props.flow.archived}>
+                    <IconButton
+                      class="outlined"
+                      icon="sliders"
+                      label={t('desktop.flows.options')}
+                      onClick={() => setStarting(true)}
+                    />
+                  </Show>
+                  <Action
+                    icon="play"
+                    primary
+                    disabled={props.flow.archived || quickAction.pending()}
+                    onClick={handlePrimaryRunClick}
+                  >
+                    {t('desktop.base.run')}
+                  </Action>
+                </>
+              }
+            >
+              {(running) => (
+                <>
+                  <Show when={activeProgress()}>
+                    {(prog) => (
+                      <span class="flow-header-progress">
+                        {t('desktop.flows.stepsProgress', { done: prog().done, total: prog().total })}
+                      </span>
+                    )}
+                  </Show>
+                  <Action
+                    icon="close"
+                    disabled={running().status === 'cancelling' || quickAction.pending()}
+                    onClick={() => cancelRun(running().id)}
+                  >
+                    {running().status === 'cancelling' ? t('desktop.flows.stopping') : t('common.action.stop')}
+                  </Action>
+                </>
+              )}
+            </Show>
+          </div>
+        }
+        inspectorLeading={
+          selectedStepId() ? (
+            <button type="button" class="inspector-header-back" onClick={() => setSelectedStepId(undefined)}>
+              <Icon name="back" />
+              <span>{t('desktop.flows.flowOverview')}</span>
+            </button>
+          ) : undefined
+        }
         inspectorMark={
           <AvatarPickerPopover
             entity="flow"
@@ -404,41 +612,92 @@ export function FlowPage(props: { flow: Flow; panel: WorkspacePanel; runId?: str
         }
         mark={<FlowAvatar flow={props.flow} size="small" state={flowLiveState()} />}
         inspectorActions={
-          <div class="inspector-more-wrap">
-            <button
-              type="button"
-              class="icon-button inspector-chrome-btn"
-              popovertarget={moreMenuId}
-              aria-label={t('common.action.moreActions')}
-              title={t('common.action.moreActions')}
-            >
-              <Icon name="more" />
-            </button>
-            <div ref={moreMenuRef} id={moreMenuId} popover="auto" class="action-popover inspector-more-menu">
-              <button
-                type="button"
-                class="nav-link"
-                onClick={() => {
-                  moreMenuRef?.hidePopover?.();
-                  setEditing(true);
-                }}
-              >
-                <Icon name="edit" />
-                <span>{t('desktop.base.edit')}</span>
-              </button>
-              <button
-                type="button"
-                class="nav-link danger-link"
-                onClick={() => {
-                  moreMenuRef?.hidePopover?.();
-                  setArchiveConfirm(true);
-                }}
-              >
-                <Icon name="trash" />
-                <span>{props.flow.archived ? t('desktop.flows.restoreFlow') : t('desktop.flows.archiveFlow')}</span>
-              </button>
-            </div>
-          </div>
+          <Show
+            when={selectedStepId()}
+            fallback={
+              <div class="inspector-more-wrap">
+                <button
+                  type="button"
+                  class="icon-button inspector-chrome-btn"
+                  popovertarget={moreMenuId}
+                  aria-label={t('common.action.moreActions')}
+                  title={t('common.action.moreActions')}
+                >
+                  <Icon name="more" />
+                </button>
+                <div ref={moreMenuRef} id={moreMenuId} popover="auto" class="action-popover inspector-more-menu">
+                  <Show when={!props.flow.archived}>
+                    <button
+                      type="button"
+                      class="nav-link"
+                      onClick={() => {
+                        moreMenuRef?.hidePopover?.();
+                        setEditing(true);
+                      }}
+                    >
+                      <Icon name="edit" />
+                      <span>{t('desktop.flows.editBasics')}</span>
+                    </button>
+                    <button
+                      type="button"
+                      class="nav-link"
+                      onClick={() => {
+                        moreMenuRef?.hidePopover?.();
+                        togglePaused();
+                      }}
+                    >
+                      <Icon name={props.flow.paused ? 'play' : 'clock'} />
+                      <span>{props.flow.paused ? t('desktop.flows.resume') : t('desktop.flows.pause')}</span>
+                    </button>
+                  </Show>
+                  <button
+                    type="button"
+                    class="nav-link"
+                    onClick={() => {
+                      moreMenuRef?.hidePopover?.();
+                      exportFlowFile();
+                    }}
+                  >
+                    <Icon name="copy" />
+                    <span>{t('desktop.flows.exportFlowJson')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="nav-link"
+                    onClick={() => {
+                      moreMenuRef?.hidePopover?.();
+                      setImporting(true);
+                    }}
+                  >
+                    <Icon name="upload" />
+                    <span>{t('desktop.flows.importFlowJson')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="nav-link danger-link"
+                    onClick={() => {
+                      moreMenuRef?.hidePopover?.();
+                      setArchiveConfirm(true);
+                    }}
+                  >
+                    <Icon name="trash" />
+                    <span>{props.flow.archived ? t('desktop.flows.restoreFlow') : t('desktop.flows.archiveFlow')}</span>
+                  </button>
+                </div>
+              </div>
+            }
+          >
+            {(stepId) => (
+              <Show when={!props.flow.archived && props.flow.steps.length > 1}>
+                <IconButton
+                  class="inspector-chrome-btn"
+                  icon="trash"
+                  label={t('desktop.flows.deleteStep')}
+                  onClick={() => deleteSelectedStep(stepId())}
+                />
+              </Show>
+            )}
+          </Show>
         }
         inspector={
           <Show when={props.panel.open}>
@@ -447,16 +706,17 @@ export function FlowPage(props: { flow: Flow; panel: WorkspacePanel; runId?: str
               liveState={flowLiveState()}
               selectedStepId={selectedStepId()}
               stepResults={stepResults()}
-              onSelectStep={setSelectedStepId}
+              onSelectStep={handleSelectStep}
+              onEditBasics={() => setEditing(true)}
               onUpdateStep={updateSelectedStep}
-              onDeleteStep={deleteSelectedStep}
+              onSetConnection={setStepConnection}
               onRunFromStep={runFromStep}
               onRunSoloStep={runSoloStep}
             />
           </Show>
         }
       >
-        <div class="flow-runs flow-workspace-shell">
+        <div class="flow-workspace-shell">
           <Show when={notice()}>
             {(msg) => (
               <div class="chat-toast" role="status">
@@ -465,109 +725,89 @@ export function FlowPage(props: { flow: Flow; panel: WorkspacePanel; runId?: str
             )}
           </Show>
 
-          <div class="flow-workspace-topbar">
-            <div class="flow-workspace-topbar-left">
-              <ChoiceGroup
-                label={t('desktop.flows.flowView')}
-                items={[
-                  { value: 'canvas', label: t('desktop.flows.canvas') },
-                  { value: 'runs', label: t('desktop.base.runHistory') },
-                ]}
-                value={surface()}
-                onChange={setSurface}
-              />
-              <Show when={props.flow.paused}>
-                <span class="flow-paused-badge">{t('common.state.paused')}</span>
-              </Show>
+          <Show when={graphSaveError() ?? quickAction.error()}>
+            <div class="flow-error-banner">
+              <ErrorNotice error={graphSaveError() ?? quickAction.error()} />
             </div>
-            <div class="flow-header-actions">
-              <Show
-                when={activeRun()}
-                fallback={
-                  <>
-                    <Show when={props.flow.inputFields.length === 0 && !props.flow.archived}>
-                      <Action icon="sliders" onClick={() => setStarting(true)}>
-                        {t('desktop.flows.options')}
-                      </Action>
-                    </Show>
-                    <Action
-                      icon="play"
-                      primary
-                      disabled={props.flow.archived || quickAction.pending()}
-                      onClick={handlePrimaryRunClick}
-                    >
-                      {t('desktop.base.run')}
-                    </Action>
-                  </>
-                }
-              >
-                {(running) => (
-                  <Action
-                    icon="close"
-                    disabled={running().status === 'cancelling' || quickAction.pending()}
-                    onClick={() => cancelRun(running().id)}
-                  >
-                    {running().status === 'cancelling' ? t('desktop.flows.stopping') : t('common.action.stop')}
-                  </Action>
-                )}
-              </Show>
-            </div>
-          </div>
-
-          <ErrorNotice error={graphSaveError() ?? quickAction.error()} />
+          </Show>
 
           <Show when={surface() === 'canvas'}>
-            <InlineAttentionCard runs={selected() ? [selected()!] : []} executorKind="flow" />
+            <Show when={selected()}>
+              {(run) => (
+                <div class="flow-canvas-attention-dock">
+                  <InlineAttentionCard runs={[run()]} executorKind="flow" />
+                </div>
+              )}
+            </Show>
             <FlowCanvas
               flow={props.flow}
               selectedStepId={selectedStepId()}
+              runs={history.data()}
+              selectedRun={selected()}
               stepResults={stepResults()}
               readOnly={props.flow.archived}
               onSelectStep={handleSelectStep}
+              onSelectRun={(runId) => setViewedRunId(runId)}
+              onOpenRunResult={openRunInRunsPane}
+              onEditBasics={!props.flow.archived ? () => setEditing(true) : undefined}
               onCommitGraph={commitGraph}
+              onCommitLayout={commitLayout}
               onRunFromStep={runFromStep}
-              onRunSoloStep={runSoloStep}
-              onTogglePaused={togglePaused}
-              onExportFlow={exportFlowFile}
-              onImportFlow={() => setImporting(true)}
+              onRegisterDeleteStep={(fn) => {
+                canvasDeleteStep = fn;
+              }}
             />
           </Show>
 
           <Show when={surface() === 'runs'}>
-            <Loading active={history.loading()} />
-            <ErrorNotice error={history.error()} onRetry={history.refresh} />
+            <div class="flow-runs-split">
+              <aside class="flow-runs-rail" aria-label={t('desktop.base.runHistory')}>
+                <Loading active={history.loading()} />
+                <ErrorNotice error={history.error()} onRetry={history.refresh} />
+                <Show when={history.data()}>
+                  {(list) => (
+                    <FlowRunList
+                      flowId={props.flow.id}
+                      runs={list()}
+                      selectedId={selected()?.id}
+                      onSelect={openRunInRunsPane}
+                      onCancelQueued={cancelRun}
+                    />
+                  )}
+                </Show>
+              </aside>
+              <div class="flow-runs-stage">
+                <div class="flow-runs-stage-inner">
+                  <Loading active={requested.loading()} />
+                  <ErrorNotice error={requested.error()} onRetry={requested.refresh} />
 
-            <Show when={history.data()}>
-              {(list) => (
-                <FlowRunList
-                  flowId={props.flow.id}
-                  runs={list()}
-                  selectedId={selected()?.id}
-                  onCancelQueued={cancelRun}
-                />
-              )}
-            </Show>
+                  <Show
+                    when={selected()}
+                    fallback={
+                      <Show when={!history.loading()}>
+                        <Empty icon="clock" label={t('desktop.base.noRuns')} />
+                      </Show>
+                    }
+                  >
+                    {(run) => (
+                      <FlowRunViewport
+                        flow={props.flow}
+                        run={run()}
+                        onSelectRun={openRunInRunsPane}
+                        onRerun={(target) => setRerunTarget(target)}
+                        onHandoff={(target) => setHandoffTarget(target)}
+                        onNotice={showNotice}
+                      />
+                    )}
+                  </Show>
 
-            <Loading active={requested.loading()} />
-            <ErrorNotice error={requested.error()} onRetry={requested.refresh} />
-
-            <Show when={selected()}>
-              {(run) => (
-                <FlowRunViewport
-                  flow={props.flow}
-                  run={run()}
-                  onSelectRun={showRun}
-                  onRerun={(target) => setRerunTarget(target)}
-                  onHandoff={(target) => setHandoffTarget(target)}
-                  onNotice={showNotice}
-                />
-              )}
-            </Show>
-
-            <Show when={props.reuseRunId && !props.flow.archived}>
-              <Loading active={prior.loading()} />
-              <ErrorNotice error={prior.error()} onRetry={prior.refresh} />
-            </Show>
+                  <Show when={props.reuseRunId && !props.flow.archived}>
+                    <Loading active={prior.loading()} />
+                    <ErrorNotice error={prior.error()} onRetry={prior.refresh} />
+                  </Show>
+                </div>
+              </div>
+            </div>
           </Show>
         </div>
       </WorkspaceLayout>
@@ -600,7 +840,7 @@ export function FlowPage(props: { flow: Flow; panel: WorkspacePanel; runId?: str
             setStarting(false);
             setStartStepOptions(undefined);
           }}
-          onStart={showRun}
+          onStart={(runId) => focusRun(runId, surface() === 'runs')}
         />
       </Show>
       <Show when={rerunTarget()}>
@@ -610,7 +850,7 @@ export function FlowPage(props: { flow: Flow; panel: WorkspacePanel; runId?: str
             previousRunId={target().id}
             previousInput={target().request.input}
             onClose={() => setRerunTarget(undefined)}
-            onStart={showRun}
+            onStart={(runId) => focusRun(runId, true)}
           />
         )}
       </Show>
@@ -620,14 +860,14 @@ export function FlowPage(props: { flow: Flow; panel: WorkspacePanel; runId?: str
           previousRunId={props.reuseRunId}
           previousInput={prior.data()?.request.input}
           onClose={() => go(flowPath())}
-          onStart={showRun}
+          onStart={(runId) => focusRun(runId, true)}
         />
       </Show>
       <Show when={handoffTarget()}>
         {(target) => <FlowHandoffModal flow={props.flow} run={target()} onClose={() => setHandoffTarget(undefined)} />}
       </Show>
       <Show when={editing()}>
-        <Modal title={t('desktop.base.edit')} onClose={() => setEditing(false)}>
+        <Modal title={t('desktop.flows.editBasics')} onClose={() => setEditing(false)}>
           <FlowEditor
             flow={props.flow}
             onSave={() => {

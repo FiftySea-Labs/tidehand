@@ -1029,6 +1029,69 @@ export function createFlows(
         });
         return store.put<Flow>('flows', next);
       }),
+    'flows.saveLayout': (input) =>
+      store.transaction(() => {
+        const flow = active(text(input.id ?? input.flowId, 'flowId', 200));
+        if (input.expectedVersion !== undefined) version(flow, input.expectedVersion);
+
+        let nextSteps = flow.steps;
+        if (input.positions !== undefined) {
+          const rawPositions = object(input.positions, 'positions');
+          const entries = Object.entries(rawPositions);
+          if (entries.length > 200) {
+            throw new HostError('INVALID_FIELD', {
+              field: 'positions',
+              reason: 'Too many step positions (maximum 200).',
+            });
+          }
+          const validatedPositions = new Map<string, { x: number; y: number }>();
+          for (const [stepId, rawPoint] of entries) {
+            const point = object(rawPoint, `positions.${stepId}`);
+            if (
+              typeof point.x !== 'number' ||
+              !Number.isFinite(point.x) ||
+              typeof point.y !== 'number' ||
+              !Number.isFinite(point.y)
+            ) {
+              throw new HostError('INVALID_FIELD', {
+                field: `positions.${stepId}`,
+                reason: 'Step position must have finite x and y coordinates.',
+              });
+            }
+            validatedPositions.set(stepId, { x: Math.round(point.x), y: Math.round(point.y) });
+          }
+          if (validatedPositions.size > 0) {
+            nextSteps = flow.steps.map((step) => {
+              const nextPos = validatedPositions.get(step.id);
+              return nextPos ? { ...step, position: nextPos } : step;
+            });
+          }
+        }
+
+        let nextLayout = flow.layout;
+        if (input.layout !== undefined) {
+          const parsedLayout = readLayout(input.layout);
+          if (parsedLayout?.viewport) {
+            nextLayout = {
+              ...flow.layout,
+              viewport: {
+                x: Math.round(parsedLayout.viewport.x),
+                y: Math.round(parsedLayout.viewport.y),
+                scale: parsedLayout.viewport.scale,
+              },
+            };
+          }
+        }
+
+        // Persist pure layout geometry in place without bumping semantic Flow versions.
+        const next: Flow = {
+          ...flow,
+          steps: nextSteps,
+          ...(nextLayout ? { layout: nextLayout } : {}),
+          updatedAt: Date.now(),
+        };
+        return store.put<Flow>('flows', next);
+      }),
     'flows.applyOps': (input) =>
       store.transaction(() => {
         const flow = active(text(input.id ?? input.flowId, 'flowId', 200));
