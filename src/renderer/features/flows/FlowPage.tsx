@@ -1,3 +1,4 @@
+import { resolveEntityAvatarState } from '@tidehand/avatar-kit';
 import { createSignal, createUniqueId, For, Show } from 'solid-js';
 import {
   resolveFlowGraph,
@@ -20,7 +21,9 @@ import { usePreferences } from '../../i18n/preferences';
 import { Action, ChoiceGroup, Empty, Field, IconButton, Modal, PageHead } from '../../ui/components';
 import { Icon } from '../../ui/icons';
 import { CommandButton, ErrorNotice, Loading } from '../../ui/live';
+import { runToAvatarSnapshot } from '../../shared/avatar/live-state';
 import { InlineAttentionCard } from '../../shared/execution/InlineAttentionCard';
+import { FlowAvatar } from './FlowAvatar';
 import { FlowCanvas } from './canvas/FlowCanvas';
 import { FlowEditor } from './FlowEditor';
 import { FlowHandoffModal } from './FlowHandoffModal';
@@ -68,9 +71,7 @@ export function DesktopFlowCatalog(props: { flows: Flow[]; onNew: () => void; in
           <For each={visible()}>
             {(flow) => (
               <a class="entry" href={href(`flows/${flow.id}`)}>
-                <span class="item-mark">
-                  <Icon name="checklist" />
-                </span>
+                <FlowAvatar flow={flow} size="medium" state={flow.paused ? 'offline' : 'idle'} />
                 <span class="entry-copy">
                   <strong>{flow.name}</strong>
                   <span>{flow.goal}</span>
@@ -120,6 +121,12 @@ export function FlowPage(props: { flow: Flow; panel: WorkspacePanel; runId?: str
     props.runId ? (fromHistory() ?? (owns(requested.data()) ? requested.data() : undefined)) : history.data()?.[0];
   const activeRun = () =>
     (history.data() ?? []).find((run) => activeRunStatuses.has(run.status) && run.status !== 'queued');
+  const flowLiveState = () =>
+    resolveEntityAvatarState({
+      runs: (history.data() ?? []).map((run) => runToAvatarSnapshot(run, { selected: true })),
+      archived: props.flow.archived,
+      paused: props.flow.paused,
+    });
   const flowPath = () => `flows/${props.flow.id}`;
 
   function showNotice(text: string) {
@@ -354,11 +361,7 @@ export function FlowPage(props: { flow: Flow; panel: WorkspacePanel; runId?: str
         panel={props.panel}
         name={props.flow.name}
         inspectorLabel={t('desktop.base.flowDetails')}
-        mark={
-          <span class="item-mark">
-            <Icon name="checklist" />
-          </span>
-        }
+        mark={<FlowAvatar flow={props.flow} size="small" state={flowLiveState()} />}
         inspectorActions={
           <>
             <IconButton class="outlined" icon="edit" label={t('desktop.base.edit')} onClick={() => setEditing(true)} />
@@ -403,6 +406,7 @@ export function FlowPage(props: { flow: Flow; panel: WorkspacePanel; runId?: str
           <Show when={props.panel.open}>
             <FlowInspector
               flow={props.flow}
+              liveState={flowLiveState()}
               selectedStepId={selectedStepId()}
               stepResults={stepResults()}
               onSelectStep={setSelectedStepId}

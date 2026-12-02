@@ -1002,6 +1002,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
             workspaceLabel: b.workspaceLabel,
             hasWorkspace: b.hasWorkspace,
             avatarColor: b.avatarColor,
+            avatar: b.avatar,
           })),
     );
     setFlows((prev) =>
@@ -1012,6 +1013,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
             version: 0,
             name: t.name,
             goal: t.goal,
+            avatar: t.avatar,
           })),
     );
     if (cached.recentSessions.length > 0) {
@@ -1388,8 +1390,15 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
           workspaceLabel?: string;
           hasWorkspace?: boolean;
           avatarColor?: string;
+          avatar?: MobileBotSummary['avatar'];
         }>;
-        flows?: Array<{ id: string; name: string; goal?: string; scheduleSummary?: string }>;
+        flows?: Array<{
+          id: string;
+          name: string;
+          goal?: string;
+          avatar?: MobileFlowSummary['avatar'];
+          scheduleSummary?: string;
+        }>;
       } = {};
       if (botList !== null) {
         cachePatch.bots = botList.map((b) => ({
@@ -1400,6 +1409,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
           workspaceLabel: b.workspaceLabel,
           hasWorkspace: b.hasWorkspace,
           avatarColor: b.avatarColor,
+          ...(b.avatar ? { avatar: b.avatar } : {}),
         }));
       }
       if (overview !== null) {
@@ -1411,6 +1421,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
           id: t.id,
           name: t.name,
           goal: t.goal,
+          ...(t.avatar ? { avatar: t.avatar } : {}),
           scheduleSummary: scheduleSummaryByFlow.get(t.id),
         }));
       }

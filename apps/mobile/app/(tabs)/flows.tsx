@@ -16,6 +16,7 @@ import { useLocalSearchParams, useRouter } from 'expo-router';
 import Animated, { useAnimatedStyle, useSharedValue, withSpring } from 'react-native-reanimated';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { formatRemoteScheduleHuman } from '@tidehand/remote-protocol';
+import { MobileFlowAvatar } from '../../src/components/EntityAvatar';
 import { FLOATING_TAB_BAR_CLEARANCE } from '../../src/components/FloatingGlassTabBar';
 import { FlowEditorModal } from '../../src/components/FlowEditorModal';
 import { ScheduleOccurrencesModal } from '../../src/components/FlowStructuredResult';
@@ -108,6 +109,13 @@ const FlowListRow = React.memo(function FlowListRow(props: {
         },
       ]}
     >
+      <MobileFlowAvatar
+        flow={flow}
+        size={40}
+        state={flow.paused ? 'offline' : isRunning ? 'working' : 'idle'}
+        cutoutColor={theme.colors.surface}
+      />
+
       <View style={{ flex: 1, gap: 4 }}>
         <Text style={{ color: theme.colors.text, fontSize: theme.typography.base + 1.5, fontWeight: '600' }}>
           {flow.name}

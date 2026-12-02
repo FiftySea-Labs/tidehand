@@ -1,3 +1,4 @@
+import { normalizeAvatarTone } from '@tidehand/avatar-kit';
 import { createSignal, For, Show } from 'solid-js';
 import { createHostAction, createHostQuery, invoke, refreshHostViews } from '../../app/host';
 import { href } from '../../app/navigation';
@@ -13,9 +14,12 @@ import type { Bot, BotPermissionPolicy } from './live-types';
 
 const AVATAR_TONES = [
   { id: 'coral', labelKey: 'desktop.bots.tone.coral' as const },
-  { id: 'slate', labelKey: 'desktop.bots.tone.slate' as const },
+  { id: 'cobalt', labelKey: 'desktop.bots.tone.cobalt' as const },
   { id: 'sage', labelKey: 'desktop.bots.tone.sage' as const },
   { id: 'amber', labelKey: 'desktop.bots.tone.amber' as const },
+  { id: 'violet', labelKey: 'desktop.bots.tone.violet' as const },
+  { id: 'teal', labelKey: 'desktop.bots.tone.teal' as const },
+  { id: 'rose', labelKey: 'desktop.bots.tone.rose' as const },
   { id: 'ink', labelKey: 'desktop.bots.tone.ink' as const },
 ] as const;
 
@@ -24,7 +28,9 @@ export function BotEditor(props: { bot?: Bot; onSave: (bot: Bot) => void }) {
   const [name, setName] = createSignal(props.bot?.name ?? '');
   const [summary, setSummary] = createSignal(props.bot?.summary ?? '');
   const [role, setRole] = createSignal(props.bot?.role ?? '');
-  const [avatarColor, setAvatarColor] = createSignal(props.bot?.avatarColor ?? 'coral');
+  const [avatarColor, setAvatarColor] = createSignal(
+    normalizeAvatarTone(props.bot?.avatar?.tone ?? props.bot?.avatarColor) ?? 'coral',
+  );
   const [workspacePath, setWorkspacePath] = createSignal(props.bot?.workspacePath ?? '');
   const [permissionPolicy, setPermissionPolicy] = createSignal<BotPermissionPolicy>(
     props.bot?.permissionPolicy ?? 'workspace_auto',
@@ -67,6 +73,15 @@ export function BotEditor(props: { bot?: Bot; onSave: (bot: Bot) => void }) {
       <div class="field">
         <span>{t('desktop.bots.appearance')}</span>
         <div class="avatar-tone-picker" role="radiogroup" aria-label={t('desktop.bots.avatarColor')}>
+          <Avatar
+            bot={{
+              id: props.bot?.id ?? (name().trim() || 'new-bot'),
+              name: name().trim() || 'B',
+              avatarColor: avatarColor(),
+              avatar: props.bot?.avatar ? { ...props.bot.avatar, tone: avatarColor() } : undefined,
+            }}
+            size="medium"
+          />
           <For each={AVATAR_TONES}>
             {(tone) => (
               <button

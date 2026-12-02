@@ -1,3 +1,4 @@
+import type { EntityAvatarConfig } from '@tidehand/avatar-kit';
 import type { SharedStaticKey } from '@tidehand/i18n/shared';
 import type { BrowserProfileBinding } from '../../../shared/browser';
 import type {
@@ -95,6 +96,7 @@ export interface Flow {
   layout?: FlowGraphLayout;
   executionMode?: FlowExecutionMode;
   paused?: boolean;
+  avatar?: EntityAvatarConfig;
   formatVersion?: number;
   archived: boolean;
 }

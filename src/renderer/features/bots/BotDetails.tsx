@@ -18,7 +18,7 @@ export function BotDetails(props: { bot: ExampleBot; schedules: readonly Example
   return (
     <>
       <div class="inspector-identity">
-        <Avatar bot={props.bot} size="large" />
+        <Avatar bot={props.bot} size="large" alive />
         <h2>{t(props.bot.name)}</h2>
       </div>
       <ChoiceGroup

@@ -1,5 +1,6 @@
 import { realpathSync, statSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
+import { type EntityAvatarConfig, normalizeEntityAvatarConfig } from '@tidehand/avatar-kit';
 import { normalizeBrowserProfileBinding, type BrowserProfileBinding } from '../../shared/browser';
 import {
   FLOW_FORMAT_VERSION,
@@ -87,6 +88,7 @@ const ALLOWED_DEFINITION_KEYS = new Set([
   'layout',
   'executionMode',
   'paused',
+  'avatar',
   'formatVersion',
 ]);
 const SCHEDULE_LIKE_KEYS = new Set([
@@ -158,6 +160,7 @@ export type Flow = Item & {
   layout?: FlowGraphLayout;
   executionMode?: FlowExecutionMode;
   paused?: boolean;
+  avatar?: EntityAvatarConfig;
   formatVersion?: number;
   archived: boolean;
   createdAt: number;
@@ -727,6 +730,15 @@ export function validateFlowDefinition(
     : fallback && Object.hasOwn(fallback, 'paused')
       ? fallback.paused === true
       : (previous?.paused ?? false);
+  let avatar = previous?.avatar;
+  if (Object.hasOwn(source, 'avatar') || (fallback && Object.hasOwn(fallback, 'avatar'))) {
+    const rawAvatar = Object.hasOwn(source, 'avatar') ? source.avatar : fallback?.avatar;
+    try {
+      avatar = normalizeEntityAvatarConfig(rawAvatar, 'flow');
+    } catch {
+      throw new HostError('INVALID_FIELD', { field: 'avatar' });
+    }
+  }
   return {
     name,
     goal,
@@ -745,6 +757,7 @@ export function validateFlowDefinition(
     ...(layout !== undefined ? { layout } : {}),
     ...(executionMode !== undefined ? { executionMode } : {}),
     ...(paused ? { paused: true } : {}),
+    ...(avatar !== undefined ? { avatar } : {}),
     formatVersion: FLOW_FORMAT_VERSION,
     ...(browserProfile !== undefined ? { browserProfile } : {}),
     ...(preRunGuard && preRunGuard.mode !== 'none' ? { preRunGuard } : {}),

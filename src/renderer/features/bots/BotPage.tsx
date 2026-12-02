@@ -1,3 +1,4 @@
+import { resolveEntityAvatarState } from '@tidehand/avatar-kit';
 import { createEffect, createMemo, createSignal, createUniqueId, For, onCleanup, Show } from 'solid-js';
 import type { ControlActionRecord, Run } from '../../../shared/host';
 import {
@@ -26,6 +27,7 @@ import { annotatedFileName, burnAnnotationsToPng } from '../../shared/execution/
 import { HtmlArtifactFrame } from '../../shared/execution/HtmlArtifactFrame';
 import { ImageGenerationBlock } from '../../shared/execution/ImageGenerationBlock';
 import { summarizeAnnotationRegions, type ImageAnnotationItem } from '../../../shared/image-annotation';
+import { runToAvatarSnapshot } from '../../shared/avatar/live-state';
 import { Avatar } from './Avatar';
 import { BotComposer } from './BotComposer';
 import { BotEditor, DeleteBotModal } from './BotEditor';
@@ -180,6 +182,14 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
       }
     },
   );
+
+  const botLiveState = createMemo(() => {
+    const list = runs.data() ?? [];
+    return resolveEntityAvatarState({
+      runs: list.map((run) => runToAvatarSnapshot(run, { selected: true })),
+      archived: props.bot.archived,
+    });
+  });
 
   const cursor = () => (olderCursor() === undefined ? messages.data()?.nextBeforeSeq : (olderCursor() ?? undefined));
   const transcript = createMemo(() => {
@@ -1016,7 +1026,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
                 fallback={<Empty icon="chat" label={t('desktop.base.noConversation')} />}
               >
                 <div class="starter-empty">
-                  <Avatar bot={props.bot} size="large" />
+                  <Avatar bot={props.bot} size="large" state={botLiveState()} alive />
                   <h2>{props.bot.name}</h2>
                   <div class="starter-prompts" role="group" aria-label={t('desktop.bots.starterPrompts')}>
                     <For each={props.bot.starterPrompts}>
@@ -1080,7 +1090,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
 
           <Show when={interim() || inProgress()}>
             <article class="message-bot is-streaming">
-              <Avatar bot={props.bot} size="small" />
+              <Avatar bot={props.bot} size="small" state={botLiveState()} />
               <div class="message-copy">
                 <div class="message-author">
                   <strong>{props.bot.name}</strong>
@@ -1204,7 +1214,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
           inspectorLabel={
             rightRailMode() === 'side_question' ? t('desktop.bots.sideQuestion') : t('desktop.base.details')
           }
-          mark={<Avatar bot={props.bot} size="small" />}
+          mark={<Avatar bot={props.bot} size="small" state={botLiveState()} />}
           actions={
             <>
               <IconButton
@@ -1297,7 +1307,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
             <Show when={props.panel.open}>
               <Show
                 when={rightRailMode() === 'side_question'}
-                fallback={<BotInspector bot={props.bot} session={session()} />}
+                fallback={<BotInspector bot={props.bot} session={session()} liveState={botLiveState()} />}
               >
                 <SideQuestionView
                   bot={props.bot}

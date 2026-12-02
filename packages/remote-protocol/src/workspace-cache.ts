@@ -5,6 +5,8 @@
  * atomic per-host erasure upon revocation (4410) or unpair.
  */
 
+import type { EntityAvatarConfig } from '@tidehand/avatar-kit';
+
 export const WORKSPACE_CACHE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 export const MAX_CACHED_SESSIONS = 3;
 export const MAX_CACHED_MESSAGES_PER_SESSION = 30;
@@ -26,6 +28,7 @@ export interface CachedBotSkeleton {
   workspaceLabel?: string;
   hasWorkspace?: boolean;
   avatarColor?: string;
+  avatar?: EntityAvatarConfig;
   updatedAt?: number;
 }
 
@@ -33,6 +36,7 @@ export interface CachedFlowSkeleton {
   id: string;
   name: string;
   goal?: string;
+  avatar?: EntityAvatarConfig;
   scheduleSummary?: string;
   updatedAt?: number;
 }
@@ -205,12 +209,14 @@ export class WorkspaceFrameCache {
       ...(b.workspaceLabel ? { workspaceLabel: b.workspaceLabel.slice(0, 80) } : {}),
       ...(typeof b.hasWorkspace === 'boolean' ? { hasWorkspace: b.hasWorkspace } : {}),
       ...(b.avatarColor ? { avatarColor: b.avatarColor } : {}),
+      ...(b.avatar ? { avatar: b.avatar } : {}),
       ...(b.updatedAt ? { updatedAt: b.updatedAt } : {}),
     }));
     const flows = (patch.flows ?? existing?.flows ?? []).map((f) => ({
       id: f.id,
       name: f.name,
       ...(f.goal ? { goal: f.goal.slice(0, 160) } : {}),
+      ...(f.avatar ? { avatar: f.avatar } : {}),
       ...(f.scheduleSummary ? { scheduleSummary: f.scheduleSummary } : {}),
       ...(f.updatedAt ? { updatedAt: f.updatedAt } : {}),
     }));
