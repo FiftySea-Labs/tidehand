@@ -17,6 +17,7 @@ import {
   type ToolApprovalTier,
   type ToolDefinition,
   type ToolExposureTier,
+  type ValidatePreparedContext,
 } from '../../shared/host';
 import { formatToolStepErrorDetail } from '../../shared/tool-errors';
 import { digest, id, integer, object, optionalText, terminal, text, version } from './common';
@@ -115,7 +116,7 @@ import type { ApprovalRules } from './approval-rules';
 import type { ControlActions } from './control-actions';
 import type { Memories } from './memory';
 import { clearSessionHandoffApprovals } from '../models/dispatch';
-import type { createMcp } from './mcp';
+import type { createMcp, McpServerRecord } from './mcp';
 import { extractToolUiBlocks } from './mcp-apps';
 import type { createReviews } from './memory-reviews';
 import { recordFlowStep, type Flows, type FlowStep } from './flows';
@@ -1102,6 +1103,8 @@ export function createTools(
     const tools: ToolDefinition[] = [];
     const deferredSpecs: BuiltinToolSpec[] = [];
     const allBuiltinSpecs: BuiltinToolSpec[] = [];
+    const mcpToolServerMap: Record<string, string> = {};
+    const trackedToolsByServer = new Map<string, string[]>();
 
     const registerSpec = (spec: BuiltinToolSpec) => {
       allBuiltinSpecs.push(spec);
@@ -1311,6 +1314,10 @@ export function createTools(
           .filter((item) => !isMcpServerOptedOut(run.request.executor, item.server.id));
         const autoDeferMcp = authorizedMcp.length > MCP_PROGRESSIVE_DISCOVERY_THRESHOLD;
         for (const item of authorizedMcp) {
+          mcpToolServerMap[item.tool.qualifiedName] = item.server.id;
+          const tracked = trackedToolsByServer.get(item.server.id) ?? [];
+          tracked.push(item.tool.qualifiedName);
+          trackedToolsByServer.set(item.server.id, tracked);
           const mode = item.server.progressiveDiscovery ?? 'auto';
           const shouldDefer = mode === 'always' || (mode !== 'never' && autoDeferMcp);
           const destructive =
@@ -1408,18 +1415,29 @@ export function createTools(
     prepared.resourceKeys = available.flatMap((row) =>
       row.resourcePath ? [{ path: row.resourcePath, write: row.access === 'write' }] : [],
     );
-    const authorizationStamp = grantStamp(run);
+    const authorizationStamp = coreGrantStamp(run);
+    const mcpServerStamps: Record<string, string> = {};
+    for (const serverId of [...trackedToolsByServer.keys()].sort()) {
+      mcpServerStamps[serverId] = mcpServerSecurityStamp(run, serverId, trackedToolsByServer.get(serverId) ?? []);
+    }
     const deferredToolNames = deferredSpecs.map((spec) => spec.name);
-    prepared.metadata = { ...prepared.metadata, authorizationStamp, deferredToolNames };
+    prepared.metadata = {
+      ...prepared.metadata,
+      authorizationStamp,
+      mcpServerStamps,
+      mcpToolServerMap,
+      deferredToolNames,
+    };
     prepared.contextFingerprint = digest([
       prepared.contextFingerprint,
       tools.map((tool) => tool.name),
       deferredToolNames,
       authorizationStamp,
+      mcpServerStamps,
     ]);
   }
 
-  function grantStamp(run: Run) {
+  function coreGrantStamp(run: Run) {
     const policy = resolveRunPolicy(run);
     const entityTable = run.request.executor.kind === 'bot' ? 'bots' : 'flows';
     const entity = store.get<Item & { allowShell?: boolean; browserProfile?: unknown }>(
@@ -1435,41 +1453,109 @@ export function createTools(
       extras?.getEngineeringCapabilities?.()?.android === true,
       extras?.approvalRules?.stamp(run.request.executor) ?? null,
       grants(run)
-        .map((row) => {
-          const found = mcp.find(row.toolName);
-          return [
-            row.id,
-            row.version,
-            row.schemaDigest,
-            found?.tool.schemaDigest,
-            found?.server.environmentIdentity,
-            found?.server.version,
-            found?.server.trustReadOnlyHint === true,
-          ];
-        })
-        .sort(),
-      mcp
-        .listTools()
-        .filter((item) => !isMcpServerOptedOut(run.request.executor, item.server.id))
-        .map((item) => [
-          item.server.id,
-          item.server.version,
-          item.server.environmentIdentity,
-          item.server.trustReadOnlyHint === true,
-          item.tool.qualifiedName,
-          item.tool.schemaDigest,
+        .filter((row) => !row.toolName.startsWith('mcp_'))
+        .map((row) => [
+          row.id,
+          row.version,
+          row.toolName,
+          row.resourcePath ?? null,
+          row.resourceIdentity ?? null,
+          row.access,
+          row.schemaDigest ?? null,
         ])
-        .sort(),
-      store
-        .list<McpServerOptOut>(mcpOptOutsTable)
-        .filter((row) => row.executor.kind === run.request.executor.kind && row.executor.id === run.request.executor.id)
-        .map((row) => row.serverId)
         .sort(),
     ]);
   }
 
-  function validatePrepared(run: Run, prepared: PreparedRun) {
-    if (prepared.metadata?.authorizationStamp !== grantStamp(run)) throw new HostError('TOOL_GRANT_CHANGED');
+  function mcpServerSecurityStamp(run: Run, serverId: string, trackedToolNames: string[]) {
+    const raw = store.get<McpServerRecord>('mcp_servers', serverId);
+    const active = Boolean(raw && raw.status !== 'removed' && raw.enabled && raw.status === 'ready');
+    const disabledTools = active ? [...(raw!.disabledTools ?? [])].sort() : [];
+    const disabledSet = new Set(disabledTools);
+    const enabledTools = active
+      ? raw!.tools
+          .filter((tool) => !disabledSet.has(tool.name))
+          .map((tool) => [tool.qualifiedName, tool.schemaDigest])
+          .sort()
+      : [];
+    const trackedSet = new Set(trackedToolNames);
+    const serverGrants = grants(run)
+      .filter((row) => trackedSet.has(row.toolName))
+      .map((row) => [row.id, row.version, row.toolName, row.schemaDigest ?? null, row.serverIdentity ?? null])
+      .sort();
+    return digest([
+      serverId,
+      isMcpServerOptedOut(run.request.executor, serverId),
+      active,
+      active ? raw!.environmentIdentity : null,
+      active ? raw!.trustReadOnlyHint === true : false,
+      disabledTools,
+      enabledTools,
+      serverGrants,
+    ]);
+  }
+
+  function mcpToolSecurityStamp(run: Run, item: NonNullable<ReturnType<typeof mcp.find>>) {
+    const matchingGrants = toolGrants(run, item)
+      .map((grant) => [grant.id, grant.version, grant.schemaDigest ?? null, grant.serverIdentity ?? null])
+      .sort();
+    return [
+      item.server.id,
+      item.server.enabled,
+      item.server.status,
+      item.server.environmentIdentity,
+      item.server.trustReadOnlyHint === true,
+      item.tool.qualifiedName,
+      item.tool.schemaDigest,
+      matchingGrants,
+    ];
+  }
+
+  function resolveTargetToolName(toolName?: string, input?: Data): string | undefined {
+    if (!toolName) return undefined;
+    if (toolName === TOOL_CALL_NAME && typeof input?.name === 'string' && input.name.trim()) {
+      return input.name.trim();
+    }
+    if (toolName === flowTool.name && typeof input?.toolName === 'string' && input.toolName.trim()) {
+      return input.toolName.trim();
+    }
+    return toolName;
+  }
+
+  function validateMcpTargetPrepared(run: Run, prepared: PreparedRun, targetName: string) {
+    const toolServerMap =
+      prepared.metadata?.mcpToolServerMap &&
+      typeof prepared.metadata.mcpToolServerMap === 'object' &&
+      !Array.isArray(prepared.metadata.mcpToolServerMap)
+        ? (prepared.metadata.mcpToolServerMap as Record<string, string>)
+        : undefined;
+    const serverStamps =
+      prepared.metadata?.mcpServerStamps &&
+      typeof prepared.metadata.mcpServerStamps === 'object' &&
+      !Array.isArray(prepared.metadata.mcpServerStamps)
+        ? (prepared.metadata.mcpServerStamps as Record<string, string>)
+        : undefined;
+    const mappedServerId = toolServerMap?.[targetName];
+    const isMcpTarget = Boolean(mappedServerId) || targetName.startsWith('mcp_');
+    if (!isMcpTarget) return;
+    const serverId = mappedServerId ?? mcp.find(targetName)?.server.id;
+    if (!serverId || !serverStamps || typeof serverStamps[serverId] !== 'string') {
+      throw new HostError('TOOL_GRANT_CHANGED');
+    }
+    const trackedToolNames = Object.entries(toolServerMap ?? {})
+      .filter(([, id]) => id === serverId)
+      .map(([name]) => name);
+    if (mcpServerSecurityStamp(run, serverId, trackedToolNames) !== serverStamps[serverId]) {
+      throw new HostError('TOOL_GRANT_CHANGED');
+    }
+  }
+
+  function validatePrepared(run: Run, prepared: PreparedRun, context?: ValidatePreparedContext) {
+    if (prepared.metadata?.authorizationStamp !== coreGrantStamp(run)) throw new HostError('TOOL_GRANT_CHANGED');
+    const targetName = resolveTargetToolName(context?.toolName, context?.input);
+    if (targetName) {
+      validateMcpTargetPrepared(run, prepared, targetName);
+    }
   }
 
   function enforceLive(execution: Execution) {
@@ -1732,6 +1818,7 @@ export function createTools(
     if (name === flowTool.name) {
       const stepId = text(input.stepId, 'stepId', 120);
       const target = text(input.toolName, 'toolName', 200);
+      validateMcpTargetPrepared(execution.run, execution.prepared, target);
       const steps = execution.prepared.metadata?.steps;
       const step = Array.isArray(steps)
         ? (steps as FlowStep[]).find((item) => item.id === stepId && item.kind === 'tool')
@@ -1996,7 +2083,7 @@ export function createTools(
         execution.prepared.metadata = {
           ...execution.prepared.metadata,
           ...(typeof entity?.version === 'number' ? { botVersion: entity.version } : {}),
-          authorizationStamp: grantStamp(execution.run),
+          authorizationStamp: coreGrantStamp(execution.run),
           ...nextSkillMeta,
         };
       }
@@ -2068,7 +2155,7 @@ export function createTools(
         execution.prepared.metadata = {
           ...execution.prepared.metadata,
           ...(typeof entity?.version === 'number' ? { botVersion: entity.version } : {}),
-          authorizationStamp: grantStamp(execution.run),
+          authorizationStamp: coreGrantStamp(execution.run),
         };
       }
       return result;
@@ -2116,7 +2203,7 @@ export function createTools(
         execution.prepared.metadata = {
           ...execution.prepared.metadata,
           skillBindingDigest: digest(bindings.map((ref) => [ref.skillId, ref.required]).sort()),
-          authorizationStamp: grantStamp(execution.run),
+          authorizationStamp: coreGrantStamp(execution.run),
         };
       }
       return result;
@@ -2142,7 +2229,7 @@ export function createTools(
       if (name === REQUEST_MCP_SETUP_SPEC.name && typeof result.serverId === 'string') {
         execution.prepared.metadata = {
           ...execution.prepared.metadata,
-          authorizationStamp: grantStamp(execution.run),
+          authorizationStamp: coreGrantStamp(execution.run),
         };
       }
       return result;
@@ -2930,19 +3017,13 @@ export function createTools(
     }
 
     if (!allowHostMcpAndCua) throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
+    validateMcpTargetPrepared(execution.run, execution.prepared, name);
     const found = mcp.find(name);
     if (!found) throw new HostError('TOOL_PERMISSION_REQUIRED');
     if (isMcpServerOptedOut(execution.run.request.executor, found.server.id)) {
       throw new HostError('TOOL_PERMISSION_REQUIRED');
     }
-    const approvedGrants = toolGrants(execution.run, found).map((grant) => [grant.id, grant.version]);
-    const approvedMcpStamp = [
-      found.server.id,
-      found.server.version,
-      found.server.environmentIdentity,
-      found.tool.schemaDigest,
-      approvedGrants,
-    ];
+    const approvedMcpStamp = mcpToolSecurityStamp(execution.run, found);
     const { policy } = resolveExecutorWorkspace(store, execution.run, runPolicy, extras?.dataRoot);
     const isGroupChannel =
       execution.run.request.origin?.kind === 'channel' && execution.run.request.origin?.chatType === 'group';
@@ -2975,18 +3056,7 @@ export function createTools(
           throw new HostError('TOOL_GRANT_CHANGED');
         }
         const latestFound = mcp.find(name);
-        const currentGrants = latestFound
-          ? toolGrants(execution.run, latestFound).map((grant) => [grant.id, grant.version])
-          : [];
-        const currentMcpStamp = latestFound
-          ? [
-              latestFound.server.id,
-              latestFound.server.version,
-              latestFound.server.environmentIdentity,
-              latestFound.tool.schemaDigest,
-              currentGrants,
-            ]
-          : null;
+        const currentMcpStamp = latestFound ? mcpToolSecurityStamp(execution.run, latestFound) : null;
         if (digest(approvedMcpStamp) !== digest(currentMcpStamp)) throw new HostError('TOOL_GRANT_CHANGED');
         intent();
       },
