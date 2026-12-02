@@ -448,25 +448,62 @@ export function AvatarPickerSheet(props: {
           </View>
         ) : null}
 
-        <View style={[styles.toneBar, { borderTopColor: theme.colors.border }]}>
-          {AVATAR_TONE_IDS.map((tone) => {
-            const active = props.value.tone === tone;
-            const swatch = theme.avatarTones[tone]?.swatch ?? theme.colors.action;
-            return (
-              <Pressable
-                key={tone}
-                onPress={() => setTone(tone)}
-                style={[
-                  styles.swatchOuter,
-                  {
-                    borderColor: active ? theme.colors.text : 'transparent',
-                  },
-                ]}
-              >
-                <View style={[styles.swatchInner, { backgroundColor: swatch }]} />
-              </Pressable>
-            );
-          })}
+        <View style={[styles.toneSection, { borderTopColor: theme.colors.border }]}>
+          <View style={styles.toneHeader}>
+            <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
+              {tMobile(props.language, 'common.avatar.color')}
+            </Text>
+            {(() => {
+              const activePalette = theme.avatarTones[props.value.tone] ?? theme.avatarTones.coral;
+              return (
+                <View style={[styles.toneBadge, { backgroundColor: activePalette.bg }]}>
+                  <View style={[styles.toneBadgeDot, { backgroundColor: activePalette.fg }]} />
+                  <Text style={{ color: activePalette.fg, fontSize: 11.5, fontWeight: '600' }}>
+                    {tMobile(props.language, `mobile.avatarColor.${props.value.tone}`)}
+                  </Text>
+                </View>
+              );
+            })()}
+          </View>
+          <View style={styles.toneBar}>
+            {AVATAR_TONE_IDS.map((tone) => {
+              const active = props.value.tone === tone;
+              const palette = theme.avatarTones[tone] ?? theme.avatarTones.coral;
+              const outerRadius = props.entity === 'flow' ? 9 : 15;
+              const innerRadius = props.entity === 'flow' ? 4 : 7;
+              return (
+                <Pressable
+                  key={tone}
+                  onPress={() => setTone(tone)}
+                  style={[
+                    styles.swatchOuter,
+                    {
+                      borderRadius: outerRadius,
+                      borderColor: active ? palette.fg : theme.colors.border,
+                      borderWidth: active ? 2 : StyleSheet.hairlineWidth,
+                      backgroundColor: active ? theme.colors.surface : palette.bg,
+                    },
+                  ]}
+                >
+                  <View
+                    style={[
+                      styles.swatchInner,
+                      {
+                        width: active ? 22 : 14,
+                        height: active ? 22 : 14,
+                        borderRadius: active ? outerRadius - 3 : innerRadius,
+                        backgroundColor: palette.fg,
+                      },
+                    ]}
+                  >
+                    {active ? (
+                      <Reicon name="check" color={palette.bg} size={12} strokeWidth={2.2} boxSize={14} />
+                    ) : null}
+                  </View>
+                </Pressable>
+              );
+            })}
+          </View>
         </View>
       </ScrollView>
 
@@ -577,25 +614,43 @@ const styles = StyleSheet.create({
     paddingVertical: 20,
     gap: 12,
   },
+  toneSection: {
+    gap: 10,
+    paddingTop: 14,
+    borderTopWidth: StyleSheet.hairlineWidth,
+  },
+  toneHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  toneBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 9,
+    height: 22,
+    borderRadius: 11,
+  },
+  toneBadgeDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+  },
   toneBar: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingTop: 14,
-    borderTopWidth: StyleSheet.hairlineWidth,
   },
   swatchOuter: {
     width: 30,
     height: 30,
-    borderRadius: 15,
-    borderWidth: 2,
     alignItems: 'center',
     justifyContent: 'center',
   },
   swatchInner: {
-    width: 22,
-    height: 22,
-    borderRadius: 11,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   foot: {
     paddingHorizontal: 18,

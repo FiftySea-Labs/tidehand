@@ -544,20 +544,51 @@ export function AvatarPicker(props: {
         </Switch>
       </div>
 
-      <div class="avatar-picker-tones" role="radiogroup" aria-label={t('common.avatar.color')}>
-        <For each={AVATAR_TONE_IDS}>
-          {(tone) => (
-            <button
-              type="button"
-              role="radio"
-              class={`tone-swatch tone-swatch-${tone}`}
-              aria-checked={props.value.tone === tone ? 'true' : 'false'}
-              title={t(TONE_LABEL_KEYS[tone])}
-              disabled={props.disabled}
-              onClick={() => setTone(tone)}
-            />
-          )}
-        </For>
+      <div class="avatar-picker-tone-section">
+        <div class="avatar-picker-tone-head">
+          <span class="avatar-picker-tone-label">{t('common.avatar.color')}</span>
+          <span class={`avatar-picker-tone-badge avatar-tone-${props.value.tone}`}>
+            <span class="avatar-picker-tone-badge-dot" aria-hidden="true" />
+            <span>{t(TONE_LABEL_KEYS[props.value.tone])}</span>
+          </span>
+        </div>
+        <div
+          class={['avatar-picker-tones', `avatar-picker-tones-${props.entity}`]}
+          role="radiogroup"
+          aria-label={t('common.avatar.color')}
+        >
+          <For each={AVATAR_TONE_IDS}>
+            {(tone) => {
+              const active = () => props.value.tone === tone;
+              return (
+                <button
+                  type="button"
+                  role="radio"
+                  class={['avatar-tone-chip', `avatar-tone-${tone}`, { 'is-active': active() }]}
+                  aria-checked={active() ? 'true' : 'false'}
+                  aria-label={t(TONE_LABEL_KEYS[tone])}
+                  title={t(TONE_LABEL_KEYS[tone])}
+                  disabled={props.disabled}
+                  onClick={() => setTone(tone)}
+                >
+                  <span class="avatar-tone-chip-core" aria-hidden="true">
+                    <Show when={active()}>
+                      <svg viewBox="0 0 12 12" fill="none" aria-hidden="true">
+                        <path
+                          d="M2.6 6.2 4.9 8.5 9.4 3.8"
+                          stroke="currentColor"
+                          stroke-width="1.9"
+                          stroke-linecap="round"
+                          stroke-linejoin="round"
+                        />
+                      </svg>
+                    </Show>
+                  </span>
+                </button>
+              );
+            }}
+          </For>
+        </div>
       </div>
     </div>
   );

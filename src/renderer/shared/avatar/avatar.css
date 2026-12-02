@@ -873,11 +873,158 @@
   text-align: center;
 }
 
-.avatar-picker-tones {
+.avatar-picker-tone-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+
+.avatar-picker-tone-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding-top: 8px;
-  border-top: 1px solid var(--line);
+}
+
+.avatar-picker-tone-label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted);
+}
+
+.avatar-picker-tone-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 999px;
+  background: var(--swatch-bg);
+  color: var(--swatch-fg);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+}
+
+.avatar-picker-tone-badge-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--swatch-fg);
+  flex: none;
+}
+
+.avatar-picker-tones {
+  display: grid;
+  grid-template-columns: repeat(8, 26px);
+  justify-content: space-between;
+  align-items: center;
+  padding: 2px 1px;
+}
+
+.avatar-tone-coral {
+  --swatch-bg: var(--tone-coral-bg);
+  --swatch-fg: var(--tone-coral-fg);
+}
+.avatar-tone-cobalt {
+  --swatch-bg: var(--tone-cobalt-bg);
+  --swatch-fg: var(--tone-cobalt-fg);
+}
+.avatar-tone-sage {
+  --swatch-bg: var(--tone-sage-bg);
+  --swatch-fg: var(--tone-sage-fg);
+}
+.avatar-tone-amber {
+  --swatch-bg: var(--tone-amber-bg);
+  --swatch-fg: var(--tone-amber-fg);
+}
+.avatar-tone-violet {
+  --swatch-bg: var(--tone-violet-bg);
+  --swatch-fg: var(--tone-violet-fg);
+}
+.avatar-tone-teal {
+  --swatch-bg: var(--tone-teal-bg);
+  --swatch-fg: var(--tone-teal-fg);
+}
+.avatar-tone-rose {
+  --swatch-bg: var(--tone-rose-bg);
+  --swatch-fg: var(--tone-rose-fg);
+}
+.avatar-tone-ink {
+  --swatch-bg: var(--tone-ink-bg);
+  --swatch-fg: var(--tone-ink-fg);
+}
+
+.avatar-tone-chip {
+  position: relative;
+  width: 26px;
+  height: 26px;
+  aspect-ratio: 1 / 1;
+  padding: 0;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  border: 1px solid var(--line);
+  background: var(--swatch-bg);
+  cursor: pointer;
+  transition:
+    transform var(--duration-fast) cubic-bezier(0.22, 1.4, 0.36, 1),
+    box-shadow var(--duration-fast) ease,
+    border-color var(--duration-fast) ease,
+    background var(--duration-fast) ease;
+}
+
+.avatar-picker-tones-flow .avatar-tone-chip {
+  border-radius: 8px;
+}
+
+.avatar-tone-chip-core {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--swatch-fg);
+  color: var(--swatch-bg);
+  display: grid;
+  place-items: center;
+  transition:
+    width var(--duration-fast) cubic-bezier(0.22, 1.4, 0.36, 1),
+    height var(--duration-fast) cubic-bezier(0.22, 1.4, 0.36, 1),
+    border-radius var(--duration-fast) ease;
+}
+
+.avatar-picker-tones-flow .avatar-tone-chip-core {
+  border-radius: 4px;
+}
+
+.avatar-tone-chip-core svg {
+  width: 11px;
+  height: 11px;
+  display: block;
+}
+
+.avatar-tone-chip:hover:not(:disabled) {
+  transform: translateY(-1px) scale(1.06);
+  border-color: var(--swatch-fg);
+}
+
+.avatar-tone-chip:hover:not(:disabled) .avatar-tone-chip-core {
+  width: 14px;
+  height: 14px;
+}
+
+.avatar-tone-chip.is-active {
+  background: var(--swatch-fg);
+  border-color: transparent;
+  box-shadow:
+    0 0 0 2px var(--surface),
+    0 0 0 3.5px var(--swatch-fg);
+}
+
+.avatar-tone-chip.is-active .avatar-tone-chip-core {
+  width: 16px;
+  height: 16px;
+  background: transparent;
 }
