@@ -6,6 +6,7 @@ import { usePreferences } from '../../i18n/preferences';
 import { Action, ChoiceGroup, IconButton } from '../../ui/components';
 import { Icon } from '../../ui/icons';
 import { CommandButton, ErrorNotice, Loading, SelectField, SwitchControl, SwitchField, timestamp } from '../../ui/live';
+import { SelectMenu } from '../../ui/SelectMenu';
 import { strategyDescription, strategyLabel } from './route-labels';
 import type { ModelDirectory, ModelRoute } from './model-types';
 
@@ -356,30 +357,19 @@ export function RouteEditorView(props: { route?: ModelRoute; catalog?: ModelDire
               <span>{t('desktop.settingsModels.selectionStrategy')}</span>
               <small class="muted">{strategyDescription(activeStrategy(), t)}</small>
             </label>
-            <select
+            <SelectMenu
               id="route-strategy-select"
+              variant="compact"
+              align="end"
               class="setting-select"
-              aria-label={t('desktop.settingsModels.selectionStrategy')}
+              ariaLabel={t('desktop.settingsModels.selectionStrategy')}
               value={activeStrategy()}
-              onChange={(event) => setStrategy(event.currentTarget.value as RouteStrategy)}
-            >
-              <For each={mainOptions()}>
-                {(value) => (
-                  <option value={value} selected={activeStrategy() === value}>
-                    {strategyLabel(value, t)}
-                  </option>
-                )}
-              </For>
-              <optgroup label={t('desktop.settingsModels.moreStrategies')}>
-                <For each={strategies.slice(3)}>
-                  {(value) => (
-                    <option value={value} selected={activeStrategy() === value}>
-                      {strategyLabel(value, t)}
-                    </option>
-                  )}
-                </For>
-              </optgroup>
-            </select>
+              options={[
+                ...mainOptions().map((value) => ({ value, label: strategyLabel(value, t) })),
+                ...strategies.slice(3).map((value) => ({ value, label: strategyLabel(value, t) })),
+              ]}
+              onChange={(next) => setStrategy(next as RouteStrategy)}
+            />
           </div>
 
           <Show when={kind() === 'modelRoute' && effortOptions().length > 0}>
@@ -479,22 +469,28 @@ export function RouteEditorView(props: { route?: ModelRoute; catalog?: ModelDire
                         )?.efforts ?? [];
                       return (
                         <Show when={modelEfforts.length > 0 || Boolean(entry.effort)}>
-                          <select
+                          <SelectMenu
+                            variant="compact"
+                            align="end"
                             class="setting-select route-candidate-effort"
-                            aria-label={t('desktop.settingsModels.effortOverride') + ' · ' + candidateLabel(entry)}
+                            ariaLabel={t('desktop.settingsModels.effortOverride') + ' · ' + candidateLabel(entry)}
                             value={entry.effort ?? ''}
-                            onChange={(event) => {
-                              const nextEffort = event.currentTarget.value || undefined;
+                            options={[
+                              { value: '', label: t('desktop.settingsModels.routeEffort') },
+                              ...[...new Set([...modelEfforts, ...(entry.effort ? [entry.effort] : [])])].map(
+                                (tier) => ({
+                                  value: tier,
+                                  label: tier,
+                                }),
+                              ),
+                            ]}
+                            onChange={(next) => {
+                              const nextEffort = next || undefined;
                               setEntries((all) =>
                                 all.map((item) => (item === entry ? { ...item, effort: nextEffort } : item)),
                               );
                             }}
-                          >
-                            <option value="">{t('desktop.settingsModels.routeEffort')}</option>
-                            <For each={[...new Set([...modelEfforts, ...(entry.effort ? [entry.effort] : [])])]}>
-                              {(tier) => <option value={tier}>{tier}</option>}
-                            </For>
-                          </select>
+                          />
                         </Show>
                       );
                     })()}
@@ -540,27 +536,26 @@ export function RouteEditorView(props: { route?: ModelRoute; catalog?: ModelDire
             <label for="route-add-candidate" class="muted">
               {t('desktop.settingsModels.addSource')}
             </label>
-            <select
+            <SelectMenu
               id="route-add-candidate"
+              variant="compact"
               class="setting-select"
-              aria-label={t('desktop.settingsModels.availableCandidates')}
+              ariaLabel={t('desktop.settingsModels.availableCandidates')}
               value=""
-              disabled={remaining().length === 0}
-              onChange={(event) => {
-                const value = event.currentTarget.value;
-                event.currentTarget.value = '';
-                appendCandidate(value);
-              }}
-            >
-              <option value="">
-                {remaining().length === 0
+              placeholder={
+                remaining().length === 0
                   ? t('desktop.settingsModels.allCompatibleSourcesAdded')
-                  : t('desktop.settingsModels.chooseASourceToAdd')}
-              </option>
-              <For each={remaining()}>
-                {(entry) => <option value={candidateKey(entry)}>{candidateLabel(entry)}</option>}
-              </For>
-            </select>
+                  : t('desktop.settingsModels.chooseASourceToAdd')
+              }
+              disabled={remaining().length === 0}
+              options={remaining().map((entry) => ({
+                value: candidateKey(entry),
+                label: candidateLabel(entry),
+              }))}
+              onChange={(value) => {
+                if (value) appendCandidate(value);
+              }}
+            />
           </div>
         </Show>
       </section>

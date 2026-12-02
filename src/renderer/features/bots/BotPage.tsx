@@ -1,4 +1,4 @@
-import { resolveEntityAvatarState } from '@tidehand/avatar-kit';
+import { resolveBotAvatar, resolveEntityAvatarState, type EntityAvatarConfig } from '@tidehand/avatar-kit';
 import { createEffect, createMemo, createSignal, createUniqueId, For, onCleanup, Show } from 'solid-js';
 import type { ControlActionRecord, Run } from '../../../shared/host';
 import {
@@ -18,15 +18,18 @@ import { usePreferences } from '../../i18n/preferences';
 import { Action, Empty, IconButton, Modal } from '../../ui/components';
 import { Icon } from '../../ui/icons';
 import { CommandButton, ErrorNotice, Loading, Status } from '../../ui/live';
+import { StreamingIndicator } from '../../ui/StreamingIndicator';
 import { SwitchOfferBanner } from '../operations/SwitchOfferBanner';
 import type { ModelDirectory } from '../settings/model-types';
 import type { A2uiUserAction } from '../../shared/execution/a2ui';
 import { A2uiCard } from '../../shared/execution/A2uiCard';
 import { AttachmentPreviewModal } from '../../shared/execution/AttachmentPreviewModal';
 import { annotatedFileName, burnAnnotationsToPng } from '../../shared/execution/annotation-burn-in';
+import { createChatScrollController } from '../../shared/execution/chat-scroll';
 import { HtmlArtifactFrame } from '../../shared/execution/HtmlArtifactFrame';
 import { ImageGenerationBlock } from '../../shared/execution/ImageGenerationBlock';
 import { summarizeAnnotationRegions, type ImageAnnotationItem } from '../../../shared/image-annotation';
+import { AvatarPickerPopover } from '../../shared/avatar/AvatarPicker';
 import { runToAvatarSnapshot } from '../../shared/avatar/live-state';
 import { Avatar } from './Avatar';
 import { BotComposer } from './BotComposer';
@@ -142,6 +145,10 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
   const moreMenuId = createUniqueId();
   let moreMenuRef: HTMLDivElement | undefined;
   let scroll!: HTMLDivElement;
+  let outerScroll: HTMLDivElement | undefined;
+  let innerScroll: HTMLDivElement | undefined;
+  const scrollController = createChatScrollController();
+  onCleanup(() => scrollController.dispose());
   let input: HTMLTextAreaElement | undefined;
   let findInput: HTMLInputElement | undefined;
   let mainHostEl: HTMLElement | undefined;
@@ -489,15 +496,33 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
   );
 
   createEffect(
-    () => ({ last: transcript().at(-1)?.seq, length: interim().length, selected: selected() }),
-    (_, previous) => {
-      if (!scroll) return;
-      const closeToBottom = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 144;
-      if (!previous || closeToBottom || previous.selected !== selected()) {
-        requestAnimationFrame(() => {
-          if (scroll) scroll.scrollTop = scroll.scrollHeight;
-        });
+    () => splitActive(),
+    (isSplit) => {
+      const target = isSplit ? innerScroll : outerScroll;
+      if (target) {
+        scroll = target;
+        scrollController.attach(target);
       }
+    },
+  );
+
+  createEffect(
+    () => {
+      const sid = selected();
+      const items = transcript();
+      const last = items.at(-1);
+      const interimLen = interim().length;
+      const streamingMarker = activeRun()?.id ?? '';
+      return {
+        sessionKey: sid ? `${props.bot.id}:${sid}` : undefined,
+        count: items.length + (interimLen > 0 ? 1 : 0),
+        tailKey: last
+          ? `${last.id}:${last.seq}:${interimLen}:${streamingMarker}`
+          : `interim:${interimLen}:${streamingMarker}`,
+      };
+    },
+    (snapshot) => {
+      scrollController.update(snapshot);
     },
   );
 
@@ -604,6 +629,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
         setStagedAnnotations({});
         setReplyTo(undefined);
         setStarterSending(false);
+        scrollController.pinToBottom();
         if (result.sessionId !== selected() || !props.sessionId) go(`bots/${props.bot.id}/${result.sessionId}`);
         refreshHostViews();
       },
@@ -1090,9 +1116,9 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
 
           <Show when={interim() || inProgress()}>
             <article class="message-bot is-streaming">
-              <Avatar bot={props.bot} size="small" state={botLiveState()} />
               <div class="message-copy">
                 <div class="message-author">
+                  <Avatar bot={props.bot} size="small" state={botLiveState()} />
                   <strong>{props.bot.name}</strong>
                   <Show when={activeRun()}>{(value) => <Status value={value().status} />}</Show>
                 </div>
@@ -1100,9 +1126,15 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
                 <Show
                   when={interim()}
                   fallback={
-                    <Show when={!activeRun()?.uiBlocks?.some((block) => block.kind === 'image_generation')}>
-                      <div class="message-bubble">
-                        <span class="streaming-dots">…</span>
+                    <Show
+                      when={
+                        !activeRun()?.uiBlocks?.some((block) => block.kind === 'image_generation') &&
+                        !activeRun()?.reasoning?.trim() &&
+                        !(activeRun()?.steps?.length ?? 0)
+                      }
+                    >
+                      <div class="message-streaming-wait">
+                        <StreamingIndicator />
                       </div>
                     </Show>
                   }
@@ -1214,6 +1246,52 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
           inspectorLabel={
             rightRailMode() === 'side_question' ? t('desktop.bots.sideQuestion') : t('desktop.base.details')
           }
+          inspectorTitle={props.bot.name}
+          inspectorSubtitle={props.bot.summary || props.bot.role}
+          onEditInspectorIdentity={rightRailMode() === 'inspector' ? () => setEditing(true) : undefined}
+          inspectorLeading={
+            rightRailMode() === 'side_question' ? (
+              <button
+                type="button"
+                class="inspector-header-back"
+                onClick={() => {
+                  setRightRailMode('inspector');
+                  setSideEntries([]);
+                  setSideQuote(undefined);
+                }}
+              >
+                <Icon name="back" />
+                <span>{t('desktop.nav.backToDetails')}</span>
+              </button>
+            ) : undefined
+          }
+          inspectorMark={
+            <AvatarPickerPopover
+              entity="bot"
+              entityId={props.bot.id}
+              name={props.bot.name}
+              value={resolveBotAvatar(props.bot)}
+              disabled={props.bot.archived}
+              onChange={(next: EntityAvatarConfig) => {
+                void action.execute(
+                  () =>
+                    invoke('bots.save', {
+                      id: props.bot.id,
+                      expectedVersion: props.bot.version,
+                      name: props.bot.name,
+                      role: props.bot.role,
+                      avatar: next,
+                      avatarColor: next.tone,
+                    }),
+                  () => {
+                    refreshHostViews();
+                  },
+                );
+              }}
+            >
+              <Avatar bot={props.bot} size="small" state={botLiveState()} alive />
+            </AvatarPickerPopover>
+          }
           mark={<Avatar bot={props.bot} size="small" state={botLiveState()} />}
           actions={
             <>
@@ -1249,16 +1327,10 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
           }
           inspectorActions={
             <Show when={rightRailMode() === 'inspector'}>
-              <IconButton
-                class="outlined"
-                icon="edit"
-                label={t('desktop.base.edit')}
-                onClick={() => setEditing(true)}
-              />
               <div class="inspector-more-wrap">
                 <button
                   type="button"
-                  class="icon-button outlined"
+                  class="icon-button inspector-chrome-btn"
                   popovertarget={moreMenuId}
                   aria-label={t('common.action.moreActions')}
                   title={t('common.action.moreActions')}
@@ -1335,7 +1407,11 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
             </Show>
           }
           scrollRef={(element) => {
-            scroll = element;
+            outerScroll = element;
+            if (!splitActive()) {
+              scroll = element;
+              scrollController.attach(element);
+            }
           }}
           footer={<Show when={!splitActive()}>{renderPrimaryFooter()}</Show>}
         >
@@ -1357,7 +1433,11 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
                 <div
                   class="entity-scroll split-pane-scroll"
                   ref={(element) => {
-                    scroll = element;
+                    innerScroll = element;
+                    if (splitActive()) {
+                      scroll = element;
+                      scrollController.attach(element);
+                    }
                   }}
                 >
                   {renderPrimaryTranscript()}

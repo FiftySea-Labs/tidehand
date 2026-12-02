@@ -3,6 +3,7 @@ import { href } from '../../app/navigation';
 import { usePreferences } from '../../i18n/preferences';
 import { Action, ChoiceGroup, Empty, Field, KeyValues, Modal, PageHead, PreviewForm } from '../../ui/components';
 import { Icon } from '../../ui/icons';
+import { SelectMenu } from '../../ui/SelectMenu';
 import type { ExampleSchedule } from './examples';
 
 export function ScheduleList(props: { schedules: readonly ExampleSchedule[]; onNew: () => void }) {
@@ -147,14 +148,20 @@ export function ScheduleForm(props: { schedule?: ExampleSchedule; examples: bool
           onChange={setMode}
         />
       </div>
-      <label class="field">
+      <div class="field">
         <span>{t('desktop.base.executor')}</span>
-        <select>
-          <Show when={props.examples} fallback={<option>—</option>}>
-            <option>{t(mode() === 'botMode' ? 'desktop.base.harbor' : 'desktop.base.weeklyFlow')}</option>
-          </Show>
-        </select>
-      </label>
+        <SelectMenu
+          value="default"
+          onChange={() => {}}
+          options={[
+            {
+              value: 'default',
+              label: props.examples ? t(mode() === 'botMode' ? 'desktop.base.harbor' : 'desktop.base.weeklyFlow') : '—',
+            },
+          ]}
+          ariaLabel={t('desktop.base.executor')}
+        />
+      </div>
       <Show when={mode() === 'botMode'} fallback={<Field label={t('desktop.base.inputs')} multiline />}>
         <div class="field">
           <span>{t('desktop.base.session')}</span>
@@ -169,12 +176,15 @@ export function ScheduleForm(props: { schedule?: ExampleSchedule; examples: bool
           />
         </div>
         <Show when={session() === 'existingSession'}>
-          <label class="field">
+          <div class="field">
             <span>{t('desktop.base.conversations')}</span>
-            <select>
-              <option>{props.examples ? t('desktop.base.harborPreview') : '—'}</option>
-            </select>
-          </label>
+            <SelectMenu
+              value="default"
+              onChange={() => {}}
+              options={[{ value: 'default', label: props.examples ? t('desktop.base.harborPreview') : '—' }]}
+              ariaLabel={t('desktop.base.conversations')}
+            />
+          </div>
         </Show>
         <KeyValues
           items={[
@@ -208,14 +218,15 @@ export function ScheduleForm(props: { schedule?: ExampleSchedule; examples: bool
           <Field label={t('desktop.base.date')} type="date" />
         </Show>
         <Show when={frequency() === 'weekly'}>
-          <label class="field">
+          <div class="field">
             <span>{t('desktop.base.weekday')}</span>
-            <select>
-              <For each={weekdays}>
-                {(day) => <option selected={day === initialSchedule?.id}>{t(`desktop.base.${day}`)}</option>}
-              </For>
-            </select>
-          </label>
+            <SelectMenu
+              value={initialSchedule?.id ?? weekdays[0]}
+              onChange={() => {}}
+              options={weekdays.map((day) => ({ value: day, label: t(`desktop.base.${day}`) }))}
+              ariaLabel={t('desktop.base.weekday')}
+            />
+          </div>
         </Show>
         <Field label={t('desktop.base.time')} type="time" value={props.schedule?.id === 'friday' ? '16:00' : '09:00'} />
         <Field
@@ -223,12 +234,15 @@ export function ScheduleForm(props: { schedule?: ExampleSchedule; examples: bool
           value={props.schedule?.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone}
         />
       </div>
-      <label class="field">
+      <div class="field">
         <span>{t('desktop.base.modelOverride')}</span>
-        <select>
-          <option>{t('desktop.base.noOverride')}</option>
-        </select>
-      </label>
+        <SelectMenu
+          value="none"
+          onChange={() => {}}
+          options={[{ value: 'none', label: t('desktop.base.noOverride') }]}
+          ariaLabel={t('desktop.base.modelOverride')}
+        />
+      </div>
     </PreviewForm>
   );
 }

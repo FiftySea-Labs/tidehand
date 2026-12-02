@@ -323,9 +323,10 @@ try {
   const countText = await page.locator('.chat-find-count').textContent();
   assert.equal(countText?.trim(), '1 / 1', '⌘F find bar should match 1 message');
 
-  // Fork from the assistant message via hover action
+  // Fork from the assistant message via hover overflow menu
   await page.locator('.message-bot').first().hover();
-  await page.locator('.message-bot .msg-action-btn[title="从此处分叉"]').click();
+  await page.locator('.message-bot .msg-action-more-btn').first().click();
+  await page.locator('.message-bot .msg-more-menu button[title="从此处分叉"]').click();
   await page.waitForTimeout(400);
   // Open SessionPopover to verify Fork badge and Export Markdown icon
   await page.locator('.session-popover-wrap > button').click();

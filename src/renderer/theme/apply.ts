@@ -90,7 +90,6 @@ export function computeThemeSignature(snapshot: AppearanceBootstrapSnapshot): st
     preference.interfaceFont ?? '',
     preference.codeFont ?? '',
     preference.chatWidth,
-    preference.chatStyle,
     preference.sidebarVibrancy ? 'vib' : 'solid',
     resolvedHighContrast ? 'hc' : 'std',
     resolvedReducedMotion ? 'rm' : 'nm',
@@ -122,7 +121,6 @@ export function applyAppearanceToDom(
   root.dataset.contrast = snapshot.resolvedHighContrast ? 'high' : 'standard';
   root.dataset.motion = snapshot.resolvedReducedMotion ? 'reduce' : 'normal';
   root.dataset.chatWidth = snapshot.preference.chatWidth;
-  root.dataset.chatStyle = snapshot.preference.chatStyle;
   root.dataset.vibrancy = snapshot.preference.sidebarVibrancy ? 'true' : 'false';
   root.style.colorScheme = snapshot.resolvedScheme;
 

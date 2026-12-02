@@ -16,7 +16,6 @@ import {
   APP_ICON_IDS,
   APPEARANCE_MODES,
   BUILTIN_THEME_PRESET_IDS,
-  CHAT_STYLE_PRESETS,
   CHAT_WIDTH_PRESETS,
   CONTRAST_MODES,
   DEFAULT_APPEARANCE_PREFERENCE,
@@ -504,7 +503,6 @@ function buildSectionDiscovery(
         interfaceFont: 'string | null (safe font family name, or null for Geist default)',
         codeFont: 'string | null (safe monospace font family name, or null for default)',
         chatWidth: CHAT_WIDTH_PRESETS,
-        chatStyle: CHAT_STYLE_PRESETS,
         sidebarVibrancy: 'boolean (macOS only)',
       },
     };

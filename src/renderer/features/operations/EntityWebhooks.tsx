@@ -38,10 +38,15 @@ export function EntityWebhooks(props: { target: ObjectRef; archived: boolean }) 
   const related = () =>
     (webhooks.data() ?? []).filter((wh) => wh.target.kind === props.target.kind && wh.target.id === props.target.id);
 
+  function closeCreateModal() {
+    setCreating(false);
+    setName('');
+  }
+
   function createWebhook(event: Event) {
     event.preventDefault();
     const trimmed = name().trim();
-    if (!trimmed) return;
+    if (!trimmed || action.pending()) return;
     void action.execute(
       () =>
         invoke<{ webhook: WebhookItem; signingSecret: string }>('webhooks.create', {
@@ -138,16 +143,16 @@ export function EntityWebhooks(props: { target: ObjectRef; archived: boolean }) 
       </section>
 
       <Show when={creating()}>
-        <Modal title={t('desktop.operations.newWebhook')} onClose={() => setCreating(false)}>
-          <form class="form" onSubmit={createWebhook}>
-            <Field label={t('desktop.base.name')} value={name()} onInput={setName} required />
-            <ErrorNotice error={action.error()} />
-            <div class="form-actions">
-              <Action onClick={() => setCreating(false)}>{t('desktop.base.cancel')}</Action>
-              <Action primary disabled={!name().trim() || action.pending()} onClick={createWebhook}>
-                {t('desktop.base.save')}
-              </Action>
-            </div>
+        <Modal title={t('desktop.operations.newWebhook')} onClose={closeCreateModal}>
+          <form class="live-form" aria-busy={action.pending() ? 'true' : 'false'} onSubmit={createWebhook}>
+            <Field label={t('desktop.base.name')} value={name()} onInput={setName} required placeholder="GitHub Push" />
+            <footer>
+              <ErrorNotice error={action.error()} />
+              <Action onClick={closeCreateModal}>{t('desktop.base.cancel')}</Action>
+              <button type="submit" class="action primary" disabled={!name().trim() || action.pending()}>
+                {action.pending() ? t('errors.ui.working') : t('desktop.base.save')}
+              </button>
+            </footer>
           </form>
         </Modal>
       </Show>
@@ -155,15 +160,15 @@ export function EntityWebhooks(props: { target: ObjectRef; archived: boolean }) 
       <Show when={confirmDelete()} keyed>
         {(item) => (
           <Modal title={t('desktop.operations.deleteWebhook')} onClose={() => setConfirmDelete(undefined)}>
-            <div class="form">
+            <div class="live-form">
               <p class="muted">{t('desktop.operations.deleteItsSigningSecretWill', { name: item.name })}</p>
-              <ErrorNotice error={action.error()} />
-              <div class="form-actions">
+              <footer>
+                <ErrorNotice error={action.error()} />
                 <Action onClick={() => setConfirmDelete(undefined)}>{t('desktop.base.cancel')}</Action>
                 <Action primary disabled={action.pending()} onClick={() => removeWebhook(item)}>
                   {t('desktop.operations.delete')}
                 </Action>
-              </div>
+              </footer>
             </div>
           </Modal>
         )}
@@ -172,20 +177,23 @@ export function EntityWebhooks(props: { target: ObjectRef; archived: boolean }) 
       <Show when={createdSecret()}>
         {(secret) => (
           <Modal title={t('desktop.operations.webhookCreated')} onClose={() => setCreatedSecret(undefined)}>
-            <div class="form">
+            <div class="live-form">
               <p class="muted">{t('desktop.operations.copyThisSigningSecretNow')}</p>
-              <p class="muted">
-                {t('desktop.operations.endpointPath')} <code>/webhooks/{secret().id}</code>
-              </p>
-              <code class="live-wrap">{secret().secret}</code>
-              <div class="form-actions">
+              <div class="webhook-endpoint-row">
+                <span class="muted">{t('desktop.operations.endpointPath')}</span>
+                <code class="webhook-endpoint-code">/webhooks/{secret().id}</code>
+              </div>
+              <pre class="live-code webhook-secret-code">
+                <code>{secret().secret}</code>
+              </pre>
+              <footer>
                 <Action icon={copied() ? 'check' : 'copy'} onClick={() => void copyText(secret().secret)}>
                   {copied() ? t('common.action.copied') : t('desktop.operations.copySecret')}
                 </Action>
                 <Action primary onClick={() => setCreatedSecret(undefined)}>
                   {t('desktop.base.close')}
                 </Action>
-              </div>
+              </footer>
             </div>
           </Modal>
         )}

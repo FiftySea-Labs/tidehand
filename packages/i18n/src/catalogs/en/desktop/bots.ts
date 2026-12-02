@@ -254,5 +254,7 @@ export const enDesktopBots = defineMessages('desktop.bots', {
   'desktop.bots.workspaceFiles2': 'Workspace files',
   'desktop.bots.workspaceFiles3': 'Workspace files ({count})',
   'desktop.bots.workspaceFolder': 'Workspace folder',
+  'desktop.bots.earlier': 'Earlier',
+  'desktop.bots.previous7Days': 'Previous 7 days',
   'desktop.bots.yourManuallyBoundLocalFolder': 'Your manually bound local folder on disk will NOT be deleted.',
 });

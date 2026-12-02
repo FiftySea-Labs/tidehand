@@ -1,4 +1,4 @@
-import { resolveEntityAvatarState } from '@tidehand/avatar-kit';
+import { resolveEntityAvatarState, resolveFlowAvatar, type EntityAvatarConfig } from '@tidehand/avatar-kit';
 import { createSignal, createUniqueId, For, Show } from 'solid-js';
 import {
   resolveFlowGraph,
@@ -18,9 +18,10 @@ import {
 import { go, href } from '../../app/navigation';
 import { WorkspaceLayout, type WorkspacePanel } from '../../app/workspace/WorkspaceLayout';
 import { usePreferences } from '../../i18n/preferences';
-import { Action, ChoiceGroup, Empty, Field, IconButton, Modal, PageHead } from '../../ui/components';
+import { Action, ChoiceGroup, Empty, Field, Modal, PageHead } from '../../ui/components';
 import { Icon } from '../../ui/icons';
 import { CommandButton, ErrorNotice, Loading } from '../../ui/live';
+import { AvatarPickerPopover } from '../../shared/avatar/AvatarPicker';
 import { runToAvatarSnapshot } from '../../shared/avatar/live-state';
 import { InlineAttentionCard } from '../../shared/execution/InlineAttentionCard';
 import { FlowAvatar } from './FlowAvatar';
@@ -361,46 +362,83 @@ export function FlowPage(props: { flow: Flow; panel: WorkspacePanel; runId?: str
         panel={props.panel}
         name={props.flow.name}
         inspectorLabel={t('desktop.base.flowDetails')}
+        inspectorTitle={props.flow.name}
+        inspectorSubtitle={t('desktop.flows.stepsMeta', {
+          version: props.flow.version,
+          count: props.flow.steps.length,
+        })}
+        onEditInspectorIdentity={!selectedStepId() ? () => setEditing(true) : undefined}
+        inspectorMark={
+          <AvatarPickerPopover
+            entity="flow"
+            entityId={props.flow.id}
+            name={props.flow.name}
+            value={resolveFlowAvatar(props.flow)}
+            disabled={props.flow.archived}
+            onChange={(next: EntityAvatarConfig) => {
+              void quickAction.execute(
+                () =>
+                  invoke('flows.save', {
+                    id: props.flow.id,
+                    expectedVersion: props.flow.version,
+                    name: props.flow.name,
+                    goal: props.flow.goal,
+                    steps: props.flow.steps,
+                    edges: props.flow.edges,
+                    layout: props.flow.layout,
+                    executionMode: props.flow.executionMode,
+                    paused: props.flow.paused,
+                    inputFields: props.flow.inputFields,
+                    output: props.flow.output,
+                    completion: props.flow.completion,
+                    avatar: next,
+                  }),
+                () => {
+                  refreshHostViews();
+                },
+              );
+            }}
+          >
+            <FlowAvatar flow={props.flow} size="small" state={flowLiveState()} />
+          </AvatarPickerPopover>
+        }
         mark={<FlowAvatar flow={props.flow} size="small" state={flowLiveState()} />}
         inspectorActions={
-          <>
-            <IconButton class="outlined" icon="edit" label={t('desktop.base.edit')} onClick={() => setEditing(true)} />
-            <div class="inspector-more-wrap">
+          <div class="inspector-more-wrap">
+            <button
+              type="button"
+              class="icon-button inspector-chrome-btn"
+              popovertarget={moreMenuId}
+              aria-label={t('common.action.moreActions')}
+              title={t('common.action.moreActions')}
+            >
+              <Icon name="more" />
+            </button>
+            <div ref={moreMenuRef} id={moreMenuId} popover="auto" class="action-popover inspector-more-menu">
               <button
                 type="button"
-                class="icon-button outlined"
-                popovertarget={moreMenuId}
-                aria-label={t('common.action.moreActions')}
-                title={t('common.action.moreActions')}
+                class="nav-link"
+                onClick={() => {
+                  moreMenuRef?.hidePopover?.();
+                  setEditing(true);
+                }}
               >
-                <Icon name="more" />
+                <Icon name="edit" />
+                <span>{t('desktop.base.edit')}</span>
               </button>
-              <div ref={moreMenuRef} id={moreMenuId} popover="auto" class="action-popover inspector-more-menu">
-                <button
-                  type="button"
-                  class="nav-link"
-                  onClick={() => {
-                    moreMenuRef?.hidePopover?.();
-                    setEditing(true);
-                  }}
-                >
-                  <Icon name="edit" />
-                  <span>{t('desktop.base.edit')}</span>
-                </button>
-                <button
-                  type="button"
-                  class="nav-link danger-link"
-                  onClick={() => {
-                    moreMenuRef?.hidePopover?.();
-                    setArchiveConfirm(true);
-                  }}
-                >
-                  <Icon name="trash" />
-                  <span>{props.flow.archived ? t('desktop.flows.restoreFlow') : t('desktop.flows.archiveFlow')}</span>
-                </button>
-              </div>
+              <button
+                type="button"
+                class="nav-link danger-link"
+                onClick={() => {
+                  moreMenuRef?.hidePopover?.();
+                  setArchiveConfirm(true);
+                }}
+              >
+                <Icon name="trash" />
+                <span>{props.flow.archived ? t('desktop.flows.restoreFlow') : t('desktop.flows.archiveFlow')}</span>
+              </button>
             </div>
-          </>
+          </div>
         }
         inspector={
           <Show when={props.panel.open}>

@@ -6,6 +6,7 @@ import { usePreferences } from '../../i18n/preferences';
 import { Action, ChoiceGroup, Empty, Modal } from '../../ui/components';
 import { Icon } from '../../ui/icons';
 import { ErrorNotice, Loading, SwitchField, timestamp } from '../../ui/live';
+import { SelectMenu } from '../../ui/SelectMenu';
 import {
   PrincipalAclDrawer,
   type AclBotOption,
@@ -1561,19 +1562,19 @@ export function RemoteSettings(props: { desktop?: boolean }) {
                               <Show when={draft().role !== 'owner'}>
                                 <div class="remote-pending-acl-form">
                                   <div class="remote-pending-acl-row">
-                                    <select
+                                    <SelectMenu
+                                      variant="compact"
                                       class="setting-select"
-                                      aria-label={t('desktop.settingsRemote.member')}
+                                      ariaLabel={t('desktop.settingsRemote.member')}
                                       value={draft().targetPrincipalId}
-                                      onChange={(e) =>
-                                        updatePairingDraft(req.requestId, { targetPrincipalId: e.currentTarget.value })
+                                      options={[
+                                        { value: '__new__', label: t('desktop.settingsRemote.createNewMember') },
+                                        ...familyPrincipals().map((p) => ({ value: p.id, label: p.displayName })),
+                                      ]}
+                                      onChange={(next) =>
+                                        updatePairingDraft(req.requestId, { targetPrincipalId: next })
                                       }
-                                    >
-                                      <option value="__new__">{t('desktop.settingsRemote.createNewMember')}</option>
-                                      <For each={familyPrincipals()}>
-                                        {(p) => <option value={p.id}>{p.displayName}</option>}
-                                      </For>
-                                    </select>
+                                    />
                                     <Show when={draft().targetPrincipalId === '__new__'}>
                                       <input
                                         type="text"
@@ -1782,16 +1783,22 @@ export function RemoteSettings(props: { desktop?: boolean }) {
                 <div class="settings-rows remote-client-startup-row">
                   <div class="setting-row">
                     <span>{t('desktop.settingsRemote.defaultWorkspaceOnLaunch')}</span>
-                    <select
+                    <SelectMenu
+                      variant="compact"
+                      align="end"
                       class="setting-select"
-                      aria-label={t('desktop.settingsRemote.defaultWorkspaceOnLaunch')}
+                      ariaLabel={t('desktop.settingsRemote.defaultWorkspaceOnLaunch')}
                       value={
                         clientState()?.startupTarget.mode === 'host'
                           ? `host:${(clientState()?.startupTarget as { mode: 'host'; hostId: string } | undefined)?.hostId ?? ''}`
                           : (clientState()?.startupTarget.mode ?? 'local')
                       }
-                      onChange={(e) => {
-                        const val = e.currentTarget.value;
+                      options={[
+                        { value: 'local', label: t('desktop.settingsRemote.thisMacLocal') },
+                        { value: 'last_used', label: t('desktop.settingsRemote.rememberLastUsed') },
+                        ...(clientState()?.hosts ?? []).map((h) => ({ value: `host:${h.hostId}`, label: h.alias })),
+                      ]}
+                      onChange={(val) => {
                         const next: RemoteStartupTarget =
                           val === 'local'
                             ? { mode: 'local' }
@@ -1804,13 +1811,7 @@ export function RemoteSettings(props: { desktop?: boolean }) {
                         }
                         void action.execute(() => invoke('remoteClients.setStartupTarget', next));
                       }}
-                    >
-                      <option value="local">{t('desktop.settingsRemote.thisMacLocal')}</option>
-                      <option value="last_used">{t('desktop.settingsRemote.rememberLastUsed')}</option>
-                      <For each={clientState()?.hosts ?? []}>
-                        {(h) => <option value={`host:${h.hostId}`}>{h.alias}</option>}
-                      </For>
-                    </select>
+                    />
                   </div>
                 </div>
 
@@ -2153,19 +2154,17 @@ export function RemoteSettings(props: { desktop?: boolean }) {
                       <Show when={draft().role !== 'owner'}>
                         <div class="remote-pending-acl-form">
                           <div class="remote-pending-acl-row">
-                            <select
+                            <SelectMenu
+                              variant="compact"
                               class="setting-select"
-                              aria-label={t('desktop.settingsRemote.member')}
+                              ariaLabel={t('desktop.settingsRemote.member')}
                               value={draft().targetPrincipalId}
-                              onChange={(e) =>
-                                updatePairingDraft(req().requestId, { targetPrincipalId: e.currentTarget.value })
-                              }
-                            >
-                              <option value="__new__">{t('desktop.settingsRemote.createNewMember')}</option>
-                              <For each={familyPrincipals()}>
-                                {(p) => <option value={p.id}>{p.displayName}</option>}
-                              </For>
-                            </select>
+                              options={[
+                                { value: '__new__', label: t('desktop.settingsRemote.createNewMember') },
+                                ...familyPrincipals().map((p) => ({ value: p.id, label: p.displayName })),
+                              ]}
+                              onChange={(next) => updatePairingDraft(req().requestId, { targetPrincipalId: next })}
+                            />
                             <Show when={draft().targetPrincipalId === '__new__'}>
                               <input
                                 type="text"

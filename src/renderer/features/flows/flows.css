@@ -31,11 +31,25 @@
 .flow-run-entries {
   margin-top: 0;
 }
+.flow-run-row:hover {
+  background: var(--quiet);
+}
 .flow-run-row[aria-current="true"] {
-  background: var(--selected);
+  background: transparent;
+}
+.flow-run-row[aria-current="true"]:hover {
+  background: var(--quiet);
 }
 .flow-run-row[aria-current="true"] > .icon:first-child {
   color: var(--accent);
+}
+.flow-run-row[aria-current="true"] .flow-run-row-head::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent-outline);
+  flex: none;
 }
 .flow-run-row-head {
   display: flex;
@@ -207,9 +221,10 @@
 }
 
 .flow-version-select {
-  padding: 2px 8px;
+  min-height: 26px;
+  padding: 2px 8px 2px 10px;
   border-radius: var(--radius-pill);
-  border: 1px solid var(--line);
+  border-color: var(--line);
   background: var(--quiet);
   color: var(--muted);
   font-size: 12px;

@@ -4,6 +4,7 @@ import { invoke } from '../../app/host';
 import { usePreferences } from '../../i18n/preferences';
 import { Action, Empty } from '../../ui/components';
 import { createVirtualWindow } from '../../ui/createVirtualizer';
+import { SelectMenu } from '../../ui/SelectMenu';
 import './diagnostics.css';
 
 const PREVIEW_LOGS: readonly LogRecord[] = [
@@ -170,29 +171,33 @@ export function LiveLogViewer(props: { desktop?: boolean; initialRunId?: string 
       </div>
 
       <div class="diag-toolbar">
-        <select
+        <SelectMenu
+          variant="compact"
           class="diag-select"
-          aria-label={t('desktop.usage.logStream')}
+          ariaLabel={t('desktop.usage.logStream')}
           value={stream()}
-          onChange={(e) => setStream(e.currentTarget.value as LogStream | 'all')}
-        >
-          <option value="all">{t('desktop.usage.allStreams')}</option>
-          <option value="app">{t('desktop.usage.appIpc')}</option>
-          <option value="runtime">{t('desktop.usage.modelsMcpTools')}</option>
-        </select>
+          options={[
+            { value: 'all', label: t('desktop.usage.allStreams') },
+            { value: 'app', label: t('desktop.usage.appIpc') },
+            { value: 'runtime', label: t('desktop.usage.modelsMcpTools') },
+          ]}
+          onChange={(next) => setStream(next as LogStream | 'all')}
+        />
 
-        <select
+        <SelectMenu
+          variant="compact"
           class="diag-select"
-          aria-label={t('desktop.usage.minimumLevel')}
+          ariaLabel={t('desktop.usage.minimumLevel')}
           value={level()}
-          onChange={(e) => setLevel(e.currentTarget.value as LogLevel)}
-        >
-          <option value="trace">TRACE+</option>
-          <option value="debug">DEBUG+</option>
-          <option value="info">INFO+</option>
-          <option value="warn">WARN+</option>
-          <option value="error">ERROR+</option>
-        </select>
+          options={[
+            { value: 'trace', label: 'TRACE+' },
+            { value: 'debug', label: 'DEBUG+' },
+            { value: 'info', label: 'INFO+' },
+            { value: 'warn', label: 'WARN+' },
+            { value: 'error', label: 'ERROR+' },
+          ]}
+          onChange={(next) => setLevel(next as LogLevel)}
+        />
 
         <input
           type="search"

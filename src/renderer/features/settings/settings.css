@@ -89,8 +89,7 @@
   overflow-wrap: anywhere;
   word-break: break-word;
 }
-.setting-input,
-.setting-select {
+.setting-input {
   min-height: 36px;
   padding: 6px 12px;
   border: 1px solid var(--field-line);
@@ -98,11 +97,12 @@
   background: var(--raised);
   min-width: 0;
   max-width: 100%;
-}
-.setting-input {
   width: min(260px, 100%);
 }
 .setting-select {
+  min-height: 36px;
+  min-width: 0;
+  max-width: 100%;
   width: min(240px, 100%);
 }
 .settings-content > .muted {
@@ -1330,8 +1330,24 @@
 }
 .picker-source-btn[aria-pressed="true"],
 .picker-option-btn[aria-pressed="true"] {
-  background: var(--selected);
+  background: transparent;
   border-color: transparent;
+  font-weight: 600;
+}
+.picker-source-btn[aria-pressed="true"]:hover,
+.picker-option-btn[aria-pressed="true"]:hover {
+  background: var(--quiet);
+}
+.picker-source-btn[aria-pressed="true"] .picker-source-name::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent-outline);
+  flex: none;
+}
+.picker-option-btn[aria-pressed="true"] .icon {
+  color: var(--accent);
 }
 .picker-source-name {
   display: inline-flex;
@@ -2128,10 +2144,14 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  margin-bottom: 8px;
+  margin-bottom: 2px;
 }
 .inspector-section-head h3 {
   margin: 0;
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--muted);
 }
 .setting-inline-control {
   display: flex;
@@ -2241,11 +2261,6 @@
 .dictation-select {
   min-width: 240px;
   max-width: 100%;
-  padding: 7px 10px;
-  border-radius: 10px;
-  border: 1px solid var(--field-line);
-  background: var(--surface);
-  color: var(--text);
   font-size: 13px;
 }
 .dictation-form {

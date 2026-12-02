@@ -415,6 +415,7 @@ export interface BotChatMessageListProps {
   listRef: React.RefObject<LegendListRef | null>;
   sessionId: string | undefined;
   messages: readonly MobileChatMessage[];
+  initialScrollIndex?: number;
   hasMore: boolean;
   loadingOlder: boolean;
   starterPrompts: readonly string[] | undefined;
@@ -429,6 +430,8 @@ export interface BotChatMessageListProps {
   actionsByRunId: Map<string, MobileControlActionRecord[]>;
   inlineAttentions: readonly MobileAttentionItem[];
   onScroll: (ev: NativeSyntheticEvent<NativeScrollEvent>) => void;
+  onScrollBeginDrag?: () => void;
+  onContentSizeChange?: (width: number, height: number) => void;
   onLoadOlder: () => void;
   onPickStarterPrompt: (prompt: string) => void;
   onLongPressMessage: (msg: MobileChatMessage) => void;
@@ -608,6 +611,7 @@ export const BotChatMessageList = React.memo(function BotChatMessageList(props: 
       renderItem={renderMessage}
       recycleItems={false}
       estimatedItemSize={96}
+      initialScrollIndex={props.initialScrollIndex}
       drawDistance={drawDistance}
       maintainScrollAtEnd
       maintainScrollAtEndThreshold={0.2}
@@ -616,6 +620,8 @@ export const BotChatMessageList = React.memo(function BotChatMessageList(props: 
       keyboardDismissMode="interactive"
       keyboardShouldPersistTaps="handled"
       onScroll={props.onScroll}
+      onScrollBeginDrag={props.onScrollBeginDrag}
+      onContentSizeChange={props.onContentSizeChange}
       style={styles.stream}
       contentContainerStyle={contentContainerStyle}
       ListHeaderComponent={listHeader}

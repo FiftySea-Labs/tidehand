@@ -4,6 +4,7 @@ import { usePreferences } from '../../i18n/preferences';
 import { IconButton } from '../../ui/components';
 import { Icon } from '../../ui/icons';
 import { ErrorNotice } from '../../ui/live';
+import { StreamingIndicator } from '../../ui/StreamingIndicator';
 import { MarkdownContent } from '../../shared/execution/MarkdownContent';
 import type { Bot } from './live-types';
 
@@ -133,9 +134,6 @@ export function SideQuestionView(props: {
               {t('common.action.clear')}
             </button>
           </Show>
-          <button type="button" class="side-q-text-btn" onClick={props.onBackToInspector}>
-            {t('desktop.bots.details2')}
-          </button>
         </div>
       </div>
 
@@ -175,8 +173,7 @@ export function SideQuestionView(props: {
           </For>
           <Show when={asking()}>
             <div class="side-q-loading muted">
-              <span class="streaming-dots">…</span>
-              <span>{t('desktop.bots.thinkingPrivately')}</span>
+              <StreamingIndicator label={t('desktop.bots.thinkingPrivately')} />
             </div>
           </Show>
         </Show>

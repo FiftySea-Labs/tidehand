@@ -341,7 +341,7 @@ test('Desktop Perf-6: Structural performance contracts stay wired across preload
   assert.match(md, /keyed=\{\(seg\) => seg\.key\}/);
 
   const groupChat = readFileSync(join(repoRoot, 'src/renderer/features/groups/GroupChatPage.tsx'), 'utf8');
-  assert.match(groupChat, /isCloseToBottom/);
+  assert.match(groupChat, /createChatScrollController/);
   assert.match(groupChat, /<MarkdownContent text=\{run\(\)\.text\} streaming disabled \/>/);
   assert.match(groupChat, /<Show when=\{props\.panel\.open\}>/);
 

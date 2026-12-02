@@ -6,6 +6,7 @@ import { usePreferences } from '../../i18n/preferences';
 import { Modal } from '../../ui/components';
 import { Icon } from '../../ui/icons';
 import { ErrorNotice, LiveForm, SwitchField } from '../../ui/live';
+import { SelectMenu } from '../../ui/SelectMenu';
 import type { Bot } from '../bots/live-types';
 import { ModelPicker, modelLabel } from './ModelPicker';
 import type { ModelDirectory } from './model-types';
@@ -99,21 +100,26 @@ export function ModelDefaults(props: { directory?: ModelDirectory; botId?: strin
               <div class="setting-label">
                 <span>{t('desktop.settingsModels.crossProviderHandoff')}</span>
               </div>
-              <select
+              <SelectMenu
+                variant="compact"
+                align="end"
                 class="setting-select"
-                aria-label={t('desktop.settingsModels.crossProviderHandoffPolicy')}
+                ariaLabel={t('desktop.settingsModels.crossProviderHandoffPolicy')}
                 value={handoffPolicy.data()?.policy ?? 'ask_on_cross_provider'}
                 disabled={handoffAction.pending()}
-                onChange={(e) => updateHandoffPolicy(e.currentTarget.value as CrossProviderHandoffPolicy)}
-              >
-                <option value="ask_on_cross_provider">{t('desktop.settingsModels.askOnlyOnAutomaticCross')}</option>
-                <option value="trust_configured_routes">
-                  {t('desktop.settingsModels.trustConfiguredRoutesAutomatically')}
-                </option>
-                <option value="strict_always_ask">
-                  {t('desktop.settingsModels.alwaysAskWhenSwitchingConnections')}
-                </option>
-              </select>
+                options={[
+                  { value: 'ask_on_cross_provider', label: t('desktop.settingsModels.askOnlyOnAutomaticCross') },
+                  {
+                    value: 'trust_configured_routes',
+                    label: t('desktop.settingsModels.trustConfiguredRoutesAutomatically'),
+                  },
+                  {
+                    value: 'strict_always_ask',
+                    label: t('desktop.settingsModels.alwaysAskWhenSwitchingConnections'),
+                  },
+                ]}
+                onChange={(next) => updateHandoffPolicy(next as CrossProviderHandoffPolicy)}
+              />
             </div>
           </div>
         </section>

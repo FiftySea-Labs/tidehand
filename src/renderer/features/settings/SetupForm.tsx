@@ -1,6 +1,7 @@
 import { createSignal, Match, Show, Switch } from 'solid-js';
 import { usePreferences } from '../../i18n/preferences';
 import { Action, ChoiceGroup, Field, PreviewForm } from '../../ui/components';
+import { SelectMenu } from '../../ui/SelectMenu';
 
 export type SetupKind = 'models' | 'routes' | 'skills' | 'mcp' | 'channels' | 'permissions';
 
@@ -47,12 +48,16 @@ export function SetupForm(props: { kind: SetupKind }) {
           <Show when={routeType() === 'byProvider'}>
             <Field label={t('desktop.base.modelId')} />
           </Show>
-          <label class="field">
+          <div class="field">
             <span>{t('desktop.base.candidates')}</span>
-            <select disabled>
-              <option>{t('desktop.base.noConnections')}</option>
-            </select>
-          </label>
+            <SelectMenu
+              value="none"
+              onChange={() => {}}
+              disabled
+              options={[{ value: 'none', label: t('desktop.base.noConnections') }]}
+              ariaLabel={t('desktop.base.candidates')}
+            />
+          </div>
           <div>
             <Action disabled>{t('desktop.base.previewRouting')}</Action>
           </div>

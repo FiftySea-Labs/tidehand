@@ -22,7 +22,6 @@ import {
   isAppIconId,
   isAppearanceMode,
   isBuiltinThemePresetId,
-  isChatStylePreset,
   isChatWidthPreset,
   isContrastMode,
   isDensityPreset,
@@ -165,7 +164,6 @@ function validatePatch(raw: unknown, customThemes: readonly CustomThemeDocumentV
     'interfaceFont',
     'codeFont',
     'chatWidth',
-    'chatStyle',
     'sidebarVibrancy',
   ]);
   for (const key of Object.keys(input)) {
@@ -224,10 +222,6 @@ function validatePatch(raw: unknown, customThemes: readonly CustomThemeDocumentV
   if (input.chatWidth !== undefined) {
     if (!isChatWidthPreset(input.chatWidth)) throw new HostError('INVALID_FIELD', { field: 'chatWidth' });
     patch.chatWidth = input.chatWidth;
-  }
-  if (input.chatStyle !== undefined) {
-    if (!isChatStylePreset(input.chatStyle)) throw new HostError('INVALID_FIELD', { field: 'chatStyle' });
-    patch.chatStyle = input.chatStyle;
   }
   if (input.sidebarVibrancy !== undefined) {
     if (typeof input.sidebarVibrancy !== 'boolean') throw new HostError('INVALID_FIELD', { field: 'sidebarVibrancy' });

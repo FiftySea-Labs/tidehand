@@ -8,6 +8,7 @@ import { useI18n, usePreferences } from '../../i18n/preferences';
 import { Action, Empty, Modal } from '../../ui/components';
 import { Icon } from '../../ui/icons';
 import { CommandButton, ErrorNotice, Loading, Status, SwitchControl } from '../../ui/live';
+import { SelectMenu } from '../../ui/SelectMenu';
 import { AppCatalogConnectModal } from './AppCatalogConnectModal';
 import { LocalCapabilitiesSettings } from './LocalCapabilitiesSettings';
 import { McpEditorModal } from './McpEditorModal';
@@ -469,19 +470,20 @@ export function McpSettings(props: { initialTab?: AppsTab } = {}) {
                           </summary>
                           <div class="app-tools-mode-row">
                             <span class="muted">{t('desktop.settingsCapabilities.toolDiscovery')}</span>
-                            <select
+                            <SelectMenu
+                              variant="compact"
+                              align="end"
                               class="setting-select app-tools-mode-select"
-                              aria-label={t('desktop.settingsCapabilities.toolDiscoveryMode')}
+                              ariaLabel={t('desktop.settingsCapabilities.toolDiscoveryMode')}
                               value={discoveryMode()}
                               disabled={toolBusyKey() === `${server.id}:mode`}
-                              onChange={(e) =>
-                                void setProgressiveMode(server, e.currentTarget.value as 'auto' | 'always' | 'never')
-                              }
-                            >
-                              <option value="auto">{t('desktop.settingsCapabilities.auto12Tools')}</option>
-                              <option value="always">{t('desktop.settingsCapabilities.alwaysProgressive')}</option>
-                              <option value="never">{t('desktop.settingsCapabilities.alwaysDirect')}</option>
-                            </select>
+                              options={[
+                                { value: 'auto', label: t('desktop.settingsCapabilities.auto12Tools') },
+                                { value: 'always', label: t('desktop.settingsCapabilities.alwaysProgressive') },
+                                { value: 'never', label: t('desktop.settingsCapabilities.alwaysDirect') },
+                              ]}
+                              onChange={(next) => void setProgressiveMode(server, next as 'auto' | 'always' | 'never')}
+                            />
                           </div>
                           <div class="app-tools-mode-row">
                             <span class="muted">{t('desktop.settingsCapabilities.autoAllowReadOnlyTools')}</span>

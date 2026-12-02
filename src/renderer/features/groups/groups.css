@@ -197,7 +197,8 @@
     color 140ms ease;
 }
 .sidebar-row-wrap:hover .sidebar-row-menu-btn,
-.sidebar-row-wrap:focus-within .sidebar-row-menu-btn {
+.sidebar-row-wrap:focus-within .sidebar-row-menu-btn,
+.sidebar-row-wrap.is-menu-open .sidebar-row-menu-btn {
   opacity: 1;
 }
 .sidebar-row-menu-btn:hover {
@@ -251,6 +252,13 @@
   width: 100%;
   box-sizing: border-box;
 }
+.sidebar-context-pin-btn .icon {
+  color: var(--muted);
+  transition: color 120ms ease;
+}
+.sidebar-context-pin-btn.is-pinned .icon {
+  color: var(--accent);
+}
 .sidebar-context-divider {
   height: 1px;
   background: var(--line);
@@ -268,6 +276,7 @@
   display: flex;
   flex-direction: column;
   gap: 8px;
+  min-width: 0;
 }
 .group-picker-label {
   font-size: 13px;
@@ -278,7 +287,9 @@
   display: flex;
   flex-direction: column;
   max-height: 220px;
-  overflow: auto;
+  min-width: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
   border-top: 1px solid var(--line);
   border-bottom: 1px solid var(--line);
 }
@@ -286,19 +297,32 @@
   display: flex;
   align-items: center;
   gap: 10px;
+  min-width: 0;
   padding: 8px 6px;
   cursor: pointer;
   border-bottom: 1px solid var(--line);
   transition: background-color 120ms ease;
 }
+.group-picker-row > input[type="checkbox"],
+.group-picker-row > .avatar,
+.group-picker-row > .group-avatar {
+  flex: none;
+}
 .group-picker-row:last-child {
   border-bottom: 0;
 }
 .group-picker-row:hover {
-  background: var(--hover);
+  background: var(--quiet);
 }
 .group-picker-row.is-selected {
-  background: var(--selected);
+  background: transparent;
+}
+.group-picker-row.is-selected:hover {
+  background: var(--quiet);
+}
+.group-picker-row.is-selected .group-picker-copy strong {
+  color: var(--text);
+  font-weight: 600;
 }
 .group-picker-row.is-locked {
   opacity: 0.85;
@@ -441,6 +465,7 @@
   padding: 6px;
   max-height: 280px;
   overflow: auto;
+  animation: popoverFloatIn var(--motion-fast) var(--ease-out) both;
 }
 .group-mention-option {
   display: flex;
@@ -490,12 +515,16 @@
   min-width: 0;
   max-width: 100%;
   box-sizing: border-box;
-  padding: 6px 12px;
-  margin-bottom: 6px;
-  border-radius: 12px;
+  margin-inline: 12px;
+  margin-bottom: -6px;
+  padding: 7px 12px 11px;
+  border-radius: 14px 14px 0 0;
+  border: 1px solid var(--line);
+  border-bottom: 0;
   background: var(--quiet);
   font-size: 12.5px;
   color: var(--muted);
+  animation: messageEnter var(--motion-base) var(--ease-out) both;
 }
 .group-reply-bar span {
   flex: 1;

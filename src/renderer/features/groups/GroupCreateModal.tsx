@@ -2,6 +2,7 @@ import { createMemo, createSignal, For, Show } from 'solid-js';
 import { createHostAction, invoke, refreshHostViews } from '../../app/host';
 import { usePreferences } from '../../i18n/preferences';
 import { Action, ChoiceGroup } from '../../ui/components';
+import { SelectMenu } from '../../ui/SelectMenu';
 import { ErrorNotice } from '../../ui/live';
 import { Avatar } from '../bots/Avatar';
 import type { Bot } from '../bots/live-types';
@@ -108,7 +109,7 @@ export function GroupCreateForm(props: {
   }
 
   return (
-    <form class="form group-create-form" onSubmit={submit}>
+    <form class="live-form group-create-form" onSubmit={submit}>
       <ErrorNotice error={action.error()} />
 
       <label class="field">
@@ -150,12 +151,16 @@ export function GroupCreateForm(props: {
       </div>
 
       <Show when={selectedBots().length > 1}>
-        <label class="field">
+        <div class="field">
           <span>{t('desktop.nav.leadBot')}</span>
-          <select value={effectiveLeadId()} onChange={(e) => setLeadBotId(e.currentTarget.value)}>
-            <For each={selectedBots()}>{(bot) => <option value={bot.id}>{bot.name}</option>}</For>
-          </select>
-        </label>
+          <SelectMenu
+            variant="field"
+            ariaLabel={t('desktop.nav.leadBot')}
+            value={effectiveLeadId()}
+            options={selectedBots().map((bot) => ({ value: bot.id, label: bot.name }))}
+            onChange={(next) => setLeadBotId(next)}
+          />
+        </div>
       </Show>
 
       <div class="field">
@@ -172,13 +177,19 @@ export function GroupCreateForm(props: {
       </div>
 
       <Show when={(props.botGroups ?? []).length > 0}>
-        <label class="field">
+        <div class="field">
           <span>{t('desktop.nav.sidebarGroup')}</span>
-          <select value={groupId()} onChange={(e) => setGroupId(e.currentTarget.value)}>
-            <option value="">{t('desktop.nav.ungrouped')}</option>
-            <For each={props.botGroups ?? []}>{(group) => <option value={group.id}>{group.name}</option>}</For>
-          </select>
-        </label>
+          <SelectMenu
+            variant="field"
+            ariaLabel={t('desktop.nav.sidebarGroup')}
+            value={groupId()}
+            options={[
+              { value: '', label: t('desktop.nav.ungrouped') },
+              ...(props.botGroups ?? []).map((group) => ({ value: group.id, label: group.name })),
+            ]}
+            onChange={(next) => setGroupId(next)}
+          />
+        </div>
       </Show>
 
       <label class="field">
@@ -203,7 +214,7 @@ export function GroupCreateForm(props: {
         </label>
       </Show>
 
-      <div class="form-actions">
+      <footer>
         <Show when={props.onCancel}>
           <Action onClick={() => props.onCancel?.()}>{t('desktop.base.cancel')}</Action>
         </Show>
@@ -214,7 +225,7 @@ export function GroupCreateForm(props: {
         >
           {t('desktop.nav.startGroupChat')}
         </Action>
-      </div>
+      </footer>
     </form>
   );
 }

@@ -4,10 +4,11 @@ import { go } from '../../app/navigation';
 import { usePreferences } from '../../i18n/preferences';
 import { Action, ChoiceGroup, Modal } from '../../ui/components';
 import { Icon } from '../../ui/icons';
+import { SelectMenu } from '../../ui/SelectMenu';
 import { ErrorNotice, Loading, timestamp } from '../../ui/live';
+import { InspectorTabs } from '../../shared/inspector/InspectorTabs';
 import { Avatar } from '../bots/Avatar';
 import type { Bot } from '../bots/live-types';
-import { GroupAvatar } from './GroupAvatar';
 import type { BotGroup, GroupChat, GroupDefaultResponder, GroupSession } from './live-types';
 
 /**
@@ -104,18 +105,12 @@ export function GroupInspector(props: {
 
   return (
     <>
-      <div class="inspector-identity">
-        <GroupAvatar members={memberBots()} size="large" />
-        <h2>{props.groupChat.name}</h2>
-        <span class="live-wrap">{t('desktop.nav.botsInGroup', { count: memberBots().length })}</span>
-      </div>
-
-      <ChoiceGroup
+      <InspectorTabs
         label={t('desktop.nav.groupDetails')}
         items={[
           { value: 'overview' as const, label: t('desktop.base.overview') },
-          { value: 'members' as const, label: t('desktop.nav.members') },
-          { value: 'activity' as const, label: t('desktop.nav.sessions') },
+          { value: 'members' as const, label: t('desktop.nav.members'), count: memberBots().length },
+          { value: 'activity' as const, label: t('desktop.nav.sessions'), count: props.sessions.length },
         ]}
         value={tab()}
         onChange={setTab}
@@ -157,14 +152,17 @@ export function GroupInspector(props: {
         <Show when={props.canManage && props.botGroups.length > 0}>
           <div class="group-inspector-section">
             <label class="group-inspector-label">{t('desktop.nav.sidebarGroup2')}</label>
-            <select
+            <SelectMenu
+              variant="field"
+              ariaLabel={t('desktop.nav.sidebarGroup2')}
               value={props.groupChat.groupId ?? ''}
               disabled={props.groupChat.archived}
-              onChange={(e) => savePatch({ groupId: e.currentTarget.value || null })}
-            >
-              <option value="">{t('desktop.nav.ungrouped')}</option>
-              <For each={props.botGroups}>{(grp) => <option value={grp.id}>{grp.name}</option>}</For>
-            </select>
+              options={[
+                { value: '', label: t('desktop.nav.ungrouped') },
+                ...props.botGroups.map((grp) => ({ value: grp.id, label: grp.name })),
+              ]}
+              onChange={(next) => savePatch({ groupId: next || null })}
+            />
           </div>
         </Show>
 
@@ -255,14 +253,17 @@ export function GroupInspector(props: {
             }
           >
             <div style={{ display: 'flex', gap: '6px', 'margin-top': '8px' }}>
-              <select
-                style={{ flex: 1 }}
+              <SelectMenu
+                variant="compact"
+                class="flex-1-select"
+                ariaLabel={t('desktop.nav.addABot')}
                 value={addingMemberId()}
-                onChange={(e) => setAddingMemberId(e.currentTarget.value)}
-              >
-                <option value="">{t('desktop.nav.addABot')}</option>
-                <For each={availableToAdd()}>{(bot) => <option value={bot.id}>{bot.name}</option>}</For>
-              </select>
+                options={[
+                  { value: '', label: t('desktop.nav.addABot') },
+                  ...availableToAdd().map((bot) => ({ value: bot.id, label: bot.name })),
+                ]}
+                onChange={(next) => setAddingMemberId(next)}
+              />
               <Action
                 disabled={!addingMemberId() || action.pending()}
                 onClick={() => {

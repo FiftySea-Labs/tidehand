@@ -597,10 +597,20 @@ try {
     const routeEditor = page.locator('.route-editor-view');
     await routeEditor.waitFor();
     await routeEditor.getByLabel('Name', { exact: true }).fill('Two-source round robin');
+    const pickMenuOption = async (trigger, option) => {
+      await trigger.click();
+      const listbox = page.locator('.select-menu-popover[role="listbox"]').last();
+      await listbox.waitFor({ state: 'visible' });
+      if (typeof option === 'string') {
+        await listbox.locator(`[role="option"][data-value="${option}"]`).click();
+      } else {
+        await listbox.getByRole('option', { name: option.label, exact: true }).click();
+      }
+    };
     const candidates = routeEditor.getByLabel('Available candidates');
-    await candidates.selectOption({ label: 'Local test model · fixture-model' });
-    await candidates.selectOption({ label: 'Backup provider · fixture-model' });
-    await routeEditor.getByLabel('Selection strategy').selectOption('rotate');
+    await pickMenuOption(candidates, { label: 'Local test model · fixture-model' });
+    await pickMenuOption(candidates, { label: 'Backup provider · fixture-model' });
+    await pickMenuOption(routeEditor.getByLabel('Selection strategy'), 'rotate');
     await routeEditor.getByRole('button', { name: 'Save', exact: true }).click();
     await page.getByText('Two-source round robin', { exact: true }).waitFor();
     const route = (await invoke(page, 'models.list')).routes.find((item) => item.name === 'Two-source round robin');
@@ -732,9 +742,9 @@ try {
     await editor.waitFor();
     await editor.getByLabel('Name', { exact: true }).fill('Provider fixture route');
     await editor.getByRole('button', { name: 'By provider', exact: true }).click();
-    await editor.getByLabel('Available candidates').selectOption({ label: 'Local test model' });
-    await editor.getByLabel('Available candidates').selectOption({ label: 'Backup provider' });
-    await editor.getByLabel('Selection strategy').selectOption('weighted');
+    await pickMenuOption(editor.getByLabel('Available candidates'), { label: 'Local test model' });
+    await pickMenuOption(editor.getByLabel('Available candidates'), { label: 'Backup provider' });
+    await pickMenuOption(editor.getByLabel('Selection strategy'), 'weighted');
     await editor.getByLabel('Weight · Local test model').fill('733');
     await editor.getByLabel('Weight · Local test model').press('Tab');
     await editor.getByRole('button', { name: 'Preview routing', exact: true }).click();

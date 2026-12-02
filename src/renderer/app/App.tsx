@@ -308,6 +308,10 @@ export function App() {
     get overlay() {
       return !panels.wide();
     },
+    get width() {
+      return panels.inspectorWidth();
+    },
+    setWidth: panels.setInspectorWidth,
     toggle: panels.toggleInspector,
   };
   const [kind, setKind] = createSignal<EntityKind>(parts()[0] === 'flows' ? 'flows' : 'bots');
@@ -552,6 +556,14 @@ export function App() {
       event.preventDefault();
       toggleSidebar();
       return;
+    }
+    if (!modalOpen && matchesAppShortcut(event, 'toggleInspector')) {
+      const route = page();
+      if (route === 'home' || route === 'bots' || route === 'groups' || route === 'flows') {
+        event.preventDefault();
+        panels.toggleInspector();
+        return;
+      }
     }
     if (!modalOpen && canCreateInActiveHost() && matchesAppShortcut(event, 'newItem')) {
       event.preventDefault();

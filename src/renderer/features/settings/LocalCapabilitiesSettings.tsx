@@ -4,6 +4,7 @@ import { RemoteLockBox, useRemoteContext } from '../../app/remote-context';
 import { usePreferences } from '../../i18n/preferences';
 import { Action, ChoiceGroup, Field, Modal } from '../../ui/components';
 import { ErrorNotice, SwitchField } from '../../ui/live';
+import { SelectMenu } from '../../ui/SelectMenu';
 import type {
   BrowserProfileColor,
   BrowserProfileSummary,
@@ -115,20 +116,22 @@ export function LocalCapabilitiesSettings() {
               <span>{t('desktop.settingsCapabilities.webSearchEngine')}</span>
             </div>
             <div class="setting-inline-control">
-              <select
+              <SelectMenu
+                variant="compact"
+                align="end"
                 class="setting-input"
-                aria-label={t('desktop.settingsCapabilities.webSearchEngine')}
+                ariaLabel={t('desktop.settingsCapabilities.webSearchEngine')}
                 value={currentSearchProvider()}
                 disabled={busyKey() === 'web-search'}
-                onChange={(event) => {
-                  const provider = event.currentTarget.value as WebSearchProviderOption;
+                options={WEB_SEARCH_PROVIDERS.map((item) => ({
+                  value: item.value,
+                  label: t(item.labelKey),
+                }))}
+                onChange={(next) => {
+                  const provider = next as WebSearchProviderOption;
                   void runBusy('web-search', () => invoke('webSearch.saveSettings', { provider }));
                 }}
-              >
-                <For each={WEB_SEARCH_PROVIDERS}>
-                  {(item) => <option value={item.value}>{t(item.labelKey)}</option>}
-                </For>
-              </select>
+              />
             </div>
           </div>
 
@@ -853,20 +856,16 @@ function ImportBrowserCookiesModal(props: {
                     when={sources().length > 0}
                     fallback={<p class="muted">{t('desktop.settingsCapabilities.noLocalChromiumProfileDetected')}</p>}
                   >
-                    <select
-                      class="setting-input"
-                      aria-label={t('desktop.settingsCapabilities.browserProfile')}
+                    <SelectMenu
+                      variant="field"
+                      ariaLabel={t('desktop.settingsCapabilities.browserProfile')}
                       value={sourceId()}
-                      onChange={(event) => setSourceId(event.currentTarget.value)}
-                    >
-                      <For each={sources()}>
-                        {(src) => (
-                          <option value={src.id} selected={sourceId() === src.id}>
-                            {src.browser} · {src.profileName}
-                          </option>
-                        )}
-                      </For>
-                    </select>
+                      options={sources().map((src) => ({
+                        value: src.id,
+                        label: `${src.browser} · ${src.profileName}`,
+                      }))}
+                      onChange={(next) => setSourceId(next)}
+                    />
                   </Show>
                 </div>
               </Show>

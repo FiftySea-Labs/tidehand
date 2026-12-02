@@ -144,11 +144,8 @@
   border-radius: 10px;
   background: transparent;
   flex: none;
-  transition: background-color 140ms ease;
-  -webkit-app-region: no-drag;
-}
-.brand-emblem:hover {
-  background: var(--quiet);
+  pointer-events: none;
+  user-select: none;
 }
 .brand-emblem-mark {
   width: 26px;
@@ -339,8 +336,23 @@
 .conversation-menu {
   position-area: bottom span-left;
 }
+.conversation-menu .nav-link:hover {
+  background: var(--quiet);
+}
 .conversation-menu .nav-link[aria-current="true"] {
-  background: var(--selected);
+  background: transparent;
+  font-weight: 600;
+}
+.conversation-menu .nav-link[aria-current="true"]::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent-outline);
+  flex: none;
+}
+.conversation-menu .nav-link[aria-current="true"]:hover {
+  background: var(--quiet);
 }
 
 /* Primary workspace container — extends cleanly to top edge */
@@ -610,8 +622,17 @@
 .host-option {
   align-items: center;
 }
+.host-option:hover {
+  background: var(--quiet);
+}
 .host-option[aria-current="true"] {
-  background: var(--selected);
+  background: transparent;
+}
+.host-option[aria-current="true"]:hover {
+  background: var(--quiet);
+}
+.host-option[aria-current="true"] > .icon:last-child {
+  color: var(--accent);
 }
 .host-option-copy {
   display: grid;
@@ -829,47 +850,10 @@
 .sidebar-row-wrap > .sidebar-row {
   flex: 1 1 auto;
   min-width: 0;
-  padding-right: 38px;
-}
-.sidebar-row-wrap:has(.sidebar-row-actions) > .sidebar-row {
-  padding-right: 40px;
   transition: padding-right 140ms ease;
 }
-.sidebar-row-wrap:has(.sidebar-row-actions):is(:hover, :focus-within) > .sidebar-row {
-  padding-right: 66px;
-}
-.sidebar-row-wrap > .sidebar-pin-btn {
-  position: absolute;
-  right: 6px;
-  top: 50%;
-  transform: translateY(-50%);
-}
-.sidebar-pin-btn {
-  width: 24px;
-  height: 24px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: 6px;
-  color: var(--muted);
-  flex: none;
-}
-.sidebar-row-actions > .sidebar-pin-btn {
-  position: static;
-  transform: none;
-  width: 26px;
-  height: 26px;
-  border-radius: 8px;
-}
-.sidebar-pin-btn:hover {
-  background: var(--hover);
-  color: var(--text);
-}
-.sidebar-pin-btn.is-pinned {
-  color: var(--accent);
-}
-.sidebar-row-wrap:is(:hover, :focus-within) .sidebar-pin-btn {
-  opacity: 1;
+.sidebar-row-wrap:has(.sidebar-row-actions):is(:hover, :focus-within, .is-menu-open) > .sidebar-row {
+  padding-right: 38px;
 }
 
 /* Batch 4: Schedules calendar view & local model server discovery */

@@ -3,6 +3,7 @@ import { href } from '../../app/navigation';
 import { usePreferences } from '../../i18n/preferences';
 import { Action, ChoiceGroup, Empty, Field, PageHead, PreviewForm } from '../../ui/components';
 import { Icon } from '../../ui/icons';
+import { SelectMenu } from '../../ui/SelectMenu';
 import { exampleRuns } from '../operations/examples';
 import type { ExampleFlow } from './examples';
 import { FlowAvatar } from './FlowAvatar';
@@ -72,12 +73,15 @@ export function FlowForm(props: { flow?: ExampleFlow }) {
       <Field label={t('desktop.base.steps')} multiline value={props.flow?.steps.map(t).join('\n')} />
       <Field label={t('desktop.base.inputs')} value={props.flow && t(props.flow.input)} />
       <Field label={t('desktop.base.output')} value={props.flow && t(props.flow.output)} />
-      <label class="field">
+      <div class="field">
         <span>{t('desktop.base.model')}</span>
-        <select>
-          <option>{t('desktop.base.inheritDefault')}</option>
-        </select>
-      </label>
+        <SelectMenu
+          value="default"
+          onChange={() => {}}
+          options={[{ value: 'default', label: t('desktop.base.inheritDefault') }]}
+          ariaLabel={t('desktop.base.model')}
+        />
+      </div>
     </PreviewForm>
   );
 }

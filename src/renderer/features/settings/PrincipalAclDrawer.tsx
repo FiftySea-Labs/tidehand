@@ -10,6 +10,7 @@ import { usePreferences } from '../../i18n/preferences';
 import { Action, ChoiceGroup, Modal } from '../../ui/components';
 import { Icon } from '../../ui/icons';
 import { SwitchField } from '../../ui/live';
+import { SelectMenu } from '../../ui/SelectMenu';
 
 export interface PrincipalAclPolicyView {
   id: string;
@@ -320,23 +321,24 @@ export function PrincipalAclDrawer(props: {
                 <span>{t('desktop.settingsRemote.assignedMember')}</span>
                 <small class="muted">{t('desktop.settingsRemote.devicesUnderTheSameMember')}</small>
               </div>
-              <select
+              <SelectMenu
+                variant="compact"
+                align="end"
                 class="setting-select"
-                aria-label={t('desktop.settingsRemote.assignedMember')}
+                ariaLabel={t('desktop.settingsRemote.assignedMember')}
                 value={selectedPrincipalId()}
-                onChange={(e) => setSelectedPrincipalId(e.currentTarget.value)}
-              >
-                <For each={props.principals}>
-                  {(p) => (
-                    <option value={p.id}>
-                      {p.id === 'owner'
+                options={[
+                  ...props.principals.map((p) => ({
+                    value: p.id,
+                    label:
+                      p.id === 'owner'
                         ? t('desktop.settingsRemote.fullHostAccess', { displayName: p.displayName })
-                        : `${p.displayName} (${p.preset})`}
-                    </option>
-                  )}
-                </For>
-                <option value={NEW_MEMBER_SENTINEL}>{t('desktop.settingsRemote.newMember')}</option>
-              </select>
+                        : `${p.displayName} (${p.preset})`,
+                  })),
+                  { value: NEW_MEMBER_SENTINEL, label: t('desktop.settingsRemote.newMember') },
+                ]}
+                onChange={(next) => setSelectedPrincipalId(next)}
+              />
             </div>
 
             <Show when={isOwnerSelected()}>
@@ -398,18 +400,21 @@ export function PrincipalAclDrawer(props: {
                         <li class="remote-acl-item">
                           <div class="remote-acl-item-top">
                             <span class="remote-acl-item-name">{bot.name}</span>
-                            <select
+                            <SelectMenu
+                              variant="compact"
+                              align="end"
                               class="setting-select remote-acl-mode-select"
-                              aria-label={bot.name}
+                              ariaLabel={bot.name}
                               value={mode()}
-                              onChange={(e) => setBotMode(bot.id, e.currentTarget.value as BotGrantMode)}
-                            >
-                              <option value="none">{t('desktop.settingsRemote.noAccess')}</option>
-                              <option value="read_only">{t('desktop.settingsRemote.readOnly')}</option>
-                              <option value="chat_isolated">{t('desktop.settingsRemote.chatPrivateSessions')}</option>
-                              <option value="chat_shared">{t('desktop.settingsRemote.chatSharedSessions')}</option>
-                              <option value="dedicated">{t('desktop.settingsRemote.dedicatedBot')}</option>
-                            </select>
+                              options={[
+                                { value: 'none', label: t('desktop.settingsRemote.noAccess') },
+                                { value: 'read_only', label: t('desktop.settingsRemote.readOnly') },
+                                { value: 'chat_isolated', label: t('desktop.settingsRemote.chatPrivateSessions') },
+                                { value: 'chat_shared', label: t('desktop.settingsRemote.chatSharedSessions') },
+                                { value: 'dedicated', label: t('desktop.settingsRemote.dedicatedBot') },
+                              ]}
+                              onChange={(next) => setBotMode(bot.id, next as BotGrantMode)}
+                            />
                           </div>
                           <Show when={sensitive()}>
                             <p class="remote-acl-warn">
@@ -442,17 +447,20 @@ export function PrincipalAclDrawer(props: {
                             <span class="remote-acl-item-name">
                               {gc.name} ({gc.memberBotIds.length})
                             </span>
-                            <select
+                            <SelectMenu
+                              variant="compact"
+                              align="end"
                               class="setting-select remote-acl-mode-select"
-                              aria-label={gc.name}
+                              ariaLabel={gc.name}
                               value={mode()}
-                              onChange={(e) => setGroupMode(gc.id, e.currentTarget.value as GroupGrantMode)}
-                            >
-                              <option value="none">{t('desktop.settingsRemote.noAccess')}</option>
-                              <option value="read_only">{t('desktop.settingsRemote.readOnly')}</option>
-                              <option value="chat_isolated">{t('desktop.settingsRemote.chatPrivateSessions')}</option>
-                              <option value="chat_shared">{t('desktop.settingsRemote.chatSharedSessions')}</option>
-                            </select>
+                              options={[
+                                { value: 'none', label: t('desktop.settingsRemote.noAccess') },
+                                { value: 'read_only', label: t('desktop.settingsRemote.readOnly') },
+                                { value: 'chat_isolated', label: t('desktop.settingsRemote.chatPrivateSessions') },
+                                { value: 'chat_shared', label: t('desktop.settingsRemote.chatSharedSessions') },
+                              ]}
+                              onChange={(next) => setGroupMode(gc.id, next as GroupGrantMode)}
+                            />
                           </div>
                         </li>
                       );
@@ -479,16 +487,19 @@ export function PrincipalAclDrawer(props: {
                         <li class="remote-acl-item">
                           <div class="remote-acl-item-top">
                             <span class="remote-acl-item-name">{flow.name}</span>
-                            <select
+                            <SelectMenu
+                              variant="compact"
+                              align="end"
                               class="setting-select remote-acl-mode-select"
-                              aria-label={flow.name}
+                              ariaLabel={flow.name}
                               value={mode()}
-                              onChange={(e) => setFlowMode(flow.id, e.currentTarget.value as FlowGrantMode)}
-                            >
-                              <option value="none">{t('desktop.settingsRemote.noAccess')}</option>
-                              <option value="view_results">{t('desktop.settingsRemote.viewResults')}</option>
-                              <option value="run">{t('desktop.settingsRemote.runView')}</option>
-                            </select>
+                              options={[
+                                { value: 'none', label: t('desktop.settingsRemote.noAccess') },
+                                { value: 'view_results', label: t('desktop.settingsRemote.viewResults') },
+                                { value: 'run', label: t('desktop.settingsRemote.runView') },
+                              ]}
+                              onChange={(next) => setFlowMode(flow.id, next as FlowGrantMode)}
+                            />
                           </div>
                         </li>
                       );

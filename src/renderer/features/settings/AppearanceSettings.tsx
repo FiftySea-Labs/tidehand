@@ -4,7 +4,6 @@ import {
   ACCENT_PRESET_IDS,
   APPEARANCE_MODES,
   BUILTIN_THEME_PRESETS,
-  CHAT_STYLE_PRESETS,
   CHAT_WIDTH_PRESETS,
   CONTRAST_MODES,
   DENSITY_PRESETS,
@@ -15,7 +14,6 @@ import {
   type AccentPresetId,
   type AppearanceMode,
   type BuiltinThemePresetId,
-  type ChatStylePreset,
   type ChatWidthPreset,
   type ContrastMode,
   type DensityPreset,
@@ -28,6 +26,7 @@ import { usePreferences } from '../../i18n/preferences';
 import { useAppearance } from '../../theme/context';
 import { Action, ChoiceGroup, Modal } from '../../ui/components';
 import { Icon } from '../../ui/icons';
+import { SelectMenu } from '../../ui/SelectMenu';
 import { AppIconPicker } from './AppIconPicker';
 import './appearance.css';
 
@@ -186,12 +185,6 @@ export function AppearanceSettings() {
       label: value === 'standard' ? t('domain.appearance.density.standard') : t('desktop.settingsGeneral.wide'),
     }));
 
-  const chatStyleItems = () =>
-    CHAT_STYLE_PRESETS.map((value: ChatStylePreset) => ({
-      value,
-      label: value === 'bubble' ? t('desktop.settingsGeneral.bubble') : t('desktop.settingsGeneral.document'),
-    }));
-
   const contrastItems = () =>
     CONTRAST_MODES.map((value: ContrastMode) => ({
       value,
@@ -328,7 +321,7 @@ export function AppearanceSettings() {
         </div>
         <div class="preview-stage">
           <div class="preview-msg-user">{t('desktop.settingsGeneral.summarizeTheThemeTokens')}</div>
-          <div class={['preview-msg-bot', { 'is-document': pref().chatStyle === 'document' }]}>
+          <div class="preview-msg-bot">
             <p class="preview-msg-copy">
               {t('desktop.settingsGeneral.statusColorsStayIndependentFrom')}
               <code>--syntax-*</code>
@@ -532,15 +525,18 @@ export function AppearanceSettings() {
 
         <div class="setting-row">
           <span>{t('desktop.settingsGeneral.interfaceFont')}</span>
-          <select
+          <SelectMenu
+            variant="compact"
+            align="end"
             class="setting-select"
-            aria-label={t('desktop.settingsGeneral.interfaceFont')}
+            ariaLabel={t('desktop.settingsGeneral.interfaceFont')}
             value={pref().interfaceFont ?? ''}
-            onChange={(e) => appearance.update({ interfaceFont: e.currentTarget.value || null })}
-          >
-            <option value="">{t('desktop.settingsGeneral.geistDefault')}</option>
-            <For each={appearance.fonts().interfaceFonts}>{(font) => <option value={font}>{font}</option>}</For>
-          </select>
+            options={[
+              { value: '', label: t('desktop.settingsGeneral.geistDefault') },
+              ...appearance.fonts().interfaceFonts.map((font) => ({ value: font, label: font })),
+            ]}
+            onChange={(next) => appearance.update({ interfaceFont: next || null })}
+          />
         </div>
 
         <div class="setting-row appearance-code-font-row">
@@ -548,15 +544,18 @@ export function AppearanceSettings() {
             <span>{t('desktop.settingsGeneral.codeFont')}</span>
             <code class="code-font-sample">// 0O 1lI =&gt; !==</code>
           </div>
-          <select
+          <SelectMenu
+            variant="compact"
+            align="end"
             class="setting-select"
-            aria-label={t('desktop.settingsGeneral.codeFont')}
+            ariaLabel={t('desktop.settingsGeneral.codeFont')}
             value={pref().codeFont ?? ''}
-            onChange={(e) => appearance.update({ codeFont: e.currentTarget.value || null })}
-          >
-            <option value="">{t('desktop.settingsGeneral.systemMonospaceDefault')}</option>
-            <For each={appearance.fonts().codeFonts}>{(font) => <option value={font}>{font}</option>}</For>
-          </select>
+            options={[
+              { value: '', label: t('desktop.settingsGeneral.systemMonospaceDefault') },
+              ...appearance.fonts().codeFonts.map((font) => ({ value: font, label: font })),
+            ]}
+            onChange={(next) => appearance.update({ codeFont: next || null })}
+          />
         </div>
 
         <div class="setting-row">
@@ -566,16 +565,6 @@ export function AppearanceSettings() {
             items={chatWidthItems()}
             value={pref().chatWidth}
             onChange={(chatWidth) => appearance.update({ chatWidth })}
-          />
-        </div>
-
-        <div class="setting-row">
-          <span>{t('desktop.settingsGeneral.chatStyle')}</span>
-          <ChoiceGroup
-            label={t('desktop.settingsGeneral.chatStyle')}
-            items={chatStyleItems()}
-            value={pref().chatStyle}
-            onChange={(chatStyle) => appearance.update({ chatStyle })}
           />
         </div>
 

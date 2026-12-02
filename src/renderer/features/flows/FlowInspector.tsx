@@ -1,20 +1,20 @@
-import { resolveFlowAvatar, type AvatarLiveState, type EntityAvatarConfig } from '@tidehand/avatar-kit';
+import type { AvatarLiveState, EntityAvatarConfig } from '@tidehand/avatar-kit';
 import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
 import { detectLoopEdges, type FlowStepExecutionState } from '../../../shared/flow-graph';
 import type { ExecutorPermissionPolicy, ModelSelection } from '../../../shared/host';
 import { createHostAction, createHostQuery, invoke, refreshHostViews } from '../../app/host';
 import { usePreferences } from '../../i18n/preferences';
-import { AvatarPickerPopover } from '../../shared/avatar/AvatarPicker';
 import { Action, ChoiceGroup } from '../../ui/components';
 import { Icon } from '../../ui/icons';
+import { SelectMenu } from '../../ui/SelectMenu';
 import { ErrorNotice, SelectField, SwitchControl } from '../../ui/live';
 import { EntitySchedules } from '../operations/EntitySchedules';
 import { EntityWebhooks } from '../operations/EntityWebhooks';
 import { InspectorCapabilities } from '../../shared/inspector/InspectorCapabilities';
+import { InspectorTabs } from '../../shared/inspector/InspectorTabs';
 import { ModelSelectionRow } from '../../shared/inspector/ModelSelectionRow';
 import { PermissionPolicySection } from '../../shared/inspector/PermissionPolicySection';
 import { WorkspaceFolderSection } from '../../shared/inspector/WorkspaceFolderSection';
-import { FlowAvatar } from './FlowAvatar';
 import { FlowNodeInspector } from './canvas/FlowNodeInspector';
 import type { Flow, FlowNotifyPolicy, FlowPreRunGuard, FlowPreRunGuardMode, FlowStep } from './live-types';
 
@@ -111,21 +111,7 @@ export function FlowInspector(props: {
       when={selectedStep()}
       fallback={
         <>
-          <div class="inspector-identity">
-            <AvatarPickerPopover
-              entity="flow"
-              entityId={props.flow.id}
-              name={props.flow.name}
-              value={resolveFlowAvatar(props.flow)}
-              disabled={props.flow.archived}
-              onChange={(next) => saveFlowPatch({ avatar: next })}
-            >
-              <FlowAvatar flow={props.flow} size="large" state={props.liveState} />
-            </AvatarPickerPopover>
-            <h2 class="live-wrap">{props.flow.name}</h2>
-          </div>
-
-          <ChoiceGroup
+          <InspectorTabs
             label={t('desktop.base.flowDetails')}
             items={[
               { value: 'definition', label: t('desktop.base.definition') },
@@ -145,24 +131,21 @@ export function FlowInspector(props: {
                   when={props.flow.version > 1}
                   fallback={<span class="flow-meta-pill">v{props.flow.version}</span>}
                 >
-                  <select
+                  <SelectMenu
+                    variant="compact"
+                    align="end"
                     class="flow-version-select"
-                    aria-label={t('desktop.flows.definitionVersion')}
+                    ariaLabel={t('desktop.flows.definitionVersion')}
                     value={String(inspectVersion() ?? props.flow.version)}
-                    onChange={(e) => {
-                      const next = Number(e.currentTarget.value);
+                    options={versions().map((v) => ({
+                      value: String(v),
+                      label: `v${v}${v === props.flow.version ? t('desktop.flows.current') : ''}`,
+                    }))}
+                    onChange={(nextValue) => {
+                      const next = Number(nextValue);
                       setInspectVersion(next === props.flow.version ? undefined : next);
                     }}
-                  >
-                    <For each={versions()}>
-                      {(v) => (
-                        <option value={String(v)}>
-                          v{v}
-                          {v === props.flow.version ? t('desktop.flows.current') : ''}
-                        </option>
-                      )}
-                    </For>
-                  </select>
+                  />
                 </Show>
               </div>
               <div class="inspector-group">
@@ -234,12 +217,25 @@ export function FlowInspector(props: {
           </Show>
 
           <Show when={tab() === 'settings'}>
-            <ModelSelectionRow
-              executor={executor()}
-              selection={props.flow.selection}
-              archived={props.flow.archived}
-              onSave={(selection) => saveFlowPatch({ selection })}
-            />
+            <section class="detail-section">
+              <h3>{t('desktop.nav.runtime')}</h3>
+              <div class="inspector-group">
+                <ModelSelectionRow
+                  embedded
+                  executor={executor()}
+                  selection={props.flow.selection}
+                  archived={props.flow.archived}
+                  onSave={(selection) => saveFlowPatch({ selection })}
+                />
+                <PermissionPolicySection
+                  embedded
+                  executorKind="flow"
+                  policy={policy()}
+                  archived={props.flow.archived}
+                  onChange={(permissionPolicy) => saveFlowPatch({ permissionPolicy })}
+                />
+              </div>
+            </section>
             <WorkspaceFolderSection
               executor={executor()}
               workspacePath={props.flow.workspacePath}
@@ -264,12 +260,6 @@ export function FlowInspector(props: {
                 </div>
               </div>
             </Show>
-            <PermissionPolicySection
-              executorKind="flow"
-              policy={policy()}
-              archived={props.flow.archived}
-              onChange={(permissionPolicy) => saveFlowPatch({ permissionPolicy })}
-            />
             <InspectorCapabilities
               executor={executor()}
               archived={props.flow.archived}

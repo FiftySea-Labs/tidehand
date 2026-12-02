@@ -1,11 +1,11 @@
 import { createSignal, Show, Switch, Match } from 'solid-js';
 import { href } from '../../app/navigation';
 import { usePreferences } from '../../i18n/preferences';
-import { Action, ChoiceGroup, Empty, Field, Modal, PreviewForm } from '../../ui/components';
+import { Action, Empty, Field, Modal, PreviewForm } from '../../ui/components';
 import { Icon } from '../../ui/icons';
+import { InspectorTabs } from '../../shared/inspector/InspectorTabs';
 import { ScheduleLinks } from '../operations/ScheduleLinks';
 import type { ExampleSchedule } from '../operations/examples';
-import { Avatar } from './Avatar';
 import { BotForm } from './BotForm';
 import type { ExampleBot } from './examples';
 
@@ -17,11 +17,7 @@ export function BotDetails(props: { bot: ExampleBot; schedules: readonly Example
 
   return (
     <>
-      <div class="inspector-identity">
-        <Avatar bot={props.bot} size="large" alive />
-        <h2>{t(props.bot.name)}</h2>
-      </div>
-      <ChoiceGroup
+      <InspectorTabs
         label={t('desktop.base.details')}
         items={[
           { value: 'overview', label: t('desktop.base.overview') },

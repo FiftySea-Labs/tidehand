@@ -1,14 +1,17 @@
-import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
 import type { ControlActionRecord, Run } from '../../../shared/host';
 import { summarizeAnnotationRegions, type ImageAnnotationItem } from '../../../shared/image-annotation';
 import { activeRunStatuses, createHostAction, createHostQuery, invoke, refreshHostViews } from '../../app/host';
 import { usePreferences } from '../../i18n/preferences';
 import { Empty, IconButton } from '../../ui/components';
 import { Icon } from '../../ui/icons';
+import { SelectMenu } from '../../ui/SelectMenu';
 import { ErrorNotice, Loading, Status } from '../../ui/live';
+import { StreamingIndicator } from '../../ui/StreamingIndicator';
 import type { A2uiUserAction } from '../../shared/execution/a2ui';
 import { A2uiCard } from '../../shared/execution/A2uiCard';
 import { annotatedFileName, burnAnnotationsToPng } from '../../shared/execution/annotation-burn-in';
+import { createChatScrollController } from '../../shared/execution/chat-scroll';
 import { HtmlArtifactFrame } from '../../shared/execution/HtmlArtifactFrame';
 import { ImageGenerationBlock } from '../../shared/execution/ImageGenerationBlock';
 import { InlineAttentionCard } from '../../shared/execution/InlineAttentionCard';
@@ -62,7 +65,8 @@ export function SecondarySessionPane(props: {
   const [burningAnnotations, setBurningAnnotations] = createSignal(false);
   const [replyTo, setReplyTo] = createSignal<ConversationMessage>();
   const action = createHostAction();
-  let scrollEl: HTMLDivElement | undefined;
+  const scrollController = createChatScrollController();
+  onCleanup(() => scrollController.dispose());
   let inputEl: HTMLTextAreaElement | undefined;
 
   const session = () => props.sessions.find((s) => s.id === props.sessionId);
@@ -139,12 +143,21 @@ export function SecondarySessionPane(props: {
   );
 
   createEffect(
-    () => ({ last: transcript().at(-1)?.seq, len: interim().length, sid: props.sessionId }),
     () => {
-      if (!scrollEl) return;
-      requestAnimationFrame(() => {
-        if (scrollEl) scrollEl.scrollTop = scrollEl.scrollHeight;
-      });
+      const items = transcript();
+      const last = items.at(-1);
+      const interimLen = interim().length;
+      const streamingMarker = activeRun()?.id ?? '';
+      return {
+        sessionKey: `${props.bot.id}:${props.sessionId}`,
+        count: items.length + (interimLen > 0 ? 1 : 0),
+        tailKey: last
+          ? `${last.id}:${last.seq}:${interimLen}:${streamingMarker}`
+          : `interim:${interimLen}:${streamingMarker}`,
+      };
+    },
+    (snapshot) => {
+      scrollController.update(snapshot);
     },
   );
 
@@ -208,6 +221,7 @@ export function SecondarySessionPane(props: {
         setStagedAttachments([]);
         setStagedAnnotations({});
         setReplyTo(undefined);
+        scrollController.pinToBottom();
         refreshHostViews();
       },
     );
@@ -230,6 +244,7 @@ export function SecondarySessionPane(props: {
         setStagedAttachments([]);
         setStagedAnnotations({});
         setReplyTo(undefined);
+        scrollController.pinToBottom();
         refreshHostViews();
         props.onNotice(
           res.delivery === 'steered' ? t('desktop.bots.steeredActiveTurn2') : t('desktop.bots.queuedFirstForNextTurn'),
@@ -267,22 +282,22 @@ export function SecondarySessionPane(props: {
       <div class="split-pane-head">
         <div class="split-pane-title-wrap">
           <Icon name="split" />
-          <select
+          <SelectMenu
+            variant="ghost"
             class="split-pane-select"
-            aria-label={t('desktop.bots.selectComparisonConversation')}
+            ariaLabel={t('desktop.bots.selectComparisonConversation')}
             value={props.sessionId}
-            onChange={(e) => props.onSelectSession(e.currentTarget.value)}
-          >
-            <For each={switchableSessions()}>{(item) => <option value={item.id}>{item.title}</option>}</For>
-          </select>
+            options={switchableSessions().map((item) => ({ value: item.id, label: item.title }))}
+            onChange={(nextId) => props.onSelectSession(nextId)}
+          />
         </div>
         <div class="split-pane-actions">
-          <IconButton icon="refresh" label={t('desktop.bots.swapPanes')} onClick={props.onSwapWithPrimary} />
+          <IconButton icon="swap" label={t('desktop.bots.swapPanes')} onClick={props.onSwapWithPrimary} />
           <IconButton icon="close" label={t('desktop.bots.closeSplitView')} onClick={props.onClose} />
         </div>
       </div>
 
-      <div ref={scrollEl} class="entity-scroll split-pane-scroll">
+      <div ref={(el) => scrollController.attach(el)} class="entity-scroll split-pane-scroll">
         <div class="transcript split-transcript">
           <Loading active={messages.loading()} />
           <ErrorNotice error={messages.error()} onRetry={messages.refresh} />
@@ -382,9 +397,9 @@ export function SecondarySessionPane(props: {
 
             <Show when={interim() || inProgress()}>
               <article class="message-bot is-streaming">
-                <Avatar bot={props.bot} size="small" />
                 <div class="message-copy">
                   <div class="message-author">
+                    <Avatar bot={props.bot} size="small" />
                     <strong>{props.bot.name}</strong>
                     <Show when={activeRun()}>{(v) => <Status value={v().status} />}</Show>
                   </div>
@@ -392,9 +407,15 @@ export function SecondarySessionPane(props: {
                   <Show
                     when={interim()}
                     fallback={
-                      <Show when={!activeRun()?.uiBlocks?.some((block) => block.kind === 'image_generation')}>
-                        <div class="message-bubble">
-                          <span class="streaming-dots">…</span>
+                      <Show
+                        when={
+                          !activeRun()?.uiBlocks?.some((block) => block.kind === 'image_generation') &&
+                          !activeRun()?.reasoning?.trim() &&
+                          !(activeRun()?.steps?.length ?? 0)
+                        }
+                      >
+                        <div class="message-streaming-wait">
+                          <StreamingIndicator />
                         </div>
                       </Show>
                     }

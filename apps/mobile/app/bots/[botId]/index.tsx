@@ -26,6 +26,7 @@ import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context'
 import { useShallow } from 'zustand/react/shallow';
 import { ArtifactPreviewModal, type MobileArtifactPreviewPayload } from '../../../src/components/ArtifactPreviewModal';
 import { BotChatMessageList } from '../../../src/components/BotChatStreamView';
+import { createInitialBottomScrollTracker } from '../../../src/features/bots/initialScrollBottom';
 import { BotEditorModal } from '../../../src/components/BotEditorModal';
 import {
   BotInspectorModal,
@@ -312,6 +313,7 @@ export default function BotChatScreen() {
   const listRef = useRef<LegendListRef | null>(null);
   const inputRef = useRef<TextInput | null>(null);
   const nearBottomRef = useRef(true);
+  const initialScrollRef = useRef(createInitialBottomScrollTracker());
   const voiceSessionRef = useRef<VoiceDictationSession | null>(null);
   const requestedArtifactRunIdsRef = useRef<Set<string>>(new Set());
   const searchDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -826,14 +828,56 @@ export default function BotChatScreen() {
     void sendBotMessage(botId, resolvedSessionId, initialSend);
   }, [botId, resolvedSessionId, initialSend, sendBotMessage]);
 
+  const sessionScrollKey = botId && resolvedSessionId ? `${botId}:${resolvedSessionId}` : undefined;
+
+  // Land at the latest message when opening a conversation or switching sessions,
+  // including when messages arrive asynchronously after the list mounts.
+  useEffect(() => {
+    const tracker = initialScrollRef.current;
+    if (!tracker.onMessagesChange(sessionScrollKey, messages.length)) return;
+    nearBottomRef.current = true;
+    const rafId = requestAnimationFrame(() => {
+      if (!tracker.isSettling()) return;
+      listRef.current?.scrollToEnd({ animated: false });
+    });
+    const t1 = setTimeout(() => {
+      if (!tracker.isSettling()) return;
+      listRef.current?.scrollToEnd({ animated: false });
+    }, 60);
+    const t2 = setTimeout(() => {
+      if (!tracker.isSettling()) return;
+      listRef.current?.scrollToEnd({ animated: false });
+    }, 180);
+    return () => {
+      cancelAnimationFrame(rafId);
+      clearTimeout(t1);
+      clearTimeout(t2);
+    };
+  }, [sessionScrollKey, messages.length]);
+
   const handleScroll = useCallback((ev: NativeSyntheticEvent<NativeScrollEvent>) => {
+    if (initialScrollRef.current.isSettling()) {
+      nearBottomRef.current = true;
+      return;
+    }
     const { contentOffset, contentSize, layoutMeasurement } = ev.nativeEvent;
     const distanceFromBottom = contentSize.height - (contentOffset.y + layoutMeasurement.height);
     nearBottomRef.current = distanceFromBottom < 96;
   }, []);
 
+  const handleScrollBeginDrag = useCallback(() => {
+    initialScrollRef.current.onUserDrag();
+  }, []);
+
+  const handleContentSizeChange = useCallback(() => {
+    if (!initialScrollRef.current.onContentSizeChange(messages.length)) return;
+    nearBottomRef.current = true;
+    listRef.current?.scrollToEnd({ animated: false });
+  }, [messages.length]);
+
   const handleLoadOlder = useCallback(async () => {
     if (!botId || !resolvedSessionId || loadingOlder || !hasMore) return;
+    initialScrollRef.current.onLoadOlder();
     setLoadingOlder(true);
     try {
       await loadBotConversation(botId, resolvedSessionId, { loadOlder: true });
@@ -1205,6 +1249,7 @@ export default function BotChatScreen() {
             listRef={listRef}
             sessionId={resolvedSessionId}
             messages={messages}
+            initialScrollIndex={messages.length > 0 ? messages.length - 1 : undefined}
             hasMore={hasMore}
             loadingOlder={loadingOlder}
             starterPrompts={bot?.starterPrompts}
@@ -1219,6 +1264,8 @@ export default function BotChatScreen() {
             actionsByRunId={actionsByRunId}
             inlineAttentions={inlineAttentions}
             onScroll={handleScroll}
+            onScrollBeginDrag={handleScrollBeginDrag}
+            onContentSizeChange={handleContentSizeChange}
             onLoadOlder={handleLoadOlderCb}
             onPickStarterPrompt={handlePickStarterPrompt}
             onLongPressMessage={handleLongPressMessage}

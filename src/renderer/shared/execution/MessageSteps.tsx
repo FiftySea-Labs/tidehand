@@ -4,7 +4,9 @@ import type { FlowStepKindShared } from '../../../shared/flow-graph';
 import type { Run, RunStep } from '../../../shared/host';
 import { href } from '../../app/navigation';
 import { usePreferences } from '../../i18n/preferences';
+import { Collapse } from '../../ui/Collapse';
 import { Icon } from '../../ui/icons';
+import { StreamingIndicator } from '../../ui/StreamingIndicator';
 
 export interface DeclaredFlowStep {
   id: string;
@@ -148,11 +150,14 @@ export function MessageSteps(props: {
           aria-expanded={open() ? 'true' : 'false'}
           onClick={() => setOpen((v) => !v)}
         >
-          <span class={['steps-dot', { 'is-pulsing': props.active }]} aria-hidden="true" />
-          <span class="message-steps-summary">{summaryLabel()}</span>
-          <Icon name={open() ? 'up' : 'down'} />
+          <span class="message-steps-chevron" aria-hidden="true">
+            <Icon name="next" />
+          </span>
+          <Show when={props.active} fallback={<span class="message-steps-summary">{summaryLabel()}</span>}>
+            <StreamingIndicator compact label={summaryLabel()} class="message-steps-live" />
+          </Show>
         </button>
-        <Show when={open()}>
+        <Collapse open={open()}>
           <div class="message-steps-body">
             <Show when={declared().length > 0}>
               <ul class="step-list step-list-declared">
@@ -171,12 +176,14 @@ export function MessageSteps(props: {
                       <li class={`step-row step-${cls()}`}>
                         <Icon name={declaredStepIcon(state())} />
                         <span class="step-copy">
-                          <strong>
-                            {index() + 1}. {item.instruction}
-                            <Show when={!item.required}>
-                              <span class="muted"> · {t('common.state.optional')}</span>
-                            </Show>
-                          </strong>
+                          <span class="step-row-head">
+                            <strong>
+                              {index() + 1}. {item.instruction}
+                              <Show when={!item.required}>
+                                <span class="muted"> · {t('common.state.optional')}</span>
+                              </Show>
+                            </strong>
+                          </span>
                           <Show when={outcome()?.error}>
                             <small class="step-error">{outcome()!.error}</small>
                           </Show>
@@ -199,12 +206,12 @@ export function MessageSteps(props: {
                     <li class={`step-row step-${step.status}`}>
                       <Icon name={stepIcon(step)} />
                       <span class="step-copy">
-                        <strong>
-                          {step.label}
+                        <span class="step-row-head">
+                          <strong>{step.label}</strong>
                           <Show when={step.startedAt && step.endedAt}>
-                            <span class="muted"> · {formatDuration(step.startedAt, step.endedAt)}</span>
+                            <span class="step-duration">{formatDuration(step.startedAt, step.endedAt)}</span>
                           </Show>
-                        </strong>
+                        </span>
                         <Show when={step.summary}>
                           <small class="muted">{step.summary}</small>
                         </Show>
@@ -223,7 +230,7 @@ export function MessageSteps(props: {
               </a>
             </Show>
           </div>
-        </Show>
+        </Collapse>
       </div>
     </Show>
   );
