@@ -9,6 +9,7 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { enableFreeze } from 'react-native-screens';
 import { AppLockProvider } from '../src/components/AppLockGate';
 import { ForcedUpdateGate } from '../src/components/ForcedUpdateGate';
+import { KeyCommandHost } from '../src/components/KeyCommandHost';
 import { NativeShareIntentBridge } from '../src/components/NativeShareIntentBridge';
 import { MobileUpdateProvider } from '../src/context/MobileUpdateContext';
 import { RemoteAppProvider } from '../src/context/RemoteAppContext';
@@ -41,13 +42,15 @@ function RootNavigator() {
     [theme.colors.background],
   );
   return (
-    <ForcedUpdateGate language={language}>
-      <AppLockProvider language={language}>
-        <NativeShareIntentBridge />
-        <StatusBar style={theme.scheme === 'dark' ? 'light' : 'dark'} />
-        <Stack screenOptions={stackScreenOptions} />
-      </AppLockProvider>
-    </ForcedUpdateGate>
+    <KeyCommandHost language={language}>
+      <ForcedUpdateGate language={language}>
+        <AppLockProvider language={language}>
+          <NativeShareIntentBridge />
+          <StatusBar style={theme.scheme === 'dark' ? 'light' : 'dark'} />
+          <Stack screenOptions={stackScreenOptions} />
+        </AppLockProvider>
+      </ForcedUpdateGate>
+    </KeyCommandHost>
   );
 }
 

@@ -1,5 +1,5 @@
 import type React from 'react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { currentMobileLanguage, tMobile } from '../i18n';
 import {
   Keyboard,
@@ -14,22 +14,36 @@ import {
   type ViewStyle,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { computeModalKeyboardLift, computeModalPresentation } from '../features/ui/keyboardGeometry';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { SafeModal } from './SafeModal';
 
 /**
- * Tracks the live software keyboard height across both normal screens and iOS `<Modal>` windows.
- * Uses native keyboard frame notifications so bottom sheets inside separate UIWindows never get buried.
+ * Tracks the live docked software keyboard clearance across both normal screens and iOS `<Modal>` windows.
+ * Uses pure keyboard geometry rules so iPad floating keyboards, hardware keyboard shortcut bars,
+ * and Android edge-to-edge layouts never produce bogus bottom padding.
  */
 export function useKeyboardHeight(enabled = true): number {
   const [keyboardHeight, setKeyboardHeight] = useState(0);
-  const { height: windowHeight } = useWindowDimensions();
+  const { width: windowWidth, height: windowHeight } = useWindowDimensions();
+  const insets = useSafeAreaInsets();
+  const fullHeightRef = useRef(windowHeight);
+
+  if (keyboardHeight === 0 && windowHeight > 0) {
+    fullHeightRef.current = windowHeight;
+  } else if (windowHeight > fullHeightRef.current) {
+    fullHeightRef.current = windowHeight;
+  }
 
   useEffect(() => {
     if (!enabled) {
       setKeyboardHeight(0);
       return;
     }
+
+    const isPad = Platform.OS === 'ios' && Boolean((Platform as { isPad?: boolean }).isPad);
+    const platformKind: 'ios' | 'android' | 'other' =
+      Platform.OS === 'ios' ? 'ios' : Platform.OS === 'android' ? 'android' : 'other';
 
     const animateWithEvent = (event: KeyboardEvent) => {
       if (Platform.OS === 'ios' && event.duration && event.duration > 0) {
@@ -44,12 +58,23 @@ export function useKeyboardHeight(enabled = true): number {
 
     const handleShow = (event: KeyboardEvent) => {
       animateWithEvent(event);
-      const endY = event.endCoordinates?.screenY;
-      const reportedHeight = event.endCoordinates?.height ?? 0;
-      const computed =
-        Platform.OS === 'ios' && typeof endY === 'number' && endY > 0
-          ? Math.max(0, Math.round(windowHeight - endY))
-          : Math.max(0, Math.round(reportedHeight));
+      const coords = event.endCoordinates;
+      const computed = computeModalKeyboardLift({
+        platform: platformKind,
+        frame: coords
+          ? {
+              screenX: coords.screenX,
+              screenY: coords.screenY,
+              width: coords.width,
+              height: coords.height,
+            }
+          : null,
+        viewportWidth: windowWidth,
+        viewportHeight: windowHeight,
+        fullViewportHeight: fullHeightRef.current,
+        systemBarBottom: insets.bottom,
+        isPad,
+      });
       setKeyboardHeight(computed);
     };
 
@@ -70,7 +95,7 @@ export function useKeyboardHeight(enabled = true): number {
     return () => {
       for (const sub of subs) sub.remove();
     };
-  }, [enabled, windowHeight]);
+  }, [enabled, insets.bottom, windowHeight, windowWidth]);
 
   return keyboardHeight;
 }
@@ -80,18 +105,23 @@ function KeyboardAwareBottomSheetContent(props: {
   children: React.ReactNode;
   sheetStyle?: StyleProp<ViewStyle>;
   maxHeightRatio?: number;
+  maxWidth?: number;
   testID?: string;
 }) {
   const { theme } = useMobileTheme();
   const insets = useSafeAreaInsets();
-  const { height: windowHeight } = useWindowDimensions();
+  const { width: windowWidth, height: windowHeight } = useWindowDimensions();
   const keyboardHeight = useKeyboardHeight(true);
 
-  const bottomPadding = keyboardHeight > 0 ? keyboardHeight + 12 : Math.max(insets.bottom, 16);
-  const topReserve = insets.top + 28;
-  const availableHeight = Math.max(200, windowHeight - bottomPadding - topReserve);
-  const ratioCap = Math.round(windowHeight * (props.maxHeightRatio ?? 0.86));
-  const maxHeight = Math.min(availableHeight, ratioCap);
+  const presentation = computeModalPresentation({
+    width: windowWidth,
+    height: windowHeight,
+    keyboardHeight,
+    topInset: insets.top,
+    bottomInset: insets.bottom,
+    maxHeightRatio: props.maxHeightRatio,
+    preferredMaxWidth: props.maxWidth,
+  });
 
   return (
     /* Keep the scrim Pressable as a sibling behind a box-none sheet host so scrollable
@@ -109,7 +139,16 @@ function KeyboardAwareBottomSheetContent(props: {
       />
       <View
         pointerEvents="box-none"
-        style={[styles.sheetHost, { paddingBottom: bottomPadding, paddingTop: topReserve }]}
+        style={[
+          styles.sheetHost,
+          {
+            justifyContent: presentation.centered ? 'center' : 'flex-end',
+            alignItems: presentation.centered ? 'center' : 'stretch',
+            paddingTop: presentation.paddingTop,
+            paddingBottom: presentation.paddingBottom,
+            paddingHorizontal: presentation.paddingHorizontal,
+          },
+        ]}
       >
         <View
           testID={props.testID}
@@ -118,12 +157,13 @@ function KeyboardAwareBottomSheetContent(props: {
             {
               backgroundColor: theme.colors.surface,
               borderColor: theme.colors.border,
-              maxHeight,
+              maxHeight: presentation.maxHeight,
+              width: presentation.centered ? presentation.cardWidth : '100%',
             },
             props.sheetStyle,
           ]}
         >
-          <View style={{ maxHeight, overflow: 'hidden' }}>{props.children}</View>
+          <View style={{ maxHeight: presentation.maxHeight, overflow: 'hidden' }}>{props.children}</View>
         </View>
       </View>
     </View>
@@ -131,8 +171,8 @@ function KeyboardAwareBottomSheetContent(props: {
 }
 
 /**
- * Shared bottom-sheet `<SafeModal>` container that lifts cleanly above the software keyboard
- * and clamps sheet height within the remaining visible viewport.
+ * Shared bottom-sheet `<SafeModal>` container that lifts cleanly above the docked keyboard
+ * on phones and transitions to a centered floating card on tablets (`width >= 600`).
  *
  * Keeps the underlying `<Modal>` mounted so iOS Fabric transitions `visible` cleanly to `false`
  * without triggering stale recycled view snapshots, while lazily mounting `KeyboardAwareBottomSheetContent`
@@ -145,6 +185,7 @@ export function KeyboardAwareBottomSheet(props: {
   children: React.ReactNode;
   sheetStyle?: StyleProp<ViewStyle>;
   maxHeightRatio?: number;
+  maxWidth?: number;
   testID?: string;
 }) {
   return (
@@ -160,6 +201,7 @@ export function KeyboardAwareBottomSheet(props: {
           onClose={props.onClose}
           sheetStyle={props.sheetStyle}
           maxHeightRatio={props.maxHeightRatio}
+          maxWidth={props.maxWidth}
           testID={props.testID}
         >
           {props.children}
@@ -179,11 +221,10 @@ const styles = StyleSheet.create({
   },
   sheetHost: {
     flex: 1,
-    justifyContent: 'flex-end',
-    paddingHorizontal: 16,
   },
   sheet: {
     borderRadius: 24,
+    borderCurve: 'continuous',
     borderWidth: StyleSheet.hairlineWidth,
     overflow: 'hidden',
   },

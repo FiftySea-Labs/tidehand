@@ -477,7 +477,7 @@ export default function MobileLibraryScreen() {
     [router, stageLibraryItemToBot],
   );
 
-  const gridColumns = adaptive.isWide ? 3 : 2;
+  const gridColumns = adaptive.libraryGridColumns;
 
   const flatRows = useMemo<LibraryFlatRow[]>(() => {
     if (items.length === 0) return [];

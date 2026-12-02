@@ -17,6 +17,7 @@ import type { MobileFlowStepSummary, MobileFlowSummary } from '../features/flows
 import { tMobile, type MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { Reicon, type ReiconName } from './Reicon';
+import { useAdaptiveLayout } from './ResponsiveLayout';
 
 const MIN_SCALE = 0.4;
 const MAX_SCALE = 1.65;
@@ -141,8 +142,13 @@ export const FlowDagCanvas = React.memo(function FlowDagCanvas(props: {
   onTidy?: () => void;
 }) {
   const { theme } = useMobileTheme();
-  const [viewportSize, setViewportSize] = useState({ width: 340, height: props.fullViewport ? 500 : 416 });
-  const [camera, setCamera] = useState({ x: 16, y: 16, scale: 0.72 });
+  const adaptive = useAdaptiveLayout();
+  const defaultInlineHeight = adaptive.isWide ? 520 : 416;
+  const [viewportSize, setViewportSize] = useState({
+    width: Math.max(340, Math.round(adaptive.width - 32)),
+    height: props.fullViewport ? Math.max(500, Math.round(adaptive.height * 0.65)) : defaultInlineHeight,
+  });
+  const [camera, setCamera] = useState({ x: 16, y: 16, scale: adaptive.isWide ? 0.92 : 0.72 });
   const cameraRef = useRef(camera);
   cameraRef.current = camera;
   const viewportRef = useRef(viewportSize);
@@ -218,7 +224,8 @@ export const FlowDagCanvas = React.memo(function FlowDagCanvas(props: {
     }
     const availW = Math.max(120, vw - 24);
     const availH = Math.max(120, vh - 68);
-    const scale = clampScale(Math.min(0.95, availW / bounds.width, availH / bounds.height));
+    const maxAutoScale = vw >= 700 ? 1.05 : 0.95;
+    const scale = clampScale(Math.min(maxAutoScale, availW / bounds.width, availH / bounds.height));
     const x = Math.round((vw - bounds.width * scale) / 2 - bounds.minX * scale);
     const y = Math.round((vh - 52 - bounds.height * scale) / 2 - bounds.minY * scale);
     setCamera({ x, y, scale });
@@ -360,7 +367,7 @@ export const FlowDagCanvas = React.memo(function FlowDagCanvas(props: {
     <View
       style={[
         styles.container,
-        props.fullViewport ? styles.fullViewportContainer : null,
+        props.fullViewport ? styles.fullViewportContainer : { height: defaultInlineHeight },
         {
           backgroundColor: theme.colors.background,
           borderColor: theme.colors.border,

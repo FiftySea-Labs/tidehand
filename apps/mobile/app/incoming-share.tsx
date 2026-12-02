@@ -6,6 +6,7 @@ import { useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useShallow } from 'zustand/react/shallow';
 import { Reicon } from '../src/components/Reicon';
+import { useAdaptiveLayout } from '../src/components/ResponsiveLayout';
 import { useHostSessionStore, useRosterStore } from '../src/stores/remoteStores';
 import { canChatWithBot } from '../src/features/security/aclPermissions';
 import {
@@ -24,6 +25,7 @@ import { useMobileTheme } from '../src/theme/ThemeProvider';
  */
 export default function IncomingShareScreen() {
   const router = useRouter();
+  const adaptive = useAdaptiveLayout();
   const { theme } = useMobileTheme();
   const { language, activeHost, effectiveAcl } = useHostSessionStore(
     useShallow((s) => ({ language: s.language, activeHost: s.activeHost, effectiveAcl: s.effectiveAcl })),
@@ -83,7 +85,17 @@ export default function IncomingShareScreen() {
           </Text>
         </View>
       ) : (
-        <ScrollView contentContainerStyle={styles.content}>
+        <ScrollView
+          contentContainerStyle={[
+            styles.content,
+            {
+              width: '100%',
+              maxWidth: adaptive.isWide ? 600 : undefined,
+              alignSelf: 'center',
+              paddingHorizontal: adaptive.horizontalPadding,
+            },
+          ]}
+        >
           <View
             style={[styles.previewCard, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
             testID="incomingShare.preview"

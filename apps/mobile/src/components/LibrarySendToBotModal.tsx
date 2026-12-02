@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import * as Haptics from 'expo-haptics';
-import { SafeAreaProvider, SafeAreaView, initialWindowMetrics } from 'react-native-safe-area-context';
 import type { EffectiveAclView } from '@tidehand/remote-protocol';
 import type { MobileBotSummary } from '../features/bots/botChatStore';
 import { formatLibraryBytes, type MobileLibraryItem } from '../features/library/libraryClient';
@@ -10,7 +9,8 @@ import { tMobile, type MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { MobileBotAvatar } from './EntityAvatar';
 import { Reicon } from './Reicon';
-import { SafeModal, useRetainedModalValue } from './SafeModal';
+import { AdaptiveSheetModal } from './AdaptiveSheetFrame';
+import { useRetainedModalValue } from './SafeModal';
 
 /**
  * Target BOT chooser sheet for "Continue with BOT" from Mobile Library.
@@ -92,238 +92,213 @@ export function LibrarySendToBotModal(props: {
     }
   }
 
-  const isIosSheet = Platform.OS === 'ios';
-
   return (
-    <SafeModal
+    <AdaptiveSheetModal
       visible={Boolean(props.item)}
-      animationType="slide"
-      presentationStyle={isIosSheet ? 'pageSheet' : 'fullScreen'}
-      onRequestClose={props.onClose}
+      onClose={props.onClose}
       onDismiss={clearRetainedItem}
+      showIosGrabber
+      maxWidth={680}
+      testID="library.sendModal"
     >
-      <SafeAreaProvider initialMetrics={initialWindowMetrics}>
-        <SafeAreaView
-          style={[styles.screen, { backgroundColor: theme.colors.background }]}
-          edges={isIosSheet ? ['bottom'] : ['top', 'bottom']}
-          testID="library.sendModal"
-        >
-          {isIosSheet ? (
-            <View style={styles.grabberWrap}>
-              <View style={[styles.grabber, { backgroundColor: theme.colors.border }]} />
-            </View>
-          ) : null}
+      <View style={[styles.header, { borderBottomColor: theme.colors.border }]}>
+        <Pressable onPress={props.onClose} hitSlop={10} style={styles.iconBtn} disabled={submitting}>
+          <Reicon name="x" color={theme.colors.text} size={18} />
+        </Pressable>
+        <Text style={{ color: theme.colors.text, fontSize: 16, fontWeight: '600', flex: 1 }} numberOfLines={1}>
+          {tMobile(props.language, 'mobile.library.sendModalTitle')}
+        </Text>
+      </View>
 
-          <View style={[styles.header, { borderBottomColor: theme.colors.border }]}>
-            <Pressable onPress={props.onClose} hitSlop={10} style={styles.iconBtn} disabled={submitting}>
-              <Reicon name="x" color={theme.colors.text} size={18} />
-            </Pressable>
-            <Text style={{ color: theme.colors.text, fontSize: 16, fontWeight: '600', flex: 1 }} numberOfLines={1}>
-              {tMobile(props.language, 'mobile.library.sendModalTitle')}
-            </Text>
+      <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+        {item ? (
+          <View
+            style={[styles.fileSummary, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
+          >
+            <Reicon name="fileText" color={theme.colors.textSecondary} size={18} boxSize={24} />
+            <View style={{ flex: 1, minWidth: 0 }}>
+              <Text style={{ color: theme.colors.text, fontSize: 14.5, fontWeight: '600' }} numberOfLines={1}>
+                {item.name}
+              </Text>
+              <Text style={{ color: theme.colors.muted, fontSize: 12, marginTop: 2 }} numberOfLines={1}>
+                {item.provenance.sourceName} · {formatLibraryBytes(item.bytes)}
+              </Text>
+            </View>
           </View>
+        ) : null}
 
-          <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
-            {item ? (
-              <View
-                style={[
-                  styles.fileSummary,
-                  { backgroundColor: theme.colors.surface, borderColor: theme.colors.border },
-                ]}
-              >
-                <Reicon name="fileText" color={theme.colors.textSecondary} size={18} boxSize={24} />
-                <View style={{ flex: 1, minWidth: 0 }}>
-                  <Text style={{ color: theme.colors.text, fontSize: 14.5, fontWeight: '600' }} numberOfLines={1}>
-                    {item.name}
-                  </Text>
-                  <Text style={{ color: theme.colors.muted, fontSize: 12, marginTop: 2 }} numberOfLines={1}>
-                    {item.provenance.sourceName} · {formatLibraryBytes(item.bytes)}
-                  </Text>
-                </View>
-              </View>
-            ) : null}
+        <Text style={{ color: theme.colors.muted, fontSize: 12.5, lineHeight: 18 }}>
+          {tMobile(props.language, 'mobile.library.sendModalHint')}
+        </Text>
 
-            <Text style={{ color: theme.colors.muted, fontSize: 12.5, lineHeight: 18 }}>
-              {tMobile(props.language, 'mobile.library.sendModalHint')}
-            </Text>
+        {errorText ? (
+          <View style={[styles.errorBanner, { backgroundColor: theme.colors.dangerBg }]}>
+            <Text style={{ color: theme.colors.dangerFg, fontSize: 13 }}>{errorText}</Text>
+          </View>
+        ) : null}
 
-            {errorText ? (
-              <View style={[styles.errorBanner, { backgroundColor: theme.colors.dangerBg }]}>
-                <Text style={{ color: theme.colors.dangerFg, fontSize: 13 }}>{errorText}</Text>
-              </View>
-            ) : null}
-
-            <View style={{ gap: 8 }}>
-              <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-                {tMobile(props.language, 'mobile.library.conversationMode')}
-              </Text>
-              <View style={[styles.segBar, { backgroundColor: theme.colors.quiet, borderRadius: theme.radius.pill }]}>
-                {(['current', 'new'] as const).map((mode) => {
-                  const active = sessionMode === mode;
-                  return (
-                    <Pressable
-                      key={mode}
-                      onPress={() => setSessionMode(mode)}
-                      style={[
-                        styles.segBtn,
-                        {
-                          backgroundColor: active ? theme.colors.surface : 'transparent',
-                          borderRadius: theme.radius.pill,
-                        },
-                      ]}
-                      testID={`library.sendMode.${mode}`}
-                    >
-                      <Text
-                        style={{
-                          color: active ? theme.colors.text : theme.colors.muted,
-                          fontSize: 13,
-                          fontWeight: active ? '600' : '500',
-                        }}
-                      >
-                        {tMobile(
-                          props.language,
-                          mode === 'current' ? 'mobile.library.conversationLatest' : 'mobile.library.conversationNew',
-                        )}
-                      </Text>
-                    </Pressable>
-                  );
-                })}
-              </View>
-            </View>
-
-            <View style={{ gap: 8 }}>
-              <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-                {tMobile(props.language, 'mobile.library.optionalPrompt')}
-              </Text>
-              <TextInput
-                value={note}
-                onChangeText={setNote}
-                multiline
-                numberOfLines={2}
-                placeholder={tMobile(props.language, 'mobile.library.optionalPromptPlaceholder')}
-                placeholderTextColor={theme.colors.muted}
-                style={[
-                  styles.noteInput,
-                  {
-                    backgroundColor: theme.colors.surface,
-                    borderColor: theme.colors.fieldBorder,
-                    color: theme.colors.text,
-                  },
-                ]}
-                testID="library.sendNoteInput"
-              />
-            </View>
-
-            <View style={{ gap: 10 }}>
-              <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-                {tMobile(props.language, 'mobile.library.targetBot')}
-              </Text>
-
-              {writableBots.length > 5 ? (
-                <TextInput
-                  value={query}
-                  onChangeText={setQuery}
-                  placeholder={tMobile(props.language, 'mobile.library.searchBot')}
-                  placeholderTextColor={theme.colors.muted}
+        <View style={{ gap: 8 }}>
+          <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
+            {tMobile(props.language, 'mobile.library.conversationMode')}
+          </Text>
+          <View style={[styles.segBar, { backgroundColor: theme.colors.quiet, borderRadius: theme.radius.pill }]}>
+            {(['current', 'new'] as const).map((mode) => {
+              const active = sessionMode === mode;
+              return (
+                <Pressable
+                  key={mode}
+                  onPress={() => setSessionMode(mode)}
                   style={[
-                    styles.searchInput,
+                    styles.segBtn,
                     {
-                      backgroundColor: theme.colors.surface,
-                      borderColor: theme.colors.fieldBorder,
-                      color: theme.colors.text,
+                      backgroundColor: active ? theme.colors.surface : 'transparent',
+                      borderRadius: theme.radius.pill,
                     },
                   ]}
-                />
-              ) : null}
-
-              <View
-                style={[styles.botList, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
-              >
-                {filteredBots.length === 0 ? (
-                  <Text style={{ color: theme.colors.muted, fontSize: 13.5, padding: 16 }}>
-                    {tMobile(props.language, 'mobile.library.noWritableBots')}
+                  testID={`library.sendMode.${mode}`}
+                >
+                  <Text
+                    style={{
+                      color: active ? theme.colors.text : theme.colors.muted,
+                      fontSize: 13,
+                      fontWeight: active ? '600' : '500',
+                    }}
+                  >
+                    {tMobile(
+                      props.language,
+                      mode === 'current' ? 'mobile.library.conversationLatest' : 'mobile.library.conversationNew',
+                    )}
                   </Text>
-                ) : (
-                  filteredBots.map((bot, idx) => {
-                    const selected = selectedBotId === bot.id;
-                    return (
-                      <Pressable
-                        key={bot.id}
-                        onPress={() => setSelectedBotId(bot.id)}
-                        style={[
-                          styles.botRow,
-                          {
-                            backgroundColor: selected ? theme.colors.selected : 'transparent',
-                            borderTopWidth: idx === 0 ? 0 : StyleSheet.hairlineWidth,
-                            borderTopColor: theme.colors.border,
-                          },
-                        ]}
-                        testID={`library.sendBot.${bot.id}`}
-                      >
-                        <MobileBotAvatar bot={bot} size={34} cutoutColor={theme.colors.surface} />
-                        <View style={{ flex: 1, minWidth: 0 }}>
-                          <Text
-                            style={{ color: theme.colors.text, fontSize: 14.5, fontWeight: '600' }}
-                            numberOfLines={1}
-                          >
-                            {bot.name}
-                          </Text>
-                          {bot.summary || bot.role ? (
-                            <Text style={{ color: theme.colors.muted, fontSize: 12, marginTop: 1 }} numberOfLines={1}>
-                              {bot.summary ?? bot.role}
-                            </Text>
-                          ) : null}
-                        </View>
-                        {selected ? <Reicon name="check" color={theme.colors.accent} size={16} boxSize={20} /> : null}
-                      </Pressable>
-                    );
-                  })
-                )}
-              </View>
-            </View>
-          </ScrollView>
+                </Pressable>
+              );
+            })}
+          </View>
+        </View>
 
-          <View
-            style={[styles.footer, { borderTopColor: theme.colors.border, backgroundColor: theme.colors.background }]}
-          >
-            <Pressable
-              disabled={!selectedBotId || submitting}
-              onPress={() => void handleConfirm()}
+        <View style={{ gap: 8 }}>
+          <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
+            {tMobile(props.language, 'mobile.library.optionalPrompt')}
+          </Text>
+          <TextInput
+            value={note}
+            onChangeText={setNote}
+            multiline
+            numberOfLines={2}
+            placeholder={tMobile(props.language, 'mobile.library.optionalPromptPlaceholder')}
+            placeholderTextColor={theme.colors.muted}
+            style={[
+              styles.noteInput,
+              {
+                backgroundColor: theme.colors.surface,
+                borderColor: theme.colors.fieldBorder,
+                color: theme.colors.text,
+              },
+            ]}
+            testID="library.sendNoteInput"
+          />
+        </View>
+
+        <View style={{ gap: 10 }}>
+          <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
+            {tMobile(props.language, 'mobile.library.targetBot')}
+          </Text>
+
+          {writableBots.length > 5 ? (
+            <TextInput
+              value={query}
+              onChangeText={setQuery}
+              placeholder={tMobile(props.language, 'mobile.library.searchBot')}
+              placeholderTextColor={theme.colors.muted}
               style={[
-                styles.confirmBtn,
+                styles.searchInput,
                 {
-                  backgroundColor: !selectedBotId || submitting ? theme.colors.quiet : theme.colors.action,
-                  borderRadius: theme.radius.pill,
+                  backgroundColor: theme.colors.surface,
+                  borderColor: theme.colors.fieldBorder,
+                  color: theme.colors.text,
                 },
               ]}
-              testID="library.sendConfirmButton"
-            >
-              {submitting ? (
-                <ActivityIndicator size="small" color={theme.colors.onAction} />
-              ) : (
-                <Reicon
-                  name="send"
-                  color={!selectedBotId ? theme.colors.muted : theme.colors.onAction}
-                  size={15}
-                  boxSize={18}
-                />
-              )}
-              <Text
-                style={{
-                  color: !selectedBotId ? theme.colors.muted : theme.colors.onAction,
-                  fontSize: 15,
-                  fontWeight: '600',
-                }}
-              >
-                {submitting
-                  ? tMobile(props.language, 'mobile.library.staging')
-                  : tMobile(props.language, 'mobile.library.sendConfirm')}
+            />
+          ) : null}
+
+          <View style={[styles.botList, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
+            {filteredBots.length === 0 ? (
+              <Text style={{ color: theme.colors.muted, fontSize: 13.5, padding: 16 }}>
+                {tMobile(props.language, 'mobile.library.noWritableBots')}
               </Text>
-            </Pressable>
+            ) : (
+              filteredBots.map((bot, idx) => {
+                const selected = selectedBotId === bot.id;
+                return (
+                  <Pressable
+                    key={bot.id}
+                    onPress={() => setSelectedBotId(bot.id)}
+                    style={[
+                      styles.botRow,
+                      {
+                        backgroundColor: selected ? theme.colors.selected : 'transparent',
+                        borderTopWidth: idx === 0 ? 0 : StyleSheet.hairlineWidth,
+                        borderTopColor: theme.colors.border,
+                      },
+                    ]}
+                    testID={`library.sendBot.${bot.id}`}
+                  >
+                    <MobileBotAvatar bot={bot} size={34} cutoutColor={theme.colors.surface} />
+                    <View style={{ flex: 1, minWidth: 0 }}>
+                      <Text style={{ color: theme.colors.text, fontSize: 14.5, fontWeight: '600' }} numberOfLines={1}>
+                        {bot.name}
+                      </Text>
+                      {bot.summary || bot.role ? (
+                        <Text style={{ color: theme.colors.muted, fontSize: 12, marginTop: 1 }} numberOfLines={1}>
+                          {bot.summary ?? bot.role}
+                        </Text>
+                      ) : null}
+                    </View>
+                    {selected ? <Reicon name="check" color={theme.colors.accent} size={16} boxSize={20} /> : null}
+                  </Pressable>
+                );
+              })
+            )}
           </View>
-        </SafeAreaView>
-      </SafeAreaProvider>
-    </SafeModal>
+        </View>
+      </ScrollView>
+
+      <View style={[styles.footer, { borderTopColor: theme.colors.border, backgroundColor: theme.colors.background }]}>
+        <Pressable
+          disabled={!selectedBotId || submitting}
+          onPress={() => void handleConfirm()}
+          style={[
+            styles.confirmBtn,
+            {
+              backgroundColor: !selectedBotId || submitting ? theme.colors.quiet : theme.colors.action,
+              borderRadius: theme.radius.pill,
+            },
+          ]}
+          testID="library.sendConfirmButton"
+        >
+          {submitting ? (
+            <ActivityIndicator size="small" color={theme.colors.onAction} />
+          ) : (
+            <Reicon
+              name="send"
+              color={!selectedBotId ? theme.colors.muted : theme.colors.onAction}
+              size={15}
+              boxSize={18}
+            />
+          )}
+          <Text
+            style={{
+              color: !selectedBotId ? theme.colors.muted : theme.colors.onAction,
+              fontSize: 15,
+              fontWeight: '600',
+            }}
+          >
+            {submitting
+              ? tMobile(props.language, 'mobile.library.staging')
+              : tMobile(props.language, 'mobile.library.sendConfirm')}
+          </Text>
+        </Pressable>
+      </View>
+    </AdaptiveSheetModal>
   );
 }
 

@@ -61,6 +61,21 @@ module.exports = {
     },
     {
       type: 'dir',
+      filePath: 'modules/tidehand-key-commands/ios',
+      reasons: ['TideHand iPadOS hardware keyboard shortcuts native Swift module'],
+    },
+    {
+      type: 'dir',
+      filePath: 'modules/tidehand-key-commands/android',
+      reasons: ['TideHand Android hardware keyboard shortcuts native Kotlin module'],
+    },
+    {
+      type: 'file',
+      filePath: 'modules/tidehand-key-commands/expo-module.config.json',
+      reasons: ['TideHand hardware keyboard shortcuts native module config'],
+    },
+    {
+      type: 'dir',
       filePath: 'assets/icons/alternates',
       reasons: ['TideHand compiled iOS/Android alternate App Icon raster assets'],
     },

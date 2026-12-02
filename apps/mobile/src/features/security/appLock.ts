@@ -25,8 +25,11 @@ export interface AppLockState {
  * Mobile biometric app lock & background privacy veil controller (M16 §3.1).
  *
  * Security invariants:
- * - Raises `privacyShieldVisible` immediately on `inactive` / `background` so
- *   OS app-switcher screenshots never expose sensitive chats or approvals;
+ * - When App Lock is enabled (`timeout !== 'off'`), raises `privacyShieldVisible`
+ *   immediately on `background` so OS app-switcher snapshots never expose sensitive
+ *   chats or approvals, without blanking out visible iPad Split View / Stage Manager
+ *   windows during transient `inactive` focus changes;
+ * - When App Lock is disabled (`timeout === 'off'`), never displays a false lock veil;
  * - Uses monotonic clock (`monotonicNow`) for `0s` / `1m` / `5m` relock elapsed
  *   checks so rolling back the system wall clock cannot bypass the lock;
  * - Stays strictly locked if biometric authentication fails or is cancelled.
@@ -70,21 +73,22 @@ export function createAppLockController(options: {
 
   function onAppStateChange(next: MobileAppState): void {
     if (next === 'inactive') {
-      // Immediately cover app switcher preview without discarding active state.
-      privacyShieldVisible = true;
-      emit();
+      // Do not obscure live Split View / Stage Manager windows during transient focus
+      // transitions (or when App Lock is turned off).
       return;
     }
 
     if (next === 'background') {
-      privacyShieldVisible = true;
-      if (backgroundedAtMono === null) {
-        backgroundedAtMono = mono();
+      if (timeout !== 'off') {
+        privacyShieldVisible = true;
+        if (backgroundedAtMono === null) {
+          backgroundedAtMono = mono();
+        }
+        if (timeout === 'immediate') {
+          locked = true;
+        }
+        emit();
       }
-      if (timeout === 'immediate') {
-        locked = true;
-      }
-      emit();
       return;
     }
 

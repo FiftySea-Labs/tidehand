@@ -12,6 +12,7 @@ import {
   View,
 } from 'react-native';
 import { currentMobileLanguage, tMobile } from '../i18n';
+import { useKeyCommand } from '../features/keyboard/useKeyCommand';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { Reicon, type ReiconName } from './Reicon';
 
@@ -90,6 +91,15 @@ export function AnchoredHeaderMenu(props: {
       backSub.remove();
     };
   }, [progress, props.onClose, props.visible, reduceMotion]);
+
+  useKeyCommand(
+    'escape',
+    () => {
+      props.onClose();
+      return true;
+    },
+    props.visible,
+  );
 
   if (!props.visible || props.items.length === 0) return null;
 

@@ -2,6 +2,7 @@ import type React from 'react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Modal, Platform, type ModalProps } from 'react-native';
 import { DEFAULT_MODAL_DISMISS_FALLBACK_MS, shouldKeepModalChildrenMounted } from '../features/ui/modalTransition';
+import { useKeyCommand } from '../features/keyboard/useKeyCommand';
 
 export interface SafeModalProps extends Omit<ModalProps, 'visible' | 'children'> {
   visible: boolean;
@@ -93,6 +94,16 @@ export function SafeModal({ visible, onDismiss, children, ...modalProps }: SafeM
       clearTimers();
     };
   }, [clearTimers]);
+
+  useKeyCommand(
+    'escape',
+    () => {
+      if (!modalProps.onRequestClose) return false;
+      modalProps.onRequestClose({} as never);
+      return true;
+    },
+    visible && Boolean(modalProps.onRequestClose),
+  );
 
   const shouldRenderChildren = shouldKeepModalChildrenMounted(visible, awaitingDismiss, isIos);
 

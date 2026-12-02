@@ -26,6 +26,7 @@ import { formatRemoteErrorMessage } from '../features/security/aclPermissions';
 import { tMobile, translateMobile, type MobileLanguage } from '../i18n';
 import { useSessionQueued, useSessionStream } from '../stores/remoteStores';
 import { useMobileTheme } from '../theme/ThemeProvider';
+import { useAdaptiveLayout } from './ResponsiveLayout';
 import { AppliedActionList } from './AppliedActionList';
 import { AttentionCard, InteractiveUiBlockCard } from './AttentionCard';
 import { ChatAttachmentGallery } from './ChatAttachmentGallery';
@@ -56,6 +57,8 @@ const BotChatMessageRow = React.memo(function BotChatMessageRow(props: {
   actions: readonly MobileControlActionRecord[] | undefined;
   downloadingArtifactId: string | undefined;
   downloadingArtifactPercent: number | undefined;
+  isWide: boolean;
+  userBubbleMaxWidth: number;
   onLongPress: (msg: MobileChatMessage) => void;
   onResolveImageUri: (att: MobileChatAttachment) => Promise<string | undefined>;
   onOpenAttachment: (att: MobileChatAttachment, resolvedUri?: string) => void;
@@ -186,7 +189,12 @@ const BotChatMessageRow = React.memo(function BotChatMessageRow(props: {
     const isUserCollapsed = canFoldUser && !userExpanded;
     return (
       <Pressable onLongPress={() => props.onLongPress(msg)} style={styles.messageRow}>
-        <View style={[styles.userBubble, { backgroundColor: theme.colors.selected, borderRadius: 20 }]}>
+        <View
+          style={[
+            styles.userBubble,
+            { backgroundColor: theme.colors.selected, borderRadius: 20, maxWidth: props.userBubbleMaxWidth },
+          ]}
+        >
           {msg.attachments?.length ? (
             <ChatAttachmentGallery
               attachments={msg.attachments}
@@ -293,24 +301,52 @@ const BotChatMessageRow = React.memo(function BotChatMessageRow(props: {
         </View>
       ) : (
         <>
-          {canFoldAssistant ? (
-            <View style={{ flexDirection: 'row', justifyContent: 'flex-end', marginBottom: -4 }}>
-              <Pressable
-                onPress={() => setAssistantFolded(true)}
-                hitSlop={6}
-                style={{
-                  paddingHorizontal: 9,
-                  paddingVertical: 3,
-                  borderRadius: 999,
-                  borderWidth: StyleSheet.hairlineWidth,
-                  borderColor: theme.colors.border,
-                  backgroundColor: theme.colors.surface,
-                }}
-              >
-                <Text style={{ color: theme.colors.muted, fontSize: 11, fontWeight: '600' }}>
-                  {tMobile(language, 'common.longMsg.collapseReply')}
-                </Text>
-              </Pressable>
+          {canFoldAssistant || props.isWide ? (
+            <View
+              style={{
+                flexDirection: 'row',
+                justifyContent: 'flex-end',
+                alignItems: 'center',
+                gap: 6,
+                marginBottom: -4,
+              }}
+            >
+              {canFoldAssistant ? (
+                <Pressable
+                  onPress={() => setAssistantFolded(true)}
+                  hitSlop={6}
+                  style={{
+                    paddingHorizontal: 9,
+                    paddingVertical: 3,
+                    borderRadius: 999,
+                    borderWidth: StyleSheet.hairlineWidth,
+                    borderColor: theme.colors.border,
+                    backgroundColor: theme.colors.surface,
+                  }}
+                >
+                  <Text style={{ color: theme.colors.muted, fontSize: 11, fontWeight: '600' }}>
+                    {tMobile(language, 'common.longMsg.collapseReply')}
+                  </Text>
+                </Pressable>
+              ) : null}
+              {props.isWide ? (
+                <Pressable
+                  onPress={() => props.onLongPress(msg)}
+                  hitSlop={8}
+                  accessibilityRole="button"
+                  accessibilityLabel={tMobile(language, 'common.action.moreActions')}
+                  style={{
+                    width: 26,
+                    height: 22,
+                    borderRadius: 999,
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    backgroundColor: theme.colors.quiet,
+                  }}
+                >
+                  <Reicon name="moreHorizontal" color={theme.colors.muted} size={14} boxSize={16} />
+                </Pressable>
+              ) : null}
             </View>
           ) : null}
           <RichMessageContent text={msg.text} language={language} />
@@ -684,6 +720,7 @@ export interface BotChatMessageListProps {
  */
 export const BotChatMessageList = React.memo(function BotChatMessageList(props: BotChatMessageListProps) {
   const { theme } = useMobileTheme();
+  const adaptive = useAdaptiveLayout();
   const { height: windowHeight } = useWindowDimensions();
   const drawDistance = Math.max(480, Math.round(windowHeight * 1.2));
 
@@ -691,9 +728,12 @@ export const BotChatMessageList = React.memo(function BotChatMessageList(props: 
     () => ({
       paddingTop: props.topPadding,
       paddingBottom: props.bottomPadding,
-      paddingHorizontal: 20,
+      paddingHorizontal: adaptive.horizontalPadding,
+      width: '100%' as const,
+      maxWidth: adaptive.isWide ? adaptive.readingMaxWidth : undefined,
+      alignSelf: 'center' as const,
     }),
-    [props.bottomPadding, props.topPadding],
+    [adaptive.horizontalPadding, adaptive.isWide, adaptive.readingMaxWidth, props.bottomPadding, props.topPadding],
   );
 
   const renderMessage = useCallback(
@@ -714,6 +754,8 @@ export const BotChatMessageList = React.memo(function BotChatMessageList(props: 
           actions={msg.runId ? props.actionsByRunId.get(msg.runId) : undefined}
           downloadingArtifactId={downloadingForRow?.artifactId}
           downloadingArtifactPercent={downloadingForRow?.percent}
+          isWide={adaptive.isWide}
+          userBubbleMaxWidth={adaptive.userBubbleMaxWidth}
           onLongPress={props.onLongPressMessage}
           onResolveImageUri={props.onResolveImageUri}
           onOpenAttachment={props.onOpenAttachment}
@@ -727,6 +769,8 @@ export const BotChatMessageList = React.memo(function BotChatMessageList(props: 
       );
     },
     [
+      adaptive.isWide,
+      adaptive.userBubbleMaxWidth,
       props.actionsByRunId,
       props.allowDownloadAttach,
       props.artifactDownloadProgress,

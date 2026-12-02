@@ -14,6 +14,7 @@ import {
 } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import { useLocalSearchParams, useRouter } from 'expo-router';
+import { useIsFocused } from '@react-navigation/native';
 import Animated, { useAnimatedStyle, useSharedValue, withSpring } from 'react-native-reanimated';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { formatRemoteScheduleHuman } from '@tidehand/remote-protocol';
@@ -25,6 +26,7 @@ import { ScheduleOccurrencesModal } from '../../src/components/FlowStructuredRes
 import { GlobalSearchModal } from '../../src/components/GlobalSearchModal';
 import { Reicon } from '../../src/components/Reicon';
 import { useAdaptiveLayout } from '../../src/components/ResponsiveLayout';
+import { useKeyCommand } from '../../src/features/keyboard/useKeyCommand';
 import { SafeModal } from '../../src/components/SafeModal';
 import { ScheduleEditorModal } from '../../src/components/ScheduleEditorModal';
 import { useRemoteActions } from '../../src/context/RemoteAppContext';
@@ -249,6 +251,7 @@ const ScheduleListRow = React.memo(function ScheduleListRow(props: {
 
 export default function FlowsTab() {
   const router = useRouter();
+  const isFocused = useIsFocused();
   const adaptive = useAdaptiveLayout();
   const { segment: segmentParam } = useLocalSearchParams<{
     runId?: string;
@@ -296,6 +299,15 @@ export default function FlowsTab() {
   const allowGlobalSearch = canGlobalSearchOnHost(hostCapabilities);
   const allowTrialSchedules = canTriggerScheduleTrial(effectiveAcl);
   const allowToggleSchedules = canManageSchedules(effectiveAcl);
+
+  useKeyCommand(
+    'search',
+    () => {
+      setShowGlobalSearch(true);
+      return true;
+    },
+    isFocused && allowGlobalSearch && !showGlobalSearch,
+  );
 
   const actionSheetTransitionRef = useRef(createModalTransitionController());
   useEffect(() => () => actionSheetTransitionRef.current.cancel(), []);
@@ -722,10 +734,23 @@ export default function FlowsTab() {
       >
         {() =>
           actionSchedule ? (
-            <Pressable style={styles.backdrop} onPress={() => setActionSchedule(null)}>
+            <Pressable
+              style={[
+                styles.backdrop,
+                adaptive.useCenteredModal ? { justifyContent: 'center', alignItems: 'center' } : null,
+              ]}
+              onPress={() => setActionSchedule(null)}
+            >
               <Pressable
                 onPress={() => {}}
-                style={[styles.sheet, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
+                style={[
+                  styles.sheet,
+                  {
+                    backgroundColor: theme.colors.surface,
+                    borderColor: theme.colors.border,
+                    width: adaptive.useCenteredModal ? adaptive.modalCardWidth : '100%',
+                  },
+                ]}
               >
                 <View style={[styles.sheetHead, { borderBottomColor: theme.colors.border }]}>
                   <View style={{ flex: 1, gap: 2 }}>

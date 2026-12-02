@@ -30,6 +30,7 @@ import { FlowRunInputSheet } from '../../../src/components/FlowRunInputSheet';
 import { FlowDefinitionModal } from '../../../src/components/FlowStructuredResult';
 import { FlowVerticalPipeline } from '../../../src/components/FlowVerticalPipeline';
 import { Reicon } from '../../../src/components/Reicon';
+import { useAdaptiveLayout } from '../../../src/components/ResponsiveLayout';
 import { SafeModal } from '../../../src/components/SafeModal';
 import { ScheduleEditorModal } from '../../../src/components/ScheduleEditorModal';
 import { UnifiedDiffModal } from '../../../src/components/TurnChangesAndDiff';
@@ -138,6 +139,7 @@ function stepKindLabel(kind: FlowStepKindShared, lang: MobileLanguage): string {
 export default function FlowDetailScreen() {
   const { flowId, runId: linkedRunId } = useLocalSearchParams<{ flowId: string; runId?: string }>();
   const router = useRouter();
+  const adaptive = useAdaptiveLayout();
   const { theme } = useMobileTheme();
   const language = useHostSessionStore((s) => s.language);
   const effectiveAcl = useHostSessionStore((s) => s.effectiveAcl);
@@ -578,7 +580,12 @@ export default function FlowDetailScreen() {
       </View>
 
       {/* Mutually Exclusive Segmented Switcher: Flow | Runs */}
-      <View style={styles.segBarWrap}>
+      <View
+        style={[
+          styles.segBarWrap,
+          adaptive.isWide ? { width: '100%', maxWidth: adaptive.detailMaxWidth, alignSelf: 'center' } : null,
+        ]}
+      >
         <View
           style={[styles.segmentedTrack, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]}
         >
@@ -651,7 +658,17 @@ export default function FlowDetailScreen() {
           </View>
         ) : (
           <ScrollView
-            contentContainerStyle={styles.scrollBody}
+            contentContainerStyle={[
+              styles.scrollBody,
+              adaptive.isWide
+                ? {
+                    width: '100%',
+                    maxWidth: adaptive.detailMaxWidth,
+                    alignSelf: 'center',
+                    paddingHorizontal: adaptive.horizontalPadding,
+                  }
+                : null,
+            ]}
             refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void loadDetail()} />}
           >
             {pendingFlowAttentions.map((item) => (
@@ -829,7 +846,17 @@ export default function FlowDetailScreen() {
               </Text>
             </View>
           }
-          contentContainerStyle={styles.scrollBody}
+          contentContainerStyle={[
+            styles.scrollBody,
+            adaptive.isWide
+              ? {
+                  width: '100%',
+                  maxWidth: adaptive.detailMaxWidth,
+                  alignSelf: 'center',
+                  paddingHorizontal: adaptive.horizontalPadding,
+                }
+              : null,
+          ]}
           refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void loadDetail()} />}
         />
       )}
@@ -843,10 +870,23 @@ export default function FlowDetailScreen() {
         onDismiss={() => addStepTransitionRef.current.notifyDismissed()}
       >
         {() => (
-          <Pressable style={styles.backdrop} onPress={() => setShowAddStepKind(false)}>
+          <Pressable
+            style={[
+              styles.backdrop,
+              adaptive.useCenteredModal ? { justifyContent: 'center', alignItems: 'center' } : null,
+            ]}
+            onPress={() => setShowAddStepKind(false)}
+          >
             <Pressable
               onPress={() => {}}
-              style={[styles.sheet, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
+              style={[
+                styles.sheet,
+                {
+                  backgroundColor: theme.colors.surface,
+                  borderColor: theme.colors.border,
+                  width: adaptive.useCenteredModal ? adaptive.modalCardWidth : '100%',
+                },
+              ]}
             >
               <View style={[styles.sheetHead, { borderBottomColor: theme.colors.border }]}>
                 <Text style={{ color: theme.colors.text, fontSize: 15.5, fontWeight: '700' }}>
@@ -888,10 +928,23 @@ export default function FlowDetailScreen() {
         onDismiss={() => flowSchedulesTransitionRef.current.notifyDismissed()}
       >
         {() => (
-          <Pressable style={styles.backdrop} onPress={() => setShowFlowSchedules(false)}>
+          <Pressable
+            style={[
+              styles.backdrop,
+              adaptive.useCenteredModal ? { justifyContent: 'center', alignItems: 'center' } : null,
+            ]}
+            onPress={() => setShowFlowSchedules(false)}
+          >
             <Pressable
               onPress={() => {}}
-              style={[styles.sheet, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
+              style={[
+                styles.sheet,
+                {
+                  backgroundColor: theme.colors.surface,
+                  borderColor: theme.colors.border,
+                  width: adaptive.useCenteredModal ? adaptive.modalCardWidth : '100%',
+                },
+              ]}
             >
               <View style={[styles.sheetHead, { borderBottomColor: theme.colors.border }]}>
                 <Text style={{ color: theme.colors.text, fontSize: 15.5, fontWeight: '700' }}>

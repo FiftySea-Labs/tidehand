@@ -33,6 +33,7 @@ import { useMobileTheme } from '../theme/ThemeProvider';
 import { ContextRing } from './ContextRing';
 import { KeyboardAwareBottomSheet } from './KeyboardAwareBottomSheet';
 import { Reicon } from './Reicon';
+import { useAdaptiveLayout } from './ResponsiveLayout';
 import { RunActivityPanel } from './RunActivityPanel';
 import { SafeModal, useRetainedModalValue } from './SafeModal';
 
@@ -993,6 +994,7 @@ export function RewindPreviewModal(props: {
   onDismiss?: () => void;
 }) {
   const { theme } = useMobileTheme();
+  const adaptive = useAdaptiveLayout();
   const [preview, clearRetainedPreview] = useRetainedModalValue(props.preview);
 
   return (
@@ -1006,10 +1008,20 @@ export function RewindPreviewModal(props: {
         props.onDismiss?.();
       }}
     >
-      <Pressable style={styles.backdrop} onPress={props.onClose}>
+      <Pressable
+        style={[styles.backdrop, adaptive.useCenteredModal ? { justifyContent: 'center', alignItems: 'center' } : null]}
+        onPress={props.onClose}
+      >
         <Pressable
           onPress={() => {}}
-          style={[styles.sheet, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
+          style={[
+            styles.sheet,
+            {
+              backgroundColor: theme.colors.surface,
+              borderColor: theme.colors.border,
+              width: adaptive.useCenteredModal ? adaptive.modalCardWidth : '100%',
+            },
+          ]}
         >
           <View style={[styles.sheetHead, { borderBottomColor: theme.colors.border }]}>
             <Text style={{ color: theme.colors.text, fontSize: 16, fontWeight: '700', flex: 1 }}>
