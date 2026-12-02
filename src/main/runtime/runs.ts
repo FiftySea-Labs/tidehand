@@ -45,7 +45,15 @@ type Attempt = Item & {
   rejected: boolean;
 };
 type Lease = NonNullable<PreparedRun['resourceKeys']>[number];
-type Active = { controller: AbortController; parked: boolean; key: string; leases: Lease[]; done?: Promise<void> };
+type RunPriority = 0 | 1 | 2;
+type Active = {
+  controller: AbortController;
+  parked: boolean;
+  key: string;
+  priority: RunPriority;
+  leases: Lease[];
+  done?: Promise<void>;
+};
 
 const stable = (value: unknown): string => {
   if (value === null || typeof value !== 'object') return JSON.stringify(value) ?? 'null';
@@ -77,7 +85,7 @@ function overlaps(left: Lease, right: Lease) {
   return a === b || a.startsWith(b.endsWith(sep) ? b : b + sep) || b.startsWith(a.endsWith(sep) ? a : a + sep);
 }
 
-export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism = 2) {
+export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism = 4) {
   const active = new Map<string, Active>();
   const liveRuns = new Map<
     string,
@@ -318,8 +326,17 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
     });
   }
 
+  const backgroundSlotCap = parallelism >= 3 ? parallelism - 1 : parallelism;
+
+  function canAcquireSlot(priority: RunPriority): boolean {
+    const used = slots();
+    if (used >= parallelism) return false;
+    if (priority === 2 && used >= backgroundSlotCap) return false;
+    return true;
+  }
+
   async function unpark(item: Active) {
-    while (!ending && !item.controller.signal.aborted && (paused || slots() >= parallelism))
+    while (!ending && !item.controller.signal.aborted && (paused || !canAcquireSlot(item.priority)))
       await sleepUntilChanged(item.controller.signal);
     if (ending || item.controller.signal.aborted) throw new HostError('EXECUTION_CANCELLED');
     item.parked = false;
@@ -343,6 +360,24 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
     return run.request.detachFromParent === true || run.request.origin?.asyncTask === true;
   }
 
+  /**
+   * Three-tier run priority:
+   * - 0: Interactive user turns (`bot_message`, `group_message`, `flow_manual`).
+   * - 1: Delegation wakeups and synchronous `object_call` delegations.
+   * - 2: Background workloads (detached async tasks, schedules, follow-ups, memory reviews).
+   */
+  function runPriority(run: Run): RunPriority {
+    const { trigger, origin } = run.request;
+    if (trigger === 'group_message' || trigger === 'flow_manual') return 0;
+    if (trigger === 'bot_message') {
+      return origin?.delegationWakeup === true ? 1 : 0;
+    }
+    if (trigger === 'object_call') {
+      return isDetachedFromParent(run) ? 2 : 1;
+    }
+    return 2;
+  }
+
   const EDIT_LOCK_TTL_MS = 60_000;
   function isEditLocked(run: Run): boolean {
     return typeof run.editLockedAt === 'number' && now() - run.editLockedAt < EDIT_LOCK_TTL_MS;
@@ -358,12 +393,14 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
       scheduled = false;
       if (paused || ending) return;
       const queued = queryQueuedRuns(store).sort(
-        (a, b) => queueOrderOf(a) - queueOrderOf(b) || a.createdAt - b.createdAt,
+        (a, b) => runPriority(a) - runPriority(b) || queueOrderOf(a) - queueOrderOf(b) || a.createdAt - b.createdAt,
       );
       const lockedTargets = new Set<string>();
       for (const run of queued) {
         if (slots() >= parallelism) break;
         if (active.has(run.id)) continue;
+        const priority = runPriority(run);
+        if (!canAcquireSlot(priority)) continue;
         const key = targetKey(run.request);
         if (isEditLocked(run)) {
           // Hold this target's FIFO queue while the head item is being edited so it cannot race out.
@@ -383,7 +420,7 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
             continue;
           }
         }
-        const item: Active = { controller: new AbortController(), parked: false, key, leases: [] };
+        const item: Active = { controller: new AbortController(), parked: false, key, priority, leases: [] };
         active.set(run.id, item);
         item.done = execute(run, item).finally(() => {
           active.delete(run.id);

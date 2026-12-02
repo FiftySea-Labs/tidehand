@@ -200,6 +200,17 @@ export function failureCode(error: unknown, fallback = 'MODEL_RUNTIME_FAILED'): 
   return error instanceof HostError ? error.code : fallback;
 }
 
+const REFUSED_SESSION_RE =
+  /\bsession_turn_limit_exceeded\b|\b(?:invalid|unknown|expired|missing)[ _-]?(?:session|thread)(?:[ _-]?id)?\b|\b(?:session|thread|conversation)[ _-]?(?:not[ _-]?found|expired|invalid|closed|missing)\b|\b(?:prompt is too long|context_length_exceeded|context_too_long|maximum context length)\b|\b(?:unreadable|corrupt(?:ed)?)\s+(?:session|history|thread)\b/iu;
+
+/**
+ * Identifies upstream provider errors indicating that a persisted native session handle
+ * can no longer accept turns and should be rotated to a fresh session with history replay.
+ */
+export function isRefusedSessionMessage(raw?: string): boolean {
+  return typeof raw === 'string' && raw.length > 0 && REFUSED_SESSION_RE.test(raw);
+}
+
 export function validModelId(value: unknown): string {
   const id = asText(value, 256);
   if (/\s/u.test(id)) throw new HostError('INVALID_MODEL_ID');

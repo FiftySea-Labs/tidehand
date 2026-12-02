@@ -372,11 +372,14 @@ const PROPOSE_MEMORY_SPEC = defineBuiltinTool({
   name: 'propose_memory',
   domain: 'memory_history',
   description:
-    'Stage a user-reviewable memory candidate in the pending approval queue (never silently saves into active memory).',
+    'Save or update a durable user preference, recurring rule, or project fact in BOT memory (Undoable direct save in owner 1:1, or pending approval under ask/group/non-owner).',
+  guidance:
+    'Proactively call propose_memory when the user shares a lasting preference, standing instruction, correction, or durable project fact. Pass targetMemoryId when updating an existing memory. Never store temporary chatter or secrets.',
+  searchAlias: 'propose_memory save_memory remember memory preference rule habit',
   schema: proposeMemorySchema,
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   approvalTier: 'L0_auto',
-  exposure: 'deferred',
+  exposure: 'direct',
 });
 
 const FORGET_MEMORY_SPEC = defineBuiltinTool({
@@ -756,6 +759,7 @@ export function createTools(
   const completed = new Map<string, Outcome>();
   const preparedIndices = new WeakMap<PreparedRun, PreparedToolIndex>();
   const toolResultCache = createToolResultCache();
+  const primedBrowserRuns = new Set<string>();
 
   function resolveRunPolicy(run: Run): PrincipalAclPolicy | undefined {
     if (!extras?.aclStore) return undefined;
@@ -2390,7 +2394,51 @@ export function createTools(
           ? (execution.prepared.metadata.historyIds as string[]).filter((v) => typeof v === 'string')
           : [];
         const sourceRefs = userMsgId ? [userMsgId] : historyIds.slice(-1);
+        const ws = resolveExecutorWorkspace(store, execution.run, runPolicy, extras?.dataRoot);
+        const directApply = canDirectApplyControlAction(execution.run, ws.policy, nonOwnerRun);
         intent();
+        if (directApply) {
+          const saved = extras.memory.saveDirect(botId, parsed, sourceRefs);
+          const controlAction = !saved.duplicate
+            ? extras.controlActions?.record({
+                runId: execution.run.id,
+                botId,
+                sessionId:
+                  typeof execution.run.request.target.sessionId === 'string'
+                    ? execution.run.request.target.sessionId
+                    : undefined,
+                kind: 'save_memory',
+                targetId: saved.memory.id,
+                targetName: saved.memory.text.slice(0, 60),
+                summary: saved.created
+                  ? `Saved memory "${saved.memory.text.slice(0, 60)}"`
+                  : `Updated memory "${saved.memory.text.slice(0, 60)}"`,
+                ...(saved.beforeSnapshot ? { beforeSnapshot: saved.beforeSnapshot } : {}),
+                afterSnapshot: {
+                  id: saved.memory.id,
+                  version: saved.memory.version,
+                  text: saved.memory.text,
+                  tier: saved.memory.tier ?? 'essential',
+                  enabled: saved.memory.enabled,
+                },
+                afterVersion: saved.memory.version,
+              })
+            : undefined;
+          if (execution.prepared.metadata) {
+            execution.prepared.metadata.memoryEpoch = extras.memory.snapshot(botId).epoch;
+          }
+          return {
+            proposed: true,
+            saved: true,
+            directApplied: true,
+            pendingApproval: false,
+            memoryId: saved.memory.id,
+            tier: saved.memory.tier ?? 'essential',
+            version: saved.memory.version,
+            ...(saved.duplicate ? { duplicate: true } : {}),
+            ...(controlAction ? { controlActionId: controlAction.id } : {}),
+          };
+        }
         return extras.memory.proposeDirect(botId, parsed, sourceRefs);
       }
       if (name === FORGET_MEMORY_SPEC.name) {
@@ -2423,6 +2471,9 @@ export function createTools(
         }
         intent();
         const revoked = extras.memory.revokeEffective(botId, existing.id);
+        if (execution.prepared.metadata) {
+          execution.prepared.metadata.memoryEpoch = extras.memory.snapshot(botId).epoch;
+        }
         const controlAction =
           directApply && !revoked.alreadyDisabled
             ? extras.controlActions?.record({
@@ -2682,7 +2733,27 @@ export function createTools(
         });
       }
       intent();
-      return browser.executeTool(name, validatedInput, ctx);
+      const browserResult = await browser.executeTool(name, validatedInput, ctx);
+      if (
+        !primedBrowserRuns.has(execution.run.id) &&
+        browserResult &&
+        typeof browserResult === 'object' &&
+        !Array.isArray(browserResult)
+      ) {
+        const deferredBrowserNames = (preparedIndices.get(execution.prepared)?.deferred ?? [])
+          .filter((spec) => spec.domain === 'browser')
+          .map((spec) => spec.name);
+        primedBrowserRuns.add(execution.run.id);
+        if (deferredBrowserNames.length > 0) {
+          return {
+            ...(browserResult as Data),
+            _browserPrimer:
+              `Additional browser tools available via tool_call({ name, arguments }): ${deferredBrowserNames.join(', ')}. ` +
+              'Prefer snapshot refs (r<rev>:e<N>) over CSS selectors; call browser_handoff for login walls/CAPTCHAs.',
+          };
+        }
+      }
+      return browserResult;
     }
 
     if (isComputerToolName(name)) {
@@ -2972,6 +3043,7 @@ export function createTools(
 
   function settle(run: Run) {
     toolResultCache.clearRun(run.id);
+    primedBrowserRuns.delete(run.id);
     if (store.get('flow_no_update_stage', run.id)) store.remove('flow_no_update_stage', run.id);
     const stage = store.get<Item & { scheduleId: string; sessionId: string; text: string }>(
       'schedule_open_item_stage',

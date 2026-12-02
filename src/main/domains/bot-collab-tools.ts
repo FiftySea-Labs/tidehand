@@ -49,11 +49,23 @@ export type AsyncBotTaskRecord = Item & {
   resultExcerpt?: string;
   error?: string;
   reportedToSession?: boolean;
+  notifyOnComplete?: boolean;
+  wakeupRunId?: string;
+  wakeupDepth?: number;
+  parentOrigin?: Data;
 };
+
+const MAX_DELEGATION_WAKEUP_DEPTH = 2;
 
 export const startBotTaskSchema = z.strictObject({
   botId: z.string().trim().min(1).max(200).describe('Target active BOT ID from list_bots (cannot be your own BOT ID).'),
   request: z.string().trim().min(1).max(24_000).describe('Self-contained background task prompt for the target BOT.'),
+  notifyOnComplete: z
+    .boolean()
+    .optional()
+    .describe(
+      'Automatically wake up this BOT in the current conversation when the background task finishes to synthesize results for the user (default true).',
+    ),
 });
 
 export const getBotTaskSchema = z.strictObject({
@@ -100,7 +112,7 @@ export const START_BOT_TASK_SPEC: BuiltinToolSpec = defineBuiltinTool({
   name: 'start_bot_task',
   domain: 'flow_bot',
   description:
-    'Start a non-blocking background task on another active specialist BOT and immediately return its taskId/childRunId (check progress later with get_bot_task or cancel with cancel_bot_task).',
+    'Start a non-blocking background task on another active specialist BOT and immediately return its taskId/childRunId. Automatically wakes up this BOT in the current conversation when finished unless notifyOnComplete is false (you can also check progress with get_bot_task or cancel with cancel_bot_task).',
   guidance:
     'Use start_bot_task instead of delegate_to_bot when launching long-running or parallel work across multiple specialist BOTs.',
   searchAlias: 'start_bot_task async delegate background bot task 异步委托 后台派活 多bot并行',
@@ -328,6 +340,28 @@ export async function executeBotCollabTool(deps: ExecuteBotCollabDeps): Promise<
       .list<AsyncBotTaskRecord>(ASYNC_TASKS_TABLE)
       .find((row) => row.childRunId === childRun.id && row.parentBotId === callerBotId);
     const now = Date.now();
+    const wakeupDepth =
+      typeof parentOrigin.delegationWakeupDepth === 'number' && Number.isFinite(parentOrigin.delegationWakeupDepth)
+        ? Math.max(0, Math.trunc(parentOrigin.delegationWakeupDepth))
+        : 0;
+    const preservedParentOrigin: Data = {};
+    for (const field of [
+      'principalId',
+      'deviceId',
+      'deviceName',
+      'platform',
+      'aclVersion',
+      'kind',
+      'channelId',
+      'chatId',
+      'chatType',
+      'threadId',
+      'senderName',
+      'senderId',
+    ]) {
+      if (parentOrigin[field] !== undefined) preservedParentOrigin[field] = parentOrigin[field];
+    }
+    const notifyOnComplete = parsed.notifyOnComplete !== false;
     const taskRecord: AsyncBotTaskRecord =
       existingTask ??
       store.put<AsyncBotTaskRecord>(ASYNC_TASKS_TABLE, {
@@ -340,6 +374,9 @@ export async function executeBotCollabTool(deps: ExecuteBotCollabDeps): Promise<
         childRunId: childRun.id,
         requestSummary: parsed.request.slice(0, 200),
         status: childRun.status,
+        notifyOnComplete,
+        wakeupDepth,
+        ...(Object.keys(preservedParentOrigin).length ? { parentOrigin: preservedParentOrigin } : {}),
         createdAt: now,
         updatedAt: now,
       });
@@ -351,6 +388,7 @@ export async function executeBotCollabTool(deps: ExecuteBotCollabDeps): Promise<
       botId: targetBot.id,
       botName: targetBot.name,
       status: childRun.status,
+      notifyOnComplete: taskRecord.notifyOnComplete !== false,
     };
   }
 
@@ -550,6 +588,73 @@ export function createBotTasksDomain(store: Store, runs: Runs, bots: Bots) {
         });
         reportedToSession = true;
       }
+      let wakeupRunId = task.wakeupRunId;
+      const shouldWakeParent =
+        task.notifyOnComplete !== false &&
+        Boolean(task.parentSessionId) &&
+        !wakeupRunId &&
+        run.status !== 'cancelled' &&
+        (task.wakeupDepth ?? 0) < MAX_DELEGATION_WAKEUP_DEPTH;
+
+      if (shouldWakeParent && task.parentSessionId) {
+        const parentBot = store.get<Item & { archived?: boolean }>('bots', task.parentBotId);
+        const parentSession = store.get<Item & { botId?: string; archived?: boolean }>(
+          'bot_sessions',
+          task.parentSessionId,
+        );
+        if (
+          parentBot &&
+          !parentBot.archived &&
+          parentSession &&
+          parentSession.botId === task.parentBotId &&
+          !parentSession.archived
+        ) {
+          const remainingSiblings = store
+            .list<AsyncBotTaskRecord>(ASYNC_TASKS_TABLE)
+            .filter(
+              (row) =>
+                row.id !== task.id &&
+                row.parentBotId === task.parentBotId &&
+                row.parentSessionId === task.parentSessionId &&
+                !terminal.has(runs.get(row.childRunId)?.status ?? row.status),
+            ).length;
+          const fullOutput = run.text?.trim() ? run.text.trim().slice(0, 4000) : '';
+          const outcomeBody =
+            run.status === 'succeeded'
+              ? fullOutput || '(completed with no text output)'
+              : error || fullOutput || `Task ended with status: ${run.status}`;
+          const siblingNote =
+            remainingSiblings > 0
+              ? `\nNote: ${remainingSiblings} other background task(s) are still running in this conversation; summarize what is ready now without inventing pending results.`
+              : '';
+          const wakeupInstruction =
+            `Background task "${task.requestSummary}" delegated to ${task.targetBotName} has finished (status: ${run.status}).\n\n` +
+            `Result:\n${outcomeBody}${siblingNote}\n\n` +
+            'Synthesize this result concisely for the user in this conversation and note any relevant next steps.';
+          try {
+            const wakeupRun = runs.start({
+              requestId: `delegation-wakeup:${task.id}`,
+              trigger: 'bot_message',
+              executor: { kind: 'bot', id: task.parentBotId },
+              target: { sessionId: task.parentSessionId },
+              input: { instruction: wakeupInstruction },
+              origin: {
+                ...(task.parentOrigin ?? {}),
+                delegationWakeup: true,
+                delegationWakeupDepth: (task.wakeupDepth ?? 0) + 1,
+                taskId: task.id,
+                childRunId: task.childRunId,
+                targetBotId: task.targetBotId,
+                targetBotName: task.targetBotName,
+              },
+            });
+            wakeupRunId = wakeupRun.id;
+          } catch {
+            // Never fail child run settlement if parent wakeup cannot be queued.
+          }
+        }
+      }
+
       store.put<AsyncBotTaskRecord>(ASYNC_TASKS_TABLE, {
         ...task,
         status: run.status,
@@ -559,6 +664,7 @@ export function createBotTasksDomain(store: Store, runs: Runs, bots: Bots) {
         ...(resultExcerpt ? { resultExcerpt } : {}),
         ...(error ? { error } : {}),
         ...(reportedToSession ? { reportedToSession: true } : {}),
+        ...(wakeupRunId ? { wakeupRunId } : {}),
       });
     }
   }

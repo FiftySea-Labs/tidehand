@@ -50,8 +50,10 @@ test('P1/P1.5 tools stay deferred within 12KB Eager budget for both BOT and Flow
     const conv = domains.handlers['conversations.create']!({ botId: bot.id, title: 'Budget' }) as Item;
 
     let botEagerBytes = 0;
+    let botDirect: string[] = [];
     let botDeferred: string[] = [];
     let flowEagerBytes = 0;
+    let flowDirect: string[] = [];
     let flowDeferred: string[] = [];
 
     const models: Models = {
@@ -59,12 +61,15 @@ test('P1/P1.5 tools stay deferred within 12KB Eager budget for both BOT and Flow
       async execute(execution) {
         execution.attempt({ model: 'mock' });
         const bytes = Buffer.byteLength(JSON.stringify(execution.prepared.tools ?? []), 'utf8');
+        const direct = (execution.prepared.tools ?? []).map((t) => t.name);
         const deferred = (execution.prepared.metadata?.deferredToolNames as string[]) ?? [];
         if (execution.run.request.executor.kind === 'bot') {
           botEagerBytes = bytes;
+          botDirect = direct;
           botDeferred = deferred;
         } else {
           flowEagerBytes = bytes;
+          flowDirect = direct;
           flowDeferred = deferred;
         }
         return { text: 'ok' };
@@ -82,8 +87,8 @@ test('P1/P1.5 tools stay deferred within 12KB Eager budget for both BOT and Flow
     equal((await runtime.runs.wait(sent.runId)).status, 'succeeded');
 
     ok(botEagerBytes <= 12_000, `BOT eager tool budget exceeded: ${botEagerBytes} > 12000`);
+    ok(botDirect.includes(ATTACH_FILE_SPEC.name), 'BOT should expose attach_file directly');
     for (const expected of [
-      ATTACH_FILE_SPEC.name,
       READ_TOOL_RESULT_SPEC.name,
       'browser_upload',
       'browser_fill_secret',
@@ -101,7 +106,7 @@ test('P1/P1.5 tools stay deferred within 12KB Eager budget for both BOT and Flow
     equal((await runtime.runs.wait(started.runId)).status, 'succeeded');
 
     ok(flowEagerBytes <= 12_000, `Flow eager tool budget exceeded: ${flowEagerBytes} > 12000`);
-    ok(flowDeferred.includes(ATTACH_FILE_SPEC.name), 'Flow should expose attach_file');
+    ok(flowDirect.includes(ATTACH_FILE_SPEC.name), 'Flow should expose attach_file directly');
     ok(flowDeferred.includes(READ_TOOL_RESULT_SPEC.name), 'Flow should expose read_tool_result');
     ok(flowDeferred.includes('browser_export_pdf'), 'Flow should expose browser_export_pdf');
     ok(!flowDeferred.includes('browser_handoff'), 'Unattended Flow must NOT expose browser_handoff');

@@ -523,7 +523,7 @@ EOF
         requestId: 'req-mcp-prog',
       }) as { runId: string };
       const run = runtime.runs.get(sent1.runId)!;
-      const prepared = bots.prepare(run);
+      const prepared = await bots.prepare(run);
       tools.decorate(run, prepared);
 
       const directNames = new Set((prepared.tools ?? []).map((t) => t.name));
@@ -577,7 +577,7 @@ EOF
         requestId: 'req-mcp-after-disable',
       }) as { runId: string };
       const run2 = runtime.runs.get(sent2.runId)!;
-      const prepared2 = bots.prepare(run2);
+      const prepared2 = await bots.prepare(run2);
       tools.decorate(run2, prepared2);
       const deferred2 = (prepared2.metadata?.deferredToolNames as string[]) ?? [];
       assert.equal(deferred2.includes(purgeEntry.qualifiedName), false);

@@ -33,6 +33,7 @@ import { applyNoUiToolsFallback } from '../domains/rich-output-prompt';
 import { hasNativeRuntimeWebSearch } from './web-search-native';
 import {
   failureCode,
+  isRefusedSessionMessage,
   RunError,
   type Connection,
   type Kind,
@@ -248,6 +249,8 @@ export async function dispatch(
   let reservedDestination: string | undefined;
   let retry: typeof snapshot | undefined;
   const retried = new Set<string>();
+  let rotatedStaleSession = false;
+  let forceFreshSession = false;
 
   function latest(candidate: NonNullable<typeof initial>, allocation: typeof snapshot) {
     if (hostedRole && store.get(TABLE.settings, 'role-defaults')?.version !== hostedRole.version) {
@@ -373,6 +376,7 @@ export async function dispatch(
     if (execution.signal.aborted) throw new HostError('EXECUTION_CANCELLED');
     if (latest(candidate, next).status !== 'eligible') throw new HostError('MODEL_CANDIDATE_UNAVAILABLE');
     const wantOwned =
+      !forceFreshSession &&
       !!preferred?.handle &&
       preferred.connectionId === connection.id &&
       preferred.identityEpoch === connection.identityEpoch &&
@@ -565,6 +569,27 @@ export async function dispatch(
       if (outcome === 'cancelled' || (!sent && execution.signal.aborted)) {
         execution.phase(attemptId, 'terminal', { cancelled: true, accepted, output, effect });
         throw new HostError('EXECUTION_CANCELLED');
+      }
+      const refusedStaleSession =
+        wantOwned &&
+        !rotatedStaleSession &&
+        !output &&
+        !effect &&
+        Boolean(sessionId) &&
+        (code === 'MODEL_SESSION_REFUSED' ||
+          isRefusedSessionMessage(error instanceof Error ? error.message : String(error ?? '')));
+      if (refusedStaleSession && sessionId) {
+        rotatedStaleSession = true;
+        forceFreshSession = true;
+        store.remove(TABLE.session, sessionId);
+        execution.phase(attemptId, 'rejected_unexecuted', {
+          code: 'MODEL_SESSION_REFUSED',
+          sent,
+          rotatedSession: true,
+        });
+        attempted.delete(candidate.key);
+        retry = next;
+        continue;
       }
       if (!sent || (outcome === 'unexecuted' && !accepted && !output && !effect)) {
         execution.phase(attemptId, 'rejected_unexecuted', { code, sent });

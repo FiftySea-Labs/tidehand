@@ -225,34 +225,64 @@ describe('Batch 1 — Track B: Built-in Tools P1', () => {
       assert.equal(listBotsRes.bots[0]!.id, botB.id);
       assert.equal(listBotsRes.bots[0]!.role, undefined);
 
-      // propose_memory stages a pending candidate without activating memory.
-      const proposeRes = (await domains.callTool(execCtx, 'att-2', 'tc-prop', 'tool_call', {
-        name: 'propose_memory',
-        arguments: { text: 'User prefers TypeScript strict mode.' },
-      })) as { proposed: boolean; candidateId: string; pendingApproval: boolean };
+      // propose_memory directly saves with Undo on owner 1:1 workspace_auto BOTs.
+      const proposeRes = (await domains.callTool(execCtx, 'att-2', 'tc-prop', 'propose_memory', {
+        text: 'User prefers TypeScript strict mode.',
+      })) as {
+        proposed: boolean;
+        saved: boolean;
+        directApplied: boolean;
+        pendingApproval: boolean;
+        memoryId: string;
+        controlActionId: string;
+      };
       assert.equal(proposeRes.proposed, true);
-      assert.equal(proposeRes.pendingApproval, true);
-      const candidates = domains.handlers['memory.candidates']({ botId: botA.id }) as Array<{
+      assert.equal(proposeRes.saved, true);
+      assert.equal(proposeRes.directApplied, true);
+      assert.equal(proposeRes.pendingApproval, false);
+      assert.ok(proposeRes.memoryId);
+      assert.ok(proposeRes.controlActionId);
+      const activeAfterDirect = domains.handlers['memory.list']({ botId: botA.id }) as Array<{ id: string }>;
+      assert.ok(activeAfterDirect.some((m) => m.id === proposeRes.memoryId));
+
+      // forget_memory disables it cleanly.
+      const forgetRes = (await domains.callTool(execCtx, 'att-2', 'tc-forget', 'tool_call', {
+        name: 'forget_memory',
+        arguments: { memoryId: proposeRes.memoryId, reason: 'No longer relevant' },
+      })) as { forgotten: boolean };
+      assert.equal(forgetRes.forgotten, true);
+      const storedMem = store.get<{ id: string; enabled: boolean }>('memories', proposeRes.memoryId);
+      assert.equal(storedMem?.enabled, false);
+
+      // Under `ask` policy, propose_memory still stages a pending candidate without activating memory.
+      const askBot = domains.handlers['bots.save']({
+        name: 'Strict BOT',
+        role: 'Asks before writing',
+        permissionPolicy: 'ask',
+      }) as { id: string };
+      const askSession = domains.handlers['conversations.create']({ botId: askBot.id, title: 'Ask session' }) as {
+        id: string;
+      };
+      const askSent = domains.handlers['conversations.send']({
+        botId: askBot.id,
+        sessionId: askSession.id,
+        text: 'Remember I prefer tabs.',
+        requestId: 'b1-bot-msg-ask',
+      }) as { runId: string };
+      const askRun = runtime.runs.get(askSent.runId)!;
+      const askPrepared = await domains.prepare(askRun);
+      const askExec = { ...execCtx, run: askRun, prepared: askPrepared };
+      const askPropose = (await domains.callTool(askExec, 'att-2b', 'tc-prop-ask', 'propose_memory', {
+        text: 'User prefers tabs.',
+      })) as { proposed: boolean; candidateId: string; pendingApproval: boolean };
+      assert.equal(askPropose.proposed, true);
+      assert.equal(askPropose.pendingApproval, true);
+      const candidates = domains.handlers['memory.candidates']({ botId: askBot.id }) as Array<{
         id: string;
         status: string;
       }>;
-      assert.ok(candidates.some((c) => c.id === proposeRes.candidateId && c.status === 'pending'));
-      const activeBefore = domains.handlers['memory.list']({ botId: botA.id }) as Array<unknown>;
-      assert.equal(activeBefore.length, 0);
-
-      // Apply candidate, then forget_memory disables it cleanly.
-      const savedMem = domains.handlers['memory.applyCandidate']({
-        botId: botA.id,
-        candidateId: proposeRes.candidateId,
-        expectedVersion: 1,
-      }) as { id: string };
-      const forgetRes = (await domains.callTool(execCtx, 'att-2', 'tc-forget', 'tool_call', {
-        name: 'forget_memory',
-        arguments: { memoryId: savedMem.id, reason: 'No longer relevant' },
-      })) as { forgotten: boolean };
-      assert.equal(forgetRes.forgotten, true);
-      const storedMem = store.get<{ id: string; enabled: boolean }>('memories', savedMem.id);
-      assert.equal(storedMem?.enabled, false);
+      assert.ok(candidates.some((c) => c.id === askPropose.candidateId && c.status === 'pending'));
+      assert.equal((domains.handlers['memory.list']({ botId: askBot.id }) as Array<unknown>).length, 0);
 
       // session_history_read returns the user message in that session.
       const readHist = (await domains.callTool(execCtx, 'att-2', 'tc-read-hist', 'tool_call', {
