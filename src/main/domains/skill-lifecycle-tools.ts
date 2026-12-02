@@ -320,27 +320,43 @@ export async function executeSkillLifecycleTool(deps: ExecuteSkillLifecycleDeps)
     recordControlAction,
   } = deps;
   const run = execution.run;
-  if (!skills || run.request.executor.kind !== 'bot') {
+  if (!skills) {
     throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
   }
 
-  const callerBotId = run.request.executor.id;
-  const sessionId = typeof run.request.target.sessionId === 'string' ? run.request.target.sessionId : undefined;
-
   // -------------------------------------------------------------------------
-  // read_skill (L0 read-only)
+  // read_skill (L0 read-only; owner-only progressive disclosure for BOTs and Flows)
   // -------------------------------------------------------------------------
   if (name === READ_SKILL_SPEC.name) {
+    // SEC-03: Non-owner principals (remote members or non-owner IM DMs) may never read host local skills.
+    if (nonOwnerRun) {
+      throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
+    }
     const parsed = parseToolArguments(name, readSkillSchema, input, READ_SKILL_SPEC.inputSchema);
     const skill = store.get<StoredSkill>('skills', parsed.skillId);
     if (!skill || skill.status === 'removed') {
       throw new HostError('SKILL_NOT_FOUND', { skillId: parsed.skillId });
     }
+    const isInteractiveOwnerBot =
+      run.request.executor.kind === 'bot' && run.request.trigger === 'bot_message' && !nonOwnerRun;
+    if (!isInteractiveOwnerBot) {
+      if (!skill.enabled || skills.isOptedOut(run.request.executor, skill.id)) {
+        throw new HostError('SKILL_UNAVAILABLE', { skillId: skill.id, reason: 'SKILL_OPTED_OUT' });
+      }
+    }
     const content = readBoundedFile(skill.path, skill.root, MAX_SKILL_MD_BYTES);
-    const bindings = store
-      .list<StoredBinding>('capability_refs')
-      .filter((row) => row.skillId === skill.id)
-      .map((row) => ({ kind: row.executor.kind, id: row.executor.id, required: row.required === true }));
+    const topologyMeta = isInteractiveOwnerBot
+      ? {
+          bindings: store
+            .list<StoredBinding>('capability_refs')
+            .filter((row) => row.skillId === skill.id)
+            .map((row) => ({ kind: row.executor.kind, id: row.executor.id, required: row.required === true })),
+          optOuts: store
+            .list<Item & { skillId: string; executor: ObjectRef }>('skill_optouts')
+            .filter((row) => row.skillId === skill.id)
+            .map((row) => row.executor),
+        }
+      : {};
     intent();
     return {
       skill: {
@@ -351,11 +367,19 @@ export async function executeSkillLifecycleTool(deps: ExecuteSkillLifecycleDeps)
         status: skill.status,
         managed: isManagedSkillPath(skill.path, dataRoot),
         ...(skill.sourceUrl ? { sourceUrl: skill.sourceUrl } : {}),
-        bindings,
+        ...topologyMeta,
+        activeForCurrentExecutor: skill.enabled && !skills.isOptedOut(run.request.executor, skill.id),
         content,
       },
     };
   }
+
+  if (run.request.executor.kind !== 'bot') {
+    throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
+  }
+
+  const callerBotId = run.request.executor.id;
+  const sessionId = typeof run.request.target.sessionId === 'string' ? run.request.target.sessionId : undefined;
 
   // All write operations require owner 1:1 provenance and no secret-keyed fields.
   assertNoSecretFields(input);

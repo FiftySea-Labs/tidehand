@@ -168,13 +168,17 @@ export const REMOTE_CAPABILITY_ACTIONS: Readonly<Record<string, { capability: st
   // Desensitized MCP/Skill light management & workspace tree (capabilities-manage-v1)
   'tools.list': { capability: 'capabilities-manage-v1', kind: 'read' },
   'tools.listOptOuts': { capability: 'capabilities-manage-v1', kind: 'read' },
+  'tools.clearOptOuts': { capability: 'capabilities-manage-v1', kind: 'write' },
   'tools.bindServer': { capability: 'capabilities-manage-v1', kind: 'write' },
   'tools.unbindServer': { capability: 'capabilities-manage-v1', kind: 'write' },
   'tools.setEnabled': { capability: 'capabilities-manage-v1', kind: 'write' },
   'skills.list': { capability: 'capabilities-manage-v1', kind: 'read' },
+  'skills.listOptOuts': { capability: 'capabilities-manage-v1', kind: 'read' },
+  'skills.clearOptOuts': { capability: 'capabilities-manage-v1', kind: 'write' },
   'skills.bind': { capability: 'capabilities-manage-v1', kind: 'write' },
   'skills.unbind': { capability: 'capabilities-manage-v1', kind: 'write' },
   'skills.setEnabled': { capability: 'capabilities-manage-v1', kind: 'write' },
+  'computer.listOptOuts': { capability: 'capabilities-manage-v1', kind: 'read' },
   'workspace.tree': { capability: 'capabilities-manage-v1', kind: 'read' },
   // Unified composer @ mentions & per-conversation status/actions (composer-ux-v1)
   'composer.mentionCatalog': { capability: 'composer-ux-v1', kind: 'read' },
@@ -286,7 +290,10 @@ export const COALESCABLE_READ_ACTIONS: ReadonlySet<string> = new Set([
   'usage.breakdown',
   'usage.quotas',
   'tools.list',
+  'tools.listOptOuts',
   'skills.list',
+  'skills.listOptOuts',
+  'computer.listOptOuts',
   'workspace.tree',
   'composer.mentionCatalog',
 ]);

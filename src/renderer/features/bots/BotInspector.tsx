@@ -3,46 +3,57 @@ import { createEffect, createSignal, Show } from 'solid-js';
 import { consumeOpenInspectorFiles } from '../library/library-helpers';
 import type { ExecutorPermissionPolicy, ModelSelection } from '../../../shared/host';
 import { createHostAction, createHostQuery, invoke, refreshHostViews } from '../../app/host';
-import { go } from '../../app/navigation';
 import { formatShortcutDisplay, resolveShortcutChord, useShortcutOverrides } from '../../app/shortcuts';
 import { usePreferences } from '../../i18n/preferences';
-import { Action, Modal } from '../../ui/components';
 import { ErrorNotice } from '../../ui/live';
-import { EntitySchedules } from '../operations/EntitySchedules';
-import { EntityWebhooks } from '../operations/EntityWebhooks';
-import { GroupCreateForm } from '../groups/GroupCreateModal';
-import type { BotGroup } from '../groups/live-types';
-import { InspectorCapabilities } from '../../shared/inspector/InspectorCapabilities';
+import { EntityAutomationSection } from '../operations/EntityAutomationSection';
+import {
+  InspectorCapabilitiesSubpage,
+  InspectorCapabilitiesSummary,
+} from '../../shared/inspector/InspectorCapabilities';
 import { InspectorTabs } from '../../shared/inspector/InspectorTabs';
 import { ModelSelectionRow } from '../../shared/inspector/ModelSelectionRow';
 import { PermissionPolicySection } from '../../shared/inspector/PermissionPolicySection';
-import { WorkspaceFolderSection } from '../../shared/inspector/WorkspaceFolderSection';
+import { WorkspaceDetailSubpage, WorkspaceSummaryRow } from '../../shared/inspector/WorkspaceFolderSection';
 import { FollowUpPanel } from './FollowUpPanel';
 import { MemoryPanel } from './MemoryPanel';
 import { WorkspaceFilesPanel } from './WorkspaceFilesPanel';
 import type { Bot, Conversation, Memory } from './live-types';
 
+export type BotInspectorSubpage = 'none' | 'capabilities' | 'workspace';
+
 /**
  * Quiet BOT Inspector:
- * sticky underline tabs with live counts, borderless Key-Value property sections
- * (Runtime, Workspace, Capabilities, Schedules), and subtle shortcut footer hint.
+ * - Overview presents 3 calm groups (Runtime, Capabilities summary, Automation) with generous whitespace
+ *   and zero inline skill/MCP list walls.
+ * - Clicking "Apps & skills" or "Workspace" drills into an in-inspector subpage using the shared back header.
  */
-export function BotInspector(props: { bot: Bot; session?: Conversation; liveState?: AvatarLiveState }) {
+export function BotInspector(props: {
+  bot: Bot;
+  session?: Conversation;
+  liveState?: AvatarLiveState;
+  subpage?: BotInspectorSubpage;
+  onSubpageChange?: (next: BotInspectorSubpage) => void;
+}) {
   const { t } = usePreferences();
   const shortcutOverrides = useShortcutOverrides();
   const [tab, setTab] = createSignal<'overview' | 'files' | 'memory' | 'activity'>('overview');
-  const [inviteOpen, setInviteOpen] = createSignal(false);
+  const [localSubpage, setLocalSubpage] = createSignal<BotInspectorSubpage>('none');
+  const subpage = () => props.subpage ?? localSubpage();
+  const setSubpage = (next: BotInspectorSubpage) => {
+    setLocalSubpage(next);
+    props.onSubpageChange?.(next);
+  };
 
   createEffect(
     () => props.bot.id,
     (botId) => {
+      setLocalSubpage('none');
       if (consumeOpenInspectorFiles(botId)) {
         setTab('files');
       }
     },
   );
-  const allBots = createHostQuery<Bot[]>('bots.list', () => ({ includeArchived: false }));
-  const botGroups = createHostQuery<BotGroup[]>('botGroups.list', () => ({}));
   const memories = createHostQuery<Memory[]>(
     'memory.list',
     () => ({ botId: props.bot.id, includeInactive: false }),
@@ -94,7 +105,35 @@ export function BotInspector(props: { bot: Bot; session?: Conversation; liveStat
   }
 
   return (
-    <>
+    <Show
+      when={subpage() === 'none'}
+      fallback={
+        <>
+          <ErrorNotice error={action.error()} />
+          <Show when={subpage() === 'capabilities'}>
+            <InspectorCapabilitiesSubpage
+              executor={executor()}
+              archived={props.bot.archived}
+              allowShell={props.bot.allowShell !== false}
+              browserProfile={props.bot.browserProfile}
+              hasWorkspace={botHasWorkspace()}
+              onToggleShell={(allowShell) => saveBotPatch({ allowShell })}
+            />
+          </Show>
+          <Show when={subpage() === 'workspace'}>
+            <WorkspaceDetailSubpage
+              executor={executor()}
+              workspacePath={props.bot.workspacePath}
+              hasWorkspace={props.bot.hasWorkspace}
+              workspaceLabel={props.bot.workspaceLabel}
+              archived={props.bot.archived}
+              onSaveWorkspace={(workspacePath) => saveBotPatch({ workspacePath })}
+              onUseDefaultWorkspace={ensureDefaultWorkspace}
+            />
+          </Show>
+        </>
+      }
+    >
       <InspectorTabs
         label={t('desktop.base.details')}
         items={[
@@ -104,15 +143,18 @@ export function BotInspector(props: { bot: Bot; session?: Conversation; liveStat
           { value: 'activity', label: t('desktop.base.activity') },
         ]}
         value={tab()}
-        onChange={setTab}
+        onChange={(next) => {
+          setSubpage('none');
+          setTab(next);
+        }}
       />
 
       <ErrorNotice error={action.error()} />
 
       <Show when={tab() === 'overview'}>
-        <section class="detail-section">
+        <section class="detail-section inspector-calm-section">
           <h3>{t('desktop.nav.runtime')}</h3>
-          <div class="inspector-group">
+          <div class="inspector-calm-list">
             <ModelSelectionRow
               embedded
               executor={executor()}
@@ -127,62 +169,43 @@ export function BotInspector(props: { bot: Bot; session?: Conversation; liveStat
               archived={props.bot.archived}
               onChange={(permissionPolicy) => saveBotPatch({ permissionPolicy })}
             />
+            <WorkspaceSummaryRow
+              executor={executor()}
+              workspacePath={props.bot.workspacePath}
+              hasWorkspace={props.bot.hasWorkspace}
+              workspaceLabel={props.bot.workspaceLabel}
+              archived={props.bot.archived}
+              onSaveWorkspace={(workspacePath) => saveBotPatch({ workspacePath })}
+              onUseDefaultWorkspace={ensureDefaultWorkspace}
+              onOpenDetail={() => setSubpage('workspace')}
+            />
           </div>
         </section>
-        <WorkspaceFolderSection
-          executor={executor()}
-          workspacePath={props.bot.workspacePath}
-          hasWorkspace={props.bot.hasWorkspace}
-          workspaceLabel={props.bot.workspaceLabel}
-          archived={props.bot.archived}
-          onSaveWorkspace={(workspacePath) => saveBotPatch({ workspacePath })}
-          onUseDefaultWorkspace={ensureDefaultWorkspace}
-        />
-        <InspectorCapabilities
+
+        <InspectorCapabilitiesSummary
           executor={executor()}
           archived={props.bot.archived}
-          allowShell={props.bot.allowShell === true}
+          allowShell={props.bot.allowShell !== false}
           browserProfile={props.bot.browserProfile}
           hasWorkspace={botHasWorkspace()}
           onToggleShell={(allowShell) => saveBotPatch({ allowShell })}
+          onOpenDetail={() => setSubpage('capabilities')}
         />
-        <EntitySchedules
+
+        <EntityAutomationSection
           owner={executor()}
           defaultSessionId={
             props.session && (!props.session.purpose || props.session.purpose === 'chat') ? props.session.id : undefined
           }
           archived={props.bot.archived}
         />
-        <EntityWebhooks target={executor()} archived={props.bot.archived} />
-        <Show when={!props.bot.archived && (allBots.data() ?? []).length >= 2}>
-          <div class="group-inspector-section">
-            <Action icon="plus" onClick={() => setInviteOpen(true)}>
-              {t('desktop.bots.startGroupChatWithThis')}
-            </Action>
-          </div>
-        </Show>
+
         <div class="inspector-footer-hint">
           <div class="inspector-footer-hint-bar">
             <span>{t('desktop.nav.shortcut.toggleInspector')}</span>
             <kbd class="inspector-kbd">{toggleShortcutLabel()}</kbd>
           </div>
         </div>
-      </Show>
-
-      <Show when={inviteOpen()}>
-        <Modal title={t('desktop.bots.startGroupChat')} onClose={() => setInviteOpen(false)}>
-          <GroupCreateForm
-            bots={allBots.data() ?? []}
-            botGroups={botGroups.data() ?? []}
-            sourceBotId={props.bot.id}
-            sourceSessionId={props.session?.id}
-            onCancel={() => setInviteOpen(false)}
-            onCreated={(gc) => {
-              setInviteOpen(false);
-              go(`groups/${gc.id}`);
-            }}
-          />
-        </Modal>
       </Show>
 
       <Show when={tab() === 'files' && botHasWorkspace()}>
@@ -199,6 +222,6 @@ export function BotInspector(props: { bot: Bot; session?: Conversation; liveStat
       <Show when={tab() === 'activity'}>
         <FollowUpPanel bot={props.bot} session={props.session} />
       </Show>
-    </>
+    </Show>
   );
 }
