@@ -10,6 +10,7 @@ import {
   TIDEKIN_SHAPES,
 } from '@tidehand/avatar-kit';
 import { createEffect, createSignal, For, Match, onCleanup, Show, Switch } from 'solid-js';
+import { useAvatarImageSrc } from './avatar-image-cache';
 import './avatar.css';
 
 export type EntityAvatarSize = 'xs' | 'sm' | 'md' | 'lg' | 'xl' | 'small' | 'medium' | 'large';
@@ -179,6 +180,15 @@ export function EntityAvatar(props: {
   const liveState = (): AvatarLiveState => props.state ?? 'idle';
   const hideEyes = () => props.hideEyes === true || sizeKey() === 'xs';
   const shouldObserve = () => isAnimatedAvatarState(liveState()) || props.alive === true;
+  const cachedImageSrc = useAvatarImageSrc(() => (props.config.kind === 'image' ? props.config.assetId : undefined));
+  const resolvedImageSrc = () => props.imageSrc ?? cachedImageSrc();
+  const [imageError, setImageError] = createSignal(false);
+  createEffect(
+    () => resolvedImageSrc(),
+    () => {
+      setImageError(false);
+    },
+  );
 
   // Pause CSS animations automatically when scrolled offscreen or window is hidden.
   createEffect(
@@ -339,8 +349,14 @@ export function EntityAvatar(props: {
             </span>
           </Match>
 
-          <Match when={props.config.kind === 'image' && props.imageSrc}>
-            <img class="entity-avatar-photo" src={props.imageSrc} alt="" draggable={false} />
+          <Match when={props.config.kind === 'image' && resolvedImageSrc() && !imageError()}>
+            <img
+              class="entity-avatar-photo"
+              src={resolvedImageSrc()}
+              alt=""
+              draggable={false}
+              onError={() => setImageError(true)}
+            />
           </Match>
         </Switch>
       </span>

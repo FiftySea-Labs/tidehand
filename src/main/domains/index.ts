@@ -16,6 +16,7 @@ import {
   type CreateComputerUseOptions,
 } from '../integrations/computer-use';
 import { createAttachments } from './attachments';
+import { createAvatars } from './avatars';
 import { createApprovalRules } from './approval-rules';
 import { createBotGroups } from './bot-groups';
 import { createControlActions } from './control-actions';
@@ -121,6 +122,7 @@ export function createDomains(
     if (owner.kind === 'bot') bots.active(owner.id);
     else flows.active(owner.id);
   });
+  const avatars = createAvatars(root);
   const turnChanges = createTurnChanges(
     store,
     root,
@@ -385,6 +387,7 @@ export function createDomains(
       ...botGroups.handlers,
       ...groupChats.handlers,
       ...attachments.handlers,
+      ...avatars.handlers,
       ...workspaceFiles.handlers,
       ...globalSearch.handlers,
       ...portability.handlers,

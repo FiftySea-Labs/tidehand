@@ -1,8 +1,10 @@
+import { resolveFlowAvatar, type EntityAvatarConfig } from '@tidehand/avatar-kit';
 import { createSignal, For, Match, Show, Switch } from 'solid-js';
 import type { AttachmentMeta, Data, ModelSelection } from '../../../shared/host';
 import { createHostQuery, HostFailure, invoke, requestId } from '../../app/host';
 import { RemoteLockBox } from '../../app/remote-context';
 import { useI18n, usePreferences } from '../../i18n/preferences';
+import { AvatarPicker } from '../../shared/avatar/AvatarPicker';
 import { Action, ChoiceGroup, Field, IconButton } from '../../ui/components';
 import { Icon } from '../../ui/icons';
 import { CheckField, LiveForm, SelectField, SwitchControl } from '../../ui/live';
@@ -282,6 +284,12 @@ export function FlowEditor(props: { flow?: Flow; onSave: (flow: Flow) => void })
 
   const [name, setName] = createSignal(props.flow?.name ?? '');
   const [goal, setGoal] = createSignal(props.flow?.goal ?? '');
+  const [avatar, setAvatar] = createSignal<EntityAvatarConfig>(
+    resolveFlowAvatar({
+      id: props.flow?.id ?? 'new-flow',
+      avatar: props.flow?.avatar,
+    }),
+  );
   const [steps, setSteps] = createSignal(props.flow?.steps.map((step) => ({ ...step })) ?? [newStep()]);
   const [fields, setFields] = createSignal(
     props.flow?.inputFields.map((field) => ({
@@ -392,6 +400,7 @@ export function FlowEditor(props: { flow?: Flow; onSave: (flow: Flow) => void })
           completion: completion().trim(),
           silentWhenNoUpdate: silentWhenNoUpdate(),
           selection: selection(),
+          avatar: avatar(),
         });
       }}
       onSuccess={(result) => props.onSave(result as Flow)}
@@ -411,6 +420,17 @@ export function FlowEditor(props: { flow?: Flow; onSave: (flow: Flow) => void })
           </div>
         </div>
       </Show>
+
+      <div class="field">
+        <span>{t('common.avatar.title')}</span>
+        <AvatarPicker
+          entity="flow"
+          entityId={props.flow?.id ?? (name().trim() || 'new-flow')}
+          name={name().trim() || 'F'}
+          value={avatar()}
+          onChange={setAvatar}
+        />
+      </div>
 
       <Field label={t('desktop.base.name')} value={name()} onInput={setName} required />
       <Field label={t('desktop.base.goal')} value={goal()} onInput={setGoal} required multiline />
